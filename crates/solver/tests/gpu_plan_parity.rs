@@ -557,6 +557,8 @@ fn greedy_budget_boundaries() {
         num_roots: 5,
         nh: [3, 7],
         small: false,
+        root_elements: [0; 2],
+        card_elements: vec![[0; 2]; 52],
     };
     for (c, owners, widths) in [
         (0, [7, 1], vec![0, 2, 8]),
