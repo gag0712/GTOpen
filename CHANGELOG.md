@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.79.1 - 2026-12-25
+
+- Two-player solves after the flop that run on the processor, not on a graphics card, are faster: on an Apple M1 Max a test turn needs a third less processor time. The results are the same to the last digit, and so are saved solves.
+
 ## 1.79.0 - 2026-12-25
 
 - Reports: a warning before a report that is too big for your graphics card. New report now says how many of its flops do not fit the card's memory, how much they need and how much there is, and asks before it starts. Such flops are solved on the processor, which takes many times longer; until now you found out from the clock.
