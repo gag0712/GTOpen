@@ -2,6 +2,15 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.90.0 - 2026-12-29
+
+- Three players: the turn report and the river report work. In Browse, go to the point where the next card is dealt and press TURN REPORT or RIVER REPORT. You see one decision on every card that can come: how often each action is played, and each of the three players' EV, equity and EQR, as a chart, hand grids, a table and a comparison of two kinds of card.
+- Barrel paths with three players asks who calls the bet: one of the other two, or both. The rivers that follow are read for that case.
+- A player who has folded shows as "folded". Cards that are the same but for the suit read the same, also when you locked how someone plays on one of them.
+- The report is read from the solve that is open, once it has finished or you stopped it. On a small solve that takes seconds, on a big flop up to a minute or so.
+- Still for two players only: why a bet is made (WHY), trying bet sizes that are not in the solve, and flop reports.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.89.0 - 2026-12-28
 
 - Preflop Lab, tournaments: flops three players see are now valued by the net trained on solved three-player flops, as in cash games since 1.56.0. Until now a game with payouts counted them as checked down to the river, so weak offsuit hands looked too good there, and strong hands and small pairs not good enough. The prizes also took too much from every hand on such a flop, as if three players put their stacks in as often as two do. That now counts half as often.

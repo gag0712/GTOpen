@@ -11,6 +11,8 @@ pub mod locks;
 mod pairs;
 pub mod played;
 pub mod query;
+#[cfg(test)]
+mod runout_tests;
 pub mod save;
 pub mod solver;
 #[cfg(test)]
