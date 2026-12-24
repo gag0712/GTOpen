@@ -52,6 +52,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 - On a phone, Browse now fits the screen. A row of buttons used to make the page about 620 wide, so everything was drawn small. The buttons and the FILTERS list now wrap.
 - The hand grids on a phone are readable: the hand's name and its number have a line each instead of covering one another. This goes for the range editor in Setup too.
+- WHY on a phone writes the kind of bet into a cell only where the whole word fits ("value", "bluff"). Longer ones were cut in half; the color and the tap still tell them.
 - Setup on a phone shows the "3" players button again; it was cut off.
 
 ## 1.83.0 - 2026-12-25

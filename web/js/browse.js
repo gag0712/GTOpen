@@ -14,6 +14,7 @@ import { GAINS, WHY_COLORS, WHY_REST, WHY_PENDING, WHY_COST, gainsKey,
 import { WAY_COLORS, amount, readSplit, splitStory, splitRows, splitCombos, splitTip, wayRows, wayWord, waysKey,
          lastLine, oftenText, unsolvedNote } from './why_three.js';
 import { hasContextualBetting, rootBettingEvidence } from './postflop_context.js';
+import { PHONE } from './live_page.js';
 import { rangeStats, compareRows } from './range_compare.js';
 import { liveNote, rereadDue, shownPct } from './live_solve.js';
 import { classify, suitTags, MADE_LABELS, MADE_ORDER, DRAW_LABELS, DRAW_ORDER,
@@ -2895,6 +2896,9 @@ export class Browser {
     if (this.mode === 'why') this.ensureWhy();
     const whyOn = effMode === 'why' && this.whyReady();
     const whyAt = effMode === 'why' ? this.whyTarget() : -1;
+    // on a phone a cell has room for five letters, and half a word says less
+    // than the colour alone
+    const whyLetters = matchMedia(PHONE).matches ? 5 : Infinity;
     // a bet split into its reasons (grey until they are in), then the rest of the hand
     const whySegs = (story, f, dir) => {
       const size = x => `${dir}:${(Math.max(0, x) * 100).toFixed(2)}%`;
@@ -3099,8 +3103,8 @@ export class Browser {
           bars.style.height = `${(intensity * 100).toFixed(1)}%`;
           // the main reason, where the bar is big enough to carry the word
           // (the kind of bet it is, in a word that fits a cell)
-          sub.textContent = story?.main && f >= 0.2 && intensity >= 0.18
-            ? this.whyCellWord(i, j, story, pv) : '';
+          const word = story?.main && f >= 0.2 && intensity >= 0.18 ? this.whyCellWord(i, j, story, pv) : '';
+          sub.textContent = word.length <= whyLetters ? word : '';
         } else if (effMode === 'strategy' && agg.strat && this.comboRows) {
           // one vertical column per combo (cell chopped vertically): column
           // height = its reach, split by that combo's action frequencies with
