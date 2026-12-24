@@ -13,6 +13,7 @@ import { GAINS, WHY_COLORS, WHY_REST, WHY_PENDING, WHY_COST, gainsKey,
          partLabel, betType, typeLabel, sortOfGroups, rangeBet, rangeBetText, MIXES } from './why.js';
 import { hasContextualBetting, rootBettingEvidence } from './postflop_context.js';
 import { rangeStats, compareRows } from './range_compare.js';
+import { liveNote, rereadDue, shownPct } from './live_solve.js';
 import { classify, suitTags, MADE_LABELS, MADE_ORDER, DRAW_LABELS, DRAW_ORDER,
          EQS_LABELS, EQA_LABELS } from './classify.js';
 
@@ -147,6 +148,7 @@ export class Browser {
     this.seats = null;     // seat names of a three-player spot, in the order they act
     this.positions = null; // [first, last] position names of a two-player spot, else null
     this.view = null;
+    this.live = { text: '', pct: null, shown: null, last: 0, took: 0, timer: null }; // a solve that is running (followSolve)
     this._refreshGen = 0;  // serializes overlapping /api/node refreshes (stale-response guard)
     this.lockHistory = null; // server's lock undo/redo stacks (labels), see setLockHistory
     this.lockStepBusy = false;
@@ -370,6 +372,11 @@ export class Browser {
   /** Browse-owned chrome: pending-lock bar, no-spot panel and the filtered-share
    *  line. Built here so every element the view reads has one owner. */
   buildBrowseChrome() {
+    // a button held down (a click, a drag over the grid): no repaint under it
+    window.addEventListener('pointerdown', () => { this._pressed = true; }, true);
+    for (const ev of ['pointerup', 'pointercancel', 'blur']) {
+      window.addEventListener(ev, () => { this._pressed = false; }, true);
+    }
     if (this.els.matrix?.after) {
       this.emptyEl = document.createElement('div');
       this.emptyEl.style.cssText =
@@ -398,6 +405,11 @@ export class Browser {
       this.staleNote.setAttribute('role', 'status');
       this.staleNote.style.display = 'none';
       this.els.matrix.before(this.staleNote);
+      // the same line while a solve is running (see followSolve)
+      this.liveNoteEl = document.createElement('div');
+      this.liveNoteEl.className = 'stale-note live';
+      this.liveNoteEl.style.display = 'none';
+      this.els.matrix.before(this.liveNoteEl);
     }
     const host = document.getElementById('view-browse');
     const top = host?.querySelector('.browse-top');
@@ -711,6 +723,7 @@ export class Browser {
    *  small note at the far end of the LOCKS row was easy to miss, and the old
    *  ranges read as the answer to the lock. */
   renderStaleNote() {
+    this.renderLiveNote();
     const note = this.staleNote;
     if (!note) return;
     const on = this.staleSolve();
@@ -906,16 +919,74 @@ export class Browser {
     else toast(e.message, true);
   }
 
-  async refresh() {
+  // ----- a solve that is running -----
+
+  /** Told of every status read: says over the grid how far a running solve
+   *  is, and reads the node on screen again as the solve gets better. */
+  followSolve(st, target) {
+    this.live.text = liveNote(st, target);
+    this.live.pct = shownPct(st);
+    this.renderLiveNote();
+    if (st.state !== 'running' || !this.onScreen()) return;
+    const due = { pct: this.live.pct, shown: this.live.shown, now: Date.now(), last: this.live.last, took: this.live.took };
+    if (rereadDue(due)) this.reread();
+  }
+
+  renderLiveNote() {
+    const el = this.liveNoteEl;
+    if (!el) return;
+    // after a lock change the note about the locks says it (renderStaleNote)
+    const text = this.view && !this.staleSolve() ? this.live.text : '';
+    if (el._text === text) return;
+    el._text = text;
+    el.style.display = text ? 'flex' : 'none';
+    el.innerHTML = text ? `<b class="sn-tag">SOLVING</b><span>${esc(text)}</span>` : '';
+  }
+
+  onScreen() {
+    return !!document.getElementById('view-browse')?.classList.contains('active');
+  }
+
+  /** In the middle of something a repaint would break: a button held down, a
+   *  box being typed in, a control the keyboard is on, a node being fetched. */
+  handsFull() {
+    if (this.loadingNode || this._pickerBusy || this.dragPick || this._pressed) return true;
+    const at = document.activeElement;
+    if (!at?.closest?.('#view-browse')) return false;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName)) return true;
+    return !at.closest('.matrix') && at.matches(':focus-visible');
+  }
+
+  /** Read the node on screen again without moving anything: the line, whose
+   *  hands, the picked hand, filters, the tab, sort and scroll all stay. While
+   *  the user is in the middle of something it waits. */
+  reread() {
+    clearTimeout(this.live.timer);
+    this.live.timer = null;
+    if (!this.onScreen()) return; // opening the tab reads the node anyway
+    if (this.handsFull()) {
+      this.live.timer = setTimeout(() => this.reread(), 700);
+      return;
+    }
+    this.refresh({ still: true });
+  }
+
+  /** `still`: the same node again (reread): nothing the user set is touched. */
+  async refresh({ still = false } = {}) {
+    still = still && !!this.view;
+    const began = Date.now(), pct = this.live.pct;
+    clearTimeout(this.live.timer); // whatever is read now is the newest
     // loading feedback: node EV queries can take a couple of seconds on big trees
-    this.hideHandPop(); // stale combo popup would show the previous node
-    if (this.els.pot) this.els.pot.textContent = 'computing…';
-    if (this.els.matrix) this.els.matrix.style.opacity = '.55';
+    if (!still) {
+      this.hideHandPop(); // stale combo popup would show the previous node
+      if (this.els.pot) this.els.pot.textContent = 'computing…';
+      if (this.els.matrix) this.els.matrix.style.opacity = '.55';
+    }
     // Serialize overlapping navigations: the ribbon stays clickable during the
     // multi-second fetch, so only the LATEST refresh may apply its response
     // (same staleness idea as loadExploit, generation-counted).
     const gen = ++this._refreshGen;
-    this.loadingNode = true;
+    this.loadingNode = !still;
     this.renderEmptyState();
     const locksP = api.locks().catch(() => this.lockLabels || []);
     const listP = api.locksList().catch(() => null); // an older server has no list
@@ -924,6 +995,7 @@ export class Browser {
       view = await api.node(this.path);
     } catch (e) {
       if (gen !== this._refreshGen) return; // superseded: a newer refresh owns the UI
+      if (still) return; // what is on screen stays
       this.loadingNode = false;
       this.fail(e, () => this.refresh());
       if (this.path.length) { this.path = []; this.line = []; this.lineHistory = null; return this.refresh(); }
@@ -935,12 +1007,29 @@ export class Browser {
       return;
     }
     if (gen !== this._refreshGen) return; // stale response: user navigated again mid-flight
+    let reply = null; // the best reply, so EXPLOIT does not go blank meanwhile
+    if (still) {
+      const player = this.player;
+      if (this.mode === 'exploit') reply = await api.exploit(this.path, player).catch(() => null);
+      await Promise.all([locksP, listP]);
+      if (gen !== this._refreshGen) return;
+      // picked something up while this was read: once more when they are done
+      if (this.handsFull() || (reply && (player !== this.player || this.mode !== 'exploit'))) {
+        this.live.timer = setTimeout(() => this.reread(), 700);
+        return;
+      }
+      if (reply) reply._path = JSON.stringify(this.path);
+    }
+    this.live.shown = pct;
+    this.live.last = Date.now();
+    this.live.took = this.live.last - began;
     this.loadingNode = false;
     this.view = view;
     this.lockLabels = await locksP; // which nodes hold a lock
     this.locksView = await listP;
     this.pruneLockCells();
     if (gen !== this._refreshGen) return;
+    const kept = still ? this.keepPlace() : null;
     // lock undo/redo labels: cheap, and kept off the critical path
     api.lockHistory().then(h => {
       if (gen !== this._refreshGen) return;
@@ -951,7 +1040,7 @@ export class Browser {
       if (!this.villainLockTask && Array.isArray(h?.profile_players)) this.syncVillainLocked(h);
       if (was !== this.villainLocked) { this.renderLocksBar(); this.renderVillainLocks(); }
     }).catch(() => {});
-    this.exploit = null;        // stale for the new node/strategy state
+    this.exploit = reply;       // stale for the new node/strategy state
     this._exploitGen++;         // ...and so is any BR request still in flight
     this._exploitHands = null;
     this.dropWhy();
@@ -980,15 +1069,17 @@ export class Browser {
         suits: suitTags(h.c1, h.c2),
       })));
     // auto-follow actor: matrix shows the player to act when at action node
-    if (this.view.node_type === 'action') this.player = this.view.player;
+    if (this.view.node_type === 'action' && !still) this.player = this.view.player;
     // WHY is for two players
     if (this.threeWay) {
       if (this.mode === 'why') this.mode = 'strategy';
       if (this.handsTab === 'why') this.handsTab = 'hands';
     }
-    this.blockerSort = null; // action list may differ per node
-    this.filterPreview = null;
-    this.actionFilter = null; // action set differs per node
+    if (!still) {
+      this.blockerSort = null; // action list may differ per node
+      this.filterPreview = null;
+      this.actionFilter = null; // action set differs per node
+    }
     // path labels (for lock descriptions) reconstructed from server history
     this.pathLabels = (this.view.history || [])
       .slice(0, this.path.length)
@@ -1033,7 +1124,23 @@ export class Browser {
       this.els.pot.appendChild(dot);
     }
     this.renderEmptyState();
+    this.renderLiveNote();
+    kept?.();
     this.clearPendingAfterSolve();
+  }
+
+  /** Where everything that scrolls stands, as a function that puts it back. */
+  keepPlace() {
+    const at = [document.scrollingElement, this.els.history, this.els.handsContent, this.els.actionList]
+      .filter(Boolean).map(el => [el, el.scrollTop, el.scrollLeft]);
+    const pop = this.handPop && !this.handPop.classList.contains('hidden') ? this.hoverCell : null;
+    return () => {
+      for (const [el, top, left] of at) {
+        if (el.scrollTop !== top) el.scrollTop = top;
+        if (el.scrollLeft !== left) el.scrollLeft = left;
+      }
+      if (pop && this.hoverCell) this.showHandPop(pop[0], pop[1], this.cells[pop[0] * 13 + pop[1]]);
+    };
   }
 
   actionColors() {
@@ -1057,6 +1164,8 @@ export class Browser {
     this.preflop = null; // build handler re-sets this after reset when applicable
     this.villainLocked = null; // player index whose postflop profile is locked in
     this.villainLockEvidence = null;
+    this.live.text = '';
+    this.live.shown = null;
     this.lockHistory = null;   // server's lock undo/redo stacks (labels)
     this.lockLabels = [];      // a new session starts with no locks
     this.lockCells.clear();

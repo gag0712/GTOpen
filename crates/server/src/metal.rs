@@ -145,7 +145,9 @@ fn solve_loop(
                 base = gpu.iteration;
                 plan.restart(base);
                 level_start = Instant::now();
-                app.status.lock().unwrap().history.clear();
+                let mut st = app.status.lock().unwrap();
+                st.history.clear();
+                st.shown_pct = None;
             }
         }
         gpu.iterate()?;
@@ -178,19 +180,25 @@ fn solve_loop(
                 exploit_pct: pct,
             });
             if finished {
+                st.shown_pct = Some(pct);
                 st.state = "done".to_string();
                 return Ok(());
             }
         } else {
+            let mut copied = false;
             if copies.due() {
                 gpu.synchronize()?;
                 let mut s = lock_unpoisoned(solver);
                 // locks or a trust level that changed meanwhile come first
                 if lock_gen.load(Ordering::Relaxed) == seen_gen && s.average_epoch == epoch {
                     copies.copied(|| gpu.sync_to_cpu(&mut s))?;
+                    copied = true;
                 }
             }
             let mut st = app.status.lock().unwrap();
+            if copied {
+                st.shown_pct = st.history.last().map(|h| h.exploit_pct);
+            }
             st.iteration = it;
             st.elapsed_secs = start.elapsed().as_secs_f64();
         }
