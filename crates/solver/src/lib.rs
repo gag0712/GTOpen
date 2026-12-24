@@ -14,6 +14,7 @@ pub mod cfr;
 pub mod check_plan;
 #[cfg(feature = "gpu")]
 pub mod clusters;
+pub mod compact;
 mod contextual_postflop;
 pub mod datagen;
 pub mod datagen3;

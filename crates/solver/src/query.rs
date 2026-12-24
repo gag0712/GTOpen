@@ -802,6 +802,9 @@ impl Solver {
         mode: LockMode,
         label: String,
     ) -> Result<(), String> {
+        // (a compact store has no pre-lock base to work from, and its runouts
+        // alike by suit read the walked card's block, not its lock)
+        self.require_arenas()?;
         // lock the orbit representative: that's the branch the solver visits,
         // and the lock then applies to all isomorphic runouts at once
         let (canon, perm) = self.canonical_path_with_perm(path);
@@ -1444,6 +1447,7 @@ impl Solver {
         pf_aggressor: Option<usize>,
         pot_type: Option<PostflopPotType>,
     ) -> Result<ProfileLockSummary, String> {
+        self.require_arenas()?;
         if villain > 1 {
             return Err("villain must be 0 (OOP) or 1 (IP)".into());
         }
