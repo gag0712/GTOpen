@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.89.1 - 2026-12-25
+
+- Browse: a flop three players took shows how the hand went before the flop, in the boxes left of the board ("BTN Raise 2.5 bb", "SB Call 2 bb", "BB Call 1.5 bb"). Until now only two-player spots did. It comes back after a refresh or a loaded save too, as long as the spot is one you sent from the Preflop Lab.
+- "from Preflop Lab…" in Setup names a three-player spot by its preflop line, so two lines with the same players and pot no longer replace each other. Under the ranges it says how far the preflop solve was, as it does for two players.
+- The date on a turn or river report is written like every other date in the app.
+
 ## 1.89.0 - 2026-12-25
 
 - My Hands: flops that three players took are now solved on almost any computer, also in single-raised pots 100 bb deep with wide ranges, which needed a graphics card before. Three-player flops solve about ten times faster on the processor since 1.87.0, so GTOpen takes on eight times bigger ones. Such a pot took under 3 minutes on an M1 Max; count on some minutes more with fewer or slower cores.
