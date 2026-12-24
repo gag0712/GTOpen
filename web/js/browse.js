@@ -133,6 +133,8 @@ const MODE_TIPS = {
 
 /** The server level that came with node locks for three players. */
 const THREE_LOCK_LEVEL = 41;
+/** ... and with their turn and river reports. */
+const THREE_STREET_LEVEL = 43;
 
 export class Browser {
   constructor(els, hooks = {}) {
@@ -1088,8 +1090,8 @@ export class Browser {
   /** How many players the spot being browsed has (2 until a node is read). */
   get np() { return this.view?.players?.length || (this.seats ? 3 : 2); }
   everyPlayer() { return Array.from({ length: this.np }, (_, p) => p); }
-  /** A three-player spot: find best size and street reports are for two
-   *  players only for now. */
+  /** A three-player spot: find best size and WHY are for two players only for
+   *  now. */
   get threeWay() { return this.np === 3; }
   /** False for a three-player spot on a server from before it could lock
    *  them (the header then asks for a restart). */
@@ -1411,12 +1413,12 @@ export class Browser {
       rep.className = 'btn primary';
       rep.style.marginTop = '12px';
       rep.textContent = `${street.toUpperCase()} REPORT`;
-      rep.dataset.tip = `Opens POSTFLOP REPORTS with a report of every ${street} card: which hands bet which cards and with what size, hand grids per kind of card, who keeps barreling, and why. Read from this solve in a few seconds.`;
+      rep.dataset.tip = `Opens POSTFLOP REPORTS with a report of every ${street} card: which hands bet which cards and with what size, hand grids per kind of card${this.threeWay ? ' and who keeps barreling. Read from this solve; a big one takes a little while' : ', who keeps barreling, and why. Read from this solve in a few seconds'}.`;
       const path = this.path.slice();
       rep.addEventListener('click', () => this.onStreetReport?.(path));
-      if (this.threeWay) {
+      if (this.threeWay && (this.serverLevel ?? 0) < THREE_STREET_LEVEL) {
         rep.disabled = true;
-        rep.dataset.tip = `The ${street} report is for two players only for now.`;
+        rep.dataset.tip = `Restart GTOpen to get the ${street} report for three players: the GTOpen that is running is older than this page.`;
       }
       el.appendChild(rep);
     } else {

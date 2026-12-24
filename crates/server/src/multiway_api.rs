@@ -24,7 +24,9 @@ use solver::{
     cfr::Algorithm,
     check_plan::CheckPlan,
     multiway::{
-        query::{exploit_view, node_view, MwNodeView},
+        query::{
+            exploit_view, node_view, runout_cards, strategy_view, MwNodeView, MwRunoutsReport,
+        },
         tree::MwTreeConfig,
         MwSolver, MwSpot, MwSpotConfig, NP,
     },
@@ -143,6 +145,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/mw/stop", post(stop))
         .route("/api/mw/status", get(status))
         .route("/api/mw/node", post(node))
+        .route("/api/mw/runouts", post(runouts))
         .route("/api/mw/exploit", post(exploit))
         .route("/api/mw/lock", post(lock))
         .route("/api/mw/unlock", post(unlock))
@@ -814,16 +817,55 @@ struct NodeRequest {
     path: Vec<PathStep>,
 }
 
-async fn node(Json(req): Json<NodeRequest>) -> Result<Json<MwNodeView>, ApiError> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeViewRequest {
+    path: Vec<PathStep>,
+    /// Leave out the equities and EVs, which take nearly all of the time.
+    #[serde(default)]
+    strategy_only: bool,
+}
+
+async fn node(Json(req): Json<NodeViewRequest>) -> Result<Json<MwNodeView>, ApiError> {
     let solver = session_solver()?;
     let v = tokio::task::spawn_blocking(move || {
         let mut s = handler_lock(&solver);
         s.ensure_symmetric();
-        node_view(&s, &req.path)
+        if req.strategy_only {
+            strategy_view(&s, &req.path)
+        } else {
+            node_view(&s, &req.path)
+        }
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
+    Ok(Json(v))
+}
+
+/// Every card that can come next, one row each. The solver is let go after
+/// each card, so a running solve and Browse wait for one card at most; the
+/// rows of a running solve can then come from different rounds.
+async fn runouts(Json(req): Json<NodeRequest>) -> Result<Json<MwRunoutsReport>, ApiError> {
+    let solver = session_solver()?;
+    let v = tokio::task::spawn_blocking(move || {
+        let mut out = MwRunoutsReport::new();
+        let cards = runout_cards(&handler_lock(&solver), &req.path)?;
+        for card in cards {
+            let mut path = req.path.clone();
+            path.push(PathStep::Card { card: card.clone() });
+            let v = {
+                let mut s = handler_lock(&solver);
+                s.ensure_symmetric();
+                node_view(&s, &path)?
+            };
+            out.add(&card, &v);
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| bad_request(e.to_string()))?
+    .map_err(|e: String| bad_request(e))?;
     Ok(Json(v))
 }
 

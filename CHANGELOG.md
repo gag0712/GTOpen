@@ -2,6 +2,15 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.74.0 - 2026-12-25
+
+- Three players: the turn report and the river report work. In Browse, go to the point where the next card is dealt and press TURN REPORT or RIVER REPORT. You see one decision on every card that can come: how often each action is played, and each of the three players' EV, equity and EQR, as a chart, hand grids, a table and a comparison of two kinds of card.
+- Barrel paths with three players asks who calls the bet: one of the other two, or both. The rivers that follow are read for that case.
+- A player who has folded shows as "folded". Cards that are the same but for the suit read the same, also when you locked how someone plays on one of them.
+- The report is read from the solve that is open. On a small solve that takes seconds, on a big flop up to a minute or so. While the solve is still running on the processor each card has to wait for it, and the page says so: stop the solve to read faster.
+- Still for two players only: why a bet is made (WHY), trying bet sizes that are not in the solve, and flop reports.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.73.0 - 2026-12-25
 
 - Three players: each seat can have its own bet and raise sizes after the flop. On Setup/Solve Postflop with Players on 3, set SIZES FOR to EACH SEAT under Bet sizing: every player then gets a Bet row and a Raise row with their seat's name, as with two players. They start as a copy of the shared sizes, so you only change what differs. Leave a box empty and that player never bets, or never raises, on that street (unless "add all-in" is ticked).

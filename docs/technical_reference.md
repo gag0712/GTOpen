@@ -489,7 +489,9 @@ act; `status` echoes what was sent),
 `solve` (also takes `engine` = `auto|gpu|cpu`), `stop`, `status`,
 `node {path}`, `exploit {path, exploiter}`, `save|load {name}`, `saves`. The
 node reply has three `players` and `put`/`live` per seat; its per-hand `eq` is
-showdown equity against both other ranges, and it has no runouts. Its locks
+showdown equity against both other ranges, `next` says what each action leads
+to, and `strategy_only: true` leaves out equities and EVs. `runouts {path}`
+gives a row per next card with three players' numbers. Its locks
 are `lock`, `unlock`, `locks` and `locks/list|clear|history|undo|redo`, with
 the bodies and replies of the two-player calls; a change is refused (409) while
 a solve runs, and a spot with locks is solved on the CPU.
