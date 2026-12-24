@@ -49,9 +49,19 @@ To update, save, press QUIT and install the newer file over the old one. GTOpen 
 Install [Rust](https://www.rust-lang.org/tools/install) (1.98 or newer; `rustup update` brings an older install up to date) and Git, then get the code:
 
 ```sh
-git clone https://github.com/MatthewPDingle/GTOpen.git
+git clone -c core.longpaths=true https://github.com/MatthewPDingle/GTOpen.git
 cd GTOpen
 ```
+
+That is about 6 GB on disk, nearly all of it research records the app does not need. To get the app alone (0.3 GB), run this instead:
+
+```sh
+git clone --filter=blob:none --sparse https://github.com/MatthewPDingle/GTOpen.git
+cd GTOpen
+git show HEAD:tools/app-files.txt | git sparse-checkout set --no-cone --stdin
+```
+
+Updating with `git pull` works the same either way.
 
 #### Windows
 
