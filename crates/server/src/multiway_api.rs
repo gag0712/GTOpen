@@ -116,6 +116,9 @@ pub struct MwHistoryPoint {
 pub struct MwStatus {
     /// idle | building | ready | running | done | stopped | error
     pub state: String,
+    /// Solves started on this spot, the running one included: tells whether
+    /// one ran since a lock was set (the iteration count restarts with it).
+    pub solves: u32,
     pub iteration: u32,
     pub exploit_pct: f64,
     pub gaps: [f64; NP],
@@ -144,6 +147,14 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/mw/status", get(status))
         .route("/api/mw/node", post(node))
         .route("/api/mw/exploit", post(exploit))
+        .route("/api/mw/lock", post(lock))
+        .route("/api/mw/unlock", post(unlock))
+        .route("/api/mw/locks", get(list_locks))
+        .route("/api/mw/locks/list", get(list_locks_detail))
+        .route("/api/mw/locks/clear", post(clear_locks))
+        .route("/api/mw/locks/history", get(lock_history))
+        .route("/api/mw/locks/undo", post(lock_undo))
+        .route("/api/mw/locks/redo", post(lock_redo))
         .route("/api/mw/save", post(save))
         .route("/api/mw/load", post(load))
         .route("/api/mw/saves", get(list_saves))
@@ -544,6 +555,7 @@ async fn solve(
         {
             let mut st = lock_unpoisoned(&MW.status);
             st.state = "running".into();
+            st.solves += 1;
             st.error.clear();
             st.gpu_note.clear();
             st.gpu = false;
@@ -707,6 +719,15 @@ fn count(status: &Mutex<MwStatus>, iteration: u32, elapsed: f64, base: u32) {
     st.iters_per_sec = (iteration - base) as f64 / elapsed.max(1e-9);
 }
 
+/// Put what a solve on the card found in the session's place, with the undo
+/// history of the locks that was there.
+#[cfg(feature = "gpu")]
+fn replace_solver(solver: &Mutex<MwSolver>, mut new: MwSolver) {
+    let mut old = lock_unpoisoned(solver);
+    new.keep_lock_history(&mut old);
+    *old = new;
+}
+
 /// Solve worker: GPU when allowed and it fits, else CPU. Returns the final
 /// state name.
 fn run(
@@ -723,8 +744,23 @@ fn run(
             "GPU solve unavailable: the graphics card is switched off (SOLVER_GPU=0)".into(),
         );
     }
+    // the card does not know locks: a locked spot is solved on the CPU
     #[cfg(feature = "gpu")]
-    if engine != "cpu" && crate::gpu_enabled() {
+    let locked = !lock_unpoisoned(&solver).locks.is_empty();
+    #[cfg(feature = "gpu")]
+    if locked && engine != "cpu" && crate::gpu_enabled() {
+        if engine == "gpu" {
+            return Err(
+                "with three players a spot with locks cannot be solved on the GPU yet: \
+                 set Solve on to Auto or CPU, or remove the locks"
+                    .into(),
+            );
+        }
+        lock_unpoisoned(&status).gpu_note =
+            "on the CPU: with three players the GPU cannot solve a spot with locks yet".into();
+    }
+    #[cfg(feature = "gpu")]
+    if engine != "cpu" && !locked && crate::gpu_enabled() {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
         let _card = crate::card::take(&stop, || {});
         let started = Instant::now();
@@ -770,6 +806,10 @@ fn run(
                 Some(w) => MwGpuSolver::from_solver_ready(w, &options, ready),
                 None => {
                     let mut s = lock_unpoisoned(&solver);
+                    // the last lock was removed: the old answer counts for less
+                    if s.locks_moved() {
+                        s.restart_after_locks();
+                    }
                     // (the card reads none of the branches this fills)
                     s.ensure_symmetric();
                     MwGpuSolver::from_solver_ready(&s, &options, None)
@@ -779,7 +819,7 @@ fn run(
         match gpu {
             Ok(mut g) => {
                 if let Some(w) = warm.take() {
-                    *lock_unpoisoned(&solver) = w;
+                    replace_solver(&solver, w);
                 }
                 println!("solving three players: {}", g.describe());
                 {
@@ -817,9 +857,11 @@ fn run(
                     if !whole {
                         if bare {
                             // not one round: as if it had never been started
-                            let mut s = lock_unpoisoned(&solver);
-                            let (spot, storage) = (s.spot.clone(), s.storage);
-                            *s = MwSolver::new(spot, storage);
+                            let blank = {
+                                let s = lock_unpoisoned(&solver);
+                                MwSolver::new(s.spot.clone(), s.storage)
+                            };
+                            replace_solver(&solver, blank);
                             count(&status, 0, elapsed(), 0);
                             (measured, synced) = (true, true); // nothing is left of it
                         }
@@ -843,7 +885,7 @@ fn run(
                     }
                     if done || k >= req.max_iterations || copies.due() {
                         let s = copies.copied(|| g.to_cpu())?;
-                        *lock_unpoisoned(&solver) = s;
+                        replace_solver(&solver, s);
                         synced = true;
                     }
                     if done {
@@ -860,7 +902,7 @@ fn run(
                         }
                     }
                     if !synced {
-                        *lock_unpoisoned(&solver) = g.to_cpu()?;
+                        replace_solver(&solver, g.to_cpu()?);
                     }
                 }
                 return Ok(if done {
@@ -882,7 +924,7 @@ fn run(
                 // the processor goes on from the first pass, as the card would
                 // have (stopped by now: there is no round of it to show)
                 if let Some(w) = warm.take().filter(|_| !stop.load(Ordering::Relaxed)) {
-                    *lock_unpoisoned(&solver) = w;
+                    replace_solver(&solver, w);
                 }
                 let it = lock_unpoisoned(&solver).iteration;
                 let mut st = lock_unpoisoned(&status);
@@ -896,8 +938,22 @@ fn run(
     if engine == "gpu" {
         return Err("this copy of GTOpen cannot use a GPU: set Solve on to Auto or CPU".into());
     }
-    let base = lock_unpoisoned(&solver).iteration;
     let start = Instant::now();
+    let base = {
+        let mut s = lock_unpoisoned(&solver);
+        if s.locks_moved() {
+            // An answer that still meets the target with the locks as they
+            // are goes on as it was; any other restarts from there.
+            if s.iteration > solver::warm::WARM_CLOCK
+                && s.progress(0.0).exploit_pct_pot <= req.target_exploit_pct
+            {
+                s.accept_locks();
+            } else {
+                s.restart_after_locks();
+            }
+        }
+        s.iteration
+    };
     let mut done = false;
     let mut checked = base;
     let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
@@ -1002,6 +1058,120 @@ async fn exploit(Json(req): Json<ExploitRequest>) -> Result<Json<ExploitView>, A
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
     Ok(Json(v))
+}
+
+// ----- node locks: the replies of /api/lock and its relatives -----
+
+/// Run `f` on the loaded spot's solver, refused while a solve runs: the locks
+/// are part of the game being solved.
+async fn edit_locks<T: Send + 'static>(
+    f: impl FnOnce(&mut MwSolver) -> Result<T, String> + Send + 'static,
+) -> Result<T, ApiError> {
+    let solver = session_solver()?;
+    let busy = || {
+        let e = "a solve is running: stop it first, then change the locks";
+        running().then(|| (StatusCode::CONFLICT, e.to_string()))
+    };
+    if let Some(e) = busy() {
+        return Err(e);
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut s = handler_lock(&solver);
+        // a solve that started since cannot take a round before this ends
+        if let Some(e) = busy() {
+            return Err(e);
+        }
+        f(&mut s).map_err(bad_request)
+    })
+    .await
+    .map_err(|e| bad_request(e.to_string()))?
+}
+
+async fn read_locks<T: Send + 'static>(
+    f: impl FnOnce(&MwSolver) -> T + Send + 'static,
+) -> Result<Json<T>, ApiError> {
+    let solver = session_solver()?;
+    tokio::task::spawn_blocking(move || f(&handler_lock(&solver)))
+        .await
+        .map(Json)
+        .map_err(|e| bad_request(e.to_string()))
+}
+
+async fn lock(Json(req): Json<crate::LockRequest>) -> Result<Json<serde_json::Value>, ApiError> {
+    let (frozen, history) = edit_locks(move |s| {
+        let at = if req.label.is_empty() {
+            s.path_description(&req.path)?
+        } else {
+            req.label
+        };
+        let frozen = s.record_lock_edit(|s| {
+            // the target first: a refused lock leaves nothing frozen
+            s.lock_node(&req.path, req.mode.clone(), at.clone())?;
+            let frozen = if req.lock_path_own || req.lock_path {
+                s.freeze_line(&req.path, &at, req.lock_path_own)?
+            } else {
+                0
+            };
+            Ok((frozen, crate::lock_edit_label(&req.mode, &at, frozen)))
+        })?;
+        Ok((frozen, s.lock_history()))
+    })
+    .await?;
+    Ok(Json(
+        serde_json::json!({"ok": true, "frozen": frozen, "history": history}),
+    ))
+}
+
+async fn unlock(Json(req): Json<NodeRequest>) -> Result<Json<serde_json::Value>, ApiError> {
+    let (removed, history) = edit_locks(move |s| {
+        let label = format!("Unlock · {}", s.path_description(&req.path)?);
+        let removed = s.record_lock_edit(|s| Ok((s.unlock_node(&req.path)?, label)))?;
+        Ok((removed, s.lock_history()))
+    })
+    .await?;
+    Ok(Json(
+        serde_json::json!({"ok": true, "removed": removed, "history": history}),
+    ))
+}
+
+async fn clear_locks() -> Result<Json<serde_json::Value>, ApiError> {
+    let (removed, history) = edit_locks(|s| {
+        let removed =
+            s.record_lock_edit(|s| Ok((s.clear_all_locks(), "Clear all locks".to_string())))?;
+        Ok((removed, s.lock_history()))
+    })
+    .await?;
+    Ok(Json(
+        serde_json::json!({"ok": true, "removed": removed, "history": history}),
+    ))
+}
+
+async fn step_lock_history(undo: bool) -> Result<Json<serde_json::Value>, ApiError> {
+    let (label, history) =
+        edit_locks(move |s| Ok((s.step_lock_history(undo)?, s.lock_history()))).await?;
+    Ok(Json(
+        serde_json::json!({"ok": true, "label": label, "history": history}),
+    ))
+}
+
+async fn lock_undo() -> Result<Json<serde_json::Value>, ApiError> {
+    step_lock_history(true).await
+}
+
+async fn lock_redo() -> Result<Json<serde_json::Value>, ApiError> {
+    step_lock_history(false).await
+}
+
+async fn lock_history() -> Result<Json<solver::LockHistoryView>, ApiError> {
+    read_locks(|s| s.lock_history()).await
+}
+
+async fn list_locks() -> Result<Json<Vec<String>>, ApiError> {
+    read_locks(|s| s.list_locks()).await
+}
+
+async fn list_locks_detail() -> Result<Json<solver::LocksView>, ApiError> {
+    read_locks(|s| s.locks_view()).await
 }
 
 fn save_path(name: &str) -> Result<std::path::PathBuf, String> {
