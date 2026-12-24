@@ -40,10 +40,10 @@ pub struct MwNodeView {
     pub ev_skipped: Option<&'static str>,
 }
 
-/// Arena entries above which root-street EVs are skipped while browsing
-/// (one CPU pass over a lean flop takes minutes). One pass gives one
+/// Arena entries above which root-street EVs are skipped while browsing (one
+/// pass over this many takes some 4 seconds on an M1 Max). One pass gives one
 /// player's EVs, so all three players get theirs up to a third of this.
-const EV_MAX_ENTRIES: u64 = 400_000_000;
+const EV_MAX_ENTRIES: u64 = 1_200_000_000;
 
 /// Index 0..169 of a combo's hand class: pairs on the diagonal, suited above
 /// (row = higher rank), offsuit below; row 0 = aces.
@@ -135,7 +135,7 @@ fn node_type(node: &MwNode) -> String {
 }
 
 /// The node's actions, labelled like the heads-up solver's.
-fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
+pub fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
     let spot = &*s.spot;
     let node = &spot.tree.nodes[node_idx as usize];
     if node.kind != KIND_ACTION {

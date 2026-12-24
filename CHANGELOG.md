@@ -2,6 +2,27 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.74.0 - 2026-12-25
+
+- My Hands: flops that three players took are now solved on almost any computer, also in single-raised pots 100 bb deep with wide ranges, which needed a graphics card before. Three-player flops solve about ten times faster on the processor since 1.73.0, so GTOpen takes on eight times bigger ones. Such a pot took under 3 minutes on an M1 Max; count on some minutes more with fewer or slower cores.
+- Smaller three-player flops, which used to be solved with bets and calls only where the processor was slow, get raises more often.
+- Hands that were left out as too big before: press TRY AGAIN in My Hands and they are looked at once more.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.73.0 - 2026-12-25
+
+- Three players after the flop solve about ten times faster on the processor. On an M1 Max a turn spot that took 17 seconds takes 2, one round and its accuracy check on a flop went from 93 seconds to 8, and river spots are done almost at once. This is for every three-player spot that is not solved on an NVIDIA card. The answers are the same but for the last digits.
+- Reading EV and equity of such a spot in Browse is faster too, so flops up to three times as big as before show them. Above that the first street has no EVs, as before.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.72.0 - 2026-12-25
+
+- My Hands now checks flops that three players took. Up to now such a hand was checked before the flop only. Every decision you made after the flop gets what it gave up, the solve's mix with your cards and ODDS, as with two players. When one of the three folds, the hand goes on with the two who are left.
+- A three-player flop is many times bigger than a two-player one, so it is solved with fewer sizes: one bet size on each street, the sizes really used in your hand, and few or no other raises. A line under the hand says which.
+- How big a flop may be goes by your computer, there is nothing to set. A 3-bet pot is fine without a graphics card. A single-raised pot 100 bb deep with wide ranges needs one. A flop that is too big is left out, the play before the flop is still checked, and the grey tag says how far off it was. TRY AGAIN looks at those flops once more.
+- With three players there is more than one equilibrium. The loss is measured against the one that was solved, and the hand says so. WHY stays for flops two players took, and four or more players on the flop are still checked before the flop only.
+- To check three-player flops of a session you checked before, press CHECK AGAIN. Hands you leave alone keep their check. This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.
