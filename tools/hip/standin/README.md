@@ -27,3 +27,8 @@ For the NVIDIA side set `DYLD_LIBRARY_PATH=/some/folder/cuda` instead of
 - `STANDIN_FAIL=<call>:<code>` makes a HIP call fail, `STANDIN_WAVE=64` makes a
   card with wide waves, `STANDIN_MB=<n>` one of another size.
 - `STANDIN_THREADS=<n>` is the number of cores it uses (3).
+- The NVIDIA side does nothing until somebody waits for it, and then no more
+  than that, so what the host code forgot to wait for is missing. With
+  `STANDIN_ORDER=early` the streams that only copy run ahead instead, as far as
+  their events allow, so what overwrites something too soon shows too. Run a
+  test of copies that go on beside the work (paging) both ways.
