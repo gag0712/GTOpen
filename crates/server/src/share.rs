@@ -801,6 +801,7 @@ fn busy(app: &AppState) -> bool {
     }
     hands::checking(app)
         || app.why.running()
+        || crate::why_three::running()
         || multiway_api::running()
         || crate::multiway4_api::running()
 }

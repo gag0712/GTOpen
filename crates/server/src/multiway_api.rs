@@ -6,6 +6,7 @@
 //! session and the other way round (`drop_session`).
 
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, LazyLock, Mutex,
@@ -70,16 +71,16 @@ static MW: LazyLock<MwState> = LazyLock::new(MwState::default);
 /// iterations.
 static WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn handler_lock(m: &Mutex<MwSolver>) -> std::sync::MutexGuard<'_, MwSolver> {
+pub(crate) fn handler_lock(m: &Mutex<MwSolver>) -> std::sync::MutexGuard<'_, MwSolver> {
     WAITERS.fetch_add(1, Ordering::SeqCst);
     let g = lock_unpoisoned(m);
     WAITERS.fetch_sub(1, Ordering::SeqCst);
     g
 }
 
-/// Solve side: with the solver unlocked, let waiting handlers take it
+/// Solve side (and WHY's): with the solver unlocked, let waiting handlers take it
 /// (bounded, so a handler that never wakes cannot stall the solve).
-fn yield_to_waiters() {
+pub(crate) fn yield_to_waiters() {
     for _ in 0..200 {
         if WAITERS.load(Ordering::SeqCst) == 0 {
             return;
@@ -187,6 +188,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/mw/save", post(save))
         .route("/api/mw/load", post(load))
         .route("/api/mw/saves", get(list_saves))
+        .route("/api/mw/why", post(crate::why_three::why_view))
+        .route("/api/mw/why/progress", get(crate::why_three::why_progress))
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -596,6 +599,20 @@ fn default_target() -> f64 {
 /// True while a three-player solve runs.
 pub(crate) fn running() -> bool {
     lock_unpoisoned(&MW.status).state == "running"
+}
+
+/// Names the answer the loaded solver holds: another number once a solve
+/// starts, a round is run or a lock changes.
+pub(crate) fn answer_id(s: &MwSolver) -> u64 {
+    let mut id = DefaultHasher::new();
+    (lock_unpoisoned(&MW.status).solves, s.iteration).hash(&mut id);
+    let mut locks: Vec<_> = s.locks.iter().collect();
+    locks.sort_unstable_by_key(|l| l.0);
+    for (node, play) in locks {
+        node.hash(&mut id);
+        play.iter().for_each(|x| x.to_bits().hash(&mut id));
+    }
+    id.finish()
 }
 
 /// Apply `f` to `status` only if it still belongs to `sess_gen`.
@@ -1291,7 +1308,7 @@ async fn status() -> Json<MwStatus> {
     Json(st)
 }
 
-fn session_solver() -> Result<Arc<Mutex<MwSolver>>, ApiError> {
+pub(crate) fn session_solver() -> Result<Arc<Mutex<MwSolver>>, ApiError> {
     lock_unpoisoned(&MW.session)
         .as_ref()
         .map(|s| s.solver.clone())

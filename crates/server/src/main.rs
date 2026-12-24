@@ -47,6 +47,7 @@ mod share;
 mod sweep;
 mod version;
 mod why;
+mod why_three;
 
 #[cfg(all(test, feature = "gpu"))]
 mod card_lock_tests;

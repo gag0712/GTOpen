@@ -20,7 +20,8 @@ pub struct MwSpotConfig {
     pub seats: Option<[String; NP]>,
 }
 
-/// Hand strengths on one complete five-card board.
+/// Hand strengths on one board: the five cards of a river, or for WHY the
+/// board as it lies.
 pub struct MwRiverEval {
     /// Strength by combo index (0 for combos touching the board).
     pub rank: Vec<u32>,
@@ -43,6 +44,7 @@ pub(super) struct Place {
 }
 
 impl MwRiverEval {
+    /// On a board of three to five cards.
     pub fn new(board: &[Card], hands: &[Vec<HandInfo>; NP]) -> MwRiverEval {
         let n = board.len();
         let mut full = [0u8; 7];
@@ -252,6 +254,13 @@ fn board_and_hands(
 impl MwSpot {
     pub fn new(config: MwSpotConfig) -> Result<MwSpot, String> {
         MwSpot::new_with_limit(config, None)
+    }
+
+    /// What to call player `p`: "BTN", or "P3" where the spot names no seats.
+    pub fn seat_name(&self, p: usize) -> String {
+        let seats = self.config.seats.as_ref();
+        let name = seats.map(|s| s[p].clone()).filter(|s| !s.is_empty());
+        name.unwrap_or_else(|| format!("P{}", p + 1))
     }
 
     /// The size of the spot `new` would build. It takes milliseconds where

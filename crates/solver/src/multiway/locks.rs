@@ -394,15 +394,7 @@ impl MwSolver {
                     }
                     let h_idx = self.spot.combo_hand[p][combo_index(c1, c2)];
                     if h_idx == NO_HAND {
-                        let who = self
-                            .spot
-                            .config
-                            .seats
-                            .as_ref()
-                            .and_then(|seats| seats.get(p))
-                            .filter(|s| !s.is_empty())
-                            .cloned()
-                            .unwrap_or_else(|| format!("P{}", p + 1));
+                        let who = self.spot.seat_name(p);
                         return Err(format!("{} is not in {}'s range here", edit.combo, who));
                     }
                     let hi = h_idx as usize;
