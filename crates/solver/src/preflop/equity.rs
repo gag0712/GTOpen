@@ -408,8 +408,10 @@ impl EquityTable {
         t
     }
 
+    /// The table that ships with GTOpen, else the one this computer stored.
     fn try_load(path: &str, samples: u32) -> Option<Self> {
-        let t = Self::values(&std::fs::read(path).ok()?, samples)?;
+        let read = |p: &std::path::Path| Self::values(&std::fs::read(p).ok()?, samples);
+        let t = read(&crate::assets::shipped(path)).or_else(|| read(path.as_ref()))?;
         Some(EquityTable::from_values(t, samples))
     }
 

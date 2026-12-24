@@ -8,6 +8,7 @@ For installing and using the app, start with the [README](../README.md). For wor
 | --- | --- |
 | `crates/solver` | The Rust engine: the postflop solver, the Preflop Lab and the CUDA kernels |
 | `crates/server` | The local HTTP server and API; it also serves `web/` |
+| `crates/launcher` | Starts an installed GTOpen (the Mac app, the Windows setup). A checkout does not use it. See [the installable packages](packages.md) |
 | `web` | The browser page: plain HTML, CSS and JavaScript modules, no build step |
 | `tools` | Launchers, page tests (`test_*.mjs`), the data generator and the leaf-net training harness |
 | `research` | Records and tools from performance and modeling studies |
