@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.74.0 - 2026-12-25
+
+- My Hands: flops that three players took are now solved on almost any computer, also in single-raised pots 100 bb deep with wide ranges, which needed a graphics card before. Three-player flops solve about ten times faster on the processor since 1.73.0, so GTOpen takes on eight times bigger ones. Such a pot took under 3 minutes on an M1 Max; count on some minutes more with fewer or slower cores.
+- Smaller three-player flops, which used to be solved with bets and calls only where the processor was slow, get raises more often.
+- Hands that were left out as too big before: press TRY AGAIN in My Hands and they are looked at once more.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.73.0 - 2026-12-25
 
 - Three players after the flop solve about ten times faster on the processor. On an M1 Max a turn spot that took 17 seconds takes 2, one round and its accuracy check on a flop went from 93 seconds to 8, and river spots are done almost at once. This is for every three-player spot that is not solved on an NVIDIA card. The answers are the same but for the last digits.

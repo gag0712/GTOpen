@@ -111,17 +111,18 @@ whole run for one job it cannot read.
   (`threeSpot`). The line under the hand says which sizes it was solved with
   and that three players have more than one equilibrium (`threeNote`).
 - THE LIMIT. With a graphics card: what fits it. Without one: what the
-  processor walks in a round, 25 million strategy entries per solver
+  processor walks in a round, 200 million strategy entries per solver
   thread (`CPU_ENTRIES_PER_THREAD`), so a flop at the limit takes about as long
-  on any computer: 20 to 30 minutes with nothing else running. That is
-  worked out, not timed on an idle machine (one thread of an M1 Max,
-  2026-12-25): 0.21 to 0.23 processor microseconds an entry and round, an
-  accuracy check as long as 5 to 8 rounds, and some 140 rounds to 0.3% of the
-  pot, which is where a small deep flop was heading (1.3 to 1.7% after 60).
-  Short stacks get there in 20 rounds. A flop over the limit is left out with
-  `left: "three"`: the row reads "preflop only" with the reason, it is not
-  counted as waiting, and TRY … AGAIN looks at those once more. `SOLVER_THREE_CPU_M` moves the limit
-  for tests.
+  on any computer: ten minutes on an M1 Max, some twenty on slower cores. Only
+  the leanest menu may go that far, the richer ones half of it
+  (`RICHER_SHARE`), because a check has many flops.
+  Timed there on ten threads (2026-12-25): 617 million entries took 90 rounds
+  and 2 min 46 s to 0.3% of the pot, accuracy checks included, 0.03 processor
+  microseconds an entry and round. Short stacks get there in 20 rounds. (The
+  limit was 25 million before the processor code got its tenfold speed.) A flop
+  over the limit is left out with `left: "three"`: the row reads "preflop only"
+  with the reason, it is not counted as waiting, and TRY … AGAIN looks at those
+  once more. `SOLVER_THREE_CPU_M` moves the limit for tests.
 
   | flop, ranges as opened and called at 100 bb | richest menu | flop raises | no raises |
   | --- | --- | --- | --- |
@@ -129,10 +130,9 @@ whole run for one job it cannot read.
   | CO open, BTN and BB call (481, 286, 123 hands) | 3,367 M, 13.7 GB | 1,362 M, 5.5 GB | 504 M, 2.0 GB |
   | a 3-bet pot, 74, 74 and 63 hands, 90 bb behind | 119 M, 0.5 GB | 105 M, 0.4 GB | 60 M, 0.3 GB |
 
-  Five threads (what an M1 Max solves on, half its cores) allow 125 M: the
-  3-bet pots and other narrow ones are checked, and a wide single-raised pot
-  wants a card. Short stacks alone do not make up for wide ranges: 8 bb deep
-  and any two cards in the big blind is still about 190 M on the leanest menu.
+  Four cores allow 800 M, so a wide single-raised pot is checked on nearly any
+  computer, on the leanest menu. Raises on its flop want 18 cores or a card, its
+  richest menu a card.
 - A PLAY OF THE USER'S OWN THAT THE SOLVE HARDLY MAKES is priced as for two
   players: the range takes it half the time and the flop is solved on
   (`MwSolver::play_sometimes`, `multiway/aside.rs`). The card's three-player engine
