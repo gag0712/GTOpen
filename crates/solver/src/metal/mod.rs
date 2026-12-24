@@ -212,6 +212,13 @@ pub fn worthwhile(spot: &Spot) -> bool {
     tree_work(spot) >= WORTHWHILE
 }
 
+/// Why the CPU engine has to solve this spot, if it has to: a game that the
+/// kernels do not know.
+pub fn not_covered(spot: &Spot) -> Option<&'static str> {
+    let prize = spot.prize.as_ref().is_some_and(|z| z.in_play());
+    prize.then_some("the seven-deuce prize runs on the CPU")
+}
+
 /// Hands a round looks at: nodes times both ranges.
 pub fn tree_work(spot: &Spot) -> u64 {
     spot.tree.nodes.len() as u64 * (spot.hands[0].len() + spot.hands[1].len()) as u64
@@ -254,10 +261,8 @@ impl MetalSolver {
             Some("least-exploitable locks are worked out on the CPU")
         } else if solver.rnr_active().is_some() {
             Some("trust in a player model below 100% runs on the CPU")
-        } else if solver.spot.prize.as_ref().is_some_and(|z| z.in_play()) {
-            Some("the seven-deuce prize runs on the CPU")
         } else {
-            None
+            not_covered(&solver.spot)
         }
     }
 
