@@ -136,10 +136,10 @@ fn next_cards(s: &MwSolver, node: &MwNode, dealt: Dealt) -> Vec<String> {
         .collect()
 }
 
-/// Arena entries above which root-street EVs are skipped while browsing
-/// (one CPU pass over a lean flop takes minutes). One pass gives one
+/// Arena entries above which root-street EVs are skipped while browsing (one
+/// pass over this many takes some 4 seconds on an M1 Max). One pass gives one
 /// player's EVs, so all three players get theirs up to a third of this.
-const EV_MAX_ENTRIES: u64 = 400_000_000;
+const EV_MAX_ENTRIES: u64 = 1_200_000_000;
 
 /// Index 0..169 of a combo's hand class: pairs on the diagonal, suited above
 /// (row = higher rank), offsuit below; row 0 = aces.
