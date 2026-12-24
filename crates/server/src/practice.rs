@@ -19,7 +19,7 @@
 //! solves are only read, never changed.
 
 use solver::{
-    cards::{cards_to_string, combo_to_string, parse_cards},
+    cards::{card_mask, cards_to_string, combo_to_string, parse_cards},
     datagen::Rng,
     deal::{Dealt, Stand},
     evaluator::{category_name, evaluate7},
@@ -36,7 +36,7 @@ type Cards = (u8, u8);
 
 /// A new random start for each deal: the clock, stirred by a counter so two
 /// deals of one moment differ.
-fn fresh_rng() -> Rng {
+pub(crate) fn fresh_rng() -> Rng {
     static DEALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -46,27 +46,51 @@ fn fresh_rng() -> Rng {
     Rng::new(nanos ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
 }
 
-fn two_cards(text: &str) -> Result<Cards, String> {
+pub(crate) fn two_cards(text: &str) -> Result<Cards, String> {
     match parse_cards(text)?.as_slice() {
         [a, b] if a != b => Ok((*a, *b)),
         _ => Err(format!("{text} is not two cards")),
     }
 }
 
-/// The open postflop solve and a name for it that no other solve ever has: a
-/// hand, and a decision Browse shows, belong to it.
-pub(crate) fn named_solve(state: &AppState) -> Result<(Arc<Mutex<Solver>>, String), ApiError> {
-    // a page left open knows names from before a restart
+/// A card is in one place only: in one hand, or on the board.
+pub(crate) fn no_card_twice(hands: &[Cards], board: &[u8], dealt: &[u8]) -> Result<(), String> {
+    let mut held = 0;
+    for card in hands.iter().flat_map(|h| [h.0, h.1]) {
+        if held & card_mask(card) != 0 {
+            return Err("two hands share a card".into());
+        }
+        held |= card_mask(card);
+    }
+    let mut out = board.iter().chain(dealt);
+    if out.any(|&card| held & card_mask(card) != 0) {
+        return Err("a hand shares a card with the board".into());
+    }
+    Ok(())
+}
+
+/// A name for the solve that was opened as number `n`, which no other one ever
+/// has: a page left open knows names from before a restart.
+pub(crate) fn name_of(n: u64) -> String {
     static STARTED: std::sync::LazyLock<u128> = std::sync::LazyLock::new(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis())
     });
+    format!("{:x}-{n}", *STARTED)
+}
+
+/// What a hand of a solve that is no longer open is told.
+pub(crate) const MOVED: &str = "Another spot was opened since then.";
+
+/// The open postflop solve and a name for it that no other solve ever has: a
+/// hand, and a decision Browse shows, belong to it.
+pub(crate) fn named_solve(state: &AppState) -> Result<(Arc<Mutex<Solver>>, String), ApiError> {
     let session = lock_unpoisoned(&state.session);
     let open = session
         .as_ref()
         .ok_or_else(|| bad_request("no spot built yet"))?;
-    let name = format!("{:x}-{}", *STARTED, state.opened.load(Ordering::Relaxed));
+    let name = name_of(state.opened.load(Ordering::Relaxed));
     Ok((open.solver.clone(), name))
 }
 
@@ -92,7 +116,7 @@ async fn with_solve<T: Send + 'static>(
 ) -> Result<T, ApiError> {
     let (solver, name) = open_solve(state)?;
     if dealt_from.is_some_and(|d| d != name) {
-        return Err(bad_request("Another spot was opened since then."));
+        return Err(bad_request(MOVED));
     }
     tokio::task::spawn_blocking(move || {
         let mut s = browse_lock(&solver);
@@ -257,22 +281,9 @@ pub(crate) async fn act(
         if req.hero > 1 {
             return Err("no such seat".into());
         }
-        if cards[0].0 == cards[1].0
-            || cards[0].0 == cards[1].1
-            || cards[0].1 == cards[1].0
-            || cards[0].1 == cards[1].1
-        {
-            return Err("the two hands share a card".into());
-        }
-        let walk_in = s.walk_path(&req.path)?;
-        let dealt_in = &walk_in.dealt.cards[..walk_in.dealt.len as usize];
-        let held = [cards[0].0, cards[0].1, cards[1].0, cards[1].1];
-        if held
-            .iter()
-            .any(|c| s.spot.board.contains(c) || dealt_in.contains(c))
-        {
-            return Err("a hand shares a card with the board".into());
-        }
+        let dealt = s.walk_path(&req.path)?.dealt;
+        let dealt = &dealt.cards[..dealt.len as usize];
+        no_card_twice(&cards, &s.spot.board, dealt)?;
         let (actions, shares) = s.action_shares(&req.path, &[])?;
         if req.chosen >= actions.len() {
             return Err("no such action".into());

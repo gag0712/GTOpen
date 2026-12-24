@@ -38,6 +38,7 @@ mod multiway_api;
 mod other_sites;
 mod pipeline;
 mod practice;
+mod practice_three;
 mod preflop_locks;
 use preflop_locks::*;
 mod rangelab;

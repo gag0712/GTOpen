@@ -19,10 +19,11 @@ weights, plays the other seat and the board to the user's next decision) and
 takes at least `PLAYED` (5%); a user's answer under that is `off` in
 `graded` (no price, a small miss, the hand ends) unless it ends the betting
 (`ends`), is in the mix of those cards, or is what the check solved on
-aside. In an open solve of two players a decision the user locked is not dealt:
-its play is the user's own, not an answer to learn. The same goes for a seat
-that plays a player model; the user plays the other one, and a locked decision
-later in the hand is played as locked (`settled`, `plays_a_model`). The solve is
+aside. In an open solve of two or three players a decision the user locked is
+not dealt: its play is the user's own, not an answer to learn. The same goes for
+a seat that plays a player model (two players only); the user plays the other
+one, and a locked decision later in the hand is played as locked (`settled`,
+`plays_a_model`). The solve is
 only read, and a hand carries the name of the solve it
 was dealt from: `/act` and `/why` refuse it once another spot is open, a round
 takes no hand of another solve (`dealSolve`), and SHOW IN BROWSE opens one only
@@ -38,3 +39,41 @@ step on the way under `PLAYED`; and which solve it is (`solve`), so a click
 after another spot was opened elsewhere says so. The page shows the button by
 that alone. Rounds are kept in `saves/practice.json` (the last 200), saved
 after every answer.
+
+## Three players
+
+The open solve can be a three-player one (server level 56, `THREE_LEVEL` in
+`practice.js`): `/api/mw/practice/deal` and `/act` (`practice_three.rs`), dealt
+by `solver/src/multiway/deal.rs`. Same bodies and replies, with three hands in
+`cards`, `stacks` for `stack`, and `won` by player at the end of a hand, since
+there can be side pots. The page asks `/deal` of the kind of solve that is open,
+so a round first looks whether that is still its own kind (`MOVED` in
+`practice.js`), and `/act` by the number of hands in `cards`. The solve's name
+begins with `3-` (`name_of` in `practice.rs` does the rest). The user's seat is
+its own pick (`seat3`), so the two-player pick stays; ANY draws one, and takes
+another where that seat has no decision left to ask about (`deal_any`).
+- Three hands are drawn by the ranges' weights and thrown back whole when two
+  share a card: drawing them one after the other would make some hands too
+  frequent (`draw_cards`).
+- An answer is graded by what `/exploit` says each action is worth to the
+  cards, as with two players, worked out for the player to act alone
+  (`MwSolver::graded_decision`). The first street's prices are kept for the next
+  deal (`PRICES`): on a big flop they take some seconds.
+- Where Browse shows no EVs at all (`ev_skipped: "all"`, the first street of a
+  tree over 1.2 billion entries) the decision is `unpriced`: no price, and the
+  answer is judged by the solve's mix with those cards (5% and more is right).
+  The page says so before the answer, under it and in the round's summary.
+  "Close ones" are then hands the solve mixes, and a hand ends (`blind`) where
+  the solve never brings the user's cards. Later streets have prices.
+- `ends` marks a fold and an action nobody acts behind. A river call is not one
+  of them while a player is still to act: `closes` in `practice_deck.js` goes by
+  `ends`, not by the street.
+- `folds` is how often BOTH others fold (`all_fold` in `played.rs`), nothing when
+  one of them is all-in. ODDS is the one of My Hands. There, too, nobody can
+  bluff a player who is all-in (`stuck` in `moneyAt`).
+- The hand is over when the user folds, whoever is left (`out`).
+- No WHY: it splits a bet against one opponent (see [why.md](why.md)). No DRILL
+  HERE either.
+- Tests: `cargo test --release -p solver --lib multiway::deal_tests`,
+  `cargo test --release -p server --test three_player_practice`,
+  `node tools/test_practice.mjs`.

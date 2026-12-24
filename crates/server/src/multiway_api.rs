@@ -70,7 +70,7 @@ static MW: LazyLock<MwState> = LazyLock::new(MwState::default);
 /// iterations.
 static WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn handler_lock(m: &Mutex<MwSolver>) -> std::sync::MutexGuard<'_, MwSolver> {
+pub(crate) fn handler_lock(m: &Mutex<MwSolver>) -> std::sync::MutexGuard<'_, MwSolver> {
     WAITERS.fetch_add(1, Ordering::SeqCst);
     let g = lock_unpoisoned(m);
     WAITERS.fetch_sub(1, Ordering::SeqCst);
@@ -187,6 +187,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/mw/save", post(save))
         .route("/api/mw/load", post(load))
         .route("/api/mw/saves", get(list_saves))
+        .route("/api/mw/practice/deal", post(crate::practice_three::deal))
+        .route("/api/mw/practice/act", post(crate::practice_three::act))
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -596,6 +598,11 @@ fn default_target() -> f64 {
 /// True while a three-player solve runs.
 pub(crate) fn running() -> bool {
     lock_unpoisoned(&MW.status).state == "running"
+}
+
+/// Solves started on the loaded spot (`MwStatus::solves`).
+pub(crate) fn solves() -> u32 {
+    lock_unpoisoned(&MW.status).solves
 }
 
 /// Apply `f` to `status` only if it still belongs to `sess_gen`.
@@ -1298,7 +1305,8 @@ fn session_solver() -> Result<Arc<Mutex<MwSolver>>, ApiError> {
         .ok_or_else(|| bad_request("no 3-way spot built yet"))
 }
 
-fn session_solver_with_gen() -> Result<(Arc<Mutex<MwSolver>>, u64), ApiError> {
+/// The open solve and its number, which no other one ever has.
+pub(crate) fn session_solver_with_gen() -> Result<(Arc<Mutex<MwSolver>>, u64), ApiError> {
     lock_unpoisoned(&MW.session)
         .as_ref()
         .map(|s| (s.solver.clone(), s.gen))
