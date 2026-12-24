@@ -2500,7 +2500,7 @@ export class Browser {
     return `<span class="why-wait"><span class="why-prog"><i style="width:${(f * 100).toFixed(1)}%"></i></span>` +
       `<span>Working out why ${who} ${verbs.head}… <b class="why-pct">${ask?.total ? `${Math.round(f * 100)}%` : ''}</b></span>` +
       `<button type="button" class="info-dot" data-tip-click data-tip="${this.threeWay
-        ? 'Every card that can come is played out on its own. A big flop can take a minute; turns and rivers take a second or two.'
+        ? 'Every card that can come is played out on its own. A big flop takes some seconds; turns and rivers take less.'
         : 'Each hand the other player can hold is priced on its own. A flop takes a few seconds; turns and rivers take less.'} ` +
       `Once it is done, coming back to this spot is instant.">?</button></span>`;
   }

@@ -7,8 +7,8 @@
 //! long to wait for (`ev_budget`). The decision then has `unpriced: true` and
 //! no `evs`; the page judges the answer by how often the solve makes the play.
 //!
-//! There is no WHY here: with three players it splits a whole range at once,
-//! on a big flop for half a minute (docs/agents/practice.md).
+//! There is no WHY here: with three players it splits a whole range at once
+//! (docs/agents/practice.md).
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -91,8 +91,8 @@ static PRICES: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
 impl Open<'_> {
     /// `MwSolver::decision`, with the prices of a decision on the first
-    /// street kept: they take a walk of the whole tree, up to a quarter of a
-    /// minute on a big one, and are the same for every hand dealt there.
+    /// street kept: they take a walk of the whole tree, some seconds on a big
+    /// one, and are the same for every hand dealt there.
     fn decision(&self, path: &[PathStep]) -> Result<MwDecision, String> {
         if path.iter().any(|x| matches!(x, PathStep::Card { .. })) {
             return self.s.decision(path, None);
