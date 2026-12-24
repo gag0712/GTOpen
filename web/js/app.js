@@ -241,6 +241,16 @@ for (const p of [0, 1]) {
 }
 
 const REPORT_RUN_TIP = $('rep-run').dataset.tip || '';
+/** The server level that came with flop reports for three players; an older
+ *  one refuses them. */
+const THREE_REPORT_LEVEL = 52;
+let serverThreeReports = false;
+serverLevel.then(lv => { serverThreeReports = lv >= THREE_REPORT_LEVEL; gateReports(); });
+function gateReports() {
+  const old = setupPlayers === 3 && !serverThreeReports;
+  $('rep-run').disabled = old;
+  $('rep-run').dataset.tip = old ? 'Restart GTOpen to run a report with three players.' : REPORT_RUN_TIP;
+}
 /** Switch the form between two and three players. Each count keeps its own
  *  ranges, stacks and sizes, so switching back loses nothing. */
 function setSetupPlayers(n) {
@@ -255,11 +265,7 @@ function setSetupPlayers(n) {
   postflopIcm.setSeats(setupPlayers);
   syncSeatNames();
   if ((editor.player >= THREE_SLOT) !== three) selectRangeTab(three ? THREE_SLOT : 0);
-  // Reports solve many flops with the two-player solver
-  $('rep-run').disabled = three;
-  $('rep-run').dataset.tip = three
-    ? 'Reports are for two players only for now. Set Players to 2 on the Setup/Solve Postflop page to run one.'
-    : REPORT_RUN_TIP;
+  gateReports();
   try { localStorage.setItem('gtopen-setup-players', String(setupPlayers)); } catch { /* storage off */ }
 }
 $('seg-players').addEventListener('click', e => {
@@ -1831,11 +1837,8 @@ initPreflopLab({
 // `ranges: false` leaves the range editor alone (the same spot again with
 // other sizes).
 async function applySpot(spot, board, { ranges = true } = {}) {
-  if (isThreeWay(spot)) { // a hand of My Hands three players took to the flop
-    setSetupPlayers(3);
-    await fillThreeWayForm({ ...spot, board, icm: spot.icm || null }, { ranges });
-    return;
-  }
+  // a report's flop, or a hand of My Hands three players took to the flop
+  if (isThreeWay(spot)) return applySpotToSetup({ ...spot, board }, { ranges });
   setSetupPlayers(2);
   setPositionFields(spot.positions);
   $('cfg-pot').value = spot.starting_pot;
@@ -1925,7 +1928,7 @@ const reports = initReports({
   },
   toast,
   onError: reportError,
-  currentSpot: opts => (setupPlayers === 3 ? null : currentSpotRequest(opts)),
+  currentSpot: currentSpotRequest,
   villains: () => {
     const pf = browser.preflop;
     if (!pf || !pf.villains) return null;

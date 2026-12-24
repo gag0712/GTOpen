@@ -28,7 +28,7 @@ percent), add_allin, seats[3]?, icm?}`;
 `/api/mw/solve` (adds `engine`: `auto|gpu|cpu`, `algorithm`), `stop`, `status`
 (echoes `spot_request`), `node {path}`, `runouts {path}` and `exploit {path, exploiter}` in the
 heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
-`save|load {name}`, `saves`, `practice/deal|act` ([practice.md](practice.md#three-players)) and the locks below. No flop reports. ONE postflop spot is
+`save|load {name}`, `saves`, `practice/deal|act` ([practice.md](practice.md#three-players)) and the locks below. Flop reports: [reports.md](reports.md#flop-reports-of-three-players). ONE postflop spot is
 loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot` and `/api/mw/load`
 each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot

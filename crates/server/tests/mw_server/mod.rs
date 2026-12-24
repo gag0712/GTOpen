@@ -53,7 +53,12 @@ impl Server {
         panic!("the server did not start");
     }
 
+    /// `path` is one of the three-player calls, or a whole path ("/api/...").
     fn call(&self, method: &str, path: &str, body: &Value) -> (u16, String) {
+        let path = match path.strip_prefix('/') {
+            Some(whole) => whole.to_string(),
+            None => format!("api/mw/{path}"),
+        };
         // No body where there is nothing to say, and all of it in one piece:
         // a call that reads no body may close before a late one arrives, and
         // the connection is then reset with the reply still on its way.
@@ -62,7 +67,7 @@ impl Server {
             body => body.to_string(),
         };
         let request = format!(
-            "{method} /api/mw/{path} HTTP/1.0\r\nHost: localhost\r\n\
+            "{method} /{path} HTTP/1.0\r\nHost: localhost\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
@@ -94,6 +99,7 @@ impl Server {
     }
 
     /// Solve and wait for the end.
+    #[allow(dead_code)] // not every test program solves
     pub fn solve(&self, engine: &str) -> Value {
         let req = json!({"max_iterations": 300, "target_exploit_pct": 0.5, "engine": engine});
         self.post("solve", req);

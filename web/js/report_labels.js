@@ -26,10 +26,15 @@ export function reportCardFacts(summary = {}) {
     .map((s, i) => `${STREET[i] || i + 1} ${s}`).join(' · ');
   const oop = menu('oop'), ip = menu('ip');
   const sizes = !oop && !ip ? '' : oop === ip ? `sizes ${oop}` : `sizes OOP ${oop} · IP ${ip}`;
+  // three players: a stack each, one menu for all or one each
+  const stacks = [...new Set((summary.stacks || []).map(fmtNum))];
+  const menus = (summary.seat_sizes || []).map(rows => rows.map((s, i) => `${STREET[i] || i + 1} ${s}`).join(' · '));
   const detail = [
     summary.pot != null ? `pot ${fmtNum(summary.pot)}` : '',
     summary.stack != null ? `stack ${fmtNum(summary.stack)}` : '',
+    stacks.length ? `stack${stacks.length > 1 ? 's' : ''} ${stacks.join('/')}` : '',
     sizes,
+    menus.length ? `sizes ${menus.join(' | ')}` : '',
     summary.sweep_sizes?.length ? `swept ${summary.sweep_sizes.map(fmtNum).join('/')}` : '',
     summary.target != null ? `target ${fmtNum(summary.target)}%` : '',
   ].filter(Boolean).join(' · ');
