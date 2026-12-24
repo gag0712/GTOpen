@@ -23,6 +23,7 @@ import { inShort } from './report_short.js';
 import { spotLine, estimateLine, queueLine, timeLeft, canQueue } from './report_form.js';
 import { poolTurns, turnsShort } from './report_turns.js';
 import { poolWhy } from './report_why.js';
+import { flopsCsv, classesCsv, hasClasses, csvName } from './report_csv.js';
 import { GAINS, WHY_COLORS, gainsKey, partLabel, betType, typeLabel } from './why.js';
 import { initBestSizeView } from './best_size.js';
 import { cardHtml, cardsHtml } from './cards.js';
@@ -1036,6 +1037,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     renderRibbon();
     renderShort();
     const empty = !rep.flops.length;
+    paintCsv(empty ? [] : visibleRows());
     let waiting = document.getElementById('rep-waiting');
     if (empty && !waiting) {
       waiting = document.createElement('p');
@@ -1120,6 +1122,43 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       drawStrip(shown);
     }
   }
+
+  // ----- as CSV: the flops on show at this decision, as a file -----
+
+  const csvEl = document.getElementById('rep-csv');
+  /** The table the button gives: the hand classes in their own view, else a line per flop. */
+  const csvClasses = rows => S.display === 'hands' && S.mode === 'lines' && hasClasses(rows);
+  function paintCsv(rows) {
+    if (!csvEl) return;
+    csvEl.classList.toggle('hidden', !rows.length);
+    const classes = csvClasses(rows);
+    csvEl.textContent = classes ? 'HAND CLASSES AS CSV' : 'FLOPS AS CSV';
+    csvEl.dataset.tip = (classes
+      ? 'Downloads a table for a spreadsheet: every kind of hand on each flop shown, with its share of the range, EV, equity and actions, at the point you are reading.'
+      : 'Downloads a table for a spreadsheet: a line for each flop shown, with both players’ equity, EV and EQR and how often each action is taken, at the point you are reading. In Hand classes this button gives the hand classes.') +
+      (S.tex === 'all' ? '' : ' Only the flops of the filter are in it.');
+  }
+  csvEl?.addEventListener('click', () => {
+    const shown = visibleRows();
+    if (!S.report || !shown.length) return;
+    const classes = csvClasses(shown);
+    const names = [posName(0), posName(1)];
+    // an old report keeps no weights per player and no pot
+    const rows = S.mode === 'lines' ? shown
+      : shown.map(r => ({ board: r.board, weight: r.weight, exploit_pct: r.exploit_pct, players: r.players, strat: stratOf(r) }));
+    const text = classes ? classesCsv(rows, names) : flopsCsv(rows, names);
+    const steps = S.line ? S.line.split(',') : [];
+    const line = S.mode !== 'lines' ? (S.node === 'root' ? '' : 'Check')
+      : steps.map((step, d) => (step === 'c' ? 'any card' : S.lineData.history[d].actions[+step.slice(1)])).join(', ');
+    const filter = S.tex === 'all' ? '' : `${TEX.find(([k]) => k === S.tex)[1].toLowerCase()} `;
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = csvName(titleOf(S.report.name), line, `${filter}${classes ? 'hand classes' : 'flops'}`);
+    link.click();
+    // the browser reads the file after the click has returned
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  });
 
   // ----- In short: the report's main points at this decision, in words -----
 

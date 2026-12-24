@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.76.0 - 2026-12-25
+
+- Reports: take a report into a spreadsheet. FLOPS AS CSV, beside the report's name, downloads a line for each flop with both players' equity, EV and EQR and how often each action is taken. The first line is all the flops together.
+- In the Hand classes view the button gives the hand classes instead: every kind of hand on each flop, with its share of the range, EV, equity and actions.
+- You get the point of the hand you are reading and only the flops your filter shows. It works on reports you already have.
+
 ## 1.75.0 - 2026-12-25
 
 - GTOpen can now be installed like any other program, without Rust, Git or a build: an app for Macs with Apple silicon and a setup file for Windows. The README says how to install them and what to click when your computer warns about a new program. The files come out with GTOpen's releases on GitHub, from the first release that has them.
