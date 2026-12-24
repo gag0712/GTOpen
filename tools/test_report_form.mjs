@@ -1,6 +1,6 @@
 // node tools/test_report_form.mjs
 import assert from 'node:assert/strict';
-import { spotLine, durationWords, estimateLine, queueLine, timeLeft, canQueue } from '../web/js/report_form.js';
+import { spotLine, durationWords, estimateLine, queueLine, timeLeft, canQueue, cardWarning } from '../web/js/report_form.js';
 
 // the spot line names the seats when the spot knows them
 assert.equal(spotLine({ positions: ['BB', 'BTN'], starting_pot: 20.5, effective_stack: 89.75, rake_pct: 5 }),
@@ -45,5 +45,15 @@ assert.equal(timeLeft({ done: 30, total: 30, seconds: 600 }), '');
 // an older server's status has no queue
 assert.equal(canQueue({ running: false }), false);
 assert.equal(canQueue({ running: false, queue: [] }), true);
+
+// flops the graphics card cannot hold
+const big = { over: 31, flops: 95, need_gb: 25.3, card_gb: 22.9, free: true };
+assert.equal(cardWarning({ short: big }), '31 of 95 flops are too big for your graphics card and will be solved on the processor, which takes many times longer. ' +
+  "Those need about 25.3 GB of the card's memory; 22.9 GB is free. Fewer bet sizes make a flop smaller.");
+assert.match(cardWarning({ short: { ...big, over: 95 } }), /^All 95 flops are too big .* They need about 25\.3 GB/);
+assert.match(cardWarning({ short: { ...big, over: 1, flops: 1 } }), /^This flop is too big .* It needs about/);
+assert.match(cardWarning({ short: { ...big, over: 1 } }), /^1 of 95 flops is too big .* It needs about/);
+assert.match(cardWarning({ short: { ...big, card_gb: 24, free: false } }), /; it has 24 GB\./, 'while a solve is on the card, what is free says nothing');
+for (const fits of [{ short: null }, {}, null, undefined, { short: { ...big, over: 0 } }]) assert.equal(cardWarning(fits), '');
 
 console.log('report_form ok');

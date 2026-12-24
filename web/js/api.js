@@ -198,6 +198,7 @@ export const api = {
   reportsQueue: body => req('POST', '/api/reports/queue', body),
   reportsQueueRemove: id => req('POST', '/api/reports/queue/remove', { id }),
   reportsEstimate: body => req('POST', '/api/reports/estimate', body),
+  reportsCard: body => req('POST', '/api/reports/card', body),
   reportsStatus: () => req('GET', '/api/reports/status'),
   reportsStop: () => req('POST', '/api/reports/stop'),
   reportsList: () => req('GET', '/api/reports'),

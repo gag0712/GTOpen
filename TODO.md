@@ -408,12 +408,6 @@ solver: log GPU fallback") and the memory file (SOLVER_THREADS).
   whole-branch skip (2026-07-05) rarely fires on 1326-hand vectors (some
   hand always keeps mass on an action); needs per-hand masking or sampled
   traversal to pay off. Measure before building.
-- **Report solver: log (and pre-check) GPU fallback**: `report_solve`'s
-  `if let Ok(gpu) = GpuSolver::new(..)` silently drops to CPU on init
-  failure (e.g. staging+arenas > VRAM — the NL10 trees need 24-25 GB and
-  wedged a 24 GB 4090 for 105 min/flop on 4 vCPUs). Log the fallback
-  with the reason, and estimate staging vs free VRAM up front so a
-  report run can fail fast or warn instead of silently crawling.
 - **Size-sensitive fold-vs-bet**: postflop profiles use ONE fold-vs-bet
   number per street regardless of the size faced, but real players fold
   more to pot-sized bets than to 33% stabs. Add per-size anchors (e.g.
