@@ -105,6 +105,8 @@ less than the player's own stack.
   numbers can stay further off, so they come last. Timings:
   `crates/solver/tests/small_numbers_bench.rs`.
   See [current performance and validation](../research/autoresearch/gpu-pass.md).
+- **Metal GPU solver** (`--features metal`, Apple silicon, experimental):
+  two-player postflop on the same plan as CUDA. See [metal.md](metal.md).
 - **Terminal evaluation**: O(n) sorted showdown sweep with exact card-removal
   (blocker) accounting via per-card prefix sums; precomputed 7-card strengths
   for every river runout.
