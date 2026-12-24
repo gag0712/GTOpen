@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.77.0 - 2026-12-25
+
+- Practice one decision from Browse. DRILL HERE, under the actions, opens PRACTICE at the decision you are looking at: you play the player to act, get one hand after another there, and play each on to its end against the solve. Your answers are graded as in any other round.
+- The cards you get are the ones the solve brings to that decision, as often as it brings them. If "Your hands" in Practice is on CLOSE ONES, that counts here too.
+- The button shows for solved spots with two players, and not after an action the solve hardly ever takes: nobody has learned how to play on from there.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.76.0 - 2026-12-25
 
 - Reports: take a report into a spreadsheet. FLOPS AS CSV, beside the report's name, downloads a line for each flop with both players' equity, EV and EQR and how often each action is taken. The first line is all the flops together.
