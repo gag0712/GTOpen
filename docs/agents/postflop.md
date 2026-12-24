@@ -22,8 +22,9 @@ last `history` point belong to the iteration it stopped at.
 
 Three-player postflop (`crates/server/src/multiway_api.rs`, solver in
 `crates/solver/src/multiway/`): `/api/mw/spot` takes `{board, ranges[3],
-starting_pot, stacks[3], sizes[3 streets]{bet, raise}, rake_pct, rake_cap,
-max_raises, allin_threshold (a percent), add_allin, seats[3]?, icm?}`;
+starting_pot, stacks[3], sizes[3 streets]{bet, raise} or seat_sizes[3 seats][3
+streets]{bet, raise}, rake_pct, rake_cap, max_raises, allin_threshold (a
+percent), add_allin, seats[3]?, icm?}`;
 `/api/mw/solve` (adds `engine`: `auto|gpu|cpu`, `algorithm`), `stop`, `status`
 (echoes `spot_request`), `node {path}` and `exploit {path, exploiter}` in the
 heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
@@ -35,6 +36,26 @@ without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 `others` = actor only, `all` = none). The page (`web/js/api.js`) routes the
 same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
 the kind to build (`node tools/test_three_players.mjs`).
+
+Bet sizes with three players: one menu for all (`sizes`), or one per seat in
+the order they act (`seat_sizes`); a request with both or neither is refused.
+- The tree always kept a menu per player (`MwTreeConfig.sizing`), so nothing
+  that reads the tree (the card's planner, the first pass, locks, warm starts)
+  knows the difference. `shared_sizing()` says whether the three are the same.
+  Max raises, the all-in threshold and "add all-in" stay one for all.
+- `status` echoes the form that was sent. A loaded save comes back as `sizes`
+  when the menus are equal, else as `seat_sizes`. The page does the same: equal
+  menus go out as `sizes`, which every server takes (`web/js/seat_sizes.js`).
+- A save with different menus starts with `GTOMW4`, whatever else it holds: an
+  older GTOpen would show and rebuild the spot with the first seat's menu for
+  all three, so it must refuse it. Equal menus are saved as they always were.
+- On Setup, SIZES FOR switches between ALL THREE (the default) and EACH SEAT.
+  The seats' rows start as a copy of the shared ones and keep what is typed.
+  Under server level 42 EACH SEAT is off, with a note to restart.
+- Tests: `cargo test --release -p solver --lib multiway::seat_size_tests`,
+  `cargo test --release -p server size_tests`,
+  `cargo test --release -p server --test three_player_sizes`,
+  `node tools/test_seat_sizes.mjs`; on a card `gpu_matches_cpu_menu_per_seat`.
 
 Locks with three players (`multiway/locks.rs`): `/api/mw/lock`, `unlock`,
 `locks` and `locks/list|clear|history|undo|redo` take the bodies and give the

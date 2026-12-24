@@ -173,7 +173,13 @@
       </section>
 
       <section class="panel" id="panel-sizes">
-        <h2><span class="setup-step">04</span> Bet sizing <span class="dim">(% pot · “a” = all-in · “2.5x” = raise multiple)</span> <button type="button" class="info-dot" aria-label="Bet size syntax" data-tip="Per street. '33 75' = a third-pot and three-quarter-pot bet. With two players each player has its own rows; with three, one Bet row and one Raise row are used by all three.">?</button></h2>
+        <h2><span class="setup-step">04</span> Bet sizing <span class="dim">(% pot · “a” = all-in · “2.5x” = raise multiple)</span> <button type="button" class="info-dot" aria-label="Bet size syntax" data-tip="Per street. '33 75' = a third-pot and three-quarter-pot bet. With two players each player has its own rows; with three, all three use one Bet row and one Raise row, or each seat has its own.">?</button></h2>
+        <div class="sizes-for only-3">
+          <span class="seg-cap" data-tip="All three: one Bet row and one Raise row for everyone. Each seat: every player has a Bet row and a Raise row of their own. They start as a copy of the shared ones.">SIZES FOR</span>
+          <span class="seg" id="seg-sizes" role="group" aria-label="Who the bet sizes are for">
+            <button type="button" data-v="all" class="active" aria-pressed="true" data-tip="All three players bet and raise the same sizes.">ALL THREE</button><button type="button" data-v="apart" aria-pressed="false" data-tip="Each player bets and raises sizes of their own. Fewer sizes for a player also make the solve smaller.">EACH SEAT</button>
+          </span>
+        </div>
         <table class="sizes-table">
           <thead><tr><th></th><th>flop</th><th>turn</th><th>river</th></tr></thead>
           <tbody id="sizes-body"></tbody>
