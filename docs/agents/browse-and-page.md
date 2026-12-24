@@ -58,6 +58,35 @@ refresh of the page keeps the tab it was on (kept in `sessionStorage`, read
 with the navigation type `reload`), and a `/#line=...` link opens Browse.
 Do not send a fresh open to another tab because a solve is finished.
 
+## Browse while a solve runs
+
+Browse opens by itself once per solve, when the solve is within 1.5% of the
+pot (`OPEN_AT`; at the solve's own target when that is coarser), and the solve
+goes on underneath. The rules are in `web/js/live_solve.js`
+(`node tools/test_live_solve.mjs`), `app.js` and `browse.js` only act on them.
+
+- Only from the Setup/Solve Postflop tab and only for a solve started there on
+  this page (`browseOpener`). On another tab when it gets close, or in Browse
+  already: never for that solve. Typing, a changed setup, or a click, key or
+  scroll in the last five seconds: it waits, and gives up when the solve ends.
+- `shown_pct` in both statuses is the accuracy of the strategies Browse READS:
+  on the card that is the last check before the last copy (`CopyPace`), so it
+  can lag `exploit_pct`. It is null until a new solve has something to show.
+  `exploit_pct` keeps the last solve's figure until the first check, so do not
+  go by it. No copy is made for the opening: a solve never pays for it.
+- `Browser.reread()` reads the node on screen again after each new accuracy
+  check, at most a twentieth of the time, and once when the solve ends.
+  `refresh({ still: true })` keeps whose hands, the picked hand, filters, sort,
+  typed lock numbers and scroll, and waits while a box is typed in, a button is
+  held or the keyboard is on a control. A plain `refresh()` is for a new node.
+- A CPU solve holds the solver for a whole round and takes it again at once,
+  so handlers of the two-player session lock through `browse_lock` and the
+  solve gives way between rounds (`yield_to_browse`; three players and the
+  Preflop Lab have the same). A new handler must use it too: with a plain lock
+  a flop node was still not answered after five minutes.
+- Looking changes nothing in the solve, to the last bit:
+  `browse_live_tests.rs` and `live_tests` in `multiway_api.rs`.
+
 ## The "find best size" box
 
 Browse's "find best size" box (`initBrowseBestSize` in `web/js/best_size.js`)
