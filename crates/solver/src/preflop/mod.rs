@@ -843,7 +843,7 @@ impl RealizationFit {
         if let Ok(p) = std::env::var("REALIZATION_FIT") {
             return Self::load(&p);
         }
-        Self::load("cache/realization_fit.json")
+        Self::load(&crate::assets::shipped("cache/realization_fit.json").to_string_lossy())
             .or_else(|_| Self::load("../../cache/realization_fit.json"))
     }
 
@@ -5231,10 +5231,13 @@ pub fn archetypes_all() -> Vec<Archetype> {
         })
         .collect();
     let file = std::env::var("ARCHETYPES_JSON").ok().or_else(|| {
-        ["cache/archetypes.json", "../../cache/archetypes.json"]
-            .iter()
-            .find(|p| std::path::Path::new(p).exists())
-            .map(|p| p.to_string())
+        [
+            crate::assets::shipped("cache/archetypes.json"),
+            "../../cache/archetypes.json".into(),
+        ]
+        .iter()
+        .find(|p| p.exists())
+        .map(|p| p.to_string_lossy().into_owned())
     });
     if let Some(path) = file {
         if let Ok(text) = std::fs::read_to_string(&path) {
