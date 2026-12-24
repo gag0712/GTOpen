@@ -178,7 +178,7 @@ what the bet moved in three spots), and no rule can share that out.
   `GET /api/mw/why/progress` is `{running, done, total}`.
 - Refused, in words: a bet or a check the range takes under 5% of the time, or a
   step like that on the way there; locks that changed after the solve; a running
-  solve; the first street of a tree over 400 million entries, where Browse has
+  solve; the first street of a tree over 1.2 billion entries, where Browse has
   no EVs either (`ev_budget`). There is no private copy of a three-player solve,
   so a rare size picked on its tile is refused too (`unsolvedNote`). Keep a
   refusal under 180 characters: the page cuts longer ones off (`MAX_DETAIL` in
@@ -189,10 +189,9 @@ what the bet moved in three spots), and no rule can share that out.
   is ahead of who stays or a better hand folds, and what the others have. The
   bars go by every hand's own gains, the amounts are averages over the combos.
   No kind of bet is named.
-- Speed, on 3 threads of a busy M1 Max: 33, 9 and 3 s for the first, second and
-  third decision of a flop of 241 million entries, under a second for a turn of
-  10 million. The best reply is picked in one walk; the groups then only walk
-  the lines it picked (`BestReply`), which halved the time.
+- Speed, on ten threads of an M1 Max: 1.3 to 2.5 s for the first decisions of a
+  flop of 234 million entries, a turn at once. The best reply is picked in one
+  walk; the groups then only walk the lines it picked (`BestReply`).
 - Tests: `cargo test --release -p solver --lib multiway::reasons_tests`,
   `cargo test --release -p server --test three_player_why`,
   `node tools/test_why_three.mjs`.

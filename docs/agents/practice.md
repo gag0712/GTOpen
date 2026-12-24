@@ -47,9 +47,9 @@ hand goes on in the kind of solve it came from. The user's seat is its own pick
 - An answer is graded by what `/exploit` says each action is worth to the
   cards, as with two players, worked out for the player to act alone
   (`MwSolver::decision`). The first street's prices are kept for the next deal
-  (`PRICES`): on a big flop they take up to a quarter of a minute.
+  (`PRICES`): on a big flop they take some seconds.
 - Where Browse shows no EVs at all (`ev_skipped: "all"`, the first street of a
-  tree over 400 million entries) the decision is `unpriced`: no price, and the
+  tree over 1.2 billion entries) the decision is `unpriced`: no price, and the
   answer is judged by the solve's mix with those cards (5% and more is right).
   The page says so before the answer, under it and in the round's summary.
   "Close ones" are then hands the solve mixes, and a hand ends (`blind`) where
@@ -70,7 +70,7 @@ hand goes on in the kind of solve it came from. The user's seat is its own pick
   gets no cards the solve hardly ever brings there (`HELD`). The title names
   the last bet and what the player behind it did (`drillTitle`).
 - No WHY yet. Browse's three-player split ([why.md](why.md#three-players)) is of
-  a whole range at once, which takes half a minute on a big flop, it needs a
+  a whole range at once, which takes some seconds on a big flop, it needs a
   label for every hand of all three ranges, and it has nothing to say about a
   fold.
 - Tests: `cargo test --release -p solver --lib multiway::deal_tests`,

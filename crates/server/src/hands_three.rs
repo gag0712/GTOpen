@@ -31,14 +31,15 @@ use super::*;
 use crate::multiway_api::{self, MwSpotRequest, SizeRow};
 
 /// How much one round on the processor may walk, in strategy entries for each
-/// thread the solver runs. A round takes 0.21 to 0.23 processor microseconds
-/// an entry and an accuracy check as long as 5 to 8 rounds (one thread of an
-/// M1 Max, 2026-12-25). At some 140 rounds that is 20 to 30 minutes for a
-/// flop at the limit with the computer to itself. A 3-bet pot is inside it; a
-/// single-raised pot 100 bb deep with wide ranges is over it on every menu and
-/// needs a graphics card. `SOLVER_THREE_CPU_M`: another limit, millions of
-/// entries in all, for tests.
-const CPU_ENTRIES_PER_THREAD: f64 = 25e6;
+/// thread the solver runs. A single-raised pot 100 bb deep with wide ranges is
+/// 617 million on the leanest menu and took 90 rounds, 2 min 46 s, to 0.3% on
+/// the ten threads of an M1 Max (2026-12-25). A flop at the limit takes about
+/// ten minutes there and some twenty on slower cores. `SOLVER_THREE_CPU_M`:
+/// another limit, millions of entries in all, for tests.
+const CPU_ENTRIES_PER_THREAD: f64 = 200e6;
+/// How far into that limit a menu richer than the leanest may go: a check has
+/// many flops, and more sizes are not worth twice the wait for each.
+const RICHER_SHARE: f64 = 0.5;
 /// Largest tree tried, in nodes (0.75 GB of tree).
 const MAX_NODES: usize = 16_000_000;
 /// Rounds before the first accuracy check of a solve-on: the line behind the
@@ -92,7 +93,8 @@ fn arena_mb(spot: &MwSpot) -> f64 {
 
 /// The richest menu this computer has room for: on the card (`card_mb`, its
 /// budget) when there is one, else, unless `gpu_only`, on the processor
-/// within `cpu_entries` a round. `cap_mb` bounds the memory either way.
+/// within `cpu_entries` a round, the richer ones within `RICHER_SHARE` of it.
+/// `cap_mb` bounds the memory either way.
 fn choose(
     spot: &MwSpotRequest,
     leaner: &[Vec<SizeRow>],
@@ -121,7 +123,8 @@ fn choose(
                         need_mb: whole,
                     });
                 }
-                if fits && !gpu_only && card_mb.is_none() && spot.walked_entries() <= cpu_entries {
+                let quick = spot.walked_entries() <= cpu_entries * RICHER_SHARE;
+                if fits && !gpu_only && card_mb.is_none() && quick {
                     let need_mb = spot.arena_bytes(Storage::F32) as f64 / 1e6;
                     return Ok(Sized {
                         spot,
@@ -136,7 +139,8 @@ fn choose(
             Err(e) => return Err(JobErr::Failed(e)),
         }
     }
-    // nothing fits the card: the leanest menu may still do for the processor
+    // nothing fits the card, or is quick enough: the leanest menu may still do
+    // for the processor
     let Some((entries, fits, least, menu, spot)) = built.pop() else {
         return Err(JobErr::Left(
             "This three-player flop is too big to solve, even with the fewest bet sizes.".into(),
@@ -165,7 +169,7 @@ fn choose(
             cap = gb(cap_mb)
         ),
         None => format!(
-            "This three-player flop is about {:.0} times what this computer's processor solves in half an hour, even with the fewest bet sizes. It needs a graphics card.",
+            "This three-player flop is about {:.0} times what this computer's processor solves in a quarter of an hour, even with the fewest bet sizes. It needs a graphics card.",
             (entries / cpu_entries).max(1.1).ceil()
         ),
     }))
