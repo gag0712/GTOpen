@@ -64,7 +64,9 @@ For a manual CPU build, run `cargo build --release -p server`, then `./target/re
 
 ### macOS (Apple silicon)
 
-GTOpen is reported to work on Apple silicon Macs, but it has not been thoroughly tested there. Follow the Linux steps: `./start.sh` builds for the CPU, since GPU solving needs an NVIDIA card.
+GTOpen is reported to work on Apple silicon Macs, but it has not been thoroughly tested there. Follow the Linux steps: `./start.sh` builds for the CPU.
+
+Solving two-player flops and turns on the Mac's own GPU is experimental and not part of that build. To try it, run `cargo build --release -p server --features metal`, then `./target/release/gto-server` (`./start.sh` would build for the CPU again). [What it covers](docs/metal.md).
 
 ### Memory
 

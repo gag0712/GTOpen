@@ -48,7 +48,9 @@ const MAX_PENDING: usize = 16;
 /// Memory left to the rest of the machine, in bytes.
 const MARGIN: u64 = 2_000_000_000;
 
-/// The least `tree_work` that goes to the GPU. TODO measure
+/// The least `tree_work` that goes to the GPU. Provisional: rivers (work up to
+/// 210,000) lose and the bench turn (3 million) wins, but the point between
+/// was only seen on a busy Mac. `tools/metal_bench.sh` measures it.
 const WORTHWHILE: u64 = 1_000_000;
 
 /// Field for field `Tables` in kernels.metal: GPU addresses, then sizes.
