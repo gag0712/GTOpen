@@ -26,9 +26,9 @@ starting_pot, stacks[3], sizes[3 streets]{bet, raise} or seat_sizes[3 seats][3
 streets]{bet, raise}, rake_pct, rake_cap, max_raises, allin_threshold (a
 percent), add_allin, seats[3]?, icm?}`;
 `/api/mw/solve` (adds `engine`: `auto|gpu|cpu`, `algorithm`), `stop`, `status`
-(echoes `spot_request`), `node {path}` and `exploit {path, exploiter}` in the
+(echoes `spot_request`), `node {path}`, `runouts {path}` and `exploit {path, exploiter}` in the
 heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
-`save|load {name}`, `saves`, `practice/deal|act` ([practice.md](practice.md#three-players)) and the locks below. No runouts or reports. ONE postflop spot is
+`save|load {name}`, `saves`, `practice/deal|act` ([practice.md](practice.md#three-players)) and the locks below. No flop reports. ONE postflop spot is
 loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot` and `/api/mw/load`
 each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot
@@ -36,6 +36,25 @@ without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 `others` = actor only, `all` = none). The page (`web/js/api.js`) routes the
 same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
 the kind to build (`node tools/test_three_players.mjs`).
+
+Runouts with three players: `/api/mw/runouts {path}` is `/api/runouts` with
+three players' numbers: a row per card (`freqs`, `eq[3]`, `ev[3]`, null for a
+player who folded), made from the node after that card, so it is what Browse
+shows there (reach x valid throughout; the two-player `freqs` weigh by reach
+alone). The page reads nodes instead, for the hands
+([reports.md](reports.md#turn-and-river-reports)).
+- The solver is let go after each card, so a running solve waits for one card.
+  A read in turn waits for one of its rounds, which on the processor can take a
+  minute on a big flop; the page says so.
+- Below the first street no EV is skipped. A 5.5 GB flop (1.3 billion entries)
+  took about 0.6 s a turn card on a busy M1 Max (a few threads).
+- `node` with `strategy_only: true` leaves out equities and EVs (3 ms there):
+  use it wherever only the strategy is read. `next` says what each action leads
+  to (`action`, `chance`, `terminal_fold`, `terminal_showdown`).
+- Suit twins: every card's branch is filled by `ensure_symmetric`, locks
+  included, so a card that mirrors a locked one reads as locked.
+- Tests: `cargo test --release -p solver --lib multiway::runout_tests`,
+  `cargo test --release -p server --test three_player_runouts`.
 
 Bet sizes with three players: one menu for all (`sizes`), or one per seat in
 the order they act (`seat_sizes`); a request with both or neither is refused.

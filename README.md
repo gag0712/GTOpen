@@ -150,7 +150,7 @@ Walk any line of the solved tree, including lines the solution does not take, an
 
 ![Browse Postflop, WHY view: what each of the button's hands gains by betting after the big blind checks, the story by hand class, and the popup of 54s with its gains, costs and a line per combo](docs/screenshots/why.png)
 
-**Three-player spots (beta)** use the same page: strategy, EV, equity and the equity graph for all three ranges, the per-combo tiles, filters and blockers, and **Exploit** as one seat's best response to the other two. Node locking works too, except for the least exploitable choice and player models, and a spot with locks is solved on the CPU, not on the GPU. Best size, other bet sizes, Why, the turn and river reports and Reports are heads-up only for now.
+**Three-player spots (beta)** use the same page: strategy, EV, equity and the equity graph for all three ranges, the per-combo tiles, filters and blockers, and **Exploit** as one seat's best response to the other two. Node locking works too, except for the least exploitable choice and player models, and a spot with locks is solved on the CPU, not on the GPU. The turn and river reports work with three as well. Best size, other bet sizes, Why and flop reports are heads-up only for now.
 
 ![Browse Postflop: a solved three-player turn spot, the button to act after two checks](docs/screenshots/three-way-browse.png)
 
@@ -174,7 +174,7 @@ Solve the setup across a 47, 95, 184 or 1,755 flop subset and read strategy, EV,
 
 ![Postflop Reports, Why view: what the bets gain and cost by hand class over the 47 flops](docs/screenshots/reports-why.png)
 
-**Turn and river reports.** Where Browse asks for the next card, **TURN REPORT** or **RIVER REPORT** opens that decision on every card that can come. It is read from the solve you have open in a few seconds, and nothing is solved again.
+**Turn and river reports.** Where Browse asks for the next card, **TURN REPORT** or **RIVER REPORT** opens that decision on every card that can come. It is read from the solve you have open in a few seconds, and nothing is solved again. It works for two and three players.
 
 - **Chart.** One bar per card, grouped by kind of card (overcard, high card, blank, straight card, flush card, pairs the board), by rank or by suit, as strategy, EV, equity or EQR.
 - **Grids.** One hand grid per kind of card side by side, colored by strategy, by the change from the average card, by kind of bet (the WHY colors) or by EV, with a hand-class filter panel like Browse's.

@@ -21,7 +21,7 @@ import { initPixelGrids } from './pixel_grid.js';
 import { initVersion } from './version.js';
 import { initQuit, GOODBYE } from './quit.js';
 import { initShare, SHARE_LEVEL } from './share.js';
-import { cleanPositions, tabLabel, withPositions } from './positions.js';
+import { cleanPositions, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
 import { SEAT_SIZES_LEVEL, menusDiffer, seatMenus, sizeFields, threeWaySummary } from './seat_sizes.js';
 import { startTab, DEFAULT_TAB, TAB_STORE } from './start_tab.js';
 import { openBrowse, HANDS_OFF } from './live_solve.js';
@@ -161,7 +161,6 @@ let setupPlayers = 2;
 /** The count the form was on when the page was last used. */
 let lastPlayers = 2;
 try { lastPlayers = +localStorage.getItem('gtopen-setup-players') === 3 ? 3 : 2; } catch { /* storage off */ }
-const SEAT_DEFAULTS = ['BB', 'CO', 'BTN'];
 const THREE_RANGES = [
   '22-QQ,A2s-AJs,K5s-KJs,Q8s-QJs,J8s+,T7s+,96s+,86s+,75s+,64s+,54s,A8o-AJo,KTo+,QTo+,JTo',
   '22-JJ,A2s-AJs,K9s+,Q9s+,J9s+,T8s+,97s+,87s,76s,65s,ATo-AJo,KJo+,QJo',

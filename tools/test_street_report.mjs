@@ -238,4 +238,27 @@ assert.equal(SR.parseHand('A'), null);
 assert.equal(SR.parseHand('top pair'), null);
 assert.equal(SR.handText(['AKs', 'AKo']), 'AK');
 assert.equal(SR.handText(['A5s']), 'A5s');
+// ---- three players ----
+{
+  const spot = { ranges: ['', '', ''], stacks: [60, 40, 60], starting_pot: 30 };
+  const h = (reach, ev, eq, strategy) => ({ c1: 1, c2: 2, reach, valid: 2, ev, eq, strategy });
+  const node = { player: 2, live: [true, false, true], put: [10, 10, 10], next: ['chance', 'action'], players: [
+    { hands: [h(1, 12, 0.4)] }, { hands: [h(1, null, null)] }, { hands: [h(0.5, 18, 0.6, [0.25, 0.75])] }] };
+  const one = SR.packNode(node);
+  assert.deepEqual(one.p, [{ w: 2, ev: 12, eq: 0.4 }, { w: 0, ev: 0, eq: 0, out: true }, { w: 1, ev: 18, eq: 0.6 }]);
+  assert.equal(one.h.length, 1, 'the hands of the third player, who acts');
+  const lvl = { actor: 2, pot: 30, actions: actions.slice(0, 2), cards: { Kc: one, '9c': one } };
+  const all = SR.poolPlayers(lvl, ['Kc', '9c']);
+  assert.deepEqual(all.map(x => x.ev), [12, 0, 18]); assert.equal(all[1].out, true); assert.equal(all[0].w, 4);
+
+  // who can still put money in: not a player who folded or is all-in
+  assert.deepEqual(SR.ableOf(node, spot), [true, false, true]);
+  assert.deepEqual(SR.ableOf({ ...node, live: [true, true, true], put: [50, 50, 50] }, spot), [true, false, true], 'all-in with 40 behind a third of the pot');
+  // the ways a bet gets to the next card, the answers in the order they act
+  const names = p => ['SB', 'BB', 'BTN'][p];
+  const lines = (able, bettor) => SR.callLines(able, bettor).map(l => `${l.key}: ${SR.callWords(l, names)}`);
+  assert.deepEqual(lines([true, true, true], 1), ['2: BTN calls, SB folds', '0: BTN folds, SB calls', '2+0: BTN and SB call']);
+  assert.deepEqual(lines([true, false, true], 2), ['0: SB calls']);
+  assert.deepEqual(lines([false, false, true], 2), []);
+}
 console.log('street report: ok');

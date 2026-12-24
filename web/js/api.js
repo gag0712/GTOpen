@@ -127,7 +127,9 @@ export const api = {
   quit: force => req('POST', '/api/quit', { force }),
   /** Name the two players of the loaded two-player spot (labels only, no rebuild). */
   setPositions: positions => req('POST', '/api/spot/positions', { positions }),
-  node: path => req('POST', mw() ? '/api/mw/node' : '/api/node', { path }),
+  // `light`: only the strategy is wanted. A three-player node can then leave
+  // out its EVs, which take minutes at the flop of a big solve.
+  node: (path, light = false) => mw() ? req('POST', '/api/mw/node', light ? { path, strategy_only: true } : { path }) : req('POST', '/api/node', { path }),
   exploit: (path, exploiter) => req('POST', mw() ? '/api/mw/exploit' : '/api/exploit', { path, exploiter }),
   /** Why a bet (action `target`) gains over the check, hand by hand; `groups`
    *  labels the other player's hands. Two-player spots only. */
@@ -221,7 +223,7 @@ export const api = {
   locks: () => req('GET', lockUrl('/locks')),
   locksList: () => req('GET', lockUrl('/locks/list')),
   locksClear: () => req('POST', lockUrl('/locks/clear')),
-  runouts: path => req('POST', '/api/runouts', { path }),
+  runouts: path => req('POST', mw() ? '/api/mw/runouts' : '/api/runouts', { path }),
   parseRange: text => req('POST', '/api/range/parse', { text }),
   presets: () => req('GET', '/api/presets'),
   save: name => req('POST', mw() ? '/api/mw/save' : '/api/save', { name }),
