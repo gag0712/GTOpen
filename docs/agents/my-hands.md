@@ -29,10 +29,10 @@ tree's nearest raise, and at each decision of the user it reads the solve's
 mix for the hand class and `POST /api/preflop/action-evs {path}`
 (`PreflopSolver::action_values`: bb per action and class, the seat's best
 reply afterwards against the others' solved play; a fold is minus what the
-seat has in). AFTER THE FLOP, two players only, the page builds one job per
-hand (`flopJob`: the two ranges of `/api/preflop/export` at the line's end,
-the real pot and stacks, the report menus with every real bet size put in
-place of the nearest one, real raises as `N.NNx`) and `POST /api/hands/run
+seat has in). AFTER THE FLOP the page builds one job per hand that two players
+took there (three have a section below), `flopJob`: the two ranges of
+`/api/preflop/export` at the line's end, the real pot and stacks, the report menus with every real bet size put in
+place of the nearest one, real raises as `N.NNx`; then `POST /api/hands/run
 {name, jobs}` starts the hands worker: it solves each flop like a report
 board (0.3% of the pot, 600 rounds), walks the hand and prices each decision
 of the user with the best-reply values of `exploit_view`. Progress is GET
@@ -86,8 +86,64 @@ another program may make room). CHECK THE REST carries the number of hands
 it is for, and beside it how many of them were left out as too big (Pan,
 2026-12-11: "It's unclear to me how many of My Hands I can Check The Rest
 for"). Pan's overnight check once crawled on the processor for hours
-after a driver crash; that is what GPU only is for. Not built yet:
-three players on the flop.
+after a driver crash; that is what GPU only is for.
+
+## Flops three players take
+
+A hand that three players took to the flop is a job like the others
+(`threeJob` in `hand_check.js`; `crates/server/src/hands_three.rs`; `node
+tools/test_hand_three.mjs`, `cargo test -p server three`), told from a
+two-player one by its spot, which has `ranges` and is what `/api/mw/spot`
+takes. The ranges come from `/api/preflop/export3`, each seat has its own
+stack, `hero` and `who` are 0 to 2 in the order of play after the flop, and a
+player who folds on the way is a branch of the same solve. Four or more stay
+checked before the flop only, and so do three with one all-in before it. The
+page sends such a job from `THREE_LEVEL` (41) on: an older server refuses the
+whole run for one job it cannot read.
+
+- THE MENUS. A three-player flop is many times a two-player one (a
+  single-raised pot 100 bb deep on the two-player menus: 40 GB). So the job has
+  a ladder of lean menus (`THREE_MENUS`: one bet size a street, 50 / 75 / 75,
+  and one raise of 60% on every street, on the flop only, or nowhere), each
+  with the hand's real sizes on it, and the worker takes the first one there is
+  room for (`choose`; `menu` in the result). The three share one menu, as on
+  Setup, so OPEN IN BROWSE can build the very tree that was checked
+  (`threeSpot`). The line under the hand says which sizes it was solved with
+  and that three players have more than one equilibrium (`threeNote`).
+- THE LIMIT. With a graphics card: what fits it. Without one: what the
+  processor walks in a round, 25 million strategy entries per solver
+  thread (`CPU_ENTRIES_PER_THREAD`), so a flop at the limit takes about as long
+  on any computer: 20 to 30 minutes with nothing else running. That is
+  worked out, not timed on an idle machine (one thread of an M1 Max,
+  2026-12-25): 0.21 to 0.23 processor microseconds an entry and round, an
+  accuracy check as long as 5 to 8 rounds, and some 140 rounds to 0.3% of the
+  pot, which is where a small deep flop was heading (1.3 to 1.7% after 60).
+  Short stacks get there in 20 rounds. A flop over the limit is left out with
+  `left: "three"`: the row reads "preflop only" with the reason, it is not
+  counted as waiting, and TRY … AGAIN looks at those once more. `SOLVER_THREE_CPU_M` moves the limit
+  for tests.
+
+  | flop, ranges as opened and called at 100 bb | richest menu | flop raises | no raises |
+  | --- | --- | --- | --- |
+  | BTN open, SB and BB call (211, 481, 472 hands) | 4,543 M, 18.4 GB | 1,782 M, 7.2 GB | 660 M, 2.7 GB |
+  | CO open, BTN and BB call (481, 286, 123 hands) | 3,367 M, 13.7 GB | 1,362 M, 5.5 GB | 504 M, 2.0 GB |
+  | a 3-bet pot, 74, 74 and 63 hands, 90 bb behind | 119 M, 0.5 GB | 105 M, 0.4 GB | 60 M, 0.3 GB |
+
+  Five threads (what an M1 Max solves on, half its cores) allow 125 M: the
+  3-bet pots and other narrow ones are checked, and a wide single-raised pot
+  wants a card. Short stacks alone do not make up for wide ranges: 8 bb deep
+  and any two cards in the big blind is still about 190 M on the leanest menu.
+- A PLAY OF THE USER'S OWN THAT THE SOLVE HARDLY MAKES is priced as for two
+  players: the range takes it half the time and the flop is solved on
+  (`MwSolver::play_sometimes`, `multiway/aside.rs`). The card's three-player engine
+  holds no decision fixed, so this runs on the processor, and not with GPU only
+  or over the limit: the check of the hand then ends there and the tag says so
+  (`cut.who: "you"`). A fold is always priced: nothing comes after it.
+- WHAT IS NOT THERE. WHY splits a bet against one other player's hands: a
+  three-player decision keeps `why: {none: "three"}` and empty `whys`, so no
+  button offers to work it out. ODDS reads the equity against both others, has
+  no MDF while three are in, and `folds` is how often BOTH fold. SHARE SOLVES
+  is never given a three-player flop.
 
 ## Live hands, typed in
 

@@ -178,6 +178,8 @@ export function whyNote(d, canWhy = true) {
       : 'WHY was not kept when this hand was checked. Press WHY under the hand to work it out.';
   }
   if (d.whys.some(w => Array.isArray(w?.parts))) return '';
+  if (d.why?.none === 'three') return THREE_NOTE;
   return d.why?.none === 'range' ? RANGE_NOTE : '';
 }
+const THREE_NOTE = 'WHY splits a bet against one other player’s hands, so it is only there for flops two players took.';
 const RANGE_NOTE = 'WHY: the solve bets its whole range here, so it has no solved check to compare your bet with. OPEN IN BROWSE and press WHY there for this one.';
