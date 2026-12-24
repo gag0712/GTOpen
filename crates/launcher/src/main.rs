@@ -284,9 +284,13 @@ fn open_page(url: &str) -> Result<(), String> {
 /// Show a message: there is no console to print it on.
 fn tell(message: &str) {
     eprintln!("{message}");
-    if quiet() {
-        return;
+    if !quiet() {
+        dialog(message);
     }
+}
+
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_variables))]
+fn dialog(message: &str) {
     #[cfg(target_os = "macos")]
     {
         // The text goes in as an argument, never as part of the script.
