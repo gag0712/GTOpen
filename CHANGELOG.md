@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.79.2 - 2026-12-25
+
+- Preflop Lab on Apple silicon Macs: pots with two players left are priced faster. A heads-up game needs about a tenth less processor time. The results are the same to the last digit.
+- Pots that three or more players see are priced as before, so games with many callers gain little.
+
 ## 1.79.1 - 2026-12-25
 
 - Two-player solves after the flop that run on the processor, not on a graphics card, are faster: on an Apple M1 Max a test turn needs a third less processor time. The results are the same to the last digit, and so are saved solves.
