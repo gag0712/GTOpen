@@ -247,3 +247,26 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   flop `preflop_lock_tests.rs` in the server and the tests with `lock` in their
   name in `tests/preflop.rs`, `preflop_gpu.rs`, `preflop_gpu_rnr.rs`. Manual bench,
   old against new with a long solve as the judge: `tests/resolve_bench.rs`.
+
+## AMD cards
+
+- The heads-up card engine (`gpu/`) speaks to `crate::device`, not to cudarc.
+  With feature `gpu` alone that IS cudarc; `rocm` puts AMD's HIP behind the same
+  names (`hip/`); with both, the card that is there decides at run time
+  (`device_either.rs`). What the two share is behind feature `card`. The kernels
+  are one text for both, with `hip/prelude.h` in front on AMD.
+- NOT YET RUN ON A CARD. `hip::check::passed` makes a card prove itself before
+  its first solve; one that computes something else is not used and the CPU
+  solves, with the reason. Do not take that out.
+- Three players and the Preflop Lab still use cudarc itself, which panics
+  without NVIDIA's library. In a build with both features ask
+  `solver::device::has_nvidia()` before calling them.
+- Every set of kernels has a check of its own (`hip::check::Kernels`), made
+  before the first solve that needs it: a new `.cu` file needs one, and a spot
+  in `hip-check` (`Case::ALL`).
+- After a change of the kernels: `tools/hip/compile_kernels.sh` (AMD's compile,
+  no card). After a change of the host code: `tools/hip/standin/README.md` runs
+  it on a Mac without a card, for either make. A new cudarc call in `gpu/`
+  needs its twin in `hip/driver.rs` and `device_either.rs`.
+- Tests: `tests/hip.rs` and, on the card, `tests/gpu.rs`, `gpu_fit.rs`,
+  `gpu_rnr.rs` with `--features rocm`. `solve-cli hip-check` is what a user runs.
