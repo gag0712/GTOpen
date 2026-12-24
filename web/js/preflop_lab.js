@@ -12,6 +12,7 @@ import { createIcmControls } from './preflop_icm.js';
 import { RARE_STEP, HOW_LABEL, frequencyText, frequencyDetail, lineStatus, lineNote, lineNoteText, segmentLevels } from './preflop_reach.js';
 import { studyTarget, studyGuide, studyEditorHint } from './preflop_study.js';
 import { publishedIteration, publicationKey, publicationLabel, showsPublicationBanner, supportsEarlyPreview, earlyPreviewRequest } from './preflop_preview.js';
+import { labSegments } from './lab_context.js';
 import { cellInfo } from './cards.js';
 import { paintGridText } from './cell_text.js';
 import { actionText, formatPreflopView } from './preflop_actions.js';
@@ -3412,7 +3413,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         const ex = await api.pfExport3(S.cursor);
         // a game from before the seat was renamed still answers "MP"
         ex.positions = ex.positions.map(pos => seatNameAt(S.positions, pos));
-        await onExport3?.(ex);
+        const steps = takenSteps(S.cursor.length);
+        ex.segments = labSegments(steps, seatShown());
+        await onExport3?.(ex, steps.map(s => `${s.pos} ${s.label}`).join(' · ') || 'root');
       } catch (e) { toast(e.message, true); }
       return;
     }
@@ -3429,11 +3432,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       const lineText = canon.on
         ? 'Pre-solved GTO charts · ' + (steps.filter(s => s.kind !== 'fold').map(s => `${s.pos} ${s.label}`).join(' · ') || 'root')
         : steps.map(s => `${s.pos} ${s.label}`).join(' · ') || 'root';
-      // ribbon segments for Browse: continuing actions only (folds are just
-      // dead money in the pot, same convention as the study module)
-      ex.segments = steps
-        .filter(st => st.kind !== 'fold')
-        .map(st => ({ pos: shown(st.pos), label: st.label }));
+      ex.segments = labSegments(steps, shown);
       // carry each flop player's postflop profile (if the seat is modeled)
       // and who arrives with the initiative, for villain locks in Browse
       const profFor = pos => {
