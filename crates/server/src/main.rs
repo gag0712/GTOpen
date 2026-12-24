@@ -36,6 +36,7 @@ mod pipeline;
 mod practice;
 mod quit;
 mod rangelab;
+mod report_card;
 mod report_queue;
 mod share;
 mod sweep;
@@ -6885,6 +6886,7 @@ async fn main() {
         .route("/api/reports/queue", post(report_queue::add))
         .route("/api/reports/queue/remove", post(report_queue::remove))
         .route("/api/reports/estimate", post(report_queue::estimate))
+        .route("/api/reports/card", post(report_card::card))
         .route("/api/reports", get(report_list))
         .route("/api/reports/get", post(report_get))
         .route("/api/reports/lines", post(report_lines))

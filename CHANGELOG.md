@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.79.0 - 2026-12-25
+
+- Reports: a warning before a report that is too big for your graphics card. New report now says how many of its flops do not fit the card's memory, how much they need and how much there is, and asks before it starts. Such flops are solved on the processor, which takes many times longer; until now you found out from the clock.
+- Nothing changes for reports that fit, or on a computer without a graphics card GTOpen can use.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.78.0 - 2026-12-25
 
 - Setup: paste ranges from other tools as they are. The range box now also reads one weight for several hands, "[50]AA,KK[/50]" (GTO+, Flopzilla), a space after the colon, "KcQc: 0.56" (GTO Wizard), and a percent sign, "AKs:75%". PioSOLVER's "AA:0.5,AKs:1" and Equilab's "22+,A2s+,KTo+" worked already.

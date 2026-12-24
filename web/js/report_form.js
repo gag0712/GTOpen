@@ -53,6 +53,22 @@ export function estimateLine(reply) {
   };
 }
 
+/**
+ * The warning before a report whose flops the graphics card cannot hold, from
+ * POST /api/reports/card ({short: null | {over, flops, need_gb, card_gb,
+ * free}}), or '' when they fit or the server cannot tell.
+ */
+export function cardWarning(reply) {
+  const s = reply?.short;
+  if (!s || !(s.over > 0)) return '';
+  const one = s.flops === 1, all = s.over >= s.flops;
+  const what = one ? 'This flop is' : all ? `All ${s.flops} flops are` : `${s.over} of ${s.flops} flops ${s.over === 1 ? 'is' : 'are'}`;
+  const they = one || s.over === 1 ? 'It needs' : all ? 'They need' : 'Those need';
+  const has = s.free ? `${num(s.card_gb)} GB is free` : `it has ${num(s.card_gb)} GB`;
+  return `${what} too big for your graphics card and will be solved on the processor, which takes many times longer. ` +
+    `${they} about ${num(s.need_gb)} GB of the card's memory; ${has}. Fewer bet sizes make a flop smaller.`;
+}
+
 /** One waiting report: "2 · BTN vs BB SRP · 95 flops · about 40 min". */
 export function queueLine(entry, index) {
   const flops = `${entry.flops} flop${entry.flops === 1 ? '' : 's'}`;

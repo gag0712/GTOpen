@@ -898,6 +898,7 @@ textarea {
 #rep-progress { overflow-wrap: anywhere; }
 .rep-spot { font: 11px var(--font-data); color: var(--ink); margin: 2px 0 8px; overflow-wrap: anywhere; }
 .rep-estimate { font-size: 11px; color: var(--ink-dim); margin: 2px 0 8px; cursor: help; }
+.rep-card-warn { margin-top: 6px; font-size: 11px; line-height: 1.5; color: #e0a33a; }
 .rep-queue { font-size: 11px; margin-top: 8px; }
 .rep-queue-title { color: var(--ink-dim); font: 600 10px var(--font-disp); letter-spacing: .08em; text-transform: uppercase; margin-bottom: 2px; }
 .rep-queue-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }

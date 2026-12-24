@@ -46,6 +46,17 @@ report (`"other"`, rough; always for a sweep). The paces are taken when the
 library is listed. The New report form shows the spot it runs, the estimate,
 and ADD TO QUEUE while a report runs.
 
+## Flops too big for the card
+
+`POST /api/reports/card` (`crates/server/src/report_card.rs`, server level 41;
+the run request's body) says before a run how many flops the graphics card
+cannot hold: `{short: null | {over, flops, need_gb, card_gb, free}}`. A report
+solves a flop whole on the card (`GpuSolver::new`), so what counts is
+`estimate_resident_bytes`, for one flop of each kind (`suit_swaps`: how many
+suits are alike), against the free memory, or against all of it while another
+solve is on the card. The form shows it (`cardWarning`) and RUN REPORT asks.
+The trust dial's extra memory is not counted.
+
 ## A batch's steps overlap (reports and My Hands)
 
 A batch's steps overlap (`crates/server/src/pipeline.rs`; reports and MY
