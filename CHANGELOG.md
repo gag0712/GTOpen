@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.76.0 - 2026-12-28
+
+- My Hands: flops that three players took are now solved on almost any computer, also in single-raised pots 100 bb deep with wide ranges, which needed a graphics card before. Three-player flops solve about ten times faster on the processor since 1.73.5, so GTOpen takes on eight times bigger ones. Such a pot took under 3 minutes on an M1 Max; count on some minutes more with fewer or slower cores.
+- Smaller three-player flops, which used to be solved with bets and calls only where the processor was slow, get raises more often.
+- Hands that were left out as too big before: press TRY AGAIN in My Hands and they are looked at once more.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.75.0 - 2026-12-28
 
 - My Hands now checks flops that three players took. Up to now such a hand was checked before the flop only. Every decision you made after the flop gets what it gave up, the solve's mix with your cards and ODDS, as with two players. When one of the three folds, the hand goes on with the two who are left.
