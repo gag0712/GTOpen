@@ -22,9 +22,13 @@ const MAGIC_ICM: &str = "GTOMW2";
 /// Saves with locks, with or without payouts: a binary that does not know
 /// locks would show the locked decisions as solved, so it refuses them.
 const MAGIC_LOCKS: &str = "GTOMW3";
+/// Saves where the players have different bet or raise menus, with or without
+/// locks and payouts: older binaries show and rebuild a spot with the first
+/// player's menu for all three, so they refuse them.
+const MAGIC_SIZES: &str = "GTOMW4";
 
 fn is_magic(line: &str) -> bool {
-    [MAGIC, MAGIC_ICM, MAGIC_LOCKS].contains(&line.trim_end())
+    [MAGIC, MAGIC_ICM, MAGIC_LOCKS, MAGIC_SIZES].contains(&line.trim_end())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,7 +99,9 @@ pub fn save(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> Result
         use_isomorphism: (!s.use_isomorphism).then_some(false),
     };
     let io = |e: std::io::Error| e.to_string();
-    let magic = if !s.locks.is_empty() {
+    let magic = if s.spot.config.tree.shared_sizing().is_none() {
+        MAGIC_SIZES
+    } else if !s.locks.is_empty() {
         MAGIC_LOCKS
     } else if s.spot.config.tree.icm.is_some() {
         MAGIC_ICM

@@ -2,116 +2,14 @@
 //! the spot is one per program, and other tests build two-player spots, which
 //! drop it. It runs in a folder of its own, so its saves touch nobody's.
 
-use std::{
-    io::{Read, Write},
-    net::{TcpListener, TcpStream},
-    path::PathBuf,
-    process::{Child, Command, Stdio},
-    time::Duration,
-};
+mod mw_server;
 
+use mw_server::{strategy, Server};
 use serde_json::{json, Value};
-
-struct Server {
-    child: Child,
-    port: u16,
-    dir: PathBuf,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-impl Server {
-    fn start() -> Server {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .unwrap()
-            .port();
-        let dir = std::env::temp_dir().join(format!("gtopen-mw-locks-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_gto-server"))
-            .current_dir(&dir)
-            .env("PORT", port.to_string())
-            .env("SOLVER_GPU", "0")
-            .env_remove("GTOPEN_HOST")
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let server = Server { child, port, dir };
-        for _ in 0..600 {
-            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                return server;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("the server did not start");
-    }
-
-    fn call(&self, method: &str, path: &str, body: &Value) -> (u16, String) {
-        let body = body.to_string();
-        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        write!(
-            s,
-            "{method} /api/mw/{path} HTTP/1.0\r\nHost: localhost\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut reply = String::new();
-        s.read_to_string(&mut reply).unwrap();
-        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
-        let code = head.split(' ').nth(1).unwrap().parse().unwrap();
-        (code, body.to_string())
-    }
-
-    fn post(&self, path: &str, body: Value) -> Value {
-        let (code, reply) = self.call("POST", path, &body);
-        assert_eq!(code, 200, "{path} {body}: {reply}");
-        serde_json::from_str(&reply).unwrap()
-    }
-
-    fn refused(&self, path: &str, body: Value) -> (u16, String) {
-        let (code, reply) = self.call("POST", path, &body);
-        assert_ne!(code, 200, "{path} {body}: {reply}");
-        (code, reply)
-    }
-
-    fn get(&self, path: &str) -> Value {
-        let (code, reply) = self.call("GET", path, &Value::Null);
-        assert_eq!(code, 200, "{path}: {reply}");
-        serde_json::from_str(&reply).unwrap()
-    }
-
-    /// Solve and wait for the end.
-    fn solve(&self, engine: &str) -> Value {
-        let req = json!({"max_iterations": 300, "target_exploit_pct": 0.5, "engine": engine});
-        self.post("solve", req);
-        loop {
-            let st = self.get("status");
-            if st["state"] != "running" {
-                return st;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-}
-
-/// How often the player to act takes each action with every hand.
-fn strategy(node: &Value) -> Vec<Vec<f64>> {
-    let p = node["player"].as_u64().unwrap() as usize;
-    let hands = node["players"][p]["hands"].as_array().unwrap();
-    let row = |h: &Value| serde_json::from_value(h["strategy"].clone()).unwrap();
-    hands.iter().map(row).collect()
-}
 
 #[test]
 fn three_player_locks_over_http() {
-    let s = Server::start();
+    let s = Server::start("mw-locks");
     let root = json!({"path": []});
     let (code, why) = s.refused("lock", json!({"path": [], "mode": {"kind": "freeze"}}));
     assert_eq!(code, 400);
