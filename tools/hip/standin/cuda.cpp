@@ -3,17 +3,98 @@
 // down every one, which shows whether a change of the shared host code changed
 // what an NVIDIA card is asked. See README.md.
 #include "engine.h"
+#include <chrono>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
 using namespace standin;
 
-struct Stream {
-    int id;
-    bool recording = false;
-    std::vector<Launch> launches;
-    std::vector<std::pair<int, std::vector<uint64_t>>> order;  // 0 launch, 1 copy, 2 set
+// What a stream was asked to do, in order. It does nothing until somebody waits
+// for it, and then no more than was waited for: what the caller forgot to wait
+// for has not happened yet, so it shows. With STANDIN_ORDER=early the streams
+// that only copy run ahead instead, as far as the events they wait for allow:
+// what overwrites something too soon shows as well.
+struct Track;
+using Tracks = std::vector<std::unique_ptr<Track>>;
+struct Op {
+    std::function<void()> run;
+    Track* on = nullptr;  // instead of running: wait for this track,
+    size_t upto = 0;      // up to here
 };
-struct Graph { Stream work; };
+static void run_ahead(Tracks& all);
+struct Track {
+    Tracks& all;        // the streams of the card, or those of one graph
+    bool again;         // a graph runs its track again and again
+    bool kernels = false;
+    std::deque<Op> ops;
+    size_t asked = 0, done = 0, gone = 0;
+    Track(Tracks& a, bool g) : all(a), again(g) {}
+    void push(Op op) { ops.push_back(std::move(op)); asked++; }
+    Op& next() { return ops[done - gone]; }
+    void step()
+    {
+        Op op = next();
+        if (op.on) op.on->finish(op.upto);
+        else op.run();
+        done++;
+        if (!again) ops.pop_front(), gone++;
+        run_ahead(all);
+    }
+    void finish(size_t upto) { while (done < upto) step(); }
+};
+static void run_ahead(Tracks& all)
+{
+    static bool early = env("STANDIN_ORDER") == "early";
+    for (size_t i = 0; early && i < all.size(); i++) {
+        Track& t = *all[i];
+        while (!t.kernels && t.done < t.asked && !(t.next().on && t.next().on->done < t.next().upto))
+            t.step();
+    }
+}
+struct Graph {
+    Tracks tracks;  // the first is the stream the capture began on
+    std::vector<struct Stream*> streams;
+    size_t recorded = 0;
+};
+static Tracks card;
+struct Stream {
+    Track* own;
+    Graph* graph = nullptr;   // the capture it takes part in,
+    Track* track = nullptr;   // as this track
+    void join(Graph* g)
+    {
+        g->tracks.push_back(std::make_unique<Track>(g->tracks, true));
+        g->streams.push_back(this);
+        graph = g;
+        track = g->tracks.back().get();
+        track->kernels = own->kernels;
+    }
+    Track& now() { return graph ? *track : *own; }
+    std::string recording() { return graph ? "record " : ""; }
+    void push(std::function<void()> work)
+    {
+        if (graph) graph->recorded++;
+        now().push({std::move(work)});
+        if (!graph) run_ahead(card);
+    }
+};
+struct Event {
+    Graph* graph = nullptr;
+    Track* track = nullptr;
+    size_t upto = 0;
+    std::chrono::steady_clock::time_point passed;  // when its stream got there
+};
+static std::map<void*, size_t> pinned;
+static void finish_all() { for (size_t i = 0; i < card.size(); i++) card[i]->finish(card[i]->asked); }
+static bool is_pinned(const void* p)
+{
+    auto it = pinned.upper_bound((void*)p);
+    if (it == pinned.begin()) return false;
+    --it;
+    return (const char*)p < (const char*)it->first + it->second;
+}
 static thread_local void* current = nullptr;
-static int streams = 0, graphs = 0;
 static char context;
 
 API int cuGetErrorName(int, const char** s) { *s = "STANDIN_ERROR"; return 0; }
@@ -37,12 +118,71 @@ API int cuMemGetInfo_v2(size_t* f, size_t* t) { GUARD; *t = capacity(); *f = *t 
 API int cuStreamCreate(void** s, unsigned flags)
 {
     GUARD;
-    *s = new Stream{++streams};
+    card.push_back(std::make_unique<Track>(card, false));
+    *s = new Stream{card.back().get()};
     log("stream " + std::to_string(flags));
     return 0;
 }
-API int cuStreamDestroy_v2(void*) { return 0; }
-API int cuStreamSynchronize(void*) { GUARD; log("synchronize"); return 0; }
+API int cuStreamDestroy_v2(void* s) { GUARD; Track& t = *((Stream*)s)->own; t.finish(t.asked); return 0; }
+API int cuStreamSynchronize(void* s)
+{
+    GUARD;
+    log("synchronize");
+    auto* stream = (Stream*)s;
+    if (stream->graph) return 900;  // not while it is captured
+    stream->own->finish(stream->own->asked);
+    return 0;
+}
+API int cuCtxSynchronize() { GUARD; finish_all(); return 0; }
+API int cuEventCreate(void** e, unsigned) { GUARD; *e = new Event; return 0; }
+API int cuEventRecord(void* e, void* s)
+{
+    GUARD;
+    auto* stream = (Stream*)s;
+    auto* event = (Event*)e;
+    stream->now().push({[event] { event->passed = std::chrono::steady_clock::now(); }});
+    *event = {stream->graph, &stream->now(), stream->now().asked};
+    if (!stream->graph) run_ahead(card);
+    return 0;
+}
+API int cuStreamWaitEvent(void* s, void* e, unsigned)
+{
+    GUARD;
+    auto* stream = (Stream*)s;
+    auto* event = (Event*)e;
+    if (!event->track) return 0;
+    if (event->graph && !stream->graph) stream->join(event->graph);
+    if (event->graph != stream->graph) return 905;  // an event from outside the capture
+    stream->now().push({nullptr, event->track, event->upto});
+    if (!stream->graph) run_ahead(card);
+    return 0;
+}
+API int cuEventSynchronize(void* e)
+{
+    GUARD;
+    auto* event = (Event*)e;
+    if (event->graph) return 907;
+    if (event->track) event->track->finish(event->upto);
+    return 0;
+}
+API int cuEventQuery(void* e)
+{
+    GUARD;
+    auto* event = (Event*)e;
+    if (event->graph) return 907;
+    return event->track && event->track->done < event->upto ? 600 : 0;
+}
+API int cuEventElapsedTime_v2(float* ms, void* from, void* to)
+{
+    GUARD;
+    if (int state = cuEventQuery(from)) return state;
+    if (int state = cuEventQuery(to)) return state;
+    std::chrono::duration<float, std::milli> took = ((Event*)to)->passed - ((Event*)from)->passed;
+    *ms = took.count();
+    return 0;
+}
+API int cuEventElapsedTime(float* ms, void* from, void* to) { return cuEventElapsedTime_v2(ms, from, to); }
+API int cuEventDestroy_v2(void*) { return 0; }
 
 static int allocate(uint64_t* p, size_t n)
 {
@@ -52,15 +192,17 @@ static int allocate(uint64_t* p, size_t n)
 }
 API int cuMemAlloc_v2(uint64_t* p, size_t n) { GUARD; return allocate(p, n); }
 API int cuMemAllocAsync(uint64_t* p, size_t n, void*) { GUARD; return allocate(p, n); }
-API int cuMemFree_v2(uint64_t p) { GUARD; log("free " + where(p)); return !p || give(p) ? 0 : 1; }
+API int cuMemFree_v2(uint64_t p) { GUARD; finish_all(); log("free " + where(p)); return !p || give(p) ? 0 : 1; }
 API int cuMemFreeAsync(uint64_t p, void*) { return cuMemFree_v2(p); }
 API int cuMemHostAlloc(void** p, size_t n, unsigned flags)
 {
     GUARD;
     log("host " + std::to_string(n) + " " + std::to_string(flags));
-    return posix_memalign(p, 4096, n) ? 2 : 0;
+    if (posix_memalign(p, 4096, n)) return 2;
+    pinned[*p] = n;
+    return 0;
 }
-API int cuMemFreeHost(void* p) { GUARD; log("host free"); free(p); return 0; }
+API int cuMemFreeHost(void* p) { GUARD; log("host free"); finish_all(); pinned.erase(p); free(p); return 0; }
 
 static uint64_t bytes_digest(const void* p, size_t n)
 {
@@ -68,39 +210,44 @@ static uint64_t bytes_digest(const void* p, size_t n)
     for (size_t i = 0; i < n; i++) h = (h ^ ((const unsigned char*)p)[i]) * 1099511628211ull;
     return h;
 }
-API int cuMemcpyHtoDAsync_v2(uint64_t to, const void* from, size_t n, void*)
+API int cuMemcpyHtoDAsync_v2(uint64_t to, const void* from, size_t n, void* s)
 {
     GUARD;
     log("up " + where(to, n) + " " + std::to_string(n) + " " + std::to_string(bytes_digest(from, n)));
-    memcpy((void*)to, from, n);
+    if (is_pinned(from)) {
+        ((Stream*)s)->push([=] { memcpy((void*)to, from, n); });
+    } else {
+        // ordinary memory is read before the call returns
+        auto held = std::make_shared<std::vector<char>>((const char*)from, (const char*)from + n);
+        ((Stream*)s)->push([=] { memcpy((void*)to, held->data(), n); });
+    }
     return 0;
 }
-API int cuMemcpyDtoHAsync_v2(void* to, uint64_t from, size_t n, void*)
+API int cuMemcpyDtoHAsync_v2(void* to, uint64_t from, size_t n, void* s)
 {
     GUARD;
+    auto* stream = (Stream*)s;
+    stream->push([=] { memcpy(to, (void*)from, n); });
+    if (is_pinned(to) || stream->graph) return 0;
+    stream->own->finish(stream->own->asked);  // ordinary memory: when the call returns it is there
     log("down " + where(from, n) + " " + std::to_string(n) + " " +
         std::to_string(bytes_digest((void*)from, n)));
-    memcpy(to, (void*)from, n);
     return 0;
 }
 API int cuMemcpyDtoDAsync_v2(uint64_t to, uint64_t from, size_t n, void* s)
 {
     GUARD;
     auto* stream = (Stream*)s;
-    log(std::string(stream->recording ? "record " : "") + "copy " + where(to, n) + " " +
-        where(from, n) + " " + std::to_string(n));
-    if (stream->recording) stream->order.push_back({1, {to, from, n}});
-    else memmove((void*)to, (void*)from, n);
+    log(stream->recording() + "copy " + where(to, n) + " " + where(from, n) + " " + std::to_string(n));
+    stream->push([=] { memmove((void*)to, (void*)from, n); });
     return 0;
 }
 API int cuMemsetD8Async(uint64_t p, unsigned char v, size_t n, void* s)
 {
     GUARD;
     auto* stream = (Stream*)s;
-    log(std::string(stream->recording ? "record " : "") + "set " + where(p, n) + " " +
-        std::to_string(n));
-    if (stream->recording) stream->order.push_back({2, {p, v, n}});
-    else memset((void*)p, v, n);
+    log(stream->recording() + "set " + where(p, n) + " " + std::to_string(n));
+    stream->push([=] { memset((void*)p, v, n); });
     return 0;
 }
 API int cuModuleLoadData(void** m, const void* image)
@@ -127,33 +274,35 @@ API int cuLaunchKernel(void* f, unsigned gx, unsigned gy, unsigned gz, unsigned 
     unsigned grid[] = {gx, gy, gz}, block[] = {bx, by, bz};
     Launch l((Kernel*)f, grid, block, shared, arguments);
     auto* stream = (Stream*)s;
-    log((stream->recording ? "record " : "") + l.line());
-    if (stream->recording) {
-        stream->launches.push_back(l);
-        stream->order.push_back({0, {stream->launches.size() - 1}});
-    } else {
-        l.run();
-    }
+    log(stream->recording() + l.line());
+    stream->own->kernels = stream->now().kernels = true;
+    stream->push([l]() mutable { l.run(); });
     return 0;
 }
 
 API int cuStreamBeginCapture_v2(void* s, int mode)
 {
     GUARD;
-    auto* stream = (Stream*)s;
     log("capture " + std::to_string(mode));
-    stream->recording = true;
-    stream->launches.clear();
-    stream->order.clear();
+    if (((Stream*)s)->graph) return 1;
+    ((Stream*)s)->join(new Graph);
     return 0;
 }
 API int cuStreamEndCapture(void* s, void** g)
 {
     GUARD;
-    auto* stream = (Stream*)s;
-    stream->recording = false;
-    *g = new Graph{*stream};
-    log("captured " + std::to_string(stream->order.size()));
+    Graph* graph = ((Stream*)s)->graph;
+    if (!graph || graph->streams[0] != s) return 903;
+    for (Stream* stream : graph->streams) stream->graph = nullptr, stream->track = nullptr;
+    *g = graph;
+    log("captured " + std::to_string(graph->recorded));
+    // every stream it forked has to be waited for, up to its last work
+    for (size_t i = 1; i < graph->tracks.size(); i++) {
+        bool joined = false;
+        for (Op& op : graph->tracks[0]->ops)
+            joined |= op.on == graph->tracks[i].get() && op.upto == op.on->asked;
+        if (!joined) return 904;
+    }
     return 0;
 }
 API int cuGraphInstantiateWithFlags(void** e, void* g, unsigned flags)
@@ -165,16 +314,17 @@ API int cuGraphInstantiateWithFlags(void** e, void* g, unsigned flags)
 }
 API int cuGraphInstantiate_v2(void** e, void* g, void*, void*, void*) { *e = g; return 0; }
 API int cuGraphInstantiate(void** e, void* g, unsigned flags) { return cuGraphInstantiateWithFlags(e, g, flags); }
-API int cuGraphLaunch(void* e, void*)
+API int cuGraphLaunch(void* e, void* s)
 {
     GUARD;
-    auto& w = ((Graph*)e)->work;
-    log("graph launch " + std::to_string(w.order.size()));
-    for (auto& [kind, v] : w.order) {
-        if (kind == 0) w.launches[v[0]].run();
-        else if (kind == 1) memmove((void*)v[0], (void*)v[1], v[2]);
-        else memset((void*)v[0], (int)v[1], v[2]);
-    }
+    auto* graph = (Graph*)e;
+    log("graph launch " + std::to_string(graph->recorded));
+    ((Stream*)s)->own->kernels = true;
+    ((Stream*)s)->push([graph] {
+        for (auto& t : graph->tracks) t->done = 0;
+        run_ahead(graph->tracks);
+        for (auto& t : graph->tracks) t->finish(t->asked);
+    });
     return 0;
 }
 API int cuGraphDestroy(void*) { return 0; }
