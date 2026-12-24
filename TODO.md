@@ -434,18 +434,15 @@ method from the machine), and nothing ships that makes a solve slower.
 
 ### Getting it running
 
-- **An installer.** Today a player installs Rust, Git and (on Windows) the
-  Visual Studio build tools, then waits for a build. Wanted: one setup file
-  for Windows and one app for Apple silicon that hold the built server and
-  the page, need nothing else, and offer the next version when the app
-  opens. First steps: build a release in CI from every green master; move
-  `saves/` and `cache/` out of the program folder into the user's own data
-  folder (an update must never touch them); check whether the CUDA runtime
-  compiler may be shipped inside the setup or must be fetched on first
-  run; decide what replaces `git pull` + restart and the header's "restart
-  GTOpen" note. Running from a checkout stays as it is, for contributors
-  and the compute pool. An unsigned setup file gets a Windows warning, so
-  say so in the README or buy a certificate.
+- **An installer: what is left.** `.github/workflows/package.yml` builds an
+  app for Apple silicon and a Windows setup, and [docs/packages.md](docs/packages.md)
+  says how they work. Still open: publish the first release (the workflow
+  only makes drafts); solving on an NVIDIA card in the Windows setup (may
+  the CUDA runtime compiler be shipped inside it, or must it be fetched on
+  first run?); offering the next version when the app opens (it would have
+  to ask GitHub, so it is a choice about the network); and certificates
+  against the warnings of macOS and Windows. Running from a checkout stays
+  as it is, for contributors and the compute pool.
 
 ### Hardware
 

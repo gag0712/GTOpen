@@ -257,7 +257,7 @@ impl LeafNet3 {
     /// root, tests from crates/solver).
     pub fn load_shipped(name: &str) -> Result<Arc<Self>, String> {
         let file = shipped3(name)?.file;
-        Self::load(format!("cache/{file}"))
+        Self::load(crate::assets::shipped(&format!("cache/{file}")))
             .or_else(|_| Self::load(format!("../../cache/{file}")))
             .map(Arc::new)
             .map_err(|e| format!("three-player leaf net {name}: {e}"))

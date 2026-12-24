@@ -21,6 +21,31 @@ It runs in your browser from a local server, on an NVIDIA GPU (CUDA) or on the C
 
 ## Get started
 
+There are two ways. **Install the app** if you want to study: nothing else is needed. **Build it from the source** if you have an NVIDIA card to solve on, use Linux, or want to change the code.
+
+### Install the app
+
+Get the file for your computer from the [releases page](https://github.com/MatthewPDingle/GTOpen/releases). If the newest release has no such file yet, build from the source as described below. The app solves on the processor.
+
+**Mac with Apple silicon** (macOS 11 or newer): open the `.dmg` and drag GTOpen into Applications. Then open it from Applications, not from the disk image. The app is not signed with a paid Apple certificate, so the first time macOS says it cannot verify it. Close that message, open **System Settings > Privacy & Security**, scroll down to the line about GTOpen and click **Open Anyway**.
+
+**Windows 10 or 11** (64-bit): run the `-windows-setup.exe`. It installs for your user only and needs no administrator. The setup is not signed either, so Windows may show "Windows protected your PC": click **More info**, then **Run anyway**. Start GTOpen from the Start menu.
+
+These warnings are about the missing certificate, not about something found in the file. Only click past them for a file from the releases page above. `SHA256SUMS.txt` there lists the checksum of each file.
+
+GTOpen opens in your browser at **http://127.0.0.1:3737** and answers only your own computer. Closing the page leaves it running; open the app again to get the page back. **QUIT**, at the right of the top bar, ends it and asks first when something is still being solved.
+
+Your work is not in the program's folder:
+
+| | Your solves, games and hands |
+| --- | --- |
+| Mac | `~/Library/Application Support/GTOpen` |
+| Windows | `%LOCALAPPDATA%\GTOpen` |
+
+To update, save, press QUIT and install the newer file over the old one. GTOpen does not look for new versions by itself. Removing the app leaves that folder alone; delete it yourself if you no longer want it. To bring saves from a source build, quit GTOpen and copy the contents of its `saves` folder into the `saves` folder there.
+
+### Build it from the source
+
 Install [Rust](https://www.rust-lang.org/tools/install) (1.98 or newer; `rustup update` brings an older install up to date) and Git, then get the code:
 
 ```sh
@@ -28,7 +53,7 @@ git clone https://github.com/MatthewPDingle/GTOpen.git
 cd GTOpen
 ```
 
-### Windows
+#### Windows
 
 Use the Rust MSVC toolchain and install the **Desktop development with C++** workload from Visual Studio Build Tools. Then run:
 
@@ -45,7 +70,7 @@ python -m pip install --target .cuda-nvrtc nvidia-cuda-nvrtc-cu12
 .\GTOpen.cmd
 ```
 
-### Linux / WSL
+#### Linux / WSL
 
 Install a C/C++ build toolchain, then run:
 
@@ -62,7 +87,7 @@ python3 -m pip install --target ~/.local/cuda-nvrtc nvidia-cuda-nvrtc-cu12
 
 For a manual CPU build, run `cargo build --release -p server`, then `./target/release/gto-server` from the repository root. The build is made for the processor of the computer that builds it, so build GTOpen on the computer that will run it.
 
-### macOS (Apple silicon)
+#### macOS (Apple silicon)
 
 GTOpen is reported to work on Apple silicon Macs, but it has not been thoroughly tested there. Follow the Linux steps: `./start.sh` builds for the CPU, since GPU solving needs an NVIDIA card.
 
@@ -211,9 +236,9 @@ The engine, the preflop models and their validation are covered in the [technica
 
 ## Save and update
 
-Use the Save controls before closing GTOpen. Everything is kept in the `saves/` folder inside the repository: postflop solves, preflop games, scenarios, player models and reports.
+Use the Save controls before closing GTOpen. Everything is kept in the `saves/` folder inside the repository (for the installed app, in [your own folder](#install-the-app)): postflop solves, preflop games, scenarios, player models and reports.
 
-To update, stop any running solve, save, and run `git pull`. Then close GTOpen and start it again so it rebuilds. The header shows "restart GTOpen" while the running app is older than the files. Windows details are in [Updating on Windows](docs/windows_updates.md).
+To update a source build, stop any running solve, save, and run `git pull`. Then close GTOpen and start it again so it rebuilds. The header shows "restart GTOpen" while the running app is older than the files. Windows details are in [Updating on Windows](docs/windows_updates.md).
 
 The version and its date show at the right end of the top bar. Click it for the [change log](CHANGELOG.md).
 
@@ -233,7 +258,7 @@ You can also help just by studying. Turn on **SHARE SOLVES** at the right of the
 | Player models | [Player types](docs/player_types.md) · [Ignition](docs/ignition_models.md) · [CoinPoker](docs/coinpoker_models.md) · [Evidence labels](docs/model_evidence.md) · [Raise corrections](docs/raise_corrections.md) |
 | How it works | [Engine, settings, CLI and API](docs/technical_reference.md) · [Preflop values and rake](docs/preflop_balanced_model.md) · [Raise sizing](docs/preflop_action_sizing.md) |
 | Running studies | [Overnight reports](docs/overnight_reports.md) · [Contribute compute](docs/contribute-compute.md) |
-| Development and research | [Notes for developers](docs/development.md) |
+| Development and research | [Notes for developers](docs/development.md) · [The installable packages](docs/packages.md) |
 
 The code is in `crates/solver` (the Rust engine), `crates/server` (the local server and API) and `web` (the browser page, no build step).
 

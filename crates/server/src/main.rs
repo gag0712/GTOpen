@@ -34,6 +34,7 @@ mod hands;
 mod multiway_api;
 mod pipeline;
 mod practice;
+mod quit;
 mod rangelab;
 mod report_queue;
 mod share;
@@ -6835,8 +6836,8 @@ async fn main() {
     // browser heuristically caches them for a while and users run stale JS
     // after an update (with a working index.html). no-cache = always
     // revalidate (Last-Modified makes that a cheap 304).
-    let serve_dir =
-        tower_http::services::ServeDir::new("web").append_index_html_on_directories(true);
+    let serve_dir = tower_http::services::ServeDir::new(solver::assets::shipped("web"))
+        .append_index_html_on_directories(true);
     async fn no_cache(mut res: axum::response::Response) -> axum::response::Response {
         res.headers_mut().insert(
             axum::http::header::CACHE_CONTROL,
@@ -6847,6 +6848,7 @@ async fn main() {
 
     let app = Router::new()
         .route("/api/version", get(version::get_version))
+        .route("/api/quit", post(quit::quit))
         .route("/api/spot", post(build_spot))
         .route("/api/spot/positions", post(set_positions))
         .route("/api/solve", post(start_solve))
@@ -6970,17 +6972,26 @@ async fn main() {
         // Aggregate research artifacts share the app's local-only listener.
         .nest_service(
             "/research/preflop-evolution",
-            tower_http::services::ServeDir::new("research/preflop-evolution"),
+            tower_http::services::ServeDir::new(solver::assets::shipped(
+                "research/preflop-evolution",
+            )),
         )
         .nest_service(
             "/research/ignition-reraise",
-            tower_http::services::ServeDir::new("research/ignition-reraise"),
+            tower_http::services::ServeDir::new(solver::assets::shipped(
+                "research/ignition-reraise",
+            )),
         )
         .nest_service(
             "/research/ignition-action-sizes",
-            tower_http::services::ServeDir::new("research/ignition-action-sizes"),
+            tower_http::services::ServeDir::new(solver::assets::shipped(
+                "research/ignition-action-sizes",
+            )),
         )
-        .nest_service("/docs", tower_http::services::ServeDir::new("docs"))
+        .nest_service(
+            "/docs",
+            tower_http::services::ServeDir::new(solver::assets::shipped("docs")),
+        )
         .merge(multiway_api::routes())
         .fallback_service(serve_dir)
         .layer(axum::middleware::map_response(no_cache))
@@ -7013,7 +7024,12 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    if let Err(error) = axum::serve(listener, app).await {
+    let served = if solver::assets::package_dir().is_some() {
+        quit::serve_until_quit(listener, app).await
+    } else {
+        axum::serve(listener, app).await
+    };
+    if let Err(error) = served {
         eprintln!("server error: {error}");
         std::process::exit(1);
     }

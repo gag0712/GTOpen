@@ -125,7 +125,8 @@ pub fn checkout_commit(repo: &Path) -> Option<String> {
 /// `GET /api/version`: `{version, date, commit, changelog_url, server_level}`.
 /// `version` and `date` are null when no change log is found, `commit`
 /// outside a git checkout. `server_level` is this program's own, not the
-/// checkout's.
+/// checkout's. `packaged` is true for an installed GTOpen (the macOS app, the
+/// Windows setup), which has no checkout to pull and quits from the page.
 pub fn version_info(repo: &Path) -> serde_json::Value {
     let release = std::fs::read_to_string(repo.join("CHANGELOG.md"))
         .ok()
@@ -136,11 +137,12 @@ pub fn version_info(repo: &Path) -> serde_json::Value {
         "commit": checkout_commit(repo),
         "changelog_url": CHANGELOG_URL,
         "server_level": SERVER_LEVEL,
+        "packaged": solver::assets::package_dir().is_some(),
     })
 }
 
 pub async fn get_version() -> Json<serde_json::Value> {
-    Json(version_info(Path::new(".")))
+    Json(version_info(&solver::assets::shipped(".")))
 }
 
 #[cfg(test)]

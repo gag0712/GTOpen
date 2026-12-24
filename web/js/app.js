@@ -18,6 +18,7 @@ import { allinThresholdPercent, allinThresholdRequest } from './threshold.js';
 import { createPostflopIcm, icmFingerprint } from './postflop_icm.js';
 import { initPixelGrids } from './pixel_grid.js';
 import { initVersion } from './version.js';
+import { initQuit, GOODBYE } from './quit.js';
 import { initShare, SHARE_LEVEL } from './share.js';
 import { cleanPositions, tabLabel, withPositions } from './positions.js';
 import { SEAT_SIZES_LEVEL, menusDiffer, seatMenus, sizeFields, threeWaySummary } from './seat_sizes.js';
@@ -28,6 +29,13 @@ initTooltips();
 initPixelGrids();
 const versionInfo = api.version().catch(() => null); // an older server has no /api/version
 initVersion($('app-version'), () => versionInfo, $('app-restart'));
+initQuit({
+  button: $('app-quit'), info: versionInfo, quit: api.quit, ask: text => confirm(text),
+  // The page goes too: everything on it would only fail from here on. The
+  // server is gone, so what replaces it comes from here.
+  done: () => { location.replace(URL.createObjectURL(new Blob([GOODBYE], { type: 'text/html' }))); },
+  fail: e => toast(normalizeError(e).message, true),
+});
 /** True once the running server is known to keep position names with a spot
  *  (server level 9). An older one refuses a spot request that carries them,
  *  so until then the names stay on this page only. */
