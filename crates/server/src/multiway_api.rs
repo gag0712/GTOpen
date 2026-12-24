@@ -115,6 +115,9 @@ pub struct MwStatus {
     pub state: String,
     pub iteration: u32,
     pub exploit_pct: f64,
+    /// How accurate the strategies Browse reads are while a solve runs (as in
+    /// the two-player status).
+    pub shown_pct: Option<f64>,
     pub gaps: [f64; NP],
     pub evs: [f64; NP],
     pub elapsed_secs: f64,
@@ -453,6 +456,7 @@ async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>,
         st.gpu_note.clear();
         st.gpu = false;
         st.gpu_used_mb = 0.0;
+        st.shown_pct = None;
         st.history.clear();
     }
     let solver = sess.solver.clone();
@@ -493,6 +497,10 @@ fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter
         0.0
     };
     st.gpu = gpu;
+    if !gpu {
+        // the CPU solves on the very copy Browse reads
+        st.shown_pct = Some(pr.exploit_pct_pot);
+    }
     if st
         .history
         .last()
@@ -612,6 +620,8 @@ fn run(
                     if done || k >= req.max_iterations || copies.due() {
                         let s = copies.copied(|| g.to_cpu())?;
                         *lock_unpoisoned(&solver) = s;
+                        let mut st = lock_unpoisoned(&status);
+                        st.shown_pct = st.history.last().map(|h| h.exploit_pct);
                         synced = true;
                     }
                     if done {
@@ -955,5 +965,67 @@ mod first_pass_tests {
     fn a_new_spot_ends_the_first_pass_at_once() {
         let (solver, st) = stopped_early(true);
         assert!(st.history.is_empty() && solver.iteration <= WARM_CLOCK);
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use solver::tree::parse_sizes;
+
+    /// A river solved on the CPU, with somebody looking at it or not.
+    fn solved(look: bool) -> (MwStatus, String, usize) {
+        let bets = parse_sizes("66").unwrap();
+        let spot = MwSpot::new(MwSpotConfig {
+            board: "Ks9s4s2cQd".into(),
+            ranges: ["AA,KQs,QJs,99,44", "KK-JJ,AKs,JTs,77", "QQ-88,AQs,T9s,KQo"].map(String::from),
+            tree: MwTreeConfig::uniform(30.0, 45.0, &bets, &bets),
+            seats: None,
+        })
+        .unwrap();
+        let solver = Arc::new(Mutex::new(MwSolver::new(
+            Arc::new(spot),
+            Storage::Compressed,
+        )));
+        let status = Arc::new(Mutex::new(MwStatus::default()));
+        let [stop, discard] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
+        let req = SolveRequest {
+            max_iterations: 400,
+            target_exploit_pct: 0.0,
+            check_every: None,
+            engine: None,
+            algorithm: None,
+        };
+        let view = || {
+            let mut s = handler_lock(&solver);
+            s.ensure_symmetric();
+            serde_json::to_string(&node_view(&s, &[]).unwrap()).unwrap()
+        };
+        let solve = {
+            let (solver, status) = (solver.clone(), status.clone());
+            std::thread::spawn(move || run(solver, stop, discard, status, req, "cpu".into()))
+        };
+        let mut looks = 0;
+        while !solve.is_finished() {
+            if look {
+                view();
+                looks += 1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(solve.join().unwrap(), Ok("done"));
+        let st = lock_unpoisoned(&status).clone();
+        (st, view(), looks)
+    }
+
+    #[test]
+    fn looking_at_a_running_solve_changes_nothing_in_it() {
+        let (alone, untouched, _) = solved(false);
+        let (watched, node, looks) = solved(true);
+        assert!(looks > 1);
+        assert_eq!(watched.iteration, alone.iteration);
+        assert_eq!(watched.exploit_pct, alone.exploit_pct);
+        assert!(node == untouched, "the same solve to the last digit");
+        assert_eq!(watched.shown_pct, Some(watched.exploit_pct));
     }
 }
