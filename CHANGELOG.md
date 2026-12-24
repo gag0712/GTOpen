@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.73.0 - 2026-12-25
+
+- Three players after the flop solve about ten times faster on the processor. On an M1 Max a turn spot that took 17 seconds takes 2, one round and its accuracy check on a flop went from 93 seconds to 8, and river spots are done almost at once. This is for every three-player spot that is not solved on an NVIDIA card. The answers are the same but for the last digits.
+- Reading EV and equity of such a spot in Browse is faster too, so flops up to three times as big as before show them. Above that the first street has no EVs, as before.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.72.0 - 2026-12-25
 
 - My Hands now checks flops that three players took. Up to now such a hand was checked before the flop only. Every decision you made after the flop gets what it gave up, the solve's mix with your cards and ODDS, as with two players. When one of the three folds, the hand goes on with the two who are left.

@@ -8,6 +8,7 @@ pub mod game;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod icm;
+mod pairs;
 pub mod query;
 pub mod save;
 pub mod solver;
