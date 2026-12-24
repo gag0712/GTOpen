@@ -1,0 +1,402 @@
+//! Three-player jobs of My Hands on small trees: a few hands a range, one bet
+//! size a street, short stacks, and from the turn on where the flop is not the
+//! point (a job always starts on the flop; the walk does not mind).
+
+use super::*;
+
+const SIZES: &str = r#"[{"bet":"50","raise":""},{"bet":"50","raise":""},{"bet":"a","raise":""}]"#;
+
+fn job_with(steps: serde_json::Value, hero: usize, combo: &str, ranges: [&str; 3]) -> HandJob {
+    job_on("Ks7d2c", steps, hero, combo, ranges)
+}
+
+fn job_on(
+    board: &str,
+    steps: serde_json::Value,
+    hero: usize,
+    combo: &str,
+    ranges: [&str; 3],
+) -> HandJob {
+    let sizes: serde_json::Value = serde_json::from_str(SIZES).unwrap();
+    serde_json::from_value(serde_json::json!({
+        "id": "3", "hero": hero, "combo": combo, "steps": steps,
+        "spot": {
+            "board": board, "ranges": ranges, "starting_pot": 9.0,
+            "stacks": [10.0, 12.0, 10.0], "sizes": sizes, "max_raises": 1,
+            "seats": ["SB", "BB", "BTN"],
+        },
+        "leaner": [[{"bet":"50","raise":""},{"bet":"50","raise":""},{"bet":"","raise":""}]],
+    }))
+    .unwrap()
+}
+
+const RANGES: [&str; 3] = ["KK,A7s,QJs", "22,KJs,87s", "AA,KQs,JTs"];
+
+fn spot_of(job: &HandJob) -> &MwSpotRequest {
+    match &job.spot {
+        JobSpot::Three(spot) => spot,
+        JobSpot::Two(_) => panic!("a two-player job"),
+    }
+}
+
+/// The job solved on the processor, and the menu it was solved with.
+fn solved(job: &HandJob, rounds: u32, target: f64) -> (MwSolver, u32, f64) {
+    let sized = choose(spot_of(job), &job.leaner, 8000.0, None, false, 1e9)
+        .unwrap_or_else(|e| panic!("{}", said(e)));
+    let mut solver = MwSolver::new(Arc::new(sized.spot), Storage::Compressed);
+    let stop = AtomicBool::new(false);
+    let Ran::Done(ran, pct) = solve_cpu(&mut solver, rounds, target, 0, &stop) else {
+        panic!("stopped");
+    };
+    solver.ensure_symmetric();
+    (solver, ran, pct)
+}
+
+fn check_one(job: &HandJob) -> Result<(), String> {
+    super::super::check_job(job)
+}
+
+fn said(e: JobErr) -> String {
+    match e {
+        JobErr::Left(e) => format!("left: {e}"),
+        JobErr::Failed(e) => format!("failed: {e}"),
+        JobErr::NoCard(e) => format!("no card: {e}"),
+        JobErr::Stopped => "stopped".into(),
+    }
+}
+
+fn act(who: usize, action: &str) -> serde_json::Value {
+    serde_json::json!({"kind": "action", "who": who, "action": action})
+}
+fn bet(who: usize, to: f64) -> serde_json::Value {
+    serde_json::json!({"kind": "action", "who": who, "action": "bet", "to": to})
+}
+fn card(c: &str) -> serde_json::Value {
+    serde_json::json!({"kind": "card", "card": c})
+}
+
+/// A whole job through the check's own steps: the button bets, the big blind
+/// folds, the user calls with top set and the hand goes on with two players;
+/// folding the set on the turn costs chips. The button holds nothing it would
+/// not bet, so the hand is walked to its end.
+#[test]
+fn a_three_player_hand_is_solved_and_walked() {
+    let steps = serde_json::json!([
+        act(0, "check"),
+        act(1, "check"),
+        bet(2, 4.5),
+        act(0, "call"),
+        act(1, "fold"),
+        card("5h"),
+        act(0, "check"),
+        bet(2, 5.5),
+        act(0, "fold"),
+    ]);
+    let job = job_with(steps, 0, "KhKd", ["KK:0.1,A7s,QTs", "88,JTs", "AA,AKs,KQs"]);
+    check_one(&job).unwrap();
+    let stop = AtomicBool::new(false);
+    let share = share::ShareState::default();
+    let out = run_job(&stop, &job, 80, 1.0, 8000.0, false, &share)
+        .unwrap_or_else(|e| panic!("{}", said(e)));
+    assert_eq!(out["ok"], true);
+    assert_eq!(out["players"], 3);
+    assert_eq!(out["menu"], 0);
+    assert_eq!(out["engine"], "cpu");
+    let decisions = out["decisions"].as_array().unwrap();
+    assert!(!decisions.is_empty(), "{out}");
+    for d in decisions {
+        let na = d["actions"].as_array().unwrap().len();
+        for list in ["freqs", "evs", "mine", "folds"] {
+            assert_eq!(d[list].as_array().unwrap().len(), na, "{list}: {d}");
+        }
+        let sum: f64 = d["freqs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .sum();
+        assert!((sum - 1.0).abs() < 1e-3, "{d}");
+        assert!(d["loss"].as_f64().unwrap() >= 0.0);
+        assert!((0.0..=1.0).contains(&d["eq"].as_f64().unwrap()), "{d}");
+        // WHY is for two players, and says so instead of being missing
+        assert_eq!(d["why"]["none"], "three");
+        assert_eq!(d["whys"].as_array().unwrap().len(), 0);
+    }
+    // the first one is before anybody did anything, with all three in
+    assert_eq!(decisions[0]["players"], 3);
+    assert_eq!(decisions[0]["street"], 0);
+    assert_eq!(decisions[0]["path"].as_array().unwrap().len(), 0);
+    assert_eq!(decisions[1]["players"], 3);
+    // facing the bet: the call is the total in front of the user
+    let call = decisions[1]["actions"][1].clone();
+    assert_eq!(call["kind"], "call");
+    assert!((call["amount"].as_f64().unwrap() - 4.5).abs() < 1e-6);
+    assert!(out["cut"].is_null(), "{out}");
+    assert_eq!(decisions.len(), 4);
+    let last = &decisions[3];
+    assert_eq!(
+        (last["street"].as_u64(), last["players"].as_u64()),
+        (Some(1), Some(2))
+    );
+    assert_eq!(last["board"].as_array().unwrap().len(), 4);
+    assert!(last["loss"].as_f64().unwrap() > 5.0, "{last}");
+}
+
+/// The numbers of a decision are those Browse shows for it: the best-reply
+/// values of `exploit_view` and the equity of `node_view`.
+#[test]
+fn a_decision_reads_as_browse_does() {
+    let job = job_on(
+        "Ks7d2c5h",
+        serde_json::json!([act(0, "check")]),
+        0,
+        "KhKd",
+        RANGES,
+    );
+    let (solver, _, _) = solved(&job, 40, 5.0);
+    let bet = action_views(&solver, 0)
+        .iter()
+        .position(|a| a.kind == "bet")
+        .unwrap();
+    let paths = [
+        vec![],
+        vec![
+            PathStep::Action { index: bet },
+            PathStep::Action { index: 1 },
+        ],
+    ];
+    for path in paths {
+        let (who, at) = look(&solver, &path).unwrap().unwrap();
+        let hand = 0;
+        let me = Mine {
+            solver: &solver,
+            at: &at,
+            who,
+            hand,
+        };
+        let browse = solver::multiway::query::exploit_view(&solver, &path, who).unwrap();
+        let view = solver::multiway::query::node_view(&solver, &path).unwrap();
+        let want = browse.hands[hand].evs.clone().unwrap();
+        for (a, b) in me.values().iter().zip(&want) {
+            assert!((a.unwrap() - b.unwrap()).abs() < 1e-4, "{a:?} vs {b:?}");
+        }
+        let (a, b) = (
+            me.equity().unwrap(),
+            view.players[who].hands[hand].eq.unwrap(),
+        );
+        assert!((a - b).abs() < 1e-6);
+    }
+}
+
+/// Everybody folding to a bet: the product of the folds for a range of one
+/// hand each, whatever the solve plays.
+#[test]
+fn folds_are_those_of_everybody_else() {
+    let job = job_on(
+        "Ks7d2c5h",
+        serde_json::json!([bet(0, 4.5)]),
+        0,
+        "AsAh",
+        ["AsAh", "QhJh", "9c8c"],
+    );
+    let (solver, _, _) = solved(&job, 60, 1.0);
+    let (_, at) = look(&solver, &[]).unwrap().unwrap();
+    let a = at.actions.iter().position(|a| a.kind == "bet").unwrap();
+    let me = Mine {
+        solver: &solver,
+        at: &at,
+        who: 0,
+        hand: 0,
+    };
+    let tree = &solver.spot.tree;
+    let first = tree.child(&tree.nodes[0], a);
+    // fold is the first action wherever a bet is faced
+    let second = tree.child(&tree.nodes[first as usize], 0);
+    let both = solver.average_strategy(first)[0] * solver.average_strategy(second)[0];
+    let folds = me.folds(a);
+    assert!(
+        (folds[a].unwrap() - both as f64).abs() < 1e-5,
+        "{folds:?} vs {both}"
+    );
+    let check = at.actions.iter().position(|a| a.kind == "check").unwrap();
+    assert_eq!(folds[check], None);
+}
+
+/// A play of the user's own that the range does not make: priced by solving
+/// on where that may be done, else the check of the hand ends there and says
+/// whose play it was. A fold needs no solve behind it.
+#[test]
+fn a_play_of_the_users_own_that_is_not_solved() {
+    // the button has the nuts alone: it never gives up a bet
+    let ranges = ["KK,77", "QJs,JTs", "KK,22"];
+    let faces = |mine: &str| {
+        serde_json::json!([
+            act(0, "check"),
+            act(1, "check"),
+            bet(2, 4.5),
+            act(0, "call"),
+            act(1, mine)
+        ])
+    };
+    // the big blind calls the bet with queen high
+    let job = job_on("Ks7d2c5h", faces("call"), 1, "QhJh", ranges);
+    let (mut solver, ran, pct) = solved(&job, 150, 0.3);
+    let stop = AtomicBool::new(false);
+    let out = walk_three(&mut solver, &job, (ran, pct), &stop, false)
+        .unwrap()
+        .unwrap();
+    if out.cut["who"] == "you" {
+        assert_eq!(out.cut["players"], 3);
+        assert!(out.cut["freq"].as_f64().unwrap() < PLAYED as f64);
+        assert_eq!(out.aside_rounds, 0);
+        let (mut solver, ran, pct) = solved(&job, 150, 0.3);
+        let out = walk_three(&mut solver, &job, (ran, pct), &stop, true)
+            .unwrap()
+            .unwrap();
+        let last = out.decisions.last().unwrap();
+        assert_eq!(last["aside"], true, "{last}");
+        assert!(last["loss"].as_f64().unwrap() > 0.5, "{last}");
+        assert!(out.aside_rounds >= ASIDE_FIRST);
+    } else {
+        panic!("queen high called a bet and a call: {}", out.cut);
+    }
+    // and folding it is as the solve, with nothing solved on
+    let job = job_on("Ks7d2c5h", faces("fold"), 1, "QhJh", ranges);
+    let (mut solver, ran, pct) = solved(&job, 150, 0.3);
+    let out = walk_three(&mut solver, &job, (ran, pct), &stop, true)
+        .unwrap()
+        .unwrap();
+    let last = out.decisions.last().unwrap();
+    assert_eq!(
+        (last["aside"].as_bool(), out.aside_rounds),
+        (Some(false), 0)
+    );
+    assert!(last["loss"].as_f64().unwrap() < 0.05, "{last}");
+}
+
+/// The play on the way to a priced one is held, the play itself is taken half
+/// the time, and what was learned behind it is forgotten.
+#[test]
+fn a_play_is_tried_half_the_time() {
+    let job = job_on(
+        "Ks7d2c5h",
+        serde_json::json!([act(0, "check")]),
+        0,
+        "KhKd",
+        RANGES,
+    );
+    let (mut solver, _, _) = solved(&job, 20, 50.0);
+    let path = [PathStep::Action { index: 0 }];
+    let (way, line) = (solver.average_strategy(0), 0usize);
+    let idx = walk(&solver, &path).unwrap().0;
+    let was = solver.average_strategy(idx);
+    solver.play_sometimes(&path, line).unwrap();
+    let now = solver.average_strategy(idx);
+    let nh = solver.spot.hands[1].len();
+    for (i, (a, b)) in was.iter().zip(&now).enumerate() {
+        let want = 0.5 * a + if i / nh == line { 0.5 } else { 0.0 };
+        assert!((b - want).abs() < 1e-6);
+    }
+    solver.iterate();
+    assert_eq!(solver.average_strategy(0), way);
+    assert_eq!(solver.average_strategy(idx), now);
+    assert!(solver.play_sometimes(&path, 9).is_err());
+}
+
+/// Another player's play that their range does not make ends the check of the
+/// hand, with the user's equity against both ranges before it.
+#[test]
+fn a_cut_by_another_player_says_who_and_keeps_the_equity() {
+    let steps = serde_json::json!([bet(0, 4.5), act(1, "fold"), act(2, "fold")]);
+    // the big blind is top set alone: it never folds
+    let job = job_on("Ks7d2c5h", steps, 0, "AhKh", ["AKs,QJs", "KK", "JTs,99"]);
+    let (mut solver, ran, pct) = solved(&job, 150, 0.5);
+    let stop = AtomicBool::new(false);
+    let out = walk_three(&mut solver, &job, (ran, pct), &stop, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.cut["who"], "other", "{}", out.cut);
+    assert_eq!(
+        (out.cut["seat"].as_u64(), out.cut["players"].as_u64()),
+        (Some(1), Some(3))
+    );
+    assert!(
+        (0.0..0.5).contains(&out.cut["eq"].as_f64().unwrap()),
+        "{}",
+        out.cut
+    );
+}
+
+/// The richest menu there is room for, and a plain sentence when there is
+/// room for none.
+#[test]
+fn the_menu_goes_by_what_the_computer_can_do() {
+    let job = job_with(serde_json::json!([act(0, "check")]), 0, "KhKd", RANGES);
+    let spot = spot_of(&job);
+    let pick =
+        |cap: f64, gpu_only: bool, cpu: f64| choose(spot, &job.leaner, cap, None, gpu_only, cpu);
+    let full = pick(8000.0, false, 1e12).unwrap_or_else(|e| panic!("{}", said(e)));
+    assert_eq!((full.menu, full.card), (0, false));
+    let entries = full.spot.walked_entries();
+    let lean = pick(8000.0, false, entries * 0.9).unwrap_or_else(|e| panic!("{}", said(e)));
+    assert_eq!(lean.menu, 1);
+    assert!(lean.spot.walked_entries() < entries && lean.need_mb < full.need_mb);
+    let no = |r: Result<Sized, JobErr>| r.err().map(said).unwrap();
+    let e = no(pick(8000.0, false, 1.0));
+    assert!(
+        e.starts_with("left: ") && e.contains("needs a graphics card"),
+        "{e}"
+    );
+    let e = no(pick(0.0, false, 1e12));
+    assert!(e.starts_with("left: ") && e.contains("of memory"), "{e}");
+    let e = no(pick(8000.0, true, 1e12));
+    assert!(
+        e.starts_with("left: ") && e.contains("graphics card"),
+        "{e}"
+    );
+}
+
+/// Suit twins are not counted twice in the size of a round.
+#[test]
+fn a_round_is_sized_without_suit_twins() {
+    let mut job = job_with(serde_json::json!([act(0, "check")]), 0, "KhKd", RANGES);
+    let size = |job: &HandJob| {
+        let spot = MwSpot::new(multiway_api::spot_config(spot_of(job)).unwrap()).unwrap();
+        let all: u64 = spot.tree.data_size.iter().sum();
+        (spot.walked_entries(), all as f64, spot.suit_perms.len())
+    };
+    let (walked, all, perms) = size(&job);
+    assert_eq!(perms, 1); // three suits on the flop: no two are alike
+    assert!((walked - all).abs() < 1.0);
+    if let JobSpot::Three(spot) = &mut job.spot {
+        let v = serde_json::to_value(&**spot).unwrap();
+        let mut v = v;
+        v["board"] = "Ks7s2s".into();
+        **spot = serde_json::from_value(v).unwrap();
+    }
+    let (walked, all, perms) = size(&job);
+    assert_eq!(perms, 6);
+    assert!(walked < 0.5 * all, "{walked} of {all}");
+}
+
+#[test]
+fn a_bad_three_player_job_is_refused_in_words() {
+    let good = job_with(serde_json::json!([act(2, "check")]), 2, "AhAd", RANGES);
+    check_one(&good).unwrap();
+    let mut far = good.clone();
+    far.hero = 3;
+    assert!(check_one(&far).unwrap_err().contains("hero must be 0 to 2"));
+    let far = job_with(serde_json::json!([act(3, "check")]), 2, "AhAd", RANGES);
+    assert!(check_one(&far).unwrap_err().contains("0 to 2"));
+    let none = job_with(serde_json::json!([]), 0, "KhKd", ["KK", "", "AA"]);
+    assert!(check_one(&none).unwrap_err().contains("range 2"));
+    // a two-player job still takes two seats and no more
+    let two = serde_json::json!({
+        "id": "2", "hero": 2, "combo": "KhKd", "steps": [],
+        "spot": {"board": "Ks7d2c", "range_oop": "KK", "range_ip": "AA", "starting_pot": 6.0,
+                 "effective_stack": 20.0, "oop": [], "ip": []},
+    });
+    let two: HandJob = serde_json::from_value(two).unwrap();
+    assert!(matches!(two.spot, JobSpot::Two(_)));
+    assert!(check_one(&two).unwrap_err().contains("hero must be 0 to 1"));
+}

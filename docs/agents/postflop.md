@@ -82,6 +82,9 @@ fixed strategy, learns nothing, and a best response may not leave it.
   `cargo test --release -p server --test three_player_locks` (a real server on
   a free port, in a folder of its own).
 
+My Hands solves flops of three players with the same engine and its own lean
+menus: "Flops three players take" in [my-hands.md](my-hands.md).
+
 ## Player models after the flop
 
 Player models after the flop (`PostflopStats`, `crates/solver/src/query.rs`;

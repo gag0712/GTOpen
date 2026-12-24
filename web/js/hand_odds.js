@@ -22,8 +22,10 @@
 // The amounts come from the hand as it was played (`replayFrames`), the
 // values from the decision the hands worker kept (`evs`, `freqs`, `eq`,
 // `folds`; hands.rs). A hand checked before the worker kept `eq` and `folds`
-// (server level 28) shows the sums that need neither. Two players, after the
-// flop. A decision the check did not reach still faces a bet with a price:
+// (server level 28) shows the sums that need neither. After the flop. With
+// three players still in, the equity is against both others and there is no
+// MDF: that sum is for one player who has to defend alone.
+// A decision the check did not reach still faces a bet with a price:
 // `bareOdds` gives the sums that need no solve, and where the check ended at
 // a bet the solve hardly makes, the user's equity against everything the
 // other player held before it (the cut's `eq`, server level 40).
@@ -151,7 +153,7 @@ export function callOdds(d, m) {
  *              (`calls` + `raises`)
  */
 export function mdfOf(d, m) {
-  if (!priced(d) || !m || !(m.call > 0) || !(m.bet > 0) || !(m.before > 0)) return null;
+  if (!priced(d) || !m || m.players > 2 || !(m.call > 0) || !(m.bet > 0) || !(m.before > 0)) return null;
   const share = kinds => d.actions.reduce((s, a, i) => s + (kinds.includes(a.kind) ? d.freqs?.[i] || 0 : 0), 0);
   const calls = share(['call']), raises = share(['raise', 'bet']);
   return { bet: m.bet, before: m.before, mdf: m.before / (m.before + m.bet), defends: calls + raises, calls, raises };
@@ -248,6 +250,8 @@ export function lacksCutEq(hand, k, e) {
 }
 
 const TIPS = {
+  eq3: 'How often your two cards win against every hand the solve’s two other players have here, if the rest of the board were dealt with no more betting. You have to beat both. A tie counts as your share of the pot.',
+  bluff3: 'A bet with no chance when called breaks even when everybody folds this often: it risks the bet to win the pot. A hand that can still win when called, such as a draw, needs fewer folds. Beside it, how often the solve’s two other players both fold to this bet when you hold these cards.',
   eqAll: 'The solve hardly ever makes this bet, so it cannot say which hands make it. This is how often your two cards win against every hand the solve’s other player gets to this point with, before the bet, if the rest of the board were dealt with no more betting. A tie counts as half. Against a player who only bets like this with strong hands you have less than this. Against one who also does it with draws and bluffs you can have more.',
   mdfBare: 'Minimum defence frequency. If your whole range folded more often than this allows, the other player would profit by betting any two cards. It is about your range, not this one hand, and it is only the sum: this decision was not solved, so there is no solve to compare it with.',
   odds: 'What the call costs as a share of the pot with your call in it. The call pays when it gets you back more than this share of that pot. At the end of the line the same price as betting odds, the pot to your call: at 4:1 you win 4 for each 1 you put in.',
@@ -285,8 +289,9 @@ export function oddsOf(hand, k, d) {
     rows.push({ key: 'odds', label: 'Pot odds', value: pct(c.odds), fill: c.odds, mark: null, over: null, tip: TIPS.odds,
       text: `${num(c.call)} to call ÷ (${num(c.pot)} pot + ${num(c.call)} call) · ${toOne(c.pot / c.call)}` });
     if (c.eq != null) {
-      rows.push({ key: 'eq', label: 'Equity', value: pct(c.eq), fill: c.eq, mark: c.odds, over: null, tip: TIPS.eq,
-        text: `${held} against what ${they} ${m.raise ? 'raises' : 'bets'} with, if no more chips went in` });
+      const three = m.players > 2;
+      rows.push({ key: 'eq', label: 'Equity', value: pct(c.eq), fill: c.eq, mark: c.odds, over: null, tip: three ? TIPS.eq3 : TIPS.eq,
+        text: three ? `${held} against both other players’ hands here, if no more chips went in` : `${held} against what ${they} ${m.raise ? 'raises' : 'bets'} with, if no more chips went in` });
     }
     if (c.eqr != null) {
       rows.push({ key: 'eqr', label: 'EQR', value: pct(c.eqr), fill: Math.max(0, Math.min(1, c.got)), mark: c.odds, over: c.got >= c.odds, tip: TIPS.eqr,
@@ -306,12 +311,12 @@ export function oddsOf(hand, k, d) {
   }
   for (const b of bluffsOf(d, m, hand.cards)) {
     const what = b.mine ? `your ${d.actions[b.a].kind}` : b.label;
-    const reply = b.folds != null ? ` · the solve’s ${they} folds ${pct(b.folds)}` : '';
-    rows.push({ key: 'bluff', label: 'Bluff needs', value: pct(b.needs), fill: b.folds, mark: b.needs, over: b.folds != null ? b.folds >= b.needs : null, tip: TIPS.bluff,
+    const reply = b.folds != null ? m.players > 2 ? ` · the solve’s others both fold ${pct(b.folds)}` : ` · the solve’s ${they} folds ${pct(b.folds)}` : '';
+    rows.push({ key: 'bluff', label: 'Bluff needs', value: pct(b.needs), fill: b.folds, mark: b.needs, over: b.folds != null ? b.folds >= b.needs : null, tip: m.players > 2 ? TIPS.bluff3 : TIPS.bluff,
       text: `${what}: ${num(b.risk)} ÷ (${num(b.risk)} + ${num(b.pot)} pot) folds${reply}${b.semi ? ' · less with a draw' : ''}` });
   }
   if (!rows.length) return null;
-  if (!head) head = `how often a bluff has to get a fold from ${they}`;
+  if (!head) head = m.players > 2 ? 'how often a bluff has to make both others fold' : `how often a bluff has to get a fold from ${they}`;
   return { head, rows, held };
 }
 
@@ -335,10 +340,10 @@ export function bareOdds(hand, k, e) {
   const odds = m.call / (m.pot + m.call);
   const rows = [{ key: 'odds', label: 'Pot odds', value: pct(odds), fill: odds, mark: null, over: null, tip: TIPS.odds,
     text: `${num(m.call)} to call ÷ (${num(m.pot)} pot + ${num(m.call)} call) · ${toOne(m.pot / m.call)}` }];
-  const cut = e.cut && e.cut.street === m.street && m.players === 2 ? e.cut : null;
+  const cut = e.cut && e.cut.street === m.street && m.players === (e.cut.players || 2) ? e.cut : null;
   if (cut && Number.isFinite(cut.eq)) {
     rows.push({ key: 'eq', label: 'Equity', value: pct(cut.eq), fill: cut.eq, mark: odds, over: null, tip: TIPS.eqAll,
-      text: `${held} against every hand ${they} has here, not only those that ${m.raise ? 'raise' : 'bet'}` });
+      text: `${held} against every hand ${m.players > 2 ? 'the two others have' : `${they} has`} here, not only those that ${m.raise ? 'raise' : 'bet'}` });
   }
   if (m.players === 2 && m.bet > 0 && m.before > 0) {
     const mdf = m.before / (m.before + m.bet);

@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.80.0 - 2026-12-25
+
+- My Hands now checks flops that three players took. Up to now such a hand was checked before the flop only. Every decision you made after the flop gets what it gave up, the solve's mix with your cards and ODDS, as with two players. When one of the three folds, the hand goes on with the two who are left.
+- A three-player flop is many times bigger than a two-player one, so it is solved with fewer sizes: one bet size on each street, the sizes really used in your hand, and few or no other raises. A line under the hand says which.
+- How big a flop may be goes by your computer, there is nothing to set. A 3-bet pot is fine without a graphics card. A single-raised pot 100 bb deep with wide ranges needs one. A flop that is too big is left out, the play before the flop is still checked, and the grey tag says how far off it was. TRY AGAIN looks at those flops once more.
+- With three players there is more than one equilibrium. The loss is measured against the one that was solved, and the hand says so. WHY stays for flops two players took, and four or more players on the flop are still checked before the flop only.
+- To check three-player flops of a session you checked before, press CHECK AGAIN. Hands you leave alone keep their check. This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.79.2 - 2026-12-25
 
 - Preflop Lab on Apple silicon Macs: pots with two players left are priced faster. A heads-up game needs about a tenth less processor time. The results are the same to the last digit.

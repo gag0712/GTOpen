@@ -159,7 +159,7 @@ pub fn routes() -> Router<Arc<AppState>> {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SizeRow {
+pub(crate) struct SizeRow {
     bet: String,
     raise: String,
 }
@@ -196,6 +196,14 @@ pub struct MwSpotRequest {
     /// The players' seat names in action order (labels only; kept in saves).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seats: Option<[String; NP]>,
+}
+
+impl MwSpotRequest {
+    /// The same spot with another bet menu (a hand of My Hands tries several).
+    pub(crate) fn set_sizes(&mut self, sizes: Vec<SizeRow>) {
+        self.sizes = Some(sizes);
+        self.seat_sizes = None;
+    }
 }
 
 /// The request that rebuilds `config` (a loaded save fills the form from it).
@@ -269,7 +277,7 @@ fn sizing(req: &MwSpotRequest) -> Result<[[StreetSizing; 3]; NP], String> {
     }
 }
 
-fn spot_config(req: &MwSpotRequest) -> Result<MwSpotConfig, String> {
+pub(crate) fn spot_config(req: &MwSpotRequest) -> Result<MwSpotConfig, String> {
     if req.starting_pot.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
         || req
             .stacks
