@@ -333,7 +333,11 @@ $('preset-select').addEventListener('change', async () => {
 /** Fingerprint of the SETUP fields a Preflop Lab export pins down (ranges,
  *  pot, stack) — compared at build time so a build that no longer matches the
  *  export doesn't inherit its ribbon/positions/villain profiles. */
-function preflopKey() {
+function preflopKey(three = false) {
+  if (three) {
+    return JSON.stringify([[0, 1, 2].map(i => editor.textFor(THREE_SLOT + i)),
+      +$('cfg-pot').value, [0, 1, 2].map(i => +$(`cfg-stack-${i}`).value)]);
+  }
   return JSON.stringify([editor.textFor(0), editor.textFor(1),
     +$('cfg-pot').value, +$('cfg-stack').value]);
 }
@@ -372,7 +376,7 @@ function setupTextOf(text) {
 let labCheckedFor = null;
 async function restoreLabContext() {
   const fp = state.builtFingerprint, req = state.builtSpot;
-  if (!state.built || !fp || !req || isMultiway(req) || browser.preflop || labCheckedFor === fp) return;
+  if (!state.built || !fp || !req || browser.preflop || labCheckedFor === fp) return;
   labCheckedFor = fp;
   const ex = await findLabExport(pflSpots(), req, setupTextOf).catch(() => null);
   if (!ex || browser.preflop || state.builtFingerprint !== fp) return;
@@ -391,15 +395,7 @@ async function applyExportedSpot(ex) {
   postflopIcm.set(ex.icm || null);
   postflopSide.set(ex);
   await putRanges(0, [ex.range_oop, ex.range_ip], { from: 'the Preflop Lab spot' });
-  let previewNote = $('setup-preflop-preview');
-  if (!previewNote) {
-    previewNote = document.createElement('div');
-    previewNote.id = 'setup-preflop-preview';
-    previewNote.className = 'pfl-preview-note';
-    $('panel-ranges').appendChild(previewNote);
-  }
-  previewNote.textContent = exportPublicationLabel(ex.publication);
-  previewNote.classList.toggle('hidden', !ex.publication);
+  showExportNote(ex);
   state.pendingPreflop = ex;
   state.pendingPreflopKey = preflopKey();
   // the positions from the lab: the range tabs read "BB · OOP" / "UTG · IP"
@@ -408,6 +404,19 @@ async function applyExportedSpot(ex) {
   selectRangeTab(0);
   showTab('setup');
   refreshSession();
+}
+
+/** Under the ranges: how far the preflop solve was that they come from. */
+function showExportNote(ex) {
+  let note = $('setup-preflop-preview');
+  if (!note) {
+    note = document.createElement('div');
+    note.id = 'setup-preflop-preview';
+    note.className = 'pfl-preview-note';
+    $('panel-ranges').appendChild(note);
+  }
+  note.textContent = exportPublicationLabel(ex.publication);
+  note.classList.toggle('hidden', !ex.publication);
 }
 
 /** Load a three-player Preflop Lab export into SETUP: the three ranges, seat
@@ -427,7 +436,9 @@ async function applyExportedThreeWay(ex) {
   await putRanges(THREE_SLOT, ex.ranges, { from: 'the Preflop Lab spot' });
   syncSeatNames();
   selectRangeTab(THREE_SLOT);
-  $('setup-preflop-preview')?.classList.add('hidden');
+  showExportNote(ex);
+  state.pendingPreflop = ex;
+  state.pendingPreflopKey = preflopKey(true);
   showTab('setup');
   refreshSession();
 }
@@ -1264,7 +1275,10 @@ async function buildTree({ quiet = false, sure = false } = {}) {
     // build with edited ranges/pot/stack is a different spot: drop the stale
     // lab context (ribbon, villain profiles) for good. The position names
     // are SETUP's own fields now, so they stay until they are changed there.
-    if (!multi && state.pendingPreflop && preflopKey() !== state.pendingPreflopKey) {
+    // An export for another number of players waits for its own build.
+    const sent = state.pendingPreflop;
+    const sentFits = !!sent && (Array.isArray(sent.positions) ? sent.positions.length : 2) === spotPlayerCount(cfg);
+    if (sentFits && preflopKey(multi) !== state.pendingPreflopKey) {
       state.pendingPreflop = null;
       state.pendingPreflopKey = null;
     }
@@ -1272,7 +1286,7 @@ async function buildTree({ quiet = false, sure = false } = {}) {
     browser.setPositions(multi ? null : positionNames());
     // (With no export on the page, e.g. after a refresh, the status poll
     // below looks the spot up among the exports this browser kept.)
-    browser.preflop = !multi && state.pendingPreflop ? labBrowseContext(state.pendingPreflop) : null;
+    browser.preflop = sentFits && state.pendingPreflop ? labBrowseContext(state.pendingPreflop) : null;
     labCheckedFor = null;
     try { localStorage.setItem(multi ? `gtopen-last-spot-${cfg.ranges.length}` : 'gtopen-last-spot', JSON.stringify(cfg)); } catch { /* storage full: the tree is built all the same */ }
     // the server reset its status to "ready" (iteration 0, no history): resync
@@ -1918,8 +1932,8 @@ initPreflopLab({
   toast,
   gotoSetup: () => showTab('setup'),
   // a three-player flop: the same page, with Players on 3
-  onExport3: async ex => {
-    ex.name = `${ex.positions.join(' vs ')} \u00b7 ${+(+ex.pot_bb).toFixed(2)}bb pot \u00b7 3 players`;
+  onExport3: async (ex, lineText) => {
+    ex.name = `${ex.positions.join(' vs ')} \u00b7 ${+(+ex.pot_bb).toFixed(2)}bb pot \u00b7 ${lineText}`;
     const spots = pflSpots().filter(sp => sp.name !== ex.name);
     spots.unshift(ex);
     try { localStorage.setItem('gtopen-pfl-spots', JSON.stringify(spots.slice(0, 20))); } catch { /* storage full: SETUP gets it all the same */ }
