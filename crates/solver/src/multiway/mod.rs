@@ -12,6 +12,8 @@ mod pairs;
 pub mod played;
 pub mod query;
 pub mod save;
+#[cfg(test)]
+mod seat_size_tests;
 pub mod solver;
 #[cfg(test)]
 mod tests;

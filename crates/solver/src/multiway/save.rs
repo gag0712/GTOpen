@@ -35,18 +35,24 @@ const MAGIC_SIDE_GAME: &str = "GTOMW3";
 /// Saves carrying node locks or explicit isomorphism settings: older binaries
 /// would silently drop the locks or solve with the wrong symmetry mode.
 const MAGIC_LOCKS: &str = "GTOMW4";
+/// Saves where the seats have different bet or raise sizes, whatever else is in
+/// them: older binaries show and rebuild such a spot with the first seat's
+/// sizes for all three. (5 to 8 were lines of the fork gag0712/GTOpen.)
+const MAGIC_SIZES: &str = "GTOMW9";
 /// Small saves, and small saves of a cash game with a side game, whatever else
 /// is in them. Letters, as with two players (`crate::save`).
 const MAGIC_SMALL: &str = "GTOMWP";
 const MAGIC_SIDE_GAME_SMALL: &str = "GTOMWS";
+/// ... and those of seats with different sizes, with a side game or without.
+const MAGIC_SIZES_SMALL: &str = "GTOMWM";
 
 fn known(line: &str) -> bool {
-    let full = [MAGIC, MAGIC_ICM, MAGIC_SIDE_GAME, MAGIC_LOCKS];
+    let full = [MAGIC, MAGIC_ICM, MAGIC_SIDE_GAME, MAGIC_LOCKS, MAGIC_SIZES];
     full.contains(&line.trim_end()) || is_small(line)
 }
 
 fn is_small(line: &str) -> bool {
-    [MAGIC_SMALL, MAGIC_SIDE_GAME_SMALL].contains(&line.trim_end())
+    [MAGIC_SMALL, MAGIC_SIDE_GAME_SMALL, MAGIC_SIZES_SMALL].contains(&line.trim_end())
 }
 
 /// Maximum JSON header line size read from a `.gtomw` file (128 MiB).
@@ -299,9 +305,11 @@ pub fn save_small(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> 
         regret_sizes: Some(true),
         ..header(s, exploit_pct_pot)
     };
-    let magic = match s.spot.config.tree.side_gains {
-        Some(_) => MAGIC_SIDE_GAME_SMALL,
-        None => MAGIC_SMALL,
+    let tree = &s.spot.config.tree;
+    let magic = match (tree.shared_sizing(), &tree.side_gains) {
+        (None, _) => MAGIC_SIZES_SMALL,
+        (_, Some(_)) => MAGIC_SIDE_GAME_SMALL,
+        (_, None) => MAGIC_SMALL,
     };
     write_head(&mut w, magic, &hdr)?;
     // without traces (`pack.rs`): there are no player models for three
@@ -314,7 +322,9 @@ pub fn save(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> Result
     let mut w = BufWriter::new(w);
     let io = |e: std::io::Error| e.to_string();
     let hdr = header(s, exploit_pct_pot);
-    let magic = if hdr.use_isomorphism.is_some() {
+    let magic = if s.spot.config.tree.shared_sizing().is_none() {
+        MAGIC_SIZES
+    } else if hdr.use_isomorphism.is_some() {
         MAGIC_LOCKS
     } else if s.spot.config.tree.icm.is_some() {
         MAGIC_ICM
