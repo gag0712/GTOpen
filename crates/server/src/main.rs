@@ -6758,17 +6758,23 @@ async fn get_presets() -> Json<serde_json::Value> {
 
 // ---------------------------------------------------------------------------
 
+/// SMT hurts this memory-bound workload, so solve with one thread per physical
+/// core, and never with more than this process may use (a container or an
+/// affinity mask can allow fewer). A processor without SMT, such as Apple
+/// silicon, uses every core.
+fn default_threads(physical: usize, available: usize) -> usize {
+    physical.min(available).max(1)
+}
+
 fn init_rayon() {
     let threads = std::env::var("SOLVER_THREADS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or_else(|| {
-            // SMT hurts this memory-bound workload; default to physical cores.
-            (std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(8)
-                / 2)
-            .max(1)
+            default_threads(
+                num_cpus::get_physical(),
+                std::thread::available_parallelism().map_or(8, |n| n.get()),
+            )
         });
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -7887,5 +7893,18 @@ mod batch_storage_tests {
         assert_eq!(report_f32_factor(None, false, true), 2.0);
         assert_eq!(report_f32_factor(Some(&villain), false, true), 2.5);
         assert_eq!(report_f32_factor(Some(&trusted), false, true), 3.0);
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::default_threads;
+
+    #[test]
+    fn one_thread_per_physical_core() {
+        assert_eq!(default_threads(16, 32), 16); // SMT: Ryzen 5950X
+        assert_eq!(default_threads(10, 10), 10); // no SMT: Apple M1 Max
+        assert_eq!(default_threads(16, 4), 4); // limited to four
+        assert_eq!(default_threads(0, 1), 1);
     }
 }
