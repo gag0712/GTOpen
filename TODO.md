@@ -483,8 +483,13 @@ method from the machine), and nothing ships that makes a solve slower.
 
 ### Hardware
 
-- **Graphics cards that are not NVIDIA.** GPU solving is CUDA only, so
-  Apple silicon and AMD / Intel cards solve on the CPU. The kernels
+- **AMD cards.** Two players after the flop are written (feature `rocm`,
+  `crates/solver/src/hip/`) but not yet run on a card: do
+  `docs/rocm-windows-test.md` first. Then three players and the Preflop Lab,
+  kernels compiled ahead so that nobody needs AMD's HIP SDK, and the launcher
+  (it builds the AMD part for nobody yet).
+- **Graphics cards of other makes.** GPU solving is CUDA (and HIP), so
+  Apple silicon and Intel cards solve on the CPU. The kernels
   (`crates/solver/src/gpu/`, `preflop/kernels.cu`) are close to plain C:
   see how much of one kernel source can serve CUDA and OpenCL, and what a
   Metal port costs. Start with the heads-up postflop engine and keep the
