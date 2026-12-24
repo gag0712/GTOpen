@@ -27,10 +27,10 @@ use solver::{
 
 type ApiError = (StatusCode, String);
 
-#[cfg(any(feature = "gpu", test))]
+#[cfg(any(feature = "card", test))]
 use solver::check_plan::CopyPace;
 
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 mod card;
 mod hands;
 mod multiway4_api;
@@ -48,9 +48,9 @@ mod sweep;
 mod version;
 mod why;
 
-#[cfg(all(test, feature = "gpu"))]
+#[cfg(all(test, feature = "card"))]
 mod card_lock_tests;
-#[cfg(all(test, feature = "gpu"))]
+#[cfg(all(test, feature = "card"))]
 mod report_tests;
 
 #[cfg(test)]
@@ -502,7 +502,7 @@ const PF_TREE_BYTES_PER_NODE: f64 = 400.0;
 
 /// What the machine offers a GPU solve.
 // the gpu build and the tests make these; a CPU-only build only sees NoEngine
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 #[derive(Clone, Copy)]
 enum PfCard {
     /// Built without the GPU engine.
@@ -513,15 +513,31 @@ enum PfCard {
     Missing,
     /// NVIDIA's driver is there, its runtime compiler (NVRTC) is not.
     NoLibrary,
+    /// An AMD card, which this engine does not run on yet.
+    Amd,
     /// What a solve may use right now and the card's size (MB).
     Ready { budget_mb: u64, total_mb: u64 },
 }
 
+const LAB_NOT_ON_AMD: &str = "the Preflop Lab does not run on AMD cards yet";
+
+/// Whether there is a card the Preflop Lab can run on.
+#[cfg(feature = "gpu")]
+fn lab_has_card() -> bool {
+    solver::device::has_nvidia() && solver::gpu::vram_info_mb().is_some()
+}
+
 fn pf_card() -> PfCard {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     {
         if !gpu_enabled() {
             return PfCard::Off;
+        }
+        if !solver::device::has_nvidia() {
+            return match solver::device::amd_card() {
+                Some(_) => PfCard::Amd,
+                None => PfCard::Missing,
+            };
         }
         match solver::gpu::vram_info_mb() {
             // the same budget the solve will get
@@ -533,7 +549,7 @@ fn pf_card() -> PfCard {
             None => PfCard::Missing,
         }
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     PfCard::NoEngine
 }
 
@@ -587,6 +603,11 @@ fn pf_engine_plan_on(
             plan.reason = "the GPU cannot be used until NVIDIA's NVRTC library is installed \
                            (see Quick start in the README)"
                 .into();
+            return plan;
+        }
+        PfCard::Amd => {
+            plan.card = "unsupported";
+            plan.reason = LAB_NOT_ON_AMD.into();
             return plan;
         }
         PfCard::Ready {
@@ -951,8 +972,9 @@ impl SpotRequest {
 // Handlers
 // ---------------------------------------------------------------------------
 
-/// GPU solving: on when compiled with the `gpu` feature unless SOLVER_GPU=0.
-#[cfg(feature = "gpu")]
+/// GPU solving: on when compiled with the `gpu` or `rocm` feature unless
+/// SOLVER_GPU=0.
+#[cfg(feature = "card")]
 fn gpu_enabled() -> bool {
     std::env::var("SOLVER_GPU").as_deref() != Ok("0")
 }
@@ -972,7 +994,7 @@ fn gpu_manual_mb() -> Option<u64> {
 /// it with a fixed manual cap. Falls back to 20 GB if VRAM can't be queried.
 fn gpu_budget() -> (u64, bool) {
     let manual = gpu_manual_mb();
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     {
         if gpu_enabled() {
             if let Some((free_mb, _total)) = solver::gpu::vram_info_mb() {
@@ -992,13 +1014,13 @@ fn tree_info(spot: &Spot, arena_mb: f64) -> TreeInfo {
     let (gpu_cap_mb, gpu_available) = gpu_budget();
     let vram_mb = spot.vram_estimate_bytes() as f64 / 1e6;
     // Only a spot that may not fit whole pays for the second plan.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     let gpu_min_mb = if gpu_available && vram_mb > gpu_cap_mb as f64 {
         solver::gpu::estimate_low_memory_bytes(spot, true, storage_from_env()) as f64 / 1e6
     } else {
         0.0
     };
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     let gpu_min_mb = 0.0;
     TreeInfo {
         nodes: spot.tree.nodes.len(),
@@ -1534,10 +1556,10 @@ fn start_solve_launch(state: &Arc<AppState>, req: SolveRequest) -> Result<(), Ap
             // from its own base. Without this, RE-SOLVE after a maxed-out or
             // loaded solve exits after one iteration and never adapts to new
             // locks.
-            #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
+            #[cfg_attr(not(feature = "card"), allow(unused_mut))]
             let mut base = lock_unpoisoned(&solver).iteration;
             // (stopped before its first round: nothing to load the card for)
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "card")]
             if gpu_enabled() && !(base == 0 && stop.load(Ordering::Relaxed)) {
                 match gpu_solve_loop(&solver, &stop, &lock_gen, &app, &req, &mut base) {
                     Ok(()) => return,
@@ -1888,7 +1910,7 @@ fn cpu_solve_loop(
 /// the CPU fallback resumes from a coherent regret+strategy pair — never a
 /// mix of a converged average with pre-solve regrets (the old strategy-only
 /// sync could leave exactly that).
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn gpu_solve_loop(
     solver: &Arc<Mutex<Solver>>,
     stop: &Arc<AtomicBool>,
@@ -1976,7 +1998,7 @@ fn gpu_solve_loop(
 /// holds a warm start, and what comes back is its start on the card. Whatever
 /// goes wrong here, the solve just starts from nothing, as it would have
 /// without.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn first_pass(
     solver: &Arc<Mutex<Solver>>,
     stop: &AtomicBool,
@@ -2030,7 +2052,7 @@ fn first_pass(
     }
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[allow(clippy::too_many_arguments)]
 fn gpu_solve_inner(
     gpu: &mut solver::gpu::GpuSolver,
@@ -2242,7 +2264,7 @@ fn gpu_solve_inner(
 
 /// Rounds the graphics card may have waiting between two accuracy checks: more
 /// would only make STOP slower to answer.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 const QUEUED_ROUNDS: u32 = 10;
 
 async fn stop_solve(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -2864,8 +2886,14 @@ fn pf_solve_start(state: &Arc<AppState>, req: PfSolveRequest) -> Result<(), ApiE
             // GPU when built with the feature, enabled, and the game fits the
             // VRAM budget; anything else — including a mid-solve CUDA error —
             // falls back to the CPU + system RAM without losing progress.
+            #[cfg(feature = "rocm")]
+            if gpu_enabled() && solver::device::amd_card().is_some() {
+                let mut st = lock_unpoisoned(&status);
+                st.gpu = false;
+                st.gpu_note = format!("Solving on the CPU: {LAB_NOT_ON_AMD}.");
+            }
             #[cfg(feature = "gpu")]
-            let _card = gpu_enabled().then(|| {
+            let _card = (gpu_enabled() && solver::device::has_nvidia()).then(|| {
                 let waiting = std::cell::Cell::new(false);
                 let card = card::take(&stop, || {
                     waiting.set(true);
@@ -2881,7 +2909,7 @@ fn pf_solve_start(state: &Arc<AppState>, req: PfSolveRequest) -> Result<(), ApiE
             #[cfg(feature = "gpu")]
             // no card (or no CUDA runtime) is the processor's job, not an error
             let mut gpu: Option<solver::preflop::gpu::PreflopGpu> =
-                if gpu_enabled() && solver::gpu::vram_info_mb().is_some() {
+                if gpu_enabled() && lab_has_card() {
                     let budget = gpu_budget().0;
                     let s = lock_unpoisoned(&solver);
                     match solver::preflop::gpu::PreflopGpu::new_throughput(&s, budget) {
@@ -4449,7 +4477,7 @@ fn report_launch(
             // every core, so the flops go one after the other.
             let (room, card) = (pipeline::Room::default(), pipeline::Card::new());
             let overlap = card.budget_mb().is_some();
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "card")]
             let _keep = overlap.then(solver::gpu::KeepStaging::new);
             let job = BoardJob {
                 stop: &app.report_stop,
@@ -4820,12 +4848,12 @@ fn board_play<'a>(
         // Keep the GpuSolver alive across baseline -> profile lock -> adaptation
         // so we skip rebuilding GpuPlan, reallocating VRAM, and re-uploading
         // gigabytes of arenas — and compute trust_readout directly on the GPU.
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "card")]
         let mut live_gpu: Option<solver::gpu::GpuSolver> = None;
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "card")]
         let baseline_need_regrets = carry.is_some();
         let (iters, pct, engine) = {
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "card")]
             {
                 if gpu_enabled() {
                     match card.go(&solver, gpu_budget().0.saturating_mul(1_000_000)) {
@@ -4893,7 +4921,7 @@ fn board_play<'a>(
                     report_solve_cpu(&mut solver, max_iterations, target, stop, &|_, _| {})
                 }
             }
-            #[cfg(not(feature = "gpu"))]
+            #[cfg(not(feature = "card"))]
             {
                 report_solve_cpu(&mut solver, max_iterations, target, stop, &|_, _| {})
             }
@@ -4924,12 +4952,12 @@ fn board_play<'a>(
                     solver.restart_after_locks(iters);
                 }
                 let final_need_regrets = need_final_regrets(v.trust.is_some());
-                #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
+                #[cfg_attr(not(feature = "card"), allow(unused_mut))]
                 let mut gpu_readout = None;
                 let pct2 = {
-                    #[cfg(feature = "gpu")]
+                    #[cfg(feature = "card")]
                     let mut adapted_on_gpu: Option<f64> = None;
-                    #[cfg(feature = "gpu")]
+                    #[cfg(feature = "card")]
                     if let Some(mut gpu) = live_gpu.take() {
                         let adapt_res = gpu.update_locks(&solver).and_then(|()| {
                             let base = gpu.iteration;
@@ -4974,9 +5002,9 @@ fn board_play<'a>(
                             }
                         }
                     }
-                    #[cfg(feature = "gpu")]
+                    #[cfg(feature = "card")]
                     let fallback = adapted_on_gpu;
-                    #[cfg(not(feature = "gpu"))]
+                    #[cfg(not(feature = "card"))]
                     let fallback: Option<f64> = None;
                     match fallback {
                         Some(p2) => p2,
@@ -5452,23 +5480,23 @@ fn report_solve_with_sync(
 /// it was worked out ahead ([`CardStart::of`]); empty, the start does it all.
 #[derive(Default)]
 struct CardStart {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     ready: Option<solver::gpu::GpuReady>,
 }
 
 impl CardStart {
     /// `usable`: there is a card to start on.
-    #[cfg_attr(not(feature = "gpu"), allow(unused_variables))]
+    #[cfg_attr(not(feature = "card"), allow(unused_variables))]
     fn of(solver: &Solver, usable: bool) -> CardStart {
         CardStart {
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "card")]
             ready: usable
                 .then(|| solver::gpu::GpuReady::of_new(solver))
                 .flatten(),
         }
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     fn go(self, solver: &Solver, budget_bytes: u64) -> Result<solver::gpu::GpuSolver, String> {
         solver::gpu::GpuSolver::new_auto_from(solver, budget_bytes, self.ready)
     }
@@ -5481,7 +5509,7 @@ fn batch_tree_mb(spot: &Spot) -> f64 {
 }
 
 /// How a solve on the graphics card went.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 enum GpuRun {
     /// Iterations and accuracy (% of the pot) at the end.
     Done(u32, f64),
@@ -5494,7 +5522,7 @@ enum GpuRun {
 /// Run an existing `GpuSolver` for up to `max_iterations` additional rounds or
 /// until exploitability reaches `target` (% pot), without syncing or dropping
 /// the device engine.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn gpu_run_loop(
     gpu: &mut solver::gpu::GpuSolver,
     solver: &Solver,
@@ -5533,7 +5561,7 @@ fn gpu_run_loop(
     }
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn gpu_sync_solver(
     gpu: &mut solver::gpu::GpuSolver,
     solver: &mut Solver,
@@ -5549,7 +5577,7 @@ fn gpu_sync_solver(
 /// One solve on the graphics card and nowhere else, to `target` (% of the
 /// pot) or `max_iterations` more iterations. The solver holds the result
 /// only after `Done` or `Stopped`.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn gpu_solve(
     solver: &mut Solver,
     max_iterations: u32,
@@ -5561,7 +5589,7 @@ fn gpu_solve(
     gpu_solve_with_sync(solver, max_iterations, target, stop, seen, true, card)
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn gpu_solve_with_sync(
     solver: &mut Solver,
     max_iterations: u32,
@@ -5573,6 +5601,9 @@ fn gpu_solve_with_sync(
 ) -> GpuRun {
     if !gpu_enabled() {
         return GpuRun::Failed("the graphics card is switched off (SOLVER_GPU=0)".into());
+    }
+    if let Some(why) = solver::device::refused() {
+        return GpuRun::Failed(why);
     }
     let base = solver.iteration;
     // Both fresh and profile-adaptation solves can run on the GPU. New
@@ -5596,7 +5627,7 @@ fn gpu_solve_with_sync(
     }
 }
 
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(feature = "card"))]
 fn gpu_solve(
     _solver: &mut Solver,
     _max_iterations: u32,
@@ -5611,7 +5642,7 @@ fn gpu_solve(
 /// Free and total memory of the graphics card in MB; `None` when no card
 /// answers (none fitted, switched off, or a driver that has stopped).
 fn card_mb() -> Option<(u64, u64)> {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     {
         if gpu_enabled() {
             return solver::gpu::vram_info_mb();
@@ -5642,9 +5673,9 @@ fn report_solve_inner(
     sync_regrets: bool,
     card: CardStart,
 ) -> (u32, f64, &'static str) {
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     let _ = (sync_regrets, card);
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     if gpu_enabled() {
         match gpu_solve_with_sync(
             solver,

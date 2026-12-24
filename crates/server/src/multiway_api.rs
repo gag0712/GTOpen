@@ -328,6 +328,9 @@ pub(crate) fn spot_config(req: &MwSpotRequest) -> Result<MwSpotConfig, String> {
     })
 }
 
+#[cfg(feature = "card")]
+const NOT_ON_AMD: &str = "three players are not solved on AMD cards yet";
+
 fn tree_info_for_solver(s: &MwSolver, build_secs: f64) -> MwTreeInfo {
     #[allow(unused_mut)]
     let mut info = tree_info(&s.spot, build_secs);
@@ -348,7 +351,12 @@ fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
     };
     #[cfg(not(feature = "gpu"))]
     let (gpu_mb, gpu_min_mb) = (0.0, 0.0);
-    let (gpu_cap_mb, gpu_available) = crate::gpu_budget();
+    #[cfg_attr(not(feature = "card"), allow(unused_mut))]
+    let (gpu_cap_mb, mut gpu_available) = crate::gpu_budget();
+    #[cfg(feature = "card")]
+    {
+        gpu_available &= solver::device::has_nvidia();
+    }
     MwTreeInfo {
         board: spot.config.board.clone(),
         nodes: spot.tree.nodes.len(),
@@ -916,6 +924,15 @@ fn run(
     req: SolveRequest,
     engine: String,
 ) -> Result<&'static str, String> {
+    #[cfg(feature = "card")]
+    if engine != "cpu" && crate::gpu_enabled() && solver::device::amd_card().is_some() {
+        if engine == "gpu" {
+            return Err(format!("{NOT_ON_AMD}: set Solve on to Auto or CPU"));
+        }
+        with_status_gen(&status, sess_gen, |st| {
+            st.gpu_note = format!("on the CPU, {NOT_ON_AMD}");
+        });
+    }
     #[cfg(feature = "gpu")]
     if engine == "gpu" && !crate::gpu_enabled() {
         return Err(
@@ -923,7 +940,7 @@ fn run(
         );
     }
     #[cfg(feature = "gpu")]
-    if engine != "cpu" && crate::gpu_enabled() {
+    if engine != "cpu" && crate::gpu_enabled() && solver::device::has_nvidia() {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
         let _card = crate::card::take(&stop, || {});
         let started = Instant::now();

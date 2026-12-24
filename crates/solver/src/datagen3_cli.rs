@@ -15,7 +15,16 @@ use solver::{
     multiway::{MwSolver, MwSpot, NP},
 };
 
-use super::{fail, mix_for, use_gpu, MixProblem, Opts};
+use super::{fail, mix_for, MixProblem, Opts};
+
+/// (AMD cards do not solve three players yet)
+fn use_gpu() -> bool {
+    #[cfg(feature = "card")]
+    if !solver::device::has_nvidia() {
+        return false;
+    }
+    super::use_gpu()
+}
 
 /// Re-solves of a check may differ from the upload by this much (fractions
 /// of the pot: reach-weighted mean, and the largest class with real reach).
