@@ -153,3 +153,25 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
 - Tests: `tests/restart.rs`, `tests/warm.rs`, `resolve_tests.rs` in the server,
   `tests/gpu.rs::gpu_lock_change_restarts_the_averages_in_place`. Manual bench,
   old against new with a long solve as the judge: `tests/resolve_bench.rs`.
+
+## Trees larger than the card (solve-cli only)
+
+`SOLVER_GPU_HOST_PAGING` (soray42's, #255; variables in the technical
+reference) keeps turn groups in page-locked host memory. The maintainer asked
+for it to stay opt-in and out of the app.
+
+- `Solver::without_arenas` has EMPTY stores. New code that reads, writes or
+  copies `regrets` / `strat` must refuse it: `require_arenas()?` where the
+  function returns a `Result`, an assert on `has_arenas()` elsewhere, and
+  `GpuSolver::require_host_arenas()?` in anything that copies back from the
+  card. An empty store does not fail by itself where a loop runs over it.
+- `GpuPlan::page` changes only `node_data_off` and `arena_elements`. A kernel
+  or a copy that takes the whole arena in one go (`update_locks`' restart, a
+  whole-buffer download) sees the windows, not the solve.
+- It is f32 only: paging small numbers would need a window for each of their
+  three parts (scales, 16-bit numbers, the river's own).
+- Tests without a card (`--features gpu`): `plan_page_layout`,
+  `estimate_compact_host_layout_pages`, `paged_layout_moves`,
+  `compact_host_refuses`, and those in `compact.rs`. With one:
+  `gpu_paged_groups_match_resident`, `gpu_paged_abandoned_sweep_recovers`,
+  `compact_host_matches_full_store`.
