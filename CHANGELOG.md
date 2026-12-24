@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.87.0 - 2026-12-25
+
+- Three players after the flop solve about ten times faster on the processor. On an M1 Max a turn spot that took 17 seconds takes 2, one round and its accuracy check on a flop went from 93 seconds to 8, and river spots are done almost at once. This is for every three-player spot that is not solved on an NVIDIA card. The answers are the same but for the last digits.
+- Reading EV and equity of such a spot in Browse is faster too.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.86.0 - 2026-12-25
 
 - Three players: flop reports work. Set up a three-player spot, open REPORTS and press RUN REPORT. The report solves the spot on many flops, in the queue like any other, and shows for each flop and each kind of flop how often every action is played and the EV and equity of all three players. You can walk the hand action by action, onto the turn and river too, and open any flop in Browse.

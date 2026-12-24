@@ -14,6 +14,7 @@ pub mod icm;
 #[cfg(test)]
 mod lock_tests;
 pub mod locks;
+mod pairs;
 pub mod query;
 mod report;
 #[cfg(test)]

@@ -106,7 +106,7 @@ impl MwSolver {
             KIND_TERM_FOLD | KIND_TERM_SHOWDOWN => {
                 if !dead {
                     for (p, v) in cfv.iter_mut().enumerate() {
-                        terminal_cfv(spot, node, at.dealt.as_slice(), p, at.reach, v);
+                        terminal_cfv::<f64>(spot, node, at.dealt.as_slice(), p, at.reach, v, None);
                     }
                 }
                 if record {
