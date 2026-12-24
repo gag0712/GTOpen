@@ -862,10 +862,13 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    #[cfg(feature = "gpu")]
+    use crate::gpu::plan::{GpuPlan, PlanOptions};
+    #[cfg(not(feature = "gpu"))]
+    use crate::metal::plan::{GpuPlan, PlanOptions};
     use crate::{
         cfr::Solver,
         game::{Spot, SpotConfig},
-        gpu::plan::{GpuPlan, PlanOptions},
         tree::{parse_sizes, StreetSizing, TreeConfig},
         warm::WARM_CLOCK,
     };
