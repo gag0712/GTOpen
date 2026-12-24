@@ -199,6 +199,22 @@ pub fn compatible_mass(spot: &MwSpot, p: usize, reach: [&[f32]; NP], out: &mut [
     all_mass::<f64>(spot, p, q, r, reach[q], reach[r], 1.0, out);
 }
 
+/// `compatible_mass` of only the pairs `counts` keeps: how each opponent's
+/// hand compares with p's on the board `eval` is for, the lower seat's first
+/// (0 weaker, 1 tied, 2 stronger; see `payoff_table`).
+pub fn standing_mass(
+    eval: &MwRiverEval,
+    p: usize,
+    reach: [&[f32]; NP],
+    counts: impl Fn(usize, usize) -> bool,
+    out: &mut [f32],
+) {
+    let (q, r) = others(p);
+    let pay = std::array::from_fn(|x| std::array::from_fn(|y| counts(x, y) as u8 as f64));
+    let coef = basis_coeffs(&pay);
+    showdown::<f64>(eval, p, q, r, reach[q], reach[r], &coef, out, None);
+}
+
 /// Values for a player who has folded: whatever the others still do, the chips
 /// put in are gone. (Not under ICM, where it matters who wins them.)
 pub fn folded_cfv<R: Precision>(

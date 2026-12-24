@@ -6,6 +6,7 @@
 //! session and the other way round (`drop_session`).
 
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, LazyLock, Mutex,
@@ -72,9 +73,9 @@ pub(crate) fn handler_lock(m: &Mutex<MwSolver>) -> std::sync::MutexGuard<'_, MwS
     g
 }
 
-/// Solve side: with the solver unlocked, let waiting handlers take it
+/// Solve side (and WHY's): with the solver unlocked, let waiting handlers take it
 /// (bounded, so a handler that never wakes cannot stall the solve).
-fn yield_to_waiters() {
+pub(crate) fn yield_to_waiters() {
     for _ in 0..200 {
         if WAITERS.load(Ordering::SeqCst) == 0 {
             return;
@@ -161,6 +162,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/mw/save", post(save))
         .route("/api/mw/load", post(load))
         .route("/api/mw/saves", get(list_saves))
+        .route("/api/mw/why", post(crate::why_three::why_view))
+        .route("/api/mw/why/progress", get(crate::why_three::why_progress))
         .route("/api/mw/practice/deal", post(crate::practice_three::deal))
         .route("/api/mw/practice/act", post(crate::practice_three::act))
 }
@@ -530,9 +533,18 @@ pub(crate) fn running() -> bool {
     lock_unpoisoned(&MW.status).state == "running"
 }
 
-/// Solves started on the loaded spot (`MwStatus::solves`).
-pub(crate) fn solves() -> u32 {
-    lock_unpoisoned(&MW.status).solves
+/// Names the answer the loaded solver holds: another number once a solve
+/// starts, a round is run or a lock changes.
+pub(crate) fn answer_id(s: &MwSolver) -> u64 {
+    let mut id = DefaultHasher::new();
+    (lock_unpoisoned(&MW.status).solves, s.iteration).hash(&mut id);
+    let mut locks: Vec<_> = s.locks.iter().collect();
+    locks.sort_unstable_by_key(|l| l.0);
+    for (node, play) in locks {
+        node.hash(&mut id);
+        play.iter().for_each(|x| x.to_bits().hash(&mut id));
+    }
+    id.finish()
 }
 
 async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>, ApiError> {

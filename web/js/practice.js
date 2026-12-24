@@ -307,7 +307,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
       item.endAt = performance.now();
     }
     if (t.waiting && out.decision) { goOn(); } else draw();
-    // (WHY splits a bet against one other player: there is none with three)
+    // (with three players WHY splits a whole range at once: Browse only)
     if (t.d.actions.length > 1 && !g.off && held.length === 2) {
       g.whyWait = true; if (mine()) draw();
       try { Object.assign(g, await api.practiceWhy({ solve, path, cards: held[hero], chosen: i })); } catch { /* the answer stands without it */ }

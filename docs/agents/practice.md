@@ -69,7 +69,10 @@ hand goes on in the kind of solve it came from. The user's seat is its own pick
   twins never disagree about the button. In an `unpriced` decision the user
   gets no cards the solve hardly ever brings there (`HELD`). The title names
   the last bet and what the player behind it did (`drillTitle`).
-- No WHY: it splits a bet against one opponent (see [why.md](why.md)).
+- No WHY yet. Browse's three-player split ([why.md](why.md#three-players)) is of
+  a whole range at once, which takes half a minute on a big flop, it needs a
+  label for every hand of all three ranges, and it has nothing to say about a
+  fold.
 - Tests: `cargo test --release -p solver --lib multiway::deal_tests`,
   `cargo test --release -p server --test three_player_practice`,
   `node tools/test_practice.mjs`.

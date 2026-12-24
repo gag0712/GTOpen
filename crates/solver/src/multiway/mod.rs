@@ -16,6 +16,9 @@ mod lock_tests;
 pub mod locks;
 mod pairs;
 pub mod query;
+pub mod reasons;
+#[cfg(test)]
+mod reasons_tests;
 mod report;
 #[cfg(test)]
 mod report_tests;

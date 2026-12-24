@@ -47,6 +47,7 @@ mod sweep;
 mod three_reports;
 mod version;
 mod why;
+mod why_three;
 
 #[cfg(all(test, feature = "gpu"))]
 mod report_tests;

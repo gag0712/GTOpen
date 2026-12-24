@@ -132,9 +132,9 @@ export const api = {
   node: (path, light = false) => mw() ? req('POST', '/api/mw/node', light ? { path, strategy_only: true } : { path }) : req('POST', '/api/node', { path }),
   exploit: (path, exploiter) => req('POST', mw() ? '/api/mw/exploit' : '/api/exploit', { path, exploiter }),
   /** Why a bet (action `target`) gains over the check, hand by hand; `groups`
-   *  labels the other player's hands. Two-player spots only. */
-  why: (path, target, groups) => req('POST', '/api/why', { path, target, groups }),
-  whyProgress: () => req('GET', '/api/why/progress'),
+   *  labels the other player's hands, with three players every player's. */
+  why: (path, target, groups) => req('POST', mw() ? '/api/mw/why' : '/api/why', { path, target, groups }),
+  whyProgress: () => req('GET', mw() ? '/api/mw/why/progress' : '/api/why/progress'),
   /** Solve on from a decision with other sizes, one solve per menu ("33 75");
    *  `itself`: the page asks unasked, so only what takes a moment starts. */
   resize: (path, menus, itself = false) => req('POST', '/api/resize', { path, menus, by_itself: itself }),

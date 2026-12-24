@@ -125,10 +125,7 @@ impl MwSolver {
                         .iter()
                         .position(|h| h.mask == want)
                         .ok_or_else(|| {
-                            let who = match &spot.config.seats {
-                                Some(seats) => seats[p].clone(),
-                                None => format!("player {}", p + 1),
-                            };
+                            let who = spot.seat_name(p);
                             format!("{} is not in {who}'s range here", edit.combo)
                         })?;
                     for a in 0..na {
