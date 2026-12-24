@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.75.0 - 2026-12-25
+
+- Practice one decision from Browse. DRILL HERE, under the actions, opens PRACTICE at the decision you are looking at: you play the player to act, get one hand after another there, and play each on to its end against the solve. Your answers are graded as in any other round.
+- The cards you get are the ones the solve brings to that decision, as often as it brings them. If "Your hands" in Practice is on CLOSE ONES, that counts here too.
+- The button shows for solved spots with two players, and not after an action the solve hardly ever takes: nobody has learned how to play on from there.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.74.0 - 2026-12-25
 
 - Practice works with three players. Open a solved three-player spot, go to PRACTICE and pick your seat, or ANY to be dealt all three. The solve plays the other two with its own cards, and after each of your decisions you see how often it makes each play with your hand and what the others give up. Hands that go to showdown with a side pot are paid out the right way.

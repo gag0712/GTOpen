@@ -545,10 +545,6 @@ same exploitability, before keeping any of them.
   at the flop against the turn; and add a check that locks a solved
   preflop strategy into a larger game and reports what it gives up in
   bb/100.
-- **A drill mode.** Play a solved spot against the solve: the app deals a
-  hand from the range, the player picks an action, and it is graded by
-  the EV given up and by frequency. Start from "Drill here" at a Browse
-  node; My Hands already has the grading words and the replay table.
 - **Other bet sizes at a node, in place.** At any decision, re-solve the
   subtree with other sizes for the player to act and show the result on
   the same page, with one step back to the original. The ranges that
