@@ -27,7 +27,7 @@ max_raises, allin_threshold (a percent), add_allin, seats[3]?, icm?}`;
 `/api/mw/solve` (adds `engine`: `auto|gpu|cpu`, `algorithm`), `stop`, `status`
 (echoes `spot_request`), `node {path}` and `exploit {path, exploiter}` in the
 heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
-`save|load {name}`, `saves`. No locks, runouts or reports. ONE postflop spot is
+`save|load {name}`, `saves`, and the locks below. No runouts or reports. ONE postflop spot is
 loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot` and `/api/mw/load`
 each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot
@@ -35,6 +35,31 @@ without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 `others` = actor only, `all` = none). The page (`web/js/api.js`) routes the
 same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
 the kind to build (`node tools/test_three_players.mjs`).
+
+Locks with three players (`multiway/locks.rs`): `/api/mw/lock`, `unlock`,
+`locks` and `locks/list|clear|history|undo|redo` take the bodies and give the
+replies of the two-player calls, and mean the same: a locked decision plays its
+fixed strategy, learns nothing, and a best response may not leave it.
+- A lock sits on the branch the solver visits and covers the suit twins of its
+  turn and river cards. Hands that mirror each other must be locked alike; the
+  refusal names the missing one in the suits of the card on screen.
+- A change is refused with 409 while a solve runs (a two-player solve takes
+  it in as it goes).
+- The next solve goes on from the last answer (`restart_after_locks`, see
+  [solving.md](solving.md)), so its iteration count restarts: `solves` in the
+  status counts the solves.
+- The card does not solve locks. A locked spot runs on the CPU and
+  `gpu_note` says so; `engine: "gpu"` ends in an error. The kernels do read a
+  lock table, but no lock has been run through them: test that on a card before
+  `from_solver_ready` lets one in.
+- Not there: the least exploitable fit (`/api/fit`), player models and the
+  trust dial. "Least EV loss" (`kind: "fit"`) is refused where the EVs are too
+  much work (`ev_budget`).
+- A save with locks starts with `GTOMW3`, so that an older GTOpen refuses it
+  instead of dropping the locks. Saves without locks are what they were.
+- Tests: `cargo test --release -p solver --lib multiway::lock_tests`,
+  `cargo test --release -p server --test three_player_locks` (a real server on
+  a free port, in a folder of its own).
 
 ## Player models after the flop
 

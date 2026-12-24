@@ -1545,6 +1545,7 @@ browser.solveInfo = () => ({
   label: $('btn-solve-top').textContent,
   drift: !!state.drift,
   running: !!state.running,
+  gpu: !!state.status?.tree?.gpu_available,
 });
 state.onSessionRefresh = () => browser.renderLocksBar();
 // Trust the read: the exploit dial under a villain profile lock

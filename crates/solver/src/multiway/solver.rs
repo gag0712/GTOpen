@@ -89,6 +89,13 @@ pub struct MwSolver {
     pub use_isomorphism: bool,
     /// Fixed strategies by node (na*nh, action-major).
     pub locks: std::collections::HashMap<u32, Vec<f32>>,
+    /// Display labels of the locked nodes (path descriptions).
+    pub lock_labels: std::collections::HashMap<u32, String>,
+    /// Undo/redo of lock edits (session only, never saved).
+    pub(crate) lock_history: crate::lock_history::LockHistory,
+    /// A lock was set, changed or removed since the last round: the next
+    /// solve restarts for it (`restart_after_locks`).
+    pub(crate) locks_moved: bool,
     sym_dirty: bool,
 }
 
@@ -115,6 +122,9 @@ impl MwSolver {
             algo: Algorithm::Dcfr,
             use_isomorphism: true,
             locks: Default::default(),
+            lock_labels: Default::default(),
+            lock_history: Default::default(),
+            locks_moved: false,
             sym_dirty: false,
         }
     }
@@ -155,6 +165,7 @@ impl MwSolver {
             self.ensure_preds();
         }
         self.sym_dirty = true;
+        self.locks_moved = false;
         self.iteration += 1;
         let disc = Discounts::for_solve(self.algo, self.spot.board.len(), self.iteration)
             .regrets_ahead(self.algo, self.iteration, self.regrets_ahead);
@@ -526,6 +537,13 @@ impl MwSolver {
             sigma.copy_from_slice(lock);
             return;
         }
+        self.solved_strategy_into(node_idx, node, sigma);
+    }
+
+    /// The solved average of a node, whether it is locked or not: a locked
+    /// node keeps the average it had, so a new lock starts from the solve and
+    /// never from the lock before it.
+    pub fn solved_strategy_into(&self, node_idx: u32, node: &MwNode, sigma: &mut [f32]) {
         let p = node.player as usize;
         let nh = self.spot.hands[p].len();
         let na = node.num_children as usize;

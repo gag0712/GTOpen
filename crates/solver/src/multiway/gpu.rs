@@ -1432,7 +1432,8 @@ impl MwGpuSolver {
         Self::build(spot, algo, None, opts, None)
     }
 
-    /// Continue from a CPU solver's state (any storage; locks unsupported).
+    /// Continue from a CPU solver's state (any storage). A solve with locks
+    /// is refused: it runs on the CPU.
     pub fn from_solver(s: &MwSolver) -> Result<MwGpuSolver, String> {
         Self::from_solver_with(s, &MwGpuOptions::default())
     }
