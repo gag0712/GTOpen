@@ -123,6 +123,31 @@ fn practice_over_http() {
         assert!(ends.contains_key(kind), "{ends:?}");
     }
 
+    // a drill: every hand stands at the decision asked for
+    let line = |acts: &[usize]| -> Value {
+        acts.iter()
+            .map(|i| json!({"type": "action", "index": i}))
+            .collect()
+    };
+    let at = line(&[0, 0]);
+    let drill = |path: &Value| s.post("node", json!({"path": path}))["drill"].clone();
+    assert_eq!((drill(&json!([])), drill(&at)), (json!(true), json!(true)));
+    assert_eq!(drill(&line(&[0, 0, 0])), false, "a card comes next");
+    let mut solve = Value::Null;
+    let mut dealt = std::collections::HashSet::new();
+    for n in 0..12 {
+        // (the seat and street do not count beside a path)
+        let ask = json!({"path": at, "solve": solve, "close": n % 3 == 0, "seat": 0, "street": 2});
+        let deal = s.post("practice/deal", ask);
+        assert_eq!((&deal["path"], &deal["hero"]), (&at, &json!(2)));
+        check(&s, &deal["decision"], 2, deal["cards"][2].as_str().unwrap());
+        dealt.insert(deal["cards"].to_string());
+        solve = deal["solve"].clone();
+    }
+    assert!(dealt.len() > 6);
+    let (code, why) = s.refused("practice/deal", json!({"path": at, "solve": "x"}));
+    assert!(code == 400 && why.starts_with("Another spot"), "{why}");
+
     // a lock is dealt and graded as soon as it is set, without a solve: the
     // prices kept from before it are not used
     let first = s.post("practice/deal", json!({"seat": 0, "street": 1}));
@@ -133,6 +158,11 @@ fn practice_over_http() {
     check(&s, &deal["decision"], 0, deal["cards"][0].as_str().unwrap());
     let node = s.post("node", json!({"path": [{"type": "action", "index": 1}]}));
     assert!(strategy(&node).iter().all(|x| x[0] == 1.0));
+    // the second player never calls now, so nothing is dealt behind a call
+    let called = line(&[1, 1]);
+    assert_eq!(drill(&called), false);
+    let (code, why) = s.refused("practice/deal", json!({"path": called}));
+    assert!(code == 400 && why.contains("hardly ever gets"), "{why}");
 
     // wrong answers are refused
     for (k, v) in [

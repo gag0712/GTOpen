@@ -730,6 +730,7 @@ export class Browser {
    *  ranges read as the answer to the lock. */
   renderStaleNote() {
     this.renderLiveNote();
+    this.syncDrill();
     const note = this.staleNote;
     if (!note) return;
     const on = this.staleSolve();
@@ -1598,17 +1599,26 @@ export class Browser {
   }
 
   /** DRILL HERE: PRACTICE deals hands at this decision. Only where it can: the
-   *  server says so (`drill`: two players, solved, and a line the solve takes). */
+   *  server says so (`drill`: solved, and a line the solve takes), no solve is
+   *  running, and this is the loaded solve, not one with other sizes. */
   renderDrill(el) {
-    if (this.threeWay || !this.view.drill || !this.onDrill || this.solveInfo?.().running) return;
+    this.drillBtn = null;
+    if (!this.view.drill || this.sizes || !this.onDrill) return;
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'btn sm drill-here';
     b.textContent = 'DRILL HERE';
-    b.dataset.tip = `Opens PRACTICE at this decision: you play ${this.posLabel(this.view.player)}, get one hand after another here, and play each to its end against the solve.`;
+    b.dataset.tip = `Opens PRACTICE at this decision: you play ${this.posLabel(this.view.player)}, get one hand after another here, and play each to its end against the solve${this.threeWay ? ', which plays the other two' : ''}.`;
     const path = this.path.slice(), { history } = this.view;
     b.addEventListener('click', () => this.onDrill(path, history));
     el.appendChild(b);
+    this.drillBtn = b;
+    this.syncDrill();
+  }
+
+  /** A solve can start and stop while the decision is on screen. */
+  syncDrill() {
+    if (this.drillBtn) this.drillBtn.style.display = this.solveInfo?.().running ? 'none' : '';
   }
 
   /** Tools that work for two players only for now: kept in view, greyed,
