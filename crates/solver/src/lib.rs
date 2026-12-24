@@ -32,7 +32,7 @@ pub mod game;
 #[cfg(feature = "card")]
 pub mod gpu;
 pub mod gpu_turn;
-#[cfg(all(test, not(feature = "gpu")))]
+#[cfg(all(test, not(feature = "card")))]
 #[path = "gpu/wddm.rs"]
 mod gpu_wddm_tests;
 #[cfg(feature = "rocm")]

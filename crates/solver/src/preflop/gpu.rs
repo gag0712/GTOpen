@@ -2553,7 +2553,7 @@ impl PreflopGpu {
             large: None,
             large_sharing: None,
             _ctx: ctx,
-            _sync_on_drop: crate::gpu::SyncStreamOnDrop(stream.clone()),
+            _sync_on_drop: crate::gpu::SyncStreamOnDrop(crate::device::Stream::shared(&stream)),
             stream,
         };
         let gpu = match large {

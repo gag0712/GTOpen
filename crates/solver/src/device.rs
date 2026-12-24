@@ -32,6 +32,28 @@ pub fn is_amd() -> bool {
     return cfg!(feature = "rocm");
 }
 
+/// Free and total bytes of the card. Windows moves what does not fit to the
+/// computer's own memory, where a solve crawls, and its drivers call free what
+/// other programs hold: `gpu/wddm.rs` takes that off for NVIDIA's cards. How
+/// much it is on an AMD card nothing here knows, so an eighth of it stays free,
+/// as on an NVIDIA card that cannot be asked either.
+pub(crate) fn memory(ctx: &driver::CudaContext) -> Option<(u64, u64)> {
+    #[cfg(all(feature = "gpu", not(feature = "rocm")))]
+    return crate::gpu::wddm::vram_info_bytes_for(ctx);
+    #[cfg(feature = "rocm")]
+    {
+        #[cfg(feature = "gpu")]
+        if let driver::CudaContext::Nvidia(ctx) = ctx {
+            return crate::gpu::wddm::vram_info_bytes_for(ctx);
+        }
+        let (free, total) = ctx.mem_get_info().ok()?;
+        let (free, total) = (free as u64, total as u64);
+        #[cfg(windows)]
+        let free = crate::gpu::wddm::fallback_free_bytes(free, total);
+        Some((free, total))
+    }
+}
+
 /// Whether there may be a card for the engines that run on NVIDIA only (three
 /// players, the Preflop Lab).
 pub fn has_nvidia() -> bool {
@@ -85,5 +107,25 @@ impl Context for Arc<driver::CudaContext> {
 impl Context for Arc<cudarc::driver::CudaContext> {
     fn shared(&self) -> Arc<driver::CudaContext> {
         Arc::new(driver::CudaContext::Nvidia(self.clone()))
+    }
+}
+
+/// The same for a stream (`gpu::SyncStreamOnDrop`).
+#[cfg(feature = "gpu")]
+pub(crate) trait Stream {
+    fn shared(&self) -> Arc<driver::CudaStream>;
+}
+
+#[cfg(feature = "gpu")]
+impl Stream for Arc<driver::CudaStream> {
+    fn shared(&self) -> Arc<driver::CudaStream> {
+        self.clone()
+    }
+}
+
+#[cfg(all(feature = "gpu", feature = "rocm"))]
+impl Stream for Arc<cudarc::driver::CudaStream> {
+    fn shared(&self) -> Arc<driver::CudaStream> {
+        Arc::new(driver::CudaStream::Nvidia(self.clone()))
     }
 }
