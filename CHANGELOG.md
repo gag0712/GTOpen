@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.74.1 - 2026-12-28
+
+- Two-player solves after the flop that run on the processor, not on a graphics card, are faster: on an Apple M1 Max a test turn and a test flop need about 30% less processor time. The results are the same to the last digit, and so are saved solves.
+
 ## 1.74.0 - 2026-12-27
 
 - Side games. The Preflop Lab's form has a new choice, "Side game", for cash tables that play one on top of the pots:
