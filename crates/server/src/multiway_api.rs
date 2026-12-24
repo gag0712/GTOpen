@@ -63,7 +63,7 @@ static MW: LazyLock<MwState> = LazyLock::new(MwState::default);
 /// iterations.
 static WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn handler_lock(m: &Mutex<MwSolver>) -> std::sync::MutexGuard<'_, MwSolver> {
+pub(crate) fn handler_lock(m: &Mutex<MwSolver>) -> std::sync::MutexGuard<'_, MwSolver> {
     WAITERS.fetch_add(1, Ordering::SeqCst);
     let g = lock_unpoisoned(m);
     WAITERS.fetch_sub(1, Ordering::SeqCst);
@@ -158,6 +158,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/mw/save", post(save))
         .route("/api/mw/load", post(load))
         .route("/api/mw/saves", get(list_saves))
+        .route("/api/mw/practice/deal", post(crate::practice_three::deal))
+        .route("/api/mw/practice/act", post(crate::practice_three::act))
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -492,6 +494,11 @@ pub(crate) fn running() -> bool {
     lock_unpoisoned(&MW.status).state == "running"
 }
 
+/// Solves started on the loaded spot (`MwStatus::solves`).
+pub(crate) fn solves() -> u32 {
+    lock_unpoisoned(&MW.status).solves
+}
+
 async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>, ApiError> {
     let mut g = lock_unpoisoned(&MW.session);
     let sess = g
@@ -819,7 +826,7 @@ async fn status() -> Json<MwStatus> {
     Json(st)
 }
 
-fn session_solver() -> Result<Arc<Mutex<MwSolver>>, ApiError> {
+pub(crate) fn session_solver() -> Result<Arc<Mutex<MwSolver>>, ApiError> {
     lock_unpoisoned(&MW.session)
         .as_ref()
         .map(|s| s.solver.clone())

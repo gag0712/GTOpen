@@ -148,14 +148,14 @@ assert.equal(threeNote(job, { ok: false }), '');
   assert.equal(m.players, 3);
   const d = dec({ street: 0, players: 3, board: ['Jc', '8c', '4c'], pot: 11.5, actions: [FCR[0], { kind: 'call', label: 'Call 4.00', amount: 4 }], freqs: [0.5, 0.5], chosen: 1, evs: [0, 0.5], eq: 0.3, path: [] });
   const o = oddsOf(caller, k, d);
-  assert.deepEqual(o.rows.map(r => r.key), ['odds', 'eq', 'eqr', 'net']);
-  assert.match(o.rows[1].text, /against both other players’ hands/);
+  assert.deepEqual(o.rows.map(r => r.key), ['odds', 'eq', 'net']);
+  assert.match(o.rows[1].text, /against SB and BB at once/);
   // a bluff has to make both fold
   const b = dec({ street: 0, players: 3, board: ['Jc', '9c', '4c'], pot: 7.5, actions: CB, freqs: [0.5, 0.5], mine: [0, 1], chosen: 1, evs: [1, 1.2], eq: 0.2, folds: [null, 0.4], path: [] });
   const bets = { ...caller, flop: [{ p: 4, a: 'check' }, { p: 5, a: 'check' }, { p: 3, a: 'bet', to: 3 }], board: ['Jc', '9c', '4c'], turn: [], river: [] };
   const oo = oddsOf(bets, timeline(bets).findIndex(e => e.street === 0), b);
-  assert.equal(oo.head, 'how often a bluff has to make both others fold');
-  assert.match(oo.rows[0].text, /others both fold 40%/);
+  assert.equal(oo.head, 'how often a bluff has to get a fold from both SB and BB');
+  assert.match(oo.rows[0].text, /SB and BB both fold 40%/);
   // the check ended at the bet faced: the equity is against both ranges
   const e = { ...timeline(caller)[k], cut: { street: 0, who: 'other', players: 3, eq: 0.31 } };
   const bare = bareOdds(caller, k, e);
@@ -165,12 +165,12 @@ assert.equal(threeNote(job, { ok: false }), '');
   // a cut kept with three in says nothing of a decision with two
   assert.deepEqual(bareOdds(caller, k + 1, { ...timeline(caller)[k + 1], cut: { street: 1, who: 'other', players: 3, eq: 0.3 } }).rows.map(r => r.key), ['odds', 'mdf']);
 }
-// down to two after a fold: MDF is back, and it is the one still in
+// down to two after a fold: MDF is back for a bet made against one, and it is the one still in
 {
   const k = timeline(raiser).findIndex(e => e.a === 'raise');
   assert.equal(moneyAt(raiser, k).players, 2);
   const o = oddsOf(raiser, k, { ...decisions[1] });
-  assert.ok(o.rows.some(r => r.key === 'mdf'));
+  assert.equal(o.rows.some(r => r.key === 'mdf'), moneyAt(raiser, k).against === 1);
   assert.match(o.head, /^BTN bets 3 into 7\.5/);
 }
 

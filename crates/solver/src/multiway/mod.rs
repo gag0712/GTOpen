@@ -3,6 +3,9 @@
 //! results are untouched.
 
 pub mod aside;
+pub mod deal;
+#[cfg(test)]
+mod deal_tests;
 pub mod eval;
 pub mod game;
 #[cfg(feature = "gpu")]

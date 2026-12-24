@@ -219,7 +219,7 @@ The reader takes the PokerStars-style text most sites and converters write, and 
 The table is dealt, you act, and the solve's answer comes after you do: its mix with your cards, what each action gives up, ODDS and WHY, laid out as in the replay of My Hands.
 
 - **Your leaks.** Decisions from hands you played, dealt again as they were at the table. A round takes one leak or a mix of all of them, and mixes the mistakes with decisions you got right, so the spot alone does not give the answer away.
-- **The solve you have open.** Whole hands from the flop, turn or river on, against the other seat of the postflop solve. The solve acts at its own frequencies with its own cards, and each of your decisions is priced as it comes.
+- **The solve you have open.** Whole hands from the flop, turn or river on, against the other seat, or the other two, of the postflop solve. The solve acts at its own frequencies with its own cards, and each of your decisions is priced as it comes. With three players you play one seat and the solve plays the other two; there is no WHY there, and on the first street of a very big spot your answer is judged by how often the solve makes the play, not by its price.
 - **Before the flop.** Single decisions from the game in the Preflop Lab, by seat and by spot.
 - **Close ones.** Deals only cards whose two best actions are nearly equal in EV.
 - **How it went.** The share played as the solve, the big blinds given up beside what the same hands cost at the table, and the misses, which can be dealt again on their own.

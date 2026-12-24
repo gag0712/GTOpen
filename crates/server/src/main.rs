@@ -36,6 +36,7 @@ mod metal;
 mod multiway_api;
 mod pipeline;
 mod practice;
+mod practice_three;
 mod quit;
 mod rangelab;
 mod report_card;

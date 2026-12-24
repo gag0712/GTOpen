@@ -142,7 +142,7 @@ whole run for one job it cannot read.
 - WHAT IS NOT THERE. WHY splits a bet against one other player's hands: a
   three-player decision keeps `why: {none: "three"}` and empty `whys`, so no
   button offers to work it out. ODDS reads the equity against both others, has
-  no MDF while three are in, and `folds` is how often BOTH fold. SHARE SOLVES
+  no MDF and no EQR while three are in, and `folds` is how often BOTH fold. SHARE SOLVES
   is never given a three-player flop.
 
 ## Live hands, typed in

@@ -68,7 +68,9 @@ const signed = x => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x).toFixed(1)
  *            is in none of the amounts above (`to` + `over` is what the
  *            other player really raised to)
  *   street   the street of the decision; `players` how many are still in,
- *            the user among them
+ *            the user among them; `against` how many the bet faced was made
+ *            against (0 when nothing is faced); `stuck` one of three players
+ *            still in is all-in, so no bet can win the whole pot at once
  * A bet bigger than the user can call counts as far as they can call it: the
  * rest goes back whatever they do (or, with a third player in who can call
  * it, is played for without the user).
@@ -84,11 +86,11 @@ export function moneyAt(hand, k) {
   const call = Math.min(top - mine, f.stacks[me]);
   const over = top - mine - call;
   // the bet faced: the last bet or raise of the street by someone else
-  let who = -1, bet = 0, raise = false, to = 0, share = null;
+  let who = -1, bet = 0, raise = false, to = 0, share = null, against = 0;
   for (let i = at - 1; i > 0 && frames[i].street === f.street && !frames[i].deal; i--) {
     const s = frames[i].step;
     if (s && (s.a === 'bet' || s.a === 'raise')) {
-      if (s.p !== me && call > 0) { who = s.p; bet = frames[i].added - over; raise = s.a === 'raise'; to = s.to - over; share = frames[i].share; }
+      if (s.p !== me && call > 0) { who = s.p; bet = frames[i].added - over; raise = s.a === 'raise'; to = s.to - over; share = frames[i].share; against = frames[i].live.filter(Boolean).length - 1; }
       break;
     }
   }
@@ -101,7 +103,8 @@ export function moneyAt(hand, k) {
   const did = own && (own.a === 'bet' || own.a === 'raise') ? frames[at].added : 0;
   return {
     pot, call, bet, before: pot - bet, mine, room, who, other, raise, to, did, share, over: who >= 0 && over > 0.005 ? over : 0,
-    street: f.street, players: f.live.filter(Boolean).length,
+    street: f.street, players: f.live.filter(Boolean).length, against,
+    stuck: f.live.filter(Boolean).length > 2 && f.live.some((on, i) => on && i !== me && !(f.stacks[i] > 0.005)),
   };
 }
 
@@ -147,26 +150,28 @@ export function callOdds(d, m) {
 }
 
 /**
- * MDF against the bet the user faces, or null when they face none:
+ * MDF against the bet the user faces, or null when they face none, or when
+ * the bet was made against two players, who share the defending:
  *   mdf        before ÷ (before + bet)
  *   defends    how much of the user's range the solve continues with here
  *              (`calls` + `raises`)
  */
 export function mdfOf(d, m) {
-  if (!priced(d) || !m || m.players > 2 || !(m.call > 0) || !(m.bet > 0) || !(m.before > 0)) return null;
+  if (!priced(d) || !m || !(m.call > 0) || !(m.bet > 0) || !(m.before > 0) || m.against > 1) return null;
   const share = kinds => d.actions.reduce((s, a, i) => s + (kinds.includes(a.kind) ? d.freqs?.[i] || 0 : 0), 0);
   const calls = share(['call']), raises = share(['raise', 'bet']);
   return { bet: m.bet, before: m.before, mdf: m.before / (m.before + m.bet), defends: calls + raises, calls, raises };
 }
 
-/** Under this equity a hand with no pair is behind the range it bets into. */
-const WEAK = 0.5;
+/** Under its share of the pot in equity (half of it against one player) a
+ *  hand with no pair is behind the ranges it bets into. */
+const weak = players => 1 / Math.max(2, players || 2);
 // The kind of a bet that has no WHY split to read it from: by what the cards
 // are on the board and how they stand against the other player's range.
-function plainKind(d, cards) {
+function plainKind(d, cards, players) {
   if (cards?.length !== 2 || !Array.isArray(d.board)) return null;
   const sort = sortOf(storyGroup(classify(d.board.map(cardFromString), cardFromString(cards[0]), cardFromString(cards[1]))));
-  if (sort === 'made' || (Number.isFinite(d.eq) && d.eq >= WEAK)) return null;
+  if (sort === 'made' || (Number.isFinite(d.eq) && d.eq >= weak(players))) return null;
   return { main: sort === 'draw' && d.board.length < 5 ? 'semi' : 'bluff', second: null };
 }
 
@@ -180,7 +185,7 @@ const isBluff = kind => !!kind && [kind.main, kind.second].some(k => k === 'bluf
  * `whys`); for a size that has no split of its own, from the user's own bet.
  * Where the solve bets its whole range there is no split at all (no solved
  * check to compare with): a bet with no pair or better that is behind the
- * other player's range (equity under WEAK) is a bluff then, a draw's a
+ * other player's range (equity under `weak`) is a bluff then, a draw's a
  * semi-bluff.
  * Two at most, the user's own first:
  *   a, label   the action
@@ -193,7 +198,7 @@ const isBluff = kind => !!kind && [kind.main, kind.second].some(k => k === 'bluf
  *   semi       the hand can still win when called, so it needs less
  */
 export function bluffsOf(d, m, cards) {
-  if (!priced(d) || !m) return [];
+  if (!priced(d) || !m || m.stuck) return [];
   const splits = [...(Array.isArray(d.whys) ? d.whys : []), d.why].filter(w => Array.isArray(w?.parts) && LOUD(d.actions[w.target]));
   const kindOf = a => {
     const mine = splits.filter(w => w.target === a && !LOUD(d.actions[w.base]));
@@ -201,7 +206,7 @@ export function bluffsOf(d, m, cards) {
     const w = mine.find(x => d.actions[x.base].kind !== 'fold') || mine[0];
     return w ? decisionWhy(d, cards, w)?.kind : null;
   };
-  const own = (LOUD(d.actions[d.chosen]) ? kindOf(d.chosen) : null) || (splits.some(w => !LOUD(d.actions[w.base])) ? null : plainKind(d, cards));
+  const own = (LOUD(d.actions[d.chosen]) ? kindOf(d.chosen) : null) || (splits.some(w => !LOUD(d.actions[w.base])) ? null : plainKind(d, cards, m.players));
   const mix = mixOf(d), best = bestAction(d, PLAYED);
   const out = [];
   d.actions.forEach((a, i) => {
@@ -250,8 +255,6 @@ export function lacksCutEq(hand, k, e) {
 }
 
 const TIPS = {
-  eq3: 'How often your two cards win against every hand the solve’s two other players have here, if the rest of the board were dealt with no more betting. You have to beat both. A tie counts as your share of the pot.',
-  bluff3: 'A bet with no chance when called breaks even when everybody folds this often: it risks the bet to win the pot. A hand that can still win when called, such as a draw, needs fewer folds. Beside it, how often the solve’s two other players both fold to this bet when you hold these cards.',
   eqAll: 'The solve hardly ever makes this bet, so it cannot say which hands make it. This is how often your two cards win against every hand the solve’s other player gets to this point with, before the bet, if the rest of the board were dealt with no more betting. A tie counts as half. Against a player who only bets like this with strong hands you have less than this. Against one who also does it with draws and bluffs you can have more.',
   mdfBare: 'Minimum defence frequency. If your whole range folded more often than this allows, the other player would profit by betting any two cards. It is about your range, not this one hand, and it is only the sum: this decision was not solved, so there is no solve to compare it with.',
   odds: 'What the call costs as a share of the pot with your call in it. The call pays when it gets you back more than this share of that pot. At the end of the line the same price as betting odds, the pot to your call: at 4:1 you win 4 for each 1 you put in.',
@@ -259,6 +262,8 @@ const TIPS = {
   eqr: 'Equity realization. The betting still to come changes what your equity is worth: you can be bet off the best hand, and you can win more when you hit. EQR is the share of your equity that calling turns into chips, by the solve’s play from here on. All-in or on the river after your call nothing is left to come, and it is 100% less rake. In a game with tournament payouts the prizes and bounties are in it as well, so it can be far from 100% even then.',
   net: 'What you get less what you need, as a share of the pot with your call in it, is what the call earns more than the fold. The same difference as in the list above.',
   mdf: 'Minimum defence frequency. If your whole range folded more often than this allows, the other player would profit by betting any two cards. It is about your range, not this one hand. A solve can defend less (the bettor’s range is strong, or rake) or more (a bluff that is called still has outs).',
+  eq3: 'How often your two cards win against the hands the solve’s two other players have here, both at once, if the rest of the board were dealt with no more betting. A tie counts as its share of the pot.',
+  bluff3: 'A bet with no chance when called breaks even when both players fold this often: it risks the bet to win the pot. A hand that can still win when called, such as a draw, needs fewer folds. Beside it, how often the solve’s other two players both fold to this bet when you hold these cards.',
   bluff: 'A bet with no chance when called breaks even when it gets a fold this often: it risks the bet to win the pot. A hand that can still win when called, such as a draw, needs fewer folds. Beside it, how often the solve’s other player folds to this bet when you hold these cards.',
 };
 
@@ -280,6 +285,10 @@ export function oddsOf(hand, k, d) {
   if (!m) return null;
   const pos = p => hand.seats[p]?.pos || 'the other player';
   const they = pos(m.other);
+  // with two other players still in, a sentence about "the other player" is about both
+  const three = m.players > 2;
+  const both = replayFrames(hand).find((f, i, all) => all[i + 1]?.mine === k)?.live
+    .map((on, i) => (on && i !== hand.hero ? pos(i) : '')).filter(Boolean).join(' and ') || they;
   const held = (hand.cards || []).map(x => x[0] + (SUIT_GLYPH[x[1]] || x[1])).join('');
   const rows = [];
   let head = '';
@@ -289,11 +298,11 @@ export function oddsOf(hand, k, d) {
     rows.push({ key: 'odds', label: 'Pot odds', value: pct(c.odds), fill: c.odds, mark: null, over: null, tip: TIPS.odds,
       text: `${num(c.call)} to call ÷ (${num(c.pot)} pot + ${num(c.call)} call) · ${toOne(c.pot / c.call)}` });
     if (c.eq != null) {
-      const three = m.players > 2;
       rows.push({ key: 'eq', label: 'Equity', value: pct(c.eq), fill: c.eq, mark: c.odds, over: null, tip: three ? TIPS.eq3 : TIPS.eq,
-        text: three ? `${held} against both other players’ hands here, if no more chips went in` : `${held} against what ${they} ${m.raise ? 'raises' : 'bets'} with, if no more chips went in` });
+        text: three ? `${held} against ${both} at once, if no more chips went in` : `${held} against what ${they} ${m.raise ? 'raises' : 'bets'} with, if no more chips went in` });
     }
-    if (c.eqr != null) {
+    // (with a third player in, what the call gets back also comes from how often that one folds, so it is no share of the equity)
+    if (c.eqr != null && !three) {
       rows.push({ key: 'eqr', label: 'EQR', value: pct(c.eqr), fill: Math.max(0, Math.min(1, c.got)), mark: c.odds, over: c.got >= c.odds, tip: TIPS.eqr,
         text: `${pct(c.eq)} equity × ${pct(c.eqr)} = ${pct(c.got)} of the pot is what the call gets you${hand.ko ? ', prizes and bounties included' : ''}` });
     }
@@ -311,12 +320,12 @@ export function oddsOf(hand, k, d) {
   }
   for (const b of bluffsOf(d, m, hand.cards)) {
     const what = b.mine ? `your ${d.actions[b.a].kind}` : b.label;
-    const reply = b.folds != null ? m.players > 2 ? ` · the solve’s others both fold ${pct(b.folds)}` : ` · the solve’s ${they} folds ${pct(b.folds)}` : '';
-    rows.push({ key: 'bluff', label: 'Bluff needs', value: pct(b.needs), fill: b.folds, mark: b.needs, over: b.folds != null ? b.folds >= b.needs : null, tip: m.players > 2 ? TIPS.bluff3 : TIPS.bluff,
+    const reply = b.folds != null ? (three ? ` · the solve’s ${both} both fold ${pct(b.folds)}` : ` · the solve’s ${they} folds ${pct(b.folds)}`) : '';
+    rows.push({ key: 'bluff', label: 'Bluff needs', value: pct(b.needs), fill: b.folds, mark: b.needs, over: b.folds != null ? b.folds >= b.needs : null, tip: three ? TIPS.bluff3 : TIPS.bluff,
       text: `${what}: ${num(b.risk)} ÷ (${num(b.risk)} + ${num(b.pot)} pot) folds${reply}${b.semi ? ' · less with a draw' : ''}` });
   }
   if (!rows.length) return null;
-  if (!head) head = m.players > 2 ? 'how often a bluff has to make both others fold' : `how often a bluff has to get a fold from ${they}`;
+  if (!head) head = `how often a bluff has to get a fold from ${three ? `both ${both}` : they}`;
   return { head, rows, held };
 }
 

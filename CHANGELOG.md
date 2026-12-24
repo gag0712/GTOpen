@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.83.0 - 2026-12-25
+
+- Practice works with three players. Open a solved three-player spot, go to PRACTICE and pick your seat, or ANY to be dealt all three. The solve plays the other two with its own cards, and after each of your decisions you see how often it makes each play with your hand and what the others give up. Hands that go to showdown with a side pot are paid out the right way.
+- ODDS is there too. With two opponents left it shows your equity against both, and how often both fold to a bet. EQR is left out while two opponents are in, and MDF for a bet made against two players, because those are sums for one against one. WHY is still for two players only.
+- On a very big three-player flop, working out what a flop play is worth takes too long to wait for. Your flop answers are then judged by how often the solve makes the play with your cards, with no price, and the page says so. The turn and river have their prices as usual.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.82.0 - 2026-12-25
 
 - Browse has a new box, "Other bet sizes": at any decision after the flop, solve on from there with other sizes for the player to act and see which one earns more. SHOW puts a size on the same page, with its hands, its answers and the streets after it. BACK TO THE SOLVE returns to where you were.
