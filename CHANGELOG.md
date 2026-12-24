@@ -2,6 +2,16 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.75.0 - 2026-12-25
+
+- WHY works with three players. Open a decision of a solved three-player spot in Browse and press WHY: it shows what a bet earns each hand more than a check, split by what the other two do after it. Both fold, one of them stays in and you play heads-up, or both stay in. With one opponent left it is folds or stays. Facing a bet, it compares the raise with the call.
+- Point at a hand for the numbers. For each way it can go you see how often it happens, what the bet makes, what a check would have made against the same hands, and what that adds. Below that it says how often you are ahead, or how often a better hand folds, and what the others mostly have. The HANDS tab shows this for every combo, and the WHY tab has one line per kind of hand.
+- With three players a bet is not called value or a bluff. When one player folds and the other calls, both earned the bet its money together.
+- A bet or a check that is made less than 5% of the time has no WHY with three players, because the play after it was never solved. WHY then says who hardly ever does it. Give it some weight in NODE LOCKING and solve again to see it.
+- Turns and rivers take a second or two. A big flop can take up to a minute the first time, and coming back to it is instant. On the very biggest flops, where Browse has no EVs either, WHY works from the turn on.
+- Practice and My Hands have WHY for two players only, as before.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.74.0 - 2026-12-25
 
 - Practice works with three players. Open a solved three-player spot, go to PRACTICE and pick your seat, or ANY to be dealt all three. The solve plays the other two with its own cards, and after each of your decisions you see how often it makes each play with your hand and what the others give up. Hands that go to showdown with a side pot are paid out the right way.

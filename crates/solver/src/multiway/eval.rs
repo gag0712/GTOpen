@@ -82,15 +82,29 @@ pub fn terminal_cfv(
     reach: [&[f32]; NP],
     out: &mut [f32],
 ) {
+    terminal_cfv_of(None, spot, node, dealt, p, reach, out)
+}
+
+/// `terminal_cfv` for some of p's hands, or for all: what `out` has for the
+/// others means nothing.
+pub(super) fn terminal_cfv_of(
+    hands: Option<&[bool]>,
+    spot: &MwSpot,
+    node: &MwNode,
+    dealt: &[u8],
+    p: usize,
+    reach: [&[f32]; NP],
+    out: &mut [f32],
+) {
     let pay = spot.payoff_table(node, p);
     let coef = basis_coeffs(&pay);
     let (q, r) = others(p);
     let only_all = (0..3).all(|x| (0..3).all(|y| (x == A && y == A) || coef[x][y] == 0.0));
     if only_all || node.kind != super::tree::KIND_TERM_SHOWDOWN {
-        all_mass(spot, p, q, r, reach[q], reach[r], coef[A][A], out);
+        all_mass(hands, spot, p, reach, coef[A][A], out);
     } else {
         let eval = spot.river.get(dealt);
-        showdown(spot, eval, p, q, r, reach[q], reach[r], &coef, out);
+        showdown(hands, spot, eval, p, reach, &coef, out);
     }
     if let (Some(icm), super::tree::KIND_TERM_SHOWDOWN) = (&spot.icm, node.kind) {
         icm_order_terms(
@@ -192,23 +206,36 @@ const PAR_CHUNK: usize = 32;
 /// Reach mass of the opponents' compatible hand pairs for each of p's hands
 /// (the normalizer that turns counterfactual values into per-hand EVs).
 pub fn compatible_mass(spot: &MwSpot, p: usize, reach: [&[f32]; NP], out: &mut [f32]) {
-    let (q, r) = others(p);
-    all_mass(spot, p, q, r, reach[q], reach[r], 1.0, out);
+    all_mass(None, spot, p, reach, 1.0, out);
+}
+
+/// `compatible_mass` of only the pairs `counts` keeps: how each opponent's
+/// hand compares with p's on the board `eval` is for, the lower seat's first
+/// (0 weaker, 1 tied, 2 stronger; see `payoff_table`).
+pub fn standing_mass(
+    spot: &MwSpot,
+    eval: &MwRiverEval,
+    p: usize,
+    reach: [&[f32]; NP],
+    counts: impl Fn(usize, usize) -> bool,
+    out: &mut [f32],
+) {
+    let pay = std::array::from_fn(|x| std::array::from_fn(|y| counts(x, y) as u8 as f64));
+    showdown(None, spot, eval, p, reach, &basis_coeffs(&pay), out);
 }
 
 /// Fold terminals and anything else whose payoff ignores hand strength:
-/// cfv(h) = amount * M(A, A)(h).
-#[allow(clippy::too_many_arguments)]
-fn all_mass(
+/// cfv(h) = amount * M(A, A)(h). `of`: see `terminal_cfv_of`.
+pub(super) fn all_mass(
+    of: Option<&[bool]>,
     spot: &MwSpot,
     p: usize,
-    q: usize,
-    r: usize,
-    reach_q: &[f32],
-    reach_r: &[f32],
+    reach: [&[f32]; NP],
     amount: f64,
     out: &mut [f32],
 ) {
+    let (q, r) = others(p);
+    let (reach_q, reach_r) = (reach[q], reach[r]);
     let (pq, sq) = dense(spot, q, reach_q, None);
     let (pr, sr) = dense(spot, r, reach_r, None);
     if sq.t == 0.0 || sr.t == 0.0 || amount == 0.0 {
@@ -236,12 +263,16 @@ fn all_mass(
         }
         *o = (amount * (tq * tr - dot + k - z + qa[b] * ra[b])) as f32;
     };
-    run_hands(out, work);
+    run_hands(of, out, work);
 }
 
-fn run_hands(out: &mut [f32], work: impl Fn(usize, &mut f32) + Sync) {
+fn run_hands(of: Option<&[bool]>, out: &mut [f32], work: impl Fn(usize, &mut f32) + Sync) {
     use rayon::prelude::*;
-    if out.len() > 2 * PAR_CHUNK {
+    if let Some(of) = of {
+        for (i, o) in out.iter_mut().enumerate().filter(|x| of[x.0]) {
+            work(i, o);
+        }
+    } else if out.len() > 2 * PAR_CHUNK {
         out.par_chunks_mut(PAR_CHUNK)
             .enumerate()
             .for_each(|(ci, ch)| {
@@ -268,20 +299,29 @@ struct Group {
 
 /// River showdown. Strength groups are swept once to snapshot the running
 /// L/Q sums; hands are then evaluated in parallel against their group.
-#[allow(clippy::too_many_arguments)]
+/// `of`: see `terminal_cfv_of`.
 fn showdown(
+    of: Option<&[bool]>,
     spot: &MwSpot,
     eval: &MwRiverEval,
     p: usize,
-    q: usize,
-    r: usize,
-    reach_q: &[f32],
-    reach_r: &[f32],
+    reach: [&[f32]; NP],
     coef: &[[f64; 3]; 3],
     out: &mut [f32],
 ) {
     out.fill(0.0);
-    let (sq, sr, spp) = (&eval.sorted[q], &eval.sorted[r], &eval.sorted[p]);
+    let (q, r) = others(p);
+    let (reach_q, reach_r) = (reach[q], reach[r]);
+    let some: Vec<(u32, u16)>;
+    let spp = match of {
+        None => &eval.sorted[p],
+        Some(of) => {
+            let hands = eval.sorted[p].iter().copied();
+            some = hands.filter(|h| of[h.1 as usize]).collect();
+            &some
+        }
+    };
+    let (sq, sr) = (&eval.sorted[q], &eval.sorted[r]);
     let (pq, all_q) = dense(spot, q, reach_q, Some(sq));
     let (pr, all_r) = dense(spot, r, reach_r, Some(sr));
     if all_q.t == 0.0 || all_r.t == 0.0 {
@@ -412,7 +452,7 @@ fn showdown(
         }
         *o = v as f32;
     };
-    run_hands(out, work);
+    run_hands(of, out, work);
 }
 
 /// Showdown equity of each of p's hands: the share of one pot p wins when
@@ -499,17 +539,7 @@ pub fn showdown_equity(
         .fold(
             || (vec![0f64; nh], vec![0f32; nh]),
             |(mut acc, mut buf), d| {
-                showdown(
-                    spot,
-                    spot.river.get(d),
-                    p,
-                    q,
-                    r,
-                    reach[q],
-                    reach[r],
-                    &coef,
-                    &mut buf,
-                );
+                showdown(None, spot, spot.river.get(d), p, reach, &coef, &mut buf);
                 for (a, &b) in acc.iter_mut().zip(buf.iter()) {
                     *a += b as f64;
                 }

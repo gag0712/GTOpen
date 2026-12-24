@@ -7,7 +7,8 @@
 //! long to wait for (`ev_budget`). The decision then has `unpriced: true` and
 //! no `evs`; the page judges the answer by how often the solve makes the play.
 //!
-//! There is no WHY here: the split is for one opponent (docs/agents/why.md).
+//! There is no WHY here: with three players it splits a whole range at once,
+//! on a big flop for half a minute (docs/agents/practice.md).
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -101,17 +102,11 @@ impl Open<'_> {
             return self.s.decision(path, None);
         }
         let mut state = DefaultHasher::new();
-        (multiway_api::solves(), self.s.iteration).hash(&mut state);
+        multiway_api::answer_id(self.s).hash(&mut state);
         for step in path {
             if let PathStep::Action { index } = step {
                 index.hash(&mut state);
             }
-        }
-        let mut locks: Vec<_> = self.s.locks.iter().collect();
-        locks.sort_unstable_by_key(|l| l.0);
-        for (node, play) in locks {
-            node.hash(&mut state);
-            play.iter().for_each(|x| x.to_bits().hash(&mut state));
         }
         let state = state.finish();
         let known = {

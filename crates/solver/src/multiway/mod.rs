@@ -14,6 +14,9 @@ pub mod icm;
 mod lock_tests;
 pub mod locks;
 pub mod query;
+pub mod reasons;
+#[cfg(test)]
+mod reasons_tests;
 pub mod save;
 #[cfg(test)]
 mod seat_size_tests;

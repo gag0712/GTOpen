@@ -26,6 +26,21 @@ use crate::{
     tree::SENTINEL,
 };
 
+/// The three players' reaches, once or several times over: a walk gives one
+/// row of values for each.
+pub(super) type Reaches<'a> = &'a [[&'a [f32]; NP]];
+/// The walk that goes on below a dealt card.
+type Below<'a> = &'a (dyn Fn(&MwSolver, u32, Reaches, Dealt, &mut [f32]) + Sync);
+
+/// A card a chance node can deal: the card that stands for its suit twins,
+/// and the suit swap (index into `suit_perms`) that leads to it.
+#[derive(Clone, Copy)]
+pub(super) struct NextCard {
+    pub card: u8,
+    pub stands: u8,
+    pub swap: usize,
+}
+
 /// Cards dealt below the root board.
 #[derive(Debug, Copy, Clone, Default)]
 pub struct Dealt {
@@ -156,7 +171,7 @@ impl MwSolver {
     }
 
     #[inline]
-    fn node(&self, idx: u32) -> &MwNode {
+    pub(super) fn node(&self, idx: u32) -> &MwNode {
         &self.spot.tree.nodes[idx as usize]
     }
 
@@ -379,8 +394,8 @@ impl MwSolver {
                 terminal_cfv(spot, node, dealt.as_slice(), p, reach, out);
             }
             KIND_CHANCE => {
-                self.chance_node(node, p, reach, dealt, out, &|s, c, r, d, o| {
-                    s.cfr(c, p, r, d, disc, o)
+                self.chance_node(node, p, &[reach], dealt, out, &|s, c, r, d, o| {
+                    s.cfr(c, p, r[0], d, disc, o)
                 });
             }
             KIND_ACTION => {
@@ -441,91 +456,111 @@ impl MwSolver {
         }
     }
 
-    /// Chance node shared by all traversals: zero hands holding the dealt
-    /// card, recurse once per suit orbit, synthesize the rest by permuting
-    /// hand indices, then divide by the number of possible cards.
-    #[allow(clippy::type_complexity)]
-    fn chance_node(
-        &self,
-        node: &MwNode,
-        p: usize,
-        reach: [&[f32]; NP],
-        dealt: Dealt,
-        out: &mut [f32],
-        recurse: &(dyn Fn(&Self, u32, [&[f32]; NP], Dealt, &mut [f32]) + Sync),
-    ) {
+    /// The cards `node` can deal.
+    pub(super) fn next_cards(&self, node: &MwNode, dealt: Dealt) -> Vec<NextCard> {
         let spot = &*self.spot;
-        let nh = spot.hands[p].len();
-        // 52 - board - 6 hole cards: turn 43, river 42.
-        let divisor = (44 - node.street as i32) as f32;
-        let cards: Vec<u8> = (0..52u8)
+        let valid = if self.use_isomorphism && spot.suit_perms.len() > 1 {
+            spot.perms_fixing(dealt.as_slice())
+        } else {
+            Vec::new()
+        };
+        (0..52u8)
             .filter(|&c| {
                 spot.tree.children[node.children_start as usize + c as usize] != SENTINEL
                     && !dealt.contains(c)
             })
-            .collect();
-        let mut rep_of = [255u8; 52];
-        let mut perm_of = [0usize; 52];
-        if self.use_isomorphism && spot.suit_perms.len() > 1 {
-            let valid = spot.perms_fixing(dealt.as_slice());
-            for &c in &cards {
-                (rep_of[c as usize], perm_of[c as usize]) = spot.card_rep(c, &valid);
-            }
-        } else {
-            for &c in &cards {
-                rep_of[c as usize] = c;
-            }
-        }
-        let reps: Vec<u8> = cards
-            .iter()
-            .copied()
-            .filter(|&c| rep_of[c as usize] == c)
-            .collect();
-        let run = |c: u8| -> (u8, Buf) {
-            let child = spot.tree.children[node.children_start as usize + c as usize];
-            let cm = 1u64 << c;
-            let bufs: [Buf; NP] = std::array::from_fn(|o| {
+            .map(|card| {
+                let (stands, swap) = spot.card_rep(card, &valid);
+                NextCard { card, stands, swap }
+            })
+            .collect()
+    }
+
+    /// The values below one card of a chance node, with the hands that hold
+    /// it out of the reaches.
+    pub(super) fn card_values(
+        &self,
+        node: &MwNode,
+        p: usize,
+        reach: Reaches,
+        dealt: Dealt,
+        c: u8,
+        below: Below,
+    ) -> Buf {
+        let spot = &*self.spot;
+        let cm = 1u64 << c;
+        let without = |r: &[&[f32]; NP]| -> [Buf; NP] {
+            std::array::from_fn(|o| {
                 let mut b = Buf::for_overwrite(spot.hands[o].len());
                 for (j, h) in spot.hands[o].iter().enumerate() {
-                    b[j] = if h.mask & cm != 0 { 0.0 } else { reach[o][j] };
+                    b[j] = if h.mask & cm != 0 { 0.0 } else { r[o][j] };
                 }
                 b
-            });
-            let mut co = Buf::zeroed(nh);
-            recurse(
-                self,
-                child,
-                [&bufs[0], &bufs[1], &bufs[2]],
-                dealt.push(c),
-                &mut co,
-            );
-            (c, co)
+            })
         };
-        let results: Vec<(u8, Buf)> = reps.par_iter().map(|&c| run(c)).collect();
+        let bufs: Vec<[Buf; NP]> = reach.iter().map(without).collect();
+        let rows: Vec<[&[f32]; NP]> = bufs.iter().map(|b| [&b[0][..], &b[1], &b[2]]).collect();
+        let mut co = Buf::zeroed(rows.len() * spot.hands[p].len());
+        let child = spot.tree.children[node.children_start as usize + c as usize];
+        below(self, child, &rows, dealt.push(c), &mut co);
+        co
+    }
+
+    /// Adds to `out` what a card brings, read off `co`, the values of the
+    /// card that stands for it.
+    pub(super) fn add_card(&self, p: usize, next: &NextCard, co: &[f32], out: &mut [f32]) {
+        let spot = &*self.spot;
+        let cm = 1u64 << next.card;
+        if next.card == next.stands {
+            for (i, h) in spot.hands[p].iter().enumerate() {
+                if h.mask & cm == 0 {
+                    out[i] += co[i];
+                }
+            }
+        } else {
+            let tbl = &spot.hand_perm[p][next.swap];
+            for (i, h) in spot.hands[p].iter().enumerate() {
+                if h.mask & cm == 0 {
+                    out[i] += co[tbl[i] as usize];
+                }
+            }
+        }
+    }
+
+    /// Chance node shared by all traversals: zero hands holding the dealt
+    /// card, recurse once per suit orbit, synthesize the rest by permuting
+    /// hand indices, then divide by the number of possible cards.
+    pub(super) fn chance_node(
+        &self,
+        node: &MwNode,
+        p: usize,
+        reach: Reaches,
+        dealt: Dealt,
+        out: &mut [f32],
+        below: Below,
+    ) {
+        let cards = self.next_cards(node, dealt);
+        let reps: Vec<u8> = cards
+            .iter()
+            .filter(|n| n.card == n.stands)
+            .map(|n| n.card)
+            .collect();
+        let results: Vec<(u8, Buf)> = reps
+            .par_iter()
+            .map(|&c| (c, self.card_values(node, p, reach, dealt, c, below)))
+            .collect();
         let mut by_card: [Option<&[f32]>; 52] = [None; 52];
         for (c, v) in &results {
             by_card[*c as usize] = Some(&v[..]);
         }
-        for &c in &cards {
-            let rep = rep_of[c as usize];
-            let co = by_card[rep as usize].expect("orbit representative traversed");
-            let cm = 1u64 << c;
-            if c == rep {
-                for (i, h) in spot.hands[p].iter().enumerate() {
-                    if h.mask & cm == 0 {
-                        out[i] += co[i];
-                    }
-                }
-            } else {
-                let tbl = &spot.hand_perm[p][perm_of[c as usize]];
-                for (i, h) in spot.hands[p].iter().enumerate() {
-                    if h.mask & cm == 0 {
-                        out[i] += co[tbl[i] as usize];
-                    }
-                }
+        let nh = self.spot.hands[p].len();
+        for next in &cards {
+            let co = by_card[next.stands as usize].expect("orbit representative traversed");
+            for (co, out) in co.chunks_exact(nh).zip(out.chunks_exact_mut(nh)) {
+                self.add_card(p, next, co, out);
             }
         }
-        let inv = 1.0 / divisor;
+        let inv = 1.0 / possible_cards(node);
         for x in out.iter_mut() {
             *x *= inv;
         }
@@ -591,8 +626,8 @@ impl MwSolver {
             KIND_TERM_FOLD | KIND_TERM_SHOWDOWN => {
                 terminal_cfv(spot, node, dealt.as_slice(), p, reach, out)
             }
-            KIND_CHANCE => self.chance_node(node, p, reach, dealt, out, &|s, c, r, d, o| {
-                s.eval_into(c, p, r, d, mode, o)
+            KIND_CHANCE => self.chance_node(node, p, &[reach], dealt, out, &|s, c, r, d, o| {
+                s.eval_into(c, p, r[0], d, mode, o)
             }),
             KIND_ACTION => {
                 let na = node.num_children as usize;
@@ -861,7 +896,13 @@ impl MwSolver {
     }
 }
 
+/// How many cards can come at a chance node once three hands are out: 52
+/// less the board and six hole cards, 43 for the turn and 42 for the river.
+pub(super) fn possible_cards(node: &MwNode) -> f32 {
+    (44 - node.street as i32) as f32
+}
+
 #[inline]
-fn opponents_dead(p: usize, reach: &[&[f32]; NP]) -> bool {
+pub(super) fn opponents_dead(p: usize, reach: &[&[f32]; NP]) -> bool {
     (0..NP).any(|o| o != p && reach[o].iter().all(|&x| x <= 0.0))
 }

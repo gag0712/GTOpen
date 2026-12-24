@@ -54,7 +54,10 @@ hand goes on in the kind of solve it came from. The user's seat is its own pick
   is all-in. ODDS leaves out EQR against two players and MDF for a bet made
   against two (`against` in `moneyAt`), which one player does not defend alone.
 - The hand is over when the user folds, whoever is left (`out`).
-- No WHY: it splits a bet against one opponent (see [why.md](why.md)).
+- No WHY yet. Browse's three-player split ([why.md](why.md#three-players)) is of
+  a whole range at once, which takes half a minute on a big flop, it needs a
+  label for every hand of all three ranges, and it has nothing to say about a
+  fold.
 - Tests: `cargo test --release -p solver --lib multiway::deal_tests`,
   `cargo test --release -p server --test three_player_practice`,
   `node tools/test_practice.mjs`.
