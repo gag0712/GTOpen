@@ -1560,6 +1560,22 @@ button.lb-go:hover { background: var(--panel2); }
   .solve-progress { padding-top: 14px; border-top: 1px solid var(--line); }
 }
 
+/* a phone: a grid cell is under 30 px, so the name and the number get sizes
+   that leave each its own line; Browse's rows of buttons and filters wrap
+   instead of making the page wider than the screen */
+@media (max-width: 760px) {
+  .matrix { container-type: inline-size; }
+  .cell .tag, .matrix.editor .cell .tag { padding: 2px; font-size: min(14px, 2.8cqw); letter-spacing: 0; }
+  .cell .sub, .matrix.editor .cell .sub { padding: 1px 2px; font-size: min(11px, 2.2cqw); }
+  .matrix.why .cell .sub { font-size: min(10px, 2cqw); }
+  .browse-modes { flex-wrap: wrap; gap: 6px 10px; }
+  .browse-modes > .view-menu-wrap { margin-left: auto; }
+  #seg-mode { order: 1; flex: 1 1 100%; }
+  #seg-mode button { flex: 1 1 auto; padding: 9px 4px; }
+  .filter-cols { grid-template-columns: minmax(0, 1fr); }
+  .setup-heading { flex-wrap: wrap; row-gap: 8px; }
+}
+
 /* narrow windows: the header wraps instead of forcing body-level horizontal
    scroll (its no-wrap row needs ~760px), and the range editor's tools column
    drops below the grid (its two columns need ~630px) */
@@ -1904,6 +1920,7 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
 #view-setup.players-3 #panel-sizes.apart .sizes-table th:first-child { width: 98px; }
 #view-setup .sizes-seat td:first-child { overflow: hidden; text-overflow: ellipsis; }
 #view-setup .sizes-seat[data-kind="bet"]:not([data-seat="0"]) td { padding-top: 10px; }
+.setup-format .seg { flex: none; }
 /* A stack box named after its seat; the name is typed in place. */
 #view-setup.players-3 #panel-money .field-group:first-of-type {
   flex-basis: 100%; grid-template-columns: repeat(4, minmax(0, 1fr));

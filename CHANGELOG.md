@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.83.1 - 2026-12-25
+
+- On a phone, Browse now fits the screen. A row of buttons used to make the page about 620 wide, so everything was drawn small. The buttons and the FILTERS list now wrap.
+- The hand grids on a phone are readable: the hand's name and its number have a line each instead of covering one another. This goes for the range editor in Setup too.
+- Setup on a phone shows the "3" players button again; it was cut off.
+
 ## 1.83.0 - 2026-12-25
 
 - Practice works with three players. Open a solved three-player spot, go to PRACTICE and pick your seat, or ANY to be dealt all three. The solve plays the other two with its own cards, and after each of your decisions you see how often it makes each play with your hand and what the others give up. Hands that go to showdown with a side pot are paid out the right way.
