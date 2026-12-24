@@ -155,8 +155,9 @@ export const api = {
   // Practice: hands dealt from the open solves, and the rounds played
   practiceRounds: () => req('GET', '/api/practice'),
   practiceKeep: round => req('POST', '/api/practice', { round }),
-  practiceDeal: body => req('POST', '/api/practice/deal', body),
-  practiceAct: body => req('POST', '/api/practice/act', body),
+  practiceDeal: body => req('POST', mw() ? '/api/mw/practice/deal' : '/api/practice/deal', body),
+  // a hand goes on in the kind of solve it was dealt from
+  practiceAct: body => req('POST', body.cards.length === 3 ? '/api/mw/practice/act' : '/api/practice/act', body),
   practiceWhy: body => req('POST', '/api/practice/why', body),
   practicePreflop: body => req('POST', '/api/practice/preflop', body),
   share: () => req('GET', '/api/share'),

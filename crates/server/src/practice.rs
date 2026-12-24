@@ -36,7 +36,7 @@ type Cards = (u8, u8);
 
 /// A new random start for each deal: the clock, stirred by a counter so two
 /// deals of one moment differ.
-fn fresh_rng() -> Rng {
+pub(crate) fn fresh_rng() -> Rng {
     static DEALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -46,7 +46,7 @@ fn fresh_rng() -> Rng {
     Rng::new(nanos ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
 }
 
-fn two_cards(text: &str) -> Result<Cards, String> {
+pub(crate) fn two_cards(text: &str) -> Result<Cards, String> {
     match parse_cards(text)?.as_slice() {
         [a, b] if a != b => Ok((*a, *b)),
         _ => Err(format!("{text} is not two cards")),

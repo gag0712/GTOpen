@@ -51,6 +51,10 @@ for (const [fn, url] of [
   [() => api.lockHistory(), 'GET /api/mw/locks/history'],
   [() => api.lockUndo(), 'POST /api/mw/locks/undo'],
   [() => api.lockRedo(), 'POST /api/mw/locks/redo'],
+  [() => api.practiceDeal({}), 'POST /api/mw/practice/deal'],
+  [() => api.practiceAct({ cards: ['AsKs', 'QdQc', '7h7d'] }), 'POST /api/mw/practice/act'],
+  // a hand from a two-player solve that is gone by now
+  [() => api.practiceAct({ cards: ['AsKs', 'QdQc'] }), 'POST /api/practice/act'],
 ]) {
   await fn();
   assert.equal(last(), url);
