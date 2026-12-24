@@ -50,6 +50,11 @@ says so. Normal phones keep `width=device-width`; desktop browsers ignore the
 tag. When the screen changes under an open page (the phone is unfolded), the
 tag names the fitting scale once so the browser zooms out to the whole page.
 
+A normal phone gets the page at its own width, so nothing may be wider than
+the screen: one row that does not wrap makes the whole page wide and small.
+At 760px and less (`app.css`) the text of the hand grids is sized by the grid
+(`cqw`), since a cell is under 30 px there. Check new rows at 390 and 320 px.
+
 ## The page opens on the Preflop Lab
 
 The page opens on the Preflop Lab (the user's wish, 2026-12-03), whatever the

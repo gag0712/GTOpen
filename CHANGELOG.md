@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.71.2 - 2026-12-25
+
+- On a phone, Browse now fits the screen. A row of buttons used to make the page about 620 wide, so everything was drawn small. The buttons and the FILTERS list now wrap.
+- The hand grids on a phone are readable: the hand's name and its number have a line each instead of covering one another. This goes for the range editor in Setup too.
+- Setup on a phone shows the "3" players button again; it was cut off.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.
