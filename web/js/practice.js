@@ -23,7 +23,7 @@ import { sameSpot } from './street_report.js';
 import { PHONE } from './live_page.js';
 import {
   ROUND, leadTo, answered, graded, gradeOf, worstOf, buttonsOf, question, storyOf, plainOdds, streetKey,
-  solveNames, solveHand, solveTurn, preflopHand, endingOf, leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf, drillTitle,
+  solveNames, solveHand, solveTurn, preflopHand, endingOf, leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf, versus, drillTitle,
 } from './practice_deck.js';
 
 /** The server level that deals hands from the solves and keeps the rounds. */
@@ -186,8 +186,6 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
 
   // a pick of a seat for each kind of solve
   const seatKey = names => (names.length === 3 ? 'seat3' : 'seat');
-  /** "BTN vs BB", three players in the order they act: "SB vs BB vs BTN". */
-  const versus = names => (names.length === 3 ? names : [names[1], names[0]]).join(' vs ');
   const MOVED = 'Another spot was opened since this round began. End it and start a new one.';
   // `from`: the spot in the round's title, and the solve its first hand came from
   async function dealSolve(form, from) {
@@ -224,7 +222,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
           if (spotPlayers() !== names.length) throw new Error(MOVED);
           const deal = await api.practiceDeal({ path, close, solve });
           deal.positions = names;
-          return { src: 'solve', deal, spot: at.spot, was: null, turns: [{ lead: solveHand(deal, deal.history, deal.decision.board), d: deal.decision }], grade: '' };
+          return { src: 'solve', deal, spot: at.spot, was: null, turns: [solveTurn(deal, deal.history, deal.decision)], grade: '' };
         },
         again: start,
       };
