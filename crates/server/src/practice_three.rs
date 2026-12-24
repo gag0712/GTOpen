@@ -18,7 +18,7 @@ use solver::{
     cards::combo_to_string,
     evaluator::category_name,
     multiway::{
-        deal::{ActionEvs, MwDealt, MwDecision, MwSettled, MwStand},
+        deal::{ActionEvs, MwDealt, MwDecision, MwSettled, MwStand, HELD},
         MwSolver, NP,
     },
     reasons::PLAYED,
@@ -28,10 +28,6 @@ use super::*;
 use crate::practice::{fresh_rng, two_cards};
 
 type Cards = (u8, u8);
-
-/// Cards the solve brings to a decision less often than this have no mix
-/// there (`mixOf` in hand_check.js).
-const HELD: f64 = 0.005;
 
 const MOVED: &str = "Another spot was opened since this hand was dealt.";
 
@@ -203,21 +199,34 @@ pub(crate) struct DealRequest {
     /// Only cards for which the two best actions are worth about the same.
     #[serde(default)]
     close: bool,
+    /// Deal to this decision and no other, for the player who acts there
+    /// (Browse's DRILL HERE); `seat` and `street` then do not count.
+    #[serde(default)]
+    path: Option<Vec<PathStep>>,
+    /// The solve `path` was dealt from before: it means something else in
+    /// another one.
+    #[serde(default)]
+    solve: Option<String>,
 }
 
 pub(crate) async fn deal(
     Json(req): Json<DealRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let out = with_solve(None, move |open, name| {
+    let out = with_solve(req.solve.clone(), move |open, name| {
         let s = open.s;
         if req.street > 2 || req.seat.is_some_and(|p| p >= NP) {
             return Err("no such seat or street".into());
         }
         let mut rng = fresh_rng();
-        let seat = req.seat.unwrap_or_else(|| rng.below(NP as u64) as usize);
-        // a spot that begins on the turn or river has no earlier street
-        let street = req.street.max(s.spot.tree.root_street);
-        let mut dealt = s.deal_hand(seat, street, &mut rng)?;
+        let mut dealt = match &req.path {
+            Some(path) => s.deal_at(path, &mut rng)?,
+            None => {
+                let seat = req.seat.unwrap_or_else(|| rng.below(NP as u64) as usize);
+                // a spot that begins on the turn or river has no earlier street
+                let street = req.street.max(s.spot.tree.root_street);
+                s.deal_hand(seat, street, &mut rng)?
+            }
+        };
         let d = open.decision(&dealt.path)?;
         if req.close {
             s.deal_close(&mut dealt, &d, &mut rng);
@@ -283,7 +292,7 @@ pub(crate) async fn act(Json(req): Json<ActRequest>) -> Result<Json<serde_json::
             let mine = Mine::new(s, &d, cards[hero])?;
             // without prices an answer is judged by the solve's play with the
             // cards, and there is none where it never brings them
-            if d.evs.is_none() && mine.held < HELD {
+            if d.evs.is_none() && mine.held < HELD as f64 {
                 return over(path, serde_json::json!({"kind": "blind"}));
             }
             return Ok(serde_json::json!({

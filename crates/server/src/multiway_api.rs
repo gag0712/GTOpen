@@ -821,12 +821,24 @@ struct NodeRequest {
     path: Vec<PathStep>,
 }
 
-async fn node(Json(req): Json<NodeRequest>) -> Result<Json<MwNodeView>, ApiError> {
+/// A node as Browse shows it.
+#[derive(Serialize)]
+struct NodeReply {
+    #[serde(flatten)]
+    view: MwNodeView,
+    /// PRACTICE can deal hands at this decision (`MwSolver::can_deal_at`).
+    drill: bool,
+}
+
+async fn node(Json(req): Json<NodeRequest>) -> Result<Json<NodeReply>, ApiError> {
     let solver = session_solver()?;
     let v = tokio::task::spawn_blocking(move || {
         let mut s = handler_lock(&solver);
         s.ensure_symmetric();
-        node_view(&s, &req.path)
+        Ok::<_, String>(NodeReply {
+            view: node_view(&s, &req.path)?,
+            drill: s.can_deal_at(&req.path)?,
+        })
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
