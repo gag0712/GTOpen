@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.84.0 - 2026-12-25
+
+- DRILL HERE works with three players. At a decision of a solved three-player spot in Browse, press it and PRACTICE deals you that decision again and again, each time with other cards, and the solve plays the other two. All three hands come as often as the solve brings them there, so your locks count too. The button is missing where the solve hardly ever gets, and while a solve is running.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.83.1 - 2026-12-25
 
 - On a phone, Browse now fits the screen. A row of buttons used to make the page about 620 wide, so everything was drawn small. The buttons and the FILTERS list now wrap.
