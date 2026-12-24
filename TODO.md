@@ -549,12 +549,9 @@ same exploitability, before keeping any of them.
   hand from the range, the player picks an action, and it is graded by
   the EV given up and by frequency. Start from "Drill here" at a Browse
   node; My Hands already has the grading words and the replay table.
-- **Other bet sizes at a node, in place.** At any decision, re-solve the
-  subtree with other sizes for the player to act and show the result on
-  the same page, with one step back to the original. The ranges that
-  reach the node stay fixed, so it is for comparing sizes and not an
-  exploitability claim. On turns and rivers this can run by itself and
-  show the best size, which is "Find best size" without the wait.
+- **Other bet sizes at a node: three players, locks and the card.** The
+  two-player box shipped (`docs/agents/browse-and-page.md`). It refuses a
+  decision with a lock at or below it, and it solves on the processor.
 - **Solve further from a node.** Carry on solving only below the node on
   screen, to a tighter target, without touching the play above it.
 - **One hand on every runout.** For a hand picked in the grid, a map of

@@ -13,6 +13,7 @@ import { initMyHands } from './my_hands.js';
 import { initPractice } from './practice.js';
 import { browsePath, browseCell, roomFor } from './hand_check.js';
 import { initBrowseBestSize } from './best_size.js';
+import { initResize } from './resize.js';
 import { initTrust } from './trust.js';
 import { allinThresholdPercent, allinThresholdRequest } from './threshold.js';
 import { createPostflopIcm, icmFingerprint } from './postflop_icm.js';
@@ -1546,7 +1547,7 @@ browser.solveInfo = () => ({
   drift: !!state.drift,
   running: !!state.running,
 });
-state.onSessionRefresh = () => browser.renderLocksBar();
+state.onSessionRefresh = () => { browser.renderLocksBar(); browseSizes.sync(); };
 // Trust the read: the exploit dial under a villain profile lock
 const trustDial = initTrust($('trust-panel'), {
   toast,
@@ -1578,7 +1579,7 @@ browser.modelDial = () => trustDial.chip();
 browser.onModelChip = () => trustDial.toggle();
 browser.onLocksBar = () => trustDial.place();
 // lock edits clear the server's trust readout: resync once
-browser.onLockEdit = () => pollStatus();
+browser.onLockEdit = () => { solveEpoch++; pollStatus(); };
 // Browse "find best size": a one-board size sweep of the bet at this node
 const browseBestSize = initBrowseBestSize($('bestsize-browse'), {
   toast,
@@ -1592,8 +1593,24 @@ const browseBestSize = initBrowseBestSize($('bestsize-browse'), {
   refreshReports: () => reports.refreshLibrary(),
   openReport: name => reports.openReport(name),
 });
+// Browse "other bet sizes": solve on from the decision on screen, two players only
+let solveEpoch = 0; // another solve, or other locks: what was compared is old
+browser.onReset = () => { solveEpoch++; };
+const browseSizes = initResize($('resize-browse'), {
+  posLabel: p => browser.posLabel(p),
+  running: () => !!state.running,
+  onScreen: () => $('view-browse').classList.contains('active'),
+  solve: () => `${solveEpoch}|${state.status?.solves ?? ''}`,
+  show: at => browser.showSizes(at),
+});
 // find best size sweeps the two-player solver: a three-player spot has none
-browser.onNodeChange = (view, path) => browseBestSize.update(spotPlayers() === 3 ? null : view, path);
+browser.onNodeChange = (view, path) => {
+  const two = spotPlayers() === 3 ? null : view;
+  browseBestSize.update(browser.sizes ? null : two, path);
+  const at = browser.sizes;
+  browseSizes.showing(at ? at.row : null, !!at && path.length > at.path.length);
+  if (!at) browseSizes.update(two, path);
+};
 
 // HANDS OF has a button per player (two or three), so listen on the group
 $('seg-player').addEventListener('click', e => {

@@ -1,6 +1,6 @@
 # Browse and the page as a whole
 
-The Compare tab, the best size box, hover tips, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
+The Compare tab, the best size and other bet sizes boxes, hover tips, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
 
 ## Compare tab
 
@@ -71,3 +71,42 @@ best size is at an edge, so the result can show with the bar near 60%. The box
 and the sweep's Reports view name the players by seat (BB, BTN) when the
 sweep's saved `spot.positions` has them, else OOP / IP; the saved name ends in
 the bettor's name ("Find best size JsTh6d BB").
+
+## The "other bet sizes" box
+
+Under it, "Other bet sizes" (`web/js/resize.js`) solves on from the decision
+on screen with other sizes for the player to act: one solve per word typed, a
+plus puts sizes in one menu. Two players only. Engine: `solver/src/resize.rs`;
+server: `server/src/resize.rs` (`GET`/`POST /api/resize`, `/stop`, `/node`).
+
+- `Solver::branch_at` reads the decision out of the loaded solve and only
+  reads. `Branch::spot` builds the tree from the middle of the street
+  (`Tree::start_at`, `TreeBuilder::build_from`) with amounts counted from the
+  whole tree's root, so stacks, rake, prizes, the raise limit and the donk rule
+  carry over and its EVs can be put next to `/api/node`'s. Only the first
+  decision gets the typed sizes, exactly as typed (no added all-in).
+- Both ranges stay as they get there. The box must keep saying that it
+  compares sizes at this decision: never call its number the exploitability
+  of the game.
+- It refuses, with a sentence, a lock at or below the decision (on the card of
+  its suit group too), an unfinished "Least exploitable" lock, the trust dial,
+  a line behind a step that is hardly ever taken (`rare_step`: the solve's own
+  play there is rough), a running solve and too little memory. Locks above the
+  decision are in the ranges.
+- Accuracy is 0.15% of the pot at the decision. Two rows, or a row and the
+  loaded solve, are level when their EVs are closer than the two gaps
+  together. The loaded solve's gap is measured at the decision, not taken from
+  its whole-game accuracy: it can be far larger on a rare line.
+- Only the newest request runs. A solve that starts, a lock change or another
+  spot ends it and its answers go (`ResizeState::forget`, `From::holds`).
+- On the turn and river an open box starts by itself after a short rest, when
+  the first size is small enough (`BY_ITSELF`) and no report, WHY or My Hands
+  check runs. On the flop it always waits for the button.
+- SHOW sets `browser.sizes`: `refresh` then reads `/api/resize/node`, with the
+  same paths. Everything that reads the loaded solve (locks, WHY, EXPLOIT,
+  best size, street report) is off until BACK TO THE SOLVE. A step above the
+  decision goes back by itself.
+- It solves on the processor. The card's solver was never tried on a tree that
+  starts in the middle of a street or with IP to act.
+- Tests: `cargo test --release -p solver --test resize`,
+  `cargo test --release -p server resize::`, `node tools/test_resize.mjs`.
