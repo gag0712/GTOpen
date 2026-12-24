@@ -2,6 +2,15 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.90.0 - 2026-12-29
+
+- GTOpen can now be installed like any other program, without Rust, Git or a build: an app for Macs with Apple silicon and a setup file for Windows. The README says how to install them and what to click when your computer warns about a new program. The files come out with GTOpen's releases on GitHub, from the first release that has them.
+- The installed GTOpen starts from its icon and opens in your browser. Opening it again while it runs only opens the page.
+- It has a QUIT button at the right of the top bar. Closing the page leaves GTOpen running, with your solve. QUIT ends it, and asks first when something is still being solved.
+- Your solves, games and hands are kept in a folder of your own, outside the program, so a new version never touches them.
+- The installed GTOpen for Windows solves on the processor only. To solve on an NVIDIA card, install GTOpen from the source as before.
+- If you run GTOpen from the source, nothing changes: same start, same folders, no QUIT button.
+
 ## 1.89.0 - 2026-12-28
 
 - Preflop Lab, tournaments: flops three players see are now valued by the net trained on solved three-player flops, as in cash games since 1.56.0. Until now a game with payouts counted them as checked down to the river, so weak offsuit hands looked too good there, and strong hands and small pairs not good enough. The prizes also took too much from every hand on such a flop, as if three players put their stacks in as often as two do. That now counts half as often.

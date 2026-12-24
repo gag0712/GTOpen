@@ -222,7 +222,7 @@ impl PayoutNet {
     /// root, tests from crates/solver).
     pub fn load_shipped(name: &str) -> Result<Arc<Self>, String> {
         let file = shipped_icm(name)?.file;
-        Self::load(format!("cache/{file}"))
+        Self::load(crate::assets::shipped(&format!("cache/{file}")))
             .or_else(|_| Self::load(format!("../../cache/{file}")))
             .map(Arc::new)
             .map_err(|e| format!("payout net {name}: {e}"))
