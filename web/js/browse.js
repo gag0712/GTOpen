@@ -127,9 +127,14 @@ const MODE_TIPS = {
   ],
   exploit: [
     'The best play for the player whose hands are showing, against the other player as that player plays now, locks included. It needs no solve. Lock how someone plays, then read here what beats it. The number is what each hand gains.',
-    'The best play for the player whose hands are showing, against the other two players as they play now. It needs no solve. The number is what each hand gains.',
+    'The best play for the player whose hands are showing, against the other two players as they play now, locks included. It needs no solve. Lock how someone plays, then read here what beats it. The number is what each hand gains.',
   ],
 };
+
+/** The server level that came with node locks for three players. */
+const THREE_LOCK_LEVEL = 41;
+/** ... and with their turn and river reports. */
+const THREE_STREET_LEVEL = 43;
 
 export class Browser {
   constructor(els, hooks = {}) {
@@ -166,8 +171,11 @@ export class Browser {
     this.lockScope = 'range';   // with filters on and nothing picked: 'range' | 'filtered'
     this.locksView = null;      // GET /api/locks/list; null against an older server
     this.serverLevel = null;    // what the running server can do (see version.js)
-    api.version().then(v => { this.serverLevel = v?.server_level ?? 0; })
-      .catch(() => { this.serverLevel = 0; });
+    api.version().then(v => {
+      this.serverLevel = v?.server_level ?? 0;
+      // a three-player decision drawn before this was known gets its lock box
+      if (this.view && this.threeWay) this.renderActions();
+    }).catch(() => { this.serverLevel = 0; });
     this.lockLabels = [];       // GET /api/locks labels (one per locked node)
     this.lockCells = new Map(); // node label -> cells its per-hand lock covers
     try {
@@ -684,7 +692,7 @@ export class Browser {
       again.textContent = solve.label;
       again.dataset.tip = solve.drift
         ? 'Setup no longer matches the tree you locked, so solving builds a new tree and drops these locks. To keep them, put Setup back the way it was.'
-        : 'The solve on screen is from before your last lock change. Solve again with the locks in place, so both players adjust around them.';
+        : `The solve on screen is from before your last lock change. Solve again with the locks in place, so ${this.threeWay ? 'all three' : 'both'} players adjust around them.`;
       again.addEventListener('click', () => document.getElementById('btn-solve-top')?.click());
       next.appendChild(again);
     }
@@ -710,7 +718,9 @@ export class Browser {
     const on = this.staleSolve();
     const solve = this.solveInfo?.() || { label: 'RE-SOLVE', drift: false, running: false };
     const lockedHere = !!this.view?.locked;
-    const key = JSON.stringify([on, solve, lockedHere]);
+    // three players: the card cannot solve with locks, which takes longer
+    const onCpu = this.threeWay && !!solve.gpu && !!this.locksView?.locks.length;
+    const key = JSON.stringify([on, solve, lockedHere, onCpu]);
     if (key === this._staleKey) return;
     this._staleKey = key;
     note.closest('.matrix-panel')?.classList.toggle('stale', on);
@@ -729,6 +739,9 @@ export class Browser {
     } else {
       text = `This is how it was solved before your last lock change. Press <b>${solve.label}</b> to solve with the locks, ` +
         'or <b>EXPLOIT</b> to see the best reply now.';
+    }
+    if (onCpu && !solve.drift) {
+      text += ' With three players a spot with locks is solved on the CPU, not on the GPU, so it takes longer.';
     }
     note.innerHTML = `<b class="sn-tag">${solve.running ? 'SOLVING' : 'OLD SOLVE'}</b><span>${text}</span>`;
   }
@@ -1077,9 +1090,12 @@ export class Browser {
   /** How many players the spot being browsed has (2 until a node is read). */
   get np() { return this.view?.players?.length || (this.seats ? 3 : 2); }
   everyPlayer() { return Array.from({ length: this.np }, (_, p) => p); }
-  /** A three-player spot: node locking, find best size and street reports are for
-   *  two players only for now. */
+  /** A three-player spot: find best size and WHY are for two players only for
+   *  now. */
   get threeWay() { return this.np === 3; }
+  /** False for a three-player spot on a server from before it could lock
+   *  them (the header then asks for a restart). */
+  get canLock() { return !this.threeWay || (this.serverLevel ?? 0) >= THREE_LOCK_LEVEL; }
   /** False for a player who has folded on the way to this node. */
   isLive(p) { return !this.view?.live || !!this.view.live[p]; }
   /** Everyone but p who is still in the hand, named for a sentence ("IP",
@@ -1360,8 +1376,8 @@ export class Browser {
         return `<i style="width:${(freq * 100).toFixed(2)}%;background:${colors[k]}"></i>`;
       }).join('');
       el.appendChild(sumbar);
-      if (this.threeWay) this.renderTwoOnly(el, ['Node locking', 'Find best size']);
-      else this.renderLockControls(el, colors);
+      if (this.canLock) this.renderLockControls(el, colors);
+      if (this.threeWay) this.renderTwoOnly(el, this.canLock ? ['Find best size'] : ['Node locking', 'Find best size']);
     } else if (this.view.node_type === 'chance') {
       this.els.actionsTitle.textContent =
         `dealing ${this.view.street === 1 ? 'turn' : 'river'} — pick a card`;
@@ -1397,12 +1413,12 @@ export class Browser {
       rep.className = 'btn primary';
       rep.style.marginTop = '12px';
       rep.textContent = `${street.toUpperCase()} REPORT`;
-      rep.dataset.tip = `Opens POSTFLOP REPORTS with a report of every ${street} card: which hands bet which cards and with what size, hand grids per kind of card, who keeps barreling, and why. Read from this solve in a few seconds.`;
+      rep.dataset.tip = `Opens POSTFLOP REPORTS with a report of every ${street} card: which hands bet which cards and with what size, hand grids per kind of card${this.threeWay ? ' and who keeps barreling. Read from this solve; a big one takes a little while' : ', who keeps barreling, and why. Read from this solve in a few seconds'}.`;
       const path = this.path.slice();
       rep.addEventListener('click', () => this.onStreetReport?.(path));
-      if (this.threeWay) {
+      if (this.threeWay && (this.serverLevel ?? 0) < THREE_STREET_LEVEL) {
         rep.disabled = true;
-        rep.dataset.tip = `The ${street} report is for two players only for now.`;
+        rep.dataset.tip = `Restart GTOpen to get the ${street} report for three players: the GTOpen that is running is older than this page.`;
       }
       el.appendChild(rep);
     } else {
@@ -1432,8 +1448,7 @@ export class Browser {
   /** True when a click in the grid picks hands for the lock box: the grid
    *  shows the hands of the player whose decision this is. */
   canPickHands() {
-    // a three-player spot has no lock box to pick hands for
-    return !!this.view && !this.threeWay && this.view.node_type === 'action' && this.player === this.view.player;
+    return !!this.view && this.canLock && this.view.node_type === 'action' && this.player === this.view.player;
   }
 
   /** The acting player's combos in a grid cell, as [{ name, hi }]. */
@@ -1521,7 +1536,7 @@ export class Browser {
       : `${nPicked} hand${nPicked === 1 ? '' : 's'} picked`;
     wrap.className = 'lock-panel' + (this.lockOpen ? '' : ' collapsed');
     wrap.innerHTML = `
-      <div class="lock-head"><button type="button" class="lock-toggle" aria-expanded="${this.lockOpen}" data-tip="Show or hide the lock box."><span class="lock-caret" aria-hidden="true">▸</span>NODE LOCKING</button> <button type="button" class="info-dot" aria-label="How node locking works" data-tip="A lock fixes how ${who} plays at this decision until you remove it. Then EXPLOIT shows the other player's best reply at once, and RE-SOLVE lets both players adjust. On a turn or river, a lock also covers the runouts that differ only by suit.">?</button>${summary ? ` <span class="lock-badge" data-lock-summary data-tip="What is locked at this decision now.">${summary}</span>` : ''}${this.view.fit ? ' <span class="lock-badge">FITTING</span>' : ''}${nPicked ? ` <span class="lock-badge lock-picked" data-tip="Picked in the grid for the lock box. Click to open it.">${pickedText}</span>` : ''}<span class="lock-history"></span>${locked ? '<button type="button" class="btn ghost xs lock-unlock" data-tip="Remove the lock at this decision. Locks elsewhere stay.">unlock this decision</button>' : ''}</div>
+      <div class="lock-head"><button type="button" class="lock-toggle" aria-expanded="${this.lockOpen}" data-tip="Show or hide the lock box."><span class="lock-caret" aria-hidden="true">▸</span>NODE LOCKING</button> <button type="button" class="info-dot" aria-label="How node locking works" data-tip="A lock fixes how ${who} plays at this decision until you remove it. Then EXPLOIT shows ${this.threeWay ? "another player's best reply at once, and RE-SOLVE lets all three" : "the other player's best reply at once, and RE-SOLVE lets both"} players adjust. On a turn or river, a lock also covers the runouts that differ only by suit.">?</button>${summary ? ` <span class="lock-badge" data-lock-summary data-tip="What is locked at this decision now.">${summary}</span>` : ''}${this.view.fit ? ' <span class="lock-badge">FITTING</span>' : ''}${nPicked ? ` <span class="lock-badge lock-picked" data-tip="Picked in the grid for the lock box. Click to open it.">${pickedText}</span>` : ''}<span class="lock-history"></span>${locked ? '<button type="button" class="btn ghost xs lock-unlock" data-tip="Remove the lock at this decision. Locks elsewhere stay.">unlock this decision</button>' : ''}</div>
       <div class="lk-for"></div>
       <div class="lock-body"></div>`;
     const body = wrap.querySelector('.lock-body');
@@ -1715,7 +1730,7 @@ export class Browser {
         ['rake', 'Scale', 'Every hand shifts its mix by the same factor until the range hits your numbers. A hand that never takes an action still never takes it.'],
         ['quick', 'Least EV loss', 'The hands that lose the least by switching do the switching. Instant, but a perfect counter can still punish it.'],
         ['full', 'Least exploitable', 'Finds the way to hit your numbers that gives the other player the least. It starts a re-solve and locks the result when the solve ends.'],
-      ];
+      ].filter(m => m[0] !== 'full' || !this.threeWay); // the full fit is for two players
       if (!methods.some(m => m[0] === this.fitMethod)) {
         let saved = null;
         try { saved = localStorage.getItem('gtopen.fitMethod'); } catch { /* storage off */ }
@@ -1896,7 +1911,9 @@ export class Browser {
       const line = document.createElement('label');
       line.className = 'chk lk-line';
       line.dataset.tip = own
-        ? `Ticked: how ${who} got here stays the way the solve has it, so a re-solve cannot change ${who}'s earlier play to suit this lock. ${this.posLabel(1 - this.view.player)}'s earlier play stays free. Unticked: both may change.`
+        ? `Ticked: how ${who} got here stays the way the solve has it, so a re-solve cannot change ${who}'s earlier play to suit this lock. ` +
+          (this.threeWay ? "The other two players' earlier play stays free. Unticked: all of it may change."
+            : `${this.posLabel(1 - this.view.player)}'s earlier play stays free. Unticked: both may change.`)
         : 'Ticked: every earlier decision on this line stays the way the solve has it when you re-solve.';
       const box = document.createElement('input');
       box.type = 'checkbox';
@@ -2941,7 +2958,7 @@ export class Browser {
       const me = this.posLabel(this.player), them = this.oppLabel(this.player);
       const plays = this.oppCount(this.player) > 1 ? 'they play' : `${them} plays`;
       if (this.effMode() === 'strategy') {
-        key.textContent = `EXPLOIT: ${me}'s best play with each hand against ${them} as ${plays} now${this.threeWay ? '' : ', locks included'}. ` +
+        key.textContent = `EXPLOIT: ${me}'s best play with each hand against ${them} as ${plays} now, locks included. ` +
           'The number is what it gains over the solve\'s play.';
       } else if (this.view.node_type === 'action') {
         key.innerHTML = `EXPLOIT: <b style="color:var(--ink)">${this.posLabel(this.view.player)} acts here</b>, so there is no ${me} play to show. ` +

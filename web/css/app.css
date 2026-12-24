@@ -1484,7 +1484,8 @@ button.lb-go:hover { background: var(--panel2); }
   margin-right: 6px; border-radius: 2px; }
 #tip .rep-tip-metrics { display: grid; grid-template-columns: minmax(50px, 1fr) auto auto;
   gap: 3px 18px; margin-top: 9px; padding-top: 7px; border-top: 1px solid var(--line2); }
-#tip .rep-tip-metrics > :not(:nth-child(3n + 1)) { text-align: right;
+#tip .rep-tip-metrics.three { grid-template-columns: minmax(50px, 1fr) auto auto auto; }
+#tip .rep-tip-metrics:not(.three) > :not(:nth-child(3n + 1)), #tip .rep-tip-metrics.three > :not(:nth-child(4n + 1)) { text-align: right;
   font-family: var(--font-data); font-variant-numeric: tabular-nums; }
 #tip .rep-tip-metrics > b { font-size: 10px; color: var(--ink-dim); }
 /* turn and river reports: plain numbers under the action rows, and a closing note */
@@ -1876,6 +1877,14 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
 .setup-format { display: flex; align-items: center; gap: 12px; }
 .setup-format .seg button { padding: 5px 13px; }
 .setup-format .seg small { font-size: 8px; letter-spacing: .12em; opacity: .75; margin-left: 2px; }
+/* One menu of sizes for the three seats, or one for each. */
+.sizes-for { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.sizes-for .seg button { padding: 5px 11px; }
+.sizes-for .seg button:disabled { opacity: .45; cursor: not-allowed; }
+#panel-sizes:not(.apart) .sizes-seat, #panel-sizes.apart .sizes-all { display: none; }
+#view-setup.players-3 #panel-sizes.apart .sizes-table th:first-child { width: 98px; }
+#view-setup .sizes-seat td:first-child { overflow: hidden; text-overflow: ellipsis; }
+#view-setup .sizes-seat[data-kind="bet"]:not([data-seat="0"]) td { padding-top: 10px; }
 /* A stack box named after its seat; the name is typed in place. */
 #view-setup.players-3 #panel-money .field-group:first-of-type {
   flex-basis: 100%; grid-template-columns: repeat(4, minmax(0, 1fr));

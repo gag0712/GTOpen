@@ -349,7 +349,7 @@ Heads-up and 3-way postflop spots take the same payouts: `TreeConfig.icm` / `MwT
 - **Heads-up.** Each player gets its own win, lose and tie value per terminal (`icm::postflop::HuIcmPayoffs`); the CPU evaluators and the GPU kernels read the traverser's values instead of the shared chip amounts.
 - **3-way.** The evaluator writes each terminal as a 3×3 table over how each opponent's hand compares with the traverser's, which fixes every player's chips but, under ICM, not every player's prize: when both opponents beat the traverser (or both lose to it while contesting a side pot it is not in), and when the traverser has folded and the other two show down, the prize also depends on which opponent wins. `multiway::icm` stores the table for one order and corrections for the other order and for a tie; `eval::order_masses` computes the exact reach of opponent hand pairs in each order (pairs above the traverser's hand, below it, or anywhere when it has folded) by inclusion-exclusion over the four cards of the hands involved, with strength-sorted running sums, and `mw_icm_order` (multiway/kernels.cu) does the same on the GPU after each showdown level. Tests check both against brute-force three-hand ICM.
 - **Bounties.** `icm.bounties` works as in the Preflop Lab ([Bounties](#bounties)), with `seats` for the players in the hand, first to act first. A two-player terminal gains the bounty in its win value (a split pays nothing, so ties are exact here). In a three-player one the taker is whoever wins the last pot the busted player was in, and because that depends on the order of the hands alone, the same tables hold it and the evaluators and kernels are unchanged. A bounty is all or nothing, so with bounties a stack under a millionth of the chips in the hand counts as gone (three-player pots add up in single precision).
-- **Saves** of ICM spots use `GTOSOLVE3` and `GTOMW2`, so older binaries refuse them rather than continue them as chip-EV games.
+- **Saves** of ICM spots use `GTOSOLVE3` and `GTOMW2`, so older binaries refuse them rather than continue them as chip-EV games. Three-player saves with node locks use `GTOMW3`, and those whose seats have different bet sizes `GTOMW4` (with or without locks and payouts), for the same reason.
 - **Limits.** Postflop ICM needs rake 0. The 3-way order kernel runs after every showdown level and does more work per hand than the showdown itself, so 3-way ICM iterations run slower than chip EV.
 
 ## Performance
@@ -482,11 +482,19 @@ response + EV gain vs the current strategy), `POST /api/lock {path, mode}`,
 `GET /api/presets`, `GET /api/version` (`version` and `date` from the newest
 `CHANGELOG.md` entry, the checkout's `commit`, `changelog_url`).
 
-Three-player postflop spots use the same shapes under `/api/mw/`: `spot`,
+Three-player postflop spots use the same shapes under `/api/mw/`: `spot`
+(bet and raise sizes either as `sizes`, one `{bet, raise}` per street shared by
+the three seats, or as `seat_sizes`, those rows for each seat in the order they
+act; `status` echoes what was sent),
 `solve` (also takes `engine` = `auto|gpu|cpu`), `stop`, `status`,
 `node {path}`, `exploit {path, exploiter}`, `save|load {name}`, `saves`. The
 node reply has three `players` and `put`/`live` per seat; its per-hand `eq` is
-showdown equity against both other ranges, and it has no locks or runouts.
+showdown equity against both other ranges, `next` says what each action leads
+to, and `strategy_only: true` leaves out equities and EVs. `runouts {path}`
+gives a row per next card with three players' numbers. Its locks
+are `lock`, `unlock`, `locks` and `locks/list|clear|history|undo|redo`, with
+the bodies and replies of the two-player calls; a change is refused (409) while
+a solve runs, and a spot with locks is solved on the CPU.
 The server holds one postflop spot at a time, so building or loading either
 kind drops the other.
 
