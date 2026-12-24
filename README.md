@@ -127,7 +127,7 @@ Walk any line of the solved tree, including lines the solution does not take, an
 
 ![Browse Postflop, WHY view: what each of the button's hands gains by betting after the big blind checks, the story by hand class, and the popup of 54s with its gains, costs and a line per combo](docs/screenshots/why.png)
 
-**Three- and four-player spots (beta)** use the same page: strategy, EV, equity and the equity graph for every range, the per-combo tiles, filters and blockers, node locking (the whole range or single hands), and **Exploit** as one seat's best response to all the others. The turn and river reports work with three players too. Best size, Why and flop reports are heads-up only for now.
+**Three- and four-player spots (beta)** use the same page: strategy, EV, equity and the equity graph for every range, the per-combo tiles, filters and blockers, node locking (the whole range or single hands), and **Exploit** as one seat's best response to all the others. The turn and river reports and the flop reports work with three players too. Best size and Why are heads-up only for now.
 
 ![Browse Postflop: a solved three-player turn spot, the button to act after two checks](docs/screenshots/three-way-browse.png)
 

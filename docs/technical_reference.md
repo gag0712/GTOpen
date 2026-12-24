@@ -28,6 +28,9 @@ Optional environment:
 players) has the same default. Numeric values must be in `[1, 100]`; invalid values return HTTP
 422 before building a tree or replacing the current session.
 
+A report takes a three-player spot as `three` in place of `spot`, with the body
+of `/api/mw/spot`.
+
 | HTTP value | Meaning | Solver/CLI fraction |
 | --- | --- | --- |
 | omitted or `67` | 67% | `0.67` |
