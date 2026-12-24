@@ -380,8 +380,10 @@ fn a_lock_means_the_same_with_and_without_suit_folding() {
         lock(&mut b, &on(&format!("7{x}")), river_lock(x, y, z)).unwrap();
     }
     assert_eq!((a.locks.len(), b.locks.len()), (2, 4));
+    // (One round: from then on a hand that wins as much either way plays on
+    // the last digits, and those depend on the order things are added up in.)
     for s in [&mut a, &mut b] {
-        rounds(s, 3);
+        rounds(s, 1);
     }
     let close = |x: &[f64], y: &[f64], what: &str| {
         for (u, v) in x.iter().zip(y) {
@@ -397,6 +399,17 @@ fn a_lock_means_the_same_with_and_without_suit_folding() {
         if n.kind == KIND_ACTION && n.street == a.spot.tree.root_street {
             let (x, y) = (a.average_strategy(i as u32), b.average_strategy(i as u32));
             assert!(x.iter().zip(&y).all(|(u, v)| (u - v).abs() < 2e-3), "{i}");
+            // what each action gained, against the biggest gain there
+            let gains = |s: &MwSolver| {
+                let mut v = vec![0f32; x.len()];
+                let of = &s.regrets[n.player as usize];
+                unsafe { of.read_f32(i as u32, n.data_offset, v.len(), &mut v) };
+                v
+            };
+            let (x, y) = (gains(&a), gains(&b));
+            let most = x.iter().fold(0f32, |m, g| m.max(g.abs()));
+            let off = x.iter().zip(&y).map(|(u, v)| (u - v).abs());
+            assert!(off.fold(0.0, f32::max) <= 1e-4 * most, "{i}");
         }
     }
     for c in ["7c", "7d", "7s"] {
