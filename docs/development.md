@@ -24,6 +24,10 @@ other folders, so a sparse or vendored checkout needs these as well:
 - `cache/contextual/ignition-nl10-reraise-v1.json`
 - `research/preflop-evolution/behavior/pass3/evidence-metadata.json`
 
+[`tools/app-files.txt`](../tools/app-files.txt) is the list for a checkout without the
+research records (README, "Get started"). The tests read more of `research/`:
+`git sparse-checkout disable` brings back the rest.
+
 Keep `.cargo/config.toml` too: it builds for your own processor, which makes CPU solves
 faster. The Preflop Lab also reads its models from `cache/` when it runs, relative to
 the working directory.
