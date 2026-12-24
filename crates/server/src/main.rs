@@ -40,6 +40,7 @@ mod quit;
 mod rangelab;
 mod report_card;
 mod report_queue;
+mod resize;
 mod share;
 mod sweep;
 mod version;
@@ -180,6 +181,8 @@ struct AppState {
     report_queue: report_queue::ReportQueue,
     /// Browse's WHY view: the request being worked on and finished ones.
     why: why::WhyState,
+    /// Browse's "other bet sizes": the newest request and its solved menus.
+    resize: resize::ResizeState,
     /// My Hands: the run that checks played hands against their flop solves.
     hands: hands::HandsState,
     /// SHARE SOLVES: the opt-in gift of studied flops to the public pool.
@@ -1342,6 +1345,7 @@ async fn start_solve(
 
     // the solve wants the memory, and WHY's private copy is of the old strategies
     state.why.forget_aside();
+    state.resize.forget();
     state.share.stand_down();
     {
         let mut status = state.status.lock().unwrap();
@@ -2044,8 +2048,9 @@ fn install_session(state: &Arc<AppState>, session: Session, status: StatusInfo) 
     }
     *guard = Some(session);
     *lock_unpoisoned(&state.status) = status;
-    // WHY's private copy belonged to the solve that is gone
+    // WHY's private copy and other bet sizes belonged to the solve that is gone
     state.why.forget_aside();
+    state.resize.forget();
 }
 
 /// Stop the running solve and wait for its end. With `drop_session` the
@@ -6900,6 +6905,7 @@ async fn main() {
         report_cache: Mutex::new(Vec::new()),
         report_queue: Default::default(),
         why: Default::default(),
+        resize: Default::default(),
         hands: Default::default(),
         share: Default::default(),
     });
@@ -6931,6 +6937,9 @@ async fn main() {
         .route("/api/exploit", post(exploit_view))
         .route("/api/why", post(why::why_view))
         .route("/api/why/progress", get(why::why_progress))
+        .route("/api/resize", get(resize::status).post(resize::start))
+        .route("/api/resize/stop", post(resize::stop))
+        .route("/api/resize/node", post(resize::node))
         .route("/api/lock", post(lock_node))
         .route(
             "/api/profile_locks",

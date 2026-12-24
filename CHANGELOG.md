@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.82.0 - 2026-12-25
+
+- Browse has a new box, "Other bet sizes": at any decision after the flop, solve on from there with other sizes for the player to act and see which one earns more. SHOW puts a size on the same page, with its hands, its answers and the streets after it. BACK TO THE SOLVE returns to where you were.
+- On the turn and the river an open box compares 25, 33, 50, 75 and 125% of the pot by itself when that takes only a moment. On the flop, and for bigger spots, press COMPARE. Type your own sizes, "a" for all-in, or "33+75" to give both at once.
+- Both players keep the hands they bring to that decision in your solve. So it compares sizes at this decision. It does not say how good the whole game would be with them. Sizes that are too close to tell apart are called level.
+- Your solve, your locks and your saves stay as they are. It is for two players, and it says so when it cannot compare: while a solve runs, where the decision or one after it is locked, on a line that is hardly ever played, or when there is too little memory.
+- The solver part arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.81.0 - 2026-12-25
 
 - After the flop, Browse now opens by itself as soon as a solve is close enough to read, at about 1.5% of the pot. The solve goes on to your target underneath and ends with the same result as before. This works with two and with three players.
