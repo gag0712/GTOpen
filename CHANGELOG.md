@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.72.0 - 2026-12-25
+
+- Reports: take a report into a spreadsheet. FLOPS AS CSV, beside the report's name, downloads a line for each flop with both players' equity, EV and EQR and how often each action is taken. The first line is all the flops together.
+- In the Hand classes view the button gives the hand classes instead: every kind of hand on each flop, with its share of the range, EV, equity and actions.
+- You get the point of the hand you are reading and only the flops your filter shows. It works on reports you already have.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

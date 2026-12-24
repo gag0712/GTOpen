@@ -17,6 +17,16 @@ only when its two extremes differ enough; keep the wording plain. Ordinary
 reports name the players with `posName` (the report's `spot.positions`, else
 OOP / IP): never write OOP or IP into a Reports label.
 
+## As CSV
+
+FLOPS AS CSV / HAND CLASSES AS CSV (`web/js/report_csv.js`, `paintCsv` in
+`reports.js`, `node tools/test_report_csv.mjs`): the flops on show at the
+ribbon's decision as a file, a line per flop, or per kind of hand in the Hand
+classes view. Page only, from what the report stores, so old reports work too.
+The first lines are the flops pooled with the page's own weights. A number the
+report does not have is an empty field, never a 0. Not for size sweeps or turn
+and river reports, which open in views of their own.
+
 ## Queue and time estimate
 
 The report queue and time estimate (`crates/server/src/report_queue.rs`,
