@@ -486,7 +486,10 @@ Three-player postflop spots use the same shapes under `/api/mw/`: `spot`,
 `solve` (also takes `engine` = `auto|gpu|cpu`), `stop`, `status`,
 `node {path}`, `exploit {path, exploiter}`, `save|load {name}`, `saves`. The
 node reply has three `players` and `put`/`live` per seat; its per-hand `eq` is
-showdown equity against both other ranges, and it has no locks or runouts.
+showdown equity against both other ranges, and it has no runouts. Its locks
+are `lock`, `unlock`, `locks` and `locks/list|clear|history|undo|redo`, with
+the bodies and replies of the two-player calls; a change is refused (409) while
+a solve runs, and a spot with locks is solved on the CPU.
 The server holds one postflop spot at a time, so building or loading either
 kind drops the other.
 

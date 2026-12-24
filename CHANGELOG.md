@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.73.0 - 2026-12-25
+
+- Three players: node locking works after the flop. In Browse, open NODE LOCKING under a decision and set how that player plays there: the whole range, single hands you click in the grid, or the hands your filters show. RE-SOLVE then lets all three players adjust, and EXPLOIT shows one player's best reply right away. Undo, the list of locks and "also keep the earlier decisions" are the same as with two players.
+- A three-player spot with locks is solved on the processor, not on the graphics card, so it takes longer, most of all on a big flop. GTOpen switches by itself and says so. Remove the locks and it uses the card again.
+- Saved three-player solves keep their locks. An older GTOpen cannot open a save with locks in it. Your older saves open as before.
+- The locks cannot be changed while a three-player solve runs: stop it first. Still for two players only: the "Least exploitable" way of locking and locking a seat to a player model.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.72.0 - 2026-12-25
 
 - My Hands: you can put a color tag and a note on a hand. Open the hand and both are at the bottom: five colors to pick from, and a box to write in. They save by themselves.
