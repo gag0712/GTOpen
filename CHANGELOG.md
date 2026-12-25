@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.72.0 - 2026-12-26
+
+- Setup: the range grid has undo and redo, also with Ctrl+Z and Ctrl+Shift+Z. They take back a stroke, clear, fill 100%, an applied text or a range that came with another spot. Each player's range has its own steps. A slip of the mouse or a click on clear could not be taken back before.
+- Setup: beside the number of combos stands what share of all hands the range is, for example "272.0 combos · 20.5%".
+- This is in the page: it works after a refresh.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

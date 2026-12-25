@@ -24,9 +24,11 @@ It runs in your browser from a local server, on an NVIDIA GPU (CUDA) or on the C
 Install [Rust](https://www.rust-lang.org/tools/install) (1.98 or newer; `rustup update` brings an older install up to date) and Git, then get the code:
 
 ```sh
-git clone https://github.com/MatthewPDingle/GTOpen.git
+git clone -c core.longpaths=true https://github.com/MatthewPDingle/GTOpen.git
 cd GTOpen
 ```
+
+The `-c core.longpaths=true` part is for Windows, where the copy stops with "Filename too long" without it. It changes nothing on Linux. If your copy already stopped that way, see [Filename too long](docs/windows_updates.md#filename-too-long).
 
 ### Windows
 
@@ -90,7 +92,7 @@ Build a 2 to 9 handed game and solve it, then click through the action to read e
 
 ### 1 · Setup/Solve Postflop
 
-Paint the ranges or paste them as text (`AA,KQs:0.5,A5s-A2s,AhKh`), or load them from a Preflop Lab spot. Pick a flop, turn or river board, then set the pot, effective stack, rake and cap. The **Players** switch at the top right chooses a heads-up or a three-player spot.
+Paint the ranges or paste them as text (`AA,KQs:0.5,A5s-A2s,AhKh`), or load them from a Preflop Lab spot. Undo takes back a slip. Pick a flop, turn or river board, then set the pot, effective stack, rake and cap. The **Players** switch at the top right chooses a heads-up or a three-player spot.
 
 ![Setup/Solve Postflop: ranges, board, pot, bet sizes and the solve on one page](docs/screenshots/setup-solve.png)
 
