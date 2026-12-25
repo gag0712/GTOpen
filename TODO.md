@@ -496,11 +496,11 @@ same exploitability, before keeping any of them.
   at the flop against the turn; and add a check that locks a solved
   preflop strategy into a larger game and reports what it gives up in
   bb/100.
-- **Other bet sizes at a node: three players, locks and the card.** The
-  two-player box shipped (`docs/agents/browse-and-page.md`). It refuses a
-  decision with a lock at or below it, and it solves on the processor.
-- **Solve further from a node.** Carry on solving only below the node on
-  screen, to a tighter target, without touching the play above it.
+- **Solving on from a node: three players, locks and the card.** "Closer
+  from here" and "Other bet sizes" shipped for two players
+  (`docs/agents/browse-and-page.md`). Other sizes are refused with a lock at
+  or below the decision, and both solve on the processor, where a closer
+  solve of a flop decision takes minutes.
 - **One hand on every runout.** For a hand picked in the grid, a map of
   turn card by river card that shows its most common line on each
   runout, and a second view of how much it puts in.

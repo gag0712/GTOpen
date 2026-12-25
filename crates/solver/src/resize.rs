@@ -1,5 +1,7 @@
-//! Other bet sizes at one decision: what comes after a decision, built and
-//! solved again on its own with other sizes for the player to act there.
+//! Solving on from one decision: what comes after it, built and solved again
+//! on its own. With other sizes for the player to act there it says which size
+//! does better, with the solve's own sizes it gets closer than the solve,
+//! which has worked little on a line that is hardly ever played.
 //!
 //! Both players bring to the decision exactly the ranges they bring in the
 //! solve (`Solver::branch_at` reads them), and everything else is the solve's
@@ -8,10 +10,10 @@
 //! (`tree::Start`), so amounts, raise limits and EVs are in the units of the
 //! whole tree and can be put next to them.
 //!
-//! What it says is which size does better HERE against a player who answers
-//! it well. It is not a solve of the whole game with that size: with it both
-//! players would get here with other ranges. So nothing in this module gives
-//! an exploitability of the whole game.
+//! What it says holds HERE, for the ranges that get here and against a player
+//! who answers well. It is not a solve of the whole game: with another size
+//! both players would get here with other ranges. So nothing in this module
+//! gives an exploitability of the whole game.
 //!
 //! The solver the branch is read from is only read.
 
@@ -21,9 +23,9 @@ use crate::{
     cards::*,
     cfr::Solver,
     game::{HandInfo, Spot, SpotConfig},
-    query::{HistoryStep, NodeView, PathStep},
+    query::{HistoryStep, NodeView, PathStep, Walk},
     store::Storage,
-    tree::{BetSize, Start, KIND_ACTION},
+    tree::{BetSize, Start, KIND_ACTION, KIND_CHANCE, SENTINEL},
 };
 
 /// Hands that get to the decision less than this often, against the hand that
@@ -40,6 +42,31 @@ pub struct Worth {
     pub gap: f64,
 }
 
+impl Worth {
+    /// From what the node is worth to each player as played and, `true`, by
+    /// the best play against the other's (`Solver::value_at`).
+    fn of(
+        put: [f64; 2],
+        mut value: impl FnMut(usize, bool) -> Result<f64, String>,
+    ) -> Result<Worth, String> {
+        let (mut ev, mut gap) = ([0f64; 2], 0f64);
+        for p in 0..2 {
+            let plays = value(p, false)?;
+            ev[p] = plays + put[p];
+            gap += (value(p, true)? - plays) / 2.0;
+        }
+        Ok(Worth { ev, gap })
+    }
+}
+
+/// A lock at the decision or after it.
+struct Lock {
+    /// The steps to it from the decision: an action's index, a card's number.
+    steps: Vec<u8>,
+    sigma: Vec<f32>,
+    label: String,
+}
+
 /// One decision of a solve, with everything needed to solve on from it.
 pub struct Branch {
     config: SpotConfig,
@@ -53,15 +80,17 @@ pub struct Branch {
     /// The line's steps up to the decision.
     history: Vec<HistoryStep>,
     positions: Option<[String; 2]>,
+    locks: Vec<Lock>,
+    /// The decision in the solve's own tree, and what is in the pot there.
+    at: Walk,
+    put: [f64; 2],
     /// Who acts there, and the pot.
     pub player: u8,
     pub pot: f64,
     pub street: u8,
-    /// The same decision as the solve plays it.
-    pub before: Worth,
 }
 
-/// A decision solved again with other sizes.
+/// A decision solved again.
 pub struct Resized {
     pub solver: Solver,
     branch: Arc<Branch>,
@@ -81,15 +110,6 @@ impl Solver {
         if self.has_fits() {
             return Err(
                 "A \"Least exploitable\" lock is still being worked out. Solve again first.".into(),
-            );
-        }
-        // a lock sits on the branch of its group of like cards that is solved
-        let canon = self.walk_path(&self.canonical_path(path))?.node_idx;
-        if self.locked_from(walk.node_idx) || self.locked_from(canon) {
-            return Err(
-                "This decision, or one after it, is locked. With other sizes the lock would have \
-                 no place to go, so remove it to compare sizes here."
-                    .into(),
             );
         }
         let start = spot
@@ -129,6 +149,7 @@ impl Solver {
                 ..spot.config.clone()
             },
             start,
+            locks: self.locks_from(path, &hands)?,
             hands,
             scale,
             weights: [0, 1].map(|p| {
@@ -140,73 +161,121 @@ impl Solver {
             history,
             positions: self.positions.clone(),
             player: node.player,
+            put: node.put,
             pot: node.put[0] + node.put[1],
             street: node.street,
-            before: self.worth_at(walk.node_idx, &walk.reach, walk.dealt)?,
+            at: walk,
             board,
         })
     }
 
-    /// Whether a decision at or below `node_idx` holds a lock.
-    fn locked_from(&self, node_idx: u32) -> bool {
+    /// The locks at the decision at `path` and after it, for the hands that
+    /// get there. A lock holds on every branch of its group of like cards but
+    /// sits on the one that is solved, so the walk goes down that one:
+    /// `suits` turns the cards asked about into its cards.
+    fn locks_from(
+        &self,
+        path: &[PathStep],
+        hands: &[Vec<HandInfo>; 2],
+    ) -> Result<Vec<Lock>, String> {
+        let mut out = Vec::new();
         if self.locks.is_empty() {
-            return false;
+            return Ok(out);
         }
         let tree = &self.spot.tree;
-        let mut todo = vec![node_idx];
-        while let Some(i) = todo.pop() {
-            if self.locks.contains_key(&i) {
-                return true;
+        let (canon, suits) = self.canonical_path_with_perm(path);
+        let at = self.walk_path(&canon)?;
+        // where each combo is among the solve's hands
+        let place = [0, 1].map(|p| {
+            let mut place = [0usize; 1326];
+            for (i, h) in self.spot.hands[p].iter().enumerate() {
+                place[combo_index(h.c1, h.c2)] = i;
             }
+            place
+        });
+        let mut todo = vec![(at.node_idx, at.dealt, suits, Vec::new())];
+        while let Some((i, dealt, suits, steps)) = todo.pop() {
             let n = &tree.nodes[i as usize];
-            let from = n.children_start as usize;
-            todo.extend(
-                tree.children[from..from + n.num_children as usize]
+            let child = |k: u8| tree.children[n.children_start as usize + k as usize];
+            let then = |s: u8| steps.iter().copied().chain([s]).collect::<Vec<u8>>();
+            if n.kind == KIND_CHANCE {
+                for c in 0..52 {
+                    let mut suits = suits;
+                    let solved = self.canonical_card(c, &dealt, &mut suits);
+                    if child(solved) != SENTINEL && !dealt.contains(solved) {
+                        todo.push((child(solved), dealt.push(solved), suits, then(c)));
+                    }
+                }
+            } else if n.kind == KIND_ACTION {
+                todo.extend((0..n.num_children).map(|a| (child(a), dealt, suits, then(a))));
+                let Some(held) = self.locks.get(&i) else {
+                    continue;
+                };
+                let p = n.player as usize;
+                let from: Vec<usize> = hands[p]
                     .iter()
-                    .filter(|&&c| c != crate::tree::SENTINEL),
-            );
+                    .map(|h| [h.c1, h.c2].map(|c| permute_card(c, &suits)))
+                    .map(|[c1, c2]| place[p][combo_index(c1, c2)])
+                    .collect();
+                out.push(Lock {
+                    steps,
+                    sigma: held
+                        .chunks_exact(self.spot.hands[p].len())
+                        .flat_map(|action| from.iter().map(|&h| action[h]))
+                        .collect(),
+                    label: self.lock_labels.get(&i).cloned().unwrap_or_default(),
+                });
+            }
         }
-        false
+        Ok(out)
     }
 
-    /// What the node is worth to both ranges as played, and how far that play
-    /// is from the best against it.
-    fn worth_at(
-        &self,
-        node_idx: u32,
-        reach: &[Vec<f32>; 2],
-        dealt: crate::game::Dealt,
-    ) -> Result<Worth, String> {
-        let put = self.spot.tree.nodes[node_idx as usize].put;
-        let (mut ev, mut gap) = ([0f64; 2], 0f64);
-        for p in 0..2 {
-            let valid = self.valid_opp_sum(p, &reach[1 - p]);
-            let pairs: f64 = reach[p]
-                .iter()
-                .zip(&valid)
-                .map(|(&r, v)| r as f64 * v)
-                .sum();
-            if pairs <= 0.0 || !pairs.is_finite() {
-                return Err("The hands that get here cannot be held together.".into());
-            }
-            let of = |cfv: Vec<f32>| -> f64 {
-                let sum: f64 = reach[p]
-                    .iter()
-                    .zip(&cfv)
-                    .map(|(&r, &v)| r as f64 * v as f64)
-                    .sum();
-                sum / pairs
-            };
-            let plays = of(self.traverse_avg(node_idx, p, &reach[1 - p], dealt));
-            let best = of(self.traverse_br(node_idx, p, &reach[1 - p], dealt));
-            ev[p] = plays + put[p];
-            gap += (best - plays) / 2.0;
+    /// What the node is worth to `p`'s range on average, beyond what `p` has
+    /// put in: as played or, with `best`, by the best play against the
+    /// other's.
+    fn value_at(&self, at: &Walk, p: usize, best: bool) -> Result<f64, String> {
+        let (own, other) = (&at.reach[p], &at.reach[1 - p]);
+        let valid = self.valid_opp_sum(p, other);
+        let pairs: f64 = own.iter().zip(&valid).map(|(&r, v)| r as f64 * v).sum();
+        if pairs <= 0.0 || !pairs.is_finite() {
+            return Err("The hands that get here cannot be held together.".into());
         }
-        Ok(Worth { ev, gap })
+        let cfv = if best {
+            self.traverse_br(at.node_idx, p, other, at.dealt)
+        } else {
+            self.traverse_avg(at.node_idx, p, other, at.dealt)
+        };
+        let sum: f64 = own
+            .iter()
+            .zip(&cfv)
+            .map(|(&r, &v)| r as f64 * v as f64)
+            .sum();
+        Ok(sum / pairs)
     }
 }
 
 impl Branch {
+    /// One of the four numbers behind [`Branch::worth`], from the solve the
+    /// branch was read from. Takes a walk of everything after the decision.
+    pub fn value(&self, solve: &Solver, p: usize, best: bool) -> Result<f64, String> {
+        solve.value_at(&self.at, p, best)
+    }
+
+    /// What the decision is worth as the solve plays it. `value` gives the
+    /// numbers behind it ([`Branch::value`]) one at a time, so whoever else
+    /// waits for the solve can have it in between.
+    pub fn worth(
+        &self,
+        value: impl FnMut(usize, bool) -> Result<f64, String>,
+    ) -> Result<Worth, String> {
+        Worth::of(self.put, value)
+    }
+
+    /// Memory the solve's locks take up in the branch.
+    pub fn lock_bytes(&self) -> u64 {
+        self.locks.iter().map(|l| l.sigma.len() as u64 * 4).sum()
+    }
+
     /// Everything after the decision, unsolved, with `sizes` (and no others)
     /// for the player to act there; `None` keeps the solve's own sizes. The
     /// build stops at `max_nodes`.
@@ -215,6 +284,13 @@ impl Branch {
         sizes: Option<&[BetSize]>,
         max_nodes: Option<usize>,
     ) -> Result<Spot, String> {
+        if sizes.is_some() && !self.locks.is_empty() {
+            return Err(
+                "This decision, or one after it, is locked. With other sizes the lock would have \
+                 no place to go, so remove it to compare sizes here."
+                    .into(),
+            );
+        }
         let spot = Spot::from_start(
             self.config.clone(),
             self.board.clone(),
@@ -236,6 +312,15 @@ impl Branch {
     pub fn solver(self: &Arc<Self>, spot: Spot, storage: Storage) -> Resized {
         let mut solver = Solver::with_storage(Arc::new(spot), storage);
         solver.positions = self.positions.clone();
+        // with locks the spot has the solve's own sizes: the same steps lead
+        // to the same decisions
+        for lock in &self.locks {
+            let tree = &solver.spot.tree;
+            let node = lock.steps.iter().fold(0u32, |n, &s| {
+                tree.children[tree.nodes[n as usize].children_start as usize + s as usize]
+            });
+            solver.put_lock(node, lock.sigma.clone(), lock.label.clone());
+        }
         Resized {
             solver,
             branch: self.clone(),
@@ -251,7 +336,8 @@ impl Resized {
 
     pub fn worth(&self) -> Result<Worth, String> {
         let s = &self.solver;
-        s.worth_at(0, &s.spot.weights, Default::default())
+        let at = s.walk_path(&[])?;
+        Worth::of(s.spot.tree.nodes[0].put, |p, best| s.value_at(&at, p, best))
     }
 
     /// The first decision's actions and how often the range takes each.

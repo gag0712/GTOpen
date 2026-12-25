@@ -138,6 +138,10 @@ export const api = {
   /** Solve on from a decision with other sizes, one solve per menu ("33 75");
    *  `itself`: the page asks unasked, so only what takes a moment starts. */
   resize: (path, menus, itself = false) => req('POST', '/api/resize', { path, menus, by_itself: itself }),
+  /** The same with the sizes the solve has, closer than it plays there. */
+  resizeCloser: path => req('POST', '/api/resize', { path, closer: true }),
+  /** How close the loaded solve plays a decision: a status with nothing solved. */
+  resizeLoaded: path => req('POST', '/api/resize/loaded', { path }),
   resizeStatus: () => req('GET', '/api/resize'),
   resizeStop: () => req('POST', '/api/resize/stop'),
   /** A node of one of those solves, in the shape of `node`. */

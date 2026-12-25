@@ -145,6 +145,7 @@ Walk any line of the solved tree, including lines the solution does not take, an
 - **Range against range.** An equity distribution graph for nut advantage, a COMPARE tab with both ranges' combos, EV, equity, EQR and equity buckets side by side, and each card's blocker effect on the strategy.
 - **Filters.** Narrow the grid to made-hand and draw classes or one suit.
 - **Best size.** A search for the EV-maximising single bet size on the current board.
+- **Closer from here.** At a decision Browse says how far the play from there on is from perfect. In a line the solution hardly ever takes it can be rough. One button solves on from there, with the same sizes, to about 0.05% of the pot and shows the answer on the same page.
 - **Other bet sizes.** Solve on from any decision with other sizes for the player to act, compare them, and look at one on the same page. The ranges that get there stay as solved, so it compares sizes at that decision only.
 - **Tips.** Point at a hand for its combos, each with how often it takes every action and the EV. Most numbers in the app carry a tip like it.
 
@@ -160,7 +161,7 @@ Walk any line of the solved tree, including lines the solution does not take, an
 
 ![Browse Postflop, WHY view: what each of the button's hands gains by betting after the big blind checks, the story by hand class, and the popup of 54s with its gains, costs and a line per combo](docs/screenshots/why.png)
 
-**Three-player spots (beta)** use the same page: strategy, EV, equity and the equity graph for all three ranges, the per-combo tiles, filters and blockers, and **Exploit** as one seat's best response to the other two. **Why** splits what a bet earns more than a check by what the other two do after it: both fold, one stays in, or both do. For each it shows how often it happens, what the bet and the check make then, and what the others mostly have. The parts add up to the difference between the hand's two EVs, as with two players. Node locking works too, except for the least exploitable choice and player models, and a spot with locks is solved on the CPU, not on the GPU. The turn and river reports and the flop reports work with three as well. Best size and other bet sizes are heads-up only for now.
+**Three-player spots (beta)** use the same page: strategy, EV, equity and the equity graph for all three ranges, the per-combo tiles, filters and blockers, and **Exploit** as one seat's best response to the other two. **Why** splits what a bet earns more than a check by what the other two do after it: both fold, one stays in, or both do. For each it shows how often it happens, what the bet and the check make then, and what the others mostly have. The parts add up to the difference between the hand's two EVs, as with two players. Node locking works too, except for the least exploitable choice and player models, and a spot with locks is solved on the CPU, not on the GPU. The turn and river reports and the flop reports work with three as well. Best size, closer from here and other bet sizes are heads-up only for now.
 
 ![Browse Postflop: a solved three-player turn spot, the button to act after two checks](docs/screenshots/three-way-browse.png)
 

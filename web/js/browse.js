@@ -160,7 +160,7 @@ export class Browser {
     this.positions = null; // [first, last] position names of a two-player spot, else null
     this.view = null;
     this.live = { text: '', pct: null, shown: null, last: 0, took: 0, timer: null }; // a solve that is running (followSolve)
-    this.sizes = null;     // a decision solved again with other sizes is on screen (showSizes)
+    this.sizes = null;     // a decision solved again (other sizes, or closer) is on screen (showSizes)
     this._refreshGen = 0;  // serializes overlapping /api/node refreshes (stale-response guard)
     this.lockHistory = null; // server's lock undo/redo stacks (labels), see setLockHistory
     this.lockStepBusy = false;
@@ -937,11 +937,12 @@ export class Browser {
     else toast(e.message, true);
   }
 
-  // ----- other bet sizes at a decision (resize.js) -----
+  // ----- a decision solved on from (resize.js) -----
 
-  /** Show a decision solved again with other sizes, on this page: the line
-   *  up to it stays, and what comes after it is the new tree. `at`: { id,
-   *  row, path, name } of the solved menu. The loaded solve is untouched. */
+  /** Show a decision solved again with other sizes, or closer with its own,
+   *  on this page: the line up to it stays, and what comes after it is the
+   *  new tree. `at`: { id, row, path, name, closer } of the solved menu. The
+   *  loaded solve is untouched. */
   showSizes(at) {
     const was = this.sizes;
     this.sizes = { ...at, line: was?.line || this.line, lineHistory: was?.lineHistory || this.lineHistory };
@@ -972,8 +973,9 @@ export class Browser {
     const el = this.sizesNote;
     if (!el) return;
     el.style.display = this.sizes ? 'flex' : 'none';
+    const closer = this.sizes?.closer;
     el.innerHTML = this.sizes
-      ? `<b class="sn-tag">OTHER SIZES</b><span>${esc(this.sizes.name)}, solved again from that decision with the ranges both players bring there.</span>` +
+      ? `<b class="sn-tag">${closer ? 'CLOSER' : 'OTHER SIZES'}</b><span>${esc(this.sizes.name)}, solved ${closer ? 'closer' : 'again'} from that decision with the ranges both players bring there.</span>` +
         '<button type="button" class="btn sm">BACK TO THE SOLVE</button>' : '';
     el.querySelector('button')?.addEventListener('click', () => this.backToSolve());
   }
@@ -1057,7 +1059,8 @@ export class Browser {
     } catch (e) {
       if (gen !== this._refreshGen) return; // superseded: a newer refresh owns the UI
       if (this.sizes) {
-        toast('the solve has changed, so the other sizes are gone: this is the solve again', true);
+        toast('the solve has changed, so what was solved from here is gone: this is the solve again', true);
+        this.onReset?.(); // the box starts over too
         return this.backToSolve();
       }
       if (still) return; // what is on screen stays
