@@ -9,12 +9,13 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Three players: opening a save that needs more memory than this computer has says so and leaves the open spot alone. The spot was closed first.
 - Three players: a spot in big tournament chips, stacks of millions for example, could make GTOpen close. It opens like any other now.
 - Three players: a new spot waits for the end of a solve that is just being stopped. The last numbers of the old solve could appear on the new spot.
+- Opening a big save takes a while. A solve you started on another spot in that time could go on behind the save, change the numbers shown for it and not hear STOP. It ends when the save is open.
 - SAVE also asks before it replaces a save whose name differs only in upper and lower case: Windows and macOS keep the two as one file. This goes for solves, the Preflop Lab and reports; a session in My Hands gets a number.
 - WHY with a locked play: two turn or river cards that are alike, a heart and a club on a board of spades for example, could show different reasons, and one of them was wrong. They say the same now.
 - WHY: when you went on to another decision, the page could keep saying that something was still being worked out.
 - Practice: a hand that was dealt before you opened another spot could be judged by the new spot. It always says now that another spot was opened.
 - Reports: starting a report while another one is running is refused, but it had already deleted a part of an older report with the same name. The old report stays whole.
-- Preflop Lab: freezing the seat that HERO is on holds it as the table was solved. It was held at its best answer to the others instead, or refused right after HERO was chosen.
+- Preflop Lab: freezing the seat that HERO is on holds it as the table was solved. It was held at its best answer to the others instead, or refused right after HERO was chosen. Where only HERO was solved, because every other seat follows a player model, it keeps what HERO plays.
 - Most of this arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.71.1 - 2026-12-24

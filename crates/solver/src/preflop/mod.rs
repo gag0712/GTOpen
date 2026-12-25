@@ -2066,33 +2066,40 @@ impl PreflopSolver {
             .pre_hero_frozen
             .clone()
             .unwrap_or_else(|| self.seat_frozen.clone());
-        if self.hero.is_some_and(|h| frozen[h] && !table_frozen[h]) {
-            // the hero's own seat is held as the table solved it, not at its
-            // best reply (or, right after HERO was set, at nothing)
-            self.set_hero(None)?;
-        }
-        // Freezing a seat pins it to its CURRENT average strategy. A seat that
-        // a profile ruled never accumulated strategy mass at its forced nodes
-        // (forced nodes are not learned), so "Frozen (as solved)" used to pin
-        // such a seat to average_strategy's uniform fallback — silently, and
-        // every other seat then exploited a random opponent. Pin its forced
-        // nodes to what the profile actually played first; a seat with no
-        // mass anywhere (never solved as a live seat) is refused, as before.
-        for i in 0..self.n {
-            if frozen[i] && !table_frozen[i] && self.seat_profiles[i].is_some() {
-                self.pin_forced_nodes(i);
-            }
-        }
-        for i in 0..self.n {
-            if frozen[i]
-                && !table_frozen[i]
-                && !fully_ruled(&profiles[i])
-                && !self.seat_has_average(i)
-            {
+        let held: Vec<usize> = (0..self.n)
+            .filter(|&i| frozen[i] && !table_frozen[i])
+            .collect();
+        // Freezing a seat pins it to its CURRENT average strategy: a seat with
+        // no mass anywhere (never solved as a live seat) is refused. That is
+        // looked at before anything changes, so that a refused table leaves
+        // the game, a hero's solve included, as it was.
+        for &i in &held {
+            let plays = fully_ruled(&profiles[i]) || self.table_plays(i);
+            if !plays && !self.seat_has_average(i) {
                 return Err(format!(
                     "solve first — seat {} has no solved strategy to freeze (freezing it now would pin a uniform random strategy)",
                     self.cfg.positions[i]
                 ));
+            }
+        }
+        // The hero's own seat is held as the table solved it, not at its best
+        // reply (or, right after HERO was set, at nothing). Only where the
+        // table has no play for it, its best reply stays: when every other
+        // seat follows a profile HERO needs no solve before it, and its own
+        // is then the one there is.
+        if let Some(h) = self.hero.filter(|h| held.contains(h)) {
+            if self.table_plays(h) {
+                self.set_hero(None)?;
+            }
+        }
+        // A seat that a profile ruled never accumulated strategy mass at its
+        // forced nodes (forced nodes are not learned), so "Frozen (as solved)"
+        // used to pin such a seat to average_strategy's uniform fallback —
+        // silently, and every other seat then exploited a random opponent. Pin
+        // its forced nodes to what the profile actually played first.
+        for &i in &held {
+            if self.seat_profiles[i].is_some() {
+                self.pin_forced_nodes(i);
             }
         }
         // Re-applying an UNCHANGED table must not throw work away; a CHANGED
@@ -2274,6 +2281,28 @@ impl PreflopSolver {
                 .iter()
                 .any(|&(off, len)| ss[off..off + len].iter().any(|v| *v > 0.0))
         }
+    }
+
+    /// Whether the table gives a seat a play of its own: what it learned as a
+    /// live seat, or spots its profile rules. What a hero learned as hero does
+    /// not count.
+    fn table_plays(&mut self, seat: usize) -> bool {
+        // (a hero is exempt from its own profile, the table's seat is not)
+        let hero = self.hero.take();
+        let learned = match &self.hero_backup {
+            Some(b) if hero == Some(seat) => b.sums.iter().any(|v| *v > 0.0),
+            _ => self.seat_has_average(seat),
+        };
+        let plays = learned
+            || self.seat_profiles[seat].is_some()
+                && (0..self.nodes.len()).any(|i| {
+                    let nd = &self.nodes[i];
+                    nd.kind == KIND_ACTION
+                        && nd.actor as usize == seat
+                        && self.forced_sigma(i).is_some()
+                });
+        self.hero = hero;
+        plays
     }
 
     /// Before a ruled seat is frozen "as solved": copy the forced sigma into

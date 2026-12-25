@@ -105,6 +105,11 @@ fn lock_unpoisoned<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// worker yields to registered waiters between iterations.
 static PF_WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Held while a postflop spot, for two players or for three, takes the place
+/// of the one that is open. A build or a load that ends late then finds what
+/// was opened while it was at work, and ends its solve before it moves in.
+static OPENING: Mutex<()> = Mutex::new(());
+
 fn pf_solver_lock(
     m: &Mutex<solver::preflop::PreflopSolver>,
 ) -> std::sync::MutexGuard<'_, solver::preflop::PreflopSolver> {
@@ -1976,6 +1981,9 @@ async fn stop_solve(State(state): State<Arc<AppState>>) -> Json<serde_json::Valu
 /// first. Otherwise that worker ran on as an orphan, writing iteration and
 /// history into the NEW session's status, unstoppable until max_iterations.
 fn install_session(state: &Arc<AppState>, session: Session, status: StatusInfo) {
+    let _turn = lock_unpoisoned(&OPENING);
+    // (the other spot may be one for three players)
+    multiway_api::drop_session();
     let mut guard = lock_unpoisoned(&state.session);
     if let Some(old) = guard.as_mut() {
         state.discard_solve.store(true, Ordering::Relaxed);
