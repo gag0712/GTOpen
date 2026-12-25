@@ -288,6 +288,7 @@ impl PreflopSolver {
             pre_hero_frozen: None,
             hero_backup: None,
             point_locks: locks,
+            lock_book: Default::default(),
             realization_note: self.realization_note.clone(),
             multiway: self.multiway.clone(),
             three_way: self.three_way.clone(),
