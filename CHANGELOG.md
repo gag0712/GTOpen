@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.105.2 - 2026-12-26
+
+- SAVE and LOAD show "saving…" and "loading…" while they work. A big flop takes a few seconds, and nothing on the page said so. The Preflop Lab's SAVE does the same.
+- Preflop Lab: a size box you leave empty now says what that means, for example "only all-in". The first scenario on the list is a push/fold game, so its raise sizes are empty: type one if you want to raise less than all-in.
+
 ## 1.105.1 - 2026-12-26
 
 - Preflop Lab: in windows between 1,460 and 1,790 pixels wide, which most laptops have, the chart was squeezed to a narrow strip or not to be seen at all since node locking came in 1.94.0. It has its full size again. With the lock box open the letters of a smaller chart fit their cells.

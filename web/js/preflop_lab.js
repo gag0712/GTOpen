@@ -784,6 +784,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // ----- live tree-size estimate -----
   let estSeq = 0;
   async function updateEstimate() {
+    syncEmptySizes();
     const seq = ++estSeq;
     let e;
     try { e = await api.pfEstimate(config()); }
@@ -824,6 +825,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   window.addEventListener('focus', () => estSoon());
   let estT = null;
   const estSoon = () => { clearTimeout(estT); estT = setTimeout(updateEstimate, 350); };
+  // A size box left empty is a choice, so it says which one.
+  function syncEmptySizes() {
+    const allin = els.allin.checked;
+    els.opens.placeholder = allin ? 'only all-in' : 'no raise';
+    els.mult.placeholder = allin && +els.maxRaises.value > 1 ? 'only all-in' : 'no 3-bet';
+  }
   // Who pays matters only once there is an ante to pay.
   function syncAnteBy() {
     els.anteBy.closest('label').classList.toggle('pfl-off', !(+els.ante.value > 0));
