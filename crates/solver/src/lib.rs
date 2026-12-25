@@ -33,6 +33,7 @@ mod gpu_wddm_tests;
 pub mod icm;
 pub mod lock_history;
 pub mod multiway;
+mod pack;
 pub mod preflop;
 pub mod query;
 pub mod range;

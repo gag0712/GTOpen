@@ -2,6 +2,15 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.75.0 - 2026-12-28
+
+- Saved postflop solves are 20 to 40 times smaller now, for two players and for three. A flop that took 4 GB on disk takes about 150 MB.
+- A save now holds how often each hand takes each action, to about a tenth of a percent. Everything works as soon as you open it: every street, EVs, EXPLOIT, WHY, reports and your locks.
+- SOLVE on an opened save goes on from there. It takes a little longer than going on without closing the solve: about a tenth more rounds, with three players about half more.
+- An opened save says how accurate the solve was. It used to show a dash.
+- Your old saves open as before and stay as they are. Open one and press SAVE to make it small. A GTOpen from before this version cannot open the new ones.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.74.0 - 2026-12-27
 
 - Side games. The Preflop Lab's form has a new choice, "Side game", for cash tables that play one on top of the pots:
