@@ -170,6 +170,16 @@ do not. Page logic: `web/js/postflop_context.js`,
 `node tools/test_postflop_context.mjs`; solver tests in
 `crates/solver/tests/postflop_profile.rs`.
 
+`fold_to_bet` is for a bet of the usual size, `USUAL_BET`. Every other size
+moves the folds, for all profiles, old ones too (`fold_at`): more to a bigger
+bet, fewer to a smaller one, to an all-in and to a raise of the player's own
+bet, and the raises follow the hands that stay (`raise_at`). The numbers are
+counted, not judged: [bet_sizes.md](../bet_sizes.md). Change them there, in
+`query.rs` and in `postflop_context.js` together (the page's test compares the
+two). `fold_to_pot` (optional) is one player's own fold to a pot-size bet, the
+average of the streets. The same number as `fold_to_bet` gives a player who
+does not look at the size at all.
+
 ## Position names
 
 Position names of a two-player spot (BB, BTN; `web/js/positions.js`,
