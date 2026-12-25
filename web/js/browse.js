@@ -237,8 +237,10 @@ const MODE_TIPS = {
 
 /** The server level that came with node locks for three players. */
 const THREE_LOCK_LEVEL = 41;
-/** ... and with their turn and river reports. */
+/** ... with their turn and river reports. */
 const THREE_STREET_LEVEL = 51;
+/** ... and with solving on from one of their decisions (resize.js). */
+const THREE_SIZES_LEVEL = 59;
 
 export class Browser {
   constructor(els, hooks = {}) {
@@ -280,7 +282,11 @@ export class Browser {
     api.version().then(v => {
       this.serverLevel = v?.server_level ?? 0;
       // a three-player decision drawn before this was known gets its lock box
-      if (this.view && this.threeWay) this.renderActions();
+      // and what else the server can do there
+      if (this.view && this.threeWay) {
+        this.renderActions();
+        this.onNodeChange?.(this.view, this.path);
+      }
     }).catch(() => { this.serverLevel = 0; });
     this.lockLabels = [];       // GET /api/locks labels (one per locked node)
     this.lockCells = new Map(); // node label -> cells its per-hand lock covers
@@ -1048,7 +1054,7 @@ export class Browser {
     el.style.display = this.sizes ? 'flex' : 'none';
     const closer = this.sizes?.closer;
     el.innerHTML = this.sizes
-      ? `<b class="sn-tag">${closer ? 'CLOSER' : 'OTHER SIZES'}</b><span>${esc(this.sizes.name)}, solved ${closer ? 'closer' : 'again'} from that decision with the ranges both players bring there.</span>` +
+      ? `<b class="sn-tag">${closer ? 'CLOSER' : 'OTHER SIZES'}</b><span>${esc(this.sizes.name)}, solved ${closer ? 'closer' : 'again'} from that decision with the ranges ${this.threeWay ? 'all three' : 'both'} players bring there.</span>` +
         '<button type="button" class="btn sm">BACK TO THE SOLVE</button>' : '';
     el.querySelector('button')?.addEventListener('click', () => this.backToSolve());
   }
@@ -1336,12 +1342,13 @@ export class Browser {
   /** How many players the spot being browsed has (2 until a node is read). */
   get np() { return this.view?.players?.length || (this.seats ? 3 : 2); }
   everyPlayer() { return Array.from({ length: this.np }, (_, p) => p); }
-  /** A three-player spot: find best size and trying other bet sizes are for
-   *  two players only for now. */
+  /** A three-player spot: find best size is for two players only for now. */
   get threeWay() { return this.np === 3; }
   /** False for a three-player spot on a server from before it could lock
    *  them (the header then asks for a restart). */
   get canLock() { return !this.threeWay || (this.serverLevel ?? 0) >= THREE_LOCK_LEVEL; }
+  /** ... or from before it could solve on from their decisions. */
+  get canSolveOn() { return !this.threeWay || (this.serverLevel ?? 0) >= THREE_SIZES_LEVEL; }
   /** False for a player who has folded on the way to this node. */
   isLive(p) { return !this.view?.live || !!this.view.live[p]; }
   /** Everyone but p who is still in the hand, named for a sentence ("IP",
@@ -1624,7 +1631,7 @@ export class Browser {
       el.appendChild(sumbar);
       this.renderDrill(el);
       if (this.canLock && !this.sizes) this.renderLockControls(el, colors); // locks belong to the loaded solve
-      if (this.threeWay) this.renderTwoOnly(el, [...(this.canLock ? [] : ['Node locking']), 'Find best size', 'Other bet sizes']);
+      if (this.threeWay) this.renderTwoOnly(el, [...(this.canLock ? [] : ['Node locking']), 'Find best size', ...(this.canSolveOn ? [] : ['Other bet sizes'])]);
     } else if (this.view.node_type === 'chance') {
       this.els.actionsTitle.textContent =
         `dealing ${this.view.street === 1 ? 'turn' : 'river'} — pick a card`;

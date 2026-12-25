@@ -119,22 +119,27 @@ the bettor's name ("Find best size JsTh6d BB").
 The box under "find best size" (`web/js/resize.js`) solves on from the
 decision on screen. "Closer from here" keeps the solve's sizes: one solve.
 "Other bet sizes" gives the player to act others: one solve per word typed, a
-plus puts sizes in one menu. Two players only. Engine: `solver/src/resize.rs`;
-server: `server/src/resize.rs` (`GET`/`POST /api/resize`, `/loaded`, `/stop`,
-`/node`).
+plus puts sizes in one menu. Two players or three. Engine:
+`solver/src/resize.rs` and `solver/src/multiway/resize.rs`; server:
+`server/src/resize.rs` (`GET`/`POST /api/resize`, `/loaded`, `/stop`, `/node`),
+which works on the spot that is loaded, whichever kind it is (`Of`).
 
 Both:
 
-- `Solver::branch_at` reads the decision out of the loaded solve and only
-  reads. `Branch::spot` builds the tree from the middle of the street
-  (`Tree::start_at`, `TreeBuilder::build_from`) with amounts counted from the
-  whole tree's root, so stacks, rake, prizes, the raise limit and the donk rule
-  carry over and its EVs can be put next to `/api/node`'s.
-- Both ranges stay as they get there. Never call a number of this box the
+- `branch_at` reads the decision out of the loaded solve and only reads.
+  `Branch::spot` builds the tree from the middle of the street (`start_at`,
+  `build_from`) with amounts counted from the whole tree's root, so stacks,
+  rake, prizes, the raise limit and the donk rule carry over and its EVs can be
+  put next to `/api/node`'s.
+- The ranges stay as they get there. Never call a number of this box the
   exploitability of the game.
 - Refused, with a sentence: an unfinished "Least exploitable" lock, the trust
-  dial, a running solve and too little memory. Locks above the decision are in
-  the ranges.
+  dial, a running solve and too little memory.
+- Locks above the decision are in the ranges. Those at it and after it come
+  along, on every card of their suit group and on no other. Ranges that get to
+  the turn untouched can be alike in two suits which the solve tells apart (a
+  9d after 9c5s2s), so a branch with locks counts suits as alike only where the
+  solve does (`Locks::swaps`, `a_lock_stays_on_its_own_card`).
 - How far the loaded play is from perfect is measured at the decision, not
   taken from its whole-game accuracy, and the same way as a branch's own
   (`Branch::worth`: what a player could still gain from here on against the
@@ -158,15 +163,15 @@ Closer from here:
   1.1% off, the worst 38%.
 - After a short rest the row says how far off the play here is (`/loaded`,
   which solves nothing). That is about as much work as Browse's own request
-  for the decision, so `measure` does it in four parts and lets go of the
-  solver in between: Browse must not wait for it. The solve itself starts only
-  with the button, however small it is.
+  for the decision, so `measure` does it in four parts, with three players one
+  for each who is still in, and lets go of the solver in between: Browse must
+  not wait for it. The solve itself starts only with the button, however small
+  it is.
 - It goes to 0.05% of the pot (`CLOSER`), or to half of what the loaded play
   is off when that is less. There is no setting. At 0.05% the range's shares
   are within 2 points of where they settle, at 0.15% within 6.
 - The tree below the decision is the solve's, action for action
-  (`the_branch_is_the_same_game_from_every_decision`), and the locks at the
-  decision and after it come along, on every card of their suit group.
+  (`the_branch_is_the_same_game_from_every_decision`, one per engine).
 - It makes the play right for the hands that get there, not the hands. Behind
   a step taken under 1% (`LEFTOVERS`) those are leftovers: in a closer solve 3
   of 32 such steps were still taken about as often, from 2 to 5% it was 22 of
@@ -177,8 +182,12 @@ Other bet sizes:
 
 - Only the first decision gets the typed sizes, exactly as typed (no added
   all-in). The box must keep saying that it compares sizes at this decision.
-- Refused too: a lock at or below the decision (on the card of its suit group
-  too), and a line behind a step that is taken under 5% (`rare_step`).
+- What follows an action that is still there is the solve's own tree, so a
+  lock behind it means what it meant and comes along. Refused, before anything
+  starts, are a lock on the decision itself and one behind a bet that a menu
+  leaves out (`Locks::check`): without it that row would be about another
+  opponent than the rest. Say so, never drop a lock.
+- Refused too: a line behind a step that is taken under 5% (`rare_step`).
 - Accuracy is 0.15% of the pot at the decision. Two rows, or a row and the
   loaded solve, are level when their EVs are closer than the two gaps
   together.
@@ -186,5 +195,31 @@ Other bet sizes:
   the first size is small enough (`BY_ITSELF`) and no report, WHY or My Hands
   check runs. On the flop it always waits for the button.
 
+Three players:
+
+- One who folded on the way keeps the hands they folded with, and those cards
+  are gone, as in the solve. So with two left it stays on the three-player
+  engine, at about twice the work of the two-player one per round. That one
+  knows nothing of the folded cards: on two turns of a rough flop solve its EVs
+  were 0.2 and 2.6 chips off in a pot of 139, and on the second it bet 40%
+  instead of 28%.
+- How far off the play is, is the average of those still in. With all three in
+  the page says what "a player could still gain", never "from perfect play",
+  and that there is more than one equilibrium. With two left it has the
+  two-player words (`threeIn` in `resize.js`).
+- Work of a closer solve, in seconds of ONE core of an M1 Max (K72 rainbow,
+  200 to 300 hands each, one bet size a street, raises all-in): river 0.1;
+  turn 1 with two left, 8 facing a bet, 50 after a check; flop 20 with two
+  left, 80 to 130 facing a bet, and after a check 770 to get to 0.15% (760 MB).
+  That is 35 to 60 ns per hand, action and round, and 70 to 390 rounds.
+- So the limit for what starts by itself is a twelfth of the two-player one
+  (`BY_ITSELF_THREE`), and `/loaded` stays empty where Browse leaves EVs out
+  (`MwBranch::quick`): the row then has only its button.
+- Every size starts from nothing: `warm.rs` is for two players.
+- Under server level 59 the page has no box for three (`canSolveOn`).
+
 Tests: `cargo test --release -p solver --test resize`,
-`cargo test --release -p server resize::`, `node tools/test_resize.mjs`.
+`cargo test --release -p solver --lib multiway::resize_tests`,
+`cargo test --release -p server resize::`,
+`cargo test --release -p server --test three_player_resize`,
+`node tools/test_resize.mjs`.

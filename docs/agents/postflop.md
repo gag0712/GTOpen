@@ -31,7 +31,9 @@ heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
 `save|load {name}`, `saves`, `practice/deal|act|why`
 ([practice.md](practice.md#three-players)), `why`
 ([why.md](why.md#three-players)) and the locks below. Flop reports:
-[reports.md](reports.md#flop-reports-of-three-players).
+[reports.md](reports.md#flop-reports-of-three-players). `/api/resize` (closer
+from here, other bet sizes) has no `mw` form: it takes the spot that is loaded
+([browse-and-page.md](browse-and-page.md#the-box-that-solves-on-from-a-decision)).
 ONE postflop spot is loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot`
 and `/api/mw/load` each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot

@@ -217,7 +217,7 @@ impl Spot {
         }
 
         let num_hands = [hands[0].len(), hands[1].len()];
-        Spot::assemble(config, board, hands, |config, board| {
+        Spot::assemble(config, board, hands, None, |config, board| {
             TreeBuilder::build_with_options(&config.tree, board, num_hands, max_nodes, strictness)
         })
     }
@@ -225,17 +225,19 @@ impl Spot {
     /// What comes after one decision of a spot, as a spot of its own (see
     /// `resize.rs`). `hands` are those that get there, weighted by how often;
     /// `config` is the whole spot's with the board as it lies at the decision
-    /// (its two range texts describe the root and are not read).
+    /// (its two range texts describe the root and are not read). `swaps`, if
+    /// given, are the only suit swaps to look for (`resize::Locks::swaps`).
     pub(crate) fn from_start(
         config: SpotConfig,
         board: Vec<Card>,
         hands: [Vec<HandInfo>; 2],
+        swaps: Option<&[[u8; 4]]>,
         start: &crate::tree::Start,
         sizes: Option<&[crate::tree::BetSize]>,
         max_nodes: Option<usize>,
     ) -> Result<Spot, String> {
         let num_hands = [hands[0].len(), hands[1].len()];
-        Spot::assemble(config, board, hands, |config, board| {
+        Spot::assemble(config, board, hands, swaps, |config, board| {
             TreeBuilder::build_from(&config.tree, start, sizes, board, num_hands, max_nodes)
         })
     }
@@ -245,6 +247,7 @@ impl Spot {
         config: SpotConfig,
         board: Vec<Card>,
         hands: [Vec<HandInfo>; 2],
+        swaps: Option<&[[u8; 4]]>,
         build: impl FnOnce(&SpotConfig, &[Card]) -> Result<Tree, String>,
     ) -> Result<Spot, String> {
         let board_mask = board.iter().fold(0u64, |m, &c| m | card_mask(c));
@@ -329,6 +332,9 @@ impl Spot {
             }
         }
         'perm: for pm in perm4 {
+            if swaps.is_some_and(|only| !only.contains(&pm)) {
+                continue;
+            }
             // board fixed setwise (each board card maps onto the board)
             for &c in &board {
                 if (board_mask & (1u64 << permute_card(c, &pm))) == 0 {

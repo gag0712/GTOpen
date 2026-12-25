@@ -48,6 +48,14 @@ assert.equal(closer(done, 'BTN'), "Now 0.04% of the pot from perfect play, was 8
 // an EV the closer solve cannot tell from the old one is not news
 assert.equal(closer({ ...done, ev: 52.31 }, 'BTN'), 'Now 0.04% of the pot from perfect play, was 8.3%.');
 
+// with all three players in there is no one perfect play to be close to: the
+// same number is what a player could still gain
+const far3 = pct => closeness({ gap: pct, pot: 100 }, true);
+assert.equal(far3(8.27), 'The play here is rough: a player could still gain 8.3% of the pot by playing differently.');
+assert.equal(far3(0.42), 'Here a player could still gain 0.42% of the pot by playing differently.');
+assert.equal(far3(0.16), 'The play here is fine: a player could still gain 0.16% of the pot by playing differently.');
+assert.equal(closer({ ...done, ev: 52.31 }, 'BTN', true), 'Now a player could still gain 0.04% of the pot by playing differently, was 8.3%.');
+
 // closer: after a rest the row says how rough the play is, its one button
 // solves, stops and shows, and nothing is solved without it
 {
@@ -134,6 +142,28 @@ assert.equal(closer({ ...done, ev: 52.31 }, 'BTN'), 'Now 0.04% of the pot from p
   assert.match(el.innerHTML, /The play here is fine: 0\.05% of the pot/);
   assert.equal(button(), undefined, 'nothing left to solve closer');
   assert.deepEqual(sent.map(x => x[0]), ['/api/resize/loaded'], 'no solve starts by itself');
+
+  // three players: the same box, in the words for three while nobody has
+  // folded; the ranges it keeps are those of all three either way
+  const three = live => ({ ...view, live, players: [...view.players, { hands: [] }] });
+  const words = () => el.innerHTML.replace(/&#39;/g, "'");
+  rough = 1;
+  box.update(three([true, true, true]), at);
+  on['#rz-closer click']();
+  await rest(20);
+  assert.match(words(), /Solving\./);
+  Object.assign(job, { exploit_pct: 0.31 });
+  await rest(450);
+  assert.match(words(), /Solving: a player could still gain 0\.31% of the pot by playing differently, going to 0\.05%\./);
+  assert.match(words(), /With three players there is more than one equilibrium/);
+  assert.match(words(), /All three players keep the ranges they bring here in the solve, and your solve stays as it is/);
+  assert.doesNotMatch(words(), /perfect play/);
+  box.update(three([true, true, false]), next);
+  on['#rz-closer click']();
+  await rest(450);
+  assert.match(words(), /within about 0\.05% of the pot of perfect play/);
+  assert.match(words(), /All three players keep the ranges/);
+  assert.doesNotMatch(words(), /more than one equilibrium/, 'the two who are left play a two-player game');
   box.update(null, []);
 }
 
@@ -163,5 +193,15 @@ const note = at => { b.sizes = at; b.renderSizesNote(); return b.sizesNote.inner
 assert.match(note({ name: 'BB bets 75%' }), /OTHER SIZES +BB bets 75%, solved again from that decision/);
 assert.match(note({ name: 'The same sizes', closer: true }), /CLOSER +The same sizes, solved closer from that decision/);
 assert.equal(note(null), '');
+b.view = { players: [{}, {}, {}] };
+assert.match(note({ name: 'The same sizes', closer: true }), /with the ranges all three players bring there/);
+
+// three players need a server that can; one that has not said yet counts as old
+const can = (players, serverLevel) => {
+  const b = Object.create(Browser.prototype);
+  Object.assign(b, { view: { players: Array(players).fill({}) }, serverLevel });
+  return b.canSolveOn;
+};
+assert.deepEqual([can(2, null), can(2, 40), can(3, null), can(3, 58), can(3, 59)], [true, true, false, false, true]);
 
 console.log('other bet sizes: ok');

@@ -356,6 +356,18 @@ impl MwSolver {
     /// The first step of `path` that the range taking it takes less than
     /// `PLAYED` of the time: nothing behind it was solved.
     pub fn rare_step(&self, path: &[PathStep]) -> Result<Option<RareStep>, String> {
+        self.step_under(path, PLAYED, true)
+    }
+
+    /// The first step of `path` that the range taking it takes less than
+    /// `limit` of the time. Without `locked` a step the user locked does not
+    /// count.
+    pub fn step_under(
+        &self,
+        path: &[PathStep],
+        limit: f32,
+        locked: bool,
+    ) -> Result<Option<RareStep>, String> {
         let mut street = self.spot.tree.root_street;
         for (i, step) in path.iter().enumerate() {
             let PathStep::Action { index } = step else {
@@ -364,7 +376,7 @@ impl MwSolver {
             };
             let (player, freqs, actions) = self.range_play(&path[..i])?;
             let share = *freqs.get(*index).ok_or("no such action")? as f32;
-            if share < PLAYED {
+            if share < limit && (locked || !self.is_locked_at(&path[..i])) {
                 return Ok(Some(RareStep {
                     player: player as u8,
                     street,

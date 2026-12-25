@@ -272,6 +272,22 @@ pub struct Start {
     first_street: u8,
 }
 
+impl Start {
+    /// What the player to act can do there with `sizes` in place of the
+    /// config's (as [`TreeBuilder::build_from`] would build it).
+    pub fn actions(&self, config: &TreeConfig, sizes: &[BetSize]) -> Vec<Action> {
+        TreeBuilder::new(
+            config,
+            self.state.street,
+            self.first_street,
+            &[],
+            [0; 2],
+            None,
+        )
+        .legal_actions(&self.state, Some(sizes))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct BuildState {
     street: u8,
@@ -523,23 +539,14 @@ impl<'a> TreeBuilder<'a> {
                 }
             }
         }
-        let mut board_mask = 0u64;
-        for &c in board {
-            board_mask |= 1u64 << c;
-        }
-        let mut builder = TreeBuilder {
+        let mut builder = TreeBuilder::new(
             config,
             root_street,
-            board_mask,
+            root_street,
+            board,
+            num_hands,
             max_nodes,
-            first_street: root_street,
-            first_sizes: None,
-            nodes: Vec::new(),
-            children: Vec::new(),
-            actions: Vec::new(),
-            num_hands: [num_hands[0] as u64, num_hands[1] as u64],
-            data_size: [0, 0],
-        };
+        );
         builder.action_node(BuildState::first(config, root_street))?;
         Ok(builder.finish())
     }
@@ -569,21 +576,34 @@ impl<'a> TreeBuilder<'a> {
         if sizes.is_some_and(|l| l.iter().any(bad)) {
             return Err("bet sizes must be positive numbers".to_string());
         }
-        let mut builder = TreeBuilder {
+        let first = start.first_street;
+        let mut builder = TreeBuilder::new(config, root_street, first, board, num_hands, max_nodes);
+        builder.first_sizes = sizes.map(<[BetSize]>::to_vec);
+        builder.action_node(start.state)?;
+        Ok(builder.finish())
+    }
+
+    fn new(
+        config: &'a TreeConfig,
+        root_street: u8,
+        first_street: u8,
+        board: &[u8],
+        num_hands: [usize; 2],
+        max_nodes: Option<usize>,
+    ) -> Self {
+        TreeBuilder {
             config,
             root_street,
             board_mask: board.iter().fold(0u64, |m, &c| m | 1u64 << c),
             max_nodes,
-            first_street: start.first_street,
-            first_sizes: sizes.map(<[BetSize]>::to_vec),
+            first_street,
+            first_sizes: None,
             nodes: Vec::new(),
             children: Vec::new(),
             actions: Vec::new(),
             num_hands: num_hands.map(|n| n as u64),
             data_size: [0, 0],
-        };
-        builder.action_node(start.state)?;
-        Ok(builder.finish())
+        }
     }
 
     fn finish(self) -> Tree {

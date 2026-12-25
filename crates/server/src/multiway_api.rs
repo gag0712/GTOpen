@@ -8,7 +8,7 @@
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, LazyLock, Mutex,
     },
     time::Instant,
@@ -55,6 +55,8 @@ struct MwSession {
     /// skips its last accuracy check, which nobody would read.
     discard: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
+    /// Counts the changes of the locks.
+    lock_gen: Arc<AtomicU64>,
 }
 
 static MW: LazyLock<MwState> = LazyLock::new(MwState::default);
@@ -451,6 +453,7 @@ fn install(solver: MwSolver, info: MwTreeInfo, state: &str, request: Option<MwSp
         stop: Arc::new(AtomicBool::new(false)),
         discard: Arc::new(AtomicBool::new(false)),
         worker: None,
+        lock_gen: Arc::new(AtomicU64::new(0)),
     });
     let mut st = lock_unpoisoned(&MW.status);
     *st = MwStatus {
@@ -467,6 +470,8 @@ async fn drop_all(app: &Arc<AppState>) -> Result<(), ApiError> {
     tokio::task::spawn_blocking(move || {
         crate::stop_current(&app, true);
         drop_session();
+        // other bet sizes belonged to the solve that is gone
+        app.resize.forget();
     })
     .await
     .map_err(|e| bad_request(e.to_string()))
@@ -548,7 +553,10 @@ pub(crate) fn answer_id(s: &MwSolver) -> u64 {
     id.finish()
 }
 
-async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>, ApiError> {
+async fn solve(
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<SolveRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
     let mut g = lock_unpoisoned(&MW.session);
     let sess = g
         .as_mut()
@@ -567,6 +575,7 @@ async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>,
         return Err(bad_request("engine must be auto, gpu or cpu"));
     }
     sess.stop.store(false, Ordering::Relaxed);
+    app.resize.forget();
     {
         let mut st = lock_unpoisoned(&MW.status);
         st.state = "running".into();
@@ -876,9 +885,14 @@ async fn status() -> Json<MwStatus> {
 }
 
 pub(crate) fn session_solver() -> Result<Arc<Mutex<MwSolver>>, ApiError> {
+    session_with_locks().map(|s| s.0)
+}
+
+/// The loaded spot's solver, and the count of the changes of its locks.
+pub(crate) fn session_with_locks() -> Result<(Arc<Mutex<MwSolver>>, Arc<AtomicU64>), ApiError> {
     lock_unpoisoned(&MW.session)
         .as_ref()
-        .map(|s| s.solver.clone())
+        .map(|s| (s.solver.clone(), s.lock_gen.clone()))
         .ok_or_else(|| bad_request("no 3-way spot built yet"))
 }
 
@@ -983,7 +997,7 @@ async fn exploit(Json(req): Json<ExploitRequest>) -> Result<Json<ExploitView>, A
 async fn edit_locks<T: Send + 'static>(
     f: impl FnOnce(&mut MwSolver) -> Result<T, String> + Send + 'static,
 ) -> Result<T, ApiError> {
-    let solver = session_solver()?;
+    let (solver, lock_gen) = session_with_locks()?;
     let busy = || {
         let e = "a solve is running: stop it first, then change the locks";
         running().then(|| (StatusCode::CONFLICT, e.to_string()))
@@ -997,7 +1011,9 @@ async fn edit_locks<T: Send + 'static>(
         if let Some(e) = busy() {
             return Err(e);
         }
-        f(&mut s).map_err(bad_request)
+        let done = f(&mut s).map_err(bad_request)?;
+        lock_gen.fetch_add(1, Ordering::Relaxed);
+        Ok(done)
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?

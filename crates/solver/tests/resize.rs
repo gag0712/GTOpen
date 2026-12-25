@@ -309,31 +309,60 @@ fn other_sizes_change_that_decision_only_and_leave_the_solve_alone() {
     assert!(before == after, "the solve is only read");
 }
 
+/// Other sizes take along the locks behind an action they still have, and are
+/// refused, in words, where a lock would lose its place.
 #[test]
-fn other_sizes_are_refused_with_a_lock_from_here_on() {
+fn other_sizes_keep_the_locks_that_have_a_place() {
     let mut s = solved(config(""), 0.5);
-    let freqs = vec![0.5, 0.5];
-    s.lock_node(&[], LockMode::Range { freqs }, "OOP".into())
-        .unwrap();
-    for _ in 0..100 {
-        s.iterate();
-    }
-    s.ensure_symmetric();
-    let sizes = parse_sizes("40").unwrap();
-    let with = |s: &Solver, path: &[PathStep]| {
-        let spot = s.branch_at(path).unwrap().spot(Some(&sizes), None);
-        spot.err().unwrap_or_default()
+    let with = |s: &Solver, path: &[PathStep], sizes: &str| {
+        let branch = Arc::new(s.branch_at(path).unwrap());
+        let spot = branch.spot(Some(&parse_sizes(sizes).unwrap()), None);
+        spot.map(|spot| branch.solver(spot, Storage::F32))
     };
-    // before the decision: it is in the ranges that get there
-    assert_eq!(with(&s, &[act(0)]), "");
-    assert!(with(&s, &[]).contains("locked"));
+    let refused = |s: &Solver, path: &[PathStep], sizes: &str| {
+        let e = with(s, path, sizes).err().unwrap();
+        assert!(e.len() <= 180, "the page cuts it: {e}");
+        e
+    };
+    let range = |freqs: &[f32]| LockMode::Range {
+        freqs: freqs.to_vec(),
+    };
+    s.lock_node(&[], range(&[0.5, 0.5]), "OOP".into()).unwrap();
+    // at the decision there is no place; before it, it is in the ranges
+    assert!(refused(&s, &[], "40").contains("This decision is locked"));
+    assert!(with(&s, &[act(0)], "40").unwrap().solver.locks.is_empty());
     s.clear_locks();
-    // after it
-    let path = [act(0), act(0), card("Td")];
-    s.lock_node(&path, LockMode::Freeze, "river".into())
+
+    // behind a check it has its place whatever the sizes
+    let at = [act(0)];
+    let river = [act(0), act(0), card("Td")];
+    s.lock_node(&river, range(&[0.2, 0.8]), "river".into())
         .unwrap();
-    assert!(with(&s, &[act(0)]).contains("locked"));
-    assert_eq!(with(&s, &[act(1)]), "", "not on that line");
+    assert!(with(&s, &[act(1)], "40").unwrap().solver.locks.is_empty());
+    let r = with(&s, &at, "40").unwrap();
+    let (v, full) = (r.view(&river[1..]).unwrap(), s.node_view(&river).unwrap());
+    assert!(v.locked && r.solver.locks.len() == 1);
+    for h in &v.players[0].hands {
+        let was = full.players[0].hands.iter().find(|x| x.combo == h.combo);
+        assert_eq!(h.strategy, was.unwrap().strategy, "{}", h.combo);
+    }
+
+    // behind a bet only where that bet is still there
+    let facing = [act(0), act(1)];
+    s.lock_node(&facing, range(&[0.1, 0.9, 0.0]), "facing".into())
+        .unwrap();
+    assert!(refused(&s, &at, "40").contains("after \"Bet 10 (50%)\""));
+    assert!(refused(&s, &at, "120").contains("after \"Bet 10 (50%)\""));
+    let r = with(&s, &at, "40 50").unwrap();
+    assert_eq!(r.solver.locks.len(), 2);
+    assert!(r.view(&[act(2)]).unwrap().locked && !r.view(&[act(1)]).unwrap().locked);
+
+    // the solve's sizes typed in are the solve's own game, locks and all
+    let typed = with(&s, &at, "50 120").unwrap().solver;
+    let branch = Arc::new(s.branch_at(&at).unwrap());
+    let own = branch.solver(branch.spot(None, None).unwrap(), Storage::F32);
+    assert_eq!(typed.spot.tree.actions, own.solver.spot.tree.actions);
+    assert!(typed.locks == own.solver.locks && typed.locks.len() == 2);
 }
 
 /// With its own sizes the solve's locks hold in the branch too: on the same
@@ -481,6 +510,42 @@ fn a_lock_two_cards_on_is_on_every_card_it_stands_for() {
                     assert_eq!(h.unwrap().strategy.as_ref().unwrap()[1], bets, "{path:?}");
                 }
             }
+        }
+    }
+}
+
+/// Ranges that get to the turn untouched can be alike in two suits which the
+/// solve tells apart: after 9c5s2s the 9d makes clubs and diamonds the same.
+/// A lock on one of two such rivers is still none on the other.
+#[test]
+fn a_lock_stays_on_its_own_card() {
+    let mut config = from_the_flop(config(""));
+    config.board = "9c5s2s".into();
+    config.tree.oop[0] = StreetSizing::default();
+    config.tree.ip[0] = StreetSizing::default();
+    let mut s = Solver::new(Arc::new(Spot::new(config).unwrap()));
+    s.iterate();
+    let turn = [act(0), act(0), card("9d")];
+    let alike = s.branch_at(&turn).unwrap().spot(None, None).unwrap();
+    assert_eq!(alike.suit_perms.len(), 2, "what this is about");
+    for on in ["3c", "3d"] {
+        let river = |last: &str| [&turn[..], &[act(0), act(0), card(last)]].concat();
+        let freqs = vec![0.1, 0.9];
+        s.clear_locks();
+        s.lock_node(&river(on), LockMode::Range { freqs }, "river".into())
+            .unwrap();
+        s.iterate();
+        s.ensure_symmetric();
+        let branch = Arc::new(s.branch_at(&turn).unwrap());
+        let mut r = branch.solver(branch.spot(None, None).unwrap(), Storage::F32);
+        r.solver.iterate();
+        r.solver.ensure_symmetric();
+        for last in ["3c", "3d"] {
+            let v = r.view(&river(last)[3..]).unwrap();
+            assert_eq!(v.locked, last == on, "{last}, locked on {on}");
+            let mut hands = v.players[0].hands.iter().filter(|h| h.valid > 0.0);
+            let held = hands.all(|h| (h.strategy.as_ref().unwrap()[1] - 0.9).abs() < 1e-5);
+            assert_eq!(held, last == on, "{last}, locked on {on}");
         }
     }
 }
