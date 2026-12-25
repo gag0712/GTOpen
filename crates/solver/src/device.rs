@@ -32,8 +32,8 @@ pub fn is_amd() -> bool {
     return cfg!(feature = "rocm");
 }
 
-/// Whether there may be a card for the engines that run on NVIDIA only (three
-/// players, the Preflop Lab).
+/// Whether there may be a card for the Preflop Lab, whose engine runs on
+/// NVIDIA only.
 pub fn has_nvidia() -> bool {
     !is_amd()
 }
@@ -52,6 +52,14 @@ pub fn amd_card() -> Option<&'static str> {
 pub fn refused() -> Option<String> {
     #[cfg(feature = "rocm")]
     return crate::hip::check::passed(crate::hip::check::Kernels::Normal).err();
+    #[cfg(not(feature = "rocm"))]
+    None
+}
+
+/// The same for solves of three players.
+pub fn refused_three() -> Option<String> {
+    #[cfg(feature = "rocm")]
+    return crate::hip::check::passed(crate::hip::check::Kernels::Three).err();
     #[cfg(not(feature = "rocm"))]
     None
 }

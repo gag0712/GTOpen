@@ -815,7 +815,7 @@ fn solve_quiet(
 #[cfg(feature = "rocm")]
 fn hip_check() -> bool {
     use std::io::Write;
-    solver::hip::check::report(&mut |line| {
+    solver::hip::check::report(true, &mut |line| {
         println!("{line}");
         // to a file line by line: a driver that takes the program down leaves
         // what was found until then

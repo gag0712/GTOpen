@@ -3,8 +3,9 @@
 //! passes:
 //!   cargo test --release --features rocm --test hip -- --test-threads=1 --nocapture
 //!
-//! The suites written for NVIDIA cards (gpu, gpu_fit, gpu_rnr) run on an AMD
-//! card too, with the same feature. `solve-cli hip-check` is the first thing to
+//! The suites written for NVIDIA cards run on an AMD card too, with the same
+//! feature: gpu, gpu_fit, gpu_rnr, first_pass, and for three players
+//! `--lib multiway -- --ignored`. `solve-cli hip-check` is the first thing to
 //! run on a new card.
 
 #![cfg(feature = "rocm")]
@@ -14,6 +15,8 @@ use std::sync::Arc;
 use solver::{
     first_pass::{FirstPass, Plan},
     gpu::{GpuReady, GpuSolver, HuGpuOptions, Profile},
+    icm::postflop::PostflopIcm,
+    multiway::{gpu::MwGpuSolver, MwSpot, MwSpotConfig, MwTreeConfig},
     tree::{parse_sizes, StreetSizing, TreeConfig},
     Algorithm, Solver, Spot, SpotConfig, Storage,
 };
@@ -65,7 +68,9 @@ fn pct(chips: f64) -> f64 {
 #[test]
 fn hip_check_passes() {
     if card() {
-        assert!(solver::hip::check::report(&mut |line| println!("{line}")));
+        assert!(solver::hip::check::report(false, &mut |line| println!(
+            "{line}"
+        )));
     }
 }
 
@@ -176,4 +181,26 @@ fn what_the_card_cannot_do_is_said() {
     };
     let said = GpuSolver::with_options(&host, &small).err().unwrap();
     assert!(said.contains("compressed"), "{said}");
+
+    // Three players who may hold any two cards, for prizes: more shared memory
+    // than a block gets. HIP would start that kernel without a word.
+    let mut tree = MwTreeConfig::uniform(POT, 100.0, &parse_sizes("75").unwrap(), &[]);
+    tree.icm = Some(PostflopIcm {
+        payouts: vec![50.0, 30.0, 20.0],
+        behind: None,
+        others: vec![],
+        field_groups: vec![],
+        bounties: None,
+    });
+    let any_two = "22+,A2+,K2+,Q2+,J2+,T2+,92+,82+,72+,62+,52+,42+,32";
+    let spot = MwSpot::new(MwSpotConfig {
+        board: "Ks9h5d3c2s".into(),
+        ranges: [any_two; 3].map(String::from),
+        tree,
+        seats: None,
+    })
+    .unwrap();
+    let said = MwGpuSolver::new(Arc::new(spot), Algorithm::Dcfr);
+    let said = said.err().unwrap();
+    assert!(said.contains("bytes of shared memory"), "{said}");
 }

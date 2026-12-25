@@ -1,6 +1,6 @@
-// Small kernels that check, on the card itself, what gpu/kernels.cu takes for
-// granted. st_warp runs before the first solve of a process; hip-check runs
-// all of them. Compiled after prelude.h.
+// Small kernels that check, on the card itself, what the engines' kernels take
+// for granted. All but st_far run before the first solve of a process;
+// hip-check runs that one too. Compiled after prelude.h.
 
 // Four words per thread of one 128-thread block: the wave's width, the lane,
 // and a value shuffled up by 1 and by 16 lanes the way up_show does it.

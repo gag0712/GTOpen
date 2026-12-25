@@ -4,9 +4,11 @@
 //! The code that drives AMD cards was written without one. So the first solve
 //! of every process waits for two small checks (`passed`): that the card runs
 //! threads, shared memory and arguments the way the kernels take for granted
-//! (selftest.cu), and that a small turn spot comes out as on the CPU. A card
-//! that fails is not used, and whoever asked for it solves on the CPU with the
-//! reason in its message.
+//! (selftest.cu), and that a small turn spot comes out as on the CPU, once for
+//! every set of kernels. A card that fails is not used, and whoever asked for
+//! it solves on the CPU with the reason in its message.
+
+mod three;
 
 use std::{
     cell::Cell,
@@ -25,18 +27,25 @@ use crate::{
     },
     gpu::{GpuSolver, HuGpuOptions, RiverMode},
     icm::postflop::PostflopIcm,
+    multiway::gpu::SMALL_KERNELS,
     query::PostflopStats,
     tree::parse_sizes,
     LockMode, PathStep, Solver, Spot, SpotConfig, Storage, StreetSizing, TreeConfig,
 };
 
-/// The two sets of two-player kernels, each checked when first needed.
+/// The sets of kernels, each checked when first needed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kernels {
+    /// `selftest.cu`: what all the others take for granted, so it goes first
+    Basics,
     /// `gpu/kernels.cu`
     Normal,
     /// `gpu/kernels_q.cu`, for solves too big for the card in f32
     Small,
+    /// `multiway/kernels.cu`
+    Three,
+    /// the same in small numbers
+    ThreeSmall,
 }
 
 thread_local! {
@@ -59,8 +68,8 @@ impl Drop for Checking {
     }
 }
 
-/// What is known of the two sets.
-static KNOWN: [Mutex<Option<Result<(), String>>>; 2] = [Mutex::new(None), Mutex::new(None)];
+/// What is known of each set.
+static KNOWN: [Mutex<Option<Result<(), String>>>; 5] = [const { Mutex::new(None) }; 5];
 
 /// Whether it is known already, without asking the card, that nothing can be
 /// solved on it: no compiler for its kernels, or it failed the check. The
@@ -70,9 +79,11 @@ pub fn hopeless() -> bool {
         return false;
     }
     // (while the check runs, nothing is known)
-    let failed = KNOWN[Kernels::Normal as usize]
-        .try_lock()
-        .is_ok_and(|known| matches!(*known, Some(Err(_))));
+    let failed = [Kernels::Basics, Kernels::Normal].iter().any(|&kernels| {
+        KNOWN[kernels as usize]
+            .try_lock()
+            .is_ok_and(|known| matches!(*known, Some(Err(_))))
+    });
     failed || libraries().compiler.is_err()
 }
 
@@ -83,26 +94,23 @@ pub fn passed(kernels: Kernels) -> Result<(), String> {
     if CHECKING.get() || !crate::device::is_amd() {
         return Ok(());
     }
-    let mut known = KNOWN[(kernels == Kernels::Small) as usize]
+    if kernels != Kernels::Basics {
+        passed(Kernels::Basics)?;
+    }
+    let mut known = KNOWN[kernels as usize]
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     if let Some(result) = known.as_ref() {
         return result.clone();
     }
     let _checking = Checking::start();
-    let result = (|| {
-        let case = match kernels {
-            Kernels::Normal => {
-                let lab = Lab::new().map_err(Trouble::Card)?;
-                lab.warp()?;
-                lab.shared()?;
-                lab.arguments()?;
-                Case::SELF_CHECK
-            }
-            Kernels::Small => Case::SELF_CHECK_SMALL,
-        };
-        case.run().map(|_| ())
-    })();
+    let result = match kernels {
+        Kernels::Basics => Lab::basics(),
+        Kernels::Normal => Case::SELF_CHECK.run().map(drop),
+        Kernels::Small => Case::SELF_CHECK_SMALL.run().map(drop),
+        Kernels::Three => Lab::wide().and_then(|()| three::Case::SELF_CHECK.run().map(drop)),
+        Kernels::ThreeSmall => three::Case::SELF_CHECK_SMALL.run().map(drop),
+    };
     match result {
         Ok(()) => {
             *known = Some(Ok(()));
@@ -159,6 +167,21 @@ impl Lab {
         })
     }
 
+    /// What every kernel takes for granted.
+    fn basics() -> Checked {
+        let lab = Lab::new().map_err(Trouble::Card)?;
+        lab.warp()?;
+        lab.shared(1326)?;
+        lab.arguments()
+    }
+
+    /// Three players with wide ranges need nearly all the shared memory a
+    /// block can have (the 2 KB left are for a kernel's fixed arrays).
+    fn wide() -> Checked {
+        let most = card::card().map_err(Trouble::Card)?.shared_memory as usize;
+        Lab::new().map_err(Trouble::Card)?.shared((most - 2048) / 4)
+    }
+
     fn config(blocks: u32, threads: u32, shared: u32) -> LaunchConfig {
         LaunchConfig {
             grid_dim: (blocks, 1, 1),
@@ -209,22 +232,22 @@ impl Lab {
         check_warp(&self.stream.clone_dtoh(&out).map_err(failed)?).map_err(Trouble::Wrong)
     }
 
-    /// Shared memory sized at launch beside a fixed array, with barriers.
-    fn shared(&self) -> Checked {
+    /// Shared memory for `n` numbers, sized at launch beside a fixed array,
+    /// with barriers.
+    fn shared(&self, n: usize) -> Checked {
         let kernel = self.module.load_function("st_shared").map_err(failed)?;
-        const N: usize = 1326;
-        let numbers: Vec<f32> = (0..N).map(|i| (i % 7) as f32).collect();
+        let numbers: Vec<f32> = (0..n).map(|i| (i % 7) as f32).collect();
         let want: f32 = numbers.iter().sum();
         let input = self.stream.clone_htod(&numbers).map_err(failed)?;
         let out: CudaSlice<f32> = self.stream.alloc_zeros(300).map_err(failed)?;
-        // SAFETY: N numbers in, one out per block, N floats of shared memory.
+        // SAFETY: n numbers in, one out per block, n floats of shared memory.
         unsafe {
             self.stream
                 .launch_builder(&kernel)
                 .arg(&input)
                 .arg(&out)
-                .arg(&(N as i32))
-                .launch(Self::config(300, 128, 4 * N as u32))
+                .arg(&(n as i32))
+                .launch(Self::config(300, 128, 4 * n as u32))
                 .map_err(failed)?;
         }
         let got = self.stream.clone_dtoh(&out).map_err(failed)?;
@@ -609,10 +632,18 @@ fn version(v: i32) -> String {
     format!("{}.{}.{}", v / 10_000_000, v / 100_000 % 100, v % 100_000)
 }
 
+/// A panic is a finding too, and the next spot may still work.
+fn tried(run: impl FnOnce() -> Checked<String> + std::panic::UnwindSafe) -> Result<String, String> {
+    std::panic::catch_unwind(run)
+        .map(|result| result.map_err(Trouble::text))
+        .unwrap_or_else(|_| Err("the program broke off (the message is above)".into()))
+}
+
 /// `solve-cli hip-check`: everything about the card and whether each engine
-/// works on it, a line at a time to `say`. Goes on after a failure. True when
-/// the engines that are there all passed.
-pub fn report(say: &mut dyn FnMut(&str)) -> bool {
+/// works on it, a line at a time to `say`. Goes on after a failure. `timed`:
+/// also how fast it is, on a spot that a stand-in card would take hours for.
+/// True when the engines that are there all passed.
+pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
     let _checking = Checking::start();
     say("GTOpen check of solving on an AMD card");
     say(&format!(
@@ -710,16 +741,16 @@ pub fn report(say: &mut dyn FnMut(&str)) -> bool {
         }
     };
 
-    let mut failures = 0;
-    let mut tell =
-        |say: &mut dyn FnMut(&str), name: &str, result: Result<String, String>| match result {
-            Ok(what) if what.is_empty() => say(&format!("  PASS  {name}")),
-            Ok(what) => say(&format!("  PASS  {name}: {what}")),
-            Err(why) => {
-                failures += 1;
-                say(&format!("  FAIL  {name}: {why}"));
-            }
-        };
+    let failures = Cell::new(0);
+    let tell = |say: &mut dyn FnMut(&str), name: &str, result: Result<String, String>| match result
+    {
+        Ok(what) if what.is_empty() => say(&format!("  PASS  {name}")),
+        Ok(what) => say(&format!("  PASS  {name}: {what}")),
+        Err(why) => {
+            failures.set(failures.get() + 1);
+            say(&format!("  FAIL  {name}: {why}"));
+        }
+    };
 
     say("the card's memory:");
     tell(
@@ -739,6 +770,8 @@ pub fn report(say: &mut dyn FnMut(&str)) -> bool {
         ("selftest.cu", include_str!("selftest.cu")),
         ("kernels.cu", include_str!("../gpu/kernels.cu")),
         ("kernels_q.cu", include_str!("../gpu/kernels_q.cu")),
+        ("three players", include_str!("../multiway/kernels.cu")),
+        ("three players, small numbers", SMALL_KERNELS),
     ] {
         let start = Instant::now();
         let result = super::nvrtc::compile_ptx_with_opts(source, Default::default())
@@ -757,12 +790,12 @@ pub fn report(say: &mut dyn FnMut(&str)) -> bool {
         tell(say, name, result);
     }
 
+    let plain = |r: Checked| r.map(|()| String::new()).map_err(Trouble::text);
     say("the card's basics:");
     match Lab::new() {
         Ok(lab) => {
-            let plain = |r: Checked| r.map(|()| String::new()).map_err(Trouble::text);
             tell(say, "waves of 32 threads and shuffles", plain(lab.warp()));
-            tell(say, "shared memory and barriers", plain(lab.shared()));
+            tell(say, "shared memory and barriers", plain(lab.shared(1326)));
             tell(say, "kernel arguments", plain(lab.arguments()));
             tell(
                 say,
@@ -773,26 +806,37 @@ pub fn report(say: &mut dyn FnMut(&str)) -> bool {
         Err(e) => tell(say, "small test kernels", Err(e)),
     }
 
+    let shared = failures.get();
     say("two-player postflop, against the CPU:");
     for case in Case::ALL {
-        // a panic is a finding too, and the next spot may still work
-        let result = std::panic::catch_unwind(|| case.run().map_err(Trouble::text))
-            .unwrap_or_else(|_| Err("the program broke off (the message is above)".into()));
-        tell(say, case.name, result);
+        tell(say, case.name, tried(|| case.run()));
     }
+    let two = failures.get();
+    say("three-player postflop, against the CPU:");
+    let wide = "nearly all the shared memory of a block";
+    tell(say, wide, plain(Lab::wide()));
+    for case in three::Case::ALL {
+        tell(say, case.name, tried(|| case.run()));
+    }
+    if timed {
+        tell(say, "speed on a middle-sized flop", tried(three::speed));
+    }
+    let three = failures.get() - two;
 
     say("engines:");
-    say(&format!(
-        "  two-player postflop: {}",
-        if failures == 0 { "PASS" } else { "FAIL" }
-    ));
-    say("  three-player postflop: not ported yet (solves on the CPU)");
+    for (engine, failures) in [
+        ("two-player postflop", two),
+        ("three-player postflop", shared + three),
+    ] {
+        let verdict = if failures == 0 { "PASS" } else { "FAIL" };
+        say(&format!("  {engine}: {verdict}"));
+    }
     say("  Preflop Lab: not ported yet (solves on the CPU)");
-    match failures {
+    match failures.get() {
         0 => say("RESULT: PASS"),
         n => say(&format!("RESULT: FAIL ({n} of the checks above)")),
     }
-    failures == 0
+    failures.get() == 0
 }
 
 #[cfg(test)]

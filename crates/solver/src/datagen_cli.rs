@@ -258,9 +258,6 @@ fn vram_cap3(o: &Opts) -> Option<f64> {
     match o.max_vram {
         Some(x) if x <= 0.0 => None,
         Some(x) => Some(x.floor()),
-        // (three players are not solved on AMD cards yet)
-        #[cfg(feature = "card")]
-        None if !solver::device::has_nvidia() => Some(8.0),
         None => Some(detected_share_gb(0.7)),
     }
 }
