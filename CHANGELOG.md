@@ -2,6 +2,28 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.73.0 - 2026-12-25
+
+- Preflop Lab: player models now fold more to a big raise than to a small one. One number used to stand for every size, so a solve against a model found that the smallest re-raise folds out just as many hands, and played little else. The numbers of a model are now for a usual size. A player with 45% in "fold to 3-bet+" who opened to 2.5 in the hijack folds 43% to a 3-bet to 8, 15% to one to 5 and 64% to one to 12.
+- Where a raise comes from counts too. The big blind folds less than the button to the same raise, because its call costs less. Everyone folds less to a raise from the small blind, and more to one from an early seat or over limpers. A button that opened folds more to a 3-bet than an early seat that did.
+- This goes for the measured types as well ("Data · Whale" and the others). They used to fold as many hands in the big blind against a small steal as anywhere else.
+- The measured types of 25 and 50NL had two mistakes in their numbers. "Fold to 3-bet+" counted players who had only called or limped: it is now 19% for a whale instead of 40%, 31% for a loose-passive fish instead of 47% and 39% for a tight-passive player instead of 50%. And heads-up hands had been read with the blinds swapped: first in, the maniac now raises 60% and limps 13%, not 33% and 55%.
+- Hands you paint in the model editor do what you painted against every size. The other hands make up for them.
+- Models and games you saved keep the answers they had. Generate a model again to give it the new ones. The counts are in docs/raise_sizes.md.
+
+## 1.72.0 - 2026-12-25
+
+- Player models: after the flop they now fold more to a big bet than to a small one. Until now one number per street stood for every size, so a player who folds 45% gave up 45% to a third of the pot and to three times the pot alike. The numbers of a model are now for the usual bet, 60% of the pot on the flop, 55% on the turn and half the pot on the river. The other sizes follow from how players fold in 8.1 million hands of 25 and 50NL: on the flop 45% becomes 31% against a third of the pot and 58% against a pot-size bet.
+- They also fold less to an all-in than to another bet of that size, and much less to a raise of their own bet: whoever has bet has more to go on with. One number for everything folded 21 points too much to raises. How often they raise now follows the hands they do not fold.
+- New in the model editor: "fold vs pot-size bet %". Leave it empty for a player who reacts like most, or enter what you have seen. The same number as in the boxes beside it makes a player who does not look at the size.
+- This changes how every model plays after the flop, the ones you saved too: in "Play as model", in the trust dial and in reports against a model. Spots locked before keep their locks until you lock them again. The counts are in docs/bet_sizes.md.
+
+## 1.71.2 - 2026-12-25
+
+- Preflop Lab: the measured player types ("Data · Nit", "Data · TAG" and so on) called far too often when someone had raised and another player had called in front of them. They were using the number of players who had already called or limped themselves. A nit went on with 59% of all hands there and now does with 9%, a TAG with 16% instead of 53%, a loose-passive fish with 29% instead of 61%. All 19 types were measured again over the same 8 million hands.
+- The types from CoinPoker and Ignition were right and stay as they are.
+- A player model you made from one of these types keeps its old numbers. Make it again from the type, or change "fold vs squeeze %" yourself: 91 for a nit, 84 for a TAG, 71 for a loose-passive fish.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

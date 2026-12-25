@@ -204,6 +204,20 @@ does that; right-click copies a hand's mix into the brush. A `BucketPolicy`
 already stores `call` / `raise` / `jam` per class, so this is page-only
 (`web/js/preflop_brush.js`, `node tools/test_preflop_brush.mjs`).
 
+A model's answer to a raise moves with what the call costs
+(`crates/solver/src/preflop/price.rs`, counted in
+[raise_sizes.md](../raise_sizes.md)). The policies in a profile are for an
+ordinary raise. `ProfileResponse.usual_prices` says what that costs, by
+situation, and `generate_profile` writes it. A situation that is not listed
+answers every size alike: that is every profile saved before 2026-12-25, so a
+saved game keeps the answers it was solved with. A band by size
+(`cont_vs_raise_bands`) has a price of its own there (`raise_3.5`) and moves
+around it. Measured `raise_tilts` and `contextual_reraise` go first. The seats
+move the folds too (`PreflopSolver::seats`), not heads-up. `fold_to_3bet` is the
+raiser's own rate; who came in otherwise has `REBET`, `CALLED` or `LIMPED`.
+Hands painted in the editor are listed in `ProfileResponse.painted_hands` and
+stay as painted. Tests: `--test preflop_price`.
+
 ## Pre-solved GTO charts (Range Lab data)
 
 The Preflop Lab's "Ranges from" choice can walk ready-made charts instead of

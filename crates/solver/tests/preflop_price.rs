@@ -1,0 +1,449 @@
+//! A player model's answers to a raise move with what the raise costs.
+
+use std::sync::{Arc, OnceLock};
+
+use solver::preflop::{
+    equity::{EquityTable, NUM_CLASSES},
+    HudStats, PreflopConfig, PreflopSolver, SeatProfile,
+};
+
+fn table() -> Arc<EquityTable> {
+    static T: OnceLock<Arc<EquityTable>> = OnceLock::new();
+    T.get_or_init(|| Arc::new(EquityTable::build(4000))).clone()
+}
+
+/// BTN, SB and BB with 100 bb, three sizes to every re-raise.
+fn game(extra: serde_json::Value) -> PreflopSolver {
+    let mut cfg = serde_json::json!({
+        "positions": ["BTN", "SB", "BB"], "stack": 100.0, "posts": [0.0, 0.5, 1.0],
+        "ante": 0.0, "limp": true, "open_raises": [3.0], "raise_mults": [2.0, 3.0, 4.5],
+        "fourbet_mults": [2.0, 2.5], "max_raises": 3, "add_allin": false,
+        "rake_pct": 0.0, "rake_cap": 0.0, "no_flop_no_drop": true, "realization": "raw",
+        "call_only_seats": []
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        cfg[k] = v.clone();
+    }
+    let cfg: PreflopConfig = serde_json::from_value(cfg).unwrap();
+    PreflopSolver::new(cfg, table()).unwrap()
+}
+
+fn stats() -> HudStats {
+    serde_json::from_value(serde_json::json!({
+        "vpip": 40.0, "pfr": 25.0, "threebet": 8.0, "fold_to_3bet": 50.0, "squeeze": 6.0,
+        "fourbet": 10.0, "flatten": 0.3, "raise_size": "max", "cont_vs_raise": 40.0,
+        "cont_vs_raise_limped": 60.0, "open_limp": 20.0
+    }))
+    .unwrap()
+}
+
+fn put_on(s: &mut PreflopSolver, seat: usize, profile: SeatProfile) {
+    let mut seats = vec![None; s.n];
+    seats[seat] = Some(profile);
+    s.set_table(vec![false; s.n], seats).unwrap();
+}
+
+/// The path of a line: "fold", "call", or the TO amount of a raise.
+fn path(s: &PreflopSolver, line: &[&str]) -> Vec<usize> {
+    let mut node = 0;
+    line.iter()
+        .map(|want| {
+            let acts = &s.nodes[node].actions;
+            let a = acts
+                .iter()
+                .position(|a| match want.parse::<f64>() {
+                    Ok(to) => a.kind == "raise" && (a.to - to).abs() < 1e-6,
+                    Err(_) => a.kind == *want,
+                })
+                .unwrap_or_else(|| {
+                    let labels: Vec<_> = acts.iter().map(|a| a.label.as_str()).collect();
+                    panic!("no {want} among {labels:?}")
+                });
+            node = s.child(node, a);
+            a
+        })
+        .collect()
+}
+
+/// How the hands a seat has at the end of a line split into folds and raises.
+fn answer(s: &PreflopSolver, line: &[&str]) -> (f64, f64) {
+    let (node, reaches) = s.walk(&path(s, line)).unwrap();
+    let nd = &s.nodes[node];
+    let sigma = s.average_strategy(node);
+    let mine = &reaches[nd.actor as usize];
+    let total: f64 = mine.iter().map(|&w| w as f64).sum();
+    let share = |kinds: &[&str]| -> f64 {
+        nd.actions
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| kinds.contains(&a.kind.as_str()))
+            .map(|(a, _)| -> f64 {
+                (0..NUM_CLASSES)
+                    .map(|h| mine[h] as f64 * sigma[a * NUM_CLASSES + h] as f64)
+                    .sum()
+            })
+            .sum::<f64>()
+            / total
+    };
+    (share(&["fold"]), share(&["raise", "jam"]))
+}
+
+fn price(s: &PreflopSolver, line: &[&str]) -> f64 {
+    let (node, _) = s.walk(&path(s, line)).unwrap();
+    s.nodes[node].price as f64
+}
+
+/// The rule itself: the log odds of a fold move by the pace times the price.
+fn at(number: f64, by: f64) -> f64 {
+    let z = (number / (1.0 - number)).ln() + by;
+    1.0 / (1.0 + (-z).exp())
+}
+
+const RERAISE: (f64, f64) = (0.32, 15.0);
+const LIMPED: (f64, f64) = (0.34, 17.0);
+/// What the seats add to it: a button that raised and is 3-bet, and a raise
+/// that comes from the small blind or from an early seat.
+const BUTTON: f64 = 0.4;
+const FROM_BLIND: f64 = -0.7;
+const FROM_EARLY: f64 = 0.3;
+
+#[test]
+fn the_price_leaves_out_what_others_added() {
+    let near = |s: &PreflopSolver, line: &[&str], want: f64| {
+        let got = price(s, line);
+        assert!((got - want).abs() < 1e-6, "{line:?}: {got} for {want}");
+    };
+    let s = game(serde_json::json!({}));
+    // 3 to call into 4.5
+    near(&s, &["3"], 2.5 / (4.5 + 2.5));
+    // the big blind sees the same price whether the small blind called or not
+    near(&s, &["3", "fold"], 2.0 / (4.5 + 2.0));
+    near(&s, &["3", "call"], 2.0 / (4.5 + 2.0));
+    // the button's 3 against a 3-bet to 9: 6 more into 3 + 9 + 0.5
+    near(&s, &["3", "fold", "9"], 6.0 / (12.5 + 6.0));
+    // a call in between does not make it cheaper
+    near(&s, &["3", "9", "call"], 6.0 / (13.0 + 6.0));
+    // nor does a limper: the big blind against the small blind's raise
+    near(&s, &["call", "3"], 2.0 / (4.0 + 2.0));
+    near(&s, &["fold", "3"], 2.0 / (4.0 + 2.0));
+    // nothing to pay without a raise
+    near(&s, &["call"], 0.0);
+    // and nobody pays more than he has: a 20 bb button is all in for 17 more
+    let s = game(serde_json::json!({"stacks": [20.0, 100.0, 100.0], "raise_mults": [10.0]}));
+    near(&s, &["3", "30", "fold"], 17.0 / (3.0 + 20.0 + 1.0 + 17.0));
+}
+
+#[test]
+fn more_hands_fold_to_a_bigger_3bet() {
+    let mut s = game(serde_json::json!({}));
+    s.iterate();
+    let (profile, _) = s.generate_profile(0, &stats(), "p").unwrap();
+    put_on(&mut s, 0, profile.clone());
+    let (usual, pace) = RERAISE;
+    let mut before = 0.0;
+    for to in ["6", "9", "13.5"] {
+        let line = ["3", "fold", to];
+        let (folds, raises) = answer(&s, &line);
+        let want = at(0.5, pace * (price(&s, &line) - usual) + BUTTON);
+        assert!((folds - want).abs() < 0.01, "to {to}: {folds} for {want}");
+        assert!(folds > before + 0.05, "to {to}: {folds} after {before}");
+        // the hands that raise do it against every size
+        assert!((raises - 0.1).abs() < 0.005, "to {to}: raises {raises}");
+        before = folds;
+    }
+    // a painted hand does what was painted against every size, and the others
+    // make up for it: here every hand he opened that folds first calls
+    let (_, reaches) = s.walk(&path(&s, &["3", "fold", "13.5"])).unwrap();
+    let node = s.walk(&path(&s, &["3", "fold", "13.5"])).unwrap().0;
+    let sigma = s.average_strategy(node);
+    let hand = (0..NUM_CLASSES)
+        .find(|&h| reaches[0][h] > 0.0 && sigma[h] > 0.99)
+        .expect("a hand that opens and folds");
+    let mut painted = profile.clone();
+    painted.buckets[4].as_mut().unwrap().call[hand] = 1.0;
+    painted.response.as_mut().unwrap().painted_hands =
+        [("reraise".to_string(), vec![hand as u8])].into();
+    put_on(&mut s, 0, painted.clone());
+    for to in ["6", "9", "13.5"] {
+        let line = ["3", "fold", to];
+        let (folds, _) = answer(&s, &line);
+        let want = at(0.5, pace * (price(&s, &line) - usual) + BUTTON);
+        assert!((folds - want).abs() < 0.02, "to {to}: {folds} for {want}");
+        let node = s.walk(&path(&s, &line)).unwrap().0;
+        assert!(s.average_strategy(node)[hand] < 1e-6, "to {to}: it folds");
+    }
+    painted
+        .response
+        .as_mut()
+        .unwrap()
+        .painted_hands
+        .insert("reraise".into(), vec![169]);
+    assert!(s
+        .set_table(vec![false; 3], vec![Some(painted), None, None])
+        .is_err());
+    // a model from before the prices answers every size alike
+    let mut old = profile;
+    old.response.as_mut().unwrap().usual_prices.clear();
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(!text.contains("usual_prices"));
+    put_on(&mut s, 0, serde_json::from_str(&text).unwrap());
+    for to in ["6", "9", "13.5"] {
+        let (folds, _) = answer(&s, &["3", "fold", to]);
+        assert!((folds - 0.5).abs() < 0.01, "to {to}: {folds}");
+    }
+}
+
+/// Who 3-bet has a narrower range than who opened. A little less of it folds to
+/// a 4-bet than of the opens to a 3-bet that costs the same; with the hands of
+/// the opening range it was nobody.
+#[test]
+fn a_3bettor_folds_some_hands_to_a_4bet() {
+    let mut s = game(serde_json::json!({}));
+    s.iterate();
+    let (profile, _) = s.generate_profile(2, &stats(), "p").unwrap();
+    put_on(&mut s, 2, profile);
+    for to in ["27", "33.75"] {
+        let line = ["3", "fold", "13.5", to];
+        let (folds, raises) = answer(&s, &line);
+        let want = at(0.5, 19.0 * (price(&s, &line) - RERAISE.0) - 0.4);
+        assert!((folds - want).abs() < 0.02, "to {to}: {folds} for {want}");
+        // (the third raise is the last this game allows)
+        assert_eq!(raises, 0.0);
+    }
+}
+
+#[test]
+fn limpers_fold_more_to_a_big_raise() {
+    let mut s = game(serde_json::json!({"open_raises": [2.5, 4.0, 7.0]}));
+    s.iterate();
+    let (profile, _) = s.generate_profile(0, &stats(), "p").unwrap();
+    put_on(&mut s, 0, profile);
+    let (usual, pace) = LIMPED;
+    let mut before = 0.0;
+    for to in ["2.5", "4", "7"] {
+        let line = ["call", "fold", to];
+        let (folds, _) = answer(&s, &line);
+        let want = at(0.4, pace * (price(&s, &line) - usual));
+        assert!((folds - want).abs() < 0.01, "to {to}: {folds} for {want}");
+        assert!(folds > before + 0.05, "to {to}: {folds} after {before}");
+        before = folds;
+    }
+}
+
+/// Blind defence without a rate for big raises: more hands go on from the big
+/// blind, who has a better price, than from the small blind.
+#[test]
+fn one_number_for_all_raises_moves_with_the_seat_and_the_size() {
+    let mut s = game(serde_json::json!({"open_raises": [2.0, 3.0, 5.0]}));
+    s.iterate();
+    let folds = |seat: usize, line: &[&str], st: &HudStats| {
+        let mut s = game(serde_json::json!({"open_raises": [2.0, 3.0, 5.0]}));
+        s.iterate();
+        let (p, _) = s.generate_profile(seat, st, "p").unwrap();
+        put_on(&mut s, seat, p);
+        answer(&s, line).0
+    };
+    let one = stats();
+    let (bb, sb) = (folds(2, &["3", "fold"], &one), folds(1, &["3"], &one));
+    assert!(bb < sb - 0.03, "BB {bb}, SB {sb}");
+    let (small, big) = (folds(1, &["2"], &one), folds(1, &["5"], &one));
+    assert!(small < sb && sb < big, "{small} {sb} {big}");
+    // rates given size by size are for an ordinary raise of their sizes and move
+    // around it in the same way: 3.6 for more than 3, and for the smallest 3, or
+    // less where they end before
+    let banded = |up_to: f64| {
+        let mut st = stats();
+        st.cont_vs_raise_bands = Some(vec![(up_to, 45.0), (999.0, 20.0)]);
+        st
+    };
+    let s = game(serde_json::json!({"open_raises": [2.0, 3.0, 5.0]}));
+    for (seat, line, up_to, number, size) in [
+        (1, vec!["2"], 3.0, 0.55, 3.0),
+        (1, vec!["3"], 3.0, 0.55, 3.0),
+        (1, vec!["5"], 3.0, 0.8, 3.6),
+        (2, vec!["2", "fold"], 3.0, 0.55, 3.0),
+        (1, vec!["2"], 2.5, 0.55, 2.5),
+        (1, vec!["5"], 8.0, 0.55, 3.0),
+    ] {
+        let got = folds(seat, &line, &banded(up_to));
+        let usual = 0.5 - 0.5 / size;
+        let want = at(number, 7.5 * (price(&s, &line) - usual));
+        assert!(
+            (got - want).abs() < 0.01,
+            "{line:?}, up to {up_to}: {got} for {want}"
+        );
+    }
+}
+
+/// Where the big raises start says nothing about the ordinary ones: an open to
+/// 2.5 is folded to as with one number for all sizes.
+#[test]
+fn the_first_number_by_size_is_for_an_ordinary_open() {
+    let mean = |st: &HudStats| {
+        let mut sum = 0.0;
+        for (k, seat) in [3, 4, 5].into_iter().enumerate() {
+            let mut s = six(serde_json::json!({"open_raises": [2.5, 4.0]}));
+            s.iterate();
+            let (p, _) = s.generate_profile(seat, st, "p").unwrap();
+            put_on(&mut s, seat, p);
+            let line = [&["fold", "fold", "2.5"][..], &["fold"; 2][..k]].concat();
+            sum += answer(&s, &line).0 / 3.0;
+        }
+        sum
+    };
+    let one = mean(&stats());
+    for from in [3.5, 5.0, 8.0, 15.0] {
+        let mut st = stats();
+        st.cont_vs_raise_bands = Some(vec![(from, 40.0), (999.0, 20.0)]);
+        let got = mean(&st);
+        assert!(
+            (got - one).abs() < 0.03,
+            "big from {from}: {got}, without {one}"
+        );
+    }
+}
+
+/// Blinds, button and four more seats, one size to everything and no limps.
+fn six(extra: serde_json::Value) -> PreflopSolver {
+    let mut cfg = serde_json::json!({
+        "positions": ["UTG", "HJ", "CO", "BTN", "SB", "BB"],
+        "posts": [0.0, 0.0, 0.0, 0.0, 0.5, 1.0], "limp": false, "open_raises": [2.5],
+        "raise_mults": [3.0], "fourbet_mults": [2.2], "max_raises": 2
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        cfg[k] = v.clone();
+    }
+    game(cfg)
+}
+
+/// The same price is not the same fold from every seat.
+#[test]
+fn who_raised_and_from_where_counts() {
+    let fold = "fold";
+    let mut s = six(serde_json::json!({}));
+    s.iterate();
+    let (usual, pace) = (0.38, 7.5);
+    let made: Vec<_> = (0..6)
+        .map(|seat| s.generate_profile(seat, &stats(), "p").unwrap().0)
+        .collect();
+    put_on(&mut s, 5, made[5].clone());
+    let mut seen = vec![];
+    for (line, by_seat) in [
+        (vec![fold, fold, fold, fold, "2.5"], FROM_BLIND),
+        (vec![fold, fold, fold, "2.5", fold], 0.0),
+        (vec!["2.5", fold, fold, fold, fold], FROM_EARLY),
+    ] {
+        let want = at(0.6, pace * (price(&s, &line) - usual) + by_seat);
+        let got = answer(&s, &line).0;
+        assert!((got - want).abs() < 0.01, "{line:?}: {got} for {want}");
+        seen.push(got);
+    }
+    assert!(seen[0] < seen[1] - 0.1 && seen[1] < seen[2] - 0.05);
+    // the button folds more of what he opened to a 3-bet than the first seat,
+    // the small blind less than the button
+    let (usual, pace) = RERAISE;
+    for (seat, line, by_seat) in [
+        (0, vec!["2.5", fold, fold, fold, fold, "7.5"], -0.3),
+        (3, vec![fold, fold, fold, "2.5", fold, "7.5"], BUTTON),
+        (4, vec![fold, fold, fold, fold, "2.5", "7.5"], -0.15),
+    ] {
+        put_on(&mut s, seat, made[seat].clone());
+        let want = at(0.5, pace * (price(&s, &line) - usual) + by_seat);
+        let got = answer(&s, &line).0;
+        assert!((got - want).abs() < 0.015, "{line:?}: {got} for {want}");
+    }
+    // over a limper more hands fold than to the same raise without one
+    let mut s = six(serde_json::json!({"limp": true, "open_raises": [4.0]}));
+    s.iterate();
+    let (bb, _) = s.generate_profile(5, &stats(), "p").unwrap();
+    put_on(&mut s, 5, bb);
+    let line = ["call", fold, fold, "4", fold];
+    let want = at(0.6, 7.5 * (price(&s, &line) - 0.38) + 0.3);
+    let got = answer(&s, &line).0;
+    assert!((got - want).abs() < 0.01, "{got} for {want}");
+}
+
+/// Heads-up a number is about the only seat there is: what the big blind folds
+/// to an ordinary raise of the button is what was typed in.
+#[test]
+fn heads_up_the_number_is_the_big_blinds() {
+    let cfg = serde_json::json!({
+        "positions": ["SB", "BB"], "posts": [0.5, 1.0], "open_raises": [2.5, 4.0]
+    });
+    let mut s = game(cfg);
+    s.iterate();
+    let (sb, _) = s.generate_profile(0, &stats(), "p").unwrap();
+    let (bb, _) = s.generate_profile(1, &stats(), "p").unwrap();
+    put_on(&mut s, 1, bb);
+    let (usual, big) = (answer(&s, &["2.5"]).0, answer(&s, &["4"]).0);
+    assert!((usual - 0.6).abs() < 0.01, "{usual}");
+    assert!(big > usual + 0.1, "{big} after {usual}");
+    put_on(&mut s, 0, sb);
+    // (this model opens to the biggest size)
+    let line = ["4", "12"];
+    let want = at(0.5, RERAISE.1 * (price(&s, &line) - RERAISE.0));
+    let got = answer(&s, &line).0;
+    assert!((got - want).abs() < 0.01, "{got} for {want}");
+}
+
+/// What it is for: against a player who answers every size alike the small
+/// 3-bet buys the same folds for less, and HERO plays no other.
+#[test]
+fn hero_does_not_live_on_the_smallest_3bet() {
+    let share_of_small = |with_prices: bool| {
+        let mut s = game(serde_json::json!({}));
+        s.iterate();
+        let (mut p, _) = s.generate_profile(0, &stats(), "p").unwrap();
+        if !with_prices {
+            p.response.as_mut().unwrap().usual_prices.clear();
+        }
+        put_on(&mut s, 0, p);
+        (0..150).for_each(|_| s.iterate());
+        s.set_hero(Some(2)).unwrap();
+        (0..300).for_each(|_| s.iterate());
+        let (node, reaches) = s.walk(&path(&s, &["3", "fold"])).unwrap();
+        let nd = &s.nodes[node];
+        let sigma = s.average_strategy(node);
+        let by_size: Vec<f64> = nd
+            .actions
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.kind == "raise")
+            .map(|(a, _)| {
+                (0..NUM_CLASSES)
+                    .map(|h| reaches[2][h] as f64 * sigma[a * NUM_CLASSES + h] as f64)
+                    .sum()
+            })
+            .collect();
+        println!("prices {with_prices}: {by_size:?}");
+        by_size[0] / by_size.iter().sum::<f64>()
+    };
+    let (alike, moves) = (share_of_small(false), share_of_small(true));
+    assert!(alike > 0.8, "{alike}");
+    assert!(moves < 0.5, "{moves} after {alike}");
+}
+
+#[test]
+fn a_saved_game_keeps_the_prices() {
+    let mut s = game(serde_json::json!({}));
+    s.iterate();
+    let (profile, _) = s.generate_profile(0, &stats(), "p").unwrap();
+    put_on(&mut s, 0, profile);
+    s.iterate();
+    let file = std::env::temp_dir().join(format!("gtopen-prices-{}.gtop", std::process::id()));
+    let file = file.to_str().unwrap();
+    s.save_game(file).unwrap();
+    let back = PreflopSolver::load_game(file, table()).unwrap();
+    std::fs::remove_file(file).ok();
+    for to in ["6", "13.5"] {
+        let line = ["3", "fold", to];
+        assert_eq!(answer(&s, &line), answer(&back, &line));
+    }
+    // a price that is none is refused
+    let mut bad = s.seat_profiles[0].clone().unwrap();
+    bad.response.as_mut().unwrap().usual_prices =
+        std::collections::BTreeMap::from([("reraise".to_string(), 0.7)]).into();
+    assert!(s
+        .set_table(vec![false; 3], vec![Some(bad), None, None])
+        .is_err());
+}
