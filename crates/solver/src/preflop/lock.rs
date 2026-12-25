@@ -234,7 +234,7 @@ impl PreflopSolver {
         reach: &[f32],
         target: &[f32],
     ) -> Result<Vec<f32>, String> {
-        let (values, mass) = self.action_values_and_mass(path)?;
+        let (values, mass) = self.action_values_and_mass(path, &|| false)?;
         let evs: Vec<f64> = values
             .iter()
             .map(|v| v.map_or(f64::NAN, f64::from))

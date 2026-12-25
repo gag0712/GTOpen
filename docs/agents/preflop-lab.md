@@ -169,7 +169,8 @@ solve then ends with one last accuracy check, so `gaps` and
 "running", `status` has `stopping: true` and, during that check, `phase:
 "final_check"`; a build or load over a running solve skips the check),
 `node` `{"path":[i,j,...]}` (action indices; returns actor, actions+freqs,
-`strategy` as na×169 action-major flat array, per-class reach), `generate`
+`strategy` as na×169 action-major flat array, per-class reach), `action-evs`
+(what each action is worth to each class, see "EV on the chart"), `generate`
 `{"seat":i,"stats":{...},"name":"..."}` (stat-driven profile from the CURRENT
 solved equilibrium — solve a baseline first; returns `profile` + `implied`
 readback), `table` `{"seats":[{"frozen":bool,"profile":obj|null}...]}` (rule
@@ -204,6 +205,68 @@ exactly that mix. A name (FOLD / CALL / RAISE / JAM) sets a brush that only
 does that; right-click copies a hand's mix into the brush. A `BucketPolicy`
 already stores `call` / `raise` / `jam` per class, so this is page-only
 (`web/js/preflop_brush.js`, `node tools/test_preflop_brush.mjs`).
+
+## EV on the chart
+
+STRAT / EV above the chart colors it by what each hand makes at the decision on
+screen, with the number in the cell. A hand's tip has every action's EV beside
+how often it is taken, in both views, and how close the best two are. Words,
+colors and the kept values: `web/js/preflop_ev.js`; drawing: `drawChart` in
+`preflop_lab.js`; engine: `PreflopSolver::action_values` over
+`crates/solver/src/preflop/reply.rs`. Tests: `cargo test --release -p solver
+--lib checkpoint_tests`, `cargo test --release -p server action_values`,
+`node tools/test_preflop_ev.mjs`.
+
+- `action-evs {"path":[...],"give_way"?}` answers `evs` (na×169, action-major,
+  over the whole hand: a fold is minus what the seat has in), `zero` (169: what
+  giving the hand up here leaves) and `iteration`; 409 while a solve runs. The
+  page shows `evs - zero`, so a fold is 0 as on Browse. Where the seat can check
+  instead of folding, `zero` is losing what it has in the pot, with payouts in
+  prize money (`give_up_values`), and the legend says "0 = giving the hand up".
+  Everything is in bb; with payouts that is bb of prize money, and the legend
+  says so.
+- A cell is the hand as it plays here: its mix times the actions' EV. After the
+  action the seat is taken to play its best and the others as solved. So for a
+  seat with a player model the tip shows what its habits give up, and the EV of
+  an action the range takes less than 1 in 1,000 (`RARE_STEP`) is rough: the tip
+  marks it "~" and leaves it out of "Raise 2 bb is best, 0.07 better than Limp
+  1 bb".
+- Speed: about 95% of the time goes into pots three or more seats see (1,024
+  boards each, `multiway.rs`). `reply_values` leaves out the lines the others
+  take less than once in a million hands from the decision on, and lets their
+  other actions stand for them. Six players at 100 bb (223,096 nodes, 40 rounds)
+  on 3 threads of a busy Mac:
+
+  | Decision | Every line | Without the rare ones |
+  | --- | --- | --- |
+  | UTG, first to act | 25.6 s | 1.35 s |
+  | HJ after a fold | 4.2 s | 0.7 s |
+  | HJ facing a raise | 2.4 s | 0.7 s |
+  | CO facing a raise and a 3-bet | 0.9 s | 0.3 s |
+  | BTN after three folds | 0.05 s | 0.05 s |
+
+  The first decision took 4 s after 8 rounds and 2 s after 20: fewer lines are
+  rare before the play has settled. The largest error was 0.003 bb (aces), and
+  0.0008 bb for a hand as it plays. The largest scenario (eight players, 150 bb,
+  706,537 nodes) after only 8 rounds: 90 s before and 10 s now for the first
+  decision, 26 s and 5.5 s after a fold, 4 s and 2 s facing a raise. Aces, whose
+  EV still read 31 bb then, were up to 0.044 bb off, and a hand as it plays 0.002
+  bb. My Hands and the least EV loss lock use the same walk; the accuracy check
+  does not.
+- The page draws the chart, then asks, in both views, and keeps the last 12
+  decisions until the game changes (every `refresh()` that is not a plain move
+  drops them). `give_way` makes the server break off and answer null as soon as
+  another request wants the game, so a click never waits: under 0.1 s while the
+  first decision of that game is worked out, 1.3 s without it. The page asks
+  again if it is still there. Two that give way do not stop each other
+  (`PF_ASIDE`), or two windows of the app would never get an answer.
+- There is no switch at a flop, after the hand, on the ready-made charts and on
+  a server under level 42 (`EV_LEVEL`). While a solve runs and on a line that is
+  not solved (`lineStatus`) the chart keeps showing the play and a word beside
+  the switch says why.
+- With TRUST THE READ under 100% the values are against the reads as if they
+  were fully right (`action_values` knows no free types). The legend and the tip
+  say so, and the tip names no best action.
 
 ## Locks on one spot
 

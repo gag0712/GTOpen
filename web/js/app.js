@@ -1671,7 +1671,7 @@ initPreflopLab({
     canonVariant: $('pfl-canon-variant'), canonDepth: $('pfl-canon-depth'),
     canonRakePct: $('pfl-canon-rakepct'), canonRakeCap: $('pfl-canon-rakecap'), canonNote: $('pfl-canon-note'),
     solveSetup: $('pfl-solve-setup'), solveSaved: $('pfl-solve-saved'), step5: $('pfl-step5'),
-    fillSeg: $('pfl-fillseg'), estimate: $('pfl-estimate'),
+    fillSeg: $('pfl-fillseg'), modeSeg: $('pfl-mode'), evNote: $('pfl-evnote'), estimate: $('pfl-estimate'),
     modelBox: $('pfl-model'), editor: $('pfl-editor'),
     hero: $('pfl-hero'), applyBtn: $('pfl-apply'), trust: $('pfl-trust'),
     savedSel: $('pfl-savedsel'), saveGame: $('pfl-savegame'),

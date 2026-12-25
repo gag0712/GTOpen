@@ -86,6 +86,7 @@ Build a 2 to 9 handed game and solve it, then click through the action to read e
 - **ICM.** Tick **tournament payouts (ICM)** and pick a stage, or enter your own payouts and the stacks at other tables. Knockout, progressive and mystery bounties count too, with each player's own bounty if you know it, before and after the flop.
 - **Exploits.** Give a seat a player model and re-solve for the max exploit. With a hero seat chosen, the **trust** slider runs from full exploit to equilibrium (Restricted Nash Response).
 - **Locks.** Fix how a seat plays one exact spot (the big blind folds 70% to a button open, say) as a whole range or hand by hand, and re-solve to see how the others adjust.
+- **EV.** Switch the chart to EV to see what each hand makes at a decision, in bb. A hand's tip lists what every action is worth and how close the best two are.
 - **Accuracy.** Each seat's best-response gap is shown in bb while the game solves. On an RTX 5090 the six-max 100 bb game in the picture reaches a gap of 0.005 bb in 23 seconds.
 - **To postflop.** At a flop with two or three players, **Send to postflop setup** carries the ranges, pot, stacks, rake and payouts over.
 

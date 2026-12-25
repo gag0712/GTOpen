@@ -2,6 +2,17 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.73.0 - 2026-12-25
+
+- Preflop Lab: the chart can show EV. Click EV above it, beside STRAT, and every hand shows what it makes from that decision on, in bb. Green hands make money, grey hands make nothing and red hands lose.
+- 0 means folding now: money already in the pot is gone, the way the Browse tab counts it. Where a player can only check or raise, 0 means giving the hand up. In a tournament with payouts the numbers are prize money, counted in bb.
+- Point at a hand to see what each action is worth beside how often it is taken, and how close it is: "Raise 2 bb is best, 0.07 better than Limp 1 bb". This is there in the STRAT view too. A "~" marks an action the solve hardly ever takes, so its EV is rough.
+- The chart comes first and the EV follows: after about a second at the start of a six-player game, after some seconds in the biggest games, and sooner further on. You can click on without waiting for it.
+- While a solve runs, and on a line that is not solved, the chart keeps showing the play and says why.
+- Working out these values is up to 19 times faster in a big game. My Hands uses them to price your plays before the flop, and so does a lock by least EV loss.
+- On a phone the names and numbers in this chart now fit their squares.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.72.0 - 2026-12-25
 
 - Preflop Lab: you can lock how a seat plays one spot, the way you do on the Browse tab. For example: the big blind folds 70% to a button open, so how should the button open now? Go to the big blind's decision, open NODE LOCKING beside the chart, type 70 for Fold, lock it and press RE-SOLVE. In a three-player game with 40 bb the button then opened 51% of hands instead of 37%.
