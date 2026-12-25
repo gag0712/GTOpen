@@ -1,0 +1,399 @@
+//! The Metal engine of the Preflop Lab against the CPU's, over small games of
+//! every kind it takes. Needs a Mac with Apple silicon:
+//!
+//!     cargo test --release -p solver --features metal --test preflop_metal
+#![cfg(all(feature = "metal", target_os = "macos"))]
+
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, OnceLock,
+    },
+    time::{Duration, Instant},
+};
+
+use serde_json::{json, Value};
+use solver::{
+    metal::preflop::MetalPreflop,
+    preflop::{
+        equity::{EquityTable, NUM_CLASSES},
+        BucketPolicy, PreflopSolver, SeatProfile, BUCKET_VS_RAISE, NUM_BUCKETS,
+    },
+};
+
+fn table() -> Arc<EquityTable> {
+    static TABLE: OnceLock<Arc<EquityTable>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cache/preflop_eq169.bin");
+            let bytes = std::fs::read(path).unwrap();
+            let samples = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+            Arc::new(EquityTable::load_or_build(path, samples))
+        })
+        .clone()
+}
+
+/// Two seats, 25 bb, with whatever `changes` says.
+fn game(changes: Value) -> PreflopSolver {
+    let mut config = json!({
+        "positions": ["SB", "BB"], "stack": 25.0, "posts": [0.5, 1.0], "limp": true,
+        "open_raises": [2.0, 2.5], "raise_mults": [3.0], "max_raises": 3, "add_allin": true,
+        "allin_threshold": 0.85, "rake_pct": 5.0, "rake_cap": 1.0, "realization": "raw",
+    });
+    for (key, value) in changes.as_object().unwrap() {
+        config[key] = value.clone();
+    }
+    let mut s = PreflopSolver::new(serde_json::from_value(config).unwrap(), table()).unwrap();
+    // The GPU goes through the whole tree in every round.
+    s.prune = false;
+    s
+}
+
+/// `changes` for `n` seats and a tree of an open and its answers.
+fn seats(n: usize, changes: Value) -> Value {
+    let mut posts = vec![0.0; n];
+    posts[n - 2..].copy_from_slice(&[0.5, 1.0]);
+    let mut config = json!({
+        "positions": (0..n).map(|i| format!("P{i}")).collect::<Vec<_>>(), "posts": posts,
+        "open_raises": [2.5], "max_raises": 2, "add_allin": false,
+    });
+    for (key, value) in changes.as_object().unwrap() {
+        config[key] = value.clone();
+    }
+    config
+}
+
+fn worst(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).fold(0.0, |worst: f32, (x, y)| {
+        // (max() would pass over a NaN)
+        assert!(x.is_finite() && y.is_finite());
+        worst.max((x - y).abs())
+    })
+}
+
+fn far(a: &[f64], b: &[f64]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).fold(0.0, |worst: f64, (x, y)| {
+        assert!(x.is_finite() && y.is_finite());
+        worst.max((x - y).abs())
+    })
+}
+
+/// The same game on both engines for `rounds`. The first rounds must agree to
+/// float noise. Later classes that are indifferent drift apart, as between any
+/// two orders of adding up; what is decided, the gaps and the values must stay.
+fn same_solve(build: impl Fn() -> PreflopSolver, rounds: u32) -> MetalPreflop {
+    let (mut cpu, mut gs) = (build(), build());
+    let mut gpu = MetalPreflop::new(&gs).unwrap();
+    let start = cpu.iteration;
+    for _ in 0..5 {
+        cpu.iterate();
+        assert!(gpu.iterate(&mut gs, None).unwrap());
+    }
+    gpu.sync_to_cpu(&mut gs).unwrap();
+    let ((r0, s0), (r1, s1)) = (cpu.arena_snapshot(), gs.arena_snapshot());
+    let (r, s) = (worst(&r0, &r1), worst(&s0, &s1));
+    assert!(r < 1e-3, "regrets differ by {r} after five rounds");
+    assert!(s < 1e-3, "sums differ by {s} after five rounds");
+    same_check(&mut gpu, &gs);
+
+    for _ in 5..rounds {
+        cpu.iterate();
+        assert!(gpu.iterate(&mut gs, None).unwrap());
+        if cpu.iteration == start + 20 {
+            gpu.sync_to_cpu(&mut gs).unwrap();
+            same_decisions(&cpu, &gs);
+        }
+    }
+    if rounds > 5 {
+        gpu.sync_to_cpu(&mut gs).unwrap();
+        assert_eq!(cpu.iteration, gs.iteration);
+        same_check(&mut gpu, &gs);
+        let ((g0, e0), (g1, e1)) = (cpu.gaps_and_evs(), gs.gaps_and_evs());
+        assert!(far(&g0, &g1) < 0.02, "gaps {g0:?} on the CPU, {g1:?}");
+        assert!(far(&e0, &e1) < 0.02, "values {e0:?} on the CPU, {e1:?}");
+    }
+    gpu
+}
+
+/// The accuracy check on the GPU, against the CPU's of the same strategies.
+fn same_check(gpu: &mut MetalPreflop, s: &PreflopSolver) {
+    let ((g0, e0), (g1, e1)) = (s.gaps_and_evs(), gpu.gaps_and_evs().unwrap());
+    assert!(far(&g0, &g1) < 1e-4, "gaps {g0:?} on the CPU, {g1:?}");
+    assert!(far(&e0, &e1) < 1e-4, "values {e0:?} on the CPU, {e1:?}");
+}
+
+fn same_decisions(a: &PreflopSolver, b: &PreflopSolver) {
+    let (mut decided, mut clash) = (0, 0);
+    for node in (0..a.nodes.len()).filter(|&i| a.nodes[i].kind == 0) {
+        for (x, y) in a
+            .average_strategy(node)
+            .iter()
+            .zip(b.average_strategy(node))
+        {
+            if !(0.1..=0.9).contains(x) {
+                decided += 1;
+                clash += ((x - y).abs() > 0.1) as usize;
+            }
+        }
+    }
+    assert!(decided > 500, "only {decided} decided entries");
+    assert!(
+        clash * 500 <= decided,
+        "{clash} of {decided} decisions differ"
+    );
+}
+
+#[test]
+fn two_seats_under_every_realization() {
+    for realization in ["raw", "static", "balanced", "calibrated", "leafnet"] {
+        for blockers in [false, true] {
+            println!("{realization}, blockers {blockers}");
+            let build = || {
+                let s = game(json!({"realization": realization, "card_removal": blockers}));
+                assert!(s.realization_note.is_empty(), "{}", s.realization_note);
+                s
+            };
+            same_solve(build, 200);
+        }
+    }
+}
+
+#[test]
+fn dead_money_rake_and_straddles() {
+    let kinds = [
+        json!({"ante": 0.5, "no_flop_no_drop": false}),
+        json!({"bb_ante": 1.0, "no_flop_no_drop": false, "card_removal": true}),
+        json!({"splash": 5.0, "no_flop_no_drop": false, "realization": "static"}),
+        json!({"rake_threebet": true, "rake_cap": 0.0, "stack": 40.0}),
+        json!({"posts": [2.0, 0.5, 1.0], "utg_straddle": true, "open_raises": [4.0]}),
+        json!({"positions": ["CO", "BTN", "SB", "BB"], "posts": [0.0, 2.0, 0.5, 1.0],
+            "straddle": {"seats": [1], "utg_first": true}, "open_raises": [4.0], "max_raises": 1}),
+    ];
+    for kind in kinds {
+        println!("{kind}");
+        same_solve(|| game(seats(3, kind.clone())), 60);
+    }
+}
+
+/// Everything the Lab turns on for a new cash game.
+#[test]
+fn leaf_nets_and_blockers() {
+    let build = || {
+        let mut s = game(seats(
+            3,
+            json!({"stack": 100.0, "realization": "leafnet", "leaf_net": "v4",
+                "leaf_net_3p": "v1", "card_removal": true, "caller_extra": 1.0,
+                "raise_mults_oop": [4.0], "rake_pct": 4.5, "rake_cap": 8.0}),
+        ));
+        assert!(s.leaf3_terminals().unwrap() > 0);
+        // refreshed while the engines still agree, and often
+        s.set_leaf_schedule(3, None);
+        s
+    };
+    same_solve(build, 60);
+    // an accuracy check at the net's output for the strategies as they are
+    let mut s = build();
+    let mut gpu = MetalPreflop::new(&s).unwrap();
+    for _ in 0..10 {
+        gpu.iterate(&mut s, None).unwrap();
+    }
+    gpu.sync_to_cpu(&mut s).unwrap();
+    s.leaf_measure_begin();
+    gpu.upload_leaf_corr(&s).unwrap();
+    same_check(&mut gpu, &s);
+    s.leaf_measure_end();
+    gpu.upload_leaf_corr(&s).unwrap();
+    same_check(&mut gpu, &s);
+}
+
+/// Up to nine players in one pot.
+#[test]
+fn pots_of_many() {
+    // six seats that may limp, and nine that jam or fold
+    same_solve(
+        || game(seats(6, json!({"max_raises": 1, "stack": 12.0}))),
+        5,
+    );
+    let nine = json!({"stack": 6.0, "limp": false, "open_raises": [], "max_raises": 1,
+        "add_allin": true, "card_removal": true, "ante": 0.2});
+    let s = game(seats(9, nine.clone()));
+    assert!(s
+        .nodes
+        .iter()
+        .any(|n| n.kind == 2 && n.live.count_ones() == 9));
+    same_solve(|| game(seats(9, nine.clone())), 5);
+}
+
+#[test]
+fn side_pots_and_old_saves() {
+    let three = json!({"stack": 40.0, "stacks": [40.0, 3.0, 40.0], "max_raises": 3,
+        "add_allin": true});
+    let four = json!({"stack": 40.0, "stacks": [40.0, 8.0, 20.0, 40.0], "max_raises": 1,
+        "add_allin": true, "limp": false, "card_removal": true});
+    for (n, kind) in [(3, three), (4, four)] {
+        for model in ["coupled_deck_v1", "legacy_product"] {
+            println!("{n} seats, {model}");
+            let build = || {
+                let mut s = game(seats(n, kind.clone()));
+                assert!(s.nodes.iter().any(|n| !n.side_pots.is_empty()));
+                s.set_multiway_equity_model(model).unwrap();
+                s
+            };
+            same_solve(build, 40);
+        }
+    }
+}
+
+fn policy(call: f32, raise: f32) -> BucketPolicy {
+    BucketPolicy {
+        raise_multiples: Vec::new(),
+        raise_sizes: Vec::new(),
+        call: vec![call; NUM_CLASSES],
+        raise: vec![raise; NUM_CLASSES],
+        jam: vec![0.0; NUM_CLASSES],
+        raise_size: "max".into(),
+    }
+}
+
+fn model(buckets: Vec<Option<BucketPolicy>>) -> SeatProfile {
+    SeatProfile {
+        name: "a model".into(),
+        buckets,
+        vs_raise_bands: None,
+        postflop: None,
+        limp_defense: None,
+        response: None,
+    }
+}
+
+#[test]
+fn frozen_seats_models_locks_and_hero() {
+    let solved = || {
+        let mut s = game(seats(3, json!({"card_removal": true, "stack": 20.0})));
+        for _ in 0..12 {
+            s.iterate();
+        }
+        s
+    };
+    // a seat that plays its averages: its sums stay as they are
+    let frozen = || {
+        let mut s = solved();
+        s.set_table(vec![false, true, false], vec![None; 3])
+            .unwrap();
+        s
+    };
+    same_solve(frozen, 60);
+    // a model for some spots of a seat, and a locked spot of another
+    let ruled = || {
+        let mut s = solved();
+        s.lock_point(&[], None).unwrap();
+        let mut buckets = vec![None; NUM_BUCKETS];
+        buckets[BUCKET_VS_RAISE as usize] = Some(policy(0.5, 0.1));
+        s.set_table(vec![false; 3], vec![None, None, Some(model(buckets))])
+            .unwrap();
+        assert!(s.has_overrides());
+        s
+    };
+    same_solve(ruled, 60);
+    // HERO against two players who do not learn
+    let hero = || {
+        let mut s = solved();
+        let everywhere = model(vec![Some(policy(0.3, 0.2)); NUM_BUCKETS]);
+        s.set_table(vec![false, true, false], vec![None, None, Some(everywhere)])
+            .unwrap();
+        s.set_hero(Some(0)).unwrap();
+        s
+    };
+    same_solve(hero, 60);
+}
+
+/// From a solve that is under way on the CPU to the GPU and back.
+#[test]
+fn a_solve_moves_between_the_engines() {
+    let build = || {
+        let mut s = game(seats(
+            3,
+            json!({"realization": "leafnet", "leaf_net": "v4"}),
+        ));
+        s.set_leaf_schedule(4, None);
+        for _ in 0..30 {
+            s.iterate();
+        }
+        s
+    };
+    let (mut cpu, mut gs) = (build(), build());
+    let mut gpu = MetalPreflop::new(&gs).unwrap();
+    same_check(&mut gpu, &gs);
+    for _ in 0..3 {
+        cpu.iterate();
+        gpu.iterate(&mut gs, None).unwrap();
+    }
+    gpu.sync_to_cpu(&mut gs).unwrap();
+    drop(gpu);
+    assert_eq!(gs.iteration, 33);
+    for _ in 0..3 {
+        cpu.iterate();
+        gs.iterate();
+    }
+    let ((r0, s0), (r1, s1)) = (cpu.arena_snapshot(), gs.arena_snapshot());
+    assert!(worst(&r0, &r1) < 1e-3, "regrets {}", worst(&r0, &r1));
+    assert!(worst(&s0, &s1) < 1e-3, "sums {}", worst(&s0, &s1));
+}
+
+#[test]
+fn stop_ends_a_round_where_it_is() {
+    let build = || {
+        game(seats(
+            6,
+            json!({"max_raises": 3, "stack": 60.0, "limp": false}),
+        ))
+    };
+    let mut s = build();
+    let mut gpu = MetalPreflop::new(&s).unwrap();
+    for _ in 0..3 {
+        assert!(gpu.iterate(&mut s, None).unwrap());
+    }
+    gpu.sync_to_cpu(&mut s).unwrap();
+    let before = s.arena_snapshot();
+    // raised before the round: nothing moves
+    let stop = AtomicBool::new(true);
+    assert!(!gpu.iterate(&mut s, Some(&stop)).unwrap());
+    gpu.sync_to_cpu(&mut s).unwrap();
+    assert_eq!(s.iteration, 3);
+    assert!(before == s.arena_snapshot());
+    // raised on the way
+    stop.store(false, Ordering::Relaxed);
+    let raised = std::thread::scope(|scope| {
+        let raised = scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            stop.store(true, Ordering::Relaxed);
+            Instant::now()
+        });
+        while gpu.iterate(&mut s, Some(&stop)).unwrap() {}
+        gpu.sync_to_cpu(&mut s).unwrap();
+        raised.join().unwrap()
+    });
+    assert!(
+        raised.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        raised.elapsed()
+    );
+    // and the solve goes on from there
+    let (gaps, _) = gpu.gaps_and_evs().unwrap();
+    for _ in 0..30 {
+        assert!(gpu.iterate(&mut s, None).unwrap());
+    }
+    let (after, _) = gpu.gaps_and_evs().unwrap();
+    assert!(after.iter().sum::<f64>() < gaps.iter().sum::<f64>());
+}
+
+#[test]
+fn a_game_that_does_not_fit_is_refused() {
+    let s = game(seats(3, json!({})));
+    let need = MetalPreflop::new(&s).unwrap().bytes();
+    assert!(MetalPreflop::with_budget(&s, need).is_ok());
+    let why = MetalPreflop::with_budget(&s, need - 1).err().unwrap();
+    assert!(why.contains("GPU memory"), "{why}");
+}

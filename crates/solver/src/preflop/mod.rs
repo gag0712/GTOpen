@@ -56,6 +56,9 @@ mod convergence_refine_gpu;
 pub mod convergence_research;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+#[path = "../metal/preflop/plan.rs"]
+pub(crate) mod metal_plan;
 pub use compare::StrategyDistance;
 mod save;
 #[cfg(feature = "preflop-research")]

@@ -29,6 +29,13 @@ pub(super) struct Kernel {
     group: usize,
 }
 
+impl Kernel {
+    /// Threads in one of its threadgroups.
+    pub fn threads(&self) -> usize {
+        self.group
+    }
+}
+
 /// A buffer both the CPU and the GPU see.
 pub(super) struct Buf {
     raw: Retained<ProtocolObject<dyn MTLBuffer>>,
@@ -42,6 +49,11 @@ unsafe impl Sync for Buf {}
 impl Buf {
     pub fn address(&self) -> u64 {
         self.raw.gpuAddress()
+    }
+
+    /// Entries of `T` it holds.
+    pub fn len<T>(&self) -> usize {
+        self.bytes / size_of::<T>()
     }
 
     /// # Safety
@@ -63,9 +75,15 @@ impl Buf {
 }
 
 impl Device {
-    /// This Mac's GPU, with the kernels compiled. Apple silicon only: the
-    /// kernels use GPU addresses in a plain struct (Metal 3) and shared memory.
+    /// This Mac's GPU, with the postflop kernels compiled.
     pub fn open() -> Result<Device, String> {
+        Device::open_with(SOURCE)
+    }
+
+    /// This Mac's GPU, with the kernels in `source` compiled. Apple silicon
+    /// only: the kernels use GPU addresses in a plain struct (Metal 3) and
+    /// shared memory.
+    pub fn open_with(source: &str) -> Result<Device, String> {
         autoreleasepool(|_| {
             let device = MTLCreateSystemDefaultDevice().ok_or("no Metal device")?;
             if !device.hasUnifiedMemory()
@@ -80,7 +98,7 @@ impl Device {
             #[allow(deprecated)] // its successor needs macOS 15
             options.setFastMathEnabled(false);
             let library = device
-                .newLibraryWithSource_options_error(&NSString::from_str(SOURCE), Some(&options))
+                .newLibraryWithSource_options_error(&NSString::from_str(source), Some(&options))
                 .map_err(|e| format!("Metal compile: {}", e.localizedDescription()))?;
             let queue = device.newCommandQueue().ok_or("no Metal command queue")?;
             Ok(Device {
