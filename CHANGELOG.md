@@ -2,6 +2,20 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.105.4 - 2026-12-26
+
+- My Hands: a hand you type in or delete no longer undoes what you added on another device since the page was opened, a phone beside the PC for example. The hand or the note from the other device was gone without a word.
+- My Hands: a second file dropped while the first one is still being read could take its place, when both are of the same stakes and the same day. Files are now read one after the other, and every hand is kept.
+- Preflop Lab: when you press SOLVE while SAVE is still writing the file, the new solve is called unsaved, as it is, and opening another game asks before it is dropped.
+- Preflop Lab: numbers you typed in the lock box stayed there when you built or opened another game, and LOCK WHOLE RANGE used them. The box now starts from the game on the screen.
+- Practice: END while a hand was being dealt could leave every later round of your leaks, or of the hands you missed, at "Dealing…" without buttons. TRY IT AGAIN pressed before the solve had answered left the hand without WHY in the list at the end.
+- Practice: SHOW IN BROWSE says so when the hand is from another spot than the one that is open now. It used to show the same line in that other spot.
+- Reports: with Compare open, a report with another number of players failed to open and left the old comparison on the screen. A double click on RUN REPORT runs one report; a copy with the date as its name went into the queue as well.
+- Turn and river reports: the table is no longer empty after you sorted it by ALL-IN and went to a decision without that action, and a report you left while it was still being read opens from the list.
+- My Hands, OPPONENTS: hands typed in with a straddle are left out, as the note under the table says. When there is nothing to count the view says why, instead of "No hand is checked yet".
+- My Hands: a hand whose ending cannot be read from its file says that, and no longer asks for the file again.
+- This works after a refresh of the page.
+
 ## 1.105.3 - 2026-12-26
 
 - A build and a save that is being opened wait for each other: BUILD TREE and SOLVE cannot be pressed while LOAD is at work, and the line under them says that the save is being opened. A tree you built and solved in that time used to go away again as soon as the save was there.
