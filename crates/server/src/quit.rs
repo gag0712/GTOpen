@@ -149,7 +149,7 @@ pub(crate) async fn serve_until_quit(
 #[cfg(windows)]
 fn hold_running_mark() {
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn CreateMutexW(
             attributes: *const std::ffi::c_void,
             owner: i32,
