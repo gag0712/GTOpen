@@ -66,6 +66,18 @@ fn seats(n: usize, changes: Value) -> Value {
     config
 }
 
+/// The leaf nets' corrections from the first round on. The heads-up net then
+/// runs every three rounds, the three-player net at round 50 as always.
+fn with_nets(mut s: PreflopSolver) -> PreflopSolver {
+    s.set_leaf_schedule(3, None);
+    s.refresh_leaf_values().unwrap();
+    if s.leaf3_terminals().is_some_and(|n| n > 0) {
+        let read = s.refresh_leaf3_values().unwrap();
+        assert!(read.priced > 0 && read.max_abs > 0.01);
+    }
+    s
+}
+
 fn worst(a: &[f32], b: &[f32]) -> f32 {
     assert_eq!(a.len(), b.len());
     a.iter().zip(b).fold(0.0, |worst: f32, (x, y)| {
@@ -210,16 +222,14 @@ fn dead_money_rake_and_straddles() {
 #[test]
 fn leaf_nets_and_blockers() {
     let build = || {
-        let mut s = game(seats(
+        let s = game(seats(
             3,
             json!({"stack": 100.0, "realization": "leafnet", "leaf_net": "v4",
                 "leaf_net_3p": "v1", "card_removal": true, "caller_extra": 1.0,
                 "raise_mults_oop": [4.0], "rake_pct": 4.5, "rake_cap": 8.0}),
         ));
         assert!(s.leaf3_terminals().unwrap() > 0);
-        // refreshed while the engines still agree, and often
-        s.set_leaf_schedule(3, None);
-        s
+        with_nets(s)
     };
     same_solve(build, 60);
     // an accuracy check at the net's output for the strategies as they are
@@ -333,23 +343,67 @@ fn payouts_and_bounties() {
     }
 }
 
-/// What the Lab turns on for a new tournament.
+/// What the Lab turns on for a new tournament, and what it had before 1.106.0,
+/// which a saved game keeps.
 #[test]
 fn a_tournament_with_its_nets() {
-    let build = || {
-        let mut s = game(seats(
-            3,
-            json!({"stack": 30.0, "stacks": [30.0, 12.0, 30.0], "bb_ante": 1.0, "rake_pct": 0.0,
-                "add_allin": true, "max_raises": 3, "card_removal": true, "realization": "leafnet",
-                "leaf_net": "v4", "leaf_net_icm": "v1",
-                "icm": {"payouts": [50.0, 30.0, 20.0], "field": [25.0, 25.0],
-                    "bounties": {"seats": [10.0, 5.0, 20.0], "elsewhere": 5.0, "paid": 0.5}}}),
-        ));
-        assert!(s.realization_note.is_empty(), "{}", s.realization_note);
-        s.set_leaf_schedule(3, None);
-        s
-    };
-    same_solve(build, 60);
+    let old = json!({"stack": 30.0, "stacks": [30.0, 12.0, 30.0], "bb_ante": 1.0, "rake_pct": 0.0,
+        "add_allin": true, "max_raises": 3, "card_removal": true, "realization": "leafnet",
+        "leaf_net": "v4", "leaf_net_icm": "v1",
+        "icm": {"payouts": [50.0, 30.0, 20.0], "field": [25.0, 25.0],
+            "bounties": {"seats": [10.0, 5.0, 20.0], "elsewhere": 5.0, "paid": 0.5}}});
+    let mut new = old.clone();
+    new["leaf_net_3p"] = json!("v1");
+    new["icm"]["stack_off_3p"] = json!(0.2);
+    for kind in [new, old] {
+        println!("{kind}");
+        let build = || {
+            let s = game(seats(3, kind.clone()));
+            assert!(s.realization_note.is_empty(), "{}", s.realization_note);
+            with_nets(s)
+        };
+        same_solve(build, 60);
+    }
+}
+
+/// What the three-player net adds is a share of the pot. With payouts that is
+/// worth its part of the prizes, not its chips.
+#[test]
+fn the_three_player_net_with_payouts() {
+    for (n, blockers, rate) in [
+        (3, false, None),
+        (3, false, Some(0.2)),
+        (3, true, None),
+        (3, true, Some(0.2)),
+        (4, false, None),
+        (4, false, Some(0.2)),
+        (4, true, None),
+        (4, true, Some(0.2)),
+    ] {
+        println!("{n} seats, blockers {blockers}, stack-off rate {rate:?}");
+        let build = |net: Option<&str>| {
+            let mut icm = json!({"payouts": [70.0, 20.0, 10.0], "field": [40.0]});
+            if let Some(rate) = rate {
+                icm["stack_off_3p"] = json!(rate);
+            }
+            with_nets(game(seats(
+                n,
+                json!({"stack": 30.0, "rake_pct": 0.0, "realization": "leafnet",
+                    "leaf_net": "v4", "leaf_net_3p": net, "card_removal": blockers, "icm": icm}),
+            )))
+        };
+        assert!(build(Some("v1")).leaf3_terminals().unwrap() > 0);
+        same_solve(|| build(Some("v1")), 50);
+        // it moves the values by many times what the engines may differ by
+        let values = |net| {
+            let mut s = build(net);
+            (0..6).for_each(|_| s.iterate());
+            s.gaps_and_evs().1
+        };
+        let moved = far(&values(Some("v1")), &values(None));
+        println!("  the net moves the values by {moved:.1e} bb");
+        assert!(moved > 5e-3, "{moved}");
+    }
 }
 
 /// Three players by the table that deals all their hands from one deck.
@@ -633,7 +687,8 @@ fn the_memory_is_known_before_the_game_is_built() {
         ),
         seats(
             5,
-            json!({"icm": icm, "rake_pct": 0.0, "add_allin": true, "max_raises": 3}),
+            json!({"icm": icm, "rake_pct": 0.0, "add_allin": true, "max_raises": 3,
+                "realization": "leafnet", "leaf_net_3p": "v1"}),
         ),
         seats(
             4,

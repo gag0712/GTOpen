@@ -172,8 +172,8 @@ fn game(name: &str) -> serde_json::Value {
             "posts": [0.0, 0.0, 0.0, 0.0, 0.5, 1.0], "stack": 20.0, "bb_ante": 1.0,
             "limp": true, "open_raises": [2.0], "raise_mults": [3.0], "max_raises": 3,
             "add_allin": true, "allin_threshold": 0.3, "realization": "leafnet",
-            "leaf_net": "v4", "leaf_net_icm": "v1", "card_removal": true,
-            "icm": {"payouts": [40, 25, 15, 10, 6, 4], "field": [15, 30]}}),
+            "leaf_net": "v4", "leaf_net_3p": "v1", "leaf_net_icm": "v1", "card_removal": true,
+            "icm": {"payouts": [40, 25, 15, 10, 6, 4], "field": [15, 30], "stack_off_3p": 0.2}}),
         path => {
             let text = std::fs::read_to_string(path).expect("no such game, and no such file");
             serde_json::from_str(&text).unwrap()
