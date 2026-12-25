@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.72.0 - 2026-12-26
+
+- Browse and the Preflop Lab can be walked with the keys of Practice: F folds, C checks or calls, A goes all-in, R makes the one bet or raise there is, and 1 2 3 choose among several. In Browse every action shows its key. ← (or Backspace) goes back a decision, → goes forward again.
+- Browse: + and − put the next higher or lower card on the turn or the river and stay at the decision you are looking at, so one press shows how the play changes with the card. Picking another card with the mouse keeps what was played after it too. The line used to end there.
+- The keys work with Korean, Russian, Greek or other letters turned on, in Practice and for typing in a hand too. They did nothing there.
+- Browse: the FILTER tag on a chosen action no longer covers its name when the actions stand close together.
+- This is in the page: it works after a refresh.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.
