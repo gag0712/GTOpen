@@ -36,5 +36,5 @@ mod tests;
 pub mod tree;
 
 pub use game::{MwSpot, MwSpotConfig};
-pub use solver::{MwProgress, MwSolver};
+pub use solver::{MwProgress, MwSolver, Quit};
 pub use tree::{MwTreeConfig, NP};

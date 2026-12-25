@@ -77,7 +77,8 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
 - The small game's own accuracy means little (it called itself 0.3% where the
   real game stood at 2.2 and 2.9%): never show it. So the server shows no
   accuracy before the real game is measured, and STOP during the pass still
-  plays and measures one round of the real game.
+  plays and measures one round of the real game. (With three players for ten
+  seconds at most: when that round takes longer the spot is left unsolved.)
 - `iteration` in the status runs from 0 to 20 during the pass and goes on from
   there; the time includes the pass. If anything about the pass fails, the
   solve starts from nothing.

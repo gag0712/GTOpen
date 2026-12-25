@@ -2,6 +2,15 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.102.1 - 2026-12-25
+
+- Three players: STOP ends a solve at once, even on a big flop where one round takes a minute. It used to wait for the round to end and then for a last accuracy check, which could take minutes together. Until then the solve kept the graphics card's memory, and a game you solved in the Preflop Lab meanwhile ran on the processor.
+- The last accuracy check is left out when it would take more than about ten seconds. The accuracy you see then is the one measured before, with its round: "stopped · iter 47 · 0.82% at iter 40".
+- STOP of a check in My Hands and of a report ends a three-player flop at once too.
+- Three players: the round counter goes up with every round. It used to move only when the accuracy was measured, so on a big flop it stood at 0 for minutes. After you lock a decision, the accuracy from before the lock is no longer shown while the solve runs.
+- The Preflop Lab waits for a postflop solve that is being stopped, and then takes the graphics card. When a three-player solve is still running there and leaves too little memory, the Lab says so.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.102.0 - 2026-12-25
 
 - My Hands reads Betclic's hand histories too: cash games, Spin & Rush, tournaments and knockouts, as Betclic's own program has written them since December 2024. Betclic sends your hands as a .zip: unpack it and drop the .txt files in it.

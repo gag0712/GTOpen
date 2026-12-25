@@ -93,10 +93,9 @@ fn solve(job: &BoardJob, solver: MwSolver) -> Result<(MwSolver, f64, &'static st
     }
     let mut solver = solver;
     loop {
-        if job.stop.load(Ordering::Relaxed) {
+        if !solver.iterate_unless(&|| job.stop.load(Ordering::Relaxed)) {
             return Err(BoardErr::Stopped);
         }
-        solver.iterate();
         if let Some(pct) = checked(job, solver.iteration, || {
             Ok(solver.progress(0.0).exploit_pct_pot)
         })
@@ -132,13 +131,11 @@ fn on_card(job: &BoardJob, solver: &MwSolver) -> Result<Option<(MwSolver, f64)>,
         ..Default::default()
     };
     let mut gpu = MwGpuSolver::from_solver_with(solver, &options)?;
+    let quit = || job.stop.load(Ordering::Relaxed);
     loop {
-        if job.stop.load(Ordering::Relaxed) {
+        if quit() || !gpu.iterate_unless(&quit)? {
             return Ok(None);
         }
-        gpu.iterate()?;
-        // STOP is heard between rounds, not after a long line of them
-        gpu.synchronize()?;
         let it = gpu.iteration;
         if let Some(pct) = checked(job, it, || Ok(gpu.progress(0.0)?.exploit_pct_pot))? {
             return Ok(Some((gpu.to_cpu()?, pct)));

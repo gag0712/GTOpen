@@ -447,7 +447,24 @@ fn pf_engine_plan(
     gpu_need_mb: f64,
     gpu_large_mb: f64,
 ) -> PfEnginePlan {
-    pf_engine_plan_on(pf_card(), arena_mb, nodes, gpu_need_mb, gpu_large_mb)
+    let plan = pf_engine_plan_on(pf_card(), arena_mb, nodes, gpu_need_mb, gpu_large_mb);
+    #[cfg(feature = "gpu")]
+    if plan.card == "busy" && multiway_api::has_the_card() {
+        let reason = format!("{}: a three-player solve is running on it", plan.reason);
+        return PfEnginePlan { reason, ..plan };
+    }
+    plan
+}
+
+/// A postflop solve that is being stopped keeps its share of the card's memory
+/// until it has ended: waits for that. Whether it had to wait.
+#[cfg(feature = "gpu")]
+fn wait_for_stopped_solves(app: &AppState) -> bool {
+    let started = std::time::Instant::now();
+    // (whoever stops a solve holds its session meanwhile)
+    drop(app.session.lock());
+    multiway_api::wait_for_stop();
+    started.elapsed() > std::time::Duration::from_millis(50)
 }
 
 /// `gpu_need_mb` is what the normal GPU solve needs and `gpu_large_mb` what
@@ -2590,6 +2607,8 @@ async fn pf_solve(
     if let Some(h) = session.worker.take() {
         let _ = h.join();
     }
+    #[cfg(feature = "gpu")]
+    let app = state.clone();
     let handle = std::thread::spawn(move || {
         // Unwind guard: like the postflop worker, state leaves "running"
         // only on the loop's normal exits — an uncaught panic would 409
@@ -2631,6 +2650,10 @@ async fn pf_solve(
             #[cfg(feature = "gpu")]
             // no card (or no CUDA runtime) is the processor's job, not an error
             let mut gpu: Option<solver::preflop::gpu::PreflopGpu> = if gpu_there() {
+                if wait_for_stopped_solves(&app) {
+                    let mut st = status.lock().unwrap();
+                    st.plan = st.size.map(|size| size.plan());
+                }
                 let budget = gpu_budget().0;
                 let s = lock_unpoisoned(&solver);
                 match solver::preflop::gpu::PreflopGpu::new_throughput(&s, budget) {
