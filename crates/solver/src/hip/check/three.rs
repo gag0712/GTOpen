@@ -3,7 +3,7 @@
 
 use std::{sync::Arc, time::Instant};
 
-use super::{Checked, Trouble};
+use super::{super::driver::longest_piece, Checked, Trouble};
 use crate::{
     clusters::Clusters,
     datagen3::menu_tree3,
@@ -253,10 +253,12 @@ pub(super) fn speed() -> Checked<String> {
             Ok(start.elapsed().as_secs_f64())
         };
         play(2)?; // (the kernels are loaded, and their launches noted down)
+        longest_piece();
         let took = play(ROUNDS)?;
         Ok(format!(
-            "{:.1} ms a round ({})",
+            "{:.1} ms a round, {} ({})",
             took * 1e3 / ROUNDS as f64,
+            super::at_a_stretch(),
             gpu.describe()
         ))
     };

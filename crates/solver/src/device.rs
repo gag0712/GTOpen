@@ -20,6 +20,7 @@ pub use cudarc::{driver, nvrtc};
 #[cfg(all(feature = "gpu", feature = "rocm"))]
 pub use either::{driver, nvrtc};
 
+#[cfg(feature = "gpu")]
 use std::sync::Arc;
 
 /// What a solve hears on a computer without a card this program can use.
@@ -67,12 +68,6 @@ pub fn is_amd() -> bool {
     return !either::nvidia();
     #[cfg(not(all(feature = "gpu", feature = "rocm")))]
     return cfg!(feature = "rocm");
-}
-
-/// Whether there may be a card for the Preflop Lab, whose engine runs on
-/// NVIDIA only.
-pub fn has_nvidia() -> bool {
-    !is_amd()
 }
 
 /// The AMD card solves run on, by name; `None` without one.
@@ -126,6 +121,26 @@ pub(crate) fn cuda(
 #[cfg(all(feature = "gpu", feature = "rocm"))]
 pub(crate) use either::cuda;
 
+/// cudarc's own context as the shared helpers (`gpu::PinnedBuf`) take it.
+#[cfg(all(feature = "gpu", not(feature = "rocm")))]
+pub(crate) fn from_cuda(context: &Arc<cudarc::driver::CudaContext>) -> Arc<driver::CudaContext> {
+    context.clone()
+}
+#[cfg(all(feature = "gpu", feature = "rocm"))]
+pub(crate) fn from_cuda(context: &Arc<cudarc::driver::CudaContext>) -> Arc<driver::CudaContext> {
+    Arc::new(driver::CudaContext::Nvidia(context.clone()))
+}
+
+/// Why the Preflop Lab does not use the AMD card that is there, as far as that
+/// is known without trying it: for what the page says before a solve.
+pub fn lab_refused() -> Option<String> {
+    #[cfg(feature = "rocm")]
+    if amd_card().is_some() {
+        return crate::hip::check::lab_refused();
+    }
+    None
+}
+
 /// A failed call of the card in words.
 pub(crate) fn said(err: impl std::fmt::Debug) -> String {
     // the AMD side's errors name their maker themselves
@@ -133,25 +148,5 @@ pub(crate) fn said(err: impl std::fmt::Debug) -> String {
         format!("{err:?}")
     } else {
         format!("cuda: {err:?}")
-    }
-}
-
-/// A context the shared helpers (`gpu::PinnedBuf`) take. An engine still
-/// written for cudarc has cudarc's, which is another type once both makes are
-/// built in.
-pub(crate) trait Context {
-    fn shared(&self) -> Arc<driver::CudaContext>;
-}
-
-impl Context for Arc<driver::CudaContext> {
-    fn shared(&self) -> Arc<driver::CudaContext> {
-        self.clone()
-    }
-}
-
-#[cfg(all(feature = "gpu", feature = "rocm"))]
-impl Context for Arc<cudarc::driver::CudaContext> {
-    fn shared(&self) -> Arc<driver::CudaContext> {
-        Arc::new(driver::CudaContext::Nvidia(self.clone()))
     }
 }

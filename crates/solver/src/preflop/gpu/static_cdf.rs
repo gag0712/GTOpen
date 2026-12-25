@@ -870,9 +870,9 @@ impl Packed {
         json!({"row_stride":self.stride,"static_bytes":self.bytes(),"original_cdf_bytes":self.original_bytes})
     }
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "preflop-research"))]
 thread_local! {pub(super) static FAIL_STAGE:std::cell::Cell<u32>=const {std::cell::Cell::new(0)};}
-#[cfg(test)]
+#[cfg(all(test, feature = "preflop-research"))]
 fn fault(g: &PreflopGpu, stage: u32) -> Result<(), String> {
     if FAIL_STAGE.get() != stage {
         return Ok(());
@@ -946,17 +946,17 @@ pub(super) fn promote(
     let prefix = g.stream.clone_htod(&maps.prefix).map_err(e)?;
     let hand = g.stream.clone_htod(&maps.hand).map_err(e)?;
     let offsets = g.stream.clone_htod(&maps.offsets).map_err(e)?;
-    #[cfg(test)]
+    #[cfg(all(test, feature = "preflop-research"))]
     fault(&g, 1)?;
     // g is private: release before allocating so old/new tables never overlap.
     g.stream.synchronize().map_err(e)?;
     let empty = g.stream.null::<f32>().map_err(e)?;
     drop(std::mem::replace(&mut g.d_mw_cdf, empty));
     g.stream.synchronize().map_err(e)?;
-    #[cfg(test)]
+    #[cfg(all(test, feature = "preflop-research"))]
     fault(&g, 2)?;
     g.d_mw_cdf = g.stream.alloc_zeros::<f32>(elements).map_err(e)?;
-    #[cfg(test)]
+    #[cfg(all(test, feature = "preflop-research"))]
     fault(&g, 3)?;
     let module = crate::gpu::programs::module(&g._ctx, integrated_source()?)?;
     let writer = module.load_function("pf_static_cdf").map_err(e)?;

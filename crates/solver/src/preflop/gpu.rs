@@ -1,10 +1,11 @@
-//! CUDA engine for the preflop solver: level-synchronous CFR mirroring the
-//! CPU traversal exactly (validated by tests/preflop_gpu.rs on a GPU
-//! machine). Built blind on a laptop â€” every deviation from the CPU math is
-//! a bug by definition; keep the two in lockstep.
+//! Graphics card engine for the preflop solver, on NVIDIA (CUDA) or AMD (HIP)
+//! through `crate::device`: level-synchronous CFR mirroring the CPU traversal
+//! exactly (validated by tests/preflop_gpu.rs on a GPU machine). Built blind on
+//! a laptop â€” every deviation from the CPU math is a bug by definition; keep
+//! the two in lockstep.
 //!
 //! Falls back cleanly: `PreflopGpu::new` errors when the game exceeds the
-//! VRAM budget or CUDA is unavailable, and the server then solves on the
+//! VRAM budget or there is no card to use, and the server then solves on the
 //! CPU + system RAM instead.
 
 use std::sync::{
@@ -12,11 +13,13 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use cudarc::driver::{
+use crate::device::driver::{
     sys, CudaContext, CudaFunction, CudaGraph, CudaSlice, CudaStream, LaunchConfig, PushKernelArg,
 };
 
 use super::{PreflopSolver, KIND_ACTION, KIND_POT_SHARE};
+#[cfg(feature = "rocm")]
+use crate::hip::check::Kernels;
 use crate::{
     gpu::PinnedBuf,
     preflop::equity::{class_prob, NUM_CLASSES},
@@ -93,7 +96,29 @@ mod terminal_tiles;
 mod three_way_tests;
 
 fn e(err: impl std::fmt::Debug) -> String {
-    format!("cuda: {err:?}")
+    crate::device::said(err)
+}
+
+/// Whether the card may solve `s`. An AMD card is checked first, once for
+/// every set of kernels a game can use.
+fn allowed(s: &PreflopSolver) -> Result<(), String> {
+    #[cfg(feature = "rocm")]
+    for (kernels, used) in [
+        (Kernels::Lab, true),
+        (Kernels::LabBlockers, s.cfg.card_removal),
+        (Kernels::LabPrizes, s.icm.is_some()),
+        (Kernels::LabTrust, s.rnr_active().is_some()),
+        (Kernels::LabNet, s.leaf_can_run_on_gpu()),
+        (Kernels::LabThreeWayNet, s.leaf3.is_some()),
+        (Kernels::LabPayoutNet, s.leaf_payout_net().is_some()),
+    ] {
+        if used {
+            crate::hip::check::passed(kernels)?;
+        }
+    }
+    #[cfg(not(feature = "rocm"))]
+    let _ = s;
+    Ok(())
 }
 
 /// Every kernel text the app's engine has compiled, by name, for
@@ -311,7 +336,7 @@ pub struct PreflopGpu {
     learning_graphs: Vec<Option<CudaGraph>>,
     warmed: bool,
     h_snapshot: Mutex<Option<PinnedBuf>>,
-    #[cfg(test)]
+    #[cfg(all(test, not(feature = "rocm")))]
     phase_trace: Option<PhaseEventTrace>,
     /// ICM terminal tables when the game pays tournament prizes.
     icm: Option<icm::IcmGpu>,
@@ -1711,6 +1736,7 @@ impl PreflopGpu {
             ));
         }
 
+        allowed(s)?;
         let ctx = crate::gpu::context()?;
         let stream = ctx.new_stream().map_err(e)?;
         unsafe { ctx.disable_event_tracking() };
@@ -2526,7 +2552,7 @@ impl PreflopGpu {
             learning_graphs: (0..np).map(|_| None).collect(),
             warmed: false,
             h_snapshot: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(all(test, not(feature = "rocm")))]
             phase_trace: None,
             icm: icm_gpu,
             removal: removal_gpu,
@@ -3645,13 +3671,14 @@ impl PreflopGpu {
 
 // Diagnostic-only eager phase timing. This field, code and every call site are
 // compiled out of production binaries (including the frozen example harness).
-#[cfg(test)]
+// It times with CUDA's events, so a build for AMD cards has none of it.
+#[cfg(all(test, not(feature = "rocm")))]
 struct PhaseEventTrace {
     events: Vec<cudarc::driver::CudaEvent>,
     marks: Vec<(&'static str, i32)>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "rocm")))]
 impl PhaseEventTrace {
     fn mark(
         trace: &mut Option<Self>,
@@ -3671,7 +3698,14 @@ impl PhaseEventTrace {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rocm"))]
+impl PreflopGpu {
+    fn phase_mark(&mut self, _phase: &'static str, _seat: i32) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(all(test, not(feature = "rocm")))]
 impl PreflopGpu {
     fn phase_mark(&mut self, phase: &'static str, seat: i32) -> Result<(), String> {
         PhaseEventTrace::mark(&mut self.phase_trace, &self.stream, phase, seat)
@@ -4110,6 +4144,7 @@ mod tests {
         ))
     }
 
+    #[cfg(not(feature = "rocm"))]
     fn assert_phase_counts(profile: &serde_json::Value, np: usize, batches: usize, average: bool) {
         let count = |phase: &str| -> usize {
             profile["rows"]
@@ -4139,6 +4174,7 @@ mod tests {
         assert!((total - sum).abs() < 1.0 + total * 0.001);
     }
 
+    #[cfg(not(feature = "rocm"))]
     #[test]
     fn coupled_phase_event_hooks_preserve_solver_bits() {
         let eq = phase_test_equity();
@@ -4200,6 +4236,7 @@ mod tests {
 
     /// Supplementary diagnostic only. Does not write/save its input or modify
     /// the frozen benchmark harness. Requires explicit --ignored selection.
+    #[cfg(not(feature = "rocm"))]
     #[test]
     #[ignore = "opt-in eager CUDA phase profiling; requires frozen input and idle GPU"]
     fn profile_coupled_gpu_phases_from_frozen_input() {

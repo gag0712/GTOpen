@@ -272,12 +272,12 @@ required-features = ["preflop-research"]
 
 [[example]]
 name = "large_game_plan"
-required-features = ["gpu"]
+required-features = ["card"]
 
 [[example]]
 name = "large_game_bench"
-required-features = ["gpu"]
+required-features = ["card"]
 
 [[example]]
 name = "preflop_layouts"
-required-features = ["gpu"]
+required-features = ["card"]

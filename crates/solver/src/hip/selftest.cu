@@ -2,16 +2,28 @@
 // for granted. All but st_far run before the first solve of a process;
 // hip-check runs that one too. Compiled after prelude.h.
 
-// Four words per thread of one 128-thread block: the wave's width, the lane,
-// and a value shuffled up by 1 and by 16 lanes the way up_show does it.
+// Eleven words per thread of one 128-thread block: the wave's width, the lane,
+// its number (thread + 1) shuffled in every way the kernels shuffle one, and
+// two votes. In the first only the first wave says no, all of it; in the
+// second one lane alone does, in the last two waves.
 extern "C" __global__ void st_warp(unsigned int* out)
 {
+    const unsigned int all = 0xffffffffu;
     int t = threadIdx.x;
-    float mine = (float)(t + 1);
-    out[4 * t] = (unsigned int)__builtin_amdgcn_wavefrontsize();
-    out[4 * t + 1] = (unsigned int)__lane_id();
-    out[4 * t + 2] = (unsigned int)__shfl_up_sync(0xffffffffu, mine, 1);
-    out[4 * t + 3] = (unsigned int)__shfl_up_sync(0xffffffffu, mine, 16);
+    unsigned int whole = (unsigned int)t + 1u;
+    float mine = (float)whole;
+    unsigned int* o = out + 11 * t;
+    o[0] = (unsigned int)__builtin_amdgcn_wavefrontsize();
+    o[1] = (unsigned int)__lane_id();
+    o[2] = (unsigned int)__shfl_up_sync(all, mine, 1);
+    o[3] = (unsigned int)__shfl_up_sync(all, mine, 16);
+    o[4] = (unsigned int)__shfl_down_sync(all, mine, 1);
+    o[5] = (unsigned int)__shfl_down_sync(all, mine, 16);
+    o[6] = __shfl_xor_sync(all, whole, 1);
+    o[7] = __shfl_xor_sync(all, whole, 16);
+    o[8] = (unsigned int)__shfl_sync(all, mine, 31);
+    o[9] = __shfl_sync(all, whole, 0);
+    o[10] = (__all_sync(all, t >= 32) ? 1u : 0u) | (__all_sync(all, t < 64 || t % 32 != 5) ? 2u : 0u);
 }
 
 // Shared memory of a size given at launch next to a fixed array, and barriers:

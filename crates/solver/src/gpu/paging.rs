@@ -179,11 +179,12 @@ impl Pager {
         dev: [[u64; 2]; 2],
     ) -> Result<Pager, String> {
         let (ctx, cs) = &crate::device::cuda(ctx, cs)?;
+        let shared = crate::device::from_cuda(ctx);
         let a = layout.arenas;
         let mut host: [[Option<PinnedBuf>; 2]; 2] = Default::default();
         for images in host.iter_mut() {
             for (p, image) in images.iter_mut().enumerate() {
-                let mut buf = PinnedBuf::new(ctx, a.paged[p].max(1))?;
+                let mut buf = PinnedBuf::new(&shared, a.paged[p].max(1))?;
                 // page-locked memory is not zeroed; fresh arenas are
                 use rayon::prelude::*;
                 buf.as_mut_slice()

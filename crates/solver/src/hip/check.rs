@@ -4,10 +4,11 @@
 //! The code that drives AMD cards was written without one. So the first solve
 //! of every process waits for two small checks (`passed`): that the card runs
 //! threads, shared memory and arguments the way the kernels take for granted
-//! (selftest.cu), and that a small turn spot comes out as on the CPU, once for
-//! every set of kernels. A card that fails is not used, and whoever asked for
-//! it solves on the CPU with the reason in its message.
+//! (selftest.cu), and that a small turn spot or preflop game comes out as on
+//! the CPU, once for every set of kernels. A card that fails is not used, and
+//! whoever asked for it solves on the CPU with the reason in its message.
 
+mod lab;
 mod three;
 
 use std::{
@@ -18,6 +19,7 @@ use std::{
 
 use super::{
     card,
+    driver::longest_piece,
     library::{code_managers, libraries},
     nvrtc,
 };
@@ -26,9 +28,8 @@ use crate::{
         driver::{CudaContext, CudaModule, CudaSlice, CudaStream, LaunchConfig, PushKernelArg},
         nvrtc::compile_ptx_with_opts,
     },
-    gpu::{GpuSolver, HuGpuOptions, RiverMode},
+    gpu::{programs, GpuSolver, HuGpuOptions, RiverMode},
     icm::postflop::PostflopIcm,
-    multiway::gpu::SMALL_KERNELS,
     query::PostflopStats,
     tree::parse_sizes,
     LockMode, PathStep, Solver, Spot, SpotConfig, Storage, StreetSizing, TreeConfig,
@@ -47,6 +48,21 @@ pub enum Kernels {
     Three,
     /// the same in small numbers
     ThreeSmall,
+    /// The Preflop Lab's `preflop/gpu/kernels.cu` and what is made of it.
+    /// Those below are only for games that have the thing
+    Lab,
+    /// `removal.cu`
+    LabBlockers,
+    /// `icm.cu`
+    LabPrizes,
+    /// `rnr.cu`
+    LabTrust,
+    /// `net.cu` and `leafnet.cu`
+    LabNet,
+    /// `leaf3.cu`
+    LabThreeWayNet,
+    /// `leaf_icm.cu`
+    LabPayoutNet,
 }
 
 thread_local! {
@@ -70,22 +86,35 @@ impl Drop for Checking {
 }
 
 /// What is known of each set.
-static KNOWN: [Mutex<Option<Result<(), String>>>; 5] = [const { Mutex::new(None) }; 5];
+static KNOWN: [Mutex<Option<Result<(), String>>>; 12] = [const { Mutex::new(None) }; 12];
 
 /// Whether it is known already, without asking the card, that nothing can be
 /// solved on it: no compiler for its kernels, or it failed the check. The
 /// app then plans for the CPU, as without a card.
 pub fn hopeless() -> bool {
+    let text = include_str!("../gpu/kernels.cu");
+    known_trouble(&[Kernels::Basics, Kernels::Normal], text).is_some()
+}
+
+/// The same for the Preflop Lab, and why.
+pub fn lab_refused() -> Option<String> {
+    let text = include_str!("../preflop/kernels.cu");
+    known_trouble(&[Kernels::Basics, Kernels::Normal, Kernels::Lab], text)
+}
+
+/// What is known against solving with `needed`: a failed check, or that `text`,
+/// the first program they need, cannot be had here.
+fn known_trouble(needed: &[Kernels], text: &str) -> Option<String> {
     if CHECKING.get() || !crate::device::is_amd() {
-        return false;
+        return None;
     }
     // (while the check runs, nothing is known)
-    let failed = [Kernels::Basics, Kernels::Normal].iter().any(|&kernels| {
-        KNOWN[kernels as usize]
-            .try_lock()
-            .is_ok_and(|known| matches!(*known, Some(Err(_))))
-    });
-    failed || nvrtc::available(include_str!("../gpu/kernels.cu")).is_err()
+    let failed = |&kernels: &Kernels| {
+        let known = KNOWN[kernels as usize].try_lock().ok()?;
+        known.as_ref()?.as_ref().err().cloned()
+    };
+    let no_program = || nvrtc::available(text).err();
+    needed.iter().find_map(failed).or_else(no_program)
 }
 
 /// Whether the card may solve with `kernels`. Checked once: a wrong result is
@@ -106,11 +135,18 @@ pub fn passed(kernels: Kernels) -> Result<(), String> {
     }
     let _checking = Checking::start();
     let result = match kernels {
-        Kernels::Basics => Lab::basics(),
+        Kernels::Basics => SelfTest::basics(),
         Kernels::Normal => Case::SELF_CHECK.run().map(drop),
         Kernels::Small => Case::SELF_CHECK_SMALL.run().map(drop),
-        Kernels::Three => Lab::wide().and_then(|()| three::Case::SELF_CHECK.run().map(drop)),
+        Kernels::Three => SelfTest::wide().and_then(|()| three::Case::SELF_CHECK.run().map(drop)),
         Kernels::ThreeSmall => three::Case::SELF_CHECK_SMALL.run().map(drop),
+        Kernels::Lab => (lab::Case::SELF_CHECK.iter()).try_for_each(|game| game.run().map(drop)),
+        Kernels::LabBlockers => lab::Case::BLOCKERS.run().map(drop),
+        Kernels::LabPrizes => lab::Case::PRIZES.run().map(drop),
+        Kernels::LabTrust => lab::Case::TRUST.run().map(drop),
+        Kernels::LabNet => lab::Case::NET.run().map(drop),
+        Kernels::LabThreeWayNet => lab::Case::THREE_WAY_NET.run().map(drop),
+        Kernels::LabPayoutNet => lab::Case::PAYOUT_NET.run().map(drop),
     };
     match result {
         Ok(()) => {
@@ -151,18 +187,18 @@ fn failed(e: impl std::fmt::Debug) -> Trouble {
 }
 
 /// The kernels of selftest.cu, loaded.
-struct Lab {
+struct SelfTest {
     stream: Arc<CudaStream>,
     module: Arc<CudaModule>,
 }
 
-impl Lab {
-    fn new() -> Result<Lab, String> {
+impl SelfTest {
+    fn new() -> Result<SelfTest, String> {
         let said = |e: crate::device::driver::DriverError| crate::device::said(e);
         let context = CudaContext::new(0).map_err(said)?;
         let program = compile_ptx_with_opts(super::SELF_TEST, Default::default())
             .map_err(crate::device::said)?;
-        Ok(Lab {
+        Ok(SelfTest {
             stream: context.new_stream().map_err(said)?,
             module: context.load_module(program).map_err(said)?,
         })
@@ -170,17 +206,19 @@ impl Lab {
 
     /// What every kernel takes for granted.
     fn basics() -> Checked {
-        let lab = Lab::new().map_err(Trouble::Card)?;
-        lab.warp()?;
-        lab.shared(1326)?;
-        lab.arguments()
+        let test = SelfTest::new().map_err(Trouble::Card)?;
+        test.warp()?;
+        test.shared(1326)?;
+        test.arguments()
     }
 
     /// Three players with wide ranges need nearly all the shared memory a
     /// block can have (the 2 KB left are for a kernel's fixed arrays).
     fn wide() -> Checked {
         let most = card::card().map_err(Trouble::Card)?.shared_memory as usize;
-        Lab::new().map_err(Trouble::Card)?.shared((most - 2048) / 4)
+        SelfTest::new()
+            .map_err(Trouble::Card)?
+            .shared((most - 2048) / 4)
     }
 
     fn config(blocks: u32, threads: u32, shared: u32) -> LaunchConfig {
@@ -218,11 +256,11 @@ impl Lab {
         }
     }
 
-    /// Waves of 32 and shuffles inside them, as `up_show` uses them.
+    /// Waves of 32, and shuffles and votes inside them.
     fn warp(&self) -> Checked {
         let kernel = self.module.load_function("st_warp").map_err(failed)?;
-        let out: CudaSlice<u32> = self.stream.alloc_zeros(4 * 128).map_err(failed)?;
-        // SAFETY: four words for each of 128 threads.
+        let out: CudaSlice<u32> = self.stream.alloc_zeros(11 * 128).map_err(failed)?;
+        // SAFETY: eleven words for each of 128 threads.
         unsafe {
             self.stream
                 .launch_builder(&kernel)
@@ -337,25 +375,44 @@ impl Lab {
 
 /// What `st_warp` wrote: see there.
 fn check_warp(words: &[u32]) -> Result<(), String> {
-    for (t, w) in words.chunks(4).enumerate() {
-        let (width, lane) = (w[0], w[1]);
-        if width != 32 {
+    for (t, w) in words.chunks(11).enumerate() {
+        if w[0] != 32 {
             return Err(format!(
-                "the kernels run in waves of {width} threads; they are written for 32"
+                "the kernels run in waves of {} threads; they are written for 32",
+                w[0]
             ));
         }
-        if lane != t as u32 % 32 {
-            return Err(format!("thread {t} runs in lane {lane}, not {}", t % 32));
+        let lane = t % 32;
+        if w[1] != lane as u32 {
+            return Err(format!("thread {t} runs in lane {}, not {lane}", w[1]));
         }
-        for (delta, got) in [(1, w[2]), (16, w[3])] {
-            // a lane with none below it keeps its own value, t + 1
-            let from = if t % 32 >= delta { t - delta } else { t };
+        // whose number each shuffle gives: past an end of the wave a lane
+        // keeps its own
+        let up = |by| if lane >= by { t - by } else { t };
+        let down = |by| if lane + by < 32 { t + by } else { t };
+        for (what, from, got) in [
+            ("shuffle up by 1", up(1), w[2]),
+            ("shuffle up by 16", up(16), w[3]),
+            ("shuffle down by 1", down(1), w[4]),
+            ("shuffle down by 16", down(16), w[5]),
+            ("swap with the next lane", t ^ 1, w[6]),
+            ("swap with lane + 16", t ^ 16, w[7]),
+            ("shuffle from lane 31", t - lane + 31, w[8]),
+            ("shuffle from lane 0", t - lane, w[9]),
+        ] {
             if got != from as u32 + 1 {
                 return Err(format!(
-                    "a shuffle by {delta} gave thread {t} the value {got}, not {}",
+                    "a {what} gave thread {t} the value {got}, not {}",
                     from + 1
                 ));
             }
+        }
+        let votes = (t >= 32) as u32 | ((t < 64) as u32) << 1;
+        if w[10] != votes {
+            return Err(format!(
+                "thread {t} saw its wave vote {}, not {votes}",
+                w[10]
+            ));
         }
     }
     Ok(())
@@ -629,6 +686,15 @@ impl Case {
     }
 }
 
+/// How long the card was kept busy without a wait since `longest_piece` was
+/// last asked, beside what Windows allows (driver.rs, `Piece`).
+fn at_a_stretch() -> String {
+    format!(
+        "{:.0} ms at most without a pause (Windows allows 2,000)",
+        longest_piece().as_secs_f64() * 1e3
+    )
+}
+
 /// `v` as HIP writes its version: 70253211 is 7.2.53211.
 fn version(v: i32) -> String {
     format!("{}.{}.{}", v / 10_000_000, v / 100_000 % 100, v % 100_000)
@@ -760,7 +826,9 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
     tell(
         say,
         "copies and clearing",
-        Lab::memory().map(|()| String::new()).map_err(Trouble::text),
+        SelfTest::memory()
+            .map(|()| String::new())
+            .map_err(Trouble::text),
     );
     if nvrtc::available(super::SELF_TEST).is_err() {
         say("The kernels cannot be compiled on this computer, so nothing can be solved on the");
@@ -770,13 +838,11 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
     }
 
     say("the kernels:");
-    for (name, source) in [
-        ("selftest.cu", super::SELF_TEST),
-        ("kernels.cu", include_str!("../gpu/kernels.cu")),
-        ("kernels_q.cu", include_str!("../gpu/kernels_q.cu")),
-        ("three players", include_str!("../multiway/kernels.cu")),
-        ("three players, small numbers", SMALL_KERNELS),
-    ] {
+    let texts = programs::texts_for("gfx").unwrap_or_else(|e| {
+        tell(say, "putting the kernels together", Err(e));
+        Vec::new()
+    });
+    for (name, source) in &texts {
         let start = Instant::now();
         let result = super::nvrtc::compile_ptx_with_opts(source, Default::default())
             .map(|p| {
@@ -796,46 +862,57 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
 
     let plain = |r: Checked| r.map(|()| String::new()).map_err(Trouble::text);
     say("the card's basics:");
-    match Lab::new() {
-        Ok(lab) => {
-            tell(say, "waves of 32 threads and shuffles", plain(lab.warp()));
-            tell(say, "shared memory and barriers", plain(lab.shared(1326)));
-            tell(say, "kernel arguments", plain(lab.arguments()));
+    match SelfTest::new() {
+        Ok(test) => {
+            tell(say, "waves of 32 threads and shuffles", plain(test.warp()));
+            tell(say, "shared memory and barriers", plain(test.shared(1326)));
+            tell(say, "kernel arguments", plain(test.arguments()));
             tell(
                 say,
                 "buffers over 4 GB",
-                lab.far(free).map_err(Trouble::text),
+                test.far(free).map_err(Trouble::text),
             );
         }
         Err(e) => tell(say, "small test kernels", Err(e)),
     }
 
     let shared = failures.get();
+    let mut before = shared;
+    // how many more failed since this was last asked
+    let mut own = || failures.get() - std::mem::replace(&mut before, failures.get());
     say("two-player postflop, against the CPU:");
     for case in Case::ALL {
         tell(say, case.name, tried(|| case.run()));
     }
-    let two = failures.get();
+    let two = own();
     say("three-player postflop, against the CPU:");
     let wide = "nearly all the shared memory of a block";
-    tell(say, wide, plain(Lab::wide()));
+    tell(say, wide, plain(SelfTest::wide()));
     for case in three::Case::ALL {
         tell(say, case.name, tried(|| case.run()));
     }
     if timed {
         tell(say, "speed on a middle-sized flop", tried(three::speed));
     }
-    let three = failures.get() - two;
+    let three = own();
+    say("Preflop Lab, against the CPU:");
+    for case in lab::Case::ALL {
+        tell(say, case.name, tried(|| case.run()));
+    }
+    if timed {
+        tell(say, "speed on a middle-sized game", tried(lab::speed));
+    }
+    let lab = own();
 
     say("engines:");
-    for (engine, failures) in [
+    for (engine, own) in [
         ("two-player postflop", two),
-        ("three-player postflop", shared + three),
+        ("three-player postflop", three),
+        ("Preflop Lab", lab),
     ] {
-        let verdict = if failures == 0 { "PASS" } else { "FAIL" };
+        let verdict = if shared + own == 0 { "PASS" } else { "FAIL" };
         say(&format!("  {engine}: {verdict}"));
     }
-    say("  Preflop Lab: not ported yet (solves on the CPU)");
     match failures.get() {
         0 => say("RESULT: PASS"),
         n => say(&format!("RESULT: FAIL ({n} of the checks above)")),
@@ -847,23 +924,45 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
 mod tests {
     use super::*;
 
+    /// What `st_warp` writes in waves of `width`.
     fn warp_words(width: u32) -> Vec<u32> {
         (0..128u32)
             .flat_map(|t| {
-                let up = |d: u32| if t % width >= d { t - d + 1 } else { t + 1 };
-                [width, t % width, up(1), up(16)]
+                let (lane, first) = (t % width, t / width * width);
+                let up = |by| if lane >= by { t - by } else { t };
+                let down = |by| if lane + by < width { t + by } else { t };
+                let wave = first..first + width;
+                let votes = wave.clone().all(|t| t >= 32) as u32
+                    | (wave.clone().all(|t| t < 64 || t % 32 != 5) as u32) << 1;
+                let number = [
+                    up(1),
+                    up(16),
+                    down(1),
+                    down(16),
+                    t ^ 1,
+                    t ^ 16,
+                    first + 31,
+                    first,
+                ];
+                [vec![width, lane], number.map(|t| t + 1).into(), vec![votes]].concat()
             })
             .collect()
     }
 
     #[test]
     fn waves_other_than_32_and_wrong_shuffles_are_refused() {
-        assert_eq!(check_warp(&warp_words(32)), Ok(()));
+        let right = warp_words(32);
+        assert_eq!(check_warp(&right), Ok(()));
         assert!(check_warp(&warp_words(64)).unwrap_err().contains("64"));
-        let mut wrong = warp_words(32);
-        wrong[4 * 40 + 3] += 1;
-        let said = check_warp(&wrong).unwrap_err();
-        assert!(said.contains("by 16") && said.contains("thread 40"));
+        // every word counts, in the first thread as in the last
+        for thread in [0, 40, 127] {
+            for word in 0..11 {
+                let mut wrong = right.clone();
+                wrong[11 * thread + word] += 1;
+                let said = check_warp(&wrong).unwrap_err();
+                assert!(word == 0 || said.contains(&format!("thread {thread} ")));
+            }
+        }
     }
 
     #[test]
@@ -877,6 +976,20 @@ mod tests {
             // the wide showdown path of the kernels is among them
             assert!(solver.spot.hands[0].len() > 32);
             assert_ne!(solver.spot.hands[0].len(), solver.spot.hands[1].len());
+        }
+    }
+
+    /// With `KERNELS_TO=<folder>` they are written down there, for
+    /// tools/hip/compile_kernels.sh.
+    #[test]
+    fn every_kernel_text_has_kernels() {
+        let folder = std::env::var("KERNELS_TO").ok();
+        for (name, text) in programs::texts_for("gfx").unwrap() {
+            assert!(text.contains("extern \"C\" __global__ "), "{name}");
+            if let Some(folder) = &folder {
+                let file = name.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+                std::fs::write(format!("{folder}/{file}.cu"), text).unwrap();
+            }
         }
     }
 

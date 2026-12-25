@@ -423,11 +423,13 @@ method from the machine), and nothing ships that makes a solve slower.
 
 ### Hardware
 
-- **AMD cards.** Two and three players after the flop are written (feature
-  `rocm`, `crates/solver/src/hip/`) but not yet run on a card: do
-  `docs/rocm-windows-test.md` first. Then the Preflop Lab (what it needs is in
-  `docs/agents/solving.md`), kernels compiled ahead so that nobody needs AMD's
-  HIP SDK, and the launcher (it builds the AMD part for nobody yet).
+- **AMD cards.** All three card engines are written (feature `rocm`,
+  `crates/solver/src/hip/`) but not yet run on a card: do
+  `docs/rocm-windows-test.md` first. Then: how long a piece of work may be on a
+  real card (`docs/agents/solving.md`, the time limit of Windows), the kernels
+  compiled ahead (`gto-server --write-card-programs`) in the Windows setup, so
+  that nobody needs AMD's HIP SDK, and the launcher (it builds the AMD part for
+  nobody yet).
 - **Apple and Intel graphics.** Two-player postflop runs on Apple
   silicon in builds with the `metal` feature (`docs/metal.md`). Time it on a
   quiet Mac before `start.sh` builds it for everyone. Three players and the

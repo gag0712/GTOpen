@@ -88,7 +88,6 @@ pub(crate) fn number(text: &str) -> u64 {
 
 /// Every program GTOpen can need, by name.
 pub fn texts() -> Result<Vec<(&'static str, String)>, String> {
-    #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
     let mut texts: Vec<(&'static str, String)> = [
         ("two players", include_str!("kernels.cu")),
         ("two players, small numbers", include_str!("kernels_q.cu")),
@@ -100,7 +99,6 @@ pub fn texts() -> Result<Vec<(&'static str, String)>, String> {
     ]
     .map(|(name, text)| (name, text.into()))
     .into();
-    #[cfg(feature = "gpu")]
     texts.extend(crate::preflop::gpu::kernel_texts()?);
     Ok(texts)
 }
@@ -129,7 +127,7 @@ pub(crate) fn texts_for(card: &str) -> Result<Vec<(&'static str, String)>, Strin
     #[cfg(feature = "rocm")]
     if card.starts_with("gfx") {
         let mut texts = texts()?;
-        texts.push(("self-test", crate::hip::SELF_TEST.into()));
+        texts.insert(0, ("self-test", crate::hip::SELF_TEST.into()));
         return Ok(texts);
     }
     let _ = card;
@@ -262,7 +260,6 @@ mod tests {
     /// Every `.cu` file is in [`texts`], or belongs to research builds only.
     /// A new one must be put into one of the two.
     #[test]
-    #[cfg(feature = "gpu")]
     fn no_program_is_forgotten() {
         const RESEARCH: [&str; 13] = [
             "average_opponents",
@@ -289,12 +286,16 @@ mod tests {
                 }
             }
         }
-        let texts = texts().unwrap();
+        // (a build for AMD cards has their self-test as well)
+        let texts = texts_for("gfx").unwrap();
         let mut all = Vec::new();
         files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
         assert!(all.len() > 12, "{all:?}");
         for path in all {
             let name = path.file_stem().unwrap().to_str().unwrap();
+            if name == "selftest" && !cfg!(feature = "rocm") {
+                continue;
+            }
             let text = std::fs::read_to_string(&path).unwrap();
             let listed = texts.iter().any(|(_, t)| t.contains(&text));
             assert_ne!(

@@ -209,12 +209,12 @@ for it to stay opt-in and out of the app.
 
 ## AMD cards
 
-- The card engines after the flop (`gpu/` for two players, `multiway/gpu.rs`
-  for three) speak to `crate::device`, not to cudarc. With feature `gpu` alone
-  that IS cudarc; `rocm` puts AMD's HIP behind the same names (`hip/`); with
-  both, the card that is there decides at run time (`device_either.rs`). What
-  the two share is behind feature `card`. The kernels are one text for both,
-  with `hip/prelude.h` in front on AMD.
+- The card engines (`gpu/` for two players after the flop, `multiway/gpu.rs`
+  for three, `preflop/gpu.rs` for the Preflop Lab) speak to `crate::device`,
+  not to cudarc. With feature `gpu` alone that IS cudarc; `rocm` puts AMD's HIP
+  behind the same names (`hip/`); with both, the card that is there decides at
+  run time (`device_either.rs`). What the two share is behind feature `card`.
+  The kernels are one text for both, with `hip/prelude.h` in front on AMD.
 - NOT YET RUN ON A CARD. `hip::check::passed` makes a card prove itself before
   its first solve, once for every set of kernels; one that computes something
   else is not used and the CPU solves, with the reason. Do not take that out.
@@ -223,41 +223,59 @@ for it to stay opt-in and out of the app.
 - An AMD card gives a block 64 KB of shared memory, NVIDIA's newer ones more.
   Three players with very wide ranges run in the slower "lean" showdown layout,
   and with tournament prizes on top such a spot can need more than there is:
-  the CPU solves it and the note says why. A 20-series card does the same.
-- The Preflop Lab still uses cudarc itself, which panics without NVIDIA's
-  library. In a build with both features ask `solver::device::has_nvidia()`
-  before calling it.
+  the CPU solves it and the note says why. A 20-series card does the same. The
+  Preflop Lab needs at most 9 KB.
+- For RX 5000 and 6000 cards AMD's compiler (ROCm 7.2) fails on
+  `gpu/kernels_q.cu` with its usual optimization, so `hip/nvrtc.rs` asks once
+  more with `-O1`.
+- An installed GTOpen brings the kernels along compiled, one file for each kind
+  of card and kernel (`gpu/programs.rs`, [packages.md](../packages.md)), and
+  then needs nothing of AMD's but the driver.
+  `gto-server --write-card-programs FOLDER gfx1201 ...` makes them. It needs
+  AMD's compiler and no card, so it also runs on Linux.
+  `SOLVER_HIP_READY=0` leaves the files out, for tests.
 - After a change of the kernels: `tools/hip/compile_kernels.sh` (AMD's compile,
   no card). After a change of the host code: `tools/hip/standin/README.md` runs
   it on a Mac without a card, for either make. A new cudarc call in one of the
   engines needs its twin in `hip/driver.rs` and `device_either.rs`.
 - Tests: `tests/hip.rs` and, on the card, `tests/gpu.rs`, `gpu_fit.rs`,
-  `gpu_rnr.rs`, `first_pass.rs` and `--lib multiway -- --ignored` with
-  `--features rocm`. `solve-cli hip-check` is what a user runs.
+  `gpu_rnr.rs`, `first_pass.rs`, `preflop_gpu.rs`, `preflop_gpu_rnr.rs`,
+  `--lib multiway -- --ignored` and `--lib preflop::gpu` with `--features rocm`.
+  `solve-cli hip-check` is what a user runs.
 
-### What the Preflop Lab needs to run on AMD
+### The Preflop Lab on AMD
 
-Tried on 2026-12-25 in a copy that was thrown away, with `crate::device::` for
-`cudarc::` and `card` for `gpu`: the app's engine builds for HIP but for one
-call, and AMD's compiler takes its kernels once the shuffles below are there. Of
-its tests only `gpu_matches_cpu_calibrated` was run to the end on the stand-in,
-and passed. Left to do:
-
-- **Host code**: `CudaStream::null` in `hip/driver.rs` and `device_either.rs`.
-  `device::Context` can go afterwards.
-- **`hip/prelude.h`**: `__shfl_sync`, `__shfl_down_sync`, `__shfl_xor_sync` and
-  `__all_sync`, which AMD's headers refuse with a 32-bit mask. The kernels count
-  on waves of 32, like the others, and need at most 9 KB of shared memory.
-- **The check**: `st_warp` has to try these four, and `hip::check` needs small
-  games that reach every kernel file (`kernels.cu`, and in `gpu/` `exact_reuse`,
-  `icm`, `leaf_icm`, `leaf3`, `leafnet`, `net`, `removal`, `rnr`).
-- **The app**: `lab_has_card`, `pf_card`, `LAB_NOT_ON_AMD` and what is behind
-  feature `gpu` in the server's `main.rs`.
-- **Tests**: those that measure time or memory use CUDA's events, memory pools
-  and error names. Leave them on `gpu`. The stand-in needs the shuffles too, and
-  launches in two dimensions.
+- **Sets of kernels.** `allowed` in `preflop/gpu.rs` lists the ones a game can
+  use: `Lab` for every game, and one each for blockers, prizes, the trust dial,
+  the two-player net, the three-player net and the payout net. A new kernel file
+  needs a set, a small game that uses it (`hip/check/lab.rs`) and a line in
+  `kernel_texts`, which the check compiles. Every text has to be the same for
+  all games, so that they can be compiled before anybody plays one.
+- **Games of the check.** A small game always gets the fastest plan. The plans
+  for a card with little room are asked for by name (`new_packed`, `new_bare`,
+  `new_unpacked`, `new_large_pinned`). Together the games run every kernel the
+  app can start.
+- **What stays on NVIDIA**: the research engines (`preflop-research` does not
+  build together with `rocm`) and the tests that measure time or memory with
+  CUDA's events, pools and error names.
 - **Not known**: how fast it is. How the work is cut up was measured on NVIDIA
   cards.
 
-The research engines (`preflop-research`) stay on NVIDIA: they do not build
-together with `rocm`.
+### The time limit of Windows
+
+- Windows restarts a graphics driver whose card does not answer for about two
+  seconds, and what the card was doing is lost. AMD's runtime collects up to 256
+  launches and hands them over as one piece. In a big Preflop Lab game that can
+  be more than ten seconds of work (an estimate).
+- So `hip/driver.rs` waits for the card after every 2 million blocks of threads
+  (`Piece`), for all three engines and on every system. A piece is an estimated
+  0.05 to 0.2 seconds on an RX 9070 XT, and the wait costs less than a hundredth
+  of it. The number of blocks is what a launch asks for, not how long it takes.
+- No launch is cut in two. The longest in the largest game that fits 16 GB is an
+  estimated 0.1 to 0.25 seconds.
+- All of this is worked out from an RTX 3090 and a 5090. The two speed lines of
+  `hip-check` say how long the card was really kept busy without a wait. If that
+  is more than half a second, make the piece smaller.
+- AMD's runtime asks Windows not to watch the time, and Windows can interrupt a
+  launch when hardware scheduling is on. Nobody has seen either hold here, so
+  do not count on them.
