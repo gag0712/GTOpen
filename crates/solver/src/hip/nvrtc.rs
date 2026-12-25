@@ -73,7 +73,19 @@ fn compile(source: &str) -> Result<Ptx, String> {
     compile_with(compiler, &program_text(source), &options(&card.arch))
 }
 
+/// Once more with less optimization if it fails: for RX 5000 and 6000 cards
+/// AMD's optimizer (ROCm 7.2) makes an instruction out of gpu/kernels_q.cu that
+/// it then refuses itself.
 fn compile_with(compiler: &Compiler, source: &str, options: &[String]) -> Result<Ptx, String> {
+    compile_once(compiler, source, options).or_else(|why| {
+        let less = [options, &["-O1".into()]].concat();
+        let made = compile_once(compiler, source, &less).map_err(|_| why.clone())?;
+        let log = format!("this is with -O1. Without it:\n{why}");
+        Ok(Ptx { log, ..made })
+    })
+}
+
+fn compile_once(compiler: &Compiler, source: &str, options: &[String]) -> Result<Ptx, String> {
     let source = CString::new(source).map_err(|_| "a zero byte in the kernels")?;
     let options: Vec<CString> = options
         .iter()
