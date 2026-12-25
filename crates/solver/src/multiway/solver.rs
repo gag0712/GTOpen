@@ -100,6 +100,32 @@ impl EvalMode {
     }
 }
 
+/// Asked in the middle of a round or an accuracy check: whether to give it up.
+pub type Quit<'a> = &'a (dyn Fn() -> bool + Sync);
+
+/// One round as its traversals see it.
+struct Round<'a> {
+    disc: Discounts,
+    quit: Quit<'a>,
+    /// `quit` said yes: the rest of the round is left out.
+    cut: AtomicBool,
+}
+
+impl Round<'_> {
+    /// Whether to leave out what is left. What is left out counts as worth
+    /// nothing, so once this is true it stays true and no decision above
+    /// learns from it.
+    fn is_cut(&self) -> bool {
+        if !self.cut.load(Ordering::Relaxed) {
+            if !(self.quit)() {
+                return false;
+            }
+            self.cut.store(true, Ordering::Relaxed);
+        }
+        true
+    }
+}
+
 pub struct MwSolver {
     pub spot: Arc<MwSpot>,
     pub storage: Storage,
@@ -197,14 +223,25 @@ impl MwSolver {
     }
 
     pub fn iterate(&mut self) {
+        self.iterate_unless(&|| false);
+    }
+
+    /// `iterate`, given up as soon as `quit` says so: false when it was. Such
+    /// a round is not counted. The decisions it was done with keep what they
+    /// learned and learn it again in the next round, which does no harm.
+    pub fn iterate_unless(&mut self, quit: Quit) -> bool {
         if self.algo == Algorithm::PcfrPlus {
             self.ensure_preds();
         }
         self.sym_dirty = true;
-        self.locks_moved = false;
+        let moved = std::mem::take(&mut self.locks_moved);
         self.iteration += 1;
-        let disc = Discounts::for_solve(self.algo, self.spot.board.len(), self.iteration)
-            .regrets_ahead(self.algo, self.iteration, self.regrets_ahead);
+        let round = Round {
+            disc: Discounts::for_solve(self.algo, self.spot.board.len(), self.iteration)
+                .regrets_ahead(self.algo, self.iteration, self.regrets_ahead),
+            quit,
+            cut: AtomicBool::new(false),
+        };
         for p in (0..NP).filter(|&p| self.plays(p)) {
             let mut out = Buf::zeroed(self.spot.hands[p].len());
             let w = &self.spot.weights;
@@ -213,10 +250,16 @@ impl MwSolver {
                 p,
                 [&w[0], &w[1], &w[2]],
                 Dealt::default(),
-                &disc,
+                &round,
                 &mut out,
             );
         }
+        let done = !round.cut.load(Ordering::Relaxed);
+        if !done {
+            self.iteration -= 1;
+            self.locks_moved = moved;
+        }
+        done
     }
 
     pub fn current_strategy(&self, node_idx: u32, node: &MwNode, sigma: &mut [f32]) {
@@ -402,9 +445,12 @@ impl MwSolver {
         p: usize,
         reach: [&[f32]; NP],
         dealt: Dealt,
-        disc: &Discounts,
+        round: &Round,
         out: &mut [f32],
     ) {
+        if round.is_cut() {
+            return;
+        }
         let node = self.node(node_idx);
         let spot = &*self.spot;
         // Mirror images of a hand get its very numbers. Added up in another
@@ -431,7 +477,7 @@ impl MwSolver {
             }
             KIND_CHANCE => {
                 self.chance_node(node, p, &[reach], dealt, out, &|s, c, r, d, o| {
-                    s.cfr(c, p, r[0], d, disc, o)
+                    s.cfr(c, p, r[0], d, round, o)
                 });
                 mirror(out);
             }
@@ -476,7 +522,7 @@ impl MwSolver {
                         }
                         let mut r = reach;
                         r[p] = &rbuf;
-                        self.cfr(child_idx, p, r, dealt, disc, vals);
+                        self.cfr(child_idx, p, r, dealt, round, vals);
                     }
                     for a in 0..na {
                         let sig = &sigma[a * nh..(a + 1) * nh];
@@ -485,7 +531,8 @@ impl MwSolver {
                             out[i] += sig[i] * v[i];
                         }
                     }
-                    if !self.locks.contains_key(&node_idx) {
+                    if !self.locks.contains_key(&node_idx) && !round.is_cut() {
+                        let disc = &round.disc;
                         self.update_node(node_idx, node, p, &sigma, &vals, out, reach[p], disc);
                     }
                 } else {
@@ -499,7 +546,7 @@ impl MwSolver {
                         let mut r = reach;
                         r[actor] = &rbuf;
                         child_out.fill(0.0);
-                        self.cfr(spot.tree.child(node, a), p, r, dealt, disc, &mut child_out);
+                        self.cfr(spot.tree.child(node, a), p, r, dealt, round, &mut child_out);
                         for i in 0..nh {
                             out[i] += child_out[i];
                         }
@@ -804,6 +851,12 @@ impl MwSolver {
 
     /// Root EVs and best-response gaps for all three players, in chips.
     pub fn exploitability(&self) -> ([f64; NP], [f64; NP]) {
+        self.exploitability_unless(&|| false).unwrap()
+    }
+
+    /// `exploitability`, asking `quit` before each player's part of it: None
+    /// when it said so.
+    fn exploitability_unless(&self, quit: Quit) -> Option<([f64; NP], [f64; NP])> {
         let w = &self.spot.weights;
         let reach = [&w[0][..], &w[1][..], &w[2][..]];
         let denom = self.spot.root_triple_mass();
@@ -817,26 +870,34 @@ impl MwSolver {
                     .sum::<f64>()
                     / denom
             };
+            if quit() {
+                return None;
+            }
             let nh = w[p].len();
             let vals = self.values::<f32>(0, p, reach, Dealt::default(), EvalMode::Both);
             let (br, ev) = (dot(&vals[..nh]), dot(&vals[nh..]));
             evs[p] = ev;
             gaps[p] = (br - ev).max(0.0);
         }
-        (evs, gaps)
+        Some((evs, gaps))
     }
 
     pub fn progress(&self, elapsed: f64) -> MwProgress {
-        let (evs, gaps) = self.exploitability();
+        self.progress_unless(elapsed, &|| false).unwrap()
+    }
+
+    /// `progress`, given up when `quit` says so (None then).
+    pub fn progress_unless(&self, elapsed: f64, quit: Quit) -> Option<MwProgress> {
+        let (evs, gaps) = self.exploitability_unless(quit)?;
         let mean = gaps.iter().sum::<f64>() / NP as f64;
-        MwProgress {
+        Some(MwProgress {
             iteration: self.iteration,
             gaps,
             evs,
             exploit_chips: mean,
             exploit_pct_pot: mean / self.spot.tree.config.starting_pot * 100.0,
             elapsed_secs: elapsed,
-        }
+        })
     }
 
     pub fn run(

@@ -1,3 +1,5 @@
+# Some of the graphics card's programs are cut out of these files at line ends.
+crates/solver/src/**/*.cu text eol=lf
 # These artifacts are identified by byte hashes; checkout must preserve them.
 cache/contextual/*.json -text
 cache/realization_fit.json -text

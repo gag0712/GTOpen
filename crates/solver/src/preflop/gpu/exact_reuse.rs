@@ -8,7 +8,10 @@ pub(super) struct ExactReuse {
     pub(super) aliases: CudaSlice<u32>,
 }
 pub(super) fn kernel_source(unrolled: bool) -> Result<String, String> {
-    let base = include_str!("../kernels.cu");
+    source_of(include_str!("../kernels.cu"), unrolled)
+}
+pub(super) fn source_of(kernels: &str, unrolled: bool) -> Result<String, String> {
+    let base = &lf(kernels);
     let original_cdf = base
         .split("extern \"C\" __global__ void pf_multiway_cdf(")
         .nth(1)
@@ -37,7 +40,7 @@ pub(super) fn kernel_source(unrolled: bool) -> Result<String, String> {
         base.as_str(),
         &cdf,
         &terminal,
-        include_str!("exact_reuse.cu"),
+        &lf(include_str!("exact_reuse.cu")),
     ]
     .join("\n"))
 }

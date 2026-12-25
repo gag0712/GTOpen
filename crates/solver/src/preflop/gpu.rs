@@ -25,6 +25,30 @@ use crate::{
     preflop::equity::{class_prob, NUM_CLASSES},
 };
 
+/// `text` with its lines ended by LF alone. Some programs are put together from
+/// parts of `kernels.cu` that are cut out at line ends, and Git on Windows ends
+/// lines with CR and LF unless it is told not to.
+fn lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+#[test]
+fn programs_go_together_whatever_ends_the_lines_of_their_parts() {
+    let windows = lf(include_str!("kernels.cu")).replace('\n', "\r\n");
+    for unrolled in [false, true] {
+        assert_eq!(
+            exact_reuse::source_of(&windows, unrolled),
+            exact_reuse::kernel_source(unrolled)
+        );
+        assert_eq!(
+            cohort_reuse::source_of(&windows, unrolled),
+            cohort_reuse::kernel_source(unrolled)
+        );
+    }
+    // the packed tables are cut out of the first of the two at its line ends
+    static_cdf::ordinary::kernel_source().unwrap();
+}
+
 const BLOCK: u32 = 256; // narrow per-node launches; reach totals always use 128 threads
 const MAX_NA: usize = 16;
 
