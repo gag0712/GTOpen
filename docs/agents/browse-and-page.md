@@ -1,6 +1,6 @@
 # Browse and the page as a whole
 
-The Compare tab, the best size box, the box that solves on from a decision (closer from here, other bet sizes), what changed since a kept solve, hover tips, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
+The Compare tab, the keys that walk a line, the best size box, the box that solves on from a decision (closer from here, other bet sizes), what changed since a kept solve, hover tips, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
 
 ## Compare tab
 
@@ -25,6 +25,20 @@ part that takes one action (`copyRanges` in `browse.js` and `preflop_lab.js`
 say what is offered). `navigator.clipboard` is only there on https and on the
 computer itself, so a phone that opens GTOpen over the network copies the old
 way (`execCommand`). Page only.
+
+## The keys that walk a line
+
+`web/js/line_keys.js` (`node tools/test_line_keys.mjs`): one set of keys for
+every line of play. `actionKeys` gives them to a decision's actions, the same
+as `buttonsOf` in `practice_deck.js`, and `walkByKeys` listens, in Browse
+(`pressKey`) and in the Preflop Lab. Any new key goes through `pressed`, not
+`e.key`: with Korean or Russian letters on, the key marked F does not give an
+"f". The arrows belong to the hand grid while it has the focus, which a click
+on a hand gives it. A key pressed while a decision is still being read waits
+for it: it means the next one.
+
+Another card (`dealCard`, for + and − and for a click in the deck) keeps what
+the line has after it, because every card has the same actions behind it.
 
 ## Hover tips on the hand grids
 

@@ -148,6 +148,7 @@ Walk any line of the solved tree, including lines the solution does not take, an
 - **Closer from here.** At a decision Browse says how far the play from there on is from perfect. In a line the solution hardly ever takes it can be rough. One button solves on from there, with the same sizes, to about 0.05% of the pot and shows the answer on the same page.
 - **Other bet sizes.** Solve on from any decision with other sizes for the player to act, compare them, and look at one on the same page. The ranges that get there stay as solved, so it compares sizes at that decision only.
 - **What changed.** Keep a solve, change a lock, a bet size or a range, and solve again: every decision shows how often each action is taken now and how often it was, and a view of the grid marks the hands that play differently. A save can be compared with the open solve the same way.
+- **Keys.** The keys of Practice walk the line: F folds, C checks or calls, 1 2 3 bet, ← and → go along it. + and − put another turn or river card under the same line, so one press shows how the play changes with the card.
 - **Tips.** Point at a hand for its combos, each with how often it takes every action and the EV. Most numbers in the app carry a tip like it.
 
 ![Browse Postflop, COMPARE tab: both ranges side by side with combos, EV, equity, EQR and equity buckets. The pointer is on the 0 to 25% bucket, so the grid shows the button's hands in it](docs/screenshots/compare.png)

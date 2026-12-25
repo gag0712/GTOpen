@@ -18,6 +18,7 @@ import {
 import { tableHtml, cardHtml, cardsHtml, EMPTY_CARD } from './hand_table.js';
 import { positionsFor } from './seat_names.js';
 import { SUIT_GLYPH } from './cards.js';
+import { pressed } from './line_keys.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const KEEP = 'gtopen-live-hand', KEEP_GAME = 'gtopen-live-game';
@@ -455,7 +456,7 @@ export function initLivePage({ root, save, sessions, status, dayText, close }) {
       if (e.key === 'Escape') { e.target.blur(); if (S.ask) { reset(); draw(); } }
       return;
     }
-    const s = now(), g = stage(s), k = e.key.toLowerCase();
+    const s = now(), g = stage(s), k = pressed(e).toLowerCase();
     if (e.key === 'Backspace') { e.preventDefault(); return undo(); }
     if (e.key === 'Escape') { if (S.ask || S.edit != null || S.pick.length) { reset(); draw(); } return; }
     if (wants(g, s)) {

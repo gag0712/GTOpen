@@ -38,6 +38,7 @@ import { estimateView } from './preflop_memory.js';
 import { SITE_SCENARIOS } from './preflop_sites.js';
 import { adaptiveFrom } from './model_defaults.js';
 import { statusChips as chipsFor, isStopping, runningLabel, endedLabel, noChart } from './preflop_status.js';
+import { actionKeys, pressed, walkByKeys } from './line_keys.js';
 
 // Same key as the Browse matrix (browse.js): fold blue, check/call green,
 // raises in the postflop bet reds — small / medium / large by size rank,
@@ -1512,7 +1513,31 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     renderNoChart();
   }
 
-  let refreshSeq = 0;
+  let refreshSeq = 0, shownSeq = 0; // what was asked for last, and what is on screen
+
+  // the keys that walk the line, as in Browse
+  const walk = walkByKeys({
+    shown: () => !!els.ribbon.offsetParent && !!S.lineHist?.length,
+    busy: () => shownSeq !== refreshSeq,
+    press(key) {
+      const at = S.cursor.length, h = S.lineHist[at];
+      if (key === 'Backspace' || key === 'ArrowLeft') {
+        if (!at) return false;
+        S.cursor = S.lineP.slice(0, at - 1);
+      } else if (key === 'ArrowRight') {
+        if (S.lineP.length <= at) return false;
+        S.cursor = S.lineP.slice(0, at + 1);
+      } else {
+        const k = h?.kind === 'action' ? actionKeys(h.actions).indexOf(key) : -1;
+        if (k < 0) return false;
+        if (h.chosen !== k) S.lineP = [...S.lineP.slice(0, at), k];
+        S.cursor = S.lineP.slice(0, at + 1);
+      }
+      refresh(true);
+      return true;
+    },
+  });
+
   /** Show the decision at the cursor. `moved`: only the decision changed, not the game. */
   async function refresh(moved = false) {
     if (!moved) evs.clear();
@@ -1531,9 +1556,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       if (seq !== refreshSeq) return; // stale: superseded while in flight
       S.view = formatPreflopView(view, JSON.parse(S.builtCfg || '{}'));
       S.lineHist = lineView ? formatPreflopView(lineView, JSON.parse(S.builtCfg || '{}')).history : S.view.history;
-    } catch (e) { if (seq === refreshSeq) toast(e.message, true); return; }
+    } catch (e) { if (seq === refreshSeq) { toast(e.message, true); shownSeq = seq; walk.forget(); } return; }
     renderRibbon();
     renderNode();
+    shownSeq = seq;
+    walk.ready();
   }
 
   /** How the results name a seat: a straddling seat reads "UTG (str)".
@@ -1626,6 +1653,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       });
       if (h.kind === 'action') {
         const changed = !h.strategy_note && h.actions.some(wasText);
+        const keys = d === cursor && !h.forced ? actionKeys(h.actions) : [];
         h.actions.forEach((a, k) => {
           const chip = document.createElement('div');
           const rare = !canon.on && !h.strategy_note && !(a.freq >= RARE_STEP);
@@ -1649,6 +1677,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
           else if (rare) chip.dataset.tip += ` The solution has all but dropped this action, so the spots after it are not solved. To study them, take this action and click "${HOW_LABEL}" beside the title.`;
           if (was) chip.dataset.tip += ` It was ${frequencyDetail(a.was)} before your locks.`;
           if (a.sizingHint) chip.dataset.tip += ` ${a.sizingHint}`;
+          if (keys[k]) chip.dataset.tip += ` Its key is ${keys[k]}.`;
           chip.addEventListener('click', (e) => {
             e.stopPropagation();
             if (h.chosen === k) {
@@ -2845,7 +2874,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         e.preventDefault();
         strokeStart = true;
         paintClass(+cell.dataset.idx);
-      } else if (e.key === 'c' || e.key === 'C') {
+      } else if (pressed(e) === 'C') {
+        e.preventDefault(); // it is not the C of the line above, a call
         pickUpHand(+cell.dataset.idx);
       } else if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') {
         e.preventDefault();
@@ -3834,9 +3864,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       const cfg = { posts: lineView.posts };
       S.view = formatPreflopView(view, cfg);
       S.lineHist = formatPreflopView(lineView, cfg).history;
-    } catch (e) { if (seq === refreshSeq) toast(e.message, true); return; }
+    } catch (e) { if (seq === refreshSeq) { toast(e.message, true); shownSeq = seq; walk.forget(); } return; }
     renderRibbon();
     renderNode();
+    shownSeq = seq;
+    walk.ready();
   }
 
   function setSource(on) {

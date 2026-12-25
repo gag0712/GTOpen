@@ -70,6 +70,7 @@ To study such a line, give that seat a player model that takes the action, then 
 
 ## Browse Postflop
 
+- **Keys.** F folds, C checks or calls, A goes all-in, R makes the one bet or raise there is, 1 2 3 choose among several: each action shows its key. ← (or Backspace) goes back a decision and → forward again. + and − put the next higher or lower card on the turn or the river and stay at the decision on screen. The same keys, without + and −, walk the line in the Preflop Lab.
 - **Lock box.** Click or drag hands in the grid (none picked means the whole range), type how often they take each action, and press **LOCK**. For a whole range, **Scale**, **Least EV loss** and **Least exploitable** are three ways to choose which hands shift; hover each to read what it does.
 - **Lock by group.** Set FILTERS (top pair, flush draws, one suit) and choose "the hands your filters show".
 - **Locks list.** On the HANDS OF line above the grid, each lock is a chip that says who, where and what. Click one to go there, or remove it with its ×. Undo and redo lock edits with the buttons or Ctrl+Z / Ctrl+Shift+Z.
