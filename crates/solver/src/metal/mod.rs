@@ -11,6 +11,7 @@
 //! that runs for seconds, and the screen is drawn between them.
 
 mod device;
+pub(crate) use device::untouched_bytes;
 // Shared with the CUDA engine, which has uses for all of it.
 #[allow(dead_code, clippy::needless_range_loop)]
 #[path = "../gpu/plan.rs"]
@@ -53,10 +54,11 @@ const MAX_PENDING: usize = 16;
 /// Memory left to the rest of the machine, in bytes.
 const MARGIN: u64 = 2_000_000_000;
 
-/// The least `tree_work` that goes to the GPU. Provisional: rivers (work up to
-/// 210,000) lose and the bench turn (3 million) wins, but the point between
-/// was only seen on a busy Mac. `tools/metal_bench.sh` measures it.
-const WORTHWHILE: u64 = 1_000_000;
+/// The least `tree_work` that goes to the GPU. On a quiet M1 Max (2026-12-26) a
+/// river of 210,000 had nothing to gain (0.44 ms a round against 0.62, and 20 ms
+/// to start), a turn of 850,000 took less than half the time.
+/// `tools/metal_bench.sh` measures it.
+const WORTHWHILE: u64 = 500_000;
 
 /// Field for field `Tables` in kernels.metal: GPU addresses, then sizes.
 #[repr(C)]
@@ -214,6 +216,16 @@ pub fn budget() -> Option<u64> {
     Some(most.min(free.saturating_sub(MARGIN)))
 }
 
+/// What the CPU's copy of a solve will still take of the memory that is free, in
+/// bytes: arenas that nobody has read or written yet. The strategies come back
+/// into them, in the same memory. The count of rounds does not tell: a solve
+/// that starts anew after a lock has its arenas there already, and so has a new
+/// solver that got the memory of the one before it, cleared.
+pub fn copy_to_come(solver: &Solver) -> u64 {
+    let arenas = solver.regrets.iter().chain(&solver.strat);
+    arenas.map(Store::untouched_bytes).sum()
+}
+
 /// When the last solver here was dropped.
 static GONE: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -302,11 +314,13 @@ impl MetalSolver {
     }
 
     /// The solver of a solve in the app: as `new`, within the memory that is
-    /// free now (`budget`), or in a moment (`room_for`).
+    /// free now (`budget`), or in a moment (`room_for`), less what the CPU's
+    /// copy will still take of it.
     pub fn for_solve(solver: &Solver) -> Result<MetalSolver, String> {
+        let copy = copy_to_come(solver);
         MetalSolver::within(solver, |need| {
             let gone = *GONE.lock().unwrap_or_else(|p| p.into_inner());
-            room_for(need, gone, budget)
+            Some(room_for(need + copy, gone, budget)?.saturating_sub(copy))
         })
     }
 
@@ -822,6 +836,38 @@ mod tests {
             n += 1;
             Some(n)
         }
+    }
+
+    /// The CPU's copy counts only until it is in memory. After a lock a solve
+    /// begins again at round `WARM_CLOCK`, as young as one that has just been
+    /// made, and has its arenas there.
+    #[test]
+    fn a_solve_that_starts_anew_has_its_memory_already() {
+        let any = "22+,A2+,K2+,Q2+,J2+,T2+,92+,82+,72+,62+,52+,42+,32";
+        let config = crate::SpotConfig {
+            board: "Ks7h2d9c".into(),
+            range_oop: any.into(),
+            range_ip: any.into(),
+            tree: crate::TreeConfig {
+                starting_pot: 60.0,
+                effective_stack: 200.0,
+                add_allin: true,
+                ..Default::default()
+            },
+        };
+        let mut s = Solver::new(std::sync::Arc::new(Spot::new(config).unwrap()));
+        assert!(s.arena_bytes() > 1 << 20);
+        // the first thing a GPU's solver does with them (`read_arena`)
+        assert!(s.regrets.iter().chain(&s.strat).all(Store::is_blank));
+        assert_eq!(copy_to_come(&s), 0);
+        for _ in 0..=crate::warm::WARM_CLOCK {
+            s.iterate();
+        }
+        let freeze = crate::LockMode::Freeze;
+        s.lock_node(&[], freeze, "root".into()).unwrap();
+        s.restart_after_locks(s.iteration);
+        assert_eq!(s.iteration, crate::warm::WARM_CLOCK);
+        assert_eq!(copy_to_come(&s), 0);
     }
 
     #[test]

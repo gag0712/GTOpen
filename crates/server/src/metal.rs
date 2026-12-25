@@ -17,8 +17,8 @@ use std::{
 
 use solver::{
     check_plan::{CheckPlan, CopyPace},
-    metal::{budget, not_covered, worthwhile, MetalSolver},
-    Solver, Spot,
+    metal::{budget, copy_to_come, not_covered, worthwhile, MetalSolver},
+    Solver,
 };
 
 use crate::{
@@ -30,10 +30,13 @@ fn enabled() -> bool {
     std::env::var("SOLVER_GPU").as_deref() != Ok("0")
 }
 
-/// GPU memory (MB) a solve of this tree may use, when it would run there.
-pub(crate) fn plan_mb(spot: &Spot) -> Option<u64> {
+/// GPU memory (MB) a solve of this tree may use, when it would run there: what
+/// the CPU's copy, in the same memory, leaves of it.
+pub(crate) fn plan_mb(solver: &Solver) -> Option<u64> {
+    let spot = &solver.spot;
     let there = enabled() && worthwhile(spot) && not_covered(spot).is_none();
     let room = budget().filter(|_| there)?;
+    let room = room.saturating_sub(copy_to_come(solver));
     (spot.vram_estimate_bytes() <= room).then_some(room / 1_000_000)
 }
 

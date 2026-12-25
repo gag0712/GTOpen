@@ -996,10 +996,11 @@ fn gpu_budget() -> (u64, bool) {
 
 /// Build the tree-info summary returned to the UI, including the RAM (arena)
 /// and estimated VRAM footprint plus the live GPU budget for this spot.
-fn tree_info(spot: &Spot, arena_mb: f64) -> TreeInfo {
+fn tree_info(solver: &Solver) -> TreeInfo {
+    let spot = &solver.spot;
     let plan = gpu_budget();
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
-    let plan = metal::plan_mb(spot).map_or(plan, |mb| (mb, true));
+    let plan = metal::plan_mb(solver).map_or(plan, |mb| (mb, true));
     let (gpu_cap_mb, gpu_available) = plan;
     let vram_mb = spot.vram_estimate_bytes() as f64 / 1e6;
     // Only a spot that may not fit whole pays for the second plan.
@@ -1014,7 +1015,7 @@ fn tree_info(spot: &Spot, arena_mb: f64) -> TreeInfo {
     TreeInfo {
         nodes: spot.tree.nodes.len(),
         action_nodes: spot.num_action_nodes(),
-        arena_mb,
+        arena_mb: solver.arena_bytes() as f64 / 1e6,
         vram_mb,
         gpu_min_mb,
         gpu_cap_mb,
@@ -1305,7 +1306,7 @@ async fn build_spot(
             }
         }
         // (now that the old one is gone: a GPU has that much more room)
-        let info = tree_info(&solver.spot, arena_mb);
+        let info = tree_info(&solver);
         let session = Session {
             solver: Arc::new(Mutex::new(solver)),
             stop: Arc::new(AtomicBool::new(false)),
@@ -7249,7 +7250,7 @@ async fn load_solve(
         let positions = clean_positions(solver.positions.clone());
         solver.positions = positions.clone();
         let spot = &solver.spot;
-        let info = tree_info(spot, solver.arena_bytes() as f64 / 1e6);
+        let info = tree_info(&solver);
         let iteration = solver.iteration;
         let trust = solver.trust();
         let spot_pot = spot.tree.config.starting_pot;
