@@ -13,6 +13,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - FIND BEST SIZE in a turn or river report: the saved report has the pot in its name and no longer replaces the one for the same card after another line or in another spot. In a tournament it now counts the chips both players have left on that street, not what they had on the flop.
 - Reports, Compare: two reports with other tournament payouts or other all-in settings are no longer called the same spot.
 - Turn and river reports: the table is no longer empty after you sorted it by ALL-IN and went to a decision without that action, and a report you left while it was still being read opens from the list.
+- My Hands: a hand that lost 6.35 bb said −6.3 in the list and −6.4 when opened. Both say −6.4.
 - Reports: a double click on RUN REPORT runs one report. A copy with the date as its name went into the queue as well.
 - Reports: a report you give no name is named after the time on your own clock. It had the time in London.
 - Preflop Lab: when you press SOLVE while SAVE is still writing the file, the new solve is called unsaved, as it is, and opening another game asks before it is dropped.
