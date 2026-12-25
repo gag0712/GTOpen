@@ -2295,11 +2295,11 @@ export class Browser {
     let stale = false;
     try {
       const ex = await api.exploit(this.path, this.player);
-      // another page opened another spot, and this one only learns of it with
-      // the next status: these are not the hands on the grid
-      if (ex.hands.length !== this.view?.players[forPlayer].hands.length) return;
       if (gen === this._exploitGen && JSON.stringify(this.path) === forPath
           && this.player === forPlayer && this.mode === 'exploit') {
+        // another page opened another spot, and this one only learns of it
+        // with the next status: these are not the hands on the grid
+        if (ex.hands.length !== this.view.players[forPlayer].hands.length) return;
         ex._path = forPath;
         this.exploit = ex;
         this._exploitHands = null;
