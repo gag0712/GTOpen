@@ -20,6 +20,7 @@
 // that reason. Once one has folded the two others play a two-player game.
 
 import { api } from './api.js';
+import { andLeft, solveLeft } from './time_left.js';
 
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -284,7 +285,8 @@ export function initResize(el, ctx) {
       says = closer(st, who, three);
       button = S.shown === 0 ? null : ['SHOW', 'btn ghost'];
     } else if (st?.running) {
-      says = st.exploit_pct == null ? 'Solving.' : `Solving: ${from(st.exploit_pct, three)}, going to ${percent(st.target_pct)}.`;
+      const left = solveLeft({ ...st, state: 'running' });
+      says = st.exploit_pct == null ? 'Solving.' : `Solving: ${from(st.exploit_pct, three)}, going to ${percent(st.target_pct)}.${left ? ` ${left[0].toUpperCase()}${left.slice(1)}.` : ''}`;
       button = ['STOP', 'btn danger'];
     } else if (play) {
       says = closeness(play, three);
@@ -316,7 +318,7 @@ export function initResize(el, ctx) {
       if (solving) body += '<div class="dim rz-note">A solve is running. Other sizes can be compared when it is done.</div>';
       if (st?.running) {
         const n = st.menus.length, k = Math.min(st.rows.length + 1, n);
-        const how = st.exploit_pct != null ? `, within ${st.exploit_pct.toFixed(2)}% of the pot (to ${st.target_pct}%)` : '';
+        const how = st.exploit_pct != null ? `, within ${st.exploit_pct.toFixed(2)}% of the pot (to ${st.target_pct}%)${andLeft({ ...st, state: 'running' })}` : '';
         body += `<div class="mono dim rz-note">solving ${esc(menuName(st.menus[k - 1]))} (${k}/${n})${how}</div>` +
           `<div class="bsb-bar" role="progressbar" aria-label="Sizes solved" aria-valuemin="0" aria-valuemax="${n}" aria-valuenow="${st.rows.length}"><i style="width:${(100 * st.rows.length / n).toFixed(1)}%"></i></div>`;
       }

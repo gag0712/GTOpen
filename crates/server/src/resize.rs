@@ -198,6 +198,11 @@ pub(crate) struct ResizeStatus {
     menus: Vec<String>,
     /// How the running solve is doing (% of the pot), once measured.
     exploit_pct: Option<f64>,
+    /// About how long it still takes (`CheckPlan::ends`; filled in when the
+    /// status is read). None while nobody can say or more menus are to come.
+    left_secs: Option<f64>,
+    #[serde(skip)]
+    ends: Option<Instant>,
     target_pct: f64,
     player: u8,
     pot: f64,
@@ -585,6 +590,7 @@ fn begin(
         app.resize.update(id, |job| {
             job.status.running = false;
             job.status.exploit_pct = None;
+            job.status.ends = None;
             if let Err(e) = end {
                 job.status.error = e;
             }
@@ -620,6 +626,7 @@ fn run(
         let mut known = false;
         let mine = app.resize.update(id, |job| {
             job.status.exploit_pct = None;
+            job.status.ends = None;
             known = job.status.rows.iter().any(|r| r.actions == actions);
         });
         if !mine {
@@ -642,9 +649,10 @@ fn run(
                 .solver
                 .warm_start(&near.solver.warm_source(), WARM_CLOCK);
         }
-        let watch = |pct: f64| {
+        let watch = |pct: f64, ends: Option<Instant>| {
             app.resize.update(id, |job| {
                 job.status.exploit_pct = Some(pct);
+                job.status.ends = ends;
                 job.status.seconds = began.elapsed().as_secs_f64();
             })
         };
@@ -723,7 +731,7 @@ fn solve(
     pot: f64,
     target: f64,
     going: &dyn Fn() -> bool,
-    watch: &dyn Fn(f64) -> bool,
+    watch: &dyn Fn(f64, Option<Instant>) -> bool,
 ) -> bool {
     let base = both!(sub, s => s.solver.iteration);
     let mut plan = CheckPlan::postflop(base, target);
@@ -736,7 +744,7 @@ fn solve(
         if plan.due(it) || it - base >= ROUNDS {
             let pct = both!(sub, s => s.gap()) / pot * 100.0;
             plan.measured(it, pct);
-            watch(pct);
+            watch(pct, plan.ends(base.saturating_add(ROUNDS)));
             if pct <= target || it - base >= ROUNDS {
                 return true;
             }
@@ -746,7 +754,12 @@ fn solve(
 
 /// How the newest request is doing, with the menus solved so far.
 pub(crate) async fn status(State(state): State<Arc<AppState>>) -> Json<ResizeStatus> {
-    Json(lock_unpoisoned(&state.resize.job).status.clone())
+    let mut st = lock_unpoisoned(&state.resize.job).status.clone();
+    // (what is known is the end of one menu's solve)
+    if st.running && st.rows.len() + 1 >= st.menus.len() {
+        st.left_secs = crate::seconds_to(st.ends, "running");
+    }
+    Json(st)
 }
 
 /// End the work; the menus that are done stay.
@@ -761,6 +774,7 @@ pub(crate) async fn stop(State(state): State<Arc<AppState>>) -> Json<ResizeStatu
         job.status.id = id;
         job.status.running = false;
         job.status.exploit_pct = None;
+        job.status.ends = None;
     } else if job.status.id == 0 {
         // still being read out of the solve
         state.resize.newest.store(0, Ordering::SeqCst);

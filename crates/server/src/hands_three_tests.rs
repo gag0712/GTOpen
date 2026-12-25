@@ -45,7 +45,7 @@ fn solved(job: &HandJob, rounds: u32, target: f64) -> (MwSolver, u32, f64) {
         .unwrap_or_else(|e| panic!("{}", said(e)));
     let mut solver = MwSolver::new(Arc::new(sized.spot), Storage::Compressed);
     let stop = AtomicBool::new(false);
-    let Ran::Done(ran, pct) = solve_cpu(&mut solver, rounds, target, 0, &stop) else {
+    let Ran::Done(ran, pct) = solve_cpu(&mut solver, rounds, target, 0, &stop, &|_, _| {}) else {
         panic!("stopped");
     };
     solver.ensure_symmetric();

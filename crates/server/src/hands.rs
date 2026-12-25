@@ -71,6 +71,66 @@ pub(crate) struct HandsStatus {
     /// quickest-first order keeps the long ones for the end.
     #[serde(default)]
     work: f64,
+    /// How close the flop on the solver is (% of the pot), once measured, and
+    /// the seconds it still takes (`told`). None while nobody can say.
+    #[serde(default)]
+    flop_pct: Option<f64>,
+    #[serde(default)]
+    flop_left: Option<f64>,
+    #[serde(skip)]
+    flop_ends: Option<std::time::Instant>,
+}
+
+impl HandsStatus {
+    /// As others get to read it.
+    fn told(&self) -> HandsStatus {
+        let mut st = self.clone();
+        if st.running {
+            st.flop_left = seconds_to(st.flop_ends, "running");
+        }
+        st
+    }
+
+    /// Another flop is on the solver, that of this hand.
+    fn next_flop(&mut self, hand: &str) {
+        self.hand = hand.to_string();
+        (self.flop_pct, self.flop_ends) = (None, None);
+    }
+}
+
+/// Follows the accuracy checks of the flop on the solver, to say when it will
+/// be done. It only looks on: no solve goes by it.
+struct FlopClock {
+    /// With the round of the last check.
+    plan: Mutex<(CheckPlan, u32)>,
+    last: u32,
+}
+
+impl FlopClock {
+    fn new(target: f64, max_iterations: u32) -> FlopClock {
+        FlopClock {
+            plan: Mutex::new((CheckPlan::postflop(0, target), 0)),
+            last: max_iterations,
+        }
+    }
+
+    fn restart(&self) {
+        let mut plan = lock_unpoisoned(&self.plan);
+        plan.0.restart(0);
+        plan.1 = 0;
+    }
+
+    /// A check after `round` rounds: when the flop will be done.
+    fn seen(&self, round: u32, pct: f64) -> Option<std::time::Instant> {
+        if round <= lock_unpoisoned(&self.plan).1 {
+            // begun again (the card gave up and the processor took over)
+            self.restart();
+        }
+        let mut plan = lock_unpoisoned(&self.plan);
+        plan.1 = round;
+        plan.0.measured(round, pct);
+        plan.0.ends(self.last)
+    }
 }
 
 #[derive(Default)]
@@ -344,7 +404,7 @@ fn keep_mark(app: Arc<AppState>, on: Arc<AtomicBool>) -> std::thread::JoinHandle
     std::thread::spawn(move || {
         let dir = hands_dir();
         while on.load(Ordering::Relaxed) {
-            let status = lock_unpoisoned(&app.hands.status).clone();
+            let status = lock_unpoisoned(&app.hands.status).told();
             let _ = write_atomic(
                 &dir.join(MARK_FILE),
                 &mark_of(std::process::id(), now_ms(), &status),
@@ -1124,6 +1184,9 @@ struct Check<'a> {
     cap_mb: f64,
     gpu_only: bool,
     share: &'a share::ShareState,
+    /// Hears the rounds and the accuracy (% of the pot) at each accuracy check
+    /// of the flop on the solver.
+    seen: &'a (dyn Fn(u32, f64) + Sync),
     /// The other hands of an overlapped check (see pipeline.rs): their
     /// memory and the card they share. `None`: one hand at a time.
     batch: Option<(&'a pipeline::Room, &'a pipeline::Card)>,
@@ -1215,13 +1278,14 @@ fn solve_two<'a>(check: &Check<'a>, mut flop: Flop<'a>) -> Result<Flop<'a>, JobE
     let (max_iterations, target) = (check.max_iterations, check.target);
     let t0 = std::time::Instant::now();
     let (iterations, pct, engine) = if check.gpu_only {
-        match gpu_solve(solver, max_iterations, target, stop, &|_, _| {}, card) {
+        match gpu_solve(solver, max_iterations, target, stop, check.seen, card) {
             GpuRun::Done(iterations, pct) => (iterations, pct, "gpu"),
             GpuRun::Stopped(_) => return Err(JobErr::Stopped),
             GpuRun::Failed(why) => return Err(card_verdict(flop.need_mb, card_mb(), &why)),
         }
     } else {
-        report_solve_with_sync(solver, max_iterations, target, stop, true, card)
+        let seen = check.seen;
+        report_solve_inner(solver, max_iterations, target, stop, seen, true, card)
     };
     if pct < 0.0 {
         return Err(JobErr::Stopped);
@@ -1294,6 +1358,7 @@ fn run_job(
         cap_mb,
         gpu_only,
         share,
+        seen: &|_, _| {},
         batch: None,
     };
     read_job(&check, job, solve_job(&check, set_up_job(&check, job)?)?)
@@ -1449,6 +1514,7 @@ pub(crate) async fn run(
             let overlap = card.budget_mb().is_some();
             #[cfg(feature = "gpu")]
             let _keep = overlap.then(solver::gpu::KeepStaging::new);
+            let clock = FlopClock::new(req.target, req.max_iterations);
             let check = Check {
                 stop: &app.hands.stop,
                 max_iterations: req.max_iterations,
@@ -1456,6 +1522,11 @@ pub(crate) async fn run(
                 cap_mb,
                 gpu_only: req.gpu_only,
                 share: &app.share,
+                seen: &|round, pct| {
+                    let ends = clock.seen(round, pct);
+                    let mut st = lock_unpoisoned(&app.hands.status);
+                    (st.flop_pct, st.flop_ends) = (Some(pct), ends);
+                },
                 batch: overlap.then_some((&room, &card)),
             };
             let order = solve_order(req.jobs.len(), sizes.as_deref());
@@ -1465,7 +1536,8 @@ pub(crate) async fn run(
                 overlap,
                 |i| set_up_job(&check, job(i)),
                 |i, flop| {
-                    lock_unpoisoned(&app.hands.status).hand = job(i).id.clone();
+                    clock.restart();
+                    lock_unpoisoned(&app.hands.status).next_flop(&job(i).id);
                     card.alone(|| solve_job(&check, flop))
                 },
                 |i, flop| read_job(&check, job(i), flop),
@@ -1564,7 +1636,7 @@ pub(crate) async fn run(
 /// This program's check, running or the last one; while none runs here, the
 /// check another program on this folder is running.
 pub(crate) async fn status(State(state): State<Arc<AppState>>) -> Json<HandsStatus> {
-    let own = lock_unpoisoned(&state.hands.status).clone();
+    let own = lock_unpoisoned(&state.hands.status).told();
     if own.running {
         return Json(own);
     }
@@ -2392,6 +2464,38 @@ mod tests {
     }
 
     #[test]
+    fn the_flop_on_the_solver_says_how_long_it_still_takes() {
+        let clock = FlopClock::new(0.3, 1000);
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(clock.seen(20, 4.0).is_none(), "one check says nothing");
+        wait();
+        let mut st = HandsStatus {
+            running: true,
+            flop_pct: Some(2.0),
+            flop_ends: clock.seen(40, 2.0),
+            ..Default::default()
+        };
+        let told = st.told();
+        let left = told.flop_left.expect("two checks do");
+        assert!((0.0..60.0).contains(&left), "{left}");
+        // the other program on this folder reads it too
+        let mark = mark_of(100, 50_000, &told);
+        let there = read_mark(&mark, 200, 51_000).unwrap();
+        assert_eq!((there.flop_pct, there.flop_left), (Some(2.0), Some(left)));
+        // the card gave up and the processor begins at the first round
+        assert!(clock.seen(20, 6.0).is_none());
+        wait();
+        assert!(clock.seen(40, 3.0).is_some());
+        // the next flop starts with nothing said
+        clock.restart();
+        st.next_flop("h2");
+        assert!(clock.seen(60, 1.0).is_none());
+        let told = st.told();
+        assert_eq!((told.flop_pct, told.flop_left), (None, None));
+        assert_eq!(told.hand, "h2");
+    }
+
+    #[test]
     fn the_quickest_first_order_is_by_size_and_keeps_the_file_order_in_ties() {
         assert_eq!(solve_order(4, None), [0, 1, 2, 3]);
         assert_eq!(
@@ -2480,6 +2584,7 @@ mod tests {
         let mut all = Vec::new();
         for overlap in [false, true] {
             let (room, card) = (pipeline::Room::default(), pipeline::Card::new());
+            let checks = Mutex::new(Vec::new());
             let check = Check {
                 stop: &stop,
                 max_iterations: 60,
@@ -2487,6 +2592,7 @@ mod tests {
                 cap_mb: 4000.0,
                 gpu_only: false,
                 share: &share,
+                seen: &|round, pct| lock_unpoisoned(&checks).push((round, pct)),
                 batch: overlap.then_some((&room, &card)),
             };
             let mut heard = Vec::new();
@@ -2509,6 +2615,10 @@ mod tests {
                 },
             );
             all.push(heard);
+            // the flops that were solved said how they are doing on the way
+            let checks = checks.into_inner().unwrap();
+            let last = |c: &&(u32, f64)| c.1 <= 0.5 || c.0 == 60;
+            assert_eq!(checks.iter().filter(last).count(), 2, "{checks:?}");
         }
         assert_eq!(all[0].len(), 3);
         assert!(all[0][1].starts_with("1 failed"), "{}", all[0][1]);

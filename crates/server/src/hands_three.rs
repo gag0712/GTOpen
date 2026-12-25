@@ -260,6 +260,7 @@ fn solve_cpu(
     target: f64,
     first: u32,
     stop: &AtomicBool,
+    seen: &dyn Fn(u32, f64),
 ) -> Ran {
     let base = solver.iteration;
     let mut plan = solver::check_plan::CheckPlan::postflop(base, target);
@@ -275,6 +276,7 @@ fn solve_cpu(
             };
             let pct = progress.exploit_pct_pot;
             plan.measured(solver.iteration, pct);
+            seen(ran, pct);
             if pct <= target || ran >= rounds {
                 return Ran::Done(ran, pct);
             }
@@ -289,6 +291,7 @@ fn solve_card(
     rounds: u32,
     target: f64,
     stop: &AtomicBool,
+    seen: &dyn Fn(u32, f64),
 ) -> Result<Ran, String> {
     use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
     if !gpu_enabled() {
@@ -311,6 +314,7 @@ fn solve_card(
             };
             let pct = progress.exploit_pct_pot;
             plan.measured(gpu.iteration, pct);
+            seen(gpu.iteration, pct);
             if pct <= target || gpu.iteration >= rounds {
                 *solver = gpu.to_cpu()?;
                 return Ok(Ran::Done(gpu.iteration, pct));
@@ -325,6 +329,7 @@ fn solve_card(
     _rounds: u32,
     _target: f64,
     _stop: &AtomicBool,
+    _seen: &dyn Fn(u32, f64),
 ) -> Result<Ran, String> {
     Err("this GTOpen was built without the graphics card engine".into())
 }
@@ -334,7 +339,7 @@ pub(super) fn solve<'a>(check: &Check<'a>, mut flop: Flop3<'a>) -> Result<Flop3<
     let (rounds, target) = (check.max_iterations, check.target);
     let on_card = flop
         .card
-        .then(|| solve_card(&mut flop.solver, rounds, target, check.stop));
+        .then(|| solve_card(&mut flop.solver, rounds, target, check.stop, check.seen));
     let (ran, engine) = match on_card {
         Some(Ok(ran)) => (ran, "gpu"),
         Some(Err(why)) if check.gpu_only => {
@@ -346,7 +351,7 @@ pub(super) fn solve<'a>(check: &Check<'a>, mut flop: Flop3<'a>) -> Result<Flop3<
             )));
         }
         _ => {
-            let ran = solve_cpu(&mut flop.solver, rounds, target, 0, check.stop);
+            let ran = solve_cpu(&mut flop.solver, rounds, target, 0, check.stop, check.seen);
             (ran, "cpu")
         }
     };
@@ -647,7 +652,7 @@ fn walk_three(
             solver.play_sometimes(&path, chosen)?;
             let target = (solved.1 * 0.5).clamp(ASIDE_TARGET.0, ASIDE_TARGET.1);
             let rounds = (solved.0 * 2).clamp(ASIDE_ROUNDS.0, ASIDE_ROUNDS.1);
-            match solve_cpu(solver, rounds, target, ASIDE_FIRST, stop) {
+            match solve_cpu(solver, rounds, target, ASIDE_FIRST, stop, &|_, _| {}) {
                 Ran::Done(ran, _) => out.aside_rounds += ran,
                 Ran::Stopped => return Ok(None),
             }

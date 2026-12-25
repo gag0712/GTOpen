@@ -243,6 +243,23 @@ export function secondsLeft(run) {
   return (run.total - run.done) * run.seconds / run.done;
 }
 
+/** The same with what the flop on the solver says of itself (`flopLeft`): the
+ *  last flop's time is all there is, and before that it can only take longer. */
+export function checkLeft(run) {
+  const all = secondsLeft(run), own = run?.flopLeft;
+  if (own == null) return all;
+  if (run.done + 1 >= run.total) return own;
+  return all == null ? null : Math.max(all, own);
+}
+
+/** How the flop on the solver is doing, for one that takes a while: "0.82% so
+ *  far", and its own time while the check's is not known yet. */
+export function flopText(run) {
+  if (!run?.slow || run.flopPct == null) return '';
+  const own = checkLeft(run) == null ? timeLeft(run.flopLeft) : '';
+  return `${run.flopPct.toFixed(2)}% so far${own ? `, ${own} for this flop` : ''}`;
+}
+
 /** How full the progress bar of a check is, 0 to 1: the share of the flops
  *  that are done, so it agrees with "flop 216 of 1,395" beside it (Pan,
  *  2026-12-11: a bar that went by the size of the flops stood near empty with
@@ -958,7 +975,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       let st;
       try { st = await api.handsStatus(); } catch { poll(); return; }
       if (st.running && st.name === run.name) {
-        Object.assign(run, { done: st.done, total: st.total, seconds: st.seconds, hand: st.hand, ...runBits(st) });
+        Object.assign(run, { slow: slowFlop(run, st), done: st.done, total: st.total, seconds: st.seconds, hand: st.hand, ...runBits(st) });
         if (run.sizing) run.seen = 0;
         run.marks = run.sizing ? [] : notePace(run.marks, st.done, st.seconds);
         // the list fills in while the flops are solved (the worker saves every few hands)
@@ -981,7 +998,9 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   // PC did: the server tells of that one too): follow it.
   // what the server says beyond the count: sizing the flops up first, flops
   // left out so far, the share of the work done
-  const runBits = st => ({ sizing: st.phase === 'sizing', left: st.left || 0, work: st.work || 0 });
+  const runBits = st => ({ sizing: st.phase === 'sizing', left: st.left || 0, work: st.work || 0, flopPct: st.flop_pct ?? null, flopLeft: st.flop_left ?? null });
+  // a flop that takes seconds has nothing to say on the way
+  const slowFlop = (run, st) => st.flop_left >= 10 || (run.slow === true && run.hand === st.hand);
   function attach(st) {
     S.run = { name: st.name, phase: 'flop', done: st.done, total: st.total, seconds: st.seconds, hand: st.hand, seen: st.done, since: Date.now(), ...runBits(st) };
     if (S.run.sizing) S.run.seen = 0;
@@ -1836,10 +1855,11 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
           `<b>Solving flop ${many(Math.min(run.done + 1, run.total))} of ${many(run.total)}</b>`,
           now && now.board.length >= 3 ? `<span class="nw">${cards(now.cards)} on ${cards(now.board.slice(0, 3))}</span>` : '',
           // the server's clock moves when a flop ends: until the first one has, the page counts
+          flopText(run) ? `<span data-tip="How close this flop is by now: what a perfect opponent could still gain, as a share of the pot.">${esc(flopText(run))}</span>` : '',
           paceHtml(run),
-          bySize && timeLeft(secondsLeft(run))
-            ? `<span data-tip="The quickest flops are solved first, so the ones still to come take longer each. The time left goes by their size, not their number.">${esc(timeLeft(secondsLeft(run)))}</span>`
-            : esc(timeLeft(secondsLeft(run))),
+          bySize && timeLeft(checkLeft(run))
+            ? `<span data-tip="The quickest flops are solved first, so the ones still to come take longer each. The time left goes by their size, not their number.">${esc(timeLeft(checkLeft(run)))}</span>`
+            : esc(timeLeft(checkLeft(run))),
           run.left ? `<span data-tip="Too big for the graphics card with GPU only ticked, or a three-player flop too big for this computer. Their rows say which.">${many(run.left)} left out</span>` : '',
         ];
         what = bits.filter(Boolean).join(' · ');

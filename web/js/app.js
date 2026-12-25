@@ -19,6 +19,7 @@ import { allinThresholdPercent, allinThresholdRequest } from './threshold.js';
 import { createPostflopIcm, icmFingerprint, payoutsText } from './postflop_icm.js';
 import { initPixelGrids } from './pixel_grid.js';
 import { writtenOver } from './file_name.js';
+import { andLeft } from './time_left.js';
 import { initVersion } from './version.js';
 import { initQuit, GOODBYE } from './quit.js';
 import { initShare, SHARE_LEVEL } from './share.js';
@@ -1018,7 +1019,7 @@ function stripStateInfo() {
   const fits = st?.fits?.length ? ` · fitting ${st.fits.length}` : '';
   if (st?.state === 'running') {
     if (state.stopping) return { text: `stopping · iter ${iter.toLocaleString()}${pct}`, tone: 'live', target: 'solve', phase: 'stopping' };
-    return { text: `${engineToken(st)}iter ${iter.toLocaleString()}${pct}`, tone: 'live', target: 'solve', phase: 'running' };
+    return { text: `${engineToken(st)}iter ${iter.toLocaleString()}${pct}${andLeft(st)}`, tone: 'live', target: 'solve', phase: 'running' };
   }
   if (iter > 0) {
     const word = st?.state === 'stopped' ? 'stopped' : 'solved';
@@ -1056,7 +1057,7 @@ const RUN_TIPS = {
   building: 'Building the tree from the setup on this page.',
   drift: 'The setup on this page no longer matches the tree that was built. BUILD TREE or SOLVE builds it again from what is on the page now.',
   unbuilt: 'No tree yet. SOLVE builds one from the setup on this page, then solves it.',
-  running: 'The solve is running. The % is how much a perfect opponent could still gain, as a share of the pot.',
+  running: 'The solve is running. The % is how much a perfect opponent could still gain, as a share of the pot. The time left is a guess from how fast it has gone so far.',
   ended: 'How the last solve ended. The % is how much a perfect opponent could still gain, as a share of the pot.',
   built: 'The tree is built. Press SOLVE to solve it.',
 };
@@ -1074,7 +1075,7 @@ function syncRunState() {
   else if (!state.built) { text = 'not built'; tone = 'warn'; tip = RUN_TIPS.unbuilt; }
   else if (running) {
     const pct = accuracyText(st);
-    text = `${state.stopping ? 'stopping · ' : engineToken(st)}iter ${st.iteration.toLocaleString()}${pct}`;
+    text = `${state.stopping ? 'stopping · ' : engineToken(st)}iter ${st.iteration.toLocaleString()}${pct}${andLeft(st, state.stopping)}`;
     tone = 'live'; tip = RUN_TIPS.running;
   } else if ((st?.iteration || 0) > 0) {
     const pct = accuracyText(st);
