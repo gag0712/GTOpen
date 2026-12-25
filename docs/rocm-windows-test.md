@@ -58,12 +58,13 @@ The second line should print a version number.
 cd $HOME
 git clone -c core.longpaths=true --filter=blob:none --sparse --branch rocm-preflop https://github.com/gag0712/GTOpen GTOpen-amd
 cd GTOpen-amd
-git sparse-checkout set --no-cone '/*' '!/research/' '!/web/research/' '/research/ignition-reraise/examples.json' '/research/preflop-evolution/conditional-hu-20260919/subtree.json'
+git sparse-checkout set --no-cone '/*' '!/research/' '!/web/research/' '/research/ignition-reraise/examples.json' '/research/preflop-evolution/conditional-hu-20260919/subtree.json' '/research/preflop-evolution/behavior/pass3/evidence-metadata.json'
 ```
 
 Take them as they are. A plain `git clone` stops on Windows with "Filename too
 long": some research records have very long names. These lines leave the
-records out, except two the tests read, which also saves about 6 GB.
+records out, except three that GTOpen or its tests read, which also saves about
+6 GB.
 
 If you have closed PowerShell since, start again with `cd $HOME\GTOpen-amd`.
 All commands below are run in this folder.
@@ -181,8 +182,8 @@ Remove-Item Env:SOLVER_GPU, Env:SOLVER_GPU_PROFILE
 Open <http://127.0.0.1:3737> in your browser. The **Preflop Lab** opens first.
 The lines above **BUILD GAME** say whether the game fits the card and where it
 will solve. Press **SOLVE** and look at the mark under the button: it says `GPU`
-or `CPU`, and the mouse on it shows why. The first solve starts a little later
-than the next ones, because the card is checked first.
+or `CPU`, and the mouse on it shows why. The first solve starts later than the
+next ones: the kernels are compiled and the card is checked before it.
 
 Then build a two-player spot on the setup page, press solve and look at the line
 under the button: it says whether the card or the CPU is solving, and why. Do

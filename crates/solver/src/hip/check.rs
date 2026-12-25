@@ -48,8 +48,8 @@ pub enum Kernels {
     Three,
     /// the same in small numbers
     ThreeSmall,
-    /// The Preflop Lab's `preflop/gpu/kernels.cu` and what is made of it.
-    /// Those below are only for games that have the thing
+    /// The Preflop Lab's `preflop/kernels.cu` and what is made of it, for every
+    /// game. Each set below is for games with what it is named after
     Lab,
     /// `removal.cu`
     LabBlockers,

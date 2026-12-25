@@ -467,9 +467,9 @@ impl Piece {
     /// Blocks of threads after which the program waits for the card.
     ///
     /// AMD's runtime hands Windows up to 256 launches at once. With the
-    /// largest games of the Preflop Lab those take more than ten seconds, and
-    /// Windows restarts a driver whose card does not answer for two. The
-    /// runtime asks it not to, and Windows can interrupt a launch where
+    /// largest games of the Preflop Lab that is an estimated ten seconds of work
+    /// and more, and Windows restarts a driver whose card does not answer for
+    /// two. The runtime asks it not to, and Windows can interrupt a launch where
     /// hardware scheduling is on, but nobody has seen either hold here. This
     /// many blocks are an estimated 0.05 to 0.2 seconds on an RX 9070 XT, going
     /// by an RTX 3090 and a 5090. A wait costs less than a hundredth of that.
