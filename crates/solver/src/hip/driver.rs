@@ -67,8 +67,8 @@ mod plain {
     numbers!(u8, i8, u16, i16, u32, i32, u64, i64, usize, f32, f64);
 }
 
-/// The names of cudarc's `sys` the engines mention. They choose how a CUDA
-/// graph is made; here there is one way.
+/// The names of cudarc's `sys` the engines mention: how a CUDA graph is made
+/// (here there is one way), and the attribute they set.
 #[cfg(not(feature = "gpu"))]
 #[allow(non_camel_case_types)]
 pub mod sys {
@@ -77,6 +77,9 @@ pub mod sys {
     }
     pub enum CUgraphInstantiate_flags {
         CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH,
+    }
+    pub enum CUfunction_attribute {
+        CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
     }
 }
 #[cfg(feature = "gpu")]
@@ -165,7 +168,7 @@ impl CudaContext {
     }
 }
 
-/// Kept until the program ends, like the shared module of the engines.
+/// Unloaded with the last of its functions.
 #[derive(Debug)]
 pub struct CudaModule {
     module: Handle,
@@ -174,6 +177,19 @@ pub struct CudaModule {
 // SAFETY: HIP's handles may be used from any thread.
 unsafe impl Send for CudaModule {}
 unsafe impl Sync for CudaModule {}
+
+impl Drop for CudaModule {
+    fn drop(&mut self) {
+        if let Ok(runtime) = card::card().and_then(card::bind) {
+            // SAFETY: from hipModuleLoadData, and this is its only owner. What
+            // still runs may be one of its kernels, so that ends first.
+            unsafe {
+                (runtime.hipDeviceSynchronize)();
+                (runtime.hipModuleUnload)(self.module);
+            }
+        }
+    }
+}
 
 impl CudaModule {
     pub fn load_function(self: &Arc<Self>, name: &str) -> Done<CudaFunction> {
@@ -202,6 +218,30 @@ pub struct CudaFunction {
 // SAFETY: as for the module.
 unsafe impl Send for CudaFunction {}
 unsafe impl Sync for CudaFunction {}
+
+impl CudaFunction {
+    /// Whether every launch may ask for `bytes` of shared memory (the one
+    /// attribute the engines set). HIP has no such setting, and it would start
+    /// a kernel whose fixed arrays no longer fit beside what a launch asks for.
+    pub fn set_attribute(&self, _: sys::CUfunction_attribute, bytes: i32) -> Done {
+        const SHARED_SIZE_BYTES: c_int = 1; // (driver_types.h)
+        let card = card::card()?;
+        let runtime = card::bind(card)?;
+        let mut fixed = 0;
+        // SAFETY: an out-pointer to a local, and a loaded function.
+        runtime.check(&format!("hipFuncGetAttribute {}", self.name), unsafe {
+            (runtime.hipFuncGetAttribute)(&mut fixed, SHARED_SIZE_BYTES, self.function)
+        })?;
+        if fixed + bytes > card.shared_memory {
+            return Err(format!(
+                "{} has {fixed} bytes of its own, and a block can have {}",
+                self.name, card.shared_memory
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
 
 /// Device memory of `len` values.
 #[derive(Debug)]
@@ -836,7 +876,7 @@ mod tests {
         );
         assert_eq!((*to, *from, *bytes), (0x1_0000_0000, 0x2_0000_0004, 8));
         assert_eq!((*at, *zeroed), (0x1_0000_0010, 16));
-        std::mem::forget((a, b));
+        std::mem::forget((a, b, function, graph));
     }
 
     #[test]
