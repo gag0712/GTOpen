@@ -13,7 +13,7 @@ Optional environment:
 | `GTOPEN_HOST` | `127.0.0.1` | HTTP bind address: an IPv4/IPv6 literal, not a hostname. A non-loopback value exposes the unauthenticated API (solves, locks, saves, the served `docs/`/`research/` files) to the network. The Windows launcher probes and opens the selected address. Wildcards use a loopback URL in the same family: `0.0.0.0` opens `127.0.0.1`, and `::` opens `[::1]`. `::1` remains IPv6-local-only; `0.0.0.0` and `::` expose the listener to the network |
 | `SOLVER_THREADS` | physical cores | rayon worker threads (SMT hurts this workload; 12–16 is the sweet spot on a 5950X) |
 | `SOLVER_COMPRESS` | `1` (interactive), auto (reports / My Hands) | `0` = full-precision f32 arenas; `1` = 16-bit compressed; unset keeps reports, size comparisons and My Hands in full precision when the flop is solved on the GPU and RAM allows, 16-bit compressed otherwise (on the CPU f32 is slightly slower) |
-| `SOLVER_GPU` | 1 (if built with `gpu`) | `0` forces the CPU engine even when CUDA is available |
+| `SOLVER_GPU` | 1 (if built with `gpu` or `rocm`) | `0` forces the CPU engine even when there is a card |
 | `SOLVER_GPU_MEM_MB` | live free VRAM − 512 MB | manual VRAM cap for the GPU engine; spots over budget are solved in smaller numbers or a part at a time, and on the CPU when even that does not fit |
 | `SOLVER_MEM_MB` | 80% of free RAM (≤48 GB) | solver-arena + tree RAM budget; bigger builds are refused |
 | `PREFLOP_EQ_SAMPLES` | unset | Research: price with a Monte-Carlo equity table of this many deals per hand-class pair instead of the exact one |
@@ -100,6 +100,8 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
   numbers can stay further off, so they come last. Timings:
   `crates/solver/tests/small_numbers_bench.rs`.
   See [current performance and validation](../research/autoresearch/gpu-pass.md).
+  An AMD card runs the same kernels through HIP (`--features rocm`), not yet
+  tried on a card: [testing GTOpen on an AMD card](rocm-windows-test.md).
 - **Metal GPU solver** (`--features metal`, Apple silicon, experimental):
   two-player postflop on the same plan as CUDA. See [metal.md](metal.md).
 - **Terminal evaluation**: O(n) sorted showdown sweep with exact card-removal

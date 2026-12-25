@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.100.0 - 2026-12-25
+
+- AMD graphics cards can solve spots after the flop, with two or three players. This is a first try: nobody has run it on a real card yet. It needs a build of its own, and [the guide](docs/rocm-windows-test.md) says how to make it and what to send back. The Preflop Lab still solves on the processor with these cards.
+- Before its first solve an AMD card has to get a few small spots right. If it does not, the processor solves instead and the line under SOLVE says why.
+- Three players: with `SOLVER_GPU=0`, the switch that keeps solves off the graphics card, their solves stay on the processor too. Until now only two-player solves listened to it.
+- Nothing else changes for NVIDIA cards, or without a graphics card.
+
 ## 1.99.2 - 2026-12-25
 
 - Browse and the Preflop Lab say what to do when nothing is solved yet. They were an empty grid and an empty box, and Browse's note about it was below the grid, out of sight on most screens.

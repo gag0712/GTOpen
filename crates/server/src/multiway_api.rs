@@ -367,12 +367,12 @@ pub(crate) fn board_spot(req: &MwSpotRequest, board: &str) -> Result<MwSpot, Str
 }
 
 fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     let (gpu_mb, gpu_min_mb) = {
         let (full, _, min) = solver::multiway::gpu::estimate_with_small(spot, Algorithm::Dcfr);
         (full as f64 / 1e6, min as f64 / 1e6)
     };
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     let (gpu_mb, gpu_min_mb) = (0.0, 0.0);
     let (gpu_cap_mb, gpu_available) = crate::gpu_budget();
     MwTreeInfo {
@@ -648,7 +648,7 @@ fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter
 /// holds a warm start, and what comes back is its start on the card. Whatever
 /// goes wrong here, the solve just starts from nothing, as it would have
 /// without.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn first_pass(
     solver: &Mutex<MwSolver>,
     stop: &AtomicBool,
@@ -683,7 +683,7 @@ fn first_pass(
 
 /// Put what a solve on the card found in the session's place, with the undo
 /// history of the locks that was there.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn replace_solver(solver: &Mutex<MwSolver>, mut new: MwSolver) {
     let mut old = lock_unpoisoned(solver);
     new.keep_lock_history(&mut old);
@@ -701,9 +701,9 @@ fn run(
     engine: String,
 ) -> Result<&'static str, String> {
     // the card does not know locks: a locked spot is solved on the CPU
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     let locked = !lock_unpoisoned(&solver).locks.is_empty();
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     if locked && engine != "cpu" {
         if engine == "gpu" {
             return Err(
@@ -715,8 +715,8 @@ fn run(
         lock_unpoisoned(&status).gpu_note =
             "on the CPU: with three players the GPU cannot solve a spot with locks yet".into();
     }
-    #[cfg(feature = "gpu")]
-    if engine != "cpu" && !locked {
+    #[cfg(feature = "card")]
+    if engine != "cpu" && !locked && crate::gpu_enabled() {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
         let started = Instant::now();
         let headstart = first_pass(&solver, &stop, &status, &req, started);
@@ -811,9 +811,14 @@ fn run(
             }
         }
     }
-    #[cfg(not(feature = "gpu"))]
+    // (a card that was asked has answered above)
     if engine == "gpu" {
-        return Err("this copy of GTOpen cannot use a GPU: set Solve on to Auto or CPU".into());
+        let why = if cfg!(feature = "card") {
+            "the GPU is switched off (SOLVER_GPU=0)"
+        } else {
+            "this copy of GTOpen cannot use a GPU"
+        };
+        return Err(format!("{why}: set Solve on to Auto or CPU"));
     }
     let start = Instant::now();
     let base = {
@@ -1325,7 +1330,7 @@ mod size_tests {
     }
 }
 
-#[cfg(all(test, feature = "gpu"))]
+#[cfg(all(test, feature = "card"))]
 mod first_pass_tests {
     use super::*;
     use solver::{first_pass::Plan, multiway::MwTreeConfig, tree::parse_sizes, warm::WARM_CLOCK};

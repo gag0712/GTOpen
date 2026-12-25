@@ -26,13 +26,13 @@ pub use continuation_capacity::stored_capacity_plan;
 mod continuation_paging;
 use std::sync::Arc;
 
-use arena::{ArenaLayout, ZeroCheck};
-#[cfg(feature = "preflop-research")]
-pub use continuation_paging::{ContinuationWorkspace, PagedContinuationGpu};
-use cudarc::driver::{
+use crate::device::driver::{
     sys, CudaContext, CudaFunction, CudaGraph, CudaModule, CudaSlice, CudaStream, DevicePtr,
     LaunchConfig, PushKernelArg,
 };
+use arena::{ArenaLayout, ZeroCheck};
+#[cfg(feature = "preflop-research")]
+pub use continuation_paging::{ContinuationWorkspace, PagedContinuationGpu};
 use paging::{PageKind, Pager};
 pub use plan::RiverMode;
 use plan::{GpuPlan, HuLayout, LevelSpan, PlanOptions, SweepSpans};
@@ -798,7 +798,7 @@ fn prof_acc(
 }
 
 fn e(err: impl std::fmt::Debug) -> String {
-    format!("cuda: {err:?}")
+    crate::device::said(err)
 }
 
 /// Raw device pointer of a buffer. Everything in a `GpuSolver` runs on one
@@ -1676,8 +1676,7 @@ impl GpuSolver {
         };
         if let Some(pl) = page_layout {
             let sweeps = gpu.sweeps.len();
-            let mut pager = Pager::new(&gpu._ctx, &gpu.stream, pl, sweeps)?;
-            pager.dev = [
+            let dev = [
                 [
                     dptr(&gpu.d_regrets[0], &gpu.stream),
                     dptr(&gpu.d_regrets[1], &gpu.stream),
@@ -1687,7 +1686,7 @@ impl GpuSolver {
                     dptr(&gpu.d_strat[1], &gpu.stream),
                 ],
             ];
-            gpu.pager = Some(pager);
+            gpu.pager = Some(Pager::new(&gpu._ctx, &gpu.stream, pl, sweeps, dev)?);
         }
         // the free villain's arenas: the CPU solver's, or copies of the
         // villain's main arenas when it has none yet
@@ -1829,10 +1828,10 @@ impl GpuSolver {
         Ok(prof)
     }
 
-    /// One iteration issued eagerly (no CUDA graph) with timing events:
-    /// wall time on the compute stream and, with host-paged groups, the time
-    /// it waited for transfers and the copy engines' busy time and bytes per
-    /// direction (same arithmetic as `iterate`).
+    /// One iteration issued eagerly (no CUDA graph) and timed: its wall time
+    /// and, with host-paged groups, the time the compute stream waited for
+    /// transfers and the copy engines' busy time and bytes per direction
+    /// (same arithmetic as `iterate`).
     pub fn iterate_timed(&mut self) -> Result<PageTiming, String> {
         self.settle_paging()?;
         self.iteration += 1;
@@ -1847,22 +1846,25 @@ impl GpuSolver {
         if let Some(small) = &mut self.small {
             small.set_iteration(&self.stream, self.iteration)?;
         }
-        let timed = sys::CUevent_flags::CU_EVENT_DEFAULT;
+        // without paging there is one stream: the clock says it
         let start = match &self.pager {
             Some(pg) => {
-                pg.start_timer(&self.stream)?;
+                pg.start_timer()?;
                 None
             }
-            None => Some(self.stream.record_event(Some(timed)).map_err(e)?),
+            None => {
+                self.stream.synchronize().map_err(e)?;
+                Some(std::time::Instant::now())
+            }
         };
         for (p, reuse, free_pass) in self.sweep_list() {
             self.paired_sweep(p, None, reuse, free_pass)?;
         }
         match (&self.pager, start) {
-            (Some(pg), _) => pg.stop_timer(&self.stream),
+            (Some(pg), _) => pg.stop_timer(),
             (None, Some(start)) => {
-                let end = self.stream.record_event(Some(timed)).map_err(e)?;
-                let ms = start.elapsed_ms(&end).map_err(e)? as f64;
+                self.stream.synchronize().map_err(e)?;
+                let ms = start.elapsed().as_secs_f64() * 1e3;
                 Ok(PageTiming {
                     iter_ms: ms,
                     compute_ms: ms,
@@ -2084,23 +2086,23 @@ impl GpuSolver {
         let down = self.eval_down_args(false);
         let pager = self.pager.as_ref();
         if let Some(pg) = pager {
-            pg.begin(&self.stream, PageKind::Eval)?;
+            pg.begin(PageKind::Eval)?;
         }
         for s in 1..self.sweeps.len() {
             if let Some(pg) = pager {
-                pg.before(&self.stream, s)?;
+                pg.before(s)?;
             }
             if regroup {
                 self.down_sweep(s, &down, &mut None)?;
             }
             self.up_sweep(s, &up, &mut None)?;
             if let Some(pg) = pager {
-                pg.after(&self.stream, s, PageKind::Eval)?;
+                pg.after(s, PageKind::Eval)?;
             }
         }
         self.up_sweep(0, &up, &mut None)?;
         if let Some(pg) = pager {
-            pg.end(&self.stream)?;
+            pg.end()?;
         }
         Ok(())
     }
@@ -2642,7 +2644,7 @@ impl GpuSolver {
             }
         };
         if let Some(pg) = &self.pager {
-            pg.begin(&self.stream, PageKind::Iterate(p))?;
+            pg.begin(PageKind::Iterate(p))?;
         }
         self.copy_root(reach, down_nh, &mut prof)?;
         self.down_sweep(0, &root, &mut prof)?;
@@ -2684,17 +2686,17 @@ impl GpuSolver {
         let pager = self.pager.as_ref();
         for s in 1..self.sweeps.len() {
             if let Some(pg) = pager {
-                pg.before(&self.stream, s)?;
+                pg.before(s)?;
             }
             self.down_sweep(s, &group, &mut prof)?;
             self.up_sweep(s, &up, &mut prof)?;
             if let Some(pg) = pager {
-                pg.after(&self.stream, s, PageKind::Iterate(p))?;
+                pg.after(s, PageKind::Iterate(p))?;
             }
         }
         self.up_sweep(0, &up, &mut prof)?;
         if let Some(pg) = pager {
-            pg.end(&self.stream)?;
+            pg.end()?;
         }
         // once per iteration, after its last sweep
         let last_sweep = p == 1 && !(matches!(rnr, Some(r) if r.villain == 1) && !free_pass);
@@ -3442,6 +3444,9 @@ impl GpuSolver {
 /// be free to try again, as it was when every solve made its own context.
 fn shared_context_and_module() -> Result<(Arc<CudaContext>, Arc<CudaModule>), String> {
     type Shared = (Arc<CudaContext>, Arc<CudaModule>);
+    // an AMD card shows first that it computes what the CPU does
+    #[cfg(feature = "rocm")]
+    crate::hip::check::passed(crate::hip::check::Kernels::Normal)?;
     static SHARED: std::sync::Mutex<Option<Shared>> = std::sync::Mutex::new(None);
     let mut slot = SHARED.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(shared) = slot.as_ref() {
@@ -3457,16 +3462,16 @@ fn shared_context_and_module() -> Result<(Arc<CudaContext>, Arc<CudaModule>), St
     // compute_86 refuses to load on an A100 (8.0) and makes newer cards
     // JIT from stale PTX. (&'static is what cudarc's CompileOptions
     // wants; one tiny leak per process is fine.)
-    static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
+    static PTX: std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>> =
         std::sync::OnceLock::new();
     let ptx = PTX
         .get_or_init(|| {
             let (cc_maj, cc_min) = ctx.compute_capability().map_err(e)?;
             let arch: &'static str =
                 Box::leak(format!("compute_{cc_maj}{cc_min}").into_boxed_str());
-            cudarc::nvrtc::compile_ptx_with_opts(
+            crate::device::nvrtc::compile_ptx_with_opts(
                 include_str!("kernels.cu"),
-                cudarc::nvrtc::CompileOptions {
+                crate::device::nvrtc::CompileOptions {
                     arch: Some(arch),
                     ..Default::default()
                 },
@@ -3534,8 +3539,8 @@ unsafe impl Send for PinnedBuf {}
 unsafe impl Sync for PinnedBuf {}
 
 impl PinnedBuf {
-    pub(crate) fn new(ctx: &Arc<CudaContext>, len: usize) -> Result<PinnedBuf, String> {
-        Self::alloc(ctx, len, false)
+    pub(crate) fn new(ctx: &impl crate::device::Context, len: usize) -> Result<PinnedBuf, String> {
+        Self::alloc(&ctx.shared(), len, false)
     }
 
     /// Acquire a pooled staging buffer of at least `min_len` floats, reusing
@@ -3563,7 +3568,8 @@ impl PinnedBuf {
     fn alloc(ctx: &Arc<CudaContext>, len: usize, pooled: bool) -> Result<PinnedBuf, String> {
         ctx.bind_to_thread().map_err(e)?;
         let alloc_len = len.max(1);
-        let ptr = unsafe { cudarc::driver::result::malloc_host(alloc_len * 4, 0) }.map_err(e)?;
+        let ptr =
+            unsafe { crate::device::driver::result::malloc_host(alloc_len * 4, 0) }.map_err(e)?;
         Ok(PinnedBuf {
             ctx: ctx.clone(),
             ptr: ptr as *mut f32,
@@ -3582,15 +3588,18 @@ impl PinnedBuf {
     /// taken from the allocation this buffer owns (no slice of it is
     /// formed). Bounds-checked. The caller keeps host reads of the range
     /// until the copy is known complete.
+    #[cfg(feature = "gpu")] // host paging, like the next one
     pub(crate) fn write_ptr(&self, start: usize, len: usize) -> *mut f32 {
         self.range_ptr(start, len)
     }
     /// Pointer to `len` floats at `start` for the copy engine to read
     /// (bounds-checked, no slice formed): other ranges of the buffer may be
     /// written by a copy at the same time.
+    #[cfg(feature = "gpu")]
     pub(crate) fn read_ptr(&self, start: usize, len: usize) -> *const f32 {
         self.range_ptr(start, len)
     }
+    #[cfg(feature = "gpu")]
     fn range_ptr(&self, start: usize, len: usize) -> *mut f32 {
         assert!(
             start.checked_add(len).is_some_and(|end| end <= self.len),
@@ -3627,7 +3636,7 @@ impl Drop for PinnedBuf {
         }
         let _ = self.ctx.bind_to_thread();
         unsafe {
-            cudarc::driver::result::free_host(self.ptr as _).ok();
+            crate::device::driver::result::free_host(self.ptr as _).ok();
         }
     }
 }
@@ -3655,6 +3664,10 @@ pub fn estimate_vram(spot: &crate::game::Spot) -> u64 {
 /// (no device / driver). Caches the primary-context handle so repeated queries
 /// don't re-init the device; `mem_get_info` always reads live free memory.
 pub fn vram_info_mb() -> Option<(u64, u64)> {
+    #[cfg(feature = "rocm")]
+    if crate::hip::check::hopeless() {
+        return None;
+    }
     static MEM_CTX: std::sync::OnceLock<Option<Arc<CudaContext>>> = std::sync::OnceLock::new();
     // Without a CUDA runtime on the machine cudarc panics while loading it;
     // that is "no device" here, not a crash of the caller.
@@ -3671,11 +3684,17 @@ pub fn vram_info_mb() -> Option<(u64, u64)> {
 
 /// Copy engines of GPU 0 (`CU_DEVICE_ATTRIBUTE_ASYNC_ENGINE_COUNT`): 2 or
 /// more lets host paging upload and download at the same time; None if it
-/// can't be queried.
+/// can't be queried, and on an AMD card, which has no host paging.
 pub fn copy_engines() -> Option<i32> {
-    let ctx = CudaContext::new(0).ok()?;
-    ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_ASYNC_ENGINE_COUNT)
-        .ok()
+    #[cfg(feature = "gpu")]
+    if !crate::device::is_amd() {
+        use cudarc::driver::{sys::CUdevice_attribute, CudaContext};
+        return CudaContext::new(0)
+            .ok()?
+            .attribute(CUdevice_attribute::CU_DEVICE_ATTRIBUTE_ASYNC_ENGINE_COUNT)
+            .ok();
+    }
+    None
 }
 
 /// Per-node offsets (-1 = unlocked) for every lock and for the free
@@ -5093,7 +5112,7 @@ mod tests {
             let pot = s.spot.tree.config.starting_pot;
             let mut g = GpuSolver::with_options(&s, &o).expect("test requires CUDA");
             let label = format!("{case} {small:?}");
-            let mut rounds = |g: &mut GpuSolver, s: &mut Solver, n: usize| {
+            let rounds = |g: &mut GpuSolver, s: &mut Solver, n: usize| {
                 for _ in 0..n {
                     g.iterate().unwrap();
                 }
@@ -5864,8 +5883,8 @@ mod tests {
         let mut pg = GpuSolver::with_options(&sp, &all_o).unwrap();
         let abandon = |g: &GpuSolver, p: usize| {
             let pager = g.pager.as_ref().unwrap();
-            pager.begin(&g.stream, PageKind::Iterate(p)).unwrap();
-            pager.before(&g.stream, 1).unwrap();
+            pager.begin(PageKind::Iterate(p)).unwrap();
+            pager.before(1).unwrap();
             assert!(pager.sweep_open());
         };
         abandon(&pg, 0);

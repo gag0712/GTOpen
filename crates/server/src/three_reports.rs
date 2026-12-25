@@ -79,7 +79,7 @@ pub(crate) fn play<'a>(job: &BoardJob<'a>, ready: Ready<'a>) -> Result<Played<'a
 
 /// On the card when there is one that takes it, else on the processor.
 fn solve(job: &BoardJob, solver: MwSolver) -> Result<(MwSolver, f64, &'static str), BoardErr> {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     if gpu_enabled() {
         match on_card(job, &solver) {
             Ok(Some((solver, pct))) => return Ok((solver, pct, "gpu")),
@@ -123,7 +123,7 @@ fn checked(
 }
 
 /// `None`: stopped by the user.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn on_card(job: &BoardJob, solver: &MwSolver) -> Result<Option<(MwSolver, f64)>, String> {
     use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
     // what does not fit otherwise is solved in smaller numbers, as in Browse

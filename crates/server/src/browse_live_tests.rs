@@ -89,7 +89,7 @@ async fn looking_at_a_running_solve_changes_nothing_in_it() {
     assert!(nodes == untouched, "the same solve to the last digit");
     // the looks were answered while it ran, not when it was over
     assert!(seen.len() > 3, "{} looks", seen.len());
-    if cfg!(feature = "gpu") {
+    if cfg!(feature = "card") {
         return; // a card copies its strategies off now and then
     }
     for st in &seen {

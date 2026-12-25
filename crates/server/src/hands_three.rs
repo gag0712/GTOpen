@@ -78,13 +78,13 @@ fn cpu_limit() -> f64 {
 /// What a spot needs on the graphics card, MB: whole, and at the least (in
 /// 16-bit numbers, a part at a time). Zeros in a build without the card engine.
 fn card_needs(spot: &MwSpot) -> (f64, f64) {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     {
         let algo = solver::cfr::Algorithm::Dcfr;
         let (full, _, least) = solver::multiway::gpu::estimate_with_small(spot, algo);
         (full as f64 / 1e6, least as f64 / 1e6)
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     {
         let _ = spot;
         (0.0, 0.0)
@@ -261,7 +261,7 @@ fn solve_cpu(
 }
 
 /// The solve on the graphics card. `Err`: why the card did not do it.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn solve_card(
     solver: &mut MwSolver,
     rounds: u32,
@@ -295,7 +295,7 @@ fn solve_card(
     }
 }
 
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(feature = "card"))]
 fn solve_card(
     _solver: &mut MwSolver,
     _rounds: u32,

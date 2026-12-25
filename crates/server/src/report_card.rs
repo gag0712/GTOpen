@@ -30,7 +30,7 @@ pub(crate) struct Short {
 /// How many ways of swapping suits leave a board as it is: 1 for a rainbow
 /// flop, 2 for a two-tone or a rainbow paired one, 6 for a monotone one. The
 /// solver does the same work once for cards that differ by such a swap.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 fn suit_swaps(board: &str) -> usize {
     let cards = solver::cards::parse_cards(board).unwrap_or_default();
     let set = |swap: [u8; 4]| {
@@ -50,7 +50,7 @@ fn suit_swaps(board: &str) -> usize {
 
 /// One board of each kind (its length and `suit_swaps`) and how many boards
 /// of the report are of that kind.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 fn kinds(boards: &[(String, u32)]) -> Vec<(String, usize)> {
     let mut out: Vec<((usize, usize), String, usize)> = Vec::new();
     for (board, _) in boards {
@@ -64,7 +64,7 @@ fn kinds(boards: &[(String, u32)]) -> Vec<(String, usize)> {
 }
 
 /// `needs`: per kind, the memory one flop takes (MB) and how many there are.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 fn short_of(needs: &[(f64, usize)], card_mb: f64, free: bool) -> Option<Short> {
     let over: usize = needs.iter().filter(|n| n.0 > card_mb).map(|n| n.1).sum();
     let gb = |mb: f64| (mb / 100.0).round() / 10.0;
@@ -78,7 +78,7 @@ fn short_of(needs: &[(f64, usize)], card_mb: f64, free: bool) -> Option<Short> {
 }
 
 /// True when no solve of this program is on the card.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 fn card_is_ours_to_measure(state: &AppState) -> bool {
     let preflop = lock_unpoisoned(&state.preflop)
         .as_ref()
@@ -91,7 +91,7 @@ fn card_is_ours_to_measure(state: &AppState) -> bool {
 
 /// Memory (MB) the card needs per kind of flop, or `None` when a tree cannot
 /// be built: the report itself then says why.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn needs_of(req: &ReportRequest, boards: &[(String, u32)]) -> Option<Vec<(f64, usize)>> {
     /// The last spot measured: the form asks again at every change.
     static LAST: Mutex<Option<(String, Vec<(f64, usize)>)>> = Mutex::new(None);
@@ -126,7 +126,7 @@ fn needs_of(req: &ReportRequest, boards: &[(String, u32)]) -> Option<Vec<(f64, u
     Some(needs)
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn short(state: &AppState, req: &ReportRequest, boards: &[(String, u32)]) -> Option<Short> {
     card_mb()?;
     let needs = needs_of(req, boards)?;
@@ -136,7 +136,7 @@ fn short(state: &AppState, req: &ReportRequest, boards: &[(String, u32)]) -> Opt
     short_of(&needs, if free { free_mb } else { total_mb } as f64, free)
 }
 
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(feature = "card"))]
 fn short(_: &AppState, _: &ReportRequest, _: &[(String, u32)]) -> Option<Short> {
     None
 }
@@ -194,7 +194,7 @@ mod tests {
     }
 
     /// Needs no card: the plan is built on the processor.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     #[test]
     fn the_flop_measured_for_a_kind_stands_for_its_kind() {
         let req = |boards: &[&str]| -> ReportRequest {

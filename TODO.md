@@ -424,12 +424,16 @@ method from the machine), and nothing ships that makes a solve slower.
 
 ### Hardware
 
-- **Graphics cards that are not NVIDIA.** Two-player postflop runs on Apple
+- **AMD cards.** Two and three players after the flop are written (feature
+  `rocm`, `crates/solver/src/hip/`) but not yet run on a card: do
+  `docs/rocm-windows-test.md` first. Then the Preflop Lab (what it needs is in
+  `docs/agents/solving.md`), kernels compiled ahead so that nobody needs AMD's
+  HIP SDK, and the launcher (it builds the AMD part for nobody yet).
+- **Apple and Intel graphics.** Two-player postflop runs on Apple
   silicon in builds with the `metal` feature (`docs/metal.md`). Time it on a
   quiet Mac before `start.sh` builds it for everyone. Three players and the
-  Preflop Lab solve on the CPU there, and AMD / Intel cards have no GPU
-  solving at all. See how much of one kernel source can serve CUDA and
-  OpenCL, and keep the CPU-against-GPU equivalence tests as the gate.
+  Preflop Lab solve on the CPU there, and Intel cards have no GPU solving at
+  all. Keep the CPU-against-GPU equivalence tests as the gate.
 - **CPU and GPU on one solve.** A flop tree that does not fit the card is
   solved on the card a part at a time, or on the CPU. The turn subtrees
   of a flop tree do not depend on each other within a pass, so the card
