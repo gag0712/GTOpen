@@ -17,7 +17,7 @@
 //!   after round 1), which is right for the noise of a cold start and would
 //!   throw the carried regrets away here.
 //! * The carried regrets fade as those of a solve `WARM_AHEAD` rounds older
-//!   do: at round 20 a solve still forgets fast.
+//!   do: at round 20 a solve still forgets fast (not one from the river).
 //! * The two trees are walked together by action, not by node number, so they
 //!   may have different shapes (a bigger bet makes a later raise all-in and
 //!   the lines behind it disappear). Where the trees part, the new solve
@@ -53,8 +53,20 @@ pub const WARM_CLOCK: u32 = 20;
 /// change of the locks on a turn (24 changes). An edit of a turn takes 56 and
 /// 55 (30 edits; 76 from nothing), and 0.1% a little longer; the very same
 /// turn again gets to 0.15% in 18 rounds instead of 58. Anything from 20 to 40
-/// does as well, and on the river it makes no difference.
-pub(crate) const WARM_AHEAD: u32 = 25;
+/// does as well.
+const WARM_AHEAD: u32 = 25;
+
+/// `WARM_AHEAD` for a solve that starts with `board_cards` on the board. On the
+/// river the discounts forget less to begin with, and old regrets that stay
+/// even longer stand in the way: four bet sizes of a polar river, one from the
+/// other, take 260 rounds to 0.05% without it, 520 with it and 500 from nothing.
+pub(crate) fn warm_ahead(board_cards: usize) -> u32 {
+    if board_cards == 5 {
+        0
+    } else {
+        WARM_AHEAD
+    }
+}
 
 /// The least two ranges must have in common (`shared_weight`) for a solve of
 /// one to be a start for the other.
@@ -409,7 +421,7 @@ impl Solver {
                     forgot: None,
                 };
                 self.restart(WARM_CLOCK, kept);
-                self.regrets_ahead = WARM_AHEAD;
+                self.regrets_ahead = warm_ahead(self.spot.board.len());
             }
         }
         self.locks_moved = false;
@@ -519,7 +531,7 @@ impl Solver {
     fn begin_at(&mut self, clock: u32) {
         self.carried = false;
         self.iteration = clock;
-        self.regrets_ahead = WARM_AHEAD;
+        self.regrets_ahead = warm_ahead(self.spot.board.len());
     }
 
     /// Copy the regrets `from` holds into this new solver, which stays
