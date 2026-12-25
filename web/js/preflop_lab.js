@@ -1864,7 +1864,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       : { state: m?.mode === 'frozen' ? 'frozen' : 'solver' };
     const types = ARCHETYPES.map(a => a.name).filter(name => !deletedModels.has(`arch:${name}`));
     const guide = studyGuide(target, seat, types,
-      { modelStep: stepEls.model?.textContent.trim(), solveLabel: els.solve.textContent.trim(), locks: !!S.view.locks });
+      { modelStep: stepEls.model?.textContent.trim(), solveLabel: els.solve.textContent.trim(), locks: !!S.view.locks,
+        hero: S.positions[S.model?.hero ?? -1] });
     const sig = JSON.stringify([guide, si, m?.mode]);
     if (sig === studySig) return; // poll() comes through here every second during a solve
     studySig = sig;

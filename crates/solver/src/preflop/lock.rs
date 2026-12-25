@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     equity::{class_label, NUM_CLASSES},
-    Arena, PfHistoryStep, PreflopSolver, KIND_ACTION, PAR_DEPTH,
+    Arena, PNode, PfHistoryStep, PreflopSolver, KIND_ACTION, PAR_DEPTH,
 };
 use crate::{
     fit::{fit_least_loss, QUICK_TAU_POT},
@@ -38,6 +38,9 @@ const ON_TARGET: f32 = 0.005;
 /// limits of web/js/preflop_reach.js).
 const RARE_STEP: f32 = 1e-3;
 const UNSOLVED_LINE: f32 = 1e-6;
+/// A hand with less than this share of the weight of a decision's heaviest
+/// hand (almost) never got there: its average is one of the first rounds.
+const NEWCOMER: f32 = 1e-3;
 
 /// How a lock was made, in `LockMode`'s words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -99,6 +102,9 @@ pub(crate) struct LockBook {
     /// The locks the averages were learned with. None: a save says they were
     /// others than it holds.
     pub learned: Option<Locks>,
+    /// The round the locks last changed at, and `learned` as it was then: it
+    /// stays true until a round is run with the new ones.
+    unanswered: Option<(u32, Option<Locks>)>,
     before: Option<BeforeLocks>,
 }
 
@@ -107,6 +113,7 @@ impl Default for LockBook {
         LockBook {
             notes: HashMap::new(),
             learned: Some(Locks::new()),
+            unanswered: None,
             before: None,
         }
     }
@@ -249,7 +256,62 @@ impl PreflopSolver {
     /// player model, else its average. None where it was never solved.
     fn solved_play(&self, node: usize) -> Option<Vec<f32>> {
         self.profile_sigma(node)
-            .or_else(|| self.has_sums(node).then(|| self.summed_average(node)))
+            .or_else(|| self.has_sums(node).then(|| self.settled_average(node)))
+    }
+
+    /// The hands of a decision that (almost) never got there while it was
+    /// solved. What they have for an average is the play of the first rounds,
+    /// which was still random. A lock further up can bring them there.
+    fn newcomers(&self, node: usize) -> impl Iterator<Item = usize> + use<'_> {
+        let nd = &self.nodes[node];
+        let len = nd.actions.len() * NUM_CLASSES;
+        // SAFETY: read-only; callers hold the solver
+        let sums = unsafe { &self.strat_sum.slice()[nd.data_off..][..len] };
+        let weight = move |h: usize| sums[h..].iter().step_by(NUM_CLASSES).sum::<f32>();
+        let most = (0..NUM_CLASSES).map(weight).fold(0.0, f32::max);
+        (0..NUM_CLASSES).filter(move |&h| weight(h) < NEWCOMER * most)
+    }
+
+    /// The average at a decision, with the newcomers' hands playing as the
+    /// solve would play them now.
+    fn settled_average(&self, node: usize) -> Vec<f32> {
+        let mut play = self.summed_average(node);
+        let mut now = vec![0.0; play.len()];
+        self.current_strategy(node, &mut now);
+        for h in self.newcomers(node) {
+            for i in (h..play.len()).step_by(NUM_CLASSES) {
+                play[i] = now[i];
+            }
+        }
+        play
+    }
+
+    /// The seats in `who` are held at their averages from here on. Gives the
+    /// newcomers' hands of each decision the play of `settled_average`, at so
+    /// little weight that going on with the solve soon forgets it.
+    pub(super) fn settle_averages(&mut self, who: &[bool]) {
+        let mine = |nd: &PNode| nd.kind == KIND_ACTION && who[nd.actor as usize];
+        (0..self.nodes.len()).into_par_iter().for_each(|node| {
+            let nd = &self.nodes[node];
+            if !mine(nd) || !self.has_sums(node) {
+                return;
+            }
+            let new: Vec<usize> = self.newcomers(node).collect();
+            if new.is_empty() {
+                return;
+            }
+            let play = self.settled_average(node);
+            // SAFETY: &mut self, no traversal is running, and every decision
+            // has a block of its own
+            let sums = unsafe { &mut self.strat_sum.slice_mut()[nd.data_off..][..play.len()] };
+            let most = sums.iter().fold(0.0, |m: f32, &v| m.max(v));
+            let little = (1e-6 * most).max(1e-9);
+            for h in new {
+                for i in (h..play.len()).step_by(NUM_CLASSES) {
+                    sums[i] = play[i] * little;
+                }
+            }
+        });
     }
 
     /// Whether anything was ever learned at a decision.
@@ -275,9 +337,11 @@ impl PreflopSolver {
     }
 
     pub(super) fn take_point_lock(&mut self, node: usize) -> bool {
-        if self.seat_frozen[self.nodes[node].actor as usize] {
+        let held = self.seat_frozen[self.nodes[node].actor as usize];
+        if held && self.profile_sigma(node).is_none() {
             // a frozen seat learns nothing here: where it was never solved it
-            // goes on as it was locked, not at random
+            // goes on as it was locked, not at random (one with a player model
+            // goes on as that plays)
             self.pin_forced_node(node);
         }
         self.lock_book.notes.remove(&(node as u32));
@@ -337,7 +401,21 @@ impl PreflopSolver {
     /// Whether the averages on hand were learned with other locks than there
     /// are now: the rest of the table has not adjusted to them yet.
     pub fn locks_moved(&self) -> bool {
-        self.iteration > 0 && self.lock_book.learned.as_ref() != Some(&self.point_locks)
+        self.iteration > 0 && self.learned_locks() != Some(&self.point_locks)
+    }
+
+    /// The locks the averages were learned with. None: a save does not say.
+    pub(super) fn learned_locks(&self) -> Option<&Locks> {
+        match &self.lock_book.unanswered {
+            Some((at, before)) if self.iteration <= *at => before.as_ref(),
+            _ => self.lock_book.learned.as_ref(),
+        }
+    }
+
+    /// Say which locks the averages were learned with.
+    pub(super) fn set_learned_locks(&mut self, learned: Option<Locks>) {
+        self.lock_book.learned = learned;
+        self.lock_book.unanswered = None;
     }
 
     /// Call before solving on: gets the solve ready for the locks there are.
@@ -347,6 +425,7 @@ impl PreflopSolver {
             self.lock_book.before = None; // nothing left to compare with
         }
         let moved = self.locks_moved();
+        let before = moved.then(|| self.learned_locks().cloned());
         if moved && self.hero.is_some() {
             self.restart_hero_average();
         } else if moved && self.iteration > WARM_CLOCK {
@@ -357,7 +436,8 @@ impl PreflopSolver {
         if moved {
             self.leaf_mark_moved();
         }
-        self.lock_book.learned = Some(self.point_locks.clone());
+        self.set_learned_locks(Some(self.point_locks.clone()));
+        self.lock_book.unanswered = before.map(|b| (self.iteration, b));
         moved
     }
 
