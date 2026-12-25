@@ -49,8 +49,8 @@ MAC_MINIMUM = '11.0'
 
 # NVIDIA's compilers for what a card runs, from PyPI, and the card families
 # each compiles for: cards of a family use the newest file that is not newer
-# than themselves. The older compiler says exactly the same as the newest one
-# for the cards both know, in a form that drivers from 2024 take; the cards
+# than themselves. The older compiler says the same as the newest one for the
+# cards both know, in a form that drivers from 2024 take; the cards
 # from 120 on (RTX 50 series) need the newer one. See docs/packages.md.
 NVRTC = [
     ('12.4.127', 'a961b2f1d5f17b14867c619ceb99ef6fcec12e46612711bcec78eb05068a60ec', (61, 75)),

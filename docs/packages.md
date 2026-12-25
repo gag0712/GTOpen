@@ -58,7 +58,7 @@ What a card runs (the `.cu` files) has to be compiled. A checkout does that on t
 | `compute_120-*.ptx` | 12.8 | RTX 50 series and newer | any that knows the card |
 
 - A card takes the newest file that is not newer than itself (`crates/solver/src/gpu/programs.rs`). Newer cards need no new file.
-- The compiler's version decides which drivers can read the text. For these kernels 12.4 writes the same text as 12.6 and 12.9, apart from its header (compared in December 2026), and the same for every card from the GTX 16 to the RTX 40 series.
+- The compiler's version decides which drivers can read the text. For these kernels 12.4 writes the same text as 12.6 and 12.9 apart from its header, and the same for every card from the GTX 16 to the RTX 40 series (all ten kernels compared in December 2026). The one difference is in four lines of the three-player kernel, where the older compiler adds a number with `red` and the newer ones with `atom`, which also hands back the old value that nothing reads.
 - The name of a file holds a number made of the kernel's text, so a file that does not belong to the program is never used.
 - **A new `.cu` file, or a new way to put one together,** has to be in `texts()` (`gpu/programs.rs`) or, for the Preflop Lab, in `kernel_texts()` (`preflop/gpu.rs`). A forgotten one still works in a checkout; in a package the solves that need it go to the processor. A unit test finds a forgotten file, and `SOLVER_NVRTC=0` runs the tests on a card with nothing but the files:
 
