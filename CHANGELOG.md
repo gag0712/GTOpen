@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.99.1 - 2026-12-25
+
+- An error message is shown in full. Long ones were cut short, often just before the part that says what to do. Every message now also stays up for as long as it takes to read.
+- Browse: after REBUILD & SOLVE the page shows the new spot at once. It kept showing a decision of the old one until the solve was done.
+- Browse, node locking: "Least EV loss" now tells you when you ask for an action the solve hardly ever takes. Which hands do it is a guess then, so look at them in the grid.
+
 ## 1.99.0 - 2026-12-25
 
 - Preflop Lab: player models now fold more to a big raise than to a small one. One number used to stand for every size, so a solve against a model found that the smallest re-raise folds out just as many hands, and played little else. The numbers of a model are now for a usual size. A player with 45% in "fold to 3-bet+" who opened to 2.5 in the hijack folds 43% to a 3-bet to 8, 15% to one to 5 and 64% to one to 12.
