@@ -5,6 +5,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 ## 1.100.1 - 2026-12-25
 
 - Practice says "rough solve" too, beside the game or the solve you are about to practice against, when it was stopped too early to learn from.
+- The SPOT line and a report's heading say "tournament payouts" when a spot was solved with them (and "and bounties"). Until now such a solve looked like one of a cash game.
 
 ## 1.100.0 - 2026-12-25
 

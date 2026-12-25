@@ -16,7 +16,7 @@ import { initBrowseBestSize } from './best_size.js';
 import { initResize } from './resize.js';
 import { initTrust } from './trust.js';
 import { allinThresholdPercent, allinThresholdRequest } from './threshold.js';
-import { createPostflopIcm, icmFingerprint } from './postflop_icm.js';
+import { createPostflopIcm, icmFingerprint, payoutsText } from './postflop_icm.js';
 import { initPixelGrids } from './pixel_grid.js';
 import { initVersion } from './version.js';
 import { initQuit, GOODBYE } from './quit.js';
@@ -966,6 +966,7 @@ function renderStrip() {
   if (+spot.rake_pct > 0) {
     money.push(`rake ${+spot.rake_pct}%${+spot.rake_cap > 0 ? ` cap ${+spot.rake_cap}` : ''}`);
   }
+  if (spot.icm) money.push(payoutsText(spot.icm));
   $('ss-money').textContent = money.join(' · ');
   $('ss-sizes').textContent = sizeSummary(spot);
 

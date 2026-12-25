@@ -29,6 +29,7 @@ import { initBestSizeView } from './best_size.js';
 import { isThreeWay } from './api.js';
 import { menusDiffer, seatMenus } from './seat_sizes.js';
 import { cardHtml, cardsHtml } from './cards.js';
+import { payoutsText } from './postflop_icm.js';
 import { initStreetReports } from './street_report_view.js';
 
 const EQA_ORDER = Object.keys(EQA_LABELS);
@@ -1122,7 +1123,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       ? (cpuBoards ? ` · ⚠ ${cpuBoards} of ${rep.flops.length} boards solved on CPU` : ' · ⚡ GPU')
       : '';
     els.subtitle.textContent =
-      `pot ${rep.spot.starting_pot} · stack ${stacks} · rake ${rep.spot.rake_pct}%` +
+      `pot ${rep.spot.starting_pot} · stack ${stacks} · ${payoutsText(rep.spot.icm) || `rake ${rep.spot.rake_pct}%`}` +
       ` · sizes ${sz} · target ${rep.target_pct}% pot${rep.complete ? '' : ' · PARTIAL RUN'}${engine}`;
 
     renderRibbon();
