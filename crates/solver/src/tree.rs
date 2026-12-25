@@ -18,6 +18,9 @@ pub enum BetSize {
     PrevMult(f64),
     /// All-in.
     AllIn,
+    /// All-in, but only where it is no more than this percentage of the pot,
+    /// counted like `PotPct`: 300 leaves out a shove for four times the pot.
+    AllInUpTo(f64),
 }
 
 /// Parse a size list like "33 75" / "50, a" / "2.5x, 100".
@@ -30,6 +33,18 @@ pub fn parse_sizes(s: &str) -> Result<Vec<BetSize>, String> {
         }
         if tok == "a" || tok == "allin" || tok == "all-in" {
             out.push(BetSize::AllIn);
+        } else if let Some(most) = tok.strip_prefix('a') {
+            // "a300": all-in up to 300% of the pot
+            let p: f64 = most
+                .parse()
+                .map_err(|_| format!("invalid size token {tok:?}"))?;
+            if !p.is_finite() || p <= 0.0 {
+                return Err(format!(
+                    "an all-in limit must be a positive number, as in a300 \
+                     (all-in up to 300% of the pot): {tok:?}"
+                ));
+            }
+            out.push(BetSize::AllInUpTo(p));
         } else if let Some(mult) = tok.strip_suffix('x') {
             let m: f64 = mult
                 .parse()
@@ -355,7 +370,7 @@ impl<'a> TreeBuilder<'a> {
                 ] {
                     for size in list.iter() {
                         let v = match size {
-                            BetSize::PotPct(p) => *p,
+                            BetSize::PotPct(p) | BetSize::AllInUpTo(p) => *p,
                             BetSize::PrevMult(m) => *m,
                             BetSize::AllIn => continue,
                         };
@@ -492,6 +507,13 @@ impl<'a> TreeBuilder<'a> {
                         BetSize::PotPct(p) => st.street_bet[opp] + p / 100.0 * pot_after_call,
                         BetSize::PrevMult(m) => st.street_bet[opp] * m,
                         BetSize::AllIn => max_to,
+                        BetSize::AllInUpTo(p) => {
+                            let raise = max_to - st.street_bet[opp];
+                            if raise > p / 100.0 * pot_after_call + 1e-9 {
+                                continue;
+                            }
+                            max_to
+                        }
                     };
                     candidates.push(to);
                 }
@@ -537,6 +559,8 @@ impl<'a> TreeBuilder<'a> {
                         // arenas were sized against the dropped-size tree.
                         BetSize::PrevMult(_) => continue,
                         BetSize::AllIn => max_to,
+                        BetSize::AllInUpTo(p) if max_to > p / 100.0 * pot + 1e-9 => continue,
+                        BetSize::AllInUpTo(_) => max_to,
                     };
                     candidates.push(to);
                 }

@@ -834,3 +834,37 @@ fn bounties_follow_the_side_pots() {
         );
     }
 }
+
+/// "a300" with three players: against the pot for a bet, against the pot
+/// after the call for a raise.
+#[test]
+fn an_all_in_limit_leaves_out_shoves_over_it() {
+    let offered = |pot: f64, limit: &str, line: &[usize]| {
+        let c = cfg(
+            "Ks7h2d5c9s",
+            [R0, R1, R2],
+            pot,
+            [230.0; 3],
+            &format!("50 {limit}"),
+            limit,
+        );
+        let spot = MwSpot::new(c).unwrap();
+        let t = &spot.tree;
+        let node = line
+            .iter()
+            .fold(0u32, |at, &a| t.child(&t.nodes[at as usize], a));
+        let n = &t.nodes[node as usize];
+        let acts = &t.actions[n.actions_start as usize..][..n.num_children as usize];
+        acts.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()
+    };
+    assert_eq!(offered(40.0, "a300", &[]), ["Check", "Bet(20.0)"]);
+    assert_eq!(
+        offered(40.0, "a300", &[1]),
+        ["Fold", "Call(20.0)", "Raise(230.0)"]
+    );
+    assert_eq!(offered(40.0, "a250", &[1]), ["Fold", "Call(20.0)"]);
+    assert_eq!(
+        offered(100.0, "a300", &[]),
+        ["Check", "Bet(50.0)", "Bet(230.0)"]
+    );
+}

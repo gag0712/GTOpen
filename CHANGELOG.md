@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.72.0 - 2026-12-25
+
+- Setup: open a tree from PioSOLVER. Copy the tree's settings in PioSOLVER and pick "PioSOLVER tree…" in the list above the range grid, or just paste them into the range box. Ranges, board, pot, stacks, rake, all-in threshold and every bet size are filled in; a tree saved as a .txt file opens too.
+- What GTOpen does otherwise is listed under the ranges, for example a rule not to 3-bet, or lines taken out by hand.
+- New bet size "a300": all-in, but only where that is at most 300% of the pot. PioSOLVER trees use such a limit, and it is handy on its own: no shove for ten times the pot. Any number works, for two and for three players.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.
