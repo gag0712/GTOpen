@@ -46,14 +46,14 @@ export function noChart({ canonical = false, charts = null, built = false, runni
   if (canonical) {
     return charts === 0 ? {
       title: 'No pre-solved charts here',
-      text: 'The note on the left says where the chart files go. Or pick GTOpen\'s solver under \u201cRanges from\u201d and solve a game of your own.',
+      text: 'The note under \u201cRanges from\u201d says where the chart files go. Or pick GTOpen\'s solver there and solve a game of your own.',
     } : null;
   }
   if (running) return { title: 'Solving…', text: 'The chart shows here after the first rounds.' };
   if (built) return { title: 'Not solved yet', text: 'Press SOLVE. The chart of every decision shows here after the first rounds.' };
   return {
     title: 'No game yet',
-    text: 'Pick a scenario on the left, or set up a game of your own, and press SOLVE. The chart of every decision shows here.',
+    text: 'Pick a scenario, or set up a game of your own, and press SOLVE. The chart of every decision shows here.',
   };
 }
 
