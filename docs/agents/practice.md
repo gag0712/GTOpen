@@ -22,5 +22,54 @@ takes at least `PLAYED` (5%); a user's answer under that is `off` in
 aside. The solve is only read, and a hand carries the name of the solve it
 was dealt from: `/act` and `/why` refuse it once another spot is open. `/act`
 and `/why` are asked while the user reads, so CONTINUE is ready. The first
-answer counts, TRY IT AGAIN does not. Rounds are kept in
+answer counts, TRY IT AGAIN does not. DRILL HERE under
+Browse's actions (`renderDrill`, `practice.drill`, `drillTitle`) is a round
+from one decision: `/deal` takes its `path` (server level 41, `deal_at`) and
+deals the two hands by how often they get there. `/api/node` says where that
+works (`drill`, `can_deal_at`): solved, something to decide, and no step on the
+way under `PLAYED`. The page shows the button by that, but not while a solve
+runs or while a decision solved with other sizes is on screen (`this.sizes`):
+a drill deals from the loaded solve. Rounds are kept in
 `saves/practice.json` (the last 200), saved after every answer.
+
+## Three players
+
+The open solve can be a three-player one (server level 43, `THREE_LEVEL` in
+`practice.js`): `/api/mw/practice/deal` and `/act` (`practice_three.rs`), dealt
+by `solver/src/multiway/deal.rs`. Same bodies and replies, with three hands in
+`cards`, `stacks` for `stack`, and `won` by player at the end of a hand, since
+there can be side pots. The page picks the call by the number of hands, so a
+hand goes on in the kind of solve it came from. The user's seat is its own pick
+(`seat3`), so the two-player pick stays.
+- Three hands are drawn by the ranges' weights and thrown back whole when two
+  share a card: drawing them one after the other would make some hands too
+  frequent (`draw_cards`).
+- An answer is graded by what `/exploit` says each action is worth to the
+  cards, as with two players, worked out for the player to act alone
+  (`MwSolver::decision`). The first street's prices are kept for the next deal
+  (`PRICES`): on a big flop they take up to a quarter of a minute.
+- Where Browse shows no EVs at all (`ev_skipped: "all"`, the first street of a
+  tree over 400 million entries) the decision is `unpriced`: no price, and the
+  answer is judged by the solve's mix with those cards (5% and more is right).
+  The page says so before the answer, under it and in the round's summary.
+  "Close ones" are then hands the solve mixes, and a hand ends (`blind`) where
+  the solve never brings the user's cards. Later streets have prices.
+- `ends` marks a fold and an action nobody acts behind. A river call is not one
+  of them while a player is still to act: `closes` in `practice_deck.js` goes by
+  `ends`, not by the street.
+- `folds` is how often BOTH others fold (`all_fold`), nothing when one of them
+  is all-in. ODDS leaves out EQR against two players and MDF for a bet made
+  against two (`against` in `moneyAt`), which one player does not defend alone.
+- The hand is over when the user folds, whoever is left (`out`).
+- DRILL HERE works as with two players (server level 44): `path` and `solve` in
+  the deal, `drill` in the `/api/mw/node` reply, `can_deal_at` and `deal_at` in
+  `multiway/deal.rs`. The three hands are drawn from the ranges at that
+  decision, a folded player's too, since those cards are gone from the deck.
+  Whether a line is too rare is read on the card the solver visits, so suit
+  twins never disagree about the button. In an `unpriced` decision the user
+  gets no cards the solve hardly ever brings there (`HELD`). The title names
+  the last bet and what the player behind it did (`drillTitle`).
+- No WHY: it splits a bet against one opponent (see [why.md](why.md)).
+- Tests: `cargo test --release -p solver --lib multiway::deal_tests`,
+  `cargo test --release -p server --test three_player_practice`,
+  `node tools/test_practice.mjs`.

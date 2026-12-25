@@ -36,7 +36,7 @@ type Cards = (u8, u8);
 
 /// A new random start for each deal: the clock, stirred by a counter so two
 /// deals of one moment differ.
-fn fresh_rng() -> Rng {
+pub(crate) fn fresh_rng() -> Rng {
     static DEALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -46,7 +46,7 @@ fn fresh_rng() -> Rng {
     Rng::new(nanos ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
 }
 
-fn two_cards(text: &str) -> Result<Cards, String> {
+pub(crate) fn two_cards(text: &str) -> Result<Cards, String> {
     match parse_cards(text)?.as_slice() {
         [a, b] if a != b => Ok((*a, *b)),
         _ => Err(format!("{text} is not two cards")),
@@ -149,21 +149,35 @@ pub(crate) struct DealRequest {
     /// Only cards for which the two best actions are worth about the same.
     #[serde(default)]
     close: bool,
+    /// Deal to this decision and no other, for the player who acts there
+    /// (Browse's DRILL HERE); `seat` and `street` then do not count.
+    #[serde(default)]
+    path: Option<Vec<PathStep>>,
+    /// The solve `path` was dealt from before: it means something else in
+    /// another one.
+    #[serde(default)]
+    solve: Option<String>,
 }
 
 pub(crate) async fn deal(
     State(state): State<Arc<AppState>>,
     Json(req): Json<DealRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let out = with_solve(&state, None, move |s, name| {
+    let out = with_solve(&state, req.solve.clone(), move |s, name| {
         if req.street > 2 || req.seat.is_some_and(|p| p > 1) {
             return Err("no such seat or street".into());
         }
         let mut rng = fresh_rng();
-        let seat = req.seat.unwrap_or_else(|| rng.below(2) as usize);
-        // a spot that begins on the turn or river has no earlier street
-        let street = req.street.max(s.spot.tree.nodes[0].street);
-        let mut d = s.deal_hand(seat, street, &mut rng)?;
+        let mut d = match &req.path {
+            Some(path) => s.deal_at(path, &mut rng)?,
+            None => {
+                let seat = req.seat.unwrap_or_else(|| rng.below(2) as usize);
+                // a spot that begins on the turn or river has no earlier street
+                let street = req.street.max(s.spot.tree.nodes[0].street);
+                s.deal_hand(seat, street, &mut rng)?
+            }
+        };
+        let seat = d.hero;
         let view = s.node_view(&d.path)?;
         let worth: Vec<_> = s
             .exploit_view(&d.path, seat)?
