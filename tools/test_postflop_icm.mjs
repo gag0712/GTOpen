@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { icmFingerprint, parseStacks, spotBounties, spotBountyFields } from '../web/js/postflop_icm.js';
+import { icmFingerprint, parseStacks, payoutsText, spotBounties, spotBountyFields } from '../web/js/postflop_icm.js';
 
 // What the page sends for a tournament spot, and what the server echoes back
 // for the same spot: empty lists dropped, fields in its own order.
@@ -40,5 +40,10 @@ const counted = { ...rest, bounties };
 assert.equal(icmFingerprint(counted), icmFingerprint({ ...counted, bounties: { paid: 0.5, seats: [0.75, 0.3], elsewhere: 29.4 } }));
 assert.notEqual(icmFingerprint(counted), icmFingerprint(rest));
 assert.notEqual(icmFingerprint(counted), icmFingerprint({ ...counted, bounties: { ...bounties, seats: [0.75, 0.31] } }));
+
+// a solve with payouts says so where its pot and rake are named
+assert.equal(payoutsText(rest), 'tournament payouts');
+assert.equal(payoutsText(counted), 'tournament payouts and bounties');
+for (const cash of [null, undefined]) assert.equal(payoutsText(cash), '');
 
 console.log('test_postflop_icm: ok');
