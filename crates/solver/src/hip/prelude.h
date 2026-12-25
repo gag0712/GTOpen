@@ -1,4 +1,5 @@
-// Put in front of gpu/kernels.cu when hipRTC compiles it for an AMD card.
+// Put in front of the engines' kernels when hipRTC compiles them for an AMD
+// card.
 //
 // The kernels are written for CUDA and stay as they are. HIP knows nearly
 // every name they use (__shared__, blockIdx, __syncthreads, __float_as_uint

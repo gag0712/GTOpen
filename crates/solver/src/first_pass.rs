@@ -22,12 +22,12 @@ use crate::{
     cfr::{Algorithm, Solver},
     clusters::{walked_entries, Clusters},
     gpu::{GpuReady, GpuSolver},
-    multiway::MwSolver,
+    multiway::{
+        gpu::{MwGpuOptions, MwGpuReady, MwGpuSolver},
+        MwSolver,
+    },
     warm::WARM_CLOCK,
 };
-// three players are solved on NVIDIA cards only
-#[cfg(feature = "gpu")]
-use crate::multiway::gpu::{MwGpuOptions, MwGpuReady, MwGpuSolver};
 
 /// How small the first game is and how long it is played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,14 +148,12 @@ impl FirstPass {
 }
 
 /// The first pass of a three-player solve, running on the card.
-#[cfg(feature = "gpu")]
 pub struct MwFirstPass {
     gpu: MwGpuSolver,
     next: JoinHandle<Result<MwGpuReady, String>>,
     left: u32,
 }
 
-#[cfg(feature = "gpu")]
 impl MwFirstPass {
     pub fn new(solver: &MwSolver, plan: Plan) -> Result<MwFirstPass, String> {
         let options = MwGpuOptions {

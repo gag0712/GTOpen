@@ -569,7 +569,6 @@ unsafe fn set_scale(store: &Store, node: usize, v: f32) {
 }
 
 /// A compressed store's numbers, as raw bits.
-#[cfg(feature = "gpu")] // three players
 pub(crate) fn numbers_of(store: &mut Store) -> &mut [u16] {
     let len = match store {
         Store::I16 { q, .. } => q.as_slice().len(),
