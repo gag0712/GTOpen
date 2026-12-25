@@ -682,7 +682,10 @@ async fn solve(
         st.gpu = false;
         st.gpu_used_mb = 0.0;
         st.shown_pct = None;
-        st.history.clear();
+        // the accuracy it goes on from is that of the answer until a round is
+        // run: STOP may come before the first one
+        let now = st.iteration;
+        st.history.retain(|h| h.iteration == now);
         st.ends = None;
     }
     let solver = sess.solver.clone();
@@ -771,6 +774,7 @@ fn forget_accuracy(status: &Mutex<MwStatus>, base: u32) {
     let mut st = lock_unpoisoned(status);
     st.iteration = base;
     st.exploit_pct = 0.0;
+    st.history.clear();
 }
 
 fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter: u32, gpu: bool) {
