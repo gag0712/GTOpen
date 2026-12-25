@@ -2,6 +2,18 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.94.0 - 2026-12-25
+
+- Preflop Lab: you can lock how a seat plays one spot, the way you do on the Browse tab. For example: the big blind folds 70% to a button open, so how should the button open now? Go to the big blind's decision, open NODE LOCKING beside the chart, type 70 for Fold, lock it and press RE-SOLVE. In a three-player game with 40 bb the button then opened 51% of hands instead of 37%.
+- Type how often the whole range takes each action, click hands in the chart to set only those, or lock the decision as it was solved. For a whole range you choose which hands change: every hand's mix is scaled, or the hands that lose the least by switching are moved. When scaling cannot get to your numbers, GTOpen moves hands instead and says so. When you ask for an action the solve hardly ever takes, which hands do it is a guess. The box says that too: click the hands you want instead.
+- A lock counts for that exact spot. The seat's other decisions stay free. A lock wins over a player model, and it works with HERO and with frozen seats.
+- The chart shows the locked play at once. A line above it says that nobody has adjusted yet, until you press RE-SOLVE. After that the strip shows what changed: "Raise 2.5 bb 51%, was 37%".
+- A locked decision has a padlock in the strip. All locks are listed above the chart: click one to go there, press x to take it off. They are kept in saved games.
+- The accuracy of a solve with a lock leaves out what the locked seat would gain by playing differently there. No solve can win that back.
+- "How to study this line" now starts with the quick way: go to the decision that leads there, click the hands that should take that action and lock them.
+- My Hands checks against the game open in the Preflop Lab, so it now says "locked play" when that game has a lock. Practice does not deal a decision you locked. SHARE SOLVES never sends ranges from a game with a lock.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.93.0 - 2026-12-25
 
 - Saved postflop solves are 20 to 40 times smaller now, for two players and for three. A flop that took 4 GB on disk takes about 150 MB.

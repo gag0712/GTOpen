@@ -122,6 +122,7 @@ Build a 2 to 9 handed game and solve it, then click through the action to read e
 - **Rake.** Percent and cap in bb, and a rake type: No Flop, No Drop, every pot raked, or GG Network's rule, where a pot that ends before the flop is raked once there has been a 3-bet.
 - **ICM.** Tick **tournament payouts (ICM)** and pick a stage, or enter your own payouts and the stacks at other tables. Knockout, progressive and mystery bounties count too, with each player's own bounty if you know it, before and after the flop.
 - **Exploits.** Give a seat a player model and re-solve for the max exploit. With a hero seat chosen, the **trust** slider runs from full exploit to equilibrium (Restricted Nash Response).
+- **Locks.** Fix how a seat plays one exact spot (the big blind folds 70% to a button open, say) as a whole range or hand by hand, and re-solve to see how the others adjust.
 - **Accuracy.** Each seat's best-response gap is shown in bb while the game solves. On an RTX 5090 the six-max 100 bb game in the picture reaches a gap of 0.005 bb in 23 seconds.
 - **To postflop.** At a flop with two or three players, **Send to postflop setup** carries the ranges, pot, stacks, rake and payouts over.
 

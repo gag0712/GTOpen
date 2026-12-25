@@ -187,6 +187,10 @@ export const api = {
   rangeLabNode: request => req('POST', '/api/preflop/rangelab/node', request).then(readSeatView),
   rangeLabExport: request => req('POST', '/api/preflop/rangelab/export', request),
   pfHero: seat => req('POST', '/api/preflop/hero', { seat }),
+  // one decision of the preflop game locked (server level 41): `mode` as for `lock`, a hand by its name ("AKs")
+  pfLock: (path, mode) => req('POST', '/api/preflop/lock', { path, mode }),
+  pfUnlock: path => req('POST', '/api/preflop/unlock', { path }),
+  pfClearLocks: () => req('POST', '/api/preflop/locks/clear'),
   pfTrust: trust => req('POST', '/api/preflop/trust', { trust }),
   pfProfiles: () => req('GET', '/api/preflop/profiles'),
   pfProfileSave: (name, profile) => req('POST', '/api/preflop/profiles/save', { name, profile }),

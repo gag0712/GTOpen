@@ -19,11 +19,12 @@ weights, plays the other seat and the board to the user's next decision) and
 takes at least `PLAYED` (5%); a user's answer under that is `off` in
 `graded` (no price, a small miss, the hand ends) unless it ends the betting
 (`ends`), is in the mix of those cards, or is what the check solved on
-aside. The solve is only read, and a hand carries the name of the solve it
-was dealt from: `/act` and `/why` refuse it once another spot is open. `/act`
-and `/why` are asked while the user reads, so CONTINUE is ready. The first
-answer counts, TRY IT AGAIN does not. DRILL HERE under
-Browse's actions (`renderDrill`, `practice.drill`, `drillTitle`) is a round
+aside. A decision the user locked in the Preflop Lab is not dealt: its play
+is the user's own, not an answer to learn. The solve is only read, and a hand
+carries the name of the solve it was dealt from: `/act` and `/why` refuse it
+once another spot is open. `/act` and `/why` are asked while the user reads,
+so CONTINUE is ready. The first answer counts, TRY IT AGAIN does not. DRILL
+HERE under Browse's actions (`renderDrill`, `practice.drill`, `drillTitle`) is a round
 from one decision: `/deal` takes its `path` (server level 41, `deal_at`) and
 deals the two hands by how often they get there. `/api/node` says where that
 works (`drill`, `can_deal_at`): solved, something to decide, and no step on the

@@ -845,7 +845,7 @@ impl PreflopSolver {
             ));
         }
         if self.point_locks.contains_key(&(node as u32)) {
-            return Some(ModelEvidence::new("manual_lock","Point lock","A node-specific lock overrides the player model here; it may be painted or frozen from a solve."));
+            return Some(ModelEvidence::new("manual_lock","Locked by you","You locked how this seat plays here. The lock wins over the solver and over a player model."));
         }
         let seat = nd.actor as usize;
         if self.hero == Some(seat) {

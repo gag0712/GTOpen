@@ -1341,13 +1341,14 @@ impl PreflopSolver {
     /// share with the public pool (`crate::share`), or why it may not be.
     /// Only a plain solve of this game counts: the dataset holds ranges a
     /// GTOpen solve produced, so a game with a player model, a frozen seat,
-    /// a lock or a seat that may not raise is refused (its ranges are partly
-    /// somebody's own input), and so are tournament payouts (their flop
+    /// a lock (or one taken off and not solved without since) or a seat that
+    /// may not raise is refused (its ranges are partly somebody's own
+    /// input), and so are tournament payouts (their flop
     /// values are not chips) and a game solved for too few rounds to mean
     /// anything.
     pub fn share_situation(&self, path: &[usize]) -> Result<crate::share::Situation, String> {
         use crate::share::{class_weights, Situation, Table, MIN_ROUNDS};
-        if self.has_overrides() || self.hero.is_some() {
+        if self.has_overrides() || self.hero.is_some() || self.locks_moved() {
             return Err("the game has a player model, a hero or a lock".into());
         }
         if !self.cfg.call_only_seats.is_empty() {

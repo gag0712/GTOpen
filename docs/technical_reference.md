@@ -547,6 +547,9 @@ kind drops the other.
 Preflop lab: `POST /api/preflop/spot {config}`, `POST /api/preflop/solve`,
 `POST /api/preflop/stop`, `GET /api/preflop/status`,
 `POST /api/preflop/node {path}` (path = action indices),
+`POST /api/preflop/lock {path, mode}`, `POST /api/preflop/unlock {path}`,
+`POST /api/preflop/locks/clear` (`mode` as in `/api/lock`, a hand by its class:
+`AKs`),
 `POST /api/preflop/export {path}` (heads-up flop node → postflop spot inputs),
 `POST /api/preflop/save|load {name}` + `GET /api/preflop/saves` (whole-session
 snapshots: config, seat models, point locks, full solver state — loading

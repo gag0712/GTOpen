@@ -65,6 +65,8 @@ mod browse_live_tests;
 #[cfg(test)]
 mod postflop_context_tests;
 #[cfg(test)]
+mod preflop_lock_tests;
+#[cfg(test)]
 mod preflop_memory_tests;
 #[cfg(test)]
 mod preflop_stop_tests;
@@ -2561,7 +2563,15 @@ async fn pf_solve(
             // nodes and the GPU engine between per-player sweeps, so STOP lands
             // within a fraction of an iteration instead of after a whole one
             // (plus a full accuracy pass) on big games
-            lock_unpoisoned(&solver).set_stop_flag(Some(stop.clone()));
+            {
+                let mut s = lock_unpoisoned(&solver);
+                s.set_stop_flag(Some(stop.clone()));
+                // locks set or taken off since the last solve: the answer so far
+                // counts for a few rounds only, and the round count starts over
+                if s.restart_after_locks() {
+                    status.lock().unwrap().invalidate_accuracy(s.iteration);
+                }
+            }
             // ...and cleared on every exit (normal, stopped, panic) so a later
             // browse/export/hero traversal never sees a stale "stop" and bails
             struct ClearStop(Arc<Mutex<solver::preflop::PreflopSolver>>);
@@ -3721,6 +3731,8 @@ async fn pf_session_info(
             "seats": seats,
             "hero": s.hero,
             "frozen": s.seat_frozen,
+            "locks": s.point_lock_list(),
+            "locks_moved": s.locks_moved(),
             "realization_note": s.realization_note,
             "multiway_equity_model": s.multiway_equity_model(),
             "icm": s.icm_summary(),
@@ -6067,44 +6079,77 @@ async fn pf_scenario_delete(
 #[serde(deny_unknown_fields)]
 struct PfPointLockRequest {
     path: Vec<usize>,
+    /// How to lock the decision, as after the flop; a hand is named by its
+    /// class ("AKs"). Without it: `policy`, or the way it was solved.
+    #[serde(default)]
+    mode: Option<solver::query::LockMode>,
     #[serde(default)]
     policy: Option<solver::preflop::BucketPolicy>,
+}
+
+/// Change the locks of the live game. `edit` says how many it touched
+/// (`removed` in the reply); the reply carries every lock there is now, with
+/// the frequencies that came out (`PointLockView`).
+async fn pf_edit_locks(
+    state: &AppState,
+    edit: impl FnOnce(&mut solver::preflop::PreflopSolver) -> Result<usize, String> + Send + 'static,
+) -> Result<(usize, serde_json::Value), ApiError> {
+    let (solver, _, status) = pf_session(state)?;
+    tokio::task::spawn_blocking(move || {
+        let mut s = pf_solver_lock(&solver);
+        pf_reject_if_running(&status)?;
+        let edited = edit(&mut s).map_err(bad_request)?;
+        if edited > 0 {
+            let mut st = status.lock().unwrap();
+            st.invalidate_accuracy(s.iteration);
+            st.mirror_trust(&s); // locks change what a GPU solve needs too
+        }
+        let reply = serde_json::json!({
+            "ok": true,
+            "locks": s.point_lock_list(),
+            "locks_moved": s.locks_moved(),
+        });
+        Ok((edited, reply))
+    })
+    .await
+    .map_err(|e| bad_request(e.to_string()))?
 }
 
 async fn pf_lock(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PfPointLockRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let (solver, _, status) = pf_session(&state)?;
-    tokio::task::spawn_blocking(move || {
-        let mut s = pf_solver_lock(&solver);
-        pf_reject_if_running(&status)?;
-        s.lock_point(&req.path, req.policy).map_err(bad_request)?;
-        status.lock().unwrap().invalidate_accuracy(s.iteration);
-        Ok::<(), ApiError>(())
+    let (_, reply) = pf_edit_locks(&state, move |s| {
+        match (&req.mode, req.policy) {
+            (Some(_), Some(_)) => Err("send a mode or a policy, not both".to_string()),
+            (Some(mode), None) => s.lock_spot(&req.path, mode),
+            (None, policy) => s.lock_point(&req.path, policy),
+        }
+        .map(|()| 1)
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))??;
-    Ok(Json(serde_json::json!({"ok": true})))
+    .await?;
+    Ok(Json(reply))
 }
 
 async fn pf_unlock(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PfPathRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let (solver, _, status) = pf_session(&state)?;
-    let removed = tokio::task::spawn_blocking(move || {
-        let mut s = pf_solver_lock(&solver);
-        pf_reject_if_running(&status)?;
-        let removed = s.unlock_point(&req.path).map_err(bad_request)?;
-        if removed {
-            status.lock().unwrap().invalidate_accuracy(s.iteration);
-        }
-        Ok::<_, ApiError>(removed)
+    let (removed, mut reply) = pf_edit_locks(&state, move |s| {
+        s.unlock_point(&req.path)
+            .map(|was_locked| was_locked as usize)
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))??;
-    Ok(Json(serde_json::json!({"ok": true, "removed": removed})))
+    .await?;
+    reply["removed"] = (removed > 0).into();
+    Ok(Json(reply))
+}
+
+async fn pf_clear_locks(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (removed, mut reply) = pf_edit_locks(&state, |s| Ok(s.clear_point_locks())).await?;
+    reply["removed"] = removed.into();
+    Ok(Json(reply))
 }
 
 async fn pf_node(
@@ -7231,6 +7276,7 @@ async fn main() {
         .route("/api/preflop/scenarios/delete", post(pf_scenario_delete))
         .route("/api/preflop/lock", post(pf_lock))
         .route("/api/preflop/unlock", post(pf_unlock))
+        .route("/api/preflop/locks/clear", post(pf_clear_locks))
         // Aggregate research artifacts share the app's local-only listener.
         .nest_service(
             "/research/preflop-evolution",
