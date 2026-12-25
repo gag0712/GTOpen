@@ -1137,6 +1137,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       // save stores the SERVER's profiles — push them first (a postflop-only
       // re-send is free: set_table strips postflop from its reset comparison)
       if (S.postflopDirty && !(await applyModel())) return;
+      els.saveGame.textContent = 'SAVING…';
       const out = await api.pfSaveGame(name);
       S.gameSaved = true; // it IS the on-disk copy now
       S.savedName = name;
@@ -1144,7 +1145,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       toast(`game saved — "${name}" (iter ${out.iteration})`);
       refreshSavedGames();
     } catch (e) { toast(e.message, true); }
-    finally { els.saveGame.disabled = false; renderSaveState(); }
+    finally { els.saveGame.disabled = false; els.saveGame.textContent = 'SAVE'; renderSaveState(); }
   });
 
   els.savedSel.addEventListener('change', async () => {

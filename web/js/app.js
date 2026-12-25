@@ -1608,6 +1608,18 @@ refreshSaves();
 // stays authoritative (it sanitizes again).
 const sanitizeSaveName = s => String(s).replace(/[^\p{L}\p{N} ._-]/gu, '').trim();
 
+/** `button` says what it does until `work` is done, and cannot be pressed
+ *  meanwhile: a big flop takes seconds to write and to read. */
+async function whileBusy(button, words, work) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = words;
+  try { return await work(); } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
 async function saveSolve() {
   const name = sanitizeSaveName($('save-name').value);
   if (!name) return reportError(new Error('enter a save name (letters, digits, - _ . space)'));
@@ -1616,7 +1628,7 @@ async function saveSolve() {
   const there = writtenOver(savedSolves.filter(sv => sv.players === spotPlayers()).map(sv => sv.name), name);
   if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
   try {
-    await api.save(name);
+    await whileBusy($('btn-save'), 'saving…', () => api.save(name));
     clearError();
     state.saved = true;
     toast('saved');
@@ -1645,7 +1657,7 @@ async function loadSolve() {
     }
   }
   try {
-    await api.load(name, pick.players);
+    await whileBusy($('btn-load'), 'loading…', () => api.load(name, pick.players));
     clearError();
     state.built = true; state.solved = true;
     state.running = false; // the loaded session is settled, not running
