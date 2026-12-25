@@ -3718,7 +3718,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   /** What "copy range" offers (range_copy.js): the hands on the chart and, at a
    *  decision, those that take each action. */
   function copyRanges() {
-    const v = S.view, acts = v.kind === 'action';
+    const v = S.view, acts = v?.kind === 'action';
+    if (!v) return []; // the chart is still on its way
     const who = seatShown()(acts ? v.actor_pos : v.positions[S.rangeSeat]);
     const reach = (acts ? v.reach : v.reaches_all?.[S.rangeSeat]) || [];
     const part = share => classEntries((i, j) => {

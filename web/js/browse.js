@@ -2236,8 +2236,10 @@ export class Browser {
 
   /** What "copy range" offers (range_copy.js): the hands of the player on the
    *  grid that get here and, where that player acts, those that take each
-   *  action. Filters count. The play is the solve's, in EXPLOIT too. */
+   *  action. Filters count. The play is the solve's, in EXPLOIT too. Nothing
+   *  while the first decision is still on its way. */
   copyRanges() {
+    if (!this.view) return [];
     const p = this.player, who = this.posLabel(p);
     const hands = this.view.players[p].hands.filter((_, hi) => this.handMatches(p, hi));
     const part = share => hands.map(h => [comboIndex(h.c1, h.c2), h.reach * share(h)]);

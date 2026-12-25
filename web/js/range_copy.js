@@ -51,7 +51,8 @@ async function toClipboard(text) {
 }
 
 /** The button in `wrap` and its menu. `ranges()` is read when the menu opens:
- *  [{ name, entries }], the first for every hand that gets here. */
+ *  [{ name, entries }], the first for every hand that gets here. With none
+ *  the menu stays shut. */
 export function initRangeCopy(wrap, ranges) {
   const [button, menu] = wrap.children;
   const open = on => {
@@ -71,10 +72,12 @@ export function initRangeCopy(wrap, ranges) {
   };
   button.addEventListener('click', () => {
     if (!menu.classList.contains('hidden')) return open(false);
+    const list = ranges();
+    if (!list.length) return;
     const caption = document.createElement('div');
     caption.className = 'vm-cap';
     caption.textContent = 'combos';
-    menu.replaceChildren(caption, ...ranges().map(({ name, entries }) => {
+    menu.replaceChildren(caption, ...list.map(({ name, entries }) => {
       const range = rangeText(entries);
       const item = document.createElement('button');
       item.type = 'button';
