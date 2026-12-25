@@ -17,7 +17,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Reports: a double click on RUN REPORT runs one report. A copy with the date as its name went into the queue as well.
 - Reports: a report you give no name is named after the time on your own clock. It had the time in London.
 - Preflop Lab: when you press SOLVE while SAVE is still writing the file, the new solve is called unsaved, as it is, and opening another game asks before it is dropped.
-- Preflop Lab: the model editor opens while a size in the form cannot be read, "3x" for example. It stayed shut without a word.
+- Preflop Lab: the model editor works while a size in the form cannot be read, "3x" for example. It opened half empty, and nothing could be painted in it.
 - Preflop Lab: a decision that arrives after you changed to the pre-solved charts is no longer drawn as one of them.
 - Practice: when another spot is opened during a round, the round says so and ends there. It used to go on with hands of the new spot under the old players and board. SHOW IN BROWSE says so too, instead of showing the same line in the other spot.
 - Practice: END while a hand was being dealt could leave every later round of your leaks, or of the hands you missed, at "Dealing…" without buttons.
