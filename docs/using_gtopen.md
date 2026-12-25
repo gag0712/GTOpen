@@ -77,6 +77,7 @@ To study such a line, give that seat a player model that takes the action, then 
   - **Lead %** is how often the player bets first into whoever made the last bet or raise. **Stab %** is how often they bet once that player has checked, or when nobody raised.
   - **Usual bet, % of pot** puts their bets and raises on the nearest size on your menu. A player set to 75 shoves only when all-in is the nearest size.
   - A model saved before these boxes has one number for lead and stab and always uses the smallest or the largest size. It plays as it did until you edit it.
+- **Copy range.** The button on the line above the grid copies the hands that get to this decision as text, or only those that take one action, for Setup's range box or another program. It is always the solve's own play, also while EXPLOIT is on. The Preflop Lab has the same button above its chart.
 - **Find best size** (Actions panel, at OOP's first flop decision or IP's after a check) searches for the best single bet size on the current board.
 
 ## Postflop Reports
