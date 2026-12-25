@@ -25,6 +25,8 @@ import { cleanPositions, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS }
 import { SEAT_SIZES_LEVEL, menusDiffer, seatMenus, sizeFields, threeWaySummary } from './seat_sizes.js';
 import { startTab, DEFAULT_TAB, TAB_STORE } from './start_tab.js';
 import { openBrowse, HANDS_OFF } from './live_solve.js';
+import { isPioTree } from './pio_tree.js';
+import { pioImport } from './pio_import.js';
 
 const $ = id => document.getElementById(id);
 initTooltips();
@@ -277,8 +279,19 @@ $('seg-players').addEventListener('click', e => {
 $('range-clear').addEventListener('click', () => editor.clear());
 $('range-all').addEventListener('click', () => editor.fillAll());
 $('range-apply-text').addEventListener('click', async () => {
+  if (isPioTree($('range-text').value)) return void pio.take($('range-text').value);
   await editor.applyText();
   refreshSession();
+});
+// a whole PioSOLVER tree pasted into the range box is opened as one
+$('range-text').addEventListener('paste', e => {
+  const text = e.clipboardData?.getData('text/plain') || '';
+  if (!isPioTree(text)) return;
+  e.preventDefault();
+  pio.take(text);
+});
+const pio = pioImport({
+  apply: spot => applySpotToSetup(spot), parseRange: text => api.parseRange(text), panel: $('panel-ranges'), toast,
 });
 
 // Range presets are Preflop Lab exports: each one restores both ranges,
@@ -301,19 +314,20 @@ function refreshPresetDropdown() {
     o.disabled = true;
     o.textContent = 'SEND TO POSTFLOP in the Preflop Lab saves spots here';
     sel.appendChild(o);
-    return;
   }
   labs.forEach((sp, i) => {
     const o = document.createElement('option');
     o.value = `pfl:${i}`; o.textContent = sp.name;
     sel.appendChild(o);
   });
+  sel.append(document.createElement('hr'), new Option('PioSOLVER tree\u2026', 'pio'));
 }
 refreshPresetDropdown();
 $('preset-select').addEventListener('change', async () => {
   const sel = $('preset-select');
   const v = sel.value;
   sel.value = '';
+  if (v === 'pio') pio.show();
   if (!v.startsWith('pfl:')) return;
   const sp = pflSpots()[+v.slice(4)];
   if (!sp) return;
@@ -365,6 +379,7 @@ async function restoreLabContext() {
 /** Load a preflop-lab export into SETUP: both ranges, pot, stack, tab labels.
  *  Also remembered so BUILD TREE hands the preflop line to Browse's ribbon. */
 async function applyExportedSpot(ex) {
+  pio.hideNotes();
   setSetupPlayers(2);
   $('cfg-pot').value = ex.pot_bb;
   $('cfg-stack').value = ex.eff_stack_bb;
@@ -402,6 +417,7 @@ function showExportNote(ex) {
 /** Load a three-player Preflop Lab export into SETUP: the three ranges, seat
  *  names, stacks, pot and rake, with Players on 3. The board stays as it is. */
 async function applyExportedThreeWay(ex) {
+  pio.hideNotes();
   setSetupPlayers(3);
   const num = x => +(+x).toFixed(2);
   $('cfg-pot').value = num(ex.pot_bb);
@@ -458,6 +474,7 @@ async function fillThreeWayForm(spot, { ranges = true } = {}) {
  *  restore at the bottom of this file. */
 async function applySpotToSetup(spot, { ranges = true } = {}) {
   $('setup-preflop-preview')?.classList.add('hidden');
+  pio.hideNotes();
   if (isThreeWay(spot)) {
     setSetupPlayers(3);
     await fillThreeWayForm(spot, { ranges });
@@ -1853,6 +1870,7 @@ initPreflopLab({
 async function applySpot(spot, board, { ranges = true } = {}) {
   // a report's flop, or a hand of My Hands three players took to the flop
   if (isThreeWay(spot)) return applySpotToSetup({ ...spot, board }, { ranges });
+  pio.hideNotes();
   setSetupPlayers(2);
   setPositionFields(spot.positions);
   $('cfg-pot').value = spot.starting_pot;

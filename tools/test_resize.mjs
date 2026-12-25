@@ -16,6 +16,7 @@ assert.deepEqual(readMenus('50 50 a 2.5x'), ['50', 'a', '2.5x']);
 for (const bad of ['', '  ', 'abc', '-5', '0', '33+', '5..5', '<b>']) assert.equal(readMenus(bad), null, bad);
 assert.equal(menuName('33 75'), '33% + 75%');
 assert.equal(menuName('a'), 'all-in');
+assert.equal(menuName('50 a300'), '50% + all-in up to 300%');
 assert.equal(menuName('2.5x'), '2.5x');
 
 // against the solve: a gap the two solves cannot tell is not a number

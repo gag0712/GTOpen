@@ -33,9 +33,11 @@ export function readMenus(text) {
   return out.length ? out : null;
 }
 
-/** "33 75" as "33% + 75%", "a" as "all-in", "2.5x" as it is. */
+/** "33 75" as "33% + 75%", "a" as "all-in", "a300" as "all-in up to 300%",
+ *  "2.5x" as it is. */
 export function menuName(menu) {
-  return menu.split(' ').map(s => /^a/.test(s) ? 'all-in' : /x$/.test(s) ? s : `${s}%`).join(' + ');
+  return menu.split(' ').map(s => /^a\d/.test(s) ? `all-in up to ${s.slice(1)}%`
+    : /^a/.test(s) ? 'all-in' : /x$/.test(s) ? s : `${s}%`).join(' + ');
 }
 
 const chips = x => (Math.abs(x) >= 100 ? x.toFixed(1) : x.toFixed(2));

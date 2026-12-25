@@ -168,7 +168,7 @@ const EPS: f64 = 1e-9;
 fn validate_sizes(list: &[BetSize], what: &str) -> Result<(), String> {
     for s in list {
         let v = match s {
-            BetSize::PotPct(p) => *p,
+            BetSize::PotPct(p) | BetSize::AllInUpTo(p) => *p,
             BetSize::PrevMult(m) => *m,
             BetSize::AllIn => continue,
         };
@@ -300,6 +300,12 @@ impl<'a> MwTreeBuilder<'a> {
                         BetSize::PotPct(p) => hi + p / 100.0 * pot_after_call,
                         BetSize::PrevMult(m) => hi * m,
                         BetSize::AllIn => max_to,
+                        BetSize::AllInUpTo(p) => {
+                            if max_to - hi > p / 100.0 * pot_after_call + EPS {
+                                continue;
+                            }
+                            max_to
+                        }
                     });
                 }
                 if self.cfg.add_allin {
@@ -330,6 +336,11 @@ impl<'a> MwTreeBuilder<'a> {
                     match s {
                         BetSize::PotPct(p) => cands.push(p / 100.0 * pot),
                         BetSize::AllIn => cands.push(max_to),
+                        BetSize::AllInUpTo(p) => {
+                            if max_to <= p / 100.0 * pot + EPS {
+                                cands.push(max_to);
+                            }
+                        }
                         BetSize::PrevMult(_) => {}
                     }
                 }

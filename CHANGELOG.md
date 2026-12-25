@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.90.0 - 2026-12-25
+
+- Setup: open a tree from PioSOLVER. Copy the tree's settings in PioSOLVER and pick "PioSOLVER tree…" in the list above the range grid, or just paste them into the range box. Ranges, board, pot, stacks, rake, all-in threshold and every bet size are filled in; a tree saved as a .txt file opens too.
+- What GTOpen does otherwise is listed under the ranges, for example a rule not to 3-bet, or lines taken out by hand.
+- New bet size "a300": all-in, but only where that is at most 300% of the pot. PioSOLVER trees use such a limit, and it is handy on its own: no shove for ten times the pot. Any number works, for two and for three players.
+
 ## 1.89.1 - 2026-12-25
 
 - Browse: a flop three players took shows how the hand went before the flop, in the boxes left of the board ("BTN Raise 2.5 bb", "SB Call 2 bb", "BB Call 1.5 bb"). Until now only two-player spots did. It comes back after a refresh or a loaded save too, as long as the spot is one you sent from the Preflop Lab.
