@@ -172,7 +172,9 @@ impl Solver {
     }
 
     /// Write the solved spot to `path` in the small kind, with the accuracy
-    /// it was measured at (percent of the pot) if that is known.
+    /// it was measured at (percent of the pot) if that is known. It is left
+    /// out where the solve trusts a player model less than fully: that is not
+    /// saved, so what is loaded is another game.
     ///
     /// What each hand does is kept to about a tenth of a percent, so the
     /// loaded solve answers what this one does. Its regrets are a stand-in:
@@ -181,7 +183,7 @@ impl Solver {
         replace_file(path, |w| {
             w.write_all(MAGIC_SMALL).map_err(|e| e.to_string())?;
             let header = Header {
-                exploit_pct,
+                exploit_pct: exploit_pct.filter(|_| self.rnr_active().is_none()),
                 shape: Some(shape(&self.spot)),
                 ..self.header()
             };
