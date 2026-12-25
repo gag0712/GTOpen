@@ -2,6 +2,29 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.71.3 - 2026-12-25
+
+- Three players: STOP ends a solve at once, even on a big flop where one round takes a minute. It used to wait for the round to end and then for a last accuracy check, which could take minutes together. Until then the solve kept the graphics card's memory, and a game you solved in the Preflop Lab meanwhile ran on the processor.
+- The last accuracy check is left out when it would take more than about ten seconds. The accuracy you see then is the one measured before, with its round: "stopped · iter 47 · 0.82% at iter 40".
+- Three players: the round counter goes up with every round. It used to move only when the accuracy was measured, so on a big flop it stood at 0 for minutes.
+- The Preflop Lab waits for a postflop solve that is being stopped, and then takes the graphics card. When a three-player solve is still running there and leaves too little memory, the Lab says so.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.71.2 - 2026-12-25
+
+- Three players: a save keeps its name in any alphabet. Letters outside a to z used to become dashes, so two Korean or Greek names of the same length were one save, and the second replaced the first.
+- Three players: SAVE while a solve is running is refused, as with two players, because such a save is out of date the moment it is written. A save no longer names the accuracy of an earlier round either.
+- Three players: opening a save that needs more memory than this computer has says so and leaves the open spot alone. The spot was closed first.
+- Three players: a spot in big tournament chips, stacks of millions for example, could make GTOpen close. It opens like any other now.
+- Three players: a new spot waits for the end of a solve that is just being stopped. The last numbers of the old solve could appear on the new spot.
+- SAVE also asks before it replaces a save whose name differs only in upper and lower case: Windows and macOS keep the two as one file. This goes for solves, the Preflop Lab and reports; a session in My Hands gets a number.
+- WHY with a locked play: two turn or river cards that are alike, a heart and a club on a board of spades for example, could show different reasons, and one of them was wrong. They say the same now.
+- WHY: when you went on to another decision, the page could keep saying that something was still being worked out.
+- Practice: a hand that was dealt before you opened another spot could be judged by the new spot. It always says now that another spot was opened.
+- Reports: starting a report while another one is running is refused, but it had already deleted a part of an older report with the same name. The old report stays whole.
+- Preflop Lab: freezing the seat that HERO is on holds it as the table was solved. It was held at its best answer to the others instead, or refused right after HERO was chosen.
+- Most of this arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

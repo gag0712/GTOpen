@@ -17,6 +17,7 @@ import { initTrust } from './trust.js';
 import { allinThresholdPercent, allinThresholdRequest } from './threshold.js';
 import { createPostflopIcm, icmFingerprint } from './postflop_icm.js';
 import { initPixelGrids } from './pixel_grid.js';
+import { writtenOver } from './file_name.js';
 import { initVersion } from './version.js';
 import { initShare, SHARE_LEVEL } from './share.js';
 import { cleanPositions, tabLabel, withPositions } from './positions.js';
@@ -889,6 +890,15 @@ function engineToken(st) {
   return '';
 }
 
+/** The accuracy of the solve, for a status line. One that was stopped may
+ *  have gone on after its last check: the round of that check stands beside it. */
+function accuracyText(st) {
+  if (!(st?.exploit_pct > 0)) return '';
+  const at = st.history?.at(-1)?.iteration;
+  const old = st.state !== 'running' && at < st.iteration;
+  return ` · ${st.exploit_pct.toFixed(2)}%${old ? ` at iter ${at.toLocaleString()}` : ''}`;
+}
+
 /** The strip's state: what to show, its tone, where clicking it should go
  *  (`target`: 'setup' = BUILD TREE, 'solve' = the SOLVE button; both are on
  *  the Setup/Solve Postflop page), and the phase to announce. `phase` changes only on a real state change, so the
@@ -899,7 +909,7 @@ function stripStateInfo() {
   if (state.drift) return { text: 'SETUP changed', tone: 'warn', target: 'setup', phase: 'drift' };
   if (!state.built) return { text: 'not built', tone: '', target: 'setup', phase: 'unbuilt' };
   const iter = st?.iteration || 0;
-  const pct = st?.exploit_pct > 0 ? ` · ${st.exploit_pct.toFixed(2)}%` : '';
+  const pct = accuracyText(st);
   const fits = st?.fits?.length ? ` · fitting ${st.fits.length}` : '';
   if (st?.state === 'running') {
     if (state.stopping) return { text: `stopping · iter ${iter.toLocaleString()}${pct}`, tone: 'live', target: 'solve', phase: 'stopping' };
@@ -958,11 +968,11 @@ function syncRunState() {
   else if (state.drift) { text = 'SETUP changed'; tone = 'warn'; tip = RUN_TIPS.drift; }
   else if (!state.built) { text = 'not built'; tone = 'warn'; tip = RUN_TIPS.unbuilt; }
   else if (running) {
-    const pct = st.exploit_pct > 0 ? ` · ${st.exploit_pct.toFixed(2)}%` : '';
+    const pct = accuracyText(st);
     text = `${state.stopping ? 'stopping · ' : engineToken(st)}iter ${st.iteration.toLocaleString()}${pct}`;
     tone = 'live'; tip = RUN_TIPS.running;
   } else if ((st?.iteration || 0) > 0) {
-    const pct = st.exploit_pct > 0 ? ` · ${st.exploit_pct.toFixed(2)}%` : '';
+    const pct = accuracyText(st);
     const fits = st.fits?.length
       ? ` · fitting ${st.fits.length} (off ${(Math.max(...st.fits.map(f => f.max_error)) * 100).toFixed(1)} pts)`
       : '';
@@ -1324,7 +1334,8 @@ async function pollStatus(epoch = statusPollEpoch) {
   if (st.state === 'done' || st.state === 'stopped') {
     if (!state.solved && st.iteration > 0) {
       state.solved = true;
-      toast(`solve ${st.state} — exploitability ${st.exploit_pct.toFixed(3)}% pot${st.fit_note ? ` · ${st.fit_note}` : ''}`);
+      const measured = st.exploit_pct > 0 ? `exploitability ${st.exploit_pct.toFixed(3)}% pot` : 'its accuracy was not measured';
+      toast(`solve ${st.state} — ${measured}${st.fit_note ? ` · ${st.fit_note}` : ''}`);
       if ($('view-browse').classList.contains('active')) browser.refresh();
     }
     if (state.polling !== null) stopPolling(epoch);
@@ -1454,8 +1465,8 @@ async function saveSolve() {
   if (!name) return reportError(new Error('enter a save name (letters, digits, - _ . space)'));
   // two-player and three-player saves are kept apart, so only a save of the
   // loaded spot's kind can be overwritten
-  if (savedSolves.some(sv => sv.name === name && sv.players === spotPlayers()) &&
-      !confirm(`"${name}" already exists — overwrite it?`)) return;
+  const there = writtenOver(savedSolves.filter(sv => sv.players === spotPlayers()).map(sv => sv.name), name);
+  if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
   try {
     await api.save(name);
     clearError();

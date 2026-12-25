@@ -135,6 +135,32 @@ fn check_terminals(c: MwSpotConfig, seed: u64) {
     );
 }
 
+/// Tournament chips: with stacks of millions, rounding leaves a little of a
+/// stack that is all in. Such a spot used to never end (the program ran out of
+/// stack and closed); it is the same tree as in units of a million.
+#[test]
+fn a_spot_in_chips_is_the_same_tree() {
+    for (pot, stacks) in [
+        (9.5, [16.0, 23.0, 28.0]),
+        (10.0, [14.7, 61.0, 35.3]),
+        (0.7, [21.1, 17.3, 44.9]),
+    ] {
+        let shape = |unit: f64| {
+            let mut c = cfg("Ks9d4c7h", [R0, R1, R2], pot, stacks, "33 66", "a");
+            c.tree.starting_pot *= unit;
+            c.tree.stacks = c.tree.stacks.map(|s| s * unit);
+            let t = MwSpot::new_with_limit(c, Some(2_000_000)).unwrap().tree;
+            let node = |n: &MwNode| (n.kind, n.player, n.street, n.live, n.num_children);
+            t.nodes.iter().map(node).collect::<Vec<_>>()
+        };
+        let millions = shape(1.0);
+        assert!(millions.len() > 100);
+        for unit in [1e3, 1e6, 1e9] {
+            assert!(shape(unit) == millions, "pot {pot} million, unit {unit}");
+        }
+    }
+}
+
 #[test]
 fn river_terminals_match_brute_force() {
     check_terminals(
@@ -348,6 +374,75 @@ fn isomorphism_matches_full_traversal() {
             );
         }
     }
+}
+
+/// Every decision's learned numbers: (node, regrets, strategy sums).
+pub(super) fn learned(s: &MwSolver) -> Vec<(usize, Vec<f32>, Vec<f32>)> {
+    let nodes = s.spot.tree.nodes.iter().enumerate();
+    nodes
+        .filter(|(_, n)| n.kind == KIND_ACTION)
+        .map(|(i, n)| {
+            let p = n.player as usize;
+            let len = n.num_children as usize * s.spot.hands[p].len();
+            let read = |store: &crate::store::Store| {
+                let mut out = vec![0f32; len];
+                unsafe { store.read_f32(i as u32, n.data_offset, len, &mut out) };
+                out
+            };
+            (i, read(&s.regrets[p]), read(&s.strat[p]))
+        })
+        .collect()
+}
+
+/// A round that is given up leaves each decision as it was or as the whole
+/// round leaves it: none learns from what was left out below it.
+#[test]
+fn a_round_given_up_teaches_nothing_wrong() {
+    use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+    let r = ["AA,KQs,99,JTs", "KK,AKs,77,T9s", "QQ,99,44,AQs"];
+    let c = cfg("Ks9d4c7h", r, 30.0, [60.0; 3], "66", "a");
+    for storage in [Storage::F32, Storage::Compressed] {
+        let five = || solve(c.clone(), 5, storage, true, Algorithm::Dcfr).0;
+        let before = learned(&five());
+        let (after, questions) = {
+            let mut s = five();
+            let asked = AtomicUsize::new(0);
+            assert!(s.iterate_unless(&|| {
+                asked.fetch_add(1, Ordering::Relaxed);
+                false
+            }));
+            assert_eq!(s.iteration, 6);
+            (learned(&s), asked.into_inner())
+        };
+        for part in [0, 1, 40, 60, 95] {
+            let mut s = five();
+            let left = AtomicIsize::new((questions * part / 100) as isize);
+            let quit = || left.fetch_sub(1, Ordering::Relaxed) <= 0;
+            assert!(!s.iterate_unless(&quit), "{storage:?} {part}%");
+            assert_eq!(s.iteration, 5, "the round does not count");
+            let mut moved = 0;
+            for ((now, old), new) in learned(&s).iter().zip(&before).zip(&after) {
+                assert!(now == old || now == new, "{storage:?} {part}%: {}", now.0);
+                moved += (now != old) as usize;
+            }
+            assert_eq!(moved > 0, part > 0, "{storage:?} {part}%: {moved}");
+            // and the solve goes on from there
+            if part == 60 {
+                (0..80).for_each(|_| s.iterate());
+                let e = s.progress(0.0).exploit_pct_pot;
+                assert!(e < 1.0, "{storage:?}: {e}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_check_can_be_given_up() {
+    let c = cfg("Ks9d4c7h2s", [R0, R1, R2], 30.0, [90.0; 3], "66", "a");
+    let (s, e) = solve(c, 10, Storage::F32, true, Algorithm::Dcfr);
+    assert!(s.progress_unless(0.0, &|| true).is_none());
+    let whole = s.progress_unless(0.0, &|| false).unwrap();
+    assert_eq!(whole.exploit_pct_pot, e);
 }
 
 #[test]
