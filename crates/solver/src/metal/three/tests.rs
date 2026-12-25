@@ -1,7 +1,10 @@
 //! Every kind of leaf by itself, with reaches at random. Whole solves are in
 //! `tests/metal_three.rs`.
 
+use std::collections::HashSet;
+
 use super::*;
+use crate::icm::{bounty::Bounties, postflop::PostflopIcm};
 use crate::multiway::{
     eval::{folded_cfv, terminal_cfv},
     game::MwSpotConfig,
@@ -41,8 +44,8 @@ fn config(board: &str, stacks: [f64; NP]) -> MwSpotConfig {
     }
 }
 
-/// Every leaf's values, against the CPU's in 64 bits.
-fn compare(config: MwSpotConfig) {
+/// Every leaf's values, against the CPU's in 64 bits. Returns the kinds met.
+fn compare(config: MwSpotConfig) -> HashSet<String> {
     let spot = Arc::new(MwSpot::new(config).unwrap());
     let solver = MwSolver::new(spot.clone(), crate::Storage::F32);
     let hands = HandTables::new(&spot);
@@ -115,6 +118,10 @@ fn compare(config: MwSpotConfig) {
                     let sum = |k: usize| reach[k].iter().map(|&w| w as f64).sum::<f64>();
                     let size = sum(q) * sum(r) * node.put.iter().map(|&x| x as f64).sum::<f64>();
                     for (h, &cpu) in out.iter().enumerate() {
+                        let hand = &spot.hands[p][h];
+                        if at.1.contains(hand.c1) || at.1.contains(hand.c2) {
+                            continue; // the caller masks it
+                        }
                         let first = first.map_or(h, |f| f[h] as usize);
                         let cpu = if first == h { cpu } else { out[first] };
                         let gpu = values[leaf.out as usize * n[p] + h];
@@ -133,6 +140,43 @@ fn compare(config: MwSpotConfig) {
         }
     }
     println!("{worst:?}");
+    worst.into_keys().collect()
+}
+
+/// The same for prizes: a final table of five, with the bounties on the three.
+fn for_prizes(mut config: MwSpotConfig, bounties: Option<[f64; NP]>) -> MwSpotConfig {
+    config.tree.icm = Some(PostflopIcm {
+        payouts: vec![50.0, 30.0, 20.0],
+        behind: None,
+        others: vec![30.0, 12.0],
+        field_groups: vec![],
+        bounties: bounties.map(|seats| Bounties {
+            start: 0.0,
+            seats: seats.to_vec(),
+            elsewhere: 21.0,
+            paid: 0.5,
+        }),
+    });
+    config
+}
+
+#[test]
+fn prizes_are_worth_what_the_cpu_says() {
+    // (the short stack beats both while they play for a side pot)
+    let met = compare(for_prizes(config("Qs7h2d8c3s", [9.0, 20.0, 14.0]), None));
+    for kind in ["SideInOrder(0)", "SideInOrder(1)", "AllInOrder"] {
+        assert!(met.contains(kind), "{kind} not in {met:?}");
+    }
+    compare(for_prizes(config("Qs7h2d8c3s", [20.0; NP]), None));
+    let bounties = Some([12.0, 3.0, 6.0]);
+    compare(for_prizes(
+        config("9h9d8c8s2c", [20.0, 9.0, 14.0]),
+        bounties,
+    ));
+    // (the board plays: all hands tie)
+    compare(for_prizes(config("AsKdQcJhTs", [20.0, 9.0, 14.0]), None));
+    compare(for_prizes(config("QsJh7d8c", [5.0, 9.0, 14.0]), None));
+    compare(for_prizes(config("QsJsTs8c", [20.0, 9.0, 14.0]), bounties));
 }
 
 #[test]

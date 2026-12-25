@@ -181,10 +181,15 @@ impl MwIcm {
         self.tables[&(node.live, node.put.map(f32::to_bits))][p].0
     }
 
-    /// Whether some showdown pays by the opponents' order too (`order`).
-    pub fn by_order(&self) -> bool {
-        let mut each = self.tables.values().flatten();
-        each.any(|(_, order)| *order != [0.0; 4])
+    /// By player whether some showdown pays by the opponents' order too: when
+    /// both beat that player or the player has folded, and when both lose to it.
+    pub fn by_order(&self) -> [[bool; 2]; NP] {
+        std::array::from_fn(|p| {
+            [0, 2].map(|i| {
+                let mut orders = self.tables.values().map(|t| t[p].1);
+                orders.any(|o| o[i] != 0.0 || o[i + 1] != 0.0)
+            })
+        })
     }
 
     /// Player p's corrections for the opponents' order, added to the table

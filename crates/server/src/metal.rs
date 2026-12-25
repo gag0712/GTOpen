@@ -50,13 +50,13 @@ pub(crate) fn tries_three(spot: &MwSpot) -> bool {
 /// room for it beside the CPU's copy.
 pub(crate) fn takes_three(spot: &MwSpot) -> bool {
     let copy = spot.arena_bytes(Storage::Compressed);
-    tries_three(spot) && three::refuses(spot).is_none() && three::fits(spot, copy)
+    tries_three(spot) && three::fits(spot, copy)
 }
 
 /// GPU memory (MB) a solve of three players takes, when the GPU covers it, and
 /// what it may use now beside the CPU's copy of `arena_mb`.
 pub(crate) fn plan_three_mb(spot: &MwSpot, arena_mb: f64) -> Option<(f64, u64)> {
-    if !tries_three(spot) || three::refuses(spot).is_some() {
+    if !tries_three(spot) {
         return None;
     }
     let room = budget()?.saturating_sub((arena_mb * 1e6) as u64);

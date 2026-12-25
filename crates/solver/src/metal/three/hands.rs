@@ -251,23 +251,47 @@ impl HandTables {
     /// four pairs, 4 bits a pair, 2 bits an opponent's hand (1 not stronger, 2
     /// weaker as well).
     pub fn relations(&self, p: usize, class: &Classes) -> Vec<u16> {
+        let compare =
+            |mine: u16, theirs: u16| (theirs <= mine) as u16 | ((theirs < mine) as u16) << 1;
+        let bits = |[mine, x, y]: [u16; NP]| compare(mine, x) | compare(mine, y) << 2;
+        self.of_pairs(p, class, bits)
+            .map(|four| (0..TOGETHER).fold(0, |all, i| all | four[i] << (4 * i)))
+            .collect()
+    }
+
+    /// Which hand of such a pair is ahead on a river, where `counts` says that
+    /// the pair counts, given how strong the traverser's hand and both others
+    /// are: per four pairs, 2 bits a pair (1 the first opponent's, 2 they tie).
+    pub fn ahead(&self, p: usize, class: &Classes, counts: fn([u16; NP]) -> bool) -> Vec<u8> {
+        let bits = |all: [u16; NP]| match all {
+            _ if !counts(all) => 0,
+            [_, x, y] => (x > y) as u8 | ((x == y) as u8) << 1,
+        };
+        self.of_pairs(p, class, bits)
+            .map(|four| (0..TOGETHER).fold(0, |all, i| all | four[i] << (2 * i)))
+            .collect()
+    }
+
+    /// `bits` of every four pairs, given how strong the traverser's hand and
+    /// both opponents' are.
+    fn of_pairs<'a, T>(
+        &'a self,
+        p: usize,
+        class: &'a Classes,
+        bits: impl Fn([u16; NP]) -> T + Copy + 'a,
+    ) -> impl Iterator<Item = [T; TOGETHER]> + 'a {
         let (q, r) = others(p);
-        let mut out = Vec::with_capacity(self.crossed[p].len() / TOGETHER);
-        for (hand, at) in self.crossed_at[p].windows(2).enumerate() {
+        let hands = self.crossed_at[p].windows(2).enumerate();
+        hands.flat_map(move |(hand, at)| {
             let mine = class[p][hand];
-            let compare = |k: usize, hand: u32| {
-                let theirs = class[k][hand as usize];
-                (theirs <= mine) as u16 | ((theirs < mine) as u16) << 1
-            };
             let pairs = &self.crossed[p][at[0] as usize * TOGETHER..at[1] as usize * TOGETHER];
-            out.extend(pairs.chunks(TOGETHER).map(|four| {
-                let bits =
-                    |pair: &u32| compare(q, pair & 2047) | compare(r, pair >> 11 & 2047) << 2;
-                let bits = four.iter().map(bits).enumerate();
-                bits.fold(0, |all, (i, bits)| all | bits << (4 * i))
-            }));
-        }
-        out
+            pairs.chunks(TOGETHER).map(move |four| {
+                std::array::from_fn(|i| {
+                    let (x, y) = (four[i] & 2047, four[i] >> 11 & 2047);
+                    bits([mine, class[q][x as usize], class[r][y as usize]])
+                })
+            })
+        })
     }
 }
 
