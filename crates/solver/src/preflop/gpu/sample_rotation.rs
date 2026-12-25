@@ -351,11 +351,7 @@ mod tests {
             let split = shift * NUM_CLASSES;
             v[split..].iter().chain(&v[..split]).copied().collect()
         };
-        let mut turned = CoupledDeck::default();
-        turned.order = turn(&d.order);
-        turned.lower = turn(&d.lower);
-        turned.upper = turn(&d.upper);
-        turned
+        CoupledDeck::with_tables(turn(&d.order), turn(&d.lower), turn(&d.upper))
     }
 
     #[test]

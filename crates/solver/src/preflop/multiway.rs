@@ -100,6 +100,17 @@ impl CoupledDeck {
         TABLE.get_or_init(|| Arc::new(Self::build())).clone()
     }
 
+    /// A deck with tables of a test's own.
+    #[cfg(all(test, feature = "gpu"))]
+    pub(super) fn with_tables(order: Vec<u32>, lower: Vec<u32>, upper: Vec<u32>) -> Self {
+        Self {
+            order,
+            lower,
+            upper,
+            ..Default::default()
+        }
+    }
+
     fn build() -> Self {
         let mut combos = vec![Vec::new(); NUM_CLASSES];
         for a in 0..52u8 {
