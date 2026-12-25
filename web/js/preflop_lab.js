@@ -609,7 +609,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   const lockBox = createPreflopLock({
     grid: els.grid, cells: S.cells, box: els.lock,
     seatName: pos => seatShown()(pos),
-    solve: () => ({ label: els.solve.textContent, running: S.solveRunning, drift: S.formCfg !== JSON.stringify(config()) }),
+    solve: () => {
+      let drift = true;   // a box that is half filled in is not the built game either
+      try { drift = S.formCfg !== JSON.stringify(config()); } catch { /* SOLVE says what is wrong with it */ }
+      return { label: els.solve.textContent, running: S.solveRunning, drift };
+    },
     resolve: () => els.solve.click(),
     go: goTo,
     changed: () => {

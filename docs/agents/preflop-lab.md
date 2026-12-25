@@ -212,7 +212,9 @@ of the seat's other decisions (asked for in issue 312). Engine:
 `crates/solver/src/preflop/lock.rs` around `PreflopSolver::point_locks`; page:
 NODE LOCKING beside the chart (`web/js/preflop_lock.js`). Tests: `cargo test
 --release -p solver --test preflop_locks`, `cargo test --release -p server
-preflop_lock`, `node tools/test_preflop_lock.mjs`.
+preflop_lock`, `node tools/test_preflop_lock.mjs`,
+`node tools/test_preflop_form.mjs` (the whole page while a box of the form is
+half filled in: `config()` throws then, so nothing that draws may call it bare).
 
 - `lock {"path":[1,0],"mode":{...}}` takes the modes of the postflop lock
   (`LockMode`): `{"kind":"freeze"}` as solved, `{"kind":"range","freqs":[70,20,7,3]}`
