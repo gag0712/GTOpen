@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.71.2 - 2026-12-25
+
+- Preflop Lab: the player model editor shows its messages again. SAVE PLAYER now says that the player was saved, or what is missing: a name, or a solved game to work out the ranges from. They were written to a hidden line, so a click on SAVE PLAYER looked as if nothing had happened.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.
