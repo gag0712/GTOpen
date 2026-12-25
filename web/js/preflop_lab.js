@@ -30,7 +30,7 @@ import { anteBy, anteConfig, anteOf, sameAnte, usesBbAnte } from './preflop_ante
 import { createSplashBox, sameSplash, usesSplash } from './preflop_splash.js';
 import { JAM_PCT_DEFAULT, jamConfig, jamPct, jamPctOf, sameJam, scenarioJamPct } from './preflop_jam.js';
 import { BRUSH_ACTIONS, DRAW_ORDER, pureBrush, setShare, brushParts, handBrush, brushText, rangeTotals, copyChart, pasteChart,
-  wheelActions, nudgeHand, rememberMix, mixBrush, sameMix } from './preflop_brush.js';
+  wheelActions, nudgeHand, rememberMix, mixBrush, sameMix, holdHands, setHeldHands } from './preflop_brush.js';
 import { RAKE_TYPE_TIPS, effectiveRakeType, rakeTypeConfig, rakeTypeOf, scenarioRakeType, sameRakeType, usesThreeBetRake } from './preflop_rake.js';
 import { estimateView } from './preflop_memory.js';
 import { SITE_SCENARIOS } from './preflop_sites.js';
@@ -2307,14 +2307,14 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         <label data-tip="How often they raise when everyone has folded to them. Leave empty to work it out from PFR.">open-raise % <input id="pfe-or" type="number" value="${st.open_raise != null ? st.open_raise : ''}" min="0" max="100" step="0.5"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="How often they limp when everyone has folded to them. Regulars almost never do; very loose players limp a third to half the time. Leave empty to work it out from VPIP and PFR.">open-limp % <input id="pfe-ol" type="number" value="${st.open_limp != null ? st.open_limp : ''}" min="0" max="100" step="0.5"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="How often they re-raise when facing one raise and no callers. Their strongest hands 3-bet first.">3-bet % <input id="pfe-3b" type="number" value="${st.threebet}" min="0" max="100" step="0.5"></label>
-        <label data-tip="How often they fold to a re-raise after already putting money in.">fold to 3-bet+ % <input id="pfe-f3b" type="number" value="${st.fold_to_3bet}" min="0" max="100"></label>
+        <label data-tip="How often they fold to a re-raise after raising themselves. The number is for a usual size, such as 8 bb over a raise to 2.5. They fold more to a bigger re-raise and less to a smaller one. Players who only called or limped fold more often than this.">fold to 3-bet+ % <input id="pfe-f3b" type="number" value="${st.fold_to_3bet}" min="0" max="100"></label>
         <label data-tip="How often they re-raise when a raise has already been called. Most players do this less often than they 3-bet.">squeeze % <input id="pfe-sq" type="number" value="${st.squeeze}" min="0" max="100" step="0.5"></label>
-        <label data-tip="How often they fold to one raise with no money in yet. Online players fold 80 to 90% of the time here.">fold vs raise % <input id="pfe-fvr" type="number" value="${st.cont_vs_raise != null ? (100 - st.cont_vs_raise).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
-        <label data-tip="How often they fold when they limped and someone raises. Limpers fold much less than players with no money in, about 30 to 55%, and it matters a lot in games with many limpers.">fold vs raise after limping % <input id="pfe-fvrl" type="number" value="${st.cont_vs_raise_limped != null ? (100 - st.cont_vs_raise_limped).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
+        <label data-tip="How often they fold to one raise with no money in yet. Online players fold 80 to 90% of the time here. They fold more to a big raise than to a small one, and less from the big blind, where the call costs less.">fold vs raise % <input id="pfe-fvr" type="number" value="${st.cont_vs_raise != null ? (100 - st.cont_vs_raise).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
+        <label data-tip="How often they fold when they limped and someone raises. Limpers fold much less than players with no money in, about 30 to 55%, and it matters a lot in games with many limpers. The number is for a usual size, about 4 bb: they fold far more to a bigger raise and hardly ever to the smallest.">fold vs raise after limping % <input id="pfe-fvrl" type="number" value="${st.cont_vs_raise_limped != null ? (100 - st.cont_vs_raise_limped).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="How often they raise when one or more players have limped in front of them.">iso-raise vs limpers % <input id="pfe-ir" type="number" value="${st.iso_raise != null ? st.iso_raise : ''}" min="0" max="100" step="0.5"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="How often they limp along after other limpers. This is what builds the big multiway pots in loose live games.">limp behind % <input id="pfe-lb" type="number" value="${st.limp_behind != null ? st.limp_behind : ''}" min="0" max="100" step="0.5"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
-        <label data-tip="How often they fold to a raise to at least the size in the second box. Most players fold more to big raises. Without it, every raise size gets the same fold rate.">fold vs big raise % <span style="display:inline-flex;align-items:center;gap:3px"><input id="pfe-fvrb" type="number" value="${(st.cont_vs_raise_bands && st.cont_vs_raise_bands.length > 1) ? (100 - st.cont_vs_raise_bands[st.cont_vs_raise_bands.length - 1][1]).toFixed(0) : ''}" min="0" max="100"><span class="dim">\u2265</span><input id="pfe-fvrthr" type="number" value="${(st.cont_vs_raise_bands && st.cont_vs_raise_bands.length > 1) ? st.cont_vs_raise_bands[0][0] : ''}" min="1" step="0.5" placeholder="bb" style="width:56px"><span class="dim">bb</span></span><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
-        <label data-tip="How often they fold to a raise that already has callers, with no money in yet.">fold vs squeeze % <input id="pfe-fsq" type="number" value="${st.cont_squeeze != null ? (100 - st.cont_squeeze).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
+        <label data-tip="How often they fold to a raise to at least the size in the second box. Leave it empty for a player who reacts to the size like most do. With it, every raise from that size on gets this number, and every smaller one the number for a raise.">fold vs big raise % <span style="display:inline-flex;align-items:center;gap:3px"><input id="pfe-fvrb" type="number" value="${(st.cont_vs_raise_bands && st.cont_vs_raise_bands.length > 1) ? (100 - st.cont_vs_raise_bands[st.cont_vs_raise_bands.length - 1][1]).toFixed(0) : ''}" min="0" max="100"><span class="dim">\u2265</span><input id="pfe-fvrthr" type="number" value="${(st.cont_vs_raise_bands && st.cont_vs_raise_bands.length > 1) ? st.cont_vs_raise_bands[0][0] : ''}" min="1" step="0.5" placeholder="bb" style="width:56px"><span class="dim">bb</span></span><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
+        <label data-tip="How often they fold to a raise that already has callers, with no money in yet. They fold more to a big raise than to a small one.">fold vs squeeze % <input id="pfe-fsq" type="number" value="${st.cont_squeeze != null ? (100 - st.cont_squeeze).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="From 0 to 1: which hands they pick, not how many. At 0 they choose hands like a solver, by position and by how well a hand plays. At 1 they play their cards: the same hands from every seat, high cards and anything suited. A regular is about 0.2, a very loose player 0.7 or more.">naiveté <input id="pfe-flat" type="number" value="${st.flatten}" min="0" max="1" step="0.05"></label>
         <label data-tip="The raise size used when there is no measured size for this player: the smallest, the largest, or all-in.">fallback raise size <select id="pfe-size"><option value="min">min</option><option value="max">max</option><option value="jam">jam</option></select></label>
         ${measuredBands ? `<details style="grid-column:1/-1"><summary>Measured raise-size responses · ${measuredBands.length} bands</summary><div class="field-grid" style="margin-top:6px">${measuredBands.map(([bound,continuing],b) => `<label>Fold vs raise ${b===measuredBands.length-1 ? `above ${measuredBands[b-1][0]}` : b===0 ? `up to ${bound}` : `over ${measuredBands[b-1][0]}, up to ${bound}`} bb %<input id="pfe-band-${b}" type="number" min="0" max="100" step="0.1" value="${Math.round((100-continuing)*100)/100}"></label>`).join('')}</div></details>` : ''}
@@ -3080,6 +3080,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   const bucketKey = () => S.editBucket === 1 ? `limps:${S.editLimpContext || 0}`
     : S.editBucket === 4 ? (editorColdReraise() ? 'reraise:cold' : 'reraise:entered')
     : ['unopened', 'limps', 'raise', 'squeeze', 'reraise'][S.editBucket];
+  /** The answer to a raise the chart on show is, as the engine names it. */
+  const raiseAnswer = () => S.editBucket === 4 ? (editorColdReraise() ? null : 'reraise')
+    : { 2: 'raise', 3: 'squeeze' }[S.editBucket] || null;
   function paintSituation() {
     const m = editingModel();
     if (S.editBucket === 0) return editorWinsUnopened() ? 'UNOPENED · last blind' : 'UNOPENED · first in';
@@ -3112,10 +3115,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       ? m.profile.vs_raise_bands.map(([, b]) => [[...b.call], [...b.raise], [...b.jam]]) : null;
     // A solver-managed bucket has no policy yet: the snapshot only records
     // that undoing the first stroke must give it back to the solver.
-    if (!pol && !bands) return { bucket: S.editBucket, existed: bucketPolExists(), pol: null, bands: null };
+    const held = m?.profile?.response?.painted_hands?.[raiseAnswer()];
+    if (!pol && !bands) return { bucket: S.editBucket, existed: bucketPolExists(), pol: null, bands: null, held };
     return {
       bucket: S.editBucket,
       existed: bucketPolExists(),
+      held,
       pol,
       call: pol ? [...pol.call] : null,
       raise: pol ? [...pol.raise] : null,
@@ -3126,6 +3131,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   function restorePaint(snap) {
     if (!snap) return;
     const m = editingModel();
+    setHeldHands(m?.profile?.response, raiseAnswer(), snap.held);
     if (snap.pol && snap.call) {
       snap.pol.call = [...snap.call];
       snap.pol.raise = [...snap.raise];
@@ -3171,7 +3177,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     const clear = document.getElementById('pfe-paint-clear');
     const m = editingModel();
     if (!caption || !badge || !m) return;
-    caption.textContent = `Painting ${paintSituation()}`;
+    const moves = !!m.profile?.response?.usual_prices?.[raiseAnswer()];
+    caption.textContent = `Painting ${paintSituation()}${moves ? ' · for a usual size' : ''}`;
+    if (moves) caption.dataset.tip = 'They fold more to a bigger raise than this chart says, and less to a smaller one. Hands you paint do the same against every size.';
+    else delete caption.dataset.tip;
     renderPaintTotals();
     const key = bucketKey();
     const painted = !!m.paintedBuckets?.has(key);
@@ -3224,6 +3233,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     if (before) rememberPaint(pm, key, before);
     const chart = pasteChart(chartClip.chart, editorFreeCheck());
     for (const action of BRUSH_ACTIONS) pol[action] = [...chart[action]];
+    holdHands(pm.profile.response, raiseAnswer(), pol.call.keys());
     // A pasted cold response must reach the live size-band policies too.
     if (S.editBucket === 2 && pm.profile.vs_raise_bands) {
       for (const [, band] of pm.profile.vs_raise_bands) {
@@ -3373,6 +3383,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     strokeStart = false;
     const mix = mixOf(pol);
     for (const action of BRUSH_ACTIONS) pol[action][idx] = mix[action];
+    holdHands(pm?.profile.response, raiseAnswer(), [idx]);
     // A hand-painted cold response must reach the live size-band policies too.
     if (S.editBucket === 2 && pm?.profile.vs_raise_bands) {
       for (const [, band] of pm.profile.vs_raise_bands) {
