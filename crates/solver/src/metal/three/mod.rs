@@ -48,6 +48,13 @@ const BUFFER_WORK: u64 = 200_000_000;
 /// round given up still has to wait for.
 const MAX_PENDING: usize = 8;
 
+/// The least a round has to walk (`MwSpot::walked_entries`) for the GPU to
+/// solve it. On an M1 Max a river of 7,000 takes as long on either, and one of
+/// 55,000 a quarter of the time (one core of the CPU solves a river). But the
+/// first solve of a session waits up to half a second for the kernels to be
+/// compiled, more than any of these takes. `metal_three_bench` measures it.
+const WORTHWHILE: f64 = 100_000.0;
+
 /// `Tables` in kernels.metal, field for field: GPU addresses, then sizes.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -229,6 +236,18 @@ type Worth = ([f64; NP], [f64; NP]);
 pub fn refuses(spot: &MwSpot) -> Option<&'static str> {
     let by_order = spot.icm.as_ref().is_some_and(|icm| icm.by_order());
     by_order.then_some("prizes that depend on which of the others wins are counted on the CPU")
+}
+
+/// Whether a tree is big enough for the GPU to be the faster engine.
+pub fn worthwhile(spot: &MwSpot) -> bool {
+    spot.walked_entries() >= WORTHWHILE
+}
+
+/// Whether there is room for a solve of this spot now or in a moment, `copy`
+/// bytes of the CPU's solver still to be written beside it.
+pub fn fits(spot: &MwSpot, copy: u64) -> bool {
+    let need = estimate(spot);
+    super::app_room(need, copy).is_some_and(|room| need <= room)
 }
 
 /// About how many bytes of GPU buffers a solve of this spot takes (`bytes`),

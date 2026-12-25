@@ -1,10 +1,13 @@
-//! Two-player postflop solves on an Apple silicon GPU (`solver::metal`), for
-//! builds with the `metal` feature: Solve Postflop, reports, size comparisons
-//! and My Hands. Preflop, three players and SHARE SOLVES stay on the CPU.
+//! Postflop solves on an Apple silicon GPU (`solver::metal`), for builds with
+//! the `metal` feature: Solve Postflop, reports, size comparisons and My Hands.
+//! Preflop and SHARE SOLVES stay on the CPU.
 //!
 //! Whether a solve goes to the GPU is decided here, by the size of its tree
 //! and the memory free at the time; `SOLVER_GPU=0` keeps every solve on the
 //! CPU. Whatever the GPU does not cover goes on, or starts, on the CPU.
+//!
+//! The solves of two players are here too. Those of three (`metal::three`) are
+//! run where the CPU's are: `multiway_api`, `three_reports`, `hands_three`.
 
 use std::{
     sync::{
@@ -16,8 +19,9 @@ use std::{
 
 use solver::{
     check_plan::{CheckPlan, CopyPace},
-    metal::{budget, worthwhile, MetalSolver},
-    Solver, Spot,
+    metal::{budget, three, worthwhile, MetalSolver},
+    multiway::MwSpot,
+    Solver, Spot, Storage,
 };
 
 use crate::{
@@ -25,7 +29,7 @@ use crate::{
     restart_for_locks, AppState, HistoryPoint, SolveRequest,
 };
 
-fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     std::env::var("SOLVER_GPU").as_deref() != Ok("0")
 }
 
@@ -35,6 +39,28 @@ pub(crate) fn plan_mb(spot: &Spot, arena_mb: f64) -> Option<u64> {
     let room = budget().filter(|_| enabled() && worthwhile(spot))?;
     let room = room.saturating_sub((arena_mb * 1e6) as u64);
     (spot.vram_estimate_bytes() <= room).then_some(room / 1_000_000)
+}
+
+/// Whether a solve of three players tries the GPU: small trees are the CPU's.
+pub(crate) fn tries_three(spot: &MwSpot) -> bool {
+    enabled() && three::worthwhile(spot)
+}
+
+/// Whether the GPU solves this spot of three players now: it covers it, and has
+/// room for it beside the CPU's copy.
+pub(crate) fn takes_three(spot: &MwSpot) -> bool {
+    let copy = spot.arena_bytes(Storage::Compressed);
+    tries_three(spot) && three::refuses(spot).is_none() && three::fits(spot, copy)
+}
+
+/// GPU memory (MB) a solve of three players takes, when the GPU covers it, and
+/// what it may use now beside the CPU's copy of `arena_mb`.
+pub(crate) fn plan_three_mb(spot: &MwSpot, arena_mb: f64) -> Option<(f64, u64)> {
+    if !tries_three(spot) || three::refuses(spot).is_some() {
+        return None;
+    }
+    let room = budget()?.saturating_sub((arena_mb * 1e6) as u64);
+    Some((three::estimate(spot) as f64 / 1e6, room / 1_000_000))
 }
 
 /// Run a solve on the GPU. False when the CPU has to run it, or the rest of

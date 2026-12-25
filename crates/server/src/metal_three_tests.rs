@@ -1,0 +1,232 @@
+//! Three players on an Apple silicon GPU through the solve worker (`run`):
+//! which solves go there, what they leave, and what STOP, locks and a GPU that
+//! gives up do.
+use super::*;
+use solver::{warm::WARM_CLOCK, LockMode};
+
+const RANGES: [&str; 3] = [
+    "AA,KK,QQ,JJ,99,AKs,KQs,QJs,JTs,T9s,98s,A5s",
+    "QQ,JJ,TT,99,88,77,AQs,KJs,QJs,JTs,98s,A4s",
+    "AA,QQ,TT,99,88,AKs,AQs,KQs,KJs,JTs,65s",
+];
+const RIVER: &str = "Ks9d4c7h2s";
+const TURN: &str = "Ks9d4c7h";
+const FLOP: &str = "Ks9d4c";
+
+fn solver_on(board: &str) -> Arc<Mutex<MwSolver>> {
+    let [bets, raises] = ["66", "a"].map(|t| parse_sizes(t).unwrap());
+    let spot = MwSpot::new(MwSpotConfig {
+        board: board.into(),
+        ranges: RANGES.map(String::from),
+        tree: MwTreeConfig::uniform(30.0, 90.0, &bets, &raises),
+        seats: None,
+    })
+    .unwrap();
+    let solver = MwSolver::new(Arc::new(spot), Storage::Compressed);
+    Arc::new(Mutex::new(solver))
+}
+
+/// A solve that runs, and what ends it.
+struct Solve {
+    status: Arc<Mutex<MwStatus>>,
+    stop: Arc<AtomicBool>,
+    discard: Arc<AtomicBool>,
+    worker: std::thread::JoinHandle<Result<&'static str, String>>,
+}
+
+impl Solve {
+    fn start(solver: &Arc<Mutex<MwSolver>>, engine: &str, target: f64, rounds: u32) -> Solve {
+        let status = Arc::new(Mutex::new(MwStatus::default()));
+        let [stop, discard] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
+        let req = SolveRequest {
+            max_iterations: rounds,
+            target_exploit_pct: target,
+            check_every: None,
+            engine: None,
+            algorithm: None,
+        };
+        let (solver, st, engine) = (solver.clone(), status.clone(), engine.to_string());
+        let ending = Ending::new(stop.clone(), discard.clone());
+        let worker = std::thread::spawn(move || run(solver, ending, st, req, engine));
+        Solve {
+            status,
+            stop,
+            discard,
+            worker,
+        }
+    }
+
+    fn status(&self) -> MwStatus {
+        lock_unpoisoned(&self.status).clone()
+    }
+
+    fn wait_for(&self, there: impl Fn(&MwStatus) -> bool) {
+        while !there(&self.status()) {
+            assert!(!self.worker.is_finished(), "it ended before that");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn end(self) -> (Result<&'static str, String>, MwStatus) {
+        let end = self.worker.join().unwrap();
+        let st = lock_unpoisoned(&self.status).clone();
+        (end, st)
+    }
+}
+
+/// The accuracy on show is that of the strategies the solve left.
+fn assert_shown_is_real(solver: &Mutex<MwSolver>, st: &MwStatus) {
+    let s = lock_unpoisoned(solver);
+    assert_eq!(s.iteration, st.iteration);
+    let real = s.progress(0.0).exploit_pct_pot;
+    assert!(
+        (real - st.exploit_pct).abs() < 0.02,
+        "{} shown, really {real}",
+        st.exploit_pct
+    );
+}
+
+#[test]
+fn a_turn_and_its_lock_solve_on_the_gpu() {
+    let solver = solver_on(TURN);
+    let info = tree_info(&lock_unpoisoned(&solver).spot, 0.0);
+    assert!(info.gpu_available && info.gpu_locks);
+    let (end, st) = Solve::start(&solver, "auto", 0.3, 2000).end();
+    assert_eq!(end, Ok("done"));
+    assert!(st.gpu && st.gpu_note.is_empty(), "{}", st.gpu_note);
+    assert!(st.exploit_pct <= 0.3);
+    assert_eq!(st.shown_pct, Some(st.exploit_pct));
+    // what was told before is what it took
+    assert!((st.gpu_used_mb / info.vram_mb - 1.0).abs() < 0.05);
+    assert_shown_is_real(&solver, &st);
+
+    // a lock: from the last answer, on the GPU again
+    let rounds = st.iteration;
+    let bets = 0.1;
+    lock_unpoisoned(&solver)
+        .lock_node(
+            &[],
+            LockMode::Range {
+                freqs: vec![1.0 - bets, bets],
+            },
+            "x".into(),
+        )
+        .unwrap();
+    let locked = lock_unpoisoned(&solver).average_strategy(0);
+    let (end, st) = Solve::start(&solver, "auto", 0.2, 2000).end();
+    assert_eq!(end, Ok("done"));
+    assert!(st.gpu && st.gpu_note.is_empty(), "{}", st.gpu_note);
+    assert!(st.exploit_pct <= 0.2 && st.iteration > WARM_CLOCK);
+    assert!(rounds > WARM_CLOCK, "too short for a warm start: {rounds}");
+    assert_eq!(st.history[0].iteration % 10, 0);
+    assert_shown_is_real(&solver, &st);
+    let s = lock_unpoisoned(&solver);
+    assert_eq!(s.average_strategy(0), locked);
+}
+
+/// Small trees are the CPU's unless the GPU is asked for, and so is every
+/// spot when the CPU is.
+#[test]
+fn the_engine_asked_for_solves() {
+    let river = solver_on(RIVER);
+    let info = tree_info(&lock_unpoisoned(&river).spot, 0.0);
+    assert!(!info.gpu_available && !info.gpu_locks && info.vram_mb == 0.0);
+    for (solver, engine, gpu) in [
+        (&river, "auto", false),
+        (&river, "gpu", true),
+        (&solver_on(TURN), "cpu", false),
+    ] {
+        let (end, st) = Solve::start(solver, engine, 0.0, 30).end();
+        assert_eq!((end, st.gpu), (Ok("done"), gpu), "{engine}");
+        assert!(st.gpu_note.is_empty(), "{}", st.gpu_note);
+        assert_shown_is_real(solver, &st);
+    }
+}
+
+/// STOP: the round under way is given up, and the accuracy of what is left is
+/// measured. Before that Browse can read the solve, and it is known about how
+/// long it still takes.
+#[test]
+fn stop_ends_a_flop_at_once() {
+    let solver = solver_on(FLOP);
+    let solve = Solve::start(&solver, "auto", 0.0, 1_000_000);
+    solve.wait_for(|st| st.shown_pct.is_some() && st.ends.is_some());
+    assert!(lock_unpoisoned(&solver).iteration > 0);
+    let before = solve.status();
+    assert!(before.gpu);
+    solve.wait_for(|st| st.iteration > before.iteration + 3);
+    let asked = Instant::now();
+    solve.stop.store(true, Ordering::Relaxed);
+    let (end, st) = solve.end();
+    let took = asked.elapsed();
+    println!("stopped after {} ms", took.as_millis());
+    assert_eq!(end, Ok("stopped"));
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert_eq!(st.history.last().map(|h| h.iteration), Some(st.iteration));
+    assert_shown_is_real(&solver, &st);
+}
+
+/// Another spot takes its place: nothing is measured or copied any more.
+#[test]
+fn a_new_spot_ends_it_without_last_words() {
+    let solver = solver_on(FLOP);
+    let solve = Solve::start(&solver, "auto", 0.0, 1_000_000);
+    solve.wait_for(|st| st.iteration > 2);
+    solve.discard.store(true, Ordering::Relaxed);
+    let (end, st) = solve.end();
+    assert_eq!(end, Ok("stopped"));
+    let left = lock_unpoisoned(&solver).iteration;
+    assert!(left < st.iteration, "{left} of {}", st.iteration);
+}
+
+/// What the GPU does not cover is solved on the CPU, which says why, or not
+/// at all when the GPU was asked for.
+#[test]
+fn what_the_gpu_leaves_goes_to_the_cpu() {
+    let solver = solver_on(TURN);
+    lock_unpoisoned(&solver).algo = Algorithm::PcfrPlus;
+    let (end, st) = Solve::start(&solver, "auto", 0.0, 20).end();
+    assert_eq!((end, st.gpu), (Ok("done"), false));
+    assert_eq!(st.gpu_note, "on the CPU: pcfr+ runs on the CPU only");
+    assert_eq!(st.iteration, 20);
+    assert_shown_is_real(&solver, &st);
+    let (end, _) = Solve::start(&solver, "gpu", 0.0, 20).end();
+    let why = end.unwrap_err();
+    assert!(why.starts_with("GPU solve unavailable: pcfr+"), "{why}");
+    assert_eq!(lock_unpoisoned(&solver).iteration, 20);
+}
+
+/// A GPU that gives up on the way: the solve goes on from the last copy, and
+/// what was measured since is not shown any more.
+#[test]
+fn a_solve_the_gpu_gave_up_counts_from_the_last_copy() {
+    let checks = |rounds: &[u32]| -> Vec<MwHistoryPoint> {
+        let point = |&iteration: &u32| MwHistoryPoint {
+            iteration,
+            exploit_pct: 100.0 / iteration as f64,
+            elapsed_secs: 0.0,
+        };
+        rounds.iter().map(point).collect()
+    };
+    let running = || MwStatus {
+        gpu: true,
+        gpu_used_mb: 900.0,
+        ends: Some(Instant::now()),
+        iteration: 57,
+        exploit_pct: 2.0,
+        history: checks(&[10, 25, 50]),
+        ..Default::default()
+    };
+    let mut st = running();
+    leave_the_gpu(&mut st, 0, 33, "it broke");
+    assert!(!st.gpu && st.gpu_used_mb == 0.0 && st.ends.is_none());
+    assert_eq!(st.gpu_note, "on the CPU: it broke");
+    assert_eq!((st.iteration, st.exploit_pct), (33, 4.0));
+    assert_eq!(st.history.len(), 2);
+    // nothing was copied: back to the solve before this one, whose accuracy
+    // is on show until the first check
+    let mut st = running();
+    (st.exploit_pct, st.history) = (0.7, Vec::new());
+    leave_the_gpu(&mut st, 40, 40, "no room");
+    assert_eq!((st.iteration, st.exploit_pct), (40, 0.7));
+}

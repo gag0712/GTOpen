@@ -41,7 +41,7 @@ fn spot_of(job: &HandJob) -> &MwSpotRequest {
 
 /// The job solved on the processor, and the menu it was solved with.
 fn solved(job: &HandJob, rounds: u32, target: f64) -> (MwSolver, u32, f64) {
-    let sized = choose(spot_of(job), &job.leaner, 8000.0, None, false, 1e9)
+    let sized = choose(spot_of(job), &job.leaner, 8000.0, Gpu::No, false, 1e9)
         .unwrap_or_else(|e| panic!("{}", said(e)));
     let mut solver = MwSolver::new(Arc::new(sized.spot), Storage::Compressed);
     let stop = AtomicBool::new(false);
@@ -129,7 +129,12 @@ fn a_three_player_hand_is_solved_and_walked() {
     assert_eq!(out["ok"], true);
     assert_eq!(out["players"], 3);
     assert_eq!(out["menu"], 0);
-    assert_eq!(out["engine"], "cpu");
+    let metal = cfg!(all(
+        feature = "metal",
+        target_os = "macos",
+        not(feature = "gpu")
+    ));
+    assert_eq!(out["engine"], if metal { "gpu" } else { "cpu" });
     let decisions = out["decisions"].as_array().unwrap();
     assert!(!decisions.is_empty(), "{out}");
     for d in decisions {
@@ -372,7 +377,7 @@ fn the_menu_goes_by_what_the_computer_can_do() {
     let job = job_with(serde_json::json!([act(0, "check")]), 0, "KhKd", RANGES);
     let spot = spot_of(&job);
     let pick =
-        |cap: f64, gpu_only: bool, cpu: f64| choose(spot, &job.leaner, cap, None, gpu_only, cpu);
+        |cap: f64, gpu_only: bool, cpu: f64| choose(spot, &job.leaner, cap, Gpu::No, gpu_only, cpu);
     let full = pick(8000.0, false, 1e12).unwrap_or_else(|e| panic!("{}", said(e)));
     assert_eq!((full.menu, full.card), (0, false));
     let entries = full.spot.walked_entries();
@@ -399,7 +404,7 @@ fn the_menu_goes_by_what_the_computer_can_do() {
 fn prizes_count_in_what_a_round_may_take() {
     let mut job = job_with(serde_json::json!([act(0, "check")]), 0, "KhKd", RANGES);
     let menu = |job: &HandJob, cpu: f64| {
-        choose(spot_of(job), &job.leaner, 8000.0, None, false, cpu)
+        choose(spot_of(job), &job.leaner, 8000.0, Gpu::No, false, cpu)
             .map(|s| s.menu)
             .map_err(said)
     };
