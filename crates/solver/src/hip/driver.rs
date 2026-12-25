@@ -9,6 +9,8 @@
 //! - A "graph" is the list of what was asked for while it was recorded, asked
 //!   for again. HIP's graphs are not documented for Windows, and the results
 //!   are the same: a kernel gets the same arguments either way.
+//! - It waits for the card now and then, so that no piece of work comes near the
+//!   time Windows gives one (`Piece`).
 
 use std::{
     ffi::{c_int, c_void, CString},
@@ -16,7 +18,8 @@ use std::{
     marker::PhantomData,
     ops::{Bound, RangeBounds},
     ptr::{null_mut, NonNull},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -432,6 +435,61 @@ enum Work {
     },
 }
 
+/// Work the card was sent and nobody has waited for yet. One for all streams,
+/// which are the card's one.
+struct Piece {
+    blocks: u64,
+    since: Option<Instant>,
+    /// The longest a piece took, for hip-check.
+    longest: Duration,
+}
+
+static PIECE: Mutex<Piece> = Mutex::new(Piece::NONE);
+
+fn piece() -> MutexGuard<'static, Piece> {
+    PIECE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The longest the card has worked without a wait since this was last asked.
+pub fn longest_piece() -> Duration {
+    std::mem::take(&mut piece().longest)
+}
+
+impl Piece {
+    const NONE: Piece = Piece {
+        blocks: 0,
+        since: None,
+        longest: Duration::ZERO,
+    };
+
+    /// Blocks of threads after which the program waits for the card.
+    ///
+    /// AMD's runtime hands Windows up to 256 launches at once. With the
+    /// largest games of the Preflop Lab those take more than ten seconds, and
+    /// Windows restarts a driver whose card does not answer for two. The
+    /// runtime asks it not to, and Windows can interrupt a launch where
+    /// hardware scheduling is on, but nobody has seen either hold here. This
+    /// many blocks are an estimated 0.05 to 0.2 seconds on an RX 9070 XT, going
+    /// by an RTX 3090 and a 5090. A wait costs less than a hundredth of that.
+    const MOST: u64 = 2_000_000;
+
+    /// A launch went out. Whether that is enough for now.
+    fn add(&mut self, config: &LaunchConfig) -> bool {
+        let (x, y, z) = config.grid_dim;
+        self.blocks += x as u64 * y as u64 * z as u64;
+        self.since.get_or_insert_with(Instant::now);
+        self.blocks >= Piece::MOST
+    }
+
+    /// The card has done everything it was sent.
+    fn done(&mut self) {
+        self.blocks = 0;
+        if let Some(since) = self.since.take() {
+            self.longest = self.longest.max(since.elapsed());
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct CudaStream {
     context: Arc<CudaContext>,
@@ -455,9 +513,11 @@ impl CudaStream {
     pub fn synchronize(&self) -> Done {
         let runtime = card::bind(self.context.card)?;
         // SAFETY: plain call.
-        Ok(runtime.check("hipDeviceSynchronize", unsafe {
+        runtime.check("hipDeviceSynchronize", unsafe {
             (runtime.hipDeviceSynchronize)()
-        })?)
+        })?;
+        piece().done();
+        Ok(())
     }
 
     fn recorded(&self) -> std::sync::MutexGuard<'_, Option<Vec<Work>>> {
@@ -512,6 +572,10 @@ impl CudaStream {
                     );
                     runtime.check(&call, code)?;
                 }
+                let enough = piece().add(config);
+                if enough {
+                    self.synchronize()?;
+                }
                 Ok(())
             }
             &Work::Copy { to, from, bytes } => {
@@ -537,7 +601,11 @@ impl CudaStream {
         // SAFETY: live ranges of at least `bytes` on both sides (the callers).
         // A copy on the card may return early; what follows it waits.
         let code = unsafe { (runtime.hipMemcpy)(to, from, bytes, way as c_int) };
-        Ok(runtime.check(&format!("hipMemcpy of {bytes} bytes"), code)?)
+        runtime.check(&format!("hipMemcpy of {bytes} bytes"), code)?;
+        if matches!(way, Way::ToHost) {
+            piece().done();
+        }
+        Ok(())
     }
 
     fn not_recording(&self, what: &str) -> Done {
@@ -877,6 +945,30 @@ mod tests {
         assert_eq!((*to, *from, *bytes), (0x1_0000_0000, 0x2_0000_0004, 8));
         assert_eq!((*at, *zeroed), (0x1_0000_0010, 16));
         std::mem::forget((a, b, function, graph));
+    }
+
+    #[test]
+    fn a_piece_ends_after_so_many_blocks_and_the_next_starts_empty() {
+        let launch = |blocks| LaunchConfig {
+            grid_dim: (blocks, 8, 1),
+            block_dim: (128, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        let mut piece = Piece::NONE;
+        let sent = (1..).find(|_| piece.add(&launch(50_000))).unwrap();
+        assert_eq!(sent, 5);
+        piece.done();
+        let longest = piece.longest;
+        assert!(piece.since.is_none() && longest > Duration::ZERO);
+        assert!(!piece.add(&launch(50_000)));
+        // one launch can be more than a piece should be
+        assert!(piece.add(&launch(400_000_000)));
+        // a wait with nothing before it is none
+        piece.done();
+        let longest = piece.longest;
+        std::thread::sleep(Duration::from_millis(2));
+        piece.done();
+        assert_eq!(piece.longest, longest);
     }
 
     #[test]
