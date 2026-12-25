@@ -53,6 +53,8 @@ git clone -c core.longpaths=true https://github.com/MatthewPDingle/GTOpen.git
 cd GTOpen
 ```
 
+The `-c core.longpaths=true` part is for Windows, where the copy stops with "Filename too long" without it. It changes nothing on Linux. If your copy already stopped that way, see [Filename too long](docs/windows_updates.md#filename-too-long).
+
 That is about 6 GB on disk, nearly all of it research records the app does not need. To get the app alone (0.3 GB), run this instead:
 
 ```sh
@@ -127,7 +129,7 @@ Build a 2 to 9 handed game and solve it, then click through the action to read e
 
 ### 1 · Setup/Solve Postflop
 
-Paint the ranges or paste them as text (`AA,KQs:0.5,A5s-A2s,AhKh`, or as copied from PioSOLVER, GTO+, GTO Wizard, Flopzilla or Equilab), or load them from a Preflop Lab spot. Pick a flop, turn or river board, then set the pot, effective stack, rake and cap. The **Players** switch at the top right chooses a heads-up or a three-player spot.
+Paint the ranges or paste them as text (`AA,KQs:0.5,A5s-A2s,AhKh`, or as copied from PioSOLVER, GTO+, GTO Wizard, Flopzilla or Equilab), or load them from a Preflop Lab spot. Undo takes back a slip. Pick a flop, turn or river board, then set the pot, effective stack, rake and cap. The **Players** switch at the top right chooses a heads-up or a three-player spot.
 
 ![Setup/Solve Postflop: ranges, board, pot, bet sizes and the solve on one page](docs/screenshots/setup-solve.png)
 

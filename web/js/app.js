@@ -145,6 +145,9 @@ const editor = new RangeEditor($('range-matrix'), {
   countEl: $('range-combo-count'),
   brushEl: $('brush-weight'),
   brushValEl: $('brush-weight-val'),
+  undoEl: $('range-undo'),
+  redoEl: $('range-redo'),
+  onStep: () => scheduleSessionRefresh(),
   slots: THREE_SLOT + 3,
 });
 

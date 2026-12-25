@@ -1,0 +1,77 @@
+// The range editor of Setup (web/js/range_editor.js): what undo takes back, and what it does not.
+// node tools/test_range_editor.mjs
+import assert from 'node:assert/strict';
+import { RangeEditor } from '../web/js/range_editor.js';
+
+const N = 1326, all = w => new Float32Array(N).fill(w);
+const only = (...at) => { const r = all(0); for (const i of at) r[i] = 1; return r; };
+/** The editor without its page: a stroke is what the mouse does to `ranges`. */
+function editor(...ranges) {
+  const ed = Object.assign(Object.create(RangeEditor.prototype), {
+    ranges, past: ranges.map(() => []), future: ranges.map(() => []), player: 0, stroke: null, stepped: 0,
+    undoEl: {}, redoEl: {}, countEl: {}, textEl: { value: '' }, errorEl: { hidden: true }, renderCell() {}, onStep() { ed.stepped++; },
+  });
+  ed.render();
+  return ed;
+}
+const paint = (ed, i) => { const was = ed.weights.slice(); ed.weights[i] = 1; ed.changed(ed.player, was); };
+const can = ed => [!ed.undoEl.disabled, !ed.redoEl.disabled];
+const at = ed => [...ed.weights.keys()].filter(i => ed.weights[i]).join();
+globalThis.fetch = async (_, { body }) => {
+  const w = JSON.parse(body).text === 'AA' ? only(9) : all(0.5);
+  return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ weights: [...w] }), text: async () => JSON.stringify({ weights: [...w] }) };
+};
+
+// strokes, clear and fill, back and forth
+let ed = editor(all(0), all(0));
+assert.deepEqual(can(ed), [false, false]);
+assert.equal(ed.step('undo'), false);
+paint(ed, 3); paint(ed, 4);
+ed.changed(0, ed.weights.slice());
+assert.equal(ed.past[0].length, 2, 'a stroke that changed nothing is no step');
+ed.clear();
+assert.equal(at(ed), '');
+assert.equal(ed.countEl.textContent, '0.0 combos · 0.0%');
+assert.ok(ed.step('undo'));
+assert.equal(at(ed), '3,4', 'clear is taken back');
+assert.ok(ed.step('undo') && ed.step('undo'));
+assert.equal(at(ed), '', 'also the first stroke in an empty grid');
+assert.deepEqual(can(ed), [false, true]);
+assert.ok(ed.step('redo') && ed.step('redo') && ed.step('redo'));
+assert.deepEqual([at(ed), can(ed)], ['', [true, false]]);
+assert.equal(ed.stepped, 6, 'the page hears of every step');
+ed.step('undo');
+ed.fillAll();
+assert.deepEqual([ed.countEl.textContent, can(ed)], ['1326.0 combos · 100.0%', [true, false]], 'a new change ends what could be made again');
+ed.step('undo');
+assert.equal(at(ed), '3,4');
+ed.stroke = { slot: 0, was: ed.weights };
+assert.equal(ed.step('undo'), false, 'not in the middle of a stroke');
+
+// each player's range has its own steps
+ed = editor(only(1), only(2));
+paint(ed, 5);
+ed.setPlayer(1);
+assert.deepEqual(can(ed), [false, false]);
+paint(ed, 6);
+ed.step('undo');
+assert.equal(at(ed), '2');
+ed.setPlayer(0);
+assert.deepEqual([at(ed), can(ed)], ['1,5', [true, false]]);
+
+// text, and the ranges that come with a spot
+ed = editor(all(0), all(0));
+await ed.setRangeText(0, 'AA');
+await ed.setRangeText(1, 'KK');
+assert.deepEqual([can(ed), ed.past[1].length], [[false, false], 0], 'the ranges the page starts with take no step');
+ed.textEl.value = 'KK';
+await ed.applyText();
+assert.equal(ed.weights[0], 0.5);
+assert.ok(ed.step('undo'));
+assert.equal(at(ed), '9');
+await ed.setRangeText(1, '');
+assert.equal(ed.past[1].length, 1, 'a spot without a range for a player: the one before can be had back');
+await ed.setRangeText(1, '');
+assert.equal(ed.past[1].length, 1);
+
+console.log('range editor ok');

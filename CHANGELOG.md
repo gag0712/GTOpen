@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.112.0 - 2026-12-26
+
+- Setup: the range grid has undo and redo, also with Ctrl+Z and Ctrl+Shift+Z. They take back a stroke, clear, fill 100%, an applied text or a range that came with another spot. Each player's range has its own steps. A slip of the mouse or a click on clear could not be taken back before.
+- Setup: beside the number of combos stands what share of all hands the range is, for example "272.0 combos · 20.5%".
+- This is in the page: it works after a refresh.
+
 ## 1.111.0 - 2026-12-26
 
 - Browse and the Preflop Lab can be walked with the keys of Practice: F folds, C checks or calls, A goes all-in, R makes the one bet or raise there is, and 1 2 3 choose among several. In Browse every action shows its key. ← (or Backspace) goes back a decision, → goes forward again.
