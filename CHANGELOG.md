@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.72.0 - 2026-12-25
+
+- Practice one decision from Browse. DRILL HERE, under the actions, opens PRACTICE at the decision you are looking at: you play the player to act, get one hand after another there, and play each on to its end against the solve. Your answers are graded as in any other round.
+- The cards you get are the ones the solve brings to that decision, as often as it brings them. If "Your hands" in Practice is on CLOSE ONES, that counts here too.
+- The button shows for solved spots with two players, and not after an action the solve hardly ever takes: nobody has learned how to play on from there.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.
