@@ -96,6 +96,44 @@ fn e(err: impl std::fmt::Debug) -> String {
     format!("cuda: {err:?}")
 }
 
+/// Every kernel text the app's engine has compiled, by name, for
+/// `gpu/programs.rs`: some are put together here from several files.
+pub(crate) fn kernel_texts() -> Result<Vec<(&'static str, String)>, String> {
+    let narrow = |wide: &str| narrow_offsets::source(wide, true);
+    let (shared, cohorts) = (
+        exact_reuse::kernel_source(true)?,
+        cohort_reuse::kernel_source(true)?,
+    );
+    Ok(vec![
+        ("preflop", include_str!("kernels.cu").into()),
+        ("preflop, equal ranges once", narrow(&shared)?),
+        ("preflop, equal ranges once, 64-bit", shared),
+        ("preflop, one check for all seats", narrow(&cohorts)?),
+        ("preflop, one check for all seats, 64-bit", cohorts),
+        ("preflop, packed tables", static_cdf::integrated_source()?),
+        (
+            "preflop, packed tables for any game",
+            static_cdf::ordinary::kernel_source()?,
+        ),
+        ("preflop, blockers", include_str!("gpu/removal.cu").into()),
+        ("preflop, tournaments", include_str!("gpu/icm.cu").into()),
+        ("preflop, trust dial", include_str!("gpu/rnr.cu").into()),
+        ("preflop, any net", include_str!("gpu/net.cu").into()),
+        (
+            "preflop, two-player net",
+            include_str!("gpu/leafnet.cu").into(),
+        ),
+        (
+            "preflop, three-player net",
+            include_str!("gpu/leaf3.cu").into(),
+        ),
+        (
+            "preflop, payout net",
+            leaf_icm::kernel_source(leaf_icm::SHIPPED.0, leaf_icm::SHIPPED.1),
+        ),
+    ])
+}
+
 pub struct PreflopGpu {
     #[cfg(feature = "preflop-research")]
     learned: Option<learned::Learned>,
@@ -1673,31 +1711,11 @@ impl PreflopGpu {
             ));
         }
 
-        let ctx = CudaContext::new(0).map_err(e)?;
+        let ctx = crate::gpu::context()?;
         let stream = ctx.new_stream().map_err(e)?;
         unsafe { ctx.disable_event_tracking() };
 
-        // Compile the PTX for the device we actually found: hardcoded
-        // compute_86 refuses to load on an A100 (8.0) and makes newer cards
-        // JIT from stale PTX. (&'static is what cudarc's CompileOptions
-        // wants; one tiny leak per process is fine.)
-        let (cc_maj, cc_min) = ctx.compute_capability().map_err(e)?;
-        let arch: &'static str = Box::leak(format!("compute_{cc_maj}{cc_min}").into_boxed_str());
-        static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        let ptx = PTX
-            .get_or_init(|| {
-                cudarc::nvrtc::compile_ptx_with_opts(
-                    include_str!("kernels.cu"),
-                    cudarc::nvrtc::CompileOptions {
-                        arch: Some(arch),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)
-            })
-            .clone()?;
-        let module = ctx.load_module(ptx).map_err(e)?;
+        let module = crate::gpu::programs::module(&ctx, include_str!("kernels.cu"))?;
         let func = |name: &str| module.load_function(name).map_err(e);
 
         let n = s.nodes.len();
@@ -1879,7 +1897,7 @@ impl PreflopGpu {
             .three_way
             .as_ref()
             .filter(|_| !tw_terms.is_empty() || sp.count > 0);
-        let icm_gpu = icm::IcmGpu::new(&ctx, &stream, s, arch, &sp.terms, &sp.start, sp.count)?;
+        let icm_gpu = icm::IcmGpu::new(&ctx, &stream, s, &sp.terms, &sp.start, sp.count)?;
         if let Some(t) = tw_table {
             need += (2 * t.arrays().0.len() * 4 + tw_terms.len() * 4) as f64 / 1e6;
         }
@@ -2067,8 +2085,8 @@ impl PreflopGpu {
                 }
             }
         }
-        let removal_gpu = removal::RemovalGpu::new(&ctx, &stream, s, arch, reach_blocks, &eq)?;
-        let mut leaf3_gpu = leaf3::Leaf3Gpu::new(&ctx, &stream, s, arch)?;
+        let removal_gpu = removal::RemovalGpu::new(&ctx, &stream, s, reach_blocks, &eq)?;
+        let mut leaf3_gpu = leaf3::Leaf3Gpu::new(&ctx, &stream, s)?;
         let cprob: Vec<f32> = (0..NUM_CLASSES).map(class_prob).collect();
 
         let arena_len = s.arena_len;
@@ -2084,7 +2102,7 @@ impl PreflopGpu {
             (regs, strat)
         };
         let rnr_gpu = match rnr_plan {
-            Some(p) => Some(Box::new(rnr::GpuRnr::new(&ctx, &stream, arch, p)?)),
+            Some(p) => Some(Box::new(rnr::GpuRnr::new(&ctx, &stream, p)?)),
             None => None,
         };
 
@@ -2219,7 +2237,7 @@ impl PreflopGpu {
         };
         if let Some(l) = leaf3_gpu.as_mut() {
             if room_for(leaf3::Leaf3Gpu::net_bytes(s) as f64 / 1e6) {
-                if let Err(err) = l.add_net(&ctx, &stream, s, arch) {
+                if let Err(err) = l.add_net(&ctx, &stream, s) {
                     println!(
                         "preflop gpu: on-device three-player net unavailable ({err}); refreshing on CPU"
                     );
@@ -2228,7 +2246,7 @@ impl PreflopGpu {
         }
         let leaf_gpu_mb = leafnet::LeafNetGpu::bytes(s) as f64 / 1e6;
         let leaf_gpu = if leaf_gpu_mb > 0.0 && room_for(leaf_gpu_mb) {
-            leafnet::LeafNetGpu::new(&ctx, &stream, s, arch).unwrap_or_else(|err| {
+            leafnet::LeafNetGpu::new(&ctx, &stream, s).unwrap_or_else(|err| {
                 println!("preflop gpu: on-device leafnet unavailable ({err}); refreshing on CPU");
                 None
             })

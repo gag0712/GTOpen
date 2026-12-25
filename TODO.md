@@ -471,9 +471,8 @@ method from the machine), and nothing ships that makes a solve slower.
 - **An installer: what is left.** `.github/workflows/package.yml` builds an
   app for Apple silicon and a Windows setup, and [docs/packages.md](docs/packages.md)
   says how they work. Still open: publish the first release (the workflow
-  only makes drafts); solving on an NVIDIA card in the Windows setup (may
-  the CUDA runtime compiler be shipped inside it, or must it be fetched on
-  first run?); offering the next version when the app opens (it would have
+  only makes drafts); trying the Windows setup on a computer with an NVIDIA
+  card; offering the next version when the app opens (it would have
   to ask GitHub, so it is a choice about the network); and certificates
   against the warnings of macOS and Windows. Running from a checkout stays
   as it is, for contributors and the compute pool.

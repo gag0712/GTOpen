@@ -55,7 +55,9 @@ const HEADROOM: u64 = 512 << 20;
 const MAX_ACTIONS_Q: usize = 16;
 
 /// kernels.cu for solves in small numbers.
-const SMALL_KERNELS: &str = concat!("#define SMALL_NUMBERS 1\n", include_str!("kernels.cu"));
+pub(crate) const SMALL_KERNELS: &str =
+    concat!("#define SMALL_NUMBERS 1\n", include_str!("kernels.cu"));
+pub(crate) const KERNELS: &str = include_str!("kernels.cu");
 
 fn e(err: impl std::fmt::Debug) -> String {
     format!("cuda: {err:?}")
@@ -1484,7 +1486,7 @@ impl MwGpuSolver {
                 || init.is_none_or(|s| s.regrets.iter().chain(&s.strat).all(Store::is_blank)),
             "a solver at iteration 0 holds a solve"
         );
-        let ctx = CudaContext::new(0).map_err(e)?;
+        let ctx = crate::gpu::context()?;
         let stream = ctx.new_stream().map_err(e)?;
         // One stream: cross-stream event tracking is unnecessary and its
         // events would break graph capture.
@@ -1505,28 +1507,11 @@ impl MwGpuSolver {
         let mut plan = Plan::build(&spot, &layout, term, &groups)?;
         let mut runs = layout.runs(&spot);
 
-        let (cc_maj, cc_min) = ctx.compute_capability().map_err(e)?;
-        let arch: &'static str = Box::leak(format!("compute_{cc_maj}{cc_min}").into_boxed_str());
-        static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        static SMALL_PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        let compile = |source: &str| {
-            cudarc::nvrtc::compile_ptx_with_opts(
-                source,
-                cudarc::nvrtc::CompileOptions {
-                    arch: Some(arch),
-                    ..Default::default()
-                },
-            )
-            .map_err(e)
+        let program = match small {
+            None => KERNELS,
+            Some(_) => SMALL_KERNELS,
         };
-        let ptx = match small {
-            None => PTX.get_or_init(|| compile(include_str!("kernels.cu"))),
-            Some(_) => SMALL_PTX.get_or_init(|| compile(SMALL_KERNELS)),
-        }
-        .clone()?;
-        let module = ctx.load_module(ptx).map_err(e)?;
+        let module = crate::gpu::programs::module(&ctx, program)?;
         let func = |name: &str| module.load_function(name).map_err(e);
         let f_up_show = func("mw_up_show")?;
         // Always opt in: the kernel's static shared memory counts toward the
@@ -2975,7 +2960,7 @@ mod tests {
     /// PTX compiles (needs libnvrtc, not a device).
     #[test]
     fn kernels_compile() {
-        for source in [include_str!("kernels.cu"), SMALL_KERNELS] {
+        for source in [KERNELS, SMALL_KERNELS] {
             cudarc::nvrtc::compile_ptx_with_opts(
                 source,
                 cudarc::nvrtc::CompileOptions {

@@ -794,6 +794,14 @@ fn gpu_enabled() -> bool {
     std::env::var("SOLVER_GPU").as_deref() != Ok("0")
 }
 
+/// Whether a solve tries the card at all. Without one, solving on the CPU is
+/// no fallback to give a reason for: an installed GTOpen has the engine on
+/// every computer.
+#[cfg(feature = "gpu")]
+fn gpu_there() -> bool {
+    gpu_enabled() && solver::gpu::vram_info_mb().is_some()
+}
+
 /// Safety headroom (MB) kept free on top of the VRAM estimate, for the CUDA
 /// context, plan arrays and lock tables not counted in the estimate.
 const GPU_MARGIN_MB: u64 = 512;
@@ -1341,7 +1349,7 @@ async fn start_solve(
             // locks.
             let base = lock_unpoisoned(&solver).iteration;
             #[cfg(feature = "gpu")]
-            if gpu_enabled() {
+            if gpu_there() {
                 match gpu_solve_loop(&solver, &stop, &lock_gen, &app, &req, base) {
                     Ok(()) => return,
                     Err(err) => {
@@ -2500,85 +2508,84 @@ async fn pf_solve(
             // falls back to the CPU + system RAM without losing progress.
             #[cfg(feature = "gpu")]
             // no card (or no CUDA runtime) is the processor's job, not an error
-            let mut gpu: Option<solver::preflop::gpu::PreflopGpu> =
-                if gpu_enabled() && solver::gpu::vram_info_mb().is_some() {
-                    let budget = gpu_budget().0;
-                    let s = lock_unpoisoned(&solver);
-                    match solver::preflop::gpu::PreflopGpu::new_throughput(&s, budget) {
-                        Ok((mut g, selection)) => {
-                            // Pots with three or more players: learn on a rotating
-                            // share of the sample deals, check on all of them. The
-                            // engine says where that does not apply (the trust
-                            // dial, no such pots) and stays as it was.
-                            // A game already measured as close to solved starts on
-                            // every sample, as the check below switches a running one.
-                            // GTOPEN_FULL_SAMPLES=1 is for comparing against it.
-                            let close = {
-                                let st = status.lock().unwrap();
-                                st.accuracy_iteration == Some(s.iteration)
-                                    && st.gap_total < solver::preflop::gpu::ROTATE_ABOVE_GAP
-                            };
-                            let rotation = if std::env::var_os("GTOPEN_FULL_SAMPLES").is_some() {
-                                Err("GTOPEN_FULL_SAMPLES is set".to_string())
-                            } else {
-                                g.learn_on_samples(
-                                    &s,
-                                    solver::preflop::gpu::LEARN_SAMPLES,
-                                    solver::preflop::gpu::LEARN_SEED,
-                                )
-                                .and_then(|()| g.set_rotating(!close))
-                            };
-                            match &rotation {
-                                Ok(()) => println!(
-                                    "preflop learning on {} of 1024 multiway samples a pass",
-                                    g.learning_samples()
-                                ),
-                                Err(why) => {
-                                    println!("preflop learning on every multiway sample: {why}")
-                                }
+            let mut gpu: Option<solver::preflop::gpu::PreflopGpu> = if gpu_there() {
+                let budget = gpu_budget().0;
+                let s = lock_unpoisoned(&solver);
+                match solver::preflop::gpu::PreflopGpu::new_throughput(&s, budget) {
+                    Ok((mut g, selection)) => {
+                        // Pots with three or more players: learn on a rotating
+                        // share of the sample deals, check on all of them. The
+                        // engine says where that does not apply (the trust
+                        // dial, no such pots) and stays as it was.
+                        // A game already measured as close to solved starts on
+                        // every sample, as the check below switches a running one.
+                        // GTOPEN_FULL_SAMPLES=1 is for comparing against it.
+                        let close = {
+                            let st = status.lock().unwrap();
+                            st.accuracy_iteration == Some(s.iteration)
+                                && st.gap_total < solver::preflop::gpu::ROTATE_ABOVE_GAP
+                        };
+                        let rotation = if std::env::var_os("GTOPEN_FULL_SAMPLES").is_some() {
+                            Err("GTOPEN_FULL_SAMPLES is set".to_string())
+                        } else {
+                            g.learn_on_samples(
+                                &s,
+                                solver::preflop::gpu::LEARN_SAMPLES,
+                                solver::preflop::gpu::LEARN_SEED,
+                            )
+                            .and_then(|()| g.set_rotating(!close))
+                        };
+                        match &rotation {
+                            Ok(()) => println!(
+                                "preflop learning on {} of 1024 multiway samples a pass",
+                                g.learning_samples()
+                            ),
+                            Err(why) => {
+                                println!("preflop learning on every multiway sample: {why}")
                             }
-                            let mut st = status.lock().unwrap();
-                            st.gpu = true;
-                            st.gpu_note = if selection.mode == "large_game" {
-                                "Large-game GPU mode".into()
-                            } else if selection.mode == "retained_cohorts" {
-                                "Shared GPU evaluation".into()
-                            } else if selection.static_cdf {
-                                "Memory-efficient GPU evaluation".into()
-                            } else {
-                                format!(
-                                    "Standard GPU evaluation: {}",
-                                    selection
-                                        .fallback_reason
-                                        .as_deref()
-                                        .unwrap_or("shared evaluation unavailable")
-                                )
-                            };
-                            println!(
-                                "preflop solving on GPU: {}",
-                                serde_json::to_string(&selection).unwrap()
-                            );
-                            Some(g)
                         }
-                        Err(err) => {
-                            println!("preflop gpu unavailable ({err}); solving on CPU");
-                            let mut st = status.lock().unwrap();
-                            st.gpu = false;
-                            // the plan's plain reason when it saw this coming
-                            st.gpu_note = match st.size.map(|size| size.plan()) {
-                                Some(plan) if plan.engine == "cpu" => {
-                                    format!("Solving on the CPU: {}.", plan.reason)
-                                }
-                                _ => format!(
-                                    "Solving on the CPU: the GPU could not take this game ({err})."
-                                ),
-                            };
-                            None
-                        }
+                        let mut st = status.lock().unwrap();
+                        st.gpu = true;
+                        st.gpu_note = if selection.mode == "large_game" {
+                            "Large-game GPU mode".into()
+                        } else if selection.mode == "retained_cohorts" {
+                            "Shared GPU evaluation".into()
+                        } else if selection.static_cdf {
+                            "Memory-efficient GPU evaluation".into()
+                        } else {
+                            format!(
+                                "Standard GPU evaluation: {}",
+                                selection
+                                    .fallback_reason
+                                    .as_deref()
+                                    .unwrap_or("shared evaluation unavailable")
+                            )
+                        };
+                        println!(
+                            "preflop solving on GPU: {}",
+                            serde_json::to_string(&selection).unwrap()
+                        );
+                        Some(g)
                     }
-                } else {
-                    None
-                };
+                    Err(err) => {
+                        println!("preflop gpu unavailable ({err}); solving on CPU");
+                        let mut st = status.lock().unwrap();
+                        st.gpu = false;
+                        // the plan's plain reason when it saw this coming
+                        st.gpu_note = match st.size.map(|size| size.plan()) {
+                            Some(plan) if plan.engine == "cpu" => {
+                                format!("Solving on the CPU: {}.", plan.reason)
+                            }
+                            _ => format!(
+                                "Solving on the CPU: the GPU could not take this game ({err})."
+                            ),
+                        };
+                        None
+                    }
+                }
+            } else {
+                None
+            };
 
             // The host solver remains the last coherent published snapshot while
             // device work runs. Only the device worker advances this private clock.
@@ -4298,7 +4305,7 @@ fn board_play<'a>(
         let (iters, pct, engine) = {
             #[cfg(feature = "gpu")]
             {
-                if gpu_enabled() {
+                if gpu_there() {
                     match card.go(&solver) {
                         Ok(mut gpu) => {
                             let base = solver.iteration;
@@ -5110,7 +5117,7 @@ fn report_solve_inner(
     #[cfg(not(feature = "gpu"))]
     let _ = (sync_regrets, card);
     #[cfg(feature = "gpu")]
-    if gpu_enabled() {
+    if gpu_there() {
         match gpu_solve_with_sync(
             solver,
             max_iterations,
@@ -6805,8 +6812,32 @@ fn browser_addr(mut addr: SocketAddr) -> SocketAddr {
     addr
 }
 
+/// `gto-server --write-card-programs FOLDER FAMILY...` compiles what the
+/// NVIDIA card runs, for a package (tools/package/build.py), and ends.
+#[cfg(feature = "gpu")]
+fn write_card_programs() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some("--write-card-programs") {
+        return;
+    }
+    let folder = args.next().expect("the folder to write to");
+    let families: Vec<u32> = args
+        .map(|a| a.parse().expect("a card family, such as 75"))
+        .collect();
+    match solver::gpu::programs::write(folder.as_ref(), &families) {
+        Ok(n) => println!("{n} card programs in {folder}"),
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
+    std::process::exit(0);
+}
+
 #[tokio::main]
 async fn main() {
+    #[cfg(feature = "gpu")]
+    write_card_programs();
     init_rayon();
     let state = Arc::new(AppState {
         session: Mutex::new(None),

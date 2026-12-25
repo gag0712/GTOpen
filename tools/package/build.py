@@ -47,6 +47,16 @@ MAC_TARGET = 'aarch64-apple-darwin'
 WIN_TARGET = 'x86_64-pc-windows-msvc'
 MAC_MINIMUM = '11.0'
 
+# NVIDIA's compilers for what a card runs, from PyPI, and the card families
+# each compiles for: cards of a family use the newest file that is not newer
+# than themselves. The older compiler says exactly the same as the newest one
+# for the cards both know, in a form that drivers from 2024 take; the cards
+# from 120 on (RTX 50 series) need the newer one. See docs/packages.md.
+NVRTC = [
+    ('12.4.127', 'a961b2f1d5f17b14867c619ceb99ef6fcec12e46612711bcec78eb05068a60ec', (61, 75)),
+    ('12.8.93', '7a4b6b2904850fe78e0bd179c4b655c404d4bb799ef03ddc60804247099ae909', (120,)),
+]
+
 
 def run(*command, **kw):
     print('+', ' '.join(str(c) for c in command), flush=True)
@@ -74,7 +84,7 @@ def private_paths():
     return [(Path.home(), '/home'), (cargo, '/cargo'), (ROOT, '/gtopen')]
 
 
-def cargo_build(package, target, cpu):
+def cargo_build(package, target, cpu, *more):
     """Build for every processor of a kind, not for the one that builds."""
     flags = ['-C', f'target-cpu={cpu}', '-C', 'strip=symbols']
     for path, name in private_paths():
@@ -90,7 +100,7 @@ def cargo_build(package, target, cpu):
     env['CARGO_TARGET_DIR'] = str(folder)
     if target == MAC_TARGET:
         env['MACOSX_DEPLOYMENT_TARGET'] = MAC_MINIMUM
-    run('cargo', 'build', '--release', '--locked', '-p', package, '--target', target,
+    run('cargo', 'build', '--release', '--locked', '-p', package, '--target', target, *more,
         cwd=ROOT, env=env)
     return folder / target / 'release'
 
@@ -110,10 +120,29 @@ def copy_assets(to):
         shutil.copyfile(ROOT / name, to / name)
 
 
-def notices(target, to):
+def card_programs(server, to):
+    """What an NVIDIA card runs, compiled. A player then needs the card's driver
+    and nothing else, and no file of NVIDIA's is in the package."""
+    for number, sha256, families in NVRTC:
+        compiler = BUILD / f'nvrtc-{number}'
+        library = compiler / 'nvidia/cuda_nvrtc/bin'
+        if not library.is_dir():
+            wanted = BUILD / f'nvrtc-{number}.txt'
+            wanted.write_text(f'nvidia-cuda-nvrtc-cu12=={number} --hash=sha256:{sha256}\n')
+            run(sys.executable, '-m', 'pip', 'install', '--no-deps', '--only-binary', ':all:',
+                '--require-hashes', '--target', compiler, '-r', wanted)
+        env = dict(os.environ, PATH=os.pathsep.join([str(library), os.environ['PATH']]))
+        run(server, '--write-card-programs', to, *families, cwd=ROOT, env=env)
+        for family in families:
+            made = list(to.glob(f'compute_{family}-*.ptx'))
+            if not made or not all(f'V{number}' in f.read_text() for f in made):
+                sys.exit(f'the card programs for {family} are not from nvrtc {number}')
+
+
+def notices(target, to, *more):
     """The licenses of what is compiled into the programs."""
     meta = json.loads(output('cargo', 'metadata', '--format-version', '1', '--locked',
-                             '--filter-platform', target))
+                             '--filter-platform', target, *more))
     packages = {p['id']: p for p in meta['packages']}
     nodes = {n['id']: n for n in meta['resolve']['nodes']}
     own = set(meta['workspace_members'])
@@ -251,15 +280,17 @@ def windows(number, args):
     shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir(parents=True)
     # Processors with AVX2 get the faster program; the launcher picks.
-    fast = cargo_build('server', WIN_TARGET, 'x86-64-v3')
+    card = ('--features', 'server/gpu')
+    fast = cargo_build('server', WIN_TARGET, 'x86-64-v3', *card)
     shutil.copy2(fast / 'gto-server.exe', stage / 'gto-server.exe')
-    any_pc = cargo_build('server', WIN_TARGET, 'x86-64')
+    any_pc = cargo_build('server', WIN_TARGET, 'x86-64', *card)
     shutil.copy2(any_pc / 'gto-server.exe', stage / 'gto-server-older-pc.exe')
     launcher = cargo_build('launcher', WIN_TARGET, 'x86-64')
     shutil.copy2(launcher / 'GTOpen.exe', stage / 'GTOpen.exe')
     shutil.copy2(ROOT / 'tools/gtopen.ico', stage / 'gtopen.ico')
     copy_assets(stage / 'app')
-    notices(WIN_TARGET, stage)
+    card_programs(stage / 'gto-server-older-pc.exe', stage / 'app/cache/card-programs')
+    notices(WIN_TARGET, stage, *card)
     check(stage)
     if args.no_setup:
         return stage
