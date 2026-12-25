@@ -1,9 +1,9 @@
 # Testing GTOpen on an AMD card (Windows)
 
-GTOpen can be built to solve spots after the flop on an AMD card, with two or
-three players. **This has not yet run on a card.** It was written and checked
-without one, so this page is for the first test: what to install, what to run,
-and what to send back.
+GTOpen can be built to solve on an AMD card: spots after the flop with two or
+three players, and Preflop Lab games. **This has not yet run on a card.** It was
+written and checked without one, so this page is for the first test: what to
+install, what to run, and what to send back.
 
 What runs where in this version:
 
@@ -11,12 +11,13 @@ What runs where in this version:
 | --- | --- |
 | Two players after the flop: solving, locks, player models, reports, My Hands, WHY | on the card |
 | Three players after the flop: solving | on the card |
-| Preflop Lab | on the CPU |
+| Preflop Lab: solving | on the card |
 
 If the card cannot be used, or gives a wrong answer in the check GTOpen does
 before the first solve, GTOpen solves on the CPU and says why. With three
 players and very wide ranges in a tournament a spot can need more of the card's
-fast memory than AMD cards have. The CPU solves those too.
+fast memory than AMD cards have. The CPU solves those too, and Preflop Lab games
+that are too big for the card's memory.
 
 ## The AMD HIP SDK is needed
 
@@ -55,7 +56,7 @@ The second line should print a version number.
 
 ```powershell
 cd $HOME
-git clone --branch rocm-three-players https://github.com/gag0712/GTOpen GTOpen-amd
+git clone --branch rocm-preflop https://github.com/gag0712/GTOpen GTOpen-amd
 cd GTOpen-amd
 ```
 
@@ -78,10 +79,13 @@ cmd /c "target\release\solve-cli.exe hip-check 2>&1" | Tee-Object hip-check.log
 
 It prints what it finds and writes the same to `hip-check.log`. It shows the
 libraries and the card, compiles the kernels, runs small tests on the card and
-solves small spots on both the CPU and the card: thirteen with two players and
-ten with three. Then it measures how fast the card is on a bigger three-player
-flop. The last line is `RESULT: PASS` or `RESULT: FAIL` with a reason. It goes
-on after a failure, so let it finish. The screen may stutter while it runs.
+solves small spots on both the CPU and the card: thirteen with two players, ten
+with three, and eighteen Preflop Lab games. It also measures how fast the card
+is, on a bigger three-player flop and a bigger Lab game. Near the end, `engines:`
+says for each of the three whether it works. The last line is `RESULT: PASS` or
+`RESULT: FAIL` with a reason. It goes on after a failure, so let it finish. The
+screen may stutter while it runs. Lines in between such as `preflop gpu: …` are
+notes of the engines.
 
 Without the HIP SDK it ends with
 `RESULT: FAIL (AMD's kernel compiler is missing: install the AMD HIP SDK)`.
@@ -116,16 +120,30 @@ installer once more and add **HIP Libraries** (Runtime).
 ```powershell
 cmd /c "cargo test --release -p solver --features rocm --test hip --test gpu --test gpu_fit --test gpu_rnr --test first_pass --no-fail-fast -- --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests.log
 cmd /c "cargo test --release -p solver --features rocm --lib multiway -- --ignored --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests-three.log
+cmd /c "cargo test --release -p solver --features rocm --test preflop_gpu --test preflop_gpu_rnr --no-fail-fast -- --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests-lab.log
+cmd /c "cargo test --release -p solver --features rocm --lib preflop::gpu -- --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests-lab-parts.log
 ```
 
-The second line has the tests for three players. Each group ends with
-`test result: ok` or `FAILED`.
+The second line has the tests for three players, the last two those for the
+Preflop Lab. Each group ends with `test result: ok` or `FAILED`.
 
 ## 7. How fast it is
 
-For three players the check of step 4 has measured it: the line
-`speed on a middle-sized flop` in `hip-check.log`. An RTX 5090 took about 350 ms
-a round on the same flop.
+For three players and for the Preflop Lab the check of step 4 has measured it:
+the lines `speed on a middle-sized flop` and `speed on a middle-sized game` in
+`hip-check.log`. An RTX 5090 took about 350 ms a round on the same flop. The Lab
+game has not been timed on an NVIDIA card yet. This does it, on a computer that
+has one:
+
+```powershell
+cargo run --release --features gpu -p solver --example preflop_layouts -- crates/solver/src/hip/check/lab_speed.json
+```
+
+`share_round` and `check` in its first line of numbers are the two times, in
+seconds.
+
+Both lines of the check also say how long the card was kept busy without a
+pause. Windows allows about 2,000 ms, and GTOpen aims for less than 200.
 
 For two players, the same flop on the card and on the CPU, 200 rounds each:
 
@@ -155,17 +173,23 @@ Remove-Item Env:SOLVER_GPU, Env:SOLVER_GPU_PROFILE
 .\target\release\gto-server.exe
 ```
 
-Open <http://127.0.0.1:3737> in your browser. Build a two-player spot, press
-solve and look at the line under the button: it says whether the card or the
-CPU is solving, and why. Do the same with a three-player spot (the **Players**
-switch on the setup page). Stop the app with Ctrl+C in PowerShell.
+Open <http://127.0.0.1:3737> in your browser. The **Preflop Lab** opens first.
+The lines above **BUILD GAME** say whether the game fits the card and where it
+will solve. Press **SOLVE** and look at the mark under the button: it says `GPU`
+or `CPU`, and the mouse on it shows why. The first solve starts a little later
+than the next ones, because the card is checked first.
+
+Then build a two-player spot on the setup page, press solve and look at the line
+under the button: it says whether the card or the CPU is solving, and why. Do
+the same with a three-player spot (the **Players** switch on that page). Stop the
+app with Ctrl+C in PowerShell.
 
 Use this command and not `GTOpen.cmd` for the test: the launcher makes a build
 of its own, without the AMD part.
 
 ## 9. What to send back
 
-`hip-check.log` first, then `hip-tests.log`, `hip-tests-three.log` and the three
+`hip-check.log` first, then the four `hip-tests….log` and the three
 `bench-….log` files, all in the `GTOpen-amd` folder. They contain the name of
 the card, versions and folder names (which can include your Windows user name),
 nothing else about you.
@@ -173,9 +197,12 @@ nothing else about you.
 ## If something goes wrong
 
 - **The screen goes black for a moment and the check stops or fails.** Windows
-  restarts a graphics driver that does not answer for about two seconds. The
-  bigger three-player flop at the end of the check is the likeliest place. Send
-  the log as it is, and say that this happened.
+  restarts a graphics driver that does not answer for about two seconds. GTOpen
+  sends the card its work in short pieces to stay well below that, but how long a
+  piece takes on this card is an estimate. The two speed lines of the check are
+  the likeliest place. Send the log as it is, and say that this happened and
+  whether *Hardware-accelerated GPU scheduling* is on (Settings, System, Display,
+  Graphics): Windows handles long work differently with it.
 - **`link.exe not found` while building.** The C++ tools of step 1 are missing
   or incomplete. Run that line again.
 - **The build cannot write `gto-server.exe`.** The app is still running. Stop
