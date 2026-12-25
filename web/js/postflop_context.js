@@ -23,7 +23,11 @@ export function rootBettingEvidence(evidence) {
 // odds of a fold gain per ln of the size). The server's own, `PostflopStats` in
 // query.rs: docs/bet_sizes.md.
 export const USUAL_BET = [0.6, 0.55, 0.5];
-const SIZE_SENSE = 1;
+export const SIZE_SENSE = 1;
+/** What a raise of the player's own bet counts as, and a bet for the last
+ *  chips: a bet this much smaller. */
+export const RAISE_COUNTS = 0.27;
+export const ALL_IN_COUNTS = 0.5;
 
 /** How often a player with these numbers folds to a bet the size of the pot,
  *  in percent, the average over the streets. That box left empty: `sense` is
