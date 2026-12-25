@@ -54,9 +54,11 @@ card the question comes between launches, and only in solves whose rounds take
 over a second (`SLOW_ROUND`). A last accuracy check, or the first round after a
 first pass, gets at most `LAST_WORDS` (10 s) and is left out when the rounds say
 it takes longer. Then the last `history` point is older than `iteration`, and
-the page says which round it belongs to (`accuracyText` in `app.js`). The
-Preflop Lab waits for a postflop solve that is being stopped before it looks at
-the card's memory (`wait_for_stopped_solves`).
+the page says which round it belongs to (`accuracyText` in `app.js`). A solve
+that goes on starts its `history` with that point, so one stopped again before
+its first check still tells its accuracy; moving a lock drops it
+(`forget_accuracy`). The Preflop Lab waits for a postflop solve that is being
+stopped before it looks at the card's memory (`wait_for_stopped_solves`).
 
 On a Mac its GPU solves three players too (`on_metal`; the engine, what it
 refuses and its speed are in [metal.md](../metal.md#three-players)). `auto` sends
