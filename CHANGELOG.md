@@ -8,6 +8,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - The same goes for wider windows while My Hands checks your hands or the note to restart GTOpen shows.
 - My Hands in a window up to 1,260 pixels wide: the list of hands fits, so what a hand lost is no longer cut off at the right. Your sessions stand in one row above the list.
 - Browse no longer keeps a hand grid that is too wide when you make the window narrower.
+- Practice: the list of your last rounds fits a window of 760 to 900 pixels, an upright tablet for example.
 
 ## 1.71.1 - 2026-12-24
 
