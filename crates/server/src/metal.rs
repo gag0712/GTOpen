@@ -1,6 +1,7 @@
 //! Two-player postflop solves on an Apple silicon GPU (`solver::metal`), for
 //! builds with the `metal` feature: Solve Postflop, reports, size comparisons
-//! and My Hands. Preflop, three players and SHARE SOLVES stay on the CPU.
+//! and My Hands. The Preflop Lab has metal_preflop.rs; three players and SHARE
+//! SOLVES stay on the CPU.
 //!
 //! Whether a solve goes to the GPU is decided here, by the size of its tree
 //! and the memory free at the time; `SOLVER_GPU=0` keeps every solve on the
@@ -25,7 +26,7 @@ use crate::{
     restart_for_locks, AppState, HistoryPoint, SolveRequest,
 };
 
-fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     std::env::var("SOLVER_GPU").as_deref() != Ok("0")
 }
 
