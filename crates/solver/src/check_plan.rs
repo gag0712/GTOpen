@@ -15,7 +15,8 @@
 //! every target tried, with half to a third of the checks.
 //!
 //! The plan reads nothing but rounds and gaps, never the clock: the same solve
-//! must stop at the same round on every machine and on every run.
+//! must stop at the same round on every machine and on every run. (`ends` does
+//! read it. That is for the person who waits; no solve goes by it.)
 
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,12 @@ const STRETCH: f64 = 0.5;
 /// ...and by no more than this many steps of the grid: the figure on screen
 /// should not grow old, and a gap that wobbles should not slip by.
 const MOST_STEPS: f64 = 4.0;
+/// How steeply a gap may fall (the power of the round count) in the eyes of
+/// the plan. It rather looks too early than too late, so nothing is slower
+/// than 1 for it...
+const PLANNED: (f64, f64) = (1.0, 4.0);
+/// ...while a person wants to know when it is really over (`ends`).
+const HONEST: (f64, f64) = (0.4, 4.0);
 
 /// Rounds between the checks of a postflop solve near its target.
 pub const POSTFLOP_EVERY: u32 = 10;
@@ -50,6 +57,9 @@ pub struct CheckPlan {
     /// The checks since the start: (round, gap).
     seen: Vec<(u32, f64)>,
     next: u32,
+    /// The last check on the clock, and what `ends` said then.
+    clock: Option<(u32, Instant)>,
+    ends: Option<Instant>,
 }
 
 impl CheckPlan {
@@ -67,6 +77,8 @@ impl CheckPlan {
             fixed: None,
             seen: Vec::new(),
             next: on_grid(grid, base, (first * grid) as f64),
+            clock: None,
+            ends: None,
         }
     }
 
@@ -101,6 +113,7 @@ impl CheckPlan {
     /// The averages started again at round `base`: earlier checks say nothing now.
     pub fn restart(&mut self, base: u32) {
         self.seen.clear();
+        (self.clock, self.ends) = (None, None);
         self.next = match self.fixed {
             Some(n) => base.saturating_add(n),
             None => on_grid(self.grid, base, self.grid as f64),
@@ -121,6 +134,35 @@ impl CheckPlan {
         self.seen.push((round, gap));
     }
 
+    /// About when the solve will be done, for people to read: at its target, or
+    /// after round `last` at the latest. To be asked at each check, right after
+    /// `measured`. None until two checks show how fast it goes and how fast its
+    /// gap falls.
+    pub fn ends(&mut self, last: u32) -> Option<Instant> {
+        self.ends_from(last, Instant::now())
+    }
+
+    fn ends_from(&mut self, last: u32, now: Instant) -> Option<Instant> {
+        let &(round, gap) = self.seen.last()?;
+        let before = self.clock.replace((round, now));
+        let target = *self.marks.last()?;
+        let new = || {
+            let (from, then) = before.filter(|b| b.0 < round)?;
+            if gap <= target {
+                // waits for something else (a fit)
+                return None;
+            }
+            let end = self.expected(round, gap, target, HONEST)?;
+            let end = end.min(last as f64);
+            let pace = now.duration_since(then).as_secs_f64() / (round - from) as f64;
+            let left = pace * (end - round as f64).max(0.0);
+            now.checked_add(Duration::try_from_secs_f64(left).ok()?)
+        };
+        // (without a slope, what was said before stands)
+        self.ends = new().or(self.ends);
+        self.ends
+    }
+
     /// Rounds from a check at `round` to the next one.
     fn step(&self, round: u32, gap: f64) -> f64 {
         let (n, near) = (round as f64, self.grid as f64);
@@ -129,15 +171,16 @@ impl CheckPlan {
             // at its target and waiting for something else (a fit)
             return near;
         };
-        match self.expected(round, gap, mark) {
+        match self.expected(round, gap, mark, PLANNED) {
             Some(expected) => (REACH * (expected - n)).clamp(near, far),
             // no slope yet, or the gap went up
             None => (far / 2.0).max(near),
         }
     }
 
-    /// The round at which the gap is expected to reach `mark`.
-    fn expected(&self, round: u32, gap: f64, mark: f64) -> Option<f64> {
+    /// The round at which the gap is expected to reach `mark`, falling with a
+    /// power of the rounds within `powers`.
+    fn expected(&self, round: u32, gap: f64, mark: f64, powers: (f64, f64)) -> Option<f64> {
         let mut from = None;
         for &(n, g) in self.seen.iter().rev() {
             if g > gap {
@@ -149,7 +192,7 @@ impl CheckPlan {
         }
         let (n, g) = from?;
         let power = (g / gap).ln() / (round as f64 / n as f64).ln();
-        Some(round as f64 * (gap / mark).powf(1.0 / power.clamp(1.0, 4.0)))
+        Some(round as f64 * (gap / mark).powf(1.0 / power.clamp(powers.0, powers.1)))
     }
 }
 
@@ -314,6 +357,82 @@ mod tests {
         plan.measured(400, 0.4);
         plan.restart(20);
         assert!(!plan.due(29) && plan.due(30));
+    }
+
+    /// What `ends` says at each check of a solve whose rounds take two seconds
+    /// and whose gap is `gap(round)`: (round, seconds it says are left).
+    fn said(
+        mut plan: CheckPlan,
+        last: u32,
+        rounds: u32,
+        gap: impl Fn(u32) -> f64,
+    ) -> Vec<(u32, Option<f64>)> {
+        let began = Instant::now();
+        let mut out = Vec::new();
+        for round in 1..=rounds {
+            if plan.due(round) {
+                plan.measured(round, gap(round));
+                let now = began + Duration::from_secs(2 * round as u64);
+                let ends = plan.ends_from(last, now);
+                out.push((
+                    round,
+                    ends.map(|t| t.saturating_duration_since(now).as_secs_f64()),
+                ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn it_says_how_long_a_solve_still_takes() {
+        for power in [0.7, 1.0, 1.3, 2.0] {
+            // the target is met at round 300, 600 seconds after the start
+            let gap = |n: u32| 0.3 * (300.0 / n as f64).powf(power);
+            let seen = said(CheckPlan::postflop(0, 0.3), 100_000, 299, gap);
+            assert_eq!(seen[0].1, None, "one check says nothing");
+            assert!(seen.len() > 3);
+            for &(round, left) in &seen[1..] {
+                let (left, real) = (left.unwrap(), 600.0 - 2.0 * round as f64);
+                assert!((left - real).abs() < 1.0, "{power} {round}: {left} {real}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_round_ends_a_solve_that_does_not_get_there() {
+        for target in [0.0, 0.01] {
+            let seen = said(CheckPlan::postflop(0, target), 100, 99, |n| 30.0 / n as f64);
+            let &(round, left) = seen.last().unwrap();
+            assert!((left.unwrap() - (200.0 - 2.0 * round as f64)).abs() < 1e-3);
+        }
+        // gone on from round 400 for 100 more
+        let gap = |n: u32| 300.0 / n as f64;
+        let seen = said(CheckPlan::postflop(400, 0.0), 500, 440, gap);
+        let (round, left) = seen[1];
+        assert!((left.unwrap() - 2.0 * (500 - round) as f64).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_check_that_says_nothing_leaves_what_was_said() {
+        let mut plan = CheckPlan::postflop(0, 0.3);
+        let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        plan.measured(10, 3.0);
+        assert_eq!(plan.ends_from(1000, at(10)), None);
+        plan.measured(20, 1.5);
+        let first = plan.ends_from(1000, at(20)).unwrap();
+        assert!((first - at(100)).as_secs_f64() < 0.01 && first >= at(99));
+        // no check had a larger gap: there is no slope
+        plan.measured(30, 3.5);
+        assert_eq!(plan.ends_from(1000, at(30)), Some(first));
+        for odd in [f64::NAN, f64::INFINITY] {
+            plan.measured(40, odd);
+            assert_eq!(plan.ends_from(1000, at(40)), Some(first));
+        }
+        // the averages started again: nothing is known
+        plan.restart(40);
+        plan.measured(50, 1.0);
+        assert_eq!(plan.ends_from(1000, at(50)), None);
     }
 
     #[test]

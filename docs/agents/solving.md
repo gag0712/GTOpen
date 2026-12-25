@@ -105,6 +105,13 @@ same round on every machine; keep it that way. `check_every` in `/api/solve`,
 fixed spacing. Reports, My Hands and size comparisons still check every 20
 rounds (the plan would save them 0.4%).
 
+The same plan says about how long a running solve still takes (`ends`;
+`left_secs` in all three status replies, `web/js/time_left.js` on the page):
+the round at which the gap should meet the target, or the last round if that
+comes first, times the pace since the last check. It needs two checks, and
+between checks it only counts down. It reads the clock, so nothing in a solve
+may go by it. In a trust sweep only the last level says it.
+
 ## How often a running solve is copied off the card
 
 `CopyPace` (same file) says when a running solve is copied off the card so that

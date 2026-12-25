@@ -121,6 +121,10 @@ pub struct MwStatus {
     pub gaps: [f64; NP],
     pub evs: [f64; NP],
     pub elapsed_secs: f64,
+    /// About how long a running solve still takes, as in the two-player status.
+    pub left_secs: Option<f64>,
+    #[serde(skip)]
+    ends: Option<Instant>,
     pub iters_per_sec: f64,
     /// True while the current/last solve ran on the GPU, and the memory it
     /// took there (MB).
@@ -489,6 +493,7 @@ async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>,
         st.gpu = false;
         st.gpu_used_mb = 0.0;
         st.history.clear();
+        st.ends = None;
     }
     let solver = sess.solver.clone();
     let ending = Ending::new(sess.stop.clone(), sess.discard.clone());
@@ -707,6 +712,8 @@ fn run(
                         check = began.elapsed();
                         plan.measured(g.iteration, pr.exploit_pct_pot);
                         record(&status, &pr, base, true);
+                        let ends = plan.ends(base.saturating_add(req.max_iterations));
+                        lock_unpoisoned(&status).ends = ends;
                         done = pr.exploit_pct_pot <= req.target_exploit_pct;
                     }
                     if done || k >= req.max_iterations || copies.due() {
@@ -789,6 +796,8 @@ fn run(
             plan.measured(checked, pr.exploit_pct_pot);
             drop(s);
             record(&status, &pr, base, false);
+            let ends = plan.ends(base.saturating_add(req.max_iterations));
+            lock_unpoisoned(&status).ends = ends;
             if pr.exploit_pct_pot <= req.target_exploit_pct {
                 done = true;
                 break;
@@ -830,6 +839,7 @@ async fn status() -> Json<MwStatus> {
     if st.state.is_empty() {
         st.state = "idle".into();
     }
+    st.left_secs = crate::seconds_to(st.ends, &st.state);
     Json(st)
 }
 

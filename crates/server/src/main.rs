@@ -223,6 +223,12 @@ struct PreflopStatus {
     /// the status handler from the session's stop flag).
     #[serde(default)]
     stopping: bool,
+    /// About how long a running solve still takes (`CheckPlan::ends`; filled
+    /// in when the status is read). None while nobody can say.
+    #[serde(default)]
+    left_secs: Option<f64>,
+    #[serde(skip)]
+    ends: Option<std::time::Instant>,
     /// True while the preflop solve runs on the GPU.
     #[serde(default)]
     gpu: bool,
@@ -559,6 +565,12 @@ struct StatusInfo {
     exploit_chips: f64,
     exploit_pct: f64,
     elapsed_secs: f64,
+    /// About how long a running solve still takes (`CheckPlan::ends`; filled
+    /// in when the status is read). None while nobody can say.
+    #[serde(default)]
+    left_secs: Option<f64>,
+    #[serde(skip)]
+    ends: Option<std::time::Instant>,
     history: Vec<HistoryPoint>,
     tree: Option<TreeInfo>,
     spot_request: Option<SpotRequest>,
@@ -1329,6 +1341,7 @@ async fn start_solve(
         status.gpu_note = String::new();
         status.error = String::new();
         status.history.clear();
+        status.ends = None;
         status.fit_note = String::new();
         if let Some(t) = first_trust {
             status.trust = Some(t);
@@ -1506,6 +1519,7 @@ fn finish_level(
     st.trust = Some(t);
     // each level converges from its own restart: a fresh chart per level
     st.history.clear();
+    st.ends = None;
     true
 }
 
@@ -1630,7 +1644,9 @@ fn cpu_solve_loop(
             base = it - 1;
             plan.restart(base);
             level_start = std::time::Instant::now();
-            app.status.lock().unwrap().history.clear();
+            let mut st = app.status.lock().unwrap();
+            st.history.clear();
+            st.ends = None;
         }
         let run_it = it.saturating_sub(base);
         if plan.due(it) || run_it >= req.max_iterations {
@@ -1643,6 +1659,7 @@ fn cpu_solve_loop(
             let pct = e / pot * 100.0;
             plan.measured(it, pct);
             let mut st = app.status.lock().unwrap();
+            st.ends = plan.ends(base.saturating_add(req.max_iterations));
             st.iteration = it;
             st.exploit_chips = e;
             st.exploit_pct = pct;
@@ -1873,7 +1890,9 @@ fn gpu_solve_inner(
                 base = gpu.iteration;
                 plan.restart(base);
                 level_start = std::time::Instant::now();
-                app.status.lock().unwrap().history.clear();
+                let mut st = app.status.lock().unwrap();
+                st.history.clear();
+                st.ends = None;
             }
         }
         gpu.iterate()?;
@@ -1890,6 +1909,8 @@ fn gpu_solve_inner(
                 let e = gpu.exploitability(&s)?;
                 let pct = e / pot * 100.0;
                 plan.measured(it, pct);
+                let ends = plan.ends(base.saturating_add(req.max_iterations));
+                app.status.lock().unwrap().ends = ends;
                 // running fits: their lines' arenas and bounties are tiny,
                 // so the readout and stopping rule stay fresh every check
                 let fits = if s.has_fits() {
@@ -2033,7 +2054,22 @@ fn stop_current(state: &Arc<AppState>, drop_session: bool) -> Option<Session> {
 }
 
 async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusInfo> {
-    Json(state.status.lock().unwrap().clone())
+    let mut st = state.status.lock().unwrap().clone();
+    // (what is known is the end of one level of a sweep)
+    let more_levels = st
+        .trust_sweep
+        .as_ref()
+        .is_some_and(|sw| sw.running && sw.current + 1 < sw.levels.len());
+    if !more_levels {
+        st.left_secs = seconds_to(st.ends, &st.state);
+    }
+    Json(st)
+}
+
+/// Seconds until a solve in this state ends, if it is known when that is.
+pub(crate) fn seconds_to(ends: Option<std::time::Instant>, state: &str) -> Option<f64> {
+    let left = ends?.saturating_duration_since(std::time::Instant::now());
+    (state == "running").then_some(left.as_secs_f64())
 }
 
 #[derive(Deserialize)]
@@ -2477,6 +2513,7 @@ async fn pf_solve(
         st.preview_note.clear();
         st.target_gap = Some(req.target_gap);
         st.error = String::new();
+        st.ends = None;
     }
     // the previous worker (if any) has finished — its last act is setting a
     // non-"running" state — so this join is instant; it reaps the thread
@@ -3133,6 +3170,7 @@ async fn pf_solve(
                     }
                     plan.measured(start_round + done, total);
                     let mut st = status.lock().unwrap();
+                    st.ends = plan.ends(start_round.saturating_add(max));
                     st.iteration = iteration;
                     st.phase = "iterating".into();
                     st.accuracy_iteration = Some(iteration);
@@ -3198,6 +3236,7 @@ async fn pf_status(State(state): State<Arc<AppState>>) -> Json<PreflopStatus> {
         .map(|s| {
             let mut st = s.status.lock().unwrap().clone();
             st.stopping = st.state == "running" && s.stop.load(Ordering::Relaxed);
+            st.left_secs = seconds_to(st.ends, &st.state);
             st
         })
         .unwrap_or_default();

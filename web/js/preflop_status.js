@@ -8,6 +8,7 @@
 // here too.
 import { publishedIteration, solveCompletionLabel } from './preflop_preview.js';
 import { planChip } from './preflop_memory.js';
+import { andLeft } from './time_left.js';
 
 const TARGET = '0.0050';
 
@@ -27,7 +28,7 @@ export function runningLabel(st, { clock, shown = 0, earlyPreviews = true, stopp
   }
   if (st.phase === 'publishing') return `solving · ${head} · publishing preview…`;
   if (st.phase === 'measuring') return `solving · ${head} · measuring accuracy…`;
-  if (st.gap_total > 0) return `solving · ${head} · gap ${st.gap_total.toFixed(4)} \u2192 ${TARGET}`;
+  if (st.gap_total > 0) return `solving · ${head} · gap ${st.gap_total.toFixed(4)} \u2192 ${TARGET}${andLeft(st)}`;
   const waiting = shown >= 2 ? `preview at ${shown}; accuracy every 50 iter`
     : earlyPreviews ? 'preparing first learned preview' : 'first strategy at accuracy checkpoint';
   return `solving · ${head} · ${waiting}`;
