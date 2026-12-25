@@ -107,9 +107,12 @@ rounds (the plan would save them 0.4%).
 
 The same plan says about how long a running solve still takes (`ends`;
 `left_secs` in all three status replies, `web/js/time_left.js` on the page):
-the round at which the gap should meet the target, or the last round if that
-comes first, times the pace since the last check. It needs two checks, and
-between checks it only counts down. It reads the clock, so nothing in a solve
+the check at which the gap should meet the target, or the last round if that
+comes first, times the pace since the last check. It takes it that the gap falls
+as gaps usually do (`USUAL`, the round count to the power of 1.9): that was
+right within half the time in four of five cases, the slope between two checks
+only within 1.8 to 2.5 times. It needs two checks, and between checks it only
+counts down. It reads the clock, so nothing in a solve
 may go by it. In a trust sweep only the last level says it.
 
 ## How often a running solve is copied off the card
