@@ -38,6 +38,7 @@ import { SPANS, TREND_HANDS, periodsOf, trendsOf, niceTop, shortDay } from './ha
 import {
   handPanel, verdictOf, lossClass, youHtml, solveWords, barHtml, decisionTip, WHY_LEVEL, ODDS_LEVEL, RULES_LEVEL,
 } from './hand_panel.js';
+import { clockText } from './report_labels.js';
 import { initLivePage, PHONE } from './live_page.js';
 import { sideGameName } from './preflop_side_game.js';
 import {
@@ -561,7 +562,7 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
       // named by the stakes most of the hands were played at (or as a
       // tournament), and their days
       const bb = usualBb(hands), label = sessionLabel(hands) || 'Hands';
-      const day = daysText(hands.map(h => h.date)) || dayText(new Date().toISOString());
+      const day = daysText(hands.map(h => h.date)) || dayText(clockText());
       let name = cleanName(`${label} ${day}`);
       const taken = new Set(S.sessions.map(s => s.name));
       for (let k = 2; taken.has(name); k++) name = cleanName(`${label} ${day} ${k}`);

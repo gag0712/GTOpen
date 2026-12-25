@@ -14,6 +14,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Reports, Compare: two reports with other tournament payouts or other all-in settings are no longer called the same spot.
 - Turn and river reports: the table is no longer empty after you sorted it by ALL-IN and went to a decision without that action, and a report you left while it was still being read opens from the list.
 - Reports: a double click on RUN REPORT runs one report. A copy with the date as its name went into the queue as well.
+- Reports: a report you give no name is named after the time on your own clock. It had the time in London.
 - Preflop Lab: when you press SOLVE while SAVE is still writing the file, the new solve is called unsaved, as it is, and opening another game asks before it is dropped.
 - Practice: when another spot is opened during a round, the round says so and ends there. It used to go on with hands of the new spot under the old players and board. SHOW IN BROWSE says so too, instead of showing the same line in the other spot.
 - Practice: END while a hand was being dealt could leave every later round of your leaks, or of the hands you missed, at "Dealing…" without buttons.
