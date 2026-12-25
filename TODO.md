@@ -193,7 +193,7 @@ lines — measures realization in the pots Matthew actually plays).
 
 ---
 
-## 2. Preflop player profiles — SHIPPED, point-lock UI open (updated 2026-12-25)
+## 2. Preflop player profiles — DONE (updated 2026-12-25)
 
 P1–P4 are live and battle-tested (full design + phase history: git log
 2026-07-04..05 and the commit messages on `preflop/mod.rs`). In brief:
@@ -231,13 +231,10 @@ equivalence). E2E on the 8-max 843k-node calibrated game: whale-in-BB
 table solve on GPU 16 s/50 it (bleed 1.9 bb), hero-BTN re-solve 6 s/50 it.
 The calibrated realization model also runs on the GPU since 2026-09-06.
 
-**Remaining:**
-- Point-lock UI for spot-specific reads (issue 312, mock-ups in pull request
-  314). The engine and the API (`/api/preflop/lock|unlock`, precedence
-  point-lock > profile > solver) exist and are tested: a lock holds call,
-  raise and jam shares per hand class. Two things are missing in the server:
-  shares per raise size for each hand (a lock has one size mix for all
-  hands), and a list of the locks, which the page needs after loading a save.
+**Locks on one spot — DONE 2026-12-25 (issue 312).** NODE LOCKING beside the
+chart: the whole range, single hands (each raise size on its own) or the
+decision as solved, with a list of the locks. Precedence point-lock > profile >
+solver. See "Locks on one spot" in docs/agents/preflop-lab.md.
 
 ## 2b. Postflop player profiles — DONE (2026-07-05)
 

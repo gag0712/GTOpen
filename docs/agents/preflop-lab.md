@@ -174,7 +174,8 @@ solve then ends with one last accuracy check, so `gaps` and
 solved equilibrium — solve a baseline first; returns `profile` + `implied`
 readback), `table` `{"seats":[{"frozen":bool,"profile":obj|null}...]}` (rule
 seats; a table where all non-hero seats are ruled makes a plain solve = hero
-max-exploit; 409 while running), `hero`, `lock`/`unlock`, `save`/`load`/`saves`
+max-exploit; 409 while running), `hero`, `lock`/`unlock`/`locks/clear` (see
+"Locks on one spot"), `save`/`load`/`saves`
 (named baselines — save solved baselines, reloading beats re-solving),
 `export` (send a HU flop node to the postflop solver).
 
@@ -203,6 +204,69 @@ exactly that mix. A name (FOLD / CALL / RAISE / JAM) sets a brush that only
 does that; right-click copies a hand's mix into the brush. A `BucketPolicy`
 already stores `call` / `raise` / `jam` per class, so this is page-only
 (`web/js/preflop_brush.js`, `node tools/test_preflop_brush.mjs`).
+
+## Locks on one spot
+
+A lock fixes how the seat to act plays ONE decision: that exact line, and none
+of the seat's other decisions (asked for in issue 312). Engine:
+`crates/solver/src/preflop/lock.rs` around `PreflopSolver::point_locks`; page:
+NODE LOCKING beside the chart (`web/js/preflop_lock.js`). Tests: `cargo test
+--release -p solver --test preflop_locks`, `cargo test --release -p server
+preflop_lock`, `node tools/test_preflop_lock.mjs`,
+`node tools/test_preflop_lock_box.mjs` (what is typed in the box goes with the
+game: `show(null)` before another one is shown),
+`node tools/test_preflop_form.mjs` (the whole page while a box of the form is
+half filled in: `config()` throws then, so nothing that draws may call it bare).
+
+- `lock {"path":[1,0],"mode":{...}}` takes the modes of the postflop lock
+  (`LockMode`): `{"kind":"freeze"}` as solved, `{"kind":"range","freqs":[70,20,7,3]}`
+  every hand's mix scaled, `{"kind":"fit","freqs":[...]}` the hands that lose the
+  least moved, `{"kind":"hands","edits":[{"combo":"AKs","freqs":[...]}]}` single
+  hands. `policy` (hand by hand, the first way) still works; with neither, the
+  decision is locked as solved. `unlock {"path"}` takes one off, `locks/clear`
+  all of them. All answer 409 while a solve runs.
+- A lock on the whole range starts from the solved play, never from the lock
+  before it; single hands go on top of the play there is, so they add up. Where
+  scaling does not get within half a point of the numbers, the lock is made by
+  least EV loss and its `kind` says `fit`: never give other numbers than asked
+  for without saying so. For the same reason the page compares `asked` with
+  what the range plays after each solve, because the seat may get there with
+  other hands by then.
+- Which hands take an action the solve (almost) never takes is a guess: what
+  the action is worth rests on answers nobody learned. One lock, 10% all-in for
+  the button at 40 bb, set three times with a solve in between, took QTs/KTo/22,
+  then AA-66/AK-A9, then K2s-K5s/Q2s-Q6s, and the small blind called 30%, 5%
+  and 40%. The lock lists such actions in `guessed` and the box says so. To
+  study such an action, set its hands (that is what the study steps say).
+- The three calls, `node` and `session` list every lock (`locks`: `{path, seat,
+  kind, asked?, hands?, guessed?, history}`, where the last step of `history` is
+  the locked decision with its frequencies now) and say whether they changed since
+  the last solve (`locks_moved`: nobody has adjusted yet). `node` also has
+  `was` beside each `freq`: how often the action was taken before the first
+  lock (only where that was solved, by the limits of `preflop_reach.js`; gone
+  once the last lock is off and the game solved again, and when `table`
+  changes; not in saves).
+- After a change the next `solve` starts over from a short memory
+  (`restart_after_locks`): the round count goes back to 20 and the averages
+  count for that many rounds. That was as fast as solving from nothing or
+  faster (heads-up 25 bb: 250 rounds against 350, and over 1,500 when every old
+  round was kept), and the chart never goes blank. With a hero only the hero
+  starts again, from round 0. Unlocking before a solve costs nothing.
+- `gaps` leaves out what a locked seat could gain by leaving its lock
+  (`constrained_br`), which no solving can win back. A frozen seat's bleed
+  still counts it.
+- A lock wins over a player model and a frozen seat, and binds the free type of
+  the trust dial. Saves hold the locks and how they were made; a program from
+  before that plays the locks and ignores the rest.
+- What a lock shaped is not a plain solve: such a game is not shared with the
+  public pool (`share_situation`, also after unlocking until it is solved
+  again), My Hands tags it "locked play", and Practice does not deal a
+  decision that is locked.
+- The number boxes and the chips of the list are Browse's (`freqEditor`,
+  `readFreqs`, `lockChip` in `web/js/browse.js`): a change there shows on both
+  tabs. The box needs `locks` in the reply, so the ready-made charts and an
+  older server have none. Folded it is a line above the chart, open a column
+  beside it, on a phone it sits under the chart.
 
 ## Pre-solved GTO charts (Range Lab data)
 
@@ -252,11 +316,12 @@ step taken under 0.1% of the time, or below a `branch_probability` of 1e-6, the
 ranges are not solved (two solves of one game differ by tens of points there);
 below 1e-4 they are rough. The UI marks these spots (`web/js/preflop_reach.js`,
 `node tools/test_preflop_reach.mjs`). To study such a line, rule the seat with
-a profile or lock that takes the action and solve again. The UI has no control
-for point locks, so its "How to study this line" steps (beside the title of a
-spot that is not solved; `web/js/preflop_study.js`, `node tools/test_preflop_study.mjs`)
-use a player model only: they name the editor tab, brush and stat for the
-step, and the user does them.
+a profile or lock that takes the action and solve again. The UI's "How to study
+this line" steps (beside the title of a spot that is not solved;
+`web/js/preflop_study.js`, `node tools/test_preflop_study.mjs`) name both: the
+quick way locks the hands that should take the action at that one decision (a
+button goes there and opens the lock box), the long way is a player model, with
+the editor tab, brush and stat for the step. The user does them.
 
 Caveats to carry into any writeup: EVs vs frozen profiles are ceilings;
 calibrated HU realization is pessimistic on no-initiative flatting (call ranges

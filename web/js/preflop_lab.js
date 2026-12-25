@@ -11,6 +11,7 @@ import { createSeatStacks } from './preflop_stacks.js';
 import { createIcmControls } from './preflop_icm.js';
 import { RARE_STEP, HOW_LABEL, frequencyText, frequencyDetail, lineStatus, lineNote, lineNoteText, segmentLevels } from './preflop_reach.js';
 import { studyTarget, studyGuide, studyEditorHint } from './preflop_study.js';
+import { createPreflopLock, lockAt, lockDoes, wasText } from './preflop_lock.js';
 import { publishedIteration, publicationKey, publicationLabel, showsPublicationBanner, supportsEarlyPreview, earlyPreviewRequest } from './preflop_preview.js';
 import { cellInfo } from './cards.js';
 import { paintGridText } from './cell_text.js';
@@ -598,6 +599,33 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     }
   })();
 
+  /** Show a decision; the line on the strip stays when it runs through it. */
+  function goTo(path) {
+    if (!path.every((a, d) => a === S.lineP[d])) S.lineP = path.slice();
+    S.cursor = path.slice();
+    refresh();
+  }
+  // The lock box beside the chart, the list of locks and the line for a solve older than they are.
+  const lockBox = createPreflopLock({
+    grid: els.grid, cells: S.cells, box: els.lock,
+    seatName: pos => seatShown()(pos),
+    solve: () => {
+      let drift = true;   // a box that is half filled in is not the built game either
+      try { drift = S.formCfg !== JSON.stringify(config()); } catch { /* SOLVE says what is wrong with it */ }
+      return { label: els.solve.textContent, running: S.solveRunning, drift };
+    },
+    resolve: () => els.solve.click(),
+    go: goTo,
+    changed: () => {
+      S.gameSaved = false; // the copy on disk has other locks
+      renderSaveState();
+      startPolling(); // the accuracy of the solve no longer counts
+      refresh();
+    },
+    fail: e => toast(errText(e), true),
+  });
+  els.nodeTitle.parentElement.before(lockBox.bar, lockBox.note);
+
   // ----- config -----
   // Scenarios: the built-in PRESETS plus the user's saved ones
   // (saves/scenarios/). A saved scenario with a built-in's name replaces it.
@@ -761,6 +789,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       return;
     }
     if (seq !== estSeq) return; // stale response: a newer one is coming
+    lockBox.render(); // a changed setup would solve another game, without the locks
     // how big the game is, what memory it needs and where it will solve
     let view;
     try { view = estimateView(e); }
@@ -1138,6 +1167,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
    *  state, seat models (profiles/frozen), and the solved tree view. */
   async function applyLoadedGame(name, out, opts = {}) {
     const cfg = out.config;
+    lockBox.show(null);
     els.players.value = cfg.positions.length;
     els.stack.value = cfg.stack;
     els.smallBlind.value = cfg.posts[cfg.positions.indexOf('SB')] ?? 0.5;
@@ -1316,6 +1346,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     statusWarn.classList.toggle('hidden', !warnings.length);
     statusWarn.style.color = err ? '#e8847a' : '';
     els.solve.textContent = st.state === 'done' || st.state === 'stopped' ? 'RE-SOLVE' : 'SOLVE';
+    lockBox.render(); // no locking while a solve runs, and it names the solve button
     els.solve.classList.toggle('hidden', st.state === 'running');
     els.stop.classList.toggle('hidden', st.state !== 'running');
     if (!running) S.stopRequested = false;
@@ -1434,6 +1465,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     renderEvidenceLink(nodeEvidence, null);
     els.seats.innerHTML = '';
     S.view = null;
+    lockBox.show(null);
     renderStudy();
     renderExportCard();
     hideGrid();
@@ -1523,7 +1555,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         const adaptive = S.model?.seats[si]?.profile?.response?.adaptive_from != null && !S.engineFrozen?.[si];
         head.title = adaptive ? 'Modeled ordinary actions; adaptive large-bet responses' : '';
         // a seat the charts fold automatically says why where its pot would be
-        head.innerHTML = `<span>${adaptive ? '↔ ' : locked ? '🔒 ' : ''}${esc(shown(h.actor_pos))}</span>` +
+        // a lock on this very decision wins over the seat's model, and has a padlock of its own
+        const lock = lockAt(S.view.locks, S.lineP.slice(0, d));
+        head.innerHTML = `<span>${lock ? '' : adaptive ? '↔ ' : locked ? '🔒 ' : ''}${esc(shown(h.actor_pos))}</span>` +
+          (lock ? `<i class="hist-lock" data-tip="${esc(`You locked ${shown(h.actor_pos)}'s play at this decision: ${lockDoes(lock)}.`)}">🔒 locked</i>` : '') +
           (h.forced ? '<b class="no-chart">no chart</b>' : `<b>${h.pot.toFixed(1)}</b>`);
         const position = head.querySelector('span');
         position.dataset.modelSeat = si;
@@ -1547,6 +1582,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         if (d !== cursor) { S.cursor = S.lineP.slice(0, d); refresh(); }
       });
       if (h.kind === 'action') {
+        const changed = !h.strategy_note && h.actions.some(wasText);
         h.actions.forEach((a, k) => {
           const chip = document.createElement('div');
           const rare = !canon.on && !h.strategy_note && !(a.freq >= RARE_STEP);
@@ -1558,6 +1594,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
           frequency.className = 'hist-frequency';
           // an automatic fold is not a chart frequency: no "100%"
           frequency.textContent = h.forced ? '' : h.strategy_note ? "—" : frequencyText(a.freq);
+          const was = changed ? wasText(a) : '';
+          if (changed) frequency.insertAdjacentHTML('beforeend', ` <small>${was && `was ${esc(was)}`}</small>`);
           chip.append(actionLabel, frequency);
           chip.dataset.tip = h.chosen === k
             ? `${shown(h.actor_pos)} takes ${a.label} ${frequencyDetail(a.freq)} of the time here. Click to view the moment just after it.`
@@ -1566,6 +1604,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
           else if (h.forced) chip.dataset.tip = autoFoldTip(h.actor_pos);
           else if (a.freq === 0) chip.dataset.tip += ' Never played here, so the spots after it may not be solved.';
           else if (rare) chip.dataset.tip += ` The solution has all but dropped this action, so the spots after it are not solved. To study them, take this action and click "${HOW_LABEL}" beside the title.`;
+          if (was) chip.dataset.tip += ` It was ${frequencyDetail(a.was)} before your locks.`;
           if (a.sizingHint) chip.dataset.tip += ` ${a.sizingHint}`;
           chip.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -1631,7 +1670,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       delete reachWarning.dataset.tipHtml;
     }
     for (const el of [els.grid, els.legend]) el.classList.toggle('pfl-unsolved', lineWarning?.level === 'unsolved');
-    previewBanner.classList.toggle('hidden', !showsPublicationBanner(v.publication));
+    // (the locks' own line takes its place while nobody has adjusted to them)
+    previewBanner.classList.toggle('hidden', !!v.locks_moved || !showsPublicationBanner(v.publication));
+    lockBox.show(v, v.kind === 'action' ? actionColors(v.actions) : []);
     renderEvidenceLink(nodeEvidence, v.model_evidence);
     renderStudy();
 
@@ -1797,7 +1838,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       : { state: m?.mode === 'frozen' ? 'frozen' : 'solver' };
     const types = ARCHETYPES.map(a => a.name).filter(name => !deletedModels.has(`arch:${name}`));
     const guide = studyGuide(target, seat, types,
-      { modelStep: stepEls.model?.textContent.trim(), solveLabel: els.solve.textContent.trim() });
+      { modelStep: stepEls.model?.textContent.trim(), solveLabel: els.solve.textContent.trim(), locks: !!S.view.locks,
+        hero: S.positions[S.model?.hero ?? -1] });
     const sig = JSON.stringify([guide, si, m?.mode]);
     if (sig === studySig) return; // poll() comes through here every second during a solve
     studySig = sig;
@@ -1812,6 +1854,15 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     close.type = 'button';
     close.addEventListener('click', () => { studyShown = false; renderStudy(); studyOpen.focus(); });
     head.append(make('strong', '', HOW_LABEL), close);
+    const quick = [];
+    if (guide.lock) {
+      const button = make('button', 'btn ghost xs', `Go to ${target.pos}'s decision`);
+      button.type = 'button';
+      button.dataset.tip = 'Shows that decision with its lock box open.';
+      button.addEventListener('click', () => { lockBox.open(); goTo(S.lineP.slice(0, target.index)); });
+      quick.push(make('p', '', `${guide.lock.text} `), make('p', '', guide.lock.or));
+      quick[0].append(button);
+    }
     const list = make('ol');
     for (const step of guide.steps) {
       const item = make('li', step.done ? 'done' : '');
@@ -1831,7 +1882,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       item.append(' ', button);
       list.append(item);
     }
-    studyPanel.replaceChildren(head, make('p', '', guide.why), list, make('p', 'pfl-study-after', guide.after));
+    studyPanel.replaceChildren(head, make('p', '', guide.why), ...quick, list, make('p', 'pfl-study-after', guide.after));
   }
   studyOpen.addEventListener('click', () => { studyShown = !studyShown; renderStudy(); });
   /** Inside the model editor: where to click for the step the viewed line needs, when it edits that seat. */

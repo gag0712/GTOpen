@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     equity::{EquityTable, NUM_CLASSES},
+    lock::{LockNote, Locks},
     PreflopConfig, PreflopSolver, SeatProfile, KIND_ACTION,
 };
 
@@ -97,7 +98,22 @@ struct Header {
     /// older readers simply never read past the arenas).
     #[serde(default)]
     hero_backup: Option<(usize, u32)>,
+    /// How each point lock was made (defaulted: older saves do not say, and
+    /// older readers play the locks all the same).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lock_notes: Vec<(u32, LockNote)>,
+    /// Whether the locks changed since the last solve: of the hero or the
+    /// table on screen, and of the table behind hero mode.
+    #[serde(default)]
+    locks_moved: (bool, bool),
+    /// Where they did, the locks that solve was made with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    learned_locks: Option<LockList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    learned_locks_behind: Option<LockList>,
 }
+
+type LockList = Vec<(u32, Vec<f32>)>;
 
 fn write_slice(w: &mut BufWriter<std::fs::File>, slice: &[f32]) -> Result<(), String> {
     w.write_all(&(slice.len() as u64).to_le_bytes())
@@ -184,6 +200,19 @@ fn validate_header(s: &PreflopSolver, header: &Header) -> Result<(), String> {
             ));
         }
     }
+    for (idx, note) in &header.lock_notes {
+        let lock = header.point_locks.iter().find(|(node, _)| node == idx);
+        let fits = lock.is_some_and(|(_, sigma)| {
+            (note.asked.is_empty() || note.asked.len() * NUM_CLASSES == sigma.len())
+                && note.hands.iter().all(|h| *h < NUM_CLASSES)
+                && note.guessed.iter().all(|a| *a < sigma.len() / NUM_CLASSES)
+        });
+        if !fits {
+            return Err(format!(
+                "point lock at node {idx}: what the save says about it does not fit it"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -239,6 +268,13 @@ impl PreflopSolver {
             MAGIC_COUPLED_DECK
         };
         w.write_all(magic).map_err(|e| e.to_string())?;
+        // of the table behind hero mode, where its locks were others
+        let behind = self
+            .hero_backup
+            .as_ref()
+            .map(|b| &b.learned)
+            .filter(|l| l.as_ref() != Some(&self.point_locks));
+        let list = |locks: &Locks| locks.iter().map(|(k, v)| (*k, v.clone())).collect();
         let header = Header {
             config: self.cfg.clone(),
             multiway_equity_model: self.multiway_equity_model().into(),
@@ -253,6 +289,18 @@ impl PreflopSolver {
             hero: self.hero,
             pre_hero_frozen: self.pre_hero_frozen.clone(),
             hero_backup: self.hero_backup_meta(),
+            lock_notes: self
+                .lock_book
+                .notes
+                .iter()
+                .map(|(k, v)| (*k, v.clone()))
+                .collect(),
+            locks_moved: (self.locks_moved(), behind.is_some()),
+            learned_locks: self
+                .locks_moved()
+                .then(|| self.learned_locks().map(list))
+                .flatten(),
+            learned_locks_behind: behind.and_then(|b| b.as_ref().map(list)),
         };
         let hjson = serde_json::to_string(&header).map_err(|e| e.to_string())?;
         w.write_all(hjson.as_bytes()).map_err(|e| e.to_string())?;
@@ -409,6 +457,13 @@ impl PreflopSolver {
         s.seat_frozen = header.seat_frozen;
         s.seat_profiles = header.seat_profiles;
         s.point_locks = header.point_locks.into_iter().collect();
+        s.lock_book.notes = header.lock_notes.into_iter().collect();
+        let locks = s.point_locks.clone();
+        let learned = |moved: bool, with: Option<LockList>| match moved {
+            false => Some(locks.clone()),
+            true => with.map(|l| l.into_iter().collect()),
+        };
+        s.set_learned_locks(learned(header.locks_moved.0, header.learned_locks));
         s.hero = header.hero;
         s.pre_hero_frozen = header.pre_hero_frozen;
         if let Some((seat, iteration)) = header.hero_backup {
@@ -422,6 +477,7 @@ impl PreflopSolver {
                 iteration,
                 regrets,
                 sums,
+                learned: learned(header.locks_moved.1, header.learned_locks_behind),
             }));
         }
         // The learned correction is not saved: recompute it from the loaded
