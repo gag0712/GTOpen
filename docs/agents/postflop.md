@@ -36,6 +36,27 @@ without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
 the kind to build (`node tools/test_three_players.mjs`).
 
+## Saves
+
+SAVE writes a small file for both kinds of spot (`Solver::save_small`,
+`multiway::save::save_small`; the packing is `crates/solver/src/pack.rs`, the
+numbers are in the [technical reference](../technical_reference.md#small-saves)).
+There is no setting, and the full kind stays for the CLI and for tests that go
+on to the last bit.
+
+- It holds the play, not the regrets. Anything else that has to live through a
+  save goes in the JSON header, or it is gone.
+- Writing and reading are one walk (`Street::decision`, `Coder`). A change to
+  what is packed, to the order of the walk or to the odds makes every older
+  file unreadable: give it a new magic and keep the old walk for old files.
+- `peek_save` and `multiway::save::check` read the whole file before the loaded
+  spot is dropped: every block has a checksum.
+- Saving a loaded solve again must give the same bytes, or a solve would wear
+  out by being opened and saved.
+- Tests: `cargo test --release -p solver --test save_small --test save_compat`,
+  `cargo test --release -p solver --lib pack::`, the same with
+  `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
+
 ## Player models after the flop
 
 Player models after the flop (`PostflopStats`, `crates/solver/src/query.rs`;

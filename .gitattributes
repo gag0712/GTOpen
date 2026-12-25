@@ -646,3 +646,6 @@ research/postflop-gpu-20261016/raw-evidence-locations.json -text
 # Research archives are not application language statistics.
 research/** linguist-detectable=false
 web/research/** linguist-detectable=false
+
+# A saved solve is read back byte for byte.
+crates/solver/tests/fixtures/small_save*.bin -text

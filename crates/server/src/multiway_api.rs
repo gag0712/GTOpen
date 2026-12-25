@@ -785,11 +785,10 @@ async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, A
     let out = path.clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(SAVE_DIR).map_err(|e| e.to_string())?;
-        let mut s = handler_lock(&solver);
-        s.ensure_symmetric();
+        let s = handler_lock(&solver);
         let tmp = path.with_extension("tmp");
         let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        solver::multiway::save::save(&s, exploit, f)?;
+        solver::multiway::save::save_small(&s, exploit, f)?;
         std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
     })
     .await
@@ -809,7 +808,7 @@ async fn load(
     let probe = path.clone();
     tokio::task::spawn_blocking(move || {
         let f = std::fs::File::open(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
-        solver::multiway::save::peek(f).map(|_| ())
+        solver::multiway::save::check(f, Some(MAX_NODES)).map(|_| ())
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
