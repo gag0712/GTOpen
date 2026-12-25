@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.102.0 - 2026-12-25
+
+- My Hands reads Betclic's hand histories too: cash games, Spin & Rush, tournaments and knockouts, as Betclic's own program has written them since December 2024. Betclic sends your hands as a .zip: unpack it and drop the .txt files in it.
+- In Betclic's knockout tournaments each player's own bounty is used, because it can be worked out from these files. For the other sites added in 1.101.0 the bounties of the game you have open still count.
+- When the big blind was all-in with less than a full blind, calling the blind was counted too small, and so the result of the hand was off. That is right now for hands of every site you add from now on. These hands are listed but not checked, as before.
+- Tried on 4,449 real hold'em hands, nearly all of them Spin & Rush, with a few from cash tables and one Smash Knockout. If a file of yours is not read right, please tell us.
+- This works after a refresh of the page.
+
 ## 1.101.1 - 2026-12-25
 
 - Windows with an NVIDIA card: the Preflop Lab works again on a copy of GTOpen that was downloaded with Git's usual settings for Windows. Git then ends the lines of every file the Windows way, and some of the card's programs, which are put together from parts of other files, could not be put together from those: building or solving a game stopped with an error. How the lines end no longer matters.
