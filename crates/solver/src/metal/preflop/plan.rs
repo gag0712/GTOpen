@@ -14,22 +14,27 @@
 //! - In a game for chips a seat that has folded has lost what it put in,
 //!   whatever the others do. A seat's lists therefore end where it folds. With
 //!   payouts it matters who wins, and every seat sees the whole tree.
+//! - With payouts a seat's value is still linear in its chances of the pots.
+//!   What a pot is worth to it then depends on who takes the others, by their
+//!   ranges: a `Prize` works that out before the seat's pots are priced.
 
 use super::{
     balanced_family,
-    equity::NUM_CLASSES,
+    equity::{TieTable, NUM_CLASSES},
+    icm::IcmFlat,
     multiway::{CoupledDeck, SAMPLES},
-    PreflopSolver, KIND_ACTION, KIND_FOLD_WIN, KIND_POT_SHARE,
+    PNode, PreflopSolver, KIND_ACTION, KIND_POT_SHARE,
 };
 
 pub(crate) const NONE: u32 = u32::MAX;
-/// Set in `kid_slots` where the seat that acts folds.
+/// Set in a value block's number: in `kid_slots` where the seat that acts
+/// folds, in a `Leaf` where the seat has no pot to win.
 pub(crate) const FOLDED: u32 = 1 << 31;
 
 /// Entries of a work list: (first, count).
 pub(crate) type Span = (u32, u32);
 
-/// `Node` in kernels.metal.
+/// `Node` in kernels.metal. Terminals only have a `slot`.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct Node {
@@ -39,20 +44,16 @@ pub(crate) struct Node {
     pub kids: u32,
     /// Where the strategy it is forced to play starts.
     pub forced: u32,
+    /// Its value block.
     pub slot: u32,
-    /// Terminals: the first of its pots.
-    pub pots: u32,
-    pub live: u16,
+    /// What the seat that acts has put in.
+    pub paid: f32,
     pub actor: u8,
     pub actions: u8,
-    pub kind: u8,
     /// Where its strategy comes from: `LEARNS`, `SUMS` or `FORCED`.
     pub source: u8,
     /// Its seat is frozen: the sums are its play and stay as they are.
     pub frozen: u8,
-    pub pot_count: u8,
-    /// Terminals: the pot. Action nodes: what the actor has put in.
-    pub chips: f32,
 }
 
 pub(crate) const LEARNS: u8 = 0;
@@ -64,9 +65,12 @@ pub(crate) const FORCED: u8 = 2;
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(crate) struct Item {
     pub node: u32,
-    pub pot: u32,
+    /// The seats that can win it.
+    pub mask: u32,
     /// How much of its equity the seat realizes.
     pub weight: f32,
+    /// What the whole pot is worth to it.
+    pub amount: f32,
 }
 
 /// A terminal as a seat sees it: `Leaf` in kernels.metal.
@@ -74,10 +78,48 @@ pub(crate) struct Item {
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(crate) struct Leaf {
     pub node: u32,
+    pub slot: u32,
     /// Its block of flop corrections, or `NONE`.
     pub corr: u32,
-    /// What the seat has put in.
+    /// What the seat loses with a hand that wins nothing.
     pub cost: f32,
+    /// What a correction of 1 is worth: the whole pot.
+    pub chips: f32,
+}
+
+/// The ways a terminal of a game with payouts can end (icm.rs): `Term` in
+/// kernels.metal. Spans of `masks` (the seats that can win each pot) and of
+/// `winners`, then those of the all-in a flop can turn into, empty elsewhere.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Term {
+    pub node: u32,
+    pub live: u32,
+    pub pots: [u32; 2],
+    pub ends: [u32; 2],
+    pub all_in_pots: [u32; 2],
+    pub all_in_ends: [u32; 2],
+    /// How often it turns into that all-in.
+    pub weight: f32,
+    /// 1 where there are no side pots.
+    pub single: u32,
+}
+
+/// A terminal whose money a seat has to work out: `Prize` in kernels.metal.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Prize {
+    pub term: u32,
+    pub leaf: u32,
+    /// Its pots start here in `prize_items`.
+    pub items: u32,
+    /// In the all-in the flop can turn into: what the seat adds, and the flop's
+    /// pot, as parts of all it can win.
+    pub commit: f32,
+    pub pot: f32,
+    /// For a seat that has folded: what it is worth to it that the two who are
+    /// all in split.
+    pub split: f32,
 }
 
 /// How a pot is priced.
@@ -90,6 +132,9 @@ pub(crate) enum Price {
     Product,
     /// The coupled deck, by the number of opponents (2 to 8).
     Deck(u8),
+    /// Not a pot: what it is worth beyond half of it that two players who are
+    /// all in split, where a bounty is not split with it.
+    Split,
 }
 
 /// How a pot of two turns equity into a share: `g.mode` in the kernel.
@@ -120,15 +165,27 @@ pub(crate) struct Level {
     pub sum: Span,
 }
 
+/// Reach blocks: a list of them and, with payouts, the same in fours
+/// (`lists[4 * k..4 * k + 4]`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Blocks {
+    pub list: Span,
+    pub fours: Span,
+}
+
 #[derive(Default)]
 pub(crate) struct SeatPlan {
     /// By rank: the pots of one rank belong to different terminals.
     pub groups: Vec<Group>,
     pub leaves: Span,
+    /// With payouts: the terminals whose money depends on the others' ranges,
+    /// and those that one look is enough for.
+    pub prizes: Span,
+    pub settled: Span,
     /// The deepest first.
     pub levels: Vec<Level>,
     /// The seat's own reach blocks, but for the root's.
-    pub blocks: Span,
+    pub blocks: Blocks,
 }
 
 #[derive(Default)]
@@ -141,18 +198,23 @@ pub(crate) struct Plan {
     pub value_blocks: usize,
     /// Value block of the node each edge leads to.
     pub kid_slots: Vec<u32>,
-    pub pot_amounts: Vec<f32>,
-    /// The seats that can win each pot.
-    pub pot_masks: Vec<u32>,
     pub forced: Vec<f32>,
     /// Lists of nodes and reach blocks, which the spans point into.
     pub lists: Vec<u32>,
     pub items: Vec<Item>,
     pub leaves: Vec<Leaf>,
+    pub terms: Vec<Term>,
+    pub prizes: Vec<Prize>,
+    pub prize_items: Vec<u32>,
+    pub masks: Vec<u32>,
+    /// The winner of pot k in bits 4k to 4k + 3, one entry per way to end.
+    pub winners: Vec<u32>,
+    /// What each way is worth to each seat: `changes[way * seats + q]`.
+    pub changes: Vec<f32>,
     /// All action nodes.
     pub actions: Span,
     /// The seats' reach blocks at the root.
-    pub roots: Span,
+    pub roots: Blocks,
     /// Action nodes by how often their seat has acted before, then by seat.
     pub down: Vec<Vec<Span>>,
     pub by_seat: Vec<SeatPlan>,
@@ -171,7 +233,11 @@ impl Plan {
         {
             return Err("the game is too big for the GPU engine's 32-bit addresses".into());
         }
-        let chips = s.icm.is_none();
+        let flat = match &s.icm {
+            Some(tables) => Some(tables.flat(s).ok_or("an all-in has more than eight pots")?),
+            None => None,
+        };
+        let chips = flat.is_none();
         let mut plan = Plan {
             seats,
             sources: vec![0; n * seats],
@@ -232,8 +298,14 @@ impl Plan {
             .filter(|&i| s.nodes[i as usize].kind == KIND_ACTION)
             .collect();
         plan.add_down(s, &mut acting, &turn);
-        plan.roots = plan.list(0..seats as u32);
+        plan.roots = plan.blocks(0..seats as u32, chips);
         plan.add_seats(s, &mut acting, &depth, deepest, chips);
+        if let Some(flat) = &flat {
+            plan.add_terms(s, flat);
+        }
+        for p in 0..seats {
+            plan.add_leaves(s, p, flat.as_ref());
+        }
         Ok(plan)
     }
 
@@ -243,16 +315,32 @@ impl Plan {
         (from as u32, (self.lists.len() - from) as u32)
     }
 
+    /// The last four are filled up with the last block.
+    fn blocks(&mut self, blocks: impl IntoIterator<Item = u32>, chips: bool) -> Blocks {
+        let list = self.list(blocks);
+        if chips || list.1 == 0 {
+            return Blocks {
+                list,
+                ..Blocks::default()
+            };
+        }
+        self.lists.resize(self.lists.len().next_multiple_of(4), 0);
+        let from = self.lists.len();
+        let entries = list.0 as usize..(list.0 + list.1) as usize;
+        let last = self.lists[entries.end - 1];
+        self.lists.extend_from_within(entries);
+        self.lists
+            .resize(self.lists.len().next_multiple_of(4), last);
+        let fours = (from as u32 / 4, (self.lists.len() - from) as u32 / 4);
+        Blocks { list, fours }
+    }
+
     fn add_nodes(&mut self, s: &PreflopSolver, slots: &[u32], chips: bool) {
         self.nodes = Vec::with_capacity(s.nodes.len());
         for (i, nd) in s.nodes.iter().enumerate() {
             let mut node = Node {
                 slot: slots[i],
                 kids: nd.child_start,
-                live: nd.live as u16,
-                kind: nd.kind,
-                chips: nd.pot as f32,
-                pots: self.pot_amounts.len() as u32,
                 ..Node::default()
             };
             if nd.kind == KIND_ACTION {
@@ -260,7 +348,7 @@ impl Plan {
                 node.off = nd.data_off as u32;
                 node.actor = nd.actor;
                 node.actions = nd.actions.len() as u8;
-                node.chips = nd.invested[actor] as f32;
+                node.paid = nd.invested[actor] as f32;
                 node.frozen = s.seat_frozen[actor] as u8;
                 node.source = if s.seat_frozen[actor] { SUMS } else { LEARNS };
                 if let Some(sigma) = s.forced_sigma(i) {
@@ -274,28 +362,29 @@ impl Plan {
                     let folds = chips && s.nodes[child].live & (1 << actor) == 0;
                     self.kid_slots[edge] = slots[child] | if folds { FOLDED } else { 0 };
                 }
-            } else {
-                // what each pot pays, net of rake
-                if nd.kind == KIND_FOLD_WIN {
-                    self.pot_amounts.push((nd.pot - s.fold_win_rake(nd)) as f32);
-                    self.pot_masks.push(1 << nd.winner);
-                } else if nd.side_pots.is_empty() {
-                    self.pot_amounts.push((nd.pot - s.rake_of(nd.pot)) as f32);
-                    self.pot_masks.push(nd.live);
-                } else {
-                    let kept = if nd.pot > 0.0 {
-                        (nd.pot - s.rake_of(nd.pot)) / nd.pot
-                    } else {
-                        0.0
-                    };
-                    for &(amount, mask) in &nd.side_pots {
-                        self.pot_amounts.push((amount * kept) as f32);
-                        self.pot_masks.push(mask);
-                    }
-                }
-                node.pot_count = (self.pot_amounts.len() - node.pots as usize) as u8;
             }
             self.nodes.push(node);
+        }
+    }
+
+    fn add_terms(&mut self, s: &PreflopSolver, flat: &IcmFlat) {
+        self.masks = [&flat.masks[..], &flat.a_masks].concat();
+        self.winners = [&flat.winners[..], &flat.a_winners].concat();
+        self.changes = [&flat.values[..], &flat.a_values].concat();
+        let span = |starts: &[u32], t: usize, after: usize| {
+            [after as u32 + starts[t], starts[t + 1] - starts[t]]
+        };
+        for (t, &node) in flat.nodes.iter().enumerate() {
+            self.terms.push(Term {
+                node,
+                live: s.nodes[node as usize].live,
+                pots: span(&flat.pot_start, t, 0),
+                ends: span(&flat.out_start, t, 0),
+                all_in_pots: span(&flat.a_pot_start, t, flat.masks.len()),
+                all_in_ends: span(&flat.a_out_start, t, flat.winners.len()),
+                weight: flat.weight[t],
+                single: (flat.kinds[t] == 1) as u32,
+            });
         }
     }
 
@@ -358,93 +447,160 @@ impl Plan {
                     first..first + node.actions as u32
                 })
                 .collect();
-            seat.blocks = self.list(blocks);
-            self.add_leaves(s, p, chips, &mut seat, two);
+            seat.blocks = self.blocks(blocks, chips);
             self.by_seat.push(seat);
         }
     }
 
-    fn add_leaves(
-        &mut self,
-        s: &PreflopSolver,
-        p: usize,
-        chips: bool,
-        seat: &mut SeatPlan,
-        two: usize,
-    ) {
+    /// Seat `p`'s terminals, the pots it can win there and, with payouts, the
+    /// ones whose money it has to work out.
+    fn add_leaves(&mut self, s: &PreflopSolver, p: usize, flat: Option<&IcmFlat>) {
         let me = 1u32 << p;
+        let two = s.leaf_terminals().map_or(0, |(nodes, _, _)| nodes.len());
         let mut items: Vec<((u8, Price), Item)> = Vec::new();
+        // the pots of prize t: entries of `items`, which are sorted later
+        let mut prizes: [Vec<(Prize, Vec<usize>)>; 2] = Default::default();
         let first = self.leaves.len();
+        let mut t = 0; // terminals so far
         for (i, nd) in s.nodes.iter().enumerate() {
-            if nd.kind == KIND_ACTION || (chips && nd.live & me == 0) {
+            if nd.kind == KIND_ACTION {
                 continue;
             }
-            self.leaves.push(Leaf {
+            t += 1;
+            let plays = nd.live & me != 0;
+            if flat.is_none() && !plays {
+                continue;
+            }
+            let shares = nd.kind == KIND_POT_SHARE;
+            let kept = nd.pot - s.fold_win_rake(nd);
+            let mut leaf = Leaf {
                 node: i as u32,
+                slot: self.nodes[i].slot | if plays && shares { 0 } else { FOLDED },
                 corr: correction_block(s, i, p, two).unwrap_or(NONE),
-                cost: nd.invested[p] as f32,
-            });
-            if nd.kind != KIND_POT_SHARE || nd.live & me == 0 {
+                cost: match flat {
+                    // a prize takes this one's place unless everybody folded
+                    Some(f) => -f.values[f.out_start[t - 1] as usize * self.seats + p],
+                    None if !shares => (nd.invested[p] - kept) as f32,
+                    None => nd.invested[p] as f32,
+                },
+                chips: nd.pot as f32,
+            };
+            if !shares {
+                self.leaves.push(leaf);
                 continue;
             }
-            let node = self.nodes[i];
-            let mut rank = 0;
-            for k in node.pots..node.pots + node.pot_count as u32 {
-                let mask = self.pot_masks[k as usize];
-                if mask & me == 0 {
-                    continue;
+            let mut mine = Vec::new();
+            if plays {
+                for (amount, mask) in pots_of(s, nd).into_iter().filter(|x| x.1 & me != 0) {
+                    let (price, weight, amount) = price_of(s, i, p, mask, amount);
+                    let item = Item {
+                        node: i as u32,
+                        mask,
+                        weight,
+                        amount: amount as f32,
+                    };
+                    mine.push(items.len());
+                    items.push(((mine.len() as u8 - 1, price), item));
                 }
-                let (price, weight) = price_of(s, i, p, mask);
-                let item = Item {
-                    node: i as u32,
-                    pot: k,
-                    weight,
-                };
-                items.push(((rank, price), item));
-                rank += 1;
             }
+            if let Some(f) = flat {
+                let at = (t - 1) * self.seats + p;
+                let mut prize = Prize {
+                    term: t as u32 - 1,
+                    leaf: self.leaves.len() as u32,
+                    commit: f.commit[at] / f.wins[at],
+                    pot: f.pot[t - 1] / f.wins[at],
+                    ..Prize::default()
+                };
+                let split = f.split.get(at).copied().unwrap_or(0.0);
+                if plays && split != 0.0 {
+                    let item = Item {
+                        node: i as u32,
+                        mask: nd.live,
+                        weight: 1.0,
+                        amount: split,
+                    };
+                    items.push(((mine.len() as u8, Price::Split), item));
+                } else {
+                    prize.split = split;
+                }
+                leaf.chips = 0.0;
+                let ranges = (nd.live & !me).count_ones() > 1;
+                prizes[ranges as usize].push((prize, mine));
+            }
+            self.leaves.push(leaf);
         }
-        seat.leaves = (first as u32, (self.leaves.len() - first) as u32);
-        items.sort_by_key(|x| x.0); // (stable: the tree's order within a group)
-        for group in items.chunk_by(|a, b| a.0 == b.0) {
-            let (rank, price) = group[0].0;
-            seat.groups.push(Group {
+        // by group; `order` tells where each one goes
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        order.sort_by_key(|&k| items[k].0); // (stable: the tree's order within a group)
+        let mut place = vec![0u32; items.len()];
+        for (to, &k) in order.iter().enumerate() {
+            place[k] = (self.items.len() + to) as u32;
+        }
+        let mut groups = Vec::new();
+        for group in order.chunk_by(|&a, &b| items[a].0 == items[b].0) {
+            let (rank, price) = items[group[0]].0;
+            groups.push(Group {
                 price,
                 rank,
                 span: (self.items.len() as u32, group.len() as u32),
             });
-            self.items.extend(group.iter().map(|x| x.1));
+            self.items.extend(group.iter().map(|&k| items[k].1));
         }
+        let [settled, prizes] = prizes.map(|list| {
+            let from = self.prizes.len();
+            for (mut prize, mine) in list {
+                prize.items = self.prize_items.len() as u32;
+                self.prize_items.extend(mine.iter().map(|&k| place[k]));
+                self.prizes.push(prize);
+            }
+            (from as u32, (self.prizes.len() - from) as u32)
+        });
+        let seat = &mut self.by_seat[p];
+        seat.groups = groups;
+        seat.leaves = (first as u32, (self.leaves.len() - first) as u32);
+        (seat.settled, seat.prizes) = (settled, prizes);
     }
 }
 
-/// How seat `p`'s chance of one pot of terminal `i` is worked out, and the
-/// share of it the seat realizes, as `plain_terminal_value` does.
-fn price_of(s: &PreflopSolver, i: usize, p: usize, mask: u32) -> (Price, f32) {
+/// The pots of a terminal net of rake, and the seats that can win each.
+fn pots_of(s: &PreflopSolver, nd: &PNode) -> Vec<(f64, u32)> {
+    let kept = nd.pot - s.rake_of(nd.pot);
+    if nd.side_pots.is_empty() {
+        return vec![(kept, nd.live)];
+    }
+    let part = if nd.pot > 0.0 { kept / nd.pot } else { 0.0 };
+    let pots = nd.side_pots.iter();
+    pots.map(|&(amount, mask)| (amount * part, mask)).collect()
+}
+
+/// How seat `p`'s chance of one pot of terminal `i` is worked out, the share
+/// of it the seat realizes, and the amount that is shared, as
+/// `plain_terminal_value` does. `amount` is the pot's, net of rake.
+fn price_of(s: &PreflopSolver, i: usize, p: usize, mask: u32, amount: f64) -> (Price, f32, f64) {
     let nd = &s.nodes[i];
     let opponents = mask.count_ones() - 1;
     if opponents >= 2 && s.multiway.is_some() {
-        return (Price::Deck(opponents as u8), 1.0);
+        return (Price::Deck(opponents as u8), 1.0, amount);
     }
     if !nd.side_pots.is_empty() {
-        return (Price::Product, 1.0);
+        return (Price::Product, 1.0, amount);
     }
     let weight = nd.r.get(p).copied().unwrap_or(1.0);
     if opponents >= 2 {
-        return (Price::Product, weight);
+        return (Price::Product, weight, amount);
     }
     let behind = (0..s.n)
         .filter(|&q| nd.live & (1 << q) != 0)
         .map(|q| s.cfg.left(q, nd.invested[q]))
         .fold(f64::MAX, f64::min);
-    let model = if balanced_family(&s.cfg.realization) {
-        Realization::Balanced
+    if balanced_family(&s.cfg.realization) {
+        (Price::HeadsUp(Realization::Balanced), weight, amount)
     } else if s.fit.is_some() && behind / nd.pot > 1e-9 {
-        Realization::Calibrated
+        (Price::HeadsUp(Realization::Calibrated), weight, nd.pot)
     } else {
-        Realization::Weighted
-    };
-    (Price::HeadsUp(model), weight)
+        (Price::HeadsUp(Realization::Weighted), weight, amount)
+    }
 }
 
 /// Which block of flop corrections prices seat `p` at terminal `i`.
@@ -512,6 +668,8 @@ pub(crate) struct Equities {
     pub plain: Vec<f32>,
     /// The mean of both ways to read it, for side pots of two.
     pub even: Vec<f32>,
+    /// How often the two classes split the pot; empty without bounties.
+    pub ties: Vec<f32>,
     /// With blockers: how likely class j still is once the seat holds h.
     pub deals: Vec<f32>,
     /// The calibrated realization: a factor per class, and its limits.
@@ -537,10 +695,16 @@ impl Equities {
             Some(fit) => (fit.class_base().to_vec(), fit.clip()),
             None => (vec![1.0; NC], (0.0, f32::MAX)),
         };
+        let ties = if s.cfg.has_bounties() {
+            TieTable::standard().t.clone()
+        } else {
+            Vec::new()
+        };
         Equities {
             model,
             plain,
             even,
+            ties,
             deals: super::removal::weights_by_opponent().to_vec(),
             base,
             clip,

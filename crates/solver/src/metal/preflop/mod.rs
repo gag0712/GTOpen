@@ -24,7 +24,7 @@ use super::{
 };
 use crate::preflop::{
     equity::{class_prob, NUM_CLASSES},
-    metal_plan::{self, DeckTables, Equities, Plan, Price, Span},
+    metal_plan::{self, Blocks, DeckTables, Equities, Plan, Price, Span},
     PreflopSolver,
 };
 
@@ -33,9 +33,10 @@ const SOURCE: &str = include_str!("kernels.metal");
 /// Threads that share the entries of a work list.
 const GROUP: usize = 256;
 
-/// Threads that share a pot of the coupled deck: six simdgroups, as the kernel
-/// expects.
+/// Threads that share a pot of the coupled deck, and those that share a prize:
+/// six simdgroups and one, as the kernels expect.
 const DECK_GROUP: usize = 192;
+const PRIZE_GROUP: usize = 32;
 
 /// Work in one command buffer, in nanoseconds of an M1 Max (`Which::cost`).
 /// The smallest Apple GPU takes four to five times as long.
@@ -55,12 +56,17 @@ struct Tables {
     lists: u64,
     items: u64,
     leaves: u64,
-    pot_amounts: u64,
-    pot_masks: u64,
+    terms: u64,
+    prizes: u64,
+    prize_items: u64,
+    masks: u64,
+    winners: u64,
+    changes: u64,
     forced: u64,
     model: u64,
     plain: u64,
     even: u64,
+    ties: u64,
     deals: u64,
     base: u64,
     order: u64,
@@ -69,6 +75,7 @@ struct Tables {
     reach: u64,
     mass: u64,
     ranks: u64,
+    matchups: u64,
     regrets: u64,
     sums: u64,
     values: u64,
@@ -77,6 +84,8 @@ struct Tables {
     high: f32,
     seats: u32,
     blockers: u32,
+    blocks: u32,
+    bounties: u32,
 }
 
 /// `Args` in kernels.metal.
@@ -98,8 +107,11 @@ enum Which {
     Down,
     Masses,
     Ranks,
+    Matchups,
+    Prizes,
     HeadsUp,
     Product,
+    Split,
     /// By the number of opponents.
     Deck(u8),
     Leaves,
@@ -110,12 +122,15 @@ enum Which {
 }
 
 impl Which {
-    const ALL: [Which; 17] = [
+    const ALL: [Which; 20] = [
         Which::Down,
         Which::Masses,
         Which::Ranks,
+        Which::Matchups,
+        Which::Prizes,
         Which::HeadsUp,
         Which::Product,
+        Which::Split,
         Which::Leaves,
         Which::Sum,
         Which::Own,
@@ -139,8 +154,11 @@ impl Which {
             Which::Down => "down",
             Which::Masses => "masses",
             Which::Ranks => "ranks",
+            Which::Matchups => "matchups",
+            Which::Prizes => "prizes",
             Which::HeadsUp => "heads_up",
             Which::Product => "product",
+            Which::Split => "split",
             Which::Leaves => "leaves",
             Which::Sum => "up_sum",
             Which::Own => "up_own",
@@ -155,6 +173,7 @@ impl Which {
     fn group(self) -> usize {
         match self {
             Which::Deck(_) => DECK_GROUP,
+            Which::Prizes => PRIZE_GROUP,
             _ => GROUP,
         }
     }
@@ -165,6 +184,7 @@ impl Which {
             Which::Masses => 1,
             Which::Ranks => 13,
             Which::Deck(_) => DECK_GROUP,
+            Which::Prizes => PRIZE_GROUP,
             _ => NUM_CLASSES,
         }
     }
@@ -173,7 +193,7 @@ impl Which {
     fn cost(self) -> u64 {
         match self {
             Which::Deck(n) => [2000, 3500, 4500, 7500, 9000, 12000, 15000][n as usize - 2],
-            Which::HeadsUp | Which::Product => 200,
+            Which::HeadsUp | Which::Product | Which::Split | Which::Matchups => 300,
             Which::Leaves | Which::Own => 60,
             _ => 30,
         }
@@ -181,13 +201,13 @@ impl Which {
 
     /// Bytes of threadgroup memory, by index.
     fn shared(self, rooms: usize) -> Vec<usize> {
-        let Which::Deck(opponents) = self else {
-            return Vec::new();
-        };
-        let each = match opponents {
-            2 => 8,
-            3 | 4 => 16,
-            _ => 32,
+        let each = match self {
+            Which::Deck(2) => 8,
+            Which::Deck(3 | 4) => 16,
+            Which::Deck(_) => 32,
+            // how often each of nine seats beats each, and the seat's values
+            Which::Prizes => return vec![81 * 4, 12 * 4],
+            _ => return Vec::new(),
         };
         let parts = DECK_GROUP * each;
         vec![(NUM_CLASSES + 1) * each, rooms * 4, parts, parts]
@@ -205,7 +225,8 @@ struct Op {
 
 /// A seat's pass, in the order of its phases.
 struct Pass {
-    /// Pots and leaves: they only read reaches and write leaf values.
+    /// Pots and leaves: they read reaches and write the leaves' values, and
+    /// nothing else that lasts.
     price: Vec<Op>,
     /// The values up to the root, and the seat's update.
     learn: Vec<Op>,
@@ -256,8 +277,6 @@ impl MetalPreflop {
     pub fn unsupported(s: &PreflopSolver) -> Option<&'static str> {
         if s.three_way.is_some() {
             Some("the exact table for three players runs on the CPU only")
-        } else if s.icm.is_some() {
-            Some("tournament payouts run on the CPU")
         } else if s.rnr_active().is_some() {
             Some("trust in the read below 100% runs on the CPU")
         } else {
@@ -286,7 +305,7 @@ impl MetalPreflop {
         let device = Device::open_with(SOURCE)?;
         let plan = Plan::new(s)?;
         let (regrets, sums) = metal_plan::arenas(s);
-        let bytes = bytes_of(&plan, regrets.len(), s.cfg.card_removal);
+        let bytes = bytes_of(s, &plan);
         let room = room(bytes)
             .ok_or("no Apple silicon GPU")?
             .min(device.working_set());
@@ -301,10 +320,9 @@ impl MetalPreflop {
             .iter()
             .map(|w| device.kernel(w.name(), w.group()))
             .collect::<Result<Vec<_>, _>>()?;
-        if kernels[Which::Deck(2).index()..]
-            .iter()
-            .any(|k| k.threads() != DECK_GROUP)
-        {
+        let shares = |w: &&Which| matches!(w, Which::Deck(_) | Which::Prizes);
+        let whole = |w: &Which| kernels[w.index()].threads() == w.group();
+        if !Which::ALL.iter().filter(shares).all(whole) {
             return Err("this GPU runs too few threads side by side".into());
         }
 
@@ -339,20 +357,28 @@ impl MetalPreflop {
         } else {
             0
         })?;
+        let matchups = device.zeroed::<f32>(matchups_of(s, &plan) * NUM_CLASSES)?;
         let values = device.zeroed::<f32>(plan.value_blocks * NUM_CLASSES)?;
+        let items = device.upload(&plan.items)?;
+        let leaves = device.upload(&plan.leaves)?;
         let tables = Tables {
             nodes: put(device.upload(&plan.nodes))?,
             sources: put(device.upload(&plan.sources))?,
             kid_slots: put(device.upload(&plan.kid_slots))?,
             lists: put(device.upload(&plan.lists))?,
-            items: put(device.upload(&plan.items))?,
-            leaves: put(device.upload(&plan.leaves))?,
-            pot_amounts: put(device.upload(&plan.pot_amounts))?,
-            pot_masks: put(device.upload(&plan.pot_masks))?,
+            items: items.address(),
+            leaves: leaves.address(),
+            terms: put(device.upload(&plan.terms))?,
+            prizes: put(device.upload(&plan.prizes))?,
+            prize_items: put(device.upload(&plan.prize_items))?,
+            masks: put(device.upload(&plan.masks))?,
+            winners: put(device.upload(&plan.winners))?,
+            changes: put(device.upload(&plan.changes))?,
             forced: put(device.upload(&plan.forced))?,
             model: put(device.upload(&eq.model))?,
             plain: put(device.upload(&eq.plain))?,
             even: put(device.upload(&eq.even))?,
+            ties: put(device.upload(&eq.ties))?,
             deals: put(device.upload(&eq.deals))?,
             base: put(device.upload(&eq.base))?,
             order: put(device.upload(&deck.order))?,
@@ -361,6 +387,7 @@ impl MetalPreflop {
             reach: reach.address(),
             mass: mass.address(),
             ranks: ranks.address(),
+            matchups: matchups.address(),
             regrets: regrets.address(),
             sums: sums.address(),
             values: values.address(),
@@ -369,6 +396,8 @@ impl MetalPreflop {
             high: eq.clip.1,
             seats: plan.seats as u32,
             blockers: s.cfg.card_removal as u32,
+            blocks: plan.reach_blocks as u32,
+            bounties: s.cfg.has_bounties() as u32,
         };
 
         let schedule = Schedule {
@@ -395,7 +424,7 @@ impl MetalPreflop {
             sums,
             corrections,
             roots,
-            work: vec![reach, mass, ranks, values],
+            work: vec![reach, mass, ranks, matchups, values, items, leaves],
             tables,
             rooms: deck.rooms,
             arena_len: metal_plan::arenas(s).0.len(),
@@ -412,6 +441,7 @@ impl MetalPreflop {
             device,
         };
         gpu.upload_leaf_corr(s)?;
+        gpu.run(&schedule.settled(), None)?;
         Ok(gpu)
     }
 
@@ -634,19 +664,34 @@ impl Drop for MetalPreflop {
     }
 }
 
+/// Blocks of matchups: one table for payouts, two with bounties.
+fn matchups_of(s: &PreflopSolver, plan: &Plan) -> usize {
+    match (&s.cfg.icm, s.cfg.has_bounties()) {
+        (None, _) => 0,
+        (_, false) => plan.reach_blocks,
+        (_, true) => 2 * plan.reach_blocks,
+    }
+}
+
 /// Bytes of GPU buffers for a planned game.
-fn bytes_of(plan: &Plan, arena_len: usize, blockers: bool) -> u64 {
-    let per_block = NUM_CLASSES + 1 + if blockers { 13 } else { 0 };
-    let floats = 2 * arena_len
+fn bytes_of(s: &PreflopSolver, plan: &Plan) -> u64 {
+    let per_block = NUM_CLASSES + 1 + if s.cfg.card_removal { 13 } else { 0 };
+    let floats = 2 * metal_plan::arenas(s).0.len()
         + plan.reach_blocks * per_block
-        + (plan.value_blocks + plan.corrections) * NUM_CLASSES
+        + (plan.value_blocks + plan.corrections + matchups_of(s, plan)) * NUM_CLASSES
         + plan.forced.len()
         + plan.sources.len()
         + plan.kid_slots.len()
         + plan.lists.len()
-        + 2 * plan.pot_masks.len();
-    let tables =
-        size_of_val(&plan.nodes[..]) + size_of_val(&plan.items[..]) + size_of_val(&plan.leaves[..]);
+        + plan.prize_items.len()
+        + plan.masks.len()
+        + plan.winners.len()
+        + plan.changes.len();
+    let tables = size_of_val(&plan.nodes[..])
+        + size_of_val(&plan.items[..])
+        + size_of_val(&plan.leaves[..])
+        + size_of_val(&plan.terms[..])
+        + size_of_val(&plan.prizes[..]);
     // the equity tables and the deck
     (floats * 4 + tables + 2_000_000) as u64
 }
@@ -687,8 +732,7 @@ impl Schedule<'_> {
             push(&mut down, op(Which::Down, level[p], p, 0));
             end(&mut down);
         }
-        self.weigh(self.plan.by_seat[p].blocks, &mut down);
-        end(&mut down);
+        self.weigh(&[self.plan.by_seat[p].blocks], &mut down);
         Pass { price, learn, down }
     }
 
@@ -700,30 +744,49 @@ impl Schedule<'_> {
             push(&mut ops, op(Which::Down, (level[0].0, count), 0, mode));
             end(&mut ops);
         }
-        self.weigh(self.plan.roots, &mut ops);
-        for seat in &self.plan.by_seat {
-            self.weigh(seat.blocks, &mut ops);
+        let seats = self.plan.by_seat.iter().map(|s| s.blocks);
+        let blocks: Vec<Blocks> = seats.chain([self.plan.roots]).collect();
+        self.weigh(&blocks, &mut ops);
+        ops
+    }
+
+    /// What the pots need to know of new reaches.
+    fn weigh(&self, blocks: &[Blocks], ops: &mut Vec<Op>) {
+        for b in blocks {
+            push(ops, op(Which::Masses, b.list, 0, 0));
+            if self.blockers {
+                push(ops, op(Which::Ranks, b.list, 0, 0));
+            }
+        }
+        end(ops);
+        for b in blocks {
+            push(ops, op(Which::Matchups, b.fours, 0, 0));
+        }
+        end(ops);
+    }
+
+    /// The money that depends on nobody's range, once for the whole solve.
+    fn settled(&self) -> Vec<Op> {
+        let mut ops = Vec::new();
+        for (p, seat) in self.plan.by_seat.iter().enumerate() {
+            push(&mut ops, op(Which::Prizes, seat.settled, p, 0));
         }
         end(&mut ops);
         ops
     }
 
-    fn weigh(&self, blocks: Span, ops: &mut Vec<Op>) {
-        push(ops, op(Which::Masses, blocks, 0, 0));
-        if self.blockers {
-            push(ops, op(Which::Ranks, blocks, 0, 0));
-        }
-    }
-
     /// The values of seat `p`'s leaves.
     fn price(&self, p: usize, ops: &mut Vec<Op>) {
         let seat = &self.plan.by_seat[p];
+        push(ops, op(Which::Prizes, seat.prizes, p, 0));
+        end(ops);
         for rank in seat.groups.chunk_by(|a, b| a.rank == b.rank) {
             for group in rank {
                 let (which, mode) = match group.price {
                     Price::HeadsUp(model) => (Which::HeadsUp, model as u32),
                     Price::Product => (Which::Product, 0),
                     Price::Deck(n) => (Which::Deck(n), 0),
+                    Price::Split => (Which::Split, 0),
                 };
                 let mut op = op(which, group.span, p, mode);
                 op.args.add = (group.rank > 0) as u32;

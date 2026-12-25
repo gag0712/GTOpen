@@ -80,41 +80,44 @@ fn far(a: &[f64], b: &[f64]) -> f64 {
     })
 }
 
-/// The same game on both engines for `rounds`. The first rounds must agree to
-/// float noise. Later classes that are indifferent drift apart, as between any
-/// two orders of adding up; what is decided, the gaps and the values must stay.
-fn same_solve(build: impl Fn() -> PreflopSolver, rounds: u32) -> MetalPreflop {
+/// The same game on both engines, from strategies the CPU has begun. One round
+/// must agree to float noise (1.2e-5 at most where this was written). After
+/// that hands close to indifferent drift apart, as between any two orders of
+/// adding up; what is decided, the gaps and the values must stay.
+fn same_solve(build: impl Fn() -> PreflopSolver, rounds: u32) {
     let (mut cpu, mut gs) = (build(), build());
-    let mut gpu = MetalPreflop::new(&gs).unwrap();
-    let start = cpu.iteration;
-    for _ in 0..5 {
+    for _ in 0..6 {
         cpu.iterate();
-        assert!(gpu.iterate(&mut gs, None).unwrap());
+        gs.iterate();
     }
-    gpu.sync_to_cpu(&mut gs).unwrap();
-    let ((r0, s0), (r1, s1)) = (cpu.arena_snapshot(), gs.arena_snapshot());
-    let (r, s) = (worst(&r0, &r1), worst(&s0, &s1));
-    assert!(r < 1e-3, "regrets differ by {r} after five rounds");
-    assert!(s < 1e-3, "sums differ by {s} after five rounds");
-    same_check(&mut gpu, &gs);
-
-    for _ in 5..rounds {
+    assert!(cpu.arena_snapshot() == gs.arena_snapshot());
+    let start = cpu.iteration;
+    let mut gpu = MetalPreflop::new(&gs).unwrap();
+    for round in 1..=rounds {
         cpu.iterate();
         assert!(gpu.iterate(&mut gs, None).unwrap());
-        if cpu.iteration == start + 20 {
-            gpu.sync_to_cpu(&mut gs).unwrap();
-            same_decisions(&cpu, &gs);
+        if ![1, 5, 20, rounds].contains(&round) {
+            continue;
+        }
+        gpu.sync_to_cpu(&mut gs).unwrap();
+        let at = start + round;
+        assert_eq!((cpu.iteration, gs.iteration), (at, at));
+        same_check(&mut gpu, &gs);
+        let ((r0, s0), (r1, s1)) = (cpu.arena_snapshot(), gs.arena_snapshot());
+        let (r, s) = (worst(&r0, &r1), worst(&s0, &s1));
+        println!("  round {round}: regrets differ by {r:.1e}, sums by {s:.1e}");
+        match round {
+            1 => assert!(r < 5e-5 && s < 1e-6),
+            5 => assert!(r < 1e-3 && s < 1e-3),
+            20 => same_decisions(&cpu, &gs),
+            _ => {}
         }
     }
-    if rounds > 5 {
-        gpu.sync_to_cpu(&mut gs).unwrap();
-        assert_eq!(cpu.iteration, gs.iteration);
-        same_check(&mut gpu, &gs);
-        let ((g0, e0), (g1, e1)) = (cpu.gaps_and_evs(), gs.gaps_and_evs());
-        assert!(far(&g0, &g1) < 0.02, "gaps {g0:?} on the CPU, {g1:?}");
-        assert!(far(&e0, &e1) < 0.02, "values {e0:?} on the CPU, {e1:?}");
-    }
-    gpu
+    let ((g0, e0), (g1, e1)) = (cpu.gaps_and_evs(), gs.gaps_and_evs());
+    let (g, e) = (far(&g0, &g1), far(&e0, &e1));
+    println!("  gaps differ by {g:.1e} bb, values by {e:.1e}");
+    assert!(g < 5e-3, "gaps {g0:?} on the CPU, {g1:?}");
+    assert!(e < 5e-3, "values {e0:?} on the CPU, {e1:?}");
 }
 
 /// The accuracy check on the GPU, against the CPU's of the same strategies.
@@ -244,6 +247,83 @@ fn side_pots_and_old_saves() {
             same_solve(build, 40);
         }
     }
+}
+
+/// Tournaments: side pots, players at other tables, seats that watch two others
+/// all in, bounties that a split pot does not split, and the payout net.
+#[test]
+fn payouts_and_bounties() {
+    let money = |mut game: Value, icm: Value| {
+        game["icm"] = icm;
+        game["rake_pct"] = json!(0.0);
+        game["add_allin"] = json!(true);
+        game
+    };
+    let three = json!({"stack": 25.0, "stacks": [25.0, 4.0, 18.0], "ante": 0.125,
+        "max_raises": 3});
+    let four = json!({"stack": 30.0, "stacks": [30.0, 8.0, 15.0, 22.0], "max_raises": 1});
+    let five = json!({"stack": 20.0, "ante": 0.125, "open_raises": [2.0], "raise_mults": [2.5],
+        "max_raises": 1, "realization": "balanced"});
+    let prizes = [40.0, 25.0, 15.0, 10.0, 10.0];
+    let games = [
+        (3, money(three, json!({"payouts": [50.0, 30.0, 20.0]}))),
+        (
+            4,
+            money(four.clone(), json!({"payouts": prizes, "field": [12.0]})),
+        ),
+        (
+            4,
+            money(
+                four,
+                json!({"payouts": prizes, "field": [12.0], "bounties":
+                    {"seats": [30.0, 12.0, 8.0, 20.0], "elsewhere": 10.0, "paid": 0.5}}),
+            ),
+        ),
+        (
+            5,
+            money(
+                five,
+                json!({"payouts": prizes, "stack_off": 1.0, "bounties":
+                    {"seats": [9.0, 7.0, 25.0, 3.0, 16.0], "elsewhere": 0.0, "paid": 0.5}}),
+            ),
+        ),
+    ];
+    for (n, kind) in games {
+        for (blockers, model) in [
+            (true, "coupled_deck_v1"),
+            (false, "coupled_deck_v1"),
+            (false, "legacy_product"),
+        ] {
+            println!("{n} seats, blockers {blockers}, {model}");
+            let mut kind = kind.clone();
+            kind["card_removal"] = json!(blockers);
+            let build = || {
+                let mut s = game(seats(n, kind.clone()));
+                s.set_multiway_equity_model(model).unwrap();
+                s
+            };
+            same_solve(build, 25);
+        }
+    }
+}
+
+/// What the Lab turns on for a new tournament.
+#[test]
+fn a_tournament_with_its_nets() {
+    let build = || {
+        let mut s = game(seats(
+            3,
+            json!({"stack": 30.0, "stacks": [30.0, 12.0, 30.0], "bb_ante": 1.0, "rake_pct": 0.0,
+                "add_allin": true, "max_raises": 3, "card_removal": true, "realization": "leafnet",
+                "leaf_net": "v4", "leaf_net_icm": "v1",
+                "icm": {"payouts": [50.0, 30.0, 20.0], "field": [25.0, 25.0],
+                    "bounties": {"seats": [10.0, 5.0, 20.0], "elsewhere": 5.0, "paid": 0.5}}}),
+        ));
+        assert!(s.realization_note.is_empty(), "{}", s.realization_note);
+        s.set_leaf_schedule(3, None);
+        s
+    };
+    same_solve(build, 60);
 }
 
 fn policy(call: f32, raise: f32) -> BucketPolicy {

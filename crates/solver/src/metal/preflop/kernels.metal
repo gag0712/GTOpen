@@ -1,10 +1,11 @@
 // Preflop CFR over the 169 hand classes for Apple GPUs. The arithmetic is that
-// of the processor's engine (preflop/mod.rs, multiway.rs, removal.rs); keep the
-// two in step. The layout is preflop/plan.rs beside this file.
+// of the processor's engine (preflop/mod.rs, multiway.rs, removal.rs, icm.rs);
+// keep the two in step. The layout is plan.rs beside this file.
 //
-// One pass of a seat: its pots are priced (heads_up, product, deck_N), leaves
-// turns the prices into values, up_sum and up_own carry them to the root and
-// update the seat's strategy, down and masses give the seat its new reaches.
+// One pass of a seat: its pots are priced (heads_up, product, deck_N; before
+// them prizes and after them split in a game with payouts), leaves turns the
+// prices into values, up_sum and up_own carry them to the root and update the
+// seat's strategy, down and masses give the seat its new reaches.
 //
 // Most kernels run one thread for each class of each entry of a work list.
 
@@ -14,25 +15,32 @@ using namespace metal;
 #define NC 169u
 #define NONE 0xFFFFFFFFu
 #define FOLDED 0x80000000u
-#define FOLD_WIN 1
 #define LEARNS 0
 #define SUMS 1
 #define FORCED 2
 
 struct Node {
-    uint off, kids, forced, slot, pots;
-    ushort live;
-    uchar actor, actions;
-    uchar kind, source, frozen, pot_count;
-    float chips;
+    uint off, kids, forced, slot;
+    float paid;
+    uchar actor, actions, source, frozen;
 };
 struct Item {
-    uint node, pot;
-    float weight;
+    uint node, mask;
+    float weight, amount;
 };
 struct Leaf {
-    uint node, corr;
-    float cost;
+    uint node, slot, corr;
+    float cost, chips;
+};
+struct Term {
+    uint node, live;
+    uint2 pots, ends, all_in_pots, all_in_ends; // first, count
+    float weight;
+    uint single;
+};
+struct Prize {
+    uint term, leaf, items;
+    float commit, pot, split;
 };
 
 // Field for field `Tables` in metal/preflop/mod.rs.
@@ -41,14 +49,19 @@ struct Tables {
     device const uint* sources;
     device const uint* kid_slots;
     device const uint* lists;
-    device const Item* items;
-    device const Leaf* leaves;
-    device const float* pot_amounts;
-    device const uint* pot_masks;
+    device Item* items; // (prizes writes the amounts, and what the leaves cost)
+    device Leaf* leaves;
+    device const Term* terms;
+    device const Prize* prizes;
+    device const uint* prize_items;
+    device const uint* masks;
+    device const uint* winners;
+    device const float* changes;
     device const float* forced;
     device const float* model; // three tables of 169 x 169, opponent's class first
     device const float* plain;
     device const float* even;
+    device const float* ties;
     device const float* deals;
     device const float* base;
     device const uint4* order;
@@ -57,6 +70,7 @@ struct Tables {
     device float* reach;
     device float* mass;
     device float* ranks;
+    device float* matchups; // of each reach block, by `even`; then by `ties`
     device float* regrets;
     device float* sums;
     device float* values;
@@ -64,6 +78,8 @@ struct Tables {
     float low, high; // limits of the calibrated realization
     uint seats;
     uint blockers;
+    uint blocks;   // reach blocks
+    uint bounties; // `ties` and its matchups are there
 };
 
 struct Args {
@@ -201,8 +217,7 @@ kernel void heads_up(EACH)
     const Item item = t.items[e];
     device const uint* src = t.sources + item.node * t.seats;
     if (dead(t, src, g.p)) return;
-    const uint q = ctz(t.pot_masks[item.pot] & ~(1u << g.p));
-    device const float* r = t.reach + src[q] * NC;
+    device const float* r = t.reach + src[ctz(item.mask & ~(1u << g.p))] * NC;
     device const float* raw = t.model + h;
     device const float* rel = raw + (item.weight < 1.f ? 1 : 2) * NC * NC;
     const float blend = g.mode == 2 ? min(abs(item.weight - 1.f) / 0.08f, 1.f) : 0.f;
@@ -214,18 +229,17 @@ kernel void heads_up(EACH)
         eq += x * raw[j * NC];
         if (blend > 0.f) placed += x * rel[j * NC];
     }
-    const float pot = t.pot_amounts[item.pot];
     float won = 0.f;
     if (all > 0.f) {
         eq /= all;
         if (g.mode == 2)
-            won = pot * (eq + blend * (placed / all - eq));
+            won = eq + blend * (placed / all - eq);
         else if (g.mode == 1)
-            won = t.nodes[item.node].chips * eq * clamp(t.base[h] * item.weight, t.low, t.high);
+            won = eq * clamp(t.base[h] * item.weight, t.low, t.high);
         else
-            won = min(pot * eq * item.weight, pot);
+            won = min(eq * item.weight, 1.f);
     }
-    pay(t, g, item.node, h, won);
+    pay(t, g, item.node, h, item.amount * won);
 }
 
 // The chances against each opponent multiplied: side pots of one or two
@@ -236,7 +250,7 @@ kernel void product(EACH)
     const Item item = t.items[e];
     device const uint* src = t.sources + item.node * t.seats;
     if (dead(t, src, g.p)) return;
-    uint others = t.pot_masks[item.pot] & ~(1u << g.p);
+    uint others = item.mask & ~(1u << g.p);
     device const float* table = (popcount(others) == 1 ? t.even : t.plain) + h;
     float share = 1.f;
     for (; others; others &= others - 1) {
@@ -246,8 +260,25 @@ kernel void product(EACH)
         for (uint j = 0; j < NC; j++) sum += r[j] * table[j * NC];
         share *= sum / t.mass[b];
     }
-    const float pot = t.pot_amounts[item.pot];
-    pay(t, g, item.node, h, min(pot * share * item.weight, pot));
+    pay(t, g, item.node, h, item.amount * min(share * item.weight, 1.f));
+}
+
+// Two players all in: what the chance of a split adds (icm_add_split).
+kernel void split(EACH)
+{
+    ENTRY
+    const Item item = t.items[e];
+    device const uint* src = t.sources + item.node * t.seats;
+    if (dead(t, src, g.p)) return;
+    device const float* r = t.reach + src[ctz(item.mask & ~(1u << g.p))] * NC;
+    float all = 0.f, tied = 0.f;
+    for (uint j = 0; j < NC; j++) {
+        float x = r[j];
+        if (t.blockers) x *= t.deals[j * NC + h];
+        all += x;
+        tied += x * t.ties[j * NC + h];
+    }
+    pay(t, g, item.node, h, all > 0.f ? item.amount * (tied / all) : 0.f);
 }
 
 // ---- The coupled deck: pots of three to nine players ----
@@ -337,7 +368,7 @@ inline void deck(constant Tables& t, constant Args& g, uint b, uint tid, uint pa
     // each class's weights side by side; class 169 stands for an empty place
     if (tid <= NC) {
         threadgroup float* to = (threadgroup float*)(w + tid);
-        uint others = t.pot_masks[item.pot] & ~(1u << g.p);
+        uint others = item.mask & ~(1u << g.p);
         for (int q = 0; q < O; q++, others &= others - 1) {
             const uint block = src[ctz(others)];
             to[q] = tid < NC ? t.reach[block * NC + tid] / t.mass[block] : 0.f;
@@ -393,7 +424,7 @@ inline void deck(constant Tables& t, constant Args& g, uint b, uint tid, uint pa
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     const uint h = part * 32 + lane;
-    if (h < NC) pay(t, g, item.node, h, t.pot_amounts[item.pot] * (won / 1024.f));
+    if (h < NC) pay(t, g, item.node, h, item.amount * (won / 1024.f));
 }
 
 #define DECK(name, V, O)                                                         \
@@ -418,6 +449,168 @@ DECK(deck_6, Wide<float2>, 6)
 DECK(deck_7, Wide<float3>, 7)
 DECK(deck_8, Wide<float4>, 8)
 
+// ---- Prizes ----
+//
+// With payouts a seat's value is linear in its chances of the pots (icm.rs).
+// Let V[t] be its mean prize change when pot t is the first it wins, and V[j]
+// when it wins none of its j pots: the value is V[j] + the sum over t < j of
+// chance[t] (V[t] - V[t+1]). Before a seat's pots are priced this kernel puts
+// those differences where the amounts are and -V[j] where the cost is. How the
+// other pots fall goes by the other seats' ranges against each other. In a
+// flop that may turn into an all-in the all-in's values are blended in.
+
+#define SEATS 9
+
+// How a range does against each hand, for four ranges of a list at a time: the
+// table is large and read once for all of them.
+kernel void matchups(EACH)
+{
+    ENTRY
+    device const uint* b = t.lists + 4 * e;
+    device const packed_float4* r0 = (device const packed_float4*)(t.reach + b[0] * NC);
+    device const packed_float4* r1 = (device const packed_float4*)(t.reach + b[1] * NC);
+    device const packed_float4* r2 = (device const packed_float4*)(t.reach + b[2] * NC);
+    device const packed_float4* r3 = (device const packed_float4*)(t.reach + b[3] * NC);
+    for (uint tied = 0; tied <= t.bounties; tied++) {
+        device const float* table = (tied ? t.ties : t.even) + h * NC;
+        device const packed_float4* row = (device const packed_float4*)table;
+        float4 s = table[NC - 1] * float4(t.reach[b[0] * NC + NC - 1], t.reach[b[1] * NC + NC - 1],
+            t.reach[b[2] * NC + NC - 1], t.reach[b[3] * NC + NC - 1]);
+        for (uint k = 0; k < NC / 4; k++) {
+            const float4 x = float4(row[k]);
+            s += float4(dot(x, float4(r0[k])), dot(x, float4(r1[k])), dot(x, float4(r2[k])), dot(x, float4(r3[k])));
+        }
+        for (uint k = 0; k < 4; k++) {
+            const float m = t.mass[b[k]];
+            t.matchups[(tied * t.blocks + b[k]) * NC + h] = m > 0.f ? s[k] / m : 0.f;
+        }
+    }
+}
+
+// How range x does against range y, by the matchups of x. A lane adds up its
+// part of y's hands.
+inline float meet(constant Tables& t, device const float* matchups, uint x, uint y, uint lane)
+{
+    float s = 0.f;
+    for (uint h = lane; h < NC; h += 32) s += t.reach[y * NC + h] * matchups[x * NC + h];
+    return simd_sum(s) / t.mass[y];
+}
+
+// The chance that seat w has the best hand of those in `set`: its chances
+// against each multiplied, as a part of everybody's (icm_range_odds).
+inline float best_of(threadgroup const float* odds, uint set, uint w)
+{
+    float all = 0.f, mine = 0.f;
+    for (uint a = set; a; a &= a - 1) {
+        const uint q = ctz(a);
+        float v = 1.f;
+        for (uint x = set & ~(1u << q); x; x &= x - 1) v *= odds[q * SEATS + ctz(x)];
+        all += v;
+        if (q == w) mine = v;
+    }
+    return all > 0.f ? mine / all : 1.f / (float)popcount(set);
+}
+
+// V[first] over the ways the pots can fall, for a seat with j pots (icm_v).
+inline float mean_change(constant Tables& t, threadgroup const float* odds, uint p, uint2 pots, uint2 ends,
+    uint first, uint j)
+{
+    device const uint* masks = t.masks + pots.x;
+    const uint me = 1u << p;
+    float sum = 0.f, all = 0.f;
+    for (uint way = ends.x; way < ends.x + ends.y; way++) {
+        const uint winners = t.winners[way];
+        float chance = 1.f;
+        for (uint k = 0; k < pots.y && chance > 0.f; k++) {
+            const uint mask = masks[k], w = winners >> (4 * k) & 15;
+            const uint before = k ? winners >> (4 * (k - 1)) & 15 : 0;
+            if (k && mask >> before & 1) { // who won the bigger pot wins this one
+                if (w != before) chance = 0.f;
+                continue;
+            }
+            uint set = mask;
+            if (mask & me) {
+                if (k == first) {
+                    if (w != p) chance = 0.f;
+                    continue;
+                }
+                // (it has won a bigger pot already: this way does not happen)
+                set = first == j ? mask & ~me : k < first ? mask & ~masks[first] & ~me : 0;
+            }
+            if (!(set >> w & 1))
+                chance = 0.f;
+            else if (popcount(set) > 1)
+                chance *= best_of(odds, set, w);
+        }
+        if (chance > 0.f) {
+            sum += chance * t.changes[way * t.seats + p];
+            all += chance;
+        }
+    }
+    return all > 0.f ? sum / all : 0.f;
+}
+
+// One simdgroup for each prize of seat g.p.
+kernel void prizes(constant Tables& t [[buffer(0)]],
+    constant Args& g [[buffer(1)]],
+    uint b [[threadgroup_position_in_grid]],
+    uint lane [[thread_position_in_threadgroup]],
+    threadgroup float* odds [[threadgroup(0)]],
+    threadgroup float* worth [[threadgroup(1)]])
+{
+    const Prize prize = t.prizes[g.first + b];
+    const Term term = t.terms[prize.term];
+    device const uint* src = t.sources + term.node * t.seats;
+    const uint me = 1u << g.p, others = term.live & ~me;
+    float tied = 0.f;
+    if (popcount(others) > 1) {
+        if (dead(t, src, g.p)) return;
+        // how often each of them beats each
+        for (uint a = others; a; a &= a - 1) {
+            const uint x = ctz(a);
+            for (uint c = a & (a - 1); c; c &= c - 1) {
+                const uint y = ctz(c);
+                const float s = meet(t, t.matchups, src[x], src[y], lane);
+                if (lane == 0) {
+                    odds[x * SEATS + y] = s;
+                    odds[y * SEATS + x] = 1.f - s;
+                }
+            }
+        }
+        if (prize.split != 0.f)
+            tied = meet(t, t.matchups + t.blocks * NC, src[ctz(others)], src[ctz(others & (others - 1))], lane);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    // its pots, here and in the all-in: a lane for each V
+    uint j = 0, k = 0;
+    while (j < term.pots.y && t.masks[term.pots.x + j] & me) j++;
+    while (k < term.all_in_pots.y && t.masks[term.all_in_pots.x + k] & me) k++;
+    if (lane <= j)
+        worth[lane] = mean_change(t, odds, g.p, term.pots, term.ends, lane, j);
+    else if (term.all_in_pots.y && lane >= 30)
+        worth[lane - 20] = mean_change(t, odds, g.p, term.all_in_pots, term.all_in_ends, lane == 30 ? 0 : k, k);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lane) return;
+
+    float base = worth[j ? 1 : 0], slope = j ? worth[0] - worth[1] : 0.f;
+    if (term.all_in_pots.y) {
+        const float win = worth[10], lose = worth[11];
+        base = mix(base, k ? lose + prize.commit * (win - lose) : win, term.weight);
+        slope = k ? mix(slope, prize.pot * (win - lose), term.weight) : slope;
+    }
+    device Leaf& leaf = t.leaves[prize.leaf];
+    if (j == 0) { // it has folded
+        leaf.cost = -(base + tied * prize.split);
+    } else if (term.single) {
+        leaf.cost = -base;
+        leaf.chips = max(slope, 0.f);
+        t.items[t.prize_items[prize.items]].amount = max(slope, 0.f);
+    } else {
+        leaf.cost = -worth[j];
+        for (uint n = 0; n < j; n++) t.items[t.prize_items[prize.items + n]].amount = worth[n] - worth[n + 1];
+    }
+}
+
 // ---- Values ----
 
 // The terminals: what the seat wins less what it has put in, times the chance
@@ -426,15 +619,10 @@ kernel void leaves(EACH)
 {
     ENTRY
     const Leaf leaf = t.leaves[e];
-    const Node n = t.nodes[leaf.node];
-    device float& v = t.values[n.slot * NC + h];
+    device float& v = t.values[(leaf.slot & ~FOLDED) * NC + h];
     const float c = chance(t, t.sources + leaf.node * t.seats, g.p, h);
-    float won = 0.f;
-    if (n.kind == FOLD_WIN)
-        won = t.pot_masks[n.pots] >> g.p & 1 ? t.pot_amounts[n.pots] : 0.f;
-    else if (n.live >> g.p & 1)
-        won = v;
-    if (leaf.corr != NONE) won += n.chips * t.corrections[leaf.corr * NC + h];
+    float won = leaf.slot & FOLDED ? 0.f : v;
+    if (leaf.corr != NONE) won += leaf.chips * t.corrections[leaf.corr * NC + h];
     v = c > 0.f ? c * (won - leaf.cost) : 0.f;
 }
 
@@ -456,7 +644,7 @@ inline void own(constant Tables& t, constant Args& g, uint id, uint h, uint na)
     float v[N];
     for (uint a = 0; a < na; a++) {
         const uint slot = t.kid_slots[n.kids + a];
-        v[a] = slot & FOLDED ? -n.chips * chance(t, t.sources + id * t.seats, g.p, h)
+        v[a] = slot & FOLDED ? -n.paid * chance(t, t.sources + id * t.seats, g.p, h)
                              : t.values[slot * NC + h];
     }
     float out;
