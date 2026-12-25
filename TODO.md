@@ -427,10 +427,10 @@ method from the machine), and nothing ships that makes a solve slower.
 
 ### Hardware
 
-- **Graphics cards that are not NVIDIA.** Two-player flops and turns solve on
-  the GPU of a Mac with Apple silicon (`docs/metal.md`). Three players and the
-  Preflop Lab solve on the CPU there, and AMD / Intel cards have no GPU
-  solving at all. Keep the CPU-against-GPU equivalence tests as the gate.
+- **Graphics cards that are not NVIDIA.** The GPU of a Mac with Apple silicon
+  solves flops and turns with two or three players and the Preflop Lab
+  (`docs/metal.md`). AMD / Intel cards have no GPU solving at all. Keep the
+  CPU-against-GPU equivalence tests as the gate.
 - **CPU and GPU on one solve.** A flop tree that does not fit the card is
   solved on the card a part at a time, or on the CPU. The turn subtrees
   of a flop tree do not depend on each other within a pass, so the card
