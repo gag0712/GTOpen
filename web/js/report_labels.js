@@ -41,6 +41,12 @@ export function reportCardFacts(summary = {}) {
   return { context, detail };
 }
 
+/** This moment on the user's own clock, '2026-12-26 03:36', for a name. */
+export function clockText(d = new Date()) {
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 export function reportTimestamp(created) {
   if (!Number.isFinite(created) || created <= 0) return 'Date unavailable';
   return new Intl.DateTimeFormat('en-AU', {

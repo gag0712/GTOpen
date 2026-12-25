@@ -10,7 +10,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Preflop Lab: numbers you typed in the lock box stayed there when you built or opened another game, and LOCK WHOLE RANGE used them. The box now starts from the game on the screen.
 - Practice: END while a hand was being dealt could leave every later round of your leaks, or of the hands you missed, at "Dealing…" without buttons. TRY IT AGAIN pressed before the solve had answered left the hand without WHY in the list at the end.
 - Practice: SHOW IN BROWSE says so when the hand is from another spot than the one that is open now. It used to show the same line in that other spot.
-- Reports: with Compare open, a report with another number of players failed to open and left the old comparison on the screen. A double click on RUN REPORT runs one report; a copy with the date as its name went into the queue as well.
+- Reports: with Compare open, a report with another number of players failed to open and left the old comparison on the screen. A double click on RUN REPORT runs one report; a copy with the date as its name went into the queue as well. A report you give no name is named after the time on your own clock, not the one in London.
 - Turn and river reports: the table is no longer empty after you sorted it by ALL-IN and went to a decision without that action, and a report you left while it was still being read opens from the list.
 - My Hands, OPPONENTS: hands typed in with a straddle are left out, as the note under the table says. When there is nothing to count the view says why, instead of "No hand is checked yet".
 - My Hands: a hand whose ending cannot be read from its file says that, and no longer asks for the file again.
