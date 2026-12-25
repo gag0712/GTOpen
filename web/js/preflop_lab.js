@@ -187,6 +187,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     builtCfg: null, // actual engine config, including a loaded game's original model
     gameSaved: false, // current solve persisted via SAVE GAME / load (gates discard confirms)
     savedName: null,  // on-disk name behind gameSaved (the save chip)
+    moves: 0,         // times the engine's game became another than the one on disk (gameMoved)
     cursor: [],     // action indices to the node being VIEWED
     lineP: [],      // the full line (cursor is always a prefix of it)
     lineHist: null, // /api/preflop/node history for lineP (ribbon source)
@@ -277,6 +278,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   saveChip.className = 'dim mono';
   saveChip.style.cssText = 'font-size:10px;margin-top:4px;display:flex;gap:5px;align-items:center;flex-wrap:wrap';
   els.saveGame.closest('.btn-row').after(saveChip);
+  /** The engine's game is not the one on disk (any more). */
+  function gameMoved() { S.gameSaved = false; S.moves += 1; }
   function renderSaveState() {
     saveChip.classList.toggle('hidden', canon.on);
     els.saveGame.classList.toggle('hidden', canon.on);
@@ -958,7 +961,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       localStorage.setItem('pfl-eq-built', '1');
       S.built = true;
       S.activeModel = cfg.realization;
-      S.gameSaved = false; // fresh tree: nothing of it is on disk
+      gameMoved(); // fresh tree: nothing of it is on disk
       S.savedName = null;
       S.builtCfg = JSON.stringify(cfg);
       S.formCfg = JSON.stringify(cfg);
@@ -1030,7 +1033,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       progressSet(0, 'solving');
       const request = { iterations: SOLVE_ITERS, target_gap: 0.005 };
       await api.pfSolve(earlyPreviewRequest(request, true, await previewCapability));
-      S.gameSaved = false; // strategies are moving away from any on-disk copy
+      gameMoved(); // strategies are moving away from any on-disk copy
       renderSaveState();
       startPolling();
     } catch (e) { toast(errText(e), true); progressHide(); }
@@ -1103,9 +1106,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       // save stores the SERVER's profiles — push them first (a postflop-only
       // re-send is free: set_table strips postflop from its reset comparison)
       if (S.postflopDirty && !(await applyModel())) return;
+      const before = S.moves;
       const out = await api.pfSaveGame(name);
-      S.gameSaved = true; // it IS the on-disk copy now
-      S.savedName = name;
+      // it IS the on-disk copy now, unless a solve began (or another game was
+      // opened) while the file was written: what that made is not in it
+      if (S.moves === before) { S.gameSaved = true; S.savedName = name; }
       renderSaveState();
       toast(`game saved — "${name}" (iter ${out.iteration})`);
       refreshSavedGames();
@@ -1168,6 +1173,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     leafNets.load(cfg);
     S.built = true;
     syncScenarioSelection();
+    gameMoved();
     S.gameSaved = opts.onDisk !== false; // a LOADED game IS the on-disk copy; an adopted live session may not be
     S.savedName = opts.onDisk !== false ? name : null;
     S.builtCfg = JSON.stringify(cfg);
@@ -2110,7 +2116,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       heroBusy--; heroEpoch++;
     }
     if (changedSeats || heroOn) {
-      S.gameSaved = false; // the engine no longer holds the on-disk strategies
+      gameMoved(); // the engine no longer holds the on-disk strategies
       renderSaveState();
     }
     S.lastApplyWasSolve = fromSolve && !pendingChanges().length;
@@ -2139,7 +2145,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       await heroCall(h);
       S.heroPending = false;
       S.appliedHero = h;
-      S.gameSaved = false; // the hero's block was just reset: not what's on disk
+      gameMoved(); // the hero's block was just reset: not what's on disk
       S.lastApplyWasSolve = true;
       toast(`hero ${S.positions[h]} — others frozen as solved`);
       renderSaveState();
@@ -2828,7 +2834,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   function editorContextualConfig() {
     // Preview the built game, even if the scenario form has unbuilt edits.
-    return S.builtCfg ? JSON.parse(S.builtCfg) : config();
+    if (S.builtCfg) return JSON.parse(S.builtCfg);
+    try { return config(); } catch {
+      // a field that cannot be read: SOLVE says which, the editor opens all the same
+      const positions = positionsFor(+els.players.value);
+      return { positions, stack: 100, posts: positions.map(p => ({ SB: .5, BB: 1 })[p] || 0) };
+    }
   }
 
   function resetContextualAmounts() {
@@ -3447,7 +3458,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       let lastAggr = null;
       steps.forEach(st => { if (st.kind === 'raise' || st.kind === 'jam') lastAggr = st.pos; });
       ex.aggressor = lastAggr === ex.oop_pos ? 0 : lastAggr === ex.ip_pos ? 1 : null;
-      onExport(ex, lineText);
+      await onExport(ex, lineText);
     } catch (e) { toast(e.message, true); }
   });
 
@@ -3644,6 +3655,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       S.lineHist = null;
       S.view = null;
       canon.on = on;
+      refreshSeq++; // a decision still on its way is of the other source
     }
     els.canonBox.classList.toggle('hidden', !on);
     els.solveSetup.classList.toggle('hidden', on);

@@ -120,11 +120,17 @@ export function initStreetReports(el, ctx) {
   const metaOf = r => ({ name: r.name, kind: 'street', street: r.street, board: r.board, cards: r.cards.length,
     positions: r.positions, created: r.created, title: titleOf(r) });
   const titleOf = r => `${r.board.join(' ')} · ${r.street} cards`;
-  let saveTimer = null;
-  function save() {
-    clearTimeout(saveTimer);
-    const r = S.rep;
-    if (r) saveTimer = setTimeout(() => store.put(metaOf(r), r), 300);
+  const saveTimers = new Map();   // report name -> its next save
+  function save(r = S.rep) {
+    if (!r) return;
+    // in the list from its first save on: one that was left while it was still
+    // being read is not kept, and could not be opened from there
+    if (!metas.some(m => m.name === r.name && m.created === r.created)) {
+      metas = [metaOf(r), ...metas.filter(m => m.name !== r.name)];
+      ctx.onChange?.();
+    }
+    clearTimeout(saveTimers.get(r.name));
+    saveTimers.set(r.name, setTimeout(() => store.put(metaOf(r), r), 300));
   }
 
   // hand kinds: as held before the new card (one answer per hand) or with it
@@ -206,27 +212,35 @@ export function initStreetReports(el, ctx) {
   }
   const GONE = 'This part is read from the solve itself, and that solve has changed or is no longer open. Open it in Browse and press the report button again.';
 
-  async function readLevel(line, what) {
-    const r = S.rep, out = {};
+  /** A card of the report in Browse, while its own solve is the open one. */
+  async function toBrowse(card) {
+    const path = pathOf(card);
+    if (await stillOpen()) ctx.openInBrowse?.(path); else ctx.toast?.(GONE, true);
+  }
+
+  async function readLevel(r, line, what) {
+    const out = {};
     let meta = null, done = 0;
     await inParallel(r.cards, async card => {
+      if (S.rep !== r) throw new Error('Another report was opened.');   // `pathOf` is that one's now
       const v = await readNode(pathOf(card, line));
       if (v.node_type !== 'action') throw new Error('The hand has no decision there.');
       meta = meta || { actor: v.player, actions: v.actions, pot: v.pot };
       out[card] = SR.packNode(v);
-      setBusy(`${what} ${++done} of ${r.cards.length}`, done / r.cards.length);
+      done += 1;
+      if (S.rep === r) setBusy(`${what} ${done} of ${r.cards.length}`, done / r.cards.length);
     });
     return { ...meta, cards: out };
   }
 
   async function ensureLevel(line) {
-    const key = lineKey(line);
-    if (!S.rep.levels[key]) {
-      if (Object.keys(S.rep.levels).length && !await stillOpen()) throw new Error(GONE);
-      S.rep.levels[key] = await readLevel(line, `Reading the ${S.rep.street} cards…`);
-      save();
+    const key = lineKey(line), r = S.rep;
+    if (!r.levels[key]) {
+      if (Object.keys(r.levels).length && !await stillOpen()) throw new Error(GONE);
+      r.levels[key] = await readLevel(r, line, `Reading the ${r.street} cards…`);
+      save(r);
     }
-    return S.rep.levels[key];
+    return r.levels[key];
   }
 
   /** Go to a decision of the street; `auto` walks past a step with no choice
@@ -246,11 +260,15 @@ export function initStreetReports(el, ctx) {
         try { await ensureLevel([...line, k]); } catch { break; }
         line = [...line, k];
       }
+      if (seq !== S.seq) return;
       S.line = line;
       S.rep.line = line;      // where the report opens next time
       save();
       S.target = null; S.followBet = null; S.sweep = null;
-    } catch (e) { if (seq === S.seq) fail(e); }
+    } catch (e) {
+      if (seq !== S.seq) return;
+      fail(e);
+    }
     setBusy('');
     render();
   }
@@ -272,8 +290,6 @@ export function initStreetReports(el, ctx) {
       if (seq !== S.seq) return;
       S.rep = r;
       groupMemo.clear();
-      metas = [metaOf(r), ...metas.filter(m => m.name !== r.name)];
-      ctx.onChange?.();
       render();
       await setLine([], true);
     } catch (e) {
@@ -297,6 +313,7 @@ export function initStreetReports(el, ctx) {
   }
   function close() { ++S.seq; Object.assign(S, fresh(), { seq: S.seq }); render(); }
   async function remove(name) {
+    clearTimeout(saveTimers.get(name));
     await store.remove(name);
     metas = metas.filter(m => m.name !== name);
     if (S.rep?.name === name) close();
@@ -305,7 +322,7 @@ export function initStreetReports(el, ctx) {
 
   /** WHY of bet `target` against the check on `cards`: kept per card. */
   async function ensureWhy(target, cards) {
-    const lvl = level(), key = lineKey() + '|' + target;
+    const seq = S.seq, lvl = level(), key = lineKey() + '|' + target;
     const kept = S.rep.why[key] || (S.rep.why[key] = {});
     const todo = cards.filter(c => !(c in kept));
     if (!todo.length) return kept;
@@ -313,6 +330,7 @@ export function initStreetReports(el, ctx) {
     const base = lvl.actions.findIndex(a => a.kind === 'check' || a.kind === 'call');
     let done = 0;
     for (const card of todo) {
+      if (seq !== S.seq) return kept;   // the user went on: `pathOf` is another decision's now
       setBusy(`Working out why… ${done} of ${todo.length} cards`, done++ / todo.length);
       if (!SR.whyAsk(lvl, card, base, target)) { kept[card] = { skip: true }; continue; }
       const path = pathOf(card);
@@ -327,15 +345,15 @@ export function initStreetReports(el, ctx) {
 
   /** The acting player's last decision on each earlier street, for the paths. */
   async function ensurePrior() {
-    const actor = level().actor;
-    if (S.rep.prior[actor]) return S.rep.prior[actor];
+    const r = S.rep, actor = level().actor;
+    if (r.prior[actor]) return r.prior[actor];
     const last = new Map();
-    S.rep.history.forEach((h, i) => { if (h.kind === 'action' && h.player === actor && h.chosen != null) last.set(h.street, i); });
+    r.history.forEach((h, i) => { if (h.kind === 'action' && h.player === actor && h.chosen != null) last.set(h.street, i); });
     const out = [];
     if (last.size && !await stillOpen()) throw new Error(GONE);
     for (const [street, i] of [...last].sort((a, b) => a[0] - b[0])) {
-      const v = await readNode(S.rep.path.slice(0, i));
-      const k = S.rep.history[i].chosen;
+      const v = await readNode(r.path.slice(0, i));
+      const k = r.history[i].chosen;
       const hands = [];
       for (const h of v.players[actor].hands) {
         if (!h.strategy || !(h.reach > 1e-4)) continue;
@@ -343,8 +361,8 @@ export function initStreetReports(el, ctx) {
       }
       out.push({ street, board: v.board, label: SR.nameAllIn(v.actions, v.pot)[k].label, kind: v.actions[k].kind, hands });
     }
-    S.rep.prior[actor] = out;
-    save();
+    r.prior[actor] = out;
+    if (r === S.rep) save();
     return out;
   }
 
@@ -363,7 +381,10 @@ export function initStreetReports(el, ctx) {
     const key = [lineKey(), group.key, bet].join('|');
     if (S.rep.rivers[key]?.v === 4 && (!withCombos || comboRivers.has(S.rep.name + '|' + key))) return S.rep.rivers[key];
     if (!await stillOpen()) throw new Error(GONE);
-    const lvl = level(), actor = lvl.actor;
+    const seq = S.seq, lvl = level(), actor = lvl.actor;
+    // the user went on to another line or report: what is read by `pathOf` now
+    // belongs to that one (loadThen says nothing about it)
+    const here = () => { if (seq !== S.seq) throw new Error('moved on'); };
     const reply = await readNode([...pathOf(group.cards[0]), act(bet)]);
     const call = reply.node_type === 'action' ? reply.actions.findIndex(a => a.kind === 'call') : -1;
     // v 4 (v 3 before the kinds of hand were split finer): one sum per river card and its kind ("over|Ks"), grouped when drawn,
@@ -384,6 +405,7 @@ export function initStreetReports(el, ctx) {
       let done = read.size;
       const left = jobs.filter(([card, rv]) => !read.has(card + rv));
       const readOne = async ([card, rv]) => {
+        here();
         const p = [...pathOf(card), act(bet), act(call), { type: 'card', card: rv }];
         let v = via == null ? await readNode(p) : await readNode([...p, act(via)]);
         if (first == null) {
@@ -394,6 +416,7 @@ export function initStreetReports(el, ctx) {
           }
           work.via = via; work.first = first;
         }
+        here();
         if (read.has(card + rv)) return;
         read.add(card + rv);                  // from here to the end nothing waits, so a card is in whole or not at all
         setBusy(`Reading the rivers… ${++done} of ${all}`, done / all);
@@ -684,7 +707,7 @@ export function initStreetReports(el, ctx) {
       `<div class="sr-chart${S.show === 'strategy' ? '' : ' sr-values'}${tight ? ' sr-tight' : ''}" style="grid-template-columns:${tracks.join(' ')}">${heads}${cols}</div>` +
       (S.show === 'strategy' ? keyHtml(lvl, SR.pool(lvl, r.cards).f) : heatKey);
     bindCtl();
-    body.querySelectorAll('.sr-col').forEach(b => b.addEventListener('click', () => ctx.openInBrowse?.(pathOf(b.dataset.card))));
+    body.querySelectorAll('.sr-col').forEach(b => b.addEventListener('click', () => toBrowse(b.dataset.card)));
   }
 
   // ---- Grids: a hand grid per kind of card ----
@@ -1173,7 +1196,7 @@ export function initStreetReports(el, ctx) {
       if (!await stillOpen()) throw new Error(GONE);
       const view = await readNode([...r.path, { type: 'card', card }]);
       const spot = SR.streetSpot(r.spot, view);
-      const name = `Best size ${spot.board} ${pos(player)}`;
+      const name = await SR.freeName(`Best size ${spot.board} ${pos(player)}, pot ${+spot.starting_pot.toFixed(2)}`, spot, api.reportsGet);
       await api.reportsRun({ name, spot, boards: [spot.board], sweep: { player, sizes, keep_variants: false } });
       const t0 = Date.now();
       for (;;) {
@@ -1209,6 +1232,8 @@ export function initStreetReports(el, ctx) {
       ev0: x => x.p[0].ev, eq0: x => x.p[0].eq, eqr0: x => x.eqr[0] ?? 0, ev1: x => x.p[1].ev, eq1: x => x.p[1].eq, eqr1: x => x.eqr[1] ?? 0,
     };
     lvl.actions.forEach((x, k) => { keyFn['a' + k] = y => y.f[k]; });
+    // the decision before had an action more, and the table was sorted by it
+    if (!keyFn[S.sort.key]) S.sort = { key: 'card', dir: 1 };
     rows.sort((x, y) => S.sort.dir * (keyFn[S.sort.key](x) - keyFn[S.sort.key](y)));
     const th = (key, label, tip = '', cls = '') => `<th data-sort="${key}" class="${cls}${S.sort.key === key ? ' on' : ''}"${tip ? ` data-tip="${esc(tip)}"` : ''}>${esc(label)}${S.sort.key === key ? (S.sort.dir > 0 ? ' ▴' : ' ▾') : ''}</th>`;
     const colors = colorsOf(lvl);
@@ -1223,7 +1248,7 @@ export function initStreetReports(el, ctx) {
       S.sort = { key: h.dataset.sort, dir: S.sort.key === h.dataset.sort ? -S.sort.dir : (h.dataset.sort === 'card' || h.dataset.sort === 'kind' ? 1 : -1) };
       render();
     }));
-    body.querySelectorAll('tr[data-card]').forEach(t => t.addEventListener('click', () => ctx.openInBrowse?.(pathOf(t.dataset.card))));
+    body.querySelectorAll('tr[data-card]').forEach(t => t.addEventListener('click', () => toBrowse(t.dataset.card)));
   }
 
   // ---- Compare: two kinds of card for one kind of hand, and why ----

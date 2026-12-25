@@ -11,6 +11,8 @@
 
 import { rank, suit, cardFromString, comboIndex, weightsToText, RANKS } from './cards.js';
 import { classify } from './classify.js';
+import { icmFingerprint } from './postflop_icm.js';
+import { allinThresholdPercent } from './threshold.js';
 import { GAINS, PLAYED } from './why.js';
 
 export const H = { C1: 0, C2: 1, W: 2, REACH: 3, EV: 4, EQ: 5, S: 6 };
@@ -640,8 +642,26 @@ export function streetSpot(spot, view) {
   const here = (view.history || []).filter(s => s.kind === 'action').pop();
   const paid = Math.max(...(view.put || [0, 0])) - (spot.starting_pot || 0) / 2;
   const stack = here && here.stack > 0 ? here.stack : (spot.effective_stack || 0) - paid;
-  return { ...spot, board: view.board.join(''), range_oop: ranges[0], range_ip: ranges[1],
+  // the payouts count what the two have left here, not what they had on the flop
+  const spent = (spot.effective_stack || 0) - stack, behind = spot.icm?.behind?.map(x => +(x - spent).toFixed(4));
+  return { ...spot, ...(behind ? { icm: { ...spot.icm, behind } } : {}), board: view.board.join(''), range_oop: ranges[0], range_ip: ranges[1],
     starting_pot: +(+view.pot).toFixed(4), effective_stack: +(+stack).toFixed(4) };
+}
+
+/** What two spots have to share to be the same one: the money, both ranges,
+ *  the sizes and the payouts. The players' names are labels only. */
+const spotText = s => JSON.stringify([[s.starting_pot, s.effective_stack, s.rake_pct, s.rake_cap, s.max_raises, allinThresholdPercent(s.allin_threshold)].map(x => +(+x || 0).toFixed(3)),
+  !!s.add_allin, s.range_oop, s.range_ip,
+  [s.oop, s.ip].map(side => (side || []).map(x => [x?.bet || '', x?.raise || '', x?.donk || ''])), icmFingerprint(s.icm)]);
+
+/** The name `spot` is kept under in the library: `name`, which a report of the
+ *  same spot is replaced under, or the next number after it ("(2)") where a
+ *  report of another spot has it. `read(name)`: a kept report. */
+export async function freeName(name, spot, read) {
+  for (let n = 1; ; n++) {
+    const at = n > 1 ? `${name} (${n})` : name, old = await read(at).catch(() => null);
+    if (!old || (old.spot && spotText(old.spot) === spotText(spot))) return at;
+  }
 }
 
 // --------------------------------------------------------------- names ----
@@ -655,9 +675,14 @@ export function reportName(board, path, street) {
   return `${street} cards ${board.join('')} ${steps}`.trim();
 }
 
+/** The same spot, whatever its seats are called: a line of the one is a line
+ *  of the other. */
+export function sameSpot(a, b) {
+  const strip = ({ positions, ...rest }) => { void positions; return JSON.stringify(rest); };
+  return !!a && !!b && strip(a) === strip(b);
+}
+
 /** Two spots are the same solve for reading more of it later. */
 export function sameSolve(report, status) {
-  const strip = s => { if (!s) return null; const { positions, ...rest } = s; void positions; return JSON.stringify(rest); };
-  return !!status?.spot_request && strip(status.spot_request) === strip(report.spot)
-    && (status.iteration ?? 0) === (report.iteration ?? 0);
+  return sameSpot(status?.spot_request, report.spot) && (status.iteration ?? 0) === (report.iteration ?? 0);
 }

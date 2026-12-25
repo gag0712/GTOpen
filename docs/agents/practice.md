@@ -20,7 +20,10 @@ takes at least `PLAYED` (5%); a user's answer under that is `off` in
 `graded` (no price, a small miss, the hand ends) unless it ends the betting
 (`ends`), is in the mix of those cards, or is what the check solved on
 aside. The solve is only read, and a hand carries the name of the solve it
-was dealt from: `/act` and `/why` refuse it once another spot is open. `/act`
+was dealt from: `/act` and `/why` refuse it once another spot is open, and a
+round takes no hand of another solve (`startSolve`,
+`node tools/test_page_solves.mjs`). SHOW IN BROWSE opens a hand only while its
+spot is open (`stillOpen`): its line means something else in another one. `/act`
 and `/why` are asked while the user reads, so CONTINUE is ready. The first
 answer counts, TRY IT AGAIN does not. Rounds are kept in
 `saves/practice.json` (the last 200), saved after every answer.

@@ -15,7 +15,7 @@
 // is never color-alone).
 
 import { api } from './api.js';
-import { fmtNum, modelLabel, reportCardFacts, reportTimestamp } from './report_labels.js';
+import { clockText, fmtNum, modelLabel, reportCardFacts, reportTimestamp } from './report_labels.js';
 import { MADE_LABELS, MADE_ORDER, DRAW_LABELS, DRAW_ORDER, EQA_LABELS } from './classify.js';
 import { RANKS, cardsOf, texOf, TEX } from './textures.js';
 import { positionLabel } from './positions.js';
@@ -26,6 +26,8 @@ import { poolWhy } from './report_why.js';
 import { GAINS, WHY_COLORS, gainsKey, partLabel, betType, typeLabel } from './why.js';
 import { initBestSizeView } from './best_size.js';
 import { cardHtml, cardsHtml } from './cards.js';
+import { icmFingerprint } from './postflop_icm.js';
+import { allinThresholdPercent } from './threshold.js';
 import { initStreetReports } from './street_report_view.js';
 
 const EQA_ORDER = Object.keys(EQA_LABELS);
@@ -856,15 +858,20 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     document.querySelector('.tab[data-tab="reports"]')?.addEventListener('click', showForm);
   }
 
+  // a double click is one run, not the same report twice under two names
+  let lastRun = { of: '', at: 0 };
   els.run.addEventListener('click', async () => {
     const body = formBody();
     if (!body) return;
+    const of = JSON.stringify(body);
+    if (of === lastRun.of && Date.now() - lastRun.at < 1500) return;
     const name = sanitizeReportName(els.name.value.trim() ||
-      `report ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`);
+      `report ${clockText()}`);
     if (!name) return toast('give the report a name (letters, digits, - _ space)', true);
     if (libraryNames.some(n => sanitizeReportName(n) === name) &&
         !confirm(`"${name}" already exists — overwrite it?`)) return;
     body.name = name;
+    lastRun = { of, at: Date.now() };
     try {
       let reply;
       try {
@@ -885,6 +892,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       els.name.value = '';   // the next report needs a name of its own
       pollStatus(true);
     } catch (e) {
+      lastRun = { of: '', at: 0 };
       if (!S.running) els.progress.textContent = '';
       fail(e, () => els.run.click());
       refreshLibrary();
@@ -1577,6 +1585,11 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       }
       if (streets.length) out.push(`${side === 'ip' ? `${posName(1)} ` : ''}sizes ${streets.join(', ')}`);
     }
+    if (!!sa.add_allin !== !!sb.add_allin) out.push(`all-in added ${sa.add_allin ? 'yes' : 'no'} vs ${sb.add_allin ? 'yes' : 'no'}`);
+    const jamA = allinThresholdPercent(sa.allin_threshold), jamB = allinThresholdPercent(sb.allin_threshold);
+    if (jamA !== jamB) out.push(`all-in threshold ${valueText(jamA, '%')} vs ${valueText(jamB, '%')}`);
+    if (icmFingerprint(sa.icm) !== icmFingerprint(sb.icm))
+      out.push(sa.icm && sb.icm ? 'tournament payouts' : `${sa.icm ? 'tournament payouts' : 'cash'} vs ${sb.icm ? 'tournament payouts' : 'cash'}`);
     if ((sa.range_oop ?? '') !== (sb.range_oop ?? '')) out.push(`${posName(0)} range`);
     if ((sa.range_ip ?? '') !== (sb.range_ip ?? '')) out.push(`${posName(1)} range`);
     if ((a.target_pct ?? null) !== (b.target_pct ?? null))
