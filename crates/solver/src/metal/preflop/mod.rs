@@ -9,22 +9,25 @@
 //! After a seat has learned only its own reaches have moved, so a round goes
 //! down the tree once in all. The flop corrections of the leaf nets are worked
 //! out on the CPU (`PreflopSolver::refresh_leaf_values`) and handed over by
-//! `upload_leaf_corr`: they are due every 50 rounds and take less than one.
+//! `upload_leaf_corr`: they are due every 50 rounds and take less than one of
+//! the CPU's.
 
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::Instant,
-};
+mod size;
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
 
+use self::size::TABLES;
+pub use self::size::{most, need_of, policy_bytes, worthwhile};
 use super::{
+    app_room,
     device::{Buf, Device, Encoder, Kernel, Pending},
-    GONE,
+    gone,
 };
 use crate::preflop::{
     equity::{class_prob, NUM_CLASSES},
-    metal_plan::{self, Blocks, DeckTables, Equities, Plan, Price, Span},
+    metal_plan::{self, Blocks, DeckTables, Equities, Plan, Price, Span, LANES},
     rnr::PfTrustReadout,
     PreflopSolver,
 };
@@ -305,6 +308,15 @@ impl MetalPreflop {
         MetalPreflop::with_budget(s, u64::MAX)
     }
 
+    /// The solver of a solve in the app: as `new`, within the memory that is
+    /// free now or in a moment, less what the CPU's copy will still take of it.
+    /// (Its arenas count as used once they have been written to.)
+    pub fn for_solve(s: &PreflopSolver) -> Result<MetalPreflop, String> {
+        let arenas = 8 * metal_plan::arenas(s).0.len() as u64;
+        let copy = if s.iteration == 0 { arenas } else { 0 };
+        MetalPreflop::within(s, |need| app_room(need, copy))
+    }
+
     /// Refuses a game that needs more than `budget` bytes of GPU buffers, or
     /// more than macOS recommends for this machine.
     pub fn with_budget(s: &PreflopSolver, budget: u64) -> Result<MetalPreflop, String> {
@@ -319,7 +331,7 @@ impl MetalPreflop {
         if let Some(why) = MetalPreflop::unsupported(s) {
             return Err(why.into());
         }
-        let device = Device::open_with(SOURCE)?;
+        let device = Device::open(SOURCE)?;
         let plan = Plan::new(s)?;
         let bytes = bytes_of(s, &plan);
         let room = room(bytes)
@@ -345,9 +357,20 @@ impl MetalPreflop {
             .iter()
             .map(|w| device.kernel(w.name(), w.group()))
             .collect::<Result<Vec<_>, _>>()?;
+        let eq = Equities::new(s);
+        let deck = match &s.multiway {
+            Some(deck) => DeckTables::new(deck),
+            None => DeckTables::default(),
+        };
+        // what the kernels that share their work take for granted
         let shares = |w: &&Which| matches!(w, Which::Deck(_) | Which::Prizes);
-        let whole = |w: &Which| kernels[w.index()].threads() == w.group();
-        if !Which::ALL.iter().filter(shares).all(whole) {
+        let fits = |w: &Which| {
+            let kernel = &kernels[w.index()];
+            let shared: usize = w.shared(deck.rooms).iter().sum();
+            (kernel.lanes(), kernel.group()) == (LANES, w.group())
+                && shared <= device.group_memory()
+        };
+        if !Which::ALL.iter().filter(shares).all(fits) {
             return Err("this GPU runs too few threads side by side".into());
         }
 
@@ -386,11 +409,6 @@ impl MetalPreflop {
         let mut put = |b: Result<Buf, String>| -> Result<u64, String> {
             fixed.push(b?);
             Ok(fixed.last().unwrap().address())
-        };
-        let eq = Equities::new(s);
-        let deck = match &s.multiway {
-            Some(deck) => DeckTables::new(deck),
-            None => DeckTables::default(),
         };
         let nodes = put(device.upload(&plan.nodes))?;
         let read_nodes = match trust {
@@ -497,19 +515,34 @@ impl MetalPreflop {
         stop: Option<&AtomicBool>,
     ) -> Result<bool, String> {
         let done = self.try_iterate(&mut s.iteration, stop)?;
-        let two = s.leaf_refresh_due(s.iteration);
-        let three = s.leaf3_refresh_due(s.iteration);
-        if done && (two || three) {
-            self.sync_to_cpu(s)?;
-            if two {
-                s.refresh_leaf_values();
-            }
-            if three {
-                s.refresh_leaf3_values();
-            }
-            self.upload_leaf_corr(s)?;
+        if done {
+            self.refresh_leaves(s, s.iteration)?;
         }
         Ok(done)
+    }
+
+    /// Run the leaf nets if they are due after round `iteration`, which was the
+    /// last. True when they were: `s` then has that round's strategies.
+    pub fn refresh_leaves(
+        &mut self,
+        s: &mut PreflopSolver,
+        iteration: u32,
+    ) -> Result<bool, String> {
+        let two = s.leaf_refresh_due(iteration);
+        let three = s.leaf3_refresh_due(iteration);
+        if !two && !three {
+            return Ok(false);
+        }
+        self.sync_to_cpu(s)?;
+        s.iteration = iteration;
+        if two {
+            s.refresh_leaf_values();
+        }
+        if three {
+            s.refresh_leaf3_values();
+        }
+        self.upload_leaf_corr(s)?;
+        Ok(true)
     }
 
     /// One round, as `PreflopSolver::try_iterate`; `iteration` counts the
@@ -568,14 +601,26 @@ impl MetalPreflop {
     /// Each seat's best-response gap and value under the average strategies,
     /// as `PreflopSolver::gaps_and_evs`.
     pub fn gaps_and_evs(&mut self) -> Result<(Vec<f64>, Vec<f64>), String> {
+        self.check(None)?.ok_or("stopped".into())
+    }
+
+    /// `gaps_and_evs`, or None when `stop` was raised on the way.
+    #[allow(clippy::type_complexity)]
+    pub fn check(
+        &mut self,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Option<(Vec<f64>, Vec<f64>)>, String> {
         self.reaches = Reaches::Average;
         let ops = std::mem::take(&mut self.evaluation);
-        let done = self.run(&ops, None);
+        let done = self.run(&ops, stop);
         self.evaluation = ops;
-        done?;
+        let done = done?;
         self.synchronize()?;
+        if !done {
+            return Ok(None);
+        }
         let dial = self.dial.as_ref();
-        Ok((0..self.seats)
+        let of_seats = (0..self.seats)
             .map(|p| {
                 let (best, average) = (self.root(2 * p), self.root(2 * p + 1));
                 let gap = best.iter().zip(average).enumerate();
@@ -588,7 +633,8 @@ impl MetalPreflop {
                 }
                 (gap.sum::<f64>(), ev)
             })
-            .unzip())
+            .unzip();
+        Ok(Some(of_seats))
     }
 
     /// HERO's value if the reads are right, at the dial, and if they are wrong;
@@ -671,6 +717,12 @@ impl MetalPreflop {
         Ok(())
     }
 
+    /// Every later call fails, as after an error of the GPU (tests).
+    #[doc(hidden)]
+    pub fn fail(&mut self, why: &str) {
+        self.failed = Some(why.into());
+    }
+
     /// Wait for everything queued.
     pub fn synchronize(&mut self) -> Result<(), String> {
         self.flush()?;
@@ -719,7 +771,7 @@ impl MetalPreflop {
                 args.count = left.min(fit);
                 let threads = args.count as usize * op.which.threads();
                 let kernel = &self.kernels[kernel];
-                enc.dispatch(kernel, &args, threads.div_ceil(kernel.threads()), &shared);
+                enc.dispatch(kernel, &args, threads.div_ceil(kernel.group()), &shared);
                 args.first += args.count;
                 left -= args.count;
                 if left == 0 && op.barrier {
@@ -746,8 +798,11 @@ impl MetalPreflop {
 }
 
 impl Drop for MetalPreflop {
+    /// Metal ends the program when a command buffer that is being filled is let
+    /// go, so the last one is sent off, and nothing runs on after its buffers.
     fn drop(&mut self) {
-        *GONE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+        let _ = self.synchronize();
+        gone();
     }
 }
 
@@ -814,8 +869,7 @@ fn bytes_of(s: &PreflopSolver, plan: &Plan) -> u64 {
         + size_of_val(&plan.leaves[..])
         + size_of_val(&plan.terms[..])
         + size_of_val(&plan.prizes[..]);
-    // the equity tables and the deck
-    (floats * 4 + tables + 2_000_000) as u64
+    (floats * 4 + tables) as u64 + TABLES
 }
 
 fn op(which: Which, span: Span, p: usize, mode: u32) -> Op {

@@ -16,8 +16,6 @@ use objc2_metal::{
     MTLResource, MTLResourceOptions, MTLResourceUsage, MTLSize,
 };
 
-const SOURCE: &str = include_str!("kernels.metal");
-
 pub(super) struct Device {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
@@ -30,9 +28,14 @@ pub(super) struct Kernel {
 }
 
 impl Kernel {
-    /// Threads in one of its threadgroups.
-    pub fn threads(&self) -> usize {
+    /// Threads of a threadgroup.
+    pub fn group(&self) -> usize {
         self.group
+    }
+
+    /// Threads of a simdgroup.
+    pub fn lanes(&self) -> usize {
+        self.state.threadExecutionWidth()
     }
 }
 
@@ -75,15 +78,10 @@ impl Buf {
 }
 
 impl Device {
-    /// This Mac's GPU, with the postflop kernels compiled.
-    pub fn open() -> Result<Device, String> {
-        Device::open_with(SOURCE)
-    }
-
-    /// This Mac's GPU, with the kernels in `source` compiled. Apple silicon
-    /// only: the kernels use GPU addresses in a plain struct (Metal 3) and
-    /// shared memory.
-    pub fn open_with(source: &str) -> Result<Device, String> {
+    /// This Mac's GPU, with the kernels of `source` compiled. Apple silicon
+    /// only: they use GPU addresses in a plain struct (Metal 3) and shared
+    /// memory.
+    pub fn open(source: &str) -> Result<Device, String> {
         autoreleasepool(|_| {
             let device = MTLCreateSystemDefaultDevice().ok_or("no Metal device")?;
             if !device.hasUnifiedMemory()
@@ -112,6 +110,11 @@ impl Device {
     /// Memory macOS recommends the GPU to use at most, in bytes.
     pub fn working_set(&self) -> u64 {
         self.device.recommendedMaxWorkingSetSize()
+    }
+
+    /// Bytes of threadgroup memory a kernel can have at most.
+    pub fn group_memory(&self) -> usize {
+        self.device.maxThreadgroupMemoryLength()
     }
 
     /// `group` threads at most, a multiple of the pipeline's simdgroup.

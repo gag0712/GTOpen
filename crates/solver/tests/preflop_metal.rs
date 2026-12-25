@@ -14,9 +14,10 @@ use std::{
 
 use serde_json::{json, Value};
 use solver::{
-    metal::preflop::MetalPreflop,
+    metal::preflop::{self, MetalPreflop},
     preflop::{
         equity::{EquityTable, NUM_CLASSES},
+        estimate_tree,
         rnr::PfTrustReadout,
         BucketPolicy, PreflopSolver, SeatProfile, BUCKET_VS_RAISE, NUM_BUCKETS,
     },
@@ -413,7 +414,23 @@ fn frozen_seats_models_locks_and_hero() {
     same_solve(hero, 60);
 }
 
-/// HERO against two players who are what their models say only so often.
+/// Three seats after some rounds: HERO against two players who are what their
+/// models say only so often, and a locked spot.
+fn dialed(kind: &Value, trust: f32) -> PreflopSolver {
+    let mut s = game(seats(3, kind.clone()));
+    s.set_leaf_schedule(3, None);
+    for _ in 0..12 {
+        s.iterate();
+    }
+    let everywhere = |call, raise| Some(model(vec![Some(policy(call, raise)); NUM_BUCKETS]));
+    let models = vec![None, everywhere(0.3, 0.2), everywhere(0.6, 0.0)];
+    s.set_table(vec![false; 3], models).unwrap();
+    s.lock_point(&[0], None).unwrap();
+    s.set_hero(Some(0)).unwrap();
+    s.set_trust(Some(trust)).unwrap();
+    s
+}
+
 #[test]
 fn a_dial_for_trust_in_the_models() {
     let games = [
@@ -425,22 +442,7 @@ fn a_dial_for_trust_in_the_models() {
     ];
     for (kind, trust) in games.into_iter().zip([0.6, 0.3, 0.8, 0.5]) {
         println!("{kind}, {trust}");
-        let build = || {
-            let mut s = game(seats(3, kind.clone()));
-            s.set_leaf_schedule(3, None);
-            for _ in 0..12 {
-                s.iterate();
-            }
-            let reads = [(0.3, 0.2), (0.6, 0.0)]
-                .map(|(call, raise)| Some(model(vec![Some(policy(call, raise)); NUM_BUCKETS])));
-            let [small, big] = reads;
-            s.set_table(vec![false; 3], vec![None, small, big]).unwrap();
-            // a locked spot binds the one who learns as well
-            s.lock_point(&[0], None).unwrap();
-            s.set_hero(Some(0)).unwrap();
-            s.set_trust(Some(trust)).unwrap();
-            s
-        };
+        let build = || dialed(&kind, trust);
         assert!(learners(&build()).is_empty());
         same_solve(build, 60);
         // from the start: the learners begin with the table's regrets
@@ -525,6 +527,8 @@ fn stop_ends_a_round_where_it_is() {
         "{:?}",
         raised.elapsed()
     );
+    // a check that is called off says nothing
+    assert!(gpu.check(Some(&stop)).unwrap().is_none());
     // and the solve goes on from there
     let (gaps, _) = gpu.gaps_and_evs().unwrap();
     for _ in 0..30 {
@@ -534,6 +538,23 @@ fn stop_ends_a_round_where_it_is() {
     assert!(after.iter().sum::<f64>() < gaps.iter().sum::<f64>());
 }
 
+/// After an error nothing of the GPU reaches the CPU's solver.
+#[test]
+fn a_gpu_that_fails_leaves_the_solver_alone() {
+    let mut s = game(seats(3, json!({})));
+    let mut gpu = MetalPreflop::new(&s).unwrap();
+    for _ in 0..4 {
+        gpu.iterate(&mut s, None).unwrap();
+    }
+    gpu.sync_to_cpu(&mut s).unwrap();
+    let before = s.arena_snapshot();
+    gpu.iterate(&mut s, None).unwrap();
+    gpu.fail("a test");
+    assert_eq!(gpu.sync_to_cpu(&mut s).unwrap_err(), "a test");
+    assert!(gpu.iterate(&mut s, None).is_err() && gpu.gaps_and_evs().is_err());
+    assert!(before == s.arena_snapshot());
+}
+
 #[test]
 fn a_game_that_does_not_fit_is_refused() {
     let s = game(seats(3, json!({})));
@@ -541,4 +562,50 @@ fn a_game_that_does_not_fit_is_refused() {
     assert!(MetalPreflop::with_budget(&s, need).is_ok());
     let why = MetalPreflop::with_budget(&s, need - 1).err().unwrap();
     assert!(why.contains("GPU memory"), "{why}");
+}
+
+/// What the page says before a game is built, against what it takes then.
+#[test]
+fn the_memory_is_known_before_the_game_is_built() {
+    let icm = json!({"payouts": [50.0, 30.0, 20.0], "field": [12.0]});
+    let bounties = json!({"payouts": [50.0, 30.0, 20.0],
+        "bounties": {"seats": [9.0, 7.0, 25.0, 3.0], "elsewhere": 0.0, "paid": 0.5}});
+    let games = [
+        json!({}),
+        seats(3, json!({"max_raises": 3, "card_removal": true})),
+        seats(
+            5,
+            json!({"realization": "leafnet", "leaf_net_3p": "v1", "card_removal": true}),
+        ),
+        seats(7, json!({"limp": false})),
+        seats(
+            4,
+            json!({"stacks": [40.0, 8.0, 20.0, 40.0], "stack": 40.0, "add_allin": true}),
+        ),
+        seats(
+            5,
+            json!({"icm": icm, "rake_pct": 0.0, "add_allin": true, "max_raises": 3}),
+        ),
+        seats(
+            4,
+            json!({"icm": bounties, "rake_pct": 0.0, "stacks": [30.0, 8.0, 15.0, 22.0],
+            "stack": 30.0, "add_allin": true, "card_removal": true}),
+        ),
+    ];
+    let close = |said: u64, taken: u64| {
+        let part = said as f64 / taken as f64;
+        assert!((0.98..1.05).contains(&part), "{said} said, {taken} taken");
+    };
+    let taken = |s: &PreflopSolver| MetalPreflop::new(s).unwrap().bytes();
+    let said = |s: &PreflopSolver| preflop::need_of(&s.cfg, &estimate_tree(&s.cfg).unwrap());
+    for kind in games {
+        let s = game(kind);
+        close(said(&s), taken(&s));
+    }
+    // models, a lock and a trust dial come on top
+    let kind = json!({"stack": 60.0, "max_raises": 3, "open_raises": [2.0, 2.5, 3.0]});
+    let plain = taken(&game(seats(3, kind.clone())));
+    let s = dialed(&kind, 0.5);
+    close(preflop::policy_bytes(&s), taken(&s) - plain);
+    close(said(&s) + preflop::policy_bytes(&s), taken(&s));
 }

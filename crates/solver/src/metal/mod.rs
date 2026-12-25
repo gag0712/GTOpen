@@ -35,6 +35,8 @@ use crate::{
     tree::KIND_ACTION,
 };
 
+const SOURCE: &str = include_str!("kernels.metal");
+
 /// Threads that share one node. A multiple of the 32 lanes of an Apple
 /// simdgroup; `Device::kernel` rounds it to what the pipeline reports.
 /// 128 or 256 are the fastest on flops (M1 Max), 256 on turns.
@@ -211,7 +213,7 @@ struct Level {
 /// None without an Apple silicon GPU.
 pub fn budget() -> Option<u64> {
     static WORKING_SET: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    let most = (*WORKING_SET.get_or_init(|| Device::open().ok().map(|d| d.working_set())))?;
+    let most = (*WORKING_SET.get_or_init(|| Device::open(SOURCE).ok().map(|d| d.working_set())))?;
     let free = crate::sysmem::idle_bytes().unwrap_or(most);
     Some(most.min(free.saturating_sub(MARGIN)))
 }
@@ -219,9 +221,9 @@ pub fn budget() -> Option<u64> {
 /// What the CPU's solver holds without macOS counting it as used: arenas that
 /// have not been written to. The strategies come back into them, in the same
 /// memory. (A warm start has filled some of them; they count all the same.)
-fn untouched_bytes(solver: &Solver) -> u64 {
-    if solver.iteration <= crate::warm::WARM_CLOCK {
-        solver.arena_bytes()
+fn untouched_bytes(iteration: u32, arena_bytes: u64) -> u64 {
+    if iteration <= crate::warm::WARM_CLOCK {
+        arena_bytes
     } else {
         0
     }
@@ -229,6 +231,11 @@ fn untouched_bytes(solver: &Solver) -> u64 {
 
 /// When the last solver here was dropped.
 static GONE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// A solver has just been dropped.
+fn gone() {
+    *GONE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+}
 
 /// How long macOS may count a dropped solver's memory as used: 1.5 seconds
 /// were seen with 3 GB.
@@ -249,6 +256,13 @@ fn room_for(
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The bytes a solve in the app may take that needs `need`: what is free now or
+/// in a moment, less `copy`, what the CPU's copy will still take of it.
+fn app_room(need: u64, copy: u64) -> Option<u64> {
+    let gone = *GONE.lock().unwrap_or_else(|p| p.into_inner());
+    Some(room_for(need + copy, gone, budget)?.saturating_sub(copy))
 }
 
 /// Whether a tree is big enough for the GPU to be the faster engine.
@@ -311,11 +325,8 @@ impl MetalSolver {
     /// free now (`budget`), or in a moment (`room_for`), less what the CPU's
     /// copy will still take of it.
     pub fn for_solve(solver: &Solver) -> Result<MetalSolver, String> {
-        let copy = untouched_bytes(solver);
-        MetalSolver::within(solver, |need| {
-            let gone = *GONE.lock().unwrap_or_else(|p| p.into_inner());
-            Some(room_for(need + copy, gone, budget)?.saturating_sub(copy))
-        })
+        let copy = untouched_bytes(solver.iteration, solver.arena_bytes());
+        MetalSolver::within(solver, |need| app_room(need, copy))
     }
 
     /// Refuses a solve that needs more than `budget` bytes of GPU buffers, or
@@ -332,7 +343,7 @@ impl MetalSolver {
         if let Some(why) = MetalSolver::unsupported(solver) {
             return Err(why.into());
         }
-        let device = Device::open()?;
+        let device = Device::open(SOURCE)?;
         let spot = &*solver.spot;
         let plan = GpuPlan::build_with(spot, solver.use_isomorphism, &PlanOptions::default());
         let arenas = 2 * (plan.arena_elements[0] + plan.arena_elements[1]) as u64 * 4;
@@ -745,7 +756,7 @@ fn river_bytes(plan: &GpuPlan) -> u64 {
 
 impl Drop for MetalSolver {
     fn drop(&mut self) {
-        *GONE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+        gone();
     }
 }
 
@@ -845,11 +856,12 @@ mod tests {
         };
         let mut s = Solver::new(std::sync::Arc::new(Spot::new(config).unwrap()));
         assert!(s.arena_bytes() > 0);
-        assert_eq!(untouched_bytes(&s), s.arena_bytes());
+        let untouched = |s: &Solver| untouched_bytes(s.iteration, s.arena_bytes());
+        assert_eq!(untouched(&s), s.arena_bytes());
         for _ in 0..=crate::warm::WARM_CLOCK {
             s.iterate();
         }
-        assert_eq!(untouched_bytes(&s), 0);
+        assert_eq!(untouched(&s), 0);
     }
 
     #[test]

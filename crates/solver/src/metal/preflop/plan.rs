@@ -714,6 +714,24 @@ fn correction_block(s: &PreflopSolver, i: usize, p: usize, two: usize) -> Option
     Some(2 * two as u32 + 3 * k + side as u32)
 }
 
+/// Numbers the plan holds for strategies that are given and for a trust dial,
+/// at most: forced strategies, and the learners' arenas and reaches with those
+/// of the players they were read as.
+pub(crate) fn policy_numbers(s: &PreflopSolver) -> u64 {
+    let read = s.rnr_active().map_or(Vec::new(), |_| s.trust_seats());
+    let nodes = s.nodes.iter().enumerate();
+    nodes
+        .filter(|(_, nd)| nd.kind == KIND_ACTION)
+        .map(|(i, nd)| {
+            let actor = nd.actor as usize;
+            let given = s.seat_profiles[actor].is_some() && s.hero != Some(actor)
+                || s.point_locks.contains_key(&(i as u32));
+            let times = given as usize + 4 * read.contains(&actor) as usize;
+            (times * nd.actions.len() * NUM_CLASSES) as u64
+        })
+        .sum()
+}
+
 /// Both arenas: regrets and strategy sums.
 pub(crate) fn arenas(s: &PreflopSolver) -> (&[f32], &[f32]) {
     // SAFETY: nobody else writes while the caller holds the solver.
