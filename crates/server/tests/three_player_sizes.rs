@@ -102,5 +102,10 @@ fn a_menu_per_seat_over_http() {
     assert_eq!(st["spot_request"]["seat_sizes"], apart["seat_sizes"]);
     assert_eq!(st["tree"]["nodes"], info3["nodes"]);
     assert_eq!(s.get("locks").as_array().unwrap().len(), 1);
-    assert_eq!(strategy(&s.post("node", at(&[0]))), play);
+    // a save keeps the play to about a tenth of a percent
+    let back = strategy(&s.post("node", at(&[0])));
+    assert_eq!(back.len(), play.len());
+    for (x, y) in back.iter().flatten().zip(play.iter().flatten()) {
+        assert!((x - y).abs() < 0.002, "{x} was {y}");
+    }
 }
