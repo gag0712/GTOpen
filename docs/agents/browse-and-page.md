@@ -33,9 +33,10 @@ every line of play. `actionKeys` gives them to a decision's actions, the same
 as `buttonsOf` in `practice_deck.js`, and `walkByKeys` listens, in Browse
 (`pressKey`) and in the Preflop Lab. Any new key goes through `pressed`, not
 `e.key`: with Korean or Russian letters on, the key marked F does not give an
-"f". The arrows belong to the hand grid while it has the focus, which a click
-on a hand gives it. A key pressed while a decision is still being read waits
-for it: it means the next one.
+"f". ← and → belong to the hand grid only while it shows its ring (class
+`keys`): a click on a hand focuses the grid too, and then they still go along
+the line. A key pressed while a decision is still being read waits for it: it
+means the next one.
 
 Another card (`dealCard`, for + and − and for a click in the deck) keeps what
 the line has after it, because every card has the same actions behind it.
