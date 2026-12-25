@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.95.2 - 2026-12-25
+
+- On a phone or tablet, tap a hand in the Preflop Lab's chart to see its exact numbers. The same goes for every number, word and column heading that explains itself when a mouse points at it. The next touch closes the box again.
+- The round "?" buttons open on a tap, and on a click with a mouse. Most of them only opened when a mouse pointed at them, so on a phone their help could not be read at all.
+
 ## 1.95.1 - 2026-12-25
 
 - Preflop Lab: the player model editor shows its messages again. SAVE PLAYER now says that the player was saved, or what is missing: a name, or a solved game to work out the ranges from. They were written to a hidden line, so a click on SAVE PLAYER looked as if nothing had happened.

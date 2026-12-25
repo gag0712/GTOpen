@@ -7,8 +7,11 @@
 // Contract: while a tip is up the tip element is role="tooltip" and the
 // target carries aria-describedby="tip", so assistive tech reads the same
 // text the pointer shows; the link is removed on hide. Keyboard focus shows
-// at once (no hover delay). Escape hides. Add data-tip-click to a control
-// whose only job is its tip, so a click or tap opens it too.
+// at once (no hover delay). Escape hides. An info dot opens on a click or tap
+// too, and so does a control with data-tip-click: its only job is its tip. A
+// finger has no hover: a tap opens the tip of anything that is not a control
+// itself (a hand in a chart, a number, a column's heading), and the next touch
+// closes it.
 //
 // An explanatory dot is a real button (a focusable span announces no button
 // role):
@@ -23,6 +26,14 @@ let showTimer = null;
 let currentTarget = null;
 let tipObserver = null; // watches the current target's data-tip for live edits
 let pointer = null;
+
+// A control whose only job is its tip.
+const TIP_ONLY = '.info-dot, [data-tip-click]';
+// What a tap is for already, so it opens no tip there. The range editors are
+// painted on.
+const TAP_DOES = 'a[href], button, input, select, textarea, label, summary, [role="button"], [tabindex="0"], [data-act], .matrix.editor, #pfl-paint';
+/** Does a tap on `n` open the tip of `t`, the element around it that has one? */
+export const tapOpens = (n, t) => !!t && (t.matches(TIP_ONLY) || !n.closest(TAP_DOES));
 
 export function initTooltips() {
   tipEl = document.createElement('div');
@@ -46,14 +57,21 @@ export function initTooltips() {
     if (t && t === currentTarget && !(next instanceof Element && t.contains(next))) hide();
   };
 
+  // A tap sends the mouse's events too, once the finger is up: they are not
+  // a hover, and the mousedown among them must not close the tip it opened.
+  let finger = false;
+  for (const type of ['pointerover', 'pointerdown']) {
+    document.addEventListener(type, e => { finger = e.pointerType === 'touch'; }, true);
+  }
   document.addEventListener('mouseover', e => {
+    if (finger) return;
     pointer = { x: e.clientX, y: e.clientY };
     enter(tipTarget(e.target));
   });
   // Large surfaces (report charts) opt into a cursor anchor. Re-enter after
   // crossing an empty part of the canvas without requiring a mouseout first.
   document.addEventListener('mousemove', e => {
-    const t = tipTarget(e.target);
+    const t = finger ? null : tipTarget(e.target);
     if (!t?.hasAttribute('data-tip-follow-pointer')) return;
     pointer = { x: e.clientX, y: e.clientY };
     enter(t);
@@ -76,12 +94,18 @@ export function initTooltips() {
     if (keyboardFocus) { pointer = null; enter(tipTarget(e.target), true); }
   });
   document.addEventListener('focusout', e => leave(tipTarget(e.target), e.relatedTarget));
-  document.addEventListener('mousedown', hide, true);
-  // A control that exists only for its tip (data-tip-click) also opens it on
-  // click or tap: the mousedown above just hid it, and touch has no hover.
+  document.addEventListener('mousedown', () => { if (!finger) hide(); }, true);
+  document.addEventListener('pointerdown', () => { if (finger) hide(); }, true);
+  // a finger that scrolls ends in pointercancel, so this is a tap
+  document.addEventListener('pointerup', e => {
+    const t = finger && e.target instanceof Element ? tipTarget(e.target) : null;
+    if (tapOpens(e.target, t)) { pointer = { x: e.clientX, y: e.clientY }; enter(t, true); }
+  }, true);
+  // A control that exists only for its tip also opens it on a click: the
+  // mousedown above just hid it.
   document.addEventListener('click', e => {
     const t = tipTarget(e.target);
-    if (t?.hasAttribute('data-tip-click')) { pointer = null; enter(t, true); }
+    if (t?.matches(TIP_ONLY)) { pointer = null; enter(t, true); }
   });
   window.addEventListener('scroll', hide, true);
   window.addEventListener('resize', hide);
