@@ -382,11 +382,12 @@ export function gameGap(game) {
   return !p || p.converged || fixed ? 0 : +p.gap_total || 0;
 }
 
-/** The tag of a game that was stopped early ('' for one that was solved well). */
-export function roughTag(gap) {
+/** The tag of a game that was stopped early ('' for one that was solved well).
+ *  `then`: what that means where it is shown, and what to do about it. */
+export function roughTag(gap, then = 'So its play before the flop is rough, and so are the ranges it brings to the flop. Press RE-SOLVE in the Preflop Lab and let it run on before you check hands against it.') {
   if (!(gap > ROUGH_GAP)) return '';
   const left = gap >= 1 ? gap.toFixed(1) : gap.toFixed(2);
-  return ` <span class="mh-tag warn" data-tip="This game was stopped early: its seats could still gain ${left} bb a hand between them, and a finished solve is at 0.005. So its play before the flop is rough, and so are the ranges it brings to the flop. Press RE-SOLVE in the Preflop Lab and let it run on before you check hands against it.">rough solve</span>`;
+  return ` <span class="mh-tag warn" data-tip="This game was stopped early: its seats could still gain ${left} bb a hand between them, and a finished solve is at 0.005. ${then}">rough solve</span>`;
 }
 
 // The game a check ran against, in a few words.

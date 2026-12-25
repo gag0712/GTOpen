@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.100.1 - 2026-12-25
+
+- Practice says "rough solve" too, beside the game or the solve you are about to practice against, when it was stopped too early to learn from.
+
 ## 1.100.0 - 2026-12-25
 
 - The installed GTOpen for Windows now solves on your NVIDIA card, with nothing else to install. It takes a card of the GTX 10 series or newer and a driver from February 2024 or newer (551.61). If the driver is too old, GTOpen says so and solves on the processor.

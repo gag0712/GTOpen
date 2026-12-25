@@ -369,6 +369,8 @@ assert.equal(timeline(byId('9003')).length, 1);
   assert.equal(gameGap(stopped), 1.0877);
   assert.match(roughTag(gameGap(stopped)), /could still gain 1\.1 bb a hand .*RE-SOLVE.*>rough solve</);
   assert.match(roughTag(0.074), /could still gain 0\.07 bb/);
+  // Practice says what it means there
+  assert.match(roughTag(1, 'So the answers are rough.'), /is at 0\.005\. So the answers are rough\.">rough solve</);
   // close enough, done, not measured, or no word about it: nothing is said
   assert.equal(roughTag(ROUGH_GAP), '');
   assert.equal(gameGap({ ...stopped, publication: { converged: true, gap_total: 0.0049 } }), 0);
