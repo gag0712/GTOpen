@@ -827,6 +827,7 @@ fn table(kind: usize) -> CoupledDeck {
         order: vec![0; SAMPLES * 169],
         lower: vec![0; SAMPLES * 169],
         upper: vec![0; SAMPLES * 169],
+        ..Default::default()
     };
     for s in 0..SAMPLES {
         let mut lo = 0;
