@@ -9,13 +9,12 @@ solve on the CPU.
 - Two-player postflop: Solve Postflop, reports, size comparisons, My Hands.
   Node locks, player models, rake, ICM, bounties, suit symmetry, DCFR and CFR+.
 - Three-player postflop: Solve Postflop, reports, My Hands. Unequal stacks and
-  side pots, rake, a menu per seat, node locks, a flop solved on after a lock,
-  suit symmetry, DCFR and CFR+.
+  side pots, rake, ICM, bounties, a menu per seat, node locks, a flop solved on
+  after a lock, suit symmetry, DCFR and CFR+.
 - Not covered, and solved on the CPU: PCFR+, least-exploitable locks, "trust
   the read" below 100%, the Preflop Lab, shared solves, and trees that do not
   fit in memory (there is no small-number layout as for CUDA). With three
-  players also: prizes that depend on which of the others wins (nearly every
-  ICM spot), and two opponents who both hold close to any two cards.
+  players also: two opponents who both hold close to any two cards.
   My Hands' "GPU only" still asks for an NVIDIA card.
 - The server picks the engine by the size of the tree, `WORTHWHILE` in
   `crates/solver/src/metal/mod.rs` (nodes times the hands of both ranges) and in
@@ -54,6 +53,15 @@ A leaf has one of four kernels: `mass` (nothing depends on the player's hand),
 `heads_up` (one opponent left), `one_pot`, and `payoff_table` for everything
 else a showdown of three can pay. The last costs more than twice the one before.
 
+Prizes also depend on which of the two opponents has the better hand, and a
+player who has folded walks the rest of the hand too. That is added in one or
+two more kernels, `side_in_order` and `all_in_order` (`orders.metal`, with
+tables of their own in `orders.rs`): over the pairs of the opponents' hands that
+both beat the player's hand, over those that both lose to it, or over all once
+the player has folded. All such pairs are worked out once, then what shares a
+card with the hand is taken off. A round takes not quite twice as long as for
+chips.
+
 - The work goes out in command buffers of about 7 ms, eight at a time, and STOP
   is asked between them. A round that is given up leaves every decision as it
   was or as the whole round leaves it.
@@ -61,8 +69,9 @@ else a showdown of three can pay. The last costs more than twice the one before.
   rest for a round's reaches and values. The one-suit flop below takes 2.9 GB,
   the rainbow one 9.7 GB, beside the CPU solver's copy. `estimate` tells it
   before anything is made, within 5%.
-- A new way to pay a leaf goes into `Pay::of`, and
-  `leaves_are_worth_what_the_cpu_says` holds every leaf of a tree, at random
+- A new way to pay a leaf goes into `Pay::of`, or into `Pay::by_order` when it
+  depends on the opponents' order. `leaves_are_worth_what_the_cpu_says` and
+  `prizes_are_worth_what_the_cpu_says` hold every leaf of a tree, at random
   reaches, against the CPU's 64-bit sums.
 
 ## Accuracy
