@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.106.0 - 2026-12-26
+
+- Preflop Lab, tournaments: a flop that three players see was worth too little to each of them, so the big blind folded too many hands behind a raise and a call. At a 20 bb final table it now calls a button raise and a small blind call with 21% of its hands instead of 6%, and a cutoff raise and a button call with 18% instead of 10%. Against a button raise alone it plays as before.
+- The stacks go in less often when three players see the flop than when two do. The Preflop Lab now counts that with a rate of its own, measured on solved flops, and prices these flops with the three-player net, as in cash games.
+- A tournament game you saved keeps the values it was solved with, also when you build it again. Pick a scenario to start a game with the new ones, and solve it before you check hands in My Hands: calls like these were judged by the old values.
+- My Hands: a hand that lost 6.35 bb said −6.3 in the list and −6.4 when opened. Both say −6.4.
+- The first three arrive the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.105.4 - 2026-12-26
 
 - My Hands: a hand you type in or delete no longer undoes what you added on another device since the page was opened, a phone beside the PC for example. The hand or the note from the other device was gone without a word.

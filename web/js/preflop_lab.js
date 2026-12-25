@@ -127,13 +127,13 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // The splash box gives way to tournament payouts: no splash pot in a tournament.
   const splashBox = createSplashBox(els.splash);
   const syncSplash = () => splashBox.hold('icm' in icmControls.scenario());
-  const icmControls = createIcmControls(els, positionsFor, () => { syncSplash(); estSoon(); }, seatStacks);
+  const icmControls = createIcmControls(els, positionsFor, () => { syncSplash(); estSoon(); }, seatStacks, () => leafNets.three());
   syncSplash();
   const leafNets = createLeafNet();
   // a new game prices three-player flops with the three-player net only on a server that knows it
   // and has blockers in a tournament game only on one that takes the two together
   let serverLevel = 0;
-  const onServer = info => { serverLevel = info?.server_level ?? 0; leafNets.server(info); drawChart(); };
+  const onServer = info => { serverLevel = info?.server_level ?? 0; leafNets.server(info); icmControls.server(info); drawChart(); };
   api.version().then(onServer).catch(() => onServer(null));
   // hero mode's trust dial, fed by every status poll
   const trustDial = els.trust ? initPreflopTrust(els.trust, { toast, positions: () => S.positions || [] }) : null;

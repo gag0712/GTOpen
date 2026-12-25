@@ -52,7 +52,12 @@ fn game(n: usize, blockers: bool, exact: bool) -> PreflopSolver {
     if exact {
         s.set_three_way_table(small()).unwrap();
     }
-    // the heads-up net too, held still: both corrections are on at once
+    with_nets(s)
+}
+
+/// The three-player net, and the heads-up net too, held still: both
+/// corrections are on at once.
+fn with_nets(mut s: PreflopSolver) -> PreflopSolver {
     let heads_up: Vec<f32> = (0..2 * NUM_CLASSES)
         .map(|k| 0.03 * (((k * 5) % 7) as f32 - 3.0) / 3.0)
         .collect();
@@ -265,6 +270,46 @@ fn learning_with_the_three_player_net_mirrors_the_cpu() {
         assert!(
             effect > 50.0 * noise.max(1e-4),
             "3-way table {exact}, {plan} plan: the net moves regrets by only {effect}"
+        );
+    }
+}
+
+/// Payouts swap the money a terminal pays before the correction is added, so
+/// the device has to scale it by the swapped amount, as the processor does.
+#[test]
+fn three_player_corrections_match_the_cpu_under_icm() {
+    for (n, blockers, three, net) in [
+        (3, false, Some(0.2), FIRST),
+        (4, true, Some(0.2), FIRST),
+        (3, true, None, SECOND),
+    ] {
+        let mut s = game(n, blockers, false);
+        let mut cfg = s.cfg.clone();
+        (cfg.rake_pct, cfg.rake_cap) = (0.0, 0.0);
+        cfg.icm = serde_json::from_value(serde_json::json!({
+            "payouts": [70.0, 20.0, 10.0], "field": [40.0], "stack_off_3p": three,
+        }))
+        .unwrap();
+        s = with_nets(PreflopSolver::new(cfg, table()).unwrap());
+        set_net(&mut s, net);
+        for _ in 0..20 {
+            s.iterate();
+        }
+        s.refresh_leaf3_values().unwrap();
+        let moved = moved_by_the_net(&mut s);
+        assert!(moved > SEEN, "{n} seats: {moved} is too small to see");
+        let mut g = PreflopGpu::new(&s, 2000).expect("test requires CUDA");
+        assert!(g.has_leaf3());
+        let (cpu, gpu) = (s.gaps_and_evs(), g.gaps_and_evs().unwrap());
+        assert!(close(&cpu, &gpu), "{n} seats: cpu {cpu:?} gpu {gpu:?}");
+        for _ in 0..10 {
+            g.iterate(&mut s).unwrap();
+        }
+        g.sync_to_cpu(&mut s).unwrap();
+        let (cpu, gpu) = (s.gaps_and_evs(), g.gaps_and_evs().unwrap());
+        assert!(
+            close(&cpu, &gpu),
+            "{n} seats, after learning: cpu {cpu:?} gpu {gpu:?}"
         );
     }
 }
