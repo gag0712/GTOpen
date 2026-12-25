@@ -109,9 +109,9 @@ impl PreflopGpu {
         // Dropping the probe first tears it down and repeats CUDA initialization.
         let probe = CudaContext::new(0);
         let free = match &probe {
-            Ok(ctx) => crate::gpu::wddm::vram_info_bytes_for(ctx)
+            Ok(ctx) => crate::device::memory(ctx)
                 .map(|(free, _)| usize::try_from(free).unwrap_or(usize::MAX))
-                .ok_or_else(|| "CUDA memory info unavailable".to_string()),
+                .ok_or_else(|| "the graphics card's memory could not be read".to_string()),
             Err(error) => Err(e(error)),
         };
         let result = Self::in_one_piece_or_parts(s, budget_mb, free, probe.is_ok());
@@ -128,9 +128,9 @@ impl PreflopGpu {
     ) -> Result<(Self, ThroughputSelection), String> {
         crate::gpu::ensure_nvrtc()?;
         let probe = CudaContext::new(0).map_err(e)?;
-        let free = crate::gpu::wddm::vram_info_bytes_for(&probe)
+        let free = crate::device::memory(&probe)
             .map(|(free, _)| usize::try_from(free).unwrap_or(usize::MAX))
-            .ok_or_else(|| "CUDA memory info unavailable".to_string());
+            .ok_or_else(|| "the graphics card's memory could not be read".to_string());
         Self::adaptive_with_offsets(s, budget_mb, free, true, false)
     }
 

@@ -34,13 +34,13 @@ pub(crate) fn kernel_source() -> Result<String, String> {
     Ok(output)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "preflop-research"))]
 pub(crate) fn set_failure_stage(stage: u32) {
     FAIL_STAGE.set(stage);
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "preflop-research"))]
 thread_local! {static FAIL_STAGE:std::cell::Cell<u32>=const{std::cell::Cell::new(0)};}
-#[cfg(test)]
+#[cfg(all(test, feature = "preflop-research"))]
 fn fault(g: &PreflopGpu, stage: u32) -> Result<(), String> {
     if FAIL_STAGE.get() != stage {
         return Ok(());
@@ -66,16 +66,16 @@ pub(crate) fn compatible(g: &PreflopGpu) -> bool {
 }
 
 /// `kernel_source` compiled for this card, once per process.
-pub(crate) fn compiled(ctx: &Arc<CudaContext>) -> Result<cudarc::nvrtc::Ptx, String> {
+pub(crate) fn compiled(ctx: &Arc<CudaContext>) -> Result<crate::device::nvrtc::Ptx, String> {
     crate::gpu::ensure_nvrtc()?;
     let (major, minor) = ctx.compute_capability().map_err(e)?;
     let arch: &'static str = Box::leak(format!("compute_{major}{minor}").into_boxed_str());
-    static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
+    static PTX: std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>> =
         std::sync::OnceLock::new();
     PTX.get_or_init(|| {
-        cudarc::nvrtc::compile_ptx_with_opts(
+        crate::device::nvrtc::compile_ptx_with_opts(
             kernel_source()?,
-            cudarc::nvrtc::CompileOptions {
+            crate::device::nvrtc::CompileOptions {
                 arch: Some(arch),
                 ..Default::default()
             },
@@ -121,24 +121,24 @@ pub(crate) fn promote(
     if final_bytes as u128 + reserve as u128 > budget as u128 * 1_000_000 {
         return Err("C24 final allocation exceeds reserved budget".into());
     }
-    let (free, _) = crate::gpu::wddm::vram_info_bytes_for(&g._ctx)
-        .ok_or_else(|| "CUDA memory info unavailable".to_string())?;
+    let (free, _) = crate::device::memory(&g._ctx)
+        .ok_or_else(|| "the graphics card's memory could not be read".to_string())?;
     if (metadata + reserve) as u64 > free {
         return Err("C24 metadata construction lacks free-memory reserve".into());
     }
     let prefix = g.stream.clone_htod(&maps.prefix).map_err(e)?;
     let hand = g.stream.clone_htod(&maps.hand).map_err(e)?;
     let offsets = g.stream.clone_htod(&maps.offsets).map_err(e)?;
-    #[cfg(test)]
+    #[cfg(all(test, feature = "preflop-research"))]
     fault(&g, 1)?;
     g.stream.synchronize().map_err(e)?;
     let empty = g.stream.null::<f32>().map_err(e)?;
     drop(std::mem::replace(&mut g.d_mw_cdf, empty));
     g.stream.synchronize().map_err(e)?;
-    #[cfg(test)]
+    #[cfg(all(test, feature = "preflop-research"))]
     fault(&g, 2)?;
     g.d_mw_cdf = g.stream.alloc_zeros::<f32>(elements).map_err(e)?;
-    #[cfg(test)]
+    #[cfg(all(test, feature = "preflop-research"))]
     fault(&g, 3)?;
     let ptx = compiled(&g._ctx)?;
     let module = g._ctx.load_module(ptx.clone()).map_err(e)?;

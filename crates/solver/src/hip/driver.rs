@@ -656,6 +656,16 @@ impl CudaStream {
         })
     }
 
+    /// No memory at all, for a kernel that will not look at it.
+    pub fn null<T>(self: &Arc<Self>) -> Done<CudaSlice<T>> {
+        Ok(CudaSlice {
+            address: 0,
+            len: 0,
+            stream: self.clone(),
+            _of: PhantomData,
+        })
+    }
+
     pub fn alloc_zeros<T: DeviceRepr + ValidAsZeroBits>(
         self: &Arc<Self>,
         len: usize,
