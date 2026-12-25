@@ -86,8 +86,15 @@ another program may make room). CHECK THE REST carries the number of hands
 it is for, and beside it how many of them were left out as too big (Pan,
 2026-12-11: "It's unclear to me how many of My Hands I can Check The Rest
 for"). Pan's overnight check once crawled on the processor for hours
-after a driver crash; that is what GPU only is for. Not built yet:
-three players on the flop.
+after a driver crash; that is what GPU only is for. A build without the
+card engine says so (`card` in `GET /api/hands`) and gets no tick box; one
+that has it keeps the box even when no card answers, for that same reason.
+Not built yet: three players on the flop.
+
+A preflop game that was stopped early gets the tag "rough solve" beside its
+name (`roughTag`): what its seats can still gain is over `ROUGH_GAP`, ten
+times the Lab's target. A game with a player model or a frozen seat never
+does, because that seat's own losses are in the sum.
 
 ## Live hands, typed in
 

@@ -1488,6 +1488,7 @@ pub(crate) async fn stop(State(state): State<Arc<AppState>>) -> Json<serde_json:
 }
 
 /// The sessions, newest first: the name and the `summary` its document holds.
+/// `card`: this program can use a graphics card, so "GPU only" means something.
 pub(crate) async fn list() -> Json<serde_json::Value> {
     let mut rows: Vec<(std::time::SystemTime, serde_json::Value)> = Vec::new();
     if let Ok(dir) = std::fs::read_dir(hands_dir()) {
@@ -1518,6 +1519,7 @@ pub(crate) async fn list() -> Json<serde_json::Value> {
     rows.sort_by_key(|r| std::cmp::Reverse(r.0));
     Json(serde_json::json!({
         "sessions": rows.into_iter().map(|r| r.1).collect::<Vec<_>>(),
+        "card": cfg!(feature = "gpu"),
     }))
 }
 
