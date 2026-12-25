@@ -15,6 +15,8 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - On a Mac, what a new tree says about the GPU's memory no longer counts the spot that was open before it. After a big one it could say that the processor would solve, although the GPU did.
 - Three players: a solve that you let go on and stopped right away is saved with its accuracy again. The save could say that the accuracy was not known.
 - "copy range" pressed while Browse or the chart is still opening does nothing now. It ran into an error.
+- Preflop Lab: the model editor opens while a size in the form cannot be read, "3x" for example. It stayed shut without a word.
+- Preflop Lab: a decision that arrives after you changed to the pre-solved charts is no longer drawn as one of them.
 - Starting GTOpen while it is already running says so and gives the address to open. It first said that it was running, and then that it could not start.
 - This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
 
