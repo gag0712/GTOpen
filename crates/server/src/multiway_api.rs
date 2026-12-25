@@ -728,6 +728,14 @@ fn replace_solver(solver: &Mutex<MwSolver>, mut new: MwSolver) {
     *old = new;
 }
 
+/// The locks changed: the accuracy on show is not that of the answer any more,
+/// which goes on from round `base`.
+fn forget_accuracy(status: &Mutex<MwStatus>, base: u32) {
+    let mut st = lock_unpoisoned(status);
+    st.iteration = base;
+    st.exploit_pct = 0.0;
+}
+
 /// Solve worker: GPU when allowed and it fits, else CPU. Returns the final
 /// state name.
 fn run(
@@ -744,6 +752,8 @@ fn run(
             "GPU solve unavailable: the graphics card is switched off (SOLVER_GPU=0)".into(),
         );
     }
+    // whether the locks changed since the last round
+    let mut moved = false;
     // the card does not know locks: a locked spot is solved on the CPU
     #[cfg(feature = "gpu")]
     let locked = !lock_unpoisoned(&solver).locks.is_empty();
@@ -809,6 +819,8 @@ fn run(
                     // the last lock was removed: the old answer counts for less
                     if s.locks_moved() {
                         s.restart_after_locks();
+                        forget_accuracy(&status, s.iteration);
+                        moved = true;
                     }
                     // (the card reads none of the branches this fills)
                     s.ensure_symmetric();
@@ -834,7 +846,8 @@ fn run(
                 // Keeps the browsable copy fresh.
                 let mut copies = solver::check_plan::CopyPace::new();
                 let mut synced = true;
-                let mut measured = true;
+                // (a figure from before the locks moved is not of this answer)
+                let mut measured = !moved;
                 let mut done = false;
                 let mut plan =
                     CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
@@ -893,7 +906,8 @@ fn run(
                     }
                 }
                 if !discard.load(Ordering::Relaxed) {
-                    // (also when the last round was just copied for Browse)
+                    // (also when the last round was just copied for Browse, and
+                    // when there was none since the locks moved)
                     if !measured {
                         let began = Instant::now();
                         let quit = || last_words.too_late(began, check);
@@ -942,6 +956,7 @@ fn run(
     let base = {
         let mut s = lock_unpoisoned(&solver);
         if s.locks_moved() {
+            moved = true;
             // An answer that still meets the target with the locks as they
             // are goes on as it was; any other restarts from there.
             if s.iteration > solver::warm::WARM_CLOCK
@@ -951,6 +966,7 @@ fn run(
             } else {
                 s.restart_after_locks();
             }
+            forget_accuracy(&status, s.iteration);
         }
         s.iteration
     };
@@ -982,10 +998,10 @@ fn run(
     }
     // A stopped solve measures its accuracy once more, so the figure shown
     // belongs to the strategies it leaves (skipped when the spot is being
-    // replaced).
+    // replaced). The one from before the locks moved is not of them either.
     if !discard.load(Ordering::Relaxed) {
         let s = lock_unpoisoned(&solver);
-        if s.iteration > checked {
+        if s.iteration > checked || (moved && checked == base) {
             let pr = s.progress(start.elapsed().as_secs_f64());
             drop(s);
             record(&status, &pr, base, false);
@@ -1221,9 +1237,10 @@ async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, A
                         .into(),
                 ));
             }
+            // the accuracy only while it is true of what is saved
             st.history
                 .last()
-                .filter(|h| h.iteration == s.iteration)
+                .filter(|h| h.iteration == s.iteration && !s.locks_moved())
                 .map(|h| h.exploit_pct)
         };
         s.ensure_symmetric();
