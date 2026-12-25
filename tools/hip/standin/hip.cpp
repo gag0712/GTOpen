@@ -3,8 +3,10 @@
 // Ryzen with a Radeon may. It says nothing about a real card's hardware or
 // driver: it checks GTOpen's side of the calls. See README.md.
 //
-//   STANDIN_FAIL=<call>:<code>   that call fails, always
+//   STANDIN_FAIL=<call>:<code>[:<n>]   that call (* is every one) fails, always
+//                                or once n kernels have run
 //   STANDIN_WAVE=64              waves of 64
+//   STANDIN_O1=1                 a compiler that fails without -O1
 //   STANDIN_MB=<n>               memory of the card
 //   STANDIN_SHARED=<n>           KB of shared memory a block can have (64)
 //   STANDIN_LOG=<file>           every call, one a line
@@ -13,13 +15,15 @@ using namespace standin;
 
 static thread_local int current = 0;
 static bool started = false;
+static int launches = 0;
 
 static int fail(const char* call)
 {
-    std::string f = env("STANDIN_FAIL");
-    size_t colon = f.find(':');
-    if (colon == std::string::npos || f.substr(0, colon) != call) return 0;
-    return atoi(f.c_str() + colon + 1);
+    char name[64];
+    int code, after = 0;
+    if (sscanf(env("STANDIN_FAIL").c_str(), "%63[^:]:%d:%d", name, &code, &after) < 2) return 0;
+    bool this_one = !strcmp(name, "*") || !strcmp(name, call);
+    return this_one && launches >= after ? code : 0;
 }
 #define CALL(name)                          \
     GUARD;                                  \
@@ -123,7 +127,7 @@ API int hipModuleLaunchKernel(void* f, unsigned gx, unsigned gy, unsigned gz, un
                               void** arguments, void** extra)
 {
     CALL("hipModuleLaunchKernel") ON_CARD
-    if (stream || extra || !gx || (uint64_t)gx * bx > 0xffffffffull) return 1;
+    if (stream || extra || !gx || !gy || (uint64_t)gx * bx > 0xffffffffull) return 1;
     // HIP looks at what the launch asks for alone. What a card does when that
     // does not fit beside the kernel's fixed arrays, nobody knows.
     if (shared + FIXED_SHARED > shared_memory("64")) {
@@ -134,6 +138,7 @@ API int hipModuleLaunchKernel(void* f, unsigned gx, unsigned gy, unsigned gz, un
     Launch l((Kernel*)f, grid, block, shared, arguments);
     log(l.line());
     l.run();
+    launches++;
     return 0;
 }
 
@@ -151,7 +156,12 @@ API int hiprtcCompileProgram(void* p, int n, const char** options)
     GUARD;
     if (int code = fail("hiprtcCompileProgram")) return code;
     auto* program = (Program*)p;
-    if (n != 1 || strcmp(options[0], "--offload-arch=gfx1201")) return 5;
+    bool less = n == 2 && !strcmp(options[1], "-O1");
+    if ((n != 1 && !less) || strcmp(options[0], "--offload-arch=gfx1201")) return 5;
+    if (!less && env("STANDIN_O1") == "1") {
+        program->log = "stand-in: only with -O1";
+        return 6;
+    }
     log("compile " + digest(program->source));
     program->path = compile(program->source, false, program->log);
     return program->path.empty() ? 6 : 0;

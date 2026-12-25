@@ -3,8 +3,8 @@
 Libraries with the names and calls of AMD's (`hip.cpp`) and NVIDIA's
 (`cuda.cpp`) that run the real kernels on the CPU of an Apple Silicon Mac. The
 kernel text is compiled with clang against `threads.h`, which plays the threads
-of a block, shared memory, barriers and shuffles. So the host code of the
-engines after the flop runs from end to end without a card.
+of a block, shared memory, barriers, shuffles and votes. So the host code of the
+three card engines runs from end to end without a card.
 
 It shows that the calls fit together, that sizes, arguments and copies are
 right (a bad pointer or a copy past the end of a buffer is an error) and that
@@ -24,10 +24,17 @@ For the NVIDIA side set `DYLD_LIBRARY_PATH=/some/folder/cuda` instead of
 
 - `STANDIN_LOG=<file>` writes down every call. Two versions of the host code
   that ask a card for the same things leave the same file.
-- `STANDIN_FAIL=<call>:<code>` makes a HIP call fail, `STANDIN_WAVE=64` makes a
-  card with wide waves, `STANDIN_MB=<n>` one of another size,
-  `STANDIN_SHARED=<KB>` one with more or less shared memory for a block (64 on
-  the AMD side, 96 on the NVIDIA side).
+- `STANDIN_FAIL=<call>:<code>` makes a HIP call fail. `STANDIN_FAIL=*:719:5000`
+  is a driver that Windows restarts in the middle of a solve: every call fails
+  once 5000 kernels have run.
+- `STANDIN_O1=1` is a compiler that fails unless it may optimize little, as
+  AMD's does with one kernel text for RX 5000 and 6000 cards.
+- `STANDIN_WAVE=64` makes a card with wide waves, `STANDIN_MB=<n>` one of
+  another size, `STANDIN_SHARED=<KB>` one with more or less shared memory for a
+  block (64 on the AMD side, 96 on the NVIDIA side).
+- `STANDIN_DRY=1` starts no kernel. With the log it shows how much work a large
+  game sends to a card (`--example preflop_layouts`), and a card like this must
+  fail every engine in `hip-check`.
 - `STANDIN_THREADS=<n>` is the number of cores it uses (3).
 - A wide three-player flop takes minutes a round here.
   `gpu_flop_grouped_compressed` and the three-player test of `first_pass` did
@@ -35,6 +42,15 @@ For the NVIDIA side set `DYLD_LIBRARY_PATH=/some/folder/cuda` instead of
   `gpu_small_numbers_only_to_fit` play such flops too. Run a copy with fewer
   rounds, and hold it to a CPU solve of the same rounds in the same storage: 16
   bits are behind full precision at the start.
+- The Preflop Lab's tests `preflop_gpu` and `preflop_gpu_rnr` play up to 300
+  rounds, hours with three players and more. A copy with 10 to 25 ends within an
+  hour and passes. With all its rounds `gpu_matches_cpu` misses its limit here
+  (18 of 7,601 spots, 15 allowed), and so it does with the code from before AMD.
+  Of those in the engine itself these do not end: two with a game of 23,038 spots
+  (`coupled_minimal_metadata_retains_former_union_budget_fit`,
+  `coupled_minimum_budget_direct_and_normalized_paths_match`), one of 259,294
+  (`a_game_too_big_for_the_normal_plan_solves_in_large_game_mode`) and one of 200
+  rounds with prizes (`icm_games_take_the_normal_plan_and_solve`).
 - The NVIDIA side does nothing until somebody waits for it, and then no more
   than that, so what the host code forgot to wait for is missing. With
   `STANDIN_ORDER=early` the streams that only copy run ahead instead, as far as
