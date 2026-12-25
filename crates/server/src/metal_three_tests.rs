@@ -197,13 +197,17 @@ fn stop_ends_a_flop_at_once() {
 #[test]
 fn a_new_spot_ends_it_without_last_words() {
     let solver = solver_on(FLOP);
+    let copied = || lock_unpoisoned(&solver).iteration;
     let solve = Solve::start(&solver, "auto", 0.0, 1_000_000);
-    solve.wait_for(|st| st.iteration > 2);
+    // a round past a copy for Browse: the next one is about a second away
+    solve.wait_for(|_| copied() > 0);
+    let shown = copied();
+    solve.wait_for(|st| st.iteration > shown);
     solve.discard.store(true, Ordering::Relaxed);
     let (end, st) = solve.end();
     assert_eq!(end, Ok("stopped"));
-    let left = lock_unpoisoned(&solver).iteration;
-    assert!(left < st.iteration, "{left} of {}", st.iteration);
+    assert_eq!(copied(), shown);
+    assert!(shown < st.iteration, "{shown} of {}", st.iteration);
 }
 
 /// What the GPU does not cover is solved on the CPU, which says why, or not
