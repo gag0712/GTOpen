@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rayon::prelude::*;
 
 use self::size::TABLES;
-pub use self::size::{most, need_of, policy_bytes, worthwhile};
+pub use self::size::{most, need_of, policy_bytes, refused, worthwhile};
 use super::{
     app_room,
     device::{Buf, Device, Encoder, Kernel, Pending},
@@ -32,7 +32,14 @@ use crate::preflop::{
     PreflopSolver,
 };
 
-const SOURCE: &str = include_str!("kernels.metal");
+/// The kernels, with the number they share with `plan.rs`.
+fn source() -> String {
+    let most = metal_plan::MOST_CHOICES;
+    format!(
+        "#define MOST {most}\n#line 1\n{}",
+        include_str!("kernels.metal")
+    )
+}
 
 /// Threads that share the entries of a work list.
 const GROUP: usize = 256;
@@ -337,7 +344,7 @@ impl MetalPreflop {
         s: &PreflopSolver,
         room: impl FnOnce(u64) -> Option<u64>,
     ) -> Result<MetalPreflop, String> {
-        let device = Device::open(SOURCE)?;
+        let device = Device::open(&source())?;
         let plan = Plan::new(s)?;
         let bytes = bytes_of(s, &plan);
         let room = room(bytes)

@@ -19,6 +19,11 @@ pub fn worthwhile(nodes: usize, seats: usize) -> bool {
     (nodes * seats * (seats - 1)) as u64 >= WORTHWHILE
 }
 
+/// Why the GPU does not take a built game, however much memory is free.
+pub fn refused(s: &PreflopSolver) -> Option<&'static str> {
+    metal_plan::refused(s)
+}
+
 /// GPU memory macOS recommends a program to use at most, in bytes: more than
 /// `metal::budget` gives while other things are in memory. None without an
 /// Apple silicon GPU.

@@ -13,7 +13,7 @@ use solver::{
     check_plan::{CheckPlan, CopyPace},
     metal::{
         budget,
-        preflop::{most, need_of, policy_bytes, worthwhile, MetalPreflop},
+        preflop::{most, need_of, policy_bytes, refused, worthwhile, MetalPreflop},
     },
     preflop::{rnr::PfTrustReadout, PreflopConfig, PreflopSolver, TreeEstimate},
 };
@@ -36,7 +36,7 @@ impl PfSize {
             gpu_policy_mb: policy_mb(s),
             gpu_large_tree_mb: f64::INFINITY, // this engine has no such mode
             gpu_large_policy_mb: 0.0,
-            cpu_only: too_small(s.nodes.len(), s.n),
+            cpu_only: too_small(s.nodes.len(), s.n).or_else(|| refused(s)),
         }
     }
 

@@ -67,7 +67,7 @@ export function largeGame(plan) {
 /** Where the next solve will run and what it uses: a GPU solve needs the
  *  RAM as well (the game is built there and its results come back there); a
  *  CPU solve uses RAM only. The GPU's line above says why it is the CPU
- *  (which is not the slower one where the GPU is not used for the game). */
+ *  (not called the slower one where the GPU is not used for such a game). */
 export function engineText(plan) {
   if (plan.engine !== 'gpu') {
     return `Solves on: CPU${cardState(plan) === 'unused' ? '' : ', slower'} \u2014 uses the RAM only`;

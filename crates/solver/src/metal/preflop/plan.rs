@@ -32,6 +32,17 @@ pub(crate) const NONE: u32 = u32::MAX;
 /// folds, in a `Leaf` where the seat has no pot to win.
 pub(crate) const FOLDED: u32 = 1 << 31;
 
+/// Choices a decision can have at most: the kernels keep a number for each of
+/// them in arrays of this length (`MOST` there).
+pub(crate) const MOST_CHOICES: usize = 32;
+
+/// Why the kernels cannot take a game, however much memory is free.
+pub(crate) fn refused(s: &PreflopSolver) -> Option<&'static str> {
+    let long = |nd: &PNode| nd.actions.len() > MOST_CHOICES;
+    let any = s.nodes.iter().any(long);
+    any.then_some("a decision has more than 32 choices")
+}
+
 /// Entries of a work list: (first, count).
 pub(crate) type Span = (u32, u32);
 
@@ -250,6 +261,9 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub fn new(s: &PreflopSolver) -> Result<Plan, String> {
+        if let Some(why) = refused(s) {
+            return Err(why.into());
+        }
         let (n, seats) = (s.nodes.len(), s.n);
         let edges = s.children.len();
         // Everything is addressed in 32 bits, and the top bit of a value

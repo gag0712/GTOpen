@@ -200,6 +200,29 @@ async fn a_small_game_solves_on_the_cpu() {
     assert_shown_is_real(&state, &st);
 }
 
+/// More choices at a decision than the kernels have room for: the CPU's, said
+/// as soon as the game is built and again by the solve.
+#[tokio::test]
+async fn a_game_with_too_many_choices_solves_on_the_cpu() {
+    let opens: Vec<f64> = (0..40).map(|i| 2.0 + 0.25 * i as f64).collect();
+    let state = build(serde_json::json!({"open_raises": opens, "max_raises": 1,
+        "realization": "raw", "leaf_net_3p": null}));
+    let plan = status(&state).await.plan.unwrap();
+    assert_eq!((plan.engine, plan.card), ("cpu", "unused"));
+    assert_eq!(plan.reason, "a decision has more than 32 choices");
+    start(
+        &state,
+        serde_json::json!({"target_gap": 0.0, "iterations": 10}),
+    )
+    .await;
+    let st = end(&state).await;
+    assert_eq!((&*st.state, st.iteration), ("done", 10), "{}", st.error);
+    assert!(!st.gpu);
+    let said = "Solving on the CPU: a decision has more than 32 choices.";
+    assert_eq!(st.gpu_note, said);
+    assert_shown_is_real(&state, &st);
+}
+
 /// A game the GPU has no room for when the solve starts: the CPU takes it, and
 /// says why.
 #[tokio::test]

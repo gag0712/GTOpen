@@ -121,6 +121,10 @@ assert.deepEqual(view.lines.slice(2), [
 assert.ok(view.lines.every(line => line.length <= 58), 'the lines fit a narrow panel');
 assert.match(view.tip, /This game solves on the CPU: the GPU is no faster for a game this small\.$/);
 assert.equal(planChip(small).tip, 'The next solve will run on the CPU: the GPU is no faster for a game this small.');
+// a list of sizes too long for it
+const long = { ...small, reason: 'a decision has more than 32 choices' };
+assert.equal(cardText(long), 'GPU: not used — a decision has more than 32 choices');
+assert.ok(cardText(long).length <= 58);
 
 // near the RAM limit, and over it
 view = estimateView(estimate({ arena_mb: 36_000 }));

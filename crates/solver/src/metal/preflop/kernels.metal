@@ -107,6 +107,7 @@ struct Args {
     const uint e = g.first + i / NC, h = i % NC;
 
 // Actions side by side for the usual numbers of them. f<N>(.., number)
+// (mod.rs defines MOST, from MOST_CHOICES in plan.rs.)
 #define BY_ACTIONS(n, f, ...)              \
     switch (n) {                           \
     case 2: f<2>(__VA_ARGS__, 2); break;   \
@@ -115,7 +116,6 @@ struct Args {
     case 5: f<5>(__VA_ARGS__, 5); break;   \
     default: f<MOST>(__VA_ARGS__, n);      \
     }
-#define MOST 32
 
 // What a node's seat plays with class h.
 template <uint N>

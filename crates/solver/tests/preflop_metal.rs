@@ -662,6 +662,27 @@ fn a_game_that_does_not_fit_is_refused() {
     assert!(why.contains("GPU memory"), "{why}");
 }
 
+/// A list of 32 choices is the longest the kernels have room for.
+#[test]
+fn a_list_of_choices_can_be_too_long() {
+    // fold, limp and the opens
+    let choices = |n: usize| {
+        let opens: Vec<f64> = (2..n).map(|i| 2.0 + 0.25 * i as f64).collect();
+        let s = game(
+            json!({"stack": 100.0, "open_raises": opens, "max_raises": 1,
+            "add_allin": false, "realization": "balanced", "card_removal": true}),
+        );
+        assert_eq!(s.nodes.iter().map(|n| n.actions.len()).max(), Some(n));
+        s
+    };
+    same_solve(|| choices(32), 60);
+    let long = choices(33);
+    let why = "a decision has more than 32 choices";
+    assert_eq!(preflop::refused(&choices(32)), None);
+    assert_eq!(preflop::refused(&long), Some(why));
+    assert_eq!(MetalPreflop::new(&long).err().as_deref(), Some(why));
+}
+
 fn close(said: u64, taken: u64) {
     let part = said as f64 / taken as f64;
     assert!((0.98..1.05).contains(&part), "{said} said, {taken} taken");
