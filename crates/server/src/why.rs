@@ -153,7 +153,13 @@ async fn why_split(
     if lock_unpoisoned(&state.status).state == "running" {
         return Err(conflict(SOLVING));
     }
-    let me = state.why.newest.fetch_add(1, Ordering::SeqCst) + 1;
+    let me = {
+        // The one this replaces leaves without a word, so what it last said
+        // of itself goes now.
+        let mut progress = lock_unpoisoned(&state.why.progress);
+        *progress = WhyProgress::default();
+        state.why.newest.fetch_add(1, Ordering::SeqCst) + 1
+    };
     let app = state.clone();
     tokio::task::spawn_blocking(move || run(&app, me, &solver, &lock_gen, &req))
         .await
@@ -173,8 +179,9 @@ fn run(
 ) -> Result<Arc<ReasonsView>, ApiError> {
     let newest = || app.why.newest.load(Ordering::SeqCst) == me;
     let set = |p: WhyProgress| {
+        let mut progress = lock_unpoisoned(&app.why.progress);
         if newest() {
-            *lock_unpoisoned(&app.why.progress) = p;
+            *progress = p;
         }
     };
     let locks = lock_gen.load(Ordering::Relaxed);
@@ -583,6 +590,37 @@ mod tests {
             .unwrap();
         assert!(!Arc::ptr_eq(&view, &fresh));
         assert_eq!(lock_unpoisoned(&state.why.cache).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_was_replaced_is_not_left_running() {
+        let (state, solver, path) = ip_checks(0.4);
+        let first = || request(&solver, path.clone());
+        let known = why_split(State(state.clone()), Json(first()))
+            .await
+            .unwrap();
+        // the next one is under way ...
+        *lock_unpoisoned(&state.why.progress) = WhyProgress {
+            running: true,
+            done: 3,
+            total: 9,
+            ..Default::default()
+        };
+        // ... when the first is asked again, which is remembered
+        let again = why_split(State(state.clone()), Json(first()))
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&known, &again));
+        assert!(!why_progress(State(state.clone())).await.0.running);
+        // or when one is asked that cannot be answered
+        lock_unpoisoned(&state.why.progress).running = true;
+        let nobody_acts = vec![PathStep::Action { index: 0 }, PathStep::Action { index: 0 }];
+        let ask = WhyRequest {
+            path: nobody_acts,
+            ..first()
+        };
+        assert!(why_split(State(state.clone()), Json(ask)).await.is_err());
+        assert!(!why_progress(State(state)).await.0.running);
     }
 
     #[tokio::test]

@@ -26,6 +26,7 @@ import {
   walkPreflop, flopJob, handScore, sessionSummary, counted,
   gameNotes, gameFit, STREET_NAME, bbText, NOISE_BB, browseMenus, browseCell, ADDED_WEIGHT, THREE_LEVEL, isThreeJob, threeSpot, threeNote,
 } from './hand_check.js';
+import { writtenOver } from './file_name.js';
 import { preWords, timeline, num } from './hand_words.js';
 import { replayFrames, stepWords, frameOfMine, handNet, netText, uncalled } from './hand_replay.js';
 import { tableHtml, cardHtml as card, cardsHtml as cards } from './hand_table.js';
@@ -563,8 +564,8 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       const bb = usualBb(hands), label = sessionLabel(hands) || 'Hands';
       const day = daysText(hands.map(h => h.date)) || dayText(new Date().toISOString());
       let name = cleanName(`${label} ${day}`);
-      const taken = new Set(S.sessions.map(s => s.name));
-      for (let k = 2; taken.has(name); k++) name = cleanName(`${label} ${day} ${k}`);
+      const taken = S.sessions.map(s => s.name);
+      for (let k = 2; writtenOver(taken, name); k++) name = cleanName(`${label} ${day} ${k}`);
       const doc = { v: 1, name, file: list.map(f => f.name).join(', ').slice(0, 200), added: new Date().toISOString(), bb, hands };
       doc.summary = summaryOf(doc, []);
       await api.handsSave(name, doc, true);
@@ -599,10 +600,10 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       // the tag and the note are the user's own and stay with a changed hand
       if (at >= 0) { const { mark } = doc.hands[at]; doc.hands[at] = mark ? { ...hand, mark } : hand; dropChecked(doc, replaces); } else doc.hands.push(hand);
     } else {
-      const base = cleanName(title.replace(/\//g, '-')) || 'Live hands', taken = new Set(S.sessions.map(s => s.name));
+      const base = cleanName(title.replace(/\//g, '-')) || 'Live hands', taken = S.sessions.map(s => s.name);
       name = base;
       let k = 2;
-      for (; taken.has(name); k++) name = cleanName(`${base} ${k}`);
+      for (; writtenOver(taken, name); k++) name = cleanName(`${base} ${k}`);
       doc = { v: 1, name, title: k > 2 ? `${title} (${k - 1})` : title, file: '', added: new Date().toISOString(), bb: hand.bb, hands: [hand] };
     }
     doc.live = live;

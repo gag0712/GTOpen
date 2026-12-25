@@ -1471,6 +1471,28 @@ fn hero_off_restores_explicit_frozen_seats() {
     );
 }
 
+/// Freezing the hero's own seat holds it as the table was solved, whether HERO
+/// was turned off before or goes with the same change. It used to be held at
+/// its best reply, and refused as unsolved right after HERO was set.
+#[test]
+fn the_heros_seat_is_frozen_as_the_table_solved_it() {
+    for rounds in [0, 100] {
+        let mut s = legacy_solver(hu_limp_config(), table()).unwrap();
+        (0..200).for_each(|_| s.iterate());
+        let solved = s.average_strategy(0);
+        s.set_hero(Some(0)).unwrap();
+        (0..rounds).for_each(|_| s.iterate());
+        s.set_table(vec![true, false], vec![None, None]).unwrap();
+        s.set_hero(None).unwrap();
+        assert_eq!(s.seat_frozen, [true, false]);
+        let held = s.average_strategy(0);
+        assert!(
+            held.iter().zip(&solved).all(|(a, b)| (a - b).abs() < 1e-5),
+            "after {rounds} rounds of HERO"
+        );
+    }
+}
+
 /// REGRESSION: an explicitly frozen seat must be REFUSED as hero. Hero entry
 /// zeroes the hero's strategy sums ("converges fresh") and hero exit restores
 /// the pre-hero frozen flags, so pin BB -> set_hero(BB) -> hero off used to

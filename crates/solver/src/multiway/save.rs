@@ -202,20 +202,19 @@ pub fn peek(r: impl Read) -> Result<MwSaveHeader, String> {
 }
 
 /// Reads the header and sees that the locks fit the tree they are for and, in
-/// a small save, that the rest does and is whole. For the moment before the
-/// loaded spot is dropped for it.
-pub fn check(r: impl Read, max_nodes: Option<usize>) -> Result<MwSaveHeader, String> {
+/// a small save, that the rest does and is whole. Gives the spot too, for a
+/// look at the memory it needs. For the moment before the loaded spot is
+/// dropped for it.
+pub fn check(r: impl Read, max_nodes: Option<usize>) -> Result<(MwSaveHeader, MwSpot), String> {
     let mut r = BufReader::new(r);
     let (small, hdr) = read_head(&mut r)?;
-    if small || !hdr.locks.is_empty() {
-        let spot = MwSpot::new_with_limit(hdr.config.clone(), max_nodes)?;
-        validate_locks(&spot, &hdr.locks)?;
-        if small {
-            fits(&hdr, &spot)?;
-            pack::check(&mut r)?;
-        }
+    let spot = MwSpot::new_with_limit(hdr.config.clone(), max_nodes)?;
+    validate_locks(&spot, &hdr.locks)?;
+    if small {
+        fits(&hdr, &spot)?;
+        pack::check(&mut r)?;
     }
-    Ok(hdr)
+    Ok((hdr, spot))
 }
 
 /// A small save says what each hand does decision by decision, so its tree

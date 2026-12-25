@@ -321,6 +321,11 @@ pub struct ReasonsPlan {
     pub iteration: u32,
     /// The decision is on the river.
     pub river: bool,
+    /// Which hand each of the acting player's and of the opponent's hands is
+    /// on the branch the plan works on: the card that is solved, of like
+    /// ones, where the locks sit. Everything below is told of that branch,
+    /// everything handed in or out of the one asked about.
+    there: [Vec<u16>; 2],
     node_idx: u32,
     base_child: u32,
     reply_children: Vec<u32>,
@@ -402,6 +407,15 @@ impl ReasonsPlan {
     /// Pieces the opponent's range is cut into.
     pub fn pieces(&self) -> usize {
         self.orbits.len()
+    }
+
+    /// The caller's labels of the opponent's hands, in the plan's order.
+    fn labels(&self, groups: &[u16]) -> Vec<u16> {
+        let mut out = vec![0; groups.len()];
+        for (&g, &at) in groups.iter().zip(&self.there[1]) {
+            out[at as usize] = g;
+        }
+        out
     }
 
     /// A good number of hands to give `reasons_step` at a time when other
@@ -555,7 +569,8 @@ impl ReasonsView {
     /// the same decision and the same two actions).
     pub fn show_as(&mut self, shown: &ReasonsPlan) {
         let nh = self.hands.len();
-        for (i, h) in self.hands.iter_mut().enumerate() {
+        for (h, &i) in self.hands.iter_mut().zip(&shown.there[0]) {
+            let i = i as usize;
             h.reach = shown.reach_p[i];
             h.freq = shown.sigma_p[shown.target * nh + i];
             h.base_freq = shown.sigma_p[shown.base * nh + i];
@@ -766,13 +781,18 @@ impl Solver {
         target: Option<usize>,
     ) -> Result<ReasonsPlan, String> {
         let spot = &*self.spot;
-        let walk = self.walk_path(path)?;
+        // On a twin of the card that is solved there are no locks: the best
+        // reply there would play a hand past its own.
+        let (canon, suits) = self.canonical_path_with_perm(path);
+        let walk = self.walk_path(&canon)?;
         let node = &spot.tree.nodes[walk.node_idx as usize];
         if node.kind != KIND_ACTION {
             return Err("nobody acts here".to_string());
         }
         let p = node.player as usize;
         let o = 1 - p;
+        let turned = spot.suit_perms.iter().position(|pm| *pm == suits);
+        let there = [p, o].map(|q| spot.hand_perm[q][turned.unwrap_or(0)].clone());
         let na = node.num_children as usize;
         let nh = spot.hands[p].len();
         let nh_o = spot.hands[o].len();
@@ -847,6 +867,13 @@ impl Solver {
         let mut board = spot.board.clone();
         board.extend(&walk.dealt.cards[..walk.dealt.len as usize]);
         let reach_o = walk.reach[o].clone();
+        // a hand that holds a card dealt on the way is not there
+        let mut valid = self.valid_opp_sum(p, &reach_o);
+        for (v, h) in valid.iter_mut().zip(&spot.hands[p]) {
+            if walk.dealt.contains(h.c1) || walk.dealt.contains(h.c2) {
+                *v = 0.0;
+            }
+        }
 
         // The best reply after each action, where the range plays the action
         // often enough for the opponent's side of that line to be solved.
@@ -905,6 +932,7 @@ impl Solver {
             target,
             iteration: self.iteration,
             river: node.street == 2,
+            there,
             node_idx: walk.node_idx,
             base_child: child(base),
             reply_children,
@@ -915,7 +943,7 @@ impl Solver {
                 strengths(&spot.hands[o], &board),
             ],
             sigma_o,
-            valid: self.valid_opp_sum(p, &reach_o),
+            valid,
             reach_o,
             reach_p: walk.reach[p].clone(),
             sigma_p,
@@ -1001,7 +1029,8 @@ impl Solver {
     }
 
     /// Work through the acting player's hands `range` (indexes below
-    /// `plan.len()`), in parallel, and write their sums to `acc`.
+    /// `plan.len()`, in the plan's own order), in parallel, and write their
+    /// sums to `acc`.
     ///
     /// One hand at a time against every piece of the opponent's range at
     /// once (`traverse_reply_against`), not one piece at a time against
@@ -1014,6 +1043,7 @@ impl Solver {
         acc: &mut ReasonsAcc,
     ) {
         let ng = acc.ng;
+        let groups = &plan.labels(groups);
         // before the walks share it out
         self.reply_policy(plan);
         let all: Vec<u32> = range.clone().map(|i| i as u32).collect();
@@ -1108,10 +1138,20 @@ impl Solver {
         }
         let ng = acc.ng;
         let mut against = Vec::new();
+        let groups = &plan.labels(groups);
         let labels = Labels { groups, ng };
-        let rows = self.reasons_hands(plan, &[hand as u32], labels, Some(&mut against));
-        let row = &rows[0];
-        Ok((self.hand_view(plan, hand, row, ng), against))
+        let at = plan.there[0][hand] as u32;
+        // a hand that is not there meets nobody
+        let asked = (plan.valid[at as usize] > 1e-9).then_some(&mut against);
+        let rows = self.reasons_hands(plan, &[at], labels, asked);
+        let mut here = vec![0; groups.len()];
+        for (j, &at) in plan.there[1].iter().enumerate() {
+            here[at as usize] = j as u32;
+        }
+        for a in &mut against {
+            (a.hand, a.piece) = (here[a.hand as usize], here[a.piece as usize]);
+        }
+        Ok((self.hand_view(plan, hand, &rows[0], ng), against))
     }
 
     /// One hand's sums over the pieces, from what it earns against each
@@ -1328,7 +1368,8 @@ impl Solver {
         let p = plan.player;
         let nh = spot.hands[p].len();
         let h = &spot.hands[p][i];
-        let v = plan.valid[i];
+        let at = plan.there[0][i] as usize;
+        let v = plan.valid[at];
         let live = v > 1e-9;
         let mut parts = [0f32; NP];
         let mut who: Vec<Vec<(u16, f32)>> = vec![Vec::new(); NP];
@@ -1367,9 +1408,9 @@ impl Solver {
             combo: combo_to_string(h.c1, h.c2),
             c1: h.c1,
             c2: h.c2,
-            reach: plan.reach_p[i],
-            freq: plan.sigma_p[plan.target * nh + i],
-            base_freq: plan.sigma_p[plan.base * nh + i],
+            reach: plan.reach_p[at],
+            freq: plan.sigma_p[plan.target * nh + at],
+            base_freq: plan.sigma_p[plan.base * nh + at],
             gain: live.then_some(((row.target - row.base) / v) as f32),
             parts: live.then_some(parts),
             who,
@@ -1386,7 +1427,8 @@ impl Solver {
         let p = plan.player;
         let nh = spot.hands[p].len();
         let hands = (0..nh)
-            .map(|i| {
+            .map(|hand| {
+                let i = plan.there[0][hand] as usize;
                 let mut parts = [0f64; NP];
                 parts.copy_from_slice(&acc.parts[i * NP..(i + 1) * NP]);
                 let mut how = [[0f64; HOW]; NP];
@@ -1399,7 +1441,7 @@ impl Solver {
                     how,
                     kinds: acc.kinds[i * acc.ng * KINDS..(i + 1) * acc.ng * KINDS].to_vec(),
                 };
-                self.hand_view(plan, i, &row, acc.ng)
+                self.hand_view(plan, hand, &row, acc.ng)
             })
             .collect();
         ReasonsView {

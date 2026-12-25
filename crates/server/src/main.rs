@@ -4070,10 +4070,10 @@ fn report_launch(
     if state.report.lock().unwrap().running {
         return Err((StatusCode::CONFLICT, "a report is already running".into()));
     }
-    // a re-run must not inherit boards from an older run of the same name
-    let _ = std::fs::remove_dir_all(&lines_dir);
-    std::fs::create_dir_all(&lines_dir).map_err(|e| bad_request(e.to_string()))?;
+    // (first: a run that is refused leaves the old report whole)
     claim_report(&state, &req.name, flops.len())?;
+    // a re-run must not inherit boards from an older run of the same name
+    empty_dir(&state, &lines_dir)?;
     let app = state.clone();
     std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
@@ -4260,6 +4260,16 @@ fn report_boards(req: &ReportRequest) -> Result<Vec<(String, u32)>, String> {
         return Err("at most 2000 boards".into());
     }
     Ok(out)
+}
+
+/// A new folder for the boards of a report that was claimed. Where the disk
+/// refuses it the report does not start.
+fn empty_dir(state: &AppState, dir: &std::path::Path) -> Result<(), ApiError> {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| {
+        lock_unpoisoned(&state.report).running = false;
+        bad_request(e.to_string())
+    })
 }
 
 /// Mark a report as running (check-and-set in ONE lock scope: two racing
@@ -6727,6 +6737,10 @@ fn sanitize_name(name: &str) -> Result<String, ApiError> {
     Ok(clean)
 }
 
+/// The answer to a save while a solve runs, with two players and with three.
+const SAVE_WHILE_SOLVING: &str =
+    "A solve is running. Stop it or let it finish, then save: until then the save would be out of date.";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SaveRequest {
@@ -6766,10 +6780,7 @@ async fn save_solve(
     // checkpoint (they refresh every 4th check), so a save now would
     // checkpoint stale data. Stop first to force a final sync.
     if state.status.lock().unwrap().state == "running" {
-        return Err((
-            StatusCode::CONFLICT,
-            "stop the solve before saving (mid-solve saves can checkpoint stale data)".to_string(),
-        ));
+        return Err((StatusCode::CONFLICT, SAVE_WHILE_SOLVING.into()));
     }
     let name = sanitize_name(&req.name)?;
     let solver = {

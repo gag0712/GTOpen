@@ -6,6 +6,7 @@
 import { api } from './api.js';
 import { createPositionSizing, usesSituationalSizes } from './preflop_sizing.js';
 import { positionsFor, seatNameAt, straddleLabel } from './seat_names.js';
+import { writtenOver } from './file_name.js';
 import { unsupportedPreflopFeatures } from './version.js';
 import { createSeatStacks } from './preflop_stacks.js';
 import { createIcmControls } from './preflop_icm.js';
@@ -1130,8 +1131,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       // overwrite check against the on-disk list, refreshed first so a save
       // made elsewhere (other tab, earlier session) still gets a warning
       await refreshSavedGames();
-      if (savedGameNames.includes(name) &&
-          !confirm(`"${name}" already exists — overwrite it?`)) return;
+      const there = writtenOver(savedGameNames, name);
+      if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
       // tendencies edited since the last apply live only client-side; the
       // save stores the SERVER's profiles — push them first (a postflop-only
       // re-send is free: set_table strips postflop from its reset comparison)
