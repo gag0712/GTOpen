@@ -223,6 +223,12 @@ struct PreflopStatus {
     /// the status handler from the session's stop flag).
     #[serde(default)]
     stopping: bool,
+    /// About how long a running solve still takes (`CheckPlan::ends`; filled
+    /// in when the status is read). None while nobody can say.
+    #[serde(default)]
+    left_secs: Option<f64>,
+    #[serde(skip)]
+    ends: Option<std::time::Instant>,
     /// True while the preflop solve runs on the GPU.
     #[serde(default)]
     gpu: bool,
@@ -402,7 +408,24 @@ fn pf_engine_plan(
     gpu_need_mb: f64,
     gpu_large_mb: f64,
 ) -> PfEnginePlan {
-    pf_engine_plan_on(pf_card(), arena_mb, nodes, gpu_need_mb, gpu_large_mb)
+    let plan = pf_engine_plan_on(pf_card(), arena_mb, nodes, gpu_need_mb, gpu_large_mb);
+    #[cfg(feature = "gpu")]
+    if plan.card == "busy" && multiway_api::has_the_card() {
+        let reason = format!("{}: a three-player solve is running on it", plan.reason);
+        return PfEnginePlan { reason, ..plan };
+    }
+    plan
+}
+
+/// A postflop solve that is being stopped keeps its share of the card's memory
+/// until it has ended: waits for that. Whether it had to wait.
+#[cfg(feature = "gpu")]
+fn wait_for_stopped_solves(app: &AppState) -> bool {
+    let started = std::time::Instant::now();
+    // (whoever stops a solve holds its session meanwhile)
+    drop(app.session.lock());
+    multiway_api::wait_for_stop();
+    started.elapsed() > std::time::Duration::from_millis(50)
 }
 
 /// `gpu_need_mb` is what the normal GPU solve needs and `gpu_large_mb` what
@@ -542,6 +565,12 @@ struct StatusInfo {
     exploit_chips: f64,
     exploit_pct: f64,
     elapsed_secs: f64,
+    /// About how long a running solve still takes (`CheckPlan::ends`; filled
+    /// in when the status is read). None while nobody can say.
+    #[serde(default)]
+    left_secs: Option<f64>,
+    #[serde(skip)]
+    ends: Option<std::time::Instant>,
     history: Vec<HistoryPoint>,
     tree: Option<TreeInfo>,
     spot_request: Option<SpotRequest>,
@@ -1312,6 +1341,7 @@ async fn start_solve(
         status.gpu_note = String::new();
         status.error = String::new();
         status.history.clear();
+        status.ends = None;
         status.fit_note = String::new();
         if let Some(t) = first_trust {
             status.trust = Some(t);
@@ -1489,6 +1519,7 @@ fn finish_level(
     st.trust = Some(t);
     // each level converges from its own restart: a fresh chart per level
     st.history.clear();
+    st.ends = None;
     true
 }
 
@@ -1613,7 +1644,9 @@ fn cpu_solve_loop(
             base = it - 1;
             plan.restart(base);
             level_start = std::time::Instant::now();
-            app.status.lock().unwrap().history.clear();
+            let mut st = app.status.lock().unwrap();
+            st.history.clear();
+            st.ends = None;
         }
         let run_it = it.saturating_sub(base);
         if plan.due(it) || run_it >= req.max_iterations {
@@ -1626,6 +1659,7 @@ fn cpu_solve_loop(
             let pct = e / pot * 100.0;
             plan.measured(it, pct);
             let mut st = app.status.lock().unwrap();
+            st.ends = plan.ends(base.saturating_add(req.max_iterations));
             st.iteration = it;
             st.exploit_chips = e;
             st.exploit_pct = pct;
@@ -1856,7 +1890,9 @@ fn gpu_solve_inner(
                 base = gpu.iteration;
                 plan.restart(base);
                 level_start = std::time::Instant::now();
-                app.status.lock().unwrap().history.clear();
+                let mut st = app.status.lock().unwrap();
+                st.history.clear();
+                st.ends = None;
             }
         }
         gpu.iterate()?;
@@ -1873,6 +1909,8 @@ fn gpu_solve_inner(
                 let e = gpu.exploitability(&s)?;
                 let pct = e / pot * 100.0;
                 plan.measured(it, pct);
+                let ends = plan.ends(base.saturating_add(req.max_iterations));
+                app.status.lock().unwrap().ends = ends;
                 // running fits: their lines' arenas and bounties are tiny,
                 // so the readout and stopping rule stay fresh every check
                 let fits = if s.has_fits() {
@@ -2016,7 +2054,22 @@ fn stop_current(state: &Arc<AppState>, drop_session: bool) -> Option<Session> {
 }
 
 async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusInfo> {
-    Json(state.status.lock().unwrap().clone())
+    let mut st = state.status.lock().unwrap().clone();
+    // (what is known is the end of one level of a sweep)
+    let more_levels = st
+        .trust_sweep
+        .as_ref()
+        .is_some_and(|sw| sw.running && sw.current + 1 < sw.levels.len());
+    if !more_levels {
+        st.left_secs = seconds_to(st.ends, &st.state);
+    }
+    Json(st)
+}
+
+/// Seconds until a solve in this state ends, if it is known when that is.
+pub(crate) fn seconds_to(ends: Option<std::time::Instant>, state: &str) -> Option<f64> {
+    let left = ends?.saturating_duration_since(std::time::Instant::now());
+    (state == "running").then_some(left.as_secs_f64())
 }
 
 #[derive(Deserialize)]
@@ -2460,6 +2513,7 @@ async fn pf_solve(
         st.preview_note.clear();
         st.target_gap = Some(req.target_gap);
         st.error = String::new();
+        st.ends = None;
     }
     // the previous worker (if any) has finished — its last act is setting a
     // non-"running" state — so this join is instant; it reaps the thread
@@ -2467,6 +2521,8 @@ async fn pf_solve(
     if let Some(h) = session.worker.take() {
         let _ = h.join();
     }
+    #[cfg(feature = "gpu")]
+    let app = state.clone();
     let handle = std::thread::spawn(move || {
         // Unwind guard: like the postflop worker, state leaves "running"
         // only on the loop's normal exits — an uncaught panic would 409
@@ -2501,6 +2557,10 @@ async fn pf_solve(
             // no card (or no CUDA runtime) is the processor's job, not an error
             let mut gpu: Option<solver::preflop::gpu::PreflopGpu> =
                 if gpu_enabled() && solver::gpu::vram_info_mb().is_some() {
+                    if wait_for_stopped_solves(&app) {
+                        let mut st = status.lock().unwrap();
+                        st.plan = st.size.map(|size| size.plan());
+                    }
                     let budget = gpu_budget().0;
                     let s = lock_unpoisoned(&solver);
                     match solver::preflop::gpu::PreflopGpu::new_throughput(&s, budget) {
@@ -3110,6 +3170,7 @@ async fn pf_solve(
                     }
                     plan.measured(start_round + done, total);
                     let mut st = status.lock().unwrap();
+                    st.ends = plan.ends(start_round.saturating_add(max));
                     st.iteration = iteration;
                     st.phase = "iterating".into();
                     st.accuracy_iteration = Some(iteration);
@@ -3175,6 +3236,7 @@ async fn pf_status(State(state): State<Arc<AppState>>) -> Json<PreflopStatus> {
         .map(|s| {
             let mut st = s.status.lock().unwrap().clone();
             st.stopping = st.state == "running" && s.stop.load(Ordering::Relaxed);
+            st.left_secs = seconds_to(st.ends, &st.state);
             st
         })
         .unwrap_or_default();
@@ -3892,10 +3954,10 @@ fn report_launch(
     if state.report.lock().unwrap().running {
         return Err((StatusCode::CONFLICT, "a report is already running".into()));
     }
-    // a re-run must not inherit boards from an older run of the same name
-    let _ = std::fs::remove_dir_all(&lines_dir);
-    std::fs::create_dir_all(&lines_dir).map_err(|e| bad_request(e.to_string()))?;
+    // (first: a run that is refused leaves the old report whole)
     claim_report(&state, &req.name, flops.len())?;
+    // a re-run must not inherit boards from an older run of the same name
+    empty_dir(&state, &lines_dir)?;
     let app = state.clone();
     std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
@@ -4062,6 +4124,16 @@ fn report_boards(req: &ReportRequest) -> Result<Vec<(String, u32)>, String> {
         return Err("at most 2000 boards".into());
     }
     Ok(out)
+}
+
+/// A new folder for the boards of a report that was claimed. Where the disk
+/// refuses it the report does not start.
+fn empty_dir(state: &AppState, dir: &std::path::Path) -> Result<(), ApiError> {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| {
+        lock_unpoisoned(&state.report).running = false;
+        bad_request(e.to_string())
+    })
 }
 
 /// Mark a report as running (check-and-set in ONE lock scope: two racing
@@ -6402,6 +6474,10 @@ fn sanitize_name(name: &str) -> Result<String, ApiError> {
     Ok(clean)
 }
 
+/// The answer to a save while a solve runs, with two players and with three.
+const SAVE_WHILE_SOLVING: &str =
+    "A solve is running. Stop it or let it finish, then save: until then the save would be out of date.";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SaveRequest {
@@ -6441,10 +6517,7 @@ async fn save_solve(
     // checkpoint (they refresh every 4th check), so a save now would
     // checkpoint stale data. Stop first to force a final sync.
     if state.status.lock().unwrap().state == "running" {
-        return Err((
-            StatusCode::CONFLICT,
-            "stop the solve before saving (mid-solve saves can checkpoint stale data)".to_string(),
-        ));
+        return Err((StatusCode::CONFLICT, SAVE_WHILE_SOLVING.into()));
     }
     let name = sanitize_name(&req.name)?;
     let solver = {

@@ -148,6 +148,10 @@ pub struct MwTreeBuilder<'a> {
     nodes: Vec<MwNode>,
     children: Vec<u32>,
     actions: Vec<Action>,
+    /// Chips under this are none. It grows with the amounts: what rounding
+    /// leaves of a stack of millions is more than `EPS`, and a player who has
+    /// chips left would act for ever.
+    eps: f64,
     num_hands: [u64; NP],
     data_size: [u64; NP],
 }
@@ -205,6 +209,7 @@ impl<'a> MwTreeBuilder<'a> {
             nodes: Vec::new(),
             children: Vec::new(),
             actions: Vec::new(),
+            eps: EPS.max(1e-12 * (cfg.starting_pot + cfg.stacks.iter().sum::<f64>())),
             num_hands: num_hands.map(|n| n as u64),
             data_size: [0; NP],
         };
@@ -274,13 +279,13 @@ impl<'a> MwTreeBuilder<'a> {
         let max_to = own_max.min(cover.max(hi));
         let sizing = &self.cfg.sizing[me][st.street as usize];
         let mut out = Vec::new();
-        if facing > EPS {
+        if facing > self.eps {
             out.push(Action::Fold);
             out.push(Action::Call(hi.min(own_max)));
-            let can_raise = behind > facing + EPS
+            let can_raise = behind > facing + self.eps
                 && st.num_raises < self.cfg.max_raises
                 && others_can_act
-                && max_to > hi + EPS;
+                && max_to > hi + self.eps;
             if can_raise {
                 let pot_after_call: f64 = st.put.iter().sum::<f64>() + facing;
                 let mut cands = Vec::new();
@@ -294,16 +299,18 @@ impl<'a> MwTreeBuilder<'a> {
                 if self.cfg.add_allin {
                     cands.push(max_to);
                 }
-                let min_to = hi + st.last_increment.max(EPS);
+                let min_to = hi + st.last_increment.max(self.eps);
                 let mut tos = Vec::new();
                 for mut to in cands {
                     if to < min_to {
                         to = min_to;
                     }
-                    if to >= max_to - EPS || to >= self.cfg.allin_threshold * own_max - EPS {
+                    if to >= max_to - self.eps
+                        || to >= self.cfg.allin_threshold * own_max - self.eps
+                    {
                         to = max_to;
                     }
-                    if to > hi + EPS {
+                    if to > hi + self.eps {
                         tos.push(to);
                     }
                 }
@@ -312,7 +319,7 @@ impl<'a> MwTreeBuilder<'a> {
             }
         } else {
             out.push(Action::Check);
-            if behind > EPS && others_can_act && max_to > EPS {
+            if behind > self.eps && others_can_act && max_to > self.eps {
                 let pot: f64 = st.put.iter().sum();
                 let mut cands = Vec::new();
                 for s in &sizing.bet {
@@ -327,10 +334,12 @@ impl<'a> MwTreeBuilder<'a> {
                 }
                 let mut tos = Vec::new();
                 for mut to in cands {
-                    if to <= EPS {
+                    if to <= self.eps {
                         continue;
                     }
-                    if to >= max_to - EPS || to >= self.cfg.allin_threshold * own_max - EPS {
+                    if to >= max_to - self.eps
+                        || to >= self.cfg.allin_threshold * own_max - self.eps
+                    {
                         to = max_to;
                     }
                     tos.push(to);
@@ -396,7 +405,7 @@ impl<'a> MwTreeBuilder<'a> {
                 st.put[me] += to - st.street_bet[me];
                 st.street_bet[me] = to;
                 st.acted[me] = true;
-                if self.behind(&st, me) <= EPS {
+                if self.behind(&st, me) <= self.eps {
                     st.allin |= 1 << me;
                 }
             }
@@ -413,7 +422,7 @@ impl<'a> MwTreeBuilder<'a> {
                 st.street_bet[me] = to;
                 st.acted = [false; NP];
                 st.acted[me] = true;
-                if self.behind(&st, me) <= EPS {
+                if self.behind(&st, me) <= self.eps {
                     st.allin |= 1 << me;
                 }
             }

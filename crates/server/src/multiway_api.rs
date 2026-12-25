@@ -8,9 +8,9 @@
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, OnceLock,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -43,6 +43,9 @@ const SAVE_DIR: &str = "saves/3way";
 struct MwState {
     session: Mutex<Option<MwSession>>,
     status: Arc<Mutex<MwStatus>>,
+    /// `discard` of the open session, for a caller that cannot have `session`
+    /// yet: it is held until a solve that is being stopped has ended.
+    discard: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 struct MwSession {
@@ -118,6 +121,10 @@ pub struct MwStatus {
     pub gaps: [f64; NP],
     pub evs: [f64; NP],
     pub elapsed_secs: f64,
+    /// About how long a running solve still takes, as in the two-player status.
+    pub left_secs: Option<f64>,
+    #[serde(skip)]
+    ends: Option<Instant>,
     pub iters_per_sec: f64,
     /// True while the current/last solve ran on the GPU, and the memory it
     /// took there (MB).
@@ -308,21 +315,57 @@ pub(crate) fn arena_credit_mb() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Stops and joins the solve worker, if one is running. The session stays.
-fn stop_worker(discard: bool) {
-    let worker = {
-        let mut g = lock_unpoisoned(&MW.session);
-        g.as_mut().and_then(|s| {
-            if discard {
-                s.discard.store(true, Ordering::Relaxed);
-            }
-            s.stop.store(true, Ordering::Relaxed);
-            s.worker.take()
-        })
-    };
-    if let Some(w) = worker {
-        let _ = w.join();
+/// Refuse a spot this computer has no memory for, while the one that is open
+/// is still there.
+fn fits_in_memory(
+    app: &AppState,
+    info: &MwTreeInfo,
+    what: &str,
+    instead: &str,
+) -> Result<(), ApiError> {
+    let cap = ram_cap_mb() + arena_credit_mb() + crate::old_arena_credit_mb(app);
+    if info.arena_mb <= cap {
+        return Ok(());
     }
+    Err(bad_request(format!(
+        "{what} needs {:.0} MB of solver memory, over the RAM cap of {cap:.0} MB{instead}",
+        info.arena_mb
+    )))
+}
+
+/// Stops and joins the solve worker, if one is running. The session stays.
+/// It is locked meanwhile, as with two players (`stop_current`): a new spot
+/// waits for the end of a solve that is being stopped, which still writes
+/// into the status they share.
+fn stop_worker(discard: bool) {
+    if discard {
+        if let Some(d) = lock_unpoisoned(&MW.discard).as_ref() {
+            d.store(true, Ordering::Relaxed);
+        }
+    }
+    if let Some(s) = lock_unpoisoned(&MW.session).as_mut() {
+        if discard {
+            s.discard.store(true, Ordering::Relaxed);
+        }
+        s.stop.store(true, Ordering::Relaxed);
+        if let Some(w) = s.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+
+/// Returns when no solve is being stopped (any more). Until then it has its
+/// share of the card's memory.
+#[cfg(feature = "gpu")]
+pub(crate) fn wait_for_stop() {
+    drop(lock_unpoisoned(&MW.session));
+}
+
+/// Whether a three-player solve runs on the card right now.
+#[cfg(feature = "gpu")]
+pub(crate) fn has_the_card() -> bool {
+    let st = lock_unpoisoned(&MW.status);
+    st.state == "running" && st.gpu
 }
 
 /// Stops any running 3-way solve and unloads the 3-way spot. Called when a
@@ -339,10 +382,12 @@ pub(crate) fn drop_session() {
 /// none and gets one rebuilt from its config.
 fn install(solver: MwSolver, info: MwTreeInfo, state: &str, request: Option<MwSpotRequest>) {
     let spot_request = request.unwrap_or_else(|| spot_request_from_config(&solver.spot.config));
+    let discard = Arc::new(AtomicBool::new(false));
+    *lock_unpoisoned(&MW.discard) = Some(discard.clone());
     *lock_unpoisoned(&MW.session) = Some(MwSession {
         solver: Arc::new(Mutex::new(solver)),
         stop: Arc::new(AtomicBool::new(false)),
-        discard: Arc::new(AtomicBool::new(false)),
+        discard,
         worker: None,
     });
     let mut st = lock_unpoisoned(&MW.status);
@@ -381,14 +426,8 @@ async fn build(
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
     let info = tree_info(&spot, secs);
-    let cap = ram_cap_mb() + arena_credit_mb() + crate::old_arena_credit_mb(&app);
-    if info.arena_mb > cap {
-        return Err(bad_request(format!(
-            "this tree needs {:.0} MB of solver memory, over the RAM cap of {cap:.0} MB; \
-             use fewer bet sizes or a later street",
-            info.arena_mb
-        )));
-    }
+    let instead = "; use fewer bet sizes or a later street";
+    fits_in_memory(&app, &info, "this tree", instead)?;
     drop_all(&app).await?;
     let solver =
         tokio::task::spawn_blocking(move || MwSolver::new(Arc::new(spot), Storage::Compressed))
@@ -454,15 +493,15 @@ async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>,
         st.gpu = false;
         st.gpu_used_mb = 0.0;
         st.history.clear();
+        st.ends = None;
     }
     let solver = sess.solver.clone();
-    let stop = sess.stop.clone();
-    let discard = sess.discard.clone();
+    let ending = Ending::new(sess.stop.clone(), sess.discard.clone());
     let status = MW.status.clone();
     sess.worker = Some(std::thread::spawn(move || {
         let st2 = status.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(solver, stop, discard, status, req, engine)
+            run(solver, ending, status, req, engine)
         }));
         let mut st = lock_unpoisoned(&st2);
         match r {
@@ -478,6 +517,62 @@ async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>,
         }
     }));
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// How long a solve that is being stopped goes on for the sake of what it
+/// leaves: a last accuracy check, or the first round of a solve that has
+/// nothing to show before it. Either can take minutes on a big spot.
+const LAST_WORDS: Duration = Duration::from_secs(10);
+
+/// Whether a running solve has to end.
+struct Ending {
+    stop: Arc<AtomicBool>,
+    discard: Arc<AtomicBool>,
+    /// When the solve saw that it has to end.
+    since: OnceLock<Instant>,
+    /// `LAST_WORDS`; longer in a test that has to see the end.
+    patience: Duration,
+}
+
+impl Ending {
+    fn new(stop: Arc<AtomicBool>, discard: Arc<AtomicBool>) -> Ending {
+        Ending {
+            stop,
+            discard,
+            since: OnceLock::new(),
+            patience: LAST_WORDS,
+        }
+    }
+
+    /// Another spot takes this one's place: nobody reads what is left.
+    fn discarded(&self) -> bool {
+        self.discard.load(Ordering::Relaxed)
+    }
+
+    /// STOP, or `discarded`.
+    fn asked(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || self.discarded()
+    }
+
+    /// Whether there is time for something that takes `long`.
+    fn has_time_for(&self, long: Duration) -> bool {
+        if self.discarded() {
+            return false;
+        }
+        !self.asked() || self.since.get_or_init(Instant::now).elapsed() + long <= self.patience
+    }
+
+    /// Whether even `LAST_WORDS` are over.
+    fn overdue(&self) -> bool {
+        !self.has_time_for(Duration::ZERO)
+    }
+}
+
+/// A round is done. (Its accuracy is `record`ed only now and then.)
+fn count(status: &Mutex<MwStatus>, iteration: u32, elapsed: Duration) {
+    let mut st = lock_unpoisoned(status);
+    st.iteration = iteration;
+    st.elapsed_secs = elapsed.as_secs_f64();
 }
 
 fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter: u32, gpu: bool) {
@@ -515,7 +610,7 @@ fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter
 #[cfg(feature = "gpu")]
 fn first_pass(
     solver: &Mutex<MwSolver>,
-    stop: &AtomicBool,
+    ending: &Ending,
     status: &Mutex<MwStatus>,
     req: &SolveRequest,
     started: Instant,
@@ -529,16 +624,14 @@ fn first_pass(
     lock_unpoisoned(status).gpu = true;
     let mut rounds = 0;
     // STOP: go on with what it knows by now (`run` then plays one round of
-    // the real game and measures that)
-    while !stop.load(Ordering::Relaxed) {
+    // the real game, if there is time for it, and measures that)
+    while !ending.asked() {
         match pass.round() {
             Ok(true) => rounds += 1,
             Ok(false) => break,
             Err(_) => return None,
         }
-        let mut st = lock_unpoisoned(status);
-        st.iteration = plan.counts_as(rounds);
-        st.elapsed_secs = started.elapsed().as_secs_f64();
+        count(status, plan.counts_as(rounds), started.elapsed());
     }
     let (warm, ready) = pass.hand_over().ok()?;
     *lock_unpoisoned(solver) = warm;
@@ -549,8 +642,7 @@ fn first_pass(
 /// state name.
 fn run(
     solver: Arc<Mutex<MwSolver>>,
-    stop: Arc<AtomicBool>,
-    discard: Arc<AtomicBool>,
+    ending: Ending,
     status: Arc<Mutex<MwStatus>>,
     req: SolveRequest,
     engine: String,
@@ -559,10 +651,10 @@ fn run(
     if engine != "cpu" {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
         let started = Instant::now();
-        let headstart = first_pass(&solver, &stop, &status, &req, started);
+        let headstart = first_pass(&solver, &ending, &status, &req, started);
         let started = headstart.as_ref().map(|_| started);
-        if discard.load(Ordering::Relaxed) {
-            return Ok("stopped"); // another spot takes its place
+        if ending.discarded() || (ending.asked() && headstart.is_none()) {
+            return Ok("stopped");
         }
         let gpu = {
             let mut s = lock_unpoisoned(&solver);
@@ -590,23 +682,43 @@ fn run(
                 // Keeps the browsable copy fresh.
                 let mut copies = solver::check_plan::CopyPace::new();
                 let mut synced = true;
+                let mut checked = base;
                 let mut done = false;
+                // how long a check takes, as far as that is known
+                let mut check = Duration::ZERO;
                 let mut plan =
                     CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
                 while g.iteration < base + req.max_iterations {
                     // a warm start has no strategy to show before its first round
                     let bare = started.is_some() && g.iteration == base;
-                    if stop.load(Ordering::Relaxed) && !bare {
+                    if ending.asked() && !bare {
                         break;
                     }
-                    g.iterate()?;
-                    g.synchronize()?;
+                    let round = Instant::now();
+                    if !g.iterate_unless(&|| match bare {
+                        true => ending.overdue(),
+                        false => ending.asked(),
+                    })? {
+                        break;
+                    }
+                    if check.is_zero() {
+                        check = 2 * round.elapsed();
+                    }
+                    count(&status, g.iteration, start.elapsed());
                     synced = false;
                     let k = g.iteration - base;
                     if plan.due(g.iteration) || k >= req.max_iterations {
-                        let pr = g.progress(start.elapsed().as_secs_f64())?;
-                        plan.measured(g.iteration, pr.exploit_pct_pot);
+                        let began = Instant::now();
+                        let elapsed = start.elapsed().as_secs_f64();
+                        let Some(pr) = g.progress_unless(elapsed, &|| ending.overdue())? else {
+                            break;
+                        };
+                        check = began.elapsed();
+                        checked = g.iteration;
+                        plan.measured(checked, pr.exploit_pct_pot);
                         record(&status, &pr, base, true);
+                        let ends = plan.ends(base.saturating_add(req.max_iterations));
+                        lock_unpoisoned(&status).ends = ends;
                         done = pr.exploit_pct_pot <= req.target_exploit_pct;
                     }
                     if done || k >= req.max_iterations || copies.due() {
@@ -618,14 +730,29 @@ fn run(
                         break;
                     }
                 }
-                if !synced && !discard.load(Ordering::Relaxed) {
-                    let pr = g.progress(start.elapsed().as_secs_f64())?;
-                    record(&status, &pr, base, true);
-                    *lock_unpoisoned(&solver) = g.to_cpu()?;
+                if started.is_some() && g.iteration == base {
+                    // stopped before a warm start had a strategy to show:
+                    // the spot is as unsolved as it was
+                    let mut s = lock_unpoisoned(&solver);
+                    let mut blank = MwSolver::new(s.spot.clone(), s.storage);
+                    blank.algo = s.algo;
+                    *s = blank;
+                    count(&status, 0, start.elapsed());
+                } else if !ending.discarded() {
+                    // a stopped solve measures its accuracy once more (see below)
+                    if g.iteration > checked && ending.has_time_for(check) {
+                        let elapsed = start.elapsed().as_secs_f64();
+                        if let Some(pr) = g.progress_unless(elapsed, &|| ending.overdue())? {
+                            record(&status, &pr, base, true);
+                        }
+                    }
+                    if !synced {
+                        *lock_unpoisoned(&solver) = g.to_cpu()?;
+                    }
                 }
                 return Ok(if done {
                     "done"
-                } else if stop.load(Ordering::Relaxed) {
+                } else if ending.asked() {
                     "stopped"
                 } else {
                     "done"
@@ -646,9 +773,10 @@ fn run(
     let start = Instant::now();
     let mut done = false;
     let mut checked = base;
+    let mut check = Duration::ZERO;
     let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
     loop {
-        if stop.load(Ordering::Relaxed) {
+        if ending.asked() {
             break;
         }
         yield_to_waiters();
@@ -656,14 +784,28 @@ fn run(
         if s.iteration >= base + req.max_iterations {
             break;
         }
-        s.iterate();
+        let round = Instant::now();
+        if !s.iterate_unless(&|| ending.asked()) {
+            break;
+        }
+        if check.is_zero() {
+            check = 2 * round.elapsed();
+        }
+        count(&status, s.iteration, start.elapsed());
         let k = s.iteration - base;
         if plan.due(s.iteration) || k >= req.max_iterations {
-            let pr = s.progress(start.elapsed().as_secs_f64());
+            let began = Instant::now();
+            let elapsed = start.elapsed().as_secs_f64();
+            let Some(pr) = s.progress_unless(elapsed, &|| ending.overdue()) else {
+                break;
+            };
+            check = began.elapsed();
             checked = s.iteration;
             plan.measured(checked, pr.exploit_pct_pot);
             drop(s);
             record(&status, &pr, base, false);
+            let ends = plan.ends(base.saturating_add(req.max_iterations));
+            lock_unpoisoned(&status).ends = ends;
             if pr.exploit_pct_pot <= req.target_exploit_pct {
                 done = true;
                 break;
@@ -672,23 +814,27 @@ fn run(
     }
     // A stopped solve measures its accuracy once more, so the figure shown
     // belongs to the strategies it leaves (skipped when the spot is being
-    // replaced).
-    if !discard.load(Ordering::Relaxed) {
+    // replaced, or when it would take long).
+    if ending.has_time_for(check) {
         let s = lock_unpoisoned(&solver);
         if s.iteration > checked {
-            let pr = s.progress(start.elapsed().as_secs_f64());
+            let elapsed = start.elapsed().as_secs_f64();
+            let pr = s.progress_unless(elapsed, &|| ending.overdue());
             drop(s);
-            record(&status, &pr, base, false);
+            if let Some(pr) = pr {
+                record(&status, &pr, base, false);
+            }
         }
     }
-    Ok(if done || !stop.load(Ordering::Relaxed) {
+    Ok(if done || !ending.asked() {
         "done"
     } else {
         "stopped"
     })
 }
 
-/// Returns when the solve has ended (after its last accuracy check).
+/// Returns when the solve has ended (after its last accuracy check, if that
+/// is one of `LAST_WORDS`).
 async fn stop() -> Json<serde_json::Value> {
     tokio::task::spawn_blocking(|| stop_worker(false))
         .await
@@ -701,6 +847,7 @@ async fn status() -> Json<MwStatus> {
     if st.state.is_empty() {
         st.state = "idle".into();
     }
+    st.left_secs = crate::seconds_to(st.ends, &st.state);
     Json(st)
 }
 
@@ -750,23 +897,11 @@ async fn exploit(Json(req): Json<ExploitRequest>) -> Result<Json<ExploitView>, A
     Ok(Json(v))
 }
 
-fn save_path(name: &str) -> Result<std::path::PathBuf, String> {
-    let clean: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let clean = clean.trim_matches('.').trim().to_string();
-    if clean.is_empty() {
-        return Err("save name is empty".into());
-    }
-    Ok(std::path::Path::new(SAVE_DIR).join(format!("{clean}.gtomw")))
+/// The file of a save. Its name is made as with two players, which is also
+/// what the page goes by when it asks before a save is written over.
+fn save_path(name: &str) -> Result<std::path::PathBuf, ApiError> {
+    let name = crate::sanitize_name(name)?;
+    Ok(std::path::Path::new(SAVE_DIR).join(format!("{name}.gtomw")))
 }
 
 #[derive(Deserialize)]
@@ -776,21 +911,35 @@ struct NameRequest {
 }
 
 async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, ApiError> {
+    if running() {
+        return Err((StatusCode::CONFLICT, crate::SAVE_WHILE_SOLVING.into()));
+    }
     let solver = session_solver()?;
-    let path = save_path(&req.name).map_err(bad_request)?;
-    let exploit = {
-        let st = lock_unpoisoned(&MW.status);
-        (st.iteration > 0).then_some(st.exploit_pct)
-    };
+    let path = save_path(&req.name)?;
+    let measured = lock_unpoisoned(&MW.status)
+        .history
+        .last()
+        .map(|h| (h.iteration, h.exploit_pct));
     let out = path.clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(SAVE_DIR).map_err(|e| e.to_string())?;
         let mut s = handler_lock(&solver);
         s.ensure_symmetric();
+        // the accuracy only while it is true of what is saved
+        let exploit = measured.filter(|m| m.0 == s.iteration).map(|m| m.1);
         let tmp = path.with_extension("tmp");
-        let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        solver::multiway::save::save(&s, exploit, f)?;
-        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+        let write = || {
+            let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            solver::multiway::save::save(&s, exploit, &f)?;
+            // on the disk before the save it replaces goes
+            f.sync_all().map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+        };
+        let done = write();
+        if done.is_err() {
+            std::fs::remove_file(&tmp).ok();
+        }
+        done
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
@@ -804,16 +953,21 @@ async fn load(
     State(app): State<Arc<AppState>>,
     Json(req): Json<NameRequest>,
 ) -> Result<Json<MwStatus>, ApiError> {
-    let path = save_path(&req.name).map_err(bad_request)?;
-    // Vet the file before the loaded spot is dropped for it.
+    let path = save_path(&req.name)?;
+    // Vet the file, and the memory it needs, before the loaded spot is
+    // dropped for it.
     let probe = path.clone();
-    tokio::task::spawn_blocking(move || {
+    let info = tokio::task::spawn_blocking(move || {
+        let t0 = Instant::now();
         let f = std::fs::File::open(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
-        solver::multiway::save::peek(f).map(|_| ())
+        let hdr = solver::multiway::save::peek(f)?;
+        let spot = MwSpot::new_with_limit(hdr.config, Some(MAX_NODES))?;
+        Ok::<_, String>(tree_info(&spot, t0.elapsed().as_secs_f64()))
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
+    fits_in_memory(&app, &info, "this save", "")?;
     drop_all(&app).await?;
     let (s, hdr, secs) = tokio::task::spawn_blocking(move || {
         let t0 = Instant::now();
@@ -899,8 +1053,9 @@ mod first_pass_tests {
     }
 
     /// A small flop, solved until the first pass has gone a few rounds and is
-    /// then stopped (`discard`: because another spot takes its place).
-    fn stopped_early(discard: bool) -> (MwSolver, MwStatus) {
+    /// then stopped (`discard`: because another spot takes its place; `late`:
+    /// so long ago that nothing more is waited for).
+    fn stopped_early(discard: bool, late: bool) -> (MwSolver, MwStatus) {
         let _every = EveryFlop::new();
         let bets = parse_sizes("66").unwrap();
         let spot = MwSpot::new(MwSpotConfig {
@@ -923,9 +1078,14 @@ mod first_pass_tests {
             algorithm: None,
         };
         let solve = {
-            let (solver, stop) = (solver.clone(), stop.clone());
-            let (status, thrown_away) = (status.clone(), thrown_away.clone());
-            std::thread::spawn(move || run(solver, stop, thrown_away, status, req, "gpu".into()))
+            let (solver, status) = (solver.clone(), status.clone());
+            let mut ending = Ending::new(stop.clone(), thrown_away.clone());
+            if late {
+                let _ = ending.since.set(Instant::now() - LAST_WORDS);
+            } else {
+                ending.patience = Duration::from_secs(3600);
+            }
+            std::thread::spawn(move || run(solver, ending, status, req, "gpu".into()))
         };
         while lock_unpoisoned(&status).iteration == 0 && !solve.is_finished() {
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -940,7 +1100,7 @@ mod first_pass_tests {
 
     #[test]
     fn stop_in_the_first_pass_shows_the_real_accuracy() {
-        let (solver, st) = stopped_early(false);
+        let (solver, st) = stopped_early(false, false);
         assert!(st.gpu);
         assert_eq!(
             (st.iteration, solver.iteration),
@@ -953,7 +1113,58 @@ mod first_pass_tests {
 
     #[test]
     fn a_new_spot_ends_the_first_pass_at_once() {
-        let (solver, st) = stopped_early(true);
+        let (solver, st) = stopped_early(true, false);
         assert!(st.history.is_empty() && solver.iteration <= WARM_CLOCK);
+    }
+
+    /// A first round takes too long to wait for: there is no strategy to show
+    /// then, and the spot is as unsolved as it was.
+    #[test]
+    fn stop_before_the_first_round_leaves_the_spot_unsolved() {
+        let (solver, st) = stopped_early(false, true);
+        assert!(st.history.is_empty());
+        assert_eq!((st.iteration, solver.iteration), (0, 0));
+        assert!(solver
+            .regrets
+            .iter()
+            .chain(&solver.strat)
+            .all(|s| s.is_blank()));
+    }
+}
+
+#[cfg(test)]
+mod ending_tests {
+    use super::*;
+
+    fn ending() -> Ending {
+        let [stop, discard] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
+        Ending::new(stop, discard)
+    }
+
+    #[test]
+    fn a_stopped_solve_waits_for_what_is_short() {
+        let e = ending();
+        assert!(!e.asked() && !e.overdue());
+        assert!(
+            e.has_time_for(Duration::from_secs(3600)),
+            "nobody pressed STOP"
+        );
+        e.stop.store(true, Ordering::Relaxed);
+        assert!(e.asked() && !e.overdue());
+        assert!(e.has_time_for(LAST_WORDS / 2));
+        assert!(!e.has_time_for(LAST_WORDS * 2));
+        // the clock starts when the solve sees STOP
+        let e = ending();
+        e.since.set(Instant::now() - LAST_WORDS).unwrap();
+        assert!(!e.overdue());
+        e.stop.store(true, Ordering::Relaxed);
+        assert!(e.overdue());
+    }
+
+    #[test]
+    fn nothing_is_waited_for_when_another_spot_comes() {
+        let e = ending();
+        e.discard.store(true, Ordering::Relaxed);
+        assert!(e.asked() && e.overdue() && !e.has_time_for(Duration::ZERO));
     }
 }

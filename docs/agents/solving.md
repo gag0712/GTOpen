@@ -77,7 +77,8 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
 - The small game's own accuracy means little (it called itself 0.3% where the
   real game stood at 2.2 and 2.9%): never show it. So the server shows no
   accuracy before the real game is measured, and STOP during the pass still
-  plays and measures one round of the real game.
+  plays and measures one round of the real game. (With three players for ten
+  seconds at most: when that round takes longer the spot is left unsolved.)
 - `iteration` in the status runs from 0 to 20 during the pass and goes on from
   there; the time includes the pass. If anything about the pass fails, the
   solve starts from nothing.
@@ -103,6 +104,17 @@ same round on every machine; keep it that way. `check_every` in `/api/solve`,
 `/api/preflop/solve` and `/api/mw/solve` is a test switch: a number brings back
 fixed spacing. Reports, My Hands and size comparisons still check every 20
 rounds (the plan would save them 0.4%).
+
+The same plan says about how long a running solve still takes (`ends`;
+`left_secs` in all three status replies, `web/js/time_left.js` on the page):
+the check at which the gap should meet the target, or the last round if that
+comes first, times the pace since the last check. It takes it that the gap falls
+as gaps usually do (`USUAL`, the round count to the power of 1.9): the rounds
+left were right within half in four of five cases, by the slope between two
+checks only within 1.8 to 2.5 times. Rounds get quicker as a solve goes on, by
+how much depends on the spot; `QUICKER` counts in a little of it. It needs two
+checks, and between checks it only counts down. It reads the clock, so nothing
+in a solve may go by it. In a trust sweep only the last level says it.
 
 ## How often a running solve is copied off the card
 

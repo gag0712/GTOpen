@@ -26,7 +26,12 @@
 //! with `SMALL_NUMBERS`). Only the app asks for it, and it runs only when
 //! nothing above fits.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use cudarc::driver::{
     sys, CudaContext, CudaFunction, CudaGraph, CudaModule, CudaSlice, CudaStream, DevicePtr,
@@ -37,7 +42,7 @@ use rayon::prelude::*;
 
 use super::{
     game::MwSpot,
-    solver::{Dealt, MwProgress, MwSolver},
+    solver::{Dealt, MwProgress, MwSolver, Quit},
     tree::{others, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, NP},
 };
 use crate::{
@@ -49,6 +54,11 @@ use crate::{
 };
 
 const BLOCK: u32 = 128;
+/// A round that takes longer than this is run in pieces, so that it can be
+/// given up in between (`iterate_unless`), one question about every
+/// `ASK_EVERY`.
+const SLOW_ROUND: Duration = Duration::from_secs(1);
+const ASK_EVERY: Duration = Duration::from_millis(500);
 /// VRAM left free for the driver, graphs and fragmentation.
 const HEADROOM: u64 = 512 << 20;
 /// Most actions a node may have on compressed arenas (kernel register array).
@@ -59,6 +69,28 @@ const SMALL_KERNELS: &str = concat!("#define SMALL_NUMBERS 1\n", include_str!("k
 
 fn e(err: impl std::fmt::Debug) -> String {
     format!("cuda: {err:?}")
+}
+
+/// Why a sweep ended early.
+enum Halt {
+    /// Its `Quit` said so.
+    Told,
+    Failed(String),
+}
+
+impl From<String> for Halt {
+    fn from(e: String) -> Halt {
+        Halt::Failed(e)
+    }
+}
+
+impl From<Halt> for String {
+    fn from(h: Halt) -> String {
+        match h {
+            Halt::Told => "given up".into(),
+            Halt::Failed(e) => e,
+        }
+    }
 }
 
 /// Pushes every argument (bound to a local so it outlives the launch) and
@@ -1416,6 +1448,11 @@ pub struct MwGpuSolver {
     folded: Option<Folded>,
     /// Iterations run on this device solver: the first one loads the kernels.
     ran: u32,
+    /// How long the last round took (`iterate_unless`), the pauses it had and
+    /// how many of them go by without a question.
+    round_time: Option<Duration>,
+    pauses: Cell<u32>,
+    ask_every: u32,
 }
 
 impl MwGpuSolver {
@@ -1764,6 +1801,9 @@ impl MwGpuSolver {
             prof: None,
             folded: layout.folded,
             ran: 0,
+            round_time: None,
+            pauses: Cell::new(0),
+            ask_every: 1,
             spot,
             _ctx: ctx,
             stream,
@@ -1872,6 +1912,20 @@ impl MwGpuSolver {
         ptr(s, &self.stream)
     }
 
+    /// Between the launches of a slow sweep: wait for the card, then ask.
+    fn pause(&self, quit: Option<Quit>) -> Result<(), Halt> {
+        let Some(quit) = quit else { return Ok(()) };
+        self.pauses.set(self.pauses.get() + 1);
+        if !self.pauses.get().is_multiple_of(self.ask_every) {
+            return Ok(());
+        }
+        self.synchronize()?;
+        if quit() {
+            return Err(Halt::Told);
+        }
+        Ok(())
+    }
+
     fn copy_root(&self) -> Result<(), String> {
         let b = &self.bufs;
         let [nh0, nh1, nh2] = self.nh;
@@ -1932,7 +1986,7 @@ impl MwGpuSolver {
 
     /// Down sweep of one sweep. mode 0 uses current strategies, 1 average
     /// strategies. only >= 0 recomputes just that player's reach.
-    fn down(&self, s: usize, mode: i32, only: i32) -> Result<(), String> {
+    fn down(&self, s: usize, mode: i32, only: i32, quit: Option<Quit>) -> Result<(), Halt> {
         let b = &self.bufs;
         let [nh0, nh1, nh2] = self.nh;
         let reach = [
@@ -2048,13 +2102,14 @@ impl MwGpuSolver {
                 }
             }
             self.down_edges(ls.edge, only)?;
+            self.pause(quit)?;
         }
         Ok(())
     }
 
     /// Up sweep of one sweep for traverser p. mode 0: CFR update, 1: best
     /// response, 2: average strategy. The root's values end in cfv slot 0.
-    fn up(&self, s: usize, p: usize, mode: i32) -> Result<(), String> {
+    fn up(&self, s: usize, p: usize, mode: i32, quit: Option<Quit>) -> Result<(), Halt> {
         let b = &self.bufs;
         let (q, r) = others(p);
         let (pi, qi, ri) = (p as i32, q as i32, r as i32);
@@ -2214,6 +2269,7 @@ impl MwGpuSolver {
                         )
                     })?;
                 }
+                self.pause(quit)?;
             }
             let sp = ls.chance;
             if sp.count > 0 {
@@ -2361,6 +2417,7 @@ impl MwGpuSolver {
                     }
                 }
             }
+            self.pause(quit)?;
         }
         Ok(())
     }
@@ -2371,28 +2428,59 @@ impl MwGpuSolver {
     }
 
     /// Whole-tree down sweep for every player.
-    fn down_all(&self, mode: i32) -> Result<(), String> {
+    fn down_all(&self, mode: i32, quit: Option<Quit>) -> Result<(), Halt> {
         self.copy_root()?;
         for s in 0..self.sweeps.len() {
-            self.down(s, mode, -1)?;
+            self.down(s, mode, -1, quit)?;
         }
         Ok(())
     }
 
     /// Traversal p of one iteration: refresh the reach of the player updated
     /// last, then the CFR up sweep (groups first, then the root part).
-    fn traversal(&self, p: usize) -> Result<(), String> {
+    fn traversal(&self, p: usize, quit: Option<Quit>) -> Result<(), Halt> {
         let refresh = ((p + 2) % NP) as i32;
-        self.down(0, 0, refresh)?;
+        self.down(0, 0, refresh, quit)?;
         let group_only = if self.groups_resident() { refresh } else { -1 };
         for s in 1..self.sweeps.len() {
-            self.down(s, 0, group_only)?;
-            self.up(s, p, 0)?;
+            self.down(s, 0, group_only, quit)?;
+            self.up(s, p, 0, quit)?;
         }
-        self.up(0, p, 0)
+        self.up(0, p, 0, quit)
     }
 
     pub fn iterate(&mut self) -> Result<(), String> {
+        Ok(self.round(None)?)
+    }
+
+    /// `iterate`, given up as soon as `quit` says so: false when it was, and
+    /// then the round is not counted (`MwSolver::iterate_unless`). Waits for
+    /// the card.
+    pub fn iterate_unless(&mut self, quit: Quit) -> Result<bool, String> {
+        let started = Instant::now();
+        let slow = self.round_time.is_none_or(|t| t > SLOW_ROUND);
+        self.pauses.set(0);
+        match self.round(slow.then_some(quit)) {
+            Ok(()) => {}
+            Err(Halt::Told) => {
+                self.iteration -= 1;
+                self.reach_current = false;
+                return Ok(false);
+            }
+            Err(Halt::Failed(e)) => return Err(e),
+        }
+        self.synchronize()?;
+        let took = started.elapsed();
+        self.round_time = Some(took);
+        if slow {
+            let pauses = self.pauses.get() as f64;
+            let asks = took.as_secs_f64() / ASK_EVERY.as_secs_f64();
+            self.ask_every = (pauses / asks).max(1.0) as u32;
+        }
+        Ok(true)
+    }
+
+    fn round(&mut self, quit: Option<Quit>) -> Result<(), Halt> {
         self.iteration += 1;
         self.ran += 1;
         let d = Discounts::for_solve(self.algo, self.spot.board.len(), self.iteration)
@@ -2404,8 +2492,14 @@ impl MwGpuSolver {
             )
             .map_err(e)?;
         if !self.reach_current {
-            self.down_all(0)?;
+            self.down_all(0, quit)?;
             self.reach_current = true;
+        }
+        if quit.is_some() {
+            for p in 0..NP {
+                self.traversal(p, quit)?;
+            }
+            return Ok(());
         }
         if self.graphs.is_none() && self.ran > 1 && self.prof.is_none() {
             // The first iteration ran eagerly (module JIT, lazy loading);
@@ -2416,13 +2510,13 @@ impl MwGpuSolver {
                 self.stream
                     .begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)
                     .map_err(e)?;
-                let res = self.traversal(p);
+                let res = self.traversal(p, None);
                 let g = self
                     .stream
                     .end_capture(sys::CUgraphInstantiate_flags::CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH)
                     .map_err(e)?;
                 res?;
-                graphs.push(g.ok_or("graph capture failed")?);
+                graphs.push(g.ok_or_else(|| "graph capture failed".to_string())?);
             }
             self.graphs = Some(graphs);
         }
@@ -2434,7 +2528,7 @@ impl MwGpuSolver {
             }
             None => {
                 for p in 0..NP {
-                    self.traversal(p)?;
+                    self.traversal(p, None)?;
                 }
             }
         }
@@ -2457,21 +2551,25 @@ impl MwGpuSolver {
 
     /// Root values for traverser p under the average strategies (mode 1: p
     /// best responds, 2: p plays its average).
-    fn eval_values(&self, p: usize, mode: i32) -> Result<Vec<f32>, String> {
+    fn eval_values(&self, p: usize, mode: i32, quit: Option<Quit>) -> Result<Vec<f32>, Halt> {
         for s in 1..self.sweeps.len() {
             if !self.groups_resident() {
-                self.down(s, 1, -1)?;
+                self.down(s, 1, -1, quit)?;
             }
-            self.up(s, p, mode)?;
+            self.up(s, p, mode, quit)?;
         }
-        self.up(0, p, mode)?;
-        self.root_values(p)
+        self.up(0, p, mode, quit)?;
+        Ok(self.root_values(p)?)
     }
 
     /// Root EVs and best-response gaps (chips) under the average strategy,
     /// computed on the device. Matches `MwSolver::exploitability`.
     pub fn exploitability(&mut self) -> Result<([f64; NP], [f64; NP]), String> {
-        let (best, avg) = self.root_values_all()?;
+        Ok(self.evs_and_gaps(None)?)
+    }
+
+    fn evs_and_gaps(&mut self, quit: Option<Quit>) -> Result<([f64; NP], [f64; NP]), Halt> {
+        let (best, avg) = self.values_at_root(quit)?;
         let denom = self.spot.root_triple_mass();
         let mut evs = [0f64; NP];
         let mut gaps = [0f64; NP];
@@ -2497,25 +2595,52 @@ impl MwGpuSolver {
     /// its own average). The same numbers as `MwSolver::node_values(0, ..)`
     /// with the range weights as reaches, without downloading the arenas.
     pub fn root_values_all(&mut self) -> Result<([Vec<f32>; NP], [Vec<f32>; NP]), String> {
+        Ok(self.values_at_root(None)?)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn values_at_root(
+        &mut self,
+        quit: Option<Quit>,
+    ) -> Result<([Vec<f32>; NP], [Vec<f32>; NP]), Halt> {
         self.reach_current = false;
         self.copy_root()?;
-        self.down(0, 1, -1)?;
+        self.down(0, 1, -1, quit)?;
         if self.groups_resident() {
             for s in 1..self.sweeps.len() {
-                self.down(s, 1, -1)?;
+                self.down(s, 1, -1, quit)?;
             }
         }
         let mut best: [Vec<f32>; NP] = Default::default();
         let mut avg: [Vec<f32>; NP] = Default::default();
         for p in 0..NP {
-            best[p] = self.eval_values(p, 1)?;
-            avg[p] = self.eval_values(p, 2)?;
+            best[p] = self.eval_values(p, 1, quit)?;
+            avg[p] = self.eval_values(p, 2, quit)?;
         }
         Ok((best, avg))
     }
 
     pub fn progress(&mut self, elapsed: f64) -> Result<MwProgress, String> {
-        let (evs, gaps) = self.exploitability()?;
+        Ok(self.measure(elapsed, None)?)
+    }
+
+    /// `progress`, given up when `quit` says so (None then).
+    pub fn progress_unless(
+        &mut self,
+        elapsed: f64,
+        quit: Quit,
+    ) -> Result<Option<MwProgress>, String> {
+        // (it takes about as long as two rounds)
+        let slow = self.round_time.is_none_or(|t| 2 * t > SLOW_ROUND);
+        match self.measure(elapsed, slow.then_some(quit)) {
+            Ok(progress) => Ok(Some(progress)),
+            Err(Halt::Told) => Ok(None),
+            Err(Halt::Failed(e)) => Err(e),
+        }
+    }
+
+    fn measure(&mut self, elapsed: f64, quit: Option<Quit>) -> Result<MwProgress, Halt> {
+        let (evs, gaps) = self.evs_and_gaps(quit)?;
         let mean = gaps.iter().sum::<f64>() / NP as f64;
         Ok(MwProgress {
             iteration: self.iteration,
@@ -3206,6 +3331,76 @@ mod tests {
             );
             g.iterate().unwrap();
             assert_eval_matches(&mut g, &format!("{label} after eval"));
+        }
+    }
+
+    /// As on the CPU: a round that is given up leaves each decision as it was
+    /// or as the whole round leaves it.
+    #[test]
+    #[ignore = "needs a CUDA device"]
+    fn a_round_given_up_teaches_nothing_wrong() {
+        use std::sync::atomic::{AtomicIsize, Ordering};
+
+        use crate::multiway::tests::learned;
+        let mut c = spot("Ks9d4c7h", [60.0; 3], "66", "a", 0.0).config.clone();
+        c.ranges = ["AA,KQs,99,JTs", "KK,AKs,77,T9s", "QQ,99,44,AQs"].map(String::from);
+        let sp = Arc::new(MwSpot::new(c).unwrap());
+        for (storage, group) in [
+            (Storage::F32, None),
+            (Storage::F32, Some(4)),
+            (Storage::Compressed, Some(4)),
+        ] {
+            let label = format!("{storage:?} {group:?}");
+            let five = || {
+                let options = opts(storage, group);
+                let mut g =
+                    MwGpuSolver::with_options(sp.clone(), Algorithm::Dcfr, &options).unwrap();
+                (0..5).for_each(|_| g.iterate().unwrap());
+                g
+            };
+            let read = |g: &MwGpuSolver| learned(&g.to_cpu().unwrap());
+            let before = read(&five());
+            // (a solve that has not timed a round yet asks after every step)
+            let asked = AtomicIsize::new(0);
+            let count = || asked.fetch_add(1, Ordering::Relaxed) < 0;
+            let mut g = five();
+            assert!(g.iterate_unless(&count).unwrap());
+            assert_eq!(g.iteration, 6);
+            let (after, asked) = (read(&g), asked.into_inner());
+            assert!(asked > 10, "{label}: {asked}");
+            let same = |a: &[f32], b: &[f32]| {
+                let mut both = a.iter().zip(b);
+                both.all(|(a, b)| (a - b).abs() <= 1e-4 * (1.0 + a.abs()))
+            };
+            for part in [1, 40, 95] {
+                let mut g = five();
+                let left = AtomicIsize::new(asked * part / 100);
+                let quit = || left.fetch_sub(1, Ordering::Relaxed) <= 0;
+                assert!(!g.iterate_unless(&quit).unwrap(), "{label} {part}%");
+                assert_eq!(g.iteration, 5, "the round does not count");
+                let mut moved = 0;
+                for ((now, old), new) in read(&g).iter().zip(&before).zip(&after) {
+                    let is =
+                        |x: &(usize, Vec<f32>, Vec<f32>)| same(&now.1, &x.1) && same(&now.2, &x.2);
+                    assert!(is(old) || is(new), "{label} {part}%: node {}", now.0);
+                    moved += !is(old) as usize;
+                }
+                assert!(moved > 0 || part == 1, "{label} {part}%");
+                // and the solve goes on from there
+                if part == 40 {
+                    (0..80).for_each(|_| g.iterate().unwrap());
+                    assert_eval_matches(&mut g, &label);
+                    let e = g.progress(0.0).unwrap().exploit_pct_pot;
+                    assert!(e < 1.0, "{label}: {e}");
+                }
+            }
+            // a check that is given up leaves the solve as it was
+            let mut g = five();
+            assert!(g.progress_unless(0.0, &|| true).unwrap().is_none());
+            g.iterate().unwrap();
+            for (now, new) in read(&g).iter().zip(&after) {
+                assert!(same(&now.1, &new.1) && same(&now.2, &new.2), "{label}");
+            }
         }
     }
 

@@ -18,6 +18,8 @@
 //! The hand lives in the page: every request brings the steps so far. The
 //! solves are only read, never changed.
 
+use std::sync::{LazyLock, Weak};
+
 use solver::{
     cards::{cards_to_string, combo_to_string, parse_cards},
     datagen::Rng,
@@ -44,6 +46,33 @@ fn fresh_rng() -> Rng {
         .unwrap_or(1);
     let n = DEALS.fetch_add(1, Ordering::Relaxed);
     Rng::new(nanos ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
+/// Names for the solves hands are dealt from, none of them given twice. The
+/// address of a solve would not do: it is free again once the solve is gone,
+/// and the next one often gets it.
+pub(crate) struct SolveNames<T>(Mutex<(Weak<T>, u64)>);
+
+impl<T> SolveNames<T> {
+    pub(crate) const fn new() -> Self {
+        SolveNames(Mutex::new((Weak::new(), 0)))
+    }
+
+    /// The same name for as long as `solve` is the one that is open.
+    pub(crate) fn of(&self, solve: &Arc<T>) -> String {
+        // a page left open knows names from before a restart
+        static STARTED: LazyLock<u128> = LazyLock::new(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis())
+        });
+        let mut last = lock_unpoisoned(&self.0);
+        // (while the `Weak` is kept, nothing else can be at its address)
+        if last.0.as_ptr() != Arc::as_ptr(solve) {
+            *last = (Arc::downgrade(solve), last.1 + 1);
+        }
+        format!("{:x}-{}", *STARTED, last.1)
+    }
 }
 
 fn two_cards(text: &str) -> Result<Cards, String> {
@@ -75,12 +104,9 @@ async fn with_solve<T: Send + 'static>(
 ) -> Result<T, ApiError> {
     let solver = open_solve(state)?;
     tokio::task::spawn_blocking(move || {
+        static NAMES: SolveNames<Mutex<Solver>> = SolveNames::new();
+        let name = NAMES.of(&solver);
         let mut s = lock_unpoisoned(&solver);
-        let name = format!(
-            "{:x}-{}",
-            Arc::as_ptr(&solver) as usize,
-            s.spot.tree.nodes.len()
-        );
         if dealt_from.is_some_and(|d| d != name) {
             return Err("Another spot was opened since this hand was dealt.".into());
         }
@@ -456,6 +482,21 @@ mod tests {
         add_round(&mut rounds, serde_json::json!({"id": "7", "n": 2}));
         assert_eq!(rounds.len(), ROUNDS);
         assert_eq!(rounds[2]["n"], 2);
+    }
+
+    #[test]
+    fn a_new_solve_never_gets_the_name_of_one_that_is_gone() {
+        let names = SolveNames::new();
+        let mut given = std::collections::HashSet::new();
+        let mut addresses = std::collections::HashSet::new();
+        for i in 0..100 {
+            let solve = Arc::new([i; 8]);
+            addresses.insert(Arc::as_ptr(&solve));
+            let name = names.of(&solve);
+            assert_eq!(names.of(&solve), name);
+            assert!(given.insert(name), "{i}");
+        }
+        assert!(addresses.len() < 100, "the test shows nothing");
     }
 
     #[test]
