@@ -26,7 +26,10 @@ of folds goes by the endings the fold saves the hand from), then how much of it
 the other player's raises bring, how often its hands meet the hand, and how
 often the hand then gives up (`HOW` in `why.js`). `kinds` says of every kind
 on every side how much of the range it is and how much of it folds, calls and
-raises. The page picks its words by them: "raised by worse: ace high" where the ace high that brings
+raises. The split is worked out on the card that is solved, of like ones
+(`canonical_path_with_perm`): a lock sits only there, and on its twin the best
+reply would go past it. `ReasonsPlan::there` turns the hands, and everything
+handed in or out is in the suits asked for. The page picks its words by them: "raised by worse: ace high" where the ace high that brings
 the value raises rather than calls, "folds out air before they can bluff or
 catch up" where a check would mostly end in a fold, "before a free card" where
 it would end in a lost showdown, "Wins less: called by top pair, which pays
