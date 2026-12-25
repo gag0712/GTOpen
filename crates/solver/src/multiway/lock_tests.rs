@@ -489,7 +489,7 @@ fn saves_keep_locks_and_older_saves_load() {
     let mut small = Vec::new();
     save_small(&s, None, &mut small).unwrap();
     assert_eq!(header(&small).0, "GTOMW6", "older programs must refuse it");
-    assert_eq!(check(&small[..], None).unwrap().locks.len(), 2);
+    assert_eq!(check(&small[..], None).unwrap().0.locks.len(), 2);
     let (mut t, _) = load(&small[..], Storage::Compressed).unwrap();
     assert_eq!((&t.locks, &t.lock_labels), (&s.locks, &s.lock_labels));
     assert!(t.locks_moved());

@@ -69,6 +69,14 @@ fn saves_keep_their_names_and_only_what_is_finished() {
         (&st["iteration"], &st["exploit_pct"])
     );
     assert_eq!(names(&s).len(), 3);
+
+    // one that cannot be put in its place leaves nothing behind
+    let saves = s.dir.join("saves/3way");
+    std::fs::create_dir_all(saves.join("taken.gtomw/by a folder")).unwrap();
+    assert_eq!(s.refused("save", json!({"name": "taken"})).0, 400);
+    let left = std::fs::read_dir(&saves).unwrap().flatten();
+    let left = left.filter(|e| e.path().extension().is_some_and(|x| x == "tmp"));
+    assert_eq!(left.count(), 0);
 }
 
 #[test]
