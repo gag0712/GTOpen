@@ -236,6 +236,11 @@ Three players:
   turn 1 with two left, 8 facing a bet, 50 after a check; flop 20 with two
   left, 80 to 130 facing a bet, and after a check 770 to get to 0.15% (760 MB).
   That is 35 to 60 ns per hand, action and round, and 70 to 390 rounds.
+- From the click to the answer on an M1 Max, its 10 cores against its GPU (K72
+  rainbow, 169 hands each, 460 million entries a round, 60 rounds solved
+  before): facing a bet 72 and 82 s against 16 and 19 s, after a bet and a call
+  6.5 s against 1.6 s. The flop's first decision takes the GPU 79 s, and two
+  other bet sizes there 98 s.
 - So the limit for what starts by itself is a twelfth of the two-player one
   (`BY_ITSELF_THREE`), and `/loaded` stays empty where Browse leaves EVs out
   (`MwBranch::quick`): the row then has only its button.

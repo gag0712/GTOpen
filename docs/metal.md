@@ -146,7 +146,8 @@ saved games still name. So are frozen seats, player models, locks, HERO and
 The CPU solves, and the page says so before the solve:
 
 - games too small to gain (`WORTHWHILE` in `size.rs`, nodes times pairs of
-  seats);
+  seats: 1,000). At 600 to 780 the CPU is ahead by a tenth to a quarter, at
+  1,320 the GPU by half, and all of them take about 1 ms a round;
 - games that do not fit in the memory that is free. The GPU's buffers take about
   twice the game's tables, three times with payouts, beside the CPU's own copy.
   There is no large-game mode as for CUDA;
