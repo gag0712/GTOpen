@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use solver::{
     parse_sizes,
-    query::{HandEdit, LockMode},
+    query::{HandEdit, LockMode, PostflopStats},
     resize::{Branch, Resized, Worth},
     tree::{Tree, KIND_ACTION, KIND_CHANCE, SENTINEL},
     PathStep, Solver, Spot, SpotConfig, Storage, StreetSizing,
@@ -424,8 +424,41 @@ fn the_solves_own_locks_come_along() {
             assert!(was.gap < 0.001 * branch.pot, "{path:?}: {was:?}");
         }
     }
+    // how far the solve's own play is off does not depend on the twin
+    let [h, c] = ["Th", "Tc"].map(|c| as_played(&s, &s.branch_at(&river(c)).unwrap()).gap);
+    assert!((h - c).abs() < 1e-6 * pot, "{h} on Th, {c} on Tc");
     // no lock on this line
     assert_eq!(s.branch_at(&[act(1)]).unwrap().lock_bytes(), 0);
+}
+
+/// Against a player model everything the model does is locked, on the cards
+/// that are solved. On their twins the solve is as good.
+#[test]
+fn a_modelled_player_is_met_on_every_twin_card() {
+    let board = "Ks8s4s2d".into();
+    let mut s = Solver::new(Arc::new(
+        Spot::new(SpotConfig {
+            board,
+            ..config("")
+        })
+        .unwrap(),
+    ));
+    let stats: PostflopStats = serde_json::from_str(
+        r#"{"cbet":[80,60,40],"fold_to_bet":[65,60,55],"raise_bet":8,"donk":10}"#,
+    )
+    .unwrap();
+    // (the model bends what was solved)
+    (0..60).for_each(|_| s.iterate());
+    s.lock_profile(1, &stats, Some(1)).unwrap();
+    s.restart_after_locks(s.iteration);
+    (0..150).for_each(|_| s.iterate());
+    s.ensure_symmetric();
+    let gap = |c: &str| {
+        let branch = s.branch_at(&[act(1), act(1), card(c)]).unwrap();
+        as_played(&s, &branch).gap / branch.pot
+    };
+    let [h, c] = ["Th", "Tc"].map(gap);
+    assert!((h - c).abs() < 1e-6 && h < 0.005, "{h} on Th, {c} on Tc");
 }
 
 /// On a flop of one suit the other three can be swapped, so a lock two cards

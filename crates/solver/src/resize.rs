@@ -81,7 +81,8 @@ pub struct Branch {
     history: Vec<HistoryStep>,
     positions: Option<[String; 2]>,
     locks: Vec<Lock>,
-    /// The decision in the solve's own tree, and what is in the pot there.
+    /// The decision in the solve's own tree (on the card that is solved, of
+    /// like ones), and what is in the pot there.
     at: Walk,
     put: [f64; 2],
     /// Who acts there, and the pot.
@@ -141,6 +142,9 @@ impl Solver {
                 }
             }
         }
+        // What the decision is worth is asked where the locks sit: a best
+        // reply on a twin of that card would find none and beat them.
+        let at = self.walk_path(&self.canonical_path(path))?;
         let mut history = self.build_history(path)?;
         history.truncate(path.len());
         Ok(Branch {
@@ -164,7 +168,7 @@ impl Solver {
             put: node.put,
             pot: node.put[0] + node.put[1],
             street: node.street,
-            at: walk,
+            at,
             board,
         })
     }
