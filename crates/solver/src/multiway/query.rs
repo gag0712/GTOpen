@@ -135,7 +135,7 @@ fn node_type(node: &MwNode) -> String {
 }
 
 /// The node's actions, labelled like the heads-up solver's.
-fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
+pub(super) fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
     let spot = &*s.spot;
     let node = &spot.tree.nodes[node_idx as usize];
     if node.kind != KIND_ACTION {
@@ -171,7 +171,7 @@ fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
 }
 
 /// One HistoryStep per node along the path, plus the current node.
-fn build_history(s: &MwSolver, path: &[PathStep]) -> Result<Vec<HistoryStep>, String> {
+pub(super) fn build_history(s: &MwSolver, path: &[PathStep]) -> Result<Vec<HistoryStep>, String> {
     let spot = &*s.spot;
     let cfg = &spot.tree.config;
     let stack_of =
@@ -239,7 +239,7 @@ fn build_history(s: &MwSolver, path: &[PathStep]) -> Result<Vec<HistoryStep>, St
 /// Which EVs a node view may work out: (the player to act, the others).
 /// Below the root street a pass is cheap; on it, one pass per player is a
 /// third of an iteration's work each.
-fn ev_budget(s: &MwSolver, node: &MwNode) -> (bool, bool) {
+pub(super) fn ev_budget(s: &MwSolver, node: &MwNode) -> (bool, bool) {
     let tree = &s.spot.tree;
     let first_street = node.street == tree.root_street
         || (node.kind == KIND_CHANCE && node.street == tree.root_street + 1);
@@ -356,7 +356,7 @@ pub fn node_view(s: &MwSolver, path: &[PathStep]) -> Result<MwNodeView, String> 
         actions: action_views(s, idx),
         available_cards,
         players,
-        locked: s.locks.contains_key(&idx),
+        locked: s.is_locked_at(path),
         history: build_history(s, path)?,
         ev_skipped: if skipped_actor {
             Some("all")
@@ -377,7 +377,13 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
         return Err("exploiter must be 0, 1 or 2".to_string());
     }
     let spot = &*s.spot;
-    let (idx, reach, dealt) = walk(s, path)?;
+    // Worked out on the branch the solver visits, where the locks are, and
+    // read back through the suit swap: `at[i]` is hand i of the board on
+    // screen as that branch holds it.
+    let (canon, perm) = s.canonical_path_with_perm(path);
+    let (idx, reach, dealt) = walk(s, &canon)?;
+    let k = spot.suit_perms.iter().position(|pm| *pm == perm);
+    let at = &spot.hand_perm[p][k.unwrap_or(0)];
     let node = &spot.tree.nodes[idx as usize];
     let (ev_actor, ev_others) = ev_budget(s, node);
     if !(ev_actor && ev_others) {
@@ -422,6 +428,7 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
     let hands: Vec<ExploitHandView> = (0..nh)
         .map(|i| {
             let h = &spot.hands[p][i];
+            let i = at[i] as usize;
             let br_ev = ev_of(br_cfv[i], i);
             let cur_ev = ev_of(cur_cfv[i], i);
             let (br_strategy, evs) = if is_actor {

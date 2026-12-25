@@ -2,6 +2,29 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.74.0 - 2026-12-25
+
+- Practice works with three players. Open a solved three-player spot, go to PRACTICE and pick your seat, or ANY to be dealt all three. The solve plays the other two with its own cards, and after each of your decisions you see how often it makes each play with your hand and what the others give up. Hands that go to showdown with a side pot are paid out the right way.
+- ODDS is there too. With two opponents left it shows your equity against both, and how often both fold to a bet. EQR is left out while two opponents are in, and MDF for a bet made against two players, because those are sums for one against one. WHY is still for two players only.
+- On a very big three-player flop, working out what a flop play is worth takes too long to wait for. Your flop answers are then judged by how often the solve makes the play with your cards, with no price, and the page says so. The turn and river have their prices as usual.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.73.0 - 2026-12-25
+
+- Three players: each seat can have its own bet and raise sizes after the flop. On Setup/Solve Postflop with Players on 3, set SIZES FOR to EACH SEAT under Bet sizing: every player then gets a Bet row and a Raise row with their seat's name, as with two players. They start as a copy of the shared sizes, so you only change what differs. Leave a box empty and that player never bets, or never raises, on that street (unless "add all-in" is ticked).
+- One set of sizes for all three stays the default, and gives the same tree as before. Giving a player fewer sizes makes the solve smaller.
+- Max raises, the all-in threshold and "add all-in" still count for all three players.
+- Your older three-player saves open as before. An older GTOpen cannot open a save where the seats have different sizes.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.72.0 - 2026-12-25
+
+- Three players: node locking works after the flop. In Browse, open NODE LOCKING under a decision and set how that player plays there: the whole range, single hands you click in the grid, or the hands your filters show. RE-SOLVE then lets all three players adjust, and EXPLOIT shows one player's best reply right away. Undo, the list of locks and "also keep the earlier decisions" are the same as with two players.
+- A three-player spot with locks is solved on the processor, not on the graphics card, so it takes longer, most of all on a big flop. GTOpen switches by itself and says so. Remove the locks and it uses the card again.
+- Saved three-player solves keep their locks. An older GTOpen cannot open a save with locks in it. Your older saves open as before.
+- The locks cannot be changed while a three-player solve runs: stop it first. Still for two players only: the "Least exploitable" way of locking and locking a seat to a player model.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

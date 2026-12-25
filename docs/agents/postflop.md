@@ -22,12 +22,13 @@ last `history` point belong to the iteration it stopped at.
 
 Three-player postflop (`crates/server/src/multiway_api.rs`, solver in
 `crates/solver/src/multiway/`): `/api/mw/spot` takes `{board, ranges[3],
-starting_pot, stacks[3], sizes[3 streets]{bet, raise}, rake_pct, rake_cap,
-max_raises, allin_threshold (a percent), add_allin, seats[3]?, icm?}`;
+starting_pot, stacks[3], sizes[3 streets]{bet, raise} or seat_sizes[3 seats][3
+streets]{bet, raise}, rake_pct, rake_cap, max_raises, allin_threshold (a
+percent), add_allin, seats[3]?, icm?}`;
 `/api/mw/solve` (adds `engine`: `auto|gpu|cpu`, `algorithm`), `stop`, `status`
 (echoes `spot_request`), `node {path}` and `exploit {path, exploiter}` in the
 heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
-`save|load {name}`, `saves`. No locks, runouts or reports. ONE postflop spot is
+`save|load {name}`, `saves`, `practice/deal|act` ([practice.md](practice.md#three-players)) and the locks below. No runouts or reports. ONE postflop spot is
 loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot` and `/api/mw/load`
 each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot
@@ -35,6 +36,51 @@ without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 `others` = actor only, `all` = none). The page (`web/js/api.js`) routes the
 same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
 the kind to build (`node tools/test_three_players.mjs`).
+
+Bet sizes with three players: one menu for all (`sizes`), or one per seat in
+the order they act (`seat_sizes`); a request with both or neither is refused.
+- The tree always kept a menu per player (`MwTreeConfig.sizing`), so nothing
+  that reads the tree (the card's planner, the first pass, locks, warm starts)
+  knows the difference. `shared_sizing()` says whether the three are the same.
+  Max raises, the all-in threshold and "add all-in" stay one for all.
+- `status` echoes the form that was sent. A loaded save comes back as `sizes`
+  when the menus are equal, else as `seat_sizes`. The page does the same: equal
+  menus go out as `sizes`, which every server takes (`web/js/seat_sizes.js`).
+- A save with different menus starts with `GTOMW4`, whatever else it holds: an
+  older GTOpen would show and rebuild the spot with the first seat's menu for
+  all three, so it must refuse it. Equal menus are saved as they always were.
+- On Setup, SIZES FOR switches between ALL THREE (the default) and EACH SEAT.
+  The seats' rows start as a copy of the shared ones and keep what is typed.
+  Under server level 42 EACH SEAT is off, with a note to restart.
+- Tests: `cargo test --release -p solver --lib multiway::seat_size_tests`,
+  `cargo test --release -p server size_tests`,
+  `cargo test --release -p server --test three_player_sizes`,
+  `node tools/test_seat_sizes.mjs`; on a card `gpu_matches_cpu_menu_per_seat`.
+
+Locks with three players (`multiway/locks.rs`): `/api/mw/lock`, `unlock`,
+`locks` and `locks/list|clear|history|undo|redo` take the bodies and give the
+replies of the two-player calls, and mean the same: a locked decision plays its
+fixed strategy, learns nothing, and a best response may not leave it.
+- A lock sits on the branch the solver visits and covers the suit twins of its
+  turn and river cards. Hands that mirror each other must be locked alike; the
+  refusal names the missing one in the suits of the card on screen.
+- A change is refused with 409 while a solve runs (a two-player solve takes
+  it in as it goes).
+- The next solve goes on from the last answer (`restart_after_locks`, see
+  [solving.md](solving.md)), so its iteration count restarts: `solves` in the
+  status counts the solves.
+- The card does not solve locks. A locked spot runs on the CPU and
+  `gpu_note` says so; `engine: "gpu"` ends in an error. The kernels do read a
+  lock table, but no lock has been run through them: test that on a card before
+  `from_solver_ready` lets one in.
+- Not there: the least exploitable fit (`/api/fit`), player models and the
+  trust dial. "Least EV loss" (`kind: "fit"`) is refused where the EVs are too
+  much work (`ev_budget`).
+- A save with locks starts with `GTOMW3`, so that an older GTOpen refuses it
+  instead of dropping the locks. Saves without locks are what they were.
+- Tests: `cargo test --release -p solver --lib multiway::lock_tests`,
+  `cargo test --release -p server --test three_player_locks` (a real server on
+  a free port, in a folder of its own).
 
 ## Player models after the flop
 

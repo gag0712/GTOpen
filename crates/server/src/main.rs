@@ -34,6 +34,7 @@ mod hands;
 mod multiway_api;
 mod pipeline;
 mod practice;
+mod practice_three;
 mod rangelab;
 mod report_queue;
 mod share;
