@@ -54,6 +54,17 @@ export function shortAction(label) {
   return String(label || '').replace(/\s*\(\d+(\.\d+)?%\)\s*$/, '');
 }
 
+/** After a whole-range lock by least EV loss: the actions asked for that the
+ *  range hardly ever took (under 0.1%), as the rest of a sentence. Which hands
+ *  take one is a guess, as what it is worth rests on answers nobody learned. */
+export function guessNote(labels, now, asked) {
+  const total = asked.reduce((a, b) => a + b, 0) || 1;
+  const rare = labels.filter((_, k) => asked[k] / total >= 0.005 && now[k] < 0.001).map(shortAction);
+  return rare.length
+    ? `. The solve hardly ever takes ${rare.join(' or ')} here, so which hands do it now is a guess: look at the grid, and pick hands to set them yourself`
+    : '';
+}
+
 /** Solves of the spot that have ended, from the server's status. The one that
  *  runs is left out: it takes in a lock set now. (A server from before
  *  `solves` never restarts its iteration count, so that count tells too.) */
@@ -1761,7 +1772,8 @@ export class Browser {
             document.getElementById('btn-solve-top')?.click();
           } else {
             const out = await this.lockHere({ kind: this.fitMethod === 'quick' ? 'fit' : 'range', freqs }, label);
-            toast(`whole range locked${frozenNote(out)}`);
+            const rare = this.fitMethod === 'quick' ? guessNote(acts.map(a => a.label), whole.mix, freqs) : '';
+            toast(`whole range locked${frozenNote(out)}${rare}`);
           }
           done();
         } catch (e) { this.fail(e); }
