@@ -63,6 +63,8 @@ struct Sized {
     /// Memory on the card when the whole of it fits there, else of the
     /// solver's data, MB: what the quickest-first order goes by.
     need_mb: f64,
+    /// The least it can do with on the card, MB (0: picked for the processor).
+    least_mb: f64,
 }
 
 fn cpu_limit() -> f64 {
@@ -89,6 +91,18 @@ fn card_needs(spot: &MwSpot) -> (f64, f64) {
         let _ = spot;
         (0.0, 0.0)
     }
+}
+
+/// The card's budget (MB) for a three-player flop: its engine takes a smaller
+/// share of the card than the one for two players on Windows, and a menu it
+/// then refuses would be tried in place of a leaner one that fits.
+fn card_room(card_mb: Option<f64>) -> Option<f64> {
+    #[cfg(feature = "gpu")]
+    if let Some((_, total)) = solver::gpu::vram_info_mb() {
+        let most = solver::multiway::gpu::card_share(total * 1_000_000) as f64 / 1e6;
+        return card_mb.map(|mb| mb.min(most));
+    }
+    card_mb
 }
 
 /// The solver's memory (MB) beside its tree.
@@ -126,6 +140,7 @@ fn choose(
                         menu,
                         card: true,
                         need_mb: whole,
+                        least_mb: least,
                     });
                 }
                 let quick = spot.walked_entries() <= cpu_entries * RICHER_SHARE;
@@ -136,6 +151,7 @@ fn choose(
                         menu,
                         card: false,
                         need_mb,
+                        least_mb: 0.0,
                     });
                 }
                 built = vec![(spot.walked_entries(), fits, least, menu, spot)];
@@ -158,6 +174,7 @@ fn choose(
             menu,
             card: false,
             need_mb,
+            least_mb: 0.0,
         });
     }
     let gb = |mb: f64| format!("{:.1} GB", mb / 1000.0);
@@ -189,6 +206,7 @@ pub(super) fn size_of(
     card_mb: Option<f64>,
     gpu_only: bool,
 ) -> f64 {
+    let card_mb = card_room(card_mb);
     choose(spot, &job.leaner, cap_mb, card_mb, gpu_only, cpu_limit()).map_or(0.0, |s| s.need_mb)
 }
 
@@ -198,7 +216,7 @@ pub(super) struct Flop3<'a> {
     solver: MwSolver,
     menu: usize,
     card: bool,
-    need_mb: f64,
+    least_mb: f64,
     seconds: f64,
     solved: Option<(u32, f64, &'static str)>,
     _room: Option<pipeline::Claim<'a>>,
@@ -212,6 +230,7 @@ pub(super) fn set_up<'a>(
     let card_mb = check
         .batch
         .map_or_else(batch_card_mb, |(_, card)| card.budget_mb());
+    let card_mb = card_room(card_mb);
     let cap = check.cap_mb;
     let sized = choose(spot, &job.leaner, cap, card_mb, check.gpu_only, cpu_limit())?;
     let held = arena_mb(&sized.spot) + 2.0 * sized.spot.tree.bytes() as f64 / 1e6;
@@ -220,7 +239,7 @@ pub(super) fn set_up<'a>(
         solver: MwSolver::new(Arc::new(sized.spot), Storage::Compressed),
         menu: sized.menu,
         card: sized.card,
-        need_mb: sized.need_mb,
+        least_mb: sized.least_mb,
         seconds: 0.0,
         solved: None,
         _room: room,
@@ -314,7 +333,7 @@ pub(super) fn solve<'a>(check: &Check<'a>, mut flop: Flop3<'a>) -> Result<Flop3<
     let (ran, engine) = match on_card {
         Some(Ok(ran)) => (ran, "gpu"),
         Some(Err(why)) if check.gpu_only => {
-            return Err(card_verdict(flop.need_mb, card_mb(), &why));
+            return Err(card_verdict(flop.least_mb, card_mb(), &why));
         }
         Some(Err(why)) if flop.solver.spot.walked_entries() > cpu_limit() => {
             return Err(JobErr::Left(format!(
