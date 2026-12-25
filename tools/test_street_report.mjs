@@ -195,6 +195,25 @@ const spot = SR.streetSpot({ board: 'As7h2d', range_oop: 'x', range_ip: 'y', sta
   players: [{ hands: [{ c1: cs('9c'), c2: cs('8c'), reach: 0.3 }, { c1: cs('9d'), c2: cs('8d'), reach: 0.6 }] }, { hands: [{ c1: cs('Jh'), c2: cs('Th'), reach: 1 }] }] });
 assert.equal(spot.board, 'As7h2dKc'); assert.equal(spot.starting_pot, 10.79); assert.equal(spot.effective_stack, 94.855);
 assert.equal(spot.range_oop, '9c8c:0.5,9d8d'); assert.equal(spot.range_ip, 'JhTh'); assert.equal(spot.rake_pct, 5); assert.deepEqual(spot.ip, [2]);
+// in a tournament the payouts count what the two have left on that street
+{
+  const icm = { payouts: [50, 30, 20], behind: [8, 21], others: [15, 12] };
+  const turn = SR.streetSpot({ board: 'As7h2d', range_oop: 'x', range_ip: 'y', starting_pot: 5, effective_stack: 8, icm }, {
+    board: ['As', '7h', '2d', 'Kc'], pot: 11, put: [5.5, 5.5], history: [{ kind: 'action', stack: 5 }], players: [{ hands: [] }, { hands: [] }] });
+  assert.deepEqual(turn.icm, { ...icm, behind: [5, 18] });
+  assert.deepEqual(icm.behind, [8, 21], 'the solve\'s own spot is left as it is');
+}
+// the name a street's spot is kept under: its own again, or the next free one
+{
+  const kept = { 'Best size X': { spot: { ...spot, positions: ['BB', 'BTN'] } }, 'Best size X (2)': { spot: { ...spot, range_ip: 'QQ' } }, 'Best size old': {} };
+  const read = async name => kept[name] || Promise.reject(new Error('none'));
+  assert.equal(await SR.freeName('Best size X', spot, read), 'Best size X', 'the same spot; the players\' names are labels');
+  assert.equal(await SR.freeName('Best size X', { ...spot, range_ip: 'QQ' }, read), 'Best size X (2)');
+  for (const other of [{ starting_pot: 20 }, { effective_stack: 40 }, { ip: [{ bet: '50' }] }, { icm: { payouts: [60, 40], others: [10] } }, { add_allin: true }, { allin_threshold: 30 }])
+    assert.equal(await SR.freeName('Best size X', { ...spot, ...other }, read), 'Best size X (3)', JSON.stringify(other));
+  assert.equal(await SR.freeName('Best size Y', spot, read), 'Best size Y');
+  assert.equal(await SR.freeName('Best size old', spot, read), 'Best size old (2)', 'a report that does not say which spot it is of is kept');
+}
 
 // ---- names ----
 const path = [{ type: 'action', index: 0 }, { type: 'action', index: 1 }, { type: 'action', index: 1 }];

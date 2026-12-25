@@ -177,17 +177,23 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     begin({ kind: leak ? 'leak' : 'mix', title: leak ? leak.where : 'All your leaks', sub: leak ? 'One of your leaks' : 'Hands you played', items, again: () => startLeak(leak), more: 'MORE HANDS' });
   }
 
-  async function dealSolve(form, names) {
-    const deal = await api.practiceDeal({ seat: form.seat, street: Math.max(form.street, S.solve.board.length - 3), close: form.close });
+  async function dealSolve(form, names, board) {
+    const deal = await api.practiceDeal({ seat: form.seat, street: Math.max(form.street, board.length - 3), close: form.close });
     deal.positions = names;
     return { src: 'solve', deal, was: null, turns: [{ lead: solveHand(deal, deal.history, deal.decision.board), d: deal.decision }], grade: '' };
   }
-  function startSolve() {
+  function startSolve(solve = null) {   // `solve`: the one the seats and the board of the round are of
     const form = { ...S.form }, { names, board } = S.solve;
+    const deal = async () => {
+      const item = await dealSolve(form, names, board);
+      if (solve && item.deal.solve !== solve) throw new Error('Another spot was opened since this round began. End it and start a new one.');
+      solve = item.deal.solve;
+      return item;
+    };
     const seat = form.seat == null ? null : names[form.seat];
     begin({
       kind: 'solve', title: `${names[1]} vs ${names[0]}`, board, who: seat || '', sub: seat ? `You play ${seat}` : 'Either seat',
-      deal: () => dealSolve(form, names), again: startSolve, more: 'DEAL MORE',
+      deal, again: () => startSolve(solve), more: 'DEAL MORE',
     });
     dealMore();
   }
@@ -558,7 +564,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     leak: (_, v) => startLeak(S.leaks[+v]),
     mix: () => startLeak(null),
     all: () => { S.allLeaks = !S.allLeaks; draw(); },
-    deal: startSolve, predeal: startGame,
+    deal: () => startSolve(), predeal: startGame,
     act: (_, v) => answer(+v),
     odds: () => { S.odds = !S.odds; draw(); },
     skip: next, go: goOn, again: tryAgain, end: finish,

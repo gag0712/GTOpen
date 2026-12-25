@@ -189,8 +189,12 @@ other's: 77 of 100 tries in a test with two real programs). What does is
 and the worker gives it back when it ends. A program that crashes or is
 killed loses the lock with its process, so there is never a stale lock to
 clear; the file itself stays and holds nothing. The page needs nothing for this: it
-follows that check like any it did not start, and reads the session again
-when it ends (`finish(name, own)`) instead of writing back its own copy.
+follows that check like any it did not start. Whoever started it, the page
+reads the session again when it ends (`finish(name)`) and before the walk's
+save, instead of writing back its own copy: the user may have been to another
+session and back meanwhile (`S.doc` and `S.results` are of the session SHOWN,
+not of the one checked), or have added hands on another page
+(`node tools/test_hand_run.mjs`, the real page code on `tools/mini_dom.mjs`).
 Reports and solves are NOT told of each other across programs. The server's
 `seconds` only moves when a flop ends, so until the first one has the page
 counts the time itself.

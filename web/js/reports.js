@@ -26,6 +26,8 @@ import { poolWhy } from './report_why.js';
 import { GAINS, WHY_COLORS, gainsKey, partLabel, betType, typeLabel } from './why.js';
 import { initBestSizeView } from './best_size.js';
 import { cardHtml, cardsHtml } from './cards.js';
+import { icmFingerprint } from './postflop_icm.js';
+import { allinThresholdPercent } from './threshold.js';
 import { initStreetReports } from './street_report_view.js';
 
 const EQA_ORDER = Object.keys(EQA_LABELS);
@@ -1577,6 +1579,11 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       }
       if (streets.length) out.push(`${side === 'ip' ? `${posName(1)} ` : ''}sizes ${streets.join(', ')}`);
     }
+    if (!!sa.add_allin !== !!sb.add_allin) out.push(`all-in added ${sa.add_allin ? 'yes' : 'no'} vs ${sb.add_allin ? 'yes' : 'no'}`);
+    const jamA = allinThresholdPercent(sa.allin_threshold), jamB = allinThresholdPercent(sb.allin_threshold);
+    if (jamA !== jamB) out.push(`all-in threshold ${valueText(jamA, '%')} vs ${valueText(jamB, '%')}`);
+    if (icmFingerprint(sa.icm) !== icmFingerprint(sb.icm))
+      out.push(sa.icm && sb.icm ? 'tournament payouts' : `${sa.icm ? 'tournament payouts' : 'cash'} vs ${sb.icm ? 'tournament payouts' : 'cash'}`);
     if ((sa.range_oop ?? '') !== (sb.range_oop ?? '')) out.push(`${posName(0)} range`);
     if ((sa.range_ip ?? '') !== (sb.range_ip ?? '')) out.push(`${posName(1)} range`);
     if ((a.target_pct ?? null) !== (b.target_pct ?? null))

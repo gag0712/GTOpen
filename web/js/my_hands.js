@@ -679,10 +679,11 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
   async function check(mode) {
     if (S.run || !S.doc) return;
     const name = S.name, doc = S.doc;
+    let results = S.results;   // of this session: the user may open another one meanwhile
     stopAsked = false;
     S.note = '';
     const fresh = doc.hands.filter(h => !doc.pre?.[h.id]);
-    S.run = { name, phase: 'pre', done: 0, total: (mode === 'new' ? fresh : doc.hands).length, own: true };
+    S.run = { name, phase: 'pre', done: 0, total: (mode === 'new' ? fresh : doc.hands).length };
     render();
     // with hands added to a checked session, the flops of those hands alone
     let only = null;
@@ -735,14 +736,16 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
           S.run.done = i + 1;
           if (i % 5 === 4) renderRun();
         }
+        // hands that came in meanwhile, on another page, are kept
+        doc.hands = (await api.handsGet(name)).doc.hands;
         Object.assign(doc, { game: info, pre, skips, jobs, ranges, noEvs });
-        if (!adds) S.results = {};
-        rebuild();
-        doc.summary = summaryOf(doc, S.rows);
+        if (!adds) results = {};
+        if (S.name === name) { S.doc = doc; S.results = results; rebuild(); }
+        doc.summary = summaryOf(doc, rowsOf(doc, results, true));
         await api.handsSave(name, doc, !adds);
       }
       // not solved yet, or left out as too big for the card the last time
-      const todo = Object.values(doc.jobs || {}).filter(j => (!S.results[j.id] || S.results[j.id].left) && (!only || only.has(j.id)));
+      const todo = Object.values(doc.jobs || {}).filter(j => (!results[j.id] || results[j.id].left) && (!only || only.has(j.id)));
       if (!todo.length) { S.run = null; await finish(name); return; }
       // the server takes 5,000 flops a run; CHECK THE REST goes on with the others
       const now = todo.slice(0, 5000);
@@ -754,7 +757,7 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
       }
       await api.handsRun(name, now.map(j => unpackJob(j, doc.ranges || [], namesLab())),
         canChoose() ? { order: S.opts.order, gpu_only: S.opts.gpuOnly } : {});
-      S.run = { name, phase: 'flop', done: 0, total: now.length, seconds: 0, seen: 0, since: Date.now(), own: true };
+      S.run = { name, phase: 'flop', done: 0, total: now.length, seconds: 0, seen: 0, since: Date.now() };
       rebuild(); render(); renderSide();
       poll();
     } catch (e) {
@@ -776,7 +779,7 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
     S.note = '';
     try {
       await api.handsRun(name, [unpackJob(job, S.doc.ranges || [], false)], canChoose() ? { order: 'file', gpu_only: S.opts.gpuOnly } : {});
-      S.run = { name, phase: 'flop', done: 0, total: 1, seconds: 0, seen: 0, since: Date.now(), own: true, one: id };
+      S.run = { name, phase: 'flop', done: 0, total: 1, seconds: 0, seen: 0, since: Date.now(), one: id };
       rebuild(); render(); renderSide();
       poll();
     } catch (e) {
@@ -808,7 +811,7 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
       }
       S.run = null;
       if (st.error && st.name === run.name) S.note = st.error;
-      await finish(run.name, run.own);
+      await finish(run.name);
     }, 1500);
   }
 
@@ -840,13 +843,12 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
   }
 
   // A check ended (or was stopped): read what it left and keep the summary.
-  // A check this page only followed may have been started from a newer copy
-  // of the session (CHECK AGAIN in another window), so the session is read
-  // again before anything is written back.
-  async function finish(name, own = true) {
+  // The session is read again before anything is written back, whoever started
+  // the check. The page's own copy can be older: the user went to another
+  // session and back meanwhile, or changed something on another page.
+  async function finish(name) {
     try {
-      const here = S.name === name && own;
-      const got = here ? { doc: S.doc, results: (await api.handsGet(name, true)).results || {} } : await api.handsGet(name);
+      const got = await api.handsGet(name);
       got.results = got.results || {};
       const rows = rowsOf(got.doc, got.results, false);
       got.doc.summary = summaryOf(got.doc, rows);
