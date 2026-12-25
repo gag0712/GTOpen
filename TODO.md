@@ -511,19 +511,11 @@ same exploitability, before keeping any of them.
 - **Practice from a Browse node.** The drill itself shipped in 1.60.0 as the
   PRACTICE tab (your leaks, the open solve, preflop). Still open: a "Drill
   here" button that starts it at the node Browse shows.
-<<<<<<< HEAD
 - **Solving on from a node: three players, locks and the card.** "Closer
   from here" and "Other bet sizes" shipped for two players
   (`docs/agents/browse-and-page.md`). Other sizes are refused with a lock at
   or below the decision, and both solve on the processor, where a closer
   solve of a flop decision takes minutes.
-=======
-- **Other bet sizes at a node: three players, locks and the card.** The
-  two-player box shipped (`docs/agents/browse-and-page.md`). It refuses a
-  decision with a lock at or below it, and it solves on the processor.
-- **Solve further from a node.** Carry on solving only below the node on
-  screen, to a tighter target, without touching the play above it.
->>>>>>> resize-in-place
 - **One hand on every runout.** For a hand picked in the grid, a map of
   turn card by river card that shows its most common line on each
   runout, and a second view of how much it puts in.
