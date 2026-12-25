@@ -5,6 +5,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 ## 1.74.1 - 2026-12-28
 
 - My Hands: when you look at another session while a check runs and come back, the page shows what the check has found so far. It listed the hands without any result until the check had ended.
+- My Hands: when a check ended while GTOpen was not open in any window, the list on the left kept saying how many flops were left. It takes over the numbers when you open the session.
 - Turn and river reports: when you go on to another decision while READ THE RIVERS or the reasons for a bet are still being worked out, the numbers of the two decisions no longer mix. Going back reads on where it stopped.
 - Turn and river reports: a click on a card opens it in Browse only while the report's own solve is open, and the page says so otherwise. It used to open the same line in whatever solve was there.
 - FIND BEST SIZE in a turn or river report: the saved report has the pot in its name and no longer replaces the one for the same card after another line or in another spot.
