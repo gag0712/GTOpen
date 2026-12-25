@@ -17,7 +17,7 @@ An open-source GTO solver for no-limit hold'em that runs on your own machine. It
 - **ICM.** Malmuth-Harville prize equity preflop and postflop, from a final table to a 1,000-player bubble.
 - **3-way postflop (beta).** Three-player flop, turn and river spots with per-seat stacks, side pots and ICM, set up, solved and browsed on the same pages as heads-up spots.
 
-It runs in your browser from a local server, on an NVIDIA GPU (CUDA) or on the CPU. On an RTX 3090 a 1.35M-node flop tree reaches 0.3% of pot in about 7 to 11 seconds ([benchmarks](docs/technical_reference.md#performance)).
+It runs in your browser from a local server, on an NVIDIA GPU (CUDA), on the GPU of an Apple silicon Mac (flops and turns with two players) or on the CPU. On an RTX 3090 a 1.35M-node flop tree reaches 0.3% of pot in about 7 to 11 seconds ([benchmarks](docs/technical_reference.md#performance)).
 
 ## Get started
 
@@ -64,9 +64,7 @@ For a manual CPU build, run `cargo build --release -p server`, then `./target/re
 
 ### macOS (Apple silicon)
 
-GTOpen is reported to work on Apple silicon Macs, but it has not been thoroughly tested there. Follow the Linux steps: `./start.sh` builds for the CPU.
-
-Solving two-player flops and turns on the Mac's own GPU is experimental and not part of that build. To try it, run `cargo build --release -p server --features metal`, then `./target/release/gto-server` (`./start.sh` would build for the CPU again). [What it covers](docs/metal.md).
+Follow the Linux steps: `./start.sh` builds for the Mac's own GPU. Two-player flops and turns solve there, on an M1 Max about three to five times as fast as on its processor. Rivers, three players and the Preflop Lab solve on the processor. The GPU needs an M1 or newer and macOS 13; without them everything solves on the processor. Only an M1 Max has been tested. [What the GPU covers](docs/metal.md).
 
 ### Memory
 
