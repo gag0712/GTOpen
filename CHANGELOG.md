@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.71.3 - 2026-12-25
+
+- Three players: STOP ends a solve at once, even on a big flop where one round takes a minute. It used to wait for the round to end and then for a last accuracy check, which could take minutes together. Until then the solve kept the graphics card's memory, and a game you solved in the Preflop Lab meanwhile ran on the processor.
+- The last accuracy check is left out when it would take more than about ten seconds. The accuracy you see then is the one measured before, with its round: "stopped · iter 47 · 0.82% at iter 40".
+- Three players: the round counter goes up with every round. It used to move only when the accuracy was measured, so on a big flop it stood at 0 for minutes.
+- The Preflop Lab waits for a postflop solve that is being stopped, and then takes the graphics card. When a three-player solve is still running there and leaves too little memory, the Lab says so.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.71.2 - 2026-12-25
 
 - Three players: a save keeps its name in any alphabet. Letters outside a to z used to become dashes, so two Korean or Greek names of the same length were one save, and the second replaced the first.

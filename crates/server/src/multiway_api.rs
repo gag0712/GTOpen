@@ -8,9 +8,9 @@
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, OnceLock,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -43,6 +43,9 @@ const SAVE_DIR: &str = "saves/3way";
 struct MwState {
     session: Mutex<Option<MwSession>>,
     status: Arc<Mutex<MwStatus>>,
+    /// `discard` of the open session, for a caller that cannot have `session`
+    /// yet: it is held until a solve that is being stopped has ended.
+    discard: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 struct MwSession {
@@ -331,6 +334,11 @@ fn fits_in_memory(
 /// waits for the end of a solve that is being stopped, which still writes
 /// into the status they share.
 fn stop_worker(discard: bool) {
+    if discard {
+        if let Some(d) = lock_unpoisoned(&MW.discard).as_ref() {
+            d.store(true, Ordering::Relaxed);
+        }
+    }
     if let Some(s) = lock_unpoisoned(&MW.session).as_mut() {
         if discard {
             s.discard.store(true, Ordering::Relaxed);
@@ -340,6 +348,20 @@ fn stop_worker(discard: bool) {
             let _ = w.join();
         }
     }
+}
+
+/// Returns when no solve is being stopped (any more). Until then it has its
+/// share of the card's memory.
+#[cfg(feature = "gpu")]
+pub(crate) fn wait_for_stop() {
+    drop(lock_unpoisoned(&MW.session));
+}
+
+/// Whether a three-player solve runs on the card right now.
+#[cfg(feature = "gpu")]
+pub(crate) fn has_the_card() -> bool {
+    let st = lock_unpoisoned(&MW.status);
+    st.state == "running" && st.gpu
 }
 
 /// Stops any running 3-way solve and unloads the 3-way spot. Called when a
@@ -356,10 +378,12 @@ pub(crate) fn drop_session() {
 /// none and gets one rebuilt from its config.
 fn install(solver: MwSolver, info: MwTreeInfo, state: &str, request: Option<MwSpotRequest>) {
     let spot_request = request.unwrap_or_else(|| spot_request_from_config(&solver.spot.config));
+    let discard = Arc::new(AtomicBool::new(false));
+    *lock_unpoisoned(&MW.discard) = Some(discard.clone());
     *lock_unpoisoned(&MW.session) = Some(MwSession {
         solver: Arc::new(Mutex::new(solver)),
         stop: Arc::new(AtomicBool::new(false)),
-        discard: Arc::new(AtomicBool::new(false)),
+        discard,
         worker: None,
     });
     let mut st = lock_unpoisoned(&MW.status);
@@ -467,13 +491,12 @@ async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>,
         st.history.clear();
     }
     let solver = sess.solver.clone();
-    let stop = sess.stop.clone();
-    let discard = sess.discard.clone();
+    let ending = Ending::new(sess.stop.clone(), sess.discard.clone());
     let status = MW.status.clone();
     sess.worker = Some(std::thread::spawn(move || {
         let st2 = status.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(solver, stop, discard, status, req, engine)
+            run(solver, ending, status, req, engine)
         }));
         let mut st = lock_unpoisoned(&st2);
         match r {
@@ -489,6 +512,59 @@ async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>,
         }
     }));
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// How long a solve that is being stopped goes on for the sake of what it
+/// leaves: a last accuracy check, or the first round of a solve that has
+/// nothing to show before it. Either can take minutes on a big spot.
+const LAST_WORDS: Duration = Duration::from_secs(10);
+
+/// Whether a running solve has to end.
+struct Ending {
+    stop: Arc<AtomicBool>,
+    discard: Arc<AtomicBool>,
+    /// When the solve saw that it has to end.
+    since: OnceLock<Instant>,
+}
+
+impl Ending {
+    fn new(stop: Arc<AtomicBool>, discard: Arc<AtomicBool>) -> Ending {
+        Ending {
+            stop,
+            discard,
+            since: OnceLock::new(),
+        }
+    }
+
+    /// Another spot takes this one's place: nobody reads what is left.
+    fn discarded(&self) -> bool {
+        self.discard.load(Ordering::Relaxed)
+    }
+
+    /// STOP, or `discarded`.
+    fn asked(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || self.discarded()
+    }
+
+    /// Whether there is time for something that takes `long`.
+    fn has_time_for(&self, long: Duration) -> bool {
+        if self.discarded() {
+            return false;
+        }
+        !self.asked() || self.since.get_or_init(Instant::now).elapsed() + long <= LAST_WORDS
+    }
+
+    /// Whether even `LAST_WORDS` are over.
+    fn overdue(&self) -> bool {
+        !self.has_time_for(Duration::ZERO)
+    }
+}
+
+/// A round is done. (Its accuracy is `record`ed only now and then.)
+fn count(status: &Mutex<MwStatus>, iteration: u32, elapsed: Duration) {
+    let mut st = lock_unpoisoned(status);
+    st.iteration = iteration;
+    st.elapsed_secs = elapsed.as_secs_f64();
 }
 
 fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter: u32, gpu: bool) {
@@ -526,7 +602,7 @@ fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter
 #[cfg(feature = "gpu")]
 fn first_pass(
     solver: &Mutex<MwSolver>,
-    stop: &AtomicBool,
+    ending: &Ending,
     status: &Mutex<MwStatus>,
     req: &SolveRequest,
     started: Instant,
@@ -540,16 +616,14 @@ fn first_pass(
     lock_unpoisoned(status).gpu = true;
     let mut rounds = 0;
     // STOP: go on with what it knows by now (`run` then plays one round of
-    // the real game and measures that)
-    while !stop.load(Ordering::Relaxed) {
+    // the real game, if there is time for it, and measures that)
+    while !ending.asked() {
         match pass.round() {
             Ok(true) => rounds += 1,
             Ok(false) => break,
             Err(_) => return None,
         }
-        let mut st = lock_unpoisoned(status);
-        st.iteration = plan.counts_as(rounds);
-        st.elapsed_secs = started.elapsed().as_secs_f64();
+        count(status, plan.counts_as(rounds), started.elapsed());
     }
     let (warm, ready) = pass.hand_over().ok()?;
     *lock_unpoisoned(solver) = warm;
@@ -560,8 +634,7 @@ fn first_pass(
 /// state name.
 fn run(
     solver: Arc<Mutex<MwSolver>>,
-    stop: Arc<AtomicBool>,
-    discard: Arc<AtomicBool>,
+    ending: Ending,
     status: Arc<Mutex<MwStatus>>,
     req: SolveRequest,
     engine: String,
@@ -570,10 +643,10 @@ fn run(
     if engine != "cpu" {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
         let started = Instant::now();
-        let headstart = first_pass(&solver, &stop, &status, &req, started);
+        let headstart = first_pass(&solver, &ending, &status, &req, started);
         let started = headstart.as_ref().map(|_| started);
-        if discard.load(Ordering::Relaxed) {
-            return Ok("stopped"); // another spot takes its place
+        if ending.discarded() || (ending.asked() && headstart.is_none()) {
+            return Ok("stopped");
         }
         let gpu = {
             let mut s = lock_unpoisoned(&solver);
@@ -602,20 +675,36 @@ fn run(
                 let mut copies = solver::check_plan::CopyPace::new();
                 let mut synced = true;
                 let mut done = false;
+                // how long a check takes, as far as that is known
+                let mut check = Duration::ZERO;
                 let mut plan =
                     CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
                 while g.iteration < base + req.max_iterations {
                     // a warm start has no strategy to show before its first round
                     let bare = started.is_some() && g.iteration == base;
-                    if stop.load(Ordering::Relaxed) && !bare {
+                    if ending.asked() && !bare {
                         break;
                     }
-                    g.iterate()?;
-                    g.synchronize()?;
+                    let round = Instant::now();
+                    if !g.iterate_unless(&|| match bare {
+                        true => ending.overdue(),
+                        false => ending.asked(),
+                    })? {
+                        break;
+                    }
+                    if check.is_zero() {
+                        check = 2 * round.elapsed();
+                    }
+                    count(&status, g.iteration, start.elapsed());
                     synced = false;
                     let k = g.iteration - base;
                     if plan.due(g.iteration) || k >= req.max_iterations {
-                        let pr = g.progress(start.elapsed().as_secs_f64())?;
+                        let began = Instant::now();
+                        let elapsed = start.elapsed().as_secs_f64();
+                        let Some(pr) = g.progress_unless(elapsed, &|| ending.overdue())? else {
+                            break;
+                        };
+                        check = began.elapsed();
                         plan.measured(g.iteration, pr.exploit_pct_pot);
                         record(&status, &pr, base, true);
                         done = pr.exploit_pct_pot <= req.target_exploit_pct;
@@ -629,14 +718,26 @@ fn run(
                         break;
                     }
                 }
-                if !synced && !discard.load(Ordering::Relaxed) {
-                    let pr = g.progress(start.elapsed().as_secs_f64())?;
-                    record(&status, &pr, base, true);
+                if started.is_some() && g.iteration == base {
+                    // stopped before a warm start had a strategy to show:
+                    // the spot is as unsolved as it was
+                    let mut s = lock_unpoisoned(&solver);
+                    let mut blank = MwSolver::new(s.spot.clone(), s.storage);
+                    blank.algo = s.algo;
+                    *s = blank;
+                    count(&status, 0, start.elapsed());
+                } else if !synced && !ending.discarded() {
+                    if ending.has_time_for(check) {
+                        let elapsed = start.elapsed().as_secs_f64();
+                        if let Some(pr) = g.progress_unless(elapsed, &|| ending.overdue())? {
+                            record(&status, &pr, base, true);
+                        }
+                    }
                     *lock_unpoisoned(&solver) = g.to_cpu()?;
                 }
                 return Ok(if done {
                     "done"
-                } else if stop.load(Ordering::Relaxed) {
+                } else if ending.asked() {
                     "stopped"
                 } else {
                     "done"
@@ -657,9 +758,10 @@ fn run(
     let start = Instant::now();
     let mut done = false;
     let mut checked = base;
+    let mut check = Duration::ZERO;
     let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
     loop {
-        if stop.load(Ordering::Relaxed) {
+        if ending.asked() {
             break;
         }
         yield_to_waiters();
@@ -667,10 +769,22 @@ fn run(
         if s.iteration >= base + req.max_iterations {
             break;
         }
-        s.iterate();
+        let round = Instant::now();
+        if !s.iterate_unless(&|| ending.asked()) {
+            break;
+        }
+        if check.is_zero() {
+            check = 2 * round.elapsed();
+        }
+        count(&status, s.iteration, start.elapsed());
         let k = s.iteration - base;
         if plan.due(s.iteration) || k >= req.max_iterations {
-            let pr = s.progress(start.elapsed().as_secs_f64());
+            let began = Instant::now();
+            let elapsed = start.elapsed().as_secs_f64();
+            let Some(pr) = s.progress_unless(elapsed, &|| ending.overdue()) else {
+                break;
+            };
+            check = began.elapsed();
             checked = s.iteration;
             plan.measured(checked, pr.exploit_pct_pot);
             drop(s);
@@ -683,23 +797,27 @@ fn run(
     }
     // A stopped solve measures its accuracy once more, so the figure shown
     // belongs to the strategies it leaves (skipped when the spot is being
-    // replaced).
-    if !discard.load(Ordering::Relaxed) {
+    // replaced, or when it would take long).
+    if ending.has_time_for(check) {
         let s = lock_unpoisoned(&solver);
         if s.iteration > checked {
-            let pr = s.progress(start.elapsed().as_secs_f64());
+            let elapsed = start.elapsed().as_secs_f64();
+            let pr = s.progress_unless(elapsed, &|| ending.overdue());
             drop(s);
-            record(&status, &pr, base, false);
+            if let Some(pr) = pr {
+                record(&status, &pr, base, false);
+            }
         }
     }
-    Ok(if done || !stop.load(Ordering::Relaxed) {
+    Ok(if done || !ending.asked() {
         "done"
     } else {
         "stopped"
     })
 }
 
-/// Returns when the solve has ended (after its last accuracy check).
+/// Returns when the solve has ended (after its last accuracy check, if that
+/// is one of `LAST_WORDS`).
 async fn stop() -> Json<serde_json::Value> {
     tokio::task::spawn_blocking(|| stop_worker(false))
         .await
@@ -917,8 +1035,9 @@ mod first_pass_tests {
     }
 
     /// A small flop, solved until the first pass has gone a few rounds and is
-    /// then stopped (`discard`: because another spot takes its place).
-    fn stopped_early(discard: bool) -> (MwSolver, MwStatus) {
+    /// then stopped (`discard`: because another spot takes its place; `late`:
+    /// so long ago that nothing more is waited for).
+    fn stopped_early(discard: bool, late: bool) -> (MwSolver, MwStatus) {
         let _every = EveryFlop::new();
         let bets = parse_sizes("66").unwrap();
         let spot = MwSpot::new(MwSpotConfig {
@@ -941,9 +1060,12 @@ mod first_pass_tests {
             algorithm: None,
         };
         let solve = {
-            let (solver, stop) = (solver.clone(), stop.clone());
-            let (status, thrown_away) = (status.clone(), thrown_away.clone());
-            std::thread::spawn(move || run(solver, stop, thrown_away, status, req, "gpu".into()))
+            let (solver, status) = (solver.clone(), status.clone());
+            let ending = Ending::new(stop.clone(), thrown_away.clone());
+            if late {
+                let _ = ending.since.set(Instant::now() - LAST_WORDS);
+            }
+            std::thread::spawn(move || run(solver, ending, status, req, "gpu".into()))
         };
         while lock_unpoisoned(&status).iteration == 0 && !solve.is_finished() {
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -958,7 +1080,7 @@ mod first_pass_tests {
 
     #[test]
     fn stop_in_the_first_pass_shows_the_real_accuracy() {
-        let (solver, st) = stopped_early(false);
+        let (solver, st) = stopped_early(false, false);
         assert!(st.gpu);
         assert_eq!(
             (st.iteration, solver.iteration),
@@ -971,7 +1093,58 @@ mod first_pass_tests {
 
     #[test]
     fn a_new_spot_ends_the_first_pass_at_once() {
-        let (solver, st) = stopped_early(true);
+        let (solver, st) = stopped_early(true, false);
         assert!(st.history.is_empty() && solver.iteration <= WARM_CLOCK);
+    }
+
+    /// A first round takes too long to wait for: there is no strategy to show
+    /// then, and the spot is as unsolved as it was.
+    #[test]
+    fn stop_before_the_first_round_leaves_the_spot_unsolved() {
+        let (solver, st) = stopped_early(false, true);
+        assert!(st.history.is_empty());
+        assert_eq!((st.iteration, solver.iteration), (0, 0));
+        assert!(solver
+            .regrets
+            .iter()
+            .chain(&solver.strat)
+            .all(|s| s.is_blank()));
+    }
+}
+
+#[cfg(test)]
+mod ending_tests {
+    use super::*;
+
+    fn ending() -> Ending {
+        let [stop, discard] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
+        Ending::new(stop, discard)
+    }
+
+    #[test]
+    fn a_stopped_solve_waits_for_what_is_short() {
+        let e = ending();
+        assert!(!e.asked() && !e.overdue());
+        assert!(
+            e.has_time_for(Duration::from_secs(3600)),
+            "nobody pressed STOP"
+        );
+        e.stop.store(true, Ordering::Relaxed);
+        assert!(e.asked() && !e.overdue());
+        assert!(e.has_time_for(LAST_WORDS / 2));
+        assert!(!e.has_time_for(LAST_WORDS * 2));
+        // the clock starts when the solve sees STOP
+        let e = ending();
+        e.since.set(Instant::now() - LAST_WORDS).unwrap();
+        assert!(!e.overdue());
+        e.stop.store(true, Ordering::Relaxed);
+        assert!(e.overdue());
+    }
+
+    #[test]
+    fn nothing_is_waited_for_when_another_spot_comes() {
+        let e = ending();
+        e.discard.store(true, Ordering::Relaxed);
+        assert!(e.asked() && e.overdue() && !e.has_time_for(Duration::ZERO));
     }
 }

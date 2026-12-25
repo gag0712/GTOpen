@@ -38,9 +38,23 @@ loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot` and `/api/mw/load`
 each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot
 without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
-`others` = actor only, `all` = none). The page (`web/js/api.js`) routes the
-same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
-the kind to build (`node tools/test_three_players.mjs`).
+`others` = actor only, `all` = none).
+
+STOP with three players (`Ending` in `multiway_api.rs`): a round of a big flop
+can take a minute, so it is given up in the middle (`iterate_unless`). It does
+not count; decisions that were done keep what they learned, and none learns from
+a branch that was left out (`a_round_given_up_teaches_nothing_wrong`). On the
+card the question comes between launches, and only in solves whose rounds take
+over a second (`SLOW_ROUND`). A last accuracy check, or the first round after a
+first pass, gets at most `LAST_WORDS` (10 s) and is left out when the rounds say
+it takes longer. Then the last `history` point is older than `iteration`, and
+the page says which round it belongs to (`accuracyText` in `app.js`). The
+Preflop Lab waits for a postflop solve that is being stopped before it looks at
+the card's memory (`wait_for_stopped_solves`).
+
+The page (`web/js/api.js`) routes the same calls by which kind is loaded; the
+Players switch on Setup/Solve Postflop picks the kind to build
+(`node tools/test_three_players.mjs`).
 
 ## Player models after the flop
 
