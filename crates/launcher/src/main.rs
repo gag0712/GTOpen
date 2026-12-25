@@ -310,7 +310,7 @@ fn dialog(message: &str) {
     #[cfg(windows)]
     {
         #[link(name = "user32")]
-        extern "system" {
+        unsafe extern "system" {
             fn MessageBoxW(
                 owner: *mut std::ffi::c_void,
                 text: *const u16,

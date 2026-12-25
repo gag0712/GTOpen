@@ -71,6 +71,7 @@ GTOpen.cmd                                       # Windows launcher: builds, put
 cargo test --release -p solver                   # full suite; keep green
 cargo test --release --features gpu --test gpu --test preflop_gpu -- --test-threads=1   # GPU equivalence suites
 cargo test --release --features gpu -p solver --lib multiway -- --ignored --test-threads=1   # three-player GPU tests (ignored without a card)
+tools/check-windows.sh                           # on a Mac or Linux: does it still compile for Windows? (what it needs stands in it)
 ```
 
 - No card in this machine, or the owner's card should stay free: put
@@ -78,6 +79,11 @@ cargo test --release --features gpu -p solver --lib multiway -- --ignored --test
   It builds here, runs on a rented Colab card, brings back the log and stops
   the machine (`tools/cloud-gpu/README.md`). A speed given for a particular
   card, and anything about Windows, is still measured on that computer.
+
+- Code that only Windows uses (`cfg(windows)`) is compiled by no build on a Mac
+  or Linux. After a change of it, of the Rust edition or of a dependency run
+  `tools/check-windows.sh`: 1.99.2 to 1.102.1 did not build on Windows, and
+  nobody saw it.
 
 - Every build is for the processor of the machine that builds
   (`.cargo/config.toml`: `-C target-cpu=native`). GTOpen is compiled where it

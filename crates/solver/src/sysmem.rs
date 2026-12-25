@@ -38,7 +38,7 @@ mod imp {
     }
 
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
     }
 
@@ -56,7 +56,7 @@ mod imp {
         };
         // SAFETY: `st` is a correctly sized, initialised MEMORYSTATUSEX.
         let ok = unsafe { GlobalMemoryStatusEx(&mut st) };
-        (ok != 0).then(|| st.avail_phys as f64 / (1024.0 * 1024.0))
+        (ok != 0).then_some(st.avail_phys as f64 / (1024.0 * 1024.0))
     }
 }
 
