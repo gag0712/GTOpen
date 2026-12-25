@@ -258,12 +258,12 @@ fn spot_config(req: &MwSpotRequest) -> Result<MwSpotConfig, String> {
 }
 
 fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     let (gpu_mb, gpu_min_mb) = {
         let (full, _, min) = solver::multiway::gpu::estimate_with_small(spot, Algorithm::Dcfr);
         (full as f64 / 1e6, min as f64 / 1e6)
     };
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     let (gpu_mb, gpu_min_mb) = (0.0, 0.0);
     let (gpu_cap_mb, gpu_available) = crate::gpu_budget();
     MwTreeInfo {
@@ -512,7 +512,7 @@ fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter
 /// holds a warm start, and what comes back is its start on the card. Whatever
 /// goes wrong here, the solve just starts from nothing, as it would have
 /// without.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn first_pass(
     solver: &Mutex<MwSolver>,
     stop: &AtomicBool,
@@ -555,8 +555,8 @@ fn run(
     req: SolveRequest,
     engine: String,
 ) -> Result<&'static str, String> {
-    #[cfg(feature = "gpu")]
-    if engine != "cpu" {
+    #[cfg(feature = "card")]
+    if engine != "cpu" && crate::gpu_enabled() {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
         let started = Instant::now();
         let headstart = first_pass(&solver, &stop, &status, &req, started);
@@ -590,6 +590,7 @@ fn run(
                 // Keeps the browsable copy fresh.
                 let mut copies = solver::check_plan::CopyPace::new();
                 let mut synced = true;
+                let mut checked = base;
                 let mut done = false;
                 let mut plan =
                     CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
@@ -605,7 +606,8 @@ fn run(
                     let k = g.iteration - base;
                     if plan.due(g.iteration) || k >= req.max_iterations {
                         let pr = g.progress(start.elapsed().as_secs_f64())?;
-                        plan.measured(g.iteration, pr.exploit_pct_pot);
+                        checked = g.iteration;
+                        plan.measured(checked, pr.exploit_pct_pot);
                         record(&status, &pr, base, true);
                         done = pr.exploit_pct_pot <= req.target_exploit_pct;
                     }
@@ -618,10 +620,15 @@ fn run(
                         break;
                     }
                 }
-                if !synced && !discard.load(Ordering::Relaxed) {
-                    let pr = g.progress(start.elapsed().as_secs_f64())?;
-                    record(&status, &pr, base, true);
-                    *lock_unpoisoned(&solver) = g.to_cpu()?;
+                if !discard.load(Ordering::Relaxed) {
+                    // a stopped solve measures its accuracy once more (see below)
+                    if g.iteration > checked {
+                        let pr = g.progress(start.elapsed().as_secs_f64())?;
+                        record(&status, &pr, base, true);
+                    }
+                    if !synced {
+                        *lock_unpoisoned(&solver) = g.to_cpu()?;
+                    }
                 }
                 return Ok(if done {
                     "done"
@@ -638,9 +645,14 @@ fn run(
             }
         }
     }
-    #[cfg(not(feature = "gpu"))]
+    // (a card that was asked has answered above)
     if engine == "gpu" {
-        return Err("this copy of GTOpen cannot use a GPU: set Solve on to Auto or CPU".into());
+        let why = if cfg!(feature = "card") {
+            "the GPU is switched off (SOLVER_GPU=0)"
+        } else {
+            "this copy of GTOpen cannot use a GPU"
+        };
+        return Err(format!("{why}: set Solve on to Auto or CPU"));
     }
     let base = lock_unpoisoned(&solver).iteration;
     let start = Instant::now();
@@ -877,7 +889,7 @@ async fn list_saves() -> Json<Vec<SaveEntry>> {
     Json(out)
 }
 
-#[cfg(all(test, feature = "gpu"))]
+#[cfg(all(test, feature = "card"))]
 mod first_pass_tests {
     use super::*;
     use solver::{first_pass::Plan, multiway::MwTreeConfig, tree::parse_sizes, warm::WARM_CLOCK};

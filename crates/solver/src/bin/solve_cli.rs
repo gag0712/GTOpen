@@ -2,6 +2,7 @@
 //!
 //! Usage: solve-cli <config.json> [max_iterations] [target_exploit_pct] [--save PATH]
 //!        solve-cli resume <save.gto> [iteration_delta] [target_exploit_pct] [--save PATH]
+//!        solve-cli hip-check   whether solving works on this AMD card (docs/rocm-windows-test.md)
 //!
 //! `--save` writes a GTOpen save after the run (magic `GTOSOLVE2`, or
 //! `GTOSOLVE3` for an ICM tree, which older binaries refuse rather than
@@ -19,8 +20,9 @@
 //!   SOLVER_THREADS=N         rayon thread count (default: rayon's own)
 //!   (storage/threads apply to every mode; algo/iso apply to a fresh solve and
 //!    batch/realization/datagen)
-//!   SOLVER_GPU=1             solve on the GPU (requires `--features gpu`
-//!                            build; forces f32 storage)
+//!   SOLVER_GPU=1             solve on the GPU (requires a build with
+//!                            `--features gpu` for NVIDIA or `--features rocm`
+//!                            for AMD cards; forces f32 storage)
 //!   GTOPEN_GPU_TURN=0        let GPU solves of several solve-cli processes overlap
 //!                            (default: they take turns on a card, see gpu_turn.rs)
 //!   (batch and realization wait while OTHER programs hold the card memory a
@@ -176,6 +178,9 @@ fn main() {
     if args[1] == "flops" {
         run_flops(&args[2..]);
         return;
+    }
+    if args[1] == "hip-check" {
+        std::process::exit(if hip_check() { 0 } else { 1 });
     }
     if args[1] == "datagen" {
         datagen_cli::run(&args[2..], &env);
@@ -517,7 +522,7 @@ fn run_batch(rest: &[String], env: &EnvOpts) {
         );
         std::process::exit(1);
     }
-    let use_gpu = cfg!(feature = "gpu")
+    let use_gpu = cfg!(feature = "card")
         && std::env::var("SOLVER_GPU")
             .map(|v| v == "1")
             .unwrap_or(true);
@@ -646,7 +651,7 @@ fn run_realization(rest: &[String], env: &EnvOpts) {
         std::process::exit(1);
     }
     use std::io::Write;
-    let use_gpu = cfg!(feature = "gpu")
+    let use_gpu = cfg!(feature = "card")
         && std::env::var("SOLVER_GPU")
             .map(|v| v == "1")
             .unwrap_or(true);
@@ -752,9 +757,9 @@ fn solve_quiet(
     use_gpu: bool,
     when_full: WhenFull,
 ) -> (u32, f64) {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     let pot = solver.spot.tree.config.starting_pot;
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     if use_gpu {
         // spots too big for the card fall back to the CPU engine, like the server
         // `_turn` comes first so that `gpu` is dropped before the turn ends.
@@ -807,16 +812,35 @@ fn solve_quiet(
     (p.iteration, p.exploit_pct_pot)
 }
 
-#[cfg(not(feature = "gpu"))]
+#[cfg(feature = "rocm")]
+fn hip_check() -> bool {
+    use std::io::Write;
+    solver::hip::check::report(true, &mut |line| {
+        println!("{line}");
+        // to a file line by line: a driver that takes the program down leaves
+        // what was found until then
+        std::io::stdout().flush().ok();
+    })
+}
+
+#[cfg(not(feature = "rocm"))]
+fn hip_check() -> bool {
+    eprintln!("hip-check needs a build with `--features rocm`");
+    false
+}
+
+#[cfg(not(feature = "card"))]
 fn run_gpu(_solver: &mut Solver, _opts: &RunOptions) {
-    eprintln!("SOLVER_GPU=1 requires a build with `--features gpu`");
+    eprintln!(
+        "SOLVER_GPU=1 requires a build with `--features gpu` (NVIDIA) or `--features rocm` (AMD)"
+    );
     std::process::exit(1);
 }
 
 /// Budget from the card's real free memory (Windows reports free VRAM
 /// loosely, so also cap at 88% of the card): an oversized plan would
 /// otherwise spill into shared system memory and crawl.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn gpu_budget_bytes() -> u64 {
     match solver::gpu::vram_info_mb() {
         Some((free, total)) => budget_bytes(free, total),
@@ -825,14 +849,14 @@ fn gpu_budget_bytes() -> u64 {
 }
 
 /// The budget on a card with `free` of its `total` MB free.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 fn budget_bytes(free: u64, total: u64) -> u64 {
     free.saturating_sub(1024).min(total * 88 / 100) * 1_000_000
 }
 
 /// Card memory (MB) that a desktop and this process's own CUDA context take. It
 /// does not come free, so a spot that needs it is not worth waiting for.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 const DESKTOP_MB: u64 = 1536;
 
 /// After a GPU solve was refused under `budget`: wait until the card has room
@@ -842,7 +866,7 @@ const DESKTOP_MB: u64 = 1536;
 /// This goes by the driver's free figure, which is true on Linux. Windows
 /// moves other programs' memory aside and reports it as free, so there a
 /// solve is seldom refused and seldom waits.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn waited_for_card(
     solver: &Solver,
     grouped: Option<&solver::gpu::HuGpuOptions>,
@@ -885,7 +909,7 @@ fn waited_for_card(
 
 /// [`waited_for_card`] for a solve of `need` bytes, with the card's (free,
 /// total) MB, the pause and the output passed in.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 fn wait_for_room(
     need: u64,
     refused_budget: u64,
@@ -925,7 +949,7 @@ fn wait_for_room(
 }
 
 /// SOLVER_GPU_MAX_CARDS_PER_GROUP: `auto` (None) or a positive card count.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 fn parse_max_cards(v: &str) -> Result<Option<usize>, String> {
     if v == "auto" {
         return Ok(None);
@@ -940,7 +964,7 @@ fn parse_max_cards(v: &str) -> Result<Option<usize>, String> {
 
 /// SOLVER_GPU_BUDGET_MB in bytes (MB = 1e6 bytes): a positive integer whose
 /// byte count fits in a u64.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 fn parse_budget_mb(v: &str) -> Result<u64, String> {
     let mb = match v.parse::<u64>() {
         Ok(mb) if mb > 0 => mb,
@@ -961,7 +985,7 @@ fn parse_budget_mb(v: &str) -> Result<u64, String> {
 /// The opt-in turn-grouped layout (SOLVER_GPU_MAX_CARDS_PER_GROUP, see the
 /// header). Ok(None) when unset: callers then use the resident constructors
 /// exactly as before. An invalid value is an error, never a silent fallback.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn grouped_gpu_options(default_budget: u64) -> Result<Option<solver::gpu::HuGpuOptions>, String> {
     let Ok(v) = std::env::var("SOLVER_GPU_MAX_CARDS_PER_GROUP") else {
         return Ok(None);
@@ -981,7 +1005,7 @@ fn grouped_gpu_options(default_budget: u64) -> Result<Option<solver::gpu::HuGpuO
 }
 
 /// [`grouped_gpu_options`], exiting with the diagnostic on an invalid value.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn grouped_gpu_options_or_exit(default_budget: u64) -> Option<solver::gpu::HuGpuOptions> {
     grouped_gpu_options(default_budget).unwrap_or_else(|err| {
         eprintln!("error: {err}");
@@ -993,7 +1017,7 @@ fn grouped_gpu_options_or_exit(default_budget: u64) -> Option<solver::gpu::HuGpu
 /// budget rule (`new_with_budget`), so a spot that fits is built exactly as
 /// without the variable; otherwise `with_options` picks the resident layout
 /// with terminal cfvs in the scratch or the fewest groups that fit.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn build_grouped(
     solver: &Solver,
     o: &solver::gpu::HuGpuOptions,
@@ -1033,7 +1057,7 @@ fn build_grouped(
     Ok(gpu)
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn run_gpu(solver: &mut Solver, opts: &RunOptions) {
     let pot = solver.spot.tree.config.starting_pot;
     // A save can record an algorithm the GPU engine cannot run (pcfr+) or a

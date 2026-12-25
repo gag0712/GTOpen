@@ -1,0 +1,887 @@
+//! The part of `cudarc::driver` the engines use, on AMD's HIP runtime, under
+//! the same names: the host code of the engines is one for both makes
+//! (device.rs).
+//!
+//! Plain where cudarc is clever, since nobody could watch it run while it was
+//! written:
+//! - Everything goes to the card's own (null) stream, in order; copies return
+//!   when they are done.
+//! - A "graph" is the list of what was asked for while it was recorded, asked
+//!   for again. HIP's graphs are not documented for Windows, and the results
+//!   are the same: a kernel gets the same arguments either way.
+
+use std::{
+    ffi::{c_int, c_void, CString},
+    fmt,
+    marker::PhantomData,
+    ops::{Bound, RangeBounds},
+    ptr::{null_mut, NonNull},
+    sync::{Arc, Mutex},
+};
+
+use super::{
+    card::{self, Card},
+    library::Handle,
+    nvrtc::Ptx,
+};
+
+/// A failed call, in words.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DriverError(pub String);
+
+impl fmt::Debug for DriverError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AMD card: {}", self.0)
+    }
+}
+
+impl From<String> for DriverError {
+    fn from(said: String) -> Self {
+        DriverError(said)
+    }
+}
+
+type Done<T = ()> = Result<T, DriverError>;
+
+#[cfg(feature = "gpu")]
+pub use cudarc::driver::{DeviceRepr, ValidAsZeroBits};
+
+#[cfg(not(feature = "gpu"))]
+pub use plain::{DeviceRepr, ValidAsZeroBits};
+
+#[cfg(not(feature = "gpu"))]
+mod plain {
+    /// # Safety
+    /// The type is the same bytes on the host and in a kernel.
+    pub unsafe trait DeviceRepr {}
+    /// # Safety
+    /// All bits zero is a value of the type.
+    pub unsafe trait ValidAsZeroBits {}
+
+    macro_rules! numbers {
+        ($($t:ty),*) => {$(
+            unsafe impl DeviceRepr for $t {}
+            unsafe impl ValidAsZeroBits for $t {}
+        )*};
+    }
+    numbers!(u8, i8, u16, i16, u32, i32, u64, i64, usize, f32, f64);
+}
+
+/// The names of cudarc's `sys` the engines mention: how a CUDA graph is made
+/// (here there is one way), and the attribute they set.
+#[cfg(not(feature = "gpu"))]
+#[allow(non_camel_case_types)]
+pub mod sys {
+    pub enum CUstreamCaptureMode {
+        CU_STREAM_CAPTURE_MODE_THREAD_LOCAL,
+    }
+    pub enum CUgraphInstantiate_flags {
+        CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH,
+    }
+    pub enum CUfunction_attribute {
+        CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+    }
+}
+#[cfg(feature = "gpu")]
+pub use cudarc::driver::sys;
+
+pub mod result {
+    use super::*;
+
+    /// Page-locked host memory.
+    ///
+    /// # Safety
+    /// Freed with [`free_host`] and not used after.
+    pub unsafe fn malloc_host(bytes: usize, flags: u32) -> Done<*mut c_void> {
+        let runtime = card::bind(card::card()?)?;
+        let mut pointer = null_mut();
+        runtime.check(
+            &format!("hipHostMalloc of {} MB", bytes / 1_000_000),
+            (runtime.hipHostMalloc)(&mut pointer, bytes, flags),
+        )?;
+        Ok(pointer)
+    }
+
+    /// # Safety
+    /// `pointer` came from [`malloc_host`] and is not used again.
+    pub unsafe fn free_host(pointer: *mut c_void) -> Done {
+        let runtime = card::runtime()?;
+        Ok(runtime.check("hipHostFree", (runtime.hipHostFree)(pointer))?)
+    }
+}
+
+#[derive(Debug)]
+pub struct CudaContext {
+    card: &'static Card,
+}
+
+impl CudaContext {
+    /// `_ordinal` is ignored: [`card::card`] picks the card.
+    pub fn new(_ordinal: usize) -> Done<Arc<Self>> {
+        let context = CudaContext {
+            card: card::card()?,
+        };
+        context.bind_to_thread()?;
+        Ok(Arc::new(context))
+    }
+
+    /// Nothing is tracked here.
+    ///
+    /// # Safety
+    /// None needed; cudarc's is unsafe.
+    pub unsafe fn disable_event_tracking(&self) {}
+
+    /// An NVIDIA number, asked for to name an NVIDIA architecture (which
+    /// nvrtc.rs ignores).
+    pub fn compute_capability(&self) -> Done<(i32, i32)> {
+        Ok((0, 0))
+    }
+
+    pub fn name(&self) -> Done<String> {
+        Ok(self.card.name.clone())
+    }
+
+    pub fn bind_to_thread(&self) -> Done {
+        card::bind(self.card)?;
+        Ok(())
+    }
+
+    pub fn mem_get_info(&self) -> Done<(usize, usize)> {
+        Ok(card::memory(self.card)?)
+    }
+
+    pub fn new_stream(self: &Arc<Self>) -> Done<Arc<CudaStream>> {
+        Ok(Arc::new(CudaStream {
+            context: self.clone(),
+            recorded: Mutex::new(None),
+        }))
+    }
+
+    pub fn load_module(self: &Arc<Self>, program: Ptx) -> Done<Arc<CudaModule>> {
+        let runtime = card::bind(self.card)?;
+        let mut module = null_mut();
+        // SAFETY: a code object from hipRTC, alive during the call.
+        runtime.check("hipModuleLoadData", unsafe {
+            (runtime.hipModuleLoadData)(&mut module, program.code.as_ptr() as *const c_void)
+        })?;
+        Ok(Arc::new(CudaModule { module }))
+    }
+}
+
+/// Unloaded with the last of its functions.
+#[derive(Debug)]
+pub struct CudaModule {
+    module: Handle,
+}
+
+// SAFETY: HIP's handles may be used from any thread.
+unsafe impl Send for CudaModule {}
+unsafe impl Sync for CudaModule {}
+
+impl Drop for CudaModule {
+    fn drop(&mut self) {
+        if let Ok(runtime) = card::card().and_then(card::bind) {
+            // SAFETY: from hipModuleLoadData, and this is its only owner. What
+            // still runs may be one of its kernels, so that ends first.
+            unsafe {
+                (runtime.hipDeviceSynchronize)();
+                (runtime.hipModuleUnload)(self.module);
+            }
+        }
+    }
+}
+
+impl CudaModule {
+    pub fn load_function(self: &Arc<Self>, name: &str) -> Done<CudaFunction> {
+        let runtime = card::runtime()?;
+        let text = CString::new(name).map_err(|e| e.to_string())?;
+        let mut function = null_mut();
+        // SAFETY: a loaded module and a terminated name.
+        runtime.check(&format!("hipModuleGetFunction {name}"), unsafe {
+            (runtime.hipModuleGetFunction)(&mut function, self.module, text.as_ptr())
+        })?;
+        Ok(CudaFunction {
+            function,
+            name: name.into(),
+            _module: self.clone(),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CudaFunction {
+    function: Handle,
+    name: Arc<str>,
+    _module: Arc<CudaModule>,
+}
+
+// SAFETY: as for the module.
+unsafe impl Send for CudaFunction {}
+unsafe impl Sync for CudaFunction {}
+
+impl CudaFunction {
+    /// Whether every launch may ask for `bytes` of shared memory (the one
+    /// attribute the engines set). HIP has no such setting, and it would start
+    /// a kernel whose fixed arrays no longer fit beside what a launch asks for.
+    pub fn set_attribute(&self, _: sys::CUfunction_attribute, bytes: i32) -> Done {
+        const SHARED_SIZE_BYTES: c_int = 1; // (driver_types.h)
+        let card = card::card()?;
+        let runtime = card::bind(card)?;
+        let mut fixed = 0;
+        // SAFETY: an out-pointer to a local, and a loaded function.
+        runtime.check(&format!("hipFuncGetAttribute {}", self.name), unsafe {
+            (runtime.hipFuncGetAttribute)(&mut fixed, SHARED_SIZE_BYTES, self.function)
+        })?;
+        if fixed + bytes > card.shared_memory {
+            return Err(format!(
+                "{} has {fixed} bytes of its own, and a block can have {}",
+                self.name, card.shared_memory
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+
+/// Device memory of `len` values.
+#[derive(Debug)]
+pub struct CudaSlice<T> {
+    /// 0 when `len` is.
+    address: u64,
+    len: usize,
+    stream: Arc<CudaStream>,
+    _of: PhantomData<*const T>,
+}
+
+// SAFETY: an address on the card; every use goes through HIP.
+unsafe impl<T> Send for CudaSlice<T> {}
+unsafe impl<T> Sync for CudaSlice<T> {}
+
+impl<T> Drop for CudaSlice<T> {
+    fn drop(&mut self) {
+        if self.address == 0 {
+            return;
+        }
+        // what still runs may use it (a newer hipFree does not wait)
+        let _ = self.stream.synchronize();
+        if let Ok(runtime) = card::runtime() {
+            // SAFETY: from hipMalloc, and this is its only owner.
+            unsafe { (runtime.hipFree)(self.address as *mut c_void) };
+        }
+    }
+}
+
+/// Part of a [`CudaSlice`].
+#[derive(Debug)]
+pub struct CudaView<'a, T> {
+    address: u64,
+    len: usize,
+    _of: PhantomData<&'a T>,
+}
+
+#[derive(Debug)]
+pub struct CudaViewMut<'a, T> {
+    address: u64,
+    len: usize,
+    _of: PhantomData<&'a mut T>,
+}
+
+#[cfg(feature = "gpu")] // for device_either.rs
+impl<T> CudaView<'_, T> {
+    pub(crate) fn again(&self) -> CudaView<'_, T> {
+        CudaView {
+            address: self.address,
+            len: self.len,
+            _of: PhantomData,
+        }
+    }
+}
+#[cfg(feature = "gpu")]
+impl<T> CudaViewMut<'_, T> {
+    pub(crate) fn as_view(&self) -> CudaView<'_, T> {
+        CudaView {
+            address: self.address,
+            len: self.len,
+            _of: PhantomData,
+        }
+    }
+    pub(crate) fn again_mut(&mut self) -> CudaViewMut<'_, T> {
+        CudaViewMut {
+            address: self.address,
+            len: self.len,
+            _of: PhantomData,
+        }
+    }
+}
+
+/// First byte offset and length of `bounds` in `len` values of `T`. Panics
+/// outside them, as cudarc does.
+fn part<T>(len: usize, bounds: impl RangeBounds<usize>) -> (u64, usize) {
+    let start = match bounds.start_bound() {
+        Bound::Included(&i) => i,
+        Bound::Excluded(&i) => i + 1,
+        Bound::Unbounded => 0,
+    };
+    let end = match bounds.end_bound() {
+        Bound::Included(&i) => i + 1,
+        Bound::Excluded(&i) => i,
+        Bound::Unbounded => len,
+    };
+    assert!(start <= end && end <= len, "{start}..{end} of {len}");
+    ((start * size_of::<T>()) as u64, end - start)
+}
+
+impl<T> CudaSlice<T> {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    pub fn num_bytes(&self) -> usize {
+        self.len * size_of::<T>()
+    }
+    pub fn slice(&self, bounds: impl RangeBounds<usize>) -> CudaView<'_, T> {
+        let (offset, len) = part::<T>(self.len, bounds);
+        CudaView {
+            address: self.address + offset,
+            len,
+            _of: PhantomData,
+        }
+    }
+    pub fn slice_mut(&mut self, bounds: impl RangeBounds<usize>) -> CudaViewMut<'_, T> {
+        let (offset, len) = part::<T>(self.len, bounds);
+        CudaViewMut {
+            address: self.address + offset,
+            len,
+            _of: PhantomData,
+        }
+    }
+}
+
+/// Device memory that can be read: its address, and (as cudarc) a guard that
+/// does nothing here.
+pub trait DevicePtr<T> {
+    fn device_ptr<'a>(&'a self, stream: &'a CudaStream) -> (u64, PhantomData<&'a T>);
+    fn count(&self) -> usize;
+}
+pub trait DevicePtrMut<T>: DevicePtr<T> {}
+
+macro_rules! device_ptr {
+    ($($t:ty),*) => {$(
+        impl<T> DevicePtr<T> for $t {
+            fn device_ptr<'a>(&'a self, _: &'a CudaStream) -> (u64, PhantomData<&'a T>) {
+                (self.address, PhantomData)
+            }
+            fn count(&self) -> usize {
+                self.len
+            }
+        }
+    )*};
+}
+device_ptr!(CudaSlice<T>, CudaView<'_, T>, CudaViewMut<'_, T>);
+impl<T> DevicePtrMut<T> for CudaSlice<T> {}
+impl<T> DevicePtrMut<T> for CudaViewMut<'_, T> {}
+
+/// Host memory a copy can go to or come from.
+pub trait HostSlice<T> {
+    fn values(&self) -> &[T];
+    fn values_mut(&mut self) -> &mut [T];
+}
+
+macro_rules! host_slice {
+    ($([$($n:tt)*] $t:ty),*) => {$(
+        impl<T $($n)*> HostSlice<T> for $t {
+            fn values(&self) -> &[T] {
+                self
+            }
+            fn values_mut(&mut self) -> &mut [T] {
+                self
+            }
+        }
+    )*};
+}
+host_slice!([] [T], [] Vec<T>, [, const N: usize] [T; N]);
+
+#[derive(Clone, Copy, Debug)]
+pub struct LaunchConfig {
+    /// Blocks.
+    pub grid_dim: (u32, u32, u32),
+    /// Threads of a block.
+    pub block_dim: (u32, u32, u32),
+    pub shared_mem_bytes: u32,
+}
+
+/// Something asked of the card, as it can be asked again.
+#[derive(Clone, Debug)]
+enum Work {
+    Launch {
+        function: CudaFunction,
+        config: LaunchConfig,
+        /// Every argument's bytes, one to a cell (all are 8 bytes or less).
+        arguments: Vec<u64>,
+    },
+    Copy {
+        to: u64,
+        from: u64,
+        bytes: usize,
+    },
+    Zero {
+        at: u64,
+        bytes: usize,
+    },
+}
+
+#[derive(Debug)]
+pub struct CudaStream {
+    context: Arc<CudaContext>,
+    /// Set while a graph is recorded.
+    recorded: Mutex<Option<Vec<Work>>>,
+}
+
+/// Values of `hipMemcpyKind`.
+#[derive(Clone, Copy)]
+enum Way {
+    ToCard = 1,
+    ToHost = 2,
+    OnCard = 3,
+}
+
+impl CudaStream {
+    pub fn context(&self) -> &Arc<CudaContext> {
+        &self.context
+    }
+
+    pub fn synchronize(&self) -> Done {
+        let runtime = card::bind(self.context.card)?;
+        // SAFETY: plain call.
+        Ok(runtime.check("hipDeviceSynchronize", unsafe {
+            (runtime.hipDeviceSynchronize)()
+        })?)
+    }
+
+    fn recorded(&self) -> std::sync::MutexGuard<'_, Option<Vec<Work>>> {
+        self.recorded.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Do `work`, or note it down while a graph is recorded.
+    fn submit(&self, work: Work) -> Done {
+        if let Some(list) = self.recorded().as_mut() {
+            list.push(work);
+            return Ok(());
+        }
+        card::bind(self.context.card)?;
+        self.run(&work)
+    }
+
+    /// The card must be bound to the thread.
+    fn run(&self, work: &Work) -> Done {
+        let runtime = card::runtime()?;
+        match work {
+            Work::Launch {
+                function,
+                config,
+                arguments,
+            } => {
+                let mut cells: Vec<*mut c_void> = arguments
+                    .iter()
+                    .map(|cell| cell as *const u64 as *mut c_void)
+                    .collect();
+                let (grid, block) = (config.grid_dim, config.block_dim);
+                // SAFETY: whoever launched vouches for the arguments
+                // (`LaunchArgs::launch`); HIP reads them during the call.
+                let code = unsafe {
+                    (runtime.hipModuleLaunchKernel)(
+                        function.function,
+                        grid.0,
+                        grid.1,
+                        grid.2,
+                        block.0,
+                        block.1,
+                        block.2,
+                        config.shared_mem_bytes,
+                        null_mut(),
+                        cells.as_mut_ptr(),
+                        null_mut(),
+                    )
+                };
+                if code != 0 {
+                    let call = format!(
+                        "kernel {} ({} blocks of {} threads, {} bytes shared)",
+                        function.name, grid.0, block.0, config.shared_mem_bytes
+                    );
+                    runtime.check(&call, code)?;
+                }
+                Ok(())
+            }
+            &Work::Copy { to, from, bytes } => {
+                self.copy(to as *mut c_void, from as *const c_void, bytes, Way::OnCard)
+            }
+            &Work::Zero { at, bytes } => {
+                if bytes == 0 {
+                    return Ok(());
+                }
+                // SAFETY: a live range of the card.
+                Ok(runtime.check("hipMemset", unsafe {
+                    (runtime.hipMemset)(at as *mut c_void, 0, bytes)
+                })?)
+            }
+        }
+    }
+
+    fn copy(&self, to: *mut c_void, from: *const c_void, bytes: usize, way: Way) -> Done {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let runtime = card::bind(self.context.card)?;
+        // SAFETY: live ranges of at least `bytes` on both sides (the callers).
+        // A copy on the card may return early; what follows it waits.
+        let code = unsafe { (runtime.hipMemcpy)(to, from, bytes, way as c_int) };
+        Ok(runtime.check(&format!("hipMemcpy of {bytes} bytes"), code)?)
+    }
+
+    fn not_recording(&self, what: &str) -> Done {
+        match self.recorded().is_some() {
+            true => Err(format!("{what} while a graph is recorded").into()),
+            false => Ok(()),
+        }
+    }
+
+    /// Memory with whatever is in it.
+    ///
+    /// # Safety
+    /// Written before it is read.
+    pub unsafe fn alloc<T: DeviceRepr>(self: &Arc<Self>, len: usize) -> Done<CudaSlice<T>> {
+        let runtime = card::bind(self.context.card)?;
+        let bytes = len * size_of::<T>();
+        let mut pointer = null_mut();
+        if bytes > 0 {
+            // Windows gives system memory once the card is full, and a solve
+            // in there crawls: a full card is an error here.
+            let (free, _) = card::memory(self.context.card)?;
+            let megabytes = |bytes: usize| bytes / 1_000_000;
+            if bytes > free {
+                return Err(format!(
+                    "out of memory: a buffer of {} MB, {} MB free",
+                    megabytes(bytes),
+                    megabytes(free)
+                )
+                .into());
+            }
+            runtime.check(
+                &format!(
+                    "hipMalloc of {} MB ({} MB free)",
+                    megabytes(bytes),
+                    megabytes(free)
+                ),
+                (runtime.hipMalloc)(&mut pointer, bytes),
+            )?;
+            if pointer.is_null() {
+                return Err("hipMalloc gave no memory".to_string().into());
+            }
+        }
+        Ok(CudaSlice {
+            address: pointer as u64,
+            len,
+            stream: self.clone(),
+            _of: PhantomData,
+        })
+    }
+
+    pub fn alloc_zeros<T: DeviceRepr + ValidAsZeroBits>(
+        self: &Arc<Self>,
+        len: usize,
+    ) -> Done<CudaSlice<T>> {
+        // SAFETY: zeroed next.
+        let mut memory = unsafe { self.alloc(len) }?;
+        self.memset_zeros(&mut memory)?;
+        Ok(memory)
+    }
+
+    pub fn memset_zeros<T: DeviceRepr + ValidAsZeroBits, Dst: DevicePtrMut<T>>(
+        self: &Arc<Self>,
+        dst: &mut Dst,
+    ) -> Done {
+        self.submit(Work::Zero {
+            at: dst.device_ptr(self).0,
+            bytes: dst.count() * size_of::<T>(),
+        })
+    }
+
+    pub fn clone_htod<T: DeviceRepr, Src: HostSlice<T> + ?Sized>(
+        self: &Arc<Self>,
+        src: &Src,
+    ) -> Done<CudaSlice<T>> {
+        // SAFETY: filled next.
+        let mut memory = unsafe { self.alloc(src.values().len()) }?;
+        self.memcpy_htod(src, &mut memory)?;
+        Ok(memory)
+    }
+
+    pub fn memcpy_htod<T: DeviceRepr, Src: HostSlice<T> + ?Sized, Dst: DevicePtrMut<T>>(
+        self: &Arc<Self>,
+        src: &Src,
+        dst: &mut Dst,
+    ) -> Done {
+        let src = src.values();
+        assert!(dst.count() >= src.len());
+        self.not_recording("a copy from the host")?;
+        self.copy(
+            dst.device_ptr(self).0 as *mut c_void,
+            src.as_ptr() as *const c_void,
+            size_of_val(src),
+            Way::ToCard,
+        )
+    }
+
+    pub fn clone_dtoh<T: DeviceRepr, Src: DevicePtr<T>>(
+        self: &Arc<Self>,
+        src: &Src,
+    ) -> Done<Vec<T>> {
+        let len = src.count();
+        let mut values: Vec<T> = Vec::with_capacity(len);
+        self.not_recording("a copy to the host")?;
+        self.copy(
+            values.as_mut_ptr() as *mut c_void,
+            src.device_ptr(self).0 as *const c_void,
+            len * size_of::<T>(),
+            Way::ToHost,
+        )?;
+        // SAFETY: just filled; any bits are a value (`DeviceRepr` numbers).
+        unsafe { values.set_len(len) };
+        Ok(values)
+    }
+
+    pub fn memcpy_dtoh<T: DeviceRepr, Src: DevicePtr<T>, Dst: HostSlice<T> + ?Sized>(
+        self: &Arc<Self>,
+        src: &Src,
+        dst: &mut Dst,
+    ) -> Done {
+        let dst = dst.values_mut();
+        assert!(dst.len() >= src.count());
+        self.not_recording("a copy to the host")?;
+        self.copy(
+            dst.as_mut_ptr() as *mut c_void,
+            src.device_ptr(self).0 as *const c_void,
+            src.count() * size_of::<T>(),
+            Way::ToHost,
+        )
+    }
+
+    pub fn memcpy_dtod<T, Src: DevicePtr<T>, Dst: DevicePtrMut<T>>(
+        self: &Arc<Self>,
+        src: &Src,
+        dst: &mut Dst,
+    ) -> Done {
+        assert!(dst.count() >= src.count());
+        self.submit(Work::Copy {
+            to: dst.device_ptr(self).0,
+            from: src.device_ptr(self).0,
+            bytes: src.count() * size_of::<T>(),
+        })
+    }
+
+    pub fn begin_capture(&self, _mode: sys::CUstreamCaptureMode) -> Done {
+        self.not_recording("a graph")?;
+        *self.recorded() = Some(Vec::new());
+        Ok(())
+    }
+
+    pub fn end_capture(
+        self: &Arc<Self>,
+        _flags: sys::CUgraphInstantiate_flags,
+    ) -> Done<Option<CudaGraph>> {
+        Ok(self.recorded().take().map(|work| CudaGraph {
+            stream: self.clone(),
+            work,
+        }))
+    }
+
+    pub fn launch_builder<'a>(&'a self, function: &'a CudaFunction) -> LaunchArgs<'a> {
+        LaunchArgs {
+            stream: self,
+            function,
+            arguments: Vec::new(),
+        }
+    }
+}
+
+/// Recorded work. As with CUDA's, the buffers it names must outlive it.
+#[derive(Debug)]
+pub struct CudaGraph {
+    stream: Arc<CudaStream>,
+    work: Vec<Work>,
+}
+
+impl CudaGraph {
+    pub fn launch(&self) -> Done {
+        card::bind(self.stream.context.card)?;
+        self.work.iter().try_for_each(|work| self.stream.run(work))
+    }
+}
+
+/// A launch being put together.
+#[derive(Debug)]
+pub struct LaunchArgs<'a> {
+    stream: &'a CudaStream,
+    function: &'a CudaFunction,
+    arguments: Vec<u64>,
+}
+
+/// # Safety
+/// The argument is what the kernel expects in its place.
+pub unsafe trait PushKernelArg<T> {
+    fn arg(&mut self, arg: T) -> &mut Self;
+}
+
+unsafe impl<'b, T: DeviceRepr> PushKernelArg<&'b T> for LaunchArgs<'_> {
+    fn arg(&mut self, arg: &'b T) -> &mut Self {
+        const { assert!(size_of::<T>() <= 8) };
+        let mut cell = 0u64;
+        // SAFETY: at most the cell's 8 bytes, of a plain number.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                NonNull::from(arg).as_ptr() as *const u8,
+                &mut cell as *mut u64 as *mut u8,
+                size_of::<T>(),
+            )
+        };
+        self.arguments.push(cell);
+        self
+    }
+}
+
+macro_rules! device_arguments {
+    ($($t:ty),*) => {$(
+        unsafe impl<T> PushKernelArg<$t> for LaunchArgs<'_> {
+            fn arg(&mut self, arg: $t) -> &mut Self {
+                self.arguments.push(arg.address);
+                self
+            }
+        }
+    )*};
+}
+device_arguments!(
+    &CudaSlice<T>,
+    &mut CudaSlice<T>,
+    &CudaView<'_, T>,
+    &mut CudaViewMut<'_, T>
+);
+
+impl LaunchArgs<'_> {
+    /// # Safety
+    /// The arguments fit the kernel, and it stays inside their buffers.
+    pub unsafe fn launch(&mut self, config: LaunchConfig) -> Done {
+        self.stream.submit(Work::Launch {
+            function: self.function.clone(),
+            config,
+            arguments: std::mem::take(&mut self.arguments),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stream() -> Arc<CudaStream> {
+        static CARD: std::sync::OnceLock<Card> = std::sync::OnceLock::new();
+        Arc::new(CudaStream {
+            context: Arc::new(CudaContext {
+                card: CARD.get_or_init(Card::default),
+            }),
+            recorded: Mutex::new(None),
+        })
+    }
+
+    fn slice(address: u64, len: usize, stream: &Arc<CudaStream>) -> CudaSlice<f32> {
+        CudaSlice {
+            address,
+            len,
+            stream: stream.clone(),
+            _of: PhantomData,
+        }
+    }
+
+    #[test]
+    fn views_start_where_they_should_past_32_bits() {
+        let stream = stream();
+        let mut whole = slice(1 << 40, 3 << 30, &stream);
+        let from = 2usize << 30;
+        let view = whole.slice(from..from + 7);
+        assert_eq!((view.address, view.len), ((1 << 40) + (8 << 30), 7));
+        assert_eq!(whole.slice(from..).len, 1 << 30);
+        assert_eq!(whole.slice_mut(..=3).len, 4);
+        assert_eq!(whole.num_bytes(), 12 << 30);
+        assert!(std::panic::catch_unwind(|| part::<f32>(4, 2..5)).is_err());
+        std::mem::forget(whole);
+    }
+
+    #[test]
+    fn arguments_keep_their_bits_and_a_graph_keeps_the_order() {
+        let stream = stream();
+        let function = CudaFunction {
+            function: null_mut(),
+            name: "k".into(),
+            _module: Arc::new(CudaModule { module: null_mut() }),
+        };
+        let mut a = slice(0x1_0000_0000, 8, &stream);
+        let b = slice(0x2_0000_0000, 8, &stream);
+        let config = LaunchConfig {
+            grid_dim: (3, 1, 1),
+            block_dim: (128, 1, 1),
+            shared_mem_bytes: 64,
+        };
+        let flags = (
+            sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL,
+            sys::CUgraphInstantiate_flags::CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH,
+        );
+        stream.begin_capture(flags.0).unwrap();
+        unsafe {
+            stream
+                .launch_builder(&function)
+                .arg(&a)
+                .arg(&-1i32)
+                .arg(&1.5f32)
+                .arg(&u64::MAX)
+                .arg(&b.slice(2..))
+                .arg(&7u8)
+                .launch(config)
+                .unwrap();
+        }
+        stream.memcpy_dtod(&b.slice(1..3), &mut a).unwrap();
+        stream.memset_zeros(&mut a.slice_mut(4..)).unwrap();
+        // what a graph cannot repeat is refused, not done at once
+        assert!(stream.clone_dtoh(&b).is_err());
+        assert!(stream.memcpy_htod(&[1f32], &mut a).is_err());
+        let graph = stream.end_capture(flags.1).unwrap().unwrap();
+        assert!(stream.recorded().is_none());
+        let [Work::Launch {
+            config, arguments, ..
+        }, Work::Copy { to, from, bytes }, Work::Zero { at, bytes: zeroed }] = &graph.work[..]
+        else {
+            panic!("{:?}", graph.work);
+        };
+        assert_eq!((config.grid_dim.0, config.shared_mem_bytes), (3, 64));
+        assert_eq!(
+            arguments[..],
+            [
+                0x1_0000_0000,
+                0xffff_ffff,
+                1.5f32.to_bits() as u64,
+                u64::MAX,
+                0x2_0000_0008,
+                7
+            ]
+        );
+        assert_eq!((*to, *from, *bytes), (0x1_0000_0000, 0x2_0000_0004, 8));
+        assert_eq!((*at, *zeroed), (0x1_0000_0010, 16));
+        std::mem::forget((a, b, function, graph));
+    }
+
+    #[test]
+    fn a_failed_call_reads_as_words() {
+        let error = DriverError("hipMalloc failed".into());
+        assert_eq!(format!("{error:?}"), "AMD card: hipMalloc failed");
+    }
+}
