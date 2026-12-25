@@ -20,6 +20,8 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Practice: END while a hand was being dealt could leave every later round of your leaks, or of the hands you missed, at "Dealing…" without buttons.
 - Practice: TRY IT AGAIN pressed before the solve had answered left the hand without WHY in the list at the end.
 - OPEN IN BROWSE from a report or from My Hands says so when something fails on the way, with a RETRY. Nothing at all happened before.
+- Setup: when a spot is put there and one of its ranges cannot be read, because GTOpen does not answer for a moment, the ranges of the spot before no longer stay under the new pot and board. They are empty then, and the page says why.
+- Setup: after OPEN IN BROWSE the IP tab could be lit while the grid under it was the other player's.
 - Practice: MDF was too high facing a raise, because only what was left to call was counted. It now counts the whole raise, as My Hands does.
 
 ## 1.71.1 - 2026-12-24

@@ -286,8 +286,8 @@ $('preset-select').addEventListener('change', async () => {
   if (!v.startsWith('pfl:')) return;
   const sp = pflSpots()[+v.slice(4)];
   if (!sp) return;
-  if (Array.isArray(sp.positions)) await applyExportedThreeWay(sp);
-  else await applyExportedSpot(sp);
+  const put = () => (Array.isArray(sp.positions) ? applyExportedThreeWay(sp) : applyExportedSpot(sp));
+  try { await put(); } catch (e) { reportError(e, put); }
 });
 
 /** Fingerprint of the SETUP fields a Preflop Lab export pins down (ranges,
@@ -296,6 +296,19 @@ $('preset-select').addEventListener('change', async () => {
 function preflopKey() {
   return JSON.stringify([editor.textFor(0), editor.textFor(1),
     +$('cfg-pot').value, +$('cfg-stack').value]);
+}
+
+/** The ranges of a spot into the editor, `first` the slot of the first one,
+ *  whose tab is then the open one. A range the server could not read rejects
+ *  and leaves all of them empty: the ones of the spot before must not be
+ *  solved under the new pot and board. */
+async function putRanges(first, texts) {
+  try {
+    for (const [i, text] of texts.entries()) await editor.setRangeText(first + i, text || '');
+  } catch (e) {
+    for (const i of texts.keys()) await editor.setRangeText(first + i, '');
+    throw e;
+  } finally { selectRangeTab(first); }
 }
 
 // A range's text as SETUP sends it (an export's own text is written
@@ -336,10 +349,7 @@ async function applyExportedSpot(ex) {
   if (ex.rake_pct != null) $('cfg-rake').value = ex.rake_pct;
   if (ex.rake_cap != null) $('cfg-rakecap').value = ex.rake_cap;
   postflopIcm.set(ex.icm || null);
-  editor.setPlayer(1);
-  await editor.setWeightsFromText(ex.range_ip);
-  editor.setPlayer(0);
-  await editor.setWeightsFromText(ex.range_oop);
+  await putRanges(0, [ex.range_oop, ex.range_ip]);
   let previewNote = $('setup-preflop-preview');
   if (!previewNote) {
     previewNote = document.createElement('div');
@@ -354,7 +364,6 @@ async function applyExportedSpot(ex) {
   // the positions from the lab: the range tabs read "BB · OOP" / "UTG · IP"
   // and Browse names the players by them
   setPositionFields([ex.oop_pos, ex.ip_pos]);
-  document.querySelectorAll('.rtab').forEach((x, i) => x.classList.toggle('active', i === 0));
   showTab('setup');
   refreshSession();
 }
@@ -372,9 +381,8 @@ async function applyExportedThreeWay(ex) {
   if (ex.rake_pct != null) $('cfg-rake').value = ex.rake_pct;
   if (ex.rake_cap != null) $('cfg-rakecap').value = ex.rake_cap;
   postflopIcm.set(ex.icm || null);
-  for (let i = 0; i < 3; i++) await editor.setRangeText(THREE_SLOT + i, ex.ranges[i]);
   syncSeatNames();
-  selectRangeTab(THREE_SLOT);
+  await putRanges(THREE_SLOT, ex.ranges);
   $('setup-preflop-preview')?.classList.add('hidden');
   showTab('setup');
   refreshSession();
@@ -404,8 +412,7 @@ async function fillThreeWayForm(spot, { ranges = true } = {}) {
   });
   syncSeatNames();
   if (ranges) {
-    for (let i = 0; i < 3; i++) await editor.setRangeText(THREE_SLOT + i, (spot.ranges || [])[i] || '');
-    selectRangeTab(THREE_SLOT);
+    await putRanges(THREE_SLOT, [0, 1, 2].map(i => (spot.ranges || [])[i]));
   }
 }
 
@@ -444,11 +451,7 @@ async function applySpotToSetup(spot, { ranges = true } = {}) {
     });
   }
   if (ranges) {
-    editor.setPlayer(1);
-    await editor.setWeightsFromText(spot.range_ip || '');
-    editor.setPlayer(0);
-    await editor.setWeightsFromText(spot.range_oop || '');
-    selectRangeTab(0);
+    await putRanges(0, [spot.range_oop, spot.range_ip]);
   }
   refreshSession();
 }
@@ -1727,11 +1730,7 @@ async function applySpot(spot, board, { ranges = true } = {}) {
       }
     });
   }
-  if (!ranges) return;
-  editor.setPlayer(1);
-  await editor.setWeightsFromText(spot.range_ip);
-  editor.setPlayer(0);
-  await editor.setWeightsFromText(spot.range_oop);
+  if (ranges) await putRanges(0, [spot.range_oop, spot.range_ip]);
 }
 
 /** Apply a report's spot + a chosen board into SETUP, then build and solve.
