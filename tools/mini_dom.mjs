@@ -97,6 +97,9 @@ export class El {
   removeAttribute(k) { if (k.startsWith('data-')) delete this.dataset[camel(k.slice(5))]; else delete this.attrs[k]; }
   toggleAttribute(k, on = !this.hasAttribute(k)) { if (on) this.setAttribute(k, ''); else this.removeAttribute(k); }
   get options() { return this.querySelectorAll('option'); }
+  get selectedIndex() { return this.options.findIndex(o => o.value === this.value); }
+  get selectedOptions() { return this.options.filter(o => o.value === this.value); }
+  add(option) { this.append(option); }
   get value() {
     if (this._value !== undefined) return this._value;
     if (this.tag === 'select') return (this.options.find(o => 'selected' in o.attrs) || this.options[0])?.value ?? '';
@@ -135,6 +138,10 @@ export class El {
   scrollIntoView() {}
   scrollTo() {}
   setSelectionRange() {}
+}
+
+class Option extends El {
+  constructor(text = '', value) { super('option'); this.textContent = text; if (value !== undefined) this.attrs.value = String(value); }
 }
 
 /** `html` as children of `root`. A cell, row, list item or option ends the one before it. */
@@ -199,7 +206,7 @@ Object.assign(doc, {
 Object.defineProperty(doc, 'activeElement', { get: () => focused || body });
 const page = new El('#window'), nothing = class { observe() {} unobserve() {} disconnect() {} };
 Object.assign(globalThis, {
-  document: doc, window: globalThis, localStorage: storage(), sessionStorage: storage(), Element: El, HTMLElement: El, Node: El,
+  document: doc, window: globalThis, localStorage: storage(), sessionStorage: storage(), Element: El, HTMLElement: El, Node: El, Option,
   addEventListener: page.addEventListener.bind(page), removeEventListener: page.removeEventListener.bind(page),
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   ResizeObserver: nothing, IntersectionObserver: nothing, MutationObserver: nothing,
