@@ -108,15 +108,24 @@ pub(super) enum Kind {
     /// All three in, and what is paid is any table of how both opponents' hands
     /// compare with the traverser's: side pots, prizes.
     Table,
+    /// More for those pairs of the opponents' hands that both beat the
+    /// traverser's (0) or both lose to it (1), by which of the two is the better
+    /// one. Only prizes ask for it.
+    SideInOrder(usize),
+    /// The same for all pairs, when the traverser has folded.
+    AllInOrder,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Mass,
         Kind::HeadsUp(0),
         Kind::HeadsUp(1),
         Kind::OnePot,
         Kind::Table,
+        Kind::SideInOrder(0),
+        Kind::AllInOrder,
+        Kind::SideInOrder(1),
     ];
 }
 
@@ -407,7 +416,18 @@ impl<'a> Plan<'a> {
             let Entry::Vacant(new) = prices.entry(price_key(node)) else {
                 continue;
             };
-            let pay = |p| Pay::of(node, &spot.payoff_table(node, p), &mut self.payoffs);
+            let pay = |p| {
+                let mut all = vec![Pay::of(
+                    node,
+                    &spot.payoff_table(node, p),
+                    &mut self.payoffs,
+                )];
+                if let (Some(icm), KIND_TERM_SHOWDOWN) = (&spot.icm, node.kind) {
+                    let folded = node.live & (1 << p) == 0;
+                    all.extend(Pay::by_order(folded, icm.order(node, p)));
+                }
+                all
+            };
             new.insert([0, 1, 2].map(pay));
         }
         prices
@@ -457,7 +477,8 @@ struct Pay {
     kind: Kind,
     /// `Mass`: the amount. `HeadsUp`: against a weaker, a tied and a stronger
     /// hand. `OnePot`: what is lost in any case, and the pot. `Table`: the
-    /// number of its payoffs, as bits.
+    /// number of its payoffs, as bits. `SideInOrder` and `AllInOrder`: when the
+    /// first opponent's hand beats the second's, and when they tie.
     amounts: [f32; 3],
 }
 
@@ -500,7 +521,21 @@ impl Pay {
     }
 }
 
-type Prices = HashMap<(u8, u8, [u32; NP]), [Pay; NP]>;
+impl Pay {
+    /// What comes on top by the order of the opponents' hands (`MwIcm::order`).
+    fn by_order(folded: bool, [a, b, c, d]: [f64; 4]) -> impl Iterator<Item = Pay> {
+        let first = match folded {
+            true => Kind::AllInOrder,
+            false => Kind::SideInOrder(0),
+        };
+        let all = [(first, a, b), (Kind::SideInOrder(1), c, d)].into_iter();
+        all.filter(|&(_, win, tie)| (win, tie) != (0.0, 0.0))
+            .map(|(kind, win, tie)| Pay::new(kind, [win, tie, 0.0]))
+    }
+}
+
+/// By node what each player gets there, one part or more.
+type Prices = HashMap<(u8, u8, [u32; NP]), [Vec<Pay>; NP]>;
 
 fn price_key(node: &MwNode) -> (u8, u8, [u32; NP]) {
     (node.kind, node.live, node.put.map(f32::to_bits))
@@ -576,17 +611,19 @@ impl Side {
                 let state = &walk.states[walk.state[i] as usize];
                 let gone = node.live & (1 << p) == 0 && spot.icm.is_none();
                 if gone || matches!(node.kind, KIND_TERM_FOLD | KIND_TERM_SHOWDOWN) {
-                    let pay = if gone {
-                        Pay::new(Kind::Mass, [-(node.put[p] as f64), 0.0, 0.0])
-                    } else {
-                        prices[&price_key(node)][p]
+                    let gone_for = [Pay::new(Kind::Mass, [-(node.put[p] as f64), 0.0, 0.0])];
+                    let pays = match gone {
+                        true => &gone_for[..],
+                        false => &prices[&price_key(node)][p],
                     };
-                    let kind = Kind::ALL.iter().position(|&k| k == pay.kind).unwrap();
-                    let table = match pay.kind {
-                        Kind::Mass => state.mirror,
-                        _ => state.river,
-                    };
-                    leaves[kind][table as usize].push((i as u32, pay.amounts));
+                    for pay in pays {
+                        let kind = Kind::ALL.iter().position(|&k| k == pay.kind).unwrap();
+                        let table = match pay.kind {
+                            Kind::Mass => state.mirror,
+                            _ => state.river,
+                        };
+                        leaves[kind][table as usize].push((i as u32, pay.amounts));
+                    }
                     continue;
                 }
                 let kids = walk.first_child[i] as usize;

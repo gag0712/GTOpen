@@ -36,6 +36,7 @@ static void set_lane(thread float4& v, uint k, float to) { v[k] = to; }
 template <typename V, uint L>
 struct Leaves {
     uint table;
+    uint count;
     uint out[L];
     V pay[3];
 };
@@ -50,6 +51,7 @@ static bool begin(constant Tables& t, constant Args& g, uint b, uint tid, uint t
     const uint first = (b % (32 / L)) * L;
     if (first >= batch.count) return false;
     f.table = batch.table;
+    f.count = min(L, batch.count - first);
     uint2 rows[L];
     for (uint k = 0; k < L; k++) {
         // (a leaf too few: the last one again)
@@ -335,6 +337,37 @@ kernel void heads_up(LEAVES)
     }
 }
 
+// The weight of an opponent's hands with a card, up to each of them in the order
+// of the table (`ByCard`).
+template <typename V>
+static void add_up(device const ushort4* rows, uint count, uint sg, uint sgs, uint lane, threadgroup const V* x, threadgroup V* upto)
+{
+    for (uint i = sg; i < count; i += sgs) {
+        device const ushort4* piece = rows + (i * 32 + lane) * 4;
+        const ushort4 u0 = piece[0], u1 = piece[1], u2 = piece[2], u3 = piece[3];
+        const V s0 = x[u0.z], s1 = s0 + x[u0.w], s2 = s1 + x[u1.x], s3 = s2 + x[u1.y], s4 = s3 + x[u1.z],
+                s5 = s4 + x[u1.w], s6 = s5 + x[u2.x], s7 = s6 + x[u2.y], s8 = s7 + x[u2.z], s9 = s8 + x[u2.w],
+                s10 = s9 + x[u3.x], s11 = s10 + x[u3.y], s12 = s11 + x[u3.z], s13 = s12 + x[u3.w];
+        V p = simd_prefix_exclusive_sum(s13);
+        p -= simd_shuffle(p, ushort(u0.y & 255));
+        const uint to = u0.x, last = to + (u0.y >> 8) - 1;
+        upto[to] = p + s0;
+        upto[min(to + 1, last)] = p + s1;
+        upto[min(to + 2, last)] = p + s2;
+        upto[min(to + 3, last)] = p + s3;
+        upto[min(to + 4, last)] = p + s4;
+        upto[min(to + 5, last)] = p + s5;
+        upto[min(to + 6, last)] = p + s6;
+        upto[min(to + 7, last)] = p + s7;
+        upto[min(to + 8, last)] = p + s8;
+        upto[min(to + 9, last)] = p + s9;
+        upto[min(to + 10, last)] = p + s10;
+        upto[min(to + 11, last)] = p + s11;
+        upto[min(to + 12, last)] = p + s12;
+        upto[min(to + 13, last)] = p + s13;
+    }
+}
+
 // What a showdown of all three pays beyond what is paid in any case. An
 // opponent's hands are given as three weights: of those weaker than the
 // traverser's, of those not stronger, and of all.
@@ -370,31 +403,7 @@ static void three(constant Tables& t, constant Args& g, uint tid, uint tn, uint 
     threadgroup V* slots = same + spare + 1;
     threadgroup V* part = slots + t.two_room[g.p][2]; // 6 a simdgroup
 
-    // the weight of an opponent's hands with a card, from the weakest on
-    for (uint i = sg; i < at[1]; i += sgs) {
-        device const ushort4* piece = t.two_rows + ((at[0] + i) * 32 + lane) * 4;
-        const ushort4 u0 = piece[0], u1 = piece[1], u2 = piece[2], u3 = piece[3];
-        const V s0 = x[u0.z], s1 = s0 + x[u0.w], s2 = s1 + x[u1.x], s3 = s2 + x[u1.y], s4 = s3 + x[u1.z],
-                s5 = s4 + x[u1.w], s6 = s5 + x[u2.x], s7 = s6 + x[u2.y], s8 = s7 + x[u2.z], s9 = s8 + x[u2.w],
-                s10 = s9 + x[u3.x], s11 = s10 + x[u3.y], s12 = s11 + x[u3.z], s13 = s12 + x[u3.w];
-        V p = simd_prefix_exclusive_sum(s13);
-        p -= simd_shuffle(p, ushort(u0.y & 255));
-        const uint to = u0.x, last = to + (u0.y >> 8) - 1;
-        upto[to] = p + s0;
-        upto[min(to + 1, last)] = p + s1;
-        upto[min(to + 2, last)] = p + s2;
-        upto[min(to + 3, last)] = p + s3;
-        upto[min(to + 4, last)] = p + s4;
-        upto[min(to + 5, last)] = p + s5;
-        upto[min(to + 6, last)] = p + s6;
-        upto[min(to + 7, last)] = p + s7;
-        upto[min(to + 8, last)] = p + s8;
-        upto[min(to + 9, last)] = p + s9;
-        upto[min(to + 10, last)] = p + s10;
-        upto[min(to + 11, last)] = p + s11;
-        upto[min(to + 12, last)] = p + s12;
-        upto[min(to + 13, last)] = p + s13;
-    }
+    add_up(t.two_rows + at[0] * 128, at[1], sg, sgs, lane, x, upto);
     BARRIER;
 
     // By strength: both opponents' weights, and what is paid with the pairs of
