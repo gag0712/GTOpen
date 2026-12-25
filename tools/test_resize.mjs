@@ -1,6 +1,7 @@
 // Browse's "other bet sizes" box (web/js/resize.js): what typed sizes mean,
 // what the comparison says, and the step to a solved menu and back.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 globalThis.document = globalThis.document || {
   addEventListener() {}, createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} } }),
@@ -54,5 +55,19 @@ assert.equal(b.sizes, null);
 assert.deepEqual([b.path, b.line, b.lineHistory], [path([0]), path([0, 1, 1]), ['kept']]);
 b.backToSolve();
 assert.deepEqual(went, [1, 1, 1], 'a second step back does nothing');
+
+// a card of a report and a hand of Practice are lines of the loaded solve: they
+// open there, whatever sizes were on the page (`openLine` in app.js)
+{
+  const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
+  const open = [...app.matchAll(/^  openLine: ([\s\S]*?\}),\n/gm)].map(m => m[1]);
+  assert.equal(open.length, 2);
+  for (const text of open) {
+    b.showSizes({ id: 3, row: 0, path: path([0]), name: 'BB bets 33%' });
+    new Function('browser', 'showTab', 'browseCell', `return (${text})`)(b, () => {}, () => null)(path([0, 1, 1]), 0, null);
+    assert.equal(b.sizes, null);
+    assert.deepEqual(b.path, path([0, 1, 1]));
+  }
+}
 
 console.log('other bet sizes: ok');
