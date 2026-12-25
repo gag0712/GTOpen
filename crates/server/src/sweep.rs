@@ -416,14 +416,15 @@ pub(crate) fn start(
     if state.report.lock().unwrap().running {
         return Err((StatusCode::CONFLICT, "a report is already running".into()));
     }
+    let own_lines = report_lines_dir(&req.name).map_err(bad_request)?;
+    // (first: a run that is refused leaves the old reports whole)
+    claim_report(&state, &req.name, flops.len())?;
     // a sweep's own name holds no line summaries; a re-run must not inherit
     // boards from an older run of any of its variants
-    let _ = std::fs::remove_dir_all(report_lines_dir(&req.name).map_err(bad_request)?);
+    let _ = std::fs::remove_dir_all(own_lines);
     for v in &variants {
-        let _ = std::fs::remove_dir_all(&v.lines_dir);
-        std::fs::create_dir_all(&v.lines_dir).map_err(|e| bad_request(e.to_string()))?;
+        empty_dir(&state, &v.lines_dir)?;
     }
-    claim_report(&state, &req.name, flops.len())?;
     let solves_per_board = grid.len() + spec.refine;
     let app = state.clone();
     std::thread::spawn(move || {

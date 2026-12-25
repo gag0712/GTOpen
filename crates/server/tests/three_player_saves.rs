@@ -72,6 +72,41 @@ fn saves_keep_their_names_and_only_what_is_finished() {
 }
 
 #[test]
+fn a_new_spot_has_nothing_of_the_solve_that_was_stopped() {
+    let s = Server::start_with("mw-stop", &[]);
+    let wide = "22+,A2s+,K7s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A9o+,KTo+,QJo";
+    let row = json!({"bet": "66", "raise": "60"});
+    let mut slow = spot("Ks9d4c7h", json!([row, row, row]));
+    slow["ranges"] = json!([wide, wide, wide]);
+    slow["stacks"] = json!([100, 100, 100]);
+    s.post("spot", slow);
+    s.post(
+        "solve",
+        json!({"max_iterations": 100000000, "target_exploit_pct": 0}),
+    );
+    while s.get("status")["iteration"] == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // STOP waits for the last round and measures it; the next spot is asked
+    // for before that has ended
+    std::thread::scope(|scope| {
+        let stopping = scope.spawn(|| s.post("stop", Value::Null));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.post("spot", river());
+        let fresh = |st: Value| {
+            assert_eq!(
+                (&st["state"], &st["iteration"], &st["exploit_pct"]),
+                (&json!("ready"), &json!(0), &json!(0.0))
+            );
+        };
+        fresh(s.get("status"));
+        stopping.join().unwrap();
+        fresh(s.get("status"));
+    });
+    assert_eq!(s.solve("cpu")["state"], "done");
+}
+
+#[test]
 fn a_save_too_big_for_the_memory_leaves_the_open_spot_alone() {
     let roomy = Server::start_with("mw-big-save", &[]);
     let row = json!({"bet": "33 75", "raise": "60"});

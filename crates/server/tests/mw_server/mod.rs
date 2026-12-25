@@ -81,7 +81,8 @@ impl Server {
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         s.write_all(request.as_bytes()).unwrap();
         let mut reply = String::new();
-        s.read_to_string(&mut reply).unwrap();
+        s.read_to_string(&mut reply)
+            .unwrap_or_else(|e| panic!("{path} {body}: {e}, after {reply:?}"));
         let (head, body) = reply.split_once("\r\n\r\n").unwrap();
         let code = head.split(' ').nth(1).unwrap().parse().unwrap();
         (code, body.to_string())

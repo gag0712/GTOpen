@@ -327,19 +327,18 @@ fn fits_in_memory(
 }
 
 /// Stops and joins the solve worker, if one is running. The session stays.
+/// It is locked meanwhile, as with two players (`stop_current`): a new spot
+/// waits for the end of a solve that is being stopped, which still writes
+/// into the status they share.
 fn stop_worker(discard: bool) {
-    let worker = {
-        let mut g = lock_unpoisoned(&MW.session);
-        g.as_mut().and_then(|s| {
-            if discard {
-                s.discard.store(true, Ordering::Relaxed);
-            }
-            s.stop.store(true, Ordering::Relaxed);
-            s.worker.take()
-        })
-    };
-    if let Some(w) = worker {
-        let _ = w.join();
+    if let Some(s) = lock_unpoisoned(&MW.session).as_mut() {
+        if discard {
+            s.discard.store(true, Ordering::Relaxed);
+        }
+        s.stop.store(true, Ordering::Relaxed);
+        if let Some(w) = s.worker.take() {
+            let _ = w.join();
+        }
     }
 }
 

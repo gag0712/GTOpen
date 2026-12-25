@@ -2066,6 +2066,11 @@ impl PreflopSolver {
             .pre_hero_frozen
             .clone()
             .unwrap_or_else(|| self.seat_frozen.clone());
+        if self.hero.is_some_and(|h| frozen[h] && !table_frozen[h]) {
+            // the hero's own seat is held as the table solved it, not at its
+            // best reply (or, right after HERO was set, at nothing)
+            self.set_hero(None)?;
+        }
         // Freezing a seat pins it to its CURRENT average strategy. A seat that
         // a profile ruled never accumulated strategy mass at its forced nodes
         // (forced nodes are not learned), so "Frozen (as solved)" used to pin
