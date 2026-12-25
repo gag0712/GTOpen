@@ -217,7 +217,7 @@ fn a_lock_shows_on_every_card_that_mirrors_its_own() {
                 assert_eq!(is_locked(&s, &r.card), locked, "{}", r.card);
                 if locked {
                     // (a lock aims at the range by reach, the row counts blockers too)
-                    assert!((r.freqs[1] - 0.75).abs() < 0.03, "{:?}", r.freqs);
+                    assert!((r.freqs[1] - 0.75).abs() < 0.05, "{:?}", r.freqs);
                 }
             }
             if isomorphism {

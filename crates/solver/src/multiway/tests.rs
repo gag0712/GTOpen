@@ -1054,7 +1054,8 @@ fn small_saves_come_back_and_go_on() {
             rounds
         );
         let (mut t, hdr) = super::save::load(&small[..], Storage::Compressed).unwrap();
-        assert_eq!(hdr.exploit_pct_pot, Some(e));
+        // (read back from text, which can be off in the last digit)
+        assert!((hdr.exploit_pct_pot.unwrap() - e).abs() < 1e-9);
         // the same file again, so a solve does not wear out
         let mut again = Vec::new();
         super::save::save_small(&t, Some(e), &mut again).unwrap();
