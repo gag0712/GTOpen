@@ -22,6 +22,7 @@ to run, which choices are the owner's and what went wrong before.
 | Practice | [practice.md](docs/agents/practice.md) |
 | Share solves, its relay and what may be sent | [share-solves.md](docs/agents/share-solves.md) |
 | Size comparisons, warm starts, the first pass, accuracy checks, re-solves | [solving.md](docs/agents/solving.md) |
+| Solving on a Mac's GPU: what it covers, its limits, its tests | [metal.md](docs/metal.md) |
 | Older notes on the owner's computers and research drives | [machines-and-storage.md](docs/agents/machines-and-storage.md) |
 
 How the engine works is in `docs/technical_reference.md`, the data pool in
