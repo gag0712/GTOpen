@@ -64,6 +64,10 @@ The solver works on a spot in proportion to how often hands reach it. The ranges
 
 To study such a line, give that seat a player model that takes the action, then solve again. **How to study this line**, beside the title of such a spot, lists the steps for that exact action: which player type to pick, which tab and brush of its editor to use, then RE-SOLVE. The result is how to play against that player, not the equilibrium of the original game.
 
+## Setup/Solve Postflop
+
+**A tree from PioSOLVER.** The last entry of the list beside the OOP and IP ranges opens one: copy the tree's settings on PioSOLVER's tree building page and paste them, or open the `.txt` file they were saved in. The ranges, board, pot, stacks, rake and bet sizes go into Setup, and a note under the ranges says what is not the same here.
+
 ## Browse Postflop
 
 - **Lock box.** Click or drag hands in the grid (none picked means the whole range), type how often they take each action, and press **LOCK**. For a whole range, **Scale**, **Least EV loss** and **Least exploitable** are three ways to choose which hands shift; hover each to read what it does.
