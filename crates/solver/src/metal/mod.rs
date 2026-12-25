@@ -1,4 +1,5 @@
-//! Heads-up postflop solving on an Apple silicon GPU (feature `metal`).
+//! Postflop solving on an Apple silicon GPU (feature `metal`): two players here,
+//! three in `three`.
 //!
 //! The same level-synchronous CFR as the CUDA engine, on the same plan
 //! (`gpu/plan.rs`), with a smaller host side: 32-bit arenas in memory the CPU

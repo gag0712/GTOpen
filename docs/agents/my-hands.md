@@ -122,8 +122,12 @@ whole run for one job it cannot read.
   Setup, so OPEN IN BROWSE can build the very tree that was checked
   (`threeSpot`). The line under the hand says which sizes it was solved with
   and that three players have more than one equilibrium (`threeNote`).
-- THE LIMIT. With a graphics card: what fits it. Without one: what the
-  processor walks in a round, 200 million strategy entries per solver
+- THE LIMIT. With a graphics card: what fits it. On a Mac's GPU (`Gpu::Mac`):
+  what fits the memory that is free when the flop's turn comes. There is no
+  limit by time, since what fits is solved well within the processor's: 532
+  million entries take 9.7 GB and an M1 Max a third of a second a round. A menu
+  with no room there may still be small enough for the processor. Without
+  either: what the processor walks in a round, 200 million strategy entries per solver
   thread (`CPU_ENTRIES_PER_THREAD`), so a flop at the limit takes about as long
   on any computer: ten minutes on an M1 Max, some twenty on slower cores. Only
   the leanest menu may go that far, the richer ones half of it
@@ -150,8 +154,8 @@ whole run for one job it cannot read.
 - A PLAY OF THE USER'S OWN THAT THE SOLVE HARDLY MAKES is priced as for two
   players: the range takes it half the time and the flop is solved on
   (`MwSolver::play_sometimes`, `multiway/aside.rs`). The card's three-player engine
-  holds no decision fixed, so this runs on the processor, and not with GPU only
-  or over the limit: the check of the hand then ends there and the tag says so
+  holds no decision fixed, so this runs on the processor (`solve_aside`; a Mac's
+  GPU does it), and not with GPU only or over the processor's limit: the check of the hand then ends there and the tag says so
   (`cut.who: "you"`). A fold is always priced: nothing comes after it.
 - WHY goes by what the two others do, as in Browse
   ([my-hands-replay.md](my-hands-replay.md#why)). ODDS reads the equity against

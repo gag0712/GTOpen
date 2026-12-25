@@ -101,7 +101,8 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
   `crates/solver/tests/small_numbers_bench.rs`.
   See [current performance and validation](../research/autoresearch/gpu-pass.md).
 - **Metal GPU solver** (`--features metal`, what `start.sh` builds on Apple silicon):
-  two-player postflop on the same plan as CUDA. See [metal.md](metal.md).
+  two-player postflop on the same plan as CUDA, and three players with an engine
+  of its own (`metal/three/`). See [metal.md](metal.md).
 - **Terminal evaluation**: O(n) sorted showdown sweep with exact card-removal
   (blocker) accounting via per-card prefix sums; precomputed 7-card strengths
   for every river runout.
@@ -114,8 +115,8 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
   flops, ~2.2x on monotone, no effect on rainbow. Exact (verified against the
   non-isomorphic solver). Read-only CFV traversals can skip zero-opponent-reach
   subtrees; learning traversals still update their own strategy averages there.
-  The three-player engine does the same on the processor and on the card
-  (`multiway/gpu.rs`): about 1.6 times fewer runouts on two-tone and paired
+  The three-player engine does the same on the processor, on the card
+  (`multiway/gpu.rs`) and on a Mac's GPU: about 1.6 times fewer runouts on two-tone and paired
   flops and 3.5 times fewer on one-suit flops, and the arenas on the card hold
   only the branches that are swept.
 - **Trees**: per-street/per-player bet, raise and (OOP) donk sizes, all-in

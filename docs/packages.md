@@ -45,7 +45,7 @@ What that costs: on an M1 Max nothing. The server built for `apple-m1` and the o
 
 ## The GPU of a Mac
 
-The Mac's server has the `metal` feature, as `start.sh` builds it: flops and turns with two players solve on the Mac's own GPU ([metal.md](metal.md)). The kernels are in the program as text, and macOS compiles them when the first solve needs them, so nothing else is in the app. That part needs macOS 13. The app itself starts from macOS 11 on; before 13 the processor solves everything.
+The Mac's server has the `metal` feature, as `start.sh` builds it: flops and turns with two or three players solve on the Mac's own GPU ([metal.md](metal.md)). The kernels are in the program as text, and macOS compiles them when the first solve needs them, so nothing else is in the app. That part needs macOS 13. The app itself starts from macOS 11 on; before 13 the processor solves everything.
 
 ## NVIDIA cards on Windows
 

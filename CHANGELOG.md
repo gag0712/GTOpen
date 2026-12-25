@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.106.0 - 2026-12-26
+
+- Macs with Apple silicon: three-player flops and turns now solve on the Mac's own GPU too, by themselves, on the Setup/Solve Postflop page, in the flop reports and in My Hands. On an M1 Max a flop takes about a quarter of the time it took on the processor, and the processor stays free meanwhile. STOP, the time left and the accuracy work as before, and a spot with locks is solved there as well.
+- My Hands: a Mac now checks a three-player flop with more bet sizes where the memory allows it, because the GPU has the time for them. The line under the hand says which sizes it was solved with, as before.
+- Three players who play for tournament prizes are solved on the processor, as before, and so is a spot that does not fit in the free memory.
+- This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
+
 ## 1.105.0 - 2026-12-26
 
 - Macs with Apple silicon (M1 or newer): two-player flops and turns now solve on the Mac's own GPU, by themselves. On an M1 Max a turn takes about a third of the time it took on the processor, a flop a quarter to a fifth, and the processor stays free meanwhile. Rivers, three players and the Preflop Lab solve on the processor as before.

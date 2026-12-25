@@ -8,12 +8,18 @@ solve on the CPU.
 
 - Two-player postflop: Solve Postflop, reports, size comparisons, My Hands.
   Node locks, player models, rake, ICM, bounties, suit symmetry, DCFR and CFR+.
+- Three-player postflop: Solve Postflop, reports, My Hands. Unequal stacks and
+  side pots, rake, a menu per seat, node locks, a flop solved on after a lock,
+  suit symmetry, DCFR and CFR+.
 - Not covered, and solved on the CPU: PCFR+, least-exploitable locks, "trust
-  the read" below 100%, the Preflop Lab, three players, shared solves, and
-  trees that do not fit in memory (there is no small-number layout as for CUDA).
+  the read" below 100%, the Preflop Lab, shared solves, and trees that do not
+  fit in memory (there is no small-number layout as for CUDA). With three
+  players also: prizes that depend on which of the others wins (nearly every
+  ICM spot), and two opponents who both hold close to any two cards.
   My Hands' "GPU only" still asks for an NVIDIA card.
 - The server picks the engine by the size of the tree, `WORTHWHILE` in
-  `crates/solver/src/metal/mod.rs` (nodes times the hands of both ranges).
+  `crates/solver/src/metal/mod.rs` (nodes times the hands of both ranges) and in
+  `metal/three/mod.rs` (entries a round walks). Most rivers stay on the CPU.
 - Needs an M1 or newer and macOS 13. Tested on one machine: M1 Max, 64 GB.
 
 ## How it works
@@ -29,6 +35,36 @@ Whether a tree fits, in both copies, is asked before each solve: a flop with
 solver before it as used for up to a second and a half after it is gone, so
 `for_solve` waits for that memory before it gives the solve to the CPU.
 
+## Three players
+
+`crates/solver/src/metal/three/` has a plan of its own (`plan.rs`): lists of
+work per level, over the cards the CPU engine walks. A round goes through them
+once per player: the reaches of the player who learned last, all leaves of the
+one who learns now, then the values from there up.
+
+Folds and showdowns are nearly all the work. The CPU walks the hands from weak
+to strong and keeps running sums. On the GPU no hand may wait for the one
+before, so the kernels (`leaves.metal`) add up an opponent's hands by card,
+weakest first, and tables per river (`showdowns.rs`) say where each hand of the
+player finds what it beats and ties with. All sums stay in the 32 KB next to the
+cores. The wider the ranges, the fewer leaves fit there at a time (4, 2 or 1),
+and when not even one does the solve is refused before it starts.
+
+A leaf has one of four kernels: `mass` (nothing depends on the player's hand),
+`heads_up` (one opponent left), `one_pot`, and `payoff_table` for everything
+else a showdown of three can pay. The last costs more than twice the one before.
+
+- The work goes out in command buffers of about 7 ms, eight at a time, and STOP
+  is asked between them. A round that is given up leaves every decision as it
+  was or as the whole round leaves it.
+- Memory: 18 to 19 bytes an entry, 8 of them for what the solve learns and the
+  rest for a round's reaches and values. The one-suit flop below takes 2.9 GB,
+  the rainbow one 9.7 GB, beside the CPU solver's copy. `estimate` tells it
+  before anything is made, within 5%.
+- A new way to pay a leaf goes into `Pay::of`, and
+  `leaves_are_worth_what_the_cpu_says` holds every leaf of a tree, at random
+  reaches, against the CPU's 64-bit sums.
+
 ## Accuracy
 
 `tests/metal.rs` runs both engines for the same rounds and uses the tolerances
@@ -39,6 +75,13 @@ GPU's 32-bit ones. It does not cost rounds. Over 16 turns and flops, checked
 every 10 rounds until 0.3% of the pot, the totals were 1530 rounds (CPU, f32),
 1520 (CPU, 16-bit) and 1520 (Metal). That count was made with fast math on;
 the kernels now have it off.
+
+Three players (`tests/metal_three.rs`): every leaf is within 0.0000004 of the
+weight times the chips in play, and the first round of a solve within one part
+in 100,000. After as many rounds both engines are as close to equilibrium: a
+river after 300 rounds 0.037% of the pot on either, a turn with side pots and
+rake after 200 rounds 0.029% (CPU) and 0.031%, a paired turn after 240 rounds
+0.046 to 0.049% and 0.047%.
 
 ## Speed
 
@@ -66,9 +109,32 @@ An M1 with 8 GPU cores has a quarter of these and a little more than half of
 the processor, so it should still gain on turns and flops, but less. That has
 not been measured. `SOLVER_GPU=0` is there for comparing.
 
+Three players, PROVISIONAL: the same Mac on 2026-12-26 with other work on it
+(load 14 to 44), so the CPU engine is given by the processor time a round takes,
+all cores added up. Two pairs of runs, milliseconds a round, `metal_three_bench`.
+
+| Spot | Nodes | Entries a round | CPU, 16-bit | CPU, f32 | Metal |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| river | 187 | 0.06 M | 1.2 | 1.1 | 0.38 |
+| `turn-tiny`: few hands, short stacks | 1,657 | 0.14 M | 17 | 15 | 0.79 |
+| `turn-small`: few hands | 7,417 | 0.85 M | 43 to 52 | 39 to 42 | 1.3 |
+| `turn-side`: side pots | 45,979 | 12.8 M | 450 | 430 to 440 | 11 to 12 |
+| `turn` | 64,603 | 18.5 M | 510 to 690 | 460 to 660 | 13 to 14 |
+| `turn-big`: two bet sizes | 269,698 | 79.6 M | 1,810 to 1,960 | 1,760 to 1,810 | 53 |
+| `flop-small`: one suit, one bet size | 1,837,427 | 153 M | 3,390 to 3,490 | 3,400 to 3,500 | 98 |
+| `flop`: rainbow, one bet size | 1,837,427 | 532 M | 11,000 to 11,100 | 10,700 to 10,800 | 330 |
+
+So the GPU does what some 33 cores would do on a turn or a flop. The M1 Max has
+10, which do not all run at full speed: a flop of 617 M entries once took ten
+quiet threads 1.84 s a round, five times as long as it would take here.
+A solve takes 0.1 s more to start on a turn, 0.8 s on the smaller flop and 1.8 s
+on the bigger one. `tools/metal_bench.sh 4 3` is the run for a quiet Mac.
+
 ## Tests
 
 ```sh
 cargo test --release -p solver --features metal --test metal -- --test-threads=1
+cargo test --release -p solver --features metal --test metal_three -- --test-threads=1
+cargo test --release -p solver --features metal --lib metal::three
 cargo test --release -p server --features metal metal_tests -- --test-threads=1
 ```
