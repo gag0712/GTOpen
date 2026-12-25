@@ -308,50 +308,80 @@ pub(crate) fn arena_credit_mb() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Stops and joins the solve worker, if one is running. The session stays.
-fn stop_worker(discard: bool) {
-    let worker = {
-        let mut g = lock_unpoisoned(&MW.session);
-        g.as_mut().and_then(|s| {
-            if discard {
-                s.discard.store(true, Ordering::Relaxed);
-            }
-            s.stop.store(true, Ordering::Relaxed);
-            s.worker.take()
-        })
-    };
-    if let Some(w) = worker {
+/// Refuse a spot this computer has no memory for, while the one that is open
+/// is still there.
+fn fits_in_memory(
+    app: &AppState,
+    info: &MwTreeInfo,
+    what: &str,
+    instead: &str,
+) -> Result<(), ApiError> {
+    let cap = ram_cap_mb() + arena_credit_mb() + crate::old_arena_credit_mb(app);
+    if info.arena_mb <= cap {
+        return Ok(());
+    }
+    Err(bad_request(format!(
+        "{what} needs {:.0} MB of solver memory, over the RAM cap of {cap:.0} MB{instead}",
+        info.arena_mb
+    )))
+}
+
+/// Ends the solve of a session, if one is running, and waits for it.
+fn end_solve(session: &mut MwSession, discard: bool) {
+    if discard {
+        session.discard.store(true, Ordering::Relaxed);
+    }
+    session.stop.store(true, Ordering::Relaxed);
+    if let Some(w) = session.worker.take() {
         let _ = w.join();
+    }
+}
+
+/// Stops and joins the solve worker, if one is running. The session stays.
+/// It is locked meanwhile, as with two players (`stop_current`): a new spot
+/// waits for the end of a solve that is being stopped, which still writes
+/// into the status they share.
+fn stop_worker(discard: bool) {
+    if let Some(s) = lock_unpoisoned(&MW.session).as_mut() {
+        end_solve(s, discard);
     }
 }
 
 /// Stops any running 3-way solve and unloads the 3-way spot. Called when a
 /// heads-up spot is built or loaded (one postflop spot at a time), and
-/// before a new 3-way spot is installed.
+/// before a new 3-way spot is installed. All under one lock: a solve that
+/// started in between would run on with nobody left to stop it.
 pub(crate) fn drop_session() {
-    stop_worker(true);
-    *lock_unpoisoned(&MW.session) = None;
+    let mut open = lock_unpoisoned(&MW.session);
+    if let Some(s) = open.as_mut() {
+        end_solve(s, true);
+    }
+    *open = None;
     *lock_unpoisoned(&MW.status) = MwStatus::default();
 }
 
-/// `request` is the spot as the page sent it (echoed back word for word, so
-/// the page can tell its form still describes the tree); a loaded save has
-/// none and gets one rebuilt from its config.
-fn install(solver: MwSolver, info: MwTreeInfo, state: &str, request: Option<MwSpotRequest>) {
-    let spot_request = request.unwrap_or_else(|| spot_request_from_config(&solver.spot.config));
-    *lock_unpoisoned(&MW.session) = Some(MwSession {
-        solver: Arc::new(Mutex::new(solver)),
-        stop: Arc::new(AtomicBool::new(false)),
-        discard: Arc::new(AtomicBool::new(false)),
-        worker: None,
-    });
-    let mut st = lock_unpoisoned(&MW.status);
-    *st = MwStatus {
-        state: state.into(),
-        tree: Some(info),
-        spot_request: Some(spot_request),
-        ..Default::default()
-    };
+/// Opens a spot, with the status the page reads. It took its time to build or
+/// to load: whatever was opened meanwhile, for two players or three, goes
+/// first, and its solve ends (`install_session` is the same for two).
+async fn install(app: &Arc<AppState>, solver: MwSolver, status: MwStatus) -> Result<(), ApiError> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let _turn = lock_unpoisoned(&crate::OPENING);
+        crate::stop_current(&app, true);
+        let mut open = lock_unpoisoned(&MW.session);
+        if let Some(s) = open.as_mut() {
+            end_solve(s, true);
+        }
+        *open = Some(MwSession {
+            solver: Arc::new(Mutex::new(solver)),
+            stop: Arc::new(AtomicBool::new(false)),
+            discard: Arc::new(AtomicBool::new(false)),
+            worker: None,
+        });
+        *lock_unpoisoned(&MW.status) = status;
+    })
+    .await
+    .map_err(|e| bad_request(e.to_string()))
 }
 
 /// Unloads whatever postflop spot is loaded, heads-up or 3-way.
@@ -381,20 +411,22 @@ async fn build(
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
     let info = tree_info(&spot, secs);
-    let cap = ram_cap_mb() + arena_credit_mb() + crate::old_arena_credit_mb(&app);
-    if info.arena_mb > cap {
-        return Err(bad_request(format!(
-            "this tree needs {:.0} MB of solver memory, over the RAM cap of {cap:.0} MB; \
-             use fewer bet sizes or a later street",
-            info.arena_mb
-        )));
-    }
+    let instead = "; use fewer bet sizes or a later street";
+    fits_in_memory(&app, &info, "this tree", instead)?;
     drop_all(&app).await?;
     let solver =
         tokio::task::spawn_blocking(move || MwSolver::new(Arc::new(spot), Storage::Compressed))
             .await
             .map_err(|e| bad_request(e.to_string()))?;
-    install(solver, info.clone(), "ready", Some(req));
+    // the request goes back word for word, so the page can tell that its form
+    // still describes the tree
+    let status = MwStatus {
+        state: "ready".into(),
+        tree: Some(info.clone()),
+        spot_request: Some(req),
+        ..Default::default()
+    };
+    install(&app, solver, status).await?;
     Ok(Json(info))
 }
 
@@ -750,23 +782,11 @@ async fn exploit(Json(req): Json<ExploitRequest>) -> Result<Json<ExploitView>, A
     Ok(Json(v))
 }
 
-fn save_path(name: &str) -> Result<std::path::PathBuf, String> {
-    let clean: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let clean = clean.trim_matches('.').trim().to_string();
-    if clean.is_empty() {
-        return Err("save name is empty".into());
-    }
-    Ok(std::path::Path::new(SAVE_DIR).join(format!("{clean}.gtomw")))
+/// The file of a save. Its name is made as with two players, which is also
+/// what the page goes by when it asks before a save is written over.
+fn save_path(name: &str) -> Result<std::path::PathBuf, ApiError> {
+    let name = crate::sanitize_name(name)?;
+    Ok(std::path::Path::new(SAVE_DIR).join(format!("{name}.gtomw")))
 }
 
 #[derive(Deserialize)]
@@ -776,21 +796,35 @@ struct NameRequest {
 }
 
 async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, ApiError> {
+    if running() {
+        return Err((StatusCode::CONFLICT, crate::SAVE_WHILE_SOLVING.into()));
+    }
     let solver = session_solver()?;
-    let path = save_path(&req.name).map_err(bad_request)?;
-    let exploit = {
-        let st = lock_unpoisoned(&MW.status);
-        (st.iteration > 0).then_some(st.exploit_pct)
-    };
+    let path = save_path(&req.name)?;
+    let measured = lock_unpoisoned(&MW.status)
+        .history
+        .last()
+        .map(|h| (h.iteration, h.exploit_pct));
     let out = path.clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(SAVE_DIR).map_err(|e| e.to_string())?;
         let mut s = handler_lock(&solver);
         s.ensure_symmetric();
+        // the accuracy only while it is true of what is saved
+        let exploit = measured.filter(|m| m.0 == s.iteration).map(|m| m.1);
         let tmp = path.with_extension("tmp");
-        let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        solver::multiway::save::save(&s, exploit, f)?;
-        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+        let write = || {
+            let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            solver::multiway::save::save(&s, exploit, &f)?;
+            // on the disk before the save it replaces goes
+            f.sync_all().map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+        };
+        let done = write();
+        if done.is_err() {
+            std::fs::remove_file(&tmp).ok();
+        }
+        done
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
@@ -804,16 +838,22 @@ async fn load(
     State(app): State<Arc<AppState>>,
     Json(req): Json<NameRequest>,
 ) -> Result<Json<MwStatus>, ApiError> {
-    let path = save_path(&req.name).map_err(bad_request)?;
-    // Vet the file before the loaded spot is dropped for it.
+    let path = save_path(&req.name)?;
+    crate::still_there(&path, &req.name)?;
+    // Vet the file, and the memory it needs, before the loaded spot is
+    // dropped for it.
     let probe = path.clone();
-    tokio::task::spawn_blocking(move || {
+    let info = tokio::task::spawn_blocking(move || {
+        let t0 = Instant::now();
         let f = std::fs::File::open(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
-        solver::multiway::save::peek(f).map(|_| ())
+        let hdr = solver::multiway::save::peek(f)?;
+        let spot = MwSpot::new_with_limit(hdr.config, Some(MAX_NODES))?;
+        Ok::<_, String>(tree_info(&spot, t0.elapsed().as_secs_f64()))
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
+    fits_in_memory(&app, &info, "this save", "")?;
     drop_all(&app).await?;
     let (s, hdr, secs) = tokio::task::spawn_blocking(move || {
         let t0 = Instant::now();
@@ -824,20 +864,27 @@ async fn load(
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    let info = tree_info(&s.spot, secs);
     let iteration = s.iteration;
-    install(s, info, "done", None);
-    let mut st = lock_unpoisoned(&MW.status);
-    st.iteration = iteration;
-    st.exploit_pct = hdr.exploit_pct_pot.unwrap_or(0.0);
-    if let Some(e) = hdr.exploit_pct_pot {
-        st.history.push(MwHistoryPoint {
-            iteration,
-            exploit_pct: e,
-            elapsed_secs: 0.0,
-        });
-    }
-    Ok(Json(st.clone()))
+    let exploit_pct = hdr.exploit_pct_pot;
+    let status = MwStatus {
+        state: "done".into(),
+        iteration,
+        exploit_pct: exploit_pct.unwrap_or(0.0),
+        history: exploit_pct
+            .map(|exploit_pct| MwHistoryPoint {
+                iteration,
+                exploit_pct,
+                elapsed_secs: 0.0,
+            })
+            .into_iter()
+            .collect(),
+        tree: Some(tree_info(&s.spot, secs)),
+        // a save has no request: one is made from its config
+        spot_request: Some(spot_request_from_config(&s.spot.config)),
+        ..Default::default()
+    };
+    install(&app, s, status.clone()).await?;
+    Ok(Json(status))
 }
 
 #[derive(Serialize)]

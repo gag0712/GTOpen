@@ -27,7 +27,13 @@ max_raises, allin_threshold (a percent), add_allin, seats[3]?, icm?}`;
 `/api/mw/solve` (adds `engine`: `auto|gpu|cpu`, `algorithm`), `stop`, `status`
 (echoes `spot_request`), `node {path}` and `exploit {path, exploiter}` in the
 heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
-`save|load {name}`, `saves`. No locks, runouts or reports. ONE postflop spot is
+`save|load {name}`, `saves`. No locks, runouts or reports. A save is refused
+while a solve runs, its name is cleaned like a two-player save's
+(`sanitize_name`; the page asks before one is replaced and compares the names
+as the disk does, `web/js/file_name.js`), and a load is held against the memory
+before the open spot goes. In the tree "no chips left" grows with the amounts
+(`eps` in `tree.rs`): stacks of millions leave more of a rounding error than a
+fixed limit, and such a player would act for ever. ONE postflop spot is
 loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot` and `/api/mw/load`
 each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot

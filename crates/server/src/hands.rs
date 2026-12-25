@@ -1602,7 +1602,7 @@ pub(crate) async fn delete(
         }
     }
     let _ = std::fs::remove_file(flops_path(&path));
-    std::fs::remove_file(&path).map_err(|e| bad_request(e.to_string()))?;
+    crate::delete_file(&path)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -1652,6 +1652,38 @@ mod tests {
         // played, it counts for itself and gave nothing up
         assert_eq!(loss_of(&evs, &freqs, 2), Some(0.0));
         assert_eq!(loss_of(&[None, Some(1.0)], &[0.5, 0.5], 0), None);
+    }
+
+    #[tokio::test]
+    async fn a_report_that_is_refused_leaves_the_old_one_whole() {
+        let state = Arc::new(AppState::default());
+        state.report_queue.set_pace(Vec::new());
+        lock_unpoisoned(&state.hands.status).running = true;
+        let row = serde_json::json!({"bet": "33", "raise": "60", "donk": ""});
+        let mut body = serde_json::json!({
+            "name": "unit-refused", "flops": 47,
+            "spot": {
+                "board": "AhKs2d", "range_oop": "QQ,JJ,AKs", "range_ip": "AA,KK,T9s",
+                "starting_pot": 20.0, "effective_stack": 90.0,
+                "oop": [row, row, row], "ip": [row, row, row],
+            },
+        });
+        // a report of one spot, and one that compares sizes
+        for (sweep, kept) in [(false, "unit-refused"), (true, "unit-refused size 50")] {
+            if sweep {
+                body["sweep"] = serde_json::json!({
+                    "player": 1, "sizes": [33.0, 50.0], "keep_variants": true
+                });
+            }
+            let dir = std::path::PathBuf::from(format!("saves/reports/{kept}.lines"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("AhKs2d.json"), "{}").unwrap();
+            let req = serde_json::from_value(body.clone()).unwrap();
+            let refused = crate::report_queue::add(State(state.clone()), Json(req)).await;
+            assert_eq!(refused.unwrap_err().0, StatusCode::CONFLICT);
+            assert!(dir.join("AhKs2d.json").exists(), "{kept}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
