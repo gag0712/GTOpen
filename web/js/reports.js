@@ -20,7 +20,7 @@ import { MADE_LABELS, MADE_ORDER, DRAW_LABELS, DRAW_ORDER, EQA_LABELS } from './
 import { RANKS, cardsOf, texOf, TEX } from './textures.js';
 import { positionLabel } from './positions.js';
 import { inShort } from './report_short.js';
-import { spotLine, estimateLine, queueLine, timeLeft, canQueue } from './report_form.js';
+import { spotLine, estimateLine, cardWarning, queueLine, timeLeft, canQueue } from './report_form.js';
 import { poolTurns, turnsShort } from './report_turns.js';
 import { poolWhy } from './report_why.js';
 import { GAINS, WHY_COLORS, gainsKey, partLabel, betType, typeLabel } from './why.js';
@@ -847,6 +847,27 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     estimateEl.classList.toggle('hidden', !line);
     estimateEl.textContent = line ? line.text : '';
     if (line) estimateEl.dataset.tip = line.tip;
+    const warning = body ? await cardCheck(body) : '';
+    if (seq === estimateSeq) showCardWarning(warning);
+  }
+
+  // Flops the graphics card cannot hold are solved on the processor: say so
+  // before the run. The answer is kept a moment, so that a click right after
+  // the form was filled in does not measure the same flops again.
+  const cardEl = document.getElementById('rep-card-warn');
+  let cardLast = null;
+  function cardCheck(body) {
+    const key = JSON.stringify({ ...body, name: '' });
+    if (cardLast?.key === key && performance.now() - cardLast.at < 20_000) return cardLast.answer;
+    // an older server cannot tell: no warning
+    const answer = api.reportsCard({ ...body, name: '' }).then(cardWarning).catch(() => '');
+    cardLast = { key, answer, at: performance.now() };
+    return answer;
+  }
+  function showCardWarning(text) {
+    if (!cardEl) return;
+    cardEl.classList.toggle('hidden', !text);
+    cardEl.textContent = text;
   }
   {
     const form = els.run.closest('details');
@@ -856,7 +877,9 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     document.querySelector('.tab[data-tab="reports"]')?.addEventListener('click', showForm);
   }
 
+  let checking = false;
   els.run.addEventListener('click', async () => {
+    if (checking) return;
     const body = formBody();
     if (!body) return;
     const name = sanitizeReportName(els.name.value.trim() ||
@@ -864,6 +887,12 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     if (!name) return toast('give the report a name (letters, digits, - _ space)', true);
     if (libraryNames.some(n => sanitizeReportName(n) === name) &&
         !confirm(`"${name}" already exists — overwrite it?`)) return;
+    // a check that takes long must not hold the report up
+    checking = true;
+    const warning = await Promise.race([cardCheck(body), new Promise(r => setTimeout(r, 10_000, ''))]);
+    checking = false;
+    showCardWarning(warning);
+    if (warning && !confirm(`${warning}\n\nRun the report anyway?`)) return;
     body.name = name;
     try {
       let reply;

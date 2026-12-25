@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.72.0 - 2026-12-25
+
+- Reports: a warning before a report that is too big for your graphics card. New report now says how many of its flops do not fit the card's memory, how much they need and how much there is, and asks before it starts. Such flops are solved on the processor, which takes many times longer; until now you found out from the clock.
+- Nothing changes for reports that fit, or on a computer without a graphics card GTOpen can use.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

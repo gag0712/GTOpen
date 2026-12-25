@@ -378,10 +378,6 @@ solver: warn before a CPU fallback") and the memory file (SOLVER_THREADS).
   whole-branch skip (2026-07-05) rarely fires on 1326-hand vectors (some
   hand always keeps mass on an action); needs per-hand masking or sampled
   traversal to pay off. Measure before building.
-- **Report solver: warn before a CPU fallback**: a flop the card cannot
-  solve is logged with the reason and solved on the CPU, and each board
-  records its engine. Still open: tell the user on the page before the run
-  starts, so a report does not crawl on the CPU unnoticed.
 - **Size-sensitive fold-vs-bet**: postflop profiles use ONE fold-vs-bet
   number per street regardless of the size faced, but real players fold
   more to pot-sized bets than to 33% stabs. Add per-size anchors (e.g.
