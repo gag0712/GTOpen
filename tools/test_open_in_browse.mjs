@@ -46,7 +46,7 @@ const at = app.indexOf('async function putRanges'), end = app.indexOf('\n}\n', a
 assert.ok(at > 0 && end > at);
 const tabs = ['old OOP', 'old IP', 'old 1', 'old 2', 'old 3'];
 let open = 1;
-const put = async (slot, text) => { if (text === '??') throw new Error('server unreachable'); tabs[slot] = text; };
+const put = async (slot, text) => { if (text === '??') throw new Error('server unreachable'); tabs[slot] = text || ''; };
 const putRanges = new Function('editor', 'putRange', 'selectRangeTab', `${app.slice(at, end)}; return putRanges;`)({ setRangeText: put }, put, slot => { open = slot; });
 await putRanges(0, ['AA', 'KK']);
 assert.deepEqual([tabs, open], [['AA', 'KK', 'old 1', 'old 2', 'old 3'], 0]);
