@@ -355,6 +355,7 @@ async function useServer() {
 // ------------------------------------------------------------------ the page
 
 const WORDS = ['', '0', '-5', '1e9', 'abc', '33 75', '2.5', '100', 'AKs', 'QQ+,AKs,T9s:0.5', 'AsKd2h', 'Ts7h2c4d', '   ', 'a', '3x', '99999', '0.5', '<b>x</b>', '2,3', '한글', "it's", '20', 'JJ-88'];
+const KEYS = ['Escape', 'Enter', 'Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' ', 'Backspace', ...'fcraFㄹ123+-'];
 const TABS = ['preflop', 'setup', 'browse', 'reports', 'hands', 'practice'];
 /** Before each look at the page: nothing may leave it, and nobody's clipboard is written to. */
 const fence = () => page(() => {
@@ -431,10 +432,16 @@ async function usePage() {
     const width = pick([390, 600, 820, 1024, 1180, 1440, 1700]);
     did(`a window ${width} wide`);
     await send('Emulation.setDeviceMetricsOverride', { width, height: 850, deviceScaleFactor: 0, mobile: false });
-  } else if (chance(0.04)) {
-    const key = pick(['Escape', 'Enter', 'Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' ', '1', 'f']);
-    did(`the key ${key}`);
-    await page(key => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })), key);
+  } else if (chance(0.08)) {
+    // one, or several faster than the page reads
+    const keys = times(chance(0.4) ? 2 + int(3) : 1, () => (chance(0.15) ? pick(['Ctrl z', 'Ctrl y']) : pick(KEYS)));
+    did(`the keys ${keys.join(' ')}`);
+    await page(keys => {
+      for (const name of keys) {
+        const key = name.replace('Ctrl ', ''), code = key === 'ㄹ' ? 'KeyF' : '';
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, code, ctrlKey: key !== name, bubbles: true, cancelable: true }));
+      }
+    }, keys);
   } else {
     did(await page(anything, times(6, rnd), WORDS));
   }
