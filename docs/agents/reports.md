@@ -183,9 +183,9 @@ both share (`LineAcc<N>`).
   two players; without one the form says so. SHARE SOLVES gets none of them.
 - A flop too big for the memory cap ends the report with that message, as with
   two players; the finished flops stay.
-- Reading a flop out is mostly the three-way equities. On a busy M1 Max with
-  three threads: about 4 s for a small spot, 6 minutes for a 5.5 GB flop, where
-  one round with its accuracy check took nearly 10.
+- Reading a flop out is mostly the three-way equities. On a busy M1 Max a flop
+  of 467 million entries took 14 s to read out, 1.7 s a round and 5.3 s an
+  accuracy check.
 - The card part is compiled but was not run when this was written (a Mac
   without a card): time it on the owner's computer.
 - Tests: `cargo test --release -p solver --lib multiway::report_tests`,

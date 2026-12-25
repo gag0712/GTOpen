@@ -477,13 +477,8 @@ same exploitability, before keeping any of them.
   skips rarely fire on 1,326-hand vectors; this rule is narrower and may
   fire more. Results are then close to, not identical with, an unpruned
   solve, which needs a yes before it ships.
-- **No rows for a decision with one action** (a forced check, a street
-  that is checked down), and a check-down to showdown built as one
-  showdown node. Check what `tree.rs` does today first.
 - **When averaging starts.** Start the strategy average late, or restart
   it once, and see whether a target is reached in fewer rounds.
-- **Browse before the solve is done.** DONE 2026-12-25 (1.72.0,
-  `web/js/live_solve.js`; docs/agents/browse-and-page.md).
 
 ### Study features
 
@@ -501,9 +496,6 @@ same exploitability, before keeping any of them.
   (`docs/agents/browse-and-page.md`). Other sizes are refused with a lock at
   or below the decision, and both solve on the processor, where a closer
   solve of a flop decision takes minutes.
-- **One hand on every runout.** For a hand picked in the grid, a map of
-  turn card by river card that shows its most common line on each
-  runout, and a second view of how much it puts in.
 - **A lock described in words.** "Folds 60% to this bet, weakest hands
   first" becomes a proposed lock the user can edit before locking. The
   model only writes a small description of the lock; the server checks
@@ -515,10 +507,9 @@ same exploitability, before keeping any of them.
 
 ### Working with other tools
 
-- **Read PioSOLVER's files.** Tree configuration files (the `#Key#Value`
-  header) into Setup, and a folder of ranges with one file per action,
-  named by its line, into the Preflop Lab as a range set. (Ranges copied
-  as text can be pasted into Setup since 1.78.0.)
+- **Read PioSOLVER's files, the rest.** Setup reads ranges copied as text
+  (1.78.0) and tree files (1.90.0). Missing: a folder of ranges with one
+  file per action, named by its line, into the Preflop Lab as a range set.
 - **Report export, the rest.** A report downloads as CSV per flop and per
   hand class (1.76.0). Missing: per combo (a report does not keep combos),
   and the layout other tools already read.
