@@ -675,9 +675,14 @@ export function reportName(board, path, street) {
   return `${street} cards ${board.join('')} ${steps}`.trim();
 }
 
+/** The same spot, whatever its seats are called: a line of the one is a line
+ *  of the other. */
+export function sameSpot(a, b) {
+  const strip = ({ positions, ...rest }) => { void positions; return JSON.stringify(rest); };
+  return !!a && !!b && strip(a) === strip(b);
+}
+
 /** Two spots are the same solve for reading more of it later. */
 export function sameSolve(report, status) {
-  const strip = s => { if (!s) return null; const { positions, ...rest } = s; void positions; return JSON.stringify(rest); };
-  return !!status?.spot_request && strip(status.spot_request) === strip(report.spot)
-    && (status.iteration ?? 0) === (report.iteration ?? 0);
+  return sameSpot(status?.spot_request, report.spot) && (status.iteration ?? 0) === (report.iteration ?? 0);
 }

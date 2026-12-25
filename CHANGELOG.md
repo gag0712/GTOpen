@@ -6,12 +6,18 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 - My Hands: a check no longer loses what it found when you open another session while it runs and come back. The session you look at meanwhile keeps its own results on the page too; it used to look as if it had never been checked.
 - My Hands: when a check ended while GTOpen was not open in any window, the list on the left kept saying how many flops were left. It takes over the numbers when you open the session.
-- My Hands: a session that is open in two windows, on the computer and on the phone for example, keeps the hands you added in the other one when a check starts or ends.
+- My Hands: a session that is open in two windows, on the computer and on the phone for example, keeps the hands you added in the other one when a check starts or ends, and when you type in or delete a hand.
+- My Hands: a second file dropped while the first one is still being read could take its place, when both are of the same stakes and the same day. Files are now read one after the other, and every hand is kept.
 - Turn and river reports: when you go on to another decision while READ THE RIVERS or the reasons for a bet are still being worked out, the numbers of the two decisions no longer mix. Going back reads on where it stopped.
 - Turn and river reports: a click on a card opens it in Browse only while the report's own solve is open, and the page says so otherwise. It used to open the same line in whatever solve was there.
 - FIND BEST SIZE in a turn or river report: the saved report has the pot in its name and no longer replaces the one for the same card after another line or in another spot. In a tournament it now counts the chips both players have left on that street, not what they had on the flop.
 - Reports, Compare: two reports with other tournament payouts or other all-in settings are no longer called the same spot.
-- Practice: when another spot is opened during a round, the round says so and ends there. It used to go on with hands of the new spot under the old players and board.
+- Turn and river reports: the table is no longer empty after you sorted it by ALL-IN and went to a decision without that action, and a report you left while it was still being read opens from the list.
+- Reports: a double click on RUN REPORT runs one report. A copy with the date as its name went into the queue as well.
+- Preflop Lab: when you press SOLVE while SAVE is still writing the file, the new solve is called unsaved, as it is, and opening another game asks before it is dropped.
+- Practice: when another spot is opened during a round, the round says so and ends there. It used to go on with hands of the new spot under the old players and board. SHOW IN BROWSE says so too, instead of showing the same line in the other spot.
+- Practice: END while a hand was being dealt could leave every later round of your leaks, or of the hands you missed, at "Dealing…" without buttons.
+- Practice: TRY IT AGAIN pressed before the solve had answered left the hand without WHY in the list at the end.
 - Practice: MDF was too high facing a raise, because only what was left to call was counted. It now counts the whole raise, as My Hands does.
 
 ## 1.71.1 - 2026-12-24

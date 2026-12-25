@@ -1,11 +1,13 @@
 // My Hands, a check from start to end on the real page code (web/js/my_hands.js)
 // against a small server that is made up here: whatever the user looks at
-// meanwhile, and whichever page started it, what the check found is kept.
+// meanwhile, and whichever page started it, what the check found is kept. So
+// are the hands of two files dropped at once, and those typed in on two pages.
 // node tools/test_hand_run.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { El, reply, until, wait, words } from './mini_dom.mjs';
 import { readHistory } from '../web/js/hand_history.js';
+import { act, newDraft, play, toHand } from '../web/js/live_hand.js';
 
 // ----- the server: two sessions, a preflop game, and a worker that is told when it is done -----
 const read = f => readHistory(readFileSync(new URL(`./fixtures/${f}.txt`, import.meta.url), 'utf8')).hands;
@@ -55,7 +57,7 @@ async function page() {
   await app.show();
   await until('the sessions are listed', () => els.sessions.querySelector('.mh-lib'));
   return {
-    app, text: () => words(els.main),
+    app, els, text: () => words(els.main),
     open: async name => { await els.sessions.querySelector(`.mh-lib[data-name="${name}"]`).click(); await wait(30); },
     check: () => { els.main.querySelector('[data-act="check"]').click(); },
   };
@@ -158,6 +160,59 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   await pc.open('B');
   await until('the list is right', () => saved('B').lost === 5);
   assert.equal(db.get('B').doc.summary.waiting, 0);
+}
+
+// ----- a second file while the first one is still being read: two sessions, no hand lost -----
+{
+  db.clear();
+  db.set('B', doneB());
+  const pc = await page();
+  const text = readFileSync(new URL('./fixtures/hands_sample.txt', import.meta.url), 'utf8'), ids = read('hands_sample').map(h => h.id);
+  // another table of the same stakes on the same day: only the hands' numbers differ
+  const table2 = text.replace(/(Hand #\D*)(\d+)/g, (_, a, n) => a + String(9e12 + Number(n.slice(-6))));
+  const ids2 = readHistory(table2).hands.map(h => h.id);
+  assert.equal(new Set([...ids, ...ids2]).size, ids.length + ids2.length);
+  const file = (name, t, ms) => ({ name, text: async () => { await wait(ms); return t; }, arrayBuffer: async () => { await wait(ms); return new TextEncoder().encode(t).buffer; } });
+  const drop = f => { pc.els.drop.fire('drop', { dataTransfer: { files: [f] } }); };
+  drop(file('table1.txt', text, 60));
+  await wait(10);
+  drop(file('table2.txt', table2, 0));
+  const held = () => [...db].filter(([n]) => n !== 'B').map(([, s]) => s.doc);
+  await until('both are read in', () => held().length === 2);
+  assert.deepEqual(held().map(d => [d.file, d.hands.length]), [['table1.txt', ids.length], ['table2.txt', ids2.length]]);
+}
+
+// ----- hands typed in on a phone and on a PC that has the same session open -----
+{
+  db.clear();
+  globalThis.confirm = () => true;
+  const G = { seats: 6, sb: 1, bb: 2, stack: 200 };
+  /** Folded round to the user's raise on the button, and everybody folds. */
+  const draft = cards => {
+    let d = { ...newDraft(G, 3), cards };
+    for (let i = 0; i < 12 && play(d).turn >= 0; i++) { const s = play(d); d = act(d, s.turn === 3 ? 'raise' : 'fold', 6); }
+    return d;
+  };
+  const typed = (id, cards) => toHand(draft(cards), { id, date: '2026-12-26 20:00' });
+  const live = { game: G, unit: '$' };
+  db.set('Live', { doc: { v: 1, name: 'Live', title: 'Live', bb: 2, live, hands: [typed('one', ['Ah', 'Kh']), typed('two', ['Qs', 'Qd'])], summary: { typed: true, hands: 2, last: '2026-12-26 20:00', live } }, results: {} });
+  const now = () => db.get('Live').doc.hands.map(h => h.cards.join(''));
+  const type = async (p, cards) => {
+    localStorage.setItem('gtopen-live-hand', JSON.stringify({ d: draft(cards), unit: '$', session: 'Live', title: 'Live', at: Date.now() }));
+    await p.els.liveOpen.click(); await wait(20);
+    await p.els.live.querySelector('[data-l="save"]').click(); await wait(60);
+  };
+  const pc = await page(), phone = await page(), tablet = await page();
+  await pc.open('Live');
+  await type(phone, ['Jc', 'Jd']);
+  await type(pc, ['Ts', '9s']);
+  assert.deepEqual(now(), ['AhKh', 'QsQd', 'JcJd', 'Ts9s'], 'a hand typed on the PC keeps the one typed on the phone');
+  await type(tablet, ['8c', '8d']);
+  await pc.els.main.querySelector('.mh-row[data-id="two"]').click(); await wait(20);
+  await pc.els.main.querySelector('[data-act="tdel"]').click(); await wait(60);
+  assert.deepEqual(now(), ['AhKh', 'JcJd', 'Ts9s', '8c8d'], 'and so does one deleted there');
+  assert.equal(db.get('Live').doc.summary.hands, 4);
+  assert.equal(pc.els.main.querySelectorAll('.mh-row').length, 4, 'the PC shows what is there now');
 }
 
 console.log('hand run: ok');

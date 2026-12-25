@@ -18,6 +18,7 @@ import { counted, bbText } from './hand_check.js';
 import { tableHtml, cardsHtml as cards } from './hand_table.js';
 import { handPanel, youHtml, barHtml, solveWords, lossClass } from './hand_panel.js';
 import { seatNames } from './seat_names.js';
+import { sameSpot } from './street_report.js';
 import { PHONE } from './live_page.js';
 import {
   ROUND, leadTo, answered, graded, gradeOf, worstOf, buttonsOf, question, storyOf, plainOdds, streetKey,
@@ -114,7 +115,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
       const spot = st.spot_request;
       if (!st.tree || !spot) return none;
       const names = seatNames(spot.positions || ['OOP', 'IP']);
-      const out = { names, board: two(spot.board), stack: spot.effective_stack };
+      const out = { names, board: two(spot.board), stack: spot.effective_stack, spot };
       if (st.state === 'running') return { ...out, why: 'This spot is being solved. Practice can deal from it when it has stopped.', wait: true };
       if (!(st.iteration > 0)) return { ...out, why: 'This spot is not solved yet.', tab: 'setup', go: 'GO TO SETUP' };
       return out;
@@ -162,6 +163,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
   function begin(R) {
     S.R = { id: newId(), at: new Date().toISOString(), items: [], i: 0, ...R };
     S.view = 'play'; S.review = null; S.odds = false; S.err = '';
+    S.dealing = false;   // the round before may have ended while a hand of it was dealt
     draw(true);
   }
 
@@ -177,15 +179,15 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     begin({ kind: leak ? 'leak' : 'mix', title: leak ? leak.where : 'All your leaks', sub: leak ? 'One of your leaks' : 'Hands you played', items, again: () => startLeak(leak), more: 'MORE HANDS' });
   }
 
-  async function dealSolve(form, names, board) {
+  async function dealSolve(form, { names, board, spot }) {
     const deal = await api.practiceDeal({ seat: form.seat, street: Math.max(form.street, board.length - 3), close: form.close });
     deal.positions = names;
-    return { src: 'solve', deal, was: null, turns: [{ lead: solveHand(deal, deal.history, deal.decision.board), d: deal.decision }], grade: '' };
+    return { src: 'solve', deal, spot, was: null, turns: [{ lead: solveHand(deal, deal.history, deal.decision.board), d: deal.decision }], grade: '' };
   }
   function startSolve(solve = null) {   // `solve`: the one the seats and the board of the round are of
-    const form = { ...S.form }, { names, board } = S.solve;
+    const form = { ...S.form }, at = S.solve, { names, board } = at;
     const deal = async () => {
-      const item = await dealSolve(form, names, board);
+      const item = await dealSolve(form, at);
       if (solve && item.deal.solve !== solve) throw new Error('Another spot was opened since this round began. End it and start a new one.');
       solve = item.deal.solve;
       return item;
@@ -272,14 +274,18 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     const mine = () => S.R === R && t.g === g;
     let out;
     try { out = await api.practiceAct({ solve, path, hero, cards: held, chosen: i }); } catch (e) { out = { error: sentence(e) }; }
-    if (!mine()) return;
-    t.out = out;
-    if (out.end) {
-      const whole = solveHand(item.deal, out.history, out.board || t.d.board);
-      item.end = endingOf(whole, item.deal, t.hand, out);
-      item.endAt = performance.now();
+    // TRY IT AGAIN came first: the hand waits for the new answer, but WHY of
+    // the first one is still asked for, the list at the end shows it
+    if (!mine() && (S.R !== R || t.first !== g)) return;
+    if (mine()) {
+      t.out = out;
+      if (out.end) {
+        const whole = solveHand(item.deal, out.history, out.board || t.d.board);
+        item.end = endingOf(whole, item.deal, t.hand, out);
+        item.endAt = performance.now();
+      }
+      if (t.waiting && out.decision) { goOn(); } else draw();
     }
-    if (t.waiting && out.decision) { goOn(); } else draw();
     if (t.d.actions.length > 1 && !g.off) {
       g.whyWait = true; if (mine()) draw();
       try { Object.assign(g, await api.practiceWhy({ solve, path, cards: held[hero], chosen: i })); } catch { /* the answer stands without it */ }
@@ -552,10 +558,15 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
   function drawPick() { if (S.view === 'pick') draw(); }
   phone.addEventListener?.('change', () => { if (S.view !== 'pick') draw(); });
 
-  function open(item, t) {
+  async function open(item, t) {
+    // a line means something else in another spot: the hand stays here then
+    if (item.src !== 'mine' && !await stillOpen(item)) return toast('This hand was dealt from another spot than the one that is open now. Open its spot again to see it in Browse.', true);
     document.body.classList.remove('lh-open');
     if (item.src === 'mine') openInMyHands(item.row.session, item.row.hand.id, item.k);
     else openLine(t.d.path, item.deal.hero, two(item.deal.cards[item.deal.hero]));
+  }
+  async function stillOpen(item) {
+    try { return sameSpot(item.spot, (await api.status()).spot_request); } catch { return false; }
   }
 
   const DO = {

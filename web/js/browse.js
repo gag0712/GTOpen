@@ -923,13 +923,15 @@ export class Browser {
       this.renderEmptyState();
       return;
     }
+    // the lists of locks before the new decision is taken over: until then the
+    // chart, and what a hover or a click on it says, are all of the last one
+    const labels = await locksP, list = await listP;
     if (gen !== this._refreshGen) return; // stale response: user navigated again mid-flight
     this.loadingNode = false;
     this.view = view;
-    this.lockLabels = await locksP; // which nodes hold a lock
-    this.locksView = await listP;
+    this.lockLabels = labels; // which nodes hold a lock
+    this.locksView = list;
     this.pruneLockCells();
-    if (gen !== this._refreshGen) return;
     // lock undo/redo labels: cheap, and kept off the critical path
     api.lockHistory().then(h => {
       if (gen !== this._refreshGen) return;

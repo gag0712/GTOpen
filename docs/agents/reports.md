@@ -116,7 +116,8 @@ size sweep on that one 4- or 5-card board, saved as "Best size <board>
 <seat>, pot <pot>", with "(2)" after it where a report of another spot has
 that name (`freeName`). What is read later goes on while the user moves to
 another line, and `pathOf` means that line from then on: every such loop looks
-at `S.seq` before each read and stops (`node tools/test_page_solves.mjs`).
+at `S.seq` before each read and stops (`node tools/test_page_solves.mjs`). A
+report is in the library from its first save on (`save`), not while it is read.
 Two players only. Layout rules Pan set
 while testing: the Chart is ONE CSS grid with a track per card, so columns
 cannot overlap at any width; every hand grid is the same box in every view
