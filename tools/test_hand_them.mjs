@@ -1,0 +1,80 @@
+// OPPONENTS on the real page code (web/js/my_hands.js) against a small server
+// made up here: the numbers follow the sessions and the hands they are counted
+// in, also when one is deleted or a typed hand is changed.
+// node tools/test_hand_them.mjs
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { El, reply, until, wait, words } from './mini_dom.mjs';
+import { readHistory } from '../web/js/hand_history.js';
+
+const read = f => readHistory(readFileSync(new URL(`./fixtures/${f}.txt`, import.meta.url), 'utf8')).hands;
+const db = new Map(), put = (name, hands) => db.set(name, { v: 1, name, bb: 1, hands, summary: { hands: hands.length } });
+const played = read('hands_coinpoker');
+put('Mine', read('hands_sample')); put('Other', played.slice(1)); put('Third', played.slice(0, 1));
+let slow = 0;
+const routes = {
+  '/api/version': () => ({ version: '1', server_level: 99 }),
+  '/api/hands': () => ({ sessions: [...db].map(([name, doc]) => ({ name, summary: doc.summary })) }),
+  '/api/hands/get': async b => { await wait(slow); return { doc: db.get(b.name), results: {} }; },
+  '/api/hands/save': b => { db.set(b.name, b.doc); return { ok: true }; },
+  '/api/hands/delete': b => { db.delete(b.name); return { ok: true }; },
+  '/api/hands/status': () => ({ running: false }),
+};
+globalThis.fetch = async (url, opt = {}) => {
+  const got = await routes[String(url).split('?')[0]]?.(opt.body ? JSON.parse(opt.body) : {});
+  return got ? reply(200, got) : reply(400, { error: 'none' });
+};
+
+const { initMyHands } = await import('../web/js/my_hands.js');
+const els = Object.fromEntries(['main', 'sessions', 'drop', 'file', 'liveOpen', 'live', 'addNote', 'count'].map(k => [k, new El('div')]));
+document.body.append(...Object.values(els));
+const models = [];
+const app = initMyHands({ els, toast: t => assert.fail(t), openHand() {}, openModel: m => models.push(m) });
+await app.show();
+const pick = async sel => { await els.main.querySelector(sel).click(); await wait(20); };
+const open = async name => { await els.sessions.querySelector(`.mh-lib[data-name="${name}"]`).click(); await wait(30); };
+const counted = () => +(words(els.main).match(/All other players together, in ([\d,]+) hands?/) || [])[1];
+await until('the sessions are there', () => els.sessions.querySelector('.mh-lib'));
+
+await open('Mine');
+await pick('[data-act="view"][data-v="them"]');
+const mine = counted();
+assert.ok(mine > 0);
+await pick('[data-act="pool"][data-v="all"]');
+await until('all sessions are read', () => counted() > 0);
+const all = counted();
+assert.ok(all > mine + 1, `${all} hands in the three, ${mine} in one`);
+await pick('[data-act="model"]');
+assert.equal(models.length, 1);
+assert.match(models[0].note, new RegExp(`${all} hands`));
+
+// ----- a session is deleted: its hands are out of the numbers -----
+slow = 60;
+const gone = els.sessions.querySelector('[data-del="Other"]').click();
+await until('the sessions are read again', () => /Reading your sessions/.test(words(els.main)));
+await gone;
+assert.ok(!els.main.querySelector('[data-act="model"]'), 'nothing to make a player of yet');
+await until('they are counted again', () => counted() > 0);
+const left = counted();
+assert.ok(left < all && left >= mine, `${left} of ${all}`);
+await pick('[data-act="model"]');
+assert.match(models.at(-1).note, new RegExp(`${left} hands`));
+slow = 0;
+
+// ----- a hand that is not the last one is replaced by its corrected copy -----
+await pick('[data-act="pool"][data-v=""]');
+assert.equal(counted(), mine);
+const table = () => words(els.main.querySelector('.mh-them'));
+const before = table(), hands = db.get('Mine').hands;
+const i = hands.findIndex((h, k) => k < hands.length - 1 && h.pre.some(s => s.a === 'raise' && s.p !== h.hero));
+assert.ok(i >= 0);
+db.get('Mine').hands = hands.map((h, k) => (k === i ? { ...h, id: `${h.id}b`, pre: h.pre.map(s => (s.p === h.hero ? s : { p: s.p, a: 'fold' })) } : h));
+await pick('[data-act="view"]');   // the list of hands; the session is read again
+await open('Third');
+await open('Mine');
+await pick('[data-act="view"][data-v="them"]');
+assert.equal(counted(), mine);
+assert.notEqual(table(), before, 'the corrected hand is counted');
+
+console.log('hand them: ok');
+process.exit(0);
