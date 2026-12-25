@@ -1,4 +1,4 @@
-// Put in front of the engine's kernels when hipRTC compiles them for an AMD
+// Put in front of the engines' kernels when hipRTC compiles them for an AMD
 // card.
 //
 // The kernels are written for CUDA and stay as they are. HIP knows nearly

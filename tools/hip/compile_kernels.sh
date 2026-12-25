@@ -1,7 +1,8 @@
 #!/bin/sh
 # Compile the AMD kernels without a card or an AMD SDK: AMD's own HIP headers
-# and any clang that has the amdgcn target. A check for people who change
-# gpu/*.cu or hip/*; GTOpen itself compiles them with hipRTC at run time.
+# and any clang that has the amdgcn target. A check for people who change the
+# kernels (gpu, multiway) or hip/*; GTOpen itself compiles them with hipRTC at
+# run time.
 #
 #   tools/hip/compile_kernels.sh <hip include dir> <hipamd include dir> [arch]
 #
@@ -18,22 +19,25 @@ out=${OUT:-$(mktemp -d)}
 mkdir -p "$out/inc/hip"
 printf '#define HIP_VERSION_MAJOR 7\n#define HIP_VERSION_MINOR 2\n#define HIP_VERSION_PATCH 0\n' \
     > "$out/inc/hip/hip_version.h"
-# what hipRTC puts in front of a program (hipamd/src/hiprtc/cmake/HIPRTC.cmake)
+# what hipRTC puts in front of a program (hipamd/src/hiprtc/CMakeLists.txt),
+# as far as the kernels use it
 {
     echo '#include <hip/hip_runtime.h>'
     for header in device_library_decls hip_assert library_types math_fwd amd_warp_functions amd_device_functions \
-        amd_warp_sync_functions amd_math_functions; do
+        amd_warp_sync_functions amd_hip_unsafe_atomics amd_hip_atomic amd_math_functions; do
         dir=hip/amd_detail
         [ $header = library_types ] && dir=hip
         echo "#include <$dir/$header.h>"
     done
 } > "$out/inc/rtc.h"
-for name in kernels kernels_q seven_deuce seven_deuce_small selftest; do
+for name in kernels kernels_q seven_deuce seven_deuce_small multiway multiway_small selftest; do
     define=
     case $name in
         kernels*) file=$src/gpu/$name.cu ;;
         seven_deuce) file=$src/gpu/seven_deuce.cu ;;
         seven_deuce_small) file=$src/gpu/seven_deuce.cu define=-DSMALL_REACH ;;
+        multiway) file=$src/multiway/kernels.cu ;;
+        multiway_small) file=$src/multiway/kernels.cu define=-DSMALL_NUMBERS=1 ;;
         *) file=$src/hip/selftest.cu ;;
     esac
     { cat "$src/hip/prelude.h"; echo "#line 1 \"$name.cu\""; cat "$file"; } > "$out/$name.hip"

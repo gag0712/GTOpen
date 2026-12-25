@@ -1,5 +1,5 @@
-//! CUDA three-player CFR: level-synchronous sweeps over the public tree
-//! with the arenas resident in VRAM.
+//! Three-player CFR on the graphics card (`crate::device`): level-synchronous
+//! sweeps over the public tree with the arenas resident in VRAM.
 //!
 //! Suit isomorphism: when a suit swap leaves the board and all three ranges
 //! as they are, only one card of every group of equivalent turn or river
@@ -32,11 +32,6 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use cudarc::driver::{
-    sys, CudaContext, CudaFunction, CudaGraph, CudaModule, CudaSlice, CudaStream, DevicePtr,
-    DeviceRepr, LaunchConfig, PushKernelArg, ValidAsZeroBits,
-};
-
 use rayon::prelude::*;
 
 use super::{
@@ -49,6 +44,10 @@ use super::{
 use crate::{
     cfr::{Algorithm, Discounts},
     clusters::{self, Branch, CardGroups, Clusters},
+    device::driver::{
+        sys, CudaContext, CudaFunction, CudaGraph, CudaModule, CudaSlice, CudaStream, DevicePtr,
+        DeviceRepr, LaunchConfig, PushKernelArg, ValidAsZeroBits,
+    },
     gpu::{small, RiverMode},
     store::{Storage, Store},
     tree::SENTINEL,
@@ -61,10 +60,11 @@ const HEADROOM: u64 = 512 << 20;
 const MAX_ACTIONS_Q: usize = 16;
 
 /// kernels.cu for solves in small numbers.
-const SMALL_KERNELS: &str = concat!("#define SMALL_NUMBERS 1\n", include_str!("kernels.cu"));
+pub(crate) const SMALL_KERNELS: &str =
+    concat!("#define SMALL_NUMBERS 1\n", include_str!("kernels.cu"));
 
 fn e(err: impl std::fmt::Debug) -> String {
-    format!("cuda: {err:?}")
+    crate::device::said(err)
 }
 
 /// Pushes every argument (bound to a local so it outlives the launch) and
@@ -1312,7 +1312,7 @@ fn estimate_with(
 /// Device bytes a solve may plan for. `SOLVER_GPU_MEM_GB` overrides it.
 /// On Windows (WDDM) allocations past physical VRAM succeed but page to
 /// system RAM, where a solve runs ten times slower. `free` leaves out what
-/// other programs hold now (`gpu/wddm.rs`), but they may want more while a
+/// other programs hold now (`device::memory`), but they may want more while a
 /// long solve runs, so the budget also keeps 12% of the card free there.
 fn device_budget(free: u64, total: u64) -> u64 {
     if let Some(gb) = std::env::var("SOLVER_GPU_MEM_GB")
@@ -1752,7 +1752,7 @@ impl MwGpuSolver {
         let budget = match opts.budget_bytes {
             Some(b) => b,
             None => {
-                let (free, total) = crate::gpu::wddm::vram_info_bytes_for(&ctx)
+                let (free, total) = crate::device::memory(&ctx)
                     .ok_or("the graphics card's memory could not be read")?;
                 device_budget(free, total)
             }
@@ -1775,14 +1775,14 @@ impl MwGpuSolver {
 
         let (cc_maj, cc_min) = ctx.compute_capability().map_err(e)?;
         let arch: &'static str = Box::leak(format!("compute_{cc_maj}{cc_min}").into_boxed_str());
-        static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
+        static PTX: std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>> =
             std::sync::OnceLock::new();
-        static SMALL_PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
+        static SMALL_PTX: std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>> =
             std::sync::OnceLock::new();
         let compile = |source: &str| {
-            cudarc::nvrtc::compile_ptx_with_opts(
+            crate::device::nvrtc::compile_ptx_with_opts(
                 source,
-                cudarc::nvrtc::CompileOptions {
+                crate::device::nvrtc::CompileOptions {
                     arch: Some(arch),
                     ..Default::default()
                 },
@@ -1799,10 +1799,10 @@ impl MwGpuSolver {
         let f_up_show = func("mw_up_show")?;
         // Always opt in: the kernel's static shared memory counts toward the
         // 48 KB default too. A card may give less than the kernel's fast
-        // layout asks for on wide ranges (64 KB a block on 20-series cards,
-        // where up to 80 KB is asked): the lean layout then reads the rank
-        // table and the card lists where they lie instead of from copies in
-        // shared memory. Same numbers, slower reads.
+        // layout asks for on wide ranges (64 KB a block on 20-series and AMD
+        // cards, where up to 80 KB is asked): the lean layout then reads the
+        // rank table and the card lists where they lie instead of from copies
+        // in shared memory. Same numbers, slower reads.
         let show_attr = |lean: bool| {
             let need = (0..NP)
                 .map(|p| Self::show_shared_bytes(&plan.max_sorted, p, lean))
@@ -2090,7 +2090,7 @@ impl MwGpuSolver {
             g => format!(", {g} card groups"),
         };
         format!(
-            "CUDA, {s} arenas, {:.2} GB on the GPU{groups}",
+            "{s} arenas, {:.2} GB on the GPU{groups}",
             self.device_bytes() as f64 / 1e9
         )
     }
@@ -3431,6 +3431,7 @@ mod tests {
     };
 
     /// PTX compiles (needs libnvrtc, not a device).
+    #[cfg(feature = "gpu")]
     #[test]
     fn kernels_compile() {
         for source in [include_str!("kernels.cu"), SMALL_KERNELS] {
@@ -3610,7 +3611,7 @@ mod tests {
     /// EV values on both engines (no CFR dynamics involved), for every
     /// storage and with the river cards swept in groups.
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_eval_matches_cpu_random_strategies() {
         for (ci, sp) in eval_cases().into_iter().enumerate() {
             let c = random_strategies(&sp, ci as u64);
@@ -3682,7 +3683,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_matches_cpu_river() {
         check(
             spot("Ks9d4c7h2s", [100.0; 3], "50 100", "100", 0.0),
@@ -3692,7 +3693,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_matches_cpu_turn_side_pots_rake() {
         check(
             spot("Ks9d4c7h", [20.0, 120.0, 60.0], "50 a", "a", 0.05),
@@ -3702,7 +3703,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_matches_cpu_icm_turn() {
         check(
             icm_spot(
@@ -3719,7 +3720,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_matches_cpu_side_game_turn() {
         check(
             side_game_spot("Ks9d4c7h", [20.0, 120.0, 60.0], "50 a", "a"),
@@ -3729,7 +3730,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_matches_cpu_turn_pcfr() {
         check(
             spot("Ks9d4c7h", [90.0; 3], "66", "a", 0.0),
@@ -3739,7 +3740,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_matches_cpu_paired_turn() {
         check(
             spot("9h9d8c8s", [60.0; 3], "75", "100", 0.0),
@@ -3788,7 +3789,7 @@ mod tests {
     /// and the accuracy the device reports is the one a sweep of every
     /// branch finds, for every storage and grouping.
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_isomorphism_matches_full_tree() {
         for (board, swaps) in TWIN_BOARDS {
             let sp = spot(board, [60.0; 3], "50", "a", 0.05);
@@ -3978,7 +3979,7 @@ mod tests {
     /// like GPU and CPU runs, where regrets sit at exactly zero), and both
     /// runs converge alike.
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_groups_match_resident() {
         let sp = spot("Ks9d4c7h", [90.0; 3], "66", "a", 0.0);
         let mut a =
@@ -4006,7 +4007,7 @@ mod tests {
     /// STOP leaves a long round at the next card group, and an accuracy check
     /// too. The solve can go on after either as if nothing had happened.
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_long_rounds_can_be_left() {
         let sp = spot("Ks9d4c7h", [90.0; 3], "66", "a", 0.0);
         for (storage, group) in [(Storage::F32, None), (Storage::Compressed, Some(3))] {
@@ -4043,7 +4044,7 @@ mod tests {
 
     /// Compressed arenas move between host and device unchanged.
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_compressed_round_trip() {
         // The second board is held without the twins' branches.
         for board in ["Ks9d4c7h", "Ks9s4c7s"] {
@@ -4078,7 +4079,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_turn_converges() {
         let s = spot("Ks9d4c7h", [90.0; 3], "66", "a", 0.0);
         for (storage, group) in [(Storage::F32, None), (Storage::Compressed, Some(5))] {
@@ -4096,7 +4097,7 @@ mod tests {
     /// A small flop: turn cards swept in groups on compressed arenas, the
     /// layout big trees use.
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_flop_grouped_compressed() {
         let sp = spot("Ks9d4c", [60.0; 3], "50", "a", 0.0);
         let mut g = MwGpuSolver::with_options(
@@ -4268,7 +4269,7 @@ mod tests {
     /// arenas, whole and in card groups, before and after more iterations,
     /// and a solve taken up again from the download goes on from there.
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_small_numbers_match_the_cpu() {
         for (ci, sp) in eval_cases().into_iter().enumerate() {
             for river in RiverMode::ALL {
@@ -4356,7 +4357,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_small_numbers_converge() {
         let sp = spot("Ks9d4c7h", [90.0; 3], "66", "a", 0.0);
         let run = |o: &MwGpuOptions| {
@@ -4378,7 +4379,7 @@ mod tests {
     /// Through the whole ladder: today's layouts while they fit, bit for bit
     /// the same solve, then small numbers.
     #[test]
-    #[ignore = "needs a CUDA device"]
+    #[ignore = "needs a graphics card"]
     fn gpu_small_numbers_only_to_fit() {
         let sp = spot("Ks9d4c", [60.0; 3], "50", "a", 0.0);
         let algo = Algorithm::Dcfr;
