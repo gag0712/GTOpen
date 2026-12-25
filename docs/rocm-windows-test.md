@@ -1,20 +1,22 @@
 # Testing GTOpen on an AMD card (Windows)
 
-GTOpen can be built to solve two-player spots after the flop on an AMD card.
-**This has not yet run on a card.** It was written and checked without one, so
-this page is for the first test: what to install, what to run, and what to
-send back.
+GTOpen can be built to solve spots after the flop on an AMD card, with two or
+three players. **This has not yet run on a card.** It was written and checked
+without one, so this page is for the first test: what to install, what to run,
+and what to send back.
 
 What runs where in this version:
 
 | | AMD card |
 | --- | --- |
 | Two players after the flop: solving, locks, player models, reports, My Hands, WHY | on the card |
-| Three players after the flop | on the CPU |
+| Three players after the flop: solving | on the card |
 | Preflop Lab | on the CPU |
 
 If the card cannot be used, or gives a wrong answer in the check GTOpen does
-before the first solve, GTOpen solves on the CPU and says why.
+before the first solve, GTOpen solves on the CPU and says why. With three
+players and very wide ranges in a tournament a spot can need more of the card's
+fast memory than AMD cards have. The CPU solves those too.
 
 ## The AMD HIP SDK is needed
 
@@ -53,7 +55,7 @@ The second line should print a version number.
 
 ```powershell
 cd $HOME
-git clone --branch rocm-postflop https://github.com/gag0712/GTOpen GTOpen-amd
+git clone --branch rocm-three-players https://github.com/gag0712/GTOpen GTOpen-amd
 cd GTOpen-amd
 ```
 
@@ -76,9 +78,10 @@ cmd /c "target\release\solve-cli.exe hip-check 2>&1" | Tee-Object hip-check.log
 
 It prints what it finds and writes the same to `hip-check.log`. It shows the
 libraries and the card, compiles the kernels, runs small tests on the card and
-solves thirteen small spots on both the CPU and the card. The last line is
-`RESULT: PASS` or `RESULT: FAIL` with a reason. It goes on after a failure, so
-let it finish. The screen may stutter while it runs.
+solves small spots on both the CPU and the card: thirteen with two players and
+ten with three. Then it measures how fast the card is on a bigger three-player
+flop. The last line is `RESULT: PASS` or `RESULT: FAIL` with a reason. It goes
+on after a failure, so let it finish. The screen may stutter while it runs.
 
 Without the HIP SDK it ends with
 `RESULT: FAIL (AMD's kernel compiler is missing: install the AMD HIP SDK)`.
@@ -111,14 +114,20 @@ installer once more and add **HIP Libraries** (Runtime).
 ## 6. The tests
 
 ```powershell
-cmd /c "cargo test --release -p solver --features rocm --test hip --test gpu --test gpu_fit --test gpu_rnr --no-fail-fast -- --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests.log
+cmd /c "cargo test --release -p solver --features rocm --test hip --test gpu --test gpu_fit --test gpu_rnr --test first_pass --no-fail-fast -- --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests.log
+cmd /c "cargo test --release -p solver --features rocm --lib multiway -- --ignored --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests-three.log
 ```
 
-Each group ends with `test result: ok` or `FAILED`.
+The second line has the tests for three players. Each group ends with
+`test result: ok` or `FAILED`.
 
 ## 7. How fast it is
 
-The same flop on the card and on the CPU, 200 rounds each:
+For three players the check of step 4 has measured it: the line
+`speed on a middle-sized flop` in `hip-check.log`. An RTX 5090 took about 350 ms
+a round on the same flop.
+
+For two players, the same flop on the card and on the CPU, 200 rounds each:
 
 ```powershell
 $env:SOLVER_GPU = "1"; $env:SOLVER_GPU_MAX_CARDS_PER_GROUP = "auto"
@@ -148,21 +157,24 @@ Remove-Item Env:SOLVER_GPU, Env:SOLVER_GPU_PROFILE
 
 Open <http://127.0.0.1:3737> in your browser. Build a two-player spot, press
 solve and look at the line under the button: it says whether the card or the
-CPU is solving, and why. Stop the app with Ctrl+C in PowerShell.
+CPU is solving, and why. Do the same with a three-player spot (the **Players**
+switch on the setup page). Stop the app with Ctrl+C in PowerShell.
 
 Use this command and not `GTOpen.cmd` for the test: the launcher makes a build
 of its own, without the AMD part.
 
 ## 9. What to send back
 
-`hip-check.log` first, then `hip-tests.log` and the three `bench-….log` files,
-all in the `GTOpen-amd` folder. They contain the name of the card, versions and
-folder names (which can include your Windows user name), nothing else about you.
+`hip-check.log` first, then `hip-tests.log`, `hip-tests-three.log` and the three
+`bench-….log` files, all in the `GTOpen-amd` folder. They contain the name of
+the card, versions and folder names (which can include your Windows user name),
+nothing else about you.
 
 ## If something goes wrong
 
 - **The screen goes black for a moment and the check stops or fails.** Windows
-  restarts a graphics driver that does not answer for about two seconds. Send
+  restarts a graphics driver that does not answer for about two seconds. The
+  bigger three-player flop at the end of the check is the likeliest place. Send
   the log as it is, and say that this happened.
 - **`link.exe not found` while building.** The C++ tools of step 1 are missing
   or incomplete. Run that line again.

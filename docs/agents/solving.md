@@ -156,20 +156,55 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
 
 ## AMD cards
 
-- The heads-up card engine (`gpu/`) speaks to `crate::device`, not to cudarc.
-  With feature `gpu` alone that IS cudarc; `rocm` puts AMD's HIP behind the same
-  names (`hip/`); with both, the card that is there decides at run time
-  (`device_either.rs`). What the two share is behind feature `card`. The kernels
-  are one text for both, with `hip/prelude.h` in front on AMD.
+- The card engines after the flop (`gpu/` for two players, `multiway/gpu.rs`
+  for three) speak to `crate::device`, not to cudarc. With feature `gpu` alone
+  that IS cudarc; `rocm` puts AMD's HIP behind the same names (`hip/`); with
+  both, the card that is there decides at run time (`device_either.rs`). What
+  the two share is behind feature `card`. The kernels are one text for both,
+  with `hip/prelude.h` in front on AMD.
 - NOT YET RUN ON A CARD. `hip::check::passed` makes a card prove itself before
-  its first solve; one that computes something else is not used and the CPU
-  solves, with the reason. Do not take that out.
-- Three players and the Preflop Lab still use cudarc itself, which panics
-  without NVIDIA's library. In a build with both features ask
-  `solver::device::has_nvidia()` before calling them.
+  its first solve, once for every set of kernels; one that computes something
+  else is not used and the CPU solves, with the reason. Do not take that out.
+- The kernels need waves of 32 threads. A card or a build with 64 is refused in
+  words, for every engine.
+- An AMD card gives a block 64 KB of shared memory, NVIDIA's newer ones more.
+  Three players with very wide ranges run in the slower "lean" showdown layout,
+  and with tournament prizes on top such a spot can need more than there is:
+  the CPU solves it and the note says why. A 20-series card does the same.
+- The Preflop Lab still uses cudarc itself, which panics without NVIDIA's
+  library. In a build with both features ask `solver::device::has_nvidia()`
+  before calling it.
 - After a change of the kernels: `tools/hip/compile_kernels.sh` (AMD's compile,
   no card). After a change of the host code: `tools/hip/standin/README.md` runs
-  it on a Mac without a card, for either make. A new cudarc call in `gpu/`
-  needs its twin in `hip/driver.rs` and `device_either.rs`.
+  it on a Mac without a card, for either make. A new cudarc call in one of the
+  engines needs its twin in `hip/driver.rs` and `device_either.rs`.
 - Tests: `tests/hip.rs` and, on the card, `tests/gpu.rs`, `gpu_fit.rs`,
-  `gpu_rnr.rs` with `--features rocm`. `solve-cli hip-check` is what a user runs.
+  `gpu_rnr.rs`, `first_pass.rs` and `--lib multiway -- --ignored` with
+  `--features rocm`. `solve-cli hip-check` is what a user runs.
+
+### What the Preflop Lab needs to run on AMD
+
+Tried on 2026-12-25 in a copy that was thrown away, with `crate::device::` for
+`cudarc::` and `card` for `gpu`: the app's engine builds for HIP but for one
+call, and AMD's compiler takes its kernels once the shuffles below are there. Of
+its tests only `gpu_matches_cpu_calibrated` was run to the end on the stand-in,
+and passed. Left to do:
+
+- **Host code**: `CudaStream::null` in `hip/driver.rs` and `device_either.rs`.
+  `device::Context` can go afterwards.
+- **`hip/prelude.h`**: `__shfl_sync`, `__shfl_down_sync`, `__shfl_xor_sync` and
+  `__all_sync`, which AMD's headers refuse with a 32-bit mask. The kernels count
+  on waves of 32, like the others, and need at most 9 KB of shared memory.
+- **The check**: `st_warp` has to try these four, and `hip::check` needs small
+  games that reach every kernel file (`kernels.cu`, and in `gpu/` `exact_reuse`,
+  `icm`, `leaf_icm`, `leaf3`, `leafnet`, `net`, `removal`, `rnr`).
+- **The app**: `lab_has_card`, `pf_card`, `LAB_NOT_ON_AMD` and what is behind
+  feature `gpu` in the server's `main.rs`.
+- **Tests**: those that measure time or memory use CUDA's events, memory pools
+  and error names. Leave them on `gpu`. The stand-in needs the shuffles too, and
+  launches in two dimensions.
+- **Not known**: how fast it is. How the work is cut up was measured on NVIDIA
+  cards.
+
+The research engines (`preflop-research`) stay on NVIDIA: they do not build
+together with `rocm`.

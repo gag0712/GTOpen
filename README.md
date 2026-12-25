@@ -45,7 +45,7 @@ python -m pip install --target .cuda-nvrtc nvidia-cuda-nvrtc-cu12
 .\GTOpen.cmd
 ```
 
-An AMD card can be tried with a build of its own, for two players after the flop. It has not yet been run on a card: see [docs/rocm-windows-test.md](docs/rocm-windows-test.md).
+An AMD card can be tried with a build of its own, for spots after the flop. It has not yet been run on a card: see [docs/rocm-windows-test.md](docs/rocm-windows-test.md).
 
 ### Linux / WSL
 
