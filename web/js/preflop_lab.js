@@ -1132,7 +1132,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       await applyLoadedGame(name, out);
       progressSet(100, 'loaded \u2713');
       setTimeout(() => { if (S.lastState !== 'running') progressHide(); }, 1500);
-    } catch (e) { progressHide(); toast(e.message, true); }
+    } catch (e) { progressHide(); toast(e.message, true); refreshSavedGames(); }
   });
 
   /** Restore the whole lab session from a loaded game: config form, built

@@ -516,7 +516,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       if (seq !== S.loadSeq) return;
       store(LAST_KEY, name);
       render();
-    } catch (e) { if (seq === S.loadSeq) fail(e, () => loadReport(name)); }
+    } catch (e) { if (seq === S.loadSeq) { fail(e, () => loadReport(name)); void refreshLibrary(); } }
     finally {
       if (seq === S.loadSeq) { S.loadingName = null; paintEmptyState(); }
     }

@@ -70,6 +70,23 @@ fn bad_request(msg: impl Into<String>) -> ApiError {
     (StatusCode::BAD_REQUEST, msg.into())
 }
 
+/// Before one of the user's files is read: another window may have deleted
+/// it, and the system's words for that ("os error 2") say nothing to a player.
+fn still_there(path: &std::path::Path, name: &str) -> Result<(), ApiError> {
+    match path.is_file() {
+        true => Ok(()),
+        false => Err(bad_request(format!("\"{name}\" is not there any more"))),
+    }
+}
+
+/// Deletes one of the user's files; one that is gone already is no fault.
+fn delete_file(path: &std::path::Path) -> Result<(), ApiError> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(bad_request(e.to_string())),
+        _ => Ok(()),
+    }
+}
+
 /// Human-readable panic payload (panics carry a `&str` or `String`).
 fn panic_msg(p: &(dyn std::any::Any + Send)) -> &str {
     p.downcast_ref::<&str>()
@@ -3562,9 +3579,10 @@ async fn pf_load_game(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PfGameName>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let path = pf_game_path(&req.name).map_err(bad_request)?;
+    still_there(&path, &req.name)?;
     // stop AND join a running preflop solve before replacing the session
     pf_stop_and_join(&state).await?;
-    let path = pf_game_path(&req.name).map_err(bad_request)?;
     let loaded = tokio::task::spawn_blocking(move || {
         let loaded =
             solver::preflop::PreflopSolver::load_game(path.to_str().unwrap(), preflop_equity())?;
@@ -5528,6 +5546,7 @@ struct ReportName {
 
 async fn report_get(Json(req): Json<ReportName>) -> Result<Json<serde_json::Value>, ApiError> {
     let path = report_path(&req.name).map_err(bad_request)?;
+    still_there(&path, &req.name)?;
     let text = std::fs::read_to_string(&path).map_err(|e| bad_request(e.to_string()))?;
     Ok(Json(
         serde_json::from_str(&text).map_err(|e| bad_request(e.to_string()))?,
@@ -5553,7 +5572,7 @@ async fn report_delete(Json(req): Json<ReportName>) -> Result<Json<serde_json::V
     if let Ok(dir) = report_lines_dir(&req.name) {
         let _ = std::fs::remove_dir_all(dir);
     }
-    std::fs::remove_file(&path).map_err(|e| bad_request(e.to_string()))?;
+    delete_file(&path)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -5781,6 +5800,7 @@ async fn pf_profile_get(
     Json(req): Json<PfProfileGet>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let path = profile_path(&req.name).map_err(bad_request)?;
+    still_there(&path, &req.name)?;
     let bytes = std::fs::read(&path).map_err(|e| bad_request(e.to_string()))?;
     let v: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| bad_request(e.to_string()))?;
@@ -5871,7 +5891,7 @@ async fn pf_scenario_delete(
     Json(req): Json<PfScenarioName>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let path = scenario_path(&req.name).map_err(bad_request)?;
-    std::fs::remove_file(&path).map_err(|e| bad_request(e.to_string()))?;
+    delete_file(&path)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -6602,6 +6622,7 @@ async fn load_solve(
 ) -> Result<Json<TreeInfo>, ApiError> {
     let name = sanitize_name(&req.name)?;
     let path = saves_dir().join(format!("{name}.gto"));
+    still_there(&path, &name)?;
     let path_str = path
         .to_str()
         .ok_or_else(|| bad_request("bad path"))?

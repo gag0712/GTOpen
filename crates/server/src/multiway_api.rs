@@ -839,6 +839,7 @@ async fn load(
     Json(req): Json<NameRequest>,
 ) -> Result<Json<MwStatus>, ApiError> {
     let path = save_path(&req.name)?;
+    crate::still_there(&path, &req.name)?;
     // Vet the file, and the memory it needs, before the loaded spot is
     // dropped for it.
     let probe = path.clone();
