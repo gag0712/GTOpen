@@ -75,6 +75,7 @@ impl PreflopGpu {
         s: &PreflopSolver,
         budget_mb: u64,
     ) -> Result<(Self, ThroughputSelection), String> {
+        allowed(s)?;
         // ICM games keep the normal plan, whose terminal kernels read the
         // per-traverser ICM coefficients; so does the trust dial, whose
         // passes swap the seat modes those kernels read.
@@ -167,6 +168,35 @@ impl PreflopGpu {
         budget_mb: u64,
     ) -> Result<(Self, ThroughputSelection), String> {
         Self::new_throughput(s, budget_mb)
+    }
+
+    /// The normal plan on packed tables, for the check of AMD cards
+    /// (hip/check/lab.rs): the app takes it where a game leaves little room,
+    /// which the check's small games never do.
+    #[cfg(feature = "rocm")]
+    pub(crate) fn new_packed(s: &PreflopSolver, budget_mb: u64) -> Result<Self, String> {
+        let free = Err("shared evaluation is not wanted".into());
+        let (g, picked) = Self::adaptive_with_offsets(s, budget_mb, free, true, false)?;
+        match picked.static_cdf {
+            true => Ok(g),
+            false => Err(format!(
+                "no packed tables: {:?}",
+                picked.static_cdf_fallback_reason
+            )),
+        }
+    }
+
+    /// The same for the normal plan with the least worked out ahead.
+    #[cfg(feature = "rocm")]
+    pub(crate) fn new_bare(s: &PreflopSolver, budget_mb: u64) -> Result<Self, String> {
+        Self::new_with_layout_mode(s, budget_mb, true, true)
+    }
+
+    /// And for shared evaluation as it stays when its tables cannot be packed.
+    #[cfg(feature = "rocm")]
+    pub(crate) fn new_unpacked(s: &PreflopSolver, budget_mb: u64) -> Result<Self, String> {
+        let limit = Some(budget_mb);
+        Self::new_with_kernel_offsets(s, budget_mb, true, false, true, true, limit, true)
     }
 
     /// The whole tree at once: shared evaluation, else the normal plan (with

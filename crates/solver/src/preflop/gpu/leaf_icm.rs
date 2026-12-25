@@ -40,8 +40,12 @@ fn pack(net: &PayoutNet) -> Result<(Vec<f32>, usize, usize), String> {
     Ok((out, width, pool))
 }
 
+/// Layer sizes of the shipped net, for the check of AMD cards.
+#[cfg(feature = "rocm")]
+pub(super) const SHIPPED: (usize, usize) = (64, 24);
+
 /// The kernel's text for a net's layer sizes.
-fn kernel_source(width: usize, pool: usize) -> String {
+pub(super) fn kernel_source(width: usize, pool: usize) -> String {
     format!(
         "#define WIDTH {width}\n#define POOL {pool}\n{}",
         include_str!("leaf_icm.cu")
@@ -146,4 +150,11 @@ impl PayoutGpu {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, feature = "rocm"))]
+#[test]
+fn the_check_compiles_the_shipped_nets_sizes() {
+    let (_, width, pool) = pack(&PayoutNet::load_shipped("v1").unwrap()).unwrap();
+    assert_eq!((width, pool), SHIPPED);
 }

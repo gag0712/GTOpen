@@ -18,6 +18,8 @@ use crate::device::driver::{
 };
 
 use super::{PreflopSolver, KIND_ACTION, KIND_POT_SHARE};
+#[cfg(feature = "rocm")]
+use crate::hip::check::Kernels;
 use crate::{
     gpu::PinnedBuf,
     preflop::equity::{class_prob, NUM_CLASSES},
@@ -95,6 +97,67 @@ mod three_way_tests;
 
 fn e(err: impl std::fmt::Debug) -> String {
     crate::device::said(err)
+}
+
+/// Every kernel text the app's engine has compiled, by name, for the check of
+/// AMD cards (hip/check.rs): some are put together here from several files.
+#[cfg(feature = "rocm")]
+pub(crate) fn kernel_texts() -> Result<Vec<(&'static str, String)>, String> {
+    let narrow = |wide: &str| narrow_offsets::source(wide, true);
+    let (shared, cohorts) = (
+        exact_reuse::kernel_source(true)?,
+        cohort_reuse::kernel_source(true)?,
+    );
+    Ok(vec![
+        ("preflop", include_str!("kernels.cu").into()),
+        ("preflop, equal ranges once", narrow(&shared)?),
+        ("preflop, equal ranges once, 64-bit", shared),
+        ("preflop, one check for all seats", narrow(&cohorts)?),
+        ("preflop, one check for all seats, 64-bit", cohorts),
+        ("preflop, packed tables", static_cdf::integrated_source()?),
+        (
+            "preflop, packed tables for any game",
+            static_cdf::ordinary::kernel_source()?,
+        ),
+        ("preflop, blockers", include_str!("gpu/removal.cu").into()),
+        ("preflop, tournaments", include_str!("gpu/icm.cu").into()),
+        ("preflop, trust dial", include_str!("gpu/rnr.cu").into()),
+        ("preflop, any net", include_str!("gpu/net.cu").into()),
+        (
+            "preflop, two-player net",
+            include_str!("gpu/leafnet.cu").into(),
+        ),
+        (
+            "preflop, three-player net",
+            include_str!("gpu/leaf3.cu").into(),
+        ),
+        (
+            "preflop, payout net",
+            leaf_icm::kernel_source(leaf_icm::SHIPPED.0, leaf_icm::SHIPPED.1),
+        ),
+    ])
+}
+
+/// Whether the card may solve `s`. An AMD card is checked first, once for
+/// every set of kernels a game can use.
+fn allowed(s: &PreflopSolver) -> Result<(), String> {
+    #[cfg(feature = "rocm")]
+    for (kernels, used) in [
+        (Kernels::Lab, true),
+        (Kernels::LabBlockers, s.cfg.card_removal),
+        (Kernels::LabPrizes, s.icm.is_some()),
+        (Kernels::LabTrust, s.rnr_active().is_some()),
+        (Kernels::LabNet, s.leaf_can_run_on_gpu()),
+        (Kernels::LabThreeWayNet, s.leaf3.is_some()),
+        (Kernels::LabPayoutNet, s.leaf_payout_net().is_some()),
+    ] {
+        if used {
+            crate::hip::check::passed(kernels)?;
+        }
+    }
+    #[cfg(not(feature = "rocm"))]
+    let _ = s;
+    Ok(())
 }
 
 pub struct PreflopGpu {
@@ -1674,6 +1737,7 @@ impl PreflopGpu {
             ));
         }
 
+        allowed(s)?;
         let ctx = CudaContext::new(0).map_err(e)?;
         let stream = ctx.new_stream().map_err(e)?;
         unsafe { ctx.disable_event_tracking() };
