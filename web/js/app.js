@@ -1737,7 +1737,8 @@ async function applySpot(spot, board, { ranges = true } = {}) {
 /** Apply a report's spot + a chosen board into SETUP, then build and solve.
  *  `steps` is where Browse lands: action indices up to the first card. */
 async function openReportSpot(spot, board, steps = []) {
-  await applySpot(spot, board);
+  // the server reads the ranges, and that can fail
+  try { await applySpot(spot, board); } catch (e) { reportError(e, () => openReportSpot(spot, board, steps)); return; }
   showTab('setup');
   refreshSession();
   toast(`report spot loaded on ${board} — building…`);
@@ -1757,7 +1758,11 @@ async function openReportSpot(spot, board, steps = []) {
  *  (`browseMenus`): the first one the machine has room for is kept, and with
  *  room for none the check's own sizes. `steps` are the hand's own steps to
  *  the decision, found again in the tree that was built (`browsePath`). */
-async function openHandSpot({ spot, board, menus = [], steps = [], player, cell }) {
+async function openHandSpot(hand) {
+  // what fails on the way is said, not lost: the click has nobody to tell
+  try { await handSpot(hand); } catch (e) { reportError(e, () => openHandSpot(hand)); }
+}
+async function handSpot({ spot, board, menus = [], steps = [], player, cell }) {
   const tries = [...menus.map(m => ({ ...spot, ...m })), spot];
   showTab('setup');
   toast(`hand loaded on ${board} — building…`);

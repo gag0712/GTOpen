@@ -18,6 +18,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Practice: when another spot is opened during a round, the round says so and ends there. It used to go on with hands of the new spot under the old players and board. SHOW IN BROWSE says so too, instead of showing the same line in the other spot.
 - Practice: END while a hand was being dealt could leave every later round of your leaks, or of the hands you missed, at "Dealing…" without buttons.
 - Practice: TRY IT AGAIN pressed before the solve had answered left the hand without WHY in the list at the end.
+- OPEN IN BROWSE from a report or from My Hands says so when something fails on the way, with a RETRY. Nothing at all happened before.
 - Practice: MDF was too high facing a raise, because only what was left to call was counted. It now counts the whole raise, as My Hands does.
 
 ## 1.71.1 - 2026-12-24
