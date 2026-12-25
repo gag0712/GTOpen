@@ -2,6 +2,15 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.73.0 - 2026-12-25
+
+- Preflop Lab: player models now fold more to a big raise than to a small one. One number used to stand for every size, so a solve against a model found that the smallest re-raise folds out just as many hands, and played little else. The numbers of a model are now for a usual size. A player with 45% in "fold to 3-bet+" folds that much to a 3-bet to 8 over a raise to 2.5, 16% to one to 5 and 66% to one to 12.
+- The same goes for a single raise, with callers or without, and for players who limped. The big blind now folds less than the button to the same raise, because its call costs less.
+- Players who had only called or limped fold more to a re-raise than the player who raised.
+- The measured types ("Data · Whale" and the others of 25 and 50NL) had the folds of callers and limpers mixed into "fold to 3-bet+". It is now the raiser's own: 18% for a whale instead of 40%, 31% for a loose-passive fish instead of 47%, 39% for a tight-passive player instead of 50%. The other types change by two points at most.
+- Hands you paint in the model editor do what you painted against every size. The other hands make up for them.
+- Models and games you saved keep the answers they had. Generate a model again to give it the new ones. The counts are in docs/raise_sizes.md.
+
 ## 1.72.0 - 2026-12-25
 
 - Player models: after the flop they now fold more to a big bet than to a small one. Until now one number per street stood for every size, so a player who folds 45% gave up 45% to a third of the pot and to three times the pot alike. The numbers of a model are now for the usual bet, 60% of the pot on the flop, 55% on the turn and half the pot on the river. The other sizes follow from how players fold in 8.1 million hands of 25 and 50NL: on the flop 45% becomes 31% against a third of the pot and 58% against a pot-size bet.

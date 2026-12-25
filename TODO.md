@@ -382,18 +382,14 @@ solver: warn before a CPU fallback") and the memory file (SOLVER_THREADS).
   solve is logged with the reason and solved on the CPU, and each board
   records its engine. Still open: tell the user on the page before the run
   starts, so a report does not crawl on the CPU unnoticed.
-- **Folds by raise size before the flop**: after the flop a player model
-  folds more to bigger bets (`PostflopStats::fold_at`,
-  [docs/bet_sizes.md](docs/bet_sizes.md)). Before the flop one number still
-  serves every re-raise: the VS_3BET bucket target
-  is a flat `1 − fold-to-3bet%` continue mass (mod.rs `targets[VS_3BET]`)
-  regardless of re-raise SIZE (min-3-bet vs pot-sized) or DEPTH (3-bet /
-  4-bet / 5-bet / jam all share it; fold-vs-jam is really much higher for
-  most players), and unlike VS_RAISE/SQUEEZE it skips `gated_cont`'s
-  equilibrium/naiveté blending entirely. Known artifact: hero mode with
-  multiple re-raise sizes will spam the SMALLEST size since fold equity
-  is size-invariant. Count the folds by size and depth in the same hands
-  first (`tools/phh/bet_sizes.py` does it after the flop).
+- **What the folds before the flop still leave out**: a player model folds more
+  to a bigger raise (`preflop/price.rs`,
+  [docs/raise_sizes.md](docs/raise_sizes.md)). Still one rule for everyone:
+  all-ins, which are folded to less than another raise of their price (it only
+  shows with "Trust reads up to" above a quarter of the stack), and players
+  with no money in who face a 3-bet (94% fold). A profile with its own numbers
+  by size ("fold vs big raise") still jumps from one to the other at the border.
+  The re-raise number also skips `gated_cont`'s equilibrium/naiveté blending.
 
 ## 9. Player-pool archetypes -> live read training -> per-type counters (Matthew's roadmap, 2026-09-06)
 
@@ -420,8 +416,7 @@ Archetypes are the seven-type scheme (Nit / Tight-passive / TAG / Loose-passive 
 Whale / Maniac) with `station` / `folder` postflop modifiers (docs/player_types.md). The
 cross-exploit study (tools/phh/xev_study.py; `keep_learned` table swaps + /api/preflop/evaluate)
 says: nits and maniacs are must-identify (80-460 bb/100 for a wrong read), the middle five
-collapse to the fish counter-strategy within ~12 bb/100. Still open: fold to 4-bet as its own
-stat (a 3-bettor facing a 4-bet reuses the VS 3-BET policy); postflop cross-exploit for the
+collapse to the fish counter-strategy within ~12 bb/100. Still open: postflop cross-exploit for the
 station/folder modifiers via the report engine; mixed-table studies; the live read-training drill.
 
 ## 10. Things to add or improve (notes, 2026-12-18)
