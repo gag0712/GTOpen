@@ -32,7 +32,7 @@ import { RAKE_TYPE_TIPS, effectiveRakeType, rakeTypeConfig, rakeTypeOf, scenario
 import { estimateView } from './preflop_memory.js';
 import { SITE_SCENARIOS } from './preflop_sites.js';
 import { adaptiveFrom } from './model_defaults.js';
-import { statusChips as chipsFor, isStopping, runningLabel, endedLabel } from './preflop_status.js';
+import { statusChips as chipsFor, isStopping, runningLabel, endedLabel, noChart } from './preflop_status.js';
 
 // Same key as the Browse matrix (browse.js): fold blue, check/call green,
 // raises in the postflop bet reds — small / medium / large by size rank,
@@ -1362,6 +1362,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       }
     }
     S.lastState = st.state;
+    renderNoChart();
     const nextPublicationKey = publicationKey(st);
     if (nextPublicationKey !== lastPublicationKey && S.built) {
       lastPublicationKey = nextPublicationKey;
@@ -1422,6 +1423,20 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   }, { passive: false });
   new ResizeObserver(updateRibbonScroll).observe(els.ribbon);
 
+  /** What to do next, in the chart's place while there is no chart. Silent
+   *  until the server has said whether it holds a game. */
+  let sessionRead = false;
+  function renderNoChart() {
+    const say = S.view || !sessionRead ? null : noChart({
+      canonical: canon.on, charts: canon.summary?.total ?? null,
+      built: S.built, running: S.lastState === 'running',
+    });
+    els.empty.classList.toggle('hidden', !say);
+    if (!say) return;
+    els.empty.querySelector('h2').textContent = say.title;
+    els.empty.querySelector('p').textContent = say.text;
+  }
+
   function clearRightPanel() {
     previewBanner.classList.add('hidden');
     reachWarning.className = 'pfl-reach-warning hidden';
@@ -1437,6 +1452,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     renderStudy();
     renderExportCard();
     hideGrid();
+    renderNoChart();
   }
 
   let refreshSeq = 0;
@@ -1617,6 +1633,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   function renderNode() {
     const v = S.view;
+    renderNoChart();
     previewBanner.textContent = publicationLabel(v.publication);
     // a line the solution (almost) never plays is not solved: a warning icon by the title says so, in words
     const lineWarning = canon.on || v.strategy_note ? null : lineNote(lineStatus(v));
@@ -3599,6 +3616,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       els.canonGame.innerHTML = '';
       els.canonNote.innerHTML = 'No chart files found on this computer. Put <code>data.js</code> and <code>cash-data.js</code> in ' +
         sm.dirs.map(d => `<code>${esc(d)}</code>`).join(' or ') + ', then pick “Pre-solved GTO charts” again.';
+      renderNoChart();
       return;
     }
     els.canonGame.innerHTML = sm.games.map(g => `<option value="${esc(g.tag)}">${esc(g.label)}</option>`).join('');
@@ -3681,8 +3699,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // progress with STOP available instead of an empty lab.
   (async () => {
     let sess;
-    try { sess = await api.pfSession(); } catch { return; } // no session (or an older server)
-    if (!sess || !sess.config) return;
+    try { sess = await api.pfSession(); } catch { /* no session (or an older server) */ }
+    sessionRead = true;
+    if (!sess || !sess.config) { renderNoChart(); return; }
     try {
       await applyLoadedGame('current session', sess, { quiet: true, onDisk: false });
       els.buildInfo.textContent = 'session resumed';

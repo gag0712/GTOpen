@@ -364,20 +364,8 @@ export class Browser {
   /** Browse-owned chrome: pending-lock bar, no-spot panel and the filtered-share
    *  line. Built here so every element the view reads has one owner. */
   buildBrowseChrome() {
-    if (this.els.matrix?.after) {
-      this.emptyEl = document.createElement('div');
-      this.emptyEl.style.cssText =
-        'display:flex;align-items:center;gap:10px;padding:26px 8px;font-size:12px;color:var(--ink-dim)';
-      const txt = document.createElement('span');
-      txt.textContent = 'no spot loaded';
-      const setup = document.createElement('button');
-      setup.className = 'btn sm';
-      setup.textContent = 'OPEN SETUP';
-      setup.addEventListener('click', () =>
-        document.querySelector('.tab[data-tab="setup"]')?.click());
-      this.emptyEl.append(txt, setup);
-      this.els.matrix.after(this.emptyEl);
-    }
+    this.els.empty?.querySelector('button').addEventListener('click', () =>
+      document.querySelector('.tab[data-tab="setup"]')?.click());
     if (this.els.legend?.after) {
       this.filterStateEl = document.createElement('div');
       this.filterStateEl.style.cssText =
@@ -446,12 +434,13 @@ export class Browser {
     }
   }
 
-  /** The tab's no-spot state before a build: a node fetch in flight is
-   *  "loading", not "no spot". */
+  /** The tab before a build: what to do instead of an empty grid (CSS hides
+   *  the rest). A node fetch in flight is "loading", not "no solve". */
   renderEmptyState() {
-    if (!this.emptyEl) return;
+    if (!this.els.empty) return;
     const empty = !this.view && !this.loadingNode;
-    this.emptyEl.style.display = empty ? 'flex' : 'none';
+    this.els.empty.classList.toggle('hidden', !empty);
+    this.els.empty.parentElement.classList.toggle('no-solve', empty);
     if (this.filterStateEl && !this.view) this.filterStateEl.style.display = 'none';
   }
 
