@@ -15,6 +15,8 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - My Hands, OPPONENTS: hands typed in with a straddle are left out, as the note under the table says. When there is nothing to count the view says why, instead of "No hand is checked yet".
 - My Hands: a hand whose ending cannot be read from its file says that, and no longer asks for the file again.
 - OPEN IN BROWSE from a report or from My Hands says so when something fails on the way, with a RETRY. Nothing at all happened before.
+- Setup: when a spot is put there and one of its ranges cannot be read, because GTOpen does not answer for a moment, the ranges of the spot before no longer stay under the new pot and board. They are empty then, and the page says why.
+- Setup: after OPEN IN BROWSE the IP tab could be lit while the grid under it was the other player's.
 - This works after a refresh of the page.
 
 ## 1.105.3 - 2026-12-26

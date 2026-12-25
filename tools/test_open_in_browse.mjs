@@ -1,6 +1,7 @@
 // A report's flop and a hand of My Hands on their way into SETUP and Browse
 // (openReportSpot and openHandSpot of web/js/app.js): what fails on the way is
-// said, with a RETRY that goes the whole way again.
+// said, with a RETRY that goes the whole way again. And the ranges of any spot
+// put into SETUP (putRanges): all of them, or none.
 // node tools/test_open_in_browse.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -39,4 +40,18 @@ for (const [open, stops] of [
   }
 }
 assert.deepEqual([page.browser.path, page.browser.player, page.browser.selectedCell], [['its place'], 1, 'AA']);
+
+// ----- a range that cannot be read leaves none of the spot before -----
+const at = app.indexOf('async function putRanges'), end = app.indexOf('\n}\n', at) + 3;
+assert.ok(at > 0 && end > at);
+const tabs = ['old OOP', 'old IP', 'old 1', 'old 2', 'old 3'];
+let open = 1;
+const put = async (slot, text) => { if (text === '??') throw new Error('server unreachable'); tabs[slot] = text || ''; };
+const putRanges = new Function('editor', 'putRange', 'selectRangeTab', `${app.slice(at, end)}; return putRanges;`)({ setRangeText: put }, put, slot => { open = slot; });
+await putRanges(0, ['AA', 'KK']);
+assert.deepEqual([tabs, open], [['AA', 'KK', 'old 1', 'old 2', 'old 3'], 0]);
+await putRanges(2, ['QQ', undefined, 'JJ']);
+assert.deepEqual([tabs, open], [['AA', 'KK', 'QQ', '', 'JJ'], 2], 'a seat without a range is an empty one');
+await assert.rejects(putRanges(0, ['TT', '??']), /server unreachable/);
+assert.deepEqual([tabs, open], [['', '', 'QQ', '', 'JJ'], 0], 'BUILD TREE then says that a range is empty');
 console.log('open in browse: ok');
