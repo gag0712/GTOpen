@@ -3649,15 +3649,21 @@ pub fn estimate_vram(spot: &crate::game::Spot) -> u64 {
 }
 
 /// (free, total) device VRAM in MB for GPU 0, or None if it can't be queried
-/// (no device / driver). Caches the primary-context handle so repeated queries
-/// don't re-init the device; `mem_get_info` always reads live free memory.
+/// now (no device / driver, or a card another program has filled). Caches the
+/// primary-context handle so repeated queries don't re-init the device;
+/// `mem_get_info` always reads live free memory. Like a solve
+/// (`shared_context_and_module`) it asks again after a failure.
 pub fn vram_info_mb() -> Option<(u64, u64)> {
-    static MEM_CTX: std::sync::OnceLock<Option<Arc<CudaContext>>> = std::sync::OnceLock::new();
-    // cudarc panics when the driver lacks something it looks for; that is
-    // "no device" here, not a crash of the caller.
-    let ctx = MEM_CTX
-        .get_or_init(|| std::panic::catch_unwind(|| context().ok()).ok().flatten())
-        .as_ref()?;
+    static MEM_CTX: std::sync::Mutex<Option<Arc<CudaContext>>> = std::sync::Mutex::new(None);
+    let ctx = {
+        let mut slot = MEM_CTX.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.is_none() {
+            // cudarc panics when the driver lacks something it looks for; that
+            // is "no device" here, not a crash of the caller.
+            *slot = std::panic::catch_unwind(|| context().ok()).ok().flatten();
+        }
+        slot.clone()?
+    };
     let (free, total) = ctx.mem_get_info().ok()?;
     Some((free as u64 / 1_000_000, total as u64 / 1_000_000))
 }
