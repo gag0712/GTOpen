@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use serde::Deserialize;
 
-use crate::{hands, lock_unpoisoned, multiway_api, ApiError, AppState};
+use crate::{hands, lock_unpoisoned, multiway_api, why_three, ApiError, AppState};
 
 /// How long requests other than saves may still take once QUIT is confirmed.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -52,8 +52,11 @@ fn running(app: &AppState) -> Vec<&'static str> {
     if hands::checking(app) {
         what.push("a check of your hands");
     }
-    if app.why.running() {
+    if app.why.running() || why_three::running() {
         what.push("a WHY");
+    }
+    if app.resize.running() {
+        what.push("other bet sizes or a closer solve");
     }
     what
 }
