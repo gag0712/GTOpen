@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.106.1 - 2026-12-26
+
+- On a Mac with Apple silicon, SOLVE CLOSER and OTHER BET SIZES in Browse now solve on the Mac's GPU when two players are in the hand. On a flop that is four to five times faster: on an M1 Max a decision that took 100 seconds takes 21, one that took 35 takes 7. With three players the processor still does it.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.106.0 - 2026-12-26
 
 - Preflop Lab, tournaments: a flop that three players see was worth too little to each of them, so the big blind folded too many hands behind a raise and a call. At a 20 bb final table it now calls a button raise and a small blind call with 21% of its hands instead of 6%, and a cutoff raise and a button call with 18% instead of 10%. Against a button raise alone it plays as before.

@@ -164,8 +164,10 @@ Both:
   same paths. Everything that reads the loaded solve (locks, WHY, EXPLOIT,
   best size, street report) is off until BACK TO THE SOLVE. A step above the
   decision goes back by itself.
-- It solves on the processor. The card's solver was never tried on a tree that
-  starts in the middle of a street or with IP to act.
+- With two players a Mac's GPU solves it (`metal::branch_solve`; that it gets
+  there as the CPU does is held by `a_solve_from_a_decision_on_matches_the_cpu`).
+  Everything else is the processor's: NVIDIA's solver was never tried on a tree
+  that starts in the middle of a street or with IP to act.
 
 Closer from here:
 
