@@ -247,3 +247,16 @@ Tests: `cargo test --release -p solver --test resize`,
 `cargo test --release -p server resize::`,
 `cargo test --release -p server --test three_player_resize`,
 `node tools/test_resize.mjs`.
+
+## The README's pictures
+
+`node tools/readme_pictures.mjs` takes the pictures in `docs/screenshots` again,
+or only those it is given by name (`browse why`). It needs Node 22 and Google
+Chrome, and builds the server when there is none yet (`--server PATH` names
+another one). It solves the spots itself, on a server of its own in a temporary
+folder with an empty `saves/`, and cleans up at the end. All of them take about
+40 minutes on three processor threads, most of it for `preflop` and the reports.
+Each picture is a small function in `PICTURES`: when a button or a heading it
+looks for gets another name, change it there. Look at every new picture before
+you commit it, and check README's text for it and the version README names for
+the screenshots. The four of My Hands are not in it: they need a hand history.
