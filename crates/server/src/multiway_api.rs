@@ -1004,20 +1004,11 @@ async fn exploit(Json(req): Json<ExploitRequest>) -> Result<Json<ExploitView>, A
     Ok(Json(v))
 }
 
+/// The file of a save. Its name is made as with two players, which is also
+/// what the page goes by when it asks before a save is written over.
 fn save_path(name: &str) -> Result<std::path::PathBuf, String> {
-    let clean: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let clean = clean.trim_matches('.').trim().to_string();
-    if clean.is_empty() {
+    let clean = crate::clean_name(name);
+    if clean.chars().all(|c| matches!(c, '.' | ' ')) {
         return Err("save name is empty".into());
     }
     crate::named_file(SAVE_DIR, &clean, "gtomw")
@@ -1031,10 +1022,7 @@ struct NameRequest {
 
 async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, ApiError> {
     if running() {
-        return Err((
-            StatusCode::CONFLICT,
-            "stop the solve before saving (mid-solve saves can checkpoint stale data)".into(),
-        ));
+        return Err((StatusCode::CONFLICT, crate::SAVE_WHILE_SOLVING.into()));
     }
     let solver = session_solver()?;
     let path = save_path(&req.name).map_err(bad_request)?;
@@ -1045,11 +1033,7 @@ async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, A
         let exploit = {
             let st = lock_unpoisoned(&MW.status);
             if st.state == "running" {
-                return Err((
-                    StatusCode::CONFLICT,
-                    "stop the solve before saving (mid-solve saves can checkpoint stale data)"
-                        .into(),
-                ));
+                return Err((StatusCode::CONFLICT, crate::SAVE_WHILE_SOLVING.into()));
             }
             st.history
                 .last()

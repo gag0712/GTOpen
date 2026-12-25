@@ -6838,19 +6838,29 @@ fn saves_dir() -> std::path::PathBuf {
     dir
 }
 
-fn sanitize_name(name: &str) -> Result<String, ApiError> {
+/// The name of a postflop save, for two players or for three, without the
+/// characters a file name cannot have. Letters are letters in any alphabet.
+fn clean_name(name: &str) -> String {
     let clean: String = name
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_' || *c == ' ' || *c == '.')
         .collect();
     // (dots stay: the page asks "overwrite it?" by this very name)
-    let clean = clean.trim().to_string();
+    clean.trim().to_string()
+}
+
+fn sanitize_name(name: &str) -> Result<String, ApiError> {
+    let clean = clean_name(name);
     if clean.is_empty() {
         return Err(bad_request("invalid save name"));
     }
     named_file(saves_dir(), &clean, "gto").map_err(bad_request)?;
     Ok(clean)
 }
+
+/// The answer to a save while a solve runs, with two players and with three.
+const SAVE_WHILE_SOLVING: &str =
+    "A solve is running. Stop it or let it finish, then save: until then the save would be out of date.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -6905,10 +6915,7 @@ async fn save_solve(
     // checkpoint (they refresh every 4th check), so a save now would
     // checkpoint stale data. Stop first to force a final sync.
     if lock_unpoisoned(&state.status).state == "running" {
-        return Err((
-            StatusCode::CONFLICT,
-            "stop the solve before saving (mid-solve saves can checkpoint stale data)".to_string(),
-        ));
+        return Err((StatusCode::CONFLICT, SAVE_WHILE_SOLVING.into()));
     }
     let name = sanitize_name(&req.name)?;
     let solver = {

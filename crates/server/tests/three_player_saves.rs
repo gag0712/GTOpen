@@ -1,0 +1,90 @@
+//! Saves of three-player solves over HTTP, against servers of their own (the
+//! spot is one per program).
+
+mod mw_server;
+
+use mw_server::Server;
+use serde_json::{json, Value};
+
+fn spot(board: &str, sizes: Value) -> Value {
+    json!({
+        "board": board,
+        "ranges": ["AA,KK,AK,QJ,T8s", "QQ-99,AK,KQ,JTs", "KK,TT-77,AQ,65s"],
+        "starting_pot": 30, "stacks": [60, 60, 60], "sizes": sizes,
+    })
+}
+
+fn river() -> Value {
+    let none = json!({"bet": "", "raise": ""});
+    spot(
+        "Ks9d4c7h2s",
+        json!([none, none, {"bet": "75", "raise": "a"}]),
+    )
+}
+
+fn names(s: &Server) -> Vec<String> {
+    let list = s.get("saves");
+    let name = |save: &Value| save["name"].as_str().unwrap().to_string();
+    let mut names: Vec<String> = list.as_array().unwrap().iter().map(name).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn saves_keep_their_names_and_only_what_is_finished() {
+    let s = Server::start_with("mw-saves", &[]);
+    s.post("spot", river());
+    let st = s.solve("cpu");
+    assert_eq!(st["state"], "done", "{st}");
+    // names of another alphabet are names too: neither takes the other's place
+    for name in ["\u{ac00}\u{b098}\u{b2e4}", "\u{b77c}\u{b9c8}\u{bc14}"] {
+        s.post("save", json!({"name": name}));
+    }
+    assert_eq!(
+        names(&s),
+        ["\u{ac00}\u{b098}\u{b2e4}", "\u{b77c}\u{b9c8}\u{bc14}"]
+    );
+    let back = s.post("load", json!({"name": "\u{ac00}\u{b098}\u{b2e4}"}));
+    assert_eq!(
+        (&back["iteration"], &back["exploit_pct"]),
+        (&st["iteration"], &st["exploit_pct"])
+    );
+
+    // a solve that runs is not saved: what is saved then would be out of date
+    s.post(
+        "solve",
+        json!({"max_iterations": 100000000, "target_exploit_pct": 0}),
+    );
+    let (code, why) = s.refused("save", json!({"name": "half"}));
+    assert!(
+        code == 409 && why.contains("A solve is running"),
+        "{code} {why}"
+    );
+    s.post("stop", Value::Null);
+    let st = s.get("status");
+    s.post("save", json!({"name": "stopped"}));
+    let back = s.post("load", json!({"name": "stopped"}));
+    assert_eq!(
+        (&back["iteration"], &back["exploit_pct"]),
+        (&st["iteration"], &st["exploit_pct"])
+    );
+    assert_eq!(names(&s).len(), 3);
+}
+
+#[test]
+fn a_save_too_big_for_the_memory_leaves_the_open_spot_alone() {
+    let roomy = Server::start_with("mw-big-save", &[]);
+    let row = json!({"bet": "33 75", "raise": "60"});
+    roomy.post("spot", spot("Ks9d4c7h", json!([row, row, row])));
+    roomy.post("save", json!({"name": "big"}));
+    // the same folder, a computer with less memory
+    let small = Server::start_with("mw-big-save", &[("SOLVER_MEM_MB", "1")]);
+    let open = small.post("spot", river());
+    let (code, why) = small.refused("load", json!({"name": "big"}));
+    assert!(
+        code == 400 && why.starts_with("this save needs"),
+        "{code} {why}"
+    );
+    let st = small.get("status");
+    assert_eq!((&st["state"], &st["tree"]), (&json!("ready"), &open));
+}
