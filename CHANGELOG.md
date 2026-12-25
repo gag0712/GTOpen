@@ -14,6 +14,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Turn and river reports: the table is no longer empty after you sorted it by ALL-IN and went to a decision without that action, and a report you left while it was still being read opens from the list.
 - My Hands, OPPONENTS: hands typed in with a straddle are left out, as the note under the table says. When there is nothing to count the view says why, instead of "No hand is checked yet".
 - My Hands: a hand whose ending cannot be read from its file says that, and no longer asks for the file again.
+- OPEN IN BROWSE from a report or from My Hands says so when something fails on the way, with a RETRY. Nothing at all happened before.
 - This works after a refresh of the page.
 
 ## 1.105.3 - 2026-12-26
