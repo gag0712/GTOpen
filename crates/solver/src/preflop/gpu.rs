@@ -1,7 +1,7 @@
 //! Graphics card engine for the preflop solver, on NVIDIA (CUDA) or AMD (HIP)
 //! through `crate::device`: level-synchronous CFR mirroring the CPU traversal
 //! exactly (validated by tests/preflop_gpu.rs on a GPU machine). Built blind on
-//! a laptop â€” every deviation from the CPU math is a bug by definition; keep
+//! a laptop: every deviation from the CPU math is a bug by definition; keep
 //! the two in lockstep.
 //!
 //! Falls back cleanly: `PreflopGpu::new` errors when the game exceeds the

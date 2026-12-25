@@ -46,11 +46,14 @@ For the NVIDIA side set `DYLD_LIBRARY_PATH=/some/folder/cuda` instead of
   rounds, hours with three players and more. A copy with 10 to 25 ends within an
   hour and passes. With all its rounds `gpu_matches_cpu` misses its limit here
   (18 of 7,601 spots, 15 allowed), and so it does with the code from before AMD.
-  Of those in the engine itself these do not end: two with a game of 23,038 spots
-  (`coupled_minimal_metadata_retains_former_union_budget_fit`,
-  `coupled_minimum_budget_direct_and_normalized_paths_match`), one of 259,294
-  (`a_game_too_big_for_the_normal_plan_solves_in_large_game_mode`) and one of 200
-  rounds with prizes (`icm_games_take_the_normal_plan_and_solve`).
+- Of the 76 tests in the Lab's engine (`--lib preflop::gpu`) 46 end as they are.
+  26 play games of hundreds or thousands of spots: a copy with smaller ones (one
+  raise, mostly three players, and fewer rounds in two tests) ends and passes, in
+  up to 20 minutes for a test. Four need their large game and do not end:
+  `coupled_minimal_metadata_retains_former_union_budget_fit`,
+  `coupled_minimum_budget_direct_and_normalized_paths_match`,
+  `a_game_too_big_for_the_normal_plan_solves_in_large_game_mode` and
+  `a_small_game_that_only_just_fits_keeps_whole_packed_batches`.
 - The NVIDIA side does nothing until somebody waits for it, and then no more
   than that, so what the host code forgot to wait for is missing. With
   `STANDIN_ORDER=early` the streams that only copy run ahead instead, as far as
