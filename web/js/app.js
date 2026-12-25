@@ -113,6 +113,7 @@ const state = {
   running: false,       // last /api/status was "running" (gates discard confirms)
   stopping: false,      // STOP clicked and the solve has not ended yet
   building: false,      // a BUILD request is in flight
+  loading: false,       // a save is being opened
   drift: false,         // SETUP no longer describes the built tree
   status: null,         // last /api/status payload (strip + run state derive from it)
   builtFingerprint: null, // canonical fingerprint of the spot the built tree solves
@@ -333,8 +334,8 @@ $('preset-select').addEventListener('change', async () => {
   if (!v.startsWith('pfl:')) return;
   const sp = pflSpots()[+v.slice(4)];
   if (!sp) return;
-  if (Array.isArray(sp.positions)) await applyExportedThreeWay(sp);
-  else await applyExportedSpot(sp);
+  const put = () => (Array.isArray(sp.positions) ? applyExportedThreeWay(sp) : applyExportedSpot(sp));
+  try { await put(); } catch (e) { reportError(e, put); }
 });
 
 /** Fingerprint of the SETUP fields a Preflop Lab export pins down (ranges,
@@ -388,17 +389,13 @@ async function applyExportedSpot(ex) {
   if (ex.rake_pct != null) $('cfg-rake').value = ex.rake_pct;
   if (ex.rake_cap != null) $('cfg-rakecap').value = ex.rake_cap;
   postflopIcm.set(ex.icm || null);
-  editor.setPlayer(1);
-  await editor.setWeightsFromText(ex.range_ip);
-  editor.setPlayer(0);
-  await editor.setWeightsFromText(ex.range_oop);
+  await putRanges(0, [ex.range_oop, ex.range_ip]);
   showExportNote(ex);
   state.pendingPreflop = ex;
   state.pendingPreflopKey = preflopKey();
   // the positions from the lab: the range tabs read "BB · OOP" / "UTG · IP"
   // and Browse names the players by them
   setPositionFields([ex.oop_pos, ex.ip_pos]);
-  document.querySelectorAll('.rtab').forEach((x, i) => x.classList.toggle('active', i === 0));
   showTab('setup');
   refreshSession();
 }
@@ -430,15 +427,41 @@ async function applyExportedThreeWay(ex) {
   if (ex.rake_pct != null) $('cfg-rake').value = ex.rake_pct;
   if (ex.rake_cap != null) $('cfg-rakecap').value = ex.rake_cap;
   postflopIcm.set(ex.icm || null);
-  for (let i = 0; i < 3; i++) await editor.setRangeText(THREE_SLOT + i, ex.ranges[i]);
   syncSeatNames();
-  selectRangeTab(THREE_SLOT);
+  await putRanges(THREE_SLOT, ex.ranges);
   showExportNote(ex);
   state.pendingPreflop = ex;
   state.pendingPreflopKey = preflopKey(true);
   showTab('setup');
   refreshSession();
 }
+
+/** The editor writes a range in words of its own. A spot that was built
+ *  elsewhere (over the API, by solve-cli) may name the same hands in others:
+ *  this keeps what the editor made of each text it was given, so that such a
+ *  spot does not read as a changed SETUP (`spotFingerprint`). */
+const editorWords = new Map();
+async function putRange(slot, text) {
+  await editor.setRangeText(slot, text || '');
+  if (text) editorWords.set(text, editor.textFor(slot));
+}
+
+/** The ranges of a spot into the editor, `first` the slot of the first one,
+ *  whose tab is then the open one. A range the server could not read rejects
+ *  and leaves all of them empty: the ones of the spot before must not be
+ *  solved under the new pot and board. */
+async function putRanges(first, texts) {
+  try {
+    for (const [i, text] of texts.entries()) await putRange(first + i, text);
+  } catch (e) {
+    for (const i of texts.keys()) await putRange(first + i, '');
+    throw e;
+  } finally { selectRangeTab(first); }
+}
+
+/** What a field starts on. The server uses the same values for the two that a
+ *  three-player request may leave out. */
+const startsOn = id => $(id).defaultValue;
 
 /** Fill the three-player fields from a three-player spot request. */
 async function fillThreeWayForm(spot, { ranges = true } = {}) {
@@ -447,9 +470,9 @@ async function fillThreeWayForm(spot, { ranges = true } = {}) {
   (spot.seats || SEAT_DEFAULTS).forEach((x, i) => { if ($(`cfg-seat-${i}`)) $(`cfg-seat-${i}`).value = x; });
   if (spot.rake_pct != null) $('cfg-rake').value = spot.rake_pct;
   if (spot.rake_cap != null) $('cfg-rakecap').value = spot.rake_cap;
-  if (spot.allin_threshold != null) $('cfg-allinthr').value = +spot.allin_threshold;
+  $('cfg-allinthr').value = +(spot.allin_threshold ?? startsOn('cfg-allinthr'));
   if (spot.add_allin != null) $('cfg-addallin').checked = !!spot.add_allin;
-  if (spot.max_raises != null) $('cfg-maxraises').value = spot.max_raises;
+  $('cfg-maxraises').value = spot.max_raises ?? startsOn('cfg-maxraises');
   postflopIcm.set(spot.icm || null);
   if (spot.board) {
     state.board = spot.board.match(/.{2}/g) || state.board;
@@ -465,8 +488,7 @@ async function fillThreeWayForm(spot, { ranges = true } = {}) {
   }
   syncSeatNames();
   if (ranges) {
-    for (let i = 0; i < 3; i++) await editor.setRangeText(THREE_SLOT + i, (spot.ranges || [])[i] || '');
-    selectRangeTab(THREE_SLOT);
+    await putRanges(THREE_SLOT, [0, 1, 2].map(i => (spot.ranges || [])[i]));
   }
 }
 
@@ -506,11 +528,7 @@ async function applySpotToSetup(spot, { ranges = true } = {}) {
     });
   }
   if (ranges) {
-    editor.setPlayer(1);
-    await editor.setWeightsFromText(spot.range_ip || '');
-    editor.setPlayer(0);
-    await editor.setWeightsFromText(spot.range_oop || '');
-    selectRangeTab(0);
+    await putRanges(0, [spot.range_oop, spot.range_ip]);
   }
   refreshSession();
 }
@@ -528,25 +546,18 @@ if (isThreeWay(lastSpot)) lastSpot = null;
 // starting ranges: the last-built spot's when present — a rebuild after a
 // reload must solve what the user configured, not the demo — else demo
 // defaults so the app is usable immediately
-const rangesReady = editor.setWeightsFromText(lastSpot && lastSpot.range_oop ? lastSpot.range_oop :
-  '55-22,A8s-A2s,K9s-K6s,Q9s-Q6s,J9s-J7s,T8s+,97s+,86s+,75s+,64s+,54s,AJo-A8o,KTo-K9o,QTo+,JTo,T9o,98o'
-).then(() => {
-  editor.setPlayer(1);
-  document.querySelectorAll('.rtab').forEach(x =>
-    x.classList.toggle('active', x.dataset.player === '1'));
-  return editor.setWeightsFromText(lastSpot && lastSpot.range_ip ? lastSpot.range_ip :
+const rangesReady = (async () => {
+  // (a range that cannot be read leaves its tab empty)
+  const put = (slot, text) => putRange(slot, text).catch(() => {});
+  await put(0, lastSpot?.range_oop ||
+    '55-22,A8s-A2s,K9s-K6s,Q9s-Q6s,J9s-J7s,T8s+,97s+,86s+,75s+,64s+,54s,AJo-A8o,KTo-K9o,QTo+,JTo,T9o,98o');
+  await put(1, lastSpot?.range_ip ||
     '22+,A2s+,K6s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A8o+,KTo+,QTo+,JTo');
-}).then(() => {
-  editor.setPlayer(0);
-  document.querySelectorAll('.rtab').forEach(x =>
-    x.classList.toggle('active', x.dataset.player === '0'));
   // the three-player ranges: the last-built ones, else the demo defaults
-  return Promise.all([0, 1, 2].map(i =>
-    editor.setRangeText(THREE_SLOT + i, lastSpot3?.ranges?.[i] || THREE_RANGES[i]).catch(() => {})));
-}).then(() => {
+  await Promise.all([0, 1, 2].map(i => put(THREE_SLOT + i, lastSpot3?.ranges?.[i] || THREE_RANGES[i])));
   if (setupPlayers === 3 && editor.player < THREE_SLOT) selectRangeTab(THREE_SLOT);
   refreshSession();
-});
+})();
 
 // ---------------------------------------------------------------------------
 // Board picker
@@ -801,18 +812,20 @@ function spotFingerprint(req) {
   const num = x => Math.round(+x * 1e6) / 1e6; // absorb float round-trips
   const sizes = a => (a || []).map(s =>
     [(s.bet || '').trim(), (s.raise || '').trim(), (s.donk || '').trim()]);
+  const range = text => editorWords.get(text) ?? text;
   if (isThreeWay(req)) {
     return JSON.stringify([
-      3, req.board, req.ranges,
+      3, req.board, (req.ranges || []).map(range),
       num(req.starting_pot), (req.stacks || []).map(num),
       num(req.rake_pct || 0), num(req.rake_cap || 0),
-      num(req.allin_threshold), !!req.add_allin, +req.max_raises,
+      num(req.allin_threshold ?? startsOn('cfg-allinthr')), !!req.add_allin,
+      +(req.max_raises ?? startsOn('cfg-maxraises')),
       seatMenus(req).map(sizes), req.seats || SEAT_DEFAULTS,
       icmFingerprint(req.icm),
     ]);
   }
   return JSON.stringify([
-    req.board, req.range_oop, req.range_ip,
+    req.board, range(req.range_oop), range(req.range_ip),
     num(req.starting_pot), num(req.effective_stack),
     num(req.rake_pct), num(req.rake_cap),
     num(allinThresholdPercent(req.allin_threshold)),
@@ -1055,6 +1068,7 @@ let stripPhase = null;
  *  to be a notice box across the top of the page. */
 const RUN_TIPS = {
   building: 'Building the tree from the setup on this page.',
+  loading: 'The save is being opened. It takes the place of what is open now.',
   drift: 'The setup on this page no longer matches the tree that was built. BUILD TREE or SOLVE builds it again from what is on the page now.',
   unbuilt: 'No tree yet. SOLVE builds one from the setup on this page, then solves it.',
   running: 'The solve is running. The % is how much a perfect opponent could still gain, as a share of the pot. The time left is a guess from how fast it has gone so far.',
@@ -1071,6 +1085,7 @@ function syncRunState() {
   const el = $('run-state');
   let text = '', tone = '', tip = '';
   if (state.building) { text = 'building…'; tone = 'warn'; tip = RUN_TIPS.building; }
+  else if (state.loading) { text = 'opening the save…'; tone = 'warn'; tip = RUN_TIPS.loading; }
   else if (state.drift) { text = 'SETUP changed'; tone = 'warn'; tip = RUN_TIPS.drift; }
   else if (!state.built) { text = 'not built'; tone = 'warn'; tip = RUN_TIPS.unbuilt; }
   else if (running) {
@@ -1108,8 +1123,11 @@ function syncSolveActions() {
     // is dimmed: the status still describes the tree being replaced, so the
     // label would flip to RE-SOLVE for the length of the build
     if (!state.building && $(id).textContent !== label) $(id).textContent = label;
-    $(id).disabled = !!state.building;
+    $(id).disabled = !!(state.building || state.loading);
   }
+  // a save that is being opened takes the place of what is open, as a build
+  // does: neither starts while the other is at work
+  $('btn-build').disabled = $('btn-load').disabled = !!(state.building || state.loading);
   $('solve-controls').classList.toggle('hidden', !state.built);
   // SOLVE and STOP share one place, in the header and on the page (as in the
   // Preflop Lab): STOP takes it while a solve runs
@@ -1152,7 +1170,7 @@ window.addEventListener('mouseup', scheduleSessionRefresh);
  *  build asked). `quiet`: a build the server refuses returns null and shows
  *  no error (the caller has another spot to try), and no toast on success. */
 async function buildTree({ quiet = false, sure = false } = {}) {
-  if (state.building) return false;
+  if (state.building || state.loading) return false;
   await positionsReady; // whether the request may carry the position names
   const cfg = currentSpotRequest();
   if (!cfg) {
@@ -1278,7 +1296,7 @@ $('btn-build').addEventListener('click', () => { buildTree(); });
  *  buildTree carries the only discard confirms (running/unsaved/locks); an
  *  edited field alone never raises a modal — the run line shows it. */
 async function startSolve() {
-  if (state.running || state.building) return;
+  if (state.running || state.building || state.loading) return;
   // SETUP is the source of truth: board clicks and range/stakes/size edits
   // touch no build state, so after build-A-then-edit-to-B a bare solve would
   // silently study A while the UI shows B. Mirror the Preflop Lab: when the
@@ -1608,6 +1626,18 @@ refreshSaves();
 // stays authoritative (it sanitizes again).
 const sanitizeSaveName = s => String(s).replace(/[^\p{L}\p{N} ._-]/gu, '').trim();
 
+/** `button` says what it does until `work` is done, and cannot be pressed
+ *  meanwhile: a big flop takes seconds to write and to read. */
+async function whileBusy(button, words, work) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = words;
+  try { return await work(); } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
 async function saveSolve() {
   const name = sanitizeSaveName($('save-name').value);
   if (!name) return reportError(new Error('enter a save name (letters, digits, - _ . space)'));
@@ -1616,7 +1646,7 @@ async function saveSolve() {
   const there = writtenOver(savedSolves.filter(sv => sv.players === spotPlayers()).map(sv => sv.name), name);
   if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
   try {
-    await api.save(name);
+    await whileBusy($('btn-save'), 'saving…', () => api.save(name));
     clearError();
     state.saved = true;
     toast('saved');
@@ -1626,6 +1656,15 @@ async function saveSolve() {
 $('btn-save').addEventListener('click', saveSolve);
 
 async function loadSolve() {
+  if (state.building || state.loading) return;
+  state.loading = true;
+  refreshSession();
+  try { await whileBusy($('btn-load'), 'loading…', loadPicked); } finally {
+    state.loading = false;
+    refreshSession();
+  }
+}
+async function loadPicked() {
   const pick = savedSolves[+$('load-select').value];
   if ($('load-select').value === '' || !pick) return reportError(new Error('pick a save'));
   const name = pick.name;
@@ -1909,17 +1948,14 @@ async function applySpot(spot, board, { ranges = true } = {}) {
       }
     });
   }
-  if (!ranges) return;
-  editor.setPlayer(1);
-  await editor.setWeightsFromText(spot.range_ip);
-  editor.setPlayer(0);
-  await editor.setWeightsFromText(spot.range_oop);
+  if (ranges) await putRanges(0, [spot.range_oop, spot.range_ip]);
 }
 
 /** Apply a report's spot + a chosen board into SETUP, then build and solve.
  *  `steps` is where Browse lands: action indices up to the first card. */
 async function openReportSpot(spot, board, steps = []) {
-  await applySpot(spot, board);
+  // the server reads the ranges, and that can fail
+  try { await applySpot(spot, board); } catch (e) { reportError(e, () => openReportSpot(spot, board, steps)); return; }
   showTab('setup');
   refreshSession();
   toast(`report spot loaded on ${board} — building…`);
@@ -1940,7 +1976,11 @@ async function openReportSpot(spot, board, steps = []) {
  *  room for none the check's own sizes. `steps` are the hand's own steps to
  *  the decision, found again in the tree that was built (`browsePath`), and
  *  `path` is that place where it is known (three players). */
-async function openHandSpot({ spot, board, menus = [], steps = [], path: known = null, player, cell }) {
+async function openHandSpot(hand) {
+  // what fails on the way is said, not lost: the click has nobody to tell
+  try { await handSpot(hand); } catch (e) { reportError(e, () => openHandSpot(hand)); }
+}
+async function handSpot({ spot, board, menus = [], steps = [], path: known = null, player, cell }) {
   const tries = [...menus.map(m => ({ ...spot, ...m })), spot];
   showTab('setup');
   toast(`hand loaded on ${board} — building…`);
@@ -2065,8 +2105,8 @@ try {
   let want = await api.detectSpot();
   const st = await api.status().catch(() => null);
   if (want === 2 && !st?.tree) want = lastPlayers;
-  // a three-player spot the server holds is what the form shows, even in a
-  // browser that never built it; otherwise the last one built here
+  // a spot the server holds is what the form shows, even in a browser that
+  // never built it; otherwise the last one built here
   const held = want === 3 && isThreeWay(st?.spot_request) ? st.spot_request : null;
   if (held && spotFingerprint(held) !== spotFingerprint(lastSpot3)) {
     await rangesReady.catch(() => {}); // the starting ranges must not land on top
@@ -2075,11 +2115,14 @@ try {
     await fillThreeWayForm(lastSpot3, { ranges: false }).catch(() => {});
   }
   if (want !== setupPlayers) setSetupPlayers(want);
-  // the server's names for the two-player spot it holds win over the ones
-  // this browser remembered (they may have been typed somewhere else)
   await positionsReady;
   const held2 = st?.spot_request && !isThreeWay(st.spot_request) ? st.spot_request : null;
-  if (serverKeepsPositions && held2 && spotFingerprint(held2) === spotFingerprint(lastSpot)) {
+  if (held2 && spotFingerprint(held2) !== spotFingerprint(lastSpot)) {
+    await rangesReady.catch(() => {});
+    await applySpotToSetup(held2).catch(() => {});
+  } else if (serverKeepsPositions && held2) {
+    // the server's names for the two-player spot it holds win over the ones
+    // this browser remembered (they may have been typed somewhere else)
     setPositionFields(held2.positions);
   }
   refreshSession();

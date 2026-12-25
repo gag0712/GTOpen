@@ -1,0 +1,74 @@
+// REPORTS (web/js/reports.js) on the page's own index.html against a small
+// server made up here: Compare is open on two reports, and one of another
+// number of players is opened from the library.
+// node tools/test_report_compare.mjs
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { El, reply, until, wait, words } from './mini_dom.mjs';
+
+const lost = [];   // rejections nobody caught
+process.on('unhandledRejection', e => lost.push(e));
+// what this page needs beyond the small one
+El.prototype.insertAdjacentElement = function (where, e) { if (where === 'beforebegin') this.before(e); else this.after(e); return e; };
+const web = f => readFileSync(new URL(`../web/${f}`, import.meta.url), 'utf8');
+document.body.innerHTML = web('index.html').replace(/^[\s\S]*<body[^>]*>|<\/body>[\s\S]*$|<script[\s\S]*?<\/script>/g, '');
+const $ = id => document.getElementById(id);
+
+const BOARDS = ['AhKd2c', '7s6s5h', 'QdQh3c', 'Jc8d4s'];
+const size = { bet: '33,75', raise: '60' }, menu = [size, size, size];
+const two = { board: 'AhKd2c', starting_pot: 6, effective_stack: 97, rake_pct: 0, rake_cap: 0, max_raises: 3, range_oop: 'AA', range_ip: 'KK', oop: menu, ip: menu, positions: ['BB', 'BTN'] };
+const three = { board: 'AhKd2c', starting_pot: 9, stacks: [97, 97, 97], ranges: ['AA', 'KK', 'QQ'], seats: ['BB', 'CO', 'BTN'], rake_pct: 0, rake_cap: 0, max_raises: 3, sizes: menu };
+const spots = { A: two, B: { ...two, effective_stack: 60 }, T: three, U: { ...three, starting_pot: 12 } };
+const players = name => (spots[name].ranges ? 3 : 2);
+const kind = name => (players(name) === 3 ? { kind: 'three' } : {});
+const bets = { kind: 'action', actor: 0, street: 0, pot: 6, actions: ['Check', 'Bet 2 (33%)'], kinds: ['check', 'bet'] };
+const routes = {
+  '/api/version': () => ({ version: '1', server_level: 99 }),
+  '/api/reports': () => Object.keys(spots).map(name => ({ name, created: 1766000000, lines: true, complete: true, n_flops: 4, ...kind(name), summary: { title: `report ${name}` } })),
+  '/api/reports/get': b => ({ name: b.name, spot: spots[b.name], created: 1766000000, lines: true, complete: true, target_pct: 0.35, ...kind(b.name), flops: BOARDS.map(board => ({ board, weight: 12, exploit_pct: 0.3 })) }),
+  '/api/reports/lines': b => ({
+    history: [{ ...bets, freqs: [0.6, 0.4], ev: Array(players(b.name)).fill(2), n_flops: 4 }],
+    rows: BOARDS.map((board, i) => ({ board, weight: 12, exploit_pct: 0.3, s: { ...bets, freqs: [0.6 - i / 10, 0.4 + i / 10], players: Array.from({ length: players(b.name) }, () => ({ w: 1, ev: 2, eq: 0.4, eqr: 1 })) } })),
+  }),
+  '/api/reports/status': () => ({ running: false, queue: [] }),
+};
+globalThis.fetch = async (url, opt = {}) => {
+  const got = await routes[String(url).split('?')[0]]?.(opt.body ? JSON.parse(opt.body) : {});
+  return got ? reply(200, got) : reply(404, { error: 'none' });
+};
+
+const { initReports } = await import('../web/js/reports.js');
+// the same boxes as app.js gives it
+const app = web('js/app.js'), from = app.indexOf('initReports({');
+const els = Object.fromEntries([...app.slice(from, app.indexOf('toast,', from)).matchAll(/(\w+): \$\('([^']+)'\)/g)].map(m => [m[1], $(m[2])]));
+const failed = [];
+initReports({ els, toast() {}, onError: e => failed.push(e), currentSpot: () => two, villains: () => null, openInBrowse() {}, openLine() {} });
+await until('the library is there', () => els.library.querySelector('.report-item'));
+const open = async name => { await els.library.querySelectorAll('.report-item').find(r => r.dataset.name === name).click(); await wait(40); };
+const compare = async name => {
+  await document.querySelectorAll('#rep-display button').find(b => b.dataset.display === 'compare').click(); await wait(40);
+  if (!name) return;
+  const pick = $('rep-compare-select');
+  pick.value = name;
+  await pick.fire('change'); await wait(40);
+};
+const shown = () => words(els.compare);
+
+for (const [first, other, next, last] of [['A', 'B', 'T', 'U'], ['T', 'U', 'A', 'B']]) {
+  await open(first);
+  await compare(other);
+  assert.match(shown(), /EV/, `${first} beside ${other}`);
+  const both = shown();
+  await open(next);
+  assert.deepEqual(failed, []);
+  assert.notEqual(shown(), both, `${next} is open: nothing of ${first} and ${other} is left`);
+  // and Compare works on, with a report of the same number of players
+  await compare(last);
+  assert.deepEqual(failed, []);
+  assert.match(shown(), /EV/, `${next} beside ${last}`);
+  await compare('');
+}
+
+assert.deepEqual(lost, []);
+console.log('report compare: ok');
+process.exit(0);

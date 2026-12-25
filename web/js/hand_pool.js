@@ -159,7 +159,7 @@ export function countHand(hand, who, c) {
 }
 
 /** Can this hand be counted? One with a straddle or a dead blind is another game. */
-const counts = hand => !hand.odd && hand.n >= 2 && Array.isArray(hand.pre) && hand.pre.length > 0;
+const counts = hand => !hand.odd && !hand.straddle && hand.n >= 2 && Array.isArray(hand.pre) && hand.pre.length > 0;
 
 /** The opponents' counters over these hands, and the user's own: `{ them, you, left }`. */
 export function poolOf(hands) {
