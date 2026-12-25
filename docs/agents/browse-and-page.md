@@ -63,6 +63,18 @@ the screen: one row that does not wrap makes the whole page wide and small.
 At 760px and less (`app.css`) the text of the hand grids is sized by the grid
 (`cqw`), since a cell is under 30 px there. Check new rows at 390 and 320 px.
 
+## Windows of a laptop
+
+Between a phone's layout and about 1,400 px nothing may stick out of the
+window either. The right end of the top bar holds the most: the solve button
+(longest: REBUILD & SOLVE) or STOP, the state (longest: a My Hands check), the
+share switch, the note to restart, the version and the app's QUIT. Up to 1,270 px it takes two
+lines of 326 px inside the bar's 46 px, wider windows only while the note to
+restart shows; a new button there has to fit those two lines. The list of My
+Hands needs 965 px, so up to 1,260 px the sessions stand in a row above it.
+When you change either, look at 981, 1,100, 1,270, 1,280 and 1,440 px in every
+state, the height too: a third line cuts STOP off without making the page wider.
+
 ## The page opens on the Preflop Lab
 
 The page opens on the Preflop Lab (the user's wish, 2026-12-03), whatever the

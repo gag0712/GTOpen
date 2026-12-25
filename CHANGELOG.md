@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.105.1 - 2026-12-26
+
+- Windows between about 980 and 1,270 pixels wide: the top bar no longer runs out of the window once a tree is built. STOP, the state of the solve, "Share solves" and the version stand in two short lines at its right end, and the words under the name make room for them. Before, the version and half of "Share solves" were cut off, and the whole page could be pushed sideways.
+- The same goes for wider windows while My Hands checks your hands or the note to restart GTOpen shows.
+- My Hands in a window up to 1,260 pixels wide: the list of hands fits, so what a hand lost is no longer cut off at the right. Your sessions stand in one row above the list.
+- Browse no longer keeps a hand grid that is too wide when you make the window narrower.
+
 ## 1.105.0 - 2026-12-26
 
 - Macs with Apple silicon (M1 or newer): two-player flops and turns now solve on the Mac's own GPU, by themselves. On an M1 Max a turn takes about a third of the time it took on the processor, a flop a quarter to a fifth, and the processor stays free meanwhile. Rivers, three players and the Preflop Lab solve on the processor as before.
