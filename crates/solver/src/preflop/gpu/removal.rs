@@ -44,28 +44,13 @@ impl RemovalGpu {
         ctx: &Arc<CudaContext>,
         stream: &Arc<CudaStream>,
         s: &PreflopSolver,
-        arch: &'static str,
         reach_blocks: usize,
         eq: &[f32],
     ) -> Result<Option<Self>, String> {
         if !s.cfg.card_removal {
             return Ok(None);
         }
-        static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        let ptx = PTX
-            .get_or_init(|| {
-                cudarc::nvrtc::compile_ptx_with_opts(
-                    include_str!("removal.cu"),
-                    cudarc::nvrtc::CompileOptions {
-                        arch: Some(arch),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)
-            })
-            .clone()?;
-        let module = ctx.load_module(ptx).map_err(e)?;
+        let module = crate::gpu::programs::module(ctx, include_str!("removal.cu"))?;
         let w = crate::preflop::removal::weights();
         let mut eq_w = eq.to_vec();
         for (k, value) in eq_w.iter_mut().enumerate() {

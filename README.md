@@ -21,11 +21,11 @@ It runs in your browser from a local server, on an NVIDIA GPU (CUDA) or on the C
 
 ## Get started
 
-There are two ways. **Install the app** if you want to study: nothing else is needed. **Build it from the source** if you have an NVIDIA card to solve on, use Linux, or want to change the code.
+There are two ways. **Install the app** if you want to study: nothing else is needed. **Build it from the source** if you use Linux or want to change the code.
 
 ### Install the app
 
-Get the file for your computer from the [releases page](https://github.com/MatthewPDingle/GTOpen/releases). If the newest release has no such file yet, build from the source as described below. The app solves on the processor.
+Get the file for your computer from the [releases page](https://github.com/MatthewPDingle/GTOpen/releases). If the newest release has no such file yet, build from the source as described below. On Windows the app solves on your NVIDIA card (GTX 10 series or newer, driver 551.61 or newer) and without one on the processor. On a Mac it solves on the processor.
 
 **Mac with Apple silicon** (macOS 11 or newer): open the `.dmg` and drag GTOpen into Applications. Then open it from Applications, not from the disk image. The app is not signed with a paid Apple certificate, so the first time macOS says it cannot verify it. Close that message, open **System Settings > Privacy & Security**, scroll down to the line about GTOpen and click **Open Anyway**.
 

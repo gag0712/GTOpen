@@ -1,8 +1,6 @@
 //! The payout net on the card (leaf_icm.cu): a refresh of the heads-up
 //! learned flops (leafnet.rs) runs it between the leaf net and the
 //! corrections, when the game has one (preflop/leaf_icm.rs, the reference).
-use std::sync::Mutex;
-
 use super::{
     super::leaf_icm::{card_inputs, pool_weight, PayoutNet, PER_SIDE},
     super::leaf_model::LeafPayouts,
@@ -40,26 +38,15 @@ fn pack(net: &PayoutNet) -> Result<(Vec<f32>, usize, usize), String> {
     Ok((out, width, pool))
 }
 
-/// The compiled kernel for a net's layer sizes.
-fn ptx(width: usize, pool: usize, arch: &'static str) -> Result<cudarc::nvrtc::Ptx, String> {
-    static DONE: Mutex<Vec<((usize, usize), cudarc::nvrtc::Ptx)>> = Mutex::new(Vec::new());
-    let mut done = DONE.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((_, ptx)) = done.iter().find(|(k, _)| *k == (width, pool)) {
-        return Ok(ptx.clone());
-    }
-    let ptx = cudarc::nvrtc::compile_ptx_with_opts(
-        format!(
-            "#define WIDTH {width}\n#define POOL {pool}\n{}",
-            include_str!("leaf_icm.cu")
-        ),
-        cudarc::nvrtc::CompileOptions {
-            arch: Some(arch),
-            ..Default::default()
-        },
+/// Layer sizes of the shipped net, for `kernel_texts`.
+pub(super) const SHIPPED: (usize, usize) = (64, 24);
+
+/// The kernel's text for a net's layer sizes.
+pub(super) fn kernel_source(width: usize, pool: usize) -> String {
+    format!(
+        "#define WIDTH {width}\n#define POOL {pool}\n{}",
+        include_str!("leaf_icm.cu")
     )
-    .map_err(e)?;
-    done.push(((width, pool), ptx.clone()));
-    Ok(ptx)
 }
 
 impl PayoutGpu {
@@ -78,10 +65,9 @@ impl PayoutGpu {
         ctx: &Arc<CudaContext>,
         stream: &Arc<CudaStream>,
         p: &LeafPayouts,
-        arch: &'static str,
     ) -> Result<Self, String> {
         let (weights, width, pool) = pack(&p.net)?;
-        let module = ctx.load_module(ptx(width, pool, arch)?).map_err(e)?;
+        let module = crate::gpu::programs::module(ctx, kernel_source(width, pool))?;
         let flops: Vec<f32> = p.flops.iter().flat_map(|f| f.numbers()).collect();
         let cards: Vec<f32> = (0..NUM_CLASSES)
             .flat_map(|h| card_inputs(h).into_iter().chain([pool_weight(h)]))
@@ -140,5 +126,16 @@ impl PayoutGpu {
                 .map_err(e)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_listed_kernel_has_the_shipped_nets_sizes() {
+    for net in &super::super::leaf_icm::SHIPPED_NETS_ICM {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cache/");
+        let net = PayoutNet::load(format!("{path}{}", net.file)).unwrap();
+        let (_, width, pool) = pack(&net).unwrap();
+        assert_eq!((width, pool), SHIPPED, "a second size needs its own text");
     }
 }

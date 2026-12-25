@@ -885,7 +885,7 @@ fn fault(g: &PreflopGpu, stage: u32) -> Result<(), String> {
         e(error)
     ))
 }
-fn integrated_source() -> Result<String, String> {
+pub(super) fn integrated_source() -> Result<String, String> {
     let control = narrow_offsets::source(&exact_reuse::kernel_source(true)?, true)?;
     let mut candidate = source(&control);
     let start = control
@@ -958,27 +958,12 @@ pub(super) fn promote(
     g.d_mw_cdf = g.stream.alloc_zeros::<f32>(elements).map_err(e)?;
     #[cfg(test)]
     fault(&g, 3)?;
-    let (major, minor) = g._ctx.compute_capability().map_err(e)?;
-    let arch: &'static str = Box::leak(format!("compute_{major}{minor}").into_boxed_str());
-    static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
-        std::sync::OnceLock::new();
-    let ptx = PTX
-        .get_or_init(|| {
-            cudarc::nvrtc::compile_ptx_with_opts(
-                integrated_source()?,
-                cudarc::nvrtc::CompileOptions {
-                    arch: Some(arch),
-                    ..Default::default()
-                },
-            )
-            .map_err(e)
-        })
-        .clone()?;
-    let module = g._ctx.load_module(ptx.clone()).map_err(e)?;
+    let module = crate::gpu::programs::module(&g._ctx, integrated_source()?)?;
     let writer = module.load_function("pf_static_cdf").map_err(e)?;
     let terminal = module.load_function("pf_static_terminal").map_err(e)?;
     #[cfg(all(test, feature = "preflop-research"))]
     if let Ok(path) = std::env::var("PREFLOP_GPU_STATIC_CDF_INTEGRATED_OUTPUT") {
+        let ptx = crate::gpu::programs::compiled(&g._ctx, integrated_source()?)?;
         let dir = std::path::PathBuf::from(path);
         std::fs::create_dir_all(&dir).map_err(e)?;
         let file = dir.join("candidate.ptx");

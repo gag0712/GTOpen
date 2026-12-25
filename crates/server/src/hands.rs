@@ -1610,9 +1610,15 @@ pub(crate) async fn list() -> Json<serde_json::Value> {
         }
     }
     rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+    // (an installed GTOpen has the card engine on every computer; a card that
+    // does not answer right now still counts)
+    #[cfg(feature = "gpu")]
+    let card = solver::gpu::driver_installed();
+    #[cfg(not(feature = "gpu"))]
+    let card = false;
     Json(serde_json::json!({
         "sessions": rows.into_iter().map(|r| r.1).collect::<Vec<_>>(),
-        "card": cfg!(feature = "gpu"),
+        "card": card,
     }))
 }
 

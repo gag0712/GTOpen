@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.100.0 - 2026-12-25
+
+- The installed GTOpen for Windows now solves on your NVIDIA card, with nothing else to install. It takes a card of the GTX 10 series or newer and a driver from February 2024 or newer (551.61). If the driver is too old, GTOpen says so and solves on the processor.
+- Without such a card it solves on the processor, as before.
+- If you run GTOpen from the source, nothing changes, except for one mistake that is gone: a GTOpen built for NVIDIA cards stopped a postflop solve with an error on a computer that has no NVIDIA driver. It solves on the processor there.
+
 ## 1.99.3 - 2026-12-25
 
 - My Hands says when the preflop game your hands are checked against was stopped early: "rough solve" beside the game. Until now a game stopped after ten rounds looked like a finished one, and the losses it gave could be far off.
