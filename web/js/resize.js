@@ -228,7 +228,7 @@ export function initResize(el, ctx) {
     el.innerHTML = html;
     el.classList.toggle('open', S.open);
     const input = el.querySelector('#rz-sizes');
-    if (typing) { input.focus({ preventScroll: true }); input.setSelectionRange(...typing); }
+    if (typing && input) { input.focus({ preventScroll: true }); input.setSelectionRange(...typing); }
     input?.addEventListener('input', () => { S.text = input.value; clearTimeout(S.rest); });
     input?.addEventListener('keydown', e => { if (e.key === 'Enter' && !S.st?.running && !ctx.running()) start(readMenus(S.text)); });
     el.querySelector('#rz-run')?.addEventListener('click', () => start(readMenus(S.text)));
