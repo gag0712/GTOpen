@@ -290,6 +290,8 @@ of the seat's other decisions (asked for in issue 312). Engine:
 NODE LOCKING beside the chart (`web/js/preflop_lock.js`). Tests: `cargo test
 --release -p solver --test preflop_locks`, `cargo test --release -p server
 preflop_lock`, `node tools/test_preflop_lock.mjs`,
+`node tools/test_preflop_lock_box.mjs` (what is typed in the box goes with the
+game: `show(null)` before another one is shown),
 `node tools/test_preflop_form.mjs` (the whole page while a box of the form is
 half filled in: `config()` throws then, so nothing that draws may call it bare).
 
