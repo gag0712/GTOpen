@@ -45,6 +45,9 @@ cargo test --release --features gpu --test gpu --test preflop_gpu -- --test-thre
 # Three-player GPU tests (marked ignored, so the plain command skips them)
 cargo test --release --features gpu -p solver --lib multiway -- --ignored --test-threads=1
 
+# A Mac's own GPU (docs/metal.md has the rest)
+cargo test --release -p solver --features metal --test metal -- --test-threads=1
+
 # Page tests, one file each
 node tools/test_version.mjs
 ```
