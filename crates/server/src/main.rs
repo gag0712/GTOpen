@@ -796,10 +796,18 @@ fn gpu_enabled() -> bool {
 
 /// Whether a solve tries the card at all. Without one, solving on the CPU is
 /// no fallback to give a reason for: an installed GTOpen has the engine on
-/// every computer.
+/// every computer. With a driver there is one to try, and when it does not
+/// answer the user is told so.
 #[cfg(feature = "gpu")]
 fn gpu_there() -> bool {
-    gpu_enabled() && solver::gpu::vram_info_mb().is_some()
+    gpu_enabled() && solver::gpu::driver_installed()
+}
+
+/// Whether the card answers now, for a solve that is not worth the wait on
+/// the CPU (SHARE SOLVES).
+#[cfg(feature = "gpu")]
+fn gpu_answers() -> bool {
+    gpu_there() && solver::gpu::vram_info_mb().is_some()
 }
 
 /// Safety headroom (MB) kept free on top of the VRAM estimate, for the CUDA
