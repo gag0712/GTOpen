@@ -23,7 +23,7 @@ use crate::{
     lock_history::{LockHistoryView, LockValue, LockView, LocksView},
     query::{normalize_freqs, rake_to_target, LockMode, PathStep},
     tree::SENTINEL,
-    warm::{WARM_AHEAD, WARM_CLOCK},
+    warm::{warm_ahead, WARM_CLOCK},
 };
 
 impl MwSolver {
@@ -547,7 +547,7 @@ impl MwSolver {
                 store.scale_by(k);
             }
             self.iteration = WARM_CLOCK;
-            self.regrets_ahead = WARM_AHEAD;
+            self.regrets_ahead = warm_ahead(self.spot.board.len());
         }
         self.locks_moved = false;
     }
