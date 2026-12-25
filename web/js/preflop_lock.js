@@ -281,6 +281,7 @@ export function createPreflopLock({ grid, cells, box, seatName, solve, resolve, 
   cells.forEach((cell, k) => {
     cell.tabIndex = k ? -1 : 0;
     cell.setAttribute('role', 'button');
+    cell.setAttribute('data-tip-tap', '');
     cell.setAttribute('aria-label', handAt(k).label);
   });
   grid.addEventListener('mousedown', e => {

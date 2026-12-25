@@ -11,7 +11,9 @@
 // too, and so does a control with data-tip-click: its only job is its tip. A
 // finger has no hover: a tap opens the tip of anything that is not a control
 // itself (a hand in a chart, a number, a column's heading), and the next touch
-// closes it.
+// closes it. A control whose tip says more than its name (a hand in the Preflop
+// Lab's chart, which a tap also picks for a lock) gets data-tip-tap: a tap does
+// its job and opens the tip.
 //
 // An explanatory dot is a real button (a focusable span announces no button
 // role):
@@ -33,7 +35,7 @@ const TIP_ONLY = '.info-dot, [data-tip-click]';
 // painted on.
 const TAP_DOES = 'a[href], button, input, select, textarea, label, summary, [role="button"], [tabindex="0"], [data-act], .matrix.editor, #pfl-paint';
 /** Does a tap on `n` open the tip of `t`, the element around it that has one? */
-export const tapOpens = (n, t) => !!t && (t.matches(TIP_ONLY) || !n.closest(TAP_DOES));
+export const tapOpens = (n, t) => !!t && (t.matches(`${TIP_ONLY}, [data-tip-tap]`) || !n.closest(TAP_DOES));
 
 export function initTooltips() {
   tipEl = document.createElement('div');
