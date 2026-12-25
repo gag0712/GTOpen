@@ -682,6 +682,7 @@ textarea {
 .vm-item:disabled { background: none; color: var(--ink-dim); cursor: default; }
 /* the menu of "copy range": a range and its combos on each line */
 .copy-menu { white-space: nowrap; }
+.pfl-gridbar .copy-menu, .copy-menu.from-left { right: auto; left: 0; }
 .copy-menu .vm-cap { padding: 5px 10px 3px; font-size: 10px; text-align: right; color: var(--ink-dim); }
 .copy-menu .vm-count { margin-left: auto; padding-left: 18px; font-family: var(--font-data); font-size: 11px; color: var(--ink-dim); }
 .vm-sep { height: 1px; background: var(--line); margin: 4px 6px; }
@@ -1641,6 +1642,12 @@ button.lb-go:hover { background: var(--panel2); }
   .filter-cols { grid-template-columns: minmax(0, 1fr); }
   .setup-heading { flex-wrap: wrap; row-gap: 8px; }
 }
+@media (max-width: 480px) {
+  /* room for "display" and "copy range" beside the players' buttons */
+  .browse-modes { column-gap: 6px; }
+  .browse-modes > .seg-cap { display: none; }
+  .browse-modes .view-menu-btn { padding-inline: 8px; }
+}
 
 /* narrow windows: the header wraps instead of forcing body-level horizontal
    scroll (its no-wrap row needs ~760px), and the range editor's tools column
@@ -1727,7 +1734,6 @@ button.lb-go:hover { background: var(--panel2); }
 #pfl-ribbon .hist-chip.taken .hist-frequency small { color: inherit; opacity: .75; }
 .pfl-gridbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 6px; }
 #pfl-rangeseg:empty { display: none; }
-.pfl-gridbar .view-menu { right: auto; left: 0; }
 #pfl-evnote { font-size: 11px; }
 @media (max-width: 760px) {
   .pfl-chart .cell.hand-set::after { top: 2px; right: 1px; width: 4px; height: 4px; }
