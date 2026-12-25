@@ -1147,23 +1147,28 @@ fn estimate(spot: &MwSpot, algo: Algorithm, with_small: bool) -> (u64, u64, u64)
     (full, min, small.min(min))
 }
 
-/// Device bytes a solve may plan for. `SOLVER_GPU_MEM_GB` overrides it.
-/// On Windows (WDDM) the driver's free-memory figure ignores what the
-/// desktop holds and allocations past physical VRAM succeed but page to
-/// system RAM, so the budget also keeps 12% of the card free there.
-fn device_budget(free: u64, total: u64) -> u64 {
-    if let Some(gb) = std::env::var("SOLVER_GPU_MEM_GB")
-        .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-    {
-        return (gb * 1e9) as u64;
+/// `SOLVER_GPU_MEM_GB`: the bytes a solve may plan for, whatever is free.
+fn budget_override() -> Option<u64> {
+    let gb = std::env::var("SOLVER_GPU_MEM_GB").ok()?.parse::<f64>().ok();
+    gb.map(|gb| (gb * 1e9) as u64)
+}
+
+/// How much of a card with `total` bytes a three-player solve may need by
+/// `estimate_with_small`, however much of it is free. On Windows (WDDM) the
+/// driver's free-memory figure ignores what the desktop holds and allocations
+/// past physical VRAM succeed but page to system RAM, so 12% of the card stay
+/// free there.
+pub fn card_share(total: u64) -> u64 {
+    match budget_override() {
+        Some(bytes) => bytes + HEADROOM,
+        None if cfg!(windows) => total - total / 8,
+        None => total,
     }
-    let cap = if cfg!(windows) {
-        total - total / 8
-    } else {
-        total
-    };
-    free.min(cap).saturating_sub(HEADROOM)
+}
+
+/// Device bytes a solve may plan for.
+fn device_budget(free: u64, total: u64) -> u64 {
+    budget_override().unwrap_or_else(|| free.min(card_share(total)).saturating_sub(HEADROOM))
 }
 
 /// Overrides for tests and tuning.
