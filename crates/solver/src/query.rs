@@ -434,7 +434,7 @@ impl Solver {
     }
 
     /// One HistoryStep per node along the path, plus the current node.
-    pub(crate) fn build_history(&self, path: &[PathStep]) -> Result<Vec<HistoryStep>, String> {
+    pub fn build_history(&self, path: &[PathStep]) -> Result<Vec<HistoryStep>, String> {
         let spot = &*self.spot;
         let config = &spot.tree.config;
         let stack_of = |node: &crate::tree::Node, p: usize| {
