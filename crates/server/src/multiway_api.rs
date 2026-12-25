@@ -525,6 +525,8 @@ struct Ending {
     discard: Arc<AtomicBool>,
     /// When the solve saw that it has to end.
     since: OnceLock<Instant>,
+    /// `LAST_WORDS`; longer in a test that has to see the end.
+    patience: Duration,
 }
 
 impl Ending {
@@ -533,6 +535,7 @@ impl Ending {
             stop,
             discard,
             since: OnceLock::new(),
+            patience: LAST_WORDS,
         }
     }
 
@@ -551,7 +554,7 @@ impl Ending {
         if self.discarded() {
             return false;
         }
-        !self.asked() || self.since.get_or_init(Instant::now).elapsed() + long <= LAST_WORDS
+        !self.asked() || self.since.get_or_init(Instant::now).elapsed() + long <= self.patience
     }
 
     /// Whether even `LAST_WORDS` are over.
@@ -1061,9 +1064,11 @@ mod first_pass_tests {
         };
         let solve = {
             let (solver, status) = (solver.clone(), status.clone());
-            let ending = Ending::new(stop.clone(), thrown_away.clone());
+            let mut ending = Ending::new(stop.clone(), thrown_away.clone());
             if late {
                 let _ = ending.since.set(Instant::now() - LAST_WORDS);
+            } else {
+                ending.patience = Duration::from_secs(3600);
             }
             std::thread::spawn(move || run(solver, ending, status, req, "gpu".into()))
         };
