@@ -2,7 +2,6 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
-<<<<<<< HEAD
 ## 1.105.0 - 2026-12-26
 
 - AMD graphics cards can solve spots after the flop, with two or three players, and Preflop Lab games. This is a first try: nobody has run it on a real card yet. It needs a build of its own, and [the guide](docs/rocm-windows-test.md) says how to make it and what to send back.
@@ -10,10 +9,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Three players: with `SOLVER_GPU=0`, the switch that keeps solves off the graphics card, their solves stay on the processor too. Until now only two-player solves listened to it.
 - Nothing else changes for NVIDIA cards, or without a graphics card.
 
-## 1.104.1 - 2026-12-25
-=======
 ## 1.104.1 - 2026-12-26
->>>>>>> next5
 
 - Three players with tournament prizes solve about nine times faster on the processor. On an M1 Max with 5 threads one round of a flop went from 17 seconds to 2. Prizes now cost about a quarter more time than playing for chips alone; before it was ten times as much.
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
