@@ -4,7 +4,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 ## 1.109.0 - 2026-12-26
 
-- Macs with Apple silicon (M1 or newer, macOS 13): the Preflop Lab now solves on the Mac's own GPU, cash games and tournaments alike, by itself. With four players or more it is several times as fast as before, and the processor stays free meanwhile. The line under the game's settings says where a game will solve; very small games, heads-up with the usual sizes for example, stay on the processor.
+- Macs with Apple silicon (M1 or newer, macOS 13): the Preflop Lab now solves on the Mac's own GPU, cash games and tournaments alike, by itself. With four players or more it is about four to six times as fast on an M1 Max, and the processor stays free meanwhile. The line under the game's settings says where a game will solve; very small games, heads-up with the usual sizes for example, stay on the processor.
 - This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
 
 ## 1.108.0 - 2026-12-26

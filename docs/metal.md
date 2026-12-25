@@ -112,26 +112,23 @@ An M1 with 8 GPU cores has a quarter of these and a little more than half of
 the processor, so it should still gain on turns and flops, but less. That has
 not been measured. `SOLVER_GPU=0` is there for comparing.
 
-Three players, PROVISIONAL: the same Mac on 2026-12-26 with other work on it
-(load 14 to 44), so the CPU engine is given by the processor time a round takes,
-all cores added up. Two pairs of runs, milliseconds a round, `metal_three_bench`.
+Three players, the same Mac and day with nothing else running, three pairs in
+alternating order, milliseconds a round and for an accuracy check. The app's
+solves on the CPU are the 16-bit ones.
 
-| Spot | Nodes | Entries a round | CPU, 16-bit | CPU, f32 | Metal |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| river | 187 | 0.06 M | 1.2 | 1.1 | 0.38 |
-| `turn-tiny`: few hands, short stacks | 1,657 | 0.14 M | 17 | 15 | 0.79 |
-| `turn-small`: few hands | 7,417 | 0.85 M | 43 to 52 | 39 to 42 | 1.3 |
-| `turn-side`: side pots | 45,979 | 12.8 M | 450 | 430 to 440 | 11 to 12 |
-| `turn` | 64,603 | 18.5 M | 510 to 690 | 460 to 660 | 13 to 14 |
-| `turn-big`: two bet sizes | 269,698 | 79.6 M | 1,810 to 1,960 | 1,760 to 1,810 | 53 |
-| `flop-small`: one suit, one bet size | 1,837,427 | 153 M | 3,390 to 3,490 | 3,400 to 3,500 | 98 |
-| `flop`: rainbow, one bet size | 1,837,427 | 532 M | 11,000 to 11,100 | 10,700 to 10,800 | 330 |
+| Spot | Nodes | Entries a round | CPU, 16-bit | CPU, f32 | Metal | Metal against 16-bit | Check, CPU | Check, Metal |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| river | 187 | 0.06 M | 0.94 to 1.1 | 0.88 to 0.92 | 0.42 to 0.50 | 2.2 times | 2.1 | 1.2 |
+| `turn-tiny`: few hands, short stacks | 1,657 | 0.14 M | 2.6 | 2.5 to 2.8 | 0.78 to 0.85 | 3.3 | 2.9 | 1.4 |
+| `turn-small`: few hands | 7,417 | 0.85 M | 4.9 to 5.4 | 4.7 to 4.8 | 1.3 to 1.4 | 3.9 | 6.6 | 1.9 |
+| `turn-side`: side pots | 45,979 | 12.8 M | 53 to 61 | 52 | 11 | 4.7 | 105 | 12 |
+| `turn` | 64,603 | 18.5 M | 61 to 64 | 60 to 72 | 13 | 4.8 | 137 to 240 | 13 |
+| `turn-big`: two bet sizes | 269,698 | 79.6 M | 207 to 215 | 199 to 208 | 51 | 4.1 | 600 | 46 |
+| `flop-small`: one suit, one bet size | 1,837,427 | 153 M | 370 to 460 | 380 to 440 | 97 | 3.8 | 1,030 | 88 |
+| `flop`: rainbow, one bet size | 1,837,427 | 532 M | 1,130 to 1,230 | 1,170 to 1,220 | 323 | 3.5 | 3,500 | 296 |
 
-So the GPU does what some 33 cores would do on a turn or a flop. The M1 Max has
-10, which do not all run at full speed: a flop of 617 M entries once took ten
-quiet threads 1.84 s a round, five times as long as it would take here.
-A solve takes 0.1 s more to start on a turn, 0.8 s on the smaller flop and 1.8 s
-on the bigger one. `tools/metal_bench.sh 4 3` is the run for a quiet Mac.
+A solve takes 0.05 s more to start on a turn, 0.6 s on the smaller flop and
+1.2 s on the bigger one. `tools/metal_bench.sh 3 3` measures it again.
 
 ## The Preflop Lab
 
@@ -187,19 +184,17 @@ with four players the gaps added up to 0.062 bb on the CPU and 0.045 on the GPU,
 and to 0.056 on the CPU when only the first round was played on the GPU.
 
 Speed: M1 Max, 2026-12-26, macOS 27, `examples/preflop_metal_bench.rs` with the
-games the page builds, milliseconds a round once 52 rounds are played, the least
-and the most of two or three pairs in alternating order. Other programs were at
-work, so these are rough: the CPU engine asked for 10 cores and got 5 to 8, and
-the GPU is slower too while the processor is busy (6 players at 100 bb took it
-up to 306 ms then).
+games the page builds and nothing else running, milliseconds a round once 52
+rounds are played, the least and the most of four pairs in alternating order.
+The CPU engine used all 10 cores.
 
 | Game | Nodes | CPU | Metal | Metal against the CPU | Accuracy check, CPU | Metal | GPU buffers |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| heads-up, 100 bb | 40 | 0.15 to 0.17 | 0.37 to 0.40 | 0.4 times | 0.2 to 0.3 | 0.7 | 2 MB |
-| 4 players, 100 bb | 3,242 | 19 to 33 | 3.9 to 5.2 | 4.9 | 30 to 40 | 7 | 11 MB |
-| 6 players, 20 bb, payouts | 12,832 | 132 to 144 | 21 to 22 | 6.4 | 340 | 47 | 48 MB |
-| 6 players, 100 bb | 97,588 | 1,790 to 1,990 | 199 to 210 | 9.0 | 2,240 to 2,560 | 270 to 400 | 273 MB |
-| 8 players, live, 150 bb | 405,831 | 19,000 to 19,400 | 2,160 to 2,280 | 8.8 | 22,000 | 2,800 to 3,100 | 1,113 MB |
+| heads-up, 100 bb | 40 | 0.14 | 0.39 to 0.40 | 0.4 times | 0.2 to 0.4 | 0.7 | 2 MB |
+| 4 players, 100 bb | 3,242 | 13 to 27 | 3.6 to 5.2 | 3.8 | 31 | 7 | 11 MB |
+| 6 players, 20 bb, payouts | 12,832 | 103 to 144 | 20 to 22 | 5.1 | 300 to 350 | 47 | 48 MB |
+| 6 players, 100 bb | 97,588 | 1,310 to 1,450 | 200 to 215 | 6.5 | 1,800 | 270 | 273 MB |
+| 8 players, live, 150 bb | 405,831 | 11,400 to 13,000 | 1,760 to 2,000 | 6.5 | 12,600 to 14,200 | 2,100 to 2,600 | 1,113 MB |
 
 "3 players · exact equity" costs the GPU about 6 µs a pot against 2 µs for the
 coupled deck: 16 ms a round with 4 players, 450 to 510 with 6. The small games
