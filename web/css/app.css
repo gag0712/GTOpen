@@ -1603,6 +1603,12 @@ button.lb-go:hover { background: var(--panel2); }
   #pfl-lock.folded { flex: 0 0 300px; order: 0; }
   #pfl-lock.folded .lock-head { justify-content: flex-start; }
 }
+/* beside the open box the chart can be small: the letters follow its width */
+@media (min-width: 761px) {
+  .pfl-board:has(> #pfl-lock:not(.folded):not(.hidden)) .matrix { container-type: inline-size; }
+  .pfl-board:has(> #pfl-lock:not(.folded):not(.hidden)) .cell .tag { padding: min(3px, .5cqw) min(5px, .8cqw); font-size: min(14px, 2.9cqw); }
+  .pfl-board:has(> #pfl-lock:not(.folded):not(.hidden)) .cell .sub { padding: min(2px, .3cqw) min(5px, .8cqw); font-size: min(11px, 2.2cqw); }
+}
 /* a phone has it under the chart */
 @media (max-width: 760px) {
   #pfl-lock, #pfl-lock.folded { flex: 1 0 100%; order: 0; margin: 12px 0 0; }
