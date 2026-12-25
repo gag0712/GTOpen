@@ -173,7 +173,10 @@ pub(super) struct CohortReuse {
     terminal_audits: Vec<(i32, Vec<u32>)>,
 }
 pub(super) fn kernel_source(unrolled: bool) -> Result<String, String> {
-    let base = include_str!("../kernels.cu");
+    source_of(include_str!("../kernels.cu"), unrolled)
+}
+pub(super) fn source_of(kernels: &str, unrolled: bool) -> Result<String, String> {
+    let base = &lf(kernels);
     let original = base
         .split("extern \"C\" __global__ void pf_multiway_terminal(")
         .nth(1)

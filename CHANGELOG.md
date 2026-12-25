@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.101.1 - 2026-12-25
+
+- Windows with an NVIDIA card: the Preflop Lab works again on a copy of GTOpen that was downloaded with Git's usual settings for Windows. Git then ends the lines of every file the Windows way, and some of the card's programs, which are put together from parts of other files, could not be put together from those: building or solving a game stopped with an error. How the lines end no longer matters.
+
 ## 1.101.0 - 2026-12-25
 
 - My Hands now reads the hand history files of more poker sites, just as the site writes them: Winamax, Ignition, Bovada, Bodog, 888poker, partypoker, ACR and the other rooms of its network, and the iPoker rooms. Cash games and tournaments both work, and you no longer need a converter. PokerStars, GGPoker and CoinPoker files are read as before.
