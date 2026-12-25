@@ -468,6 +468,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       S.card = list.card !== false;
       S.pool.hands = null;
       S.old = false;
+      if (S.view === 'them' && S.pool.all && S.doc && !S.open) renderList();   // counts them again
     } catch (e) {
       S.old = e?.status === 404 || e?.status === 405;
       S.sessions = [];
@@ -1591,7 +1592,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   function pooled() {
     const f = { ...emptyFilter(), from: S.filter.from, to: S.filter.to, seats: S.filter.seats };
     const all = S.pool.all ? S.pool.hands : S.doc.hands;
-    const key = JSON.stringify([S.pool.all || S.name, all.length, all.at(-1)?.id, f.from, f.to, [...f.seats]]);
+    const key = JSON.stringify([S.pool.all || S.name, all.map(h => h.id), f.from, f.to, [...f.seats]]);
     if (S.pool.key !== key) {
       const hands = anyOn(f) ? all.filter(hand => keeps(f, { hand })) : all;
       S.pool.got = { ...poolOf(hands), kept: anyOn(f) ? { n: hands.length, of: all.length } : null };
