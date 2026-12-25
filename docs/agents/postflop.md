@@ -36,6 +36,26 @@ without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
 the kind to build (`node tools/test_three_players.mjs`).
 
+## Bet sizes and PioSOLVER trees
+
+A size list (`parse_sizes`, `crates/solver/src/tree.rs`) takes `33` (% of the
+pot; a raise is measured after the call), `2.5x` (raises only), `a` (all-in)
+and `a300` (`BetSize::AllInUpTo`: all-in where it is at most 300% of the pot,
+counted like a percentage). The data pool does not know `a300`, so a solve
+with one is never shared (`OwnTree::check` in `crates/solver/src/share.rs`).
+
+Setup reads PioSOLVER's `#Key#Value` lines (`web/js/pio_tree.js`, no DOM; the
+window is `web/js/pio_import.js`). The two build the same tree from the same
+numbers, checked bet by bet against the 408 lines PioSOLVER wrote for one of
+its own trees: a raise is a share of the pot after the call in both, and an
+all-in is added only up to `AddAllinOnlyIfLessThanThisTimesThePot`. Two things
+differ: PioSOLVER counts the all-in threshold from the whole stack (GTOpen from
+the stack a street starts with), and it rounds every bet to whole chips. The
+first is said under the ranges with everything else GTOpen has no place for
+(`notes`). There is no way back into PioSOLVER: nobody could check it here.
+Tests: `node tools/test_pio_tree.mjs`, `cargo test -p solver --test
+build_validation`.
+
 ## Player models after the flop
 
 Player models after the flop (`PostflopStats`, `crates/solver/src/query.rs`;
