@@ -21,6 +21,10 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - A running solve says about how long it still takes, "about 3 min left", beside the round and the accuracy. With two and three players on the Setup/Solve Postflop page and in the top bar, in the Preflop Lab, in Browse for SOLVE CLOSER and other bet sizes, and in My Hands for a flop that takes a while. It is a guess from how fast the solve has gone so far and shows after the second accuracy check.
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
 
+## 1.102.2 - 2026-12-26
+
+- Windows: GTOpen builds again. Since 1.99.2 an update ended with an error there instead of a new version. If that happened to you, start GTOpen once more after getting this one.
+
 ## 1.102.1 - 2026-12-25
 
 - Three players: STOP ends a solve at once, even on a big flop where one round takes a minute. It used to wait for the round to end and then for a last accuracy check, which could take minutes together. Until then the solve kept the graphics card's memory, and a game you solved in the Preflop Lab meanwhile ran on the processor.
