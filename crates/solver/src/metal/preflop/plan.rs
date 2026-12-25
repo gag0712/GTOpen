@@ -554,8 +554,9 @@ pub(crate) const LANES: usize = 32;
 const BATCHES: usize = SAMPLES / LANES;
 /// A particle's 169 places after three empty ones, in fours.
 const FOURS: usize = NUM_CLASSES.div_ceil(4);
-/// Classes in rows of a simdgroup's lanes.
-const ROWS: usize = NUM_CLASSES.div_ceil(LANES);
+/// Simdgroups of a threadgroup: each takes a part of the places (as many fours
+/// as the others, the last one the rest), then a row of the classes.
+const PARTS: usize = NUM_CLASSES.div_ceil(LANES);
 
 /// The coupled deck (multiway.rs) laid out for `deck` in kernels.metal.
 ///
@@ -567,7 +568,7 @@ pub(crate) struct DeckTables {
     /// `[batch][four][lane][4]`: the class at each place from the weakest up,
     /// bit 8 where a group ends, and the group's place in the high half.
     pub order: Vec<u32>,
-    /// `[batch][row][particle / 4][lane][4]`: the place of each class's group.
+    /// `[batch][part][particle / 4][lane][4]`: the place of each class's group.
     pub places: Vec<u16>,
     pub rooms: usize,
 }
@@ -596,37 +597,49 @@ impl DeckTables {
             .map(|b| b.iter().map(|&s| groups[s]).sum::<usize>());
         // A particle's groups run down a column, so that neighbouring lanes
         // write to neighbouring places.
-        let rows = most.max().unwrap_or(0).div_ceil(LANES) + 1;
-        let place = |g: usize| ((g % rows) * LANES + g / rows % LANES) as u32;
+        let rows = most.max().unwrap_or(0).div_ceil(LANES);
+        let place = |g: usize| ((g % rows) * LANES + g / rows) as u32;
+        let part = |i: usize| (i / 4 / (FOURS / PARTS)).min(PARTS - 1);
         let empty = NC as u32; // a class without weight
         let mut order = vec![empty; BATCHES * FOURS * LANES * 4];
-        let mut places = vec![0u16; BATCHES * ROWS * (LANES / 4) * LANES * 4];
+        let mut places = vec![0u16; BATCHES * PARTS * (LANES / 4) * LANES * 4];
         for (b, batch) in batches.iter().enumerate() {
             let mut start = 0;
             let mut group_of = vec![0u16; LANES * NC];
             for (lane, &s) in batch.iter().enumerate() {
-                let mut g = start;
-                for i in 0..NC + 3 {
-                    let at = ((b * FOURS + i / 4) * LANES + lane) * 4 + i % 4;
+                // backwards, from the group that comes after the particle's last
+                let mut g = start + groups[s];
+                start = g;
+                let mut end = 0; // where its group ends
+                for i in (0..NC + 3).rev() {
                     let mut entry = empty;
-                    // The empty places come first: nothing after them may
-                    // write over a group that has been worked out.
                     if i >= 3 {
                         let h = deck.order[s * NC + i - 3];
+                        let ends = ends(s, i - 3);
+                        if ends {
+                            (g, end) = (g - 1, i);
+                        }
+                        entry = h | (ends as u32) << 8;
                         group_of[lane * NC + h as usize] = place(g) as u16;
-                        entry = h | (ends(s, i - 3) as u32) << 8;
                     }
-                    order[at] = entry | place(g) << 16;
-                    g += (entry >> 8 & 1) as usize;
+                    // Every entry stores a share. Where the group ends in
+                    // another part it goes to a row that nobody reads.
+                    let here = part(i) == part(end);
+                    let to = if here {
+                        place(g)
+                    } else {
+                        (rows * LANES + lane) as u32
+                    };
+                    let at = ((b * FOURS + i / 4) * LANES + lane) * 4 + i % 4;
+                    order[at] = entry | to << 16;
                 }
-                start = g;
             }
             for h in 0..NC {
                 for k in 0..LANES {
                     // each class starts with another particle: the lanes read
                     // from different places at a time
                     let particle = (k + h) % LANES;
-                    let at = ((b * ROWS + h / LANES) * (LANES / 4) + k / 4) * LANES + h % LANES;
+                    let at = ((b * PARTS + h / LANES) * (LANES / 4) + k / 4) * LANES + h % LANES;
                     places[at * 4 + k % 4] = group_of[particle * NC + h];
                 }
             }
@@ -634,7 +647,7 @@ impl DeckTables {
         DeckTables {
             order,
             places,
-            rooms: rows * LANES,
+            rooms: (rows + 1) * LANES,
         }
     }
 }

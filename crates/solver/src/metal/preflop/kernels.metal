@@ -264,33 +264,29 @@ kernel void product(EACH)
 
 #define PARTS 6
 
-// Five to eight opponents. One that is not there has the factor 1.
-struct Eight {
-    float4 a, b;
+// Five to eight opponents: four, and the rest.
+template <typename B> struct Wide {
+    float4 a;
+    B b;
 };
 
-inline Eight operator+(Eight x, Eight y) { return {x.a + y.a, x.b + y.b}; }
+template <typename B> inline Wide<B> operator+(Wide<B> x, Wide<B> y) { return {x.a + y.a, x.b + y.b}; }
 inline float2 pick(float2 x, float2 y, bool c) { return select(x, y, c); }
 inline float3 pick(float3 x, float3 y, bool c) { return select(x, y, c); }
 inline float4 pick(float4 x, float4 y, bool c) { return select(x, y, c); }
-inline Eight pick(Eight x, Eight y, bool c) { return {select(x.a, y.a, c), select(x.b, y.b, c)}; }
+template <typename B> inline Wide<B> pick(Wide<B> x, Wide<B> y, bool c) { return {select(x.a, y.a, c), select(x.b, y.b, c)}; }
+inline void fill(thread float2& v, float x) { v = x; }
+inline void fill(thread float3& v, float x) { v = x; }
+inline void fill(thread float4& v, float x) { v = x; }
+template <typename B> inline void fill(thread Wide<B>& v, float x) { v.a = x; v.b = x; }
 inline float first(float2 x) { return x.x; }
 inline float first(float3 x) { return x.x; }
 inline float first(float4 x) { return x.x; }
-inline float first(Eight x) { return x.a.x; }
-
-// Opponent q's weight on a class, zero for the others.
-template <typename V> inline V only(int q, float x);
-template <> inline float2 only<float2>(int q, float x) { return x * float2(q == 0, q == 1); }
-template <> inline float3 only<float3>(int q, float x) { return x * float3(q == 0, q == 1, q == 2); }
-template <> inline float4 only<float4>(int q, float x) { return x * float4(q == 0, q == 1, q == 2, q == 3); }
-template <> inline Eight only<Eight>(int q, float x)
-{
-    return {x * float4(q == 0, q == 1, q == 2, q == 3), x * float4(q == 4, q == 5, q == 6, q == 7)};
-}
-// What lies below the weakest class: nothing, or the 1 of a missing opponent.
-template <typename V> inline V bottom(int opponents) { return only<V>(0, 0.f); }
-template <> inline Eight bottom<Eight>(int n) { return {float4(0.f), float4(0.f, n < 6, n < 7, n < 8)}; }
+template <typename B> inline float first(Wide<B> x) { return x.a.x; }
+inline float times(float x) { return x; }
+inline float times(float2 x) { return x.x * x.y; }
+inline float times(float3 x) { return x.x * x.y * x.z; }
+inline float times(float4 x) { return (x.x * x.y) * (x.z * x.w); }
 
 constant float2 T2 = float2(0.211324865405187f, 0.788675134594813f);
 constant float3 T3 = float3(0.112701665379258f, 0.5f, 0.887298334620742f);
@@ -317,20 +313,17 @@ template <int O> inline float share(float4 l, float4 u)
     const float3 p = (l.x + T3 * d.x) * (l.y + T3 * d.y) * (l.z + T3 * d.z) * (l.w + T3 * d.w);
     return dot(W3, p);
 }
-inline float at_point(Eight l, Eight u, float s)
+template <int O, typename B> inline float share(Wide<B> l, Wide<B> u)
 {
-    const float4 p = (l.a + s * (u.a - l.a)) * (l.b + s * (u.b - l.b));
-    return (p.x * p.y) * (p.z * p.w);
-}
-template <int O> inline float share(Eight l, Eight u)
-{
+    const float4 a = u.a - l.a;
+    const B b = u.b - l.b;
+    const uint points = O <= 5 ? 3 : O <= 7 ? 4 : 5;
     float sum = 0.f;
-    if (O <= 5)
-        for (uint k = 0; k < 3; k++) sum += W3[k] * at_point(l, u, T3[k]);
-    else if (O <= 7)
-        for (uint k = 0; k < 4; k++) sum += W4[k] * at_point(l, u, T4[k]);
-    else
-        for (uint k = 0; k < 5; k++) sum += W5[k] * at_point(l, u, T5[k]);
+    for (uint k = 0; k < points; k++) {
+        const float t = points == 3 ? T3[k] : points == 4 ? T4[k] : T5[k];
+        const float weight = points == 3 ? W3[k] : points == 4 ? W4[k] : W5[k];
+        sum += weight * (times(l.a + t * a) * times(l.b + t * b));
+    }
     return sum;
 }
 
@@ -343,21 +336,22 @@ inline void deck(constant Tables& t, constant Args& g, uint b, uint tid, uint pa
     if (dead(t, src, g.p)) return;
     // each class's weights side by side; class 169 stands for an empty place
     if (tid <= NC) {
-        V x = only<V>(0, 0.f);
+        threadgroup float* to = (threadgroup float*)(w + tid);
         uint others = t.pot_masks[item.pot] & ~(1u << g.p);
-        for (int q = 0; q < O && tid < NC; q++, others &= others - 1) {
+        for (int q = 0; q < O; q++, others &= others - 1) {
             const uint block = src[ctz(others)];
-            x = x + only<V>(q, t.reach[block * NC + tid] / t.mass[block]);
+            to[q] = tid < NC ? t.reach[block * NC + tid] / t.mass[block] : 0.f;
         }
-        w[tid] = x;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    const V none = w[NC];
     const uint from = part * 7, to = part + 1 == PARTS ? 43 : from + 7;
     float won = 0.f;
     for (uint batch = 0; batch < 32; batch++) {
         device const uint4* order = t.order + batch * 43 * 32 + lane;
         // this part's weight, and that up to where its last group ends
-        V run = only<V>(0, 0.f), closed = only<V>(0, -1.f);
+        V run = none, closed;
+        fill(closed, -1.f);
         for (uint k = from; k < to; k++) {
             const uint4 e = order[k * 32];
             const V w0 = w[e.x & 0xff], w1 = w[e.y & 0xff], w2 = w[e.z & 0xff], w3 = w[e.w & 0xff];
@@ -370,21 +364,23 @@ inline void deck(constant Tables& t, constant Args& g, uint b, uint tid, uint pa
         sum_of[part * 32 + lane] = run;
         closed_of[part * 32 + lane] = closed;
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        V upto = bottom<V>(O), below = upto;
+        V upto = none, below = none;
         for (uint k = 0; k < part; k++) {
             const V c = closed_of[k * 32 + lane];
             below = pick(below, upto + c, first(c) >= 0.f);
             upto = upto + sum_of[k * 32 + lane];
         }
+        // A class before its group's end stores a share too: the one at the
+        // end writes over it, and storing always is faster than a branch.
         for (uint k = from; k < to; k++) {
             const uint4 e = order[k * 32];
             const V w0 = w[e.x & 0xff], w1 = w[e.y & 0xff], w2 = w[e.z & 0xff], w3 = w[e.w & 0xff];
             const uint4 at = e >> 16;
             const bool4 end = bool4(e & 0x100);
-            upto = upto + w0; if (end.x) shares[at.x] = share<O>(below, upto); below = pick(below, upto, end.x);
-            upto = upto + w1; if (end.y) shares[at.y] = share<O>(below, upto); below = pick(below, upto, end.y);
-            upto = upto + w2; if (end.z) shares[at.z] = share<O>(below, upto); below = pick(below, upto, end.z);
-            upto = upto + w3; if (end.w) shares[at.w] = share<O>(below, upto); below = pick(below, upto, end.w);
+            upto = upto + w0; shares[at.x] = share<O>(below, upto); below = pick(below, upto, end.x);
+            upto = upto + w1; shares[at.y] = share<O>(below, upto); below = pick(below, upto, end.y);
+            upto = upto + w2; shares[at.z] = share<O>(below, upto); below = pick(below, upto, end.z);
+            upto = upto + w3; shares[at.w] = share<O>(below, upto); below = pick(below, upto, end.w);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         device const ushort4* place = t.places + (batch * PARTS + part) * 8 * 32 + lane;
@@ -417,10 +413,10 @@ inline void deck(constant Tables& t, constant Args& g, uint b, uint tid, uint pa
 DECK(deck_2, float2, 2)
 DECK(deck_3, float3, 3)
 DECK(deck_4, float4, 4)
-DECK(deck_5, Eight, 5)
-DECK(deck_6, Eight, 6)
-DECK(deck_7, Eight, 7)
-DECK(deck_8, Eight, 8)
+DECK(deck_5, Wide<float>, 5)
+DECK(deck_6, Wide<float2>, 6)
+DECK(deck_7, Wide<float3>, 7)
+DECK(deck_8, Wide<float4>, 8)
 
 // ---- Values ----
 

@@ -172,7 +172,7 @@ impl Which {
     /// Nanoseconds an entry takes on an M1 Max, to cut command buffers.
     fn cost(self) -> u64 {
         match self {
-            Which::Deck(n) => [2600, 3700, 4300, 7000, 8000, 8000, 9000][n as usize - 2],
+            Which::Deck(n) => [2000, 3500, 4500, 7500, 9000, 12000, 15000][n as usize - 2],
             Which::HeadsUp | Which::Product => 200,
             Which::Leaves | Which::Own => 60,
             _ => 30,
