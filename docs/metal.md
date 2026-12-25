@@ -1,8 +1,8 @@
 # Postflop solving on an Apple silicon GPU
 
-Experimental, and only in builds made with it:
-`cargo build --release -p server --features metal`. `start.sh` builds for the
-CPU until the speed below has been measured on a quiet Mac.
+`start.sh` builds it on an Apple silicon Mac:
+`cargo build --release -p server --features metal`. `SOLVER_GPU=0` keeps every
+solve on the CPU.
 
 ## What it covers
 
@@ -14,7 +14,6 @@ CPU until the speed below has been measured on a quiet Mac.
   My Hands' "GPU only" still asks for an NVIDIA card.
 - The server picks the engine by the size of the tree, `WORTHWHILE` in
   `crates/solver/src/metal/mod.rs` (nodes times the hands of both ranges).
-  `SOLVER_GPU=0` keeps everything on the CPU.
 - Needs an M1 or newer and macOS 13. Tested on one machine: M1 Max, 64 GB.
 
 ## How it works
@@ -25,7 +24,8 @@ program starts to use them; Xcode is not needed. Arenas are 32-bit numbers in
 memory shared by CPU and GPU, next to the CPU solver's own copy. A round is cut
 into command buffers of bounded work, so that macOS neither stops them nor
 freezes the screen. The server's side is `crates/server/src/metal.rs`.
-Whether a tree fits is asked before each solve. macOS counts the memory of the
+Whether a tree fits, in both copies, is asked before each solve: a flop with
+6 GB of GPU buffers takes about 8 GB in all. macOS counts the memory of the
 solver before it as used for up to a second and a half after it is gone, so
 `for_solve` waits for that memory before it gives the solve to the CPU.
 
@@ -40,36 +40,31 @@ every 10 rounds until 0.3% of the pot, the totals were 1530 rounds (CPU, f32),
 1520 (CPU, 16-bit) and 1520 (Metal). That count was made with fast math on;
 the kernels now have it off.
 
-## Speed (provisional)
+## Speed
 
-M1 Max, 2026-12-25, on a Mac busy with other work (load 30 to 47), 3 CPU
-threads, two pairs in alternating order. Times on the clock mean nothing for
-the CPU there. "CPU at best" is the processor time a round took divided by 10,
-as if ten cores shared the work perfectly; no real run is that good, but part
-of that processor time may have been spent on the slower cores.
+M1 Max (8 fast and 2 slow cores, 32 GPU cores), 2026-12-26, macOS 27, nothing
+else running, `tools/metal_bench.sh 4`: four pairs in alternating order, every
+CPU core, milliseconds a round, the least and the most of the four.
 
-| Spot | Nodes | Work | CPU at best, 16-bit | CPU at best, f32 | Metal |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| river | 33 | 17,688 | 0.012 ms | 0.011 ms | 0.30 to 0.36 ms |
-| river, all hands | 33 | 71,346 | 0.058 to 0.059 | 0.053 to 0.054 | 0.74 to 0.76 |
-| river, many sizes | 393 | 210,648 | 0.136 | 0.115 to 0.117 | 0.38 |
-| small turn, few hands | 1,551 | 136,488 | 0.15 to 0.16 | 0.14 | 0.41 to 0.43 |
-| small turn | 1,551 | 848,397 | 0.82 to 1.02 | 0.82 to 0.85 | 0.56 |
-| turn | 5,889 | 3,221,283 | 2.8 to 2.9 | 2.6 | 1.1 to 1.2 |
-| flop, 150 chips | 291,234 | 167,750,784 | 135 to 136 | 125 to 126 | 25 to 33 |
-| bench flop | 1,346,813 | 775,764,288 | not measured | not measured | 127 to 142 |
+| Spot | Nodes | Work | CPU, 16-bit | CPU, f32 | Metal | Metal against the faster CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| river | 33 | 17,688 | 0.06 to 0.07 | 0.05 | 0.34 | 0.15 times |
+| river, all hands | 33 | 71,346 | 0.31 | 0.28 to 0.29 | 0.76 to 0.84 | 0.34 to 0.38 |
+| river, many sizes | 393 | 210,648 | 0.71 | 0.62 | 0.43 to 0.44 | 1.4 |
+| small turn, few hands | 1,551 | 136,488 | 0.47 to 0.48 | 0.46 to 0.48 | 0.45 to 0.46 | 1.0 to 1.1 |
+| small turn | 1,551 | 848,397 | 1.5 to 1.7 | 1.4 to 1.5 | 0.64 | 2.3 |
+| turn | 5,889 | 3,221,283 | 3.4 | 3.2 | 1.2 | 2.7 |
+| flop, 150 chips | 291,234 | 167,750,784 | 133 to 138 | 127 to 128 | 25 | 5.1 |
+| bench flop | 1,346,813 | 775,764,288 | 434 to 465 | 410 to 435 | 112 to 113 | 3.6 to 3.9 |
 
-The bench flop holds 5.9 GB of GPU buffers, beside the CPU solver's copy.
+A solve on the GPU takes 0.02 s more to start on a turn, 0.2 s on the flop of
+150 chips and 0.7 s on the bench flop, which holds 5.9 GB of GPU buffers beside
+the CPU solver's copy. The CPU's rounds are those of the fastest build there
+is; they were a third slower when the engine was written.
 
-To settle it, on a quiet Mac:
-
-```sh
-tools/metal_bench.sh 4 | tee metal-bench.log
-```
-
-Metal should win `turn`, `flop-small` and `bench` in every pair before
-`start.sh` builds it. `turn-mid` and `river-big` lie on either side of the
-threshold and say whether it should move.
+An M1 with 8 GPU cores has a quarter of these and a little more than half of
+the processor, so it should still gain on turns and flops, but less. That has
+not been measured. `SOLVER_GPU=0` is there for comparing.
 
 ## Tests
 

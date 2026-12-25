@@ -29,9 +29,11 @@ fn enabled() -> bool {
     std::env::var("SOLVER_GPU").as_deref() != Ok("0")
 }
 
-/// GPU memory (MB) a solve of this tree may use, when it would run there.
-pub(crate) fn plan_mb(spot: &Spot) -> Option<u64> {
+/// GPU memory (MB) a solve of this tree may use, when it would run there: what
+/// the CPU's copy of `arena_mb`, in the same memory, leaves of it.
+pub(crate) fn plan_mb(spot: &Spot, arena_mb: f64) -> Option<u64> {
     let room = budget().filter(|_| enabled() && worthwhile(spot))?;
+    let room = room.saturating_sub((arena_mb * 1e6) as u64);
     (spot.vram_estimate_bytes() <= room).then_some(room / 1_000_000)
 }
 

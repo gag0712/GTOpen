@@ -919,7 +919,7 @@ fn gpu_budget() -> (u64, bool) {
 fn tree_info(spot: &Spot, arena_mb: f64) -> TreeInfo {
     let plan = gpu_budget();
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
-    let plan = metal::plan_mb(spot).map_or(plan, |mb| (mb, true));
+    let plan = metal::plan_mb(spot, arena_mb).map_or(plan, |mb| (mb, true));
     let (gpu_cap_mb, gpu_available) = plan;
     let vram_mb = spot.vram_estimate_bytes() as f64 / 1e6;
     // Only a spot that may not fit whole pays for the second plan.

@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.105.0 - 2026-12-26
+
+- Macs with Apple silicon (M1 or newer): two-player flops and turns now solve on the Mac's own GPU, by themselves. On an M1 Max a turn takes about a third of the time it took on the processor, a flop a quarter to a fifth, and the processor stays free meanwhile. Rivers, three players and the Preflop Lab solve on the processor as before.
+- It needs macOS 13. On an older system, or when a tree does not fit in the free memory, the processor solves, as before.
+- This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
+
 ## 1.104.2 - 2026-12-26
 
 - Macs: GTOpen now looks at how much memory is free before it builds a tree, as it does on Windows and Linux. The Preflop Lab turned down every game over 2 GB on a Mac, however much memory it had; now a game may take 40% of what is free, 16 GB on a 64 GB Mac.
