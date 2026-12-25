@@ -170,6 +170,12 @@ on to the last bit.
   `cargo test --release -p solver --lib pack::`, the same with
   `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
 
+Setup shows the spot that is open, whoever built it (`spot_request` of the
+status), and compares it with its own form to say "SETUP changed"
+(`spotFingerprint` in `web/js/app.js`). Ranges are compared in the words of the
+range editor (`editorWords`), so a spot built over the API may write them in
+its own way.
+
 ## Player models after the flop
 
 Player models after the flop (`PostflopStats`, `crates/solver/src/query.rs`;

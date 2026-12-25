@@ -441,6 +441,20 @@ async function applyExportedThreeWay(ex) {
   refreshSession();
 }
 
+/** The editor writes a range in words of its own. A spot that was built
+ *  elsewhere (over the API, by solve-cli) may name the same hands in others:
+ *  this keeps what the editor made of each text it was given, so that such a
+ *  spot does not read as a changed SETUP (`spotFingerprint`). */
+const editorWords = new Map();
+async function putRange(slot, text) {
+  await editor.setRangeText(slot, text || '');
+  if (text) editorWords.set(text, editor.textFor(slot));
+}
+
+/** What a field starts on. The server uses the same values for the two that a
+ *  three-player request may leave out. */
+const startsOn = id => $(id).defaultValue;
+
 /** Fill the three-player fields from a three-player spot request. */
 async function fillThreeWayForm(spot, { ranges = true } = {}) {
   if (spot.starting_pot != null) $('cfg-pot').value = spot.starting_pot;
@@ -448,9 +462,9 @@ async function fillThreeWayForm(spot, { ranges = true } = {}) {
   (spot.seats || SEAT_DEFAULTS).forEach((x, i) => { if ($(`cfg-seat-${i}`)) $(`cfg-seat-${i}`).value = x; });
   if (spot.rake_pct != null) $('cfg-rake').value = spot.rake_pct;
   if (spot.rake_cap != null) $('cfg-rakecap').value = spot.rake_cap;
-  if (spot.allin_threshold != null) $('cfg-allinthr').value = +spot.allin_threshold;
+  $('cfg-allinthr').value = +(spot.allin_threshold ?? startsOn('cfg-allinthr'));
   if (spot.add_allin != null) $('cfg-addallin').checked = !!spot.add_allin;
-  if (spot.max_raises != null) $('cfg-maxraises').value = spot.max_raises;
+  $('cfg-maxraises').value = spot.max_raises ?? startsOn('cfg-maxraises');
   postflopIcm.set(spot.icm || null);
   if (spot.board) {
     state.board = spot.board.match(/.{2}/g) || state.board;
@@ -466,7 +480,7 @@ async function fillThreeWayForm(spot, { ranges = true } = {}) {
   }
   syncSeatNames();
   if (ranges) {
-    for (let i = 0; i < 3; i++) await editor.setRangeText(THREE_SLOT + i, (spot.ranges || [])[i] || '');
+    for (let i = 0; i < 3; i++) await putRange(THREE_SLOT + i, (spot.ranges || [])[i]);
     selectRangeTab(THREE_SLOT);
   }
 }
@@ -507,10 +521,8 @@ async function applySpotToSetup(spot, { ranges = true } = {}) {
     });
   }
   if (ranges) {
-    editor.setPlayer(1);
-    await editor.setWeightsFromText(spot.range_ip || '');
-    editor.setPlayer(0);
-    await editor.setWeightsFromText(spot.range_oop || '');
+    await putRange(1, spot.range_ip);
+    await putRange(0, spot.range_oop);
     selectRangeTab(0);
   }
   refreshSession();
@@ -529,25 +541,18 @@ if (isThreeWay(lastSpot)) lastSpot = null;
 // starting ranges: the last-built spot's when present — a rebuild after a
 // reload must solve what the user configured, not the demo — else demo
 // defaults so the app is usable immediately
-const rangesReady = editor.setWeightsFromText(lastSpot && lastSpot.range_oop ? lastSpot.range_oop :
-  '55-22,A8s-A2s,K9s-K6s,Q9s-Q6s,J9s-J7s,T8s+,97s+,86s+,75s+,64s+,54s,AJo-A8o,KTo-K9o,QTo+,JTo,T9o,98o'
-).then(() => {
-  editor.setPlayer(1);
-  document.querySelectorAll('.rtab').forEach(x =>
-    x.classList.toggle('active', x.dataset.player === '1'));
-  return editor.setWeightsFromText(lastSpot && lastSpot.range_ip ? lastSpot.range_ip :
+const rangesReady = (async () => {
+  // (a range that cannot be read leaves its tab empty)
+  const put = (slot, text) => putRange(slot, text).catch(() => {});
+  await put(0, lastSpot?.range_oop ||
+    '55-22,A8s-A2s,K9s-K6s,Q9s-Q6s,J9s-J7s,T8s+,97s+,86s+,75s+,64s+,54s,AJo-A8o,KTo-K9o,QTo+,JTo,T9o,98o');
+  await put(1, lastSpot?.range_ip ||
     '22+,A2s+,K6s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A8o+,KTo+,QTo+,JTo');
-}).then(() => {
-  editor.setPlayer(0);
-  document.querySelectorAll('.rtab').forEach(x =>
-    x.classList.toggle('active', x.dataset.player === '0'));
   // the three-player ranges: the last-built ones, else the demo defaults
-  return Promise.all([0, 1, 2].map(i =>
-    editor.setRangeText(THREE_SLOT + i, lastSpot3?.ranges?.[i] || THREE_RANGES[i]).catch(() => {})));
-}).then(() => {
+  await Promise.all([0, 1, 2].map(i => put(THREE_SLOT + i, lastSpot3?.ranges?.[i] || THREE_RANGES[i])));
   if (setupPlayers === 3 && editor.player < THREE_SLOT) selectRangeTab(THREE_SLOT);
   refreshSession();
-});
+})();
 
 // ---------------------------------------------------------------------------
 // Board picker
@@ -802,18 +807,20 @@ function spotFingerprint(req) {
   const num = x => Math.round(+x * 1e6) / 1e6; // absorb float round-trips
   const sizes = a => (a || []).map(s =>
     [(s.bet || '').trim(), (s.raise || '').trim(), (s.donk || '').trim()]);
+  const range = text => editorWords.get(text) ?? text;
   if (isThreeWay(req)) {
     return JSON.stringify([
-      3, req.board, req.ranges,
+      3, req.board, (req.ranges || []).map(range),
       num(req.starting_pot), (req.stacks || []).map(num),
       num(req.rake_pct || 0), num(req.rake_cap || 0),
-      num(req.allin_threshold), !!req.add_allin, +req.max_raises,
+      num(req.allin_threshold ?? startsOn('cfg-allinthr')), !!req.add_allin,
+      +(req.max_raises ?? startsOn('cfg-maxraises')),
       seatMenus(req).map(sizes), req.seats || SEAT_DEFAULTS,
       icmFingerprint(req.icm),
     ]);
   }
   return JSON.stringify([
-    req.board, req.range_oop, req.range_ip,
+    req.board, range(req.range_oop), range(req.range_ip),
     num(req.starting_pot), num(req.effective_stack),
     num(req.rake_pct), num(req.rake_cap),
     num(allinThresholdPercent(req.allin_threshold)),
@@ -2092,8 +2099,8 @@ try {
   let want = await api.detectSpot();
   const st = await api.status().catch(() => null);
   if (want === 2 && !st?.tree) want = lastPlayers;
-  // a three-player spot the server holds is what the form shows, even in a
-  // browser that never built it; otherwise the last one built here
+  // a spot the server holds is what the form shows, even in a browser that
+  // never built it; otherwise the last one built here
   const held = want === 3 && isThreeWay(st?.spot_request) ? st.spot_request : null;
   if (held && spotFingerprint(held) !== spotFingerprint(lastSpot3)) {
     await rangesReady.catch(() => {}); // the starting ranges must not land on top
@@ -2102,11 +2109,14 @@ try {
     await fillThreeWayForm(lastSpot3, { ranges: false }).catch(() => {});
   }
   if (want !== setupPlayers) setSetupPlayers(want);
-  // the server's names for the two-player spot it holds win over the ones
-  // this browser remembered (they may have been typed somewhere else)
   await positionsReady;
   const held2 = st?.spot_request && !isThreeWay(st.spot_request) ? st.spot_request : null;
-  if (serverKeepsPositions && held2 && spotFingerprint(held2) === spotFingerprint(lastSpot)) {
+  if (held2 && spotFingerprint(held2) !== spotFingerprint(lastSpot)) {
+    await rangesReady.catch(() => {});
+    await applySpotToSetup(held2).catch(() => {});
+  } else if (serverKeepsPositions && held2) {
+    // the server's names for the two-player spot it holds win over the ones
+    // this browser remembered (they may have been typed somewhere else)
     setPositionFields(held2.positions);
   }
   refreshSession();

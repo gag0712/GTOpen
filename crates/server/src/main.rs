@@ -7700,7 +7700,8 @@ mod allin_threshold_tests {
     }
 
     /// The page's field starts on the same number a request without the
-    /// field gets, so a new setup means one thing everywhere.
+    /// field gets, so a new setup means one thing everywhere. The page also
+    /// goes by it when it shows a spot whose request left the field out.
     #[test]
     fn page_field_starts_on_the_default() {
         let page = std::fs::read_to_string(
@@ -7708,6 +7709,10 @@ mod allin_threshold_tests {
         )
         .unwrap();
         let field = format!("id=\"cfg-allinthr\" value=\"{DEFAULT_ALLIN_THRESHOLD_PCT}\"");
+        assert!(page.contains(&field), "web/index.html should hold {field}");
+        // the same for the raises of a three-player request that names none
+        let raises = solver::multiway::tree::MwTreeConfig::uniform(1.0, 1.0, &[], &[]).max_raises;
+        let field = format!("id=\"cfg-maxraises\" value=\"{raises}\"");
         assert!(page.contains(&field), "web/index.html should hold {field}");
     }
 
