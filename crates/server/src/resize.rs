@@ -11,10 +11,9 @@
 //! request is worked on. It ends early, and its answers go, when the user
 //! stops it, a solve starts, a lock changes or the spot is replaced.
 //!
-//! The solves run on the processor, or for two players on a Mac's GPU
-//! (`metal::branch_solve`). A graphics card stays out of it: a branch starts in
-//! the middle of a street with either player to act, which its solver was never
-//! tried on.
+//! The solves run on the processor, or on a Mac's GPU (`metal::branch_solve`).
+//! A graphics card stays out of it: a branch starts in the middle of a street
+//! with either player to act, which its solver was never tried on.
 
 use std::{
     sync::{
@@ -92,7 +91,7 @@ macro_rules! both {
 }
 
 /// The session's solver.
-type Loaded = Of<Arc<Mutex<Solver>>, Arc<Mutex<MwSolver>>>;
+pub(crate) type Loaded = Of<Arc<Mutex<Solver>>, Arc<Mutex<MwSolver>>>;
 /// A decision read out of it.
 type Decision = Of<Arc<Branch>, Arc<MwBranch>>;
 /// The decision with what comes after it, unsolved.
@@ -109,7 +108,7 @@ struct Worth {
 }
 
 /// The solve that is loaded, and the count of its lock changes.
-fn open(app: &AppState) -> Result<(Loaded, Arc<AtomicU64>), ApiError> {
+pub(crate) fn open(app: &AppState) -> Result<(Loaded, Arc<AtomicU64>), ApiError> {
     if let Ok((solver, lock_gen)) = multiway_api::session_with_locks() {
         return Ok((Of::Three(solver), lock_gen));
     }
@@ -117,7 +116,7 @@ fn open(app: &AppState) -> Result<(Loaded, Arc<AtomicU64>), ApiError> {
 }
 
 /// True while the loaded spot itself is being solved.
-fn solving(app: &AppState) -> bool {
+pub(crate) fn solving(app: &AppState) -> bool {
     lock_unpoisoned(&app.status).state == "running" || multiway_api::running()
 }
 
@@ -253,7 +252,7 @@ pub(crate) struct ResizeRequest {
     by_itself: bool,
 }
 
-fn conflict(msg: &str) -> ApiError {
+pub(crate) fn conflict(msg: &str) -> ApiError {
     (StatusCode::CONFLICT, msg.to_string())
 }
 
@@ -262,7 +261,7 @@ const GONE: &str = "this is gone: the solve has changed since";
 const REPLACED: &str = "a newer request replaced this one";
 
 /// MB of memory a branch may take now, beside everything that is loaded.
-fn room_mb(session_mb: f64) -> f64 {
+pub(crate) fn room_mb(session_mb: f64) -> f64 {
     let cap = crate::mem_cap_mb();
     if crate::mem_cap_is_manual() {
         (cap - session_mb).max(0.0)
@@ -727,20 +726,20 @@ fn rank(status: &mut ResizeStatus) {
     }
 }
 
+/// Whether a solve is still wanted.
+pub(crate) type Going<'a> = &'a (dyn Fn() -> bool + Sync);
+
 /// Solve to `target` % of `pot`; false when `going` said to end.
 fn solve(
     sub: &mut Again,
     pot: f64,
     target: f64,
-    going: &dyn Fn() -> bool,
+    going: Going,
     watch: &dyn Fn(f64, Option<Instant>) -> bool,
 ) -> bool {
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
-    if let Of::Two(two) = &mut *sub {
-        let solver = &mut two.solver;
-        if let Some(done) = crate::metal::branch_solve(solver, pot, target, ROUNDS, going, watch) {
-            return done;
-        }
+    if let Some(done) = crate::metal::branch_solve(sub, pot, target, ROUNDS, going, watch) {
+        return done;
     }
     let base = both!(sub, s => s.solver.iteration);
     let mut plan = CheckPlan::postflop(base, target);

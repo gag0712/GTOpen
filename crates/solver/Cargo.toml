@@ -57,7 +57,7 @@ gpu = ["dep:cudarc", "card"]
 rocm = ["dep:libloading", "card"]
 # (set by the two above: what they share)
 card = []
-# Heads-up postflop solving on an Apple silicon GPU; does nothing on other systems.
+# Solving on an Apple silicon GPU; does nothing on other systems.
 metal = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-metal"]
 preflop-research = ["gpu"]
 continuation-transfer-research = ["preflop-research", "serde_json/float_roundtrip"]

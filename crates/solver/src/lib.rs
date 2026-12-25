@@ -10,6 +10,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(all(feature = "preflop-research", feature = "rocm"))]
 compile_error!("the research engines are written for CUDA only: build them without `rocm`");
 
+pub mod alike;
 pub mod assets;
 pub mod best_response;
 pub mod cards;

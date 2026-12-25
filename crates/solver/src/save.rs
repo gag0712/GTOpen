@@ -180,16 +180,19 @@ impl Solver {
     /// loaded solve answers what this one does. Its regrets are a stand-in:
     /// solving on takes a little longer than from a full save.
     pub fn save_small(&self, path: &str, exploit_pct: Option<f64>) -> Result<(), String> {
-        replace_file(path, |w| {
-            w.write_all(MAGIC_SMALL).map_err(|e| e.to_string())?;
-            let header = Header {
-                exploit_pct: exploit_pct.filter(|_| self.rnr_active().is_none()),
-                shape: Some(shape(&self.spot)),
-                ..self.header()
-            };
-            write_header(w, &header)?;
-            pack::write(self, self.algo, self.iteration, w)
-        })
+        replace_file(path, |w| self.write_small(w, exploit_pct))
+    }
+
+    /// The same save into anything that takes bytes, such as memory.
+    pub fn write_small(&self, w: &mut impl Write, exploit_pct: Option<f64>) -> Result<(), String> {
+        w.write_all(MAGIC_SMALL).map_err(|e| e.to_string())?;
+        let header = Header {
+            exploit_pct: exploit_pct.filter(|_| self.rnr_active().is_none()),
+            shape: Some(shape(&self.spot)),
+            ..self.header()
+        };
+        write_header(w, &header)?;
+        pack::write(self, self.algo, self.iteration, w)
     }
 
     fn header(&self) -> Header {
@@ -257,7 +260,11 @@ impl Solver {
 
     pub fn load_with_storage(path: &str, storage: Storage) -> Result<Solver, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let mut r = BufReader::new(file);
+        Solver::read_from(BufReader::new(file), storage)
+    }
+
+    /// Load a save of either kind from anywhere, such as from memory.
+    pub fn read_from(mut r: impl BufRead, storage: Storage) -> Result<Solver, String> {
         let mut magic = [0u8; 10];
         r.read_exact(&mut magic).map_err(|e| e.to_string())?;
         let small = magic == MAGIC_SMALL;

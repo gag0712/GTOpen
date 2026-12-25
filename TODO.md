@@ -434,10 +434,10 @@ method from the machine), and nothing ships that makes a solve slower.
   compiled ahead (`gto-server --write-card-programs`) in the Windows setup, so
   that nobody needs AMD's HIP SDK, and the launcher (it builds the AMD part for
   nobody yet).
-- **Apple and Intel graphics.** Two-player flops and turns solve on the GPU of a
-  Mac with Apple silicon (`docs/metal.md`). Three players and the Preflop Lab
-  solve on the CPU there, and Intel cards have no GPU solving at all. Keep the
-  CPU-against-GPU equivalence tests as the gate.
+- **Apple and Intel graphics.** The GPU of a Mac with Apple silicon solves flops
+  and turns with two or three players and the Preflop Lab (`docs/metal.md`).
+  Intel cards have no GPU solving at all. Keep the CPU-against-GPU equivalence
+  tests as the gate.
 - **CPU and GPU on one solve.** A flop tree that does not fit the card is
   solved on the card a part at a time, or on the CPU. The turn subtrees
   of a flop tree do not depend on each other within a pass, so the card
@@ -485,10 +485,10 @@ same exploitability, before keeping any of them.
   bb/100.
 - **Solving on from a node: the card, and a lock on the decision itself.**
   "Closer from here" and "Other bet sizes" work with two and three players
-  (`docs/agents/browse-and-page.md`). With two players the GPU of a Mac solves
-  them. Everywhere else, and with three, it is the processor, where a closer
-  solve of a flop decision takes minutes, and with all three players in it can
-  take many. Other sizes are refused with a lock on the decision or
+  (`docs/agents/browse-and-page.md`). The GPU of a Mac solves them. Everywhere
+  else it is the processor, where a closer solve of a flop decision takes
+  minutes, and with all three players in it can take many. Other sizes are
+  refused with a lock on the decision or
   behind a bet they leave out: somebody has to say how the locked play goes
   over to another size. With three players every size starts from nothing,
   because only a two-player solve can start from another tree's answer

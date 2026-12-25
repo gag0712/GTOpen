@@ -26,7 +26,7 @@ gpu = ["solver/gpu", "card"]
 rocm = ["solver/rocm", "card"]
 # (set by the two above: what they share)
 card = []
-# two-player postflop solving on an Apple silicon GPU (macOS)
+# solving on an Apple silicon GPU (macOS)
 metal = ["solver/metal"]
 
 [dev-dependencies]

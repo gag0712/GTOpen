@@ -1,0 +1,1068 @@
+//! The Preflop Lab's solver on an Apple silicon GPU.
+//!
+//! The same rounds as `PreflopSolver::try_iterate`: the seats learn in turn,
+//! each against what the ones before it have just changed, then everything is
+//! discounted. `plan.rs` lays the game out, `kernels.metal` does the sums. A
+//! game that is too big is refused when the engine is made, so that the caller
+//! solves on the CPU; nothing is approximated.
+//!
+//! After a seat has learned only its own reaches have moved, so a round goes
+//! down the tree once in all. The flop corrections of the leaf nets are worked
+//! out on the CPU (`PreflopSolver::refresh_leaf_values`) and handed over by
+//! `upload_leaf_corr`: they are due every 50 rounds and take less than one of
+//! the CPU's.
+
+mod size;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rayon::prelude::*;
+
+use self::size::TABLES;
+pub use self::size::{most, need_of, policy_bytes, refused, worthwhile};
+use super::{
+    app_room,
+    device::{Buf, Device, Encoder, Kernel, Pending},
+    gone,
+};
+use crate::preflop::{
+    equity::{class_prob, NUM_CLASSES},
+    metal_plan::{self, Blocks, DeckTables, Equities, Plan, Price, Span, ThreeTables, LANES},
+    rnr::PfTrustReadout,
+    PreflopSolver,
+};
+
+/// The kernels, with the number they share with `plan.rs`.
+fn source() -> String {
+    let most = metal_plan::MOST_CHOICES;
+    format!(
+        "#define MOST {most}\n#line 1\n{}",
+        include_str!("kernels.metal")
+    )
+}
+
+/// Threads that share the entries of a work list.
+const GROUP: usize = 256;
+
+/// Threads that share a pot of the coupled deck, and those that share a prize:
+/// six simdgroups and one, as the kernels expect.
+const DECK_GROUP: usize = 192;
+const PRIZE_GROUP: usize = 32;
+
+/// The pots the exact table prices at a time, and the threads that share them:
+/// one for each class and four of the pots.
+const EXACT_POTS: usize = 16;
+const EXACT_GROUP: usize = (NUM_CLASSES * EXACT_POTS / 4).next_multiple_of(LANES);
+
+/// Work in one command buffer, in nanoseconds of an M1 Max (`Which::cost`).
+/// The smallest Apple GPU takes four to five times as long.
+const BUFFER_WORK: u64 = 40_000_000;
+
+/// Command buffers in flight before the caller waits for the oldest: enough
+/// to keep the GPU busy, few enough for STOP to act at once.
+const MAX_PENDING: usize = 3;
+
+/// Field for field `Tables` in kernels.metal: GPU addresses, then numbers.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Tables {
+    nodes: u64,
+    read_nodes: u64,
+    sources: u64,
+    kid_slots: u64,
+    lists: u64,
+    items: u64,
+    leaves: u64,
+    terms: u64,
+    prizes: u64,
+    prize_items: u64,
+    masks: u64,
+    winners: u64,
+    changes: u64,
+    forced: u64,
+    model: u64,
+    plain: u64,
+    even: u64,
+    ties: u64,
+    deals: u64,
+    base: u64,
+    order: u64,
+    places: u64,
+    pairs: u64,
+    jointly: u64,
+    dealt: u64,
+    corrections: u64,
+    reads: u64,
+    reach: u64,
+    mass: u64,
+    ranks: u64,
+    matchups: u64,
+    regrets: u64,
+    sums: u64,
+    values: u64,
+    roots: u64,
+    low: f32,
+    high: f32,
+    seats: u32,
+    blockers: u32,
+    blocks: u32,
+    bounties: u32,
+    trust: f32,
+    arena: u32,
+}
+
+/// `Args` in kernels.metal.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+struct Args {
+    first: u32,
+    count: u32,
+    p: u32,
+    mode: u32,
+    add: u32,
+    pos: f32,
+    neg: f32,
+    sums: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    Down,
+    Masses,
+    Ranks,
+    Matchups,
+    Prizes,
+    HeadsUp,
+    Product,
+    Split,
+    /// By the number of opponents.
+    Deck(u8),
+    Exact,
+    Leaves,
+    Sum,
+    Own,
+    Discount,
+    Root,
+}
+
+impl Which {
+    const ALL: [Which; 21] = [
+        Which::Down,
+        Which::Masses,
+        Which::Ranks,
+        Which::Matchups,
+        Which::Prizes,
+        Which::HeadsUp,
+        Which::Product,
+        Which::Split,
+        Which::Exact,
+        Which::Leaves,
+        Which::Sum,
+        Which::Own,
+        Which::Discount,
+        Which::Root,
+        Which::Deck(2),
+        Which::Deck(3),
+        Which::Deck(4),
+        Which::Deck(5),
+        Which::Deck(6),
+        Which::Deck(7),
+        Which::Deck(8),
+    ];
+
+    fn index(self) -> usize {
+        Which::ALL.iter().position(|&w| w == self).unwrap()
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Which::Down => "down",
+            Which::Masses => "masses",
+            Which::Ranks => "ranks",
+            Which::Matchups => "matchups",
+            Which::Prizes => "prizes",
+            Which::HeadsUp => "heads_up",
+            Which::Product => "product",
+            Which::Split => "split",
+            Which::Exact => "exact",
+            Which::Leaves => "leaves",
+            Which::Sum => "up_sum",
+            Which::Own => "up_own",
+            Which::Discount => "discount",
+            Which::Root => "root",
+            Which::Deck(n) => [
+                "deck_2", "deck_3", "deck_4", "deck_5", "deck_6", "deck_7", "deck_8",
+            ][n as usize - 2],
+        }
+    }
+
+    fn group(self) -> usize {
+        match self {
+            Which::Deck(_) => DECK_GROUP,
+            Which::Exact => EXACT_GROUP,
+            Which::Prizes => PRIZE_GROUP,
+            _ => GROUP,
+        }
+    }
+
+    /// Threads for each entry of the work list.
+    fn threads(self) -> usize {
+        match self {
+            Which::Masses => 1,
+            Which::Ranks => 13,
+            Which::Deck(_) => DECK_GROUP,
+            Which::Prizes => PRIZE_GROUP,
+            Which::Exact => EXACT_GROUP / EXACT_POTS,
+            _ => NUM_CLASSES,
+        }
+    }
+
+    /// Nanoseconds an entry takes on an M1 Max, to cut command buffers.
+    fn cost(self) -> u64 {
+        match self {
+            Which::Deck(n) => [2000, 3500, 4500, 7500, 9000, 12000, 15000][n as usize - 2],
+            Which::Exact => 6500,
+            Which::HeadsUp | Which::Product | Which::Split | Which::Matchups => 300,
+            Which::Leaves | Which::Own => 60,
+            _ => 30,
+        }
+    }
+
+    /// Bytes of threadgroup memory, by index.
+    fn shared(self, rooms: usize) -> Vec<usize> {
+        let each = match self {
+            Which::Deck(2) => 8,
+            Which::Deck(3 | 4) => 16,
+            Which::Deck(_) => 32,
+            // how often each of nine seats beats each, and the seat's values
+            Which::Prizes => return vec![81 * 4, 12 * 4],
+            Which::Exact => {
+                let range = NUM_CLASSES * EXACT_POTS * 4;
+                return vec![range, range, 128 * EXACT_POTS * 4];
+            }
+            _ => return Vec::new(),
+        };
+        let parts = DECK_GROUP * each;
+        vec![(NUM_CLASSES + 1) * each, rooms * 4, parts, parts]
+    }
+}
+
+/// One dispatch over a span of a work list.
+#[derive(Clone, Copy, Debug)]
+struct Op {
+    which: Which,
+    args: Args,
+    /// What comes after may read what this one (and those before) wrote.
+    barrier: bool,
+}
+
+/// A seat's pass, in the order of its phases.
+struct Pass {
+    /// Pots and leaves: they read reaches and write the leaves' values, and
+    /// nothing else that lasts.
+    price: Vec<Op>,
+    /// The values up to the root, and the seat's update.
+    learn: Vec<Op>,
+    /// The seat's new reaches.
+    down: Vec<Op>,
+}
+
+/// Which strategies the reaches in GPU memory belong to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reaches {
+    None,
+    Current,
+    Average,
+}
+
+/// The trust dial of HERO mode: how much, whose, and on which seats.
+struct Dial {
+    trust: f32,
+    hero: usize,
+    seats: Vec<usize>,
+    /// HERO's value against the averages.
+    readout: Vec<Op>,
+}
+
+pub struct MetalPreflop {
+    device: Device,
+    kernels: Vec<Kernel>,
+    /// The tables, kept alive for the addresses in `tables`.
+    fixed: Vec<Buf>,
+    regrets: Buf,
+    sums: Buf,
+    corrections: Buf,
+    /// Values at the root: `2 * p` seat p's best response, `2 * p + 1` its
+    /// average, `2 * seats + p` its average as the player it was read as.
+    roots: Buf,
+    work: Vec<Buf>,
+    tables: Tables,
+    /// Places in a `deck` kernel's table of shares.
+    rooms: usize,
+    seats: usize,
+    /// The game's own arenas; the learners' under a trust dial come behind.
+    arena_len: usize,
+    dial: Option<Dial>,
+    /// The seats that learn, in turn.
+    passes: Vec<Pass>,
+    /// Everybody's reaches, for the current strategies.
+    all_down: Vec<Op>,
+    discount: Vec<Op>,
+    evaluation: Vec<Op>,
+    reaches: Reaches,
+    corrections_version: (u32, u32),
+    /// The command buffer being filled and the work it still has room for.
+    open: Option<(Encoder, u64)>,
+    pending: Vec<Pending>,
+    /// A command buffer failed: what the arenas hold is not a solve any more.
+    failed: Option<String>,
+    bytes: u64,
+}
+
+impl MetalPreflop {
+    pub fn new(s: &PreflopSolver) -> Result<MetalPreflop, String> {
+        MetalPreflop::with_budget(s, u64::MAX)
+    }
+
+    /// The solver of a solve in the app: as `new`, within the memory that is
+    /// free now or in a moment, less what the CPU's copy will still take of it.
+    /// (Its arenas count as used once they have been written to.)
+    pub fn for_solve(s: &PreflopSolver) -> Result<MetalPreflop, String> {
+        let arenas = 8 * metal_plan::arenas(s).0.len() as u64;
+        let copy = if s.iteration == 0 { arenas } else { 0 };
+        MetalPreflop::within(s, |need| app_room(need, copy))
+    }
+
+    /// Refuses a game that needs more than `budget` bytes of GPU buffers, or
+    /// more than macOS recommends for this machine.
+    pub fn with_budget(s: &PreflopSolver, budget: u64) -> Result<MetalPreflop, String> {
+        MetalPreflop::within(s, |_| Some(budget))
+    }
+
+    /// `room`: how many bytes the solve may take, given how many it needs.
+    fn within(
+        s: &PreflopSolver,
+        room: impl FnOnce(u64) -> Option<u64>,
+    ) -> Result<MetalPreflop, String> {
+        let device = Device::open(&source())?;
+        let plan = Plan::new(s)?;
+        let bytes = bytes_of(s, &plan);
+        let room = room(bytes)
+            .ok_or("no Apple silicon GPU")?
+            .min(device.working_set());
+        if bytes > room {
+            return Err(format!(
+                "the game needs {} MB of GPU memory, {} MB may be used",
+                bytes / 1_000_000,
+                room / 1_000_000
+            ));
+        }
+        MetalPreflop::build(device, s, &plan, bytes)
+    }
+
+    fn build(
+        device: Device,
+        s: &PreflopSolver,
+        plan: &Plan,
+        bytes: u64,
+    ) -> Result<MetalPreflop, String> {
+        let kernels = Which::ALL
+            .iter()
+            .map(|w| device.kernel(w.name(), w.group()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let eq = Equities::new(s);
+        let deck = match &s.multiway {
+            Some(deck) => DeckTables::new(deck),
+            None => DeckTables::default(),
+        };
+        let three = s.three_way.as_deref().map(ThreeTables::new);
+        let three = three.unwrap_or_default();
+        // what the kernels that share their work take for granted, where the
+        // game has any for them
+        let shares = |w: &&Which| match w {
+            Which::Deck(_) => s.multiway.is_some(),
+            Which::Exact => s.three_way.is_some(),
+            Which::Prizes => s.cfg.icm.is_some(),
+            _ => false,
+        };
+        let fits = |w: &Which| {
+            let kernel = &kernels[w.index()];
+            let shared: usize = w.shared(deck.rooms).iter().sum();
+            (kernel.lanes(), kernel.group()) == (LANES, w.group())
+                && shared <= device.group_memory()
+        };
+        if !Which::ALL.iter().filter(shares).all(fits) {
+            return Err("this GPU runs too few threads side by side".into());
+        }
+
+        let trust = plan.trust.as_ref();
+        let (regrets, sums) = metal_plan::arenas(s);
+        let arena_len = regrets.len();
+        let arena = |own: &[f32], learners: Option<&Vec<f32>>| -> Result<Buf, String> {
+            let learners = learners.map_or(&[][..], |l| l);
+            let buf = device.zeroed::<f32>(own.len() + learners.len())?;
+            // SAFETY: the buffer is new.
+            unsafe {
+                buf.part(0, own.len()).copy_from_slice(own);
+                buf.part(own.len(), learners.len())
+                    .copy_from_slice(learners);
+            }
+            Ok(buf)
+        };
+        let regrets = arena(regrets, trust.map(|t| &t.regrets))?;
+        let sums = arena(sums, trust.map(|t| &t.sums))?;
+        let corrections = device.zeroed::<f32>(plan.corrections * NUM_CLASSES)?;
+        let roots = device.zeroed::<f32>(3 * plan.seats * NUM_CLASSES)?;
+        let reach = device.zeroed::<f32>(plan.reach_blocks * NUM_CLASSES + learners_of(plan))?;
+        // SAFETY: the buffer is new.
+        let at_root = unsafe { reach.part::<f32>(0, plan.seats * NUM_CLASSES) };
+        for (i, x) in at_root.iter_mut().enumerate() {
+            *x = class_prob(i % NUM_CLASSES);
+        }
+        let mass = device.zeroed::<f32>(plan.reach_blocks)?;
+        let ranks = device.zeroed::<f32>(ranks_of(s, plan))?;
+        let matchups = device.zeroed::<f32>(matchups_of(s, plan))?;
+        let values = device.zeroed::<f32>(plan.value_blocks * NUM_CLASSES)?;
+        let items = device.upload(&plan.items)?;
+        let leaves = device.upload(&plan.leaves)?;
+
+        let mut fixed: Vec<Buf> = Vec::new();
+        let mut put = |b: Result<Buf, String>| -> Result<u64, String> {
+            fixed.push(b?);
+            Ok(fixed.last().unwrap().address())
+        };
+        let nodes = put(device.upload(&plan.nodes))?;
+        let read_nodes = match trust {
+            Some(t) => put(device.upload(&t.as_read))?,
+            None => nodes,
+        };
+        let tables = Tables {
+            nodes,
+            read_nodes,
+            sources: put(device.upload(&plan.sources))?,
+            kid_slots: put(device.upload(&plan.kid_slots))?,
+            lists: put(device.upload(&plan.lists))?,
+            items: items.address(),
+            leaves: leaves.address(),
+            terms: put(device.upload(&plan.terms))?,
+            prizes: put(device.upload(&plan.prizes))?,
+            prize_items: put(device.upload(&plan.prize_items))?,
+            masks: put(device.upload(&plan.masks))?,
+            winners: put(device.upload(&plan.winners))?,
+            changes: put(device.upload(&plan.changes))?,
+            forced: put(device.upload(&plan.forced))?,
+            model: put(device.upload(&eq.model))?,
+            plain: put(device.upload(&eq.plain))?,
+            even: put(device.upload(&eq.even))?,
+            ties: put(device.upload(&eq.ties))?,
+            deals: put(device.upload(&eq.deals))?,
+            base: put(device.upload(&eq.base))?,
+            order: put(device.upload(&deck.order))?,
+            places: put(device.upload(&deck.places))?,
+            pairs: put(device.upload(&three.pairs))?,
+            jointly: put(device.upload(&three.jointly))?,
+            dealt: put(device.upload(&three.dealt))?,
+            corrections: corrections.address(),
+            reads: put(device.upload(trust.map_or(&[][..], |t| &t.reads)))?,
+            reach: reach.address(),
+            mass: mass.address(),
+            ranks: ranks.address(),
+            matchups: matchups.address(),
+            regrets: regrets.address(),
+            sums: sums.address(),
+            values: values.address(),
+            roots: roots.address(),
+            low: eq.clip.0,
+            high: eq.clip.1,
+            seats: plan.seats as u32,
+            blockers: s.cfg.card_removal as u32,
+            blocks: plan.reach_blocks as u32,
+            bounties: s.cfg.has_bounties() as u32,
+            trust: trust.map_or(1.0, |t| t.trust),
+            arena: arena_len as u32,
+        };
+
+        let schedule = Schedule {
+            plan,
+            blockers: s.cfg.card_removal,
+        };
+        let learners: Vec<usize> = match trust {
+            Some(t) => [&[t.hero][..], &t.seats].concat(),
+            None => (0..plan.seats).filter(|&p| !s.seat_static(p)).collect(),
+        };
+        let mut gpu = MetalPreflop {
+            kernels,
+            fixed,
+            regrets,
+            sums,
+            corrections,
+            roots,
+            work: vec![reach, mass, ranks, matchups, values, items, leaves],
+            tables,
+            rooms: deck.rooms,
+            seats: plan.seats,
+            arena_len,
+            dial: trust.map(|t| Dial {
+                trust: t.trust,
+                hero: t.hero,
+                seats: t.seats.clone(),
+                readout: schedule.readout(t.hero),
+            }),
+            passes: learners.into_iter().map(|p| schedule.pass(p)).collect(),
+            all_down: schedule.all_down(0),
+            discount: schedule.discount(),
+            evaluation: schedule.evaluation(s),
+            reaches: Reaches::None,
+            corrections_version: (u32::MAX, u32::MAX),
+            open: None,
+            pending: Vec::new(),
+            failed: None,
+            bytes,
+            device,
+        };
+        gpu.upload_leaf_corr(s)?;
+        gpu.run(&schedule.settled(), None)?;
+        Ok(gpu)
+    }
+
+    /// Bytes of GPU buffers the solve holds.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// One round on `s`'s count, with what `PreflopSolver::try_iterate` does
+    /// after it: where the leaf nets are due, they see the averages as they
+    /// are now (`s` gets them) and price the rounds from here on.
+    pub fn iterate(
+        &mut self,
+        s: &mut PreflopSolver,
+        stop: Option<&AtomicBool>,
+    ) -> Result<bool, String> {
+        let done = self.try_iterate(&mut s.iteration, stop)?;
+        if done {
+            self.refresh_leaves(s, s.iteration)?;
+        }
+        Ok(done)
+    }
+
+    /// Run the leaf nets if they are due after round `iteration`, which was the
+    /// last. True when they were: `s` then has that round's strategies.
+    pub fn refresh_leaves(
+        &mut self,
+        s: &mut PreflopSolver,
+        iteration: u32,
+    ) -> Result<bool, String> {
+        let two = s.leaf_refresh_due(iteration);
+        let three = s.leaf3_refresh_due(iteration);
+        if !two && !three {
+            return Ok(false);
+        }
+        self.sync_to_cpu(s)?;
+        s.iteration = iteration;
+        if two {
+            s.refresh_leaf_values();
+        }
+        if three {
+            s.refresh_leaf3_values();
+        }
+        self.upload_leaf_corr(s)?;
+        Ok(true)
+    }
+
+    /// One round, as `PreflopSolver::try_iterate`; `iteration` counts the
+    /// rounds and is the caller's. False when `stop` was raised on the way: the
+    /// count and the discounts are as before, and the seats that were done
+    /// keep their updates. The round may still be under way when this returns.
+    pub fn try_iterate(
+        &mut self,
+        iteration: &mut u32,
+        stop: Option<&AtomicBool>,
+    ) -> Result<bool, String> {
+        let stopped = || stop.is_some_and(|f| f.load(Ordering::Relaxed));
+        if self.reaches != Reaches::Current {
+            let down = std::mem::take(&mut self.all_down);
+            let done = self.run(&down, None);
+            self.all_down = down;
+            done?;
+            self.reaches = Reaches::Current;
+        }
+        let passes = std::mem::take(&mut self.passes);
+        let mut whole = Ok(true);
+        for pass in &passes {
+            if stopped() {
+                whole = Ok(false);
+                break;
+            }
+            whole = self.run(&pass.price, stop);
+            if !matches!(whole, Ok(true)) {
+                break;
+            }
+            whole = self
+                .run(&pass.learn, None)
+                .and_then(|_| self.run(&pass.down, None));
+            if whole.is_err() {
+                break;
+            }
+        }
+        self.passes = passes;
+        if !whole? || stopped() {
+            self.synchronize()?;
+            return Ok(false);
+        }
+        *iteration += 1;
+        let t = *iteration as f64;
+        let mut discount = self.discount.clone();
+        for op in &mut discount {
+            op.args.pos = (t.powf(1.5) / (t.powf(1.5) + 1.0)) as f32;
+            op.args.neg = 0.5;
+            op.args.sums = (t / (t + 1.0)).powi(2) as f32;
+        }
+        self.run(&discount, None)?;
+        self.flush()?;
+        Ok(true)
+    }
+
+    /// Each seat's best-response gap and value under the average strategies,
+    /// as `PreflopSolver::gaps_and_evs`.
+    pub fn gaps_and_evs(&mut self) -> Result<(Vec<f64>, Vec<f64>), String> {
+        self.check(None)?.ok_or("stopped".into())
+    }
+
+    /// `gaps_and_evs`, or None when `stop` was raised on the way.
+    #[allow(clippy::type_complexity)]
+    pub fn check(
+        &mut self,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Option<(Vec<f64>, Vec<f64>)>, String> {
+        self.reaches = Reaches::Average;
+        let ops = std::mem::take(&mut self.evaluation);
+        let done = self.run(&ops, stop);
+        self.evaluation = ops;
+        let done = done?;
+        self.synchronize()?;
+        if !done {
+            return Ok(None);
+        }
+        let dial = self.dial.as_ref();
+        let of_seats = (0..self.seats)
+            .map(|p| {
+                let (best, average) = (self.root(2 * p), self.root(2 * p + 1));
+                let gap = best.iter().zip(average).enumerate();
+                let gap = gap.map(|(h, (b, a))| class_prob(h) as f64 * (b - a) as f64);
+                let mut ev = value(average);
+                if let Some(d) = dial.filter(|d| d.seats.contains(&p)) {
+                    // its gap is that of the one who learns
+                    let trust = d.trust as f64;
+                    ev = trust * value(self.root(2 * self.seats + p)) + (1.0 - trust) * ev;
+                }
+                (gap.sum::<f64>(), ev)
+            })
+            .unzip();
+        Ok(Some(of_seats))
+    }
+
+    /// HERO's value if the reads are right, at the dial, and if they are wrong;
+    /// None without a trust dial.
+    pub fn trust_readout(&mut self) -> Option<Result<PfTrustReadout, String>> {
+        let mut dial = self.dial.take()?;
+        let ops = std::mem::take(&mut dial.readout);
+        let mut values = Vec::new();
+        self.reaches = Reaches::Average;
+        for trust in [1.0, dial.trust, 0.0] {
+            // (the tables go into a command buffer when it is made)
+            let value = self.synchronize().and_then(|_| {
+                self.tables.trust = trust;
+                self.run(&ops, None)?;
+                self.synchronize()?;
+                Ok(value(self.root(2 * dial.hero + 1)))
+            });
+            values.push(value);
+        }
+        self.tables.trust = dial.trust;
+        dial.readout = ops;
+        let readout = values.into_iter().collect::<Result<Vec<_>, _>>();
+        let readout = readout.map(|v| PfTrustReadout {
+            trust: dial.trust as f64,
+            hero: dial.hero,
+            seats: dial.seats.clone(),
+            hero_ev_vs_read: v[0],
+            hero_ev_vs_mixture: v[1],
+            hero_ev_vs_adapting: v[2],
+        });
+        self.dial = Some(dial);
+        Some(readout)
+    }
+
+    /// Values at the root (see `roots`), once nothing is queued any more.
+    fn root(&self, i: usize) -> &[f32] {
+        // SAFETY: the callers have waited for everything.
+        let roots = unsafe { self.roots.slice::<f32>() };
+        &roots[i * NUM_CLASSES..][..NUM_CLASSES]
+    }
+
+    /// Copy regrets and sums into the CPU's solver; its count of rounds is
+    /// the caller's to set.
+    pub fn sync_to_cpu(&mut self, s: &mut PreflopSolver) -> Result<(), String> {
+        self.synchronize()?;
+        const CHANGED: &str = "the game changed under the GPU engine";
+        // SAFETY: nothing is queued any more.
+        let (regrets, sums) = unsafe { (self.regrets.slice(), self.sums.slice()) };
+        let (regrets, learned) = regrets.split_at(self.arena_len);
+        let (sums, played) = sums.split_at(self.arena_len);
+        let to = metal_plan::arenas_mut(s);
+        if to.0.len() != self.arena_len {
+            return Err(CHANGED.into());
+        }
+        copy(to.0, regrets);
+        copy(to.1, sums);
+        if let Some(dial) = &self.dial {
+            let to = metal_plan::learners_mut(s, dial.hero, &dial.seats).ok_or(CHANGED)?;
+            copy(to.0, learned);
+            copy(to.1, played);
+        }
+        Ok(())
+    }
+
+    /// Take over the leaf nets' corrections if they have changed since the
+    /// last time (`refresh_leaf_values`, `leaf_measure_begin` and the like).
+    pub fn upload_leaf_corr(&mut self, s: &PreflopSolver) -> Result<(), String> {
+        let version = metal_plan::corrections_version(s);
+        if version == self.corrections_version {
+            return Ok(());
+        }
+        self.synchronize()?;
+        // SAFETY: nothing is queued any more.
+        let to = unsafe {
+            self.corrections
+                .part::<f32>(0, self.corrections.len::<f32>())
+        };
+        metal_plan::corrections(s, to);
+        self.corrections_version = version;
+        Ok(())
+    }
+
+    /// Every later call fails, as after an error of the GPU (tests).
+    #[doc(hidden)]
+    pub fn fail(&mut self, why: &str) {
+        self.failed = Some(why.into());
+    }
+
+    /// Wait for everything queued.
+    pub fn synchronize(&mut self) -> Result<(), String> {
+        self.flush()?;
+        self.wait_for(0)
+    }
+
+    /// Wait until `left` command buffers are in flight. After a failure every
+    /// later call fails too, so no half round ever reaches the CPU's solver.
+    fn wait_for(&mut self, left: usize) -> Result<(), String> {
+        while self.pending.len() > left {
+            if let Err(e) = self.pending.remove(0).wait() {
+                self.failed.get_or_insert(e);
+            }
+        }
+        self.failed.clone().map_or(Ok(()), Err)
+    }
+
+    /// Send what has been put together so far.
+    fn flush(&mut self) -> Result<(), String> {
+        if let Some((enc, _)) = self.open.take() {
+            self.pending.push(enc.commit());
+        }
+        self.wait_for(MAX_PENDING)
+    }
+
+    /// Queue `ops`, in as many command buffers as they need. `stop` is looked
+    /// at between them; false when it was raised and the rest left out.
+    fn run(&mut self, ops: &[Op], stop: Option<&AtomicBool>) -> Result<bool, String> {
+        for op in ops {
+            let kernel = op.which.index();
+            let shared = op.which.shared(self.rooms);
+            let each = op.which.cost();
+            let mut args = op.args;
+            let mut left = op.args.count;
+            while left > 0 {
+                let (mut enc, room) = match self.open.take() {
+                    Some(open) => open,
+                    None => {
+                        if stop.is_some_and(|f| f.load(Ordering::Relaxed)) {
+                            return Ok(false);
+                        }
+                        (self.encoder()?, BUFFER_WORK)
+                    }
+                };
+                let fit = (room / each).clamp(1, u32::MAX as u64) as u32;
+                args.count = left.min(fit);
+                let threads = args.count as usize * op.which.threads();
+                let kernel = &self.kernels[kernel];
+                enc.dispatch(kernel, &args, threads.div_ceil(kernel.group()), &shared);
+                args.first += args.count;
+                left -= args.count;
+                if left == 0 && op.barrier {
+                    enc.barrier();
+                }
+                let room = room.saturating_sub(args.count as u64 * each);
+                self.open = Some((enc, room));
+                if room == 0 {
+                    self.flush()?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn encoder(&self) -> Result<Encoder, String> {
+        let fixed: Vec<&Buf> = self.fixed.iter().chain([&self.corrections]).collect();
+        let written: Vec<&Buf> = [&self.regrets, &self.sums, &self.roots]
+            .into_iter()
+            .chain(&self.work)
+            .collect();
+        self.device.encoder(&self.tables, &fixed, &written)
+    }
+}
+
+impl Drop for MetalPreflop {
+    /// Metal ends the program when a command buffer that is being filled is let
+    /// go, so the last one is sent off, and nothing runs on after its buffers.
+    fn drop(&mut self) {
+        let _ = self.synchronize();
+        gone();
+    }
+}
+
+/// A seat's value from what each of its hands is worth.
+fn value(root: &[f32]) -> f64 {
+    let hands = root.iter().enumerate();
+    hands.map(|(h, &v)| class_prob(h) as f64 * v as f64).sum()
+}
+
+fn copy(to: &mut [f32], from: &[f32]) {
+    const PART: usize = 1 << 18;
+    to.par_chunks_mut(PART)
+        .zip(from.par_chunks(PART))
+        .for_each(|(to, from)| to.copy_from_slice(from));
+}
+
+// Lengths of buffers that not every game has.
+
+fn learners_of(plan: &Plan) -> usize {
+    plan.trust.as_ref().map_or(0, |t| t.reads.len())
+}
+
+fn ranks_of(s: &PreflopSolver, plan: &Plan) -> usize {
+    if s.cfg.card_removal {
+        plan.reach_blocks * 13
+    } else {
+        0
+    }
+}
+
+fn three_of(s: &PreflopSolver) -> usize {
+    s.three_way.as_ref().map_or(0, |_| ThreeTables::LEN)
+}
+
+/// One table for payouts, two with bounties.
+fn matchups_of(s: &PreflopSolver, plan: &Plan) -> usize {
+    let tables = match (&s.cfg.icm, s.cfg.has_bounties()) {
+        (None, _) => 0,
+        (_, false) => 1,
+        (_, true) => 2,
+    };
+    tables * plan.reach_blocks * NUM_CLASSES
+}
+
+/// Bytes of GPU buffers for a planned game.
+fn bytes_of(s: &PreflopSolver, plan: &Plan) -> u64 {
+    let blocks = plan.reach_blocks + plan.value_blocks + plan.corrections;
+    // the learners' arenas, their reaches and those of the players they were read as
+    let learners = 4 * learners_of(plan);
+    let floats = 2 * metal_plan::arenas(s).0.len()
+        + learners
+        + blocks * NUM_CLASSES
+        + plan.reach_blocks
+        + three_of(s)
+        + ranks_of(s, plan)
+        + matchups_of(s, plan)
+        + plan.forced.len()
+        + plan.sources.len()
+        + plan.kid_slots.len()
+        + plan.lists.len()
+        + plan.prize_items.len()
+        + plan.masks.len()
+        + plan.winners.len()
+        + plan.changes.len();
+    let as_read = plan.trust.as_ref().map_or(&[][..], |t| &t.as_read);
+    let tables = size_of_val(&plan.nodes[..])
+        + size_of_val(as_read)
+        + size_of_val(&plan.items[..])
+        + size_of_val(&plan.leaves[..])
+        + size_of_val(&plan.terms[..])
+        + size_of_val(&plan.prizes[..]);
+    (floats * 4 + tables) as u64 + TABLES
+}
+
+fn op(which: Which, span: Span, p: usize, mode: u32) -> Op {
+    Op {
+        which,
+        args: Args {
+            first: span.0,
+            count: span.1,
+            p: p as u32,
+            mode,
+            ..Args::default()
+        },
+        barrier: false,
+    }
+}
+
+/// What follows may read what was written so far.
+fn end(ops: &mut [Op]) {
+    if let Some(last) = ops.last_mut() {
+        last.barrier = true;
+    }
+}
+
+/// The dispatches of a plan.
+struct Schedule<'a> {
+    plan: &'a Plan,
+    blockers: bool,
+}
+
+impl Schedule<'_> {
+    fn pass(&self, p: usize) -> Pass {
+        let (mut price, mut learn, mut down) = (Vec::new(), Vec::new(), Vec::new());
+        self.price(p, &mut price);
+        self.up(p, 0, &mut learn);
+        for level in &self.plan.down {
+            push(&mut down, op(Which::Down, level[p], p, 0));
+            end(&mut down);
+        }
+        self.weigh(&[self.plan.by_seat[p].blocks], &mut down);
+        Pass { price, learn, down }
+    }
+
+    /// Everybody's reaches; `mode` 1 for the average strategies.
+    fn all_down(&self, mode: u32) -> Vec<Op> {
+        let mut ops = Vec::new();
+        for level in &self.plan.down {
+            let count = level.iter().map(|s| s.1).sum();
+            push(&mut ops, op(Which::Down, (level[0].0, count), 0, mode));
+            end(&mut ops);
+        }
+        let seats = self.plan.by_seat.iter().map(|s| s.blocks);
+        let blocks: Vec<Blocks> = seats.chain([self.plan.roots]).collect();
+        self.weigh(&blocks, &mut ops);
+        ops
+    }
+
+    /// What the pots need to know of new reaches.
+    fn weigh(&self, blocks: &[Blocks], ops: &mut Vec<Op>) {
+        for b in blocks {
+            push(ops, op(Which::Masses, b.list, 0, 0));
+            if self.blockers {
+                push(ops, op(Which::Ranks, b.list, 0, 0));
+            }
+        }
+        end(ops);
+        for b in blocks {
+            push(ops, op(Which::Matchups, b.fours, 0, 0));
+        }
+        end(ops);
+    }
+
+    /// The end of a round. With a trust dial the seats that were read have
+    /// arenas of the game's own as well, which fade like everybody's.
+    fn discount(&self) -> Vec<Op> {
+        let trust = self.plan.trust.as_ref();
+        let own = op(
+            Which::Discount,
+            self.plan.actions,
+            0,
+            trust.is_some() as u32,
+        );
+        let learners = trust.map(|t| op(Which::Discount, t.actions, 0, 0));
+        [own].into_iter().chain(learners).collect()
+    }
+
+    /// Everybody's best response and value under the average strategies.
+    fn evaluation(&self, s: &PreflopSolver) -> Vec<Op> {
+        let read = self.plan.trust.as_ref().map_or(&[][..], |t| &t.seats);
+        let mut ops = self.all_down(1);
+        for p in 0..self.plan.seats {
+            self.price(p, &mut ops);
+            if read.contains(&p) {
+                self.value(p, 3, 2 * p, &mut ops);
+                self.value(p, 4, 2 * self.plan.seats + p, &mut ops);
+            } else {
+                let best = if s.constrained_br(p) { 3 } else { 2 };
+                self.value(p, best, 2 * p, &mut ops);
+            }
+            self.value(p, 1, 2 * p + 1, &mut ops);
+        }
+        ops
+    }
+
+    /// HERO's value under the average strategies.
+    fn readout(&self, hero: usize) -> Vec<Op> {
+        let mut ops = self.all_down(1);
+        self.price(hero, &mut ops);
+        self.value(hero, 1, 2 * hero + 1, &mut ops);
+        ops
+    }
+
+    /// Seat `p`'s value at the root, from priced leaves, to `roots[to]`.
+    fn value(&self, p: usize, mode: u32, to: usize, ops: &mut Vec<Op>) {
+        self.up(p, mode, ops);
+        ops.push(op(Which::Root, (to as u32, 1), p, 0));
+        end(ops);
+    }
+
+    /// The money that depends on nobody's range, once for the whole solve.
+    fn settled(&self) -> Vec<Op> {
+        let mut ops = Vec::new();
+        for (p, seat) in self.plan.by_seat.iter().enumerate() {
+            push(&mut ops, op(Which::Prizes, seat.settled, p, 0));
+        }
+        end(&mut ops);
+        ops
+    }
+
+    /// The values of seat `p`'s leaves.
+    fn price(&self, p: usize, ops: &mut Vec<Op>) {
+        let seat = &self.plan.by_seat[p];
+        push(ops, op(Which::Prizes, seat.prizes, p, 0));
+        end(ops);
+        for rank in seat.groups.chunk_by(|a, b| a.rank == b.rank) {
+            for group in rank {
+                let (which, mode) = match group.price {
+                    Price::HeadsUp(model) => (Which::HeadsUp, model as u32),
+                    Price::Product => (Which::Product, 0),
+                    Price::Deck(n) => (Which::Deck(n), 0),
+                    Price::Exact => (Which::Exact, 0),
+                    Price::Split => (Which::Split, 0),
+                };
+                let mut op = op(which, group.span, p, mode);
+                op.args.add = (group.rank > 0) as u32;
+                push(ops, op);
+            }
+            end(ops);
+        }
+        push(ops, op(Which::Leaves, seat.leaves, p, 0));
+        end(ops);
+    }
+
+    /// Seat `p`'s values from the leaves to the root (`up_own` for `mode`).
+    fn up(&self, p: usize, mode: u32, ops: &mut Vec<Op>) {
+        for level in &self.plan.by_seat[p].levels {
+            push(ops, op(Which::Sum, level.sum, p, 0));
+            push(ops, op(Which::Own, level.own, p, mode));
+            end(ops);
+        }
+    }
+}
+
+fn push(ops: &mut Vec<Op>, op: Op) {
+    if op.args.count > 0 {
+        ops.push(op);
+    }
+}

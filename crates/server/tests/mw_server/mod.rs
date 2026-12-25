@@ -7,6 +7,7 @@ use std::{
     net::{TcpListener, TcpStream},
     path::PathBuf,
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
 
@@ -26,6 +27,22 @@ impl Drop for Server {
     }
 }
 
+/// A port of a server's own: another one for each server of this program, and
+/// below those the system gives to connections and to whoever asks for "any".
+/// One of these can be taken by somebody else before the server has it, and the
+/// test then talks to a server that is not its own.
+fn free_port() -> u16 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let first = std::process::id().wrapping_mul(16);
+    loop {
+        let n = first.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+        let port = 20_000 + (n % 12_000) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 impl Server {
     /// `name` tells the folders of the test programs apart.
     #[allow(dead_code)] // a test program may start its own way
@@ -35,10 +52,7 @@ impl Server {
 
     /// With settings of its own. Two servers of one name share their folder.
     pub fn start_with(name: &str, settings: &[(&str, &str)]) -> Server {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .unwrap()
-            .port();
+        let port = free_port();
         let dir = std::env::temp_dir().join(format!("gtopen-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_gto-server"))

@@ -9,6 +9,32 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Three players: with `SOLVER_GPU=0`, the switch that keeps solves off the graphics card, their solves stay on the processor too. Until now only two-player solves listened to it.
 - Nothing else changes for NVIDIA cards, or without a graphics card.
 
+## 1.110.0 - 2026-12-26
+
+- Browse shows what changed between two solves. Press KEEP TO COMPARE, change something (a lock, a bet size, a range, the stacks) and solve again: every decision then says how often each action is taken now and how often it was, for the whole range, for each hand and for its combos, and what the EV of each player was.
+- A new view of the hand grid, CHANGES, shows at one look which hands play differently. +23 in the color of a bet means that the hand makes this bet 23% of the time more often than before (52%, was 29%). Click an action to see the change in that action alone.
+- The line above the grid says what is different about the two spots, for example "1 lock, was none" or "river bets 33 75, was 50". HIDE takes the old numbers off the page, DROP lets go of the kept solve.
+- The kept solve stays while you build, open and solve other spots, until you drop it, keep another one or close GTOpen. A save can be the kept one too: pick it in the list of saved solves and press "compare".
+- It works with two players and with three. GTOpen has to be restarted for it (it rebuilds itself).
+
+## 1.109.0 - 2026-12-26
+
+- Macs with Apple silicon (M1 or newer, macOS 13): the Preflop Lab now solves on the Mac's own GPU, cash games and tournaments alike, by itself. With four players or more it is about four to six times as fast on an M1 Max, and the processor stays free meanwhile. The line under the game's settings says where a game will solve; very small games, heads-up with the usual sizes for example, stay on the processor.
+- This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
+
+## 1.108.0 - 2026-12-26
+
+- Macs with Apple silicon: three-player flops and turns now solve on the Mac's own GPU too, by themselves: on the Setup/Solve Postflop page, in the flop reports, in My Hands, and with SOLVE CLOSER and OTHER BET SIZES in Browse. On an M1 Max a flop takes about a quarter of the time it took on the processor, and the processor stays free meanwhile. STOP, the time left and the accuracy work as before, and a spot with locks is solved there as well.
+- My Hands: a Mac now checks a three-player flop with more bet sizes where the memory allows it, because the GPU has the time for them. The line under the hand says which sizes it was solved with, as before.
+- Three players who play for tournament prizes are solved on the GPU too, with bounties or without. That takes it about 1.7 times as long as playing for chips, and it is still three to four times as fast as the processor. A spot that does not fit in the free memory is solved on the processor, as before.
+- On a Mac, what a new tree says about the GPU's memory no longer counts the spot that was open before it. After a big one it could say that the processor would solve, although the GPU did.
+- Three players: a solve that you let go on and stopped right away is saved with its accuracy again. The save could say that the accuracy was not known.
+- "copy range" pressed while Browse or the chart is still opening does nothing now. It ran into an error.
+- Preflop Lab: the model editor works while a size in the form cannot be read, "3x" for example. It opened half empty, and nothing could be painted in it.
+- Preflop Lab: a decision that arrives after you changed to the pre-solved charts is no longer drawn as one of them.
+- Starting GTOpen while it is already running says so and gives the address to open. It first said that it was running, and then that it could not start.
+- This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
+
 ## 1.107.0 - 2026-12-26
 
 - Browse and the Preflop Lab: "copy range", above the hand grid, copies a range as text: every hand that gets to the decision on the screen, or the hands that take one of its actions, each with how often. Paste it into the range box in Setup or into another program. In Browse only the hands your filters leave are copied.

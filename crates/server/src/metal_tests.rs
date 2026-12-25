@@ -1,6 +1,8 @@
 //! Solves on an Apple silicon GPU through the server: which go there, what
-//! they leave, and how locks, trust and STOP reach a running one.
+//! they leave, and how locks, trust and STOP reach a running one. (Solve
+//! Postflop with three players: metal_three_tests.rs.)
 use super::*;
+use crate::resize::Of;
 use solver::{warm::WARM_CLOCK, LockMode, PathStep, Storage};
 
 const OOP: &str = "TT,99,88,77,AKs,AQs,AJs,KQs,QJs,JTs,T9s,98s,87s,AKo,AQo,KQo";
@@ -235,15 +237,16 @@ async fn a_decision_is_solved_on_on_the_gpu() {
     // the first player checks, the second bets
     let branch = lock_unpoisoned(&solver).branch_at(&[act(0), act(1)]);
     let branch = Arc::new(branch.unwrap());
-    let make = || branch.solver(branch.spot(None, None).unwrap(), Storage::Compressed);
+    let make = || Of::Two(branch.solver(branch.spot(None, None).unwrap(), Storage::Compressed));
 
     let (mut gpu, last) = (make(), std::cell::Cell::new((0, 0.0)));
     let watch = |pct: f64, _| {
         last.set((last.get().0 + 1, pct));
         true
     };
-    let done = metal::branch_solve(&mut gpu.solver, branch.pot, 0.1, 1000, &|| true, &watch);
+    let done = metal::branch_solve(&mut gpu, branch.pot, 0.1, 1000, &|| true, &watch);
     assert_eq!(done, Some(true));
+    let Of::Two(gpu) = gpu else { unreachable!() };
     let (checks, shown) = last.get();
     let real = gpu.gap() / branch.pot * 100.0;
     assert!(checks > 1 && shown <= 0.1, "{checks} checks, {shown}");
@@ -251,7 +254,8 @@ async fn a_decision_is_solved_on_on_the_gpu() {
     assert!(gpu.solver.iteration > 20 && gpu.solver.iteration <= 1000);
 
     let mut told = make();
-    let done = metal::branch_solve(&mut told.solver, branch.pot, 0.1, 1000, &|| false, &watch);
+    let done = metal::branch_solve(&mut told, branch.pot, 0.1, 1000, &|| false, &watch);
+    let Of::Two(told) = told else { unreachable!() };
     assert_eq!((done, told.solver.iteration), (Some(false), 0));
 
     // a river decision is the CPU's
@@ -259,7 +263,50 @@ async fn a_decision_is_solved_on_on_the_gpu() {
     start(&state, 0.5, 2000).await;
     end(&state).await;
     let branch = Arc::new(lock_unpoisoned(&river).branch_at(&[act(0)]).unwrap());
-    let mut small = branch.solver(branch.spot(None, None).unwrap(), Storage::Compressed);
-    let done = metal::branch_solve(&mut small.solver, branch.pot, 0.1, 1000, &|| true, &watch);
+    let mut small = Of::Two(branch.solver(branch.spot(None, None).unwrap(), Storage::Compressed));
+    let done = metal::branch_solve(&mut small, branch.pot, 0.1, 1000, &|| true, &watch);
+    let Of::Two(small) = small else {
+        unreachable!()
+    };
     assert_eq!((done, small.solver.iteration), (None, 0));
+}
+
+/// A flop of a three-player report, and one that is stopped.
+#[test]
+fn a_three_player_report_solves_on_the_gpu() {
+    let spot = serde_json::json!({
+        "board": "", "ranges": ["AA,QQ,99,AKs,KQs,QJs", "JJ,TT,88,AQs,KJs,JTs", "KK,TT,77,AJs,KTs,T9s"],
+        "starting_pot": 9.0, "stacks": [20.0, 24.0, 20.0], "max_raises": 1,
+        "sizes": [{"bet": "50", "raise": ""}, {"bet": "50", "raise": ""}, {"bet": "a", "raise": ""}],
+    });
+    let spot: multiway_api::MwSpotRequest = serde_json::from_value(spot).unwrap();
+    let (stop, two) = (AtomicBool::new(false), request("KsQs2d"));
+    let job = BoardJob {
+        stop: &stop,
+        spot: &two,
+        villain: None,
+        max_iterations: 400,
+        target: 0.5,
+        storage: StoragePolicy::Fixed(Storage::Compressed),
+        cap_mb: 4000.0,
+        lines_dir: None,
+        why: false,
+        share: None,
+        batch: None,
+    };
+    let set_up =
+        || three_reports::set_up(&job, &spot, "KsQs2d").unwrap_or_else(|_| panic!("no tree"));
+    let played = three_reports::play(&job, set_up()).unwrap_or_else(|_| panic!("no solve"));
+    let b = three_reports::read(&job, "KsQs2d", played).unwrap_or_else(|_| panic!("no answer"));
+    assert_eq!(b.engine, "gpu");
+    assert!(
+        b.exploit_pct <= 0.5 && b.iterations < 400,
+        "{}",
+        b.exploit_pct
+    );
+    assert!(b.n_lines > 0 && b.players.len() == 3);
+    let ready = set_up();
+    stop.store(true, Ordering::Relaxed);
+    let end = three_reports::play(&job, ready);
+    assert!(matches!(end, Err(BoardErr::Stopped)));
 }

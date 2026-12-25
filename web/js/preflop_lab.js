@@ -2933,7 +2933,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   function editorContextualConfig() {
     // Preview the built game, even if the scenario form has unbuilt edits.
-    return S.builtCfg ? JSON.parse(S.builtCfg) : config();
+    if (S.builtCfg) return JSON.parse(S.builtCfg);
+    try { return config(); } catch {
+      // a field that cannot be read: SOLVE says which, the editor opens all the same
+      const positions = positionsFor(+els.players.value);
+      return { positions, stack: 100, posts: positions.map(p => ({ SB: .5, BB: 1 })[p] || 0) };
+    }
   }
 
   function resetContextualAmounts() {
@@ -3718,7 +3723,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   /** What "copy range" offers (range_copy.js): the hands on the chart and, at a
    *  decision, those that take each action. */
   function copyRanges() {
-    const v = S.view, acts = v.kind === 'action';
+    const v = S.view, acts = v?.kind === 'action';
+    if (!v) return []; // the chart is still on its way
     const who = seatShown()(acts ? v.actor_pos : v.positions[S.rangeSeat]);
     const reach = (acts ? v.reach : v.reaches_all?.[S.rangeSeat]) || [];
     const part = share => classEntries((i, j) => {
@@ -3844,6 +3850,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       S.lineHist = null;
       S.view = null;
       canon.on = on;
+      refreshSeq++; // a decision still on its way is of the other source
     }
     els.canonBox.classList.toggle('hidden', !on);
     els.solveSetup.classList.toggle('hidden', on);

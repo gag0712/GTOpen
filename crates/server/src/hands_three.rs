@@ -46,7 +46,7 @@ const CPU_ENTRIES_PER_THREAD: f64 = 200e6;
 /// many flops, and more sizes are not worth twice the wait for each.
 const RICHER_SHARE: f64 = 0.5;
 /// How much longer a round takes when prizes are played for: then it also
-/// counts which of two opponents wins (measured 1.27 and 1.29 on that Mac).
+/// counts which of two opponents wins (measured 1.27 to 1.38 on that Mac).
 const PRIZES: f64 = 1.3;
 /// Largest tree tried, in nodes (0.75 GB of tree).
 const MAX_NODES: usize = 16_000_000;
@@ -87,7 +87,8 @@ fn a_round(spot: &MwSpot) -> f64 {
 }
 
 /// What a spot needs on the graphics card, MB: whole, and at the least (in
-/// 16-bit numbers, a part at a time). Zeros in a build without the card engine.
+/// 16-bit numbers, a part at a time; on a Mac whole). Zeros in a build without
+/// an engine for it.
 fn card_needs(spot: &MwSpot) -> (f64, f64) {
     #[cfg(feature = "card")]
     {
@@ -95,23 +96,50 @@ fn card_needs(spot: &MwSpot) -> (f64, f64) {
         let (full, _, least) = solver::multiway::gpu::estimate_with_small(spot, algo);
         (full as f64 / 1e6, least as f64 / 1e6)
     }
-    #[cfg(not(feature = "card"))]
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
+    {
+        let whole = solver::metal::three::estimate(spot) as f64 / 1e6;
+        (whole, whole)
+    }
+    #[cfg(not(any(feature = "card", all(feature = "metal", target_os = "macos"))))]
     {
         let _ = spot;
         (0.0, 0.0)
     }
 }
 
-/// The card's budget (MB) for a three-player flop: its engine takes a smaller
-/// share of the card than the one for two players on Windows, and a menu it
-/// then refuses would be tried in place of a leaner one that fits.
-fn card_room(card_mb: Option<f64>) -> Option<f64> {
+/// What a three-player flop may be solved on beside the processor.
+#[derive(Clone, Copy)]
+enum Gpu {
+    No,
+    /// A graphics card, and how much of it (MB) a solve may use.
+    Card(f64),
+    /// A Mac's own. It has the processor's memory, so what is free is asked
+    /// anew for every tree. That is its only limit: 532 million entries take
+    /// 9.7 GB and an M1 Max a third of a second a round, so what fits a Mac is
+    /// solved well within what `CPU_ENTRIES_PER_THREAD` allows.
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
+    Mac,
+}
+
+/// The GPU for a three-player flop when the card's budget is `card_mb`. This
+/// engine takes a smaller share of the card than the one for two players on
+/// Windows, and a menu it then refuses would be tried in place of a leaner one
+/// that fits.
+fn gpu_for(card_mb: Option<f64>) -> Gpu {
     #[cfg(feature = "card")]
-    if let Some((_, total)) = solver::gpu::vram_info_mb() {
-        let most = solver::multiway::gpu::card_share(total * 1_000_000) as f64 / 1e6;
-        return card_mb.map(|mb| mb.min(most));
+    let card_mb = match solver::gpu::vram_info_mb() {
+        Some((_, total)) => {
+            let most = solver::multiway::gpu::card_share(total * 1_000_000) as f64 / 1e6;
+            card_mb.map(|mb| mb.min(most))
+        }
+        None => card_mb,
+    };
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
+    if crate::metal::enabled() {
+        return Gpu::Mac;
     }
-    card_mb
+    card_mb.map_or(Gpu::No, Gpu::Card)
 }
 
 /// The solver's memory (MB) beside its tree.
@@ -119,15 +147,16 @@ fn arena_mb(spot: &MwSpot) -> f64 {
     spot.arena_bytes(Storage::Compressed) as f64 / 1e6
 }
 
-/// The richest menu this computer has room for: on the card (`card_mb`, its
-/// budget) when there is one, else, unless `gpu_only`, on the processor
-/// within `cpu_entries` a round, the richer ones within `RICHER_SHARE` of it.
-/// `cap_mb` bounds the memory either way.
+/// The richest menu this computer has room for: on the card when there is one,
+/// else, unless `gpu_only`, on the processor within `cpu_entries` a round, the
+/// richer ones within `RICHER_SHARE` of it. (On a Mac what the GPU has no room
+/// for may still be a tree for the processor.) `cap_mb` bounds the memory
+/// either way.
 fn choose(
     spot: &MwSpotRequest,
     leaner: &[Vec<SizeRow>],
     cap_mb: f64,
-    card_mb: Option<f64>,
+    gpu: Gpu,
     gpu_only: bool,
     cpu_entries: f64,
 ) -> Result<Sized, JobErr> {
@@ -143,7 +172,13 @@ fn choose(
             Ok(spot) => {
                 let fits = arena_mb(&spot) + spot.tree.bytes() as f64 / 1e6 <= cap_mb;
                 let (whole, least) = card_needs(&spot);
-                if fits && card_mb.is_some_and(|card| least > 0.0 && least <= card) {
+                let on_gpu = || match gpu {
+                    Gpu::No => false,
+                    Gpu::Card(free) => least > 0.0 && least <= free,
+                    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
+                    Gpu::Mac => crate::metal::takes_three(&spot),
+                };
+                if fits && on_gpu() {
                     return Ok(Sized {
                         spot,
                         menu,
@@ -153,7 +188,7 @@ fn choose(
                     });
                 }
                 let quick = a_round(&spot) <= cpu_entries * RICHER_SHARE;
-                if fits && !gpu_only && card_mb.is_none() && quick {
+                if fits && !gpu_only && !matches!(gpu, Gpu::Card(_)) && quick {
                     let need_mb = spot.arena_bytes(Storage::F32) as f64 / 1e6;
                     return Ok(Sized {
                         spot,
@@ -187,19 +222,31 @@ fn choose(
         });
     }
     let gb = |mb: f64| format!("{:.1} GB", mb / 1000.0);
-    Err(JobErr::Left(match card_mb {
-        Some(card) => format!(
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
+    if let (Gpu::Mac, true, Some((need, free))) = (
+        gpu,
+        fits,
+        crate::metal::plan_three_mb(&spot, arena_mb(&spot)),
+    ) {
+        return Err(JobErr::Left(format!(
+            "This three-player flop needs {} of memory on this Mac's GPU even with the fewest bet sizes, and {} are free. The processor would take too long.",
+            gb(need),
+            gb(free as f64)
+        )));
+    }
+    Err(JobErr::Left(match gpu {
+        Gpu::Card(card) => format!(
             "This three-player flop needs {} on the graphics card even with the fewest bet sizes, and {} are free.",
             gb(least),
             gb(card)
         ),
-        None if gpu_only => "No graphics card is free for this three-player flop.".into(),
-        None if !fits => format!(
+        _ if gpu_only => "No graphics card is free for this three-player flop.".into(),
+        _ if !fits => format!(
             "This three-player flop needs {} of memory even with the fewest bet sizes, and {cap} may be used.",
             gb(arena_mb(&spot)),
             cap = gb(cap_mb)
         ),
-        None => format!(
+        _ => format!(
             "This three-player flop is about {:.0} times what this computer's processor solves in a quarter of an hour, even with the fewest bet sizes. It needs a graphics card.",
             (entries / cpu_entries).max(1.1).ceil()
         ),
@@ -215,8 +262,8 @@ pub(super) fn size_of(
     card_mb: Option<f64>,
     gpu_only: bool,
 ) -> f64 {
-    let card_mb = card_room(card_mb);
-    choose(spot, &job.leaner, cap_mb, card_mb, gpu_only, cpu_limit()).map_or(0.0, |s| s.need_mb)
+    let gpu = gpu_for(card_mb);
+    choose(spot, &job.leaner, cap_mb, gpu, gpu_only, cpu_limit()).map_or(0.0, |s| s.need_mb)
 }
 
 /// A three-player flop on its way through the check, as `Flop` in hands.rs.
@@ -239,9 +286,8 @@ pub(super) fn set_up<'a>(
     let card_mb = check
         .batch
         .map_or_else(batch_card_mb, |(_, card)| card.budget_mb());
-    let card_mb = card_room(card_mb);
-    let cap = check.cap_mb;
-    let sized = choose(spot, &job.leaner, cap, card_mb, check.gpu_only, cpu_limit())?;
+    let (gpu, cap) = (gpu_for(card_mb), check.cap_mb);
+    let sized = choose(spot, &job.leaner, cap, gpu, check.gpu_only, cpu_limit())?;
     let held = arena_mb(&sized.spot) + 2.0 * sized.spot.tree.bytes() as f64 / 1e6;
     let room = check.batch.map(|(room, _)| room.claim(held, cap));
     Ok(Flop3 {
@@ -293,6 +339,20 @@ fn solve_cpu(
     }
 }
 
+/// Up to `rounds` more rounds behind a play that was just made more common
+/// (`play_sometimes`). A graphics card's engine cannot hold a decision fixed;
+/// a Mac's can, and everything else is the processor's.
+fn solve_aside(solver: &mut MwSolver, rounds: u32, target: f64, stop: &AtomicBool) -> Ran {
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
+    if crate::metal::tries_three(&solver.spot) {
+        match on_metal(solver, rounds, target, ASIDE_FIRST, stop, &|_, _| {}) {
+            Ok(ran) => return ran,
+            Err(why) => println!("hands: solving on the CPU: {why}"),
+        }
+    }
+    solve_cpu(solver, rounds, target, ASIDE_FIRST, stop, &|_, _| {})
+}
+
 /// The solve on the graphics card. `Err`: why the card did not do it.
 #[cfg(feature = "card")]
 fn solve_card(
@@ -332,7 +392,50 @@ fn solve_card(
     }
 }
 
-#[cfg(not(feature = "card"))]
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
+fn solve_card(
+    solver: &mut MwSolver,
+    rounds: u32,
+    target: f64,
+    stop: &AtomicBool,
+    seen: &dyn Fn(u32, f64),
+) -> Result<Ran, String> {
+    on_metal(solver, rounds, target, 0, stop, seen)
+}
+
+/// `solve_cpu` on a Mac's GPU. After an `Err` the solver is as it was.
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
+fn on_metal(
+    solver: &mut MwSolver,
+    rounds: u32,
+    target: f64,
+    first: u32,
+    stop: &AtomicBool,
+    seen: &dyn Fn(u32, f64),
+) -> Result<Ran, String> {
+    let mut gpu = solver::metal::three::MwMetalSolver::for_solve(solver)?;
+    let base = gpu.iteration;
+    let mut plan = solver::check_plan::CheckPlan::postflop(base, target);
+    let quit = || stop.load(Ordering::Relaxed);
+    while gpu.iterate_unless(&quit)? {
+        let ran = gpu.iteration - base;
+        if ran >= rounds || (ran >= first && plan.due(gpu.iteration)) {
+            let Some(progress) = gpu.progress_unless(0.0, &quit)? else {
+                break;
+            };
+            let pct = progress.exploit_pct_pot;
+            plan.measured(gpu.iteration, pct);
+            seen(ran, pct);
+            if pct <= target || ran >= rounds {
+                gpu.sync_to_cpu(solver)?;
+                return Ok(Ran::Done(ran, pct));
+            }
+        }
+    }
+    Ok(Ran::Stopped)
+}
+
+#[cfg(not(any(feature = "card", all(feature = "metal", target_os = "macos"))))]
 fn solve_card(
     _solver: &mut MwSolver,
     _rounds: u32,
@@ -661,7 +764,7 @@ fn walk_three(
             solver.play_sometimes(&path, chosen)?;
             let target = (solved.1 * 0.5).clamp(ASIDE_TARGET.0, ASIDE_TARGET.1);
             let rounds = (solved.0 * 2).clamp(ASIDE_ROUNDS.0, ASIDE_ROUNDS.1);
-            match solve_cpu(solver, rounds, target, ASIDE_FIRST, stop, &|_, _| {}) {
+            match solve_aside(solver, rounds, target, stop) {
                 Ran::Done(ran, _) => out.aside_rounds += ran,
                 Ran::Stopped => return Ok(None),
             }
@@ -714,9 +817,9 @@ pub(super) fn read(check: &Check, job: &HandJob, flop: Flop3) -> Result<serde_js
     let (iterations, pct, engine) = solved.expect("solved before it is read");
     let t0 = std::time::Instant::now();
     solver.ensure_symmetric();
-    // The card's engine cannot hold a decision fixed, so a play the solve
-    // hardly makes is always priced on the processor: only where that is
-    // allowed, and only for a tree that is no work for hours.
+    // A play the solve hardly makes may have to be priced on the processor
+    // (`solve_aside`): only where that is allowed, and only for a tree that is
+    // no work for hours.
     let aside = !check.gpu_only && a_round(&solver.spot) <= cpu_limit();
     let walked = walk_three(&mut solver, job, (iterations, pct), check.stop, aside)
         .map_err(JobErr::Failed)?

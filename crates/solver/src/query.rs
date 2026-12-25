@@ -434,7 +434,7 @@ impl Solver {
     }
 
     /// One HistoryStep per node along the path, plus the current node.
-    pub(crate) fn build_history(&self, path: &[PathStep]) -> Result<Vec<HistoryStep>, String> {
+    pub fn build_history(&self, path: &[PathStep]) -> Result<Vec<HistoryStep>, String> {
         let spot = &*self.spot;
         let config = &spot.tree.config;
         let stack_of = |node: &crate::tree::Node, p: usize| {
@@ -1437,7 +1437,8 @@ pub struct ProfileLockSummary {
     pub root_evidence: Option<ProfileRootEvidence>,
 }
 
-pub(crate) const PROFILE_LABEL: &str = "profile:";
+/// What the label of a lock starts with when a player model set it.
+pub const PROFILE_LABEL: &str = "profile:";
 
 impl Solver {
     /// Remove every profile-generated lock (manual point-locks keep the

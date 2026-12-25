@@ -39,7 +39,9 @@ before the open spot goes. In the tree "no chips left" grows with the amounts
 fixed limit, and such a player would act for ever. Flop reports:
 [reports.md](reports.md#flop-reports-of-three-players). `/api/resize` (closer
 from here, other bet sizes) has no `mw` form: it takes the spot that is loaded
-([browse-and-page.md](browse-and-page.md#the-box-that-solves-on-from-a-decision)).
+([browse-and-page.md](browse-and-page.md#the-box-that-solves-on-from-a-decision)),
+and so does `/api/kept`
+([what changed between two solves](browse-and-page.md#what-changed-between-two-solves)).
 ONE postflop spot is loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot`
 and `/api/mw/load` each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot
@@ -54,9 +56,21 @@ card the question comes between launches, and only in solves whose rounds take
 over a second (`SLOW_ROUND`). A last accuracy check, or the first round after a
 first pass, gets at most `LAST_WORDS` (10 s) and is left out when the rounds say
 it takes longer. Then the last `history` point is older than `iteration`, and
-the page says which round it belongs to (`accuracyText` in `app.js`). The
-Preflop Lab waits for a postflop solve that is being stopped before it looks at
-the card's memory (`wait_for_stopped_solves`).
+the page says which round it belongs to (`accuracyText` in `app.js`). A solve
+that goes on starts its `history` with that point, so one stopped again before
+its first check still tells its accuracy; moving a lock drops it
+(`forget_accuracy`). The Preflop Lab waits for a postflop solve that is being
+stopped before it looks at the card's memory (`wait_for_stopped_solves`).
+
+On a Mac its GPU solves three players too (`on_metal`; the engine, what it
+refuses and its speed are in [metal.md](../metal.md#three-players)). `auto` sends
+every spot there that is big enough, covered and has room, `gpu` means that GPU
+or an error, and what it gives up goes on on the processor from the last copy,
+with a `gpu_note` (`leave_the_gpu`). It takes locks, which the card does not:
+`gpu_locks` in the tree info says so, and the page then leaves out its note
+about them. Whoever needs both locks the solver first and then the status, as
+`answer_id` does for Browse; the other way round both can wait for ever
+(`browse_never_blocks_a_change_of_engine`).
 
 The page (`web/js/api.js`) routes the same calls by which kind is loaded; the
 Players switch on Setup/Solve Postflop picks the kind to build

@@ -87,29 +87,31 @@ impl MwSpot {
     /// others.
     pub fn walked_entries(&self) -> f64 {
         let entries: u64 = self.tree.data_size.iter().sum();
-        let runouts = 5 - self.board.len();
-        let cards = |dealt: Dealt| {
-            (0..52u8).filter(move |&c| self.board_mask & (1 << c) == 0 && !dealt.contains(c))
-        };
-        // (cards or pairs of cards solved, all of them)
-        let count = |dealt: Dealt| {
-            let valid = self.perms_fixing(dealt.as_slice());
-            let own = cards(dealt).filter(|&c| self.card_rep(c, &valid).0 == c);
-            (own.collect::<Vec<_>>(), cards(dealt).count())
-        };
-        let none = Dealt::default();
-        let (walked, all) = match runouts {
-            0 => (1, 1),
-            1 => {
-                let (own, all) = count(none);
-                (own.len(), all)
-            }
-            _ => {
-                let (own, all) = count(none);
-                let rivers = |&t: &u8| count(none.push(t)).0.len();
-                (own.iter().map(rivers).sum(), all * (all - 1))
-            }
-        };
-        entries as f64 * walked as f64 / all as f64
+        entries as f64 * self.walked_share(5 - self.board.len())
+    }
+
+    /// The share of the ways to deal this many cards that a round walks.
+    pub(crate) fn walked_share(&self, cards: usize) -> f64 {
+        let left = 52 - self.board.len();
+        let all: usize = (left - cards + 1..=left).product();
+        self.walked_deals(cards).len() as f64 / all as f64
+    }
+
+    /// The ways to deal this many cards that a round walks: the others are
+    /// suit twins of these.
+    pub(crate) fn walked_deals(&self, cards: usize) -> Vec<Dealt> {
+        let mut deals = vec![Dealt::default()];
+        for _ in 0..cards {
+            let more = |dealt: &Dealt| {
+                let (dealt, valid) = (*dealt, self.perms_fixing(dealt.as_slice()));
+                (0..52u8)
+                    .filter(|&c| self.board_mask & (1 << c) == 0 && !dealt.contains(c))
+                    .filter(|&c| self.card_rep(c, &valid).0 == c)
+                    .map(|c| dealt.push(c))
+                    .collect::<Vec<_>>()
+            };
+            deals = deals.iter().flat_map(more).collect();
+        }
+        deals
     }
 }
