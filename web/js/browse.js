@@ -3078,7 +3078,7 @@ export class Browser {
       if (task?.player === p) b.textContent = `${task.clearing ? 'UNLOCKING' : 'LOCKING'} ${who}…`;
       const what = hasContextualBetting(v.stats)
         ? `${v.name}'s betting estimates and other postflop tendencies. Where the evidence is thin, ${who} stays closer to the solved play.`
-        : `${v.name}'s postflop rates (c-bet ${v.stats.cbet.join('/')} \u00b7 fold to bet ${v.stats.fold_to_bet.join('/')} \u00b7 raise ${v.stats.raise_bet}%).`;
+        : `${v.name}'s postflop rates (c-bet ${v.stats.cbet.join('/')} \u00b7 fold to a usual bet ${v.stats.fold_to_bet.join('/')}, less to small bets and more to big ones \u00b7 raise ${v.stats.raise_bet}%).`;
       b.dataset.tip = on
         ? `Every ${who} decision after the flop is locked to ${v.name}. Press to remove it. Your own locks stay.`
         : `Off. Press to lock every ${who} decision after the flop to ${what} Which hands bet is taken from the solve. ` +
