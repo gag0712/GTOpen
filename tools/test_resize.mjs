@@ -106,8 +106,11 @@ assert.equal(closer({ ...done, ev: 52.31 }, 'BTN', true), 'Now a player could st
   assert.equal(button(), 'STOP');
   Object.assign(job, { exploit_pct: 0.31 });
   await rest(450);
-  assert.match(el.innerHTML, /Solving: 0\.31% of the pot from perfect play, going to 0\.05%\./);
-  Object.assign(job, { running: false, exploit_pct: null, rows: [{ menu: '', ev: 52.39, gap: 0.09, actions: [], freqs: [], kept: true }] });
+  assert.match(el.innerHTML, /Solving: 0\.31% of the pot from perfect play, going to 0\.05%\.</);
+  Object.assign(job, { left_secs: 190 });
+  await rest(450);
+  assert.match(el.innerHTML, /going to 0\.05%\. About 3 min left\.</);
+  Object.assign(job, { running: false, exploit_pct: null, left_secs: null, rows: [{ menu: '', ev: 52.39, gap: 0.09, actions: [], freqs: [], kept: true }] });
   await rest(450);
   assert.equal(button(), 'SHOW');
   assert.match(el.innerHTML, /Now 0\.04% of the pot from perfect play, was 8\.3%\. BTN&#39;s EV here is 52\.39, was 41\.90\./);

@@ -128,6 +128,8 @@ whole run for one job it cannot read.
   on any computer: ten minutes on an M1 Max, some twenty on slower cores. Only
   the leanest menu may go that far, the richer ones half of it
   (`RICHER_SHARE`), because a check has many flops.
+  With tournament prizes a round counts 1.3 times (`PRIZES`), as much longer as
+  it takes.
   Timed there on ten threads (2026-12-25): 617 million entries took 90 rounds
   and 2 min 46 s to 0.3% of the pot, accuracy checks included, 0.03 processor
   microseconds an entry and round. Short stacks get there in 20 rounds. (The
@@ -241,7 +243,10 @@ UI"): the module asks `/api/hands/status` every 5 s on any tab (`watch`) and
 follows a check it did not start (`attach`), the top bar's status pill shows
 `busyText` ("checking hands · flop 13 of 2,104"; `handsBusy` in app.js, a
 click opens the tab), the run line has STOP, the hand on the solver, the pace
-and the time left, and the session list marks the busy session. Two GTOpen
+and the time left, and the session list marks the busy session. A flop that
+takes a while (three players: minutes) also says how close it is by now and
+when it will be done (`FlopClock` in `hands.rs`, `flop_pct` and `flop_left` in
+the status, `flopText` and `checkLeft` on the page). Two GTOpen
 programs can run from one folder (Pan has one on port 3737 for the phone and
 one from the Start Menu, and looked at the one that was not checking): they
 share `saves/hands/` but not their state, so the program that runs a check

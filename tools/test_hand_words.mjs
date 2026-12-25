@@ -194,7 +194,7 @@ assert.equal(timeline(byId('9003')).length, 1);
 
 // ----- the page's rows: each decision the check priced sits on the user's action it is about -----
 {
-  const { rowsOf, summaryOf, cleanName, timeLeft, daysText, dayText, whenText, dateKey, leftOutText, newHands, knownFrom, repeatsText, fillEnds, endsText, paceText, ranText, busyText, readOpts, readFold, secondsLeft, barShare, notePace, recentPace } = await import('../web/js/my_hands.js');
+  const { rowsOf, summaryOf, cleanName, timeLeft, checkLeft, flopText, daysText, dayText, whenText, dateKey, leftOutText, newHands, knownFrom, repeatsText, fillEnds, endsText, paceText, ranText, busyText, readOpts, readFold, secondsLeft, barShare, notePace, recentPace } = await import('../web/js/my_hands.js');
   const dec = (street, loss) => ({ street, loss, chosen: 0, actions: [{ kind: 'fold', label: 'Fold' }, { kind: 'call', label: 'Call' }], freqs: [0.5, 0.5], evs: [0, loss], mine: [0, 1], held: 1 });
   const h = byId('9001');
   const doc = {
@@ -276,6 +276,20 @@ assert.equal(timeline(byId('9003')).length, 1);
   assert.equal(secondsLeft({ done: 5, total: 10, seconds: 100 }), 100);
   assert.equal(secondsLeft({ done: 5, total: 10, seconds: 100, work: 0.1 }), 900, 'half the flops, a tenth of the work');
   assert.equal(secondsLeft({ done: 10, total: 10, seconds: 100, work: 1 }), 0);
+  // the flop on the solver says when it will be done
+  assert.equal(checkLeft({ done: 5, total: 10, seconds: 100 }), 100, 'an older server says nothing');
+  assert.equal(checkLeft({ done: 0, total: 1, seconds: 0, flopLeft: 190 }), 190);
+  assert.equal(checkLeft({ done: 9, total: 10, seconds: 90, flopLeft: 300 }), 300, 'the last one is a big one');
+  assert.equal(checkLeft({ done: 9, total: 10, seconds: 9000, flopLeft: 0 }), 0);
+  assert.equal(checkLeft({ done: 5, total: 10, seconds: 100, flopLeft: 40 }), 100);
+  assert.equal(checkLeft({ done: 5, total: 10, seconds: 100, flopLeft: 400 }), 400);
+  assert.equal(checkLeft({ done: 0, total: 10, seconds: 0, flopLeft: 40 }), null, 'nine more, and nobody knows how long');
+  assert.equal(flopText({ done: 0, total: 1, slow: true, flopPct: 0.823, flopLeft: 190 }), '0.82% so far');
+  assert.equal(flopText({ done: 0, total: 10, slow: true, flopPct: 0.823, flopLeft: 190 }), '0.82% so far, about 3 min left for this flop');
+  assert.equal(flopText({ done: 0, total: 10, slow: true, flopPct: 2, flopLeft: null }), '2.00% so far');
+  assert.equal(flopText({ done: 0, total: 1, slow: true, flopPct: null, flopLeft: null }), '');
+  assert.equal(flopText({ done: 0, total: 1, slow: false, flopPct: 0.8, flopLeft: 5 }), '', 'a quick one');
+  assert.equal(flopText(null), '');
   // the bar goes by the number of flops, whatever their size
   assert.equal(barShare({ done: 216, total: 1395, seconds: 300, work: 0.026 }), 216 / 1395);
   assert.equal(barShare({ done: 5, total: 10 }), 0.5);

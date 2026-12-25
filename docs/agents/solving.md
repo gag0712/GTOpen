@@ -105,6 +105,19 @@ same round on every machine; keep it that way. `check_every` in `/api/solve`,
 fixed spacing. Reports, My Hands and size comparisons still check every 20
 rounds (the plan would save them 0.4%).
 
+The same plan says about how long a running solve still takes (`ends`;
+`left_secs` in all three status replies, `web/js/time_left.js` on the page):
+the check at which the gap should meet the target, or the last round if that
+comes first, times the pace since the last check. It takes it that the gap falls
+as gaps usually do (`USUAL`, the round count to the power of 1.9): the rounds
+left were right within half in four of five cases, by the slope between two
+checks only within 1.8 to 2.5 times. Rounds get quicker as a solve goes on, by
+how much depends on the spot; `QUICKER` counts in a little of it. It needs two
+checks, and between checks it only counts down. It reads the clock, so nothing
+in a solve may go by it. In a trust sweep only the last level says it, and of
+several bet sizes that are compared only the last one. My Hands says it for the
+flop on the solver.
+
 ## How often a running solve is copied off the card
 
 `CopyPace` (same file) says when a running solve is copied off the card so that
@@ -122,6 +135,12 @@ Nearly all of a three-player solve goes into folds and showdowns
 `multiway/pairs.rs` keeps the weight of the other two's pairs of hands while
 hands are added, so each hand of the player is read in constant time. Do not go
 back to sums over 52 cards per hand: that was ten times the work.
+
+With tournament prizes it also matters which of the two opponents is ahead. That
+takes one or two more walks (`side_in_order`, `all_in_order`), and a player who
+has folded walks the rest of the hand too, so a round takes about 1.3 times as
+long as for chips. To check a change there, `icm_terminals_count_the_opponents_order`
+counts every three hands by hand.
 
 - A solve adds up in f32, as the card does. The numbers shown (`node_values`,
   `compatible_mass`, `showdown_equity`) use f64. An f32 price is off by a

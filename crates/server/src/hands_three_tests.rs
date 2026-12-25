@@ -45,7 +45,7 @@ fn solved(job: &HandJob, rounds: u32, target: f64) -> (MwSolver, u32, f64) {
         .unwrap_or_else(|e| panic!("{}", said(e)));
     let mut solver = MwSolver::new(Arc::new(sized.spot), Storage::Compressed);
     let stop = AtomicBool::new(false);
-    let Ran::Done(ran, pct) = solve_cpu(&mut solver, rounds, target, 0, &stop) else {
+    let Ran::Done(ran, pct) = solve_cpu(&mut solver, rounds, target, 0, &stop, &|_, _| {}) else {
         panic!("stopped");
     };
     solver.ensure_symmetric();
@@ -392,6 +392,28 @@ fn the_menu_goes_by_what_the_computer_can_do() {
         e.starts_with("left: ") && e.contains("graphics card"),
         "{e}"
     );
+}
+
+/// A round with prizes takes longer, so less of it is within the limit.
+#[test]
+fn prizes_count_in_what_a_round_may_take() {
+    let mut job = job_with(serde_json::json!([act(0, "check")]), 0, "KhKd", RANGES);
+    let menu = |job: &HandJob, cpu: f64| {
+        choose(spot_of(job), &job.leaner, 8000.0, None, false, cpu)
+            .map(|s| s.menu)
+            .map_err(said)
+    };
+    let full = MwSpot::new(multiway_api::spot_config(spot_of(&job)).unwrap()).unwrap();
+    // enough for the full menu, but not by the extra a round with prizes takes
+    let limit = 1.1 * full.walked_entries() / RICHER_SHARE;
+    assert_eq!(menu(&job, limit), Ok(0));
+    if let JobSpot::Three(spot) = &mut job.spot {
+        let mut v = serde_json::to_value(&**spot).unwrap();
+        v["icm"] = serde_json::json!({ "payouts": [50.0, 30.0, 20.0], "others": [20.0] });
+        **spot = serde_json::from_value(v).unwrap();
+    }
+    assert_eq!(menu(&job, limit), Ok(1));
+    assert_eq!(menu(&job, PRIZES * limit), Ok(0));
 }
 
 /// Suit twins are not counted twice in the size of a round.

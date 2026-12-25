@@ -148,6 +148,7 @@ fn solve_loop(
                 let mut st = app.status.lock().unwrap();
                 st.history.clear();
                 st.shown_pct = None;
+                st.ends = None;
             }
         }
         gpu.iterate()?;
@@ -158,6 +159,7 @@ fn solve_loop(
             let e = gpu.exploitability(&s)?;
             let pct = e / pot * 100.0;
             plan.measured(it, pct);
+            let ends = plan.ends(base.saturating_add(req.max_iterations));
             let finished = pct <= req.target_exploit_pct || run_it >= req.max_iterations;
             if finished {
                 gpu.sync_to_cpu(&mut s)?;
@@ -171,6 +173,7 @@ fn solve_loop(
             }
             drop(s);
             let mut st = app.status.lock().unwrap();
+            st.ends = ends;
             st.iteration = it;
             st.exploit_chips = e;
             st.exploit_pct = pct;
