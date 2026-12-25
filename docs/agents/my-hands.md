@@ -294,7 +294,7 @@ a leak row open their hands like a leak. Page only.
 ## Opponents
 
 The sixth view is OPPONENTS (`themHtml`; `web/js/hand_pool.js` the pure part,
-`node tools/test_hand_pool.mjs`): what everybody else at the table did, counted
+`node tools/test_hand_pool.mjs`, on the page `tools/test_hand_them.mjs`): what everybody else at the table did, counted
 the way a tracker counts it (`countHand`), beside the user's own numbers in the
 same hands. A session keeps nobody's name, so it is all of them together, never
 one player. It needs no check and no solve: a session that was not checked shows
