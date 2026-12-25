@@ -3,7 +3,8 @@
 //
 // Hands come from three places: the user's own checked hands (MY HANDS), dealt
 // again at a decision (nothing is solved, the check kept it all); the postflop
-// solve that is open, which plays the other seat (/api/practice/deal and /act);
+// solve that is open, which plays the other seat, or the two others with three
+// players (/api/practice/deal and /act);
 // the game in the Preflop Lab, one decision a hand (/api/practice/preflop).
 // What is dealt, how an answer is graded and what a round came to is in
 // practice_deck.js; the table is hand_table.js and the answer hand_panel.js, the
@@ -17,15 +18,16 @@ import { timeline, num } from './hand_words.js';
 import { counted, bbText } from './hand_check.js';
 import { tableHtml, cardsHtml as cards } from './hand_table.js';
 import { handPanel, youHtml, barHtml, solveWords, lossClass } from './hand_panel.js';
-import { seatNames } from './seat_names.js';
 import { PHONE } from './live_page.js';
 import {
   ROUND, leadTo, answered, graded, gradeOf, worstOf, buttonsOf, question, storyOf, plainOdds, streetKey,
-  solveHand, preflopHand, endingOf, leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf,
+  solveNames, solveHand, solveTurn, preflopHand, endingOf, leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf,
 } from './practice_deck.js';
 
 /** The server level that deals hands from the solves and keeps the rounds. */
 export const PRACTICE_LEVEL = 33;
+/** The server level that deals from a solve with three players. */
+export const THREE_LEVEL = 43;
 const NEEDS_NEW = 'This needs the newer GTOpen program: close GTOpen, start it again, then refresh this page.';
 /** Leaks listed before "show all", and rounds in LATELY. */
 const LEAKS_FIRST = 4, LATELY = 10;
@@ -47,7 +49,7 @@ export function readForm(text) {
   try { got = JSON.parse(text) || {}; } catch { /* the usual picks */ }
   const one = (value, list, usual) => (list.includes(value) ? value : usual);
   return {
-    seat: one(got.seat, [0, 1, null], 1), street: one(got.street, [0, 1, 2], 0), close: got.close === true,
+    seat: one(got.seat, [0, 1, null], 1), seat3: one(got.seat3, [0, 1, 2, null], 2), street: one(got.street, [0, 1, 2], 0), close: got.close === true,
     pseat: typeof got.pseat === 'string' ? got.pseat : '', pspot: one(got.pspot, SPOTS.map(s => s[0]), 'any'), pclose: got.pclose !== false,
   };
 }
@@ -108,13 +110,14 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
   async function readSolve() {
     const none = { why: 'No solve is open. Solve a flop first, then practice against it.', tab: 'setup', go: 'GO TO SETUP' };
     if (S.level < PRACTICE_LEVEL) return { why: NEEDS_NEW };
-    if (spotPlayers() === 3) return { why: 'The solve that is open has three players. Practice plays two-player solves.' };
+    const three = spotPlayers() === 3;
+    if (three && S.level < THREE_LEVEL) return { why: NEEDS_NEW };
     try {
       const st = await api.status();
       const spot = st.spot_request;
       if (!st.tree || !spot) return none;
-      const names = seatNames(spot.positions || ['OOP', 'IP']);
-      const out = { names, board: two(spot.board), stack: spot.effective_stack };
+      const names = solveNames(three ? spot.seats : spot.positions, three ? 3 : 2);
+      const out = { names, board: two(spot.board), stacks: three ? spot.stacks : [spot.effective_stack] };
       if (st.state === 'running') return { ...out, why: 'This spot is being solved. Practice can deal from it when it has stopped.', wait: true };
       if (!(st.iteration > 0)) return { ...out, why: 'This spot is not solved yet.', tab: 'setup', go: 'GO TO SETUP' };
       return out;
@@ -177,16 +180,20 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     begin({ kind: leak ? 'leak' : 'mix', title: leak ? leak.where : 'All your leaks', sub: leak ? 'One of your leaks' : 'Hands you played', items, again: () => startLeak(leak), more: 'MORE HANDS' });
   }
 
+  // a pick of a seat for each kind of solve
+  const seatKey = names => (names.length === 3 ? 'seat3' : 'seat');
+  /** "BTN vs BB", three players in the order they act: "SB vs BB vs BTN". */
+  const versus = names => (names.length === 3 ? names : [names[1], names[0]]).join(' vs ');
   async function dealSolve(form, names) {
-    const deal = await api.practiceDeal({ seat: form.seat, street: Math.max(form.street, S.solve.board.length - 3), close: form.close });
+    const deal = await api.practiceDeal({ seat: form[seatKey(names)], street: Math.max(form.street, S.solve.board.length - 3), close: form.close });
     deal.positions = names;
-    return { src: 'solve', deal, was: null, turns: [{ lead: solveHand(deal, deal.history, deal.decision.board), d: deal.decision }], grade: '' };
+    return { src: 'solve', deal, was: null, turns: [solveTurn(deal, deal.history, deal.decision)], grade: '' };
   }
   function startSolve() {
     const form = { ...S.form }, { names, board } = S.solve;
-    const seat = form.seat == null ? null : names[form.seat];
+    const at = form[seatKey(names)], seat = at == null ? null : names[at];
     begin({
-      kind: 'solve', title: `${names[1]} vs ${names[0]}`, board, who: seat || '', sub: seat ? `You play ${seat}` : 'Either seat',
+      kind: 'solve', title: versus(names), board, who: seat || '', sub: seat ? `You play ${seat}` : names.length === 3 ? 'Any seat' : 'Either seat',
       deal: () => dealSolve(form, names), again: startSolve, more: 'DEAL MORE',
     });
     dealMore();
@@ -274,7 +281,8 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
       item.endAt = performance.now();
     }
     if (t.waiting && out.decision) { goOn(); } else draw();
-    if (t.d.actions.length > 1 && !g.off) {
+    // (with three players WHY splits a whole range at once: Browse only)
+    if (t.d.actions.length > 1 && !g.off && held.length === 2) {
       g.whyWait = true; if (mine()) draw();
       try { Object.assign(g, await api.practiceWhy({ solve, path, cards: held[hero], chosen: i })); } catch { /* the answer stands without it */ }
       g.whyWait = false;
@@ -297,7 +305,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     if (!isOver(item, t)) {
       if (!t.out) { t.waiting = true; return draw(); }
       if (t.out.decision) {
-        item.turns.push({ lead: solveHand(item.deal, t.out.history, t.out.decision.board), d: t.out.decision });
+        item.turns.push(solveTurn(item.deal, t.out.history, t.out.decision));
         S.odds = false;
         return draw(true);
       }
@@ -374,12 +382,15 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
 
   function solveBox() {
     const x = S.solve, f = S.form;
-    const head = '<h3>The solve you have open</h3><p>Whole hands from the flop on. You play one seat, the solve plays the other.</p>';
-    const spot = x.names ? row('Spot', `<span class="sp">${esc(x.names[1])} vs ${esc(x.names[0])} ${cards(x.board)} ${num(x.stack)} bb</span>`) : '';
+    const three = x.names?.length === 3;
+    const head = `<h3>The solve you have open</h3><p>Whole hands from the flop on. You play one seat, the solve plays the other${three ? ' two. The answers have no WHY with three players' : ''}.</p>`;
+    const deep = x.names && (x.stacks.every(s => s === x.stacks[0]) ? num(x.stacks[0]) : x.stacks.map(num).join(' / '));
+    const spot = x.names ? row('Spot', `<span class="sp">${esc(versus(x.names))} ${cards(x.board)} ${deep} bb</span>`) : '';
     if (x.why) return head + spot + cannot(x);
     const first = x.board.length - 3;
     const streets = [[0, 'FLOP'], [1, 'TURN'], [2, 'RIVER']].slice(first);
-    return head + spot + row('You play', seg('seat', [[1, x.names[1]], [0, x.names[0]], [null, 'EITHER']], f.seat)) +
+    return head + spot + row('You play', three ? seg('seat3', [...x.names.map((n, p) => [p, n]), [null, 'ANY']], f.seat3)
+      : seg('seat', [[1, x.names[1]], [0, x.names[0]], [null, 'EITHER']], f.seat)) +
       (streets.length > 1 ? row('Start on the', seg('street', streets, Math.max(f.street, first))) : '') +
       row('Your hands', seg('close', [[false, 'ALL'], [true, 'CLOSE ONES']], f.close) + closeTip) +
       '<div class="go"><button type="button" class="btn primary" data-p="deal">DEAL</button></div>';
@@ -457,7 +468,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     const odds = plainOdds(lead, d);
     return `<div class="pr-play"><div class="pr-table">${tableOf(lead, frames, { turn: me, turnBadge: 'YOUR MOVE' })}</div>` +
       `<div class="pr-ask"><div class="k">${STREET_LABEL[d.street]}</div><div class="q">${esc(question(lead))}</div>` +
-      `<div class="dim n">pot ${num(pot)} bb${call > 0.005 ? ` · ${num(call)} bb to call` : ''}</div>${storyHtml(lead)}` +
+      `<div class="dim n">pot ${num(pot)} bb${call > 0.005 ? ` · ${num(call)} bb to call` : ''}${d.unpriced ? ' · too big to price: judged by how often the solve does it' : ''}</div>${storyHtml(lead)}` +
       `<div class="pr-help">${odds.length ? `<button type="button" class="btn sm" data-p="odds" aria-expanded="${S.odds}"><span>${S.odds ? 'HIDE' : 'SHOW'} THE </span>POT ODDS</button>` : ''}<button type="button" class="btn sm" data-p="skip">SKIP</button></div>` +
       (S.odds ? `<div class="pr-odds">${odds.map(x => `<div>${esc(x)}</div>`).join('')}</div>` : '') + `</div>` +
       `<div class="pr-dock">${rows}</div></div>`;
@@ -477,7 +488,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     const p = panel.decision(hand, f, e, { what: esc(stepWords(hand, f)), fix: false });
     const over = end?.hand ? replayFrames(end.hand) : null;
     const wait = g.whyWait ? '<div class="dim pr-wait">Working out WHY…</div>' : '';
-    const ending = end ? `<div class="pr-then">${esc(end.text)}${end.cards.length ? ` ${cards(end.cards)}${end.rank ? `, ${esc(end.rank)}` : ''}.` : ''}</div>` : '';
+    const ending = end ? `<div class="pr-then">${esc(end.text)}${end.cards.length ? ` ${cards(end.cards)}${end.rank ? `, ${esc(end.rank)}` : ''}${end.more ? `; ${esc(end.more.who)} had ${cards(end.more.cards)}${end.more.rank ? `, ${esc(end.more.rank)}` : ''}` : ''}.` : ''}</div>` : '';
     return `<div class="mh-replay pr-answer"><div class="top"><div class="mh-left"><div class="pr-table">${over ? tableOf(end.hand, over) : tableOf(hand, frames, { verdict: gradeOf(g) })}</div>` +
       `<div class="pr-go">${buttons}</div>${ending}${thenHtml(item, g)}</div><div class="mh-say">${p.say}</div>${p.under || wait ? `<div class="mh-under">${p.under}${wait}</div>` : ''}</div></div>`;
   }
@@ -514,7 +525,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
         answerHtml(m.item, m, { buttons: `<button type="button" class="pr-next" data-p="back">BACK TO THE LIST</button>${openButton(m.item)}` });
     }
     const short = `You played <b>${sum.right} of ${sum.done}</b> as the solve${sum.lost >= 0.05 ? ` and gave up <b>${bb(sum.lost)}&nbsp;bb</b>` : ''}.` +
-      (sum.was != null ? ` When you played these hands for real you gave up <b>${bb(sum.was)}&nbsp;bb</b>.` : '') + (sum.off ? ` ${sum.off === 1 ? 'One play has' : `${sum.off} plays have`} no price, because the solve hardly ever makes ${sum.off === 1 ? 'it' : 'them'}.` : '') + (sum.pattern ? ` <span class="bad">${esc(sum.pattern)}</span>` : '');
+      (sum.was != null ? ` When you played these hands for real you gave up <b>${bb(sum.was)}&nbsp;bb</b>.` : '') + (sum.off ? ` ${sum.off === 1 ? 'One play has' : `${sum.off} plays have`} no price, because the solve hardly ever makes ${sum.off === 1 ? 'it' : 'them'}.` : '') + (sum.bare ? ` ${sum.bare === 1 ? 'One answer has' : `${sum.bare} answers have`} no price, because the spot is too big to work it out on its first street: ${sum.bare === 1 ? 'it is' : 'they are'} judged by how often the solve makes the play.` : '') + (sum.pattern ? ` <span class="bad">${esc(sum.pattern)}</span>` : '');
     const tile = (label, n, unit) => `<div><small>${label}</small><b>${n}${unit ? `<em>${unit}</em>` : ''}</b></div>`;
     const tiles = tile('As the solve', sum.right, `of ${sum.done}`) + tile('Mistakes', sum.big, sum.small ? `and ${sum.small} small ${sum.small === 1 ? 'one' : 'ones'}` : '') + tile('Lost now', bb(sum.lost), 'bb') +
       (sum.was != null ? tile('Lost when you played them', bb(sum.was), 'bb') : tile('Lost per hand', (sum.lost / sum.done).toFixed(2), 'bb'));
@@ -523,7 +534,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
       sum.misses.map((m, i) => {
         const e = timeline(m.hand).at(-1);
         return `<tr class="mh-row" data-p="why" data-v="${i}"><td class="c-h">${cards(m.hand.cards)}</td><td class="seat c-s">${esc(m.hand.seats[m.hand.hero].pos)}</td><td class="w c-w">${esc(spotWords(m.hand))}.${m.hand.board.length ? ` <span class="nw">${cards(m.hand.board)}</span>` : ''}</td>` +
-          `<td class="c-y">${youHtml(e)}</td><td class="c-v">${barHtml(m.g)}<span class="mh-bar-t">${esc(solveWords(m.g))}</span></td><td class="lost c-l"><span class="${m.g.off ? 'dim' : lossClass(m.loss)}">${m.g.off ? '—' : bbText(m.loss)}</span></td>` +
+          `<td class="c-y">${youHtml(e)}</td><td class="c-v">${barHtml(m.g)}<span class="mh-bar-t">${esc(solveWords(m.g))}</span></td><td class="lost c-l"><span class="${m.g.off || m.g.unpriced ? 'dim' : lossClass(m.loss)}">${m.g.off || m.g.unpriced ? '—' : bbText(m.loss)}</span></td>` +
           `<td class="c-b"><button type="button" class="btn sm" data-p="why" data-v="${i}">WHY</button></td></tr>`;
       }).join('') + '</tbody></table>';
     return headHtml(`${R.sub} · ${sum.done} ${sum.done === 1 ? 'hand' : 'hands'} done`, '') +

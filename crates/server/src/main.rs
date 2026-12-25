@@ -34,12 +34,14 @@ mod hands;
 mod multiway_api;
 mod pipeline;
 mod practice;
+mod practice_three;
 mod rangelab;
 mod report_queue;
 mod share;
 mod sweep;
 mod version;
 mod why;
+mod why_three;
 
 #[cfg(all(test, feature = "gpu"))]
 mod report_tests;

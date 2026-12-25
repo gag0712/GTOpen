@@ -20,7 +20,8 @@ pub struct MwSpotConfig {
     pub seats: Option<[String; NP]>,
 }
 
-/// Hand strengths on one complete five-card board.
+/// Hand strengths on one board: the five cards of a river, or for WHY the
+/// board as it lies.
 pub struct MwRiverEval {
     /// Strength by combo index (0 for combos touching the board).
     pub rank: Vec<u32>,
@@ -28,6 +29,49 @@ pub struct MwRiverEval {
     pub rank_pair: Vec<u32>,
     /// Each player's valid hands as (strength, hand index), ascending.
     pub sorted: [Vec<(u32, u16)>; NP],
+}
+
+impl MwRiverEval {
+    /// On a board of three to five cards.
+    pub fn new(board: &[Card], hands: &[Vec<HandInfo>; NP]) -> MwRiverEval {
+        let n = board.len();
+        let mut full = [0u8; 7];
+        full[..n].copy_from_slice(board);
+        let mask = board.iter().fold(0u64, |m, &c| m | card_mask(c));
+        let mut rank = vec![0u32; NUM_COMBOS];
+        for (k, r) in rank.iter_mut().enumerate() {
+            let (c1, c2) = combo_from_index(k);
+            if (card_mask(c1) | card_mask(c2)) & mask != 0 {
+                continue;
+            }
+            full[n] = c1;
+            full[n + 1] = c2;
+            *r = evaluate7(&full[..n + 2]);
+        }
+        let sorted = std::array::from_fn(|p| {
+            let mut v: Vec<(u32, u16)> = hands[p]
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| h.mask & mask == 0)
+                .map(|(i, h)| (rank[combo_index(h.c1, h.c2)], i as u16))
+                .collect();
+            v.sort_unstable();
+            v
+        });
+        let mut rank_pair = vec![0u32; 52 * 52];
+        for a in 0..52usize {
+            for b in 0..52usize {
+                if a != b {
+                    rank_pair[a * 52 + b] = rank[combo_index(a as u8, b as u8)];
+                }
+            }
+        }
+        MwRiverEval {
+            rank,
+            rank_pair,
+            sorted,
+        }
+    }
 }
 
 pub struct MwRiverTable {
@@ -81,6 +125,14 @@ pub struct MwSpot {
 impl MwSpot {
     pub fn new(config: MwSpotConfig) -> Result<MwSpot, String> {
         MwSpot::new_with_limit(config, None)
+    }
+
+    /// What to call player `p`: "BTN", or "player 3" in a spot without seats.
+    pub fn seat_name(&self, p: usize) -> String {
+        match &self.config.seats {
+            Some(seats) => seats[p].clone(),
+            None => format!("player {}", p + 1),
+        }
     }
 
     pub fn new_with_limit(
@@ -289,45 +341,7 @@ fn triple_mass(hands: &[Vec<HandInfo>; NP]) -> f64 {
 
 fn build_river_table(board: &[Card], board_mask: u64, hands: &[Vec<HandInfo>; NP]) -> MwRiverTable {
     let root_street = (board.len() - 3) as u8;
-    let eval_board = |extra: &[Card]| -> Box<MwRiverEval> {
-        let mut full = [0u8; 7];
-        full[..board.len()].copy_from_slice(board);
-        full[board.len()..5].copy_from_slice(extra);
-        let mask = full[..5].iter().fold(0u64, |m, &c| m | card_mask(c));
-        let mut rank = vec![0u32; NUM_COMBOS];
-        for (k, r) in rank.iter_mut().enumerate() {
-            let (c1, c2) = combo_from_index(k);
-            if (card_mask(c1) | card_mask(c2)) & mask != 0 {
-                continue;
-            }
-            full[5] = c1;
-            full[6] = c2;
-            *r = evaluate7(&full);
-        }
-        let sorted = std::array::from_fn(|p| {
-            let mut v: Vec<(u32, u16)> = hands[p]
-                .iter()
-                .enumerate()
-                .filter(|(_, h)| h.mask & mask == 0)
-                .map(|(i, h)| (rank[combo_index(h.c1, h.c2)], i as u16))
-                .collect();
-            v.sort_unstable();
-            v
-        });
-        let mut rank_pair = vec![0u32; 52 * 52];
-        for a in 0..52usize {
-            for b in 0..52usize {
-                if a != b {
-                    rank_pair[a * 52 + b] = rank[combo_index(a as u8, b as u8)];
-                }
-            }
-        }
-        Box::new(MwRiverEval {
-            rank,
-            rank_pair,
-            sorted,
-        })
-    };
+    let eval_board = |extra: &[Card]| Box::new(MwRiverEval::new(&[board, extra].concat(), hands));
     let entries = match root_street {
         2 => vec![Some(eval_board(&[]))],
         1 => {

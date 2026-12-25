@@ -81,6 +81,8 @@ let players = 2;
 export const spotPlayers = () => players;
 export function setSpotPlayers(n) { players = n === 3 ? 3 : 2; }
 const mw = () => players === 3;
+/** The lock calls take the same bodies for both kinds of spot. */
+const lockUrl = path => (mw() ? '/api/mw' : '/api') + path;
 /** A spot request for three players carries `ranges`, a heads-up one
  *  `range_oop` / `range_ip`. */
 export const isThreeWay = spot => Array.isArray(spot?.ranges);
@@ -126,9 +128,9 @@ export const api = {
   node: path => req('POST', mw() ? '/api/mw/node' : '/api/node', { path }),
   exploit: (path, exploiter) => req('POST', mw() ? '/api/mw/exploit' : '/api/exploit', { path, exploiter }),
   /** Why a bet (action `target`) gains over the check, hand by hand; `groups`
-   *  labels the other player's hands. Two-player spots only. */
-  why: (path, target, groups) => req('POST', '/api/why', { path, target, groups }),
-  whyProgress: () => req('GET', '/api/why/progress'),
+   *  labels the other player's hands, with three players every player's. */
+  why: (path, target, groups) => req('POST', mw() ? '/api/mw/why' : '/api/why', { path, target, groups }),
+  whyProgress: () => req('GET', mw() ? '/api/mw/why/progress' : '/api/why/progress'),
   pfBuild: (cfg, model) => req('POST', '/api/preflop/spot' + (model ? `?multiway_model=${encodeURIComponent(model)}` : ''), cfg),
   pfEstimate: cfg => req('POST', '/api/preflop/estimate', cfg),
   pfSolve: opts => req('POST', '/api/preflop/solve', opts || {}),
@@ -153,8 +155,9 @@ export const api = {
   // Practice: hands dealt from the open solves, and the rounds played
   practiceRounds: () => req('GET', '/api/practice'),
   practiceKeep: round => req('POST', '/api/practice', { round }),
-  practiceDeal: body => req('POST', '/api/practice/deal', body),
-  practiceAct: body => req('POST', '/api/practice/act', body),
+  practiceDeal: body => req('POST', mw() ? '/api/mw/practice/deal' : '/api/practice/deal', body),
+  // a hand goes on in the kind of solve it was dealt from
+  practiceAct: body => req('POST', body.cards.length === 3 ? '/api/mw/practice/act' : '/api/practice/act', body),
   practiceWhy: body => req('POST', '/api/practice/why', body),
   practicePreflop: body => req('POST', '/api/practice/preflop', body),
   share: () => req('GET', '/api/share'),
@@ -182,13 +185,13 @@ export const api = {
   // keep: false = lock this decision only; 'own' = also keep the locked
   // player's earlier decisions on the line as solved; 'all' = both players'
   // (all an older server knows)
-  lock: (path, mode, label, keep = false) => req('POST', '/api/lock', { path, mode, label, ...keepLine(keep) }),
+  lock: (path, mode, label, keep = false) => req('POST', lockUrl('/lock'), { path, mode, label, ...keepLine(keep) }),
   fit: (path, freqs, label, keep = false) => req('POST', '/api/fit', { path, freqs, label, ...keepLine(keep) }),
   fitCancel: (path = null) => req('POST', '/api/fit/cancel', { path }),
   fits: () => req('GET', '/api/fits'),
-  lockHistory: () => mw() ? Promise.resolve({ undo: [], redo: [] }) : req('GET', '/api/locks/history'),
-  lockUndo: () => req('POST', '/api/locks/undo'),
-  lockRedo: () => req('POST', '/api/locks/redo'),
+  lockHistory: () => req('GET', lockUrl('/locks/history')),
+  lockUndo: () => req('POST', lockUrl('/locks/undo')),
+  lockRedo: () => req('POST', lockUrl('/locks/redo')),
   profileLocks: (player, stats, aggressor, pot_type = null, name = null) =>
     req('POST', '/api/profile_locks', { player, stats, aggressor, pot_type, name }),
   profileLocksClear: () => req('DELETE', '/api/profile_locks'),
@@ -204,11 +207,10 @@ export const api = {
   reportsGet: name => req('POST', '/api/reports/get', { name }),
   reportsLines: (name, line) => req('POST', '/api/reports/lines', { name, line }),
   reportsDelete: name => req('POST', '/api/reports/delete', { name }),
-  unlock: path => req('POST', '/api/unlock', { path }),
-  // a three-player spot has no node locks yet
-  locks: () => mw() ? Promise.resolve([]) : req('GET', '/api/locks'),
-  locksList: () => mw() ? Promise.resolve({ locks: [], profile: [0, 0] }) : req('GET', '/api/locks/list'),
-  locksClear: () => req('POST', '/api/locks/clear'),
+  unlock: path => req('POST', lockUrl('/unlock'), { path }),
+  locks: () => req('GET', lockUrl('/locks')),
+  locksList: () => req('GET', lockUrl('/locks/list')),
+  locksClear: () => req('POST', lockUrl('/locks/clear')),
   runouts: path => req('POST', '/api/runouts', { path }),
   parseRange: text => req('POST', '/api/range/parse', { text }),
   presets: () => req('GET', '/api/presets'),

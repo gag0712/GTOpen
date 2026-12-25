@@ -32,26 +32,35 @@ assert.equal(last(), 'GET /api/locks');
 await api.solve({ max_iterations: 10, engine: 'gpu', algorithm: 'dcfr' });
 assert.equal(last(), 'POST /api/solve');
 
-// a three-player spot uses its own, and asks for no locks
+// a three-player spot uses its own
 await api.buildSpot(THREE);
 assert.equal(last(), 'POST /api/mw/spot');
 assert.equal(spotPlayers(), 3);
 for (const [fn, url] of [
   [() => api.node([]), 'POST /api/mw/node'],
   [() => api.exploit([], 1), 'POST /api/mw/exploit'],
+  [() => api.why([], 1, [[], [], []]), 'POST /api/mw/why'],
+  [() => api.whyProgress(), 'GET /api/mw/why/progress'],
   [() => api.solve({ max_iterations: 10, engine: 'cpu' }), 'POST /api/mw/solve'],
   [() => api.stop(), 'POST /api/mw/stop'],
   [() => api.status(), 'GET /api/mw/status'],
   [() => api.save('x'), 'POST /api/mw/save'],
+  [() => api.lock([], { kind: 'freeze' }, '', 'own'), 'POST /api/mw/lock'],
+  [() => api.unlock([]), 'POST /api/mw/unlock'],
+  [() => api.locks(), 'GET /api/mw/locks'],
+  [() => api.locksList(), 'GET /api/mw/locks/list'],
+  [() => api.locksClear(), 'POST /api/mw/locks/clear'],
+  [() => api.lockHistory(), 'GET /api/mw/locks/history'],
+  [() => api.lockUndo(), 'POST /api/mw/locks/undo'],
+  [() => api.lockRedo(), 'POST /api/mw/locks/redo'],
+  [() => api.practiceDeal({}), 'POST /api/mw/practice/deal'],
+  [() => api.practiceAct({ cards: ['AsKs', 'QdQc', '7h7d'] }), 'POST /api/mw/practice/act'],
+  // a hand from a two-player solve that is gone by now
+  [() => api.practiceAct({ cards: ['AsKs', 'QdQc'] }), 'POST /api/practice/act'],
 ]) {
   await fn();
   assert.equal(last(), url);
 }
-const before = calls.length;
-assert.deepEqual(await api.locks(), []);
-assert.deepEqual(await api.lockHistory(), { undo: [], redo: [] });
-assert.deepEqual(await api.locksList(), { locks: [], profile: [0, 0] });
-assert.equal(calls.length, before, 'no lock requests for three players');
 
 // one list of saved solves holds both kinds
 replies = { '/api/saves': ['btn-vs-bb'], '/api/mw/saves': [{ name: 'three', board: 'Ks7h2d9h', iteration: 100 }] };
