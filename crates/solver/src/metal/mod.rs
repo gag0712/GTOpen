@@ -16,6 +16,11 @@ mod device;
 #[path = "../gpu/plan.rs"]
 pub(crate) mod plan;
 
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
 use rayon::prelude::*;
 
 use self::{
@@ -209,6 +214,30 @@ pub fn budget() -> Option<u64> {
     Some(most.min(free.saturating_sub(MARGIN)))
 }
 
+/// When the last solver here was dropped.
+static GONE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How long macOS may count a dropped solver's memory as used: 1.5 seconds
+/// were seen with 3 GB.
+const SETTLED: Duration = Duration::from_secs(3);
+
+/// The room for `need` bytes, as `room` says. Where the solver before this one
+/// has only just gone (a lock that changed, the next board of a report), its
+/// memory is waited for: without that the same tree would be sent to the CPU.
+fn room_for(
+    need: u64,
+    gone: Option<Instant>,
+    mut room: impl FnMut() -> Option<u64>,
+) -> Option<u64> {
+    loop {
+        let now = room()?;
+        if now >= need || gone.is_none_or(|t| t.elapsed() > SETTLED) {
+            return Some(now);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Whether a tree is big enough for the GPU to be the faster engine.
 pub fn worthwhile(spot: &Spot) -> bool {
     tree_work(spot) >= WORTHWHILE
@@ -266,14 +295,25 @@ impl MetalSolver {
     }
 
     /// The solver of a solve in the app: as `new`, within the memory that is
-    /// free now (`budget`).
+    /// free now (`budget`), or in a moment (`room_for`).
     pub fn for_solve(solver: &Solver) -> Result<MetalSolver, String> {
-        MetalSolver::with_budget(solver, budget().ok_or("no Apple silicon GPU")?)
+        MetalSolver::within(solver, |need| {
+            let gone = *GONE.lock().unwrap_or_else(|p| p.into_inner());
+            room_for(need, gone, budget)
+        })
     }
 
     /// Refuses a solve that needs more than `budget` bytes of GPU buffers, or
     /// more than macOS recommends for this machine.
     pub fn with_budget(solver: &Solver, budget: u64) -> Result<MetalSolver, String> {
+        MetalSolver::within(solver, |_| Some(budget))
+    }
+
+    /// `room`: how many bytes the solve may take, given how many it needs.
+    fn within(
+        solver: &Solver,
+        room: impl FnOnce(u64) -> Option<u64>,
+    ) -> Result<MetalSolver, String> {
         if let Some(why) = MetalSolver::unsupported(solver) {
             return Err(why.into());
         }
@@ -283,7 +323,9 @@ impl MetalSolver {
         let arenas = 2 * (plan.arena_elements[0] + plan.arena_elements[1]) as u64 * 4;
         let locks: u64 = solver.locks.values().map(|s| s.len() as u64 * 4).sum();
         let bytes = arenas + plan.staging_bytes() + river_bytes(&plan) + plan.table_bytes() + locks;
-        let room = budget.min(device.working_set());
+        let room = room(bytes)
+            .ok_or("no Apple silicon GPU")?
+            .min(device.working_set());
         if bytes > room {
             return Err(format!(
                 "the tree needs {} MB of GPU memory, {} MB may be used",
@@ -686,6 +728,12 @@ fn river_bytes(plan: &GpuPlan) -> u64 {
     padded(0) + padded(1)
 }
 
+impl Drop for MetalSolver {
+    fn drop(&mut self) {
+        *GONE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+    }
+}
+
 /// The plan's river tables with one stride per river.
 struct RiverTables {
     /// nh per river: the sorted hands, then those the board blocks.
@@ -751,4 +799,33 @@ fn read_arena(solver: &Solver, store: &Store, p: usize, nodes: &[u32], off: &[u6
             store.read_f32(n, node.data_offset, len, out);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Room that grows by one with every look.
+    fn growing() -> impl FnMut() -> Option<u64> {
+        let mut n = 0;
+        move || {
+            n += 1;
+            Some(n)
+        }
+    }
+
+    #[test]
+    fn the_memory_of_the_solver_before_is_waited_for() {
+        let now = Some(Instant::now());
+        assert_eq!(room_for(3, now, growing()), Some(3));
+        // nothing to wait for: what there is counts
+        assert_eq!(room_for(3, None, growing()), Some(1));
+        let long_ago = Instant::now().checked_sub(SETTLED * 2);
+        assert_eq!(room_for(3, long_ago, growing()), Some(1));
+        assert_eq!(room_for(3, now, || None), None);
+        // it ends when the memory does not come back
+        let t = Instant::now();
+        assert_eq!(room_for(3, now, || Some(2)), Some(2));
+        assert!(t.elapsed() < SETTLED * 2);
+    }
 }

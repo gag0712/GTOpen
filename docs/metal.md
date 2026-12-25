@@ -25,6 +25,9 @@ program starts to use them; Xcode is not needed. Arenas are 32-bit numbers in
 memory shared by CPU and GPU, next to the CPU solver's own copy. A round is cut
 into command buffers of bounded work, so that macOS neither stops them nor
 freezes the screen. The server's side is `crates/server/src/metal.rs`.
+Whether a tree fits is asked before each solve. macOS counts the memory of the
+solver before it as used for up to a second and a half after it is gone, so
+`for_solve` waits for that memory before it gives the solve to the CPU.
 
 ## Accuracy
 
