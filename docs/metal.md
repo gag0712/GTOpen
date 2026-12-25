@@ -6,7 +6,8 @@ solve on the CPU.
 
 ## What it covers
 
-- Two-player postflop: Solve Postflop, reports, size comparisons, My Hands.
+- Two-player postflop: Solve Postflop, SOLVE CLOSER and OTHER BET SIZES in
+  Browse, reports, size comparisons, My Hands.
   Node locks, player models, rake, ICM, bounties, suit symmetry, DCFR and CFR+.
 - Not covered, and solved on the CPU: PCFR+, least-exploitable locks, "trust
   the read" below 100%, the Preflop Lab, three players, shared solves, and

@@ -1,6 +1,7 @@
 //! Two-player postflop solves on an Apple silicon GPU (`solver::metal`), for
-//! builds with the `metal` feature: Solve Postflop, reports, size comparisons
-//! and My Hands. Preflop, three players and SHARE SOLVES stay on the CPU.
+//! builds with the `metal` feature: Solve Postflop, SOLVE CLOSER and OTHER BET
+//! SIZES, reports, size comparisons and My Hands. Preflop, three players and
+//! SHARE SOLVES stay on the CPU.
 //!
 //! Whether a solve goes to the GPU is decided here, by the size of its tree
 //! and the memory free at the time; `SOLVER_GPU=0` keeps every solve on the
@@ -27,6 +28,12 @@ use crate::{
 
 fn enabled() -> bool {
     std::env::var("SOLVER_GPU").as_deref() != Ok("0")
+}
+
+/// Whether the GPU is tried for a solve that nobody watches from the solve
+/// bar: it is the faster engine for this tree, and covers it.
+fn tries(solver: &Solver) -> bool {
+    enabled() && worthwhile(&solver.spot) && MetalSolver::unsupported(solver).is_none()
 }
 
 /// GPU memory (MB) a solve of this tree may use, when it would run there: what
@@ -220,7 +227,7 @@ pub(crate) fn report_solve(
     stop: &AtomicBool,
     seen: &dyn Fn(u32, f64),
 ) -> Option<(u32, f64, &'static str)> {
-    if !enabled() || !worthwhile(&solver.spot) || MetalSolver::unsupported(solver).is_some() {
+    if !tries(solver) {
         return None;
     }
     let mut run = || -> Result<(u32, f64), String> {
@@ -255,4 +262,47 @@ pub(crate) fn report_solve(
             None
         }
     }
+}
+
+/// The solve of a decision and what comes after it (`resize.rs`) on the GPU: to
+/// `target` % of `pot`, `rounds` at the most, `watch` told of each accuracy.
+/// `Some(false)` when `going` said to end. None when the CPU has to solve it;
+/// the solver is as it was then.
+pub(crate) fn branch_solve(
+    solver: &mut Solver,
+    pot: f64,
+    target: f64,
+    rounds: u32,
+    going: &dyn Fn() -> bool,
+    watch: &dyn Fn(f64, Option<Instant>) -> bool,
+) -> Option<bool> {
+    if !tries(solver) {
+        return None;
+    }
+    let mut run = || -> Result<bool, String> {
+        let mut gpu = MetalSolver::for_solve(solver)?;
+        let base = gpu.iteration;
+        let mut plan = CheckPlan::postflop(base, target);
+        while going() {
+            gpu.iterate()?;
+            let it = gpu.iteration;
+            let last = it - base >= rounds;
+            if last || plan.due(it) {
+                let pct = gpu.exploitability(solver)? / pot * 100.0;
+                plan.measured(it, pct);
+                watch(pct, plan.ends(base.saturating_add(rounds)));
+                if last || pct <= target {
+                    gpu.sync_to_cpu(solver)?;
+                    solver.accept_locks();
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    };
+    let done = run();
+    if let Err(why) = &done {
+        println!("solving from a decision on the CPU: {why}");
+    }
+    done.ok()
 }

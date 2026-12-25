@@ -11,8 +11,10 @@
 //! request is worked on. It ends early, and its answers go, when the user
 //! stops it, a solve starts, a lock changes or the spot is replaced.
 //!
-//! The solves run on the processor: a branch starts in the middle of a street
-//! with either player to act, which the card's solver was never tried on.
+//! The solves run on the processor, or for two players on a Mac's GPU
+//! (`metal::branch_solve`). A graphics card stays out of it: a branch starts in
+//! the middle of a street with either player to act, which its solver was never
+//! tried on.
 
 use std::{
     sync::{
@@ -733,6 +735,13 @@ fn solve(
     going: &dyn Fn() -> bool,
     watch: &dyn Fn(f64, Option<Instant>) -> bool,
 ) -> bool {
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    if let Of::Two(two) = &mut *sub {
+        let solver = &mut two.solver;
+        if let Some(done) = crate::metal::branch_solve(solver, pot, target, ROUNDS, going, watch) {
+            return done;
+        }
+    }
     let base = both!(sub, s => s.solver.iteration);
     let mut plan = CheckPlan::postflop(base, target);
     loop {
