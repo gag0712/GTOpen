@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.90.0 - 2026-12-29
+
+- AMD graphics cards can solve spots after the flop, with two or three players. This is a first try: nobody has run it on a real card yet. It needs a build of its own, and [the guide](docs/rocm-windows-test.md) says how to make it and what to send back. The Preflop Lab still solves on the processor with these cards.
+- Before its first solve an AMD card has to get a few small spots right. If it does not, the processor solves instead and the line under SOLVE says why.
+- Nothing changes for NVIDIA cards, or without a graphics card.
+
 ## 1.89.0 - 2026-12-28
 
 - Preflop Lab, tournaments: flops three players see are now valued by the net trained on solved three-player flops, as in cash games since 1.56.0. Until now a game with payouts counted them as checked down to the river, so weak offsuit hands looked too good there, and strong hands and small pairs not good enough. The prizes also took too much from every hand on such a flop, as if three players put their stacks in as often as two do. That now counts half as often.
