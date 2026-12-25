@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.71.2 - 2026-12-25
+
+- Postflop solves get to the same accuracy in fewer rounds, on the graphics card and on the CPU, with two players and with three. On 13 flops they took 14% fewer to 0.3% of the pot and 20% fewer to 0.1%, on 20 turns 20% and 24% fewer. With the narrow ranges of a 4-bet pot little changes, and a few spots take slightly more. Rivers are as before.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.
