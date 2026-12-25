@@ -129,7 +129,9 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   would cost it rounds). Scaling the regrets down is worse. So the iteration
   count RESTARTS with a re-solve: use `solves` in `/api/status`, not
   `iteration`, to tell whether a solve ran since (`solvesEnded` in
-  `web/js/browse.js`).
+  `web/js/browse.js`). Three players do the same (`multiway/locks.rs`); on the
+  card, which only sees such a solve once its last lock is gone, it always
+  restarts, without measuring first.
 - AGAINST A PLAYER MODEL (`read_villain`) only the hero learns. His regrets
   start from nothing at clock 0 and the averages keep a thousandth, so a line
   nobody plays still shows how it was played. On flops that takes 15 to 20
