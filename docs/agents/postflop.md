@@ -30,7 +30,13 @@ percent), add_allin, seats[3]?, icm?}`;
 heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
 `save|load {name}`, `saves`, `practice/deal|act|why`
 ([practice.md](practice.md#three-players)), `why`
-([why.md](why.md#three-players)) and the locks below. Flop reports:
+([why.md](why.md#three-players)) and the locks below. A save is
+refused while a solve runs, its name is cleaned like a two-player save's
+(`sanitize_name`; the page asks before one is replaced and compares the names
+as the disk does, `web/js/file_name.js`), and a load is held against the memory
+before the open spot goes. In the tree "no chips left" grows with the amounts
+(`eps` in `tree.rs`): stacks of millions leave more of a rounding error than a
+fixed limit, and such a player would act for ever. Flop reports:
 [reports.md](reports.md#flop-reports-of-three-players). `/api/resize` (closer
 from here, other bet sizes) has no `mw` form: it takes the spot that is loaded
 ([browse-and-page.md](browse-and-page.md#the-box-that-solves-on-from-a-decision)).
