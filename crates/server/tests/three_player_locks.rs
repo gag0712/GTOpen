@@ -143,4 +143,40 @@ fn three_player_locks_over_http() {
     assert_eq!(out["removed"], true);
     assert_eq!(s.post("unlock", json!({"path": at}))["removed"], false);
     assert_eq!(s.post("node", json!({"path": at}))["locked"], false);
+
+    // the accuracy on hand is from before a lock that changed: a save made now
+    // does not claim it
+    let always = json!({"path": [], "mode": {"kind": "range", "freqs": [0, 100]}});
+    s.post("lock", always.clone());
+    s.post("save", json!({"name": "changed"}));
+    let st = s.post("load", json!({"name": "changed"}));
+    assert_eq!(st["exploit_pct"], 0.0, "{st}");
+
+    // nor does the screen when the solve that takes the lock up is stopped at
+    // once (on a turn that is before its first round)
+    let row = json!({"bet": "66", "raise": "60"});
+    s.post(
+        "spot",
+        json!({
+            "board": "Ks9d4c7h",
+            "ranges": ["22+,A2s+,K7s+,Q8s+,J8s+,A9o+,KTo+", "22+,A2s+,K7s+,T8s+,97s+,A9o+", "22+,A2s+,Q8s+,J8s+,87s,76s,KTo+,QJo"],
+            "starting_pot": 30, "stacks": [60, 60, 60], "sizes": [row, row, row],
+        }),
+    );
+    let free = s.solve("cpu");
+    s.post("lock", always);
+    s.post(
+        "solve",
+        json!({"max_iterations": 1000, "target_exploit_pct": 0.01, "engine": "cpu"}),
+    );
+    s.post("stop", Value::Null);
+    let st = s.get("status");
+    assert_eq!(st["state"], "stopped");
+    s.post("save", json!({"name": "stopped"}));
+    let saved = s.post("load", json!({"name": "stopped"}));
+    for key in ["iteration", "exploit_pct"] {
+        assert_eq!(saved[key], st[key], "{key} of {st}");
+    }
+    let pct = |st: &Value| st["exploit_pct"].as_f64().unwrap();
+    assert!(pct(&st) > 1.5 * pct(&free), "{st}, free {free}");
 }
