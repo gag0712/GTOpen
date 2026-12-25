@@ -555,8 +555,9 @@ fn run(
     req: SolveRequest,
     engine: String,
 ) -> Result<&'static str, String> {
+    // ("auto" on a computer without a card is the processor, with no reason to give)
     #[cfg(feature = "gpu")]
-    if engine != "cpu" {
+    if engine == "gpu" || (engine == "auto" && crate::gpu_there()) {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
         let started = Instant::now();
         let headstart = first_pass(&solver, &stop, &status, &req, started);

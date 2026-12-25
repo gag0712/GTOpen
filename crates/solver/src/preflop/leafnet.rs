@@ -259,7 +259,8 @@ impl LeafNet {
     /// A shipped net's file under cache/ (the server runs from the repo
     /// root, tests from crates/solver).
     fn load_shipped(file: &str) -> Result<Self, String> {
-        Self::load(format!("cache/{file}")).or_else(|_| Self::load(format!("../../cache/{file}")))
+        Self::load(crate::assets::shipped(&format!("cache/{file}")))
+            .or_else(|_| Self::load(format!("../../cache/{file}")))
     }
 
     /// `LEAF_NET`, else the first shipped net (v1) under cache/: the net of

@@ -2,6 +2,21 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.73.0 - 2026-12-25
+
+- The installed GTOpen for Windows now solves on your NVIDIA card, with nothing else to install. It takes a card of the GTX 10 series or newer and a driver from February 2024 or newer (551.61). If the driver is too old, GTOpen says so and solves on the processor.
+- Without such a card it solves on the processor, as before.
+- If you run GTOpen from the source, nothing changes, except for one mistake that is gone: a GTOpen built for NVIDIA cards stopped a postflop solve with an error on a computer that has no NVIDIA driver. It solves on the processor there.
+
+## 1.72.0 - 2026-12-25
+
+- GTOpen can now be installed like any other program, without Rust, Git or a build: an app for Macs with Apple silicon and a setup file for Windows. The README says how to install them and what to click when your computer warns about a new program. The files come out with GTOpen's releases on GitHub, from the first release that has them.
+- The installed GTOpen starts from its icon and opens in your browser. Opening it again while it runs only opens the page.
+- It has a QUIT button at the right of the top bar. Closing the page leaves GTOpen running, with your solve. QUIT ends it, and asks first when something is still being solved.
+- Your solves, games and hands are kept in a folder of your own, outside the program, so a new version never touches them.
+- The installed GTOpen for Windows solves on the processor only. To solve on an NVIDIA card, install GTOpen from the source as before.
+- If you run GTOpen from the source, nothing changes: same start, same folders, no QUIT button.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

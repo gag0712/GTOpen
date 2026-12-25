@@ -210,27 +210,7 @@ impl CohortReuse {
         } else {
             source
         };
-        let (major, minor) = g._ctx.compute_capability().map_err(e)?;
-        let arch: &'static str = Box::leak(format!("compute_{major}{minor}").into_boxed_str());
-        static PTX: [std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>>; 4] = [
-            std::sync::OnceLock::new(),
-            std::sync::OnceLock::new(),
-            std::sync::OnceLock::new(),
-            std::sync::OnceLock::new(),
-        ];
-        let ptx = PTX[2 * unrolled as usize + narrow as usize]
-            .get_or_init(|| {
-                cudarc::nvrtc::compile_ptx_with_opts(
-                    source,
-                    cudarc::nvrtc::CompileOptions {
-                        arch: Some(arch),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)
-            })
-            .clone()?;
-        let module = g._ctx.load_module(ptx).map_err(e)?;
+        let module = crate::gpu::programs::module(&g._ctx, source)?;
         let terminal = module.load_function("pf_cohort_terminal").map_err(e)?;
         let work = g.stream.clone_htod(&plan.work).map_err(e)?;
         let maps = g.stream.clone_htod(&plan.maps).map_err(e)?;
