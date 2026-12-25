@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.72.0 - 2026-12-25
+
+- AMD graphics cards can solve spots after the flop, with two or three players, and Preflop Lab games. This is a first try: nobody has run it on a real card yet. It needs a build of its own, and [the guide](docs/rocm-windows-test.md) says how to make it and what to send back.
+- Before its first solve an AMD card has to get a few small spots right, and a few small games before its first one in the Preflop Lab. If it does not, the processor solves instead and the page says why.
+- Three players: with `SOLVER_GPU=0`, the switch that keeps solves off the graphics card, their solves stay on the processor too. Until now only two-player solves listened to it.
+- Three players: when you stop a solve on the graphics card, the accuracy shown is that of the strategies it leaves. On big flops it could be the one of an earlier check.
+- Nothing else changes for NVIDIA cards, or without a graphics card.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

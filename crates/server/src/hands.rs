@@ -1358,7 +1358,7 @@ pub(crate) async fn run(
             // every core, so the hands go one after the other.
             let (room, card) = (pipeline::Room::default(), pipeline::Card::new());
             let overlap = card.budget_mb().is_some();
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "card")]
             let _keep = overlap.then(solver::gpu::KeepStaging::new);
             let check = Check {
                 stop: &app.hands.stop,

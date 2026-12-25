@@ -1,0 +1,76 @@
+//! The graphics card as the engines see it: the part of cudarc they use,
+//! whatever make the card is.
+//!
+//! - Feature `gpu` alone: cudarc itself, re-exported. The engines are compiled
+//!   against the very types they always were.
+//! - Feature `rocm` alone: the same names on AMD's HIP runtime (`hip/`).
+//! - Both: one program for either card. Every name holds one of the two, and
+//!   the card that is there decides once (an NVIDIA card first).
+//!
+//! An engine moves onto this by writing `crate::device::` for `cudarc::`.
+
+#[cfg(all(feature = "gpu", feature = "rocm"))]
+#[path = "device_either.rs"]
+mod either;
+
+#[cfg(all(feature = "rocm", not(feature = "gpu")))]
+pub use crate::hip::{driver, nvrtc};
+#[cfg(all(feature = "gpu", not(feature = "rocm")))]
+pub use cudarc::{driver, nvrtc};
+#[cfg(all(feature = "gpu", feature = "rocm"))]
+pub use either::{driver, nvrtc};
+
+/// Whether the solves of this program run on an AMD card (or would, if there
+/// were one).
+pub fn is_amd() -> bool {
+    #[cfg(all(feature = "gpu", feature = "rocm"))]
+    return !either::nvidia();
+    #[cfg(not(all(feature = "gpu", feature = "rocm")))]
+    return cfg!(feature = "rocm");
+}
+
+/// The AMD card solves run on, by name; `None` without one.
+pub fn amd_card() -> Option<&'static str> {
+    #[cfg(feature = "rocm")]
+    if is_amd() {
+        return crate::hip::card_name();
+    }
+    None
+}
+
+/// Why the card may not be used at all, when that is known or can be found
+/// out: an AMD card that computes something else than the CPU.
+pub fn refused() -> Option<String> {
+    #[cfg(feature = "rocm")]
+    return crate::hip::check::passed(crate::hip::check::Kernels::Normal).err();
+    #[cfg(not(feature = "rocm"))]
+    None
+}
+
+/// The same for solves of three players.
+pub fn refused_three() -> Option<String> {
+    #[cfg(feature = "rocm")]
+    return crate::hip::check::passed(crate::hip::check::Kernels::Three).err();
+    #[cfg(not(feature = "rocm"))]
+    None
+}
+
+/// Why the Preflop Lab does not use the AMD card that is there, as far as that
+/// is known without trying it: for what the page says before a solve.
+pub fn lab_refused() -> Option<String> {
+    #[cfg(feature = "rocm")]
+    if amd_card().is_some() {
+        return crate::hip::check::lab_refused();
+    }
+    None
+}
+
+/// A failed call of the card in words.
+pub(crate) fn said(err: impl std::fmt::Debug) -> String {
+    // the AMD side's errors name their maker themselves
+    if cfg!(feature = "rocm") {
+        format!("{err:?}")
+    } else {
+        format!("cuda: {err:?}")
+    }
+}

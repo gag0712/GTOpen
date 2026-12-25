@@ -873,9 +873,9 @@ impl Packed {
         json!({"row_stride":self.stride,"static_bytes":self.bytes(),"original_cdf_bytes":self.original_bytes})
     }
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "preflop-research"))]
 thread_local! {pub(super) static FAIL_STAGE:std::cell::Cell<u32>=const {std::cell::Cell::new(0)};}
-#[cfg(test)]
+#[cfg(all(test, feature = "preflop-research"))]
 fn fault(g: &PreflopGpu, stage: u32) -> Result<(), String> {
     if FAIL_STAGE.get() != stage {
         return Ok(());
@@ -888,7 +888,7 @@ fn fault(g: &PreflopGpu, stage: u32) -> Result<(), String> {
         e(error)
     ))
 }
-fn integrated_source() -> Result<String, String> {
+pub(super) fn integrated_source() -> Result<String, String> {
     let control = narrow_offsets::source(&exact_reuse::kernel_source(true)?, true)?;
     let mut candidate = source(&control);
     let start = control
@@ -949,27 +949,27 @@ pub(super) fn promote(
     let prefix = g.stream.clone_htod(&maps.prefix).map_err(e)?;
     let hand = g.stream.clone_htod(&maps.hand).map_err(e)?;
     let offsets = g.stream.clone_htod(&maps.offsets).map_err(e)?;
-    #[cfg(test)]
+    #[cfg(all(test, feature = "preflop-research"))]
     fault(&g, 1)?;
     // g is private: release before allocating so old/new tables never overlap.
     g.stream.synchronize().map_err(e)?;
     let empty = g.stream.null::<f32>().map_err(e)?;
     drop(std::mem::replace(&mut g.d_mw_cdf, empty));
     g.stream.synchronize().map_err(e)?;
-    #[cfg(test)]
+    #[cfg(all(test, feature = "preflop-research"))]
     fault(&g, 2)?;
     g.d_mw_cdf = g.stream.alloc_zeros::<f32>(elements).map_err(e)?;
-    #[cfg(test)]
+    #[cfg(all(test, feature = "preflop-research"))]
     fault(&g, 3)?;
     let (major, minor) = g._ctx.compute_capability().map_err(e)?;
     let arch: &'static str = Box::leak(format!("compute_{major}{minor}").into_boxed_str());
-    static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
+    static PTX: std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>> =
         std::sync::OnceLock::new();
     let ptx = PTX
         .get_or_init(|| {
-            cudarc::nvrtc::compile_ptx_with_opts(
+            crate::device::nvrtc::compile_ptx_with_opts(
                 integrated_source()?,
-                cudarc::nvrtc::CompileOptions {
+                crate::device::nvrtc::CompileOptions {
                     arch: Some(arch),
                     ..Default::default()
                 },
