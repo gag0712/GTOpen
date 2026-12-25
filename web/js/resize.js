@@ -341,7 +341,7 @@ export function initResize(el, ctx) {
     el.innerHTML = html;
     el.classList.toggle('open', S.open);
     const input = el.querySelector('#rz-sizes');
-    if (typing) { input.focus({ preventScroll: true }); input.setSelectionRange(...typing); }
+    if (typing && input) { input.focus({ preventScroll: true }); input.setSelectionRange(...typing); }
     const button = el.querySelector('#rz-closer');
     button?.addEventListener('click', pressCloser);
     if (pressed) button?.focus({ preventScroll: true });
