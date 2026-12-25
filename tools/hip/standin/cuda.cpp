@@ -281,7 +281,7 @@ API int cuLaunchKernel(void* f, unsigned gx, unsigned gy, unsigned gz, unsigned 
 {
     GUARD;
     size_t most = raised.count(f) ? raised[f] : 48 * 1024 - FIXED_SHARED;
-    if (extra || shared > most || !gx) return 1;
+    if (extra || shared > most || !gx || !gy) return 1;
     unsigned grid[] = {gx, gy, gz}, block[] = {bx, by, bz};
     Launch l((Kernel*)f, grid, block, shared, arguments);
     auto* stream = (Stream*)s;

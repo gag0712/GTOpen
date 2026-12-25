@@ -172,14 +172,20 @@ struct Launch {
     }
     void run()
     {
+        if (env("STANDIN_DRY") == "1") return;
         std::vector<void*> p;
         for (auto& c : cells) p.push_back(&c);
         kernel->launch(p.data(), grid, block, shared);
     }
+    /// "300", or "300,8" in two dimensions.
+    static std::string size(const unsigned int* n)
+    {
+        return std::to_string(n[0]) + (n[1] > 1 ? "," + std::to_string(n[1]) : "");
+    }
     std::string line() const
     {
-        std::string s = kernel->name + " " + std::to_string(grid[0]) + "x" +
-            std::to_string(block[0]) + " shared " + std::to_string(shared);
+        std::string s = kernel->name + " " + size(grid) + "x" + size(block) + " shared " +
+            std::to_string(shared);
         for (size_t i = 0; i < cells.size(); i++) {
             std::string m = kernel->sizes[i] == 8 ? where(cells[i]) : "";
             s += " " + (m.empty() ? std::to_string(cells[i]) : m);

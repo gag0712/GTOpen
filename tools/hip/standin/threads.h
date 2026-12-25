@@ -21,6 +21,13 @@
 struct gto_dim { unsigned int x, y, z; };
 static thread_local gto_dim threadIdx, blockIdx, blockDim, gridDim;
 static thread_local char* gto_dynamic;
+// The thread's number in its block, row after row: it decides warp and lane.
+static thread_local unsigned int gto_number;
+static inline void gto_turn_of(unsigned int t)
+{
+    gto_number = t;
+    threadIdx = {t % blockDim.x, t / blockDim.x, 0};
+}
 
 // ---- one stack per thread of a block, switched by hand (arm64)
 extern "C" void gto_switch(void** save, void* to);
@@ -71,15 +78,15 @@ static thread_local gto_block* gto_now;
 static __attribute__((noinline)) void gto_wait(gto_stop why)
 {
     gto_block* b = gto_now;
-    unsigned int t = threadIdx.x;
+    unsigned int t = gto_number;
     b->stop[t] = why;
     gto_switch(&b->at[t], b->main);
-    threadIdx = {t, 0, 0};
+    gto_turn_of(t);
 }
 static void gto_thread()
 {
     gto_block* b = gto_now;
-    unsigned int t = threadIdx.x;
+    unsigned int t = gto_number;
     b->kernel(b->arguments);
     b->stop[t] = GTO_DONE;
     gto_switch(&b->at[t], b->main);
@@ -89,7 +96,7 @@ static void gto_thread()
 static void gto_run_block(const char* name)
 {
     gto_block* b = gto_now;
-    unsigned int n = blockDim.x;
+    unsigned int n = blockDim.x * blockDim.y;
     for (unsigned int t = 0; t < n; t++) {
         char* top = b->stacks + (size_t)(t + 1) * GTO_STACK - 160;
         memset(top, 0, 160);
@@ -107,7 +114,7 @@ static void gto_run_block(const char* name)
                 shuffling = 0;
                 for (unsigned int t = w; t < end; t++) {
                     if (b->stop[t] != GTO_SHUFFLE) continue;
-                    threadIdx = {t, 0, 0};
+                    gto_turn_of(t);
                     gto_switch(&b->main, b->at[t]);
                     shuffling += b->stop[t] == GTO_SHUFFLE;
                 }
@@ -126,12 +133,13 @@ static void gto_run_block(const char* name)
 static void gto_launch(const char* name, void (*kernel)(void**), void** arguments,
                        const unsigned int* grid, const unsigned int* block, size_t shared)
 {
-    if (block[0] > GTO_MAX || block[1] != 1 || block[2] != 1 || grid[1] != 1 || grid[2] != 1) abort();
-    gto_dim g = {grid[0], 1, 1}, bd = {block[0], 1, 1};
+    if (block[0] * block[1] > GTO_MAX || block[2] != 1 || grid[2] != 1) abort();
+    gto_dim g = {grid[0], grid[1], 1}, bd = {block[0], block[1], 1};
+    const unsigned int blocks = g.x * g.y;
     const char* many = getenv("STANDIN_THREADS");
     const unsigned int workers = many ? atoi(many) : 3, step = 8;
     __block unsigned int next = 0;
-    dispatch_apply(g.x <= step ? 1 : workers, DISPATCH_APPLY_AUTO, ^(size_t) {
+    dispatch_apply(blocks <= step ? 1 : workers, DISPATCH_APPLY_AUTO, ^(size_t) {
         if (!gto_now) gto_now = new gto_block;
         std::vector<char> dynamic(shared + 64, (char)0x7f);
         gto_dynamic = dynamic.data();
@@ -141,9 +149,9 @@ static void gto_launch(const char* name, void (*kernel)(void**), void** argument
         blockDim = bd;
         for (;;) {
             unsigned int from = __atomic_fetch_add(&next, step, __ATOMIC_RELAXED);
-            if (from >= g.x) break;
-            for (unsigned int i = from; i < g.x && i < from + step; i++) {
-                blockIdx = {i, 0, 0};
+            if (from >= blocks) break;
+            for (unsigned int i = from; i < blocks && i < from + step; i++) {
+                blockIdx = {i % g.x, i / g.x, 0};
                 gto_run_block(name);
             }
         }
@@ -152,26 +160,61 @@ static void gto_launch(const char* name, void (*kernel)(void**), void** argument
 
 // ---- what the kernels call
 static inline void __syncthreads() { gto_wait(GTO_BARRIER); }
-static inline float __shfl_up(float value, unsigned int delta)
+static inline void __syncwarp() { gto_wait(GTO_SHUFFLE); }
+static inline unsigned int __lane_id() { return gto_number % GTO_WAVE; }
+#define __builtin_amdgcn_wavefrontsize() GTO_WAVE
+
+// Every thread of a warp lays its value down, then takes that of `lane`; its
+// own where there is no such lane.
+template <class T>
+static inline T gto_shuffle(T value, unsigned int lane)
 {
     gto_block* b = gto_now;
-    unsigned int t = threadIdx.x;
-    memcpy(&b->lane[t], &value, 4);
-    gto_wait(GTO_SHUFFLE);
-    float got;
-    memcpy(&got, &b->lane[t % GTO_WAVE >= delta ? t - delta : t], 4);
-    gto_wait(GTO_SHUFFLE);
+    unsigned int t = gto_number;
+    memcpy(&b->lane[t], &value, sizeof value);
+    __syncwarp();
+    T got;
+    memcpy(&got, &b->lane[lane < GTO_WAVE ? t - t % GTO_WAVE + lane : t], sizeof got);
+    __syncwarp();
     return got;
 }
-static inline unsigned int __lane_id() { return threadIdx.x % GTO_WAVE; }
-#define __builtin_amdgcn_wavefrontsize() GTO_WAVE
-#ifdef GTO_CUDA
-static inline float __shfl_up_sync(unsigned int mask, float value, int delta)
+template <class T> static inline T __shfl(T value, int lane) { return gto_shuffle(value, (unsigned int)lane % GTO_WAVE); }
+template <class T> static inline T __shfl_up(T value, unsigned int delta) { return gto_shuffle(value, __lane_id() - delta); }
+template <class T> static inline T __shfl_down(T value, unsigned int delta) { return gto_shuffle(value, __lane_id() + delta); }
+template <class T> static inline T __shfl_xor(T value, int lanes) { return gto_shuffle(value, __lane_id() ^ (unsigned int)lanes); }
+static inline int __all(int predicate)
 {
-    if (mask != 0xffffffffu) abort();
-    return __shfl_up(value, (unsigned int)delta);
+    gto_block* b = gto_now;
+    unsigned int t = gto_number, first = t - t % GTO_WAVE, threads = blockDim.x * blockDim.y;
+    b->lane[t] = predicate != 0;
+    __syncwarp();
+    int all = 1;
+    for (unsigned int i = first; i < first + GTO_WAVE && i < threads; i++) all &= (int)b->lane[i];
+    __syncwarp();
+    return all;
 }
+#ifdef GTO_CUDA
+// CUDA's have a mask of the threads that take part: here always the whole warp.
+static inline void gto_whole(unsigned int mask) { if (mask != 0xffffffffu) abort(); }
+template <class T> static inline T __shfl_sync(unsigned int mask, T value, int lane) { gto_whole(mask); return __shfl(value, lane); }
+template <class T> static inline T __shfl_up_sync(unsigned int mask, T value, int delta) { gto_whole(mask); return __shfl_up(value, (unsigned int)delta); }
+template <class T> static inline T __shfl_down_sync(unsigned int mask, T value, int delta) { gto_whole(mask); return __shfl_down(value, (unsigned int)delta); }
+template <class T> static inline T __shfl_xor_sync(unsigned int mask, T value, int lanes) { gto_whole(mask); return __shfl_xor(value, lanes); }
+static inline int __all_sync(unsigned int mask, int predicate) { gto_whole(mask); return __all(predicate); }
 #endif
+// (these on the card's memory, where blocks meet that run at the same time)
+static inline unsigned int atomicExch(unsigned int* at, unsigned int value)
+{
+    return __atomic_exchange_n(at, value, __ATOMIC_RELAXED);
+}
+static inline unsigned int atomicCAS(unsigned int* at, unsigned int old, unsigned int value)
+{
+    __atomic_compare_exchange_n(at, &old, value, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    return old;
+}
+static inline int __popc(unsigned int u) { return __builtin_popcount(u); }
+static inline int __ffs(int i) { return __builtin_ffs(i); }
+static inline int __clz(int i) { return i ? __builtin_clz((unsigned int)i) : 32; }
 // (in shared memory only: the threads of a block take turns)
 static inline float atomicAdd(float* at, float value) { float old = *at; *at = old + value; return old; }
 static inline unsigned int __float_as_uint(float f) { unsigned int u; memcpy(&u, &f, 4); return u; }
