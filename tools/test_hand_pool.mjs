@@ -123,8 +123,9 @@ is(c, 'lead', 1, 2);          // the big blind into the raiser, then into CO's f
 is(c, 'cbet0', 0, 1);
 
 // --- what is left out ---
-const all = poolOf([hand(0, call, line), hand(0, call, { odd: 'a straddle' }), hand(-1, call), hand(0, [])]);
-assert.equal(all.left, 3);
+// (a file's hand with a straddle is `odd`; a typed one says who straddled)
+const all = poolOf([hand(0, call, line), hand(0, call, { odd: 'a straddle' }), hand(0, call, { straddle: { seat: 0, to: 2 } }), hand(-1, call), hand(0, [])]);
+assert.equal(all.left, 4);
 assert.equal(all.them.hands, 1);
 for (const [file, hands, left] of [['hands_sample', 5, 0], ['hands_coinpoker', 11, 3]]) {
   const read = readHistory(readFileSync(new URL(`fixtures/${file}.txt`, import.meta.url), 'utf8')).hands;
