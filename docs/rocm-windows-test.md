@@ -55,9 +55,14 @@ The second line should print a version number.
 
 ```powershell
 cd $HOME
-git clone --branch rocm-three-players https://github.com/gag0712/GTOpen GTOpen-amd
+git clone -c core.longpaths=true --filter=blob:none --sparse --branch rocm-three-players https://github.com/gag0712/GTOpen GTOpen-amd
 cd GTOpen-amd
+git sparse-checkout set --no-cone '/*' '!/research/' '!/web/research/' '/research/ignition-reraise/examples.json' '/research/preflop-evolution/conditional-hu-20260919/subtree.json'
 ```
+
+Take them as they are. A plain `git clone` stops on Windows with "Filename too
+long": some research records have very long names. These lines leave the
+records out, except two the tests read, which also saves about 6 GB.
 
 If you have closed PowerShell since, start again with `cd $HOME\GTOpen-amd`.
 All commands below are run in this folder.
