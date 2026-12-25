@@ -146,7 +146,8 @@ size sweep on that one 4- or 5-card board, saved as "Best size <board>
 that name (`freeName`; two players only). What is read later goes on while the
 user moves to another line, and `pathOf` means that line from then on: every
 such loop looks at `S.seq` before each read and stops
-(`node tools/test_page_solves.mjs`). Layout rules Pan set
+(`node tools/test_page_solves.mjs`). A report is in the library from its first
+save on (`save`), not while it is read. Layout rules Pan set
 while testing: the Chart is ONE CSS grid with a track per card, so columns
 cannot overlap at any width; every hand grid is the same box in every view
 (`.sr-grids`, four to a row, never under 330 px, text in a line that cannot

@@ -737,10 +737,15 @@ export function reportName(board, path, street, spot = null, settled = null) {
   return `${street} cards ${board.join('')} ${steps}`.trim() + (spot ? ` #${numberOf(JSON.stringify([spotOnly(spot), settled]))}` : '');
 }
 
+/** The same spot, whatever its seats are called: a line of the one is a line
+ *  of the other. */
+export function sameSpot(a, b) {
+  return !!a && !!b && JSON.stringify(spotOnly(a)) === JSON.stringify(spotOnly(b));
+}
+
 /** Two spots are the same solve for reading more of it later. `settled`: of
  *  the solve that is open now (a report from before 1.71.3 does not say). */
 export function sameSolve(report, status, settled = null) {
-  return !!status?.spot_request && JSON.stringify(spotOnly(status.spot_request)) === JSON.stringify(spotOnly(report.spot))
-    && (status.iteration ?? 0) === (report.iteration ?? 0)
+  return sameSpot(status?.spot_request, report.spot) && (status.iteration ?? 0) === (report.iteration ?? 0)
     && (report.settled === undefined || JSON.stringify(report.settled) === JSON.stringify(settled));
 }
