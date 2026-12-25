@@ -113,6 +113,7 @@ const state = {
   running: false,       // last /api/status was "running" (gates discard confirms)
   stopping: false,      // STOP clicked and the solve has not ended yet
   building: false,      // a BUILD request is in flight
+  loading: false,       // a save is being opened
   drift: false,         // SETUP no longer describes the built tree
   status: null,         // last /api/status payload (strip + run state derive from it)
   builtFingerprint: null, // canonical fingerprint of the spot the built tree solves
@@ -1055,6 +1056,7 @@ let stripPhase = null;
  *  to be a notice box across the top of the page. */
 const RUN_TIPS = {
   building: 'Building the tree from the setup on this page.',
+  loading: 'The save is being opened. It takes the place of what is open now.',
   drift: 'The setup on this page no longer matches the tree that was built. BUILD TREE or SOLVE builds it again from what is on the page now.',
   unbuilt: 'No tree yet. SOLVE builds one from the setup on this page, then solves it.',
   running: 'The solve is running. The % is how much a perfect opponent could still gain, as a share of the pot. The time left is a guess from how fast it has gone so far.',
@@ -1071,6 +1073,7 @@ function syncRunState() {
   const el = $('run-state');
   let text = '', tone = '', tip = '';
   if (state.building) { text = 'building…'; tone = 'warn'; tip = RUN_TIPS.building; }
+  else if (state.loading) { text = 'opening the save…'; tone = 'warn'; tip = RUN_TIPS.loading; }
   else if (state.drift) { text = 'SETUP changed'; tone = 'warn'; tip = RUN_TIPS.drift; }
   else if (!state.built) { text = 'not built'; tone = 'warn'; tip = RUN_TIPS.unbuilt; }
   else if (running) {
@@ -1108,8 +1111,11 @@ function syncSolveActions() {
     // is dimmed: the status still describes the tree being replaced, so the
     // label would flip to RE-SOLVE for the length of the build
     if (!state.building && $(id).textContent !== label) $(id).textContent = label;
-    $(id).disabled = !!state.building;
+    $(id).disabled = !!(state.building || state.loading);
   }
+  // a save that is being opened takes the place of what is open, as a build
+  // does: neither starts while the other is at work
+  $('btn-build').disabled = $('btn-load').disabled = !!(state.building || state.loading);
   $('solve-controls').classList.toggle('hidden', !state.built);
   // SOLVE and STOP share one place, in the header and on the page (as in the
   // Preflop Lab): STOP takes it while a solve runs
@@ -1152,7 +1158,7 @@ window.addEventListener('mouseup', scheduleSessionRefresh);
  *  build asked). `quiet`: a build the server refuses returns null and shows
  *  no error (the caller has another spot to try), and no toast on success. */
 async function buildTree({ quiet = false, sure = false } = {}) {
-  if (state.building) return false;
+  if (state.building || state.loading) return false;
   await positionsReady; // whether the request may carry the position names
   const cfg = currentSpotRequest();
   if (!cfg) {
@@ -1278,7 +1284,7 @@ $('btn-build').addEventListener('click', () => { buildTree(); });
  *  buildTree carries the only discard confirms (running/unsaved/locks); an
  *  edited field alone never raises a modal — the run line shows it. */
 async function startSolve() {
-  if (state.running || state.building) return;
+  if (state.running || state.building || state.loading) return;
   // SETUP is the source of truth: board clicks and range/stakes/size edits
   // touch no build state, so after build-A-then-edit-to-B a bare solve would
   // silently study A while the UI shows B. Mirror the Preflop Lab: when the
@@ -1637,7 +1643,15 @@ async function saveSolve() {
 }
 $('btn-save').addEventListener('click', saveSolve);
 
-const loadSolve = () => whileBusy($('btn-load'), 'loading…', loadPicked);
+async function loadSolve() {
+  if (state.building || state.loading) return;
+  state.loading = true;
+  refreshSession();
+  try { await whileBusy($('btn-load'), 'loading…', loadPicked); } finally {
+    state.loading = false;
+    refreshSession();
+  }
+}
 async function loadPicked() {
   const pick = savedSolves[+$('load-select').value];
   if ($('load-select').value === '' || !pick) return reportError(new Error('pick a save'));
