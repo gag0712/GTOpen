@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.110.1 - 2026-12-26
+
+- Opening a save, a Preflop Lab game or a report that you deleted in another window says that it is not there any more, and the list lets go of it. It said "No such file or directory (os error 2)". Deleting one that is gone already is no error.
+- The list of saved solves keeps the one you picked when you save another one.
+- On the narrowest phones Setup no longer slides sideways a little.
+- The plain words of the messages arrive the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.110.0 - 2026-12-26
 
 - Browse shows what changed between two solves. Press KEEP TO COMPARE, change something (a lock, a bet size, a range, the stacks) and solve again: every decision then says how often each action is taken now and how often it was, for the whole range, for each hand and for its combos, and what the EV of each player was.

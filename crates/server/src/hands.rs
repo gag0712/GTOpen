@@ -1776,7 +1776,7 @@ pub(crate) async fn delete(
         }
     }
     let _ = std::fs::remove_file(flops_path(&path));
-    std::fs::remove_file(&path).map_err(|e| bad_request(e.to_string()))?;
+    crate::delete_file(&path)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 

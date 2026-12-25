@@ -748,6 +748,7 @@ fn keep_save(app: &AppState, name: &str, players: usize) -> Result<Kept, ApiErro
     let mut bytes = Bytes::default();
     if players == 3 {
         let path = multiway_api::save_path(&name)?;
+        crate::still_there(&path, &name)?;
         let open = || std::fs::File::open(&path).map_err(io);
         let nodes = Some(multiway_api::MAX_NODES);
         let (hdr, spot) = multiway::save::check(open()?, nodes).map_err(bad_request)?;
@@ -765,6 +766,7 @@ fn keep_save(app: &AppState, name: &str, players: usize) -> Result<Kept, ApiErro
         return Ok(Kept::new(game, name, bytes, rounds, pct, need));
     }
     let path = crate::saves_dir().join(format!("{name}.gto"));
+    crate::still_there(&path, &name)?;
     let path = path.to_str().ok_or_else(|| bad_request("bad path"))?;
     let storage = storage_from_env();
     let save = crate::peek_save(path, room, storage).map_err(|e| {

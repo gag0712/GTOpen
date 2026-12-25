@@ -1525,6 +1525,7 @@ async fn load(
     Json(req): Json<NameRequest>,
 ) -> Result<Json<MwStatus>, ApiError> {
     let path = save_path(&req.name)?;
+    crate::still_there(&path, &req.name)?;
     let _room = crate::kept::make_room(&app).await;
     // Vet the file, and the memory it needs, before the loaded spot is
     // dropped for it.

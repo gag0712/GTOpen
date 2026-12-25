@@ -1611,13 +1611,15 @@ $('run-target').addEventListener('input', () => drawChart(chartHistory));
 let savedSolves = []; // [{ name, players }], for the list and the overwrite confirm
 async function refreshSaves() {
   try {
-    savedSolves = await api.saves();
-    const sel = $('load-select');
+    const now = await api.saves();
+    const sel = $('load-select'), picked = sel.value && savedSolves[+sel.value];
+    savedSolves = now;
     sel.innerHTML = '<option value="">saved solves…</option>';
     savedSolves.forEach((sv, i) => {
       const o = document.createElement('option');
       o.value = String(i);
       o.textContent = sv.players === 3 ? `${sv.name} · 3 players` : sv.name;
+      o.selected = sv.name === picked?.name && sv.players === picked.players;
       sel.appendChild(o);
     });
   } catch {}
@@ -1714,7 +1716,10 @@ async function loadPicked() {
     } catch (e) { reportError(e, null, 'SETUP not updated'); }
     toast('loaded — go to BROWSE');
     pollStatus(); // also refreshes the memory line under SOLVE from the new session
-  } catch (e) { reportError(e, loadSolve); }
+  } catch (e) {
+    refreshSaves();   // another window may have deleted it
+    reportError(e, loadSolve);
+  }
 }
 $('btn-load').addEventListener('click', loadSolve);
 
@@ -1728,7 +1733,10 @@ async function compareSave() {
     await whileBusy($('btn-compare'), 'reading…', () => browser.keep({ save: pick.name, players: pick.players }));
     clearError();
     toast(state.built ? 'kept beside the open solve — go to BROWSE' : 'kept — now solve or load the spot to compare it with');
-  } catch (e) { reportError(e, compareSave); }
+  } catch (e) {
+    refreshSaves();
+    reportError(e, compareSave);
+  }
 }
 $('btn-compare').addEventListener('click', compareSave);
 serverLevel.then(lv => $('btn-compare').classList.toggle('hidden', lv < KEPT_LEVEL));
