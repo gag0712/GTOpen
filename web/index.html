@@ -242,6 +242,11 @@
   <!-- ============================== BROWSE ============================== -->
   <main id="view-browse" class="view">
     <h1 class="sr-only">Browse Postflop</h1>
+    <section id="browse-empty" class="panel tab-empty hidden">
+      <h2>No solve open</h2>
+      <p>Set up a spot and solve it, or load a saved solve. Then study every decision of it here.</p>
+      <button type="button" class="btn">GO TO SETUP</button>
+    </section>
     <div id="history-wrap">
       <button id="hist-left" class="hist-nav hidden" aria-label="scroll history left">‹</button>
       <div id="history-bar" tabindex="0" data-tip="Each box is one decision, and the name on it is the player who acts there. Click an action to go down that line, including ones not taken, or a turn or river card to change it. A padlock marks a locked decision. Scroll with the arrows, wheel, or drag."></div>
@@ -513,6 +518,7 @@
           <span id="pfl-nodetitle"></span>
         </div>
         <div id="pfl-seats"></div>
+        <div id="pfl-empty" class="tab-empty hidden"><h2></h2><p></p></div>
         <div class="pfl-board">
           <div class="pfl-chart">
             <div class="pfl-gridbar hidden" id="pfl-fillseg">

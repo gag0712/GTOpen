@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.99.2 - 2026-12-25
+
+- Browse and the Preflop Lab say what to do when nothing is solved yet. They were an empty grid and an empty box, and Browse's note about it was below the grid, out of sight on most screens.
+
 ## 1.99.1 - 2026-12-25
 
 - An error message is shown in full. Long ones were cut short, often just before the part that says what to do. Every message now also stays up for as long as it takes to read.
