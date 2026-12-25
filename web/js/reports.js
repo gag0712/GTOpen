@@ -863,15 +863,20 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     document.querySelector('.tab[data-tab="reports"]')?.addEventListener('click', showForm);
   }
 
+  // a double click is one run, not the same report twice under two names
+  let lastRun = { of: '', at: 0 };
   els.run.addEventListener('click', async () => {
     const body = formBody();
     if (!body) return;
+    const of = JSON.stringify(body);
+    if (of === lastRun.of && Date.now() - lastRun.at < 1500) return;
     const name = sanitizeReportName(els.name.value.trim() ||
       `report ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`);
     if (!name) return toast('give the report a name (letters, digits, - _ space)', true);
     if (libraryNames.some(n => sanitizeReportName(n) === name) &&
         !confirm(`"${name}" already exists — overwrite it?`)) return;
     body.name = name;
+    lastRun = { of, at: Date.now() };
     try {
       let reply;
       try {
@@ -895,6 +900,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       // nor that of the report before it
       pollStatus(!reply?.queued);
     } catch (e) {
+      lastRun = { of: '', at: 0 };
       if (!S.running) els.progress.textContent = '';
       fail(e, () => els.run.click());
       refreshLibrary();

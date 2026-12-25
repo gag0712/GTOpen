@@ -207,7 +207,11 @@ to another session and back meanwhile: `S.doc` and `S.results` are of the sessio
 SHOWN, not of the one checked (`node tools/test_hand_run.mjs`, the real page code
 on `tools/mini_dom.mjs`). It also reads it again
 before a check or a hand's WHY starts: CHECK THE REST on a page that had missed
-a newer check solved the older one's flops, with that game's ranges.
+a newer check solved the older one's flops, with that game's ranges. The same before
+a typed hand is added or deleted (`saveTyped`, `deleteTyped`) and before the endings
+a dropped file brings are filled in.
+Dropped files are read one drop at a time (`addFiles`): the next one has to
+know the hands and the session names the one before it took.
 Reports and solves are NOT told of each other across programs. The server's
 `seconds` only moves when a flop ends, so until the first one has the page
 counts the time itself.

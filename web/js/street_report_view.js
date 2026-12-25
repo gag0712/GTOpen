@@ -120,11 +120,17 @@ export function initStreetReports(el, ctx) {
   const metaOf = r => ({ name: r.name, kind: 'street', street: r.street, board: r.board, cards: r.cards.length,
     positions: r.positions, created: r.created, title: titleOf(r) });
   const titleOf = r => `${r.board.join(' ')} · ${r.street} cards`;
-  let saveTimer = null;
-  function save() {
-    clearTimeout(saveTimer);
-    const r = S.rep;
-    if (r) saveTimer = setTimeout(() => store.put(metaOf(r), r), 300);
+  const saveTimers = new Map();   // report name -> its next save
+  function save(r = S.rep) {
+    if (!r) return;
+    // in the list from its first save on: one that was left while it was still
+    // being read is not kept, and could not be opened from there
+    if (!metas.some(m => m.name === r.name && m.created === r.created)) {
+      metas = [metaOf(r), ...metas.filter(m => m.name !== r.name)];
+      ctx.onChange?.();
+    }
+    clearTimeout(saveTimers.get(r.name));
+    saveTimers.set(r.name, setTimeout(() => store.put(metaOf(r), r), 300));
   }
 
   // hand kinds: as held before the new card (one answer per hand) or with it
@@ -214,10 +220,11 @@ export function initStreetReports(el, ctx) {
     if (await stillOpen()) ctx.openInBrowse?.(path); else ctx.toast?.(GONE, true);
   }
 
-  async function readLevel(line, what, seq) {
-    const r = S.rep, out = {};
+  async function readLevel(r, line, what, seq) {
+    const out = {};
     let meta = null, done = 0;
     await inParallel(r.cards, async card => {
+      if (S.rep !== r) throw new Error('Another report was opened.');   // `pathOf` is that one's now
       const v = await readNode(pathOf(card, line));
       if (v.node_type !== 'action') throw new Error('The hand has no decision there.');
       meta = meta || { actor: v.player, actions: v.actions, pot: v.pot };
@@ -232,10 +239,10 @@ export function initStreetReports(el, ctx) {
     const key = lineKey(line), r = S.rep, seq = S.seq;
     if (!r.levels[key]) {
       if (Object.keys(r.levels).length && !await stillOpen(r)) throw new Error(GONE);
-      const lvl = await readLevel(line, `Reading the ${r.street} cards…`, seq);
+      const lvl = await readLevel(r, line, `Reading the ${r.street} cards…`, seq);
       if (!await stillOpen(r)) throw new Error(GONE);
       r.levels[key] = lvl;
-      if (r === S.rep) save();
+      save(r);
     }
     return r.levels[key];
   }
@@ -257,11 +264,15 @@ export function initStreetReports(el, ctx) {
         try { await ensureLevel([...line, k]); } catch { break; }
         line = [...line, k];
       }
+      if (seq !== S.seq) return;
       S.line = line;
       S.rep.line = line;      // where the report opens next time
       save();
       S.target = null; S.followBet = null; S.sweep = null;
-    } catch (e) { if (seq === S.seq) fail(e); }
+    } catch (e) {
+      if (seq !== S.seq) return;
+      fail(e);
+    }
     setBusy('');
     render();
   }
@@ -283,8 +294,6 @@ export function initStreetReports(el, ctx) {
       if (seq !== S.seq) return;
       S.rep = r;
       groupMemo.clear();
-      metas = [metaOf(r), ...metas.filter(m => m.name !== r.name)];
-      ctx.onChange?.();
       render();
       await setLine([], true);
     } catch (e) {
@@ -308,6 +317,7 @@ export function initStreetReports(el, ctx) {
   }
   function close() { ++S.seq; Object.assign(S, fresh(), { seq: S.seq }); render(); }
   async function remove(name) {
+    clearTimeout(saveTimers.get(name));
     await store.remove(name);
     metas = metas.filter(m => m.name !== name);
     if (S.rep?.name === name) close();
@@ -1241,6 +1251,8 @@ export function initStreetReports(el, ctx) {
       ev0: x => x.p[0].ev, eq0: x => x.p[0].eq, eqr0: x => x.eqr[0] ?? 0, ev1: x => x.p[1].ev, eq1: x => x.p[1].eq, eqr1: x => x.eqr[1] ?? 0,
     };
     lvl.actions.forEach((x, k) => { keyFn['a' + k] = y => y.f[k]; });
+    // the decision before had an action more, and the table was sorted by it
+    if (!keyFn[S.sort.key]) S.sort = { key: 'card', dir: 1 };
     rows.sort((x, y) => S.sort.dir * (keyFn[S.sort.key](x) - keyFn[S.sort.key](y)));
     const th = (key, label, tip = '', cls = '') => `<th data-sort="${key}" class="${cls}${S.sort.key === key ? ' on' : ''}"${tip ? ` data-tip="${esc(tip)}"` : ''}>${esc(label)}${S.sort.key === key ? (S.sort.dir > 0 ? ' ▴' : ' ▾') : ''}</th>`;
     const colors = colorsOf(lvl);
