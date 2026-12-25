@@ -6,6 +6,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 - My Hands says when the preflop game your hands are checked against was stopped early: "rough solve" beside the game. Until now a game stopped after ten rounds looked like a finished one, and the losses it gave could be far off.
 - Practice says "rough solve" too, beside the game or the solve you are about to practice against, when it was stopped too early to learn from.
+- A saved preflop game keeps how far its solve got. LOAD used to forget it: the Preflop Lab said "accuracy not measured", and a game that was stopped early no longer counted as rough. Games saved before this say nothing, until you press RE-SOLVE and save them again.
 - My Hands: "GPU only" is not offered any more by a GTOpen that cannot use a graphics card, such as the one for the Mac. Ticked there, it would have kept every flop from being solved.
 - Browse, node locking: a hand you picked keeps its small letter in the closed box ("K7s picked", not "K7S PICKED").
 - The SPOT line and a report's heading say "tournament payouts" when a spot was solved with them (and "and bounties"). Until now such a solve looked like one of a cash game.

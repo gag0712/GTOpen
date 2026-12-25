@@ -2354,6 +2354,28 @@ impl PreflopStatus {
                 && self.accuracy_iteration == Some(self.published_iteration),
         }
     }
+    /// The last accuracy check, for a save of the game.
+    fn measured(&self) -> Option<solver::preflop::Measured> {
+        Some(solver::preflop::Measured {
+            iteration: self.accuracy_iteration?,
+            gaps: self.gaps.clone(),
+            gap_total: self.gap_total,
+            evs: self.evs.clone(),
+            target_gap: self.target_gap,
+            stop_reason: self.stop_reason.clone(),
+        })
+    }
+
+    /// The check a loaded game was saved with.
+    fn set_measured(&mut self, m: solver::preflop::Measured) {
+        self.accuracy_iteration = Some(m.iteration);
+        self.gaps = m.gaps;
+        self.gap_total = m.gap_total;
+        self.evs = m.evs;
+        self.target_gap = m.target_gap;
+        self.stop_reason = m.stop_reason;
+    }
+
     fn invalidate_accuracy(&mut self, iteration: u32) {
         self.iteration = iteration;
         self.published_iteration = iteration;
@@ -3536,10 +3558,14 @@ async fn pf_save_game(
     std::fs::create_dir_all("saves/preflop").map_err(|e| bad_request(e.to_string()))?;
     let iteration = tokio::task::spawn_blocking(move || {
         let s = pf_solver_lock(&solver);
-        if status.lock().unwrap().state == "running" {
-            return Err("stop the solve first, then save".to_string());
-        }
-        s.save_game(path.to_str().unwrap())?;
+        let measured = {
+            let st = status.lock().unwrap();
+            if st.state == "running" {
+                return Err("stop the solve first, then save".to_string());
+            }
+            st.measured()
+        };
+        s.save_measured(path.to_str().unwrap(), measured)?;
         Ok::<u32, String>(s.iteration)
     })
     .await
@@ -3558,15 +3584,17 @@ async fn pf_load_game(
     pf_stop_and_join(&state).await?;
     let path = pf_game_path(&req.name).map_err(bad_request)?;
     let loaded = tokio::task::spawn_blocking(move || {
-        let loaded =
-            solver::preflop::PreflopSolver::load_game(path.to_str().unwrap(), preflop_equity())?;
+        let (loaded, measured) = solver::preflop::PreflopSolver::load_measured(
+            path.to_str().unwrap(),
+            preflop_equity(),
+        )?;
         let size = PfSize::of(&loaded);
-        Ok::<_, String>((loaded, size))
+        Ok::<_, String>((loaded, measured, size))
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    let (loaded, size) = loaded;
+    let (loaded, measured, size) = loaded;
     let seats: Vec<serde_json::Value> = (0..loaded.cfg.positions.len())
         .map(|i| {
             serde_json::json!({
@@ -3586,7 +3614,7 @@ async fn pf_load_game(
         "seats": seats,
         "plan": size.plan(),
     });
-    let status = PreflopStatus {
+    let mut status = PreflopStatus {
         size: Some(size),
         state: "stopped".into(),
         iteration: loaded.iteration,
@@ -3597,6 +3625,9 @@ async fn pf_load_game(
         multiway_equity_model: loaded.multiway_equity_model().into(),
         ..Default::default()
     };
+    if let Some(m) = measured {
+        status.set_measured(m);
+    }
     pf_install_session(
         &state,
         PreflopSession {
