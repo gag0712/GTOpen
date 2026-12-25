@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.96.1 - 2026-12-25
+
+- Postflop solves get to the same accuracy in fewer rounds, on the graphics card and on the CPU, with two players and with three. On 13 flops they took 14% fewer to 0.3% of the pot and 20% fewer to 0.1%, on 20 turns 20% and 24% fewer. With the narrow ranges of a 4-bet pot little changes, and a few spots take slightly more. Rivers are as before.
+
 ## 1.96.0 - 2026-12-25
 
 - Browse: "Closer from here" and "Other bet sizes" work with three players now. Rest at a decision of a solved three-player spot for a moment and the box says how much a player could still gain there by playing differently, in % of the pot. SOLVE CLOSER solves on from that decision with the same bet sizes, until that is about 0.05%. "Other bet sizes" compares the sizes you type for the player to act.
