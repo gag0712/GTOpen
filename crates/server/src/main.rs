@@ -172,6 +172,11 @@ fn lock_unpoisoned<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// worker yields to registered waiters between iterations.
 static PF_WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Held while a postflop spot, for two players or for three, takes the place
+/// of the one that is open. A build or a load that ends late then finds what
+/// was opened while it was at work, and ends its solve before it moves in.
+static OPENING: Mutex<()> = Mutex::new(());
+
 fn pf_solver_lock(
     m: &Mutex<solver::preflop::PreflopSolver>,
 ) -> std::sync::MutexGuard<'_, solver::preflop::PreflopSolver> {
@@ -1234,10 +1239,7 @@ async fn build_spot(
         spot_request: Some(req),
         ..Default::default()
     };
-    let st = state.clone();
-    tokio::task::spawn_blocking(move || install_session(&st, session, status))
-        .await
-        .map_err(|e| bad_request(e.to_string()))?;
+    open_session(&state, session, status).await?;
     Ok(Json(info))
 }
 
@@ -2173,6 +2175,22 @@ fn install_session(state: &Arc<AppState>, session: Session, status: StatusInfo) 
     *lock_unpoisoned(&state.status) = status;
     // WHY's private copy belonged to the solve that is gone
     state.why.forget_aside();
+}
+
+/// Opens a spot for two players that took its time to build or to load.
+/// Whatever was opened meanwhile, for two players or three, goes first, and
+/// its solve ends.
+async fn open_session(
+    state: &Arc<AppState>,
+    session: Session,
+    status: StatusInfo,
+) -> Result<(), ApiError> {
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        multiway_api::replace_by_hu(|| install_session(&state, session, status));
+    })
+    .await
+    .map_err(|e| bad_request(e.to_string()))
 }
 
 /// The session with no solve in it, for a caller that holds `ending` and puts
@@ -7133,10 +7151,7 @@ async fn load_solve(
         spot_request,
         ..Default::default()
     };
-    let st = state.clone();
-    tokio::task::spawn_blocking(move || install_session(&st, session, status))
-        .await
-        .map_err(|e| bad_request(e.to_string()))?;
+    open_session(&state, session, status).await?;
     Ok(Json(info))
 }
 

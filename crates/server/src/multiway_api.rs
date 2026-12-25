@@ -396,6 +396,19 @@ pub(crate) fn drop_session_from_hu() {
     drop_session();
 }
 
+/// The same when a heads-up spot has been built or loaded, which took its
+/// time: `install` puts it in its place before anybody else opens a spot
+/// (`OPENING`). The 3-way spot that goes was then opened meanwhile, and its
+/// solve ends.
+pub(crate) fn replace_by_hu(install: impl FnOnce()) {
+    // (first: the test that has it may be waiting for its turn)
+    #[cfg(test)]
+    let _mw = MW_TEST_LOCK.blocking_lock();
+    let _turn = lock_unpoisoned(&crate::OPENING);
+    drop_session();
+    install();
+}
+
 #[cfg(test)]
 static MW_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -441,6 +454,27 @@ fn install(
     st.clone()
 }
 
+/// Opens a 3-way spot that took its time to build or to load. Whatever was
+/// opened meanwhile, for two players or three, goes first, and its solve ends
+/// (`crate::open_session` is the same for two).
+async fn open(
+    app: &Arc<AppState>,
+    solver: MwSolver,
+    info: MwTreeInfo,
+    state: &'static str,
+    request: Option<MwSpotRequest>,
+    exploit_pct_pot: Option<f64>,
+) -> Result<MwStatus, ApiError> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let _turn = lock_unpoisoned(&crate::OPENING);
+        crate::stop_current(&app, true);
+        install(solver, info, state, request, exploit_pct_pot)
+    })
+    .await
+    .map_err(|e| bad_request(e.to_string()))
+}
+
 /// Unloads whatever postflop spot is loaded, heads-up or 3-way.
 async fn drop_all(app: &Arc<AppState>) -> Result<(), ApiError> {
     let app = app.clone();
@@ -484,11 +518,7 @@ async fn build(
             .await
             .map_err(|e| bad_request(e.to_string()))?;
     let info_out = info.clone();
-    tokio::task::spawn_blocking(move || {
-        install(solver, info, "ready", Some(req), None);
-    })
-    .await
-    .map_err(|e| bad_request(e.to_string()))?;
+    open(&app, solver, info, "ready", Some(req), None).await?;
     Ok(Json(info_out))
 }
 
@@ -1116,10 +1146,7 @@ async fn load(
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
     let info = tree_info(&s.spot, secs);
-    let st =
-        tokio::task::spawn_blocking(move || install(s, info, "done", None, hdr.exploit_pct_pot))
-            .await
-            .map_err(|e| bad_request(e.to_string()))?;
+    let st = open(&app, s, info, "done", None, hdr.exploit_pct_pot).await?;
     Ok(Json(st))
 }
 

@@ -7,9 +7,10 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Three players: a save keeps its name in any alphabet. Letters outside a to z used to become dashes, so two Korean or Greek names of the same length were one save, and the second replaced the first.
 - Three players: a spot in big tournament chips, stacks of millions for example, could make GTOpen close. It opens like any other now.
 - Three players: a new spot waits for the end of a solve that is just being stopped. The last numbers of the old solve could appear on the new spot.
+- Opening a big save takes a while. A solve you started on another spot in that time could go on behind the save, change the numbers shown for it and not hear STOP. It ends when the save is open.
 - SAVE also asks before it replaces a save whose name differs only in upper and lower case: Windows and macOS keep the two as one file. This goes for solves, the Preflop Lab and reports; a session in My Hands gets a number.
 - Practice: a hand that was dealt before you opened another spot could be judged by the new spot. It always says now that another spot was opened.
-- Preflop Lab: freezing the seat that HERO is on holds it as the table was solved. It was held at its best answer to the others instead, or refused right after HERO was chosen.
+- Preflop Lab: freezing the seat that HERO is on holds it as the table was solved. It was held at its best answer to the others instead, or refused right after HERO was chosen. Where only HERO was solved, because every other seat follows a player model, it keeps what HERO plays.
 - Most of this arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.74.0 - 2026-12-27
