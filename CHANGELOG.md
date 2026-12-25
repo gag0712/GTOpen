@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.110.0 - 2026-12-26
+
+- Browse shows what changed between two solves. Press KEEP TO COMPARE, change something (a lock, a bet size, a range, the stacks) and solve again: every decision then says how often each action is taken now and how often it was, for the whole range, for each hand and for its combos, and what the EV of each player was.
+- A new view of the hand grid, CHANGES, shows at one look which hands play differently. +23 in the color of a bet means that the hand makes this bet 23% of the time more often than before (52%, was 29%). Click an action to see the change in that action alone.
+- The line above the grid says what is different about the two spots, for example "1 lock, was none" or "river bets 33 75, was 50". HIDE takes the old numbers off the page, DROP lets go of the kept solve.
+- The kept solve stays while you build, open and solve other spots, until you drop it, keep another one or close GTOpen. A save can be the kept one too: pick it in the list of saved solves and press "compare".
+- It works with two players and with three. GTOpen has to be restarted for it (it rebuilds itself).
+
 ## 1.109.0 - 2026-12-26
 
 - Macs with Apple silicon (M1 or newer, macOS 13): the Preflop Lab now solves on the Mac's own GPU, cash games and tournaments alike, by itself. With four players or more it is about four to six times as fast on an M1 Max, and the processor stays free meanwhile. The line under the game's settings says where a game will solve; very small games, heads-up with the usual sizes for example, stay on the processor.

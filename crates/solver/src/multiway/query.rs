@@ -267,7 +267,7 @@ pub fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
 }
 
 /// One HistoryStep per node along the path, plus the current node.
-pub(super) fn build_history(s: &MwSolver, path: &[PathStep]) -> Result<Vec<HistoryStep>, String> {
+pub fn build_history(s: &MwSolver, path: &[PathStep]) -> Result<Vec<HistoryStep>, String> {
     let spot = &*s.spot;
     let cfg = &spot.tree.config;
     let stack_of =

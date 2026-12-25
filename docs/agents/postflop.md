@@ -39,7 +39,9 @@ before the open spot goes. In the tree "no chips left" grows with the amounts
 fixed limit, and such a player would act for ever. Flop reports:
 [reports.md](reports.md#flop-reports-of-three-players). `/api/resize` (closer
 from here, other bet sizes) has no `mw` form: it takes the spot that is loaded
-([browse-and-page.md](browse-and-page.md#the-box-that-solves-on-from-a-decision)).
+([browse-and-page.md](browse-and-page.md#the-box-that-solves-on-from-a-decision)),
+and so does `/api/kept`
+([what changed between two solves](browse-and-page.md#what-changed-between-two-solves)).
 ONE postflop spot is loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot`
 and `/api/mw/load` each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot

@@ -1474,6 +1474,7 @@ pub(crate) async fn run(
             &mark_of(std::process::id(), now_ms(), &st),
         );
     }
+    state.kept.let_go();
     let app = state.clone();
     std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
