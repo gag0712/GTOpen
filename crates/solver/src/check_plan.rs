@@ -41,6 +41,12 @@ const USUAL: f64 = 1.9;
 const PICKS_UP: f64 = 2.5;
 const STUCK: f64 = 0.4;
 
+/// Rounds get quicker as a solve goes on: hands give lines up, and what nobody
+/// plays costs little. The time one takes falls with about this power of the
+/// round count. (After the flop they ended up a fifth to a third quicker than
+/// they began, before it as quick as at the start or up to 2.3 times.)
+const QUICKER: f64 = 0.2;
+
 /// Rounds between the checks of a postflop solve near its target.
 pub const POSTFLOP_EVERY: u32 = 10;
 /// The same in the Preflop Lab. Leafnet refreshes on these rounds too, and a
@@ -164,8 +170,10 @@ impl CheckPlan {
             let every = self.fixed.unwrap_or(self.grid) as f64;
             let end = round as f64 + (rounds / every).ceil() * every;
             let end = end.max(self.next as f64).min(last as f64);
-            let pace = now.duration_since(then).as_secs_f64() / (round - from) as f64;
-            let left = pace * (end - round as f64).max(0.0);
+            let work = |rounds: f64| rounds.powf(1.0 - QUICKER);
+            let done = work(round as f64);
+            let pace = now.duration_since(then).as_secs_f64() / (done - work(from as f64));
+            let left = pace * (work(end) - done).max(0.0);
             now.checked_add(Duration::try_from_secs_f64(left).ok()?)
         };
         // (a check that tells nothing leaves what was said before)
@@ -388,7 +396,7 @@ mod tests {
         for round in 1..=rounds {
             if plan.due(round) {
                 plan.measured(round, gap(round));
-                let now = began + Duration::from_secs(2 * round as u64);
+                let now = began + at(round);
                 let ends = plan.ends_from(last, now);
                 out.push((
                     round,
@@ -399,19 +407,35 @@ mod tests {
         out
     }
 
+    /// When a round is done, in a solve whose rounds get quicker as usual.
+    fn at(round: u32) -> Duration {
+        Duration::from_secs_f64((round as f64).powf(1.0 - QUICKER))
+    }
+
+    fn between(from: u32, to: u32) -> f64 {
+        (at(to) - at(from)).as_secs_f64()
+    }
+
+    /// The same moment but for rounding.
+    fn near(said: Option<Instant>, want: Instant) -> bool {
+        let off = said.map(|t| t.max(want) - t.min(want));
+        off.is_some_and(|off| off < Duration::from_millis(1))
+    }
+
     #[test]
     fn it_says_how_long_a_solve_still_takes() {
         // (falls with this power, how far off the guess may be)
         for (power, off) in [(1.9, 1.01), (1.6, 1.6), (2.3, 1.9)] {
-            // the target is met at round 300, 600 seconds after the start
+            // the target is met at round 300
             let gap = |n: u32| 0.3 * (300.0 / n as f64).powf(power);
             let seen = said(CheckPlan::postflop(0, 0.3), 100_000, 299, gap);
             assert_eq!(seen[0].1, None, "one check says nothing");
             assert!(seen.len() > 3);
             for &(round, left) in &seen[1..] {
-                let (left, real) = (left.unwrap(), 600.0 - 2.0 * round as f64);
+                let (left, real) = (left.unwrap(), between(round, 300));
                 // (a check later or earlier is a step of the grid)
-                let near = left <= off * real + 21.0 && left >= real / off - 21.0;
+                let step = 1.1 * between(290, 300);
+                let near = left <= off * real + step && left >= real / off - step;
                 assert!(near, "{power} {round}: {left} {real}");
             }
         }
@@ -419,10 +443,9 @@ mod tests {
         let mut plan = CheckPlan::postflop(0, 0.3);
         let t = Instant::now();
         plan.measured(100, 0.4);
-        plan.ends_from(1000, t);
+        plan.ends_from(1000, t + at(100));
         plan.measured(120, 0.301);
-        let ends = plan.ends_from(1000, t + Duration::from_secs(40));
-        assert_eq!(ends, Some(t + Duration::from_secs(60)));
+        assert!(near(plan.ends_from(1000, t + at(120)), t + at(130)));
     }
 
     #[test]
@@ -430,8 +453,8 @@ mod tests {
         let gap = |n: u32| 0.36 * (400.0 / n as f64).powf(0.1);
         let seen = said(CheckPlan::postflop(0, 0.3), 100_000, 400, gap);
         let &(round, left) = seen.last().unwrap();
-        let rounds = left.unwrap() / 2.0;
-        assert!(rounds > 0.5 * round as f64, "{round}: {rounds} rounds");
+        let (left, half) = (left.unwrap(), between(round, round + round / 2));
+        assert!(left > half, "{round}: {left} {half}");
     }
 
     #[test]
@@ -439,36 +462,36 @@ mod tests {
         for target in [0.0, 0.01] {
             let seen = said(CheckPlan::postflop(0, target), 100, 99, |n| 30.0 / n as f64);
             let &(round, left) = seen.last().unwrap();
-            assert!((left.unwrap() - (200.0 - 2.0 * round as f64)).abs() < 1e-3);
+            assert!((left.unwrap() - between(round, 100)).abs() < 1e-3);
         }
         // gone on from round 400 for 100 more
         let gap = |n: u32| 300.0 / n as f64;
         let seen = said(CheckPlan::postflop(400, 0.0), 500, 440, gap);
         let (round, left) = seen[1];
-        assert!((left.unwrap() - 2.0 * (500 - round) as f64).abs() < 1e-3);
+        assert!((left.unwrap() - between(round, 500)).abs() < 1e-3);
     }
 
     #[test]
     fn a_check_that_says_nothing_leaves_what_was_said() {
         let mut plan = CheckPlan::postflop(0, 0.3);
         let t = Instant::now();
-        let at = |s: u64| t + Duration::from_secs(s);
         plan.measured(10, 3.0);
-        assert_eq!(plan.ends_from(1000, at(10)), None);
+        assert_eq!(plan.ends_from(1000, t + at(10)), None);
         plan.measured(20, 1.5);
         // 20 * 5^(1/1.9) = 46.7, so the check at 50 finds it
-        assert_eq!(plan.ends_from(1000, at(20)), Some(at(50)));
+        assert!(near(plan.ends_from(1000, t + at(20)), t + at(50)));
         // the gap went up: from here on as usual, 30 * 11.7^(1/1.9) = 109
         plan.measured(30, 3.5);
-        assert_eq!(plan.ends_from(1000, at(30)), Some(at(110)));
+        let said = plan.ends_from(1000, t + at(30));
+        assert!(near(said, t + at(110)));
         for odd in [f64::NAN, f64::INFINITY, 0.2] {
             plan.measured(40, odd);
-            assert_eq!(plan.ends_from(1000, at(40)), Some(at(110)));
+            assert_eq!(plan.ends_from(1000, t + at(40)), said);
         }
         // the averages started again: nothing is known
         plan.restart(40);
         plan.measured(50, 1.0);
-        assert_eq!(plan.ends_from(1000, at(50)), None);
+        assert_eq!(plan.ends_from(1000, t + at(50)), None);
     }
 
     #[test]

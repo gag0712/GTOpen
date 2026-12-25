@@ -109,12 +109,14 @@ The same plan says about how long a running solve still takes (`ends`;
 `left_secs` in all three status replies, `web/js/time_left.js` on the page):
 the check at which the gap should meet the target, or the last round if that
 comes first, times the pace since the last check. It takes it that the gap falls
-as gaps usually do (`USUAL`, the round count to the power of 1.9): that was
-right within half the time in four of five cases, the slope between two checks
-only within 1.8 to 2.5 times. It needs two checks, and between checks it only
-counts down. It reads the clock, so nothing in a solve may go by it. In a trust
-sweep only the last level says it, and of several bet sizes that are compared
-only the last one. My Hands says it for the flop on the solver.
+as gaps usually do (`USUAL`, the round count to the power of 1.9): the rounds
+left were right within half in four of five cases, by the slope between two
+checks only within 1.8 to 2.5 times. Rounds get quicker as a solve goes on, by
+how much depends on the spot; `QUICKER` counts in a little of it. It needs two
+checks, and between checks it only counts down. It reads the clock, so nothing
+in a solve may go by it. In a trust sweep only the last level says it, and of
+several bet sizes that are compared only the last one. My Hands says it for the
+flop on the solver.
 
 ## How often a running solve is copied off the card
 
