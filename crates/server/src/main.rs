@@ -1434,7 +1434,7 @@ async fn start_solve(
             });
         }
     }
-    state.kept.let_go();
+    state.kept.solve_starts();
 
     let handle = std::thread::spawn(move || {
         // Unwind guard: the worker's "not running" states are set only on
@@ -1491,6 +1491,8 @@ async fn start_solve(
             if let Some(sw) = st.trust_sweep.as_mut() {
                 sw.running = false;
             }
+        } else {
+            app.kept.settled(&resize::Of::Two(solver.clone()));
         }
         // a flop solved to the end is one the user studied: SHARE SOLVES may
         // give that solve, as it is, to the pool
@@ -7098,6 +7100,7 @@ async fn load_solve(
     let spot = &solver.spot;
     let info = tree_info(spot, solver.arena_bytes() as f64 / 1e6);
     let iteration = solver.iteration;
+    let unsolved_locks = solver.locks_moved();
     let spot_pot = spot.tree.config.starting_pot;
     let mut spot_request = spot_request_from_config(&spot.config);
     if let Some(req) = spot_request.as_mut() {
@@ -7109,6 +7112,9 @@ async fn load_solve(
         worker: None,
         lock_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     };
+    if !unsolved_locks {
+        state.kept.settled(&resize::Of::Two(session.solver.clone()));
+    }
     let status = StatusInfo {
         state: "done".to_string(),
         iteration,

@@ -127,6 +127,19 @@ fn a_kept_solve_outlives_a_build_a_load_and_a_solve() {
     );
     assert!(alike(&at["view"], &node(&river)));
 
+    // locked now and kept then: it is the save as it was solved
+    let was = node(&json!([act(0)]));
+    let mode = json!({"kind": "range", "freqs": [1, 0]});
+    s.post("/api/lock", json!({"path": [act(0)], "mode": mode}));
+    let again = s.post("/api/kept", json!({}));
+    assert_eq!(
+        (&again["locks"], &again["rounds"]),
+        (&json!(0), &kept["rounds"])
+    );
+    let at = kept_at(&s, &json!([act(0)]));
+    assert_eq!(at["differences"], json!(["1 lock, was none"]));
+    assert!(alike(&at["view"], &was));
+
     // a save is kept in its place, and the open solve stays
     s.post("/api/spot", turn("50 100"));
     solve_two(&s);
@@ -134,7 +147,7 @@ fn a_kept_solve_outlives_a_build_a_load_and_a_solve() {
     s.refused("/api/kept", json!({"save": "none"}));
     assert_eq!(
         s.get("/api/kept"),
-        kept,
+        again,
         "a save that is not there changes nothing"
     );
     let save = s.post("/api/kept", json!({"save": "first"}));
@@ -208,7 +221,7 @@ fn three_players_are_compared_too() {
     s.solve("cpu");
     for (path, was) in lines.iter().zip(&before) {
         let at = kept_at(&s, path);
-        assert_eq!(at["differences"], json!(["locks 1, was none"]));
+        assert_eq!(at["differences"], json!(["1 lock, was none"]));
         assert!(alike(&at["view"], was), "{path}");
         assert_eq!(at["view"]["live"], was["live"]);
     }
@@ -229,6 +242,13 @@ fn three_players_are_compared_too() {
     s.post("load", json!({"name": "first"}));
     let at = kept_at(&s, &json!([]));
     assert_eq!((&at["id"], &at["differences"]), (&save["id"], &json!([])));
+    // locked first and kept then: the solve from before the lock
+    s.post("lock", json!({"path": [act(0)], "mode": mode}));
+    assert_eq!(s.post("/api/kept", json!({}))["locks"], 0);
+    let at = kept_at(&s, &json!([act(0)]));
+    assert_eq!(at["differences"], json!(["1 lock, was none"]));
+    assert!(alike(&at["view"], &before[1]));
+    assert!(!alike(&node(&json!([act(0)])), &before[1]));
 }
 
 /// Kept in any case, and compared only where there is memory for a second
@@ -251,7 +271,7 @@ fn without_the_memory_it_says_so() {
         at["view"].is_null() && said.starts_with("To compare, the kept solve needs "),
         "{said}"
     );
-    assert_eq!(at["differences"], json!(["locks 1, was none"]));
+    assert_eq!(at["differences"], json!(["1 lock, was none"]));
     // it stays kept, and the spot can be built and solved as before
     s.post("/api/spot", turn("50"));
     solve_two(&s);

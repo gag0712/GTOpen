@@ -17,6 +17,7 @@
 //! not its answer.
 
 use std::{
+    collections::HashMap,
     io::{self, Write},
     sync::{
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -51,10 +52,33 @@ const STREETS: [&str; 3] = ["flop", "turn", "river"];
 const KEEP_WHILE_SOLVING: &str =
     "A solve is running. Stop it or let it finish, then keep it: until then it has no answer to keep.";
 const UNSOLVED: &str = "Solve this spot first.";
+const LOCKS_MOVED: &str = "The locks changed after this was solved. Solve it again, then keep it.";
 const LATER: &str = "The kept solve is compared again when this solve is done.";
 const REPLACED: &str = "a newer request replaced this one";
 
 type Solve = Of<Solver, MwSolver>;
+/// Which solver of the session it is.
+type Which = Of<Weak<Mutex<Solver>>, Weak<Mutex<MwSolver>>>;
+/// A solver's `locks` and `lock_labels`.
+type LockMaps = (HashMap<u32, Vec<f32>>, HashMap<u32, String>);
+
+/// Past this many bytes (a player model on a flop) no copy of the locks is held.
+const MOST_LOCKS: usize = 16_000_000;
+
+fn which(solver: &Loaded) -> Which {
+    match solver {
+        Of::Two(s) => Of::Two(Arc::downgrade(s)),
+        Of::Three(s) => Of::Three(Arc::downgrade(s)),
+    }
+}
+
+fn is(which: &Which, solver: &Loaded) -> bool {
+    match (which, solver) {
+        (Of::Two(a), Of::Two(b)) => a.as_ptr() == Arc::as_ptr(b),
+        (Of::Three(a), Of::Three(b)) => a.as_ptr() == Arc::as_ptr(b),
+        _ => false,
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct KeptState {
@@ -69,15 +93,59 @@ pub(crate) struct KeptState {
     asked: AtomicU64,
     /// Spots being built or loaded, whose memory was counted without it.
     closed: AtomicUsize,
+    /// The locks the open solve was solved with: one that was set since then
+    /// is not in its answer.
+    solved_with: Mutex<Option<(Which, LockMaps)>>,
 }
 
 impl KeptState {
     /// Give back the memory of the unpacked solve; the bytes bring it back.
-    /// Call it once the status says that a solve runs: from then on it is not
-    /// unpacked again. (Whoever reads it right now has it a moment longer.)
-    pub(crate) fn let_go(&self) {
+    /// (Whoever reads it right now has it a moment longer.)
+    fn let_go(&self) {
         let solve = lock_unpoisoned(&self.open).take();
         drop(solve);
+    }
+
+    /// Call it once the status says that a solve runs.
+    pub(crate) fn solve_starts(&self) {
+        self.let_go();
+        *lock_unpoisoned(&self.solved_with) = None;
+    }
+
+    /// A solve has ended, or a save was loaded: its answer goes by the locks
+    /// it has now.
+    pub(crate) fn settled(&self, solver: &Loaded) {
+        let small = |locks: &HashMap<u32, Vec<f32>>| {
+            locks.values().map(|play| play.len() * 4).sum::<usize>() <= MOST_LOCKS
+        };
+        let locks = match solver {
+            Of::Two(s) => {
+                let s = lock_unpoisoned(s);
+                small(&s.locks).then(|| (s.locks.clone(), s.lock_labels.clone()))
+            }
+            Of::Three(s) => {
+                let s = lock_unpoisoned(s);
+                small(&s.locks).then(|| (s.locks.clone(), s.lock_labels.clone()))
+            }
+        };
+        *lock_unpoisoned(&self.solved_with) = locks.map(|l| (which(solver), l));
+    }
+
+    /// The locks to keep a solve with, when it has others `now` than it was
+    /// solved with. `moved`: a lock was touched since.
+    fn locks_before(
+        &self,
+        solver: &Loaded,
+        now: &HashMap<u32, Vec<f32>>,
+        moved: bool,
+    ) -> Result<Option<LockMaps>, ApiError> {
+        if !moved {
+            return Ok(None);
+        }
+        match &*lock_unpoisoned(&self.solved_with) {
+            Some((of, then)) if is(of, solver) => Ok((then.0 != *now).then(|| then.clone())),
+            _ => Err(conflict(LOCKS_MOVED)),
+        }
     }
 
     /// Keep this one, in the place of any other.
@@ -212,7 +280,7 @@ pub(crate) struct About {
 
 /// The open solve as it was when it was kept.
 struct From {
-    solver: Of<Weak<Mutex<Solver>>, Weak<Mutex<MwSolver>>>,
+    solver: Which,
     locks: u64,
     rounds: u32,
 }
@@ -220,12 +288,7 @@ struct From {
 impl From {
     /// It is still open, and neither solved on nor locked differently.
     fn holds(&self, now: &Now) -> bool {
-        let same = match (&self.solver, &now.solver) {
-            (Of::Two(a), Of::Two(b)) => a.as_ptr() == Arc::as_ptr(b),
-            (Of::Three(a), Of::Three(b)) => a.as_ptr() == Arc::as_ptr(b),
-            _ => false,
-        };
-        same && (self.locks, self.rounds) == (now.locks, now.rounds)
+        is(&self.solver, &now.solver) && (self.locks, self.rounds) == (now.locks, now.rounds)
     }
 }
 
@@ -436,12 +499,14 @@ fn differences(now: &Game, kept: &Game) -> Vec<String> {
     // the locks come first: they are what is changed most
     let mut out = Vec::new();
     let (a, b) = (&now.locks, &kept.locks);
-    let count = |n: usize| match n {
-        0 => "none".to_string(),
-        n => n.to_string(),
-    };
     if a.own != b.own {
-        out.push(format!("locks {}, was {}", count(a.own), count(b.own)));
+        let count = |n: usize, none: &str| match n {
+            0 => none.to_string(),
+            n => n.to_string(),
+        };
+        let s = if a.own == 1 { "" } else { "s" };
+        let (now, was) = (count(a.own, "no"), count(b.own, "none"));
+        out.push(format!("{now} lock{s}, was {was}"));
     }
     if a.model != b.model {
         let word = |l: &Locks| if l.model { "with" } else { "without" };
@@ -529,7 +594,7 @@ fn differences(now: &Game, kept: &Game) -> Vec<String> {
         // whether it is the same
         out.push(match rest.is_empty() {
             true => "locks set differently".into(),
-            false => "locks in both".into(),
+            false => "maybe other locks".into(),
         });
     }
     out.extend(rest);
@@ -582,7 +647,9 @@ pub(crate) async fn keep(
     .map_err(|e| bad_request(e.to_string()))?
 }
 
-/// The open solve, as SAVE would write it.
+/// The open solve as it was solved. SAVE writes it with the locks it has now;
+/// here one that was set since the solve is left out, so that somebody who
+/// locks first and then thinks of keeping still gets the solve before the lock.
 fn keep_open(app: &AppState) -> Result<Kept, ApiError> {
     if resize::solving(app) {
         return Err(conflict(KEEP_WHILE_SOLVING));
@@ -590,52 +657,69 @@ fn keep_open(app: &AppState) -> Result<Kept, ApiError> {
     let (solver, lock_gen) = resize::open(app)?;
     let locks = lock_gen.load(Ordering::Relaxed);
     let mut bytes = Bytes::default();
-    let (game, rounds, exploit_pct, need, solver) = match &solver {
-        Of::Two(solver) => {
+    // (the locks lie over what was solved, so taking one away shows the play
+    // that was found there)
+    let swap = |locks: &mut _, labels: &mut _, before: &mut Option<LockMaps>| {
+        if let Some((then, named)) = before {
+            std::mem::swap(locks, then);
+            std::mem::swap(labels, named);
+        }
+    };
+    let (wrote, game, rounds, exploit_pct, need, as_it_is) = match &solver {
+        Of::Two(open) => {
             let (names, measured) = {
                 let st = lock_unpoisoned(&app.status);
                 let last = st.history.last().map(|h| (h.iteration, h.exploit_pct));
                 (names_of(&st), last)
             };
-            let s = crate::browse_lock(solver);
+            let mut s = crate::browse_lock(open);
             if s.iteration == 0 {
                 return Err(bad_request(UNSOLVED));
             }
+            let mut before = app.kept.locks_before(&solver, &s.locks, s.locks_moved())?;
             // the accuracy only while it is true of what is kept
             let pct = measured
-                .filter(|m| m.0 == s.iteration && !s.locks_moved() && s.rnr_active().is_none())
+                .filter(|m| m.0 == s.iteration && s.rnr_active().is_none())
                 .map(|m| m.1);
-            s.write_small(&mut bytes, pct).map_err(bad_request)?;
-            (
-                game_of_two(&s, names),
-                s.iteration,
-                pct,
-                s.spot.arena_bytes_for(storage_from_env()) + s.spot.tree_bytes(),
-                Of::Two(Arc::downgrade(solver)),
-            )
+            let Solver {
+                locks, lock_labels, ..
+            } = &mut *s;
+            swap(locks, lock_labels, &mut before);
+            let wrote = s.write_small(&mut bytes, pct);
+            let game = game_of_two(&s, names);
+            let Solver {
+                locks, lock_labels, ..
+            } = &mut *s;
+            swap(locks, lock_labels, &mut before);
+            let need = s.spot.arena_bytes_for(storage_from_env()) + s.spot.tree_bytes();
+            (wrote, game, s.iteration, pct, need, before.is_none())
         }
-        Of::Three(solver) => {
+        Of::Three(open) => {
             let measured = multiway_api::measured();
-            let s = multiway_api::handler_lock(solver);
+            let mut s = multiway_api::handler_lock(open);
             if s.iteration == 0 {
                 return Err(bad_request(UNSOLVED));
             }
-            let pct = measured
-                .filter(|m| m.0 == s.iteration && !s.locks_moved())
-                .map(|m| m.1);
-            multiway::save::save_small(&s, pct, &mut bytes).map_err(bad_request)?;
-            (
-                game_of_three(&s),
-                s.iteration,
-                pct,
-                s.spot.arena_bytes(Storage::Compressed) + s.spot.tree.bytes(),
-                Of::Three(Arc::downgrade(solver)),
-            )
+            let mut before = app.kept.locks_before(&solver, &s.locks, s.locks_moved())?;
+            let pct = measured.filter(|m| m.0 == s.iteration).map(|m| m.1);
+            let MwSolver {
+                locks, lock_labels, ..
+            } = &mut *s;
+            swap(locks, lock_labels, &mut before);
+            let wrote = multiway::save::save_small(&s, pct, &mut bytes);
+            let game = game_of_three(&s);
+            let MwSolver {
+                locks, lock_labels, ..
+            } = &mut *s;
+            swap(locks, lock_labels, &mut before);
+            let need = s.spot.arena_bytes(Storage::Compressed) + s.spot.tree.bytes();
+            (wrote, game, s.iteration, pct, need, before.is_none())
         }
     };
+    wrote.map_err(bad_request)?;
     let mut kept = Kept::new(game, String::new(), bytes, rounds, exploit_pct, need);
-    kept.from = Some(From {
-        solver,
+    kept.from = as_it_is.then(|| From {
+        solver: which(&solver),
         locks,
         rounds,
     });
@@ -915,7 +999,9 @@ fn at(app: &AppState, kept: &Kept, me: u64, path: &[PathStep]) -> Result<AtReply
         Ok(found) => found,
         Err(Missing::Action { label, street }) => {
             let street = STREETS[(street as usize).min(2)];
-            let text = format!("The kept solve has no \"{label}\" on the {street} here, so there is nothing to compare from there on.");
+            let text = format!(
+                "The kept solve has no \"{label}\" on the {street}: nothing to compare after it."
+            );
             return note(reply, &text);
         }
         Err(Missing::Elsewhere) => {
@@ -934,7 +1020,9 @@ fn at(app: &AppState, kept: &Kept, me: u64, path: &[PathStep]) -> Result<AtReply
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{build_spot, lock_node, start_solve, LockRequest, SpotRequest};
+    use crate::{
+        build_spot, lock_node, start_solve, unlock_node, LockRequest, NodeRequest, SpotRequest,
+    };
     use serde_json::json;
     use solver::LockMode;
 
@@ -966,6 +1054,23 @@ mod tests {
         while resize::solving(state) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    async fn lock(state: &Arc<AppState>, path: &[PathStep], freqs: Vec<f32>) {
+        let lock = LockRequest {
+            path: path.to_vec(),
+            mode: LockMode::Range { freqs },
+            label: String::new(),
+            lock_path: false,
+            lock_path_own: false,
+        };
+        let _ = lock_node(State(state.clone()), Json(lock)).await.unwrap();
+    }
+
+    async fn unlock(state: &Arc<AppState>, path: &[PathStep]) {
+        let path = path.to_vec();
+        let req = Json(NodeRequest { path });
+        let _ = unlock_node(State(state.clone()), req).await.unwrap();
     }
 
     async fn keep_it(state: &Arc<AppState>) -> Result<About, ApiError> {
@@ -1034,20 +1139,12 @@ mod tests {
         assert!(lock_unpoisoned(&state.kept.open).is_none());
 
         // the button checks every hand: at once the lock is what is different
-        let freqs = vec![1.0, 0.0, 0.0];
-        let lock = LockRequest {
-            path: vec![act(0)],
-            mode: LockMode::Range { freqs },
-            label: String::new(),
-            lock_path: false,
-            lock_path_own: false,
-        };
-        let _ = lock_node(State(state.clone()), Json(lock)).await.unwrap();
+        lock(&state, &[act(0)], vec![1.0, 0.0, 0.0]).await;
         let reply = ask(&state, &[act(0)]).await;
         assert!(!reply.unchanged);
         assert_eq!(
             (reply.id, &reply.differences[..]),
-            (1, &["locks 1, was none".to_string()][..])
+            (1, &["1 lock, was none".to_string()][..])
         );
         assert_eq!(reply.same, [Some(0), Some(1), Some(2)]);
         assert!(alike(&two(reply), &before[1]));
@@ -1101,6 +1198,53 @@ mod tests {
         assert!(status(State(state.clone())).await.0.is_none());
         assert!(lock_unpoisoned(&state.kept.open).is_none());
         assert_eq!(ask(&state, &[]).await.id, 0);
+    }
+
+    #[tokio::test]
+    async fn a_solve_is_kept_with_the_locks_it_was_solved_with() {
+        let state = Arc::new(AppState::default());
+        build(&state, spot(IP, "50 100")).await;
+        solve(&state).await;
+        let [root, btn] = [vec![], vec![act(0)]];
+        let before = [open(&state, &root), open(&state, &btn)];
+        // locked first and kept then: it is the solve from before the lock
+        lock(&state, &btn, vec![1.0, 0.0, 0.0]).await;
+        let about = keep_it(&state).await.unwrap();
+        assert!(about.locks == 0 && about.exploit_pct.unwrap() <= 0.3);
+        let reply = ask(&state, &btn).await;
+        assert_eq!(
+            (reply.unchanged, &reply.differences[..]),
+            (false, &["1 lock, was none".to_string()][..])
+        );
+        assert!(alike(&two(reply), &before[1]));
+        // ... and the open one has its lock still
+        let now = open(&state, &btn);
+        assert!(now.locked && !alike(&now, &before[1]));
+        // the lock taken back, it is the solve that would be kept
+        unlock(&state, &btn).await;
+        keep_it(&state).await.unwrap();
+        assert!(ask(&state, &btn).await.unchanged);
+
+        lock(&state, &btn, vec![1.0, 0.0, 0.0]).await;
+        solve(&state).await;
+        let with = open(&state, &root);
+        assert_eq!(keep_it(&state).await.unwrap().locks, 1);
+        assert!(ask(&state, &root).await.unchanged);
+        // the same with a lock that was there and is gone
+        unlock(&state, &btn).await;
+        assert_eq!(keep_it(&state).await.unwrap().locks, 1);
+        let reply = ask(&state, &root).await;
+        assert_eq!(reply.differences, ["no locks, was 1"]);
+        assert!(alike(&two(reply), &with));
+        let reply = two(ask(&state, &btn).await);
+        assert!(reply.locked && !open(&state, &btn).locked);
+
+        // nobody knows what it was solved with: refused, and nothing is lost
+        lock_unpoisoned(&state.kept.solved_with).take();
+        assert_eq!(keep_it(&state).await.unwrap_err(), conflict(LOCKS_MOVED));
+        assert!(status(State(state.clone())).await.0.is_some());
+        solve(&state).await;
+        assert_eq!(keep_it(&state).await.unwrap().locks, 0);
     }
 
     #[tokio::test]
@@ -1184,7 +1328,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                "locks 2, was none",
+                "2 locks, was none",
                 "with a player model, was without",
                 "trust the read 60%, was 100%",
                 "BTN's river bets 33 75 a, was 50",
@@ -1217,7 +1361,7 @@ mod tests {
         );
         assert_eq!(
             differences(&with(locks(2), 30.0), &kept),
-            ["locks in both", "pot 30, was 20"]
+            ["maybe other locks", "pot 30, was 20"]
         );
     }
 

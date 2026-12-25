@@ -660,8 +660,9 @@ async fn solve(
         st.history.clear();
         st.ends = None;
     }
-    app.kept.let_go();
+    app.kept.solve_starts();
     let solver = sess.solver.clone();
+    let open = crate::resize::Of::Three(solver.clone());
     let ending = Ending::new(sess.stop.clone(), sess.discard.clone());
     let status = MW.status.clone();
     sess.worker = Some(std::thread::spawn(move || {
@@ -669,6 +670,9 @@ async fn solve(
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run(solver, ending, status, req, engine)
         }));
+        if let Ok(Ok(_)) = r {
+            app.kept.settled(&open);
+        }
         let mut st = lock_unpoisoned(&st2);
         match r {
             Ok(Ok(final_state)) => st.state = final_state.into(),
@@ -1414,7 +1418,12 @@ async fn load(
         spot_request: Some(spot_request_from_config(&s.spot.config)),
         ..Default::default()
     };
+    let unsolved_locks = s.locks_moved();
     install(&app, s, status.clone()).await?;
+    if !unsolved_locks {
+        app.kept
+            .settled(&crate::resize::Of::Three(session_solver()?));
+    }
     Ok(Json(status))
 }
 
