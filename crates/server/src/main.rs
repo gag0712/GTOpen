@@ -31,6 +31,8 @@ type ApiError = (StatusCode, String);
 use solver::check_plan::CopyPace;
 
 mod hands;
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+mod metal;
 mod multiway_api;
 mod pipeline;
 mod practice;
@@ -43,6 +45,9 @@ mod why;
 
 #[cfg(all(test, feature = "gpu"))]
 mod report_tests;
+
+#[cfg(all(test, feature = "metal", target_os = "macos", not(feature = "gpu")))]
+mod metal_tests;
 
 #[cfg(test)]
 mod evidence_tests;
@@ -822,7 +827,10 @@ fn gpu_budget() -> (u64, bool) {
 /// Build the tree-info summary returned to the UI, including the RAM (arena)
 /// and estimated VRAM footprint plus the live GPU budget for this spot.
 fn tree_info(spot: &Spot, arena_mb: f64) -> TreeInfo {
-    let (gpu_cap_mb, gpu_available) = gpu_budget();
+    let plan = gpu_budget();
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    let plan = metal::plan_mb(spot, arena_mb).map_or(plan, |mb| (mb, true));
+    let (gpu_cap_mb, gpu_available) = plan;
     let vram_mb = spot.vram_estimate_bytes() as f64 / 1e6;
     // Only a spot that may not fit whole pays for the second plan.
     #[cfg(feature = "gpu")]
@@ -1361,6 +1369,10 @@ async fn start_solve(
                         st.history.retain(|h| h.iteration <= resume_it);
                     }
                 }
+            }
+            #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+            if metal::solve(&solver, &stop, &lock_gen, &app, &req, base) {
+                return;
             }
             let _ = &lock_gen;
             cpu_solve_loop(&solver, &stop, &app, &req, base);
@@ -4365,7 +4377,7 @@ fn board_play<'a>(
             }
             #[cfg(not(feature = "gpu"))]
             {
-                report_solve_cpu(&mut solver, max_iterations, target, stop, &|_, _| {})
+                report_solve(&mut solver, max_iterations, target, stop)
             }
         };
         if pct < 0.0 {
@@ -5128,6 +5140,10 @@ fn report_solve_inner(
                 solver.spot.config.board
             ),
         }
+    }
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    if let Some(done) = metal::report_solve(solver, max_iterations, target, stop, seen) {
+        return done;
     }
     report_solve_cpu(solver, max_iterations, target, stop, seen)
 }
