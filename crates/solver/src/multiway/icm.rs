@@ -181,6 +181,12 @@ impl MwIcm {
         self.tables[&(node.live, node.put.map(f32::to_bits))][p].0
     }
 
+    /// Whether some showdown pays by the opponents' order too (`order`).
+    pub fn by_order(&self) -> bool {
+        let mut each = self.tables.values().flatten();
+        each.any(|(_, order)| *order != [0.0; 4])
+    }
+
     /// Player p's corrections for the opponents' order, added to the table
     /// value where it holds the second opponent (r) winning: [q beats r, q
     /// ties r] when both beat p, then the same when both lose to p. With p

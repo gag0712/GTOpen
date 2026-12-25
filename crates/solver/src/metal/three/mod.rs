@@ -24,13 +24,13 @@ use self::{
     plan::{Kind, Plan, Span, BATCH},
     showdowns::{Ones, River, Twos},
 };
-use super::device::{Buf, Device, Kernel, Pending};
+use super::device::{Buf, Device, Encoder, Kernel, Pending};
 use crate::{
     cfr::{Algorithm, Discounts},
     multiway::{
         game::MwSpot,
         solver::{MwProgress, MwSolver, Quit},
-        tree::NP,
+        tree::{KIND_ACTION, KIND_CHANCE, NP},
     },
     store::Store,
 };
@@ -40,12 +40,13 @@ const SOURCE: &str = concat!(include_str!("kernels.metal"), include_str!("leaves
 /// Lanes of an Apple simdgroup. The tables of the leaf kernels count on them.
 const LANES: usize = 32;
 
-/// Work one command buffer may hold (`Op::cost`): about 10 ms on an M1 Max, four
+/// Work one command buffer may hold (`Op::cost`): about 7 ms on an M1 Max, four
 /// times that on the smallest M1.
 const BUFFER_WORK: u64 = 200_000_000;
 
-/// Command buffers in flight before the caller waits for the oldest.
-const MAX_PENDING: usize = 4;
+/// Command buffers in flight before the caller waits for the oldest: what a
+/// round given up still has to wait for.
+const MAX_PENDING: usize = 8;
 
 /// `Tables` in kernels.metal, field for field: GPU addresses, then sizes.
 #[repr(C)]
@@ -221,11 +222,66 @@ pub struct MwMetalSolver {
     bytes: u64,
 }
 
+/// Every player's value and best-response gain in chips.
+type Worth = ([f64; NP], [f64; NP]);
+
+/// Why this spot needs the CPU engine, if it does.
+pub fn refuses(spot: &MwSpot) -> Option<&'static str> {
+    let by_order = spot.icm.as_ref().is_some_and(|icm| icm.by_order());
+    by_order.then_some("prizes that depend on which of the others wins are counted on the CPU")
+}
+
+/// About how many bytes of GPU buffers a solve of this spot takes (`bytes`),
+/// told before anything is made for it.
+pub fn estimate(spot: &MwSpot) -> u64 {
+    let n = by_player(|p| stride(spot.hands[p].len()) as f64);
+    // the share of the nodes that is walked, by how many cards were dealt
+    let runouts = 5 - spot.board.len();
+    let share: Vec<f64> = (0..=runouts).map(|n| spot.walked_share(n)).collect();
+    let (mut entries, mut reach, mut rows) = (0.0, 0.0, [0.0; NP]);
+    for node in &spot.tree.nodes {
+        let cards = (node.street - spot.tree.root_street) as usize;
+        let kids = match node.kind {
+            KIND_ACTION => node.num_children as f64 * share[cards],
+            KIND_CHANCE => (52 - spot.board.len() - (cards - 1)) as f64 * share[cards],
+            _ => continue,
+        };
+        if node.kind == KIND_ACTION {
+            entries += kids * n[node.player as usize];
+            reach += kids * n[node.player as usize];
+        } else {
+            reach += kids * n.iter().sum::<f64>();
+        }
+        for (p, rows) in rows.iter_mut().enumerate() {
+            if node.live & (1 << p) != 0 || spot.icm.is_some() {
+                *rows += kids;
+            }
+        }
+    }
+    let values = (0..NP).map(|p| rows[p] * n[p]).fold(0.0, f64::max);
+    let lists = 24.0 * rows.iter().sum::<f64>();
+    // any river's tables are about as long as any other's
+    let mut boards: Vec<usize> = (spot.walked_deals(runouts).iter())
+        .map(|dealt| spot.river.key(dealt.as_slice()))
+        .collect();
+    boards.sort_unstable();
+    boards.dedup();
+    let hands = HandTables::new(spot);
+    let mine = by_player(|p| hands.mine(spot, p, &None));
+    let dealt: Vec<u8> = hands.live[..runouts].to_vec();
+    let river = River::new(spot, &hands, spot.river.get(&dealt), &mine);
+    let tables = boards.len() as f64 * river.bytes() as f64;
+    (4.0 * (2.0 * entries + reach + values) + lists + tables) as u64
+}
+
 impl MwMetalSolver {
-    /// Why this solve needs the CPU engine, if that can be told without a look
-    /// at the tree.
+    /// Why this solve needs the CPU engine, if it does. (`new` may still find
+    /// that the ranges are too wide.)
     pub fn unsupported(solver: &MwSolver) -> Option<&'static str> {
-        (solver.algo == Algorithm::PcfrPlus).then_some("pcfr+ runs on the CPU only")
+        if solver.algo == Algorithm::PcfrPlus {
+            return Some("pcfr+ runs on the CPU only");
+        }
+        refuses(&solver.spot)
     }
 
     pub fn new(solver: &MwSolver) -> Result<MwMetalSolver, String> {
@@ -265,7 +321,7 @@ impl MwMetalSolver {
                 locks.resize(locks.len().next_multiple_of(4), 0f32);
             }
         }
-        let plan = Plan::new(spot, solver.use_isomorphism, &lock_at, &hands)?;
+        let plan = Plan::new(spot, solver.use_isomorphism, &lock_at, &hands);
         let lookup = Lookup::new(spot, &hands, &plan);
 
         let n = by_player(|p| stride(spot.hands[p].len()));
@@ -435,15 +491,20 @@ impl MwMetalSolver {
         self.failed.clone().map_or(Ok(()), Err)
     }
 
-    /// Queue `ops`, asking `quit` before each command buffer: false when it
-    /// said so, and then the rest is left out.
-    fn submit(&mut self, ops: &[Op], d: Discounts, quit: Quit) -> Result<bool, String> {
+    /// A command buffer that may use everything there is.
+    fn encoder(&self) -> Result<Encoder, String> {
         let written: Vec<&Buf> = (self.regrets.iter())
             .chain(&self.played)
             .chain(&self.work)
             .chain([&self.roots])
             .collect();
         let fixed: Vec<&Buf> = self.fixed.iter().collect();
+        self.device.encoder(&self.tables, &fixed, &written)
+    }
+
+    /// Queue `ops`, asking `quit` before each command buffer: false when it
+    /// said so, and then the rest is left out.
+    fn submit(&mut self, ops: &[Op], d: Discounts, quit: Quit) -> Result<bool, String> {
         let mut i = 0;
         let mut done = 0u32; // entries of ops[i] already sent
         while i < ops.len() {
@@ -451,7 +512,7 @@ impl MwMetalSolver {
                 return Ok(false);
             }
             let mut left = BUFFER_WORK;
-            let mut enc = self.device.encoder(&self.tables, &fixed, &written)?;
+            let mut enc = self.encoder()?;
             while i < ops.len() && left > 0 {
                 let op = &ops[i];
                 let fit = (left / op.cost).clamp(1, u32::MAX as u64) as u32;
@@ -476,27 +537,19 @@ impl MwMetalSolver {
                 }
             }
             self.pending.push(enc.commit());
-            while self.pending.len() > MAX_PENDING {
-                if let Err(e) = self.pending.remove(0).wait() {
-                    self.failed.get_or_insert(e.clone());
-                    return Err(e);
-                }
-            }
+            self.wait_for(MAX_PENDING)?;
         }
         Ok(true)
     }
 
-    /// Every player's value and best-response gain in chips, as
-    /// `MwSolver::exploitability` has them.
-    pub fn exploitability(&mut self) -> Result<([f64; NP], [f64; NP]), String> {
+    /// The accuracy of the average strategies, as `MwSolver::exploitability`
+    /// measures it.
+    pub fn exploitability(&mut self) -> Result<Worth, String> {
         Ok(self.exploitability_unless(&|| false)?.unwrap())
     }
 
     /// `exploitability`, or None when `quit` said so on the way.
-    fn exploitability_unless(
-        &mut self,
-        quit: Quit,
-    ) -> Result<Option<([f64; NP], [f64; NP])>, String> {
+    fn exploitability_unless(&mut self, quit: Quit) -> Result<Option<Worth>, String> {
         let none = Discounts {
             pos: 0.0,
             neg: 0.0,
@@ -560,6 +613,10 @@ impl MwMetalSolver {
                 self.decisions[p].par_iter().for_each_init(Vec::new, copy);
             }
         }
+        if self.iteration > solver.iteration {
+            // the rounds since played what is locked now
+            solver.locks_moved = false;
+        }
         solver.iteration = self.iteration;
         if self.mirrored {
             solver.mark_sym_dirty();
@@ -570,6 +627,8 @@ impl MwMetalSolver {
 
 impl Drop for MwMetalSolver {
     fn drop(&mut self) {
+        // (after a round given up: its buffers are in use until then)
+        self.synchronize().ok();
         super::gone();
     }
 }

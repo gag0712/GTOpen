@@ -328,7 +328,7 @@ impl Two {
             if row[1] == 0 {
                 // a lane without a card writes the last sum, which nobody reads
                 row[0] = to;
-                row[1] = (i % ROW | 1 << 8) as u16;
+                row[1] = ((i % ROW) | (1 << 8)) as u16;
             }
         }
         me.sums = to as usize + 1;
@@ -553,5 +553,27 @@ impl River {
                 .collect(),
             relations: std::array::from_fn(|p| t.relations(p, &class)),
         }
+    }
+
+    /// What its tables take.
+    pub fn bytes(&self) -> usize {
+        let ones = self.ones.iter().map(|(_, t)| {
+            size_of_val(&t.rows[..])
+                + size_of_val(&t.walk[..])
+                + size_of_val(&t.slots[..])
+                + size_of_val(&t.lists[..])
+                + size_of_val(&t.hands[..])
+        });
+        let twos = self.twos.iter().map(|t| {
+            size_of_val(&t.rows[..])
+                + size_of_val(&t.places[..])
+                + size_of_val(&t.moves[..])
+                + size_of_val(&t.same[..])
+                + size_of_val(&t.slots[..])
+                + size_of_val(&t.hands[..])
+                + size_of_val(&t.holdings[..])
+        });
+        let relations = self.relations.iter().map(|r| size_of_val(&r[..]));
+        ones.sum::<usize>() + twos.sum::<usize>() + relations.sum::<usize>()
     }
 }

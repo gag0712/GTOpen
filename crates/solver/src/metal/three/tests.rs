@@ -1,3 +1,6 @@
+//! Every kind of leaf by itself, with reaches at random. Whole solves are in
+//! `tests/metal_three.rs`.
+
 use super::*;
 use crate::multiway::{
     eval::{folded_cfv, terminal_cfv},
@@ -38,12 +41,12 @@ fn config(board: &str, stacks: [f64; NP]) -> MwSpotConfig {
     }
 }
 
-/// Every leaf's values with reaches at random, against the CPU's.
+/// Every leaf's values, against the CPU's in 64 bits.
 fn compare(config: MwSpotConfig) {
     let spot = Arc::new(MwSpot::new(config).unwrap());
     let solver = MwSolver::new(spot.clone(), crate::Storage::F32);
     let hands = HandTables::new(&spot);
-    let plan = Plan::new(&spot, true, &HashMap::new(), &hands).unwrap();
+    let plan = Plan::new(&spot, true, &HashMap::new(), &hands);
     let mut gpu = MwMetalSolver::new(&solver).unwrap();
     let n = by_player(|p| stride(spot.hands[p].len()));
     let mut rng = Rng(0x9E3779B97F4A7C15);
@@ -120,7 +123,7 @@ fn compare(config: MwSpotConfig) {
                         worst.0 = worst.0.max(off);
                         worst.1 += 1;
                         assert!(
-                            off < 1e-5,
+                            off < 1e-6,
                             "player {p}, {kind:?}, node {}, hand {h}: {gpu} against {cpu} of {size}",
                             at.0
                         );
@@ -138,51 +141,4 @@ fn leaves_are_worth_what_the_cpu_says() {
     compare(config("Qs7h2d8c3s", [20.0, 9.0, 14.0]));
     compare(config("QsJhTd8c", [20.0; NP]));
     compare(config("QsJh7d8c", [5.0, 9.0, 14.0]));
-}
-
-/// Rounds on both, then the largest difference of regrets and sums, by the
-/// node's largest number.
-fn rounds(config: MwSpotConfig, count: u32) {
-    let spot = Arc::new(MwSpot::new(config).unwrap());
-    let mut cpu = MwSolver::new(spot.clone(), crate::Storage::F32);
-    let mut gpu = MwMetalSolver::new(&cpu).unwrap();
-    for _ in 0..count {
-        cpu.iterate();
-        gpu.iterate().unwrap();
-    }
-    let (evs, gaps) = cpu.exploitability();
-    let (gpu_evs, gpu_gaps) = gpu.exploitability().unwrap();
-    println!("round {count}: values {evs:?} {gpu_evs:?}\n  gaps {gaps:?} {gpu_gaps:?}");
-    let mut back = MwSolver::new(spot.clone(), crate::Storage::F32);
-    gpu.sync_to_cpu(&mut back).unwrap();
-    for p in 0..NP {
-        for (what, a, b) in [
-            ("regrets", &cpu.regrets[p], &back.regrets[p]),
-            ("sums", &cpu.strat[p], &back.strat[p]),
-        ] {
-            let mut worst = 0f32;
-            for &(n, _) in &gpu.decisions[p] {
-                let node = &spot.tree.nodes[n as usize];
-                let len = node.num_children as usize * spot.hands[p].len();
-                let read = |s: &Store| {
-                    let mut v = vec![0f32; len];
-                    unsafe { s.read_f32(n, node.data_offset, len, &mut v) };
-                    v
-                };
-                let (a, b) = (read(a), read(b));
-                let size = a.iter().fold(1e-9f32, |m, v| m.max(v.abs()));
-                let off = a.iter().zip(&b).map(|(a, b)| (a - b).abs());
-                worst = worst.max(off.fold(0f32, f32::max) / size);
-            }
-            println!("  player {p} {what}: {worst:e}");
-        }
-    }
-}
-
-#[test]
-fn rounds_are_the_cpus() {
-    rounds(config("Qs7h2d8c3s", [20.0, 9.0, 14.0]), 1);
-    rounds(config("Qs7h2d8c3s", [20.0, 9.0, 14.0]), 2);
-    rounds(config("QsJhTd8c", [20.0; NP]), 1);
-    rounds(config("QsJhTd8c", [20.0; NP]), 20);
 }

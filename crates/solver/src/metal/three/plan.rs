@@ -190,14 +190,13 @@ struct Walk {
 }
 
 impl<'a> Plan<'a> {
-    /// The lists for a tree, or why it cannot be done. `locks`: where a node's
-    /// fixed strategy starts.
+    /// The lists for a tree. `locks`: where a node's fixed strategy starts.
     pub fn new(
         spot: &'a MwSpot,
         use_isomorphism: bool,
         locks: &HashMap<u32, u32>,
         hands: &HandTables,
-    ) -> Result<Plan<'a>, String> {
+    ) -> Plan<'a> {
         let mut plan = Plan {
             levels: Vec::new(),
             acts: Default::default(),
@@ -230,7 +229,7 @@ impl<'a> Plan<'a> {
             }
         }
         plan.down(spot, &walk, &hands.seat);
-        let prices = plan.prices(spot, &walk)?;
+        let prices = plan.prices(spot, &walk);
         let sides: Vec<_> = (0..NP)
             .into_par_iter()
             .map(|p| Side::new(spot, &walk, &plan, p, &prices, locks))
@@ -251,7 +250,7 @@ impl<'a> Plan<'a> {
             plan.kinds[p] = side.kinds;
             plan.value_rows[p] = side.rows;
         }
-        Ok(plan)
+        plan
     }
 
     fn walk(&mut self, spot: &'a MwSpot, use_isomorphism: bool, seat: &[u8; 52]) -> Walk {
@@ -398,7 +397,7 @@ impl<'a> Plan<'a> {
     }
 
     /// Every way a hand of the tree can end.
-    fn prices(&mut self, spot: &MwSpot, walk: &Walk) -> Result<Prices, String> {
+    fn prices(&mut self, spot: &MwSpot, walk: &Walk) -> Prices {
         let mut prices = Prices::new();
         for &n in &walk.node {
             let node = &spot.tree.nodes[n as usize];
@@ -408,15 +407,10 @@ impl<'a> Plan<'a> {
             let Entry::Vacant(new) = prices.entry(price_key(node)) else {
                 continue;
             };
-            if let (KIND_TERM_SHOWDOWN, Some(icm)) = (node.kind, &spot.icm) {
-                if (0..NP).any(|p| icm.order(node, p) != [0.0; 4]) {
-                    return Err("prizes that depend on who beats whom".into());
-                }
-            }
             let pay = |p| Pay::of(node, &spot.payoff_table(node, p), &mut self.payoffs);
             new.insert([0, 1, 2].map(pay));
         }
-        Ok(prices)
+        prices
     }
 
     /// Where the reaches change by a card.
@@ -512,6 +506,9 @@ fn price_key(node: &MwNode) -> (u8, u8, [u32; NP]) {
     (node.kind, node.live, node.put.map(f32::to_bits))
 }
 
+/// A leaf on the way: its place in the walk, and what it pays.
+type Found = (u32, [f32; 3]);
+
 /// The way up for one traverser.
 struct Side {
     levels: Vec<[Span; 3]>,
@@ -558,7 +555,7 @@ impl Side {
         row[0] = 0;
         me.rows = 1;
         // by kind and table, as places in the walk with what they pay
-        let mut leaves: Vec<Vec<Vec<(u32, [f32; 3])>>> = Kind::ALL
+        let mut leaves: Vec<Vec<Vec<Found>>> = Kind::ALL
             .iter()
             .map(|kind| match kind {
                 Kind::Mass => vec![Vec::new(); plan.mirrors.len()],
