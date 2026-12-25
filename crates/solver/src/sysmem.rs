@@ -8,6 +8,14 @@ pub fn avail_mem_mb() -> Option<f64> {
     imp::avail_mem_mb()
 }
 
+/// Memory other programs do not need right now, in bytes: what macOS hands out
+/// before it squeezes or swaps anything. (A GPU's buffers are held for good, so
+/// they do not count on more than that.)
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub(crate) fn idle_bytes() -> Option<u64> {
+    imp::idle_bytes()
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     pub fn avail_mem_mb() -> Option<f64> {
@@ -106,11 +114,20 @@ mod imp {
         }
     }
 
-    pub fn avail_mem_mb() -> Option<f64> {
+    /// Bytes in a page.
+    fn page() -> Option<f64> {
         // SAFETY: asks for a number.
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        let pages = pages().filter(|_| page > 0)?;
-        Some(pages.available() * page as f64 / (1024.0 * 1024.0))
+        (page > 0).then_some(page as f64)
+    }
+
+    pub fn avail_mem_mb() -> Option<f64> {
+        Some(pages()?.available() * page()? / (1024.0 * 1024.0))
+    }
+
+    #[cfg(feature = "metal")]
+    pub fn idle_bytes() -> Option<u64> {
+        Some((pages()?.idle * page()?) as u64)
     }
 }
 

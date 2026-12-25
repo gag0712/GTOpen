@@ -43,6 +43,10 @@ The Windows launcher is itself built for every 64-bit PC. It asks the processor 
 
 What that costs: on an M1 Max nothing. The server built for `apple-m1` and the one built with `target-cpu=native` have the same machine code, byte for byte (Rust 1.100.1, December 2026). Newer Apple chips have not been measured. On Windows only the baseline has a number: [AGENTS.md](../AGENTS.md#build--run--test) gives the bench flop on a 5950X at 37.0 s built for every 64-bit PC and 30.6 s built natively. How close `x86-64-v3` comes to native has not been measured.
 
+## The GPU of a Mac
+
+The Mac's server has the `metal` feature, as `start.sh` builds it: flops and turns with two players solve on the Mac's own GPU ([metal.md](metal.md)). The kernels are in the program as text, and macOS compiles them when the first solve needs them, so nothing else is in the app. That part needs macOS 13. The app itself starts from macOS 11 on; before 13 the processor solves everything.
+
 ## NVIDIA cards on Windows
 
 Both Windows servers have the `gpu` feature. With an NVIDIA card they solve on it; without one, on the processor.

@@ -217,7 +217,9 @@ def ico_images():
 
 
 def mac(number, args):
-    server = cargo_build('server', MAC_TARGET, 'apple-m1') / 'gto-server'
+    # Flops and turns solve on the Mac's own GPU (docs/metal.md).
+    card = ('--features', 'server/metal')
+    server = cargo_build('server', MAC_TARGET, 'apple-m1', *card) / 'gto-server'
     launcher = cargo_build('launcher', MAC_TARGET, 'apple-m1') / 'GTOpen'
     stage = OUT / 'macos'
     shutil.rmtree(stage, ignore_errors=True)
@@ -228,7 +230,7 @@ def mac(number, args):
     shutil.copy2(launcher, programs / 'GTOpen')
     shutil.copy2(server, programs / 'gto-server')
     copy_assets(resources / 'app')
-    notices(MAC_TARGET, resources)
+    notices(MAC_TARGET, resources, *card)
     icons = BUILD / 'gtopen.iconset'
     shutil.rmtree(icons, ignore_errors=True)
     icons.mkdir(parents=True)

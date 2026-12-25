@@ -211,7 +211,7 @@ struct Level {
 pub fn budget() -> Option<u64> {
     static WORKING_SET: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     let most = (*WORKING_SET.get_or_init(|| Device::open().ok().map(|d| d.working_set())))?;
-    let free = device::available_memory().unwrap_or(most);
+    let free = crate::sysmem::idle_bytes().unwrap_or(most);
     Some(most.min(free.saturating_sub(MARGIN)))
 }
 
