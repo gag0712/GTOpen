@@ -872,7 +872,10 @@ pub(crate) struct AtReply {
     unchanged: bool,
     /// What is different about the spot now, in words.
     differences: Vec<String>,
-    /// Without a `view`: why, in words.
+    /// Why there is no `view`: "later" (a solve runs), "apart" (the two have no
+    /// decision in common), "unsolved", "memory", "missing" (the kept solve does
+    /// not have this one); and the same in words.
+    why: &'static str,
     note: String,
     /// The decision there, shaped like `/api/node`, with three players like
     /// `/api/mw/node`.
@@ -955,22 +958,23 @@ fn at(app: &AppState, kept: &Kept, me: u64, path: &[PathStep]) -> Result<AtReply
         id: kept.about.id,
         ..Default::default()
     };
-    let note = |reply, note: &str| {
+    let note = |reply, why, note: &str| {
         Ok(AtReply {
+            why,
             note: note.into(),
             ..reply
         })
     };
     if later(app) {
-        return note(reply, LATER);
+        return note(reply, "later", LATER);
     }
     let now = Now::read(app, path)?;
-    if let Some(why) = no_match(&now.game, &kept.game) {
-        return note(reply, &why);
+    if let Some(text) = no_match(&now.game, &kept.game) {
+        return note(reply, "apart", &text);
     }
     reply.differences = differences(&now.game, &kept.game);
     if now.rounds == 0 {
-        return note(reply, "Solve this spot to see what changed.");
+        return note(reply, "unsolved", "Solve this spot to see what changed.");
     }
     reply.unchanged = kept.from.as_ref().is_some_and(|f| f.holds(&now));
     if reply.unchanged {
@@ -981,15 +985,15 @@ fn at(app: &AppState, kept: &Kept, me: u64, path: &[PathStep]) -> Result<AtReply
         return Err(conflict(REPLACED));
     }
     if later(app) {
-        return note(reply, LATER);
+        return note(reply, "later", LATER);
     }
     let solve = match app.kept.unpacked(app, kept) {
         Ok(solve) => solve,
-        Err(e) => return note(reply, &e),
+        Err(e) => return note(reply, "memory", &e),
     };
     // (that took its time)
     if later(app) {
-        return note(reply, LATER);
+        return note(reply, "later", LATER);
     }
     let found = match &*solve {
         Of::Two(s) => alike::find(&now.line, |p| line_of_two(s, p)),
@@ -1002,10 +1006,10 @@ fn at(app: &AppState, kept: &Kept, me: u64, path: &[PathStep]) -> Result<AtReply
             let text = format!(
                 "The kept solve has no \"{label}\" on the {street}: nothing to compare after it."
             );
-            return note(reply, &text);
+            return note(reply, "missing", &text);
         }
         Err(Missing::Elsewhere) => {
-            return note(reply, "In the kept solve this line goes on in another way, so there is nothing to compare here.");
+            return note(reply, "missing", "In the kept solve this line goes on in another way, so there is nothing to compare here.");
         }
     };
     let view = match &*solve {
@@ -1185,7 +1189,7 @@ mod tests {
         let e = keep_it(&state).await.unwrap_err();
         assert_eq!(e, conflict(KEEP_WHILE_SOLVING));
         let reply = ask(&state, &[]).await;
-        assert!(reply.note == LATER && reply.view.is_none());
+        assert!(reply.note == LATER && reply.why == "later" && reply.view.is_none());
         lock_unpoisoned(&state.status).state = "done".into();
         // nor while a spot is built
         let room = make_room(&state).await;
@@ -1261,6 +1265,7 @@ mod tests {
             reply.differences,
             ["river bets 33 50, was 50 100", "another range for BTN"]
         );
+        assert_eq!(reply.why, "unsolved");
         assert!(reply.note.starts_with("Solve this spot"), "{}", reply.note);
         solve(&state).await;
         let reply = ask(&state, &[act(0)]).await;
@@ -1269,7 +1274,7 @@ mod tests {
         // after the bet that only this solve has there is nothing
         let reply = ask(&state, &[act(0), act(1)]).await;
         assert!(
-            reply.view.is_none() && reply.note.contains("no \"Bet 6.60 (33%)\" on the river"),
+            reply.why == "missing" && reply.note.contains("no \"Bet 6.60 (33%)\" on the river"),
             "{}",
             reply.note
         );
@@ -1284,6 +1289,7 @@ mod tests {
         req.board = "Ks8s4d2c7d".into();
         build(&state, req).await;
         let reply = ask(&state, &[]).await;
+        assert_eq!(reply.why, "apart");
         assert_eq!(
             reply.note,
             "The kept solve is of another board, so there is nothing to compare."

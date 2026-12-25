@@ -5,6 +5,7 @@ mod mw_server;
 
 use mw_server::{strategy, Server};
 use serde_json::{json, Value};
+use solver::{multiway, store::Storage};
 
 fn act(index: usize) -> Value {
     json!({"type": "action", "index": index})
@@ -251,6 +252,46 @@ fn three_players_are_compared_too() {
     assert!(!alike(&node(&json!([act(0)])), &before[1]));
 }
 
+/// An older save holds the whole solve, not the small form of it.
+#[test]
+fn an_older_save_is_kept_too() {
+    let s = Server::start("kept-full");
+    let file = |name: &str| s.dir.join("saves").join(name);
+    s.post("/api/spot", turn("50"));
+    solve_two(&s);
+    let two = s.post("/api/node", json!({"path": []}));
+    s.post("/api/save", json!({"name": "small"}));
+    let mut open = solver::Solver::load(file("small.gto").to_str().unwrap()).unwrap();
+    open.save(file("full.gto").to_str().unwrap()).unwrap();
+    s.post("spot", three([60, 45, 90], "Ks9d4c7h2s"));
+    s.solve("cpu");
+    let three_way = s.post("node", json!({"path": []}));
+    s.post("save", json!({"name": "small"}));
+    let small = std::fs::File::open(file("3way/small.gtomw")).unwrap();
+    let (open, _) = multiway::save::load(small, Storage::Compressed).unwrap();
+    let full = std::fs::File::create(file("3way/full.gtomw")).unwrap();
+    multiway::save::save(&open, Some(0.4), full).unwrap();
+
+    for (players, was) in [(3, three_way), (2, two)] {
+        let keep = |name| s.post("/api/kept", json!({"save": name, "players": players}));
+        let (small, full) = (keep("small"), keep("full"));
+        assert_eq!(full["save"], "full");
+        for what in ["board", "rounds", "sizes", "stacks", "locks"] {
+            assert_eq!(full[what], small[what], "{what}");
+        }
+        let (a, b) = (full["mb"].as_f64().unwrap(), small["mb"].as_f64().unwrap());
+        assert!(a < b * 1.2, "packed: {a} MB, {b} MB");
+        if players == 2 {
+            s.post("/api/spot", turn("33 50"));
+            solve_two(&s);
+        } else {
+            s.post("spot", three([60, 45, 60], "Ks9d4c7h2s"));
+            s.solve("cpu");
+        }
+        assert!(alike(&kept_at(&s, &json!([]))["view"], &was));
+    }
+}
+
 /// Kept in any case, and compared only where there is memory for a second
 /// solve: the limit leaves room for one.
 #[test]
@@ -268,7 +309,7 @@ fn without_the_memory_it_says_so() {
     let at = kept_at(&s, &json!([]));
     let said = at["note"].as_str().unwrap();
     assert!(
-        at["view"].is_null() && said.starts_with("To compare, the kept solve needs "),
+        at["why"] == "memory" && said.starts_with("To compare, the kept solve needs "),
         "{said}"
     );
     assert_eq!(at["differences"], json!(["1 lock, was none"]));
