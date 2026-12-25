@@ -141,5 +141,24 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   assert.deepEqual(db.get('B').doc.hands[0].mark, { note: 'mine' });
 }
 
+// ----- a check that ended while no page was open: the list gets its numbers -----
+{
+  db.clear();
+  const left = doneB();
+  left.doc.summary = { checked: true, hands: 2, lost: 0, per100: 0, waiting: 2 };
+  db.set('B', left);
+  running = 'B';
+  const early = await page();
+  await early.open('B');
+  assert.equal(saved('B').lost, 0, 'not while it still runs');
+  running = null;
+  await until('that page sees the end', () => !early.app.busy());
+  db.set('B', { ...left, doc: { ...left.doc, summary: { ...left.doc.summary, waiting: 2, lost: 0 } } });
+  const pc = await page();
+  await pc.open('B');
+  await until('the list is right', () => saved('B').lost === 5);
+  assert.equal(db.get('B').doc.summary.waiting, 0);
+}
+
 console.log('hand run: ok');
 process.exit(0);

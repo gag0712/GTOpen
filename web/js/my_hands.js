@@ -489,6 +489,11 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     } catch (e) { S.note = plain(e); }
     render();
     refreshGame();
+    // a check that ended while no page was open left its numbers out of the list
+    if (S.doc?.summary?.waiting && !S.run && summaryOf(S.doc, S.rows).waiting < S.doc.summary.waiting) {
+      const st = await api.handsStatus().catch(() => null);
+      if (st && !st.running && S.name === name) await finish(name);
+    }
   }
 
   const runningHere = () => !!S.run && S.run.name === S.name;
