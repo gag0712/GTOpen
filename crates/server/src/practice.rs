@@ -489,14 +489,20 @@ mod tests {
         let names = SolveNames::new();
         let mut given = std::collections::HashSet::new();
         let mut addresses = std::collections::HashSet::new();
-        for i in 0..100 {
+        // until some have stood where one before them did, which is up to the
+        // other tests too
+        let mut again = 0;
+        for i in 0.. {
             let solve = Arc::new([i; 8]);
-            addresses.insert(Arc::as_ptr(&solve));
+            again += u32::from(!addresses.insert(Arc::as_ptr(&solve)));
             let name = names.of(&solve);
             assert_eq!(names.of(&solve), name);
             assert!(given.insert(name), "{i}");
+            if again == 10 {
+                break;
+            }
+            assert!(i < 1_000_000, "the test shows nothing");
         }
-        assert!(addresses.len() < 100, "the test shows nothing");
     }
 
     #[test]
