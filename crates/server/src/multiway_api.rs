@@ -556,7 +556,7 @@ fn run(
     engine: String,
 ) -> Result<&'static str, String> {
     #[cfg(feature = "card")]
-    if engine != "cpu" {
+    if engine != "cpu" && crate::gpu_enabled() {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
         let started = Instant::now();
         let headstart = first_pass(&solver, &stop, &status, &req, started);
@@ -638,9 +638,14 @@ fn run(
             }
         }
     }
-    #[cfg(not(feature = "card"))]
+    // (a card that was asked has answered above)
     if engine == "gpu" {
-        return Err("this copy of GTOpen cannot use a GPU: set Solve on to Auto or CPU".into());
+        let why = if cfg!(feature = "card") {
+            "the GPU is switched off (SOLVER_GPU=0)"
+        } else {
+            "this copy of GTOpen cannot use a GPU"
+        };
+        return Err(format!("{why}: set Solve on to Auto or CPU"));
     }
     let base = lock_unpoisoned(&solver).iteration;
     let start = Instant::now();
