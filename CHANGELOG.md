@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.71.2 - 2026-12-25
+
+- An error message is shown in full. Long ones were cut short, often just before the part that says what to do. Every message now also stays up for as long as it takes to read.
+- Browse: after REBUILD & SOLVE the page shows the new spot at once. It kept showing a decision of the old one until the solve was done.
+- Browse, node locking: "Least EV loss" now tells you when you ask for an action the solve hardly ever takes. Which hands do it is a guess then, so look at them in the grid.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

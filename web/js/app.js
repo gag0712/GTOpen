@@ -1116,6 +1116,8 @@ async function buildTree({ quiet = false, sure = false } = {}) {
     state.building = false;
     refreshSession();
     pollStatus();
+    // an open Browse page still shows a decision of the tree that is gone
+    if ($('view-browse').classList.contains('active')) browser.refresh();
     if (!quiet) toast('tree built');
     // building used to jump to the Solve tab; SOLVE is now on this page, so
     // only make sure it is in view (and leave Browse or Reports alone)
