@@ -4,8 +4,8 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::tree::{MwTree, MwTreeBuilder, MwTreeConfig, NP};
-use crate::{cards::*, evaluator::evaluate7, game::HandInfo, range::Range};
+use super::tree::{MwStart, MwTree, MwTreeBuilder, MwTreeConfig, NP};
+use crate::{cards::*, evaluator::evaluate7, game::HandInfo, range::Range, tree::BetSize};
 
 pub const NO_HAND: u16 = u16::MAX;
 
@@ -241,6 +241,40 @@ impl MwSpot {
                 return Err("range too large".into());
             }
         }
+        let root_street = (board.len() - 3) as u8;
+        MwSpot::assemble(config, board, hands, None, |cfg, board_mask, num_hands| {
+            MwTreeBuilder::build(cfg, board_mask, root_street, num_hands, max_nodes)
+        })
+    }
+
+    /// What comes after one decision of a spot, as a spot of its own (see
+    /// `multiway::resize`). `hands` are those that get there, weighted by how
+    /// often; `config` is the whole spot's with the board as it lies at the
+    /// decision (its range texts describe the root and are not read). `swaps`,
+    /// if given, are the only suit swaps to look for (`resize::Locks::swaps`).
+    pub(super) fn from_start(
+        config: MwSpotConfig,
+        board: Vec<Card>,
+        hands: [Vec<HandInfo>; NP],
+        swaps: Option<&[[u8; 4]]>,
+        start: &MwStart,
+        sizes: Option<&[BetSize]>,
+        max_nodes: Option<usize>,
+    ) -> Result<MwSpot, String> {
+        MwSpot::assemble(config, board, hands, swaps, |cfg, board_mask, num_hands| {
+            MwTreeBuilder::build_from(cfg, start, sizes, board_mask, num_hands, max_nodes)
+        })
+    }
+
+    /// The spot of these hands on the tree `build` makes.
+    fn assemble(
+        config: MwSpotConfig,
+        board: Vec<Card>,
+        hands: [Vec<HandInfo>; NP],
+        swaps: Option<&[[u8; 4]]>,
+        build: impl FnOnce(&MwTreeConfig, u64, [usize; NP]) -> Result<MwTree, String>,
+    ) -> Result<MwSpot, String> {
+        let board_mask = board.iter().fold(0u64, |m, &c| m | card_mask(c));
         let mut combo_hand: [Vec<u16>; NP] = Default::default();
         let mut hand_combo: [Vec<u16>; NP] = Default::default();
         for p in 0..NP {
@@ -266,14 +300,7 @@ impl MwSpot {
         }
         let weights: [Vec<f32>; NP] =
             std::array::from_fn(|p| hands[p].iter().map(|h| h.weight).collect());
-        let root_street = (board.len() - 3) as u8;
-        let tree = MwTreeBuilder::build(
-            &config.tree,
-            board_mask,
-            root_street,
-            std::array::from_fn(|p| hands[p].len()),
-            max_nodes,
-        )?;
+        let tree = build(&config.tree, board_mask, hands.each_ref().map(Vec::len))?;
         let icm = match &config.tree.icm {
             Some(icm) => {
                 if icm.behind.is_some() {
@@ -294,7 +321,7 @@ impl MwSpot {
             None => None,
         };
         let river = build_river_table(&board, board_mask, &hands);
-        let (suit_perms, hand_perm) = suit_symmetries(&board, &hands, &combo_hand);
+        let (suit_perms, hand_perm) = suit_symmetries(&board, &hands, &combo_hand, swaps);
         let mirrors = Mirrors::new(&suit_perms, &hand_perm);
         Ok(MwSpot {
             config,
@@ -467,6 +494,7 @@ fn suit_symmetries(
     board: &[Card],
     hands: &[Vec<HandInfo>; NP],
     combo_hand: &[Vec<u16>; NP],
+    only: Option<&[[u8; 4]]>,
 ) -> (Vec<[u8; 4]>, [Vec<Vec<u16>>; NP]) {
     let mut perms = Vec::new();
     let mut tables: [Vec<Vec<u16>>; NP] = Default::default();
@@ -480,6 +508,9 @@ fn suit_symmetries(
                         .iter()
                         .all(|&s| !std::mem::replace(&mut seen[s as usize], true))
                     {
+                        continue;
+                    }
+                    if only.is_some_and(|only| !only.contains(&pm)) {
                         continue;
                     }
                     if board

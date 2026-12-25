@@ -31,9 +31,8 @@ impl MwSolver {
     /// that stands for its suit twins, and the suit swap that leads there
     /// (see `Solver::canonical_path_with_perm`).
     pub fn canonical_path_with_perm(&self, path: &[PathStep]) -> (Vec<PathStep>, [u8; 4]) {
-        let spot = &*self.spot;
         let mut composed = [0u8, 1, 2, 3];
-        if !self.use_isomorphism || spot.suit_perms.len() < 2 {
+        if !self.use_isomorphism || self.spot.suit_perms.len() < 2 {
             return (path.to_vec(), composed);
         }
         let mut dealt = Dealt::default();
@@ -50,11 +49,7 @@ impl MwSolver {
                 if dealt.as_slice().len() >= dealt.cards.len() {
                     return step.clone();
                 }
-                let valid = spot.perms_fixing(dealt.as_slice());
-                let (rep, k) = spot.card_rep(permute_card(c, &composed), &valid);
-                for s in composed.iter_mut() {
-                    *s = spot.suit_perms[k][*s as usize];
-                }
+                let rep = self.canonical_card(c, dealt, &mut composed);
                 dealt = dealt.push(rep);
                 PathStep::Card {
                     card: card_to_string(rep),
@@ -62,6 +57,22 @@ impl MwSolver {
             })
             .collect();
         (out, composed)
+    }
+
+    /// The card that stands for `card` of the browsed branch on the branch the
+    /// solver visits, with `dealt` out there so far. `composed` maps the suits
+    /// of the one onto the other and takes this step in.
+    pub(super) fn canonical_card(&self, card: Card, dealt: Dealt, composed: &mut [u8; 4]) -> Card {
+        if !self.use_isomorphism {
+            return card;
+        }
+        let spot = &*self.spot;
+        let valid = spot.perms_fixing(dealt.as_slice());
+        let (rep, k) = spot.card_rep(permute_card(card, composed), &valid);
+        for s in composed.iter_mut() {
+            *s = spot.suit_perms[k][*s as usize];
+        }
+        rep
     }
 
     fn canonical_node(&self, path: &[PathStep]) -> Result<u32, String> {
@@ -270,7 +281,7 @@ impl MwSolver {
 
     // ----- every change of a lock goes through these -----
 
-    fn put_lock(&mut self, idx: u32, sigma: Vec<f32>, label: String) {
+    pub(super) fn put_lock(&mut self, idx: u32, sigma: Vec<f32>, label: String) {
         self.set_lock(idx, Some((sigma, label)));
     }
 
@@ -461,7 +472,7 @@ impl MwSolver {
     /// The way from the root to a node. A node's number is below those of
     /// everything under it and children are numbered in turn, so the way down
     /// is always the child with the largest number not above the target.
-    fn path_to_node(&self, target: u32) -> Option<Vec<PathStep>> {
+    pub(super) fn path_to_node(&self, target: u32) -> Option<Vec<PathStep>> {
         let tree = &self.spot.tree;
         let (mut idx, mut path) = (0u32, Vec::new());
         while idx != target {

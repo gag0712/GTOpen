@@ -2,6 +2,16 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.95.0 - 2026-12-25
+
+- Browse: "Closer from here" and "Other bet sizes" work with three players now. Rest at a decision of a solved three-player spot for a moment and the box says how much a player could still gain there by playing differently, in % of the pot. SOLVE CLOSER solves on from that decision with the same bet sizes, until that is about 0.05%. "Other bet sizes" compares the sizes you type for the player to act.
+- All three players keep the hands they bring to that decision in your solve. The cards of a player who folded on the way stay gone, as in the solve. SHOW puts an answer on the same page, BACK TO THE SOLVE returns to where you were, and your solve, your locks and your saves stay as they are.
+- With three players there is more than one good way to play a spot. A small number means that nobody can gain much by changing, not that this is the only answer, and a small lead of one bet size can come from that too. The box says so. Once a player has folded, the two who are left are told how far their play is from perfect, as with two players.
+- With three players it takes longer: next to nothing on the river, from some seconds to a minute or more on the turn, and from some seconds to many minutes on the flop. On the flop nothing starts unless you press it, and STOP ends it.
+- "Other bet sizes" works beside your locks, with two players and with three. Until now one lock anywhere after the decision was enough to refuse. A lock that comes after a check or a call always counts. One that comes after a bet counts when every size you compare has that bet beside it: with a lock after the 50% bet, compare 33+50 with 75+50. When it has not, the box says so. A lock on the decision itself still means no comparison, because it is for the sizes in the solve.
+- Fixed in "Closer from here": a lock on one river card could also hold on the same card of another suit, or not hold at all. That needed a turn card that pairs the flop, and a flop where nobody ever bets.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.94.0 - 2026-12-25
 
 - Preflop Lab: you can lock how a seat plays one spot, the way you do on the Browse tab. For example: the big blind folds 70% to a button open, so how should the button open now? Go to the big blind's decision, open NODE LOCKING beside the chart, type 70 for Fold, lock it and press RE-SOLVE. In a three-player game with 40 bb the button then opened 51% of hands instead of 37%.

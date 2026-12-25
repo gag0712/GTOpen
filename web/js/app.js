@@ -1739,7 +1739,7 @@ const browseBestSize = initBrowseBestSize($('bestsize-browse'), {
   openReport: name => reports.openReport(name),
 });
 // Browse "closer from here" and "other bet sizes": solve on from the decision on
-// screen, two players only
+// screen
 let solveEpoch = 0; // another solve, or other locks: what was compared is old
 browser.onReset = () => { solveEpoch++; };
 const browseSizes = initResize($('resize-browse'), {
@@ -1750,13 +1750,12 @@ const browseSizes = initResize($('resize-browse'), {
   show: at => browser.showSizes(at),
   back: () => browser.backToSolve(),
 });
-// find best size sweeps the two-player solver: a three-player spot has none
 browser.onNodeChange = (view, path) => {
-  const two = spotPlayers() === 3 ? null : view;
-  browseBestSize.update(browser.sizes ? null : two, path);
   const at = browser.sizes;
+  // find best size sweeps the two-player solver: a three-player spot has none
+  browseBestSize.update(at || spotPlayers() === 3 ? null : view, path);
   browseSizes.showing(at ? at.row : null, !!at && path.length > at.path.length);
-  if (!at) browseSizes.update(two, path);
+  if (!at) browseSizes.update(browser.canSolveOn ? view : null, path);
 };
 
 // HANDS OF has a button per player (two or three), so listen on the group

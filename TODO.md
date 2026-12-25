@@ -490,11 +490,15 @@ same exploitability, before keeping any of them.
   at the flop against the turn; and add a check that locks a solved
   preflop strategy into a larger game and reports what it gives up in
   bb/100.
-- **Solving on from a node: three players, locks and the card.** "Closer
-  from here" and "Other bet sizes" shipped for two players
-  (`docs/agents/browse-and-page.md`). Other sizes are refused with a lock at
-  or below the decision, and both solve on the processor, where a closer
-  solve of a flop decision takes minutes.
+- **Solving on from a node: the card, and a lock on the decision itself.**
+  "Closer from here" and "Other bet sizes" work with two and three players
+  (`docs/agents/browse-and-page.md`). Both solve on the processor, where a
+  closer solve of a flop decision takes minutes, and with all three players in
+  it can take many. Other sizes are refused with a lock on the decision or
+  behind a bet they leave out: somebody has to say how the locked play goes
+  over to another size. With three players every size starts from nothing,
+  because only a two-player solve can start from another tree's answer
+  (`warm.rs`).
 - **A lock described in words.** "Folds 60% to this bet, weakest hands
   first" becomes a proposed lock the user can edit before locking. The
   model only writes a small description of the lock; the server checks

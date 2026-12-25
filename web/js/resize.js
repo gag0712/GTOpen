@@ -13,6 +13,11 @@
 //
 // On the turn and the river an open box compares the usual sizes by itself
 // when a decision takes only a moment (the server knows: `by_itself`).
+//
+// With three players it is the same box. While all three are in there is more
+// than one equilibrium, so how far off the play is reads as what a player
+// could still gain, and a small lead of one size as something that can have
+// that reason. Once one has folded the two others play a two-player game.
 
 import { api } from './api.js';
 
@@ -78,30 +83,42 @@ const ROUGH = 0.5, FINE = 0.3, CLOSE = 0.1;
 const percent = x => (x < 0.01 ? 'under 0.01%' : `${x.toFixed(x < 1 ? 2 : 1)}%`);
 const off = (st, gap) => 100 * gap / st.pot;
 
+/** How far off the play is, `three`: with all three players in. */
+const from = (pct, three) => (three ? `a player could still gain ${percent(pct)} of the pot by playing differently`
+  : `${percent(pct)} of the pot from perfect play`);
+
 /** How close the loaded solve plays from here on. */
-export function closeness(st) {
+export function closeness(st, three = false) {
   const pct = off(st, st.gap);
   const word = pct > ROUGH ? 'rough: ' : pct <= FINE ? 'fine: ' : '';
-  return `The play here is ${word}${percent(pct)} of the pot from perfect play.`;
+  return `${three && !word ? 'Here ' : 'The play here is '}${word}${from(pct, three)}.`;
 }
 
 /** What a closer solve came to, beside the loaded one: its EV too, where the
  *  loaded one is off by more than the closer solve still can be. */
-export function closer(st, who) {
+export function closer(st, who, three = false) {
   const row = st.rows[0];
   const ev = Math.abs(row.ev - st.ev) > row.gap ? ` ${who}'s EV here is ${chips(row.ev)}, was ${chips(st.ev)}.` : '';
-  return `Now ${percent(off(st, row.gap))} of the pot from perfect play, was ${percent(off(st, st.gap))}.${ev}`;
+  return `Now ${from(off(st, row.gap), three)}, was ${percent(off(st, st.gap))}.${ev}`;
 }
 
-export const CLOSER_TIP = 'A solve works on a line as often as it is played. So where a line is hardly ever played, the play in it can be rough, even in a solve that is close as a whole. ' +
-  'This solves on from this decision with the same bet sizes, until the play here is within about 0.05% of the pot of perfect play. That is what a player could still gain from here on against the other\'s play. ' +
-  'Both players keep the ranges they bring here in the solve, and your solve stays as it is. On the flop it can take some minutes. STOP ends it, and so does a step to another decision.';
+/** Whose ranges a decision keeps: with three players also those of one who
+ *  has folded, whose cards are gone. */
+const all = view => (view.players.length === 3 ? 'All three players' : 'Both players');
+/** Nobody of three has folded. */
+const threeIn = view => view.players.length === 3 && view.live.every(Boolean);
 
-export const FIXED_TIP = 'Solves on from this decision with other sizes for the player to act, one solve per size. ' +
+export const closerTip = view => 'A solve works on a line as often as it is played. So where a line is hardly ever played, the play in it can be rough, even in a solve that is close as a whole. ' +
+  'This solves on from this decision with the same bet sizes, until ' + (threeIn(view)
+  ? 'a player could gain only about 0.05% of the pot by playing differently from here on. With three players there is more than one equilibrium: close means that nobody can gain much, not that this is the only good way to play. '
+  : 'the play here is within about 0.05% of the pot of perfect play. That is what a player could still gain from here on against the other\'s play. ') +
+  `${all(view)} keep the ranges they bring here in the solve, and your solve stays as it is. On the flop it can take ${view.players.length === 3 ? 'many' : 'some'} minutes. STOP ends it, and so does a step to another decision.`;
+
+export const sizesTip = view => 'Solves on from this decision with other sizes for the player to act, one solve per size. ' +
   'Put a plus between sizes to give both at once (33+75), "a" is all-in, 3x is a raise to three times the bet. ' +
-  'Both players keep the ranges they bring here in the solve, and everything after this decision keeps the sizes from Setup. ' +
+  `${all(view)} keep the ranges they bring here in the solve, and everything after this decision keeps the sizes from Setup. ` +
   'So it compares sizes at this decision. It does not say how good the whole game would be with them: ' +
-  'if a player used another size here, both would get here with other hands. Your solve stays as it is.';
+  `if a player used another size here, ${view.players.length === 3 ? 'all' : 'both'} would get here with other hands. Your solve stays as it is.`;
 
 export function initResize(el, ctx) {
   const S = { path: null, key: '', view: null, st: null, done: null, looking: false, error: '', closer: false, text: USUAL, open: false, poll: null, rest: null, shown: null, away: false, asked: 0 };
@@ -111,7 +128,7 @@ export function initResize(el, ctx) {
   const plays = new Map();
   try { S.open = localStorage.getItem(STORE) === '1'; } catch { /* storage off */ }
 
-  /** The box is for the loaded two-player solve at a decision with a bet to size. */
+  /** The box is for the loaded solve at a decision with a bet to size. */
   const sizable = view => view?.node_type === 'action' &&
     (view.players[view.player].hands || []).some(h => h.reach > 1e-9);
   const raises = view => view.actions.some(a => a.kind === 'fold');
@@ -261,20 +278,20 @@ export function initResize(el, ctx) {
     // at the start of the spot it is the solve itself that goes on, and with
     // other sizes on the page the loaded play is not what is on screen
     if (!S.path.length || (S.shown != null && !S.st?.closer)) return '';
-    const st = S.st?.closer ? S.st : null, play = plays.get(S.key);
+    const st = S.st?.closer ? S.st : null, play = plays.get(S.key), three = threeIn(S.view);
     let says = '', button = ['SOLVE CLOSER', 'btn'];
     if (st?.rows.length) {
-      says = closer(st, who);
+      says = closer(st, who, three);
       button = S.shown === 0 ? null : ['SHOW', 'btn ghost'];
     } else if (st?.running) {
-      says = st.exploit_pct == null ? 'Solving.' : `Solving: ${percent(st.exploit_pct)} of the pot from perfect play, going to ${percent(st.target_pct)}.`;
+      says = st.exploit_pct == null ? 'Solving.' : `Solving: ${from(st.exploit_pct, three)}, going to ${percent(st.target_pct)}.`;
       button = ['STOP', 'btn danger'];
     } else if (play) {
-      says = closeness(play);
+      says = closeness(play, three);
       if (off(play, play.gap) <= CLOSE) button = null;
     }
     return '<div class="rz-closer"><div class="bs-browse-head"><b>Closer from here</b>' +
-      ` <button type="button" class="info-dot" aria-label="What closer from here does" data-tip="${esc(CLOSER_TIP)}">?</button>` +
+      ` <button type="button" class="info-dot" aria-label="What closer from here does" data-tip="${esc(closerTip(S.view))}">?</button>` +
       (button ? ` <button type="button" class="${button[1]} xs" id="rz-closer" ${ctx.running() ? 'disabled' : ''}>${button[0]}</button>` : S.shown === 0 ? ' <span class="dim">shown</span>' : '') + '</div>' +
       (says ? `<div class="rz-says">${esc(says)}</div>` : '') + (S.closer ? errorHtml() : '') +
       (play?.hands ? `<div class="dim rz-note">${esc(play.hands)}</div>` : '') + '</div>';
@@ -308,11 +325,12 @@ export function initResize(el, ctx) {
         const says = verdict(st, who);
         body += rowsHtml() + (says ? `<div class="rz-says">${esc(says)}</div>` : '');
       }
-      body += `<div class="dim rz-note">Both players keep the ranges they bring here in the solve. This compares sizes at this decision and is not a solve of the whole game with them.</div>`;
+      body += `<div class="dim rz-note">${all(S.view)} keep the ranges they bring here in the solve. This compares sizes at this decision and is not a solve of the whole game with them.${
+        threeIn(S.view) ? ' With three players there is more than one equilibrium, so a small lead can come from that and not from the size.' : ''}</div>`;
     }
     const html = closerHtml(who) + `<div class="bs-browse-head"><button type="button" class="lock-toggle rz-toggle" aria-expanded="${S.open}"><span class="lock-caret" aria-hidden="true">▸</span><b>Other bet sizes</b></button>` +
       ` <span class="dim">${esc(who)}'s ${raises(S.view) ? 'raise' : 'bet'} here</span>` +
-      ` <button type="button" class="info-dot" aria-label="How other bet sizes are compared" data-tip="${esc(FIXED_TIP)}">?</button></div>${body}`;
+      ` <button type="button" class="info-dot" aria-label="How other bet sizes are compared" data-tip="${esc(sizesTip(S.view))}">?</button></div>${body}`;
     if (html === S.html) return; // polled: leave the focus and the tooltip alone
     const old = el.querySelector('#rz-sizes');
     const typing = old && document.activeElement === old ? [old.selectionStart, old.selectionEnd] : null;

@@ -103,6 +103,11 @@ pub(crate) async fn why_progress() -> Json<Progress> {
     Json(*lock_unpoisoned(&WHY.progress))
 }
 
+/// True while a WHY request is being worked on.
+pub(crate) fn running() -> bool {
+    lock_unpoisoned(&WHY.progress).running
+}
+
 /// The kind of every hand on the board at the decision at `path`: the labels
 /// the page sends as `groups`.
 pub(crate) fn kinds(s: &MwSolver, path: &[PathStep]) -> Result<[Vec<u16>; NP], String> {

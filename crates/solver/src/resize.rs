@@ -25,12 +25,15 @@ use crate::{
     game::{HandInfo, Spot, SpotConfig},
     query::{HistoryStep, NodeView, PathStep, Walk},
     store::Storage,
-    tree::{BetSize, Start, KIND_ACTION, KIND_CHANCE, SENTINEL},
+    tree::{Action, BetSize, Start, KIND_ACTION, KIND_CHANCE, SENTINEL},
 };
 
 /// Hands that get to the decision less than this often, against the hand that
 /// does most, are left out.
-const ARRIVES: f32 = 1e-5;
+pub(crate) const ARRIVES: f32 = 1e-5;
+
+/// Said where the player to act has no bet or raise to size.
+pub(crate) const NO_BET: &str = "There is no bet or raise to make here: the stacks are in, or the raises for this street are used up.";
 
 /// What a decision is worth to both players, in the units of `/api/node`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,11 +63,86 @@ impl Worth {
 }
 
 /// A lock at the decision or after it.
-struct Lock {
+pub(crate) struct Lock {
     /// The steps to it from the decision: an action's index, a card's number.
-    steps: Vec<u8>,
-    sigma: Vec<f32>,
-    label: String,
+    pub steps: Vec<u8>,
+    pub sigma: Vec<f32>,
+    pub label: String,
+}
+
+/// The locks a branch takes along.
+pub(crate) struct Locks {
+    /// What can be done at the decision in the solve, with its label.
+    pub actions: Vec<(Action, String)>,
+    /// The suit swaps that change nothing there in the solve.
+    pub swaps: Vec<[u8; 4]>,
+    pub list: Vec<Lock>,
+}
+
+impl Locks {
+    /// With locks, the only suits that may count as alike in the branch: those
+    /// that do in the solve. Ranges that get here untouched can be alike in
+    /// two more, once the turn pairs a card of the flop, and then a lock on
+    /// one river would be on its twin too.
+    pub fn swaps(&self) -> Option<&[[u8; 4]]> {
+        (!self.list.is_empty()).then_some(&self.swaps[..])
+    }
+
+    /// Where the solve's action `a` is among `now`, what can be done in a
+    /// tree that begins with the decision.
+    fn place(&self, a: usize, now: &[Action]) -> Option<usize> {
+        now.iter().position(|x| match (x, &self.actions[a].0) {
+            (Action::Bet(x), Action::Bet(y)) | (Action::Raise(x), Action::Raise(y)) => {
+                (x - y).abs() < 1e-6
+            }
+            (x, y) => x == y,
+        })
+    }
+
+    /// Refuses, in words for the user, a tree that begins with other sizes,
+    /// `now`, and has no place for one of the locks. What comes after an
+    /// action that is still there is the solve's own tree, so a lock behind
+    /// it means what it meant. Behind a size that is gone there is nothing to
+    /// hold it, and without it the answer would be for another opponent.
+    pub fn check(&self, now: &[Action]) -> Result<(), String> {
+        for lock in &self.list {
+            let Some(&first) = lock.steps.first() else {
+                return Err(
+                    "This decision is locked, and the lock is for the sizes in the solve. Remove \
+                     it to compare other sizes here."
+                        .into(),
+                );
+            };
+            if self.place(first as usize, now).is_none() {
+                // (the page shows no more than 180 characters)
+                return Err(format!(
+                    "A lock comes after \"{}\", and sizes without it would lose the lock. Put it \
+                     beside every size with a plus (33+50), or remove the lock.",
+                    self.actions[first as usize].1
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every lock with the steps to it in a tree that begins with `now`.
+    pub fn placed<'a>(
+        &'a self,
+        now: &'a [Action],
+    ) -> impl Iterator<Item = (Vec<usize>, &'a Lock)> + 'a {
+        self.list.iter().filter_map(|lock| {
+            let mut steps: Vec<usize> = lock.steps.iter().map(|&s| s as usize).collect();
+            if let Some(first) = steps.first_mut() {
+                *first = self.place(*first, now)?;
+            }
+            Some((steps, lock))
+        })
+    }
+
+    /// Memory they take up.
+    pub fn bytes(&self) -> u64 {
+        self.list.iter().map(|l| l.sigma.len() as u64 * 4).sum()
+    }
 }
 
 /// One decision of a solve, with everything needed to solve on from it.
@@ -80,7 +158,7 @@ pub struct Branch {
     /// The line's steps up to the decision.
     history: Vec<HistoryStep>,
     positions: Option<[String; 2]>,
-    locks: Vec<Lock>,
+    locks: Locks,
     /// The decision in the solve's own tree, and what is in the pot there.
     at: Walk,
     put: [f64; 2],
@@ -143,13 +221,25 @@ impl Solver {
         }
         let mut history = self.build_history(path)?;
         history.truncate(path.len());
+        let first = node.actions_start as usize;
+        let actions = spot.tree.actions[first..].iter().copied();
+        let labels = self.action_views(walk.node_idx).into_iter();
+        let swaps = match self.use_isomorphism {
+            true => spot.perms_fixing(&walk.dealt),
+            false => vec![0],
+        };
+        let locks = Locks {
+            actions: actions.zip(labels.map(|a| a.label)).collect(),
+            swaps: swaps.iter().map(|&k| spot.suit_perms[k]).collect(),
+            list: self.locks_from(path, &hands)?,
+        };
         Ok(Branch {
             config: SpotConfig {
                 board: board.iter().map(|&c| card_to_string(c)).collect(),
                 ..spot.config.clone()
             },
             start,
-            locks: self.locks_from(path, &hands)?,
+            locks,
             hands,
             scale,
             weights: [0, 1].map(|p| {
@@ -273,7 +363,14 @@ impl Branch {
 
     /// Memory the solve's locks take up in the branch.
     pub fn lock_bytes(&self) -> u64 {
-        self.locks.iter().map(|l| l.sigma.len() as u64 * 4).sum()
+        self.locks.bytes()
+    }
+
+    /// Refuses, in words for the user, `sizes` that leave a lock from here on
+    /// without its place (`Locks::check`).
+    pub fn keeps_locks(&self, sizes: &[BetSize]) -> Result<(), String> {
+        self.locks
+            .check(&self.start.actions(&self.config.tree, sizes))
     }
 
     /// Everything after the decision, unsolved, with `sizes` (and no others)
@@ -284,17 +381,14 @@ impl Branch {
         sizes: Option<&[BetSize]>,
         max_nodes: Option<usize>,
     ) -> Result<Spot, String> {
-        if sizes.is_some() && !self.locks.is_empty() {
-            return Err(
-                "This decision, or one after it, is locked. With other sizes the lock would have \
-                 no place to go, so remove it to compare sizes here."
-                    .into(),
-            );
+        if let Some(sizes) = sizes {
+            self.keeps_locks(sizes)?;
         }
         let spot = Spot::from_start(
             self.config.clone(),
             self.board.clone(),
             self.hands.clone(),
+            self.locks.swaps(),
             &self.start,
             sizes,
             max_nodes,
@@ -303,7 +397,7 @@ impl Branch {
             .iter()
             .any(|a| a.is_aggressive());
         if sizes.is_some() && !bets {
-            return Err("There is no bet or raise to make here: the stacks are in, or the raises for this street are used up.".into());
+            return Err(NO_BET.into());
         }
         Ok(spot)
     }
@@ -312,12 +406,12 @@ impl Branch {
     pub fn solver(self: &Arc<Self>, spot: Spot, storage: Storage) -> Resized {
         let mut solver = Solver::with_storage(Arc::new(spot), storage);
         solver.positions = self.positions.clone();
-        // with locks the spot has the solve's own sizes: the same steps lead
-        // to the same decisions
-        for lock in &self.locks {
-            let tree = &solver.spot.tree;
-            let node = lock.steps.iter().fold(0u32, |n, &s| {
-                tree.children[tree.nodes[n as usize].children_start as usize + s as usize]
+        let spot = solver.spot.clone();
+        let tree = &spot.tree;
+        let now = &tree.actions[..tree.nodes[0].num_children as usize];
+        for (steps, lock) in self.locks.placed(now) {
+            let node = steps.iter().fold(0u32, |n, s| {
+                tree.children[tree.nodes[n as usize].children_start as usize + s]
             });
             solver.put_lock(node, lock.sigma.clone(), lock.label.clone());
         }

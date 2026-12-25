@@ -3,6 +3,9 @@
 //! same page. With other sizes for the player to act that is one solve per
 //! menu asked for, closer is one solve with the sizes the solve has.
 //!
+//! It works for the loaded spot whether two players are in it or three
+//! (`solver::multiway::resize`): `Of` holds the parts of the one or the other.
+//!
 //! The session's solver is only read, before the first solve: its strategies,
 //! locks and saves never change, however the work ends. Only the newest
 //! request is worked on. It ends early, and its answers go, when the user
@@ -23,14 +26,24 @@ use axum::{extract::State, http::StatusCode, Json};
 use serde::{Deserialize, Serialize};
 use solver::{
     check_plan::CheckPlan,
+    multiway::{
+        query::MwNodeView,
+        resize::{MwBranch, MwResized},
+        MwSolver, MwSpot,
+    },
     query::PathStep,
-    resize::{Branch, Resized, Worth},
+    resize::{Branch, Resized},
+    store::Storage,
     tree::{parse_sizes, BetSize},
     warm::WARM_CLOCK,
-    NodeView, Solver,
+    NodeView, Solver, Spot,
 };
 
-use crate::{bad_request, lock_unpoisoned, ApiError, AppState};
+use crate::{
+    bad_request, lock_unpoisoned, multiway_api,
+    why::{leftover_hands, name_of, never_solved},
+    ApiError, AppState,
+};
 
 /// Accuracy of a solve with other sizes, % of the pot at the decision (as
 /// size sweeps).
@@ -51,9 +64,60 @@ const MENUS: usize = 8;
 /// The most work (hands times actions, over all decisions) of one menu that
 /// is started without being asked for: about a second on eight cores.
 const BY_ITSELF: u64 = 12_000_000;
+/// The same with three players, where a round costs more: 35 ns of one core
+/// per hand and action on an M1 Max, and 0.15% takes 120 to 240 rounds.
+const BY_ITSELF_THREE: u64 = 1_000_000;
 /// A size starts from the last one's answer when it is at most this many
 /// times larger or smaller (`sweep.rs` has the measurements).
 const NEAR: f64 = 2.0;
+
+/// A thing of a spot with two players, or the same thing of one with three.
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Of<A, B> {
+    Two(A),
+    Three(B),
+}
+
+/// What is written alike for both.
+macro_rules! both {
+    ($of:expr, $x:ident => $then:expr) => {
+        match $of {
+            Of::Two($x) => $then,
+            Of::Three($x) => $then,
+        }
+    };
+}
+
+/// The session's solver.
+type Loaded = Of<Arc<Mutex<Solver>>, Arc<Mutex<MwSolver>>>;
+/// A decision read out of it.
+type Decision = Of<Arc<Branch>, Arc<MwBranch>>;
+/// The decision with what comes after it, unsolved.
+type Tree = Of<(Arc<Branch>, Spot), (Arc<MwBranch>, MwSpot)>;
+/// The same solved again.
+type Again = Of<Resized, MwResized>;
+
+/// What a decision is worth to the player to act, and how far the play from
+/// there on is from the best (chips).
+#[derive(Clone, Copy)]
+struct Worth {
+    ev: f64,
+    gap: f64,
+}
+
+/// The solve that is loaded, and the count of its lock changes.
+fn open(app: &AppState) -> Result<(Loaded, Arc<AtomicU64>), ApiError> {
+    if let Ok((solver, lock_gen)) = multiway_api::session_with_locks() {
+        return Ok((Of::Three(solver), lock_gen));
+    }
+    crate::session_solver(app).map(|(solver, lock_gen)| (Of::Two(solver), lock_gen))
+}
+
+/// True while the loaded spot itself is being solved.
+fn solving(app: &AppState) -> bool {
+    lock_unpoisoned(&app.status).state == "running" || multiway_api::running()
+}
 
 #[derive(Default)]
 pub(crate) struct ResizeState {
@@ -92,14 +156,14 @@ impl ResizeState {
 #[derive(Default)]
 struct Job {
     status: ResizeStatus,
-    kept: Vec<Option<Arc<Resized>>>,
+    kept: Vec<Option<Arc<Again>>>,
     from: Option<From>,
 }
 
 /// The state of the session's solve a job was read from.
 #[derive(Clone)]
 struct From {
-    solver: Weak<Mutex<Solver>>,
+    solver: Of<Weak<Mutex<Solver>>, Weak<Mutex<MwSolver>>>,
     lock_gen: Arc<AtomicU64>,
     locks: u64,
     path: Vec<PathStep>,
@@ -109,11 +173,12 @@ impl From {
     /// The session still holds that very solve. Never call this with the job
     /// locked: a solve that starts locks the session first and the job second.
     fn holds(&self, app: &AppState) -> bool {
-        let same = lock_unpoisoned(&app.session)
-            .as_ref()
-            .is_some_and(|s| Weak::ptr_eq(&self.solver, &Arc::downgrade(&s.solver)));
-        same && self.lock_gen.load(Ordering::Relaxed) == self.locks
-            && lock_unpoisoned(&app.status).state != "running"
+        let same = match (&self.solver, open(app)) {
+            (Of::Two(mine), Ok((Of::Two(now), _))) => mine.as_ptr() == Arc::as_ptr(&now),
+            (Of::Three(mine), Ok((Of::Three(now), _))) => mine.as_ptr() == Arc::as_ptr(&now),
+            _ => false,
+        };
+        same && self.lock_gen.load(Ordering::Relaxed) == self.locks && !solving(app)
     }
 }
 
@@ -194,44 +259,49 @@ fn room_mb(session_mb: f64) -> f64 {
     }
 }
 
-fn session_mb(solver: &Solver) -> f64 {
-    (solver.arena_bytes() + solver.spot.tree_bytes()) as f64 / 1e6
-}
-
 /// Build one menu's tree if it fits in memory.
-fn build(
-    branch: &Branch,
-    sizes: Option<&[BetSize]>,
-    room: f64,
-) -> Result<(solver::Spot, f64), String> {
+fn build(branch: &Decision, sizes: Option<&[BetSize]>, room: f64) -> Result<(Tree, f64), String> {
     let too_big = || {
         format!(
             "This needs more memory than is free now ({room:.0} MB). Try it on a later street, or with fewer sizes in Setup."
         )
     };
-    let nodes = (room * 1e6 / crate::TREE_BYTES_PER_NODE) as usize;
-    let spot = branch.spot(sizes, Some(nodes.max(1000))).map_err(|e| {
-        if e.contains("max_nodes") {
+    let nodes = Some(((room * 1e6 / crate::TREE_BYTES_PER_NODE) as usize).max(1000));
+    let tree = match branch {
+        Of::Two(b) => b.spot(sizes, nodes).map(|s| Of::Two((b.clone(), s))),
+        Of::Three(b) => b.spot(sizes, nodes).map(|s| Of::Three((b.clone(), s))),
+    };
+    let tree = tree.map_err(|e| {
+        if e.contains("max_nodes") || e.contains("over the budget") {
             too_big()
         } else {
             e
         }
     })?;
-    let storage = crate::storage_from_env();
-    let bytes = spot.arena_bytes_for(storage) + spot.tree_bytes() + branch.lock_bytes();
-    let mb = bytes as f64 / 1e6;
+    let bytes = match &tree {
+        Of::Two((_, s)) => s.arena_bytes_for(crate::storage_from_env()) + s.tree_bytes(),
+        Of::Three((_, s)) => s.arena_bytes(Storage::Compressed) + s.tree.bytes(),
+    };
+    let mb = (bytes + both!(branch, b => b.lock_bytes())) as f64 / 1e6;
     if mb > room {
         return Err(too_big());
     }
-    Ok((spot, mb))
+    Ok((tree, mb))
+}
+
+fn solver_of(tree: Tree) -> Again {
+    match tree {
+        Of::Two((b, s)) => Of::Two(b.solver(s, crate::storage_from_env())),
+        Of::Three((b, s)) => Of::Three(b.solver(s, Storage::Compressed)),
+    }
 }
 
 pub(crate) async fn start(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ResizeRequest>,
 ) -> Result<Json<ResizeStatus>, ApiError> {
-    let (solver, lock_gen) = crate::session_solver(&state)?;
-    if lock_unpoisoned(&state.status).state == "running" {
+    let (solver, lock_gen) = open(&state)?;
+    if solving(&state) {
         return Err(conflict(RUNNING));
     }
     let mut menus = Vec::new();
@@ -266,7 +336,10 @@ pub(crate) async fn start(
 
 /// Whether other work runs that nothing should be started beside unasked.
 fn busy(app: &AppState) -> bool {
-    lock_unpoisoned(&app.report).running || app.why.running() || app.hands.running()
+    lock_unpoisoned(&app.report).running
+        || app.why.running()
+        || crate::why_three::running()
+        || app.hands.running()
 }
 
 #[derive(Deserialize)]
@@ -276,13 +349,14 @@ pub(crate) struct LoadedRequest {
 }
 
 /// How close the loaded solve plays a decision, asked for by the page itself:
-/// a status with nothing solved, empty (`pot` 0) beside other work.
+/// a status with nothing solved, empty (`pot` 0) beside other work and where
+/// it would take long.
 pub(crate) async fn loaded(
     State(state): State<Arc<AppState>>,
     Json(req): Json<LoadedRequest>,
 ) -> Result<Json<ResizeStatus>, ApiError> {
-    let (solver, lock_gen) = crate::session_solver(&state)?;
-    if lock_unpoisoned(&state.status).state == "running" {
+    let (solver, lock_gen) = open(&state)?;
+    if solving(&state) {
         return Err(conflict(RUNNING));
     }
     if busy(&state) {
@@ -291,6 +365,9 @@ pub(crate) async fn loaded(
     let me = state.resize.asked.fetch_add(1, Ordering::SeqCst) + 1;
     tokio::task::spawn_blocking(move || {
         let read = read(&solver, lock_gen, req.path, true)?;
+        if matches!(&read.branch, Of::Three(b) if !b.quick) {
+            return Ok(Json(ResizeStatus::default()));
+        }
         let last = || state.resize.asked.load(Ordering::SeqCst) == me && read.from.holds(&state);
         let before = measure(&read.branch, &solver, &last)?;
         Ok(Json(read.status(&before)))
@@ -301,7 +378,7 @@ pub(crate) async fn loaded(
 
 /// A decision read out of the session's solve.
 struct Read {
-    branch: Arc<Branch>,
+    branch: Decision,
     from: From,
     /// MB the solve itself takes up.
     held: f64,
@@ -312,11 +389,10 @@ struct Read {
 impl Read {
     /// The decision as the solve plays it, with nothing solved yet.
     fn status(&self, before: &Worth) -> ResizeStatus {
-        let b = &self.branch;
         ResizeStatus {
-            player: b.player,
-            pot: b.pot,
-            ev: before.ev[b.player as usize],
+            player: both!(&self.branch, b => b.player),
+            pot: both!(&self.branch, b => b.pot),
+            ev: before.ev,
             gap: before.gap,
             hands: self.hands.clone(),
             ..Default::default()
@@ -327,34 +403,66 @@ impl Read {
 /// Read the decision at `path` out of the session's solve. A line that is
 /// hardly ever played is refused unless `rare` ones are wanted.
 fn read(
-    solver: &Arc<Mutex<Solver>>,
+    solver: &Loaded,
     lock_gen: Arc<AtomicU64>,
     path: Vec<PathStep>,
     rare: bool,
 ) -> Result<Read, ApiError> {
     let locks = lock_gen.load(Ordering::Relaxed);
-    let mut s = lock_unpoisoned(solver);
-    if s.iteration == 0 {
-        return Err(bad_request("Solve this spot first."));
-    }
-    if s.trust().is_some() {
-        return Err(bad_request(
-            "\"Trust the read\" is on. Turn it off to solve on from here.",
-        ));
-    }
-    s.ensure_symmetric();
-    if !rare {
-        if let Some(step) = s.rare_step(&path).map_err(bad_request)? {
-            return Err(bad_request(crate::why::never_solved(&s, &step)));
+    let unsolved = || bad_request("Solve this spot first.");
+    let (branch, held, hands, solver) = match solver {
+        Of::Two(solver) => {
+            let mut s = lock_unpoisoned(solver);
+            if s.iteration == 0 {
+                return Err(unsolved());
+            }
+            if s.trust().is_some() {
+                return Err(bad_request(
+                    "\"Trust the read\" is on. Turn it off to solve on from here.",
+                ));
+            }
+            s.ensure_symmetric();
+            if !rare {
+                if let Some(step) = s.rare_step(&path).map_err(bad_request)? {
+                    let who = name_of(&s, step.player);
+                    return Err(bad_request(never_solved(&who, &step)));
+                }
+            }
+            let step = s.step_under(&path, LEFTOVERS, false).map_err(bad_request)?;
+            (
+                Of::Two(Arc::new(s.branch_at(&path).map_err(bad_request)?)),
+                s.arena_bytes() + s.spot.tree_bytes(),
+                step.map(|x| leftover_hands(&name_of(&s, x.player), &x)),
+                Of::Two(Arc::downgrade(solver)),
+            )
         }
-    }
-    let step = s.step_under(&path, LEFTOVERS, false).map_err(bad_request)?;
+        Of::Three(solver) => {
+            let mut s = multiway_api::handler_lock(solver);
+            if s.iteration == 0 {
+                return Err(unsolved());
+            }
+            s.ensure_symmetric();
+            let who = |player: u8| s.spot.seat_name(player as usize);
+            if !rare {
+                if let Some(step) = s.rare_step(&path).map_err(bad_request)? {
+                    return Err(bad_request(never_solved(&who(step.player), &step)));
+                }
+            }
+            let step = s.step_under(&path, LEFTOVERS, false).map_err(bad_request)?;
+            (
+                Of::Three(Arc::new(s.branch_at(&path).map_err(bad_request)?)),
+                s.arena_bytes() + s.spot.tree.bytes(),
+                step.map(|x| leftover_hands(&who(x.player), &x)),
+                Of::Three(Arc::downgrade(solver)),
+            )
+        }
+    };
     Ok(Read {
-        branch: Arc::new(s.branch_at(&path).map_err(bad_request)?),
-        held: session_mb(&s),
-        hands: step.map_or(String::new(), |x| crate::why::leftover_hands(&s, &x)),
+        branch,
+        held: held as f64 / 1e6,
+        hands: hands.unwrap_or_default(),
         from: From {
-            solver: Arc::downgrade(solver),
+            solver,
             lock_gen,
             locks,
             path,
@@ -364,28 +472,45 @@ fn read(
 
 /// How the solve plays the decision, for as long as it is `wanted`. On a wide
 /// flop that is about as much work as Browse's own request for the decision,
-/// so it is done in four parts with the solver unlocked in between.
+/// so it is done in parts, a player at a time or less, with the solver
+/// unlocked in between.
 fn measure(
-    branch: &Branch,
-    solver: &Mutex<Solver>,
+    branch: &Decision,
+    solver: &Loaded,
     wanted: &dyn Fn() -> bool,
 ) -> Result<Worth, ApiError> {
-    branch
-        .worth(|p, best| {
-            // a std mutex is not fair: step aside so a waiting Browse request gets it
-            std::thread::sleep(Duration::from_millis(2));
-            if !wanted() {
-                return Err(REPLACED.into());
-            }
-            branch.value(&lock_unpoisoned(solver), p, best)
-        })
-        .map_err(|e| {
-            if e == REPLACED {
-                conflict(&e)
-            } else {
-                bad_request(e)
-            }
-        })
+    let turn = || {
+        // a std mutex is not fair: step aside so a waiting Browse request gets it
+        std::thread::sleep(Duration::from_millis(2));
+        wanted().then_some(()).ok_or(REPLACED.to_string())
+    };
+    let worth = match (branch, solver) {
+        (Of::Two(b), Of::Two(s)) => {
+            let part = |p, best| turn().and_then(|()| b.value(&lock_unpoisoned(s), p, best));
+            b.worth(part).map(|w| Worth {
+                ev: w.ev[b.player as usize],
+                gap: w.gap,
+            })
+        }
+        (Of::Three(b), Of::Three(s)) => {
+            let part = |p| {
+                multiway_api::yield_to_waiters();
+                turn().and_then(|()| b.value(&lock_unpoisoned(s), p))
+            };
+            b.worth(part).map(|w| Worth {
+                ev: w.ev[b.player as usize],
+                gap: w.gap,
+            })
+        }
+        _ => Err(REPLACED.into()),
+    };
+    worth.map_err(|e| {
+        if e == REPLACED {
+            conflict(&e)
+        } else {
+            bad_request(e)
+        }
+    })
 }
 
 /// A name and the sizes it stands for; none: the solve's own.
@@ -395,27 +520,36 @@ type Menu = (String, Option<Vec<BetSize>>);
 fn begin(
     app: &Arc<AppState>,
     id: u64,
-    solver: &Arc<Mutex<Solver>>,
+    solver: &Loaded,
     lock_gen: Arc<AtomicU64>,
     req: ResizeRequest,
     menus: Vec<Menu>,
 ) -> Result<ResizeStatus, ApiError> {
     let read = read(solver, lock_gen, req.path, req.closer)?;
+    // a lock that a size leaves behind is said before anything starts
+    for sizes in menus.iter().filter_map(|m| m.1.as_deref()) {
+        both!(&read.branch, b => b.keeps_locks(sizes)).map_err(bad_request)?;
+    }
     // the first menu's tree says at once whether this can be done
     let room = room_mb(read.held);
-    let (spot, _) = build(&read.branch, menus[0].1.as_deref(), room).map_err(bad_request)?;
-    if req.by_itself && spot.tree.data_size.iter().sum::<u64>() > BY_ITSELF {
+    let (tree, _) = build(&read.branch, menus[0].1.as_deref(), room).map_err(bad_request)?;
+    let (work, little) = match &tree {
+        Of::Two((_, s)) => (s.tree.data_size.iter().sum::<u64>(), BY_ITSELF),
+        Of::Three((_, s)) => (s.tree.data_size.iter().sum(), BY_ITSELF_THREE),
+    };
+    drop(tree);
+    if req.by_itself && work > little {
         app.resize
             .newest
             .compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst)
             .ok();
         return Ok(ResizeStatus::default());
     }
-    drop(spot);
     let wanted = || app.resize.is_newest(id) && read.from.holds(app);
     let before = measure(&read.branch, solver, &wanted)?;
+    let pot = both!(&read.branch, b => b.pot);
     let target = if req.closer {
-        (before.gap / read.branch.pot * 100.0 / 2.0).clamp(0.01, CLOSER)
+        (before.gap / pot * 100.0 / 2.0).clamp(0.01, CLOSER)
     } else {
         TARGET
     };
@@ -463,13 +597,14 @@ fn run(
     app: &AppState,
     id: u64,
     from: &From,
-    branch: &Arc<Branch>,
+    branch: &Decision,
     menus: &[Menu],
     target: f64,
     held: f64,
 ) -> Result<(), String> {
     let began = Instant::now();
-    let mut last: Option<(f64, Arc<Resized>)> = None;
+    let pot = both!(branch, b => b.pot);
+    let mut last: Option<(f64, Arc<Again>)> = None;
     let mut kept_mb = 0.0;
     for (menu, sizes) in menus {
         let manual = if crate::mem_cap_is_manual() {
@@ -477,8 +612,8 @@ fn run(
         } else {
             0.0
         };
-        let (spot, mb) = build(branch, sizes.as_deref(), room_mb(held + manual))?;
-        let mut sub = branch.solver(spot, crate::storage_from_env());
+        let (tree, mb) = build(branch, sizes.as_deref(), room_mb(held + manual))?;
+        let mut sub = solver_of(tree);
         // two sizes that come to the same bet (both all-in) are one row
         let actions: Vec<String> = bets(&sub)?.0;
         let mut known = false;
@@ -496,13 +631,15 @@ fn run(
             Some([BetSize::PotPct(x)]) => Some(*x),
             _ => None,
         };
-        if let (Some(x), Some((y, near))) = (size, &last) {
-            if (x / y).max(y / x) <= NEAR {
-                // a head start only: without it the solve starts from nothing
-                let _ = sub
-                    .solver
-                    .warm_start(&near.solver.warm_source(), WARM_CLOCK);
-            }
+        let near = last
+            .as_ref()
+            .filter(|l| size.is_some_and(|x| (x / l.0).max(l.0 / x) <= NEAR));
+        if let (Of::Two(sub), Some(Of::Two(near))) = (&mut sub, near.map(|l| &*l.1)) {
+            // a head start only: without it (or with three players, or with
+            // locks) the solve starts from nothing
+            let _ = sub
+                .solver
+                .warm_start(&near.solver.warm_source(), WARM_CLOCK);
         }
         let watch = |pct: f64| {
             app.resize.update(id, |job| {
@@ -511,14 +648,14 @@ fn run(
             })
         };
         let going = || app.resize.is_newest(id) && from.holds(app);
-        if !solve(&mut sub.solver, branch.pot, target, &going, &watch) {
+        if !solve(&mut sub, pot, target, &going, &watch) {
             if app.resize.is_newest(id) {
                 app.resize.forget(); // a lock changed or a solve started
             }
             return Ok(());
         }
-        sub.solver.ensure_symmetric();
-        let worth = sub.worth()?;
+        both!(&mut sub, s => s.solver.ensure_symmetric());
+        let worth = worth_of(&sub, both!(branch, b => b.player))?;
         let (actions, freqs) = bets(&sub)?;
         let sub = Arc::new(sub);
         // held to be shown, as long as that leaves plenty; one can be solved
@@ -532,7 +669,7 @@ fn run(
             menu: menu.clone(),
             actions,
             freqs,
-            ev: worth.ev[branch.player as usize],
+            ev: worth.ev,
             gap: worth.gap,
             tie: false,
             kept: keep,
@@ -550,9 +687,15 @@ fn run(
     Ok(())
 }
 
+/// What the decision is worth as `sub` plays it, to `player` who acts there.
+fn worth_of(sub: &Again, player: u8) -> Result<Worth, String> {
+    let player = player as usize;
+    both!(sub, s => s.worth().map(|w| Worth { ev: w.ev[player], gap: w.gap }))
+}
+
 /// The bets and raises at the decision and how often the range makes each.
-fn bets(sub: &Resized) -> Result<(Vec<String>, Vec<f64>), String> {
-    let (actions, freqs) = sub.plays()?;
+fn bets(sub: &Again) -> Result<(Vec<String>, Vec<f64>), String> {
+    let (actions, freqs) = both!(sub, s => s.plays())?;
     Ok(actions
         .into_iter()
         .zip(freqs)
@@ -575,22 +718,22 @@ fn rank(status: &mut ResizeStatus) {
 
 /// Solve to `target` % of `pot`; false when `going` said to end.
 fn solve(
-    solver: &mut Solver,
+    sub: &mut Again,
     pot: f64,
     target: f64,
     going: &dyn Fn() -> bool,
     watch: &dyn Fn(f64) -> bool,
 ) -> bool {
-    let base = solver.iteration;
+    let base = both!(sub, s => s.solver.iteration);
     let mut plan = CheckPlan::postflop(base, target);
     loop {
         if !going() {
             return false;
         }
-        solver.iterate();
-        let it = solver.iteration;
+        both!(sub, s => s.solver.iterate());
+        let it = both!(sub, s => s.solver.iteration);
         if plan.due(it) || it - base >= ROUNDS {
-            let pct = solver.exploitability() / pot * 100.0;
+            let pct = both!(sub, s => s.gap()) / pot * 100.0;
             plan.measured(it, pct);
             watch(pct);
             if pct <= target || it - base >= ROUNDS {
@@ -634,11 +777,12 @@ pub(crate) struct ShowRequest {
     path: Vec<PathStep>,
 }
 
-/// A node of one of the solved menus, in the shape of `/api/node`.
+/// A node of one of the solved menus, in the shape of `/api/node` or, with
+/// three players, of `/api/mw/node`.
 pub(crate) async fn node(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ShowRequest>,
-) -> Result<Json<NodeView>, ApiError> {
+) -> Result<Json<Of<NodeView, MwNodeView>>, ApiError> {
     let (sub, from) = {
         let job = lock_unpoisoned(&state.resize.job);
         let asked = job.status.id == req.id && req.id != 0;
@@ -655,10 +799,16 @@ pub(crate) async fn node(
             "that is not after the decision these sizes are for",
         ));
     }
-    let view = tokio::task::spawn_blocking(move || sub.view(&req.path[from.len()..]))
-        .await
-        .map_err(|e| bad_request(e.to_string()))?
-        .map_err(bad_request)?;
+    let view = tokio::task::spawn_blocking(move || {
+        let path = &req.path[from.len()..];
+        match &*sub {
+            Of::Two(s) => s.view(path).map(Of::Two),
+            Of::Three(s) => s.view(path).map(Of::Three),
+        }
+    })
+    .await
+    .map_err(|e| bad_request(e.to_string()))?
+    .map_err(bad_request)?;
     Ok(Json(view))
 }
 
@@ -666,7 +816,7 @@ pub(crate) async fn node(
 mod tests {
     use super::*;
     use crate::{install_session, Session, StatusInfo};
-    use solver::{query::LockMode, Spot, SpotConfig};
+    use solver::{query::LockMode, SpotConfig};
     use std::sync::atomic::AtomicBool;
 
     fn act(index: usize) -> PathStep {
@@ -752,9 +902,11 @@ mod tests {
         row: usize,
         path: Vec<PathStep>,
     ) -> Result<NodeView, ApiError> {
-        node(State(state.clone()), Json(ShowRequest { id, row, path }))
-            .await
-            .map(|j| j.0)
+        let shown = node(State(state.clone()), Json(ShowRequest { id, row, path })).await?;
+        match shown.0 {
+            Of::Two(view) => Ok(view),
+            Of::Three(_) => panic!("two players are in this spot"),
+        }
     }
 
     /// All a solve holds that a reader or a save could see.
@@ -863,6 +1015,32 @@ mod tests {
         assert_eq!(e.0, StatusCode::CONFLICT);
     }
 
+    /// A lock behind an action the sizes have too comes along. One that a
+    /// size leaves behind is said before anything starts, whichever size.
+    #[tokio::test]
+    async fn sizes_take_the_locks_behind_them_along() {
+        let (state, solver) = session(100);
+        let freqs = vec![0.1, 0.6, 0.3];
+        lock_unpoisoned(&solver)
+            .lock_node(
+                &[act(0), act(1)],
+                LockMode::Range { freqs },
+                "OOP facing the bet".into(),
+            )
+            .unwrap();
+        let e = ask(&state, vec![act(0)], &["33 66", "50"]).await;
+        let e = e.unwrap_err().1;
+        assert!(e.contains("after \"Bet 13.20 (66%)\""), "{e}");
+        assert_eq!(status(State(state.clone())).await.0.id, 0);
+        ask(&state, vec![act(0)], &["33 66", "66"]).await.unwrap();
+        let st = ended(&state).await;
+        assert_eq!((st.error.as_str(), st.rows.len()), ("", 2));
+        for (row, bet, locked) in [(0, 1, false), (0, 2, true), (1, 1, true)] {
+            let v = show(&state, st.id, row, vec![act(0), act(bet)]).await;
+            assert_eq!(v.unwrap().locked, locked, "{row} {bet}");
+        }
+    }
+
     #[tokio::test]
     async fn it_ends_when_told_and_when_the_solve_moves() {
         let (state, solver) = session(100);
@@ -945,10 +1123,11 @@ mod tests {
         ended(&state).await;
         // too big for the memory there is
         let branch = lock_unpoisoned(&solver).branch_at(&[]).unwrap();
+        let branch = Of::Two(Arc::new(branch));
         let e = build(&branch, None, 0.0001).err().unwrap();
         assert!(e.contains("more memory"), "{e}");
         // nobody waits for the answer any more
-        let e = measure(&branch, &solver, &|| false).unwrap_err();
+        let e = measure(&branch, &Of::Two(solver), &|| false).err().unwrap();
         assert_eq!(e.0, StatusCode::CONFLICT);
     }
 

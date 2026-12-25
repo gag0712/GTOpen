@@ -22,6 +22,9 @@ mod reasons_tests;
 mod report;
 #[cfg(test)]
 mod report_tests;
+pub mod resize;
+#[cfg(test)]
+mod resize_tests;
 #[cfg(test)]
 mod runout_tests;
 pub mod save;

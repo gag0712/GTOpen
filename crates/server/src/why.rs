@@ -183,7 +183,8 @@ fn run(
         // the pieces lean on suit-symmetric strategies, as /api/node does
         s.ensure_symmetric();
         if let Some(rare) = s.rare_step(&req.path).map_err(bad_request)? {
-            return Err(bad_request(never_solved(&s, &rare)));
+            let who = name_of(&s, rare.player);
+            return Err(bad_request(never_solved(&who, &rare)));
         }
         s.reasons_plan(&req.path, req.base, req.target)
             .map_err(bad_request)?
@@ -310,25 +311,30 @@ fn run(
     Ok(result)
 }
 
-/// For a sentence about a rare step: who takes it, on which street, and how
+/// What a sentence calls a player of a two-player solve.
+pub(crate) fn name_of(solver: &Solver, player: u8) -> String {
+    match &solver.positions {
+        Some(names) => names[player as usize].clone(),
+        None => ["OOP", "IP"][player as usize].to_string(),
+    }
+}
+
+/// For a sentence about a rare step: on which street it is taken, and how
 /// often.
-fn seldom(solver: &Solver, rare: &RareStep) -> (String, &'static str, String) {
-    let who = match &solver.positions {
-        Some(names) => names[rare.player as usize].clone(),
-        None => ["OOP", "IP"][rare.player as usize].to_string(),
-    };
+fn seldom(rare: &RareStep) -> (&'static str, String) {
     let street = ["flop", "turn", "river"][(rare.street as usize).min(2)];
     let often = if rare.share < 0.001 {
         "less than 0.1%".to_string()
     } else {
         format!("only {:.1}%", rare.share * 100.0)
     };
-    (who, street, often)
+    (street, often)
 }
 
-/// Words for a decision that sits behind a step nobody was trained on.
-pub(crate) fn never_solved(solver: &Solver, rare: &RareStep) -> String {
-    let (who, street, often) = seldom(solver, rare);
+/// Words for a decision that sits behind a step of `who` nobody was trained
+/// on.
+pub(crate) fn never_solved(who: &str, rare: &RareStep) -> String {
+    let (street, often) = seldom(rare);
     format!(
         "Nothing after \"{}\" on the {street} is solved: {who} takes it {often} of the time. \
          To study this line, give that action some weight in NODE LOCKING on the {street} and solve again.",
@@ -338,8 +344,8 @@ pub(crate) fn never_solved(solver: &Solver, rare: &RareStep) -> String {
 
 /// Words for solving on from such a decision: that makes the play right, not
 /// the hands that get there.
-pub(crate) fn leftover_hands(solver: &Solver, rare: &RareStep) -> String {
-    let (who, street, often) = seldom(solver, rare);
+pub(crate) fn leftover_hands(who: &str, rare: &RareStep) -> String {
+    let (street, often) = seldom(rare);
     format!(
         "{who} takes \"{}\" on the {street} {often} of the time, so the hands that get here are \
          not reliable. Solving closer finds the right play for these hands, it does not change \

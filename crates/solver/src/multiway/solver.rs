@@ -190,6 +190,12 @@ impl MwSolver {
         node.live & (1 << p) == 0 && self.spot.icm.is_none()
     }
 
+    /// Player `p` is in where this tree begins: a branch (`resize`) can begin
+    /// after a fold, and then `p` decides nothing in it.
+    fn plays(&self, p: usize) -> bool {
+        self.node(0).live & (1 << p) != 0
+    }
+
     pub fn iterate(&mut self) {
         if self.algo == Algorithm::PcfrPlus {
             self.ensure_preds();
@@ -199,7 +205,7 @@ impl MwSolver {
         self.iteration += 1;
         let disc = Discounts::for_solve(self.algo, self.spot.board.len(), self.iteration)
             .regrets_ahead(self.algo, self.iteration, self.regrets_ahead);
-        for p in 0..NP {
+        for p in (0..NP).filter(|&p| self.plays(p)) {
             let mut out = Buf::zeroed(self.spot.hands[p].len());
             let w = &self.spot.weights;
             self.cfr(
@@ -761,13 +767,38 @@ impl MwSolver {
         dealt: Dealt,
         best_response: bool,
     ) -> Vec<f32> {
-        let mut out = vec![0f32; self.spot.hands[p].len()];
         let mode = if best_response {
             EvalMode::BestResponse
         } else {
             EvalMode::Average
         };
-        self.eval_into::<f64>(node_idx, p, reach, dealt, mode, &mut out);
+        self.values::<f64>(node_idx, p, reach, dealt, mode)
+    }
+
+    /// `node_values` by the best response and as played, for not much more
+    /// than the price of one.
+    pub(super) fn best_and_played(
+        &self,
+        node_idx: u32,
+        p: usize,
+        reach: [&[f32]; NP],
+        dealt: Dealt,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let mut best = self.values::<f64>(node_idx, p, reach, dealt, EvalMode::Both);
+        let plays = best.split_off(self.spot.hands[p].len());
+        (best, plays)
+    }
+
+    fn values<R: Precision>(
+        &self,
+        node_idx: u32,
+        p: usize,
+        reach: [&[f32]; NP],
+        dealt: Dealt,
+        mode: EvalMode,
+    ) -> Vec<f32> {
+        let mut out = vec![0f32; mode.rows() * self.spot.hands[p].len()];
+        self.eval_into::<R>(node_idx, p, reach, dealt, mode, &mut out);
         out
     }
 
@@ -778,7 +809,7 @@ impl MwSolver {
         let denom = self.spot.root_triple_mass();
         let mut evs = [0f64; NP];
         let mut gaps = [0f64; NP];
-        for p in 0..NP {
+        for p in (0..NP).filter(|&p| self.plays(p)) {
             let dot = |v: &[f32]| {
                 w[p].iter()
                     .zip(v)
@@ -787,8 +818,7 @@ impl MwSolver {
                     / denom
             };
             let nh = w[p].len();
-            let mut vals = vec![0f32; EvalMode::Both.rows() * nh];
-            self.eval_into::<f32>(0, p, reach, Dealt::default(), EvalMode::Both, &mut vals);
+            let vals = self.values::<f32>(0, p, reach, Dealt::default(), EvalMode::Both);
             let (br, ev) = (dot(&vals[..nh]), dot(&vals[nh..]));
             evs[p] = ev;
             gaps[p] = (br - ev).max(0.0);
