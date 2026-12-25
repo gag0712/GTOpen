@@ -370,8 +370,14 @@ impl MetalPreflop {
         };
         let three = s.three_way.as_deref().map(ThreeTables::new);
         let three = three.unwrap_or_default();
-        // what the kernels that share their work take for granted
-        let shares = |w: &&Which| matches!(w, Which::Deck(_) | Which::Exact | Which::Prizes);
+        // what the kernels that share their work take for granted, where the
+        // game has any for them
+        let shares = |w: &&Which| match w {
+            Which::Deck(_) => s.multiway.is_some(),
+            Which::Exact => s.three_way.is_some(),
+            Which::Prizes => s.cfg.icm.is_some(),
+            _ => false,
+        };
         let fits = |w: &Which| {
             let kernel = &kernels[w.index()];
             let shared: usize = w.shared(deck.rooms).iter().sum();
