@@ -600,6 +600,7 @@ fn run(
         if discard.load(Ordering::Relaxed) {
             return Ok("stopped"); // another spot takes its place
         }
+        let mut moved = false;
         let gpu = {
             let mut s = lock_unpoisoned(&solver);
             // (the card reads none of the branches this fills)
@@ -607,6 +608,7 @@ fn run(
                 // the last lock was removed: the old answer counts for less
                 if s.locks_moved() {
                     s.restart_after_locks();
+                    moved = true;
                 }
                 s.ensure_symmetric();
             }
@@ -658,7 +660,9 @@ fn run(
                         break;
                     }
                 }
-                if !synced && !discard.load(Ordering::Relaxed) {
+                // (a figure from before the locks moved is not of this answer)
+                let unknown = !synced || (moved && g.iteration == base);
+                if unknown && !discard.load(Ordering::Relaxed) {
                     let pr = g.progress(start.elapsed().as_secs_f64())?;
                     record(&status, &pr, base, true);
                     replace_solver(&solver, g.to_cpu()?);
@@ -683,9 +687,10 @@ fn run(
         return Err("this copy of GTOpen cannot use a GPU: set Solve on to Auto or CPU".into());
     }
     let start = Instant::now();
-    let base = {
+    let (base, moved) = {
         let mut s = lock_unpoisoned(&solver);
-        if s.locks_moved() {
+        let moved = s.locks_moved();
+        if moved {
             // An answer that still meets the target with the locks as they
             // are goes on as it was; any other restarts from there.
             if s.iteration > solver::warm::WARM_CLOCK
@@ -696,7 +701,7 @@ fn run(
                 s.restart_after_locks();
             }
         }
-        s.iteration
+        (s.iteration, moved)
     };
     let mut done = false;
     let mut checked = base;
@@ -726,10 +731,10 @@ fn run(
     }
     // A stopped solve measures its accuracy once more, so the figure shown
     // belongs to the strategies it leaves (skipped when the spot is being
-    // replaced).
+    // replaced). The one from before the locks moved is not of them either.
     if !discard.load(Ordering::Relaxed) {
         let s = lock_unpoisoned(&solver);
-        if s.iteration > checked {
+        if s.iteration > checked || (moved && checked == base) {
             let pr = s.progress(start.elapsed().as_secs_f64());
             drop(s);
             record(&status, &pr, base, false);
@@ -946,15 +951,19 @@ struct NameRequest {
 async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, ApiError> {
     let solver = session_solver()?;
     let path = save_path(&req.name).map_err(bad_request)?;
-    let exploit = {
+    let measured = {
         let st = lock_unpoisoned(&MW.status);
-        (st.iteration > 0).then_some(st.exploit_pct)
+        st.history.last().map(|h| (h.iteration, h.exploit_pct))
     };
     let out = path.clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(SAVE_DIR).map_err(|e| e.to_string())?;
         let mut s = handler_lock(&solver);
         s.ensure_symmetric();
+        // the accuracy only while it is true of what is saved
+        let exploit = measured
+            .filter(|m| m.0 == s.iteration && !s.locks_moved())
+            .map(|m| m.1);
         let tmp = path.with_extension("tmp");
         let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
         solver::multiway::save::save(&s, exploit, f)?;
