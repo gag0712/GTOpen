@@ -308,9 +308,11 @@ export function createPreflopLock({ grid, cells, box, seatName, solve, resolve, 
 
   return {
     bar, note, render,
-    /** The spot on screen; null when there is none. */
+    /** The spot on screen; null when there is none, or when another game is about to be shown:
+     *  hands picked and numbers typed for the last one mean nothing there. */
     show(next, nextColors = []) {
       if (!next || !view || !same(pathOf(next), pathOf(view))) picked.clear();
+      if (!next) draft = null;
       view = next;
       colors = nextColors;
       render();

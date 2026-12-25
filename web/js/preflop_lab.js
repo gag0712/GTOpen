@@ -1167,6 +1167,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
    *  state, seat models (profiles/frozen), and the solved tree view. */
   async function applyLoadedGame(name, out, opts = {}) {
     const cfg = out.config;
+    lockBox.show(null);
     els.players.value = cfg.positions.length;
     els.stack.value = cfg.stack;
     els.smallBlind.value = cfg.posts[cfg.positions.indexOf('SB')] ?? 0.5;
