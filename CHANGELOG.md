@@ -2,12 +2,32 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
-## 1.100.0 - 2026-12-25
+## 1.101.0 - 2026-12-25
 
 - AMD graphics cards can solve spots after the flop, with two or three players. This is a first try: nobody has run it on a real card yet. It needs a build of its own, and [the guide](docs/rocm-windows-test.md) says how to make it and what to send back. The Preflop Lab still solves on the processor with these cards.
 - Before its first solve an AMD card has to get a few small spots right. If it does not, the processor solves instead and the line under SOLVE says why.
 - Three players: with `SOLVER_GPU=0`, the switch that keeps solves off the graphics card, their solves stay on the processor too. Until now only two-player solves listened to it.
 - Nothing else changes for NVIDIA cards, or without a graphics card.
+
+## 1.100.1 - 2026-12-25
+
+- Practice says "rough solve" too, beside the game or the solve you are about to practice against, when it was stopped too early to learn from.
+- The SPOT line and a report's heading say "tournament payouts" when a spot was solved with them (and "and bounties"). Until now such a solve looked like one of a cash game.
+- Turn and river reports: a report of the same cards no longer takes the place of one from another spot. Until now a report made after you locked a play, or in a 3-bet pot on the same flop, silently replaced the one you had. Only the same spot solved the same way still does.
+- Such a report says what it was read from: the pot is named in the library and over the report, with "locked play" or "player model" beside it when you had settled one of the two. Point at the word to see which play.
+
+## 1.100.0 - 2026-12-25
+
+- The installed GTOpen for Windows now solves on your NVIDIA card, with nothing else to install. It takes a card of the GTX 10 series or newer and a driver from February 2024 or newer (551.61). If the driver is too old, GTOpen says so and solves on the processor.
+- Without such a card it solves on the processor, as before.
+- If you run GTOpen from the source, nothing changes, except for one mistake that is gone: a GTOpen built for NVIDIA cards stopped a postflop solve with an error on a computer that has no NVIDIA driver. It solves on the processor there.
+
+## 1.99.3 - 2026-12-25
+
+- My Hands says when the preflop game your hands are checked against was stopped early: "rough solve" beside the game. Until now a game stopped after ten rounds looked like a finished one, and the losses it gave could be far off.
+- My Hands: "GPU only" is not offered any more by a GTOpen that cannot use a graphics card, such as the one for the Mac. Ticked there, it would have kept every flop from being solved.
+- Browse, node locking: a hand you picked keeps its small letter in the closed box ("K7s picked", not "K7S PICKED").
+- Postflop Reports on a phone: the button that turns the sort order around was partly outside the screen and made the page wider than the phone. It is back beside the sort menu.
 
 ## 1.99.2 - 2026-12-25
 

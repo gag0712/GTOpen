@@ -33,6 +33,10 @@ runs or while a decision solved with other sizes is on screen (`this.sizes`):
 a drill deals from the loaded solve. Rounds are kept in
 `saves/practice.json` (the last 200), saved after every answer.
 
+A game or a solve that was stopped early gets the tag "rough solve" where it
+is picked: `roughTag` for the Lab's game, as in My Hands, and `roughSolve` for
+the open solve, over `ROUGH_PCT` (1% of the pot).
+
 ## Three players
 
 The open solve can be a three-player one (server level 49, `THREE_LEVEL` in

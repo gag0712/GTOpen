@@ -11,7 +11,7 @@
 // same as an opened hand of My Hands.
 
 import { api, spotPlayers } from './api.js';
-import { rowsOf, readFold, dayText } from './my_hands.js';
+import { rowsOf, readFold, dayText, gameGap, roughTag } from './my_hands.js';
 import { leaksOf, contexts } from './hand_leaks.js';
 import { replayFrames, stepWords, uncalled } from './hand_replay.js';
 import { timeline, num } from './hand_words.js';
@@ -21,7 +21,7 @@ import { handPanel, youHtml, barHtml, solveWords, lossClass } from './hand_panel
 import { PHONE } from './live_page.js';
 import {
   ROUND, leadTo, answered, graded, gradeOf, worstOf, buttonsOf, question, storyOf, plainOdds, streetKey,
-  solveNames, solveHand, solveTurn, preflopHand, endingOf, leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf, versus, drillTitle,
+  solveNames, solveHand, solveTurn, preflopHand, endingOf, leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf, versus, drillTitle, roughSolve,
 } from './practice_deck.js';
 
 /** The server level that deals hands from the solves and keeps the rounds. */
@@ -117,7 +117,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
       const spot = st.spot_request;
       if (!st.tree || !spot) return none;
       const names = solveNames(three ? spot.seats : spot.positions, three ? 3 : 2);
-      const out = { names, board: two(spot.board), stacks: three ? spot.stacks : [spot.effective_stack] };
+      const out = { names, board: two(spot.board), stacks: three ? spot.stacks : [spot.effective_stack], off: st.exploit_pct };
       if (st.state === 'running') return { ...out, why: 'This spot is being solved. Practice can deal from it when it has stopped.', wait: true };
       if (!(st.iteration > 0)) return { ...out, why: 'This spot is not solved yet.', tab: 'setup', go: 'GO TO SETUP' };
       return out;
@@ -134,7 +134,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
       const names = cfg.positions || [];
       const text = `${names.length} seats, ${num(cfg.stack)} bb`;
       if (!(game.iteration > 0)) return { why: 'The game in the Preflop Lab is not solved yet.', tab: 'preflop', go: 'GO TO THE PREFLOP LAB' };
-      return { names, text };
+      return { names, text, gap: gameGap(game) };
     } catch (e) {
       return e?.status === 400 ? { why: 'No game is open in the Preflop Lab. Open or solve one there first.', tab: 'preflop', go: 'GO TO THE PREFLOP LAB' } : { why: sentence(e) };
     }
@@ -410,7 +410,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     const three = x.names?.length === 3;
     const head = `<h3>The solve you have open</h3><p>Whole hands from the flop on. You play one seat, the solve plays the other${three ? ' two' : ''}.</p>`;
     const deep = x.names && (x.stacks.every(s => s === x.stacks[0]) ? num(x.stacks[0]) : x.stacks.map(num).join(' / '));
-    const spot = x.names ? row('Spot', `<span class="sp">${esc(versus(x.names))} ${cards(x.board)} ${deep} bb</span>`) : '';
+    const spot = x.names ? row('Spot', `<span class="sp">${esc(versus(x.names))} ${cards(x.board)} ${deep} bb${x.why ? '' : roughSolve(x.off)}</span>`) : '';
     if (x.why) return head + spot + cannot(x);
     const first = x.board.length - 3;
     const streets = [[0, 'FLOP'], [1, 'TURN'], [2, 'RIVER']].slice(first);
@@ -427,7 +427,8 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     const head = '<h3>Before the flop</h3><p>One decision a hand, from the game open in the Preflop Lab.</p>';
     if (x.why) return head + cannot(x);
     const pick = (name, options, on) => `<select data-p="pick" data-k="${name}">${options.map(([v, l]) => `<option value="${esc(v)}"${v === on ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
-    return head + row('Game', `<span class="sp">${esc(x.text)}</span>`) +
+    const rough = roughTag(x.gap, 'So the answers it gives are rough. Press RE-SOLVE in the Preflop Lab and let it run on before you practice against it.');
+    return head + row('Game', `<span class="sp">${esc(x.text)}${rough}</span>`) +
       row('Your seat', pick('pseat', [['', 'Any seat'], ...x.names.map(n => [n, n])], f.pseat)) +
       row('The spot', pick('pspot', SPOTS, f.pspot)) +
       row('Your hands', seg('pclose', [[false, 'ALL'], [true, 'CLOSE ONES']], f.pclose) + closeTip) +

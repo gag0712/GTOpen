@@ -700,11 +700,14 @@ fn run(
     req: SolveRequest,
     engine: String,
 ) -> Result<&'static str, String> {
+    // ("auto" on a computer without a card is the processor, with no reason to give)
+    #[cfg(feature = "card")]
+    let card = engine == "gpu" || (engine == "auto" && crate::gpu_there());
     // the card does not know locks: a locked spot is solved on the CPU
     #[cfg(feature = "card")]
     let locked = !lock_unpoisoned(&solver).locks.is_empty();
     #[cfg(feature = "card")]
-    if locked && engine != "cpu" {
+    if locked && card {
         if engine == "gpu" {
             return Err(
                 "with three players a spot with locks cannot be solved on the GPU yet: \
@@ -716,7 +719,7 @@ fn run(
             "on the CPU: with three players the GPU cannot solve a spot with locks yet".into();
     }
     #[cfg(feature = "card")]
-    if engine != "cpu" && !locked && crate::gpu_enabled() {
+    if card && !locked {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
         let started = Instant::now();
         let headstart = first_pass(&solver, &stop, &status, &req, started);

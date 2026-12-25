@@ -33,6 +33,9 @@ const subText = g => g.sub + (g.flush?.length ? ` · ${g.flush.map(c => c[0] + S
 const subHtml = g => esc(g.sub) + (g.flush?.length ? ` · ${g.flush.map(cardHtml).join(' ')} flush` : '');
 const act = index => ({ type: 'action', index });
 
+/** "locked play" and "player model" beside a report's players. */
+export const tagsHtml = (tags = []) => tags.map(t => ` <span class="mh-tag" data-tip="${esc(t.tip)}">${esc(t.word)}</span>`).join('');
+
 // ------------------------------------------------------------ storage ----
 
 /** Reports live in this browser: one small row for the library and one big
@@ -125,7 +128,8 @@ export function initStreetReports(el, ctx) {
   const boardInts = () => S.rep.board.map(cardFromString);
 
   const metaOf = r => ({ name: r.name, kind: 'street', street: r.street, board: r.board, cards: r.cards.length,
-    positions: r.positions, created: r.created, title: titleOf(r) });
+    positions: r.positions, created: r.created, title: titleOf(r), pot: r.spot?.starting_pot, tags: tagsOf(r) });
+  const tagsOf = r => SR.settledTags(r.settled, p => positionLabel(r.positions, p));
   const titleOf = r => `${r.board.join(' ')} · ${r.street} cards`;
   let saveTimer = null;
   function save() {
@@ -209,9 +213,14 @@ export function initStreetReports(el, ctx) {
     if (bad) throw bad.reason;
   }
 
+  /** The solve that is open, and what the user settled in it. */
+  async function openSolve() {
+    const [st, locks] = await Promise.all([api.status(), api.locksList().catch(() => null)]);
+    return [st, SR.settledOf(locks, st.trust)];
+  }
   /** The solve the report was read from is still the one that is open. */
   async function stillOpen() {
-    try { return SR.sameSolve(S.rep, await api.status()); } catch { return false; }
+    try { const [st, settled] = await openSolve(); return SR.sameSolve(S.rep, st, settled); } catch { return false; }
   }
   const GONE = 'This part is read from the solve itself, and that solve has changed or is no longer open. Open it in Browse and press the report button again.';
 
@@ -275,12 +284,12 @@ export function initStreetReports(el, ctx) {
     S.busy = 'Reading the solve…';
     render();
     try {
-      const [st, view] = await Promise.all([api.status(), readNode(path, true)]);
+      const [[st, settled], view] = await Promise.all([openSolve(), readNode(path, true)]);
       if (view.node_type !== 'chance') throw new Error('Pick the report where the next card is dealt.');
       const street = view.street === 1 ? 'turn' : 'river';
       const seats = spotSeats(st.spot_request);
       // v 2: three players (a page from before that would show two of them)
-      const r = { kind: 'street', v: seats?.length === 3 ? 2 : 1, street, board: view.board, path, name: SR.reportName(view.board, path, street),
+      const r = { kind: 'street', v: seats?.length === 3 ? 2 : 1, street, board: view.board, path, name: SR.reportName(view.board, path, street, st.spot_request, settled), settled,
         history: (view.history || []).slice(0, path.length), cards: SR.sortCards(view.available_cards),
         positions: seats, spot: st.spot_request || null, iteration: st.iteration ?? 0,
         created: Date.now(), levels: {}, why: {}, rivers: {}, prior: {} };
@@ -546,7 +555,7 @@ export function initStreetReports(el, ctx) {
     const lvl = level();
     const when = reportTimestamp(r.created / 1000); // as the library writes it
     el.innerHTML = `<div class="pfl-nodehead"><h1 class="sr-title">${boardHtml(r.board)} · ${r.street} cards <span class="sr-badge">${r.street.toUpperCase()}</span></h1></div>` +
-      `<div class="sr-context">${esc(three() ? r.positions.join(' · ') : `${pos(1)} vs ${pos(0)}`)} · ${r.cards.length} ${r.street} cards · read from the solve open in Browse, ${esc(when)}</div>` +
+      `<div class="sr-context">${esc(three() ? r.positions.join(' · ') : `${pos(1)} vs ${pos(0)}`)}${r.spot?.starting_pot ? ` · pot ${esc(r.spot.starting_pot)}` : ''}${tagsHtml(tagsOf(r))} · ${r.cards.length} ${r.street} cards · read from the solve open in Browse, ${esc(when)}</div>` +
       `<div class="sr-ribbon" id="sr-ribbon"></div>` +
       `<div class="sr-busy${S.busy ? '' : ' hidden'}" id="sr-busy">${esc(S.busy)}</div>` +
       (S.error ? `<div class="sr-busy sr-error" id="sr-error-top">${esc(S.error)}</div>` : '') +

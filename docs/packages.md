@@ -43,9 +43,31 @@ The Windows launcher is itself built for every 64-bit PC. It asks the processor 
 
 What that costs: on an M1 Max nothing. The server built for `apple-m1` and the one built with `target-cpu=native` have the same machine code, byte for byte (Rust 1.100.1, December 2026). Newer Apple chips have not been measured. On Windows only the baseline has a number: [AGENTS.md](../AGENTS.md#build--run--test) gives the bench flop on a 5950X at 37.0 s built for every 64-bit PC and 30.6 s built natively. How close `x86-64-v3` comes to native has not been measured.
 
-## No NVIDIA card on Windows yet
+## NVIDIA cards on Windows
 
-The Windows setup solves on the processor only. Solving on a card needs NVIDIA's runtime compiler (nvrtc). Whether that file may be shipped inside the setup, or has to be fetched on the first run, is a license question for the maintainer, so no NVIDIA file is included and the `gpu` feature is off. A `gpu` build is written to fall back to the processor without a card, but that has not been tried in a package.
+Both Windows servers have the `gpu` feature. With an NVIDIA card they solve on it; without one, on the processor.
+
+What a card runs (the `.cu` files) has to be compiled. A checkout does that on the user's computer, with NVIDIA's runtime compiler (nvrtc), which the user installs. A package brings the result along instead, in `cache/card-programs/`, so a player needs the card's driver and nothing else, and no file of NVIDIA's is in the setup. The files hold PTX, a text that the driver turns into the card's own code the first time it is used. nvrtc makes the same text on a player's computer, so both ways end in the same code.
+
+`build.py` fetches two versions of nvrtc from PyPI (pinned, with their checksums) and has the server it just built write the files (`gto-server --write-card-programs`):
+
+| File | Compiler | For | Driver on Windows |
+| --- | --- | --- | --- |
+| `compute_61-*.ptx` | 12.4 | GTX 10 series | 551.61 (February 2024) or newer |
+| `compute_75-*.ptx` | 12.4 | GTX 16, RTX 20, 30 and 40 series | the same |
+| `compute_120-*.ptx` | 12.8 | RTX 50 series and newer | any that knows the card |
+
+- A card takes the newest file that is not newer than itself (`crates/solver/src/gpu/programs.rs`). Newer cards need no new file.
+- The compiler's version decides which drivers can read the text. For these kernels 12.4 writes the same text as 12.6 and 12.9 apart from its header, and the same for every card from the GTX 16 to the RTX 40 series (all ten kernels compared in December 2026). The one difference is in four lines of the three-player kernel, where the older compiler adds a number with `red` and the newer ones with `atom`, which also hands back the old value that nothing reads.
+- The name of a file holds a number made of the kernel's text, so a file that does not belong to the program is never used.
+- **A new `.cu` file, or a new way to put one together,** has to be in `texts()` (`gpu/programs.rs`) or, for the Preflop Lab, in `kernel_texts()` (`preflop/gpu.rs`). A forgotten one still works in a checkout; in a package the solves that need it go to the processor. A unit test finds a forgotten file, and `SOLVER_NVRTC=0` runs the tests on a card with nothing but the files:
+
+```sh
+target/release/gto-server --write-card-programs cache/card-programs 61 75 120
+SOLVER_NVRTC=0 cargo test --release --features gpu -p solver --test gpu --test preflop_gpu -- --test-threads=1
+```
+
+The files need nvrtc, but no card, so GitHub's machines can make them. They also work in a checkout on a computer without nvrtc.
 
 ## Build one
 

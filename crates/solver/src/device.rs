@@ -22,6 +22,44 @@ pub use either::{driver, nvrtc};
 
 use std::sync::Arc;
 
+/// What a solve hears on a computer without a card this program can use.
+pub(crate) const NO_CARD: &str = if cfg!(feature = "rocm") {
+    if cfg!(feature = "gpu") {
+        "no NVIDIA or AMD graphics card found"
+    } else {
+        "no AMD graphics card found"
+    }
+} else {
+    "no NVIDIA GPU found"
+};
+
+/// A program NVIDIA's compiler made, as the engines take it.
+#[cfg(all(feature = "gpu", not(feature = "rocm")))]
+pub(crate) fn nvidia_program(ptx: cudarc::nvrtc::Ptx) -> nvrtc::Ptx {
+    ptx
+}
+#[cfg(all(feature = "gpu", feature = "rocm"))]
+pub(crate) fn nvidia_program(ptx: cudarc::nvrtc::Ptx) -> nvrtc::Ptx {
+    nvrtc::Ptx::Nvidia(ptx)
+}
+
+/// Whether this is how NVIDIA's driver says that it is older than the programs
+/// it was given.
+pub(crate) fn driver_too_old(err: &driver::DriverError) -> bool {
+    #[cfg(all(feature = "gpu", feature = "rocm"))]
+    let err = match err {
+        driver::DriverError::Nvidia(err) => err,
+        driver::DriverError::Amd(_) => return false,
+    };
+    #[cfg(feature = "gpu")]
+    return err.0 == cudarc::driver::sys::CUresult::CUDA_ERROR_UNSUPPORTED_PTX_VERSION;
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = err;
+        false
+    }
+}
+
 /// Whether the solves of this program run on an AMD card (or would, if there
 /// were one).
 pub fn is_amd() -> bool {

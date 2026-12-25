@@ -1183,10 +1183,8 @@ impl PreflopGpu {
         if self.d_mw_cdf.len() != capacity * stride as usize {
             return Err("large-game mode: the CDF buffer does not hold the packed rows".into());
         }
-        let module = self
-            ._ctx
-            .load_module(static_cdf::ordinary::compiled(&self._ctx)?)
-            .map_err(e)?;
+        let module =
+            crate::gpu::programs::module(&self._ctx, static_cdf::ordinary::kernel_source()?)?;
         let func = |name: &str| module.load_function(name).map_err(e);
         self.large_sharing = Some(Sharing {
             classify: func("pf_exact_reuse_classify")?,

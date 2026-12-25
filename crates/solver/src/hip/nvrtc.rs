@@ -10,6 +10,7 @@ use std::{
 };
 
 use super::{card, library::Compiler};
+use crate::gpu::programs;
 
 /// What the kernels lack on AMD.
 const PRELUDE: &str = include_str!("prelude.h");
@@ -62,27 +63,19 @@ fn options(arch: &str) -> Vec<String> {
     }
 }
 
-/// The file of a program compiled beforehand, for a card of `arch`. The name
-/// has a number made of the text (FNV-1a), so a program whose text has changed
-/// since is not found. A checkout on Windows may end its lines with CR and LF,
-/// which means the same.
+/// The file of a program compiled beforehand, for a card of `arch`. `text` is
+/// all the compiler got, with prelude.h.
 fn ready_name(text: &str, arch: &str) -> String {
-    let number = text
-        .bytes()
-        .filter(|&b| b != b'\r')
-        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
-        });
-    format!("{arch}-{number:016x}.bin")
+    format!("{arch}-{:016x}.bin", programs::number(text))
 }
 
-/// Where programs compiled beforehand lie: `amd-kernels` beside GTOpen. What is
-/// in there needs no compiler on this computer.
+/// Where that file lies in an installed GTOpen, if it brought one. What is in
+/// there needs no compiler on this computer.
 fn ready_file(text: &str, arch: &str) -> Option<PathBuf> {
     if arch.is_empty() || std::env::var("SOLVER_HIP_READY").is_ok_and(|v| v == "0") {
         return None;
     }
-    let folder = std::env::current_exe().ok()?.parent()?.join("amd-kernels");
+    let folder = crate::assets::shipped(programs::FOLDER);
     Some(folder.join(ready_name(text, arch))).filter(|file| file.is_file())
 }
 

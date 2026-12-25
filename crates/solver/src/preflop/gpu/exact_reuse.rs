@@ -106,27 +106,7 @@ impl PreflopGpu {
         } else {
             source
         };
-        let (major, minor) = self._ctx.compute_capability().map_err(e)?;
-        let arch: &'static str = Box::leak(format!("compute_{major}{minor}").into_boxed_str());
-        static PTX: [std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>>; 4] = [
-            std::sync::OnceLock::new(),
-            std::sync::OnceLock::new(),
-            std::sync::OnceLock::new(),
-            std::sync::OnceLock::new(),
-        ];
-        let ptx = PTX[2 * unrolled as usize + narrow as usize]
-            .get_or_init(|| {
-                cudarc::nvrtc::compile_ptx_with_opts(
-                    source,
-                    cudarc::nvrtc::CompileOptions {
-                        arch: Some(arch),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)
-            })
-            .clone()?;
-        let module = self._ctx.load_module(ptx).map_err(e)?;
+        let module = crate::gpu::programs::module(&self._ctx, source)?;
         let r = ExactReuse {
             classify: module.load_function("pf_exact_reuse_classify").map_err(e)?,
             cdf: module.load_function("pf_exact_reuse_cdf").map_err(e)?,

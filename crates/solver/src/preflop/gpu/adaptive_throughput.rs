@@ -102,10 +102,10 @@ impl PreflopGpu {
         }
         // Keep the primary context alive while the selected constructor acquires it.
         // Dropping the probe first tears it down and repeats CUDA initialization.
-        let probe = CudaContext::new(0);
+        let probe = crate::gpu::context();
         let free = match &probe {
             Ok(ctx) => ctx.mem_get_info().map(|(free, _)| free).map_err(e),
-            Err(error) => Err(e(error)),
+            Err(error) => Err(error.clone()),
         };
         let result = Self::in_one_piece_or_parts(s, budget_mb, free, probe.is_ok());
         drop(probe);
@@ -119,7 +119,7 @@ impl PreflopGpu {
         s: &PreflopSolver,
         budget_mb: u64,
     ) -> Result<(Self, ThroughputSelection), String> {
-        let probe = CudaContext::new(0).map_err(e)?;
+        let probe = crate::gpu::context()?;
         let free = probe.mem_get_info().map(|(free, _)| free).map_err(e);
         Self::adaptive_with_offsets(s, budget_mb, free, true, false)
     }

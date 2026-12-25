@@ -14,6 +14,7 @@ mod arena;
 mod continuation;
 mod paging;
 pub mod plan;
+pub mod programs;
 pub(crate) mod small;
 #[cfg(feature = "preflop-research")]
 pub use continuation::{StoredContinuationGpu, StoredWorkspace, SymmetricContinuationGpu};
@@ -3437,6 +3438,33 @@ impl GpuSolver {
     }
 }
 
+/// Whether the driver of a card this program can use is installed, asked once.
+/// Its card can still be missing, or not answer.
+pub fn driver_installed() -> bool {
+    static DRIVER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DRIVER.get_or_init(|| {
+        #[cfg(feature = "gpu")]
+        // SAFETY: opens NVIDIA's library by its names and closes it again.
+        if unsafe { cudarc::driver::sys::is_culib_present() } {
+            return true;
+        }
+        #[cfg(feature = "rocm")]
+        if crate::hip::driver_installed() {
+            return true;
+        }
+        false
+    })
+}
+
+/// The card. A computer without a driver for one has none: cudarc would panic
+/// there, and whoever asked is to solve on the CPU instead.
+pub(crate) fn context() -> Result<Arc<CudaContext>, String> {
+    if !driver_installed() {
+        return Err(crate::device::NO_CARD.into());
+    }
+    CudaContext::new(0).map_err(e)
+}
+
 /// Shared CUDA context and compiled postflop module, kept for the life of
 /// the process once they exist, so repeated report/sweep solves skip
 /// PTX->SASS module loading. A failure is not kept: the card can be full
@@ -3452,34 +3480,13 @@ fn shared_context_and_module() -> Result<(Arc<CudaContext>, Arc<CudaModule>), St
     if let Some(shared) = slot.as_ref() {
         return Ok(shared.clone());
     }
-    let ctx = CudaContext::new(0).map_err(e)?;
+    let ctx = context()?;
     // Everything in a GpuSolver runs on one stream (host paging's copy
     // streams order themselves against it with their own events, paging.rs),
     // so cudarc's cross-stream event tracking is unnecessary — and the
     // events it records would invalidate CUDA graph capture.
     unsafe { ctx.disable_event_tracking() };
-    // Compile the PTX for the device we actually found: hardcoded
-    // compute_86 refuses to load on an A100 (8.0) and makes newer cards
-    // JIT from stale PTX. (&'static is what cudarc's CompileOptions
-    // wants; one tiny leak per process is fine.)
-    static PTX: std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>> =
-        std::sync::OnceLock::new();
-    let ptx = PTX
-        .get_or_init(|| {
-            let (cc_maj, cc_min) = ctx.compute_capability().map_err(e)?;
-            let arch: &'static str =
-                Box::leak(format!("compute_{cc_maj}{cc_min}").into_boxed_str());
-            crate::device::nvrtc::compile_ptx_with_opts(
-                include_str!("kernels.cu"),
-                crate::device::nvrtc::CompileOptions {
-                    arch: Some(arch),
-                    ..Default::default()
-                },
-            )
-            .map_err(e)
-        })
-        .clone()?;
-    let module = ctx.load_module(ptx).map_err(e)?;
+    let module = programs::module(&ctx, include_str!("kernels.cu"))?;
     let shared = (ctx, module);
     *slot = Some(shared.clone());
     Ok(shared)
@@ -3669,14 +3676,10 @@ pub fn vram_info_mb() -> Option<(u64, u64)> {
         return None;
     }
     static MEM_CTX: std::sync::OnceLock<Option<Arc<CudaContext>>> = std::sync::OnceLock::new();
-    // Without a CUDA runtime on the machine cudarc panics while loading it;
-    // that is "no device" here, not a crash of the caller.
+    // cudarc panics when the driver lacks something it looks for; that is
+    // "no device" here, not a crash of the caller.
     let ctx = MEM_CTX
-        .get_or_init(|| {
-            std::panic::catch_unwind(|| CudaContext::new(0).ok())
-                .ok()
-                .flatten()
-        })
+        .get_or_init(|| std::panic::catch_unwind(|| context().ok()).ok().flatten())
         .as_ref()?;
     let (free, total) = ctx.mem_get_info().ok()?;
     Some((free as u64 / 1_000_000, total as u64 / 1_000_000))
@@ -3689,6 +3692,9 @@ pub fn copy_engines() -> Option<i32> {
     #[cfg(feature = "gpu")]
     if !crate::device::is_amd() {
         use cudarc::driver::{sys::CUdevice_attribute, CudaContext};
+        if !driver_installed() {
+            return None;
+        }
         return CudaContext::new(0)
             .ok()?
             .attribute(CUdevice_attribute::CU_DEVICE_ATTRIBUTE_ASYNC_ENGINE_COUNT)
@@ -3768,6 +3774,19 @@ fn write_arena(solver: &Solver, store: &Store, p: usize, data: &[f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a computer without NVIDIA's driver cudarc panics, which stopped a
+    /// solve instead of leaving it to the processor.
+    #[test]
+    fn asking_for_a_card_that_is_not_there_is_no_crash() {
+        match context() {
+            Ok(_) => assert!(vram_info_mb().is_some()),
+            Err(why) => {
+                assert!(!why.is_empty());
+                assert_eq!(vram_info_mb(), None);
+            }
+        }
+    }
     use crate::{parse_sizes, LockMode, PathStep, Spot, SpotConfig, StreetSizing, TreeConfig};
 
     fn reach_reuse_solver(

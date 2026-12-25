@@ -108,14 +108,7 @@ pub(super) fn module(ctx: &Arc<CudaContext>) -> Result<Arc<CudaModule>, String> 
     if let Some(module) = slot.as_ref() {
         return Ok(module.clone());
     }
-    let (major, minor) = ctx.compute_capability().map_err(e)?;
-    let arch = Box::leak(format!("compute_{major}{minor}").into_boxed_str());
-    let options = crate::device::nvrtc::CompileOptions {
-        arch: Some(arch),
-        ..Default::default()
-    };
-    let ptx = crate::device::nvrtc::compile_ptx_with_opts(include_str!("kernels_q.cu"), options);
-    let module = ctx.load_module(ptx.map_err(e)?).map_err(e)?;
+    let module = super::programs::module(ctx, include_str!("kernels_q.cu"))?;
     *slot = Some(module.clone());
     Ok(module)
 }
