@@ -101,7 +101,8 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
   `crates/solver/tests/small_numbers_bench.rs`.
   See [current performance and validation](../research/autoresearch/gpu-pass.md).
 - **Metal GPU solver** (`--features metal`, what `start.sh` builds on Apple silicon):
-  two-player postflop on the same plan as CUDA. See [metal.md](metal.md).
+  two-player postflop on the same plan as CUDA, and the Preflop Lab. See
+  [metal.md](metal.md).
 - **Terminal evaluation**: O(n) sorted showdown sweep with exact card-removal
   (blocker) accounting via per-card prefix sums; precomputed 7-card strengths
   for every river runout.

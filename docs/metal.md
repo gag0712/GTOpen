@@ -1,4 +1,4 @@
-# Postflop solving on an Apple silicon GPU
+# Solving on an Apple silicon GPU
 
 `start.sh` builds it on an Apple silicon Mac:
 `cargo build --release -p server --features metal`. `SOLVER_GPU=0` keeps every
@@ -8,8 +8,10 @@ solve on the CPU.
 
 - Two-player postflop: Solve Postflop, reports, size comparisons, My Hands.
   Node locks, player models, rake, ICM, bounties, suit symmetry, DCFR and CFR+.
-- Not covered, and solved on the CPU: PCFR+, least-exploitable locks, "trust
-  the read" below 100%, the Preflop Lab, three players, shared solves, and
+- The Preflop Lab, which has an engine and [a section](#the-preflop-lab) of its
+  own.
+- Not covered, and solved on the CPU: PCFR+, least-exploitable locks and "trust
+  the read" below 100% after the flop, three players, shared solves, and
   trees that do not fit in memory (there is no small-number layout as for CUDA).
   My Hands' "GPU only" still asks for an NVIDIA card.
 - The server picks the engine by the size of the tree, `WORTHWHILE` in
@@ -66,9 +68,60 @@ An M1 with 8 GPU cores has a quarter of these and a little more than half of
 the processor, so it should still gain on turns and flops, but less. That has
 not been measured. `SOLVER_GPU=0` is there for comparing.
 
+## The Preflop Lab
+
+`crates/solver/src/metal/preflop/` plays the rounds of the CPU engine
+(`preflop/mod.rs`): the same tree, the seats learning in turn, the same averages
+and the same accuracy check. The server's side is
+`crates/server/src/metal_preflop.rs`.
+
+Covered is every game the page builds, with two to nine seats: side pots, antes,
+straddles, splash pots, rake, blockers, the learned flop values, payouts and
+bounties, "3 players · exact equity", and the older ways to value a flop that
+saved games still name. So are frozen seats, player models, locks, HERO and
+"trust the read" at any percentage.
+
+The CPU solves, and the page says so before the solve:
+
+- games too small to gain (`WORTHWHILE` in `size.rs`, nodes times pairs of
+  seats);
+- games that do not fit in the memory that is free. The GPU's buffers take about
+  twice the game's tables, beside the CPU's own copy. There is no large-game
+  mode as for CUDA.
+
+An all-in for payouts with more than eight pots, and a game of more than about
+25 million nodes, are refused when the solve starts.
+
+How it works:
+
+- `plan.rs` lays the game out once. A range is a block of 169 weights for each
+  action, a value a block for each spot, and every seat has lists of the pots,
+  endings and spots it takes part in. `kernels.metal` does the sums.
+- A seat's pass prices its pots, carries the values up the tree, updates the
+  seat's strategy and sends its new ranges down. Nobody else's ranges have moved
+  then, so a round goes down the tree once in all.
+- Pots of three and more players take most of the time. In each of the coupled
+  deck's 1,024 samples the classes that tie share one integral, worked out by a
+  Gauss rule with as many points as the number of opponents needs.
+- With payouts a seat's value is linear in its chances of the pots. `prizes`
+  works out what each pot is worth before the pots are priced.
+- The leaf nets run on the CPU, every 50 rounds as always. Their corrections are
+  all that goes to the GPU.
+- A command buffer holds about 40 ms of an M1 Max. STOP is looked at between
+  them.
+- The CPU's solver gets the strategies about every second. Browse shows those,
+  and the CPU goes on from them should the GPU fail.
+
+Accuracy: `tests/preflop_metal.rs` lets both engines go on from the same
+strategies. After one round regrets differ by 0.00001 bb at most. Later, hands
+with nothing to choose between drift apart as they do between any two orders of
+adding up; after 66 rounds gaps and values differ by 0.002 at most. The accuracy
+check of the same strategies agrees to 0.0001.
+
 ## Tests
 
 ```sh
 cargo test --release -p solver --features metal --test metal -- --test-threads=1
-cargo test --release -p server --features metal metal_tests -- --test-threads=1
+cargo test --release -p solver --features metal --test preflop_metal -- --test-threads=1
+cargo test --release -p server --features metal metal_ -- --test-threads=1
 ```
