@@ -2,6 +2,17 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.100.2 - 2026-12-25
+
+- My Hands: a check no longer loses what it found when you open another session while it runs and come back. The session you look at meanwhile keeps its own results on the page too; it used to look as if it had never been checked.
+- My Hands: a session that is open in two windows, on the computer and on the phone for example, keeps the hands you added in the other one when a check starts or ends.
+- Turn and river reports: when you go on to another decision while READ THE RIVERS or the reasons for a bet are still being worked out, the numbers of the two decisions no longer mix. Going back reads on where it stopped.
+- Turn and river reports: a click on a card opens it in Browse only while the report's own solve is open, and the page says so otherwise. It used to open the same line in whatever solve was there.
+- FIND BEST SIZE in a turn or river report: the saved report has the pot in its name and no longer replaces the one for the same card after another line or in another spot. In a tournament it now counts the chips both players have left on that street, not what they had on the flop.
+- Reports, Compare: two reports with other tournament payouts or other all-in settings are no longer called the same spot.
+- Practice: when another spot is opened during a round, the round says so and ends there. It used to go on with hands of the new spot under the old players and board.
+- Practice: MDF was too high facing a raise, because only what was left to call was counted. It now counts the whole raise, as My Hands does.
+
 ## 1.100.1 - 2026-12-25
 
 - Practice says "rough solve" too, beside the game or the solve you are about to practice against, when it was stopped too early to learn from.

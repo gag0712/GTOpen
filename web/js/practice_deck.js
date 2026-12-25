@@ -256,7 +256,7 @@ export function plainOdds(lead, d) {
   if (call > 0.005) {
     const out = [`Pot odds ${pct(call / (pot + call))}: ${num(call)} to call ÷ ${num(pot + call)}, the pot after your call.`];
     if (d.street !== 'pre' && f.live.filter(Boolean).length === 2 && m.against < 2) {
-      const bet = Math.min(top, cap) - f.put[me], before = pot - bet;
+      const { bet, before } = m;   // a raise: all of it, against the pot before it
       if (before > 0) out.push(`MDF ${pct(before / (before + bet))}: how much of your range has to go on.`);
     }
     return out;

@@ -1,0 +1,145 @@
+// My Hands, a check from start to end on the real page code (web/js/my_hands.js)
+// against a small server that is made up here: whatever the user looks at
+// meanwhile, and whichever page started it, what the check found is kept.
+// node tools/test_hand_run.mjs
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { El, reply, until, wait, words } from './mini_dom.mjs';
+import { readHistory } from '../web/js/hand_history.js';
+
+// ----- the server: two sessions, a preflop game, and a worker that is told when it is done -----
+const read = f => readHistory(readFileSync(new URL(`./fixtures/${f}.txt`, import.meta.url), 'utf8')).hands;
+const SEATS = ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
+/** A game in which the first call of a raise ends the betting. */
+function node(path) {
+  const did = path.map(k => ['fold', 'call', 'raise'][k]), raised = did.indexOf('raise');
+  const live = SEATS.map((_, i) => did[i] !== 'fold');
+  if (raised >= 0 && did.at(-1) === 'call') {
+    const two = SEATS.map((_, i) => i === raised || i === did.length - 1);
+    return { kind: 'pot_share', live: two, exportable: true, reaches_all: two.map(x => (x ? Array(169).fill(0.4) : [])), actions: [] };
+  }
+  if (path.length >= 6) return { kind: 'fold_win', live, actions: [] };
+  const actions = [{ kind: 'fold', to: 0, label: 'Fold' }, { kind: 'call', to: raised >= 0 ? 2.5 : 1, label: 'Call' }, { kind: 'raise', to: raised >= 0 ? 8 : 2.5, label: 'Raise' }];
+  return {
+    kind: 'action', actor: path.length, actor_pos: SEATS[path.length], pot: 1.5, branch_probability: 0.1,
+    actions: actions.map(a => ({ ...a, freq: 1 / 3 })), strategy: Array(3 * 169).fill(1 / 3),
+  };
+}
+const db = new Map(), asked = [];
+let running = null, slow = 0;
+const config = { positions: SEATS, stack: 100, posts: [0, 0, 0, 0, 0.5, 1], ante: 0 };
+const routes = {
+  '/api/version': () => ({ version: '1', server_level: 99 }),
+  '/api/hands': () => ({ card: true, sessions: [...db].map(([name, s]) => ({ name, summary: s.doc.summary })) }),
+  '/api/hands/get': b => (b.results_only ? { results: db.get(b.name).results } : { doc: db.get(b.name).doc, results: db.get(b.name).results }),
+  '/api/hands/save': b => { db.set(b.name, { doc: b.doc, results: b.fresh ? {} : db.get(b.name)?.results || {} }); return { ok: true }; },
+  '/api/hands/run': b => { running = b.name; return { ok: true }; },
+  '/api/hands/status': () => (running ? { running: true, name: running, done: 0, total: 1, seconds: 0 } : { running: false }),
+  '/api/preflop/session': () => ({ config, state: 'done', iteration: 500, seats: [] }),
+  '/api/preflop/node': async b => { await wait(slow); return node(b.path || []); },
+  '/api/preflop/action-evs': () => ({ evs: Array.from({ length: 3 * 169 }, (_, i) => Math.floor(i / 169)) }),
+  '/api/preflop/export': () => ({ range_oop: 'AA,AQo,KJo', range_ip: 'AA,AQo,KJo', pot_bb: 5.5, eff_stack_bb: 97.5, positions: ['BB', 'BTN'] }),
+};
+globalThis.fetch = async (url, opt = {}) => {
+  const path = String(url).split('?')[0];
+  asked.push(path);
+  return routes[path] ? reply(200, await routes[path](opt.body ? JSON.parse(opt.body) : {})) : reply(400, { error: 'none' });
+};
+
+const { initMyHands } = await import('../web/js/my_hands.js');
+/** One open page, with the clicks the test needs. */
+async function page() {
+  const els = Object.fromEntries(['main', 'sessions', 'drop', 'file', 'liveOpen', 'live', 'addNote', 'count'].map(k => [k, new El('div')]));
+  document.body.append(...Object.values(els));
+  const app = initMyHands({ els, toast: text => assert.fail(text), openHand() {} });
+  await app.show();
+  await until('the sessions are listed', () => els.sessions.querySelector('.mh-lib'));
+  return {
+    app, text: () => words(els.main),
+    open: async name => { await els.sessions.querySelector(`.mh-lib[data-name="${name}"]`).click(); await wait(30); },
+    check: () => { els.main.querySelector('[data-act="check"]').click(); },
+  };
+}
+const saved = name => { const { doc, results } = db.get(name); return { hands: doc.hands.length, checked: Object.keys(doc.pre || {}).length, flops: Object.keys(doc.jobs || {}).length, solved: Object.keys(results).length, lost: doc.summary?.lost }; };
+const LOST = { street: 0, pos: 'BB', pot: 10, actions: [{ label: 'Check', kind: 'check' }, { label: 'Bet 5', kind: 'bet', amount: 5 }], freqs: [0.5, 0.5], mine: [1, 0], evs: [6, 3.5], chosen: 1, loss: 2.5, path: [] };
+/** The worker solves every flop of the session, each with a loss of 2.5 bb. */
+const solveAll = name => { const s = db.get(name); for (const id of Object.keys(s.doc.jobs)) s.results[id] = { ok: true, decisions: [LOST], cut: null }; running = null; };
+
+const A = read('hands_sample').filter(h => !h.tour), B = read('hands_coinpoker').filter(h => h.board.length >= 3 && h.flop.some(s => s.p === h.hero)).slice(0, 2);
+assert.ok(A.length >= 3 && B.length === 2);
+// B was checked before: two flops, 2.5 bb lost on each
+const job = h => ({ id: h.id, hero: 0, combo: 'AsKd', steps: [], spot: { board: h.board.slice(0, 3).join(''), range_oop: '#0', range_ip: '#0', oop: [], ip: [] } });
+const doneB = () => ({
+  doc: {
+    v: 1, name: 'B', bb: 1, hands: B, skips: {}, ranges: ['AA'], game: { text: 'a game', positions: [] }, summary: { checked: true, hands: 2, lost: 5 },
+    pre: Object.fromEntries(B.map(h => [h.id, { decisions: [], cut: null, end: { kind: 'pot_share', two: true, live: [], held: [] } }])),
+    jobs: Object.fromEntries(B.map(h => [h.id, job(h)])),
+  },
+  results: Object.fromEntries(B.map(h => [h.id, { ok: true, decisions: [LOST], cut: null }])),
+});
+const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summary: { hands: A.length } }, results: {} });
+
+// ----- another session is looked at while the hands are walked, then the first one again -----
+{
+  db.set('B', doneB()); startA();
+  slow = 5;
+  const pc = await page();
+  await pc.open('A');
+  pc.check();
+  await pc.open('B'); await pc.open('A');
+  await until('the flops are being solved', () => asked.includes('/api/hands/run'));
+  const walked = saved('A');
+  assert.equal(walked.checked, A.length);
+  assert.ok(walked.flops > 0, 'the sample has flops');
+  solveAll('A');
+  await until('the check has ended', () => !pc.app.busy());
+  await wait(60);
+  const end = saved('A');
+  assert.equal(end.checked, A.length, 'the check before the flop is kept');
+  assert.equal(end.solved, walked.flops, 'and so is every solved flop');
+  assert.ok(end.lost >= 2.5 * walked.flops, `${end.lost}`);
+  assert.doesNotMatch(pc.text(), /CHECK \d+ HANDS/, 'the page does not offer the check again');
+}
+
+// ----- another session stays open: it keeps what it shows -----
+{
+  db.clear(); asked.length = 0;
+  startA(); db.set('B', doneB());
+  const pc = await page();
+  await pc.open('B');
+  const before = pc.text();
+  assert.match(before, /5\.0|2\.50/);
+  await pc.open('A');
+  pc.check();
+  await pc.open('B');
+  await until('the flops are being solved', () => asked.includes('/api/hands/run'));
+  await wait(60);
+  assert.doesNotMatch(pc.text(), /Nothing given up|flop not solved yet/, 'the other session is not emptied');
+  solveAll('A');
+  await until('the check has ended', () => !pc.app.busy());
+  await wait(60);
+  assert.ok(saved('A').lost > 0);
+  assert.deepEqual(saved('B'), { hands: 2, checked: 2, flops: 2, solved: 2, lost: 5 });
+}
+
+// ----- a page that had the session open before another one checked it again -----
+{
+  db.clear();
+  db.set('B', doneB());
+  const phone = await page();
+  await phone.open('B');
+  const newer = doneB();
+  newer.doc.game.text = 'a newer game';
+  newer.doc.hands = B.map((h, i) => (i ? h : { ...h, mark: { note: 'mine' } }));
+  db.set('B', newer);
+  running = 'B';
+  await until('the phone follows', () => phone.app.busy());
+  running = null;
+  await until('the phone sees the end', () => !phone.app.busy());
+  await wait(60);
+  assert.equal(db.get('B').doc.game.text, 'a newer game');
+  assert.deepEqual(db.get('B').doc.hands[0].mark, { note: 'mine' });
+}
+
+console.log('hand run: ok');
+process.exit(0);
