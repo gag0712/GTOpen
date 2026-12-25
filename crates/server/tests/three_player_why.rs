@@ -150,6 +150,10 @@ fn a_newer_question_and_a_new_solve_end_the_one_being_worked_on() {
     };
     let (code, why) = ended_by(&|| assert_eq!(s.post("why", second.clone())["player"], 1));
     assert!(code == 409 && why.contains("newer request"), "{why}");
+    // so does one whose answer is remembered, and then nothing is under way
+    let (code, _) = ended_by(&|| assert_eq!(s.post("why", second.clone())["player"], 1));
+    assert_eq!(code, 409);
+    assert_eq!(s.get("why/progress")["running"], false);
     let (code, why) = ended_by(&|| {
         s.post("solve", brief.clone());
     });

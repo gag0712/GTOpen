@@ -81,7 +81,13 @@ pub(crate) async fn why_view(
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse;
     let solver = multiway_api::session_solver()?;
-    let me = WHY.newest.fetch_add(1, Ordering::SeqCst) + 1;
+    let me = {
+        // The one this replaces leaves without a word, so what it last said
+        // of itself goes now.
+        let mut progress = lock_unpoisoned(&WHY.progress);
+        *progress = Progress::default();
+        WHY.newest.fetch_add(1, Ordering::SeqCst) + 1
+    };
     let view = tokio::task::spawn_blocking(move || split(me, &solver, req))
         .await
         .map_err(|e| bad_request(e.to_string()))??;
@@ -149,8 +155,9 @@ fn split(
 
     let newest = || WHY.newest.load(Ordering::SeqCst) == me;
     let set = |running, done| {
+        let mut progress = lock_unpoisoned(&WHY.progress);
         if newest() {
-            *lock_unpoisoned(&WHY.progress) = Progress {
+            *progress = Progress {
                 running,
                 done,
                 total: plan.len(),
