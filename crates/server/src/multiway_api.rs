@@ -808,7 +808,7 @@ async fn load(
     let probe = path.clone();
     tokio::task::spawn_blocking(move || {
         let f = std::fs::File::open(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
-        solver::multiway::save::check(f).map(|_| ())
+        solver::multiway::save::check(f, Some(MAX_NODES)).map(|_| ())
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?

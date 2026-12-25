@@ -48,8 +48,7 @@ pub struct MwSaveHeader {
     /// so: they hold the branches the solver walks and no others).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_isomorphism: Option<bool>,
-    /// Nodes of the tree and numbers held for each player (small saves): the
-    /// tree must come out the same.
+    /// Nodes of the tree and numbers held for each player (small saves).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<[u64; 4]>,
 }
@@ -141,15 +140,28 @@ pub fn peek(r: impl Read) -> Result<MwSaveHeader, String> {
     read_head(&mut BufReader::new(r)).map(|(_, hdr)| hdr)
 }
 
-/// Reads the header and, in a small save, whether the rest is whole. For the
-/// moment before the loaded spot is dropped for it.
-pub fn check(r: impl Read) -> Result<MwSaveHeader, String> {
+/// Reads the header and, in a small save, whether the rest is whole and fits
+/// the tree it is for. For the moment before the loaded spot is dropped for it.
+pub fn check(r: impl Read, max_nodes: Option<usize>) -> Result<MwSaveHeader, String> {
     let mut r = BufReader::new(r);
     let (small, hdr) = read_head(&mut r)?;
     if small {
+        fits(
+            &hdr,
+            &MwSpot::new_with_limit(hdr.config.clone(), max_nodes)?,
+        )?;
         pack::check(&mut r)?;
     }
     Ok(hdr)
+}
+
+/// A small save says what each hand does decision by decision, so its tree
+/// must come out the same.
+fn fits(hdr: &MwSaveHeader, spot: &MwSpot) -> Result<(), String> {
+    match hdr.shape == Some(shape(spot)) {
+        true => Ok(()),
+        false => Err("the save does not fit its tree (tree config changed?)".into()),
+    }
 }
 
 pub fn load(r: impl Read, storage: Storage) -> Result<(MwSolver, MwSaveHeader), String> {
@@ -163,9 +175,7 @@ pub fn load(r: impl Read, storage: Storage) -> Result<(MwSolver, MwSaveHeader), 
     }
     s.use_isomorphism = hdr.use_isomorphism.unwrap_or(true);
     if small {
-        if hdr.shape != Some(shape(&spot)) {
-            return Err("the save does not fit its tree (tree config changed?)".into());
-        }
+        fits(&hdr, &spot)?;
         pack::read(&s, s.algo, s.iteration, &mut r)?;
         s.mark_sym_dirty();
         return Ok((s, hdr));

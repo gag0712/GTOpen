@@ -851,7 +851,10 @@ fn small_saves_come_back_and_go_on() {
         let (mut s, e) = solve(c, rounds, Storage::Compressed, true, Algorithm::Dcfr);
         let mut small = Vec::new();
         super::save::save_small(&s, Some(e), &mut small).unwrap();
-        assert_eq!(super::save::check(&small[..]).unwrap().iteration, rounds);
+        assert_eq!(
+            super::save::check(&small[..], None).unwrap().iteration,
+            rounds
+        );
         let (mut t, hdr) = super::save::load(&small[..], Storage::Compressed).unwrap();
         assert_eq!(hdr.exploit_pct_pot, Some(e));
         // the same file again, so a solve does not wear out
@@ -921,11 +924,23 @@ fn a_damaged_small_save_is_refused() {
     for at in (head..file.len()).step_by(file.len() / 20) {
         let mut bad = file.clone();
         bad[at] ^= 1;
-        assert!(super::save::check(&bad[..]).is_err(), "bit at {at}");
+        assert!(super::save::check(&bad[..], None).is_err(), "bit at {at}");
         assert!(super::save::load(&bad[..], Storage::Compressed).is_err());
-        assert!(super::save::check(&file[..at]).is_err(), "cut at {at}");
+        assert!(
+            super::save::check(&file[..at], None).is_err(),
+            "cut at {at}"
+        );
     }
-    assert!(super::save::check(&b"not a save, and no line end"[..]).is_err());
+    assert!(super::save::check(&b"not a save, and no line end"[..], None).is_err());
+    // for another tree the play would land on the wrong decisions
+    let head = String::from_utf8_lossy(&file[..head]);
+    let mut other = head
+        .replace("90.0,90.0,90.0", "50.0,90.0,90.0")
+        .into_bytes();
+    assert_ne!(other, head.as_bytes());
+    other.extend_from_slice(&file[head.len()..]);
+    let err = super::save::check(&other[..], None).err().unwrap();
+    assert!(err.contains("does not fit its tree"), "{err}");
 }
 
 /// Where the file of `a_small_save_of_the_first_version_opens` is kept.
