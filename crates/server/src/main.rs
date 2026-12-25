@@ -2317,6 +2317,7 @@ async fn pf_build(
     let model = options.model()?.to_string();
     // stop AND join a running preflop solve before replacing the session
     pf_stop_and_join(&state).await?;
+    state.kept.let_go();
     let built = tokio::task::spawn_blocking(move || {
         let eq = preflop_equity();
         let mut built = solver::preflop::PreflopSolver::new(cfg, eq)?;
@@ -2620,6 +2621,7 @@ async fn pf_solve(
     if !req.target_gap.is_finite() || req.target_gap < 0.0 {
         return Err(bad_request("target_gap must be finite and nonnegative"));
     }
+    state.kept.let_go();
     let mut guard = state.preflop.lock().unwrap();
     let session = guard
         .as_mut()
@@ -4372,6 +4374,7 @@ fn claim_report(state: &AppState, name: &str, total: usize) -> Result<(), ApiErr
     };
     drop(r);
     state.share.stand_down();
+    state.kept.let_go();
     Ok(())
 }
 

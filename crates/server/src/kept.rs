@@ -8,8 +8,9 @@
 //! in the shape of `/api/node`, and shows the two beside each other.
 //!
 //! To be read, the bytes become a solver again, which needs the memory of a
-//! second solve. It is held while it is used and let go when a solve starts,
-//! a spot is built or loaded, or nobody has looked for a while.
+//! second solve. It is held while it is used and let go when a solve starts
+//! (a report, a check of hands and the Preflop Lab's too), a spot is built or
+//! loaded, or nobody has looked for a while.
 //!
 //! The session's solver is locked only to ask what it solves and where the line
 //! leads, never while the kept one is unpacked or read. While a solve runs
@@ -99,9 +100,10 @@ pub(crate) struct KeptState {
 }
 
 impl KeptState {
-    /// Give back the memory of the unpacked solve; the bytes bring it back.
-    /// (Whoever reads it right now has it a moment longer.)
-    fn let_go(&self) {
+    /// Give back the memory of the unpacked solve, before a solve of any kind
+    /// measures what is free; the bytes bring it back. (Whoever reads it right
+    /// now has it a moment longer.)
+    pub(crate) fn let_go(&self) {
         let solve = lock_unpoisoned(&self.open).take();
         drop(solve);
     }
@@ -1187,6 +1189,11 @@ mod tests {
         let kept = ev(&two(ask(&state, &[]).await));
         assert!((kept - ev(&before[0])).abs() < 0.05);
         assert!(ev(&now[0]) > kept - 0.05, "BB can only gain by the lock");
+
+        // a report measures what is free too; a look brings the kept one back
+        crate::claim_report(&state, "a report", 1).unwrap();
+        assert!(lock_unpoisoned(&state.kept.open).is_none());
+        assert!(ask(&state, &[]).await.view.is_some());
 
         // while a solve runs nothing is read or kept
         lock_unpoisoned(&state.status).state = "running".into();
