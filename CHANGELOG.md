@@ -2,12 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
-## 1.104.1 - 2026-12-25
+## 1.104.1 - 2026-12-26
 
 - Three players with tournament prizes solve about nine times faster on the processor. On an M1 Max with 5 threads one round of a flop went from 17 seconds to 2. Prizes now cost about a quarter more time than playing for chips alone; before it was ten times as much.
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
 
-## 1.104.0 - 2026-12-25
+## 1.104.0 - 2026-12-26
 
 - Practice has a fourth choice, READ THE PLAYER, and it needs no solve. You watch a stranger for 12, 25 or 60 hands and say which of seven types they are, from nit to maniac.
 - You see what you would see at a live table: how many hands they folded, where they limped, raised, called or 3-bet, what they did when they were raised, how they bet and folded after the flop, and the cards they had to show.
@@ -16,7 +16,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - After ten players you see how many you read right, what your reads cost and which types you mix up. The round stays in the list under LATELY.
 - This works after a refresh of the page.
 
-## 1.103.0 - 2026-12-25
+## 1.103.0 - 2026-12-26
 
 - A running solve says about how long it still takes, "about 3 min left", beside the round and the accuracy. With two and three players on the Setup/Solve Postflop page and in the top bar, in the Preflop Lab, in Browse for SOLVE CLOSER and other bet sizes, and in My Hands for a flop that takes a while. It is a guess from how fast the solve has gone so far and shows after the second accuracy check.
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
