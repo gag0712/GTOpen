@@ -1,7 +1,7 @@
 //! Postflop solves on an Apple silicon GPU (`solver::metal`), for builds with
 //! the `metal` feature: Solve Postflop, SOLVE CLOSER and OTHER BET SIZES,
-//! reports, size comparisons and My Hands. Preflop and SHARE SOLVES stay on
-//! the CPU.
+//! reports, size comparisons and My Hands. The Preflop Lab has
+//! metal_preflop.rs; SHARE SOLVES stay on the CPU.
 //!
 //! Whether a solve goes to the GPU is decided here, by the size of its tree
 //! and the memory free at the time; `SOLVER_GPU=0` keeps every solve on the

@@ -20,7 +20,7 @@ done
 # Cargo is incremental, so rebuilding is a fast no-op when nothing changed.
 FEATURES="--features gpu"
 if [ "$(uname -s) $(uname -m)" = "Darwin arm64" ]; then
-  # flops and turns solve on the Mac's GPU (docs/metal.md)
+  # the Preflop Lab, flops and turns solve on the Mac's GPU (docs/metal.md)
   FEATURES="--features metal"
 elif ! command -v nvidia-smi >/dev/null 2>&1 \
    && ! ldconfig -p 2>/dev/null | grep -q libcuda \
