@@ -19,9 +19,10 @@ pub fn worthwhile(nodes: usize, seats: usize) -> bool {
     (nodes * seats * (seats - 1)) as u64 >= WORTHWHILE
 }
 
-/// Why the GPU does not take a built game, however much memory is free.
-pub fn refused(s: &PreflopSolver) -> Option<&'static str> {
-    metal_plan::refused(s)
+/// Why the GPU does not take a game however much memory is free, if it does
+/// not, from the counts of `estimate_tree`.
+pub fn refused(est: &TreeEstimate) -> Option<&'static str> {
+    metal_plan::refused(est.gpu.most_actions as usize)
 }
 
 /// GPU memory macOS recommends a program to use at most, in bytes: more than

@@ -5011,6 +5011,8 @@ pub struct GpuCounts {
     pub multiway_tables: u64,
     pub multiway_seat_tables: u64,
     pub multiway_max_seat_tables: u64,
+    /// The most actions any node has.
+    pub most_actions: u64,
 }
 
 /// Count the tree a config would build — same enumeration logic as the
@@ -5102,6 +5104,7 @@ impl CountWalk<'_> {
         let acts = legal_actions_of(self.cfg, &st, actor);
         self.est.action_nodes += 1;
         self.est.arena_len += (acts.len() * NUM_CLASSES) as u64;
+        self.est.gpu.most_actions = self.est.gpu.most_actions.max(acts.len() as u64);
         if self.levels.len() <= depth {
             self.levels.resize(depth + 1, 0);
         }

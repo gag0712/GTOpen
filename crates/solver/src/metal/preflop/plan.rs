@@ -36,11 +36,10 @@ pub(crate) const FOLDED: u32 = 1 << 31;
 /// them in arrays of this length (`MOST` there).
 pub(crate) const MOST_CHOICES: usize = 32;
 
-/// Why the kernels cannot take a game, however much memory is free.
-pub(crate) fn refused(s: &PreflopSolver) -> Option<&'static str> {
-    let long = |nd: &PNode| nd.actions.len() > MOST_CHOICES;
-    let any = s.nodes.iter().any(long);
-    any.then_some("a decision has more than 32 choices")
+/// Why the kernels cannot take a game with so many choices at one of its
+/// decisions, if they cannot.
+pub(crate) fn refused(choices: usize) -> Option<&'static str> {
+    (choices > MOST_CHOICES).then_some("a decision has more than 32 choices")
 }
 
 /// Entries of a work list: (first, count).
@@ -261,7 +260,8 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub fn new(s: &PreflopSolver) -> Result<Plan, String> {
-        if let Some(why) = refused(s) {
+        let choices = s.nodes.iter().map(|nd| nd.actions.len()).max();
+        if let Some(why) = refused(choices.unwrap_or(0)) {
             return Err(why.into());
         }
         let (n, seats) = (s.nodes.len(), s.n);

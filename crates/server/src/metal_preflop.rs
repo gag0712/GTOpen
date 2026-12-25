@@ -28,7 +28,8 @@ use crate::{
 /// builds.
 impl PfSize {
     pub(crate) fn of(s: &PreflopSolver) -> Self {
-        let need = solver::preflop::estimate_tree(&s.cfg).map(|est| tree_mb(&s.cfg, &est));
+        let est = solver::preflop::estimate_tree(&s.cfg).ok();
+        let need = est.as_ref().map(|est| tree_mb(&s.cfg, est));
         PfSize {
             arena_mb: s.arena_mb(),
             nodes: s.nodes.len(),
@@ -36,7 +37,7 @@ impl PfSize {
             gpu_policy_mb: policy_mb(s),
             gpu_large_tree_mb: f64::INFINITY, // this engine has no such mode
             gpu_large_policy_mb: 0.0,
-            cpu_only: too_small(s.nodes.len(), s.n).or_else(|| refused(s)),
+            cpu_only: too_small(s.nodes.len(), s.n).or_else(|| refused(est.as_ref()?)),
         }
     }
 
@@ -49,7 +50,7 @@ impl PfSize {
             gpu_policy_mb: 0.0,
             gpu_large_tree_mb: f64::INFINITY,
             gpu_large_policy_mb: 0.0,
-            cpu_only: too_small(est.nodes as usize, cfg.positions.len()),
+            cpu_only: too_small(est.nodes as usize, cfg.positions.len()).or_else(|| refused(est)),
         }
     }
 

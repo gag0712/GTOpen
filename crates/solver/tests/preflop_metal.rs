@@ -676,11 +676,12 @@ fn a_list_of_choices_can_be_too_long() {
         s
     };
     same_solve(|| choices(32), 60);
-    let long = choices(33);
-    let why = "a decision has more than 32 choices";
-    assert_eq!(preflop::refused(&choices(32)), None);
-    assert_eq!(preflop::refused(&long), Some(why));
-    assert_eq!(MetalPreflop::new(&long).err().as_deref(), Some(why));
+    // (the page can say it before a game is built)
+    let said = |s: &PreflopSolver| preflop::refused(&estimate_tree(&s.cfg).unwrap());
+    let (longest, long) = (choices(32), choices(33));
+    let why = Some("a decision has more than 32 choices");
+    assert_eq!((said(&longest), said(&long)), (None, why));
+    assert_eq!(MetalPreflop::new(&long).err().as_deref(), why);
 }
 
 fn close(said: u64, taken: u64) {

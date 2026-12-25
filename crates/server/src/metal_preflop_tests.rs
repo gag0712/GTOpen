@@ -201,7 +201,7 @@ async fn a_small_game_solves_on_the_cpu() {
 }
 
 /// More choices at a decision than the kernels have room for: the CPU's, said
-/// as soon as the game is built and again by the solve.
+/// before the game is built, after it and again by the solve.
 #[tokio::test]
 async fn a_game_with_too_many_choices_solves_on_the_cpu() {
     let opens: Vec<f64> = (0..40).map(|i| 2.0 + 0.25 * i as f64).collect();
@@ -210,6 +210,10 @@ async fn a_game_with_too_many_choices_solves_on_the_cpu() {
     let plan = status(&state).await.plan.unwrap();
     assert_eq!((plan.engine, plan.card), ("cpu", "unused"));
     assert_eq!(plan.reason, "a decision has more than 32 choices");
+    let cfg = lock_unpoisoned(&pf_session(&state).unwrap().0).cfg.clone();
+    let est = solver::preflop::estimate_tree(&cfg).unwrap();
+    let before = PfSize::before(&cfg, &est).plan(false);
+    assert_eq!((before.card, before.reason), (plan.card, plan.reason));
     start(
         &state,
         serde_json::json!({"target_gap": 0.0, "iterations": 10}),
