@@ -144,7 +144,8 @@ counts every three hands by hand.
 
 A Mac's GPU prices the same leaves with kernels of its own
 ([metal.md](../metal.md#three-players)). A change of what a leaf pays belongs
-there too; `leaves_are_worth_what_the_cpu_says` compares every one.
+there too; `leaves_are_worth_what_the_cpu_says` and
+`prizes_are_worth_what_the_cpu_says` compare every one.
 
 - A solve adds up in f32, as the card does. The numbers shown (`node_values`,
   `compatible_mass`, `showdown_equity`) use f64. An f32 price is off by a

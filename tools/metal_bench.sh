@@ -11,7 +11,7 @@ bench=metal_bench
 spots=(river river-wide river-big turn-small turn-mid turn flop-small bench)
 if [[ ${2:-2} == 3 ]]; then
   bench=metal_three_bench
-  spots=(river turn-tiny turn-small turn-side turn turn-big flop-small flop)
+  spots=(river turn-tiny turn-small turn-side turn-prizes turn turn-big flop-small flop-prizes flop)
 fi
 cargo build --release -p solver --features metal --example $bench >&2
 idle() { top -l 2 -n 0 -s 2 | awk '/CPU usage/ {v = $7} END {print int(v)}' }

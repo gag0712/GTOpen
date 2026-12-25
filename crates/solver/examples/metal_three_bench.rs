@@ -2,7 +2,8 @@
 //! engine; `metal_bench` is the same for two players.
 //!
 //!   cargo run --release -p solver --features metal --example metal_three_bench -- \
-//!       [river|turn-tiny|turn-small|turn|turn-side|turn-big|flop-small|flop|prizes]... \
+//!       [river|turn-tiny|turn-small|turn|turn-side|turn-prizes|turn-big|flop-small|
+//!        flop-prizes|flop]... \
 //!       [--pairs N] [--rounds N] [--reversed] [--metal-only]
 //!
 //! Every pair runs both engines from nothing for the same number of rounds,
@@ -37,7 +38,7 @@ fn main() {
         .filter(|a| !a.starts_with("--") && a.parse::<usize>().is_err())
         .collect();
     if names.is_empty() {
-        names = vec!["river", "turn-small", "turn", "flop-small", "prizes"];
+        names = vec!["river", "turn-small", "turn", "flop-small", "turn-prizes"];
     }
     let load = || {
         let mut l = [0f64; 3];
@@ -73,6 +74,12 @@ fn main() {
         .map(String::from);
         // (what My Hands gives a flop with the fewest bet sizes)
         let lean = |cfg: &mut MwSpotConfig| menu(cfg, ["50", "75", "75"], ["", "", ""]);
+        // (side pots too: then every kind of prize comes up)
+        let prizes = |cfg: &mut MwSpotConfig| {
+            cfg.tree.stacks = [975.0, 400.0, 650.0];
+            let prizes = r#"{"payouts": [50, 30, 20], "others": [1200.0, 300.0]}"#;
+            cfg.tree.icm = Some(serde_json::from_str(prizes).unwrap());
+        };
         match name {
             "river" => cfg.board = "Ks7h2d5c3s".into(),
             "turn-tiny" => {
@@ -96,10 +103,11 @@ fn main() {
                 cfg.board = "Ks7h2d".into();
                 lean(&mut cfg);
             }
-            "prizes" => {
-                cfg.tree.stacks = [975.0, 400.0, 650.0];
-                let prizes = r#"{"payouts": [50, 30, 20], "others": [1200.0, 300.0]}"#;
-                cfg.tree.icm = Some(serde_json::from_str(prizes).unwrap());
+            "turn-prizes" => prizes(&mut cfg),
+            "flop-prizes" => {
+                cfg.board = "Ks7s2s".into();
+                lean(&mut cfg);
+                prizes(&mut cfg);
             }
             _ => panic!("no such spot: {name}"),
         }

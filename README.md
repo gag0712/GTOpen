@@ -99,7 +99,7 @@ For a manual CPU build, run `cargo build --release -p server`, then `./target/re
 
 #### macOS (Apple silicon)
 
-Follow the Linux steps: `./start.sh` builds for the Mac's own GPU. Flops and turns with two or three players solve there, on an M1 Max about three to five times as fast as on its processor, and so does the Preflop Lab, about four to six times as fast from four players on. Most rivers, three players with tournament prizes after the flop and very small preflop games solve on the processor. The GPU needs an M1 or newer and macOS 13; without them everything solves on the processor. Only an M1 Max has been tested. [What the GPU covers](docs/metal.md).
+Follow the Linux steps: `./start.sh` builds for the Mac's own GPU. Flops and turns with two or three players solve there, on an M1 Max about three to five times as fast as on its processor, and so does the Preflop Lab, about four to six times as fast from four players on. Most rivers and very small preflop games solve on the processor. The GPU needs an M1 or newer and macOS 13; without them everything solves on the processor. Only an M1 Max has been tested. [What the GPU covers](docs/metal.md).
 
 ### Memory
 
