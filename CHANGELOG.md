@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.74.1 - 2026-12-28
+
+- Preflop Lab: the player model editor shows its messages again. SAVE PLAYER now says that the player was saved, or what is missing: a name, or a solved game to work out the ranges from. They were written to a hidden line, so a click on SAVE PLAYER looked as if nothing had happened.
+
 ## 1.74.0 - 2026-12-27
 
 - Side games. The Preflop Lab's form has a new choice, "Side game", for cash tables that play one on top of the pots:
