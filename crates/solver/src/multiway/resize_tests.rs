@@ -428,6 +428,30 @@ fn a_lock_is_on_every_card_it_stands_for() {
     }
 }
 
+/// Of cards that are alike one is solved, and a lock sits there. How far the
+/// solve is off is the same on all of them: the best play keeps to the lock.
+#[test]
+fn a_lock_is_met_on_the_twins_of_its_card() {
+    // hearts, diamonds and clubs can be swapped, and clubs are solved
+    let mut s = solver(config("Ks8s4s2s"), 60);
+    let river = |c: &str| [act(0), act(0), act(0), card(c)];
+    let freqs = vec![0.0, 1.0];
+    s.lock_node(&river("9h"), LockMode::Range { freqs }, "SB bets".into())
+        .unwrap();
+    s.restart_after_locks();
+    (0..120).for_each(|_| s.iterate());
+    s.ensure_symmetric();
+    let gap = |c: &str| {
+        let branch = s.branch_at(&river(c)).unwrap();
+        branch.worth(|p| branch.value(&s, p)).unwrap().gap / branch.pot
+    };
+    let [clubs, hearts, diamonds] = ["9c", "9h", "9d"].map(gap);
+    assert!(clubs < 0.01, "{clubs}");
+    for twin in [hearts, diamonds] {
+        assert!((twin - clubs).abs() < 1e-5, "{twin}, {clubs} on the 9c");
+    }
+}
+
 /// Ranges that get to the turn untouched can be alike in two suits which the
 /// solve tells apart: after 9c5s2s the 9d makes clubs and diamonds the same.
 /// A lock on one of two such rivers is still none on the other.
