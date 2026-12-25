@@ -17,7 +17,7 @@ An open-source GTO solver for no-limit hold'em that runs on your own machine. It
 - **ICM.** Malmuth-Harville prize equity preflop and postflop, from a final table to a 1,000-player bubble.
 - **3-way postflop (beta).** Three-player flop, turn and river spots with per-seat stacks and bet sizes, side pots and ICM, set up, solved and browsed on the same pages as heads-up spots. Node locking, reports, the reasons behind a bet, practice and the check of your own hands work with three players too.
 
-It runs in your browser from a local server, on an NVIDIA GPU (CUDA), on the GPU of an Apple silicon Mac (flops and turns with two players) or on the CPU. On an RTX 3090 a 1.35M-node flop tree reaches 0.3% of pot in about 7 to 11 seconds ([benchmarks](docs/technical_reference.md#performance)).
+It runs in your browser from a local server, on an NVIDIA GPU (CUDA), on the GPU of an Apple silicon Mac (flops and turns with two or three players) or on the CPU. On an RTX 3090 a 1.35M-node flop tree reaches 0.3% of pot in about 7 to 11 seconds ([benchmarks](docs/technical_reference.md#performance)).
 
 ## Get started
 
@@ -25,7 +25,7 @@ There are two ways. **Install the app** if you want to study: nothing else is ne
 
 ### Install the app
 
-Get the file for your computer from the [releases page](https://github.com/MatthewPDingle/GTOpen/releases). If the newest release has no such file yet, build from the source as described below. On Windows the app solves on your NVIDIA card (GTX 10 series or newer, driver 551.61 or newer) and without one on the processor. On a Mac flops and turns with two players solve on the Mac's own GPU (macOS 13 or newer) and everything else on the processor.
+Get the file for your computer from the [releases page](https://github.com/MatthewPDingle/GTOpen/releases). If the newest release has no such file yet, build from the source as described below. On Windows the app solves on your NVIDIA card (GTX 10 series or newer, driver 551.61 or newer) and without one on the processor. On a Mac flops and turns with two or three players solve on the Mac's own GPU (macOS 13 or newer) and everything else on the processor.
 
 **Mac with Apple silicon** (macOS 11 or newer): open the `.dmg` and drag GTOpen into Applications. Then open it from Applications, not from the disk image. The app is not signed with a paid Apple certificate, so the first time macOS says it cannot verify it. Close that message, open **System Settings > Privacy & Security**, scroll down to the line about GTOpen and click **Open Anyway**.
 
@@ -99,7 +99,7 @@ For a manual CPU build, run `cargo build --release -p server`, then `./target/re
 
 #### macOS (Apple silicon)
 
-Follow the Linux steps: `./start.sh` builds for the Mac's own GPU. Two-player flops and turns solve there, on an M1 Max about three to five times as fast as on its processor. Rivers, three players and the Preflop Lab solve on the processor. The GPU needs an M1 or newer and macOS 13; without them everything solves on the processor. Only an M1 Max has been tested. [What the GPU covers](docs/metal.md).
+Follow the Linux steps: `./start.sh` builds for the Mac's own GPU. Flops and turns with two or three players solve there, on an M1 Max about three to five times as fast as on its processor. Most rivers, three players with tournament prizes and the Preflop Lab solve on the processor. The GPU needs an M1 or newer and macOS 13; without them everything solves on the processor. Only an M1 Max has been tested. [What the GPU covers](docs/metal.md).
 
 ### Memory
 
@@ -133,7 +133,7 @@ Paint the ranges or paste them as text (`AA,KQs:0.5,A5s-A2s,AhKh`, or as copied 
 
 - **Sizes** are per player and per street: bets as % of pot, raises as % of pot or a multiple, donk bets for the out-of-position player, an all-in threshold and an optional all-in everywhere.
 - **Solve** runs to an exploitability target in % of pot (0.3 by default) and plots the convergence. Solves can be stopped, resumed and saved.
-- **Three players (beta).** One range and one stack per seat, side pots and ICM, a raise cap, and bet and raise sizes that the three seats share or that each seat has for itself. The solve runs on the GPU when the tree fits, a part at a time when it nearly fits, and on the CPU otherwise.
+- **Three players (beta).** One range and one stack per seat, side pots and ICM, a raise cap, and bet and raise sizes that the three seats share or that each seat has for itself. The solve runs on the GPU when the tree fits, on an NVIDIA card a part at a time when it nearly fits, and on the CPU otherwise.
 
 ![Setup/Solve Postflop with Players on 3: three ranges, a stack per seat and one size menu](docs/screenshots/three-way.png)
 
@@ -161,7 +161,7 @@ Walk any line of the solved tree, including lines the solution does not take, an
 
 ![Browse Postflop, WHY view: what each of the button's hands gains by betting after the big blind checks, the story by hand class, and the popup of 54s with its gains, costs and a line per combo](docs/screenshots/why.png)
 
-**Three-player spots (beta)** use the same page: strategy, EV, equity and the equity graph for all three ranges, the per-combo tiles, filters and blockers, and **Exploit** as one seat's best response to the other two. **Why** splits what a bet earns more than a check by what the other two do after it: both fold, one stays in, or both do. For each it shows how often it happens, what the bet and the check make then, and what the others mostly have. The parts add up to the difference between the hand's two EVs, as with two players. Node locking works too, except for the least exploitable choice and player models, and a spot with locks is solved on the CPU, not on the GPU. The turn and river reports, the flop reports, closer from here and other bet sizes work with three as well. Best size is heads-up only for now.
+**Three-player spots (beta)** use the same page: strategy, EV, equity and the equity graph for all three ranges, the per-combo tiles, filters and blockers, and **Exploit** as one seat's best response to the other two. **Why** splits what a bet earns more than a check by what the other two do after it: both fold, one stays in, or both do. For each it shows how often it happens, what the bet and the check make then, and what the others mostly have. The parts add up to the difference between the hand's two EVs, as with two players. Node locking works too, except for the least exploitable choice and player models, and a spot with locks is solved on the CPU, not on an NVIDIA card. A Mac's GPU solves it too. The turn and river reports, the flop reports, closer from here and other bet sizes work with three as well. Best size is heads-up only for now.
 
 ![Browse Postflop: a solved three-player turn spot, the button to act after two checks](docs/screenshots/three-way-browse.png)
 
@@ -219,7 +219,7 @@ Drop a hand history file on the tab, open the game you play in the Preflop Lab, 
 - **WHY, for your own cards.** At each decision after the flop the replay compares your action with every other choice the solve has there: a call with a fold, a bet with a check, a raise with a call, one bet size with another. Each comparison lists what the bigger action gains and what it costs, in big blinds, and which hands of the other player each part comes from. Where your play lost chips the solve's best action comes first, so a call that should have been a fold opens with why the fold is better. On a flop three players took it goes by what the other two do after your action, as in Browse: how often both fold, one stays in or both do, and what each action makes then.
 - **Street by street.** Under the table, every decision you made beside the solve's mix for your cards. **Open in Browse** solves that flop again with the hand's own bet sizes and the common ones beside them, and opens it at your decision with your hand picked.
 - **Big files.** The flops are solved quickest first, on the GPU only if you say so, and a check can be stopped and picked up again. Drop a newer export of the same tables and only the hands you did not have yet are read in.
-- **Flops three players take.** They are solved too, with one bet size a street and few raises, because they are many times bigger than two-player ones. Without a graphics card a big one (a single-raised pot 100 bb deep with wide ranges) takes some minutes. When a flop is too big for your computer, the play before the flop is still checked and the row says why.
+- **Flops three players take.** They are solved too, with one bet size a street and few raises, because they are many times bigger than two-player ones. On the processor alone a big one (a single-raised pot 100 bb deep with wide ranges) takes some minutes. When a flop is too big for your computer, the play before the flop is still checked and the row says why.
 - **Only solved play is judged.** Four or more players on the flop are checked before the flop only, and a line the solve never plays is checked up to where it leaves the solve. A grey tag says which.
 
 ![My Hands: aces played back at a river shove that cost 7.7 bb, with the solve's play for the cards and why the bet loses to a check](docs/screenshots/my-hands-replay.png)

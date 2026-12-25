@@ -826,8 +826,9 @@ export class Browser {
     const on = this.staleSolve();
     const solve = this.solveInfo?.() || { label: 'RE-SOLVE', drift: false, running: false };
     const lockedHere = !!this.view?.locked;
-    // three players: the card cannot solve with locks, which takes longer
-    const onCpu = this.threeWay && !!solve.gpu && !!this.locksView?.locks.length;
+    // three players: a graphics card cannot solve with locks, which takes
+    // longer (a Mac's GPU can)
+    const onCpu = this.threeWay && !!solve.gpu && !solve.gpuLocks && !!this.locksView?.locks.length;
     const key = JSON.stringify([on, solve, lockedHere, onCpu]);
     if (key === this._staleKey) return;
     this._staleKey = key;

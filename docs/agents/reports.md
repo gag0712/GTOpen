@@ -200,7 +200,10 @@ both share (`LineAcc<N>`).
   of 467 million entries took 14 s to read out, 1.7 s a round and 5.3 s an
   accuracy check.
 - The card part is compiled but was not run when this was written (a Mac
-  without a card): time it on the owner's computer.
+  without a card): time it on the owner's computer. A Mac's own GPU solves the
+  flops of these reports (`on_metal`, tried by
+  `a_three_player_report_solves_on_the_gpu`), which leaves reading them out as
+  the longer part.
 - Tests: `cargo test --release -p solver --lib multiway::report_tests`,
   `cargo test --release -p solver --test report_lines`,
   `cargo test --release -p server --test three_player_reports`,

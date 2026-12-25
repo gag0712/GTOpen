@@ -92,6 +92,17 @@ fn solve(job: &BoardJob, solver: MwSolver) -> Result<(MwSolver, f64, &'static st
         }
     }
     let mut solver = solver;
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    if metal::tries_three(&solver.spot) {
+        match on_metal(job, &mut solver) {
+            Ok(Some(pct)) => return Ok((solver, pct, "gpu")),
+            Ok(None) => return Err(BoardErr::Stopped),
+            Err(e) => println!(
+                "report: no GPU solve of {} ({e}); solving on CPU",
+                solver.spot.config.board
+            ),
+        }
+    }
     loop {
         if !solver.iterate_unless(&|| job.stop.load(Ordering::Relaxed)) {
             return Err(BoardErr::Stopped);
@@ -141,6 +152,21 @@ fn on_card(job: &BoardJob, solver: &MwSolver) -> Result<Option<(MwSolver, f64)>,
             return Ok(Some((gpu.to_cpu()?, pct)));
         }
     }
+}
+
+/// `on_card` on a Mac's GPU: the accuracy of what `solver` then holds. After an
+/// `Err` it is as it was.
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+fn on_metal(job: &BoardJob, solver: &mut MwSolver) -> Result<Option<f64>, String> {
+    let mut gpu = solver::metal::three::MwMetalSolver::for_solve(solver)?;
+    while gpu.iterate_unless(&|| job.stop.load(Ordering::Relaxed))? {
+        let it = gpu.iteration;
+        if let Some(pct) = checked(job, it, || Ok(gpu.progress(0.0)?.exploit_pct_pot))? {
+            gpu.sync_to_cpu(solver)?;
+            return Ok(Some(pct));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn read(job: &BoardJob, board: &str, played: Played) -> Result<BoardSolve, BoardErr> {

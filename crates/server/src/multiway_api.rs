@@ -101,12 +101,15 @@ pub struct MwTreeInfo {
     pub arena_mb_f32: f64,
     /// Estimated GPU memory for a fully resident f32 solve (`vram_mb`, the
     /// heads-up field name), and the least the GPU solver can work with
-    /// (16-bit arenas, subtrees swept in groups). 0 without CUDA.
+    /// (16-bit arenas, subtrees swept in groups; on a Mac the whole). 0 where
+    /// no GPU would solve it.
     pub vram_mb: f64,
     pub gpu_min_mb: f64,
     /// GPU memory free for a solve (MB) and whether a GPU can be used.
     pub gpu_cap_mb: u64,
     pub gpu_available: bool,
+    /// Whether that GPU solves a spot with locks too.
+    pub gpu_locks: bool,
     pub build_secs: f64,
 }
 
@@ -382,18 +385,26 @@ fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
     #[cfg(not(feature = "gpu"))]
     let (gpu_mb, gpu_min_mb) = (0.0, 0.0);
     let (gpu_cap_mb, gpu_available) = crate::gpu_budget();
+    let arena_mb = spot.arena_bytes(Storage::Compressed) as f64 / 1e6;
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    let (gpu_mb, gpu_min_mb, gpu_cap_mb, gpu_available) =
+        match crate::metal::plan_three_mb(spot, arena_mb) {
+            Some((need, room)) => (need, need, room, true),
+            None => (gpu_mb, gpu_min_mb, gpu_cap_mb, gpu_available),
+        };
     MwTreeInfo {
         board: spot.config.board.clone(),
         nodes: spot.tree.nodes.len(),
         action_nodes: spot.num_action_nodes(),
         entries: spot.tree.data_size.iter().sum(),
         hands: std::array::from_fn(|k| spot.hands[k].len()),
-        arena_mb: spot.arena_bytes(Storage::Compressed) as f64 / 1e6,
+        arena_mb,
         arena_mb_f32: spot.arena_bytes(Storage::F32) as f64 / 1e6,
         vram_mb: gpu_mb,
         gpu_min_mb,
         gpu_cap_mb,
         gpu_available,
+        gpu_locks: cfg!(all(feature = "metal", target_os = "macos")) && gpu_available,
         build_secs,
     }
 }
@@ -821,6 +832,105 @@ fn replace_solver(solver: &Mutex<MwSolver>, mut new: MwSolver) {
     *old = new;
 }
 
+/// The solve on this Mac's GPU, from round `base` on; `moved`: the locks
+/// changed before it. Returns the final state name. `Err`: why the CPU has to
+/// solve it, or the rest of it. The session's solver then holds a finished
+/// round to go on from.
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+fn on_metal(
+    solver: &Mutex<MwSolver>,
+    ending: &Ending,
+    status: &Mutex<MwStatus>,
+    req: &SolveRequest,
+    (base, moved): (u32, bool),
+    start: Instant,
+) -> Result<&'static str, String> {
+    use solver::{check_plan::CopyPace, metal::three::MwMetalSolver};
+    let mut gpu = MwMetalSolver::for_solve(&lock_unpoisoned(solver))?;
+    println!(
+        "solving on the GPU (Metal), {:.1} GB",
+        gpu.bytes() as f64 / 1e9
+    );
+    {
+        let mut st = lock_unpoisoned(status);
+        (st.gpu, st.gpu_used_mb) = (true, gpu.bytes() as f64 / 1e6);
+    }
+    let last = base.saturating_add(req.max_iterations);
+    let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
+    let mut copies = CopyPace::new();
+    // the rounds of the last check, and of what Browse reads
+    let (mut checked, mut copied) = (base, base);
+    let mut check = Duration::ZERO;
+    let mut done = false;
+    while !done && gpu.iteration < last {
+        let round = Instant::now();
+        if !gpu.iterate_unless(&|| ending.asked())? {
+            break;
+        }
+        if check.is_zero() {
+            // (a round is only queued so far)
+            gpu.synchronize()?;
+            check = 2 * round.elapsed();
+        }
+        count(status, gpu.iteration, start.elapsed());
+        if plan.due(gpu.iteration) || gpu.iteration >= last {
+            let began = Instant::now();
+            let elapsed = start.elapsed().as_secs_f64();
+            let Some(pr) = gpu.progress_unless(elapsed, &|| ending.overdue())? else {
+                break;
+            };
+            check = began.elapsed();
+            checked = gpu.iteration;
+            plan.measured(checked, pr.exploit_pct_pot);
+            record(status, &pr, base, true);
+            let ends = plan.ends(last);
+            lock_unpoisoned(status).ends = ends;
+            done = pr.exploit_pct_pot <= req.target_exploit_pct;
+        }
+        if done || gpu.iteration >= last || copies.due() {
+            // Browse waits for the copy only, not for the rounds before it
+            gpu.synchronize()?;
+            copies.copied(|| gpu.sync_to_cpu(&mut lock_unpoisoned(solver)))?;
+            copied = gpu.iteration;
+            let mut st = lock_unpoisoned(status);
+            st.shown_pct = st.history.last().map(|h| h.exploit_pct);
+        }
+    }
+    if !ending.discarded() {
+        // a stopped solve measures its accuracy once more, and so does one
+        // whose locks moved before it (as on the CPU, below)
+        if (gpu.iteration > checked || (moved && checked == base)) && ending.has_time_for(check) {
+            let elapsed = start.elapsed().as_secs_f64();
+            if let Some(pr) = gpu.progress_unless(elapsed, &|| ending.overdue())? {
+                record(status, &pr, base, true);
+            }
+        }
+        if gpu.iteration > copied {
+            gpu.sync_to_cpu(&mut lock_unpoisoned(solver))?;
+        }
+    }
+    Ok(if done || !ending.asked() {
+        "done"
+    } else {
+        "stopped"
+    })
+}
+
+/// The GPU did not take a solve from round `base` on, or not the rest of it:
+/// the CPU goes on from `round`, that of the session's solver.
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+fn leave_the_gpu(st: &mut MwStatus, base: u32, round: u32, why: &str) {
+    println!("solving on the CPU from round {round}: {why}");
+    (st.gpu, st.gpu_used_mb, st.ends) = (false, 0.0, None);
+    st.gpu_note = format!("on the CPU: {why}");
+    // (what was measured after the last copy is lost with it)
+    st.history.retain(|h| h.iteration <= round);
+    st.iteration = round;
+    if round > base {
+        st.exploit_pct = st.history.last().map_or(0.0, |h| h.exploit_pct);
+    }
+}
+
 /// Solve worker: GPU when allowed and it fits, else CPU. Returns the final
 /// state name.
 fn run(
@@ -981,7 +1091,7 @@ fn run(
             }
         }
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(any(feature = "gpu", all(feature = "metal", target_os = "macos"))))]
     if engine == "gpu" {
         return Err("this copy of GTOpen cannot use a GPU: set Solve on to Auto or CPU".into());
     }
@@ -1004,6 +1114,25 @@ fn run(
         }
         (s.iteration, moved)
     };
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    if engine == "gpu"
+        || (engine == "auto" && crate::metal::tries_three(&lock_unpoisoned(&solver).spot))
+    {
+        let end = if crate::metal::enabled() {
+            on_metal(&solver, &ending, &status, &req, (base, moved), start)
+        } else {
+            Err("it is switched off (SOLVER_GPU=0)".into())
+        };
+        let why = match end {
+            Ok(end) => return Ok(end),
+            Err(why) if engine == "gpu" => return Err(format!("GPU solve unavailable: {why}")),
+            Err(why) => why,
+        };
+        // (never the solver with the status held: Browse has them the other way
+        // round, `answer_id`)
+        let round = lock_unpoisoned(&solver).iteration;
+        leave_the_gpu(&mut lock_unpoisoned(&status), base, round, &why);
+    }
     let mut done = false;
     let mut checked = base;
     let mut check = Duration::ZERO;
@@ -1445,6 +1574,10 @@ async fn list_saves() -> Json<Vec<SaveEntry>> {
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Json(out)
 }
+
+#[cfg(all(test, feature = "metal", target_os = "macos", not(feature = "gpu")))]
+#[path = "metal_three_tests.rs"]
+mod metal_tests;
 
 #[cfg(test)]
 mod size_tests {
