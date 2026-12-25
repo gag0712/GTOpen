@@ -84,16 +84,6 @@ fn host_mb(size: &MwSize, bytes: f64) -> f64 {
     (size.entries as f64 * bytes + size.nodes as f64 * 250.0) / 1e6
 }
 
-/// What a flop of three may use of the graphics card (MB), of what one of two
-/// may (`mb`): none of an AMD card, which does not solve three players yet.
-fn card_for_three(mb: Option<f64>) -> Option<f64> {
-    #[cfg(feature = "card")]
-    if !solver::device::has_nvidia() {
-        return None;
-    }
-    mb
-}
-
 /// The menu a flop is solved with here.
 struct Choice {
     /// Its place among the job's menus.
@@ -151,7 +141,6 @@ impl Job3 {
     /// graphics card estimate, MB): a number of three players takes about ten
     /// times as long as one of two. 0 for a flop that cannot be solved here.
     pub(super) fn cost(&self, cap_mb: f64, card_mb: Option<f64>) -> f64 {
-        let card_mb = card_for_three(card_mb);
         choose(&self.three, cap_mb, card_mb).map_or(0.0, |c| c.size.swept as f64 * 80.0 / 1e6)
     }
 
@@ -191,20 +180,20 @@ pub(super) struct Flop3<'a> {
 /// What a solve asks of the computer.
 #[derive(Clone, Copy)]
 struct Needs {
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    #[cfg_attr(not(feature = "card"), allow(dead_code))]
     swept: u64,
     /// The least memory of the graphics card (MB) it can be solved in.
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    #[cfg_attr(not(feature = "card"), allow(dead_code))]
     card_mb: f64,
     /// There is memory here for the answer in full numbers.
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    #[cfg_attr(not(feature = "card"), allow(dead_code))]
     full: bool,
 }
 
 /// The processor's part of the solve's start on the card, worked out ahead.
 #[derive(Default)]
 struct Ready {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     card: Option<solver::multiway::gpu::MwGpuReady>,
 }
 
@@ -212,15 +201,9 @@ pub(super) fn set_up<'a>(check: &Check<'a>, job: &Job3) -> Result<Flop3<'a>, Job
     if check.stop.load(Ordering::Relaxed) {
         return Err(JobErr::Stopped);
     }
-    #[cfg(feature = "card")]
-    if check.gpu_only && solver::device::amd_card().is_some() {
-        let why = "Three players are not solved on AMD cards yet.";
-        return Err(JobErr::Left(why.into()));
-    }
     let card_mb = check
         .batch
         .map_or_else(batch_card_mb, |(_, card)| card.budget_mb());
-    let card_mb = card_for_three(card_mb);
     let cap_mb = check.cap_mb;
     let Choice { menu, config, size } =
         choose(&job.three, cap_mb, card_mb).map_err(JobErr::Failed)?;
@@ -231,17 +214,17 @@ pub(super) fn set_up<'a>(check: &Check<'a>, job: &Job3) -> Result<Flop3<'a>, Job
         room.claim(need, cap_mb)
     });
     let spot = MwSpot::new(config).map_err(JobErr::Failed)?;
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     let least_mb = {
         let algo = solver::Algorithm::Dcfr;
         solver::multiway::gpu::estimate_with_small(&spot, algo).2 as f64 / 1e6
     };
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     let least_mb = 0.0;
     // (untouched arenas cost nothing, in these numbers)
     let solver = MwSolver::new(Arc::new(spot), Storage::Compressed);
     let ready = Ready {
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "card")]
         card: {
             // a first pass works its own out
             let plain = solver::first_pass::Plan::of_three(&solver, target(check)).is_none();
@@ -311,10 +294,10 @@ fn solve_to(
     ready: Ready,
     goal: Goal,
 ) -> Result<Done, JobErr> {
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     let _ = ready;
-    #[cfg(feature = "gpu")]
-    let solver = if gpu_enabled() && solver::device::has_nvidia() {
+    #[cfg(feature = "card")]
+    let solver = if gpu_enabled() {
         let (spot, fresh) = (solver.spot.clone(), solver.iteration == 0);
         let (why, left) = match on_card(check, needs, solver, ready, goal) {
             OnCard::Done(done) => return Ok(done),
@@ -375,7 +358,7 @@ fn on_processor(check: &Check, mut solver: MwSolver, goal: Goal) -> Result<Done,
     }
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 enum OnCard {
     Done(Done),
     Stopped,
@@ -383,7 +366,7 @@ enum OnCard {
     Failed(String, Option<MwSolver>),
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn on_card(check: &Check, needs: Needs, solver: MwSolver, ready: Ready, goal: Goal) -> OnCard {
     use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
     if let Err(why) = solver::gpu::ensure_nvrtc() {
@@ -445,7 +428,7 @@ fn on_card(check: &Check, needs: Needs, solver: MwSolver, ready: Ready, goal: Go
 
 /// The quick first pass of a big flop (`solver::first_pass`), as every solve
 /// of three players starts with one. Without it the solve starts from nothing.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn first_pass(
     check: &Check,
     solver: &MwSolver,

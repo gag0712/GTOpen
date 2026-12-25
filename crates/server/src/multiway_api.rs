@@ -127,13 +127,13 @@ pub struct MwStatus {
     base_vram_bytes: u64,
     #[serde(skip)]
     base_gpu_min_bytes: u64,
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     #[serde(skip)]
     base_storage: Option<Storage>,
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     #[serde(skip)]
     base_algo: Option<Algorithm>,
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     #[serde(skip)]
     base_iso: bool,
     /// idle | building | ready | running | done | stopped | error
@@ -328,13 +328,10 @@ pub(crate) fn spot_config(req: &MwSpotRequest) -> Result<MwSpotConfig, String> {
     })
 }
 
-#[cfg(feature = "card")]
-const NOT_ON_AMD: &str = "three players are not solved on AMD cards yet";
-
 fn tree_info_for_solver(s: &MwSolver, build_secs: f64) -> MwTreeInfo {
     #[allow(unused_mut)]
     let mut info = tree_info(&s.spot, build_secs);
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     {
         let (full, _, min) = solver::multiway::gpu::estimate_solver_with_small(s);
         info.vram_mb = full as f64 / 1e6;
@@ -344,19 +341,14 @@ fn tree_info_for_solver(s: &MwSolver, build_secs: f64) -> MwTreeInfo {
 }
 
 fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     let (gpu_mb, gpu_min_mb) = {
         let (full, _, min) = solver::multiway::gpu::estimate_with_small(spot, Algorithm::Dcfr);
         (full as f64 / 1e6, min as f64 / 1e6)
     };
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     let (gpu_mb, gpu_min_mb) = (0.0, 0.0);
-    #[cfg_attr(not(feature = "card"), allow(unused_mut))]
-    let (gpu_cap_mb, mut gpu_available) = crate::gpu_budget();
-    #[cfg(feature = "card")]
-    {
-        gpu_available &= solver::device::has_nvidia();
-    }
+    let (gpu_cap_mb, gpu_available) = crate::gpu_budget();
     MwTreeInfo {
         board: spot.config.board.clone(),
         nodes: spot.tree.nodes.len(),
@@ -472,7 +464,7 @@ fn install(
     let lock_bytes = lock_sigma_bytes(&solver);
     let base_vram_bytes = ((info.vram_mb * 1e6).round() as u64).saturating_sub(lock_bytes);
     let base_gpu_min_bytes = ((info.gpu_min_mb * 1e6).round() as u64).saturating_sub(lock_bytes);
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     let (base_storage, base_algo, base_iso) = (
         Some(solver.storage),
         Some(solver.algo),
@@ -513,11 +505,11 @@ fn install(
         session_gen: gen,
         base_vram_bytes,
         base_gpu_min_bytes,
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "card")]
         base_storage,
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "card")]
         base_algo,
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "card")]
         base_iso,
         state: state.into(),
         iteration,
@@ -710,7 +702,7 @@ async fn solve(
             }));
             // If storage/algo/isomorphism changed during solve, refresh the
             // cached zero-lock GPU VRAM baseline outside the status mutex.
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "card")]
             if !discard_after.load(Ordering::Relaxed) {
                 let need_refresh = {
                     let s = lock_unpoisoned(&solver_after);
@@ -739,7 +731,7 @@ async fn solve(
                     });
                 }
             }
-            #[cfg(not(feature = "gpu"))]
+            #[cfg(not(feature = "card"))]
             let _ = (&solver_after, &discard_after);
             let mut st = lock_unpoisoned(&st2);
             if st.session_gen != sess_gen {
@@ -809,7 +801,7 @@ fn record(
 /// failure or discard never leaves a bare `iteration = 20, strat = 0` state
 /// in the session. Whatever goes wrong here, the solve just starts from
 /// nothing, as it would have without.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn first_pass(
     solver: &Mutex<MwSolver>,
     stop: &AtomicBool,
@@ -895,7 +887,7 @@ impl LastWords<'_> {
 }
 
 /// Show the round a solve is at between two accuracy checks.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn count(status: &Mutex<MwStatus>, sess_gen: u64, iteration: u32, elapsed: f64, base: u32) {
     with_status_gen(status, sess_gen, |st| {
         st.iteration = iteration;
@@ -906,7 +898,7 @@ fn count(status: &Mutex<MwStatus>, sess_gen: u64, iteration: u32, elapsed: f64, 
 
 /// Browse reads the strategies just copied off the card: they are as good as
 /// the last accuracy check found.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn shown(status: &Mutex<MwStatus>, sess_gen: u64) {
     with_status_gen(status, sess_gen, |st| {
         st.shown_pct = st.history.last().map(|h| h.exploit_pct);
@@ -925,22 +917,13 @@ fn run(
     engine: String,
 ) -> Result<&'static str, String> {
     #[cfg(feature = "card")]
-    if engine != "cpu" && crate::gpu_enabled() && solver::device::amd_card().is_some() {
-        if engine == "gpu" {
-            return Err(format!("{NOT_ON_AMD}: set Solve on to Auto or CPU"));
-        }
-        with_status_gen(&status, sess_gen, |st| {
-            st.gpu_note = format!("on the CPU, {NOT_ON_AMD}");
-        });
-    }
-    #[cfg(feature = "gpu")]
     if engine == "gpu" && !crate::gpu_enabled() {
         return Err(
             "GPU solve unavailable: the graphics card is switched off (SOLVER_GPU=0)".into(),
         );
     }
-    #[cfg(feature = "gpu")]
-    if engine != "cpu" && crate::gpu_enabled() && solver::device::has_nvidia() {
+    #[cfg(feature = "card")]
+    if engine != "cpu" && crate::gpu_enabled() {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
         let _card = crate::card::take(&stop, || {});
         let started = Instant::now();
@@ -1187,7 +1170,7 @@ fn run(
             }
         }
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     if engine == "gpu" {
         return Err("this copy of GTOpen cannot use a GPU: set Solve on to Auto or CPU".into());
     }
@@ -2118,7 +2101,7 @@ mod hardening_tests {
     }
 }
 
-#[cfg(all(test, feature = "gpu"))]
+#[cfg(all(test, feature = "card"))]
 mod first_pass_tests {
     use super::*;
     use solver::{first_pass::Plan, multiway::MwTreeConfig, tree::parse_sizes, warm::WARM_CLOCK};
@@ -2249,7 +2232,7 @@ mod first_pass_tests {
     }
 }
 
-#[cfg(all(test, feature = "gpu"))]
+#[cfg(all(test, feature = "card"))]
 mod stop_after_a_copy_tests {
     use super::*;
     use solver::{multiway::MwTreeConfig, tree::parse_sizes};
@@ -2418,9 +2401,9 @@ mod lock_api_tests {
 
         // Solve on GPU when compiled with gpu feature (else CPU) and verify
         // lock_labels and lock_history survive intact across GPU/CPU solve syncs.
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "card")]
         let engine = if crate::gpu_enabled() { "auto" } else { "cpu" };
-        #[cfg(not(feature = "gpu"))]
+        #[cfg(not(feature = "card"))]
         let engine = "cpu";
         let _ = solve(
             State(app.clone()),

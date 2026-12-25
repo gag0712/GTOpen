@@ -1660,6 +1660,9 @@ impl MwGpuSolver {
                     .into(),
             );
         }
+        // an AMD card shows first that it computes what the CPU does
+        #[cfg(feature = "rocm")]
+        crate::hip::check::passed(crate::hip::check::Kernels::Three)?;
         let use_iso = !opts.no_isomorphism && init.is_none_or(|s| s.use_isomorphism);
         let ready = ready.filter(|r| r.use_iso == use_iso && opts.clusters.is_none());
         let MwGpuReady {
@@ -1770,6 +1773,10 @@ impl MwGpuSolver {
             term.river_keys.len(),
             lock_sigma_bytes,
         )?;
+        #[cfg(feature = "rocm")]
+        if small.is_some() {
+            crate::hip::check::passed(crate::hip::check::Kernels::ThreeSmall)?;
+        }
         let mut plan = Plan::build(&spot, &layout, term, &groups)?;
         let mut runs = layout.runs(&spot);
 
