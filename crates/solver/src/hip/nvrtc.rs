@@ -4,6 +4,7 @@
 use std::{
     ffi::{c_char, c_int, CStr, CString},
     fmt,
+    path::PathBuf,
     ptr::{null, null_mut},
     sync::Arc,
 };
@@ -19,6 +20,8 @@ pub struct Ptx {
     pub(super) code: Arc<Vec<u8>>,
     /// What the compiler said although it succeeded.
     pub log: String,
+    /// It was not compiled here ([`ready`]).
+    pub ready: bool,
 }
 
 /// Has the fields the engines set. They name an NVIDIA architecture, so
@@ -59,6 +62,40 @@ fn options(arch: &str) -> Vec<String> {
     }
 }
 
+/// The file of a program compiled beforehand, for a card of `arch`. The name
+/// has a number made of the text (FNV-1a), so a program whose text has changed
+/// since is not found. A checkout on Windows may end its lines with CR and LF,
+/// which means the same.
+fn ready_name(text: &str, arch: &str) -> String {
+    let number = text
+        .bytes()
+        .filter(|&b| b != b'\r')
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+        });
+    format!("{arch}-{number:016x}.bin")
+}
+
+/// Where programs compiled beforehand lie: `amd-kernels` beside GTOpen. What is
+/// in there needs no compiler on this computer.
+fn ready_file(text: &str, arch: &str) -> Option<PathBuf> {
+    if arch.is_empty() || std::env::var("SOLVER_HIP_READY").is_ok_and(|v| v == "0") {
+        return None;
+    }
+    let folder = std::env::current_exe().ok()?.parent()?.join("amd-kernels");
+    Some(folder.join(ready_name(text, arch))).filter(|file| file.is_file())
+}
+
+/// Whether `source` can be had for this computer's card: compiled beforehand,
+/// or by AMD's compiler. In words if not.
+pub(super) fn available(source: &str) -> Result<(), String> {
+    let card = card::card()?;
+    if ready_file(&program_text(source), &card.arch).is_some() {
+        return Ok(());
+    }
+    card::compiler().map(drop)
+}
+
 pub fn compile_ptx_with_opts<S: AsRef<str>>(
     source: S,
     _options: CompileOptions,
@@ -69,8 +106,16 @@ pub fn compile_ptx_with_opts<S: AsRef<str>>(
 fn compile(source: &str) -> Result<Ptx, String> {
     let card = card::card()?;
     card::bind(card)?;
+    let text = program_text(source);
+    if let Some(code) = ready_file(&text, &card.arch).and_then(|file| std::fs::read(file).ok()) {
+        return Ok(Ptx {
+            code: Arc::new(code),
+            log: String::new(),
+            ready: true,
+        });
+    }
     let compiler = card::compiler()?;
-    compile_with(compiler, &program_text(source), &options(&card.arch))
+    compile_with(compiler, &text, &options(&card.arch))
 }
 
 fn compile_with(compiler: &Compiler, source: &str, options: &[String]) -> Result<Ptx, String> {
@@ -126,6 +171,7 @@ fn compile_with(compiler: &Compiler, source: &str, options: &[String]) -> Result
             Ok(Ptx {
                 code: Arc::new(code),
                 log,
+                ready: false,
             })
         })
     };
@@ -197,6 +243,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_program_compiled_beforehand_is_found_by_its_text() {
+        // the number of tools/hip's script, worked out there by itself
+        assert_eq!(ready_name("", "gfx1201"), "gfx1201-cbf29ce484222325.bin");
+        assert_eq!(ready_name("a", "gfx1100"), "gfx1100-af63dc4c8601ec8c.bin");
+        assert_eq!(
+            ready_name("a\r\nb", "gfx1201"),
+            ready_name("a\nb", "gfx1201")
+        );
+        assert_ne!(ready_name("a\nb", "gfx1201"), ready_name("a\nc", "gfx1201"));
     }
 
     #[test]

@@ -19,6 +19,7 @@ use std::{
 use super::{
     card,
     library::{code_managers, libraries},
+    nvrtc,
 };
 use crate::{
     device::{
@@ -84,7 +85,7 @@ pub fn hopeless() -> bool {
             .try_lock()
             .is_ok_and(|known| matches!(*known, Some(Err(_))))
     });
-    failed || libraries().compiler.is_err()
+    failed || nvrtc::available(include_str!("../gpu/kernels.cu")).is_err()
 }
 
 /// Whether the card may solve with `kernels`. Checked once: a wrong result is
@@ -668,14 +669,16 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
     for path in managers {
         say(&format!("  found {}", path.display()));
     }
-    for problem in [
-        libraries.runtime.as_ref().err(),
-        libraries.compiler.as_ref().err(),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    if let Err(problem) = &libraries.runtime {
         say(&format!("  PROBLEM: {problem}"));
+    }
+    if let Err(problem) = &libraries.compiler {
+        match nvrtc::available(include_str!("selftest.cu")) {
+            Ok(()) => {
+                say("  no compiler (hipRTC), and none needed: the kernels were compiled beforehand")
+            }
+            Err(_) => say(&format!("  PROBLEM: {problem}")),
+        }
     }
     if let Ok(runtime) = card::runtime() {
         let (mut api, mut driver) = (0, 0);
@@ -758,14 +761,14 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
         "copies and clearing",
         Lab::memory().map(|()| String::new()).map_err(Trouble::text),
     );
-    if libraries.compiler.is_err() {
+    if nvrtc::available(include_str!("selftest.cu")).is_err() {
         say("The kernels cannot be compiled on this computer, so nothing can be solved on the");
         say("card yet and GTOpen solves on the CPU. Install the HIP SDK and run this again.");
         say("RESULT: FAIL (AMD's kernel compiler is missing: install the AMD HIP SDK)");
         return false;
     }
 
-    say("compiling the kernels:");
+    say("the kernels:");
     for (name, source) in [
         ("selftest.cu", include_str!("selftest.cu")),
         ("kernels.cu", include_str!("../gpu/kernels.cu")),
@@ -780,11 +783,11 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
                     true => String::new(),
                     false => format!("; the compiler said:\n{}", p.log),
                 };
-                format!(
-                    "{} KB in {:.1} s{log}",
-                    p.code.len() / 1024,
-                    start.elapsed().as_secs_f64()
-                )
+                let kb = p.code.len() / 1024;
+                match p.ready {
+                    true => format!("{kb} KB, compiled beforehand"),
+                    false => format!("{kb} KB in {:.1} s{log}", start.elapsed().as_secs_f64()),
+                }
             })
             .map_err(|e| format!("{e:?}"));
         tell(say, name, result);
