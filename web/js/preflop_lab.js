@@ -2834,7 +2834,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   function editorContextualConfig() {
     // Preview the built game, even if the scenario form has unbuilt edits.
-    return S.builtCfg ? JSON.parse(S.builtCfg) : config();
+    if (S.builtCfg) return JSON.parse(S.builtCfg);
+    try { return config(); } catch {
+      // a field that cannot be read: SOLVE says which, the editor opens all the same
+      const positions = positionsFor(+els.players.value);
+      return { positions, stack: 100, posts: positions.map(p => ({ SB: .5, BB: 1 })[p] || 0) };
+    }
   }
 
   function resetContextualAmounts() {
@@ -3650,6 +3655,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       S.lineHist = null;
       S.view = null;
       canon.on = on;
+      refreshSeq++; // a decision still on its way is of the other source
     }
     els.canonBox.classList.toggle('hidden', !on);
     els.solveSetup.classList.toggle('hidden', on);
