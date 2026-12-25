@@ -43,6 +43,7 @@ assert.deepEqual(read(browser({ player: 1 })), [["all of BTN's hands here", 'QsQ
 assert.deepEqual(read(browser({ filtersActive: () => true, handMatches: (_, hi) => hi === 1 })), [
   ["all of BB's filtered hands here", '7d7c:0.5'], ['BB: Check', '7d7c:0.5'], ['BB: Bet 45 (75%)', ''],
 ]);
+assert.deepEqual(browser({ view: null }).copyRanges(), [], 'the first decision is still on its way');
 
 // ---- both pages have the button with its menu behind it ----
 const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
