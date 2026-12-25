@@ -266,11 +266,22 @@ API int cuModuleGetFunction(void** f, void* m, const char* name)
     return *f ? 0 : 500;
 }
 API int cuFuncGetAttribute(int* v, int, void*) { *v = 0; return 0; }
+// The most shared memory a launch may ask for, where the host raised it.
+static std::map<void*, size_t> raised;
+API int cuFuncSetAttribute(void* f, int which, int value)
+{
+    GUARD;
+    log("attribute " + ((Kernel*)f)->name + " " + std::to_string(which) + " " + std::to_string(value));
+    if (which != 8 || value + FIXED_SHARED > shared_memory("96")) return 1;
+    raised[f] = value;
+    return 0;
+}
 API int cuLaunchKernel(void* f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by,
                        unsigned bz, unsigned shared, void* s, void** arguments, void** extra)
 {
     GUARD;
-    if (extra || shared > 48 * 1024 || !gx) return 1;
+    size_t most = raised.count(f) ? raised[f] : 48 * 1024 - FIXED_SHARED;
+    if (extra || shared > most || !gx) return 1;
     unsigned grid[] = {gx, gy, gz}, block[] = {bx, by, bz};
     Launch l((Kernel*)f, grid, block, shared, arguments);
     auto* stream = (Stream*)s;

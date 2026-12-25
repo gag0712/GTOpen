@@ -112,7 +112,7 @@ static void gto_run_block(const char* name)
                     shuffling += b->stop[t] == GTO_SHUFFLE;
                 }
                 // ...where a shuffle takes all of a warp's threads
-                if (shuffling && shuffling != GTO_WAVE) {
+                if (shuffling && shuffling != end - w) {
                     fprintf(stderr, "stand-in: %s: %u threads of a warp shuffle\n", name, shuffling);
                     abort();
                 }
@@ -172,6 +172,8 @@ static inline float __shfl_up_sync(unsigned int mask, float value, int delta)
     return __shfl_up(value, (unsigned int)delta);
 }
 #endif
+// (in shared memory only: the threads of a block take turns)
+static inline float atomicAdd(float* at, float value) { float old = *at; *at = old + value; return old; }
 static inline unsigned int __float_as_uint(float f) { unsigned int u; memcpy(&u, &f, 4); return u; }
 static inline float __uint_as_float(unsigned int u) { float f; memcpy(&f, &u, 4); return f; }
 static inline int min(int a, int b) { return a < b ? a : b; }

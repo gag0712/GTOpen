@@ -35,6 +35,10 @@ inline std::map<uint64_t, Range> memory;
 inline size_t used = 0;
 inline int made = 0;
 inline size_t capacity() { return (size_t)atoll(env("STANDIN_MB", "16000").c_str()) * 1000000; }
+/// Shared memory a block can have, and what a kernel is said to take of it for
+/// its fixed arrays (more than any has that gets some at launch too).
+inline size_t shared_memory(const char* kb) { return (size_t)atoll(env("STANDIN_SHARED", kb).c_str()) * 1024; }
+enum { FIXED_SHARED = 2048 };
 
 inline void* take(size_t bytes)
 {
@@ -115,7 +119,7 @@ inline std::string compile(std::string source, bool cuda, std::string& said)
         return "";
     }
     std::vector<std::string> kernels;
-    std::regex head("extern\\s+\"C\"\\s+__global__\\s+void\\s+(\\w+)");
+    std::regex head("extern\\s+\"C\"\\s+__global__\\s+void\\s+(?:__launch_bounds__\\(\\d+\\)\\s+)?(\\w+)");
     for (std::sregex_iterator i(source.begin(), source.end(), head), end; i != end; ++i)
         kernels.push_back((*i)[1]);
     source = std::regex_replace(source,
