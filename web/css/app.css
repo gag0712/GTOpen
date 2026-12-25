@@ -507,7 +507,7 @@ textarea {
 .deck-picker .pick.on.cbg-c { background: #36953f; }
 .deck-picker .pick.on.cbg-s { background: #45494f; }
 
-.deck-picker { display: grid; grid-template-columns: repeat(13, 1fr); gap: 2px; margin-top: 7px; }
+.deck-picker { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 2px; margin-top: 7px; }
 .deck-picker .pick {
   font-family: var(--font-data); font-size: 14px; font-weight: 700;
   color: var(--ink); /* buttons don't inherit text color */
