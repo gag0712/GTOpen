@@ -2,6 +2,7 @@
 //! they leave, and how locks, trust and STOP reach a running one. (Solve
 //! Postflop with three players: metal_three_tests.rs.)
 use super::*;
+use crate::resize::Of;
 use solver::{warm::WARM_CLOCK, LockMode, PathStep, Storage};
 
 const OOP: &str = "TT,99,88,77,AKs,AQs,AJs,KQs,QJs,JTs,T9s,98s,87s,AKo,AQo,KQo";
@@ -236,15 +237,16 @@ async fn a_decision_is_solved_on_on_the_gpu() {
     // the first player checks, the second bets
     let branch = lock_unpoisoned(&solver).branch_at(&[act(0), act(1)]);
     let branch = Arc::new(branch.unwrap());
-    let make = || branch.solver(branch.spot(None, None).unwrap(), Storage::Compressed);
+    let make = || Of::Two(branch.solver(branch.spot(None, None).unwrap(), Storage::Compressed));
 
     let (mut gpu, last) = (make(), std::cell::Cell::new((0, 0.0)));
     let watch = |pct: f64, _| {
         last.set((last.get().0 + 1, pct));
         true
     };
-    let done = metal::branch_solve(&mut gpu.solver, branch.pot, 0.1, 1000, &|| true, &watch);
+    let done = metal::branch_solve(&mut gpu, branch.pot, 0.1, 1000, &|| true, &watch);
     assert_eq!(done, Some(true));
+    let Of::Two(gpu) = gpu else { unreachable!() };
     let (checks, shown) = last.get();
     let real = gpu.gap() / branch.pot * 100.0;
     assert!(checks > 1 && shown <= 0.1, "{checks} checks, {shown}");
@@ -252,7 +254,8 @@ async fn a_decision_is_solved_on_on_the_gpu() {
     assert!(gpu.solver.iteration > 20 && gpu.solver.iteration <= 1000);
 
     let mut told = make();
-    let done = metal::branch_solve(&mut told.solver, branch.pot, 0.1, 1000, &|| false, &watch);
+    let done = metal::branch_solve(&mut told, branch.pot, 0.1, 1000, &|| false, &watch);
+    let Of::Two(told) = told else { unreachable!() };
     assert_eq!((done, told.solver.iteration), (Some(false), 0));
 
     // a river decision is the CPU's
@@ -260,8 +263,11 @@ async fn a_decision_is_solved_on_on_the_gpu() {
     start(&state, 0.5, 2000).await;
     end(&state).await;
     let branch = Arc::new(lock_unpoisoned(&river).branch_at(&[act(0)]).unwrap());
-    let mut small = branch.solver(branch.spot(None, None).unwrap(), Storage::Compressed);
-    let done = metal::branch_solve(&mut small.solver, branch.pot, 0.1, 1000, &|| true, &watch);
+    let mut small = Of::Two(branch.solver(branch.spot(None, None).unwrap(), Storage::Compressed));
+    let done = metal::branch_solve(&mut small, branch.pot, 0.1, 1000, &|| true, &watch);
+    let Of::Two(small) = small else {
+        unreachable!()
+    };
     assert_eq!((done, small.solver.iteration), (None, 0));
 }
 

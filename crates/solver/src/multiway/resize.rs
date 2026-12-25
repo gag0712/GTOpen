@@ -356,7 +356,11 @@ impl MwResized {
     /// How far the play is from the best against it, in chips
     /// (`MwWorth::gap`).
     pub fn gap(&self) -> f64 {
-        let (_, gaps) = self.solver.exploitability();
+        self.gap_of(self.solver.exploitability().1)
+    }
+
+    /// `gap`, from what each player could gain.
+    pub fn gap_of(&self, gaps: [f64; NP]) -> f64 {
         gaps.iter().sum::<f64>() / self.branch.live.count_ones() as f64
     }
 

@@ -9,9 +9,9 @@ solve on the CPU.
 - Two-player postflop: Solve Postflop, SOLVE CLOSER and OTHER BET SIZES in
   Browse, reports, size comparisons, My Hands.
   Node locks, player models, rake, ICM, bounties, suit symmetry, DCFR and CFR+.
-- Three-player postflop: Solve Postflop, reports, My Hands. Unequal stacks and
-  side pots, rake, a menu per seat, node locks, a flop solved on after a lock,
-  suit symmetry, DCFR and CFR+.
+- Three-player postflop: Solve Postflop, SOLVE CLOSER and OTHER BET SIZES in
+  Browse, reports, My Hands. Unequal stacks and side pots, rake, a menu per
+  seat, node locks, a flop solved on after a lock, suit symmetry, DCFR and CFR+.
 - Not covered, and solved on the CPU: PCFR+, least-exploitable locks, "trust
   the read" below 100%, the Preflop Lab, shared solves, and trees that do not
   fit in memory (there is no small-number layout as for CUDA). With three

@@ -2,7 +2,8 @@
 //! which solves go there, what they leave, and what STOP, locks and a GPU that
 //! gives up do.
 use super::*;
-use solver::{warm::WARM_CLOCK, LockMode};
+use crate::{metal, resize::Of};
+use solver::{query::PathStep, tree::BetSize, warm::WARM_CLOCK, LockMode};
 
 const RANGES: [&str; 3] = [
     "AA,KK,QQ,JJ,99,AKs,KQs,QJs,JTs,T9s,98s,A5s",
@@ -254,4 +255,59 @@ fn a_solve_the_gpu_gave_up_counts_from_the_last_copy() {
     (st.exploit_pct, st.history) = (0.7, Vec::new());
     leave_the_gpu(&mut st, 40, 40, "no room");
     assert_eq!((st.iteration, st.exploit_pct), (40, 0.7));
+}
+
+/// SOLVE CLOSER and OTHER BET SIZES from a decision of three players: the GPU
+/// gets there as the CPU does, with one folded too, and leaves the solver alone
+/// when it is told to end.
+#[test]
+fn a_decision_is_solved_on_on_the_gpu() {
+    let act = |index| PathStep::Action { index };
+    let watched = std::cell::Cell::new((0, 0.0));
+    let watch = |pct: f64, _| {
+        watched.set((watched.get().0 + 1, pct));
+        true
+    };
+    let bet = [BetSize::PotPct(120.0)];
+    // after a check, with other sizes too, and where the third has folded to a bet
+    for (board, path, sizes) in [
+        (TURN, vec![act(0)], None),
+        (TURN, vec![act(0)], Some(&bet[..])),
+        (FLOP, vec![act(0), act(1), act(0)], None),
+    ] {
+        let loaded = solver_on(board);
+        let mut loaded = lock_unpoisoned(&loaded);
+        for _ in 0..30 {
+            loaded.iterate();
+        }
+        let branch = Arc::new(loaded.branch_at(&path).unwrap());
+        let make = || branch.solver(branch.spot(sizes, None).unwrap(), Storage::Compressed);
+
+        let mut gpu = Of::Three(make());
+        let done = metal::branch_solve(&mut gpu, branch.pot, 0.1, 1000, &|| true, &watch);
+        assert_eq!(done, Some(true), "{board} {sizes:?}");
+        let Of::Three(gpu) = gpu else { unreachable!() };
+        let (checks, shown) = watched.take();
+        let real = gpu.gap() / branch.pot * 100.0;
+        assert!(checks > 1 && shown <= 0.1, "{checks} checks, {shown}");
+        assert!((real - shown).abs() < 0.02, "{shown} shown, really {real}");
+
+        if board == TURN {
+            let mut cpu = make();
+            while cpu.solver.iteration < gpu.solver.iteration {
+                cpu.solver.iterate();
+            }
+            let [one, other] = [&gpu, &cpu].map(|s| s.worth().unwrap().ev);
+            for p in 0..NP {
+                let off = (one[p] - other[p]).abs() / branch.pot;
+                assert!(off < 0.002, "player {p}: {one:?} and {other:?}");
+            }
+        }
+        let mut told = Of::Three(make());
+        let done = metal::branch_solve(&mut told, branch.pot, 0.1, 1000, &|| false, &watch);
+        let Of::Three(told) = told else {
+            unreachable!()
+        };
+        assert_eq!((done, told.solver.iteration), (Some(false), 0));
+    }
 }

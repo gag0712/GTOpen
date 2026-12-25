@@ -174,10 +174,10 @@ Both:
   same paths. Everything that reads the loaded solve (locks, WHY, EXPLOIT,
   best size, street report) is off until BACK TO THE SOLVE. A step above the
   decision goes back by itself.
-- With two players a Mac's GPU solves it (`metal::branch_solve`; that it gets
-  there as the CPU does is held by `a_solve_from_a_decision_on_matches_the_cpu`).
-  Everything else is the processor's: NVIDIA's solver was never tried on a tree
-  that starts in the middle of a street or with IP to act.
+- A Mac's GPU solves it, with three players too (`metal::branch_solve`; the
+  tests `a_decision_is_solved_on_on_the_gpu` hold that it gets there as the CPU
+  does). Everything else is the processor's: NVIDIA's solver was never tried on
+  a tree that starts in the middle of a street or with IP to act.
 
 Closer from here:
 

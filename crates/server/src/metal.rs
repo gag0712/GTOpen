@@ -20,13 +20,19 @@ use std::{
 
 use solver::{
     check_plan::{CheckPlan, CopyPace},
-    metal::{budget, three, worthwhile, MetalSolver},
-    multiway::MwSpot,
+    metal::{
+        budget,
+        three::{self, MwMetalSolver},
+        worthwhile, MetalSolver,
+    },
+    multiway::{resize::MwResized, MwSpot},
+    resize::Resized,
     Solver, Spot, Storage,
 };
 
 use crate::{
     end_sweep, finish_level, lock_unpoisoned, measure_at_stop, record_last_measurement,
+    resize::{Going, Of},
     restart_for_locks, AppState, HistoryPoint, SolveRequest,
 };
 
@@ -290,36 +296,109 @@ pub(crate) fn report_solve(
     }
 }
 
+/// The engine of two players or of three, as `branch_solve` uses it. `Cpu` is
+/// the solve it takes over.
+trait Engine: Sized {
+    type Cpu;
+    fn tries(cpu: &Self::Cpu) -> bool;
+    fn start(cpu: &Self::Cpu) -> Result<Self, String>;
+    fn round(&self) -> u32;
+    /// One round; false when `going` ended it on the way.
+    fn step(&mut self, going: Going) -> Result<bool, String>;
+    /// How far the play is from the best, in chips.
+    fn gap(&mut self, cpu: &Self::Cpu) -> Result<f64, String>;
+    fn give(&mut self, cpu: &mut Self::Cpu) -> Result<(), String>;
+}
+
+impl Engine for MetalSolver {
+    type Cpu = Resized;
+    fn tries(cpu: &Resized) -> bool {
+        tries(&cpu.solver)
+    }
+    fn start(cpu: &Resized) -> Result<Self, String> {
+        MetalSolver::for_solve(&cpu.solver)
+    }
+    fn round(&self) -> u32 {
+        self.iteration
+    }
+    fn step(&mut self, going: Going) -> Result<bool, String> {
+        Ok(going() && self.iterate().map(|_| true)?)
+    }
+    fn gap(&mut self, cpu: &Resized) -> Result<f64, String> {
+        self.exploitability(&cpu.solver)
+    }
+    fn give(&mut self, cpu: &mut Resized) -> Result<(), String> {
+        self.sync_to_cpu(&mut cpu.solver)?;
+        cpu.solver.accept_locks();
+        Ok(())
+    }
+}
+
+impl Engine for MwMetalSolver {
+    type Cpu = MwResized;
+    fn tries(cpu: &MwResized) -> bool {
+        tries_three(&cpu.solver.spot)
+    }
+    fn start(cpu: &MwResized) -> Result<Self, String> {
+        MwMetalSolver::for_solve(&cpu.solver)
+    }
+    fn round(&self) -> u32 {
+        self.iteration
+    }
+    fn step(&mut self, going: Going) -> Result<bool, String> {
+        self.iterate_unless(&|| !going())
+    }
+    fn gap(&mut self, cpu: &MwResized) -> Result<f64, String> {
+        Ok(cpu.gap_of(self.exploitability()?.1))
+    }
+    fn give(&mut self, cpu: &mut MwResized) -> Result<(), String> {
+        self.sync_to_cpu(&mut cpu.solver)
+    }
+}
+
 /// The solve of a decision and what comes after it (`resize.rs`) on the GPU: to
 /// `target` % of `pot`, `rounds` at the most, `watch` told of each accuracy.
 /// `Some(false)` when `going` said to end. None when the CPU has to solve it;
 /// the solver is as it was then.
 pub(crate) fn branch_solve(
-    solver: &mut Solver,
+    sub: &mut Of<Resized, MwResized>,
     pot: f64,
     target: f64,
     rounds: u32,
-    going: &dyn Fn() -> bool,
+    going: Going,
     watch: &dyn Fn(f64, Option<Instant>) -> bool,
 ) -> Option<bool> {
-    if !tries(solver) {
+    match sub {
+        Of::Two(s) => solve_on::<MetalSolver>(s, pot, target, rounds, going, watch),
+        Of::Three(s) => solve_on::<MwMetalSolver>(s, pot, target, rounds, going, watch),
+    }
+}
+
+/// `branch_solve` with the engine `E`.
+fn solve_on<E: Engine>(
+    cpu: &mut E::Cpu,
+    pot: f64,
+    target: f64,
+    rounds: u32,
+    going: Going,
+    watch: &dyn Fn(f64, Option<Instant>) -> bool,
+) -> Option<bool> {
+    if !E::tries(cpu) {
         return None;
     }
     let mut run = || -> Result<bool, String> {
-        let mut gpu = MetalSolver::for_solve(solver)?;
-        let base = gpu.iteration;
+        let mut gpu = E::start(cpu)?;
+        let base = gpu.round();
         let mut plan = CheckPlan::postflop(base, target);
-        while going() {
-            gpu.iterate()?;
-            let it = gpu.iteration;
+        while gpu.step(going)? {
+            let it = gpu.round();
             let last = it - base >= rounds;
             if last || plan.due(it) {
-                let pct = gpu.exploitability(solver)? / pot * 100.0;
+                let pct = gpu.gap(cpu)? / pot * 100.0;
                 plan.measured(it, pct);
                 watch(pct, plan.ends(base.saturating_add(rounds)));
                 if last || pct <= target {
-                    gpu.sync_to_cpu(solver)?;
-                    solver.accept_locks();
+                    gpu.give(cpu)?;
                     return Ok(true);
                 }
             }
