@@ -1661,7 +1661,13 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       return `<div class="mh-lhead">${seg}</div><p class="mh-none">Reading your sessions…</p>`;
     }
     const { them, you, left } = pooled();
-    if (!them.hands) return noneHtml(0, `<div class="mh-lhead">${seg}</div>`);
+    if (!them.hands) {
+      // no check is needed for this view, so the words of the others do not fit
+      const it = left === 1 ? 'it' : 'them';
+      const why = left ? `${left === 1 ? 'The only hand here is' : `The ${many(left)} hands here are`} left out, for a straddle, a missing blind or no play in ${it}.`
+        : S.kept ? 'No hand passes these filters.' : 'There are no hands here yet.';
+      return `<div class="mh-lhead">${seg}</div><p class="mh-none">${why}</p>`;
+    }
     const pct = (x, n) => (x == null ? '' : n >= 2000 ? `${(x * 100).toFixed(1)}%` : pc(x));
     let group = '';
     const line = (x, n, a, b, m) => {
