@@ -105,8 +105,9 @@ less than the player's own stack.
   numbers can stay further off, so they come last. Timings:
   `crates/solver/tests/small_numbers_bench.rs`.
   See [current performance and validation](../research/autoresearch/gpu-pass.md).
-  An AMD card runs the same kernels through HIP (`--features rocm`), not yet
-  tried on a card: [testing GTOpen on an AMD card](rocm-windows-test.md).
+  An AMD card runs the same kernels through HIP (`--features rocm`), after the
+  flop and in the Preflop Lab, not yet tried on a card:
+  [testing GTOpen on an AMD card](rocm-windows-test.md).
 - **Terminal evaluation**: O(n) sorted showdown sweep with exact card-removal
   (blocker) accounting via per-card prefix sums; precomputed 7-card strengths
   for every river runout.
