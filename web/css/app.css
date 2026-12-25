@@ -3324,6 +3324,8 @@ button.lh-step:hover { border-color: var(--accent); }
 .pr-box .lk .btn { width: 100%; padding: 4px 6px; }
 .pr-box .lks.all { max-height: 420px; overflow-y: auto; margin-right: -8px; padding-right: 8px; }
 .pr-list td.dim { color: var(--ink-dim); }
+/* the long column names take a second line before the table sticks out of the window */
+@media (max-width: 900px) { .pr-list th { white-space: normal; vertical-align: bottom; } }
 
 .pr-head { display: flex; align-items: flex-start; gap: 18px; padding-bottom: 10px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
 .pr-head .t { min-width: 0; }

@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.105.3 - 2026-12-26
+
+- A build and a save that is being opened wait for each other: BUILD TREE and SOLVE cannot be pressed while LOAD is at work, and the line under them says that the save is being opened. A tree you built and solved in that time used to go away again as soon as the save was there.
+- Practice: the list of your last rounds fits a window of 760 to 900 pixels, an upright tablet for example.
+
 ## 1.105.2 - 2026-12-26
 
 - SAVE and LOAD show "saving…" and "loading…" while they work. A big flop takes a few seconds, and nothing on the page said so. The Preflop Lab's SAVE does the same.
