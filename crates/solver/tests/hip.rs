@@ -4,9 +4,10 @@
 //!   cargo test --release --features rocm --test hip -- --test-threads=1 --nocapture
 //!
 //! The suites written for NVIDIA cards run on an AMD card too, with the same
-//! feature: gpu, gpu_fit, gpu_rnr, first_pass, and for three players
-//! `--lib multiway -- --ignored`. `solve-cli hip-check` is the first thing to
-//! run on a new card.
+//! feature: gpu, gpu_fit, gpu_rnr, first_pass, for three players
+//! `--lib multiway -- --ignored`, and for the Preflop Lab preflop_gpu,
+//! preflop_gpu_rnr and `--lib preflop::gpu`. `solve-cli hip-check` is the first
+//! thing to run on a new card.
 
 #![cfg(feature = "rocm")]
 

@@ -51,12 +51,6 @@ pub(crate) fn memory(ctx: &driver::CudaContext) -> Option<(u64, u64)> {
     }
 }
 
-/// Whether there may be a card for the Preflop Lab, whose engine runs on
-/// NVIDIA only.
-pub fn has_nvidia() -> bool {
-    !is_amd()
-}
-
 /// The AMD card solves run on, by name; `None` without one.
 pub fn amd_card() -> Option<&'static str> {
     #[cfg(feature = "rocm")]
@@ -80,6 +74,16 @@ pub fn refused_three() -> Option<String> {
     #[cfg(feature = "rocm")]
     return crate::hip::check::passed(crate::hip::check::Kernels::Three).err();
     #[cfg(not(feature = "rocm"))]
+    None
+}
+
+/// Why the Preflop Lab does not use the AMD card that is there, as far as that
+/// is known without trying it: for what the page says before a solve.
+pub fn lab_refused() -> Option<String> {
+    #[cfg(feature = "rocm")]
+    if amd_card().is_some() {
+        return crate::hip::check::lab_refused();
+    }
     None
 }
 
