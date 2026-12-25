@@ -86,6 +86,7 @@ fn card_is_ours_to_measure(state: &AppState) -> bool {
     !preflop
         && !lock_unpoisoned(&state.report).running
         && lock_unpoisoned(&state.status).state != "running"
+        && !multiway_api::running()
         && !state.hands.running()
 }
 
