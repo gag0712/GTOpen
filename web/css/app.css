@@ -1585,8 +1585,36 @@ button.lb-go:hover { background: var(--panel2); }
   background: var(--panel2); color: var(--ink-dim); border: 1px solid var(--line2); }
 .pfl-seat.dead { opacity: .35; text-decoration: line-through; }
 .pfl-seat.cur { border-color: var(--accent); color: var(--ink); }
-/* sized like the Browse matrix panel (cells ~70px on a 1600px window) */
-#pfl-grid { max-width: 940px; }
+/* The chart, sized like the Browse matrix panel (cells ~70px on a 1600px window), and the lock box
+   (web/js/preflop_lock.js): folded it is a line above the chart, open a column beside it. */
+.pfl-board { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: 14px; }
+.pfl-chart { flex: 1 1 0; min-width: 0; max-width: 940px; }
+#pfl-lock { flex: 0 0 300px; }
+#pfl-lock .lock-panel { margin: 0; padding: 0; border: 0; }
+#pfl-lock .lock-head { flex-wrap: wrap; white-space: nowrap; }
+#pfl-lock .lock-unlock { margin-left: auto; }
+#pfl-lock.folded { flex: 1 0 100%; max-width: 940px; order: -1; margin-bottom: 6px; }
+#pfl-lock.folded .lock-head { justify-content: flex-end; }
+#pfl-lock.folded .lock-unlock { margin-left: 0; }
+/* a window with room for both keeps the folded box beside the chart */
+@media (min-width: 1790px) {
+  #pfl-lock.folded { flex: 0 0 300px; order: 0; }
+  #pfl-lock.folded .lock-head { justify-content: flex-start; }
+}
+/* a phone has it under the chart */
+@media (max-width: 760px) {
+  #pfl-lock, #pfl-lock.folded { flex: 1 0 100%; order: 0; margin: 12px 0 0; }
+  #pfl-lock.folded .lock-head { justify-content: flex-start; }
+}
+/* a hand that a lock sets by itself */
+.pfl-chart .cell.hand-set::after { content: ''; position: absolute; top: 3px; right: 4px; z-index: 4;
+  width: 6px; height: 6px; border-radius: 50%; background: #f5c542; pointer-events: none; }
+.pfl-locks { display: flex; margin: 0 0 8px; }
+.pfl-stale { display: flex; }
+/* a decision that is locked, and how its actions were played before the locks */
+#pfl-ribbon .hist-lock { margin: 0 auto 0 0; color: #f5c542; letter-spacing: .04em; }
+#pfl-ribbon .hist-frequency small { display: inline-block; min-width: 5.6em; font-size: 9px; color: var(--ink-faint); }
+#pfl-ribbon .hist-chip.taken .hist-frequency small { color: inherit; opacity: .75; }
 .pfl-gridbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 6px; }
 .pfl-model-manager-open { margin-bottom: 8px; }
 .pfl-model-manager { width: min(540px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); margin: auto; padding: 18px; box-sizing: border-box;

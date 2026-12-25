@@ -3489,20 +3489,6 @@ impl PreflopGpu {
         Ok(())
     }
 
-    /// `PreflopSolver::restart_after_locks` for the averages on the card:
-    /// scale them by what it returned. The caller moves its round count back
-    /// (`WARM_CLOCK`), as the host's went.
-    pub fn scale_averages(&mut self, keep: f32) -> Result<(), String> {
-        self.discount(1.0, 1.0, keep)?;
-        if let Some(r) = self.rnr.take() {
-            let done = self.rnr_discount(&r, 1.0, 1.0, keep);
-            self.rnr = Some(r);
-            done?;
-        }
-        self.leaf_mark_moved();
-        self.stream.synchronize().map_err(e)
-    }
-
     /// Combine the last sweep's root values into a scalar EV.
     #[cfg(test)]
     fn root_ev(&self) -> Result<f64, String> {

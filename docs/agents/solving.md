@@ -195,17 +195,18 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   `iteration`, to tell whether a solve ran since (`solvesEnded` in
   `web/js/browse.js`).
 - AFTER A PREFLOP POINT LOCK the same happens in the Preflop Lab
-  (`PreflopSolver::restart_after_locks`): `/api/preflop/solve` checks the
-  accuracy before its first round (`pf_restart_for_locks`) and restarts only
-  when the old answer misses the target, on the card in place
-  (`PreflopGpu::scale_averages`). The iteration count restarts at 20 too, and
-  saves keep `locks_moved`. Three seats, Leafnet, target 0.005 bb: a big lock
-  580 rounds in place of 2,550; a spot locked as solved 50 rounds, and about
-  500 if it restarted too, hence the check. 50 rounds in place of 20 do about
-  as well, 100 and 200 worse. A lock binds the table and the hero alike: one
-  changed just before or during hero mode restarts the hero's solve, and the
-  table's own when hero mode is off again (`table_locks_moved`). Without that
-  the table took 3,800 rounds in place of 730 in the game above.
+  (`PreflopSolver::restart_after_locks` in `preflop/lock.rs`; see "Locks on one
+  spot" in [preflop-lab.md](preflop-lab.md)): `/api/preflop/solve` checks the
+  accuracy before its first round (`pf_take_up_locks`) and restarts only when
+  the old answer misses the target, before the card gets the game. The
+  iteration count restarts at 20 too, and saves keep `locks_moved`. Three
+  seats, Leafnet, target 0.005 bb: a big lock 580 rounds in place of 2,550; a
+  spot locked as solved 50 rounds, and about 500 if it restarted too, hence the
+  check. 50 rounds in place of 20 do about as well, 100 and 200 worse. A lock
+  binds the table and the hero alike: one changed just before or during hero
+  mode restarts the hero's solve, and the table's own when hero mode is off
+  again (`HeroBackup::learned`). Without that the table took 3,800 rounds in
+  place of 730 in the game above.
 - LEARNED FLOP VALUES belong to the play they were computed for. What changes
   that play without a round (a lock, hero mode, the trust dial, `keep_learned`)
   calls `leaf_mark_moved`, so the next accuracy check runs the nets again; a

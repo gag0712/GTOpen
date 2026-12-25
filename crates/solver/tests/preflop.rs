@@ -3722,7 +3722,7 @@ fn a_changed_point_lock_restarts_the_averages() {
         s.iterate();
     }
     assert!(!s.locks_moved());
-    assert_eq!(s.restart_after_locks(), None, "no lock changed");
+    assert!(!s.restart_after_locks(), "no lock changed");
     assert_eq!(s.iteration, 600);
 
     let raise = s.nodes[0]
@@ -3744,9 +3744,8 @@ fn a_changed_point_lock_restarts_the_averages() {
     assert!(kept_on.locks_moved());
 
     let before = s.average_strategy(0);
-    assert_eq!(s.restart_after_locks(), Some(20.0 / 600.0));
+    assert!(s.restart_after_locks());
     assert_eq!(s.iteration, solver::warm::WARM_CLOCK);
-    assert!(!s.locks_moved());
     // the averages count for less and say the same
     for (a, b) in before.iter().zip(s.average_strategy(0)) {
         assert!((a - b).abs() < 1e-5);
@@ -3756,6 +3755,7 @@ fn a_changed_point_lock_restarts_the_averages() {
     for _ in 0..80 {
         s.iterate();
     }
+    assert!(!s.locks_moved(), "it was solved with the lock");
     for _ in 0..600 {
         kept_on.iterate();
     }
@@ -3765,7 +3765,8 @@ fn a_changed_point_lock_restarts_the_averages() {
 
     // unlocking changes the game too, locking the same again does not
     assert!(s.unlock_point(&[raise]).unwrap());
-    assert!(s.restart_after_locks().is_some());
+    assert!(s.restart_after_locks());
+    s.iterate();
     assert!(!s.unlock_point(&[raise]).unwrap());
     assert!(!s.locks_moved());
 
@@ -3855,7 +3856,7 @@ fn lock_point_strategy_per_hand_raise_sizes_and_save_roundtrip() {
     raw[big * NUM_CLASSES + qq] = 3.0;
 
     s.lock_point_strategy(&[], raw.clone()).unwrap();
-    assert!(s.locks_moved());
+    assert!(!s.locks_moved(), "nothing was solved without it");
     assert!(s.node_view(&[]).unwrap().point_locked);
 
     let sigma = s.average_strategy(0);
@@ -3884,6 +3885,7 @@ fn lock_point_strategy_per_hand_raise_sizes_and_save_roundtrip() {
     assert_eq!(loaded.point_locks_view().len(), 1);
 
     // Completing a round clears locks_moved.
+    s.iterate();
     s.lock_point(&[], Some(flat_policy(0.5, 0.0))).unwrap();
     assert!(s.locks_moved());
     s.iterate();

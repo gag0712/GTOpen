@@ -51,8 +51,9 @@ pub fn class_of(c: (Card, Card)) -> usize {
 
 impl PreflopSolver {
     /// Deal hands until the user's seat (`seat`, or any seat that is solved)
-    /// has a decision of the kind asked for. The other seats, and the user's
-    /// own earlier decisions, play as the solve does with their cards.
+    /// has a decision of the kind asked for, other than one the user locked.
+    /// The other seats, and the user's own earlier decisions, play as the
+    /// solve does with their cards.
     /// `close`: only cards for which the two best actions are worth about
     /// the same.
     pub fn deal_decision(
@@ -72,6 +73,7 @@ impl PreflopSolver {
         }
         // most hands begin with the same folds: each node's strategy is read once
         let mut known: HashMap<usize, Vec<f32>> = HashMap::new();
+        let mut locked = false;
         for _ in 0..TRIES {
             let hero = seats[rng.below(seats.len() as u64) as usize];
             let mut deck: Vec<Card> = (0..52).collect();
@@ -135,6 +137,10 @@ impl PreflopSolver {
                 continue;
             };
             let (at, reaches) = self.walk(&path)?;
+            if self.point_locks.contains_key(&(at as u32)) {
+                locked = true;
+                continue;
+            }
             if self.strategy_note(at, &None).is_some() {
                 continue;
             }
@@ -177,7 +183,11 @@ impl PreflopSolver {
                 evs,
             });
         }
-        Err("the solve hardly ever gets there".into())
+        Err(if locked {
+            "you locked how that decision is played in the Preflop Lab".into()
+        } else {
+            "the solve hardly ever gets there".into()
+        })
     }
 }
 

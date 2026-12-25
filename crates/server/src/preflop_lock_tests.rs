@@ -1,180 +1,302 @@
-//! Solving a Preflop Lab game again over HTTP after its point locks changed:
-//! a real change starts the averages again and is solved to the target, one
-//! the old answer survives goes on from that answer.
+//! Locks on one preflop spot over HTTP: the ways to lock, the list of locks in
+//! the replies, unlocking, and the solve that starts over around them.
 use axum::{
     body::{to_bytes, Body},
     http::Request,
 };
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use super::*;
 
-const TARGET: f64 = 0.005;
-/// Rounds of the solve before the lock.
+/// The big blind against a button open: BTN raises, SB folds.
+const FACING_OPEN: [usize; 2] = [1, 0];
+
+/// Rounds of `solved_session`.
 const BEFORE: u32 = 600;
+const TARGET: f64 = 0.005;
 
 fn app(state: &Arc<AppState>) -> Router {
     Router::new()
         .route("/api/preflop/solve", post(pf_solve))
+        .route("/api/preflop/node", post(pf_node))
         .route("/api/preflop/lock", post(pf_lock))
         .route("/api/preflop/unlock", post(pf_unlock))
         .route("/api/preflop/locks", get(pf_locks))
         .route("/api/preflop/locks/clear", post(pf_locks_clear))
         .route("/api/preflop/hero", post(pf_hero))
         .route("/api/preflop/session", get(pf_session_info))
-        .route("/api/preflop/node", post(pf_node))
         .route("/api/preflop/save", post(pf_save_game))
         .route("/api/preflop/load", post(pf_load_game))
         .route("/api/preflop/export3", post(pf_export3))
         .with_state(state.clone())
 }
 
-async fn post_raw(
-    state: &Arc<AppState>,
-    path: &str,
-    body: serde_json::Value,
-) -> (StatusCode, serde_json::Value) {
-    let response = app(state)
-        .oneshot(
-            Request::post(path)
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let code = response.status();
-    let text = String::from_utf8(
-        to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
+async fn send(state: &Arc<AppState>, request: Request<Body>) -> (StatusCode, Value) {
+    let response = app(state).oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
     (
-        code,
-        serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
     )
 }
 
-async fn get_json(state: &Arc<AppState>, path: &str) -> (StatusCode, serde_json::Value) {
-    let response = app(state)
-        .oneshot(Request::get(path).body(Body::empty()).unwrap())
-        .await
+async fn get_json(state: &Arc<AppState>, path: &str) -> (StatusCode, Value) {
+    send(state, Request::get(path).body(Body::empty()).unwrap()).await
+}
+
+async fn post_json(state: &Arc<AppState>, path: &str, body: Value) -> (StatusCode, Value) {
+    let request = Request::post(path)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
         .unwrap();
-    let code = response.status();
-    let text = String::from_utf8(
-        to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
-    (
-        code,
-        serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
-    )
+    send(state, request).await
 }
 
-async fn post_json(state: &Arc<AppState>, path: &str, body: serde_json::Value) {
-    let (code, body) = post_raw(state, path, body).await;
-    assert_eq!(code, StatusCode::OK, "{body}");
+/// `post_json` for a request that must work.
+async fn ok(state: &Arc<AppState>, path: &str, body: Value) -> Value {
+    let (status, out) = post_json(state, path, body).await;
+    assert_eq!(status, StatusCode::OK, "{path}: {out}");
+    out
 }
 
-/// Small blind against big blind, 25 bb, solved for `BEFORE` rounds. Returns
-/// the path to the big blind's answer to a raise, too.
-fn solved_session() -> (Arc<AppState>, Vec<usize>) {
-    let eq = Arc::new(solver::preflop::equity::EquityTable::build(1000));
-    let cfg = serde_json::from_value(serde_json::json!({
-        "positions": ["SB", "BB"], "posts": [0.5, 1.0], "stack": 25.0,
-        "open_raises": [2.5], "raise_mults": [3.0], "max_raises": 3, "add_allin": false,
-        "limp": true, "realization": "raw"
+/// 3-handed 20bb table after 200 rounds.
+fn session() -> Arc<AppState> {
+    static EQ: std::sync::OnceLock<Arc<solver::preflop::equity::EquityTable>> =
+        std::sync::OnceLock::new();
+    let eq = EQ
+        .get_or_init(|| Arc::new(solver::preflop::equity::EquityTable::build(1000)))
+        .clone();
+    let cfg = serde_json::from_value(json!({
+        "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 20.0,
+        "open_raises": [2.5], "raise_mults": [3.0], "max_raises": 2, "add_allin": true,
+        "limp": false, "realization": "raw"
     }))
     .unwrap();
     let mut s = solver::preflop::PreflopSolver::new(cfg, eq).unwrap();
-    for _ in 0..BEFORE {
+    for _ in 0..200 {
         s.iterate();
     }
-    let raise = s.nodes[0].actions.iter().position(|a| a.kind == "raise");
+    let status = PreflopStatus {
+        state: "done".into(),
+        iteration: s.iteration,
+        accuracy_iteration: Some(s.iteration),
+        ..Default::default()
+    };
     let state = Arc::new(AppState::default());
     *state.preflop.lock().unwrap() = Some(PreflopSession {
         solver: Arc::new(Mutex::new(s)),
         stop: Arc::new(AtomicBool::new(false)),
         abandon: Arc::new(AtomicBool::new(false)),
-        status: Arc::new(Mutex::new(PreflopStatus {
-            state: "idle".into(),
-            ..Default::default()
-        })),
+        status: Arc::new(Mutex::new(status)),
         worker: None,
     });
-    (state, vec![raise.unwrap()])
+    state
 }
 
-async fn solve(state: &Arc<AppState>) -> PreflopStatus {
-    post_json(
-        state,
-        "/api/preflop/solve",
-        serde_json::json!({"iterations": 1000, "target_gap": TARGET}),
-    )
-    .await;
+fn status(state: &Arc<AppState>) -> PreflopStatus {
+    pf_session(state).unwrap().2.lock().unwrap().clone()
+}
+
+async fn solve(state: &Arc<AppState>, rounds: u32) -> PreflopStatus {
+    solve_to(state, rounds, 0.0).await
+}
+
+/// `rounds` more, with one accuracy check at the end.
+async fn solve_to(state: &Arc<AppState>, rounds: u32, target: f64) -> PreflopStatus {
+    let body = json!({"iterations": rounds, "check_every": rounds, "target_gap": target});
+    ok(state, "/api/preflop/solve", body).await;
     let handle = {
-        let mut guard = state.preflop.lock().unwrap();
-        guard.as_mut().unwrap().worker.take().unwrap()
+        let mut session = state.preflop.lock().unwrap();
+        session.as_mut().unwrap().worker.take().unwrap()
     };
     tokio::task::spawn_blocking(move || handle.join().unwrap())
         .await
         .unwrap();
-    let (solver, _, status) = pf_session(state).unwrap();
-    assert!(!solver.lock().unwrap().locks_moved(), "left for the next");
-    let st = status.lock().unwrap().clone();
+    let st = status(state);
     assert_eq!(st.state, "done", "{}", st.error);
     st
 }
 
-#[tokio::test]
-async fn a_lock_that_changes_the_game_restarts_the_solve_and_reaches_the_target() {
-    let (state, answer) = solved_session();
-    let flat = |v: f32| vec![v; 169];
-    // the big blind folds most hands it should defend
-    let policy = serde_json::json!({
-        "call": flat(0.12), "raise": flat(0.03), "jam": flat(0.0), "raise_size": "max"
-    });
-    post_json(
-        &state,
-        "/api/preflop/lock",
-        serde_json::json!({"path": &answer, "policy": policy}),
-    )
-    .await;
-    let st = solve(&state).await;
-    assert_eq!(st.stop_reason, "target_reached", "gap {}", st.gap_total);
-    assert!(st.gap_total < TARGET);
-    assert!(st.iteration < BEFORE, "no restart: {} rounds", st.iteration);
-
-    // and back again
-    post_json(
-        &state,
-        "/api/preflop/unlock",
-        serde_json::json!({"path": &answer}),
-    )
-    .await;
-    let st = solve(&state).await;
-    assert_eq!(st.stop_reason, "target_reached", "gap {}", st.gap_total);
-    assert!(st.iteration < BEFORE, "no restart: {} rounds", st.iteration);
+/// How often each action is taken where `path` leads.
+async fn freqs(state: &Arc<AppState>, path: &[usize]) -> Vec<f64> {
+    let view = ok(state, "/api/preflop/node", json!({ "path": path })).await;
+    let actions = view["actions"].as_array().unwrap();
+    actions
+        .iter()
+        .map(|a| a["freq"].as_f64().unwrap())
+        .collect()
 }
 
 #[tokio::test]
-async fn a_lock_the_old_answer_survives_goes_on_from_it() {
-    let (state, answer) = solved_session();
-    // as solved: nobody has anything to relearn
-    post_json(
+async fn a_lock_is_listed_solved_around_and_taken_off() {
+    let state = session();
+    let opens = freqs(&state, &[]).await[1];
+    let actions = freqs(&state, &FACING_OPEN).await.len();
+    let mut asked = vec![0.0; actions];
+    asked[0] = 1.0;
+    let out = ok(
         &state,
         "/api/preflop/lock",
-        serde_json::json!({"path": &answer}),
+        json!({"path": FACING_OPEN, "mode": {"kind": "range", "freqs": asked}}),
     )
     .await;
-    let st = solve(&state).await;
-    assert_eq!(st.stop_reason, "target_reached", "gap {}", st.gap_total);
-    assert_eq!(st.iteration, BEFORE + 50, "one check after the first");
+    assert_eq!(out["locks_moved"], true);
+    let lock = &out["locks"][0];
+    assert_eq!(lock["path"], json!(FACING_OPEN));
+    assert_eq!((&lock["seat"], &lock["kind"]), (&json!(2), &json!("range")));
+    let decision = lock["history"].as_array().unwrap().last().unwrap();
+    assert!((decision["actions"][0]["freq"].as_f64().unwrap() - 1.0).abs() < 1e-3);
+    let st = status(&state);
+    assert_eq!((st.iteration, st.accuracy_iteration), (200, None));
+
+    // the solve counts from a few rounds again, and the button steals
+    let st = solve(&state, 100).await;
+    assert_eq!(st.iteration, 120);
+    assert_eq!(st.accuracy_iteration, Some(120));
+    let view = ok(&state, "/api/preflop/node", json!({"path": []})).await;
+    assert_eq!(view["locks_moved"], false);
+    assert_eq!(view["locks"].as_array().unwrap().len(), 1);
+    let open = &view["actions"][1];
+    assert!(
+        open["freq"].as_f64().unwrap() > opens + 0.05,
+        "{opens} -> {open}"
+    );
+    assert!((open["was"].as_f64().unwrap() - opens).abs() < 1e-5);
+    assert_eq!(
+        solve(&state, 100).await.iteration,
+        220,
+        "goes on without a change"
+    );
+
+    // freezing two more, then one off, then the rest
+    for path in [&[][..], &[0]] {
+        let body = json!({"path": path, "mode": {"kind": "freeze"}});
+        ok(&state, "/api/preflop/lock", body).await;
+    }
+    let out = ok(&state, "/api/preflop/unlock", json!({"path": FACING_OPEN})).await;
+    assert_eq!(out["removed"], true);
+    let kinds = |out: &Value| -> Vec<(Value, Value)> {
+        let locks = out["locks"].as_array().unwrap().iter();
+        locks
+            .map(|l| (l["path"].clone(), l["kind"].clone()))
+            .collect()
+    };
+    assert_eq!(
+        kinds(&out),
+        [(json!([]), json!("freeze")), (json!([0]), json!("freeze"))]
+    );
+    let out = ok(&state, "/api/preflop/unlock", json!({"path": FACING_OPEN})).await;
+    assert_eq!(out["removed"], false);
+    let out = ok(&state, "/api/preflop/locks/clear", json!({})).await;
+    assert_eq!((&out["removed"], &out["locks"]), (&json!(2), &json!([])));
+    assert_eq!(out["locks_moved"], true);
+}
+
+/// A lock with next to nothing to relearn does not send the solve back to round
+/// 20, one that changes the game does, and so does taking that one off again.
+#[tokio::test]
+async fn a_lock_the_old_answer_survives_goes_on_from_it() {
+    let state = session();
+    let target = 1.5 * status_gap(&solve(&state, 100).await);
+    let lock = |mode: Value| json!({"path": FACING_OPEN, "mode": mode});
+    let freeze = lock(json!({"kind": "freeze"}));
+    ok(&state, "/api/preflop/lock", freeze).await;
+    let st = solve_to(&state, 20, target).await;
+    assert_eq!((st.iteration, &*st.stop_reason), (320, "target_reached"));
+    let view = ok(&state, "/api/preflop/node", json!({"path": []})).await;
+    assert_eq!(view["locks_moved"], false);
+
+    // the big blind folds everything to the button's open
+    let mut fold = vec![0.0; freqs(&state, &FACING_OPEN).await.len()];
+    fold[0] = 1.0;
+    let fold = lock(json!({"kind": "range", "freqs": fold}));
+    ok(&state, "/api/preflop/lock", fold).await;
+    let st = solve_to(&state, 10, target).await;
+    assert_eq!((st.iteration, &*st.stop_reason), (30, "iteration_limit"));
+    let body = json!({"path": FACING_OPEN});
+    ok(&state, "/api/preflop/unlock", body).await;
+    assert_eq!(solve_to(&state, 10, target).await.iteration, 30);
+}
+
+/// What was measured at the end of a solve, in bb.
+fn status_gap(st: &PreflopStatus) -> f64 {
+    assert!(st.accuracy_iteration == Some(st.iteration) && st.gap_total > 0.0);
+    st.gap_total
+}
+
+/// STOP while the solve looks at its old answer: nothing has taken up the lock
+/// yet, so the next solve does.
+#[tokio::test]
+async fn a_stop_before_the_locks_are_taken_up_leaves_them_to_the_next_solve() {
+    let state = session();
+    let body = json!({"path": FACING_OPEN, "mode": {"kind": "freeze"}});
+    ok(&state, "/api/preflop/lock", body).await;
+    let (solver, _, status) = pf_session(&state).unwrap();
+    let mut s = solver.lock().unwrap();
+    pf_take_up_locks(&mut s, &status, &AtomicBool::new(true), 100.0);
+    assert!(s.locks_moved());
+    assert_eq!(s.iteration, 200);
+    pf_take_up_locks(&mut s, &status, &AtomicBool::new(false), 100.0);
+    assert!(!s.locks_moved());
+    assert_eq!(s.iteration, 200);
+}
+
+/// The first way to lock, hand by hand with a policy, or as solved by saying
+/// nothing.
+#[tokio::test]
+async fn locks_without_a_mode_work_as_before() {
+    let state = session();
+    let policy = json!({"call": vec![1.0; 169], "raise": vec![0.0; 169], "jam": vec![0.0; 169]});
+    let body = json!({"path": FACING_OPEN, "policy": policy});
+    let out = ok(&state, "/api/preflop/lock", body).await;
+    assert_eq!(out["ok"], true);
+    assert_eq!(out["locks"][0]["kind"], "policy");
+    assert_eq!(freqs(&state, &FACING_OPEN).await[1], 1.0);
+    let solved = freqs(&state, &[]).await;
+    let out = ok(&state, "/api/preflop/lock", json!({"path": []})).await;
+    assert_eq!(out["locks"][0]["kind"], "freeze");
+    assert_eq!(freqs(&state, &[]).await, solved);
+}
+
+#[tokio::test]
+async fn locks_that_make_no_sense_and_locks_mid_solve_are_refused() {
+    let state = session();
+    let policy = json!({"call": vec![1.0; 169], "raise": vec![0.0; 169], "jam": vec![0.0; 169]});
+    for bad in [
+        json!({"path": [], "mode": {"kind": "range", "freqs": [1.0]}}),
+        json!({"path": [], "mode": {"kind": "range", "freqs": [0.0, 0.0, 0.0]}}),
+        json!({"path": [], "mode": {"kind": "hands", "edits": []}}),
+        json!({"path": [], "mode": {"kind": "hands", "edits": [{"combo": "AsKs", "freqs": [1.0, 0.0, 0.0]}]}}),
+        json!({"path": [], "mode": {"kind": "freeze"}, "policy": policy}),
+        json!({"path": [7], "mode": {"kind": "freeze"}}),
+        json!({"path": [0, 0], "mode": {"kind": "freeze"}}),
+    ] {
+        let (code, out) = post_json(&state, "/api/preflop/lock", bad.clone()).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{bad}: {out}");
+    }
+    let view = ok(&state, "/api/preflop/node", json!({"path": []})).await;
+    assert_eq!(view["locks"], json!([]));
+    assert_eq!(
+        status(&state).accuracy_iteration,
+        Some(200),
+        "nothing changed"
+    );
+
+    pf_session(&state).unwrap().2.lock().unwrap().state = "running".into();
+    for (path, body) in [
+        (
+            "/api/preflop/lock",
+            json!({"path": [], "mode": {"kind": "freeze"}}),
+        ),
+        ("/api/preflop/unlock", json!({"path": []})),
+        ("/api/preflop/locks/clear", json!({})),
+    ] {
+        let (code, out) = post_json(&state, path, body).await;
+        assert_eq!(code, StatusCode::CONFLICT, "{path}: {out}");
+    }
 }
 
 fn test_eq() -> Arc<solver::preflop::equity::EquityTable> {
@@ -185,7 +307,7 @@ fn test_eq() -> Arc<solver::preflop::equity::EquityTable> {
 }
 
 fn session_with_iters(iters: u32, open_raises: &[f64]) -> (Arc<AppState>, Vec<usize>) {
-    let cfg = serde_json::from_value(serde_json::json!({
+    let cfg = serde_json::from_value(json!({
         "positions": ["SB", "BB"], "posts": [0.5, 1.0], "stack": 25.0,
         "open_raises": open_raises, "raise_mults": [3.0], "max_raises": 3, "add_allin": false,
         "limp": true, "realization": "raw"
@@ -216,11 +338,17 @@ fn session_with_iters(iters: u32, open_raises: &[f64]) -> (Arc<AppState>, Vec<us
     (state, vec![raise])
 }
 
+/// Small blind against big blind, 25 bb, solved for `BEFORE` rounds. Returns
+/// the path to the big blind's answer to a raise, too.
+fn solved_session() -> (Arc<AppState>, Vec<usize>) {
+    session_with_iters(BEFORE, &[2.5])
+}
+
 async fn solve_for(state: &Arc<AppState>, iterations: u32, target_gap: f64) -> PreflopStatus {
-    post_json(
+    ok(
         state,
         "/api/preflop/solve",
-        serde_json::json!({
+        json!({
             "iterations": iterations,
             "check_every": iterations,
             "target_gap": target_gap
@@ -241,6 +369,50 @@ async fn solve_for(state: &Arc<AppState>, iterations: u32, target_gap: f64) -> P
     st
 }
 
+/// Solve on to `TARGET`, looking at the accuracy when the solve sees fit.
+async fn solve_to_target(state: &Arc<AppState>) -> PreflopStatus {
+    let body = json!({"iterations": 1000, "target_gap": TARGET});
+    ok(state, "/api/preflop/solve", body).await;
+    let handle = {
+        let mut guard = state.preflop.lock().unwrap();
+        guard.as_mut().unwrap().worker.take().unwrap()
+    };
+    tokio::task::spawn_blocking(move || handle.join().unwrap())
+        .await
+        .unwrap();
+    let (solver, _, _) = pf_session(state).unwrap();
+    assert!(!solver.lock().unwrap().locks_moved(), "left for the next");
+    let st = status(state);
+    assert_eq!(st.state, "done", "{}", st.error);
+    assert_eq!(st.stop_reason, "target_reached", "gap {}", st.gap_total);
+    st
+}
+
+#[tokio::test]
+async fn a_lock_that_changes_the_game_restarts_the_solve_and_reaches_the_target() {
+    let (state, answer) = solved_session();
+    let flat = |v: f32| vec![v; 169];
+    // the big blind folds most hands it should defend
+    let policy = json!({
+        "call": flat(0.12), "raise": flat(0.03), "jam": flat(0.0), "raise_size": "max"
+    });
+    let lock = json!({"path": &answer, "policy": policy});
+    ok(&state, "/api/preflop/lock", lock).await;
+    let st = solve_to_target(&state).await;
+    assert!(st.gap_total < TARGET);
+    assert!(st.iteration < BEFORE, "no restart: {} rounds", st.iteration);
+
+    // and back again
+    ok(&state, "/api/preflop/unlock", json!({"path": &answer})).await;
+    let st = solve_to_target(&state).await;
+    assert!(st.iteration < BEFORE, "no restart: {} rounds", st.iteration);
+
+    // as solved: nobody has anything to relearn
+    ok(&state, "/api/preflop/lock", json!({"path": &answer})).await;
+    let on = solve_to_target(&state).await;
+    assert_eq!(on.iteration, st.iteration + 50, "one check after the first");
+}
+
 struct RemoveFile(std::path::PathBuf);
 impl Drop for RemoveFile {
     fn drop(&mut self) {
@@ -250,24 +422,26 @@ impl Drop for RemoveFile {
     }
 }
 
-/// Locking at iteration 0 or during a young solve (`<= WARM_CLOCK`) must clear
-/// `locks_moved` on the next solve so a subsequent solve continues instead of
-/// restarting back to `WARM_CLOCK`.
+/// The next solve answers a lock set before the first round or in a young
+/// solve (`<= WARM_CLOCK`), so the one after it goes on instead of restarting
+/// back to `WARM_CLOCK`.
 #[tokio::test]
 async fn lock_at_iter_zero_and_young_solve_does_not_restart_next_solve() {
     let flat = |v: f32| vec![v; 169];
-    let policy = serde_json::json!({
+    let policy = json!({
         "call": flat(0.12), "raise": flat(0.03), "jam": flat(0.0), "raise_size": "max"
     });
     for start in [0u32, 10u32] {
         let (state, answer) = session_with_iters(start, &[2.5]);
-        post_json(
+        ok(
             &state,
             "/api/preflop/lock",
-            serde_json::json!({"path": &answer, "policy": &policy}),
+            json!({"path": &answer, "policy": &policy}),
         )
         .await;
-        assert!(pf_session(&state).unwrap().0.lock().unwrap().locks_moved());
+        // (before the first round there is no answer to be behind)
+        let moved = pf_session(&state).unwrap().0.lock().unwrap().locks_moved();
+        assert_eq!(moved, start > 0);
 
         let first = solve_for(&state, 100, 0.0).await;
         assert_eq!(first.iteration, start + 100, "start={start}");
@@ -284,10 +458,10 @@ async fn lock_at_iter_zero_and_young_solve_does_not_restart_next_solve() {
 #[tokio::test]
 async fn a_lock_changed_around_hero_mode_restarts_the_hero_and_then_the_table() {
     let flat = |v: f32| vec![v; 169];
-    let tight = serde_json::json!({
+    let tight = json!({
         "call": flat(0.12), "raise": flat(0.03), "jam": flat(0.0), "raise_size": "max"
     });
-    let hero = |seat: Option<usize>| serde_json::json!({ "seat": seat });
+    let hero = |seat: Option<usize>| json!({ "seat": seat });
     let clock = |state: &Arc<AppState>| {
         let (solver, _, _) = pf_session(state).unwrap();
         let s = solver.lock().unwrap();
@@ -297,12 +471,12 @@ async fn a_lock_changed_around_hero_mode_restarts_the_hero_and_then_the_table() 
 
     // changed just before: the hero starts from nothing anyway
     let (state, answer) = solved_session();
-    let lock = serde_json::json!({"path": &answer, "policy": &tight});
-    post_json(&state, "/api/preflop/lock", lock.clone()).await;
-    post_json(&state, "/api/preflop/hero", hero(Some(0))).await;
+    let lock = json!({"path": &answer, "policy": &tight});
+    ok(&state, "/api/preflop/lock", lock.clone()).await;
+    ok(&state, "/api/preflop/hero", hero(Some(0))).await;
     assert_eq!(clock(&state), (0, false));
     assert_eq!(solve_for(&state, 50, 0.0).await.iteration, 50);
-    post_json(&state, "/api/preflop/hero", hero(None)).await;
+    ok(&state, "/api/preflop/hero", hero(None)).await;
     assert_eq!(
         clock(&state),
         (BEFORE, true),
@@ -310,23 +484,23 @@ async fn a_lock_changed_around_hero_mode_restarts_the_hero_and_then_the_table() 
     );
     assert_eq!(solve_for(&state, 50, TARGET).await.iteration, restarted);
 
-    // changed during hero mode
+    // changed during hero mode: the hero starts again from nothing
     let (state, _) = solved_session();
-    post_json(&state, "/api/preflop/hero", hero(Some(0))).await;
+    ok(&state, "/api/preflop/hero", hero(Some(0))).await;
     assert_eq!(solve_for(&state, 100, 0.0).await.iteration, 100);
-    post_json(&state, "/api/preflop/lock", lock.clone()).await;
-    assert_eq!(solve_for(&state, 50, TARGET).await.iteration, restarted);
+    ok(&state, "/api/preflop/lock", lock.clone()).await;
+    assert_eq!(solve_for(&state, 50, TARGET).await.iteration, 50);
     // another hero: the table is still behind
-    post_json(&state, "/api/preflop/hero", hero(Some(1))).await;
+    ok(&state, "/api/preflop/hero", hero(Some(1))).await;
     assert_eq!(clock(&state), (0, false));
-    post_json(&state, "/api/preflop/hero", hero(None)).await;
+    ok(&state, "/api/preflop/hero", hero(None)).await;
     assert_eq!(clock(&state), (BEFORE, true));
     assert_eq!(solve_for(&state, 50, TARGET).await.iteration, restarted);
 
     // no change: hero mode leaves the table's answer as it was
-    post_json(&state, "/api/preflop/hero", hero(Some(0))).await;
-    post_json(&state, "/api/preflop/lock", lock).await;
-    post_json(&state, "/api/preflop/hero", hero(None)).await;
+    ok(&state, "/api/preflop/hero", hero(Some(0))).await;
+    ok(&state, "/api/preflop/lock", lock).await;
+    ok(&state, "/api/preflop/hero", hero(None)).await;
     assert_eq!(clock(&state), (restarted, false));
 }
 
@@ -340,11 +514,11 @@ async fn http_point_locks_strategy_list_clear_and_load_roundtrip() {
     let (state, answer) = session_with_iters(0, &[2.0, 2.5]);
     let (code, body) = get_json(&state, "/api/preflop/locks").await;
     assert_eq!(code, StatusCode::OK, "{body}");
-    assert_eq!(body["locks"], serde_json::json!([]));
+    assert_eq!(body["locks"], json!([]));
 
     // PfPathRequest rejects unknown keys with 422.
     for ep in ["/api/preflop/node", "/api/preflop/unlock"] {
-        let (code, _) = post_raw(&state, ep, serde_json::json!({"path": [], "extra": 1})).await;
+        let (code, _) = post_json(&state, ep, json!({"path": [], "extra": 1})).await;
         assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{ep}");
     }
 
@@ -376,28 +550,28 @@ async fn http_point_locks_strategy_list_clear_and_load_roundtrip() {
 
     // Mutual exclusion: policy + strategy together -> 400.
     let flat = |v: f32| vec![v; 169];
-    let policy = serde_json::json!({
+    let policy = json!({
         "call": flat(0.2), "raise": flat(0.3), "jam": flat(0.0), "raise_size": "max"
     });
-    let (code, _) = post_raw(
+    let (code, _) = post_json(
         &state,
         "/api/preflop/lock",
-        serde_json::json!({"path": [], "policy": &policy, "strategy": &strat}),
+        json!({"path": [], "policy": &policy, "strategy": &strat}),
     )
     .await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
 
     // Per-hand raise-size lock works at iteration 0 and returns active locks.
-    let (code, body) = post_raw(
+    let (code, body) = post_json(
         &state,
         "/api/preflop/lock",
-        serde_json::json!({"path": [], "strategy": &strat}),
+        json!({"path": [], "strategy": &strat}),
     )
     .await;
     assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(body["ok"], true);
     assert_eq!(body["locks"].as_array().unwrap().len(), 1);
-    assert_eq!(body["locks"][0]["path"], serde_json::json!([]));
+    assert_eq!(body["locks"][0]["path"], json!([]));
     assert_eq!(body["locks"][0]["reachable"], true);
 
     let (code, listed) = get_json(&state, "/api/preflop/locks").await;
@@ -408,7 +582,7 @@ async fn http_point_locks_strategy_list_clear_and_load_roundtrip() {
     assert_eq!(code, StatusCode::OK, "{sess}");
     assert_eq!(sess["locks"].as_array().unwrap().len(), 1);
 
-    let (code, node) = post_raw(&state, "/api/preflop/node", serde_json::json!({"path": []})).await;
+    let (code, node) = post_json(&state, "/api/preflop/node", json!({"path": []})).await;
     assert_eq!(code, StatusCode::OK, "{node}");
     assert_eq!(node["point_locked"], true);
     let node_strat = node["strategy"].as_array().unwrap();
@@ -418,10 +592,10 @@ async fn http_point_locks_strategy_list_clear_and_load_roundtrip() {
     // No-op re-lock does not invalidate measured accuracy; changing it does.
     let st = solve_for(&state, 50, 0.0).await;
     assert_eq!(st.accuracy_iteration, Some(50));
-    post_json(
+    ok(
         &state,
         "/api/preflop/lock",
-        serde_json::json!({"path": [], "strategy": &strat}),
+        json!({"path": [], "strategy": &strat}),
     )
     .await;
     assert_eq!(
@@ -437,10 +611,10 @@ async fn http_point_locks_strategy_list_clear_and_load_roundtrip() {
     let mut strat2 = strat.clone();
     strat2[big * NUM_CLASSES + aa] = 0.5;
     strat2[small * NUM_CLASSES + aa] = 0.5;
-    post_json(
+    ok(
         &state,
         "/api/preflop/lock",
-        serde_json::json!({"path": [], "strategy": &strat2}),
+        json!({"path": [], "strategy": &strat2}),
     )
     .await;
     assert_eq!(
@@ -459,64 +633,49 @@ async fn http_point_locks_strategy_list_clear_and_load_roundtrip() {
         let _save_guard = crate::PF_SAVE_TEST_LOCK.lock().await;
         let save_name = format!("pf-locks-e2e-{}", std::process::id());
         let _cleanup = RemoveFile(pf_game_path(&save_name).unwrap());
-        post_json(
-            &state,
-            "/api/preflop/save",
-            serde_json::json!({"name": &save_name}),
-        )
-        .await;
-        let (code, unlocked) = post_raw(
-            &state,
-            "/api/preflop/unlock",
-            serde_json::json!({"path": []}),
-        )
-        .await;
+        ok(&state, "/api/preflop/save", json!({"name": &save_name})).await;
+        let (code, unlocked) = post_json(&state, "/api/preflop/unlock", json!({"path": []})).await;
         assert_eq!(code, StatusCode::OK, "{unlocked}");
         assert_eq!(unlocked["removed"], true);
-        assert_eq!(unlocked["locks"], serde_json::json!([]));
+        assert_eq!(unlocked["locks"], json!([]));
 
-        let (code, loaded) = post_raw(
-            &state,
-            "/api/preflop/load",
-            serde_json::json!({"name": &save_name}),
-        )
-        .await;
+        let (code, loaded) =
+            post_json(&state, "/api/preflop/load", json!({"name": &save_name})).await;
         assert_eq!(code, StatusCode::OK, "{loaded}");
         assert_eq!(loaded["locks"].as_array().unwrap().len(), 1);
-        assert_eq!(loaded["locks"][0]["path"], serde_json::json!([]));
+        assert_eq!(loaded["locks"][0]["path"], json!([]));
     }
 
     // Lock a second node, check 409 while running, then clear all locks.
-    post_json(
+    ok(
         &state,
         "/api/preflop/lock",
-        serde_json::json!({"path": &answer, "policy": &policy}),
+        json!({"path": &answer, "policy": &policy}),
     )
     .await;
     let (_, listed) = get_json(&state, "/api/preflop/locks").await;
     assert_eq!(listed["locks"].as_array().unwrap().len(), 2);
 
     pf_session(&state).unwrap().2.lock().unwrap().state = "running".into();
-    let (code, _) = post_raw(&state, "/api/preflop/locks/clear", serde_json::json!(null)).await;
+    let (code, _) = post_json(&state, "/api/preflop/locks/clear", json!(null)).await;
     assert_eq!(code, StatusCode::CONFLICT);
     pf_session(&state).unwrap().2.lock().unwrap().state = "idle".into();
 
-    let (code, cleared) =
-        post_raw(&state, "/api/preflop/locks/clear", serde_json::json!(null)).await;
+    let (code, cleared) = post_json(&state, "/api/preflop/locks/clear", json!(null)).await;
     assert_eq!(code, StatusCode::OK, "{cleared}");
     assert_eq!(
         cleared,
-        serde_json::json!({"ok": true, "removed": 2, "locks": []})
+        json!({"ok": true, "removed": 2, "locks": [], "locks_moved": true})
     );
     let (_, listed) = get_json(&state, "/api/preflop/locks").await;
-    assert_eq!(listed["locks"], serde_json::json!([]));
+    assert_eq!(listed["locks"], json!([]));
 }
 
 /// An unsolved three-way flop must report `exportable3: false` in `/node` and
 /// be refused by `/export3`, matching two-way `/export`.
 #[tokio::test]
 async fn unsolved_three_way_flop_is_not_exportable_and_export3_rejects_it() {
-    let cfg = serde_json::from_value(serde_json::json!({
+    let cfg = serde_json::from_value(json!({
         "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 20.0,
         "open_raises": [2.5], "raise_mults": [], "max_raises": 1, "add_allin": false,
         "limp": true, "realization": "raw"
@@ -549,41 +708,21 @@ async fn unsolved_three_way_flop_is_not_exportable_and_export3_rejects_it() {
         worker: None,
     });
 
-    let (code, view) = post_raw(
-        &state,
-        "/api/preflop/node",
-        serde_json::json!({"path": &flop3}),
-    )
-    .await;
+    let (code, view) = post_json(&state, "/api/preflop/node", json!({"path": &flop3})).await;
     assert_eq!(code, StatusCode::OK, "{view}");
     assert!(view["strategy_note"].is_string(), "{view}");
     assert_eq!(view["exportable"], false);
     assert_eq!(view["exportable3"], false);
 
-    let (code, _) = post_raw(
-        &state,
-        "/api/preflop/export3",
-        serde_json::json!({"path": &flop3}),
-    )
-    .await;
+    let (code, _) = post_json(&state, "/api/preflop/export3", json!({"path": &flop3})).await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
 
     // Once solved, the same 3-way flop becomes exportable.
     pf_session(&state).unwrap().0.lock().unwrap().iterate();
-    let (code, view) = post_raw(
-        &state,
-        "/api/preflop/node",
-        serde_json::json!({"path": &flop3}),
-    )
-    .await;
+    let (code, view) = post_json(&state, "/api/preflop/node", json!({"path": &flop3})).await;
     assert_eq!(code, StatusCode::OK, "{view}");
     assert!(view["strategy_note"].is_null(), "{view}");
     assert_eq!(view["exportable3"], true);
-    let (code, exported) = post_raw(
-        &state,
-        "/api/preflop/export3",
-        serde_json::json!({"path": &flop3}),
-    )
-    .await;
+    let (code, exported) = post_json(&state, "/api/preflop/export3", json!({"path": &flop3})).await;
     assert_eq!(code, StatusCode::OK, "{exported}");
 }

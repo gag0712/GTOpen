@@ -22,9 +22,9 @@ takes at least `PLAYED` (5%); a user's answer under that is `off` in
 aside. In an open solve of two players a decision the user locked is not dealt:
 its play is the user's own, not an answer to learn. The same goes for a seat
 that plays a player model; the user plays the other one, and a locked decision
-later in the hand is played as locked (`settled`, `plays_a_model`). The solve is
-only read, and a hand carries the name of the solve it
-was dealt from: `/act` and `/why` refuse it once another spot is open. `/act`
-and `/why` are asked while the user reads, so CONTINUE is ready. The first
-answer counts, TRY IT AGAIN does not. Rounds are kept in
-`saves/practice.json` (the last 200), saved after every answer.
+later in the hand is played as locked (`settled`, `plays_a_model`). A decision
+locked in the Preflop Lab is not dealt either. The solve is only read, and a
+hand carries the name of the solve it was dealt from: `/act` and `/why` refuse
+it once another spot is open. `/act` and `/why` are asked while the user reads,
+so CONTINUE is ready. The first answer counts, TRY IT AGAIN does not. Rounds
+are kept in `saves/practice.json` (the last 200), saved after every answer.

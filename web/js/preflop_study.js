@@ -1,10 +1,11 @@
 // How to study a line the solution never plays: the steps a user takes by hand.
 //
-// The solver cannot work out what follows an action a seat never takes. The way in is to make that
-// seat a player model (a fixed player type) that does take it, and solve the rest of the table
-// against that player. This module turns the step that led off the solution into those steps, in
-// the app's own words: which tab of the model editor holds the spot, which brush paints the action
-// and which number moves it. It only writes the words; the user does the steps.
+// The solver cannot work out what follows an action a seat never takes. The way in is to have that
+// seat take it and solve the rest of the table around it: with a lock on that one decision, or by
+// making the seat a player model (a fixed player type) that takes it. This module turns the step
+// that led off the solution into those steps, in the app's own words: for a player model, which tab
+// of the model editor holds the spot, which brush paints the action and which number moves it. It
+// only writes the words; the user does the steps.
 
 import { lineStatus } from './preflop_reach.js';
 
@@ -130,8 +131,10 @@ export function studyEditorHint(target) {
  * `seat` is the acting seat today: {state: 'solver' | 'frozen' | 'picked' | 'model', label}
  * ('picked' = a player type is chosen but the game has not been solved with it; 'model' = the game
  * already plays that type and it still never takes the action). `types` lists the player types on
- * offer, `ui` the labels the page shows for the model step and the solve button.
- * Returns {why, steps: [{key: 'model' | 'ranges' | 'solve', text, done}], after}.
+ * offer, `ui` the labels the page shows for the model step and the solve button, and whether the
+ * server has `locks`.
+ * Returns {why, lock, steps: [{key: 'model' | 'ranges' | 'solve', text, done}], after}. `lock` is the
+ * quick way, with the line that leads over to the steps of the long one; null without locks.
  */
 export function studyGuide(target, seat = { state: 'solver' }, types = [], ui = {}) {
   if (!target) return null;
@@ -149,6 +152,15 @@ export function studyGuide(target, seat = { state: 'solver' }, types = [], ui = 
       `The solver then works out how everyone else should play against that player.`
     : `No single step is to blame here: the whole line is too rare for the solver to have worked on it. ` +
       `Start with its rarest step, ${pos}'s ${label}: make ${pos} a player who takes it. The solver then works out how everyone else should play against that player.`;
+  const typed = seat.state === 'model' || seat.state === 'picked';
+  const rest = typed ? `${pos} still plays the rest of the hand as "${seat.label}".`
+    : seat.state === 'frozen' ? `The rest of ${pos}'s play stays frozen.` : `The solver still works out the rest of ${pos}'s play.`;
+  const lock = !ui.locks ? null : {
+    text: `The quick way: lock only that decision. Click the hands in its chart that should ${verb(target)}. ` +
+      `In the NODE LOCKING box press "always" beside ${label}, lock the hands and press ${solve}. ${rest}`,
+    or: typed ? `The long way: change the player type of ${pos}, for all of the hand.`
+      : `The long way: make ${pos} a player type, who plays all of the hand that way.`,
+  };
 
   let model;
   if (seat.state === 'picked') {
@@ -174,7 +186,7 @@ export function studyGuide(target, seat = { state: 'solver' }, types = [], ui = 
   }
 
   return {
-    why,
+    why, lock,
     steps: [
       { key: 'model', ...model },
       { key: 'ranges', text: ranges, done: false },
@@ -182,6 +194,6 @@ export function studyGuide(target, seat = { state: 'solver' }, types = [], ui = 
         `When it is done, ${pos}'s ${label} shows a real share in the strip above and this line is solved.` },
     ],
     after: `The result is how to play against that ${pos}, not the game where everyone plays perfectly. ` +
-      `To go back, set ${pos} to "Solver" and press ${solve}. SAVE the game first to keep the solve you have now.`,
+      `To go back, ${lock ? 'take the lock off or ' : ''}set ${pos} to "Solver" and press ${solve}. SAVE the game first to keep the solve you have now.`,
   };
 }
