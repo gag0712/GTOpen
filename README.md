@@ -158,7 +158,7 @@ Solve the setup across a 47, 95, 184 or 1,755 flop subset and read strategy, EV,
 
 ### 4 · My Hands
 
-Drop a hand history file on the tab, open the game you play in the Preflop Lab, and press CHECK. Each hand is walked down that game before the flop. A hand that two players take to the flop then gets its own flop solve, with the two ranges that reach it, the real pot and stacks, and the bet sizes really used.
+Drop a hand history file on the tab, open the game you play in the Preflop Lab, and press CHECK. Each hand is walked down that game before the flop. A hand that two or three players take to the flop then gets its own flop solve, with the ranges that reach it, the real pot and stacks, and the bet sizes really used.
 
 ![My Hands: a checked session of 1,200 hands, the ones that cost most on top, with the solve's play for one of them in the tip](docs/screenshots/my-hands.png)
 
@@ -178,7 +178,8 @@ Drop a hand history file on the tab, open the game you play in the Preflop Lab, 
 - **WHY, for your own cards.** At each decision after the flop the replay compares your action with every other choice the solve has there: a call with a fold, a bet with a check, a raise with a call, one bet size with another. Each comparison lists what the bigger action gains and what it costs, in big blinds, and which hands of the other player each part comes from. Where your play lost chips the solve's best action comes first, so a call that should have been a fold opens with why the fold is better.
 - **Street by street.** Under the table, every decision you made beside the solve's mix for your cards. **Open in Browse** solves that flop again with the hand's own bet sizes and the common ones beside them, and opens it at your decision with your hand picked.
 - **Big files.** The flops are solved quickest first, on the GPU only if you say so, and a check can be stopped and picked up again. Drop a newer export of the same tables and only the hands you did not have yet are read in.
-- **Only solved play is judged.** Three or more players on the flop are checked before the flop only, and a line the solve never plays is checked up to where it leaves the solve. A grey tag says which.
+- **Flops three players take.** They are solved too, with one bet size a street and few raises, because they are many times bigger than two-player ones. A big one (a single-raised pot 100 bb deep with wide ranges) needs a graphics card. When a flop is too big for your computer, the play before the flop is still checked and the row says why. WHY is for two-player flops.
+- **Only solved play is judged.** Four or more players on the flop are checked before the flop only, and a line the solve never plays is checked up to where it leaves the solve. A grey tag says which.
 
 ![My Hands: aces played back at a river shove that cost 7.7 bb, with the solve's play for the cards and why the bet loses to a check](docs/screenshots/my-hands-replay.png)
 

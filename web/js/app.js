@@ -1706,7 +1706,12 @@ initPreflopLab({
 // `ranges: false` leaves the range editor alone (the same spot again with
 // other sizes).
 async function applySpot(spot, board, { ranges = true } = {}) {
-  setSetupPlayers(2); // reports and hands are two-player spots
+  if (isThreeWay(spot)) { // a hand of My Hands three players took to the flop
+    setSetupPlayers(3);
+    await fillThreeWayForm({ ...spot, board, icm: spot.icm || null }, { ranges });
+    return;
+  }
+  setSetupPlayers(2);
   setPositionFields(spot.positions);
   $('cfg-pot').value = spot.starting_pot;
   $('cfg-stack').value = spot.effective_stack;
@@ -1756,8 +1761,9 @@ async function openReportSpot(spot, board, steps = []) {
  *  the check solved it; `menus` are wider Bet sizing for it, widest first
  *  (`browseMenus`): the first one the machine has room for is kept, and with
  *  room for none the check's own sizes. `steps` are the hand's own steps to
- *  the decision, found again in the tree that was built (`browsePath`). */
-async function openHandSpot({ spot, board, menus = [], steps = [], player, cell }) {
+ *  the decision, found again in the tree that was built (`browsePath`), and
+ *  `path` is that place where it is known (three players). */
+async function openHandSpot({ spot, board, menus = [], steps = [], path: known = null, player, cell }) {
   const tries = [...menus.map(m => ({ ...spot, ...m })), spot];
   showTab('setup');
   toast(`hand loaded on ${board} — building…`);
@@ -1773,7 +1779,7 @@ async function openHandSpot({ spot, board, menus = [], steps = [], player, cell 
     built = ok && (last || roomFor(state.treeInfo));
   }
   // the hand's line in this tree, read before the solve takes the machine
-  const path = await browsePath(steps, p => api.node(p));
+  const path = known || await browsePath(steps, p => api.node(p));
   startSolve();
   browser.path = path;
   browser.player = player;

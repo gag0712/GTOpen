@@ -36,6 +36,9 @@ without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
 the kind to build (`node tools/test_three_players.mjs`).
 
+My Hands solves flops of three players with the same engine and its own lean
+menus: "Flops three players take" in [my-hands.md](my-hands.md).
+
 ## Player models after the flop
 
 Player models after the flop (`PostflopStats`, `crates/solver/src/query.rs`;
