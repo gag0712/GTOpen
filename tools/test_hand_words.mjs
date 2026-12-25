@@ -362,4 +362,23 @@ assert.equal(timeline(byId('9003')).length, 1);
     assert.equal(endsText(30, ['a', 'b']), '30 hands in 2 sessions now show how they ended, at the last step of the replay. What was checked is kept.');
   }
 }
+// ----- a preflop game that was stopped early is marked as rough -----
+{
+  const { gameGap, roughTag, ROUGH_GAP } = await import('../web/js/my_hands.js');
+  const stopped = { publication: { converged: false, gap_total: 1.0877 }, seats: [{ profile: null, frozen: false }] };
+  assert.equal(gameGap(stopped), 1.0877);
+  assert.match(roughTag(gameGap(stopped)), /could still gain 1\.1 bb a hand .*RE-SOLVE.*>rough solve</);
+  assert.match(roughTag(0.074), /could still gain 0\.07 bb/);
+  // Practice says what it means there
+  assert.match(roughTag(1, 'So the answers are rough.'), /is at 0\.005\. So the answers are rough\.">rough solve</);
+  // close enough, done, not measured, or no word about it: nothing is said
+  assert.equal(roughTag(ROUGH_GAP), '');
+  assert.equal(gameGap({ ...stopped, publication: { converged: true, gap_total: 0.0049 } }), 0);
+  assert.equal(gameGap({ ...stopped, publication: { converged: false, gap_total: null } }), 0);
+  assert.equal(gameGap({ config: {} }), 0);
+  assert.equal(roughTag(undefined), '');
+  // a player model gives money away for as long as it is asked: no sign of a rough solve
+  assert.equal(gameGap({ ...stopped, seats: [{ profile: null, frozen: false }, { profile: { name: 'whale' } }] }), 0);
+  assert.equal(gameGap({ ...stopped, seats: [{ frozen: true }] }), 0);
+}
 console.log('hand words: ok');

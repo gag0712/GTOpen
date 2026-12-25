@@ -97,6 +97,37 @@ struct Header {
     /// older readers simply never read past the arenas).
     #[serde(default)]
     hero_backup: Option<(usize, u32)>,
+    /// The last accuracy check of the solve, when it was taken on what is
+    /// saved (older saves have none, older readers skip it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    measured: Option<Measured>,
+}
+
+/// What the last accuracy check of a solve found. A save keeps it, so a game
+/// that was stopped early still says so when it is opened again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    /// The round it was taken at.
+    pub iteration: u32,
+    /// What each seat could still gain, and what a held one loses (bb).
+    pub gaps: Vec<f64>,
+    /// The sum over the seats that still learn.
+    pub gap_total: f64,
+    pub evs: Vec<f64>,
+    pub target_gap: Option<f64>,
+    /// Why the solve ended ("target_reached", "iteration_limit", "stopped").
+    pub stop_reason: String,
+}
+
+impl Measured {
+    /// Whether it says something about this game as it is.
+    fn fits(&self, s: &PreflopSolver) -> bool {
+        self.iteration == s.iteration
+            && self.gaps.len() == s.n
+            && (self.evs.is_empty() || self.evs.len() == s.n)
+            && (self.gaps.iter().chain(&self.evs)).all(|x| x.is_finite())
+            && self.gap_total.is_finite()
+    }
 }
 
 fn write_slice(w: &mut BufWriter<std::fs::File>, slice: &[f32]) -> Result<(), String> {
@@ -189,13 +220,21 @@ fn validate_header(s: &PreflopSolver, header: &Header) -> Result<(), String> {
 
 impl PreflopSolver {
     pub fn save_game(&self, path: &str) -> Result<(), String> {
+        self.save_measured(path, None)
+    }
+
+    /// Saves the game with the last accuracy check of its solve. One that was
+    /// taken at another round is left out, as is one with the "trust the
+    /// read" dial on: that is not saved, so the loaded game is another one.
+    pub fn save_measured(&self, path: &str, measured: Option<Measured>) -> Result<(), String> {
+        let measured = measured.filter(|m| m.fits(self) && self.rnr_active().is_none());
         // Stage into `{path}.tmp`, then rename over the destination (the
         // idiom the server's report writer uses): creating the destination
         // directly truncates the previous valid save BEFORE the new bytes
         // exist, so disk-full or a kill mid-write destroyed the only copy.
         let tmp = format!("{path}.tmp");
         let res = self
-            .write_game(&tmp)
+            .write_game(&tmp, measured)
             .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| e.to_string()));
         if res.is_err() {
             std::fs::remove_file(&tmp).ok();
@@ -203,7 +242,7 @@ impl PreflopSolver {
         res
     }
 
-    fn write_game(&self, path: &str) -> Result<(), String> {
+    fn write_game(&self, path: &str, measured: Option<Measured>) -> Result<(), String> {
         let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
         let mut w = BufWriter::new(file);
         let magic = if self.cfg.leaf_net_icm.is_some() {
@@ -253,6 +292,7 @@ impl PreflopSolver {
             hero: self.hero,
             pre_hero_frozen: self.pre_hero_frozen.clone(),
             hero_backup: self.hero_backup_meta(),
+            measured,
         };
         let hjson = serde_json::to_string(&header).map_err(|e| e.to_string())?;
         w.write_all(hjson.as_bytes()).map_err(|e| e.to_string())?;
@@ -273,6 +313,14 @@ impl PreflopSolver {
     }
 
     pub fn load_game(path: &str, eq: Arc<EquityTable>) -> Result<PreflopSolver, String> {
+        Self::load_measured(path, eq).map(|(s, _)| s)
+    }
+
+    /// A saved game, and the accuracy check it was saved with.
+    pub fn load_measured(
+        path: &str,
+        eq: Arc<EquityTable>,
+    ) -> Result<(PreflopSolver, Option<Measured>), String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let mut r = BufReader::new(file);
         let mut magic = [0u8; 12];
@@ -432,7 +480,8 @@ impl PreflopSolver {
             s.refresh_leaf_values();
             s.refresh_leaf3_values();
         }
-        Ok(s)
+        let measured = header.measured.filter(|m| m.fits(&s));
+        Ok((s, measured))
     }
 }
 
@@ -504,6 +553,54 @@ mod tests {
         out.extend(serde_json::to_vec(&header).unwrap());
         out.extend_from_slice(&bytes[end..]);
         std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn a_save_keeps_the_accuracy_it_was_measured_at() {
+        let mut s = fixture();
+        (0..20).for_each(|_| s.iterate());
+        let path =
+            std::env::temp_dir().join(format!("gtopen-measured-{}.gtop", std::process::id()));
+        let path = path.to_str().unwrap();
+        let found = Measured {
+            iteration: 20,
+            gaps: vec![0.25, 0.1, 0.05],
+            gap_total: 0.4,
+            evs: vec![-0.1, 0.0, 0.1],
+            target_gap: Some(0.005),
+            stop_reason: "stopped".into(),
+        };
+        let back = |s: &PreflopSolver, m: Measured| {
+            s.save_measured(path, Some(m)).unwrap();
+            let (loaded, m) = PreflopSolver::load_measured(path, s.eq.clone()).unwrap();
+            assert_eq!(loaded.iteration, 20);
+            m
+        };
+        assert_eq!(back(&s, found.clone()), Some(found.clone()));
+        // what was measured before the last rounds, or cannot be, is left out
+        for wrong in [
+            Measured {
+                iteration: 10,
+                ..found.clone()
+            },
+            Measured {
+                gaps: vec![0.4],
+                ..found.clone()
+            },
+            Measured {
+                evs: vec![f64::NAN; 3],
+                ..found.clone()
+            },
+        ] {
+            assert_eq!(back(&s, wrong), None);
+        }
+        // a save made without one says nothing
+        s.save_game(path).unwrap();
+        assert_eq!(
+            PreflopSolver::load_measured(path, s.eq.clone()).unwrap().1,
+            None
+        );
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

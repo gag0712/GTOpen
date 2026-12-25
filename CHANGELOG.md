@@ -2,6 +2,16 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.71.2 - 2026-12-25
+
+- My Hands says when the preflop game your hands are checked against was stopped early: "rough solve" beside the game. Until now a game stopped after ten rounds looked like a finished one, and the losses it gave could be far off.
+- Practice says "rough solve" too, beside the game or the solve you are about to practice against, when it was stopped too early to learn from.
+- A saved preflop game keeps how far its solve got. LOAD used to forget it: the Preflop Lab said "accuracy not measured", and a game that was stopped early no longer counted as rough. Games saved before this say nothing, until you press RE-SOLVE and save them again.
+- My Hands: "GPU only" is not offered any more by a GTOpen that cannot use a graphics card, such as the one for the Mac. Ticked there, it would have kept every flop from being solved.
+- Browse, node locking: a hand you picked keeps its small letter in the closed box ("K7s picked", not "K7S PICKED").
+- The SPOT line and a report's heading say "tournament payouts" when a spot was solved with them (and "and bounties"). Until now such a solve looked like one of a cash game.
+- Postflop Reports on a phone: the button that turns the sort order around was partly outside the screen and made the page wider than the phone. It is back beside the sort menu.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

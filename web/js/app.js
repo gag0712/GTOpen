@@ -15,7 +15,7 @@ import { browsePath, browseCell, roomFor } from './hand_check.js';
 import { initBrowseBestSize } from './best_size.js';
 import { initTrust } from './trust.js';
 import { allinThresholdPercent, allinThresholdRequest } from './threshold.js';
-import { createPostflopIcm, icmFingerprint } from './postflop_icm.js';
+import { createPostflopIcm, icmFingerprint, payoutsText } from './postflop_icm.js';
 import { initPixelGrids } from './pixel_grid.js';
 import { initVersion } from './version.js';
 import { initShare, SHARE_LEVEL } from './share.js';
@@ -862,6 +862,7 @@ function renderStrip() {
   if (+spot.rake_pct > 0) {
     money.push(`rake ${+spot.rake_pct}%${+spot.rake_cap > 0 ? ` cap ${+spot.rake_cap}` : ''}`);
   }
+  if (spot.icm) money.push(payoutsText(spot.icm));
   $('ss-money').textContent = money.join(' · ');
   $('ss-sizes').textContent = sizeSummary(spot);
 
