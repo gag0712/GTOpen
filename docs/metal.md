@@ -66,7 +66,7 @@ two more kernels, `side_in_order` and `all_in_order` (`orders.metal`, with
 tables of their own in `orders.rs`): over the pairs of the opponents' hands that
 both beat the player's hand, over those that both lose to it, or over all once
 the player has folded. All such pairs are worked out once, then what shares a
-card with the hand is taken off. A round takes not quite twice as long as for
+card with the hand is taken off. A round takes about 1.7 times as long as for
 chips.
 
 - The work goes out in command buffers of about 7 ms, eight at a time, and STOP
@@ -139,6 +139,8 @@ solves on the CPU are the 16-bit ones.
 | `turn-big`: two bet sizes | 269,698 | 79.6 M | 207 to 215 | 199 to 208 | 51 | 4.1 | 600 | 46 |
 | `flop-small`: one suit, one bet size | 1,837,427 | 153 M | 370 to 460 | 380 to 440 | 97 | 3.8 | 1,030 | 88 |
 | `flop`: rainbow, one bet size | 1,837,427 | 532 M | 1,130 to 1,230 | 1,170 to 1,220 | 323 | 3.5 | 3,500 | 296 |
+| `turn-prizes`: `turn-side` for tournament prizes | 45,979 | 12.8 M | 70 to 96 | 69 to 89 | 19 | 3.7 | 139 | 19 |
+| `flop-prizes`: `flop-small` for tournament prizes | 1,837,427 | 153 M | 523 to 527 | 505 to 513 | 175 to 183 | 3.0 | 1,480 | 165 |
 
 A solve takes 0.05 s more to start on a turn, 0.6 s on the smaller flop and
 1.2 s on the bigger one. `tools/metal_bench.sh 3 3` measures it again.
