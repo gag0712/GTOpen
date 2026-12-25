@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.107.0 - 2026-12-26
+
+- Browse and the Preflop Lab: "copy range", above the hand grid, copies a range as text: every hand that gets to the decision on the screen, or the hands that take one of its actions, each with how often. Paste it into the range box in Setup or into another program. In Browse only the hands your filters leave are copied.
+- This works after a refresh of the page.
+
 ## 1.106.1 - 2026-12-26
 
 - On a Mac with Apple silicon, SOLVE CLOSER and OTHER BET SIZES in Browse now solve on the Mac's GPU when two players are in the hand. On a flop that is four to five times faster: on an M1 Max a decision that took 100 seconds takes 21, one that took 35 takes 7. With three players the processor still does it.

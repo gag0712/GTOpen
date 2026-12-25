@@ -16,6 +16,7 @@ import { createPreflopLock, lockAt, lockDoes, pathOf, wasText } from './preflop_
 import { publishedIteration, publicationKey, publicationLabel, showsPublicationBanner, supportsEarlyPreview, earlyPreviewRequest } from './preflop_preview.js';
 import { labSegments } from './lab_context.js';
 import { cellInfo } from './cards.js';
+import { initRangeCopy, classEntries } from './range_copy.js';
 import { paintGridText } from './cell_text.js';
 import { AT_READS, EV_WAIT, bestText, createEvStore, evColor, evLegend, evSigned, evState, evText, handEv, isRough, ROUGH } from './preflop_ev.js';
 import { actionText, formatPreflopView } from './preflop_actions.js';
@@ -3713,6 +3714,23 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     paintGridText(els.grid);
   }
 
+
+  /** What "copy range" offers (range_copy.js): the hands on the chart and, at a
+   *  decision, those that take each action. */
+  function copyRanges() {
+    const v = S.view, acts = v.kind === 'action';
+    const who = seatShown()(acts ? v.actor_pos : v.positions[S.rangeSeat]);
+    const reach = (acts ? v.reach : v.reaches_all?.[S.rangeSeat]) || [];
+    const part = share => classEntries((i, j) => {
+      const h = (12 - i) * 13 + (12 - j);
+      return (reach[h] || 0) * share(h);
+    });
+    return [
+      { name: `all of ${who}'s hands here`, entries: part(() => 1) },
+      ...(acts ? v.actions : []).map((a, k) => ({ name: `${who}: ${actionText(a)}`, entries: part(h => v.strategy[k * 169 + h]) })),
+    ];
+  }
+  if (els.copyRange) initRangeCopy(els.copyRange, copyRanges);
 
   function renderLegend(v, colors) {
     const hands = evOn && evHands();
