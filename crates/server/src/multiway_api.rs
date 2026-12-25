@@ -754,6 +754,7 @@ fn run(
                 // Keeps the browsable copy fresh.
                 let mut copies = solver::check_plan::CopyPace::new();
                 let mut synced = true;
+                let mut checked = base;
                 let mut done = false;
                 let mut plan =
                     CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
@@ -769,7 +770,8 @@ fn run(
                     let k = g.iteration - base;
                     if plan.due(g.iteration) || k >= req.max_iterations {
                         let pr = g.progress(start.elapsed().as_secs_f64())?;
-                        plan.measured(g.iteration, pr.exploit_pct_pot);
+                        checked = g.iteration;
+                        plan.measured(checked, pr.exploit_pct_pot);
                         record(&status, &pr, base, true);
                         done = pr.exploit_pct_pot <= req.target_exploit_pct;
                     }
@@ -784,10 +786,15 @@ fn run(
                         break;
                     }
                 }
-                if !synced && !discard.load(Ordering::Relaxed) {
-                    let pr = g.progress(start.elapsed().as_secs_f64())?;
-                    record(&status, &pr, base, true);
-                    replace_solver(&solver, g.to_cpu()?);
+                if !discard.load(Ordering::Relaxed) {
+                    // a stopped solve measures its accuracy once more (see below)
+                    if g.iteration > checked {
+                        let pr = g.progress(start.elapsed().as_secs_f64())?;
+                        record(&status, &pr, base, true);
+                    }
+                    if !synced {
+                        replace_solver(&solver, g.to_cpu()?);
+                    }
                 }
                 return Ok(if done {
                     "done"
