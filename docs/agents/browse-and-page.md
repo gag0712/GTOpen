@@ -25,6 +25,14 @@ the panel beside it; never on the hovered hand; on a side that covers no hand
 of the range when there is one (`.cell.empty` is free space), else on the
 usual side (Browse right, Lab below) unless another covers two hands less.
 
+A finger has no hover, so a tap opens a tip as well (`web/js/tooltip.js`):
+that of a `.info-dot` or a `data-tip-click` control, and that of anything
+that is not a control itself (`TAP_DOES` lists what a tap is for already:
+buttons, fields, rows that open, the range editors). The next touch closes it.
+A control that should do both, such as a hand in the Preflop Lab's chart, gets
+`data-tip-tap`.
+The mouse events a browser sends after a tap are not taken for a hover.
+
 ## Text on the hand grids
 
 Text on the hand grids (`.cell .tag` the name, `.cell .sub` the number) is
