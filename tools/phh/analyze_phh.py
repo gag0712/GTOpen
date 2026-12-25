@@ -109,10 +109,17 @@ def replay(h, per_player, pool, dealt_hist):
     names = h.get('players') or [None] * n
     if len(names) != n:
         names = [None] * n
+    # heads-up p2 is the button and posts the small blind, but the files list
+    # the blinds small one first all the same
+    if n == 2 and len(set(blinds)) == 2:
+        blinds = sorted(blinds, reverse=True)
     # seat i (0-based) = p(i+1). Blinds list marks SB/BB seats; with n>=3 the
     # button is the seat before the SB (last seat when SB is p1).
-    sb_i = next((i for i, b in enumerate(blinds) if b > 0), 0)
-    bb_i = next((i for i in range(sb_i + 1, n) if blinds[i] > 0), sb_i)
+    if n == 2:
+        sb_i, bb_i = 1, 0
+    else:
+        sb_i = next((i for i, b in enumerate(blinds) if b > 0), 0)
+        bb_i = next((i for i in range(sb_i + 1, n) if blinds[i] > 0), sb_i)
     btn_i = (sb_i - 1) % n if n >= 3 else sb_i
     def posname(i):
         if i == sb_i: return 'SB'
