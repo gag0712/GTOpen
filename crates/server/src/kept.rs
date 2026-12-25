@@ -51,7 +51,7 @@ const STREETS: [&str; 3] = ["flop", "turn", "river"];
 const KEEP_WHILE_SOLVING: &str =
     "A solve is running. Stop it or let it finish, then keep it: until then it has no answer to keep.";
 const UNSOLVED: &str = "Solve this spot first.";
-const LATER: &str = "It is compared again when the solve is done.";
+const LATER: &str = "The kept solve is compared again when this solve is done.";
 const REPLACED: &str = "a newer request replaced this one";
 
 type Solve = Of<Solver, MwSolver>;
