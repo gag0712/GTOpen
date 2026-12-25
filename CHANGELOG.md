@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.104.1 - 2026-12-25
+
+- Three players with tournament prizes solve about nine times faster on the processor. On an M1 Max with 5 threads one round of a flop went from 17 seconds to 2. Prizes now cost about a quarter more time than playing for chips alone; before it was ten times as much.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.104.0 - 2026-12-25
 
 - Practice has a fourth choice, READ THE PLAYER, and it needs no solve. You watch a stranger for 12, 25 or 60 hands and say which of seven types they are, from nit to maniac.
