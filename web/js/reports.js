@@ -15,7 +15,7 @@
 // is never color-alone).
 
 import { api } from './api.js';
-import { fmtNum, modelLabel, reportCardFacts, reportTimestamp } from './report_labels.js';
+import { clockText, fmtNum, modelLabel, reportCardFacts, reportTimestamp } from './report_labels.js';
 import { MADE_LABELS, MADE_ORDER, DRAW_LABELS, DRAW_ORDER, EQA_LABELS } from './classify.js';
 import { RANKS, cardsOf, texOf, TEX } from './textures.js';
 import { positionLabel } from './positions.js';
@@ -866,7 +866,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     const of = JSON.stringify(body);
     if (of === lastRun.of && Date.now() - lastRun.at < 1500) return;
     const name = sanitizeReportName(els.name.value.trim() ||
-      `report ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`);
+      `report ${clockText()}`);
     if (!name) return toast('give the report a name (letters, digits, - _ space)', true);
     if (libraryNames.some(n => sanitizeReportName(n) === name) &&
         !confirm(`"${name}" already exists — overwrite it?`)) return;

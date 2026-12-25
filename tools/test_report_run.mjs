@@ -56,6 +56,17 @@ els.run.click();
 await wait(60);
 assert.deepEqual(queued, ['my report', 'the next one']);
 
+// ----- without a name it gets the time on the user's clock -----
+process.env.TZ = 'Asia/Seoul';   // half past six in the evening in London is the next day there
+const real = Date.now;
+Date.now = () => Date.UTC(2026, 11, 25, 18, 36);
+globalThis.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [Date.now()])); } };
+els.flops.value = els.flops.options.map(o => o.value)[2];
+els.run.click();
+await wait(60);
+assert.equal(queued.pop(), 'report 2026-12-26 0336');
+Date.now = real;
+
 // ----- a run that failed can be pressed again at once -----
 els.name.value = 'a third';
 els.flops.value = els.flops.options.map(o => o.value).findLast(v => v !== els.flops.value);
