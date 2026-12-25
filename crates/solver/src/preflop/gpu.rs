@@ -1,10 +1,11 @@
-//! CUDA engine for the preflop solver: level-synchronous CFR mirroring the
-//! CPU traversal exactly (validated by tests/preflop_gpu.rs on a GPU
-//! machine). Built blind on a laptop â€” every deviation from the CPU math is
-//! a bug by definition; keep the two in lockstep.
+//! Graphics card engine for the preflop solver, on NVIDIA (CUDA) or AMD (HIP)
+//! through `crate::device`: level-synchronous CFR mirroring the CPU traversal
+//! exactly (validated by tests/preflop_gpu.rs on a GPU machine). Built blind on
+//! a laptop â€” every deviation from the CPU math is a bug by definition; keep
+//! the two in lockstep.
 //!
 //! Falls back cleanly: `PreflopGpu::new` errors when the game exceeds the
-//! VRAM budget or CUDA is unavailable, and the server then solves on the
+//! VRAM budget or there is no card to use, and the server then solves on the
 //! CPU + system RAM instead.
 
 use std::sync::{
@@ -12,7 +13,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use cudarc::driver::{
+use crate::device::driver::{
     sys, CudaContext, CudaFunction, CudaGraph, CudaSlice, CudaStream, LaunchConfig, PushKernelArg,
 };
 
@@ -93,7 +94,7 @@ mod terminal_tiles;
 mod three_way_tests;
 
 fn e(err: impl std::fmt::Debug) -> String {
-    format!("cuda: {err:?}")
+    crate::device::said(err)
 }
 
 pub struct PreflopGpu {
@@ -273,7 +274,7 @@ pub struct PreflopGpu {
     learning_graphs: Vec<Option<CudaGraph>>,
     warmed: bool,
     h_snapshot: Mutex<Option<PinnedBuf>>,
-    #[cfg(test)]
+    #[cfg(all(test, not(feature = "rocm")))]
     phase_trace: Option<PhaseEventTrace>,
     /// ICM terminal tables when the game pays tournament prizes.
     icm: Option<icm::IcmGpu>,
@@ -1683,13 +1684,13 @@ impl PreflopGpu {
         // wants; one tiny leak per process is fine.)
         let (cc_maj, cc_min) = ctx.compute_capability().map_err(e)?;
         let arch: &'static str = Box::leak(format!("compute_{cc_maj}{cc_min}").into_boxed_str());
-        static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
+        static PTX: std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>> =
             std::sync::OnceLock::new();
         let ptx = PTX
             .get_or_init(|| {
-                cudarc::nvrtc::compile_ptx_with_opts(
+                crate::device::nvrtc::compile_ptx_with_opts(
                     include_str!("kernels.cu"),
-                    cudarc::nvrtc::CompileOptions {
+                    crate::device::nvrtc::CompileOptions {
                         arch: Some(arch),
                         ..Default::default()
                     },
@@ -2508,7 +2509,7 @@ impl PreflopGpu {
             learning_graphs: (0..np).map(|_| None).collect(),
             warmed: false,
             h_snapshot: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(all(test, not(feature = "rocm")))]
             phase_trace: None,
             icm: icm_gpu,
             removal: removal_gpu,
@@ -3627,13 +3628,14 @@ impl PreflopGpu {
 
 // Diagnostic-only eager phase timing. This field, code and every call site are
 // compiled out of production binaries (including the frozen example harness).
-#[cfg(test)]
+// It times with CUDA's events, so a build for AMD cards has none of it.
+#[cfg(all(test, not(feature = "rocm")))]
 struct PhaseEventTrace {
     events: Vec<cudarc::driver::CudaEvent>,
     marks: Vec<(&'static str, i32)>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "rocm")))]
 impl PhaseEventTrace {
     fn mark(
         trace: &mut Option<Self>,
@@ -3653,7 +3655,14 @@ impl PhaseEventTrace {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rocm"))]
+impl PreflopGpu {
+    fn phase_mark(&mut self, _phase: &'static str, _seat: i32) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(all(test, not(feature = "rocm")))]
 impl PreflopGpu {
     fn phase_mark(&mut self, phase: &'static str, seat: i32) -> Result<(), String> {
         PhaseEventTrace::mark(&mut self.phase_trace, &self.stream, phase, seat)
@@ -4092,6 +4101,7 @@ mod tests {
         ))
     }
 
+    #[cfg(not(feature = "rocm"))]
     fn assert_phase_counts(profile: &serde_json::Value, np: usize, batches: usize, average: bool) {
         let count = |phase: &str| -> usize {
             profile["rows"]
@@ -4121,6 +4131,7 @@ mod tests {
         assert!((total - sum).abs() < 1.0 + total * 0.001);
     }
 
+    #[cfg(not(feature = "rocm"))]
     #[test]
     fn coupled_phase_event_hooks_preserve_solver_bits() {
         let eq = phase_test_equity();
@@ -4182,6 +4193,7 @@ mod tests {
 
     /// Supplementary diagnostic only. Does not write/save its input or modify
     /// the frozen benchmark harness. Requires explicit --ignored selection.
+    #[cfg(not(feature = "rocm"))]
     #[test]
     #[ignore = "opt-in eager CUDA phase profiling; requires frozen input and idle GPU"]
     fn profile_coupled_gpu_phases_from_frozen_input() {

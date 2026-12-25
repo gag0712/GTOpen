@@ -351,6 +351,13 @@ pub mod driver {
             Ok(())
         }
 
+        pub fn null<T>(self: &Arc<Self>) -> Done<CudaSlice<T>> {
+            Ok(match &**self {
+                Self::Nvidia(s) => CudaSlice::Nvidia(s.null()?),
+                Self::Amd(s) => CudaSlice::Amd(s.null()?),
+            })
+        }
+
         pub fn alloc_zeros<T: DeviceRepr + ValidAsZeroBits>(
             self: &Arc<Self>,
             len: usize,

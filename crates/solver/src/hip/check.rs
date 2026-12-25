@@ -106,10 +106,10 @@ pub fn passed(kernels: Kernels) -> Result<(), String> {
     }
     let _checking = Checking::start();
     let result = match kernels {
-        Kernels::Basics => Lab::basics(),
+        Kernels::Basics => SelfTest::basics(),
         Kernels::Normal => Case::SELF_CHECK.run().map(drop),
         Kernels::Small => Case::SELF_CHECK_SMALL.run().map(drop),
-        Kernels::Three => Lab::wide().and_then(|()| three::Case::SELF_CHECK.run().map(drop)),
+        Kernels::Three => SelfTest::wide().and_then(|()| three::Case::SELF_CHECK.run().map(drop)),
         Kernels::ThreeSmall => three::Case::SELF_CHECK_SMALL.run().map(drop),
     };
     match result {
@@ -151,18 +151,18 @@ fn failed(e: impl std::fmt::Debug) -> Trouble {
 }
 
 /// The kernels of selftest.cu, loaded.
-struct Lab {
+struct SelfTest {
     stream: Arc<CudaStream>,
     module: Arc<CudaModule>,
 }
 
-impl Lab {
-    fn new() -> Result<Lab, String> {
+impl SelfTest {
+    fn new() -> Result<SelfTest, String> {
         let said = |e: crate::device::driver::DriverError| crate::device::said(e);
         let context = CudaContext::new(0).map_err(said)?;
         let program = compile_ptx_with_opts(include_str!("selftest.cu"), Default::default())
             .map_err(crate::device::said)?;
-        Ok(Lab {
+        Ok(SelfTest {
             stream: context.new_stream().map_err(said)?,
             module: context.load_module(program).map_err(said)?,
         })
@@ -170,17 +170,19 @@ impl Lab {
 
     /// What every kernel takes for granted.
     fn basics() -> Checked {
-        let lab = Lab::new().map_err(Trouble::Card)?;
-        lab.warp()?;
-        lab.shared(1326)?;
-        lab.arguments()
+        let test = SelfTest::new().map_err(Trouble::Card)?;
+        test.warp()?;
+        test.shared(1326)?;
+        test.arguments()
     }
 
     /// Three players with wide ranges need nearly all the shared memory a
     /// block can have (the 2 KB left are for a kernel's fixed arrays).
     fn wide() -> Checked {
         let most = card::card().map_err(Trouble::Card)?.shared_memory as usize;
-        Lab::new().map_err(Trouble::Card)?.shared((most - 2048) / 4)
+        SelfTest::new()
+            .map_err(Trouble::Card)?
+            .shared((most - 2048) / 4)
     }
 
     fn config(blocks: u32, threads: u32, shared: u32) -> LaunchConfig {
@@ -218,11 +220,11 @@ impl Lab {
         }
     }
 
-    /// Waves of 32 and shuffles inside them, as `up_show` uses them.
+    /// Waves of 32, and shuffles and votes inside them.
     fn warp(&self) -> Checked {
         let kernel = self.module.load_function("st_warp").map_err(failed)?;
-        let out: CudaSlice<u32> = self.stream.alloc_zeros(4 * 128).map_err(failed)?;
-        // SAFETY: four words for each of 128 threads.
+        let out: CudaSlice<u32> = self.stream.alloc_zeros(11 * 128).map_err(failed)?;
+        // SAFETY: eleven words for each of 128 threads.
         unsafe {
             self.stream
                 .launch_builder(&kernel)
@@ -337,25 +339,44 @@ impl Lab {
 
 /// What `st_warp` wrote: see there.
 fn check_warp(words: &[u32]) -> Result<(), String> {
-    for (t, w) in words.chunks(4).enumerate() {
-        let (width, lane) = (w[0], w[1]);
-        if width != 32 {
+    for (t, w) in words.chunks(11).enumerate() {
+        if w[0] != 32 {
             return Err(format!(
-                "the kernels run in waves of {width} threads; they are written for 32"
+                "the kernels run in waves of {} threads; they are written for 32",
+                w[0]
             ));
         }
-        if lane != t as u32 % 32 {
-            return Err(format!("thread {t} runs in lane {lane}, not {}", t % 32));
+        let lane = t % 32;
+        if w[1] != lane as u32 {
+            return Err(format!("thread {t} runs in lane {}, not {lane}", w[1]));
         }
-        for (delta, got) in [(1, w[2]), (16, w[3])] {
-            // a lane with none below it keeps its own value, t + 1
-            let from = if t % 32 >= delta { t - delta } else { t };
+        // whose number each shuffle gives: past an end of the wave a lane
+        // keeps its own
+        let up = |by| if lane >= by { t - by } else { t };
+        let down = |by| if lane + by < 32 { t + by } else { t };
+        for (what, from, got) in [
+            ("shuffle up by 1", up(1), w[2]),
+            ("shuffle up by 16", up(16), w[3]),
+            ("shuffle down by 1", down(1), w[4]),
+            ("shuffle down by 16", down(16), w[5]),
+            ("swap with the next lane", t ^ 1, w[6]),
+            ("swap with lane + 16", t ^ 16, w[7]),
+            ("shuffle from lane 31", t - lane + 31, w[8]),
+            ("shuffle from lane 0", t - lane, w[9]),
+        ] {
             if got != from as u32 + 1 {
                 return Err(format!(
-                    "a shuffle by {delta} gave thread {t} the value {got}, not {}",
+                    "a {what} gave thread {t} the value {got}, not {}",
                     from + 1
                 ));
             }
+        }
+        let votes = (t >= 32) as u32 | ((t < 64) as u32) << 1;
+        if w[10] != votes {
+            return Err(format!(
+                "thread {t} saw its wave vote {}, not {votes}",
+                w[10]
+            ));
         }
     }
     Ok(())
@@ -766,7 +787,9 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
     tell(
         say,
         "copies and clearing",
-        Lab::memory().map(|()| String::new()).map_err(Trouble::text),
+        SelfTest::memory()
+            .map(|()| String::new())
+            .map_err(Trouble::text),
     );
     if libraries.compiler.is_err() {
         say("The kernels cannot be compiled on this computer, so nothing can be solved on the");
@@ -802,15 +825,15 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
 
     let plain = |r: Checked| r.map(|()| String::new()).map_err(Trouble::text);
     say("the card's basics:");
-    match Lab::new() {
-        Ok(lab) => {
-            tell(say, "waves of 32 threads and shuffles", plain(lab.warp()));
-            tell(say, "shared memory and barriers", plain(lab.shared(1326)));
-            tell(say, "kernel arguments", plain(lab.arguments()));
+    match SelfTest::new() {
+        Ok(test) => {
+            tell(say, "waves of 32 threads and shuffles", plain(test.warp()));
+            tell(say, "shared memory and barriers", plain(test.shared(1326)));
+            tell(say, "kernel arguments", plain(test.arguments()));
             tell(
                 say,
                 "buffers over 4 GB",
-                lab.far(free).map_err(Trouble::text),
+                test.far(free).map_err(Trouble::text),
             );
         }
         Err(e) => tell(say, "small test kernels", Err(e)),
@@ -824,7 +847,7 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
     let two = failures.get();
     say("three-player postflop, against the CPU:");
     let wide = "nearly all the shared memory of a block";
-    tell(say, wide, plain(Lab::wide()));
+    tell(say, wide, plain(SelfTest::wide()));
     for case in three::Case::ALL {
         tell(say, case.name, tried(|| case.run()));
     }
@@ -853,23 +876,45 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
 mod tests {
     use super::*;
 
+    /// What `st_warp` writes in waves of `width`.
     fn warp_words(width: u32) -> Vec<u32> {
         (0..128u32)
             .flat_map(|t| {
-                let up = |d: u32| if t % width >= d { t - d + 1 } else { t + 1 };
-                [width, t % width, up(1), up(16)]
+                let (lane, first) = (t % width, t / width * width);
+                let up = |by| if lane >= by { t - by } else { t };
+                let down = |by| if lane + by < width { t + by } else { t };
+                let wave = first..first + width;
+                let votes = wave.clone().all(|t| t >= 32) as u32
+                    | (wave.clone().all(|t| t < 64 || t % 32 != 5) as u32) << 1;
+                let number = [
+                    up(1),
+                    up(16),
+                    down(1),
+                    down(16),
+                    t ^ 1,
+                    t ^ 16,
+                    first + 31,
+                    first,
+                ];
+                [vec![width, lane], number.map(|t| t + 1).into(), vec![votes]].concat()
             })
             .collect()
     }
 
     #[test]
     fn waves_other_than_32_and_wrong_shuffles_are_refused() {
-        assert_eq!(check_warp(&warp_words(32)), Ok(()));
+        let right = warp_words(32);
+        assert_eq!(check_warp(&right), Ok(()));
         assert!(check_warp(&warp_words(64)).unwrap_err().contains("64"));
-        let mut wrong = warp_words(32);
-        wrong[4 * 40 + 3] += 1;
-        let said = check_warp(&wrong).unwrap_err();
-        assert!(said.contains("by 16") && said.contains("thread 40"));
+        // every word counts, in the first thread as in the last
+        for thread in [0, 40, 127] {
+            for word in 0..11 {
+                let mut wrong = right.clone();
+                wrong[11 * thread + word] += 1;
+                let said = check_warp(&wrong).unwrap_err();
+                assert!(word == 0 || said.contains(&format!("thread {thread} ")));
+            }
+        }
     }
 
     #[test]

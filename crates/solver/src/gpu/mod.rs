@@ -2895,9 +2895,8 @@ unsafe impl Send for PinnedBuf {}
 unsafe impl Sync for PinnedBuf {}
 
 impl PinnedBuf {
-    #[cfg(feature = "gpu")] // the Preflop Lab's engine
-    pub(crate) fn new(ctx: &impl crate::device::Context, len: usize) -> Result<PinnedBuf, String> {
-        Self::alloc(&ctx.shared(), len, false)
+    pub(crate) fn new(ctx: &Arc<CudaContext>, len: usize) -> Result<PinnedBuf, String> {
+        Self::alloc(ctx, len, false)
     }
 
     /// Acquire a pooled staging buffer of at least `min_len` floats, reusing

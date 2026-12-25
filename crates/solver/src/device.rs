@@ -20,9 +20,6 @@ pub use cudarc::{driver, nvrtc};
 #[cfg(all(feature = "gpu", feature = "rocm"))]
 pub use either::{driver, nvrtc};
 
-#[cfg(feature = "gpu")]
-use std::sync::Arc;
-
 /// Whether the solves of this program run on an AMD card (or would, if there
 /// were one).
 pub fn is_amd() -> bool {
@@ -71,27 +68,5 @@ pub(crate) fn said(err: impl std::fmt::Debug) -> String {
         format!("{err:?}")
     } else {
         format!("cuda: {err:?}")
-    }
-}
-
-/// A context the shared helpers (`gpu::PinnedBuf`) take. An engine still
-/// written for cudarc has cudarc's, which is another type once both makes are
-/// built in.
-#[cfg(feature = "gpu")]
-pub(crate) trait Context {
-    fn shared(&self) -> Arc<driver::CudaContext>;
-}
-
-#[cfg(feature = "gpu")]
-impl Context for Arc<driver::CudaContext> {
-    fn shared(&self) -> Arc<driver::CudaContext> {
-        self.clone()
-    }
-}
-
-#[cfg(all(feature = "gpu", feature = "rocm"))]
-impl Context for Arc<cudarc::driver::CudaContext> {
-    fn shared(&self) -> Arc<driver::CudaContext> {
-        Arc::new(driver::CudaContext::Nvidia(self.clone()))
     }
 }
