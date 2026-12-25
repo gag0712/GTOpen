@@ -183,6 +183,10 @@ the *relative* losses are the point. Mixed tables will be milder.
    (c-bet / barrel / fold-to-bet), which is where the modifiers pay.
 2. Mixed tables: your actual seat map (two fish, a nit, four TAGs) rather
    than seven copies of one type.
-3. A live read-training drill built on §3's cues, scored against these
-   loss numbers (a wrong nit read costs you more than a wrong TAG read, so
-   it should cost more in the drill).
+3. Done (2026-12-25): a live read-training drill built on §3's cues, READ
+   THE PLAYER in the PRACTICE tab. It deals a stranger's hands by the
+   numbers of §1 and prices a wrong read by the $2/$5 table of §4.2, so a
+   wrong nit read costs more than a wrong TAG read. After 25 hands the best
+   guess is right 7 times in 10, after 60 nearly 9
+   ([how it works](agents/practice.md#read-the-player)). Left: station or
+   folder as a second question, and whole tables instead of one player.
