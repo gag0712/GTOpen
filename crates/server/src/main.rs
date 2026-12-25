@@ -7563,14 +7563,20 @@ async fn main() {
         );
     }
     let shown = browser_addr(addr);
-    println!("GTO solver running at http://{shown}");
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(error) => {
             eprintln!("cannot bind {addr}: {error}");
+            if error.kind() == std::io::ErrorKind::AddrInUse {
+                eprintln!(
+                    "GTOpen may be running already: open http://{shown}, or set PORT to start \
+                     another one"
+                );
+            }
             std::process::exit(1);
         }
     };
+    println!("GTO solver running at http://{shown}");
     let served = if solver::assets::package_dir().is_some() {
         quit::serve_until_quit(listener, app).await
     } else {

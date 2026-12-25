@@ -13,6 +13,9 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - My Hands: a Mac now checks a three-player flop with more bet sizes where the memory allows it, because the GPU has the time for them. The line under the hand says which sizes it was solved with, as before.
 - Three players who play for tournament prizes are solved on the GPU too, with bounties or without. That takes it not quite twice as long as playing for chips, which is still about a quarter of the processor's time. A spot that does not fit in the free memory is solved on the processor, as before.
 - On a Mac, what a new tree says about the GPU's memory no longer counts the spot that was open before it. After a big one it could say that the processor would solve, although the GPU did.
+- Three players: a solve that you let go on and stopped right away is saved with its accuracy again. The save could say that the accuracy was not known.
+- "copy range" pressed while Browse or the chart is still opening does nothing now. It ran into an error.
+- Starting GTOpen while it is already running says so and gives the address to open. It first said that it was running, and then that it could not start.
 - This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
 
 ## 1.107.0 - 2026-12-26
