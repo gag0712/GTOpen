@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.74.1 - 2026-12-28
+
+- Preflop Lab: the measured player types ("Data · Nit", "Data · TAG" and so on) called far too often when someone had raised and another player had called in front of them. They were using the number of players who had already called or limped themselves. A nit went on with 59% of all hands there and now does with 9%, a TAG with 16% instead of 53%, a loose-passive fish with 29% instead of 61%. All 19 types were measured again over the same 8 million hands.
+- The types from CoinPoker and Ignition were right and stay as they are.
+- A player model you made from one of these types keeps its old numbers. Make it again from the type, or change "fold vs squeeze %" yourself: 91 for a nit, 84 for a TAG, 71 for a loose-passive fish.
+
 ## 1.74.0 - 2026-12-27
 
 - Side games. The Preflop Lab's form has a new choice, "Side game", for cash tables that play one on top of the pots:
