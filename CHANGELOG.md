@@ -2,6 +2,19 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.73.0 - 2026-12-25
+
+- My Hands: a new view, OPPONENTS. It counts what everybody else at your tables did, the way a tracker does, beside your own numbers in the same hands: VPIP, PFR, raises and limps first in, 3-bets, folds to a raise, c-bets, folds on every street, and how often they fold to small, middle and big bets.
+- It works as soon as a file is read, without a check. Count one session or all of them, and narrow it by date or by the seat you had. Nobody's name is kept, so it is all your opponents together, never one of them. Rows counted fewer than 50 times are grey.
+- MAKE A PLAYER MODEL turns the numbers into a player for the Preflop Lab, before the flop and after it: check it in the model editor, save it, and give it to any seat. Numbers with few hands behind them stay close to an average online player's.
+
+## 1.72.0 - 2026-12-25
+
+- Player models: after the flop they now fold more to a big bet than to a small one. Until now one number per street stood for every size, so a player who folds 45% gave up 45% to a third of the pot and to three times the pot alike. The numbers of a model are now for the usual bet, 60% of the pot on the flop, 55% on the turn and half the pot on the river. The other sizes follow from how players fold in 8.1 million hands of 25 and 50NL: on the flop 45% becomes 31% against a third of the pot and 58% against a pot-size bet.
+- They also fold less to an all-in than to another bet of that size, and much less to a raise of their own bet: whoever has bet has more to go on with. One number for everything folded 21 points too much to raises. How often they raise now follows the hands they do not fold.
+- New in the model editor: "fold vs pot-size bet %". Leave it empty for a player who reacts like most, or enter what you have seen. The same number as in the boxes beside it makes a player who does not look at the size.
+- This changes how every model plays after the flop, the ones you saved too: in "Play as model", in the trust dial and in reports against a model. Spots locked before keep their locks until you lock them again. The counts are in docs/bet_sizes.md.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

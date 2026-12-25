@@ -34,6 +34,7 @@ import { lacksWhy, oldRules } from './hand_why.js';
 import { lacksOdds, bareOdds, lacksCutEq, CUT_EQ_LEVEL } from './hand_odds.js';
 import { WHO_LEVEL, lacksWho } from './hand_who.js';
 import { SPANS, TREND_HANDS, periodsOf, trendsOf, niceTop, shortDay } from './hand_trend.js';
+import { NUMBERS, FEW, poolOf, median, modelOf } from './hand_pool.js';
 import {
   handPanel, verdictOf, lossClass, youHtml, solveWords, barHtml, decisionTip, WHY_LEVEL, ODDS_LEVEL, RULES_LEVEL,
 } from './hand_panel.js';
@@ -380,15 +381,16 @@ const say = text => Object.assign(new Error(text), { plain: true });
 const OPTS_KEY = 'gtopen-hands-opts';
 const FOLD_KEY = 'gtopen-hands-fold';
 
-export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
+export function initMyHands({ els, toast, openHand, openModel, namesLab = () => false }) {
   const store = typeof localStorage === 'undefined' ? null : localStorage;
   const S = {
     sessions: [], name: null, doc: null, results: {}, rows: [],
     sort: { key: 'lost', dir: -1 }, open: null, all: false,
     filter: emptyFilter(), pop: null, counts: null, kept: null,
     // the view under the filters ('hands' the list, 'leaks', 'stats' you
-    // against the solve, 'chart' the preflop chart, 'time' over time), how the leaks are grouped and sorted, and the leak
-    // or stat whose hands the list shows
+    // against the solve, 'chart' the preflop chart, 'time' over time, 'them'
+    // the opponents), how the leaks are grouped and sorted, and the leak or
+    // stat whose hands the list shows
     view: 'hands', group: 'spot', lsort: { key: 'lost', dir: -1 }, lall: false, leak: null,
     // the preflop chart's spot (a key of CHART_SPOTS; null: the first that
     // came up) and, against an open, the seat that opened ('' any)
@@ -396,6 +398,9 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
     // over time: the span of a bar ('sitting', 'week', 'month'; null: the
     // widest that gives three bars)
     tby: null,
+    // the opponents: counted in this session or in all of them, whose hands
+    // are read when they are asked for
+    pool: { all: false, hands: null, key: '', got: null },
     game: undefined, gameWhy: '', run: null, note: '', old: false, addNote: '',
     opts: readOpts(store?.getItem(OPTS_KEY)), level: 0,
     // the blocks of an opened hand the user folded to one line
@@ -420,7 +425,9 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
   async function loadSessions() {
     try {
       S.sessions = (await api.handsList()).sessions || [];
+      S.pool.hands = null;
       S.old = false;
+      if (S.view === 'them' && S.pool.all && S.doc && !S.open) renderList();   // counts them again
     } catch (e) {
       S.old = e?.status === 404 || e?.status === 405;
       S.sessions = [];
@@ -1410,6 +1417,89 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
     return `${seg}${chart}${table}`;
   }
 
+  // ------------------------------------------------------- opponents --
+
+  // The filters that count here: when a hand was played and from where. One
+  // that picks hands by what happened in them (3-bet pots, lost 5 bb) would
+  // bend every number, so it is neither shown nor used.
+  const POOL_KINDS = ['date', 'seats'];
+  const POOL_TIPS = {
+    times: 'How often one of them was in this spot and could have done it.',
+    them: 'How often they did, all your opponents together.',
+    you: 'How often you did in the same spot, in the same hands.',
+    model: 'Opens the model editor of the Preflop Lab with these numbers filled in. Save it there, and any seat can play like them: before the flop and after it.',
+    size: 'The middle one of all their first bets after the flop, as a share of the pot.',
+  };
+  async function readPool() {
+    const hands = new Map();
+    for (const [, doc] of await sessionDocs()) for (const h of doc.hands || []) if (!hands.has(h.id)) hands.set(h.id, h);
+    S.pool.hands = [...hands.values()];
+    if (S.view === 'them' && S.pool.all) { renderList(); renderFilters(); }
+  }
+  // The hands counted, and what was counted in them (kept until one of them changes).
+  function pooled() {
+    const f = { ...emptyFilter(), from: S.filter.from, to: S.filter.to, seats: S.filter.seats };
+    const all = S.pool.all ? S.pool.hands : S.doc.hands;
+    const key = JSON.stringify([S.pool.all || S.name, all.map(h => h.id), f.from, f.to, [...f.seats]]);
+    if (S.pool.key !== key) {
+      const hands = anyOn(f) ? all.filter(hand => keeps(f, { hand })) : all;
+      S.pool.got = { ...poolOf(hands), kept: anyOn(f) ? { n: hands.length, of: all.length } : null };
+      S.pool.key = key;
+    }
+    S.kept = S.pool.got.kept;
+    return S.pool.got;
+  }
+  function themHtml() {
+    const seg = S.sessions.length > 1 ? `<span class="seg-cap">COUNTED IN</span><div class="seg">${[['', 'THIS SESSION'], ['all', 'ALL SESSIONS']].map(([v, label]) =>
+      `<button type="button" class="${S.pool.all === !!v ? 'active' : ''}" data-act="pool" data-v="${v}">${label}</button>`).join('')}</div>` : '';
+    if (S.pool.all && !S.pool.hands) {
+      S.kept = null;
+      readPool();
+      return `<div class="mh-lhead">${seg}</div><p class="mh-none">Reading your sessions…</p>`;
+    }
+    const { them, you, left } = pooled();
+    if (!them.hands) {
+      // no check is needed for this view, so the words of the others do not fit
+      const it = left === 1 ? 'it' : 'them';
+      const why = left ? `${left === 1 ? 'The only hand here is' : `The ${many(left)} hands here are`} left out, for a straddle, a missing blind or no play in ${it}.`
+        : S.kept ? 'No hand passes these filters.' : 'There are no hands here yet.';
+      return `<div class="mh-lhead">${seg}</div><p class="mh-none">${why}</p>`;
+    }
+    const pct = (x, n) => (x == null ? '' : n >= 2000 ? `${(x * 100).toFixed(1)}%` : pc(x));
+    let group = '';
+    const line = (x, n, a, b, m) => {
+      const head = x.group === group ? '' : `<tr class="mh-sgroup"><td colspan="5">${group = x.group}</td></tr>`;
+      return `${head}<tr class="mh-still${n < FEW ? ' near' : ''}"><td class="w"><span data-tip="${esc(x.tip)}">${esc(x.name)}</span></td>` +
+        `<td class="num dim">${many(n)}</td><td class="num">${pct(a, n)}</td><td class="num dim">${pct(b, m)}</td><td>${trackHtml(b, a)}</td></tr>`;
+    };
+    const share = t => (t.n ? t.did / t.n : null);
+    const rows = NUMBERS.filter(x => them[x.key].n).map(x => line(x, them[x.key].n, share(them[x.key]), share(you[x.key]), you[x.key].n));
+    if (them.bets.length) {
+      rows.push(line({ group: 'THE SIZE OF THEIR BETS', name: 'Usual bet after the flop, share of the pot', tip: POOL_TIPS.size },
+        them.bets.length, median(them.bets), median(you.bets), 0));
+    }
+    const th = (label, tip) => `<th class="r" data-tip="${esc(tip)}">${label}</th>`;
+    return `<div class="mh-lhead">${seg}<span class="mh-poolof">All other players together, in ${many(them.hands)} ${them.hands === 1 ? 'hand' : 'hands'}</span>` +
+      (openModel ? `<button type="button" class="btn sm" data-act="model" data-tip="${esc(POOL_TIPS.model)}">MAKE A PLAYER MODEL</button>` : '') + `</div>` +
+      `<table class="mh-list mh-leaks mh-stats mh-them"><thead><tr><th>HOW OFTEN THEY</th>${th('TIMES', POOL_TIPS.times)}${th('THEY', POOL_TIPS.them)}${th('YOU', POOL_TIPS.you)}` +
+      `<th><span class="mh-key"><i class="sv"></i>they</span><span class="mh-key"><i class="me"></i>you</span></th></tr></thead><tbody>${rows.join('')}</tbody></table>` +
+      `<p class="mh-tnote dim">Grey rows were counted fewer than ${FEW} times and say little yet.${left ? ` ${many(left)} ${left === 1 ? 'hand' : 'hands'} with a straddle, a missing blind or no play in ${left === 1 ? 'it' : 'them'} ${left === 1 ? 'is' : 'are'} left out.` : ''}</p>`;
+  }
+  // The numbers as a player for the Preflop Lab, opened in its editor.
+  function makeModel() {
+    const { them } = pooled(), m = modelOf(them);
+    const few = NUMBERS.filter(x => m.few.includes(x.key));
+    const names = few.map(x => `${x.name.replace(/^… /, 'Fold ')}${/^(FLOP|TURN|RIVER)$/.test(x.group) ? ` on the ${x.group.toLowerCase()}` : ''}`);
+    const from = S.pool.all ? 'all your sessions' : `“${titleOf(S.name)}”`;
+    openModel({
+      // the letters a saved player may have in its name
+      label: (S.pool.all ? 'My opponents' : `Opponents ${titleOf(S.name)}`).replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim(),
+      stats: m.stats, postflop: m.postflop,
+      note: `Everybody you played against in ${from}: ${many(them.hands)} hands. The folds after the flop are for a pot of two players and the usual bet.` +
+        (names.length ? ` ${names.length > 6 ? `${names.length} of the numbers were` : `${names.join(', ')}: ${names.length > 1 ? 'these were' : 'this was'}`} counted fewer than ${FEW} times and stay close to an average online player’s.` : ''),
+    });
+  }
+
   // A leak or a stat was clicked: the list, with only the hands of its mistakes.
   function openLeak(i) {
     const l = S.leaks?.[i];
@@ -1419,7 +1509,10 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
     renderViews(); renderList(); renderFilters();
     els.main.querySelector('#mh-views')?.scrollIntoView({ block: 'nearest' });
   }
-  const viewsHtml = () => `<div class="seg">${[['hands', 'HANDS'], ['leaks', 'LEAKS'], ['stats', 'YOU VS THE SOLVE'], ['chart', 'PREFLOP CHART'], ['time', 'OVER TIME']].map(([k, label]) =>
+  const VIEWS = [['hands', 'HANDS'], ['leaks', 'LEAKS'], ['stats', 'YOU VS THE SOLVE'], ['chart', 'PREFLOP CHART'], ['time', 'OVER TIME'], ['them', 'OPPONENTS']];
+  // what the others did needs no check, the rest does
+  const NO_CHECK = ['hands', 'them'];
+  const viewsHtml = () => `<div class="seg">${VIEWS.filter(([k]) => S.doc?.pre || NO_CHECK.includes(k)).map(([k, label]) =>
     `<button type="button" class="${S.view === k ? 'active' : ''}" data-act="view" data-v="${k}">${label}</button>`).join('')}</div>`;
   function renderViews() {
     const box = els.main.querySelector('#mh-views');
@@ -1429,7 +1522,7 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
   function renderList() {
     if (room.px && room.id !== S.open) setRoom(0);
     const box = els.main.querySelector('#mh-listbox');
-    if (box) box.innerHTML = S.view === 'leaks' ? leaksHtml() : S.view === 'stats' ? statsHtml() : S.view === 'chart' ? chartHtml() : S.view === 'time' ? timeHtml() : listHtml();
+    if (box) box.innerHTML = S.view === 'leaks' ? leaksHtml() : S.view === 'stats' ? statsHtml() : S.view === 'chart' ? chartHtml() : S.view === 'time' ? timeHtml() : S.view === 'them' ? themHtml() : listHtml();
     const sum = els.main.querySelector('#mh-fsum');
     if (sum) sum.innerHTML = keptHtml();
   }
@@ -1440,7 +1533,7 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
   const FILTER_NAME = { date: 'Date', spot: 'Spot', seats: 'Seat', streets: 'Worst street', cards: 'Hole cards', lost: 'Lost' };
   const dayWords = (a, b) => (a && b ? daysText([a, b]) : dayText(a || b));
   const keptHtml = () => (S.kept
-    ? `<span><b>${many(S.kept.n)}</b> of ${many(S.rows.length)} hands${S.doc?.pre ? ` · ${bbText(S.kept.lost)} bb lost` : ''}</span>` +
+    ? `<span><b>${many(S.kept.n)}</b> of ${many(S.kept.of ?? S.rows.length)} hands${S.doc?.pre && S.kept.lost != null ? ` · ${bbText(S.kept.lost)} bb lost` : ''}</span>` +
       `<button type="button" class="mh-fx" data-act="fclear" data-tip="Takes every filter off.">CLEAR</button>`
     : '');
   // the leak whose hands the list shows, as one more button of the line
@@ -1492,7 +1585,7 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
     if (!S.doc?.hands?.length) return '';
     const f = S.filter;
     const btn = k => `<button type="button" class="mh-fb${isOn(f, k) ? ' on' : ''}${S.pop === k ? ' open' : ''}" data-act="fpop" data-k="${k}" aria-expanded="${S.pop === k}">${FILTER_NAME[k]}: <b>${esc(kindText(f, k, dayWords))}</b><em>▾</em></button>`;
-    return `<span class="k">FILTERS</span>${KINDS.map(btn).join('')}${leakChip()}<span class="mh-fsum" id="mh-fsum">${keptHtml()}</span>${S.pop ? popHtml(S.pop) : ''}`;
+    return `<span class="k">FILTERS</span>${(S.view === 'them' ? POOL_KINDS : KINDS).map(btn).join('')}${leakChip()}<span class="mh-fsum" id="mh-fsum">${keptHtml()}</span>${S.pop ? popHtml(S.pop) : ''}`;
   }
   // The open box sits under its button, inside the line's width.
   function placePop() {
@@ -1659,6 +1752,8 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
 
   function render() {
     const doc = S.doc;
+    // the leaks need a check; a session that lost its own goes back to the list
+    if (doc && !doc.pre && !NO_CHECK.includes(S.view)) S.view = 'hands';
     if (!doc) {
       els.main.innerHTML = `<div class="mh-empty"><h1>My Hands</h1><p>${S.name ? esc(S.note || 'Loading…')
         : 'Drop a hand history file on the left. Each hand is checked against the solve, and the list shows where your play cost the most, worst first.'}</p></div>`;
@@ -1686,10 +1781,7 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
       `<div class="mh-meta">${meta.join(' · ')}</div>` +
       `<div class="mh-run" id="mh-run">${runHtml()}</div>` +
       (sum ? `<div class="mh-short"><div class="k">IN SHORT</div>${shortHtml(sum, waiting)}</div>${tiles}` : '') +
-      (sum ? `<div class="mh-views" id="mh-views">${viewsHtml()}</div>` : '') +
-      `<div id="mh-listbox"></div>`;
-    // the leaks need a check; a session that lost its own goes back to the list
-    if (!sum) S.view = 'hands';
+      `<div class="mh-views" id="mh-views">${viewsHtml()}</div><div id="mh-listbox"></div>`;
     renderList();
     // the filters sit over the list, in a box of their own so that the list
     // can be drawn again under an open one
@@ -1746,11 +1838,13 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
       const v = t.closest('[data-act]').dataset.v;
       if (v === S.view) return;
       // back at the leaks, the list is every hand's again
-      S.view = v; S.open = null; S.step = null; S.lall = false;
+      S.view = v; S.open = null; S.step = null; S.lall = false; S.pop = null;
       if (v !== 'hands') S.leak = null;
       renderViews(); renderList(); renderFilters();
       return;
     }
+    if (act === 'pool') { S.pool.all = t.closest('[data-act]').dataset.v === 'all'; renderList(); renderFilters(); return; }
+    if (act === 'model') return void makeModel();
     if (act === 'lgroup') { S.group = t.closest('[data-act]').dataset.v; S.lall = false; renderList(); return; }
     if (act === 'lall') { S.lall = true; renderList(); return; }
     if (act === 'cspot') { S.cspot = t.closest('[data-act]').dataset.v; S.cvs = ''; renderList(); return; }
