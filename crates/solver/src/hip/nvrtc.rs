@@ -147,6 +147,58 @@ mod tests {
         assert!(!text.contains('\0'));
     }
 
+    /// AMD's own compiler takes every kernel, for every card it may meet, and
+    /// makes waves of 32 of them. Needs its libraries, but no card.
+    #[test]
+    #[ignore = "needs AMD's compiler (hipRTC)"]
+    fn amds_compiler_takes_every_kernel() {
+        let compiler = card::compiler()
+            .unwrap_or_else(|e| panic!("{e}\n{:#?}", crate::hip::library::libraries().tried));
+        for arch in ["gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201"] {
+            for (name, source) in [
+                ("selftest", include_str!("selftest.cu")),
+                ("two players", include_str!("../gpu/kernels.cu")),
+                (
+                    "two players, small numbers",
+                    include_str!("../gpu/kernels_q.cu"),
+                ),
+                ("three players", include_str!("../multiway/kernels.cu")),
+                (
+                    "three players, small numbers",
+                    crate::multiway::gpu::SMALL_KERNELS,
+                ),
+            ] {
+                let start = std::time::Instant::now();
+                let made = compile_with(compiler, &program_text(source), &options(arch))
+                    .unwrap_or_else(|e| panic!("{name} for {arch}: {e}"));
+                // the code object's notes: a key, then 32 as one byte
+                let key = b".wavefront_size";
+                let waves: Vec<u8> = made
+                    .code
+                    .windows(key.len() + 1)
+                    .filter(|w| w.starts_with(key))
+                    .map(|w| w[key.len()])
+                    .collect();
+                let kernels = source.matches("extern \"C\" __global__ ").count();
+                println!(
+                    "{arch} {name}: {} KB, {} kernels ({kernels} in the text), {:.1} s{}",
+                    made.code.len() / 1024,
+                    waves.len(),
+                    start.elapsed().as_secs_f64(),
+                    if made.log.is_empty() {
+                        String::new()
+                    } else {
+                        format!("; it said:\n{}", made.log)
+                    }
+                );
+                assert!(
+                    !waves.is_empty() && waves.iter().all(|&w| w == 32),
+                    "{waves:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn options_name_the_card_and_never_wide_waves() {
         assert_eq!(options("gfx1201"), ["--offload-arch=gfx1201"]);
