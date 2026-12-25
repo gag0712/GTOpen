@@ -55,11 +55,11 @@ tag names the fitting scale once so the browser zooms out to the whole page.
 Between a phone's layout and about 1,400 px nothing may stick out of the
 window either. The right end of the top bar holds the most: the solve button
 (longest: REBUILD & SOLVE) or STOP, the state (longest: a My Hands check), the
-share switch, the note to restart and the version. Up to 1,240 px it takes two
+share switch, the note to restart and the version. Up to 1,270 px it takes two
 lines of 326 px inside the bar's 46 px, wider windows only while the note to
 restart shows; a new button there has to fit those two lines. The list of My
 Hands needs 965 px, so up to 1,260 px the sessions stand in a row above it.
-When you change either, look at 981, 1,100, 1,240, 1,280 and 1,440 px in every
+When you change either, look at 981, 1,100, 1,270, 1,280 and 1,440 px in every
 state, the height too: a third line cuts STOP off without making the page wider.
 
 ## The page opens on the Preflop Lab

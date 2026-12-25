@@ -166,13 +166,13 @@ b { font-weight: inherit; }
    the right end then takes two short lines inside the same height, and the
    name leaves its tagline out for them. A little wider it does so only while
    the note to restart is there too. */
-@media (min-width: 981px) and (max-width: 1240px) {
+@media (min-width: 981px) and (max-width: 1270px) {
   .wordmark em { display: none; }
   #hdr-right { flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; max-width: 326px; }
   #status-pill { padding: 2px 11px; }
   #solve-controls .btn { padding: 2px 8px; letter-spacing: .04em; }
 }
-@media (min-width: 1241px) and (max-width: 1400px) {
+@media (min-width: 1271px) and (max-width: 1400px) {
   #hdr-right:has(.app-restart:not(.hidden)) { flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; max-width: 326px; }
   #hdr-right:has(.app-restart:not(.hidden)) #status-pill { padding: 2px 11px; }
   #hdr-right:has(.app-restart:not(.hidden)) .btn { padding: 2px 8px; letter-spacing: .04em; }
