@@ -25,6 +25,7 @@ use super::{
 use crate::preflop::{
     equity::{class_prob, NUM_CLASSES},
     metal_plan::{self, Blocks, DeckTables, Equities, Plan, Price, Span},
+    rnr::PfTrustReadout,
     PreflopSolver,
 };
 
@@ -51,6 +52,7 @@ const MAX_PENDING: usize = 3;
 #[derive(Clone, Copy, Default)]
 struct Tables {
     nodes: u64,
+    read_nodes: u64,
     sources: u64,
     kid_slots: u64,
     lists: u64,
@@ -72,6 +74,7 @@ struct Tables {
     order: u64,
     places: u64,
     corrections: u64,
+    reads: u64,
     reach: u64,
     mass: u64,
     ranks: u64,
@@ -86,6 +89,8 @@ struct Tables {
     blockers: u32,
     blocks: u32,
     bounties: u32,
+    trust: f32,
+    arena: u32,
 }
 
 /// `Args` in kernels.metal.
@@ -242,6 +247,15 @@ enum Reaches {
     Average,
 }
 
+/// The trust dial of HERO mode: how much, whose, and on which seats.
+struct Dial {
+    trust: f32,
+    hero: usize,
+    seats: Vec<usize>,
+    /// HERO's value against the averages.
+    readout: Vec<Op>,
+}
+
 pub struct MetalPreflop {
     device: Device,
     kernels: Vec<Kernel>,
@@ -250,17 +264,22 @@ pub struct MetalPreflop {
     regrets: Buf,
     sums: Buf,
     corrections: Buf,
+    /// Values at the root: `2 * p` seat p's best response, `2 * p + 1` its
+    /// average, `2 * seats + p` its average as the player it was read as.
     roots: Buf,
     work: Vec<Buf>,
     tables: Tables,
     /// Places in a `deck` kernel's table of shares.
     rooms: usize,
+    seats: usize,
+    /// The game's own arenas; the learners' under a trust dial come behind.
     arena_len: usize,
-    /// None for a seat that learns nothing.
-    passes: Vec<Option<Pass>>,
+    dial: Option<Dial>,
+    /// The seats that learn, in turn.
+    passes: Vec<Pass>,
     /// Everybody's reaches, for the current strategies.
     all_down: Vec<Op>,
-    discount: Op,
+    discount: Vec<Op>,
     evaluation: Vec<Op>,
     reaches: Reaches,
     corrections_version: (u32, u32),
@@ -277,8 +296,6 @@ impl MetalPreflop {
     pub fn unsupported(s: &PreflopSolver) -> Option<&'static str> {
         if s.three_way.is_some() {
             Some("the exact table for three players runs on the CPU only")
-        } else if s.rnr_active().is_some() {
-            Some("trust in the read below 100% runs on the CPU")
         } else {
             None
         }
@@ -304,7 +321,6 @@ impl MetalPreflop {
         }
         let device = Device::open_with(SOURCE)?;
         let plan = Plan::new(s)?;
-        let (regrets, sums) = metal_plan::arenas(s);
         let bytes = bytes_of(s, &plan);
         let room = room(bytes)
             .ok_or("no Apple silicon GPU")?
@@ -316,6 +332,15 @@ impl MetalPreflop {
                 room / 1_000_000
             ));
         }
+        MetalPreflop::build(device, s, &plan, bytes)
+    }
+
+    fn build(
+        device: Device,
+        s: &PreflopSolver,
+        plan: &Plan,
+        bytes: u64,
+    ) -> Result<MetalPreflop, String> {
         let kernels = Which::ALL
             .iter()
             .map(|w| device.kernel(w.name(), w.group()))
@@ -326,43 +351,55 @@ impl MetalPreflop {
             return Err("this GPU runs too few threads side by side".into());
         }
 
+        let trust = plan.trust.as_ref();
+        let (regrets, sums) = metal_plan::arenas(s);
+        let arena_len = regrets.len();
+        let arena = |own: &[f32], learners: Option<&Vec<f32>>| -> Result<Buf, String> {
+            let learners = learners.map_or(&[][..], |l| l);
+            let buf = device.zeroed::<f32>(own.len() + learners.len())?;
+            // SAFETY: the buffer is new.
+            unsafe {
+                buf.part(0, own.len()).copy_from_slice(own);
+                buf.part(own.len(), learners.len())
+                    .copy_from_slice(learners);
+            }
+            Ok(buf)
+        };
+        let regrets = arena(regrets, trust.map(|t| &t.regrets))?;
+        let sums = arena(sums, trust.map(|t| &t.sums))?;
+        let corrections = device.zeroed::<f32>(plan.corrections * NUM_CLASSES)?;
+        let roots = device.zeroed::<f32>(3 * plan.seats * NUM_CLASSES)?;
+        let reach = device.zeroed::<f32>(plan.reach_blocks * NUM_CLASSES + learners_of(plan))?;
+        // SAFETY: the buffer is new.
+        let at_root = unsafe { reach.part::<f32>(0, plan.seats * NUM_CLASSES) };
+        for (i, x) in at_root.iter_mut().enumerate() {
+            *x = class_prob(i % NUM_CLASSES);
+        }
+        let mass = device.zeroed::<f32>(plan.reach_blocks)?;
+        let ranks = device.zeroed::<f32>(ranks_of(s, plan))?;
+        let matchups = device.zeroed::<f32>(matchups_of(s, plan))?;
+        let values = device.zeroed::<f32>(plan.value_blocks * NUM_CLASSES)?;
+        let items = device.upload(&plan.items)?;
+        let leaves = device.upload(&plan.leaves)?;
+
         let mut fixed: Vec<Buf> = Vec::new();
         let mut put = |b: Result<Buf, String>| -> Result<u64, String> {
             fixed.push(b?);
             Ok(fixed.last().unwrap().address())
         };
         let eq = Equities::new(s);
-        let deck = s.multiway.as_ref().map(|d| DeckTables::new(d));
-        let deck = deck.unwrap_or_else(|| DeckTables {
-            order: Vec::new(),
-            places: Vec::new(),
-            rooms: 0,
-        });
-        let regrets = device.upload(regrets)?;
-        let sums = device.upload(sums)?;
-        let corrections = device.zeroed::<f32>(plan.corrections * NUM_CLASSES)?;
-        let roots = device.zeroed::<f32>(2 * plan.seats * NUM_CLASSES)?;
-        let reach = device.zeroed::<f32>(plan.reach_blocks * NUM_CLASSES)?;
-        // SAFETY: the buffer is new.
-        for block in
-            unsafe { reach.part::<f32>(0, plan.seats * NUM_CLASSES) }.chunks_mut(NUM_CLASSES)
-        {
-            for (h, x) in block.iter_mut().enumerate() {
-                *x = class_prob(h);
-            }
-        }
-        let mass = device.zeroed::<f32>(plan.reach_blocks)?;
-        let ranks = device.zeroed::<f32>(if s.cfg.card_removal {
-            plan.reach_blocks * 13
-        } else {
-            0
-        })?;
-        let matchups = device.zeroed::<f32>(matchups_of(s, &plan) * NUM_CLASSES)?;
-        let values = device.zeroed::<f32>(plan.value_blocks * NUM_CLASSES)?;
-        let items = device.upload(&plan.items)?;
-        let leaves = device.upload(&plan.leaves)?;
+        let deck = match &s.multiway {
+            Some(deck) => DeckTables::new(deck),
+            None => DeckTables::default(),
+        };
+        let nodes = put(device.upload(&plan.nodes))?;
+        let read_nodes = match trust {
+            Some(t) => put(device.upload(&t.as_read))?,
+            None => nodes,
+        };
         let tables = Tables {
-            nodes: put(device.upload(&plan.nodes))?,
+            nodes,
+            read_nodes,
             sources: put(device.upload(&plan.sources))?,
             kid_slots: put(device.upload(&plan.kid_slots))?,
             lists: put(device.upload(&plan.lists))?,
@@ -384,6 +421,7 @@ impl MetalPreflop {
             order: put(device.upload(&deck.order))?,
             places: put(device.upload(&deck.places))?,
             corrections: corrections.address(),
+            reads: put(device.upload(trust.map_or(&[][..], |t| &t.reads)))?,
             reach: reach.address(),
             mass: mass.address(),
             ranks: ranks.address(),
@@ -398,25 +436,18 @@ impl MetalPreflop {
             blockers: s.cfg.card_removal as u32,
             blocks: plan.reach_blocks as u32,
             bounties: s.cfg.has_bounties() as u32,
+            trust: trust.map_or(1.0, |t| t.trust),
+            arena: arena_len as u32,
         };
 
         let schedule = Schedule {
-            plan: &plan,
+            plan,
             blockers: s.cfg.card_removal,
         };
-        let passes = (0..plan.seats)
-            .map(|p| (!s.seat_static(p)).then(|| schedule.pass(p)))
-            .collect();
-        let mut evaluation = schedule.all_down(1);
-        for p in 0..plan.seats {
-            let best = if s.constrained_br(p) { 3 } else { 2 };
-            schedule.price(p, &mut evaluation);
-            for (k, mode) in [best, 1].into_iter().enumerate() {
-                schedule.up(p, mode, &mut evaluation);
-                evaluation.push(op(Which::Root, ((2 * p + k) as u32, 1), p, 0));
-                end(&mut evaluation);
-            }
-        }
+        let learners: Vec<usize> = match trust {
+            Some(t) => [&[t.hero][..], &t.seats].concat(),
+            None => (0..plan.seats).filter(|&p| !s.seat_static(p)).collect(),
+        };
         let mut gpu = MetalPreflop {
             kernels,
             fixed,
@@ -427,11 +458,18 @@ impl MetalPreflop {
             work: vec![reach, mass, ranks, matchups, values, items, leaves],
             tables,
             rooms: deck.rooms,
-            arena_len: metal_plan::arenas(s).0.len(),
-            passes,
+            seats: plan.seats,
+            arena_len,
+            dial: trust.map(|t| Dial {
+                trust: t.trust,
+                hero: t.hero,
+                seats: t.seats.clone(),
+                readout: schedule.readout(t.hero),
+            }),
+            passes: learners.into_iter().map(|p| schedule.pass(p)).collect(),
             all_down: schedule.all_down(0),
-            discount: op(Which::Discount, plan.actions, 0, 0),
-            evaluation,
+            discount: schedule.discount(),
+            evaluation: schedule.evaluation(s),
             reaches: Reaches::None,
             corrections_version: (u32::MAX, u32::MAX),
             open: None,
@@ -493,7 +531,7 @@ impl MetalPreflop {
         }
         let passes = std::mem::take(&mut self.passes);
         let mut whole = Ok(true);
-        for pass in passes.iter().flatten() {
+        for pass in &passes {
             if stopped() {
                 whole = Ok(false);
                 break;
@@ -516,16 +554,19 @@ impl MetalPreflop {
         }
         *iteration += 1;
         let t = *iteration as f64;
-        let mut discount = self.discount;
-        discount.args.pos = (t.powf(1.5) / (t.powf(1.5) + 1.0)) as f32;
-        discount.args.neg = 0.5;
-        discount.args.sums = (t / (t + 1.0)).powi(2) as f32;
-        self.run(&[discount], None)?;
+        let mut discount = self.discount.clone();
+        for op in &mut discount {
+            op.args.pos = (t.powf(1.5) / (t.powf(1.5) + 1.0)) as f32;
+            op.args.neg = 0.5;
+            op.args.sums = (t / (t + 1.0)).powi(2) as f32;
+        }
+        self.run(&discount, None)?;
         self.flush()?;
         Ok(true)
     }
 
-    /// Each seat's best-response gap and value under the average strategies.
+    /// Each seat's best-response gap and value under the average strategies,
+    /// as `PreflopSolver::gaps_and_evs`.
     pub fn gaps_and_evs(&mut self) -> Result<(Vec<f64>, Vec<f64>), String> {
         self.reaches = Reaches::Average;
         let ops = std::mem::take(&mut self.evaluation);
@@ -533,35 +574,81 @@ impl MetalPreflop {
         self.evaluation = ops;
         done?;
         self.synchronize()?;
-        // SAFETY: nothing is queued any more.
-        let roots = unsafe { self.roots.slice::<f32>() };
-        Ok(roots
-            .chunks(2 * NUM_CLASSES)
-            .map(|seat| {
-                let (best, average) = seat.split_at(NUM_CLASSES);
-                (0..NUM_CLASSES).fold((0.0, 0.0), |(gap, ev), h| {
-                    let weight = class_prob(h) as f64;
-                    let more = (best[h] - average[h]) as f64;
-                    (gap + weight * more, ev + weight * average[h] as f64)
-                })
+        let dial = self.dial.as_ref();
+        Ok((0..self.seats)
+            .map(|p| {
+                let (best, average) = (self.root(2 * p), self.root(2 * p + 1));
+                let gap = best.iter().zip(average).enumerate();
+                let gap = gap.map(|(h, (b, a))| class_prob(h) as f64 * (b - a) as f64);
+                let mut ev = value(average);
+                if let Some(d) = dial.filter(|d| d.seats.contains(&p)) {
+                    // its gap is that of the one who learns
+                    let trust = d.trust as f64;
+                    ev = trust * value(self.root(2 * self.seats + p)) + (1.0 - trust) * ev;
+                }
+                (gap.sum::<f64>(), ev)
             })
             .unzip())
+    }
+
+    /// HERO's value if the reads are right, at the dial, and if they are wrong;
+    /// None without a trust dial.
+    pub fn trust_readout(&mut self) -> Option<Result<PfTrustReadout, String>> {
+        let mut dial = self.dial.take()?;
+        let ops = std::mem::take(&mut dial.readout);
+        let mut values = Vec::new();
+        self.reaches = Reaches::Average;
+        for trust in [1.0, dial.trust, 0.0] {
+            // (the tables go into a command buffer when it is made)
+            let value = self.synchronize().and_then(|_| {
+                self.tables.trust = trust;
+                self.run(&ops, None)?;
+                self.synchronize()?;
+                Ok(value(self.root(2 * dial.hero + 1)))
+            });
+            values.push(value);
+        }
+        self.tables.trust = dial.trust;
+        dial.readout = ops;
+        let readout = values.into_iter().collect::<Result<Vec<_>, _>>();
+        let readout = readout.map(|v| PfTrustReadout {
+            trust: dial.trust as f64,
+            hero: dial.hero,
+            seats: dial.seats.clone(),
+            hero_ev_vs_read: v[0],
+            hero_ev_vs_mixture: v[1],
+            hero_ev_vs_adapting: v[2],
+        });
+        self.dial = Some(dial);
+        Some(readout)
+    }
+
+    /// Values at the root (see `roots`), once nothing is queued any more.
+    fn root(&self, i: usize) -> &[f32] {
+        // SAFETY: the callers have waited for everything.
+        let roots = unsafe { self.roots.slice::<f32>() };
+        &roots[i * NUM_CLASSES..][..NUM_CLASSES]
     }
 
     /// Copy regrets and sums into the CPU's solver; its count of rounds is
     /// the caller's to set.
     pub fn sync_to_cpu(&mut self, s: &mut PreflopSolver) -> Result<(), String> {
         self.synchronize()?;
-        let (regrets, sums) = metal_plan::arenas_mut(s);
-        if regrets.len() != self.arena_len {
-            return Err("the game changed under the GPU engine".into());
+        const CHANGED: &str = "the game changed under the GPU engine";
+        // SAFETY: nothing is queued any more.
+        let (regrets, sums) = unsafe { (self.regrets.slice(), self.sums.slice()) };
+        let (regrets, learned) = regrets.split_at(self.arena_len);
+        let (sums, played) = sums.split_at(self.arena_len);
+        let to = metal_plan::arenas_mut(s);
+        if to.0.len() != self.arena_len {
+            return Err(CHANGED.into());
         }
-        for (to, from) in [(regrets, &self.regrets), (sums, &self.sums)] {
-            // SAFETY: nothing is queued any more.
-            let from = unsafe { from.slice::<f32>() };
-            to.par_chunks_mut(1 << 18)
-                .zip(from.par_chunks(1 << 18))
-                .for_each(|(to, from)| to.copy_from_slice(&from[..to.len()]));
+        copy(to.0, regrets);
+        copy(to.1, sums);
+        if let Some(dial) = &self.dial {
+            let to = metal_plan::learners_mut(s, dial.hero, &dial.seats).ok_or(CHANGED)?;
+            copy(to.0, learned);
+            copy(to.1, played);
         }
         Ok(())
     }
@@ -664,21 +751,54 @@ impl Drop for MetalPreflop {
     }
 }
 
-/// Blocks of matchups: one table for payouts, two with bounties.
-fn matchups_of(s: &PreflopSolver, plan: &Plan) -> usize {
-    match (&s.cfg.icm, s.cfg.has_bounties()) {
-        (None, _) => 0,
-        (_, false) => plan.reach_blocks,
-        (_, true) => 2 * plan.reach_blocks,
+/// A seat's value from what each of its hands is worth.
+fn value(root: &[f32]) -> f64 {
+    let hands = root.iter().enumerate();
+    hands.map(|(h, &v)| class_prob(h) as f64 * v as f64).sum()
+}
+
+fn copy(to: &mut [f32], from: &[f32]) {
+    const PART: usize = 1 << 18;
+    to.par_chunks_mut(PART)
+        .zip(from.par_chunks(PART))
+        .for_each(|(to, from)| to.copy_from_slice(from));
+}
+
+// Lengths of buffers that not every game has.
+
+fn learners_of(plan: &Plan) -> usize {
+    plan.trust.as_ref().map_or(0, |t| t.reads.len())
+}
+
+fn ranks_of(s: &PreflopSolver, plan: &Plan) -> usize {
+    if s.cfg.card_removal {
+        plan.reach_blocks * 13
+    } else {
+        0
     }
+}
+
+/// One table for payouts, two with bounties.
+fn matchups_of(s: &PreflopSolver, plan: &Plan) -> usize {
+    let tables = match (&s.cfg.icm, s.cfg.has_bounties()) {
+        (None, _) => 0,
+        (_, false) => 1,
+        (_, true) => 2,
+    };
+    tables * plan.reach_blocks * NUM_CLASSES
 }
 
 /// Bytes of GPU buffers for a planned game.
 fn bytes_of(s: &PreflopSolver, plan: &Plan) -> u64 {
-    let per_block = NUM_CLASSES + 1 + if s.cfg.card_removal { 13 } else { 0 };
+    let blocks = plan.reach_blocks + plan.value_blocks + plan.corrections;
+    // the learners' arenas, their reaches and those of the players they were read as
+    let learners = 4 * learners_of(plan);
     let floats = 2 * metal_plan::arenas(s).0.len()
-        + plan.reach_blocks * per_block
-        + (plan.value_blocks + plan.corrections + matchups_of(s, plan)) * NUM_CLASSES
+        + learners
+        + blocks * NUM_CLASSES
+        + plan.reach_blocks
+        + ranks_of(s, plan)
+        + matchups_of(s, plan)
         + plan.forced.len()
         + plan.sources.len()
         + plan.kid_slots.len()
@@ -687,7 +807,9 @@ fn bytes_of(s: &PreflopSolver, plan: &Plan) -> u64 {
         + plan.masks.len()
         + plan.winners.len()
         + plan.changes.len();
+    let as_read = plan.trust.as_ref().map_or(&[][..], |t| &t.as_read);
     let tables = size_of_val(&plan.nodes[..])
+        + size_of_val(as_read)
         + size_of_val(&plan.items[..])
         + size_of_val(&plan.leaves[..])
         + size_of_val(&plan.terms[..])
@@ -762,6 +884,53 @@ impl Schedule<'_> {
         for b in blocks {
             push(ops, op(Which::Matchups, b.fours, 0, 0));
         }
+        end(ops);
+    }
+
+    /// The end of a round. With a trust dial the seats that were read have
+    /// arenas of the game's own as well, which fade like everybody's.
+    fn discount(&self) -> Vec<Op> {
+        let trust = self.plan.trust.as_ref();
+        let own = op(
+            Which::Discount,
+            self.plan.actions,
+            0,
+            trust.is_some() as u32,
+        );
+        let learners = trust.map(|t| op(Which::Discount, t.actions, 0, 0));
+        [own].into_iter().chain(learners).collect()
+    }
+
+    /// Everybody's best response and value under the average strategies.
+    fn evaluation(&self, s: &PreflopSolver) -> Vec<Op> {
+        let read = self.plan.trust.as_ref().map_or(&[][..], |t| &t.seats);
+        let mut ops = self.all_down(1);
+        for p in 0..self.plan.seats {
+            self.price(p, &mut ops);
+            if read.contains(&p) {
+                self.value(p, 3, 2 * p, &mut ops);
+                self.value(p, 4, 2 * self.plan.seats + p, &mut ops);
+            } else {
+                let best = if s.constrained_br(p) { 3 } else { 2 };
+                self.value(p, best, 2 * p, &mut ops);
+            }
+            self.value(p, 1, 2 * p + 1, &mut ops);
+        }
+        ops
+    }
+
+    /// HERO's value under the average strategies.
+    fn readout(&self, hero: usize) -> Vec<Op> {
+        let mut ops = self.all_down(1);
+        self.price(hero, &mut ops);
+        self.value(hero, 1, 2 * hero + 1, &mut ops);
+        ops
+    }
+
+    /// Seat `p`'s value at the root, from priced leaves, to `roots[to]`.
+    fn value(&self, p: usize, mode: u32, to: usize, ops: &mut Vec<Op>) {
+        self.up(p, mode, ops);
+        ops.push(op(Which::Root, (to as u32, 1), p, 0));
         end(ops);
     }
 

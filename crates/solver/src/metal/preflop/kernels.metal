@@ -20,7 +20,7 @@ using namespace metal;
 #define FORCED 2
 
 struct Node {
-    uint off, kids, forced, slot;
+    uint off, kids, forced, slot, mine;
     float paid;
     uchar actor, actions, source, frozen;
 };
@@ -46,6 +46,7 @@ struct Prize {
 // Field for field `Tables` in metal/preflop/mod.rs.
 struct Tables {
     device const Node* nodes;
+    device const Node* read_nodes; // with a trust dial: the seats as they were read
     device const uint* sources;
     device const uint* kid_slots;
     device const uint* lists;
@@ -67,6 +68,7 @@ struct Tables {
     device const uint4* order;
     device const ushort4* places;
     device const float* corrections;
+    device const float* reads; // their reaches, laid out like the learners' arenas
     device float* reach;
     device float* mass;
     device float* ranks;
@@ -78,14 +80,16 @@ struct Tables {
     float low, high; // limits of the calibrated realization
     uint seats;
     uint blockers;
-    uint blocks;   // reach blocks
+    uint blocks;   // reach blocks that others see
     uint bounties; // `ties` and its matchups are there
+    float trust;   // how likely a seat is the player it was read as
+    uint arena;    // where the learners' arenas start, behind the game's own
 };
 
 struct Args {
     uint first, count; // entries of a work list
     uint p;            // the traverser
-    uint mode;         // down: 1 = average strategies; up_own: see there; heads_up: Realization
+    uint mode;         // down: 1 = average strategies; up_own, discount: see there; heads_up: Realization
     uint add;          // pots: 1 = not the terminal's first
     float pos, neg, sums; // discounts
 };
@@ -137,9 +141,21 @@ inline void reach_on(constant Tables& t, constant Args& g, uint id, uint h, uint
     const Node n = t.nodes[id];
     float s[N];
     strategy<N>(t, n, h, g.mode, s, na);
-    const float r = t.reach[t.sources[id * t.seats + n.actor] * NC + h];
+    const float r = t.reach[n.mine * NC + h];
     device float* to = t.reach + (t.seats + n.kids) * NC + h;
-    for (uint a = 0; a < na; a++) to[a * NC] = r * s[a];
+    if (n.off < t.arena) {
+        for (uint a = 0; a < na; a++) to[a * NC] = r * s[a];
+        return;
+    }
+    // A seat under the trust dial (rnr.rs) learns for itself, and the others
+    // see that player and the one it was read as mixed.
+    const uint at = n.off - t.arena + h;
+    device float* mine = t.reach + t.blocks * NC + at;
+    for (uint a = 0; a < na; a++) {
+        const float own = r * s[a];
+        mine[a * NC] = own;
+        to[a * NC] = t.trust * t.reads[at + a * NC] + (1.f - t.trust) * own;
+    }
 }
 
 // Reaches after each action of a list of nodes.
@@ -638,9 +654,8 @@ kernel void up_sum(EACH)
 }
 
 template <uint N>
-inline void own(constant Tables& t, constant Args& g, uint id, uint h, uint na)
+inline void own(constant Tables& t, constant Args& g, uint id, Node n, uint h, uint na)
 {
-    const Node n = t.nodes[id];
     float v[N];
     for (uint a = 0; a < na; a++) {
         const uint slot = t.kid_slots[n.kids + a];
@@ -657,7 +672,7 @@ inline void own(constant Tables& t, constant Args& g, uint id, uint h, uint na)
         out = 0.f;
         for (uint a = 0; a < na; a++) out += s[a] * v[a];
         if (g.mode == 0 && n.source == LEARNS) {
-            const float r = t.reach[t.sources[id * t.seats + g.p] * NC + h];
+            const float r = t.reach[n.mine * NC + h];
             device float* regrets = t.regrets + n.off + h;
             device float* sums = t.sums + n.off + h;
             for (uint a = 0; a < na; a++) {
@@ -670,18 +685,20 @@ inline void own(constant Tables& t, constant Args& g, uint id, uint h, uint na)
 }
 
 // Where the traverser acts. g.mode: 0 learns, 1 plays the averages, 2 best
-// response, 3 best response where the seat learns.
+// response, 3 best response where the seat learns, 4 plays as it was read.
 kernel void up_own(EACH)
 {
     ENTRY
     const uint id = t.lists[e];
-    BY_ACTIONS(t.nodes[id].actions, own, t, g, id, h)
+    const Node n = (g.mode == 4 ? t.read_nodes : t.nodes)[id];
+    BY_ACTIONS(n.actions, own, t, g, id, n, h)
 }
 
+// g.mode 1: the game's own arenas for every seat, those that were read too.
 kernel void discount(EACH)
 {
     ENTRY
-    const Node n = t.nodes[t.lists[e]];
+    const Node n = (g.mode ? t.read_nodes : t.nodes)[t.lists[e]];
     for (uint a = 0; a < n.actions; a++) {
         const uint at = n.off + a * NC + h;
         const float r = t.regrets[at];

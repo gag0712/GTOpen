@@ -20,7 +20,7 @@
 
 use super::{
     balanced_family,
-    equity::{TieTable, NUM_CLASSES},
+    equity::{class_prob, TieTable, NUM_CLASSES},
     icm::IcmFlat,
     multiway::{CoupledDeck, SAMPLES},
     PNode, PreflopSolver, KIND_ACTION, KIND_POT_SHARE,
@@ -46,6 +46,8 @@ pub(crate) struct Node {
     pub forced: u32,
     /// Its value block.
     pub slot: u32,
+    /// The reach block of the seat that acts, as that seat knows it.
+    pub mine: u32,
     /// What the seat that acts has put in.
     pub paid: f32,
     pub actor: u8,
@@ -188,6 +190,26 @@ pub(crate) struct SeatPlan {
     pub blocks: Blocks,
 }
 
+/// The trust dial of HERO mode (rnr.rs). A seat with a model is the player in
+/// it with chance `trust`, and one who learns otherwise. In the plan the seat
+/// is the one who learns; the others see the mixture of both. Its arenas come
+/// behind the game's own and its reach blocks behind the ones the others see,
+/// both in the order of the tree.
+pub(crate) struct Trust {
+    pub trust: f32,
+    pub hero: usize,
+    pub seats: Vec<usize>,
+    /// Their action nodes.
+    pub actions: Span,
+    /// All nodes with these seats as the players in their models.
+    pub as_read: Vec<Node>,
+    /// The reaches of those, one block for each of the learners'.
+    pub reads: Vec<f32>,
+    /// The learners' arenas now.
+    pub regrets: Vec<f32>,
+    pub sums: Vec<f32>,
+}
+
 #[derive(Default)]
 pub(crate) struct Plan {
     pub seats: usize,
@@ -218,6 +240,7 @@ pub(crate) struct Plan {
     /// Action nodes by how often their seat has acted before, then by seat.
     pub down: Vec<Vec<Span>>,
     pub by_seat: Vec<SeatPlan>,
+    pub trust: Option<Trust>,
     /// Blocks of flop corrections: the heads-up net's, then the other's.
     pub corrections: usize,
 }
@@ -294,6 +317,7 @@ impl Plan {
         }
 
         plan.add_nodes(s, &slots, chips);
+        plan.add_trust(s)?;
         let mut acting: Vec<u32> = (0..n as u32)
             .filter(|&i| s.nodes[i as usize].kind == KIND_ACTION)
             .collect();
@@ -346,6 +370,7 @@ impl Plan {
             if nd.kind == KIND_ACTION {
                 let actor = nd.actor as usize;
                 node.off = nd.data_off as u32;
+                node.mine = self.sources[i * self.seats + actor];
                 node.actor = nd.actor;
                 node.actions = nd.actions.len() as u8;
                 node.paid = nd.invested[actor] as f32;
@@ -365,6 +390,70 @@ impl Plan {
             }
             self.nodes.push(node);
         }
+    }
+
+    fn add_trust(&mut self, s: &PreflopSolver) -> Result<(), String> {
+        let Some((trust, hero)) = s.rnr_active() else {
+            return Ok(());
+        };
+        let seats = s.trust_seats();
+        let as_read = self.nodes.clone();
+        let (mut nodes, mut reads, mut regrets) = (Vec::new(), Vec::new(), Vec::new());
+        let main = arenas(s).0;
+        // where a seat's own blocks are, for the edges it chooses
+        let mut own = vec![NONE; self.kid_slots.len()];
+        for (i, nd) in s.nodes.iter().enumerate() {
+            if nd.kind != KIND_ACTION || !seats.contains(&(nd.actor as usize)) {
+                continue;
+            }
+            nodes.push(i as u32);
+            let node = &mut self.nodes[i];
+            let edge = (node.mine as usize).checked_sub(self.seats);
+            let before = edge.map(|edge| own[edge] as usize);
+            if let Some(block) = before {
+                node.mine = (self.reach_blocks + block) as u32;
+            }
+            node.off = (s.arena_len + reads.len()) as u32;
+            node.frozen = 0;
+            if !s.point_locks.contains_key(&(i as u32)) {
+                node.source = LEARNS;
+            }
+            let sigma = s.average_strategy(i);
+            regrets.extend_from_slice(&main[nd.data_off..nd.data_off + sigma.len()]);
+            for (a, part) in sigma.chunks(NUM_CLASSES).enumerate() {
+                own[nd.child_start as usize + a] = (reads.len() / NUM_CLASSES) as u32;
+                for (h, x) in part.iter().enumerate() {
+                    let reach = before.map_or(class_prob(h), |b| reads[b * NUM_CLASSES + h]);
+                    reads.push(reach * x);
+                }
+            }
+        }
+        if s.arena_len + reads.len() > u32::MAX as usize
+            || self.reach_blocks * NUM_CLASSES + reads.len() > u32::MAX as usize
+        {
+            return Err("the game is too big for the GPU engine's 32-bit addresses".into());
+        }
+        let mut sums = vec![0.0; reads.len()];
+        if let Some(f) = s.pf_free.as_deref()
+            && (f.hero, &f.seats) == (hero, &seats)
+        {
+            // SAFETY: nobody writes while the caller holds the solver.
+            unsafe {
+                regrets.copy_from_slice(f.regrets.slice());
+                sums.copy_from_slice(f.strat.slice());
+            }
+        }
+        self.trust = Some(Trust {
+            trust,
+            hero,
+            seats,
+            actions: self.list(nodes),
+            as_read,
+            reads,
+            regrets,
+            sums,
+        });
+        Ok(())
     }
 
     fn add_terms(&mut self, s: &PreflopSolver, flat: &IcmFlat) {
@@ -636,6 +725,20 @@ pub(crate) fn arenas_mut(s: &mut PreflopSolver) -> (&mut [f32], &mut [f32]) {
     unsafe { (s.regrets.slice_mut(), s.strat_sum.slice_mut()) }
 }
 
+/// The arenas of the learners under the trust dial of `t`, if it is still the
+/// solver's.
+pub(crate) fn learners_mut<'a>(
+    s: &'a mut PreflopSolver,
+    hero: usize,
+    seats: &[usize],
+) -> Option<(&'a mut [f32], &'a mut [f32])> {
+    s.sync_pf_free();
+    let f = s.pf_free.as_deref()?;
+    // SAFETY: `&mut` means that no pass is running.
+    let both = unsafe { (f.regrets.slice_mut(), f.strat.slice_mut()) };
+    (f.hero == hero && f.seats == seats).then_some(both)
+}
+
 /// The corrections as the plan numbers them; zeros before the first refresh.
 pub(crate) fn corrections(s: &PreflopSolver, out: &mut [f32]) {
     out.fill(0.0);
@@ -728,6 +831,7 @@ const PARTS: usize = NUM_CLASSES.div_ceil(LANES);
 /// out once per group. A batch keeps the groups of its 32 particles in one
 /// table of `rooms` places; the particles are dealt out so that every batch
 /// needs about as many.
+#[derive(Default)]
 pub(crate) struct DeckTables {
     /// `[batch][four][lane][4]`: the class at each place from the weakest up,
     /// bit 8 where a group ends, and the group's place in the high half.

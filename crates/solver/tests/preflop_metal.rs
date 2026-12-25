@@ -17,6 +17,7 @@ use solver::{
     metal::preflop::MetalPreflop,
     preflop::{
         equity::{EquityTable, NUM_CLASSES},
+        rnr::PfTrustReadout,
         BucketPolicy, PreflopSolver, SeatProfile, BUCKET_VS_RAISE, NUM_BUCKETS,
     },
 };
@@ -106,9 +107,10 @@ fn same_solve(build: impl Fn() -> PreflopSolver, rounds: u32) {
         let ((r0, s0), (r1, s1)) = (cpu.arena_snapshot(), gs.arena_snapshot());
         let (r, s) = (worst(&r0, &r1), worst(&s0, &s1));
         println!("  round {round}: regrets differ by {r:.1e}, sums by {s:.1e}");
+        let l = worst(&learners(&cpu), &learners(&gs));
         match round {
-            1 => assert!(r < 5e-5 && s < 1e-6),
-            5 => assert!(r < 1e-3 && s < 1e-3),
+            1 => assert!(r < 5e-5 && s < 1e-6 && l < 1e-4, "learners by {l}"),
+            5 => assert!(r < 1e-3 && s < 1e-3 && l < 1e-3, "learners by {l}"),
             20 => same_decisions(&cpu, &gs),
             _ => {}
         }
@@ -118,6 +120,11 @@ fn same_solve(build: impl Fn() -> PreflopSolver, rounds: u32) {
     println!("  gaps differ by {g:.1e} bb, values by {e:.1e}");
     assert!(g < 5e-3, "gaps {g0:?} on the CPU, {g1:?}");
     assert!(e < 5e-3, "values {e0:?} on the CPU, {e1:?}");
+    if let (Ok(a), Ok(b)) = (cpu.trust_readout(), gs.trust_readout()) {
+        let t = far(&readout(a), &readout(b));
+        println!("  HERO's values under the dial by {t:.1e}");
+        assert!(t < 5e-3);
+    }
 }
 
 /// The accuracy check on the GPU, against the CPU's of the same strategies.
@@ -125,6 +132,23 @@ fn same_check(gpu: &mut MetalPreflop, s: &PreflopSolver) {
     let ((g0, e0), (g1, e1)) = (s.gaps_and_evs(), gpu.gaps_and_evs().unwrap());
     assert!(far(&g0, &g1) < 1e-4, "gaps {g0:?} on the CPU, {g1:?}");
     assert!(far(&e0, &e1) < 1e-4, "values {e0:?} on the CPU, {e1:?}");
+    let (a, b) = (s.trust_readout().ok(), gpu.trust_readout());
+    assert_eq!(a.is_some(), b.is_some());
+    if let (Some(a), Some(b)) = (a, b) {
+        let (a, b) = (readout(a), readout(b.unwrap()));
+        assert!(far(&a, &b) < 1e-4, "HERO makes {a:?} on the CPU, {b:?}");
+    }
+}
+
+fn readout(r: PfTrustReadout) -> [f64; 3] {
+    let others = [r.hero_ev_vs_mixture, r.hero_ev_vs_adapting];
+    [r.hero_ev_vs_read, others[0], others[1]]
+}
+
+/// What the learners under the trust dial play, if there are any.
+fn learners(s: &PreflopSolver) -> Vec<f32> {
+    let nodes = (0..s.nodes.len()).filter(|&i| s.nodes[i].kind == 0);
+    nodes.flat_map(|i| s.free_strategy(i)).flatten().collect()
 }
 
 fn same_decisions(a: &PreflopSolver, b: &PreflopSolver) {
@@ -387,6 +411,47 @@ fn frozen_seats_models_locks_and_hero() {
         s
     };
     same_solve(hero, 60);
+}
+
+/// HERO against two players who are what their models say only so often.
+#[test]
+fn a_dial_for_trust_in_the_models() {
+    let games = [
+        json!({"card_removal": true, "stack": 20.0}),
+        json!({"stack": 25.0, "stacks": [25.0, 6.0, 14.0], "add_allin": true}),
+        json!({"stack": 40.0, "realization": "leafnet", "leaf_net": "v4", "leaf_net_3p": "v1"}),
+        json!({"stack": 25.0, "stacks": [25.0, 6.0, 14.0], "add_allin": true, "rake_pct": 0.0,
+            "icm": {"payouts": [50.0, 30.0, 20.0]}}),
+    ];
+    for (kind, trust) in games.into_iter().zip([0.6, 0.3, 0.8, 0.5]) {
+        println!("{kind}, {trust}");
+        let build = || {
+            let mut s = game(seats(3, kind.clone()));
+            s.set_leaf_schedule(3, None);
+            for _ in 0..12 {
+                s.iterate();
+            }
+            let reads = [(0.3, 0.2), (0.6, 0.0)]
+                .map(|(call, raise)| Some(model(vec![Some(policy(call, raise)); NUM_BUCKETS])));
+            let [small, big] = reads;
+            s.set_table(vec![false; 3], vec![None, small, big]).unwrap();
+            // a locked spot binds the one who learns as well
+            s.lock_point(&[0], None).unwrap();
+            s.set_hero(Some(0)).unwrap();
+            s.set_trust(Some(trust)).unwrap();
+            s
+        };
+        assert!(learners(&build()).is_empty());
+        same_solve(build, 60);
+        // from the start: the learners begin with the table's regrets
+        let (mut cpu, mut gs) = (build(), build());
+        let mut gpu = MetalPreflop::new(&gs).unwrap();
+        cpu.iterate();
+        gpu.iterate(&mut gs, None).unwrap();
+        gpu.sync_to_cpu(&mut gs).unwrap();
+        same_check(&mut gpu, &gs);
+        assert!(worst(&learners(&cpu), &learners(&gs)) < 1e-4);
+    }
 }
 
 /// From a solve that is under way on the CPU to the GPU and back.
