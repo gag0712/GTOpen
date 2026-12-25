@@ -61,10 +61,10 @@ fn main() {
                 Ok("i16") => Some(Storage::Compressed),
                 _ => None,
             },
-            budget_bytes: None,
             max_cards_per_group: std::env::var("SOLVER_GPU_GROUP")
                 .ok()
                 .and_then(|s| s.parse().ok()),
+            ..Default::default()
         };
         let ti = Instant::now();
         let mut gpu = solver::multiway::gpu::MwGpuSolver::with_options(spot.clone(), algo, &opts)
