@@ -1453,8 +1453,9 @@ $('run-target').addEventListener('input', () => drawChart(chartHistory));
 let savedSolves = []; // [{ name, players }], for the list and the overwrite confirm
 async function refreshSaves() {
   try {
+    const now = await api.saves();
     const sel = $('load-select'), picked = sel.value && savedSolves[+sel.value];
-    savedSolves = await api.saves();
+    savedSolves = now;
     sel.innerHTML = '<option value="">saved solves…</option>';
     savedSolves.forEach((sv, i) => {
       const o = document.createElement('option');
