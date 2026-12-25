@@ -958,10 +958,16 @@ fn gpu_budget() -> (u64, bool) {
 
 /// Build the tree-info summary returned to the UI, including the RAM (arena)
 /// and estimated VRAM footprint plus the live GPU budget for this spot.
-fn tree_info(spot: &Spot, arena_mb: f64) -> TreeInfo {
+/// `solved`: its arenas are full, so they are not among the free memory (a
+/// Mac's GPU works in the same).
+#[cfg_attr(not(feature = "metal"), allow(unused_variables))]
+fn tree_info(spot: &Spot, arena_mb: f64, solved: bool) -> TreeInfo {
     let plan = gpu_budget();
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
-    let plan = metal::plan_mb(spot, arena_mb).map_or(plan, |mb| (mb, true));
+    let plan = {
+        let copy_mb = if solved { 0.0 } else { arena_mb };
+        metal::plan_mb(spot, copy_mb).map_or(plan, |mb| (mb, true))
+    };
     let (gpu_cap_mb, gpu_available) = plan;
     let vram_mb = spot.vram_estimate_bytes() as f64 / 1e6;
     // Only a spot that may not fit whole pays for the second plan.
@@ -1232,8 +1238,6 @@ async fn build_spot(
         )));
     }
 
-    let info = tree_info(&spot, arena_mb);
-
     // The new spot is valid and fits: NOW stop any running solve and drop
     // the old session, freeing its arena before the new one is allocated.
     let st = state.clone();
@@ -1259,6 +1263,8 @@ async fn build_spot(
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?;
+    // (now that the old one is gone: a GPU has that much more room)
+    let info = tree_info(&solver.spot, arena_mb, false);
 
     let session = Session {
         solver: Arc::new(Mutex::new(solver)),
@@ -7138,7 +7144,7 @@ async fn load_solve(
         .map_err(bad_request)?;
 
     let spot = &solver.spot;
-    let info = tree_info(spot, solver.arena_bytes() as f64 / 1e6);
+    let info = tree_info(spot, solver.arena_bytes() as f64 / 1e6, true);
     let iteration = solver.iteration;
     let spot_pot = spot.tree.config.starting_pot;
     let mut spot_request = spot_request_from_config(&spot.config);

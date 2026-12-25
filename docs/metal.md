@@ -18,7 +18,10 @@ solve on the CPU.
 - Not covered, and solved on the CPU: PCFR+, least-exploitable locks and "trust
   the read" below 100% after the flop, shared solves, and trees that do not fit
   in memory (there is no small-number layout as for CUDA). With three players
-  also: two opponents who both hold close to any two cards.
+  also: ranges too wide for the memory next to the GPU's cores. On a turn all
+  three may hold any two cards when they play for chips; for prizes 65% of all
+  hands each still fit and 80% do not. The solve then says so and runs on the
+  CPU.
   My Hands' "GPU only" still asks for an NVIDIA card.
 - The server picks the engine by the size of the tree, `WORTHWHILE` in
   `crates/solver/src/metal/mod.rs` (nodes times the hands of both ranges) and in

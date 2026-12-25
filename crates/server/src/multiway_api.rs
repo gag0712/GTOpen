@@ -409,6 +409,22 @@ fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
     }
 }
 
+/// GPU memory (MB) a solve of the tree may use now: more than before, once the
+/// spot that was open is gone. `solved`: its arenas are full, so they are not
+/// among the free memory (a Mac's GPU works in the same).
+#[cfg_attr(not(feature = "metal"), allow(unused_variables))]
+fn gpu_cap_mb(info: &MwTreeInfo, solved: bool) -> u64 {
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    if info.gpu_available {
+        let copy_mb = if solved { 0.0 } else { info.arena_mb };
+        return crate::metal::room_mb(copy_mb).unwrap_or(info.gpu_cap_mb);
+    }
+    match crate::gpu_budget() {
+        (mb, true) => mb,
+        _ => info.gpu_cap_mb,
+    }
+}
+
 fn ram_cap_mb() -> f64 {
     if let Some(v) = std::env::var("SOLVER_MEM_MB")
         .ok()
@@ -570,10 +586,11 @@ async fn build(
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    let info = tree_info(&spot, secs);
+    let mut info = tree_info(&spot, secs);
     let instead = "; use fewer bet sizes or a later street";
     fits_in_memory(&app, &info, "this tree", instead)?;
     drop_all(&app).await?;
+    info.gpu_cap_mb = gpu_cap_mb(&info, false);
     let solver =
         tokio::task::spawn_blocking(move || MwSolver::new(Arc::new(spot), Storage::Compressed))
             .await
@@ -1517,6 +1534,8 @@ async fn load(
     .map_err(bad_request)?;
     let iteration = s.iteration;
     let exploit_pct = hdr.exploit_pct_pot;
+    let mut info = tree_info(&s.spot, secs);
+    info.gpu_cap_mb = gpu_cap_mb(&info, true);
     let status = MwStatus {
         state: "done".into(),
         iteration,
@@ -1529,7 +1548,7 @@ async fn load(
             })
             .into_iter()
             .collect(),
-        tree: Some(tree_info(&s.spot, secs)),
+        tree: Some(info),
         // a save has no request: one is made from its config
         spot_request: Some(spot_request_from_config(&s.spot.config)),
         ..Default::default()

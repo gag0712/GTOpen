@@ -72,8 +72,14 @@ pub(crate) fn plan_three_mb(spot: &MwSpot, arena_mb: f64) -> Option<(f64, u64)> 
     if !tries_three(spot) {
         return None;
     }
+    let room = room_mb(arena_mb)?;
+    Some((three::estimate(spot) as f64 / 1e6, room))
+}
+
+/// GPU memory (MB) a solve may use now beside the CPU's copy of `arena_mb`.
+pub(crate) fn room_mb(arena_mb: f64) -> Option<u64> {
     let room = budget()?.saturating_sub((arena_mb * 1e6) as u64);
-    Some((three::estimate(spot) as f64 / 1e6, room / 1_000_000))
+    Some(room / 1_000_000)
 }
 
 /// Run a solve on the GPU. False when the CPU has to run it, or the rest of
