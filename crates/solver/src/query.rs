@@ -1437,7 +1437,8 @@ pub struct ProfileLockSummary {
     pub root_evidence: Option<ProfileRootEvidence>,
 }
 
-pub(crate) const PROFILE_LABEL: &str = "profile:";
+/// What the label of a lock starts with when a player model set it.
+pub const PROFILE_LABEL: &str = "profile:";
 
 impl Solver {
     /// Remove every profile-generated lock (manual point-locks keep the

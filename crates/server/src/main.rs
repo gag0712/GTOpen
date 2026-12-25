@@ -31,6 +31,7 @@ type ApiError = (StatusCode, String);
 use solver::check_plan::CopyPace;
 
 mod hands;
+mod kept;
 #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
 mod metal;
 mod multiway_api;
@@ -197,6 +198,8 @@ struct AppState {
     why: why::WhyState,
     /// Browse's "other bet sizes": the newest request and its solved menus.
     resize: resize::ResizeState,
+    /// Browse's kept solve, which the open one is compared with.
+    kept: kept::KeptState,
     /// My Hands: the run that checks played hands against their flop solves.
     hands: hands::HandsState,
     /// SHARE SOLVES: the opt-in gift of studied flops to the public pool.
@@ -1179,6 +1182,7 @@ async fn build_spot(
     // arenas); the new arenas are allocated only after the old session is
     // dropped below.
     let storage = storage_from_env();
+    let _room = kept::make_room(&state).await;
     let cap_mb = mem_cap_mb() + old_arena_credit_mb(&state) + multiway_api::arena_credit_mb();
     let node_cap = node_budget(cap_mb, &config, storage);
     let spot = tokio::task::spawn_blocking(move || Spot::new_with_limit(config, Some(node_cap)))
@@ -1430,6 +1434,7 @@ async fn start_solve(
             });
         }
     }
+    state.kept.let_go();
 
     let handle = std::thread::spawn(move || {
         // Unwind guard: the worker's "not running" states are set only on
@@ -6896,7 +6901,6 @@ const SAVE_MAGIC_SMALL: &[u8] = b"GTOSOLVE4\n";
 #[derive(Deserialize)]
 struct SaveHeaderPeek {
     config: SpotConfig,
-    #[allow(dead_code)]
     iteration: u32,
     /// Typed here only so peek rejects a malformed value; `Solver::load`
     /// applies it. Anything load can refuse must fail in the peek, or the
@@ -6910,8 +6914,9 @@ struct SaveHeaderPeek {
     #[serde(default)]
     locks: Vec<(u32, Vec<f32>)>,
     #[serde(default)]
-    #[allow(dead_code)]
     lock_labels: Vec<(u32, String)>,
+    #[serde(default)]
+    positions: Option<[String; 2]>,
     /// Small saves only.
     #[serde(default)]
     exploit_pct: Option<f64>,
@@ -6922,10 +6927,15 @@ struct SaveHeaderPeek {
 /// What `peek_save` found out about a save.
 struct PeekedSave {
     spot: Spot,
+    small: bool,
+    iteration: u32,
     /// The accuracy it was saved with, percent of the pot.
     exploit_pct: Option<f64>,
     /// Memory the loader takes for a moment on top of the solve, in MB.
     staging_mb: f64,
+    locks: Vec<(u32, Vec<f32>)>,
+    lock_labels: Vec<(u32, String)>,
+    positions: Option<[String; 2]>,
 }
 
 /// Validate a .gto save WITHOUT allocating solver arenas: file exists, magic
@@ -6980,13 +6990,20 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     // session is already gone.
     solver::save::validate_locks(&spot, &header.locks)
         .map_err(|e| format!("bad lock section: {e}"))?;
+    let save = PeekedSave {
+        spot,
+        small,
+        iteration: header.iteration,
+        exploit_pct: header.exploit_pct.filter(|_| small),
+        staging_mb: 0.0, // a small one is unpacked straight into the arenas
+        locks: header.locks,
+        lock_labels: header.lock_labels,
+        positions: header.positions,
+    };
+    let spot = &save.spot;
     if small {
-        solver::save::check_small(&spot, header.shape, &mut r)?;
-        return Ok(PeekedSave {
-            spot,
-            exploit_pct: header.exploit_pct,
-            staging_mb: 0.0, // unpacked straight into the arenas
-        });
+        solver::save::check_small(spot, header.shape, &mut r)?;
+        return Ok(save);
     }
     // Four arena sections (regrets x2, strategy x2), each length-prefixed:
     // verify the recorded lengths and the total file size, so a truncated or
@@ -7014,11 +7031,7 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     }
     // each section is decoded through a transient f32 buffer of its size
     let staging_mb = spot.tree.data_size[0].max(spot.tree.data_size[1]) as f64 * 4.0 / 1e6;
-    Ok(PeekedSave {
-        spot,
-        exploit_pct: None,
-        staging_mb,
-    })
+    Ok(PeekedSave { staging_mb, ..save })
 }
 
 async fn load_solve(
@@ -7038,6 +7051,7 @@ async fn load_solve(
     // probe spot (tree, no arenas) coexists with the old session; the loaded
     // arenas are allocated after the old ones are freed.
     let storage = storage_from_env();
+    let _room = kept::make_room(&state).await;
     let cap_mb = mem_cap_mb() + old_arena_credit_mb(&state) + multiway_api::arena_credit_mb();
     let probe_path = path_str.clone();
     let probe = tokio::task::spawn_blocking(move || peek_save(&probe_path, cap_mb, storage))
@@ -7306,6 +7320,7 @@ async fn main() {
         report_queue: Default::default(),
         why: Default::default(),
         resize: Default::default(),
+        kept: Default::default(),
         hands: Default::default(),
         share: Default::default(),
     });
@@ -7341,6 +7356,9 @@ async fn main() {
         .route("/api/resize/loaded", post(resize::loaded))
         .route("/api/resize/stop", post(resize::stop))
         .route("/api/resize/node", post(resize::node))
+        .route("/api/kept", get(kept::status).post(kept::keep))
+        .route("/api/kept/drop", post(kept::discard))
+        .route("/api/kept/node", post(kept::node))
         .route("/api/lock", post(lock_node))
         .route(
             "/api/profile_locks",

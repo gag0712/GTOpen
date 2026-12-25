@@ -92,7 +92,7 @@ macro_rules! both {
 }
 
 /// The session's solver.
-type Loaded = Of<Arc<Mutex<Solver>>, Arc<Mutex<MwSolver>>>;
+pub(crate) type Loaded = Of<Arc<Mutex<Solver>>, Arc<Mutex<MwSolver>>>;
 /// A decision read out of it.
 type Decision = Of<Arc<Branch>, Arc<MwBranch>>;
 /// The decision with what comes after it, unsolved.
@@ -109,7 +109,7 @@ struct Worth {
 }
 
 /// The solve that is loaded, and the count of its lock changes.
-fn open(app: &AppState) -> Result<(Loaded, Arc<AtomicU64>), ApiError> {
+pub(crate) fn open(app: &AppState) -> Result<(Loaded, Arc<AtomicU64>), ApiError> {
     if let Ok((solver, lock_gen)) = multiway_api::session_with_locks() {
         return Ok((Of::Three(solver), lock_gen));
     }
@@ -117,7 +117,7 @@ fn open(app: &AppState) -> Result<(Loaded, Arc<AtomicU64>), ApiError> {
 }
 
 /// True while the loaded spot itself is being solved.
-fn solving(app: &AppState) -> bool {
+pub(crate) fn solving(app: &AppState) -> bool {
     lock_unpoisoned(&app.status).state == "running" || multiway_api::running()
 }
 
@@ -253,7 +253,7 @@ pub(crate) struct ResizeRequest {
     by_itself: bool,
 }
 
-fn conflict(msg: &str) -> ApiError {
+pub(crate) fn conflict(msg: &str) -> ApiError {
     (StatusCode::CONFLICT, msg.to_string())
 }
 
@@ -262,7 +262,7 @@ const GONE: &str = "this is gone: the solve has changed since";
 const REPLACED: &str = "a newer request replaced this one";
 
 /// MB of memory a branch may take now, beside everything that is loaded.
-fn room_mb(session_mb: f64) -> f64 {
+pub(crate) fn room_mb(session_mb: f64) -> f64 {
     let cap = crate::mem_cap_mb();
     if crate::mem_cap_is_manual() {
         (cap - session_mb).max(0.0)

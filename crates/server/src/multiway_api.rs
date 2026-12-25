@@ -39,7 +39,7 @@ use solver::{
 use crate::{bad_request, lock_unpoisoned, panic_msg, ApiError, AppState};
 
 /// Largest tree the builder will attempt (nodes).
-const MAX_NODES: usize = 150_000_000;
+pub(crate) const MAX_NODES: usize = 150_000_000;
 const SAVE_DIR: &str = "saves/3way";
 
 #[derive(Default)]
@@ -417,11 +417,13 @@ pub(crate) fn arena_credit_mb() -> f64 {
     if std::env::var("SOLVER_MEM_MB").is_ok() {
         return 0.0;
     }
-    0.8 * lock_unpoisoned(&MW.status)
-        .tree
-        .as_ref()
-        .map(|t| t.arena_mb)
-        .unwrap_or(0.0)
+    0.8 * loaded_mb()
+}
+
+/// Solver memory (MB) of the loaded 3-way spot, 0 when there is none.
+pub(crate) fn loaded_mb() -> f64 {
+    let st = lock_unpoisoned(&MW.status);
+    st.tree.as_ref().map_or(0.0, |t| t.arena_mb)
 }
 
 /// Refuse a spot this computer has no memory for, while the one that is open
@@ -549,6 +551,7 @@ async fn build(
     Json(req): Json<MwSpotRequest>,
 ) -> Result<Json<MwTreeInfo>, ApiError> {
     let cfg = spot_config(&req).map_err(bad_request)?;
+    let _room = crate::kept::make_room(&app).await;
     // Validate, then swap: the new spot is built and sized before the loaded
     // one is touched, so a refused build leaves an unsaved solve intact.
     let (spot, secs) = tokio::task::spawn_blocking(move || -> Result<(MwSpot, f64), String> {
@@ -657,6 +660,7 @@ async fn solve(
         st.history.clear();
         st.ends = None;
     }
+    app.kept.let_go();
     let solver = sess.solver.clone();
     let ending = Ending::new(sess.stop.clone(), sess.discard.clone());
     let status = MW.status.clone();
@@ -1307,9 +1311,16 @@ async fn list_locks_detail() -> Result<Json<solver::LocksView>, ApiError> {
 
 /// The file of a save. Its name is made as with two players, which is also
 /// what the page goes by when it asks before a save is written over.
-fn save_path(name: &str) -> Result<std::path::PathBuf, ApiError> {
+pub(crate) fn save_path(name: &str) -> Result<std::path::PathBuf, ApiError> {
     let name = crate::sanitize_name(name)?;
     Ok(std::path::Path::new(SAVE_DIR).join(format!("{name}.gtomw")))
+}
+
+/// The last accuracy the loaded spot was measured at (percent of the pot), and
+/// after how many rounds.
+pub(crate) fn measured() -> Option<(u32, f64)> {
+    let st = lock_unpoisoned(&MW.status);
+    st.history.last().map(|h| (h.iteration, h.exploit_pct))
 }
 
 #[derive(Deserialize)]
@@ -1324,10 +1335,7 @@ async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, A
     }
     let solver = session_solver()?;
     let path = save_path(&req.name)?;
-    let measured = lock_unpoisoned(&MW.status)
-        .history
-        .last()
-        .map(|h| (h.iteration, h.exploit_pct));
+    let measured = measured();
     let out = path.clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(SAVE_DIR).map_err(|e| e.to_string())?;
@@ -1363,6 +1371,7 @@ async fn load(
     Json(req): Json<NameRequest>,
 ) -> Result<Json<MwStatus>, ApiError> {
     let path = save_path(&req.name)?;
+    let _room = crate::kept::make_room(&app).await;
     // Vet the file, and the memory it needs, before the loaded spot is
     // dropped for it.
     let probe = path.clone();
