@@ -24,13 +24,15 @@ use solver::{
     cfr::Algorithm,
     check_plan::CheckPlan,
     multiway::{
-        query::{exploit_view, node_view, MwNodeView},
+        query::{
+            exploit_view, node_view, runout_cards, strategy_view, MwNodeView, MwRunoutsReport,
+        },
         tree::MwTreeConfig,
         MwSolver, MwSpot, MwSpotConfig, NP,
     },
     query::{ExploitView, PathStep},
     store::Storage,
-    tree::{parse_sizes, StreetSizing},
+    tree::{parse_sizes, BetSize, StreetSizing},
 };
 
 use crate::{bad_request, lock_unpoisoned, panic_msg, ApiError, AppState};
@@ -113,6 +115,9 @@ pub struct MwHistoryPoint {
 pub struct MwStatus {
     /// idle | building | ready | running | done | stopped | error
     pub state: String,
+    /// Solves started on this spot, the running one included: tells whether
+    /// one ran since a lock was set (the iteration count restarts with it).
+    pub solves: u32,
     pub iteration: u32,
     pub exploit_pct: f64,
     pub gaps: [f64; NP],
@@ -140,7 +145,16 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/mw/stop", post(stop))
         .route("/api/mw/status", get(status))
         .route("/api/mw/node", post(node))
+        .route("/api/mw/runouts", post(runouts))
         .route("/api/mw/exploit", post(exploit))
+        .route("/api/mw/lock", post(lock))
+        .route("/api/mw/unlock", post(unlock))
+        .route("/api/mw/locks", get(list_locks))
+        .route("/api/mw/locks/list", get(list_locks_detail))
+        .route("/api/mw/locks/clear", post(clear_locks))
+        .route("/api/mw/locks/history", get(lock_history))
+        .route("/api/mw/locks/undo", post(lock_undo))
+        .route("/api/mw/locks/redo", post(lock_redo))
         .route("/api/mw/save", post(save))
         .route("/api/mw/load", post(load))
         .route("/api/mw/saves", get(list_saves))
@@ -162,8 +176,13 @@ pub struct MwSpotRequest {
     starting_pot: f64,
     stacks: [f64; NP],
     /// Flop, turn and river sizes (rows for streets before the board's are
-    /// ignored), shared by all three players.
-    sizes: Vec<SizeRow>,
+    /// ignored), shared by all three players. Left out when `seat_sizes` is
+    /// there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sizes: Option<Vec<SizeRow>>,
+    /// The same rows for each player on their own, in action order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seat_sizes: Option<[Vec<SizeRow>; NP]>,
     #[serde(default)]
     rake_pct: f64,
     #[serde(default)]
@@ -185,18 +204,21 @@ pub struct MwSpotRequest {
 /// The request that rebuilds `config` (a loaded save fills the form from it).
 fn spot_request_from_config(config: &MwSpotConfig) -> MwSpotRequest {
     let t = &config.tree;
+    let rows = |streets: &[StreetSizing; 3]| -> Vec<SizeRow> {
+        let row = |x: &StreetSizing| SizeRow {
+            bet: crate::sizes_to_string(&x.bet),
+            raise: crate::sizes_to_string(&x.raise),
+        };
+        streets.iter().map(row).collect()
+    };
+    let shared = t.shared_sizing();
     MwSpotRequest {
         board: config.board.clone(),
         ranges: config.ranges.clone(),
         starting_pot: t.starting_pot,
         stacks: t.stacks,
-        sizes: t.sizing[0]
-            .iter()
-            .map(|x| SizeRow {
-                bet: crate::sizes_to_string(&x.bet),
-                raise: crate::sizes_to_string(&x.raise),
-            })
-            .collect(),
+        sizes: shared.map(rows),
+        seat_sizes: shared.is_none().then(|| t.sizing.each_ref().map(rows)),
         rake_pct: t.rake_pct * 100.0,
         rake_cap: t.rake_cap,
         max_raises: Some(t.max_raises),
@@ -204,6 +226,49 @@ fn spot_request_from_config(config: &MwSpotConfig) -> MwSpotRequest {
         add_allin: t.add_allin,
         icm: t.icm.clone(),
         seats: config.seats.clone(),
+    }
+}
+
+/// One menu's rows as the tree builder takes them. `whose` starts the error
+/// messages (empty for the shared menu).
+fn street_sizes(rows: &[SizeRow], whose: &str) -> Result<[StreetSizing; 3], String> {
+    let mut streets: [StreetSizing; 3] = Default::default();
+    for (i, row) in rows.iter().take(3).enumerate() {
+        let street = ["flop", "turn", "river"][i];
+        let at = |kind: &str, e: &str| format!("{whose}{street} {kind}: {e}");
+        let bet = parse_sizes(&row.bet).map_err(|e| at("bet", &e))?;
+        if bet.iter().any(|b| matches!(b, BetSize::PrevMult(_))) {
+            return Err(at("bet", "'x' sizes are for raises only"));
+        }
+        streets[i] = StreetSizing {
+            bet,
+            raise: parse_sizes(&row.raise).map_err(|e| at("raise", &e))?,
+            donk: Vec::new(),
+        };
+    }
+    Ok(streets)
+}
+
+/// Each player's menus, from either form of the request.
+fn sizing(req: &MwSpotRequest) -> Result<[[StreetSizing; 3]; NP], String> {
+    match (&req.sizes, &req.seat_sizes) {
+        (Some(rows), None) => {
+            let shared = street_sizes(rows, "")?;
+            Ok(std::array::from_fn(|_| shared.clone()))
+        }
+        (None, Some(seats)) => {
+            let mut out: [[StreetSizing; 3]; NP] = Default::default();
+            for (p, rows) in seats.iter().enumerate() {
+                let who = match &req.seats {
+                    Some(names) if !names[p].trim().is_empty() => names[p].trim().to_string(),
+                    _ => format!("player {}", p + 1),
+                };
+                out[p] = street_sizes(rows, &format!("{who} "))?;
+            }
+            Ok(out)
+        }
+        (Some(_), Some(_)) => Err("give sizes or seat_sizes, not both".into()),
+        (None, None) => Err("bet sizes are missing: give sizes or seat_sizes".into()),
     }
 }
 
@@ -219,19 +284,11 @@ fn spot_config(req: &MwSpotRequest) -> Result<MwSpotConfig, String> {
     if !(0.0..=100.0).contains(&req.rake_pct) {
         return Err("rake % must be between 0 and 100".into());
     }
-    let mut streets: [StreetSizing; 3] = Default::default();
-    for (i, row) in req.sizes.iter().take(3).enumerate() {
-        streets[i] = StreetSizing {
-            bet: parse_sizes(&row.bet)?,
-            raise: parse_sizes(&row.raise)?,
-            donk: Vec::new(),
-        };
-    }
     let mut t = MwTreeConfig::uniform(req.starting_pot, req.stacks[0], &[], &[]);
     t.stacks = req.stacks;
     t.rake_pct = req.rake_pct / 100.0;
     t.rake_cap = req.rake_cap;
-    t.sizing = std::array::from_fn(|_| streets.clone());
+    t.sizing = sizing(req)?;
     if let Some(m) = req.max_raises {
         t.max_raises = m;
     }
@@ -255,6 +312,39 @@ fn spot_config(req: &MwSpotRequest) -> Result<MwSpotConfig, String> {
         tree: t,
         seats,
     })
+}
+
+/// What a flop report asks of its spot before it starts: everything that does
+/// not depend on the flop.
+pub(crate) fn check_report_spot(req: &MwSpotRequest) -> Result<(), String> {
+    let cfg = spot_config(req)?;
+    for (p, text) in cfg.ranges.iter().enumerate() {
+        let who = match &cfg.seats {
+            Some(seats) if !seats[p].is_empty() => seats[p].clone(),
+            _ => format!("player {}", p + 1),
+        };
+        let range = solver::range::Range::parse(text).map_err(|e| format!("{who} range: {e}"))?;
+        if range.weights.iter().all(|w| *w <= 0.0) {
+            return Err(format!("{who} range is empty"));
+        }
+    }
+    if let Some(icm) = &cfg.tree.icm {
+        let least = cfg
+            .tree
+            .stacks
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        icm.validate(NP, least, cfg.tree.rake_pct)?;
+    }
+    Ok(())
+}
+
+/// One flop of a report: the spot on `board`.
+pub(crate) fn board_spot(req: &MwSpotRequest, board: &str) -> Result<MwSpot, String> {
+    let mut cfg = spot_config(req)?;
+    cfg.board = board.to_string();
+    MwSpot::new_with_limit(cfg, Some(MAX_NODES))
 }
 
 fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
@@ -449,6 +539,7 @@ async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>,
     {
         let mut st = lock_unpoisoned(&MW.status);
         st.state = "running".into();
+        st.solves += 1;
         st.error.clear();
         st.gpu_note.clear();
         st.gpu = false;
@@ -541,8 +632,17 @@ fn first_pass(
         st.elapsed_secs = started.elapsed().as_secs_f64();
     }
     let (warm, ready) = pass.hand_over().ok()?;
-    *lock_unpoisoned(solver) = warm;
+    replace_solver(solver, warm);
     Some(ready)
+}
+
+/// Put what a solve on the card found in the session's place, with the undo
+/// history of the locks that was there.
+#[cfg(feature = "gpu")]
+fn replace_solver(solver: &Mutex<MwSolver>, mut new: MwSolver) {
+    let mut old = lock_unpoisoned(solver);
+    new.keep_lock_history(&mut old);
+    *old = new;
 }
 
 /// Solve worker: GPU when allowed and it fits, else CPU. Returns the final
@@ -555,8 +655,23 @@ fn run(
     req: SolveRequest,
     engine: String,
 ) -> Result<&'static str, String> {
+    // the card does not know locks: a locked spot is solved on the CPU
     #[cfg(feature = "gpu")]
-    if engine != "cpu" {
+    let locked = !lock_unpoisoned(&solver).locks.is_empty();
+    #[cfg(feature = "gpu")]
+    if locked && engine != "cpu" {
+        if engine == "gpu" {
+            return Err(
+                "with three players a spot with locks cannot be solved on the GPU yet: \
+                 set Solve on to Auto or CPU, or remove the locks"
+                    .into(),
+            );
+        }
+        lock_unpoisoned(&status).gpu_note =
+            "on the CPU: with three players the GPU cannot solve a spot with locks yet".into();
+    }
+    #[cfg(feature = "gpu")]
+    if engine != "cpu" && !locked {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
         let started = Instant::now();
         let headstart = first_pass(&solver, &stop, &status, &req, started);
@@ -568,6 +683,10 @@ fn run(
             let mut s = lock_unpoisoned(&solver);
             // (the card reads none of the branches this fills)
             if headstart.is_none() {
+                // the last lock was removed: the old answer counts for less
+                if s.locks_moved() {
+                    s.restart_after_locks();
+                }
                 s.ensure_symmetric();
             }
             // what does not fit otherwise is solved in smaller numbers
@@ -611,7 +730,7 @@ fn run(
                     }
                     if done || k >= req.max_iterations || copies.due() {
                         let s = copies.copied(|| g.to_cpu())?;
-                        *lock_unpoisoned(&solver) = s;
+                        replace_solver(&solver, s);
                         synced = true;
                     }
                     if done {
@@ -621,7 +740,7 @@ fn run(
                 if !synced && !discard.load(Ordering::Relaxed) {
                     let pr = g.progress(start.elapsed().as_secs_f64())?;
                     record(&status, &pr, base, true);
-                    *lock_unpoisoned(&solver) = g.to_cpu()?;
+                    replace_solver(&solver, g.to_cpu()?);
                 }
                 return Ok(if done {
                     "done"
@@ -642,8 +761,22 @@ fn run(
     if engine == "gpu" {
         return Err("this copy of GTOpen cannot use a GPU: set Solve on to Auto or CPU".into());
     }
-    let base = lock_unpoisoned(&solver).iteration;
     let start = Instant::now();
+    let base = {
+        let mut s = lock_unpoisoned(&solver);
+        if s.locks_moved() {
+            // An answer that still meets the target with the locks as they
+            // are goes on as it was; any other restarts from there.
+            if s.iteration > solver::warm::WARM_CLOCK
+                && s.progress(0.0).exploit_pct_pot <= req.target_exploit_pct
+            {
+                s.accept_locks();
+            } else {
+                s.restart_after_locks();
+            }
+        }
+        s.iteration
+    };
     let mut done = false;
     let mut checked = base;
     let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
@@ -717,16 +850,55 @@ struct NodeRequest {
     path: Vec<PathStep>,
 }
 
-async fn node(Json(req): Json<NodeRequest>) -> Result<Json<MwNodeView>, ApiError> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeViewRequest {
+    path: Vec<PathStep>,
+    /// Leave out the equities and EVs, which take nearly all of the time.
+    #[serde(default)]
+    strategy_only: bool,
+}
+
+async fn node(Json(req): Json<NodeViewRequest>) -> Result<Json<MwNodeView>, ApiError> {
     let solver = session_solver()?;
     let v = tokio::task::spawn_blocking(move || {
         let mut s = handler_lock(&solver);
         s.ensure_symmetric();
-        node_view(&s, &req.path)
+        if req.strategy_only {
+            strategy_view(&s, &req.path)
+        } else {
+            node_view(&s, &req.path)
+        }
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
+    Ok(Json(v))
+}
+
+/// Every card that can come next, one row each. The solver is let go after
+/// each card, so a running solve and Browse wait for one card at most; the
+/// rows of a running solve can then come from different rounds.
+async fn runouts(Json(req): Json<NodeRequest>) -> Result<Json<MwRunoutsReport>, ApiError> {
+    let solver = session_solver()?;
+    let v = tokio::task::spawn_blocking(move || {
+        let mut out = MwRunoutsReport::new();
+        let cards = runout_cards(&handler_lock(&solver), &req.path)?;
+        for card in cards {
+            let mut path = req.path.clone();
+            path.push(PathStep::Card { card: card.clone() });
+            let v = {
+                let mut s = handler_lock(&solver);
+                s.ensure_symmetric();
+                node_view(&s, &path)?
+            };
+            out.add(&card, &v);
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| bad_request(e.to_string()))?
+    .map_err(|e: String| bad_request(e))?;
     Ok(Json(v))
 }
 
@@ -748,6 +920,120 @@ async fn exploit(Json(req): Json<ExploitRequest>) -> Result<Json<ExploitView>, A
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
     Ok(Json(v))
+}
+
+// ----- node locks: the replies of /api/lock and its relatives -----
+
+/// Run `f` on the loaded spot's solver, refused while a solve runs: the locks
+/// are part of the game being solved.
+async fn edit_locks<T: Send + 'static>(
+    f: impl FnOnce(&mut MwSolver) -> Result<T, String> + Send + 'static,
+) -> Result<T, ApiError> {
+    let solver = session_solver()?;
+    let busy = || {
+        let e = "a solve is running: stop it first, then change the locks";
+        running().then(|| (StatusCode::CONFLICT, e.to_string()))
+    };
+    if let Some(e) = busy() {
+        return Err(e);
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut s = handler_lock(&solver);
+        // a solve that started since cannot take a round before this ends
+        if let Some(e) = busy() {
+            return Err(e);
+        }
+        f(&mut s).map_err(bad_request)
+    })
+    .await
+    .map_err(|e| bad_request(e.to_string()))?
+}
+
+async fn read_locks<T: Send + 'static>(
+    f: impl FnOnce(&MwSolver) -> T + Send + 'static,
+) -> Result<Json<T>, ApiError> {
+    let solver = session_solver()?;
+    tokio::task::spawn_blocking(move || f(&handler_lock(&solver)))
+        .await
+        .map(Json)
+        .map_err(|e| bad_request(e.to_string()))
+}
+
+async fn lock(Json(req): Json<crate::LockRequest>) -> Result<Json<serde_json::Value>, ApiError> {
+    let (frozen, history) = edit_locks(move |s| {
+        let at = if req.label.is_empty() {
+            s.path_description(&req.path)?
+        } else {
+            req.label
+        };
+        let frozen = s.record_lock_edit(|s| {
+            // the target first: a refused lock leaves nothing frozen
+            s.lock_node(&req.path, req.mode.clone(), at.clone())?;
+            let frozen = if req.lock_path_own || req.lock_path {
+                s.freeze_line(&req.path, &at, req.lock_path_own)?
+            } else {
+                0
+            };
+            Ok((frozen, crate::lock_edit_label(&req.mode, &at, frozen)))
+        })?;
+        Ok((frozen, s.lock_history()))
+    })
+    .await?;
+    Ok(Json(
+        serde_json::json!({"ok": true, "frozen": frozen, "history": history}),
+    ))
+}
+
+async fn unlock(Json(req): Json<NodeRequest>) -> Result<Json<serde_json::Value>, ApiError> {
+    let (removed, history) = edit_locks(move |s| {
+        let label = format!("Unlock · {}", s.path_description(&req.path)?);
+        let removed = s.record_lock_edit(|s| Ok((s.unlock_node(&req.path)?, label)))?;
+        Ok((removed, s.lock_history()))
+    })
+    .await?;
+    Ok(Json(
+        serde_json::json!({"ok": true, "removed": removed, "history": history}),
+    ))
+}
+
+async fn clear_locks() -> Result<Json<serde_json::Value>, ApiError> {
+    let (removed, history) = edit_locks(|s| {
+        let removed =
+            s.record_lock_edit(|s| Ok((s.clear_all_locks(), "Clear all locks".to_string())))?;
+        Ok((removed, s.lock_history()))
+    })
+    .await?;
+    Ok(Json(
+        serde_json::json!({"ok": true, "removed": removed, "history": history}),
+    ))
+}
+
+async fn step_lock_history(undo: bool) -> Result<Json<serde_json::Value>, ApiError> {
+    let (label, history) =
+        edit_locks(move |s| Ok((s.step_lock_history(undo)?, s.lock_history()))).await?;
+    Ok(Json(
+        serde_json::json!({"ok": true, "label": label, "history": history}),
+    ))
+}
+
+async fn lock_undo() -> Result<Json<serde_json::Value>, ApiError> {
+    step_lock_history(true).await
+}
+
+async fn lock_redo() -> Result<Json<serde_json::Value>, ApiError> {
+    step_lock_history(false).await
+}
+
+async fn lock_history() -> Result<Json<solver::LockHistoryView>, ApiError> {
+    read_locks(|s| s.lock_history()).await
+}
+
+async fn list_locks() -> Result<Json<Vec<String>>, ApiError> {
+    read_locks(|s| s.list_locks()).await
+}
+
+async fn list_locks_detail() -> Result<Json<solver::LocksView>, ApiError> {
+    read_locks(|s| s.locks_view()).await
 }
 
 fn save_path(name: &str) -> Result<std::path::PathBuf, String> {
@@ -809,7 +1095,12 @@ async fn load(
     let probe = path.clone();
     tokio::task::spawn_blocking(move || {
         let f = std::fs::File::open(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
-        solver::multiway::save::peek(f).map(|_| ())
+        let hdr = solver::multiway::save::peek(f)?;
+        if !hdr.locks.is_empty() {
+            let spot = MwSpot::new_with_limit(hdr.config, Some(MAX_NODES))?;
+            solver::multiway::save::validate_locks(&spot, &hdr.locks)?;
+        }
+        Ok::<_, String>(())
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
@@ -875,6 +1166,92 @@ async fn list_saves() -> Json<Vec<SaveEntry>> {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Json(out)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    /// A turn spot with the given size fields.
+    fn request(sizes: Value) -> Result<MwSpotRequest, serde_json::Error> {
+        let mut spot = json!({
+            "board": "Ks9d4c7h", "starting_pot": 30, "stacks": [60, 90, 75],
+            "ranges": ["AA,KQs,QJs", "KK,AKs,JTs", "QQ,AQs,T9s"], "seats": ["SB", " ", "BTN"],
+        });
+        for (k, v) in sizes.as_object().unwrap() {
+            spot[k] = v.clone();
+        }
+        serde_json::from_value(spot)
+    }
+
+    fn rows(bets: [&str; 3], raises: [&str; 3]) -> Value {
+        (0..3)
+            .map(|i| json!({"bet": bets[i], "raise": raises[i]}))
+            .collect()
+    }
+
+    fn solved(cfg: MwSpotConfig) -> MwSolver {
+        let mut s = MwSolver::new(Arc::new(MwSpot::new(cfg).unwrap()), Storage::Compressed);
+        (0..8).for_each(|_| s.iterate());
+        s
+    }
+
+    #[test]
+    fn one_menu_or_the_same_one_per_seat_is_one_game() {
+        let menu = rows(["33", "50 100", "75"], ["", "60", "a"]);
+        let shared = request(json!({"sizes": menu})).unwrap();
+        let apart = request(json!({"seat_sizes": [menu, menu, menu]})).unwrap();
+        let [a, b] = [&shared, &apart].map(|r| solved(spot_config(r).unwrap()));
+        let tree = |s: &MwSolver| serde_json::to_string(&s.spot.tree).unwrap();
+        assert_eq!(tree(&a), tree(&b));
+        for (i, n) in a.spot.tree.nodes.iter().enumerate() {
+            if n.kind == solver::multiway::tree::KIND_ACTION {
+                assert_eq!(a.average_strategy(i as u32), b.average_strategy(i as u32));
+            }
+        }
+        // a save of either comes back as the shared menu
+        let back = spot_request_from_config(&b.spot.config);
+        assert!(back.seat_sizes.is_none());
+        assert_eq!(json!(back.sizes), menu);
+    }
+
+    #[test]
+    fn each_seat_keeps_its_own_menu() {
+        let menus = json!([
+            rows(["", "33", "50"], ["", "", ""]),
+            rows(["", "50 100", "75"], ["", "2.5x", "a"]),
+            rows(["", "", "150"], ["", "60", "60"]),
+        ]);
+        let req = request(json!({"seat_sizes": menus})).unwrap();
+        // the echo is word for word, without the form that was not sent
+        let echo = json!(req);
+        assert_eq!(echo["seat_sizes"], menus);
+        assert!(echo.get("sizes").is_none());
+        let cfg = spot_config(&req).unwrap();
+        assert_eq!(cfg.tree.sizing[1][1].raise, [BetSize::PrevMult(2.5)]);
+        assert_eq!(cfg.tree.sizing[2][2].bet, [BetSize::PotPct(150.0)]);
+        let back = spot_request_from_config(&cfg);
+        assert!(back.sizes.is_none());
+        assert_eq!(json!(back.seat_sizes), menus);
+    }
+
+    #[test]
+    fn wrong_sizes_say_where() {
+        let menu = rows(["33", "50", "75"], ["", "60", "a"]);
+        let why = |sizes: Value| spot_config(&request(sizes).unwrap()).unwrap_err();
+        assert!(why(json!({})).contains("missing"));
+        assert!(why(json!({"sizes": menu, "seat_sizes": [menu, menu, menu]})).contains("not both"));
+        let bad = rows(["33", "50", "75"], ["", "sixty", "a"]);
+        let e = why(json!({"seat_sizes": [menu, menu, bad]}));
+        assert!(e.starts_with("BTN turn raise: invalid size"), "{e}");
+        let bad = rows(["2x", "50", "75"], ["", "", ""]);
+        let e = why(json!({"seat_sizes": [menu, bad, menu]}));
+        assert!(e.starts_with("player 2 flop bet: 'x' sizes"), "{e}");
+        let e = why(json!({"sizes": bad}));
+        assert!(e.starts_with("flop bet: 'x' sizes"), "{e}");
+        assert!(request(json!({"seat_sizes": [menu, menu]})).is_err());
+    }
 }
 
 #[cfg(all(test, feature = "gpu"))]

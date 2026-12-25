@@ -7,8 +7,18 @@ pub mod game;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod icm;
+#[cfg(test)]
+mod lock_tests;
+pub mod locks;
 pub mod query;
+mod report;
+#[cfg(test)]
+mod report_tests;
+#[cfg(test)]
+mod runout_tests;
 pub mod save;
+#[cfg(test)]
+mod seat_size_tests;
 pub mod solver;
 #[cfg(test)]
 mod tests;

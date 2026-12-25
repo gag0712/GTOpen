@@ -8,7 +8,7 @@ An open-source GTO solver for no-limit hold'em that runs on your own machine. It
 
 - **Heads-up postflop, solved to the river.** Start from the flop, turn or river. Discounted CFR over every combo, with exact card removal and no hand or board abstraction. Your bet-size menu is the only abstraction. Exploitability comes from a true best response and is shown as % of pot.
 - **Preflop for 2 to 9 players.** Cash or tournament, with per-seat stacks and side pots, rake and cap under three rake rules, antes or a big blind ante, straddles from UTG, the button or any seat, splash pots, and your own open, 3-bet and 4-bet sizes by seat. Flops are not played out: heads-up flop leaves are priced by a net trained on exact flop solves.
-- **Node locking.** Lock combos, a hand class or a whole range at any node. Then read the max-exploit best response at once, or re-solve so both players adjust around the lock.
+- **Node locking.** Lock combos, a hand class or a whole range at any node. Then read the max-exploit best response at once, or re-solve so the players adjust around the lock.
 - **The reason behind every bet.** For each hand that bets or raises, the EV it gains over checking or calling is split exactly into value, bluff, equity denial and building the pot for a draw, against its costs, with the opposing hands behind each part.
 - **Player models.** Archetypes such as a nit or a calling station, measured Ignition and CoinPoker pools, or your own built from VPIP, PFR, 3-bet and fold-to-3-bet, with postflop c-bet, lead, stab and fold rates and a usual bet size. Solve the max exploit against them, or dial it back toward equilibrium when you are less sure of the read.
 - **Aggregate reports.** One spot across 47, 95, 184 or all 1,755 strategically distinct flops, with strategy, EV, equity and EQR by flop, texture and hand class, the main points in words, the reasons behind the bets and an EV-maximising bet size search.
@@ -96,7 +96,7 @@ Paint the ranges or paste them as text (`AA,KQs:0.5,A5s-A2s,AhKh`), or load them
 
 - **Sizes** are per player and per street: bets as % of pot, raises as % of pot or a multiple, donk bets for the out-of-position player, an all-in threshold and an optional all-in everywhere.
 - **Solve** runs to an exploitability target in % of pot (0.3 by default) and plots the convergence. Solves can be stopped, resumed and saved.
-- **Three players (beta).** One range and one stack per seat, side pots and ICM, a raise cap, and one bet menu and one raise menu shared by the three seats. The solve runs on the GPU when the tree fits, a part at a time when it nearly fits, and on the CPU otherwise.
+- **Three players (beta).** One range and one stack per seat, side pots and ICM, a raise cap, and bet and raise sizes that the three seats share or that each seat has for itself. The solve runs on the GPU when the tree fits, a part at a time when it nearly fits, and on the CPU otherwise.
 
 ![Setup/Solve Postflop with Players on 3: three ranges, a stack per seat and one size menu](docs/screenshots/three-way.png)
 
@@ -122,7 +122,7 @@ Walk any line of the solved tree, including lines the solution does not take, an
 
 ![Browse Postflop, WHY view: what each of the button's hands gains by betting after the big blind checks, the story by hand class, and the popup of 54s with its gains, costs and a line per combo](docs/screenshots/why.png)
 
-**Three-player spots (beta)** use the same page: strategy, EV, equity and the equity graph for all three ranges, the per-combo tiles, filters and blockers, and **Exploit** as one seat's best response to the other two. Node locking, best size, Why, the turn and river reports and Reports are heads-up only for now.
+**Three-player spots (beta)** use the same page: strategy, EV, equity and the equity graph for all three ranges, the per-combo tiles, filters and blockers, and **Exploit** as one seat's best response to the other two. Node locking works too, except for the least exploitable choice and player models, and a spot with locks is solved on the CPU, not on the GPU. The turn and river reports and the flop reports work with three as well. Best size and Why are heads-up only for now.
 
 ![Browse Postflop: a solved three-player turn spot, the button to act after two checks](docs/screenshots/three-way-browse.png)
 
@@ -146,7 +146,7 @@ Solve the setup across a 47, 95, 184 or 1,755 flop subset and read strategy, EV,
 
 ![Postflop Reports, Why view: what the bets gain and cost by hand class over the 47 flops](docs/screenshots/reports-why.png)
 
-**Turn and river reports.** Where Browse asks for the next card, **TURN REPORT** or **RIVER REPORT** opens that decision on every card that can come. It is read from the solve you have open in a few seconds, and nothing is solved again.
+**Turn and river reports.** Where Browse asks for the next card, **TURN REPORT** or **RIVER REPORT** opens that decision on every card that can come. It is read from the solve you have open in a few seconds, and nothing is solved again. It works for two and three players.
 
 - **Chart.** One bar per card, grouped by kind of card (overcard, high card, blank, straight card, flush card, pairs the board), by rank or by suit, as strategy, EV, equity or EQR.
 - **Grids.** One hand grid per kind of card side by side, colored by strategy, by the change from the average card, by kind of bet (the WHY colors) or by EV, with a hand-class filter panel like Browse's.

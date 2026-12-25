@@ -4,8 +4,8 @@
 // the arithmetic and the words. No DOM here; tools/test_street_report.mjs.
 //
 // A LEVEL is one decision of the new street on every card:
-//   { actor, actions: [{label, kind, amount}], pot,
-//     cards: { 'Kc': { p: [{w, ev, eq} x2], h: [[c1, c2, w, reach, ev, eq, s0, s1, ...]] } } }
+//   { actor, actions: [{label, kind, amount}], pot, (three players: next, able,)
+//     cards: { 'Kc': { p: [{w, ev, eq} per player], h: [[c1, c2, w, reach, ev, eq, s0, s1, ...]] } } }
 // `h` holds the acting player's hands. `w` = reach x valid (the weight every
 // range number of the app uses), `reach` alone sets how full a grid cell is.
 
@@ -211,8 +211,9 @@ const dec = (x, n) => x == null || Number.isNaN(+x) ? 0 : +(+x).toFixed(n);
 
 /** One /api/node reply as a level's card entry (see the top of the file). */
 export function packNode(view) {
-  const p = view.players.slice(0, 2).map(pl => {
+  const p = view.players.map((pl, k) => {
     let w = 0, ev = 0, eq = 0;
+    if (view.live && !view.live[k]) return { w, ev, eq, out: true };   // folded on the way here
     for (const h of pl.hands) {
       const x = h.reach * (h.valid != null ? h.valid : 1);
       if (!(x > 0)) continue;
@@ -258,9 +259,12 @@ export function pool(level, cards, pick = null) {
   return { w, f: w ? f.map(x => x / w) : f, ev: w ? ev / w : 0, eq: w ? eq / w : 0 };
 }
 
-/** Both players at the decision over `cards`: [{w, ev, eq}, {w, ev, eq}]. */
+/** The players at the decision over `cards`: [{w, ev, eq}, ...], `out` for
+ *  one who has folded. */
 export function poolPlayers(level, cards) {
-  return [0, 1].map(p => {
+  const some = Object.values(level.cards)[0]?.p || [0, 1];
+  return some.map((x, p) => {
+    if (x?.out) return { w: 0, ev: 0, eq: 0, out: true };
     let w = 0, ev = 0, eq = 0;
     for (const card of cards) {
       const x = level.cards[card]?.p?.[p];
@@ -273,6 +277,30 @@ export function poolPlayers(level, cards) {
 
 /** Equity realization: EV over (pot x equity). */
 export const eqr = (ev, eq, pot) => eq > 1e-9 && pot > 0 ? ev / (eq * pot) : null;
+
+/** With three players: who can still put money in at a node, that is who has
+ *  neither folded nor gone all-in. */
+export function ableOf(view, spot) {
+  const share = (spot?.starting_pot || 0) / view.players.length;
+  return view.players.map((_, p) => !!view.live?.[p] && view.put[p] - share < spot.stacks[p] - 1e-6);
+}
+
+/** With three players a bet can get to the next card in up to three ways:
+ *  one of the others calls, or both do. [{key, steps: [{p, kind}]}], `steps`
+ *  in the order they act. `able`: a level's (`ableOf`). */
+export function callLines(able, bettor) {
+  const others = able.map((_, k) => (bettor + 1 + k) % able.length).filter(p => p !== bettor && able[p]);
+  const ways = others.length === 2 ? [[1, 0], [0, 1], [1, 1]] : others.length === 1 ? [[1]] : [];
+  return ways.map(way => ({
+    key: others.filter((_, i) => way[i]).join('+'),
+    steps: others.map((p, i) => ({ p, kind: way[i] ? 'call' : 'fold' })),
+  }));
+}
+/** "CO calls, BTN folds", "CO and BTN call". */
+export function callWords(line, name) {
+  if (line.steps.length > 1 && line.steps.every(s => s.kind === 'call')) return `${line.steps.map(s => name(s.p)).join(' and ')} call`;
+  return line.steps.map(s => `${name(s.p)} ${s.kind}s`).join(', ');
+}
 
 /** Row and column of a hand on the 13 x 13 grid (pairs on the diagonal,
  *  suited above it). */

@@ -1,6 +1,6 @@
 # Reports
 
-In short, the queue and time estimate, overlapped flops, turn cards, WHY, turn and river reports. Size comparisons are in [solving.md](solving.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
+In short, the queue and time estimate, overlapped flops, turn cards, WHY, turn and river reports, flop reports of three players. Size comparisons are in [solving.md](solving.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
 
 ## In short
 
@@ -113,7 +113,7 @@ apart. "Try sizes that are not in the solve" builds the street as a spot of
 its own (`streetSpot`: both ranges as their reach at the street's first
 decision, the pot and stack there, the same menus) and runs the ordinary
 size sweep on that one 4- or 5-card board, saved as "Best size <board>
-<seat>". Two players only. Layout rules Pan set
+<seat>" (two players only). Layout rules Pan set
 while testing: the Chart is ONE CSS grid with a track per card, so columns
 cannot overlap at any width; every hand grid is the same box in every view
 (`.sr-grids`, four to a row, never under 330 px, text in a line that cannot
@@ -124,3 +124,51 @@ name or a menu is written in its suit colour (`cardsHtml`, `SUIT_COLOR` in
 cards.js). The hand filter of the Grids is a FILTERS panel beside them that reuses
 Browse's `.filter-row` look and rules (point to preview, click to keep,
 INCLUDE / EXCLUDE, `S.hands`), not a row of chips. Browse's old runouts report was removed for these reports.
+
+With three players (server level 43) the same report comes from the same code;
+`three()` in the view tells. Its `positions` are the three seats, its `v` is 2 (a
+page from before that refuses it instead of showing two of the three), and a
+player who folded is `out` in a card's `p`.
+- WHY (KIND OF BET, Compare's reasons) and trying other sizes need the
+  two-player solver: they are greyed with one tooltip (`twoOnly`).
+- Which action leads to another decision of the street comes from the node's
+  `next`; two players keep their rule (`goesOn`).
+- Barrel paths: a bet can be called by either of the others or by both
+  (`callLines`), so a menu picks who calls. All others checking to the bettor on
+  the river is walked over, one check or two.
+- What needs no EV is read with `strategy_only`: the way there, the earlier
+  streets and the rivers.
+
+## Flop reports of three players
+
+A run request with `three` (a three-player spot request) instead of `spot` is
+a three-player report (server level 44). Only the three steps of a flop are
+its own (`crates/server/src/three_reports.rs`); the run, queue, STOP, files,
+estimate, `Room` and `Card` are the two-player reports'. Each flop's lines come
+from `MwSolver::report_lines` (`crates/solver/src/multiway/report.rs`), with the
+keys, depths and weights of `crates/solver/src/report.rs`, whose accumulators
+both share (`LineAcc<N>`).
+- The file has `kind: "three"`, `lines: 3` and the three-player request as
+  `spot`. A GTOpen from before level 44 wants `lines: true` and answers that it
+  cannot read the report by node, instead of showing two of the three players.
+- A player who folded is `out` in a line's `players` (no EV, no equity) and in
+  the ribbon's `history`. A line nobody plays is kept at zero, so it opens.
+- The file is written after every flop (two players: every eighth), since one
+  flop can take minutes, and the open report follows it.
+- Refused with 400: `sweep`, `villain`, `why`. The page greys them, and
+  Standard report sizes too: that menu makes about 23 GB of solver data at 100
+  big blinds, so a three-player report uses SETUP's sizes.
+- The estimate goes by three-player reports only, as theirs says nothing about
+  two players; without one the form says so. SHARE SOLVES gets none of them.
+- A flop too big for the memory cap ends the report with that message, as with
+  two players; the finished flops stay.
+- Reading a flop out is mostly the three-way equities. On a busy M1 Max with
+  three threads: about 4 s for a small spot, 6 minutes for a 5.5 GB flop, where
+  one round with its accuracy check took nearly 10.
+- The card part is compiled but was not run when this was written (a Mac
+  without a card): time it on the owner's computer.
+- Tests: `cargo test --release -p solver --lib multiway::report_tests`,
+  `cargo test --release -p solver --test report_lines`,
+  `cargo test --release -p server --test three_player_reports`,
+  `node tools/test_report_form.mjs`, `test_report_turns.mjs`,
+  `test_report_labels.mjs`.

@@ -19,7 +19,8 @@ import { createPostflopIcm, icmFingerprint } from './postflop_icm.js';
 import { initPixelGrids } from './pixel_grid.js';
 import { initVersion } from './version.js';
 import { initShare, SHARE_LEVEL } from './share.js';
-import { cleanPositions, tabLabel, withPositions } from './positions.js';
+import { cleanPositions, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
+import { SEAT_SIZES_LEVEL, menusDiffer, seatMenus, sizeFields, threeWaySummary } from './seat_sizes.js';
 import { startTab, DEFAULT_TAB, TAB_STORE } from './start_tab.js';
 
 const $ = id => document.getElementById(id);
@@ -38,6 +39,14 @@ const positionsReady = versionInfo.then(info => {
 const serverLevel = versionInfo.then(info => info?.server_level ?? 0);
 let serverShares = false;
 serverLevel.then(lv => { serverShares = lv >= SHARE_LEVEL; });
+// a menu of bet sizes per seat, with three players (seat_sizes.js)
+let serverSeatSizes = false;
+serverLevel.then(lv => {
+  serverSeatSizes = lv >= SEAT_SIZES_LEVEL;
+  const each = document.querySelector('#seg-sizes [data-v="apart"]');
+  each.disabled = !serverSeatSizes;
+  if (!serverSeatSizes) each.dataset.tip = SEAT_SIZES_OLD;
+});
 initShare({
   els: {
     item: $('share-item'), label: $('share-label'), light: $('share-light'), note: $('share-note'),
@@ -142,7 +151,6 @@ let setupPlayers = 2;
 /** The count the form was on when the page was last used. */
 let lastPlayers = 2;
 try { lastPlayers = +localStorage.getItem('gtopen-setup-players') === 3 ? 3 : 2; } catch { /* storage off */ }
-const SEAT_DEFAULTS = ['BB', 'CO', 'BTN'];
 const THREE_RANGES = [
   '22-QQ,A2s-AJs,K5s-KJs,Q8s-QJs,J8s+,T7s+,96s+,86s+,75s+,64s+,54s,A8o-AJo,KTo+,QTo+,JTo',
   '22-JJ,A2s-AJs,K9s+,Q9s+,J9s+,T8s+,97s+,87s,76s,65s,ATo-AJo,KJo+,QJo',
@@ -156,6 +164,13 @@ function syncSeatNames() {
   seatNames().forEach((name, i) => {
     const tab = document.querySelector(`.rtab[data-player="${THREE_SLOT + i}"]`);
     if (tab && tab.textContent !== name) tab.textContent = name;
+  });
+  // ... and so do the rows of their bet sizes
+  document.querySelectorAll('#sizes-body tr[data-seat]').forEach(tr => {
+    const label = `${seatName(+tr.dataset.seat)} ${tr.dataset.kind}`;
+    tr.cells[0].textContent = label;
+    tr.querySelectorAll('input').forEach((input, st) =>
+      input.setAttribute('aria-label', `${['Flop', 'Turn', 'River'][st]} ${label}`));
   });
   postflopIcm.showNames();
 }
@@ -216,6 +231,16 @@ for (const p of [0, 1]) {
 }
 
 const REPORT_RUN_TIP = $('rep-run').dataset.tip || '';
+/** The server level that came with flop reports for three players; an older
+ *  one refuses them. */
+const THREE_REPORT_LEVEL = 44;
+let serverThreeReports = false;
+serverLevel.then(lv => { serverThreeReports = lv >= THREE_REPORT_LEVEL; gateReports(); });
+function gateReports() {
+  const old = setupPlayers === 3 && !serverThreeReports;
+  $('rep-run').disabled = old;
+  $('rep-run').dataset.tip = old ? 'Restart GTOpen to run a report with three players.' : REPORT_RUN_TIP;
+}
 /** Switch the form between two and three players. Each count keeps its own
  *  ranges, stacks and sizes, so switching back loses nothing. */
 function setSetupPlayers(n) {
@@ -230,11 +255,7 @@ function setSetupPlayers(n) {
   postflopIcm.setSeats(setupPlayers);
   syncSeatNames();
   if ((editor.player >= THREE_SLOT) !== three) selectRangeTab(three ? THREE_SLOT : 0);
-  // Reports solve many flops with the two-player solver
-  $('rep-run').disabled = three;
-  $('rep-run').dataset.tip = three
-    ? 'Reports are for two players only for now. Set Players to 2 on the Setup/Solve Postflop page to run one.'
-    : REPORT_RUN_TIP;
+  gateReports();
   try { localStorage.setItem('gtopen-setup-players', String(setupPlayers)); } catch { /* storage off */ }
 }
 $('seg-players').addEventListener('click', e => {
@@ -395,13 +416,14 @@ async function fillThreeWayForm(spot, { ranges = true } = {}) {
     state.board = spot.board.match(/.{2}/g) || state.board;
     renderBoardInput(); renderDeckPicker();
   }
-  (spot.sizes || []).forEach((sz, st) => {
-    for (const kind of ['bet', 'raise']) {
-      const input = document.querySelector(
-        `#sizes-body input[data-who="all"][data-kind="${kind}"][data-street="${st}"]`);
-      if (input && sz[kind] != null) input.value = sz[kind];
-    }
-  });
+  if (spot.sizes || spot.seat_sizes) {
+    const apart = menusDiffer(spot);
+    const menus = seatMenus(spot);
+    if (apart) menus.forEach((rows, i) => fillSizes(`seat${i}`, rows));
+    else fillSizes('all', menus[0]);
+    seatSizesOwn = apart;
+    setSizesApart(apart);
+  }
   syncSeatNames();
   if (ranges) {
     for (let i = 0; i < 3; i++) await editor.setRangeText(THREE_SLOT + i, (spot.ranges || [])[i] || '');
@@ -545,8 +567,10 @@ renderDeckPicker();
 const SIZE_ROWS = [
   ['OOP bet', 'oop', 'bet'], ['OOP raise', 'oop', 'raise'], ['OOP donk', 'oop', 'donk'],
   ['IP bet', 'ip', 'bet'], ['IP raise', 'ip', 'raise'],
-  // three players share one menu
+  // three players share one menu, or have one each (syncSeatNames puts the
+  // seat's name on the row)
   ['Bet', 'all', 'bet'], ['Raise', 'all', 'raise'],
+  ...[0, 1, 2].flatMap(i => [[`Seat ${i + 1} bet`, `seat${i}`, 'bet'], [`Seat ${i + 1} raise`, `seat${i}`, 'raise']]),
 ];
 const SIZE_TIPS = {
   'OOP bet': 'Sizes OOP may bet when no one has bet yet this street (e.g. a c-bet after raising, or a lead after a check-through).',
@@ -556,6 +580,10 @@ const SIZE_TIPS = {
   'IP raise': 'Sizes IP may raise when facing a bet or donk: % of pot after a call, or a 2.5x multiple.',
   'Bet': 'Sizes any of the three players may bet when no one has bet yet this street.',
   'Raise': 'Sizes any of the three players may raise when facing a bet: % of pot after a call, a 2.5x multiple, or a for all-in.',
+};
+const SEAT_SIZE_TIPS = {
+  bet: 'Sizes this player may bet when no one has bet yet this street. Empty: this player never bets here (unless add all-in is ticked).',
+  raise: 'Sizes this player may raise when facing a bet: % of pot after a call, a 2.5x multiple, or a for all-in. Empty: this player only calls or folds (unless add all-in is ticked).',
 };
 const DEFAULT_SIZES = {
   oop: { bet: ['33', '75', '75'], raise: ['60', '60', '60'], donk: ['', '', ''] },
@@ -568,16 +596,58 @@ function buildSizesTable() {
   tbody.innerHTML = '';
   for (const [label, who, kind] of SIZE_ROWS) {
     const tr = document.createElement('tr');
-    tr.className = who === 'all' ? 'only-3' : 'only-2';
-    tr.innerHTML = `<td data-tip="${SIZE_TIPS[label]}" tabindex="0">${label}</td>` + [0, 1, 2].map(st =>
+    const seat = /^seat(\d)$/.exec(who)?.[1];
+    tr.className = seat ? 'only-3 sizes-seat' : who === 'all' ? 'only-3 sizes-all' : 'only-2';
+    if (seat) { tr.dataset.seat = seat; tr.dataset.kind = kind; }
+    tr.innerHTML = `<td data-tip="${SIZE_TIPS[label] || SEAT_SIZE_TIPS[kind]}" tabindex="0">${label}</td>` + [0, 1, 2].map(st =>
       `<td><input type="text" data-who="${who}" data-kind="${kind}" data-street="${st}"
         aria-label="${['Flop', 'Turn', 'River'][st]} ${label}"
-        value="${DEFAULT_SIZES[who][kind][st]}"
+        value="${DEFAULT_SIZES[seat ? 'all' : who][kind][st]}"
         ${kind === 'donk' && st === 0 ? 'disabled placeholder="—"' : ''}></td>`).join('');
     tbody.appendChild(tr);
   }
 }
 buildSizesTable();
+
+/** Put a menu's rows (one per street) into its boxes. */
+function fillSizes(who, rows) {
+  rows.forEach((sz, st) => {
+    for (const kind of ['bet', 'raise']) {
+      const input = document.querySelector(
+        `#sizes-body input[data-who="${who}"][data-kind="${kind}"][data-street="${st}"]`);
+      if (input && sz[kind] != null) input.value = sz[kind];
+    }
+  });
+}
+
+const SEAT_SIZES_OLD = 'Sizes for each seat need the newest GTOpen. Close GTOpen and start it again (it rebuilds itself), then refresh this page.';
+/** Three players: true while each seat has its own rows of sizes. */
+let sizesApart = false;
+/** True once the seats' rows hold sizes of their own. Until then they start
+ *  as a copy of the shared ones. */
+let seatSizesOwn = false;
+function setSizesApart(on) {
+  sizesApart = !!on;
+  $('panel-sizes').classList.toggle('apart', sizesApart);
+  $('seg-sizes').querySelectorAll('button').forEach(b => {
+    const active = (b.dataset.v === 'apart') === sizesApart;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+$('seg-sizes').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || (b.dataset.v === 'apart') === sizesApart) return;
+  if (!sizesApart && !seatSizesOwn) for (const i of [0, 1, 2]) fillSizes(`seat${i}`, collectSizes('all'));
+  setSizesApart(!sizesApart);
+});
+$('sizes-body').addEventListener('input', e => {
+  if (e.target.closest('tr[data-seat]')) seatSizesOwn = true;
+});
+syncSeatNames();
+
+/** The size fields of the three-player request. */
+const threeWaySizes = () => sizeFields([0, 1, 2].map(i => collectSizes(sizesApart ? `seat${i}` : 'all')));
 
 function collectSizes(who) {
   const out = [];
@@ -652,7 +722,7 @@ function currentSpotRequest({ quiet = false } = {}) {
       ranges: [0, 1, 2].map(i => editor.textFor(THREE_SLOT + i)),
       starting_pot: +$('cfg-pot').value,
       stacks: [0, 1, 2].map(i => +$(`cfg-stack-${i}`).value),
-      sizes: collectSizes('all').map(({ bet, raise }) => ({ bet, raise })),
+      ...threeWaySizes(),
       rake_pct: +$('cfg-rake').value,
       rake_cap: +$('cfg-rakecap').value,
       max_raises: +$('cfg-maxraises').value,
@@ -697,7 +767,7 @@ function spotFingerprint(req) {
       num(req.starting_pot), (req.stacks || []).map(num),
       num(req.rake_pct || 0), num(req.rake_cap || 0),
       num(req.allin_threshold), !!req.add_allin, +req.max_raises,
-      sizes(req.sizes), req.seats || SEAT_DEFAULTS,
+      seatMenus(req).map(sizes), req.seats || SEAT_DEFAULTS,
       icmFingerprint(req.icm),
     ]);
   }
@@ -780,7 +850,7 @@ function stripSource() {
     ...(setupPlayers === 3 ? {
       ranges: [],
       stacks: [0, 1, 2].map(i => +$(`cfg-stack-${i}`).value),
-      sizes: collectSizes('all'),
+      ...threeWaySizes(),
       max_raises: +$('cfg-maxraises').value,
       seats: seatNames(),
     } : {
@@ -802,11 +872,7 @@ function sizeSeq(rows, kind) {
 
 function sizeSummary(spot) {
   if (isThreeWay(spot)) {
-    const bets = sizeSeq(spot.sizes, 'bet');
-    const raises = sizeSeq(spot.sizes, 'raise');
-    const n = +spot.max_raises;
-    return [bets && `bet ${bets}`, raises && `raise ${raises}`,
-      Number.isFinite(n) && `max ${n} raise${n === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
+    return threeWaySummary(spot, spot.seats || SEAT_DEFAULTS, sizeSeq);
   }
   const parts = [];
   for (const who of ['oop', 'ip']) {
@@ -1047,6 +1113,7 @@ async function buildTree({ quiet = false, sure = false } = {}) {
   if (three) {
     const empty = cfg.ranges.findIndex(r => !r);
     if (empty >= 0) { reportError(new Error(`${cfg.seats[empty]} range is empty`)); return false; }
+    if (cfg.seat_sizes && !serverSeatSizes) { reportError(new Error(SEAT_SIZES_OLD)); return false; }
   } else {
     if (!cfg.range_oop) { reportError(new Error('OOP range is empty')); return false; }
     if (!cfg.range_ip) { reportError(new Error('IP range is empty')); return false; }
@@ -1545,6 +1612,7 @@ browser.solveInfo = () => ({
   label: $('btn-solve-top').textContent,
   drift: !!state.drift,
   running: !!state.running,
+  gpu: !!state.status?.tree?.gpu_available,
 });
 state.onSessionRefresh = () => browser.renderLocksBar();
 // Trust the read: the exploit dial under a villain profile lock
@@ -1706,7 +1774,8 @@ initPreflopLab({
 // `ranges: false` leaves the range editor alone (the same spot again with
 // other sizes).
 async function applySpot(spot, board, { ranges = true } = {}) {
-  setSetupPlayers(2); // reports and hands are two-player spots
+  if (isThreeWay(spot)) return applySpotToSetup({ ...spot, board }, { ranges });
+  setSetupPlayers(2);
   setPositionFields(spot.positions);
   $('cfg-pot').value = spot.starting_pot;
   $('cfg-stack').value = spot.effective_stack;
@@ -1794,7 +1863,7 @@ const reports = initReports({
   },
   toast,
   onError: reportError,
-  currentSpot: opts => (setupPlayers === 3 ? null : currentSpotRequest(opts)),
+  currentSpot: currentSpotRequest,
   villains: () => {
     const pf = browser.preflop;
     if (!pf || !pf.villains) return null;

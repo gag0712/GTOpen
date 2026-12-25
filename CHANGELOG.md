@@ -2,6 +2,40 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.75.0 - 2026-12-25
+
+- Three players: flop reports work. Set up a three-player spot, open REPORTS and press RUN REPORT. The report solves the spot on many flops, in the queue like any other, and shows for each flop and each kind of flop how often every action is played and the EV and equity of all three players. You can walk the hand action by action, onto the turn and river too, and open any flop in Browse.
+- Hand classes, Textures, Turn cards, In short and Compare work with three as well. A player who has folded shows a dash. A three-player report is compared with another three-player report.
+- It uses the bet sizes from SETUP: the standard report sizes make a three-player game too big for most computers. Keep the sizes few. Three players take much longer than two, above all without an NVIDIA card. Once the first flop is done the page says how much time is left, and STOP keeps the finished flops.
+- Still for two players only: find the best bet size, player models and WHY.
+- Your old reports open as before. A GTOpen from before this version cannot open a three-player report.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.74.0 - 2026-12-25
+
+- Three players: the turn report and the river report work. In Browse, go to the point where the next card is dealt and press TURN REPORT or RIVER REPORT. You see one decision on every card that can come: how often each action is played, and each of the three players' EV, equity and EQR, as a chart, hand grids, a table and a comparison of two kinds of card.
+- Barrel paths with three players asks who calls the bet: one of the other two, or both. The rivers that follow are read for that case.
+- A player who has folded shows as "folded". Cards that are the same but for the suit read the same, also when you locked how someone plays on one of them.
+- The report is read from the solve that is open. On a small solve that takes seconds, on a big flop up to a minute or so. While the solve is still running on the processor each card has to wait for it, and the page says so: stop the solve to read faster.
+- Still for two players only: why a bet is made (WHY), trying bet sizes that are not in the solve, and flop reports.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.73.0 - 2026-12-25
+
+- Three players: each seat can have its own bet and raise sizes after the flop. On Setup/Solve Postflop with Players on 3, set SIZES FOR to EACH SEAT under Bet sizing: every player then gets a Bet row and a Raise row with their seat's name, as with two players. They start as a copy of the shared sizes, so you only change what differs. Leave a box empty and that player never bets, or never raises, on that street (unless "add all-in" is ticked).
+- One set of sizes for all three stays the default, and gives the same tree as before. Giving a player fewer sizes makes the solve smaller.
+- Max raises, the all-in threshold and "add all-in" still count for all three players.
+- Your older three-player saves open as before. An older GTOpen cannot open a save where the seats have different sizes.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.72.0 - 2026-12-25
+
+- Three players: node locking works after the flop. In Browse, open NODE LOCKING under a decision and set how that player plays there: the whole range, single hands you click in the grid, or the hands your filters show. RE-SOLVE then lets all three players adjust, and EXPLOIT shows one player's best reply right away. Undo, the list of locks and "also keep the earlier decisions" are the same as with two players.
+- A three-player spot with locks is solved on the processor, not on the graphics card, so it takes longer, most of all on a big flop. GTOpen switches by itself and says so. Remove the locks and it uses the card again.
+- Saved three-player solves keep their locks. An older GTOpen cannot open a save with locks in it. Your older saves open as before.
+- The locks cannot be changed while a three-player solve runs: stop it first. Still for two players only: the "Least exploitable" way of locking and locking a seat to a player model.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.
