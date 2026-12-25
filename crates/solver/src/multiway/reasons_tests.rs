@@ -347,6 +347,37 @@ fn check_hand(s: &MwSolver, plan: &MwReasonsPlan, view: &MwReasonsView, at: &Che
     near(hand.gain.unwrap(), gain, 2e-3, "the whole");
 }
 
+/// Asked about alone, a hand gets the numbers it has in the whole range's split.
+fn one_hand_alone(s: &MwSolver, path: &[PathStep], view: &MwReasonsView, i: usize) {
+    let plan = s.reasons_plan(path, Some(view.base), Some(view.target));
+    let alone = split(s, &plan.unwrap().for_hand(i), 7);
+    let [got] = &alone.hands[..] else {
+        panic!("{} hands", alone.hands.len());
+    };
+    let want = &view.hands[i];
+    let name = &want.combo;
+    assert_eq!(
+        (&got.combo, got.reach, got.freq, got.base_freq),
+        (name, want.reach, want.freq, want.base_freq)
+    );
+    let near = |a: Option<f32>, b: Option<f32>, tol: f32| {
+        let far = (a.unwrap_or(0.0) - b.unwrap_or(0.0)).abs();
+        assert!(
+            a.is_some() == b.is_some() && far < tol,
+            "{name}: {a:?} vs {b:?}"
+        );
+    };
+    near(got.gain, want.gain, 1e-3);
+    assert_eq!(got.groups.len(), want.groups.len());
+    for (a, b) in got.groups.iter().zip(&want.groups) {
+        near(Some(a.gain), Some(b.gain), 1e-3);
+        near(a.ev, b.ev, 1e-2);
+        near(a.base_ev, b.base_ev, 1e-2);
+        assert_eq!((a.often, a.raised, a.ahead), (b.often, b.raised, b.ahead));
+        assert_eq!(a.kinds, b.kinds);
+    }
+}
+
 /// The decision on the branch the solver visits, and the best play below it.
 struct Checked {
     idx: u32,
@@ -384,6 +415,7 @@ fn check(
     let nh = s.spot.hands[p].len();
     for i in (0..nh).step_by(nh.div_ceil(hands)) {
         check_hand(s, &plan, &view, &at, i);
+        one_hand_alone(s, path, &view, i);
     }
     // the groups add up to the gap the best reply sees, for every hand
     let best = exploit_view(s, path, p).unwrap();
@@ -437,6 +469,17 @@ fn a_river_split_is_the_plain_sum_over_every_holding() {
         view.groups[0].folds == [0, 2],
         "the bettor may fold as well"
     );
+    // either against a fold: behind the call the last player still acts, and
+    // where he raises the bettor can fold to it
+    check(&s, &[act(1)], 0, 2, 6);
+    let view = check(&s, &[act(1)], 0, 1, 12);
+    assert_eq!(
+        groups(&view),
+        [(vec![2], vec![0]), (vec![], vec![0, 2]), (vec![0], vec![2])]
+    );
+    // nobody acts behind the last player's call: it goes one way
+    let view = check(&s, &[act(1), act(1)], 0, 1, 12);
+    assert_eq!(groups(&view), [(vec![], vec![0, 1])]);
 }
 
 #[test]
@@ -488,6 +531,8 @@ fn rake_and_prize_money_are_in_it() {
     let s = solved(paid, 60);
     check(&s, &[], 0, 1, 4);
     check(&s, &[act(0)], 0, 1, 4);
+    // (and what a fold is worth then goes by it too)
+    check(&s, &[act(1)], 0, 1, 4);
 }
 
 #[test]
@@ -523,6 +568,10 @@ fn suit_twins_change_nothing() {
             (plan.len(), split(&s, &plan, 5))
         });
         assert!(a.0 == 0 || a.0 < b.0, "the twins are read, not walked");
+        s.use_isomorphism = true;
+        for i in (0..a.1.hands.len()).step_by(5) {
+            one_hand_alone(&s, &path, &a.1, i);
+        }
         for (x, y) in a.1.hands.iter().zip(&b.1.hands) {
             assert_eq!((x.gain.is_some(), &x.combo), (y.gain.is_some(), &y.combo));
             assert!((x.gain.unwrap_or(0.0) - y.gain.unwrap_or(0.0)).abs() < 2e-3);
@@ -574,8 +623,8 @@ fn what_cannot_be_split_is_refused_in_words() {
     let over = [act(0), act(0), act(0)];
     assert_eq!(why(&s, &over, None, None), "nobody acts here");
     assert_eq!(why(&s, &[], Some(9), None), "no such action");
-    assert!(why(&s, &[], Some(2), Some(1)).contains("must be a bet or a raise"));
-    assert!(why(&s, &[act(1)], Some(0), Some(2)).contains("does not compare with a fold"));
+    assert!(why(&s, &[], Some(2), Some(1)).contains("must be the louder of the two"));
+    assert!(why(&s, &[act(1)], Some(1), Some(0)).contains("must be the louder of the two"));
     // an all-in: the others can only call or fold
     let all_in = [act(2), act(2)];
     assert!(why(&s, &all_in, None, None).contains("no bet or raise"));

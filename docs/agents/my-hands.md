@@ -139,11 +139,10 @@ whole run for one job it cannot read.
   holds no decision fixed, so this runs on the processor, and not with GPU only
   or over the limit: the check of the hand then ends there and the tag says so
   (`cut.who: "you"`). A fold is always priced: nothing comes after it.
-- WHAT IS NOT THERE. WHY splits a bet against one other player's hands: a
-  three-player decision keeps `why: {none: "three"}` and empty `whys`, so no
-  button offers to work it out. ODDS reads the equity against both others, has
-  no MDF and no EQR while three are in, and `folds` is how often BOTH fold. SHARE SOLVES
-  is never given a three-player flop.
+- WHY goes by what the two others do, as in Browse
+  ([my-hands-replay.md](my-hands-replay.md#why)). ODDS reads the equity against
+  both others, has no MDF and no EQR while three are in, and `folds` is how often
+  BOTH fold. SHARE SOLVES is never given a three-player flop.
 
 ## Live hands, typed in
 

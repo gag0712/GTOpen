@@ -102,6 +102,24 @@ the kept numbers cannot be split again. Browse's WHY still
 explains bets and raises only; WHY for every action there is scoped, not
 built.
 
+A FLOP THREE PLAYERS TOOK (server level `THREE_WHY_LEVEL`) is split by what
+the two others do ([why.md](why.md#three-players)), after a fold on the way too,
+then by whether the last one folds or stays. `Mine::whys` in `hands_three.rs`
+keeps `whys` with a split per comparison, `{base, target, groups, hands: [the
+user's]}`, and `why: null`; everything that reads a two-player split goes by its
+`parts` and passes these by. The page draws Browse's table (`waysBlock` in
+`hand_panel.js`) under the same headings and verdict (`compared` in
+`hand_why.js`), and names the seats itself: `flopSeats` has them in the solve's
+order. Two bet sizes, a raise and a fold, a call and a fold are compared like the
+rest. A choice the range hardly makes is left out and the decision says which
+(`leftOutNote`); the user's own was solved on (`play_sometimes`) and always has
+its WHY. A result from before has `why: {none: "three"}` and empty `whys`: it gets
+the WHY button (`lacksWhy`, `whyLevel`), which solves that flop again.
+TIME, on 3 threads of a busy M1 Max: a flop of 563 million entries was solved in
+250 to 315 s; WHY added 2.7 to 3.7 s at the first decision, 0.4 s later on the
+flop and next to nothing from the turn on. A split is 1 to 2.5 KB of the results
+file.
+
 ## Odds
 
 ODDS IN THE OPENED HAND (Pan, 2026-12-18: "see my pot odds when facing a

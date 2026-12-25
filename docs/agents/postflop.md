@@ -28,7 +28,7 @@ percent), add_allin, seats[3]?, icm?}`;
 `/api/mw/solve` (adds `engine`: `auto|gpu|cpu`, `algorithm`), `stop`, `status`
 (echoes `spot_request`), `node {path}`, `runouts {path}` and `exploit {path, exploiter}` in the
 heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
-`save|load {name}`, `saves`, `practice/deal|act`
+`save|load {name}`, `saves`, `practice/deal|act|why`
 ([practice.md](practice.md#three-players)), `why`
 ([why.md](why.md#three-players)) and the locks below. Flop reports:
 [reports.md](reports.md#flop-reports-of-three-players).

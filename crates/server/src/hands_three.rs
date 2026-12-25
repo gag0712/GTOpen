@@ -14,10 +14,12 @@
 //! the graphics card is: a check never sits on one flop for hours.
 //!
 //! A decision has the fields a two-player one has, and `players`, how many
-//! were still in. WHY is for two players (`why: {none: "three"}`), and
-//! `folds` is how often everybody else folds. An equilibrium of three
-//! players is not the only one there is; the loss is measured against the
-//! one that was solved.
+//! were still in; `folds` is how often everybody else folds. WHY goes by what
+//! the two others do, not by what they hold, so its splits (`whys`) are what
+//! Browse gets for three players (`why_three::of_hand`), and there is no `why`
+//! (`{none: "three"}` in a result from before they were kept). An equilibrium
+//! of three players is not the only one there is; the loss is measured against
+//! the one that was solved.
 
 use solver::multiway::{
     eval::{compatible_mass, showdown_equity},
@@ -28,7 +30,10 @@ use solver::multiway::{
 };
 
 use super::*;
-use crate::multiway_api::{self, MwSpotRequest, SizeRow};
+use crate::{
+    multiway_api::{self, MwSpotRequest, SizeRow},
+    why_three,
+};
 
 /// How much one round on the processor may walk, in strategy entries for each
 /// thread the solver runs. A single-raised pot 100 bb deep with wide ranges is
@@ -436,6 +441,33 @@ impl Mine<'_> {
             })
             .collect()
     }
+
+    /// WHY: the user's action at the end of `path` against every other choice
+    /// there, for their cards alone, read while the flop's solve is still
+    /// here. A choice the range hardly makes has no solved line to read and is
+    /// left out (`whys_of` in hands.rs). `None`: STOP arrived.
+    fn whys(
+        &self,
+        path: &[PathStep],
+        chosen: usize,
+        stop: &AtomicBool,
+    ) -> Result<Option<Vec<serde_json::Value>>, String> {
+        let (s, at) = (self.solver, self.at);
+        let kinds = why_three::kinds(s, path)?;
+        let mut out = Vec::new();
+        for [base, target] in why_three::against_others(&at.actions, &at.freqs, chosen) {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            let plan = s.reasons_plan(path, Some(base), Some(target))?;
+            let plan = plan.for_hand(self.hand);
+            let mut acc = s.reasons_acc(&plan);
+            s.reasons_step(&plan, 0..plan.len(), &mut acc);
+            let view = s.reasons_finish(&plan, acc, &kinds)?;
+            out.extend(why_three::of_hand(&view, 0));
+        }
+        Ok(Some(out))
+    }
 }
 
 fn look(solver: &MwSolver, path: &[PathStep]) -> Result<Option<(usize, At)>, String> {
@@ -604,6 +636,9 @@ fn walk_three(
         };
         let evs = me.values();
         let folds = me.folds(chosen);
+        let Some(whys) = me.whys(&path, chosen, stop)? else {
+            return Ok(None);
+        };
         out.decisions.push(serde_json::json!({
             "street": node.street,
             "board": board.iter().map(|&c| solver::cards::card_to_string(c)).collect::<Vec<_>>(),
@@ -617,9 +652,8 @@ fn walk_three(
             "evs": evs,
             "loss": loss_of(&evs, &at.freqs, chosen),
             "aside": rare,
-            // WHY splits a bet against one other player's hands
-            "why": { "none": "three" },
-            "whys": [],
+            "why": null,
+            "whys": whys,
             "opp": null,
             "eq": eq,
             "folds": folds,

@@ -169,7 +169,7 @@ export const api = {
   practiceDeal: body => req('POST', mw() ? '/api/mw/practice/deal' : '/api/practice/deal', body),
   // a hand goes on in the kind of solve it was dealt from
   practiceAct: body => req('POST', body.cards.length === 3 ? '/api/mw/practice/act' : '/api/practice/act', body),
-  practiceWhy: body => req('POST', '/api/practice/why', body),
+  practiceWhy: ({ hero, cards, ...body }) => req('POST', cards.length === 3 ? '/api/mw/practice/why' : '/api/practice/why', { ...body, cards: cards[hero] }),
   practicePreflop: body => req('POST', '/api/practice/preflop', body),
   share: () => req('GET', '/api/share'),
   shareSet: body => req('POST', '/api/share', body),

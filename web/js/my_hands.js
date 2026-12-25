@@ -36,7 +36,7 @@ import { lacksOdds, bareOdds, lacksCutEq, CUT_EQ_LEVEL } from './hand_odds.js';
 import { WHO_LEVEL, lacksWho } from './hand_who.js';
 import { SPANS, TREND_HANDS, periodsOf, trendsOf, niceTop, shortDay } from './hand_trend.js';
 import {
-  handPanel, verdictOf, lossClass, youHtml, solveWords, barHtml, decisionTip, WHY_LEVEL, ODDS_LEVEL, RULES_LEVEL,
+  handPanel, verdictOf, lossClass, youHtml, solveWords, barHtml, decisionTip, whyLevel, ODDS_LEVEL, RULES_LEVEL,
 } from './hand_panel.js';
 import { initLivePage, PHONE } from './live_page.js';
 import {
@@ -1215,7 +1215,7 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
   // The same button brings a hand checked before the check kept the equity
   // and the other player's folds its ODDS (it reads ODDS when only they lack).
   function whyButton(r, post) {
-    const why = S.level >= WHY_LEVEL && post.some(e => lacksWhy(e.d));
+    const why = post.some(e => lacksWhy(e.d) && S.level >= whyLevel(e.d));
     const odds = S.level >= ODDS_LEVEL && post.some(e => lacksOdds(e.d));
     // its WHY was split by older rules: checking it again puts its lines right
     const words = !why && S.level >= RULES_LEVEL && post.some(e => oldRules(e.d));
@@ -1246,7 +1246,7 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
     }
     return `<span ${S.run && !mine ? 'data-tip="Hands are being checked. WHY for this hand can be worked out when that ends."' : ''}>` +
       `<button type="button" class="btn sm" data-act="why" data-id="${esc(r.hand.id)}" ${S.run ? 'disabled' : ''} ` +
-      `data-tip="This hand was checked before GTOpen kept WHY for every choice. This solves its flop again, which takes as long as one flop of a check, and adds WHY to your decisions after the flop: your action compared with each other choice, folds too, and why the solve’s best action beats yours where you lost chips. It also adds your equity and EQR to ODDS.">` +
+      `data-tip="This hand was checked before GTOpen kept WHY for every choice. This solves its flop again, which takes as long as one flop of a check, and adds WHY to your decisions after the flop: your action compared with each other choice, folds too, and why the solve’s best action beats yours where you lost chips.${odds ? ' It also adds your equity and EQR to ODDS.' : ''}">` +
       `${mine ? 'WORKING OUT WHY…' : 'WHY'}</button></span>`;
   }
 

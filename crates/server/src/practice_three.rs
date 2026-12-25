@@ -1,14 +1,13 @@
-//! Practice against the open THREE-player postflop solve: `/api/mw/practice/deal`
-//! and `/act`, with the bodies and replies of `practice.rs`. What differs:
-//! three hands of `cards`, `stacks` for `stack`, and the end of a hand says
-//! what each seat takes (`won`), since there can be side pots.
+//! Practice against the open THREE-player postflop solve:
+//! `/api/mw/practice/deal`, `/act` and `/why`, with the bodies and replies of
+//! `practice.rs`. What differs: three hands of `cards`, `stacks` for `stack`,
+//! the end of a hand says what each seat takes (`won`), since there can be
+//! side pots, and WHY goes by what the two others do (why_three.rs).
 //!
 //! On the first street of a very big tree the price of an action takes too
 //! long to wait for (`ev_budget`). The decision then has `unpriced: true` and
-//! no `evs`; the page judges the answer by how often the solve makes the play.
-//!
-//! There is no WHY here: with three players it splits a whole range at once
-//! (docs/agents/practice.md).
+//! no `evs`; the page judges the answer by how often the solve makes the play,
+//! and WHY is refused, as in Browse.
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -26,7 +25,10 @@ use solver::{
 };
 
 use super::*;
-use crate::practice::{fresh_rng, two_cards};
+use crate::{
+    practice::{fresh_rng, two_cards, WhyRequest},
+    why_three,
+};
 
 type Cards = (u8, u8);
 
@@ -128,6 +130,14 @@ impl Open<'_> {
     }
 }
 
+/// Where `want` is in the range of `player`.
+fn place(s: &MwSolver, player: usize, want: Cards) -> Result<usize, String> {
+    s.spot.hands[player]
+        .iter()
+        .position(|h| hands::same_combo((h.c1, h.c2), want))
+        .ok_or_else(|| "your cards are not in that seat's range".into())
+}
+
 /// The user's cards at a decision, by their place in the range.
 struct Mine<'a> {
     d: &'a MwDecision,
@@ -138,10 +148,7 @@ struct Mine<'a> {
 
 impl<'a> Mine<'a> {
     fn new(s: &MwSolver, d: &'a MwDecision, want: Cards) -> Result<Self, String> {
-        let i = s.spot.hands[d.player]
-            .iter()
-            .position(|h| hands::same_combo((h.c1, h.c2), want))
-            .ok_or("your cards are not in that seat's range")?;
+        let i = place(s, d.player, want)?;
         let weight = s.spot.weights[d.player][i];
         let held = (d.reach[i] / weight) as f64;
         Ok(Mine { d, i, held, want })
@@ -318,4 +325,25 @@ pub(crate) async fn act(Json(req): Json<ActRequest>) -> Result<Json<serde_json::
     })
     .await?;
     Ok(Json(out))
+}
+
+/// WHY for an answer: the chosen action against every other solved choice.
+pub(crate) async fn why(Json(req): Json<WhyRequest>) -> Result<Json<serde_json::Value>, ApiError> {
+    let path = req.path.clone();
+    let (from, splits, kinds, hand) = with_solve(Some(req.solve), move |open, _| {
+        let s = open.s;
+        let want = two_cards(&req.cards)?;
+        let (player, freqs, actions) = s.range_play(&req.path)?;
+        let hand = place(s, player, want)?;
+        if req.chosen >= actions.len() {
+            return Err("no such action".into());
+        }
+        let splits = why_three::against_others(&actions, &freqs, req.chosen);
+        let kinds = why_three::kinds(s, &req.path)?;
+        Ok((open.from.clone(), splits, kinds, hand))
+    })
+    .await?;
+    let solver = from.upgrade().ok_or_else(|| bad_request(MOVED))?;
+    let whys = why_three::of_answer(solver, path, splits, kinds, hand).await?;
+    Ok(Json(serde_json::json!({ "whys": whys })))
 }

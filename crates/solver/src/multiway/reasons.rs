@@ -1,5 +1,6 @@
 //! Why a hand bets with three players: what a bet earns more than a check (a
-//! raise more than a call), split by what the two other players DO.
+//! raise more than a call, either more than a fold), split by what the two
+//! other players DO.
 //!
 //! The two-player split (`crate::reasons`) goes by what the opponent holds.
 //! With two opponents that would claim too much: when one folds and the other
@@ -30,6 +31,10 @@
 //! it. A step values one card of one chance node, so that a server can let
 //! others at the solver in between; `reasons_finish` takes the sums back up
 //! through the betting.
+//!
+//! ONE HAND (`MwReasonsPlan::for_hand`) costs less than the range: its play is
+//! still picked against the whole ranges, but the groups only walk the line
+//! it picked.
 
 use std::{
     collections::HashMap,
@@ -90,6 +95,11 @@ pub struct MwReasonsPlan {
     pub target: usize,
     /// The solver's round the plan was made at.
     pub iteration: u32,
+    /// Quick enough to wait for (`ev_budget`): not on the first street of a
+    /// very big tree.
+    pub quick: bool,
+    /// The one hand asked about, by its place in `/node`; none: every hand.
+    only: Option<usize>,
     /// The decision and the reaches there, on the branch the solver visits;
     /// `swap` (index into `suit_perms`) leads there from the board on screen.
     node: u32,
@@ -112,6 +122,12 @@ pub struct MwReasonsPlan {
 }
 
 impl MwReasonsPlan {
+    /// The split of this hand alone (its place in `/node`).
+    pub fn for_hand(mut self, hand: usize) -> Self {
+        self.only = Some(hand);
+        self
+    }
+
     /// How many steps there are (none on the river).
     pub fn len(&self) -> usize {
         self.steps.len()
@@ -376,18 +392,12 @@ impl MwSolver {
         if node.kind != KIND_ACTION {
             return Err("nobody acts here".into());
         }
-        if !ev_budget(self, node).0 {
-            let street = ["flop", "turn", "river"][node.street as usize];
-            return Err(format!(
-                "This spot is too big to work out WHY on the {street}. Pick a decision on a later street."
-            ));
-        }
         let p = node.player as usize;
         let acts = spot.tree.node_actions(node);
-        // check or call, then bets and raises by size
+        // fold, check or call, then bets and raises by size
         let loud = |a: usize| match acts.get(a) {
             None => Err("no such action"),
-            Some(Action::Fold) => Err("with three players WHY does not compare with a fold"),
+            Some(Action::Fold) => Ok(-1.0),
             Some(Action::Check | Action::Call(_)) => Ok(0.0),
             Some(Action::Bet(x) | Action::Raise(x)) => Ok(*x),
         };
@@ -407,7 +417,8 @@ impl MwSolver {
         };
         if loud(target)? <= loud(base)? {
             return Err(
-                "the action to explain must be a bet or a raise, against a check, a call or a smaller bet"
+                "the action to explain must be the louder of the two: a call against a fold, \
+                 a bet or a raise against a check or a call, a bigger bet against a smaller one"
                     .into(),
             );
         }
@@ -449,6 +460,8 @@ impl MwSolver {
             base,
             target,
             iteration: self.iteration,
+            quick: ev_budget(self, node).0,
+            only: None,
             node: idx,
             dealt,
             reach,
@@ -542,13 +555,18 @@ impl MwSolver {
         let p = plan.player;
         let nh = plan.reach[p].len();
         let steps = &plan.steps[steps];
+        let only = plan.only.map(|h| self.spot.hand_perm[p][plan.swap][h]);
+        let asked: Vec<bool> = (0..nh)
+            .map(|i| only.is_none_or(|h| h as usize == i))
+            .collect();
         let value = |&(k, card): &(usize, u8)| {
             let at = &plan.deals[k];
+            let node = self.node(at.node);
             let reach: Vec<_> = at.reach.iter().map(row).collect();
             let reply = self.best_reply(p, HashMap::new());
             let below = |rows: Reaches, hands: Option<&[bool]>| {
                 self.card_values(
-                    self.node(at.node),
+                    node,
                     p,
                     rows,
                     plan.dealt,
@@ -561,7 +579,8 @@ impl MwSolver {
             // them every hand then only goes down its own line
             let mut out = below(&reach[..1], None).to_vec();
             if reach.len() > 1 {
-                out.extend_from_slice(&below(&reach[1..], Some(&vec![true; nh])));
+                let asked = reply.with_twins(node, plan.dealt, &asked);
+                out.extend_from_slice(&below(&reach[1..], Some(&asked)));
             }
             out
         };
@@ -712,6 +731,7 @@ impl MwSolver {
         let sigma = self.average_strategy(plan.node);
         let put = node.put[p] as f64;
         let hands = (0..nh)
+            .filter(|&shown| plan.only.is_none_or(|h| h == shown))
             .map(|shown| {
                 let h = &spot.hands[p][shown];
                 let i = spot.hand_perm[p][plan.swap][shown] as usize;
