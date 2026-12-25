@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{
     query::node_view,
-    save::{load, peek, save},
+    save::{check, load, peek, save, save_small},
     tree::{MwTree, KIND_ACTION},
     MwSolver, MwSpot, MwSpotConfig, MwTreeConfig, NP,
 };
@@ -216,5 +216,17 @@ fn menus_per_seat_solve_and_survive_a_save_with_locks() {
         assert!(v.locked);
         assert_eq!(v.actions.len(), 3);
         same_play(&s, &t);
+
+        // a small save keeps both
+        let mut small = Vec::new();
+        save_small(&s, Some(1.5), &mut small).unwrap();
+        assert!(small.starts_with(b"GTOMW6\n"), "older programs refuse it");
+        check(&small[..], None).unwrap();
+        let (t, _) = load(&small[..], storage).unwrap();
+        assert_eq!(text(&t.spot.tree), text(&s.spot.tree));
+        assert_eq!(t.locks, s.locks);
+        let gap = |s: &mut MwSolver| s.progress(0.0).exploit_pct_pot;
+        let (mut s, mut t) = (s, t);
+        assert!((gap(&mut s) - gap(&mut t)).abs() < 0.02);
     }
 }

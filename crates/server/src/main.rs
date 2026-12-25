@@ -6662,13 +6662,21 @@ async fn save_solve(
     };
     let path = saves_dir().join(format!("{name}.gto"));
     let path_str = path.to_str().unwrap().to_string();
-    // the position names live with the session's spot request
-    let positions = (state.status.lock().unwrap().spot_request.as_ref())
-        .and_then(|spot| spot.positions.clone());
+    // the position names and the measured accuracy live with the session
+    let (positions, measured) = {
+        let st = state.status.lock().unwrap();
+        let names = (st.spot_request.as_ref()).and_then(|spot| spot.positions.clone());
+        (
+            names,
+            st.history.last().map(|h| (h.iteration, h.exploit_pct)),
+        )
+    };
     tokio::task::spawn_blocking(move || {
         let mut s = browse_lock(&solver);
         s.positions = positions;
-        s.save(&path_str)
+        // the accuracy only while it is true of what is saved
+        let measured = measured.filter(|m| m.0 == s.iteration && !s.locks_moved());
+        s.save_small(&path_str, measured.map(|m| m.1))
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
@@ -6682,6 +6690,8 @@ async fn save_solve(
 const SAVE_MAGIC: &[u8] = b"GTOSOLVE2\n";
 /// Tournament (ICM) saves.
 const SAVE_MAGIC_ICM: &[u8] = b"GTOSOLVE3\n";
+/// Small saves, the kind the app writes.
+const SAVE_MAGIC_SMALL: &[u8] = b"GTOSOLVE4\n";
 
 /// Match the loader's known header fields before replacing a live session;
 /// unknown future fields are still ignored.
@@ -6704,6 +6714,20 @@ struct SaveHeaderPeek {
     #[serde(default)]
     #[allow(dead_code)]
     lock_labels: Vec<(u32, String)>,
+    /// Small saves only.
+    #[serde(default)]
+    exploit_pct: Option<f64>,
+    #[serde(default)]
+    shape: Option<[u64; 3]>,
+}
+
+/// What `peek_save` found out about a save.
+struct PeekedSave {
+    spot: Spot,
+    /// The accuracy it was saved with, percent of the pot.
+    exploit_pct: Option<f64>,
+    /// Memory the loader takes for a moment on top of the solve, in MB.
+    staging_mb: f64,
 }
 
 /// Validate a .gto save WITHOUT allocating solver arenas: file exists, magic
@@ -6712,16 +6736,18 @@ struct SaveHeaderPeek {
 /// pre-fix saves with a raise-only token in a bet list still pass), the lock
 /// section is well-formed for that tree, every arena section's recorded
 /// length matches the rebuilt tree, and the file actually contains all the
-/// bytes. Returns the rebuilt spot so the caller can size-check it against
-/// the memory cap. The real load re-reads the file afterwards.
-fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<Spot, String> {
+/// bytes (a small save: that every block is there and undamaged). Returns the
+/// rebuilt spot so the caller can size-check it against the memory cap. The
+/// real load re-reads the file afterwards.
+fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, String> {
     use std::io::{Read, Seek, SeekFrom};
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let file_len = file.metadata().map_err(|e| e.to_string())?.len();
     let mut r = std::io::BufReader::new(file);
     let mut magic = [0u8; 10];
     r.read_exact(&mut magic).map_err(|e| e.to_string())?;
-    if magic != SAVE_MAGIC && magic != SAVE_MAGIC_ICM {
+    let small = magic == SAVE_MAGIC_SMALL;
+    if !small && magic != SAVE_MAGIC && magic != SAVE_MAGIC_ICM {
         return Err("not a solver save file".to_string());
     }
     let mut header_line = Vec::new();
@@ -6756,6 +6782,14 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<Spot, String> 
     // session is already gone.
     solver::save::validate_locks(&spot, &header.locks)
         .map_err(|e| format!("bad lock section: {e}"))?;
+    if small {
+        solver::save::check_small(&spot, header.shape, &mut r)?;
+        return Ok(PeekedSave {
+            spot,
+            exploit_pct: header.exploit_pct,
+            staging_mb: 0.0, // unpacked straight into the arenas
+        });
+    }
     // Four arena sections (regrets x2, strategy x2), each length-prefixed:
     // verify the recorded lengths and the total file size, so a truncated or
     // config-mismatched save is refused BEFORE the current session is lost.
@@ -6780,7 +6814,13 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<Spot, String> 
             "file truncated ({file_len} bytes, arenas need {pos})"
         ));
     }
-    Ok(spot)
+    // each section is decoded through a transient f32 buffer of its size
+    let staging_mb = spot.tree.data_size[0].max(spot.tree.data_size[1]) as f64 * 4.0 / 1e6;
+    Ok(PeekedSave {
+        spot,
+        exploit_pct: None,
+        staging_mb,
+    })
 }
 
 async fn load_solve(
@@ -6806,16 +6846,17 @@ async fn load_solve(
         .await
         .map_err(|e| bad_request(e.to_string()))?
         .map_err(bad_request)?;
-    let probe_arena_mb = probe.arena_bytes_for(storage) as f64 / 1e6;
+    let probe_arena_mb = probe.spot.arena_bytes_for(storage) as f64 / 1e6;
     // Gate on the loader's true PEAK, not the steady-state arena size:
     // load_with_storage allocates all four arenas up front, then decodes each
-    // section through a transient vec![0f32; data_size[p]] staging buffer
-    // while the arenas are fully resident, so the peak is arenas + the larger
-    // player's section as f32 (worst under Compressed, where one section's
-    // staging is roughly half the whole arena footprint). Gating the steady
-    // state alone admits saves that thrash into swap mid-load — after the old
-    // session is already gone.
-    let staging_mb = probe.tree.data_size[0].max(probe.tree.data_size[1]) as f64 * 4.0 / 1e6;
+    // section of a full save through a transient vec![0f32; data_size[p]]
+    // staging buffer while the arenas are fully resident, so the peak is
+    // arenas + the larger player's section as f32 (worst under Compressed,
+    // where one section's staging is roughly half the whole arena footprint).
+    // Gating the steady state alone admits saves that thrash into swap
+    // mid-load — after the old session is already gone.
+    let staging_mb = probe.staging_mb;
+    let exploit_pct = probe.exploit_pct;
     let peak_mb = probe_arena_mb + staging_mb;
     if peak_mb > cap_mb {
         return Err(bad_request(format!(
@@ -6845,6 +6886,7 @@ async fn load_solve(
     let spot = &solver.spot;
     let info = tree_info(spot, solver.arena_bytes() as f64 / 1e6);
     let iteration = solver.iteration;
+    let spot_pot = spot.tree.config.starting_pot;
     let mut spot_request = spot_request_from_config(&spot.config);
     if let Some(req) = spot_request.as_mut() {
         req.positions = clean_positions(solver.positions.clone());
@@ -6858,6 +6900,14 @@ async fn load_solve(
     let status = StatusInfo {
         state: "done".to_string(),
         iteration,
+        exploit_pct: exploit_pct.unwrap_or(0.0),
+        exploit_chips: exploit_pct.unwrap_or(0.0) / 100.0 * spot_pot,
+        history: (exploit_pct.map(|exploit_pct| HistoryPoint {
+            iteration,
+            exploit_pct,
+        }))
+        .into_iter()
+        .collect(),
         tree: Some(info.clone()),
         spot_request,
         ..Default::default()

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{
     query::{exploit_view, node_view, walk, MwNodeView},
-    save::{load, peek, save, validate_locks},
+    save::{check, load, peek, save, save_small, validate_locks},
     tree::KIND_ACTION,
     MwSolver, MwSpot, MwSpotConfig, MwTreeConfig,
 };
@@ -484,6 +484,46 @@ fn saves_keep_locks_and_older_saves_load() {
         assert_ne!(t.average_strategy(0), kept[&0]);
         assert_eq!(header(&bytes(&mut t)).0, "GTOMW3", "one lock is left");
     }
+
+    // a small save: the locks to the last digit, the solved play under them
+    let mut small = Vec::new();
+    save_small(&s, None, &mut small).unwrap();
+    assert_eq!(header(&small).0, "GTOMW6", "older programs must refuse it");
+    assert_eq!(check(&small[..], None).unwrap().locks.len(), 2);
+    let (mut t, _) = load(&small[..], Storage::Compressed).unwrap();
+    assert_eq!((&t.locks, &t.lock_labels), (&s.locks, &s.lock_labels));
+    assert!(t.locks_moved());
+    let mut again = Vec::new();
+    save_small(&t, None, &mut again).unwrap();
+    assert!(small == again, "saving again changed the file");
+    t.ensure_symmetric();
+    // (`at` in another suit: the twins of a locked card are locked too)
+    let twin = vec![act(0), act(0), act(0), card("7s")];
+    for line in [&at, &twin] {
+        let (x, y) = (node_view(&s, line).unwrap(), node_view(&t, line).unwrap());
+        assert_eq!((x.locked, y.locked), (true, true));
+        for (h, k) in x.players[0].hands.iter().zip(&y.players[0].hands) {
+            let (h, k) = (h.strategy.as_ref().unwrap(), k.strategy.as_ref().unwrap());
+            assert!(h.iter().zip(k).all(|(u, v)| (u - v).abs() < 1e-4));
+        }
+    }
+    let solved = |s: &MwSolver, line: &[PathStep]| {
+        let idx = walk(s, line).unwrap().0;
+        let n = &s.spot.tree.nodes[idx as usize];
+        let mut v = vec![0f32; s.average_strategy(idx).len()];
+        s.solved_strategy_into(idx, n, &mut v);
+        v
+    };
+    for line in [&at[..], &twin, &[]] {
+        let (x, y) = (solved(&s, line), solved(&t, line));
+        assert!(x.iter().zip(&y).all(|(u, v)| (u - v).abs() < 0.02));
+    }
+    // a lock that does not fit is found before the open spot is dropped
+    let text = String::from_utf8_lossy(&small[..small.iter().position(|b| *b == 0).unwrap()]);
+    let end = text.match_indices('\n').nth(1).unwrap().0;
+    let bad = text[..end].replacen("\"locks\":[[0,[", "\"locks\":[[0,[0.5,", 1);
+    let bad = [bad.as_bytes(), &small[end..]].concat();
+    assert!(check(&bad[..], None).err().unwrap().contains("bad lock"));
 
     // damaged locks are refused before anything reads them
     let ok = s.locks[&0].clone();

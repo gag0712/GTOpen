@@ -354,7 +354,7 @@ Heads-up and 3-way postflop spots take the same payouts: `TreeConfig.icm` / `MwT
 - **Heads-up.** Each player gets its own win, lose and tie value per terminal (`icm::postflop::HuIcmPayoffs`); the CPU evaluators and the GPU kernels read the traverser's values instead of the shared chip amounts.
 - **3-way.** The evaluator writes each terminal as a 3×3 table over how each opponent's hand compares with the traverser's, which fixes every player's chips but, under ICM, not every player's prize: when both opponents beat the traverser (or both lose to it while contesting a side pot it is not in), and when the traverser has folded and the other two show down, the prize also depends on which opponent wins. `multiway::icm` stores the table for one order and corrections for the other order and for a tie; `eval::order_masses` computes the exact reach of opponent hand pairs in each order (pairs above the traverser's hand, below it, or anywhere when it has folded) by inclusion-exclusion over the four cards of the hands involved, with strength-sorted running sums, and `mw_icm_order` (multiway/kernels.cu) does the same on the GPU after each showdown level. Tests check both against brute-force three-hand ICM.
 - **Bounties.** `icm.bounties` works as in the Preflop Lab ([Bounties](#bounties)), with `seats` for the players in the hand, first to act first. A two-player terminal gains the bounty in its win value (a split pays nothing, so ties are exact here). In a three-player one the taker is whoever wins the last pot the busted player was in, and because that depends on the order of the hands alone, the same tables hold it and the evaluators and kernels are unchanged. A bounty is all or nothing, so with bounties a stack under a millionth of the chips in the hand counts as gone (three-player pots add up in single precision).
-- **Saves** of ICM spots use `GTOSOLVE3` and `GTOMW2`, so older binaries refuse them rather than continue them as chip-EV games. Three-player saves with node locks use `GTOMW3`, and those whose seats have different bet sizes `GTOMW4` (with or without locks and payouts), for the same reason.
+- **Saves** in full of ICM spots use `GTOSOLVE3` and `GTOMW2`, so older binaries refuse them rather than continue them as chip-EV games. Three-player saves in full with node locks use `GTOMW3`, and those whose seats have different bet sizes `GTOMW4` (with or without locks and payouts), for the same reason. Small saves ([below](#small-saves)) have one magic with and without payouts.
 - **Limits.** Postflop ICM needs rake 0. The 3-way order kernel runs after every showdown level and does more work per hand than the showdown itself, so 3-way ICM iterations run slower than chip EV.
 
 ## Performance
@@ -470,13 +470,32 @@ storage and engine settings when comparing an uninterrupted run. The server
 checks the PCFR+ prediction-arena RAM budget even when the solve request keeps
 the algorithm inherited from a save.
 
+<a id="small-saves"></a>
+**Small saves.** The app's SAVE writes another kind, `GTOSOLVE4` (three
+players: `GTOMW5`, or `GTOMW6` with locks or different menus), 20 to 45 times
+smaller, and `resume` and LOAD open both kinds. It holds how often each hand
+takes each action, in steps of 1/960 (coarser for hands that hardly get to the
+decision), packed with an arithmetic coder, and only for the branches the
+solver walks (`crates/solver/src/pack.rs`). Strategy sums are worked out again
+from the play and the number of rounds; regrets start as the shares times the
+usual size of the regrets at the decision. A loaded solve plays what was saved
+to within 0.05 points on average, its exploitability is the same to within
+0.005% of the pot, and going on from it takes about a tenth more rounds than
+going on from a full save (three players: a third to two thirds more, 20 to 35
+rounds). Saving a loaded solve again gives the same file. Locks are kept to the
+last digit. The header also has the accuracy the solve was measured at
+(`exploit_pct`) and the size of its tree (`shape`), and every block of the file
+has a checksum, so a damaged or cut file is refused before the loaded spot is
+dropped. The full kind is there for a run that must go on exactly: `--save` of
+the CLI and `Solver::save`.
+
 **Batch mode** solves the same ranges/tree across many boards (file with one
 board per line, or an inline `b1,b2,..` list), prints one row per board
 (iterations, exploitability, reach-weighted root EVs) and writes
 `batch_results.json` — the raw material for multi-flop aggregate analysis.
 Batch duration depends on each board, ranges, bet menu, target, and any
 CPU fallback; the current single-board measurements above are not a full-set ETA. `SOLVER_BATCH_SAVE=1` also
-writes `saves/batch_<board>.gto` per board.
+writes `saves/batch_<board>.gto` per board (small saves).
 
 When other programs hold the card memory a board needs, `batch` and
 `realization` wait for it and say so on stderr. A board that is too big for the

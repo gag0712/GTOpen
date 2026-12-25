@@ -68,9 +68,9 @@ the order they act (`seat_sizes`); a request with both or neither is refused.
 - `status` echoes the form that was sent. A loaded save comes back as `sizes`
   when the menus are equal, else as `seat_sizes`. The page does the same: equal
   menus go out as `sizes`, which every server takes (`web/js/seat_sizes.js`).
-- A save with different menus starts with `GTOMW4`, whatever else it holds: an
-  older GTOpen would show and rebuild the spot with the first seat's menu for
-  all three, so it must refuse it. Equal menus are saved as they always were.
+- A save with different menus starts with `GTOMW6` (a full one `GTOMW4`),
+  whatever else it holds: an older GTOpen would show and rebuild the spot with
+  the first seat's menu for all three, so it must refuse it.
 - On Setup, SIZES FOR switches between ALL THREE (the default) and EACH SEAT.
   The seats' rows start as a copy of the shared ones and keep what is typed.
   Under server level 42 EACH SEAT is off, with a note to restart.
@@ -98,8 +98,8 @@ fixed strategy, learns nothing, and a best response may not leave it.
 - Not there: the least exploitable fit (`/api/fit`), player models and the
   trust dial. "Least EV loss" (`kind: "fit"`) is refused where the EVs are too
   much work (`ev_budget`).
-- A save with locks starts with `GTOMW3`, so that an older GTOpen refuses it
-  instead of dropping the locks. Saves without locks are what they were.
+- A save with locks starts with `GTOMW6` (a full one `GTOMW3`), so that an
+  older GTOpen refuses it instead of dropping the locks.
 - Tests: `cargo test --release -p solver --lib multiway::lock_tests`,
   `cargo test --release -p server --test three_player_locks` (a real server on
   a free port, in a folder of its own).
@@ -126,6 +126,27 @@ first is said under the ranges with everything else GTOpen has no place for
 (`notes`). There is no way back into PioSOLVER: nobody could check it here.
 Tests: `node tools/test_pio_tree.mjs`, `cargo test -p solver --test
 build_validation`.
+
+## Saves
+
+SAVE writes a small file for both kinds of spot (`Solver::save_small`,
+`multiway::save::save_small`; the packing is `crates/solver/src/pack.rs`, the
+numbers are in the [technical reference](../technical_reference.md#small-saves)).
+There is no setting, and the full kind stays for the CLI and for tests that go
+on to the last bit.
+
+- It holds the play, not the regrets. Anything else that has to live through a
+  save goes in the JSON header, or it is gone.
+- Writing and reading are one walk (`Street::decision`, `Coder`). A change to
+  what is packed, to the order of the walk or to the odds makes every older
+  file unreadable: give it a new magic and keep the old walk for old files.
+- `peek_save` and `multiway::save::check` read the whole file before the loaded
+  spot is dropped: every block has a checksum.
+- Saving a loaded solve again must give the same bytes, or a solve would wear
+  out by being opened and saved.
+- Tests: `cargo test --release -p solver --test save_small --test save_compat`,
+  `cargo test --release -p solver --lib pack::`, the same with
+  `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
 
 ## Player models after the flop
 

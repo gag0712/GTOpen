@@ -677,7 +677,7 @@ fn run_batch(rest: &[String], env: &EnvOpts) {
         if save_each {
             std::fs::create_dir_all("saves").ok();
             let name = format!("saves/batch_{board}.gto");
-            if let Err(err) = solver.save(&name) {
+            if let Err(err) = solver.save_small(&name, Some(pct)) {
                 println!("          save failed: {err}");
             }
         }
