@@ -35,6 +35,7 @@ pub use lock::{PointLockKind, PointLockView};
 mod continuation;
 mod pairwise;
 pub mod removal;
+mod reply;
 pub mod rnr;
 pub mod shape;
 pub use continuation::{ContinuationEstimate, ContinuationPlayerValue};
@@ -5621,14 +5622,49 @@ impl PreflopSolver {
     /// worse one gives up; behind an action the range hardly takes the other
     /// seats' replies are not solved either, so its value is rough.
     pub fn action_values(&self, path: &[usize]) -> Result<Vec<Option<f32>>, String> {
-        self.action_values_and_mass(path).map(|(values, _)| values)
+        self.action_values_until(path, &|| false)
     }
 
-    /// `action_values`, and the chance of the other seats' hands beside each
-    /// class: how much its value weighs in the seat's own.
+    /// `action_values`, given up with an error as soon as `stop` says so.
+    pub fn action_values_until(
+        &self,
+        path: &[usize],
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<Option<f32>>, String> {
+        self.action_values_and_mass(path, stop)
+            .map(|(values, _)| values)
+    }
+
+    /// What giving the hand up at `path`'s decision leaves each class, on the scale of `values`
+    /// (its `action_values`): the zero for a player who reads them from the decision on. That is
+    /// the fold where there is one. A seat that can check for free gives up what it has put in;
+    /// with payouts that costs prize money, by who takes the pot (each of the others alike), and
+    /// the pot is the one everybody behind checks as well.
+    pub fn give_up_values(
+        &self,
+        path: &[usize],
+        values: &[Option<f32>],
+    ) -> Result<Vec<Option<f32>>, String> {
+        let (node, _) = self.walk(path)?;
+        let nd = &self.nodes[node];
+        let p = nd.actor as usize;
+        if let Some(fold) = nd.actions.iter().position(|a| a.kind == "fold") {
+            return Ok(values[fold * NUM_CLASSES..][..NUM_CLASSES].to_vec());
+        }
+        let mut end = node;
+        while let Some(a) = (self.nodes[end].actions.iter()).position(|a| a.kind == "check") {
+            end = self.child(end, a);
+        }
+        let left = self.icm_pot_lost(end, p).unwrap_or(-nd.invested[p] as f32);
+        Ok(vec![Some(left); NUM_CLASSES])
+    }
+
+    /// `action_values_until`, and the chance of the other seats' hands beside
+    /// each class: how much its value weighs in the seat's own.
     fn action_values_and_mass(
         &self,
         path: &[usize],
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> Result<(Vec<Option<f32>>, [f64; NUM_CLASSES]), String> {
         let (node, reaches) = self.walk(path)?;
         let nd = &self.nodes[node];
@@ -5648,26 +5684,13 @@ impl PreflopSolver {
             }
             mass = [plain; NUM_CLASSES];
         }
-        let br_mode = if self.constrained_br(p) { 3 } else { 2 };
+        let stop = || stop() || self.stop_requested();
         let na = nd.actions.len();
         let mut out = Vec::with_capacity(na * NUM_CLASSES);
         for a in 0..na {
-            let mut r = reaches.clone();
             let values = self
-                .traverse_checkpoint(
-                    self.child(node, a),
-                    p,
-                    &mut r,
-                    br_mode,
-                    CheckpointNeeds {
-                        br: true,
-                        avg: false,
-                    },
-                    0,
-                )
-                .ok_or("stopped before the values were worked out")?
-                .br
-                .expect("requested best-reply values");
+                .reply_values(self.child(node, a), p, &mut reaches.clone(), 1.0, 0, &stop)
+                .ok_or("stopped before the values were worked out")?;
             for h in 0..NUM_CLASSES {
                 out.push((mass[h] > 1e-12).then(|| (values[h] as f64 / mass[h]) as f32));
             }

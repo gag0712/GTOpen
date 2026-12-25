@@ -349,9 +349,6 @@ solver: warn before a CPU fallback") and the memory file (SOLVER_THREADS).
   tightening ratios when GENERATING a profile from a blind seat (fine
   from UTG, the common case). Fix idea: treat free-check nodes as
   no-signal (exclude from bucket summaries) rather than 100%-continue.
-- **EV heatmap mode for the lab grid**: per-class EVs fall out of
-  `PreflopSolver::traverse(mode=1)`; wire into `paintGrid` like Browse's EV
-  mode.
 - **Side pots in the GPU throughput variants**: side-pot trees run on the
   normal GPU plan; retained cohorts and static CDFs decline them
   (docs/technical_reference.md, "Per-seat stacks and side pots").

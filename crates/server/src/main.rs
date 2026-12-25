@@ -120,6 +120,10 @@ fn lock_unpoisoned<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// worker yields to registered waiters between iterations.
 static PF_WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// The waiters among them that would give way themselves (`PfEvsRequest`):
+/// two of those must not send each other away for ever.
+static PF_ASIDE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn pf_solver_lock(
     m: &Mutex<solver::preflop::PreflopSolver>,
 ) -> std::sync::MutexGuard<'_, solver::preflop::PreflopSolver> {
@@ -6177,20 +6181,46 @@ async fn pf_node(
     Ok(Json(view))
 }
 
+#[derive(Deserialize)]
+struct PfEvsRequest {
+    path: Vec<usize>,
+    /// Break off when another request wants the game, and answer null: the
+    /// Lab asks on the side, and a click there must not wait for it.
+    #[serde(default)]
+    give_way: bool,
+}
+
 /// What each action at a preflop decision is worth to every hand class of
-/// the seat to act, in bb (`PreflopSolver::action_values`): My Hands prices a
-/// played action with it. `evs` is `na x 169`, action-major like `strategy`.
+/// the seat to act, in bb (`PreflopSolver::action_values`): the Lab's EV
+/// view, and My Hands prices a played action with it. `evs` is `na x 169`,
+/// action-major like `strategy`; `zero` is what giving the hand up leaves
+/// each class, on the same scale.
 async fn pf_action_evs(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<PfPathRequest>,
+    Json(req): Json<PfEvsRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (solver, _, status) = pf_session(&state)?;
     tokio::task::spawn_blocking(move || {
         // the solver lock first, as every reader of a game that may be solving
+        PF_ASIDE.fetch_add(req.give_way as usize, Ordering::SeqCst);
         let s = pf_solver_lock(&solver);
+        PF_ASIDE.fetch_sub(req.give_way as usize, Ordering::SeqCst);
         pf_reject_if_running(&status)?;
-        let evs = s.action_values(&req.path).map_err(bad_request)?;
+        // remembered, so that every thread stops and the answer knows why
+        let gave_way = AtomicBool::new(false);
+        let stop = || {
+            let wanted = PF_WAITERS.load(Ordering::SeqCst) > PF_ASIDE.load(Ordering::SeqCst);
+            if req.give_way && wanted {
+                gave_way.store(true, Ordering::SeqCst);
+            }
+            gave_way.load(Ordering::SeqCst)
+        };
+        let evs = match s.action_values_until(&req.path, &stop) {
+            Err(_) if gave_way.into_inner() => return Ok(Json(serde_json::Value::Null)),
+            evs => evs.map_err(bad_request)?,
+        };
         Ok(Json(serde_json::json!({
+            "zero": s.give_up_values(&req.path, &evs).map_err(bad_request)?,
             "evs": evs,
             "iteration": s.iteration,
         })))

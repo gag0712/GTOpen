@@ -516,7 +516,11 @@
         <div class="pfl-board">
           <div class="pfl-chart">
             <div class="pfl-gridbar hidden" id="pfl-fillseg">
+              <div class="seg" id="pfl-mode">
+                <button type="button" data-v="strategy" class="active" aria-pressed="true" data-tip="How each hand plays here: the colors are the actions, by how often it takes them.">STRAT</button><button type="button" data-v="ev" aria-pressed="false" data-tip="What each hand makes from here on, on average, in bb. A fold is 0: money already in the pot is gone. The others play as solved, and the hand plays on as well as it can.">EV</button>
+              </div>
               <div class="seg" id="pfl-rangeseg"></div>
+              <span id="pfl-evnote" class="dim" role="status"></span>
             </div>
             <div id="pfl-grid" class="matrix browse hidden"></div>
             <div id="pfl-gridcap" class="dim" style="font-size:10px;line-height:1.5;margin-top:6px;max-width:720px"></div>

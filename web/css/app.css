@@ -1667,7 +1667,7 @@ button.lb-go:hover { background: var(--panel2); }
 }
 /* a hand that a lock sets by itself */
 .pfl-chart .cell.hand-set::after { content: ''; position: absolute; top: 3px; right: 4px; z-index: 4;
-  width: 6px; height: 6px; border-radius: 50%; background: #f5c542; pointer-events: none; }
+  width: 6px; height: 6px; border-radius: 50%; background: #f5c542; box-shadow: 0 0 0 1px #000a; pointer-events: none; }
 .pfl-locks { display: flex; margin: 0 0 8px; }
 .pfl-stale { display: flex; }
 /* a decision that is locked, and how its actions were played before the locks */
@@ -1675,6 +1675,11 @@ button.lb-go:hover { background: var(--panel2); }
 #pfl-ribbon .hist-frequency small { display: inline-block; min-width: 5.6em; font-size: 9px; color: var(--ink-faint); }
 #pfl-ribbon .hist-chip.taken .hist-frequency small { color: inherit; opacity: .75; }
 .pfl-gridbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 6px; }
+#pfl-rangeseg:empty { display: none; }
+#pfl-evnote { font-size: 11px; }
+@media (max-width: 760px) {
+  .pfl-chart .cell.hand-set::after { top: 2px; right: 1px; width: 4px; height: 4px; }
+}
 .pfl-model-manager-open { margin-bottom: 8px; }
 .pfl-model-manager { width: min(540px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); margin: auto; padding: 18px; box-sizing: border-box;
   border: 1px solid var(--line2); border-radius: 7px; background: var(--panel); color: var(--ink); font: 12px var(--font-body); box-shadow: 0 16px 60px #0009; }
