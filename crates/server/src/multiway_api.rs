@@ -45,6 +45,10 @@ const SAVE_DIR: &str = "saves/3way";
 #[derive(Default)]
 struct MwState {
     session: Mutex<Option<MwSession>>,
+    /// Held by whoever ends a solve until it has ended, as with two players
+    /// (`AppState::ending`): a new spot waits for that, as the solve still
+    /// writes into the status they share. The session is free meanwhile.
+    ending: Mutex<()>,
     status: Arc<Mutex<MwStatus>>,
 }
 
@@ -334,20 +338,42 @@ pub(crate) fn arena_credit_mb() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Stops and joins the solve worker, if one is running. The session stays.
-fn stop_worker(discard: bool) {
-    let worker = {
-        let mut g = lock_unpoisoned(&MW.session);
-        g.as_mut().and_then(|s| {
-            if discard {
-                s.discard.store(true, Ordering::Relaxed);
-            }
+/// Stops the solve, if one is running, and waits for its end. The session
+/// stays, and Browse can read it meanwhile.
+fn stop_worker() {
+    let _ending = lock_unpoisoned(&MW.ending);
+    let worker = lock_unpoisoned(&MW.session).as_mut().and_then(|s| {
+        s.stop.store(true, Ordering::Relaxed);
+        s.worker.take()
+    });
+    if let Some(worker) = worker {
+        let _ = worker.join();
+    }
+}
+
+/// Tells a solve that nobody will read its result, so that it skips its last
+/// accuracy check, also when somebody else is stopping it already.
+fn discard_solve() {
+    if let Some(s) = lock_unpoisoned(&MW.session).as_ref() {
+        s.discard.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The session with no solve in it, for a caller that holds `ending` and puts
+/// another one in its place, or none (`crate::without_solve` is the same for
+/// two players). The session is free while this waits for a solve to end; one
+/// that begins in the meantime is ended too.
+fn without_solve() -> std::sync::MutexGuard<'static, Option<MwSession>> {
+    loop {
+        let mut open = lock_unpoisoned(&MW.session);
+        let worker = open.as_mut().and_then(|s| {
+            s.discard.store(true, Ordering::Relaxed);
             s.stop.store(true, Ordering::Relaxed);
             s.worker.take()
-        })
-    };
-    if let Some(w) = worker {
-        let _ = w.join();
+        });
+        let Some(worker) = worker else { return open };
+        drop(open);
+        let _ = worker.join();
     }
 }
 
@@ -355,8 +381,10 @@ fn stop_worker(discard: bool) {
 /// heads-up spot is built or loaded (one postflop spot at a time), and
 /// before a new 3-way spot is installed.
 pub(crate) fn drop_session() {
-    stop_worker(true);
-    *lock_unpoisoned(&MW.session) = None;
+    discard_solve();
+    let _ending = lock_unpoisoned(&MW.ending);
+    let mut open = without_solve();
+    *open = None;
     *lock_unpoisoned(&MW.status) = MwStatus::default();
 }
 
@@ -373,8 +401,9 @@ static MW_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// `request` is the spot as the page sent it (echoed back word for word, so
 /// the page can tell its form still describes the tree); a loaded save has
-/// none and gets one rebuilt from its config. Stops and joins any worker that
-/// raced in before installing the replacement (matching HU `install_session`).
+/// none and gets one rebuilt from its config. Waits for a solve that is being
+/// stopped, and stops and joins any worker that raced in, before installing the
+/// replacement (matching HU `install_session`).
 fn install(
     solver: MwSolver,
     info: MwTreeInfo,
@@ -384,45 +413,32 @@ fn install(
 ) -> MwStatus {
     let spot_request = request.unwrap_or_else(|| spot_request_from_config(&solver.spot.config));
     let iteration = solver.iteration;
-    loop {
-        let old_worker = {
-            let mut guard = lock_unpoisoned(&MW.session);
-            let worker = guard.as_mut().and_then(|old| {
-                old.discard.store(true, Ordering::Relaxed);
-                old.stop.store(true, Ordering::Relaxed);
-                old.worker.take()
-            });
-            match worker {
-                Some(handle) => handle,
-                None => {
-                    *guard = Some(MwSession {
-                        solver: Arc::new(Mutex::new(solver)),
-                        stop: Arc::new(AtomicBool::new(false)),
-                        discard: Arc::new(AtomicBool::new(false)),
-                        worker: None,
-                    });
-                    let mut st = lock_unpoisoned(&MW.status);
-                    *st = MwStatus {
-                        state: state.into(),
-                        iteration,
-                        exploit_pct: exploit_pct_pot.unwrap_or(0.0),
-                        tree: Some(info),
-                        spot_request: Some(spot_request),
-                        ..Default::default()
-                    };
-                    if let Some(e) = exploit_pct_pot {
-                        st.history.push(MwHistoryPoint {
-                            iteration,
-                            exploit_pct: e,
-                            elapsed_secs: 0.0,
-                        });
-                    }
-                    return st.clone();
-                }
-            }
-        };
-        let _ = old_worker.join();
+    discard_solve();
+    let _ending = lock_unpoisoned(&MW.ending);
+    let mut open = without_solve();
+    *open = Some(MwSession {
+        solver: Arc::new(Mutex::new(solver)),
+        stop: Arc::new(AtomicBool::new(false)),
+        discard: Arc::new(AtomicBool::new(false)),
+        worker: None,
+    });
+    let mut st = lock_unpoisoned(&MW.status);
+    *st = MwStatus {
+        state: state.into(),
+        iteration,
+        exploit_pct: exploit_pct_pot.unwrap_or(0.0),
+        tree: Some(info),
+        spot_request: Some(spot_request),
+        ..Default::default()
+    };
+    if let Some(e) = exploit_pct_pot {
+        st.history.push(MwHistoryPoint {
+            iteration,
+            exploit_pct: e,
+            elapsed_secs: 0.0,
+        });
     }
+    st.clone()
 }
 
 /// Unloads whatever postflop spot is loaded, heads-up or 3-way.
@@ -944,9 +960,7 @@ fn run(
 
 /// Returns when the solve has ended (after its last accuracy check).
 async fn stop() -> Json<serde_json::Value> {
-    tokio::task::spawn_blocking(|| stop_worker(false))
-        .await
-        .ok();
+    tokio::task::spawn_blocking(stop_worker).await.ok();
     Json(serde_json::json!({"ok": true}))
 }
 
