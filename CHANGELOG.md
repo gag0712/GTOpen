@@ -2,6 +2,17 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.72.0 - 2026-12-25
+
+- My Hands now reads the hand history files of more poker sites, just as the site writes them: Winamax, Ignition, Bovada, Bodog, 888poker, partypoker, ACR and the other rooms of its network, and the iPoker rooms. Cash games and tournaments both work, and you no longer need a converter. PokerStars, GGPoker and CoinPoker files are read as before.
+- You can drop files of several sites at once. iPoker's files end in .xml, and the file picker shows those now too.
+- GTOpen counts the chips of every hand from these sites: what each player put in, and what the winners took. When that does not fit the file, the hand is listed but not checked, and its note says "the amounts do not add up". A wrong pot would give you a wrong answer.
+- Only no-limit hold'em with up to nine players is read. Omaha and other games are counted and left out. Hands with a straddle or an extra blind are listed but not checked, as before.
+- Ignition, Bovada and Bodog files show everybody's cards. My Hands keeps yours, and those of players who were still in at the showdown. Nobody's name is kept, from any site.
+- In knockout tournaments of these sites the bounties of the game you have open are used, because the files do not say what a bounty was at the start.
+- Tried on 7,500 real hands from these sites. Only a few of them were from ACR's files since 2019, and none from the newest iPoker programs. If a file of yours is not read right, please tell us.
+- This works after a refresh of the page.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.
