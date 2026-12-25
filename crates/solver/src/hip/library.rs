@@ -66,7 +66,9 @@ api!(Runtime {
     hipMemset: fn(*mut c_void, c_int, usize) -> c_int;
     hipDeviceSynchronize: fn() -> c_int;
     hipModuleLoadData: fn(*mut Handle, *const c_void) -> c_int;
+    hipModuleUnload: fn(Handle) -> c_int;
     hipModuleGetFunction: fn(*mut Handle, Handle, *const c_char) -> c_int;
+    hipFuncGetAttribute: fn(*mut c_int, c_int, Handle) -> c_int;
     hipModuleLaunchKernel: fn(
         Handle, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint,
         Handle, *mut *mut c_void, *mut *mut c_void

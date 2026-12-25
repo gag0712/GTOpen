@@ -218,6 +218,16 @@ pub mod driver {
         }
     }
 
+    impl CudaFunction {
+        pub fn set_attribute(&self, attribute: sys::CUfunction_attribute, value: i32) -> Done {
+            match self {
+                Self::Nvidia(f) => f.set_attribute(attribute, value)?,
+                Self::Amd(f) => f.set_attribute(attribute, value)?,
+            }
+            Ok(())
+        }
+    }
+
     #[derive(Debug)]
     pub enum CudaSlice<T> {
         Nvidia(nv::CudaSlice<T>),
