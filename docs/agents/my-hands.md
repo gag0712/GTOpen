@@ -128,6 +128,8 @@ whole run for one job it cannot read.
   on any computer: ten minutes on an M1 Max, some twenty on slower cores. Only
   the leanest menu may go that far, the richer ones half of it
   (`RICHER_SHARE`), because a check has many flops.
+  With tournament prizes a round counts 1.3 times (`PRIZES`), as much longer as
+  it takes.
   Timed there on ten threads (2026-12-25): 617 million entries took 90 rounds
   and 2 min 46 s to 0.3% of the pot, accuracy checks included, 0.03 processor
   microseconds an entry and round. Short stacks get there in 20 rounds. (The

@@ -45,6 +45,9 @@ const CPU_ENTRIES_PER_THREAD: f64 = 200e6;
 /// How far into that limit a menu richer than the leanest may go: a check has
 /// many flops, and more sizes are not worth twice the wait for each.
 const RICHER_SHARE: f64 = 0.5;
+/// How much longer a round takes when prizes are played for: then it also
+/// counts which of two opponents wins (measured 1.27 and 1.29 on that Mac).
+const PRIZES: f64 = 1.3;
 /// Largest tree tried, in nodes (0.75 GB of tree).
 const MAX_NODES: usize = 16_000_000;
 /// Rounds before the first accuracy check of a solve-on: the line behind the
@@ -75,6 +78,12 @@ fn cpu_limit() -> f64 {
             || CPU_ENTRIES_PER_THREAD * rayon::current_num_threads() as f64,
             |m| m * 1e6,
         )
+}
+
+/// How much a round of this spot has to do, to hold against `cpu_limit`.
+fn a_round(spot: &MwSpot) -> f64 {
+    let prizes = if spot.icm.is_some() { PRIZES } else { 1.0 };
+    prizes * spot.walked_entries()
 }
 
 /// What a spot needs on the graphics card, MB: whole, and at the least (in
@@ -143,7 +152,7 @@ fn choose(
                         least_mb: least,
                     });
                 }
-                let quick = spot.walked_entries() <= cpu_entries * RICHER_SHARE;
+                let quick = a_round(&spot) <= cpu_entries * RICHER_SHARE;
                 if fits && !gpu_only && card_mb.is_none() && quick {
                     let need_mb = spot.arena_bytes(Storage::F32) as f64 / 1e6;
                     return Ok(Sized {
@@ -154,7 +163,7 @@ fn choose(
                         least_mb: 0.0,
                     });
                 }
-                built = vec![(spot.walked_entries(), fits, least, menu, spot)];
+                built = vec![(a_round(&spot), fits, least, menu, spot)];
             }
             Err(e) if e.starts_with("tree too large") => {}
             Err(e) => return Err(JobErr::Failed(e)),
@@ -345,7 +354,7 @@ pub(super) fn solve<'a>(check: &Check<'a>, mut flop: Flop3<'a>) -> Result<Flop3<
         Some(Err(why)) if check.gpu_only => {
             return Err(card_verdict(flop.least_mb, card_mb(), &why));
         }
-        Some(Err(why)) if flop.solver.spot.walked_entries() > cpu_limit() => {
+        Some(Err(why)) if a_round(&flop.solver.spot) > cpu_limit() => {
             return Err(JobErr::Left(format!(
                 "The graphics card could not take this three-player flop ({why}), and it is too big for the processor."
             )));
@@ -708,7 +717,7 @@ pub(super) fn read(check: &Check, job: &HandJob, flop: Flop3) -> Result<serde_js
     // The card's engine cannot hold a decision fixed, so a play the solve
     // hardly makes is always priced on the processor: only where that is
     // allowed, and only for a tree that is no work for hours.
-    let aside = !check.gpu_only && solver.spot.walked_entries() <= cpu_limit();
+    let aside = !check.gpu_only && a_round(&solver.spot) <= cpu_limit();
     let walked = walk_three(&mut solver, job, (iterations, pct), check.stop, aside)
         .map_err(JobErr::Failed)?
         .ok_or(JobErr::Stopped)?;
