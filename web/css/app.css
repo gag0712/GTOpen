@@ -3273,6 +3273,7 @@ button.lh-step:hover { border-color: var(--accent); }
 .rd-sheet .c { flex: 1 0 100%; margin-top: 2px; color: var(--ink-dim); }
 .rd-sheet .c b { color: var(--ink); }
 .rd .nw, .pr-box .nw { white-space: nowrap; }
+.rd-say .nw .mh-cd:last-of-type { margin-right: 0; }   /* the full stop follows the card */
 
 .rd-ask .q { margin-bottom: 10px; font-size: 15px; font-weight: 600; color: var(--ink); }
 .rd-types { display: grid; gap: 7px; }
@@ -3290,7 +3291,7 @@ button.lh-step:hover { border-color: var(--accent); }
 .rd p.w { font-size: 15px; line-height: 1.45; color: var(--ink); }
 .rd-say > .k { margin: 15px 0 3px; }
 .rd-say .info-dot { margin-left: 6px; }
-.rd-bars { display: grid; grid-template-columns: max-content minmax(40px, 1fr) 34px 52px; gap: 5px 11px; align-items: center; }
+.rd-bars { display: grid; grid-template-columns: max-content minmax(40px, 1fr) 34px 58px; gap: 5px 11px; align-items: center; }
 .rd-bars .a { font: 600 10.5px var(--font-disp); letter-spacing: .08em; color: var(--ink-dim); }
 .rd-bars .a.on { color: var(--ink); }
 .rd-bars .b { height: 10px; border-radius: 2px; background: #151515; overflow: hidden; }

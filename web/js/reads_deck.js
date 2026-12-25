@@ -30,10 +30,11 @@ import { RANKS, cardToString, rank, suit } from './cards.js';
 
 /** The seven types, in the order of docs/player_types.md. */
 export const TYPES = ['Nit', 'Tight-passive', 'TAG', 'Loose-passive fish', 'LAG', 'Whale', 'Maniac'];
-/** What they are called: on a button, in a sentence, and what each one is. */
+/** What they are called: on a button, in a sentence (`be`: after "This player is",
+ *  where that is different), and what each one is. */
 export const SAY = {
   Nit: { button: 'NIT', a: 'a nit', is: 'Plays about one hand in ten, raises most of them and almost never limps.' },
-  'Tight-passive': { button: 'TIGHT-PASSIVE', a: 'a tight-passive player', is: 'Plays about one hand in five, and limps or calls more than he raises.' },
+  'Tight-passive': { button: 'TIGHT-PASSIVE', a: 'a tight-passive player', be: 'tight-passive', is: 'Plays about one hand in five, more by limping and calling than by raising.' },
   TAG: { button: 'TAG', a: 'a TAG', is: 'Tight and aggressive: plays about one hand in five, raises most of them and almost never limps.' },
   'Loose-passive fish': { button: 'FISH', a: 'a fish', is: 'Loose and passive: plays about one hand in three, mostly by limping and calling.' },
   LAG: { button: 'LAG', a: 'a LAG', is: 'Loose and aggressive: plays almost one hand in three and raises most of them.' },
@@ -80,14 +81,14 @@ const FIRST_IN = { Maniac: { raise: 0.596, limp: 0.134 } };
 
 const NEEDS = {
   stats: {
-    open_raise: 'how often he raises first in', open_limp: 'how often he limps first in',
-    iso_raise: 'how often he raises over limpers', limp_behind: 'how often he limps behind',
-    cont_vs_raise: 'how often he goes on against a raise', threebet: 'how often he 3-bets',
-    cont_vs_raise_limped: 'how often he goes on when his limp is raised', fold_to_3bet: 'how often he folds to a 3-bet',
+    open_raise: 'how often they raise first in', open_limp: 'how often they limp first in',
+    iso_raise: 'how often they raise over limpers', limp_behind: 'how often they limp behind',
+    cont_vs_raise: 'how often they go on against a raise', threebet: 'how often they 3-bet',
+    cont_vs_raise_limped: 'how often they go on when their limp is raised', fold_to_3bet: 'how often they fold to a 3-bet',
   },
   postflop: {
-    cbet: 'how often he c-bets', fold_to_bet: 'how often he folds to a bet',
-    raise_bet: 'how often he raises a bet', donk: 'how often he bets without the lead',
+    cbet: 'how often they c-bet', fold_to_bet: 'how often they fold to a bet',
+    raise_bet: 'how often they raise a bet', donk: 'how often they bet without the lead',
   },
 };
 const share = v => (typeof v === 'number' && v >= 0 && v <= 100 ? v / 100 : null);
@@ -535,17 +536,19 @@ export function judge(chance, said, is) {
 
 /** The verdict: `{ label, text }`, the text a sentence or two. */
 export function verdict(j) {
-  if (j.right) return { label: 'RIGHT', text: `He is ${say(j.is)}.${j.lucky ? ` These hands fit ${say(j.best)} better, so there was luck in it.` : ''}` };
-  const who = `He is ${say(j.is)}, you said ${say(j.said)}.`;
+  const is = `This player is ${SAY[j.is].be || say(j.is)}`;
+  if (j.right) return { label: 'RIGHT', text: `${is}.${j.lucky ? ` These hands fit ${say(j.best)} better, so there was luck in it.` : ''}` };
+  const who = `${is}, you said ${say(j.said)}.`;
   if (j.fair) return { label: 'AS GOOD AS RIGHT', text: `${who} These hands fit ${say(j.said)} ${j.at.said > 1.5 * j.at.is ? 'better' : 'about as well'}, so it is no mistake.` };
   return { label: j.grade === 'bg' ? 'A COSTLY MISTAKE' : 'A SMALL MISTAKE', text: who };
 }
 /** What the guess costs, in a sentence: '' for a right one. */
-export const costWords = j => (j.right ? '' : `The best plan against ${say(j.said)} ${j.fair ? 'would give' : 'gives'} up ${j.cost} bb/100 against him.`);
+export const costWords = j => (j.right ? '' : `The best plan against ${say(j.said)} ${j.fair ? 'would give' : 'gives'} up ${j.cost} bb/100 against this player.`);
 
 const pct = x => (x > 0 && x < 0.005 ? 'under 1%' : `${Math.round(x * 100)}%`);
 const times = n => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`);
-const of = (k, n) => (n === 1 ? 'the one time he could' : `${k} of ${n} times`);
+const of = (k, n) => (n === 1 ? 'the one time they could' : `${k} of ${n} times`);
+const part = (k, n) => (k === n ? (n === 2 ? 'both' : `all ${n}`) : `${k || (n === 2 ? 'neither' : 'none')} of the ${n}`);
 
 // Everything that can be said of a sheet as "k of n", with how often each type
 // does it: `{ key, k, n, rate: [7], words, does, ll: [7] }`. `words` says what he
@@ -559,25 +562,28 @@ function statements(table, sheet) {
   const all = k => by[k] || [], n = k => all(k).length, did = (k, a) => all(k).filter(s => s.a === a).length;
 
   const free = did('option', 'check'), played = sheet.hands.length - free, raised = sheet.hands.filter(h => h.pre.some(s => s.a === 'raise')).length;
-  add('plays', played, sheet.watched, table.plays, `He played ${played || 'none'} of ${sheet.watched} hands${free ? `, not counting ${free === 1 ? 'one free look' : `${free} free looks`} from the big blind` : ''}.`, x => `plays ${x}`);
+  add('plays', played, sheet.watched, table.plays, `They played ${played || 'none'} of ${sheet.watched} hands${free ? `, not counting ${free === 1 ? 'one free look' : `${free} free looks`} from the big blind` : ''}.`, x => `plays ${x}`);
   const limps = did('first', 'limp'), along = did('over', 'limp'), again = did('cold', 'raise');
-  add('style', limps, n('first'), types.map(t => t.open.limp), limps ? `He limped first in ${of(limps, n('first'))}.` : `It was folded to him ${times(n('first'))} and he never limped.`, x => `limps there ${x} of the time`);
-  add('style', raised, played, types.map((_, i) => table.raised[i] / table.plays[i]), played === 1 ? `He played one hand and ${raised ? 'raised it' : 'did not raise it'}.` : `He raised ${raised === played ? `all ${played}` : `${raised || 'none'} of the ${played}`} hands he played.`, x => `raises ${x} of his`);
-  add('style', along, n('over'), types.map(t => t.behind), along ? `With limpers in front he limped along ${of(along, n('over'))}.` : `There were limpers in front of him ${times(n('over'))} and he never limped along.`, x => `limps along ${x} of the time`);
-  add('style', again, n('cold'), rates.map(r => r.cold.raise), n('cold') === 1 ? `He faced one raise and ${again ? 're-raised it' : 'did not re-raise'}.` : `He re-raised ${again || 'none'} of the ${n('cold')} raises he faced.`, x => `re-raises ${x} of them`);
-  const folds = (k, one, many) => (n(k) === 1 ? `${one} once and he ${did(k, 'fold') ? 'folded' : 'did not fold'}.`
-    : `${many} ${times(n(k))} and he ${did(k, 'fold') === n(k) ? 'folded every time' : did(k, 'fold') ? `folded ${times(did(k, 'fold'))}` : 'never folded'}.`);
-  add('limped', did('limped', 'fold'), n('limped'), types.map(t => 1 - t.limped), folds('limped', 'His limp was raised', 'His limps were raised'), x => `folds ${x} of the time`);
-  add('faced3', did('faced3', 'fold'), n('faced3'), types.map(t => t.fold3), folds('faced3', 'His raise was re-raised', 'His raises were re-raised'), x => `folds ${x} of the time`);
+  add('style', limps, n('first'), types.map(t => t.open.limp), limps ? `They limped first in ${of(limps, n('first'))}.` : `It was folded to them ${times(n('first'))} and they ${n('first') === 1 ? 'did not limp' : 'never limped'}.`, x => `limps there ${x} of the time`);
+  add('style', raised, played, types.map((_, i) => table.raised[i] / table.plays[i]), played === 1 ? `They played one hand and ${raised ? 'raised it' : 'did not raise it'}.` : `They raised ${part(raised, played)} hands they played.`, x => `raises ${x} of ${played === 1 ? 'the hands they play' : 'them'}`);
+  // "they" would be the limpers here
+  add('style', along, n('over'), types.map(t => t.behind), !along && n('over') === 1 ? 'Once there were limpers in front, and this player did not limp along.'
+    : `With limpers in front this player ${along ? `limped along ${of(along, n('over'))}` : `never limped along, in ${n('over')} chances`}.`, x => `limps along ${x} of the time`);
+  add('style', again, n('cold'), rates.map(r => r.cold.raise), n('cold') === 1 ? `They faced one raise and ${again ? 're-raised it' : 'did not re-raise it'}.` : `They re-raised ${part(again, n('cold'))} raises they faced.`, x => `re-raises ${x} of ${n('cold') === 1 ? 'the time' : 'them'}`);
+  const folds = (k, one, many) => (n(k) === 1 ? `${one} once and they ${did(k, 'fold') ? 'folded' : 'did not fold'}.`
+    : `${many} ${times(n(k))} and they ${did(k, 'fold') === n(k) ? `folded ${n(k) === 2 ? 'both times' : 'every time'}` : did(k, 'fold') ? `folded ${times(did(k, 'fold'))}` : 'never folded'}.`);
+  add('limped', did('limped', 'fold'), n('limped'), types.map(t => 1 - t.limped), folds('limped', 'Their limp was raised', 'Their limps were raised'), x => `folds ${x} of the time`);
+  add('faced3', did('faced3', 'fold'), n('faced3'), types.map(t => t.fold3), folds('faced3', 'Their raise was re-raised', 'Their raises were re-raised'), x => `folds ${x} of the time`);
   // after the flop the types' numbers go by street: the average over the streets he was on
   const mean = (k, get) => types.map(t => all(k).reduce((a, s) => a + get(t, s), 0) / (n(k) || 1));
   const bets = n('facing'), gone = did('facing', 'fold'), up = did('facing', 'raise');
-  const faced = (did, some) => (bets === 1 ? `After the flop he faced one bet and ${some ? did : `did not ${did === 'folded' ? 'fold' : 'raise'}`}.` : `After the flop he ${did} ${did === 'folded' ? 'to ' : ''}${some || 'none'} of the ${bets} bets he faced.`);
-  add('folds', gone, bets, mean('facing', (t, s) => t.folds[s.st]), faced('folded', gone), x => `folds to ${x} of them`);
-  add('raises', up, bets, types.map(t => t.raises), faced('raised', up), x => `raises ${x} of them`);
-  const on = did('cbet', 'bet'), lead = did('lead', 'bet');
-  add('cbet', on, n('cbet'), mean('cbet', (t, s) => t.cbet[s.st]), on ? `When he was the last to raise or bet, he bet again ${of(on, n('cbet'))}.` : `He was the last to raise or bet ${times(n('cbet'))} and ${n('cbet') === 1 ? 'did not bet' : 'never bet'} again.`, x => `bets again ${x} of the time`);
-  add('leads', lead, n('lead'), types.map(t => t.leads), lead ? `After the flop he bet ${of(lead, n('lead'))} when he was not the last to raise or bet.` : `When he was not the last to raise or bet, he never bet after the flop, in ${n('lead')} ${n('lead') === 1 ? 'chance' : 'chances'}.`, x => `bets there ${x} of the time`);
+  add('folds', gone, bets, mean('facing', (t, s) => t.folds[s.st]), bets === 1 ? `After the flop they faced one bet and ${gone ? 'folded' : 'did not fold'}.` : `After the flop they folded to ${part(gone, bets)} bets they faced.`, x => `folds ${bets === 1 ? `${x} of the time` : `to ${x} of them`}`);
+  add('raises', up, bets, types.map(t => t.raises), bets === 1 ? `After the flop they faced one bet and ${up ? 'raised it' : 'did not raise it'}.` : `After the flop they raised ${part(up, bets)} bets they faced.`, x => `raises ${x} of ${bets === 1 ? 'the time' : 'them'}`);
+  const on = did('cbet', 'bet'), lead = did('lead', 'bet'), last = n('cbet'), other = n('lead');
+  add('cbet', on, last, mean('cbet', (t, s) => t.cbet[s.st]), last === 1 ? `The one time they were the last to raise or bet, they ${on ? 'bet' : 'did not bet'} again.`
+    : `When they were the last to raise or bet, they ${on ? `bet again ${of(on, last)}` : `never bet again, in ${last} chances`}.`, x => `bets again ${x} of the time`);
+  add('leads', lead, other, types.map(t => t.leads), other === 1 ? `After the flop they ${lead ? 'bet' : 'did not bet'} the one time they were not the last to raise or bet.`
+    : lead ? `After the flop they bet ${of(lead, other)} when they were not the last to raise or bet.` : `When they were not the last to raise or bet, they never bet after the flop, in ${other} chances.`, x => `bets there ${x} of the time`);
   return out.map(x => ({ ...x, ll: x.rate.map(p => x.k * log(p) + (x.n - x.k) * log(1 - p)) }));
 }
 
@@ -585,7 +591,7 @@ function statements(table, sheet) {
 const WAY = {
   first: { raise: ['raised first in', 'raises first in'], limp: ['limped first in', 'limps first in'] },
   over: { raise: ['raised over limpers', 'raises over limpers'], limp: ['limped along', 'limps along'] },
-  option: { raise: ['raised from the big blind', 'raises from the big blind'], check: ['checked his big blind', 'checks his big blind'] },
+  option: { raise: ['raised from the big blind', 'raises from the big blind'], check: ['checked the big blind', 'checks the big blind'] },
   cold: { raise: ['3-bet', '3-bets'], call: ['called a raise', 'calls a raise'] },
   limped: { raise: ['re-raised', 're-raises'], call: ['called a raise', 'calls a raise'] },
   faced3: { raise: ['4-bet', '4-bets'], call: ['called a re-raise', 'calls a re-raise'] },
@@ -630,13 +636,18 @@ export function cuesFor(table, sheet, ev, j) {
     const [weak, strong] = [x.weak, x.strong].map(part => (log(part[is]) - log(part[x.than])) * Math.sign(x.tells));
     return Math.max(weak, strong) < 0.2 ? '' : weak >= strong ? 'weak' : 'strong';
   };
+  // the two shares a cue names, or null where they would read the same
+  const ratesOf = x => {
+    const list = x.key === 'cards' ? x[sideOf(x)] : x.rate;
+    return list && pct(list[is]) !== pct(list[x.than]) ? [list[is], list[x.than]] : null;
+  };
   const scored = [...statements(table, sheet), ...shownStatements(table, sheet)].map(x => {
     if (rival >= 0) return { ...x, than: rival, tells: x.ll[is] - x.ll[rival] };
     // without this one: how much less sure would it be, and who would it be instead?
     const rest = softmax(ev.ll.map((l, i) => l - x.ll[i])), grown = rest.map((p, i) => (i === is ? -1 : p - ev.chance[i]));
     const than = grown.indexOf(Math.max(...grown));
     return { ...x, than, tells: Math.min(odds(ev.chance[is]) - odds(rest[is]), x.ll[is] - x.ll[than]) };
-  }).filter(x => x.key !== 'cards' || sideOf(x));
+  }).filter(ratesOf);
   const best = (list, most) => {
     const out = [];
     for (const x of list) if (out.length < most && !out.some(y => y.key === x.key)) out.push(x);
@@ -645,14 +656,10 @@ export function cuesFor(table, sheet, ev, j) {
   const other = split ? scored.filter(x => x.tells <= -TELLS).sort((a, b) => a.tells - b.tells) : [];
   const own = best(scored.filter(x => x.tells >= TELLS).sort((a, b) => b.tells - a.tells), other.length ? 2 : 3);
   return [...own, ...best(other, own.length > 1 ? 1 : 2)].sort((a, b) => Math.abs(b.tells) - Math.abs(a.tells)).map(x => {
-    const [a, b] = [TYPES[is], TYPES[x.than]], forIs = x.tells > 0, cue = { key: x.key, k: x.k, n: x.n, is: a, than: b, forIs, tells: x.tells };
+    const [a, b] = [TYPES[is], TYPES[x.than]], forIs = x.tells > 0, rates = ratesOf(x), cue = { key: x.key, k: x.k, n: x.n, is: a, than: b, forIs, tells: x.tells, rates };
     const last = split ? ` That is more like ${say(forIs ? a : b)}.` : '';
-    if (x.key !== 'cards') {
-      const rates = [x.rate[is], x.rate[x.than]];
-      return { ...cue, rates, words: `${x.words} ${Say(a)} ${x.does(pct(rates[0]))}, ${say(b)} ${pct(rates[1])}.${last}` };
-    }
-    const side = sideOf(x), rates = [x[side][is], x[side][x.than]];
-    return { ...cue, rates, cards: x.cards, words: `He ${x.did} with {cards}. Of the hands ${say(a)} ${x.does} with, ${pct(rates[0])} are that ${side}; of ${say(b)}’s, ${pct(rates[1])}.${last}` };
+    if (x.key !== 'cards') return { ...cue, words: `${x.words} ${Say(a)} ${x.does(pct(rates[0]))}, ${say(b)} ${pct(rates[1])}.${last}` };
+    return { ...cue, cards: x.cards, words: `They ${x.did} with {cards}. Of the hands ${say(a)} ${x.does} with, ${pct(rates[0])} are that ${sideOf(x)}; of ${say(b)}’s, ${pct(rates[1])}.${last}` };
   });
 }
 
@@ -663,20 +670,20 @@ export function cuesFor(table, sheet, ev, j) {
 export function against(types, name) {
   const t = types.find(x => x.name === name), fish = 'Loose-passive fish';
   // what the plans for the others give up against him, and what his plan gives up against them
-  const plans = skip => TYPES.filter(p => p !== name && p !== skip).map(p => costOf(p, name)), his = skip => TYPES.filter(q => q !== name && q !== skip && q !== 'Nit').map(q => costOf(name, q));
+  const plans = skip => TYPES.filter(p => p !== name && p !== skip).map(p => costOf(p, name)), own = skip => TYPES.filter(q => q !== name && q !== skip && q !== 'Nit').map(q => costOf(name, q));
   const span = list => `${Math.min(...list)} to ${Math.max(...list)}`;
   // section 3, point 5: under half the flop bets is a station, over two thirds a folder
-  const flop = t.folds[0], after = flop < 0.5 ? `He folds to only ${pct(flop)} of flop bets: bet thinner for value and bluff less.`
-    : flop > 2 / 3 ? `He folds to ${pct(flop)} of flop bets: c-bet everything, and bet again when the turn misses him.` : '';
-  const same = `Not sure he is one? The plan against a fish gives up only ${costOf(fish, name)} bb/100 against him.`, limp = pct(1 - t.limped);
+  const flop = t.folds[0], after = flop < 0.5 ? `They fold to only ${pct(flop)} of flop bets: bet thinner for value and bluff less.`
+    : flop > 2 / 3 ? `They fold to ${pct(flop)} of flop bets: c-bet everything, and bet again when the turn misses them.` : '';
+  const same = `Not sure? The plan against a fish gives up only ${costOf(fish, name)} bb/100 against ${say(name)}.`, limp = pct(1 - t.limped);
   return {
-    Nit: ['Do not pay off his raises: they only ever come from premium hands.', after, `Know him: playing him like anybody else gives up ${span(plans())} bb/100.`],
-    'Tight-passive': [`Raise his limps. He limps about as often as he raises, and folds to a raise ${limp} of the time.`, after, same],
-    TAG: [`3-bet him. He folds to a 3-bet ${pct(t.fold3)} of the time, more than any other type.`, after, same],
-    [fish]: [`Raise his limps. He limps about twice as often as he raises, and folds to a raise ${limp} of the time.`, after, `This is also the plan for a player you are not sure about: against the other types in the middle it gives up ${Math.max(...his('Maniac'))} bb/100 at most.`],
-    LAG: [`He raises with far more hands than a nit. Do not fold to him as you would to a nit: that gives up ${costOf('Nit', name)} bb/100.`, after, same],
-    Whale: [`Raise his limps. He folds to a raise only ${limp} of the time and pays to see the flop with the rest.`, after, same],
-    Maniac: [after, `Know him: playing him like anybody else gives up ${span(plans('Nit'))} bb/100, like a nit ${costOf('Nit', name)}.`, `Keep this plan for him: against the others it gives up ${span(his())} bb/100, against a nit ${costOf(name, 'Nit')}.`],
+    Nit: ['Do not pay off their raises, which only ever come from premium hands.', after, `Do not overlook a nit: playing one like anybody else gives up ${span(plans())} bb/100.`],
+    'Tight-passive': [`Raise their limps. They limp about as often as they raise, and fold to a raise ${limp} of the time.`, after, same],
+    TAG: [`3-bet them. They fold to a 3-bet ${pct(t.fold3)} of the time, more than any other type.`, after, same],
+    [fish]: [`Raise their limps. They limp about twice as often as they raise, and fold to a raise ${limp} of the time.`, after, `This is also the plan for a player you are not sure about: against the other types in the middle it gives up ${Math.max(...own('Maniac'))} bb/100 at most.`],
+    LAG: [`They raise with far more hands than a nit. Do not fold to them as you would to a nit: that gives up ${costOf('Nit', name)} bb/100.`, after, same],
+    Whale: [`Raise their limps. They fold to a raise only ${limp} of the time and pay to see the flop with the rest.`, after, same],
+    Maniac: [after, `Do not overlook a maniac: playing one like anybody else gives up ${span(plans('Nit'))} bb/100, like a nit ${costOf('Nit', name)}.`, `Keep this plan for a maniac: against the others it gives up ${span(own())} bb/100, against a nit ${costOf(name, 'Nit')}.`],
   }[name].filter(Boolean);
 }
 
@@ -686,16 +693,18 @@ const num = x => String(Math.round(x * 10) / 10);
 const limpers = l => (l === 1 ? 'a limper' : `${l} limpers`);
 const step = (a, before, does, after = '') => ({ a, before, does, after });
 
+// Every verb is the watched player's: "limps first in, then folds to CO's raise to 6".
 function preWords(s, names) {
-  const who = `${names[s.by]}`, then = up => (s.a === 'raise' ? step('raise', up[0], up[1], ` to ${num(s.mine)}`) : step(s.a, up[0], s.a === 'fold' ? 'folds' : 'calls'));
+  const who = names[s.by], up = `${who}’s raise to ${num(s.to)}`;
   if (s.k === 'first') return s.a === 'limp' ? step('call', '', 'limps', ' first in') : step('raise', '', 'raises', ` first in to ${num(s.mine)}`);
   if (s.k === 'over' && s.a === 'limp') return step('call', '', 'limps', ` behind ${limpers(s.l)}`);
-  if (s.k === 'option' && s.a === 'check') return step('check', '', 'checks', ` his big blind after ${limpers(s.l)}`);
+  if (s.k === 'option' && s.a === 'check') return step('check', '', 'checks', ` the big blind after ${limpers(s.l)}`);
   if (s.k === 'over' || s.k === 'option') return step('raise', '', 'raises', ` to ${num(s.mine)} over ${limpers(s.l)}`);
   const others = s.c ? ` and ${s.c === 1 ? 'a caller' : `${s.c} callers`}` : '';
-  if (s.k === 'cold') return s.a === 'call' ? step('call', '', 'calls', ` ${who}’s raise to ${num(s.to)}`) : step('raise', '', '3-bets', ` to ${num(s.mine)} over ${who}’s raise to ${num(s.to)}${others}`);
-  if (s.k === 'limped') return then([`${who} raises to ${num(s.to)}, he `, 're-raises']);
-  return then([`${who} re-raises to ${num(s.to)}, he `, '4-bets']);
+  if (s.k === 'cold') return s.a === 'call' ? step('call', '', 'calls', ` ${up}`) : step('raise', '', '3-bets', ` to ${num(s.mine)} over ${up}${others}`);
+  const limped = s.k === 'limped', to = limped ? up : `${who}’s re-raise to ${num(s.to)}`;
+  if (s.a === 'raise') return step('raise', 'then ', limped ? 're-raises' : '4-bets', ` to ${num(s.mine)} over ${to}`);
+  return s.a === 'fold' ? step('fold', 'then ', 'folds', ` to ${to}`) : step('call', 'then ', 'calls', ` ${to}`);
 }
 
 // `last`: what he did just before on this street, if anything.

@@ -1,4 +1,4 @@
-// Read the player, the page: a stranger's hands, who is he, the answer and how
+// Read the player, the page: a stranger's hands, who is this, the answer and how
 // the round went. It is one of the picks of PRACTICE (practice.js) and needs
 // neither a solve nor the server beyond the list of the player types. How the
 // hands are dealt and judged is in reads_deck.js.
@@ -20,8 +20,8 @@ const pc = x => `${Math.round(x * 100)}%`;
 const TIPS = {
   watch: 'More hands say more. Going by the hands alone, the best guess is right about 6 times in 10 after 12 hands, 7 times in 10 after 25 and 9 times in 10 after 60.',
   chance: 'Worked out from these hands alone, with every type as likely as the next before the first one: that is how they are dealt here. At a real table some are far more common than others, a fish more than a maniac.',
-  cues: 'How often each type does what comes from real players (25 to 50NL online, 2009). How weak or strong the cards are that he shows is worked out from that, so take it as a rule of thumb.',
-  cost: 'From the study of these types: eight players, 200 bb deep, $2/$5. It is what the wrong plan loses on the button in 100 hands when everybody else is of his type. At a mixed table it is less.',
+  cues: 'How often each type does what comes from real players (25 to 50NL online, 2009). How weak or strong the shown cards are for a type is worked out from that, so take it as a rule of thumb.',
+  cost: 'From the study of these types: eight players, 200 bb deep, $2/$5. It is what the wrong plan loses on the button in 100 hands when everybody else is of this player’s type. At a mixed table it is less.',
 };
 
 /**
@@ -87,10 +87,10 @@ export function initReads({ el, list, sentence, pick, draw, go, active, keep }) 
   // ----------------------------------------------------------------- the pick --
 
   function boxHtml() {
-    const head = '<h3>Read the player</h3><p>Watch a stranger for a while and say what type he is. Then see what gave him away and what to do against him. It needs no solve.</p>';
+    const head = '<h3>Read the player</h3><p>Watch a stranger for a while and say what type of player they are. Then see what gave them away and what to do against them. It needs no solve.</p>';
     if (!S.table) return `${head}<p class="no">${esc(S.why)}</p>`;
     const seg = `<div class="seg" role="group">${WATCH.map(([n, label]) => `<button type="button" class="${n === S.watch ? 'active' : ''}" data-rd="watch" data-v="${n}">${label}</button>`).join('')}</div>`;
-    return `${head}<div class="f"><span>Watch him</span>${seg}</div>` +
+    return `${head}<div class="f"><span>Hands</span>${seg}</div>` +
       `<p>${asked(`${S.watch} hands, ${WATCH.find(w => w[0] === S.watch)[2]} at a live table.`, 'How many hands to watch', TIPS.watch)}</p><div class="go"><button type="button" class="btn primary" data-rd="start">DEAL</button></div>`;
   }
 
@@ -110,15 +110,15 @@ export function initReads({ el, list, sentence, pick, draw, go, active, keep }) 
   function sheetHtml({ sheet }) {
     const { folded, watched, hands } = sheet, n = folded.first + folded.over + folded.cold;
     return `<section class="rd-sheet"><div class="rd-fold"><b>${n}</b><span>of ${watched} hands folded at once<small>${esc(foldedWords(folded))}</small></span></div>` +
-      (hands.length ? `<div class="k">${hands.length === 1 ? 'THE OTHER ONE' : `THE OTHER ${hands.length}`}</div><ul>${hands.map(handHtml).join('')}</ul>` : '<p>He did nothing else.</p>') + '</section>';
+      (hands.length ? `<div class="k">${hands.length === 1 ? 'THE OTHER ONE' : `THE OTHER ${hands.length}`}</div><ul>${hands.map(handHtml).join('')}</ul>` : '<p>This player did nothing else.</p>') + '</section>';
   }
 
-  const askHtml = () => `<div class="rd-ask"><div class="q">Who is he?</div><div class="rd-types">${TYPES.map((t, i) =>
+  const askHtml = () => `<div class="rd-ask"><div class="q">Who is this?</div><div class="rd-types">${TYPES.map((t, i) =>
     `<div><button type="button" class="rd-b" data-rd="guess" data-v="${i}"><kbd>${i + 1}</kbd><b>${SAY[t].button}</b><span>${esc(SAY[t].is)}</span></button>${dot(`What ${SAY[t].a} is`, SAY[t].is)}</div>`).join('')}</div></div>`;
 
   function barsHtml({ ev, j }) {
     return `<div class="rd-bars">${TYPES.map((t, i) => {
-      const mark = t === j.is ? 'he is' : t === j.said ? 'you said' : '';
+      const mark = t === j.is ? 'the answer' : t === j.said ? 'you said' : '';
       return `<span class="a${mark ? ' on' : ''}">${SAY[t].button}</span><span class="b"><i class="${t === j.is ? 'is' : t === j.said ? (j.fair ? 'ok' : j.grade) : ''}" style="width:${(100 * ev.chance[i]).toFixed(1)}%"></i></span>` +
         `<span class="n">${pc(ev.chance[i])}</span><span class="m">${mark}</span>`;
     }).join('')}</div>`;
@@ -126,12 +126,14 @@ export function initReads({ el, list, sentence, pick, draw, go, active, keep }) 
   function sayHtml(p) {
     const { j, cues } = p, v = verdict(j), cost = costWords(j);
     const lines = list => `<ul>${list.join('')}</ul>`;
-    const why = cues.length ? lines(cues.map(c => `<li class="${c.forIs ? '' : 'other'}">${esc(c.words).replace('{cards}', `<span class="nw">${cards(c.cards || [])}</span>`)}</li>`))
-      : '<p>Nothing much: these hands say little about who he is.</p>';
+    // the shown cards stand for {cards}, and the full stop behind them stays with the last one
+    const words = c => esc(c.words).replace(/\{cards\}(\.?)/, (_, stop) => `<span class="nw">${cards(c.cards || [])}${stop}</span>`);
+    const why = cues.length ? lines(cues.map(c => `<li class="${c.forIs ? '' : 'other'}">${words(c)}</li>`))
+      : '<p>Nothing much: these hands say little about who this is.</p>';
     return `<div class="mh-say rd-say"><div class="wv"><span class="v ${j.grade}">${v.label}</span></div><p class="w">${esc(v.text)}</p>` +
       `${cost ? `<p>${asked(cost, 'Where the cost comes from', TIPS.cost)}</p>` : `<p>${esc(SAY[j.is].is)}</p>`}` +
       `<div class="k">HOW LIKELY EACH TYPE IS${dot('How likely each type is', TIPS.chance)}</div>${barsHtml(p)}` +
-      `<div class="k">${j.fair || j.lucky ? 'WHAT THE HANDS SAY' : j.right ? 'WHAT GAVE HIM AWAY' : `WHAT TELLS HIM FROM ${esc(SAY[j.said].a.toUpperCase())}`}${dot('Where the numbers come from', TIPS.cues)}</div>${why}` +
+      `<div class="k">${asked(j.fair || j.lucky ? 'WHAT THE HANDS SAY' : j.right ? 'WHAT GAVE IT AWAY' : `WHAT DOES NOT FIT ${SAY[j.said].a.toUpperCase()}`, 'Where the numbers come from', TIPS.cues)}</div>${why}` +
       `<div class="k">AGAINST ${esc(SAY[j.is].a.toUpperCase())}${j.right ? dot('Where the advice comes from', TIPS.cost) : ''}</div>${lines(against(S.types, j.is).map(x => `<li>${esc(x)}</li>`))}</div>`;
   }
 

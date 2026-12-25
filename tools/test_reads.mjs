@@ -26,6 +26,12 @@ assert.equal(why, '');
 assert.deepEqual(types.map(t => t.name), TYPES);
 const table = tableFor(types);
 
+// Nobody has a gender in this app; "they" has its own verb form, and one is one.
+const BAD = [/\b(he|his|him|himself|she|her|hers|herself)\b/i, /\bthey (is|\w+s)\b/i, /\b(1|one) (times|chances|hands|bets|raises|limpers|players)\b/i];
+const wellSaid = text => {
+  for (const bad of BAD) { const m = bad.exec(text); assert.ok(!m, m && `"${m[0]}" in: ${text.slice(Math.max(0, m.index - 80), m.index + 80)}`); }
+};
+
 // ---------------------------------------------- a file that is not as it was --
 {
   const without = (name, change) => LIST.map(a => (a.name === `Data · ${name}` ? change(structuredClone(a)) : a)).filter(Boolean);
@@ -37,8 +43,11 @@ const table = tableFor(types);
   assert.match(typesOf(without('Whale', () => null)).why, /no Whale in cache\/archetypes\.json/);
   let got = typesOf(without('Nit', a => { delete a.stats.open_limp; a.postflop.cbet = [70, null, 40]; return a; }));
   assert.equal(got.types, null);
-  assert.match(got.why, /a nit .*how often he limps first in, how often he c-bets/);
-  assert.match(typesOf(without('TAG', a => { delete a.stats; delete a.postflop; return a; })).why, /a TAG/);
+  assert.match(got.why, /a nit .*how often they limp first in, how often they c-bet/);
+  got = typesOf(without('TAG', a => { delete a.stats; delete a.postflop; return a; }));
+  assert.match(got.why, /a TAG/);
+  assert.equal(got.why.match(/how often they /g).length, 12, 'every number it needs is named');
+  wellSaid(got.why);
   // what is not measured for everybody has a stand-in
   got = typesOf(LIST.map(a => { const b = structuredClone(a); for (const k of ['cont_vs_raise_bands', 'squeeze', 'fourbet', 'flatten']) delete b.stats?.[k]; return b; }));
   assert.equal(got.why, '');
@@ -210,10 +219,12 @@ for (const [n, said, came] of bins) if (n > 100) near(said / n, came / n, 4.2 * 
         const [a, b] = c.rates;
         assert.ok(c.k >= 0 && c.k <= c.n && a >= 0 && a <= 1 && b >= 0 && b <= 1 && c.is !== c.than);
         assert.ok(c.words.includes(SAY[c.is].a.slice(2)) && c.words.includes(SAY[c.than].a.slice(2)), c.words);
-        assert.ok((c.words.match(/\d%/g) || []).length === 2, c.words);
+        const shares = c.words.match(/(under )?\d+%/g) || [];
+        assert.ok(shares.length === 2 && shares[0] !== shares[1], c.words);
+        wellSaid(c.words);
         assert.ok(!/NaN|undefined|null/.test(c.words), c.words);
         assert.equal(c.words.includes('{cards}'), !!c.cards);
-        if (!j.fair && !j.lucky) assert.ok(c.forIs, 'after a clear case only what speaks for who he is');
+        if (!j.fair && !j.lucky) assert.ok(c.forIs, 'after a clear case only what speaks for the true type');
         // it does make the one type more likely than the other
         if (c.key !== 'cards') {
           const clip = x => Math.min(1 - 1e-9, Math.max(1e-9, x)), tells = c.k * Math.log(clip(a) / clip(b)) + (c.n - c.k) * Math.log((1 - clip(a)) / (1 - clip(b)));
@@ -221,8 +232,8 @@ for (const [n, said, came] of bins) if (n > 100) near(said / n, came / n, 4.2 * 
         } else assert.ok(c.forIs ? a > 1.2 * b : b > 1.2 * a, c.words);
         // what it counts can be counted on the page
         if (c.key === 'plays') assert.deepEqual([c.k, c.n], [pre.length - counted(/^checks/), sheet.watched]);
-        if (/^He limped first in (\d|the one)/.test(c.words)) assert.deepEqual([c.k, c.n], [counted(/^limps first in/), sheet.folded.first + counted(/ first in/)]);
-        if (/^He re-raised/.test(c.words)) assert.deepEqual([c.k, c.n], [counted(/^3-bets/), sheet.folded.cold + counted(/^(3-bets|calls)/)]);
+        if (/^They limped first in (\d|the one)/.test(c.words)) assert.deepEqual([c.k, c.n], [counted(/^limps first in/), sheet.folded.first + counted(/ first in/)]);
+        if (/^They re-raised/.test(c.words)) assert.deepEqual([c.k, c.n], [counted(/^3-bets/), sheet.folded.cold + counted(/^(3-bets|calls)/)]);
       }
       // and together they are most of what tells the two types apart
       if (said !== sheet.is && !j.fair) { wrong++; holds += Math.min(1.5, sum(cues.map(c => c.tells)) / (ev.ll[is] - ev.ll[TYPES.indexOf(said)])); }
@@ -236,9 +247,9 @@ for (const [n, said, came] of bins) if (n > 100) near(said / n, came / n, 4.2 * 
   const hand = (k, a, extra = {}) => ({ seat: 3, pre: [{ k, i: 3, l: 1, to: 3, by: 1, c: 0, a, mine: 4, ...extra }], post: [], won: true, board: null, cards: null });
   const sheet = { is: 'Loose-passive fish', watched: 25, folded: { first: 8, over: 3, cold: 7 }, hands: [...Array(6).fill(hand('first', 'limp')), hand('option', 'check')] };
   const ev = evidence(table, sheet), cues = cuesFor(table, sheet, ev, judge(ev.chance, 'Nit', sheet.is));
-  assert.match(cues[0].words, /^He limped first in 6 of 14 times\. A fish limps there 2[45]% of the time, a nit 2%\.$/);
+  assert.match(cues[0].words, /^They limped first in 6 of 14 times\. A fish limps there 2[45]% of the time, a nit 2%\.$/);
   const right = cuesFor(table, sheet, ev, judge(ev.chance, sheet.is, sheet.is));
-  assert.match(right.map(c => c.words).join(' '), /He played 6 of 25 hands, not counting one free look from the big blind\. A fish plays 3[23]%, a whale 5[78]%\./);
+  assert.match(right.map(c => c.words).join(' '), /They played 6 of 25 hands, not counting one free look from the big blind\. A fish plays 3[23]%, a whale 5[78]%\./);
 }
 
 // ------------------------------------------------------- the guess is judged --
@@ -255,10 +266,10 @@ for (const [n, said, came] of bins) if (n > 100) near(said / n, came / n, 4.2 * 
   }
   const chance = (list) => TYPES.map(t => list[t] || 0);
   let j = judge(chance({ Nit: 0.1, TAG: 0.7, LAG: 0.2 }), 'TAG', 'TAG');
-  assert.deepEqual([j.right, j.fair, j.cost, j.counted, j.grade, verdict(j).label, verdict(j).text, costWords(j)], [true, false, 0, 0, 'ok', 'RIGHT', 'He is a TAG.', '']);
+  assert.deepEqual([j.right, j.fair, j.cost, j.counted, j.grade, verdict(j).label, verdict(j).text, costWords(j)], [true, false, 0, 0, 'ok', 'RIGHT', 'This player is a TAG.', '']);
   j = judge(chance({ Nit: 0.02, TAG: 0.7, LAG: 0.28 }), 'Nit', 'TAG');
-  assert.deepEqual([j.fair, j.counted, j.grade, verdict(j).label, verdict(j).text], [false, 87, 'bg', 'A COSTLY MISTAKE', 'He is a TAG, you said a nit.']);
-  assert.equal(costWords(j), 'The best plan against a nit gives up 87 bb/100 against him.');
+  assert.deepEqual([j.fair, j.counted, j.grade, verdict(j).label, verdict(j).text], [false, 87, 'bg', 'A COSTLY MISTAKE', 'This player is a TAG, you said a nit.']);
+  assert.equal(costWords(j), 'The best plan against a nit gives up 87 bb/100 against this player.');
   j = judge(chance({ Nit: 0.02, TAG: 0.7, LAG: 0.28 }), 'LAG', 'TAG');
   assert.deepEqual([j.fair, j.counted, j.grade, verdict(j).label], [false, 5, 'sm', 'A SMALL MISTAKE']);
   // a type the hands fit as well as the true one is no mistake, whoever he turns out to be
@@ -266,7 +277,9 @@ for (const [n, said, came] of bins) if (n > 100) near(said / n, came / n, 4.2 * 
   assert.deepEqual([j.right, j.fair, j.cost, j.counted, j.grade, verdict(j).label], [false, true, 87, 0, 'ok', 'AS GOOD AS RIGHT']);
   assert.match(verdict(j).text, /These hands fit a nit about as well, so it is no mistake/);
   assert.match(verdict(judge(chance({ Nit: 0.8, TAG: 0.2 }), 'Nit', 'TAG')).text, /fit a nit better/);
-  assert.match(verdict(judge(chance({ Nit: 0.8, TAG: 0.2 }), 'TAG', 'TAG')).text, /He is a TAG\. These hands fit a nit better, so there was luck in it/);
+  assert.match(verdict(judge(chance({ Nit: 0.8, TAG: 0.2 }), 'TAG', 'TAG')).text, /This player is a TAG\. These hands fit a nit better, so there was luck in it/);
+  assert.equal(verdict(judge(chance({ 'Tight-passive': 0.95, Nit: 0.05 }), 'Nit', 'Tight-passive')).text, 'This player is tight-passive, you said a nit.');
+  assert.equal(verdict(judge(chance({ 'Tight-passive': 0.05, Nit: 0.95 }), 'Tight-passive', 'Nit')).text, 'This player is a nit, you said a tight-passive player.');
   assert.equal(judge(chance({ Nit: 0.04, TAG: 0.03, LAG: 0.93 }), 'Nit', 'TAG').fair, false, 'as unlikely as the true one is not good enough');
   // the best guess is never a mistake
   for (const { sheet, ev } of dealt[12]) assert.equal(judge(ev.chance, TYPES[ev.chance.indexOf(Math.max(...ev.chance))], sheet.is).counted, 0);
@@ -275,9 +288,10 @@ for (const name of TYPES) {
   const lines = against(types, name);
   assert.ok(lines.length === 2 || lines.length === 3, name);
   assert.ok(lines.every(x => x.length < 175 && !/NaN|undefined|Infinity/.test(x)), lines.join('\n'));
+  lines.forEach(wellSaid);
 }
-assert.match(against(types, 'Nit').join(' '), /Do not pay off his raises.*c-bet everything.*80 to 134 bb\/100/);
-assert.match(against(types, 'Tight-passive').join(' '), /Raise his limps.*gives up only 2 bb\/100/);
+assert.match(against(types, 'Nit').join(' '), /Do not pay off their raises.*c-bet everything.*80 to 134 bb\/100/);
+assert.match(against(types, 'Tight-passive').join(' '), /Raise their limps\. They limp about as often as they raise, and fold to a raise 5\d%.*gives up only 2 bb\/100 against a tight-passive player/);
 assert.match(against(types, 'Maniac').join(' '), /bet thinner for value.*29 to 65 bb\/100, like a nit 184.*28 to 64 bb\/100, against a nit 134/);
 assert.match(against(types, 'Loose-passive fish').join(' '), /gives up 5 bb\/100 at most/);
 
@@ -286,14 +300,14 @@ assert.match(against(types, 'Loose-passive fish').join(' '), /gives up 5 bb\/100
   const names = table.names, CO = 4, BTN = 5, say = (pre, post = [], won = false) => handWords({ seat: CO, pre, post, won, board: null, cards: null }, names)
     .map(x => [x.street, x.steps.map(s => s.before + s.does + s.after).join(', ')].filter(Boolean).join(' '));
   assert.deepEqual(say([{ k: 'first', a: 'raise', mine: 3 }], [], true), ['raises first in to 3, everybody folds']);
-  assert.deepEqual(say([{ k: 'first', a: 'limp' }, { k: 'limped', to: 5, by: BTN, a: 'fold' }]), ['limps first in, BTN raises to 5, he folds']);
-  assert.deepEqual(say([{ k: 'over', l: 2, a: 'limp' }, { k: 'limped', to: 7, by: BTN, a: 'raise', mine: 21 }]), ['limps behind 2 limpers, BTN raises to 7, he re-raises to 21']);
-  assert.deepEqual(say([{ k: 'over', l: 1, a: 'raise', mine: 5 }, { k: 'faced3', to: 15, by: BTN, a: 'raise', mine: 34 }]), ['raises to 5 over a limper, BTN re-raises to 15, he 4-bets to 34']);
-  assert.deepEqual(say([{ k: 'cold', to: 4, by: CO, c: 0, a: 'call' }, { k: 'squeezed', to: 20, by: BTN, a: 'call' }]), ['calls CO’s raise to 4, BTN re-raises to 20, he calls']);
+  assert.deepEqual(say([{ k: 'first', a: 'limp' }, { k: 'limped', to: 5, by: BTN, a: 'fold' }]), ['limps first in, then folds to BTN’s raise to 5']);
+  assert.deepEqual(say([{ k: 'over', l: 2, a: 'limp' }, { k: 'limped', to: 7, by: BTN, a: 'raise', mine: 21 }]), ['limps behind 2 limpers, then re-raises to 21 over BTN’s raise to 7']);
+  assert.deepEqual(say([{ k: 'over', l: 1, a: 'raise', mine: 5 }, { k: 'faced3', to: 15, by: BTN, a: 'raise', mine: 34 }]), ['raises to 5 over a limper, then 4-bets to 34 over BTN’s re-raise to 15']);
+  assert.deepEqual(say([{ k: 'cold', to: 4, by: CO, c: 0, a: 'call' }, { k: 'squeezed', to: 20, by: BTN, a: 'call' }]), ['calls CO’s raise to 4, then calls BTN’s re-raise to 20']);
   assert.deepEqual(say([{ k: 'cold', to: 4, by: CO, c: 1, a: 'raise', mine: 16 }]), ['3-bets to 16 over CO’s raise to 4 and a caller']);
   assert.deepEqual(say([{ k: 'option', l: 1, a: 'check' }], [
     { k: 'lead', st: 0, a: 'check' }, { k: 'facing', st: 0, f: 1, a: 'raise' }, { k: 'cbet', st: 1, a: 'bet', f: 0 }, { k: 'facing', st: 1, again: true, a: 'call' }, { k: 'facing', st: 2, f: 3, a: 'fold' },
-  ]), ['checks his big blind after a limper', 'FLOP checks, raises a bet of half the pot', 'TURN bets a third of the pot, is raised and calls', 'RIVER folds to a pot-size bet']);
+  ]), ['checks the big blind after a limper', 'FLOP checks, raises a bet of half the pot', 'TURN bets a third of the pot, is raised and calls', 'RIVER folds to a pot-size bet']);
   assert.deepEqual(say([{ k: 'first', a: 'raise', mine: 4 }], [{ k: 'cbet', st: 0, a: 'bet', f: 1 }, { k: 'facing', st: 0, again: true, a: 'raise' }, { k: 'facing', st: 1, all: true, f: 2, a: 'call' }]).slice(1),
     ['FLOP bets half the pot, is raised and re-raises', 'TURN calls an all-in']);
   assert.deepEqual(say([{ k: 'first', a: 'limp' }], [{ k: 'facing', st: 0, f: 1, a: 'call' }, { k: 'facing', st: 0, again: true, a: 'raise' }, { k: 'facing', st: 1, f: -1, a: 'raise' }, { k: 'facing', st: 2, f: 0, a: 'raise', jam: true }]).slice(1),
@@ -306,6 +320,7 @@ assert.match(against(types, 'Loose-passive fish').join(' '), /gives up 5 bb\/100
   for (const { sheet } of dealt[25]) for (const h of sheet.hands) for (const x of handWords(h, names)) {
     const t = x.steps.map(s => s.before + s.does + s.after).join(', ');
     assert.ok(x.steps.length && !/undefined|NaN|null|  /.test(t), t);
+    wellSaid(t);
   }
 }
 
@@ -360,8 +375,8 @@ assert.match(against(types, 'Loose-passive fish').join(' '), /gives up 5 bb\/100
   press('start');
   assert.equal(view, 'reads');
   assert.match(html, /Player 1 of 10 · 12 hands watched/);
-  assert.match(html, /Who is he\?/);
-  assert.ok(!html.includes('he is<'), 'who he is comes after the answer');
+  assert.match(html, /Who is this\?/);
+  assert.ok(!html.includes('the answer<'), 'who it is comes after the guess');
   for (const t of TYPES) assert.ok(html.includes(SAY[t].is), 'each button says what the type is');
   assert.equal(type(' '), false, 'space does nothing before an answer');
   for (let i = 1; i <= PLAYERS_A_ROUND; i++) {
@@ -391,6 +406,38 @@ assert.match(against(types, 'Loose-passive fish').join(' '), /gives up 5 bb\/100
   press('start'); press('stop');
   assert.equal(view, 'pick', 'a round without an answer leaves nothing');
   assert.equal(rounds.length, 2);
+
+  // Every text the page can show, with its tips and labels, for a few hundred players
+  // of all types, guessed right and wrong; the full stop stays with the shown cards.
+  const words = () => [html.replace(/<[^>]*>/g, ' '), ...[...html.matchAll(/ (?:data-tip|aria-label)="([^"]*)"/g)].map(m => m[1])].join(' | ');
+  const random = Math.random, seen = new Set();
+  let players = 0, stops = 0;
+  const next = (...to) => { press(...to); wellSaid(words()); };
+  Math.random = seeded(72);
+  try {
+    for (const [watch, times] of [['12', 14], ['25', 12], ['60', 4]]) {
+      next('watch', watch);
+      for (let r = 0; r < times; r++) {
+        next('start');
+        for (let i = 0; i < PLAYERS_A_ROUND; i++) {
+          next('guess', String((i + r) % 7));
+          const [, is, said] = /<p class="w">This player is ([^.,]+)(, you said)?/.exec(html);
+          seen.add(is + (said ? ', guessed wrong' : ', guessed right')); players++;
+          assert.equal((html.match(/>the answer</g) || []).length, 1);
+          assert.match(words().replace(/\s+/g, ' '), /MISTAKE<\/span>/.test(html) ? /WHAT DOES NOT FIT A [A-Z]/ : /WHAT GAVE IT AWAY|WHAT THE HANDS SAY/);
+          stops += (html.match(/<\/span>\.<\/span> Of the hands/g) || []).length;
+          assert.ok(!/<\/span><\/span>\s*\./.test(html), 'no full stop on its own');
+          next('on');
+        }
+        next('look', '2'); next('on'); next('leave');
+      }
+    }
+  } finally { Math.random = random; }
+  assert.equal(seen.size, 14, [...seen].join('; '));
+  assert.ok(stops > 50, `${stops}`);
+  // and the words that hardly ever come up: the source without its comments
+  for (const file of ['reads_deck.js', 'reads.js']) wellSaid(read(`../web/js/${file}`).replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, ''));
+  console.log(`words: every text of ${players} players read, nobody has a gender`);
 }
 
 console.log('reads: ok');
