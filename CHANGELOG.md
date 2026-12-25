@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.74.1 - 2026-12-28
+
+- Postflop solves get to the same accuracy in fewer rounds, on the graphics card and on the CPU, with two players and with three. On 13 flops they took 14% fewer to 0.3% of the pot and 20% fewer to 0.1%, on 20 turns 20% and 24% fewer. With the narrow ranges of a 4-bet pot little changes, and a few spots take slightly more. Rivers are as before.
+
 ## 1.74.0 - 2026-12-27
 
 - Side games. The Preflop Lab's form has a new choice, "Side game", for cash tables that play one on top of the pots:

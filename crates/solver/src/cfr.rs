@@ -56,6 +56,12 @@ pub struct Discounts {
     pub strat: f32,
 }
 
+/// What is left of a positive regret after iteration `t`: t^a / (t^a + 1).
+fn kept(t: f64, a: f64) -> f32 {
+    let ta = t.powf(a);
+    (ta / (ta + 1.0)) as f32
+}
+
 impl Discounts {
     /// Iteration `t` of a solve that starts with `board_cards` cards dealt.
     /// One that starts on the river counts iteration t as t^2, as the paper
@@ -64,10 +70,14 @@ impl Discounts {
     /// iterations keeps more of them: with t^4 such rivers took up to four
     /// times the iterations, and ordinary rivers, solved in a moment, only
     /// gained a tenth. Turns and flops with such ranges break even.
+    ///
+    /// Its regrets keep the published alpha of 1.5 as well: the growing one of
+    /// `for_iteration` saved a river 6% on average and cost some a third more.
     pub fn for_solve(algo: Algorithm, board_cards: usize, t: u32) -> Discounts {
         let mut d = Self::for_iteration(algo, t);
         if algo == Algorithm::Dcfr && board_cards == 5 {
             let t = t as f64;
+            d.pos = kept(t, 1.5);
             d.strat = (t / (t + 1.0)).powi(2) as f32;
         }
         d
@@ -94,9 +104,18 @@ impl Discounts {
         let t = t as f64;
         match algo {
             Algorithm::Dcfr => {
-                let ta = t.powf(1.5);
                 Discounts {
-                    pos: (ta / (ta + 1.0)) as f32,
+                    // A small a forgets the play of the first iterations
+                    // sooner. Regrets that shrink as fast as new ones come in
+                    // let the play of a line swing later on, so a grows from
+                    // 1.1 to 1.6 over 80 iterations. Against the published 1.5
+                    // (2026-12-25), iterations to 0.5, 0.3 and 0.1% of the pot:
+                    // 17, 20 and 24% fewer on 20 turns, 9, 14 and 20% fewer on
+                    // 10 flops and 3 flops of three players. To 0.3% three of
+                    // the 33 took more, by 15 at most, and to 0.1% one, by 5.
+                    // Narrow ranges (13 spots, 4-bet pots and the like) break
+                    // even: 2 and 3% fewer to 0.3 and 0.1%.
+                    pos: kept(t, 1.1 + 0.5 * (t / 80.0).min(1.0)),
                     neg: 0.5,
                     // Iteration t counts t^4 in the average strategy. Measured
                     // against t^2 (2026-12-23, issue #78): 7 to 15% fewer
