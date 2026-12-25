@@ -50,6 +50,7 @@ fn stats() -> PostflopStats {
         contextual_betting: None,
         cbet: [80.0, 60.0, 40.0],
         fold_to_bet: [65.0, 60.0, 55.0],
+        fold_to_pot: None,
         raise_bet: 8.0,
         donk: 10.0,
         bet_size: "min".into(),
@@ -362,6 +363,51 @@ fn a_usual_bet_size_takes_the_nearest_size_on_the_menu() {
 }
 
 #[test]
+fn a_bigger_bet_folds_more_hands() {
+    let mut s = menu_solver();
+    let mut p = stats();
+    p.fold_to_bet = [45.0, 45.0, 45.0];
+    p.raise_bet = 11.0;
+    // IP facing OOP's bet of 33%, of 75% and all-in (four pots)
+    let folds = |s: &Solver| {
+        [1, 2, 3].map(|i| share_of(&shares(s, &[PathStep::Action { index: i }]), "Fold"))
+    };
+    let close = |got: [f64; 3], want: [f64; 3]| {
+        let far = got.iter().zip(want).any(|(g, w)| (g - w).abs() > 0.02);
+        assert!(!far, "folds {got:?}, not {want:?}");
+    };
+    let rows = s.lock_profile(1, &p, Some(1)).unwrap().rows;
+    // 45% to a bet of 60%: as a bluff of the size risks, an all-in like one
+    // half as big
+    close(folds(&s), [0.31, 0.506, 0.732]);
+    // a fifth of the hands that stay raise, whatever the size
+    let small = shares(&s, &[PathStep::Action { index: 1 }]);
+    let raised = 1.0 - share_of(&small, "Fold") - share_of(&small, "Call");
+    assert!((raised - 0.2 * 0.69).abs() < 0.02, "{small:?}");
+    // the summary asks for what the sizes met here ask for, and gets it
+    let row = rows.iter().find(|r| r.label == "flop fold vs bet").unwrap();
+    assert!((row.achieved - row.target).abs() < 2.0, "{row:?}");
+
+    // a player who minds the size more, one who does not mind it at all
+    p.fold_to_pot = Some(70.0);
+    s.lock_profile(1, &p, Some(1)).unwrap();
+    close(folds(&s), [0.224, 0.547, 0.870]);
+    p.fold_to_pot = Some(45.0);
+    let rows = s.lock_profile(1, &p, Some(1)).unwrap().rows;
+    for f in folds(&s) {
+        assert!((f - 0.45).abs() < 0.02, "the same to every size: {f}");
+    }
+    let row = rows.iter().find(|r| r.label == "flop fold vs bet").unwrap();
+    assert!((row.target - 45.0).abs() < 1e-3, "{row:?}");
+
+    // never and always stay never and always
+    p.fold_to_pot = None;
+    p.fold_to_bet = [0.0, 100.0, 45.0];
+    s.lock_profile(1, &p, Some(1)).unwrap();
+    assert!(folds(&s).iter().all(|&f| f < 1e-6), "{:?}", folds(&s));
+}
+
+#[test]
 fn a_usual_bet_size_bets_the_hands_the_solve_bets_at_any_size() {
     let mut s = menu_solver();
     // how much the solve bets each hand after a check, all sizes together
@@ -503,11 +549,11 @@ fn new_fields_are_optional_in_saved_profiles_and_checked() {
     )
     .unwrap();
     assert!(old.lead.is_none() && old.stab.is_none() && old.bet_pct.is_none());
+    assert!(old.fold_to_pot.is_none());
     let text = serde_json::to_string(&old).unwrap();
-    assert!(
-        !text.contains("lead") && !text.contains("stab") && !text.contains("bet_pct"),
-        "{text}"
-    );
+    for field in ["lead", "stab", "bet_pct", "fold_to_pot"] {
+        assert!(!text.contains(field), "{text}");
+    }
     let new: PostflopStats = serde_json::from_str(
         r#"{"cbet":[65,55,45],"fold_to_bet":[45,48,52],"raise_bet":9,"donk":8,"lead":4,"stab":40,"bet_pct":75}"#,
     )
@@ -534,6 +580,10 @@ fn new_fields_are_optional_in_saved_profiles_and_checked() {
         },
         PostflopStats {
             stab: Some(-5.0),
+            ..stats()
+        },
+        PostflopStats {
+            fold_to_pot: Some(120.0),
             ..stats()
         },
     ] {
