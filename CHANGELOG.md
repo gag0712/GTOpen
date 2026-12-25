@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.74.1 - 2026-12-28
+
+- Preflop Lab: without an NVIDIA card a game with three or more players now solves several times as fast. On the Mac this was measured on, a round of a six-handed 100bb game with limps went from 20 seconds to 3, and a four-handed one from 0.8 seconds to 0.2. The accuracy checks got faster by as much.
+- The results are the same as before, to the sixth decimal.
+
 ## 1.74.0 - 2026-12-27
 
 - Side games. The Preflop Lab's form has a new choice, "Side game", for cash tables that play one on top of the pots:
