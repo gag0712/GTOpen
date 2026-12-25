@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {
   leadTo, answered, graded, gradeOf, worstOf, buttonsOf, question, storyOf, plainOdds, solveHand, preflopHand, endingOf,
-  leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf,
+  leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf, roughSolve, ROUGH_PCT,
 } from '../web/js/practice_deck.js';
 import { leaksOf } from '../web/js/hand_leaks.js';
 import { replayFrames } from '../web/js/hand_replay.js';
@@ -164,5 +164,9 @@ assert.match(sum.pattern, /^All 3 of your misses were calls/);
 const rec = roundRecord({ id: 'a', at: 'x', kind: 'leak', title: 'T' }, sum);
 assert.deepEqual([rec.hands, rec.right, rec.lost, rec.was], [4, 1, 4.5, 6]);
 assert.equal(roundRecord({ id: 'a' }, roundSum([])).was, null);
+
+// a solve that was stopped early is marked before a hand is dealt from it
+assert.match(roughSolve(3.214), /could still win 3\.2% of the pot .*Solve it on in Setup.*>rough solve</);
+for (const fine of [ROUGH_PCT, 0.29, 0, null, undefined]) assert.equal(roughSolve(fine), '');
 
 console.log('practice: ok');

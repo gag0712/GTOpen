@@ -22,11 +22,22 @@ import { seatNames } from './seat_names.js';
 
 /** Hands in a round. */
 export const ROUND = 20;
+/** A postflop solve further from done than this (% of the pot) is too rough to
+ *  learn from without a word: Setup calls 0.5 a quick look. */
+export const ROUGH_PCT = 1;
 /** After the flop an action counts as solved from this share of the range. */
 const PLAYED = 0.05;
 const playedOf = d => (d.street === 'pre' ? RARE_STEP : PLAYED);
 const STREETS = ['pre', 'flop', 'turn', 'river'];
 const KEY = { pre: 'pre', 0: 'flop', 1: 'turn', 2: 'river' };
+
+/** The tag of a postflop solve that was stopped early ('' for one that was
+ *  solved well, or that was never measured). `pct`: what a perfect opponent
+ *  could still win from it, in % of the pot. */
+export function roughSolve(pct) {
+  if (!(pct > ROUGH_PCT)) return '';
+  return ` <span class="mh-tag warn" data-tip="This solve was stopped early: a perfect opponent could still win ${pct.toFixed(1)}% of the pot from it, and 0.3% is good for study. So the answers it gives are rough. Solve it on in Setup before you practice against it.">rough solve</span>`;
+}
 
 // --------------------------------------------------------------- the hand --
 
