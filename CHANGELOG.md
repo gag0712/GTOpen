@@ -2,6 +2,23 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.73.0 - 2026-12-25
+
+- Browse now says how good the play on screen is. A solve works on a line as often as it is played. So after a bet it hardly ever makes, the play can be rough, even when the solve as a whole is close. Rest at a decision for a moment and "Closer from here" says how far the play from there on is from perfect, in % of the pot.
+- SOLVE CLOSER solves on from that decision with the same bet sizes, until the play there is within about 0.05% of the pot of perfect play. SHOW puts it on the same page, with its hands and the streets after it. BACK TO THE SOLVE returns to where you were. On the turn and the river it takes seconds, on the flop it can take some minutes. It starts only when you press it. STOP ends it, and so does a step to another decision.
+- Both players keep the hands they bring to that decision in your solve. Behind a bet that is made less than 1% of the time those hands are leftovers, not a range. Solving closer cannot repair that, and the box says so: give the bet some weight in NODE LOCKING and solve again.
+- Your solve, your locks and your saves stay as they are, and locks from that decision on count in the closer solve too. It is for two players.
+- WHY says "less than 0.1% of the time" about a bet that rare. It said "only 0.0%".
+- The solver part arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.72.0 - 2026-12-25
+
+- Browse has a new box, "Other bet sizes": at any decision after the flop, solve on from there with other sizes for the player to act and see which one earns more. SHOW puts a size on the same page, with its hands, its answers and the streets after it. BACK TO THE SOLVE returns to where you were.
+- On the turn and the river an open box compares 25, 33, 50, 75 and 125% of the pot by itself when that takes only a moment. On the flop, and for bigger spots, press COMPARE. Type your own sizes, "a" for all-in, or "33+75" to give both at once.
+- Both players keep the hands they bring to that decision in your solve. So it compares sizes at this decision. It does not say how good the whole game would be with them. Sizes that are too close to tell apart are called level.
+- Your solve, your locks and your saves stay as they are. It is for two players, and it says so when it cannot compare: while a solve runs, where the decision or one after it is locked, on a line that is hardly ever played, or when there is too little memory.
+- The solver part arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

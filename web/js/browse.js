@@ -144,6 +144,7 @@ export class Browser {
     this.seats = null;     // seat names of a three-player spot, in the order they act
     this.positions = null; // [first, last] position names of a two-player spot, else null
     this.view = null;
+    this.sizes = null;     // a decision solved again (other sizes, or closer) is on screen (showSizes)
     this._refreshGen = 0;  // serializes overlapping /api/node refreshes (stale-response guard)
     this.lockHistory = null; // server's lock undo/redo stacks (labels), see setLockHistory
     this.lockStepBusy = false;
@@ -392,6 +393,11 @@ export class Browser {
       this.staleNote.setAttribute('role', 'status');
       this.staleNote.style.display = 'none';
       this.els.matrix.before(this.staleNote);
+      this.sizesNote = document.createElement('div');
+      this.sizesNote.className = 'stale-note sizes';
+      this.sizesNote.setAttribute('role', 'status');
+      this.sizesNote.style.display = 'none';
+      this.els.matrix.before(this.sizesNote);
     }
     const host = document.getElementById('view-browse');
     const top = host?.querySelector('.browse-top');
@@ -895,7 +901,52 @@ export class Browser {
     else toast(e.message, true);
   }
 
+  // ----- a decision solved on from (resize.js) -----
+
+  /** Show a decision solved again with other sizes, or closer with its own,
+   *  on this page: the line up to it stays, and what comes after it is the
+   *  new tree. `at`: { id, row, path, name, closer } of the solved menu. The
+   *  loaded solve is untouched. */
+  showSizes(at) {
+    const was = this.sizes;
+    this.sizes = { ...at, line: was?.line || this.line, lineHistory: was?.lineHistory || this.lineHistory };
+    this.line = at.path.slice();
+    this.lineHistory = null;
+    // these two read the loaded solve
+    if (this.mode === 'exploit' || this.mode === 'why') this.mode = 'strategy';
+    this.lockSel.clear();
+    this.navigate(at.path.slice());
+  }
+
+  /** Back to the loaded solve, with the line as it was. */
+  leaveSizes() {
+    if (!this.sizes) return;
+    this.line = this.sizes.line;
+    this.lineHistory = this.sizes.lineHistory;
+    this.sizes = null;
+  }
+
+  backToSolve() {
+    const at = this.sizes?.path;
+    if (!at) return;
+    this.leaveSizes();
+    this.navigate(at.slice());
+  }
+
+  renderSizesNote() {
+    const el = this.sizesNote;
+    if (!el) return;
+    el.style.display = this.sizes ? 'flex' : 'none';
+    const closer = this.sizes?.closer;
+    el.innerHTML = this.sizes
+      ? `<b class="sn-tag">${closer ? 'CLOSER' : 'OTHER SIZES'}</b><span>${esc(this.sizes.name)}, solved ${closer ? 'closer' : 'again'} from that decision with the ranges both players bring there.</span>` +
+        '<button type="button" class="btn sm">BACK TO THE SOLVE</button>' : '';
+    el.querySelector('button')?.addEventListener('click', () => this.backToSolve());
+  }
+
   async refresh() {
+    // a step back before the decision leaves the other sizes behind
+    if (this.sizes && !isPrefix(this.sizes.path, this.path)) this.leaveSizes();
     // loading feedback: node EV queries can take a couple of seconds on big trees
     this.hideHandPop(); // stale combo popup would show the previous node
     if (this.els.pot) this.els.pot.textContent = 'computing…';
@@ -910,9 +961,14 @@ export class Browser {
     const listP = api.locksList().catch(() => null); // an older server has no list
     let view;
     try {
-      view = await api.node(this.path);
+      view = await (this.sizes ? api.resizeNode(this.sizes.id, this.sizes.row, this.path) : api.node(this.path));
     } catch (e) {
       if (gen !== this._refreshGen) return; // superseded: a newer refresh owns the UI
+      if (this.sizes) {
+        toast('the solve has changed, so what was solved from here is gone: this is the solve again', true);
+        this.onReset?.(); // the box starts over too
+        return this.backToSolve();
+      }
       this.loadingNode = false;
       this.fail(e, () => this.refresh());
       if (this.path.length) { this.path = []; this.line = []; this.lineHistory = null; return this.refresh(); }
@@ -990,6 +1046,7 @@ export class Browser {
       this.lockDraft = null;
       this.lockScope = 'range';
     }
+    this.renderSizesNote();
     this.renderLocksBar();
     this.renderHistory();
     this.renderVillainLocks();
@@ -1034,6 +1091,8 @@ export class Browser {
 
   /** Reset the line + cursor (call when a new spot is built/loaded). */
   reset() {
+    this.sizes = null;
+    this.onReset?.();
     this.path = [];
     this.line = [];
     this.lineHistory = null;
@@ -1361,7 +1420,7 @@ export class Browser {
       }).join('');
       el.appendChild(sumbar);
       if (this.threeWay) this.renderTwoOnly(el, ['Node locking', 'Find best size']);
-      else this.renderLockControls(el, colors);
+      else if (!this.sizes) this.renderLockControls(el, colors); // locks belong to the loaded solve
     } else if (this.view.node_type === 'chance') {
       this.els.actionsTitle.textContent =
         `dealing ${this.view.street === 1 ? 'turn' : 'river'} — pick a card`;
@@ -1404,7 +1463,7 @@ export class Browser {
         rep.disabled = true;
         rep.dataset.tip = `The ${street} report is for two players only for now.`;
       }
-      el.appendChild(rep);
+      if (!this.sizes) el.appendChild(rep); // it reads the loaded solve
     } else {
       this.els.actionsTitle.textContent = 'Terminal';
       const banner = document.createElement('div');
@@ -1433,7 +1492,7 @@ export class Browser {
    *  shows the hands of the player whose decision this is. */
   canPickHands() {
     // a three-player spot has no lock box to pick hands for
-    return !!this.view && !this.threeWay && this.view.node_type === 'action' && this.player === this.view.player;
+    return !!this.view && !this.threeWay && !this.sizes && this.view.node_type === 'action' && this.player === this.view.player;
   }
 
   /** The acting player's combos in a grid cell, as [{ name, hi }]. */
@@ -2069,6 +2128,7 @@ export class Browser {
   whyBlock() {
     if (!this.view) return 'No spot loaded.';
     if (this.threeWay) return 'WHY is for two-player spots.';
+    if (this.sizes) return 'WHY reads the loaded solve. Go back to it to see the reasons.';
     if (this.view.node_type !== 'action') return 'Nobody acts here. WHY explains a bet: pick a decision in the line above.';
     if (!this.view.actions.some(a => a.kind === 'bet' || a.kind === 'raise')) {
       return `${this.posLabel(this.view.player)} cannot bet or raise here, so there is no bet to explain.`;
@@ -3963,6 +4023,7 @@ export class Browser {
     this.els.segMode.querySelectorAll('button').forEach(b => {
       b.classList.toggle('active', b.dataset.v === this.mode);
       if (b.dataset.v === 'why') b.style.display = np === 3 ? 'none' : ''; // two players only
+      if (b.dataset.v === 'exploit' || b.dataset.v === 'why') b.disabled = !!this.sizes; // they read the loaded solve
       // EQ and EXPLOIT say who the hands are up against
       const tips = MODE_TIPS[b.dataset.v];
       if (tips) b.dataset.tip = tips[np === 3 ? 1 : 0];

@@ -511,14 +511,11 @@ same exploitability, before keeping any of them.
 - **Practice from a Browse node.** The drill itself shipped in 1.60.0 as the
   PRACTICE tab (your leaks, the open solve, preflop). Still open: a "Drill
   here" button that starts it at the node Browse shows.
-- **Other bet sizes at a node, in place.** At any decision, re-solve the
-  subtree with other sizes for the player to act and show the result on
-  the same page, with one step back to the original. The ranges that
-  reach the node stay fixed, so it is for comparing sizes and not an
-  exploitability claim. On turns and rivers this can run by itself and
-  show the best size, which is "Find best size" without the wait.
-- **Solve further from a node.** Carry on solving only below the node on
-  screen, to a tighter target, without touching the play above it.
+- **Solving on from a node: three players, locks and the card.** "Closer
+  from here" and "Other bet sizes" shipped for two players
+  (`docs/agents/browse-and-page.md`). Other sizes are refused with a lock at
+  or below the decision, and both solve on the processor, where a closer
+  solve of a flop decision takes minutes.
 - **One hand on every runout.** For a hand picked in the grid, a map of
   turn card by river card that shows its most common line on each
   runout, and a second view of how much it puts in.

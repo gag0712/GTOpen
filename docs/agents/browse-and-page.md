@@ -1,6 +1,6 @@
 # Browse and the page as a whole
 
-The Compare tab, the best size box, hover tips, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
+The Compare tab, the best size box, the box that solves on from a decision (closer from here, other bet sizes), hover tips, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
 
 ## Compare tab
 
@@ -71,3 +71,78 @@ best size is at an edge, so the result can show with the bar near 60%. The box
 and the sweep's Reports view name the players by seat (BB, BTN) when the
 sweep's saved `spot.positions` has them, else OOP / IP; the saved name ends in
 the bettor's name ("Find best size JsTh6d BB").
+
+## The box that solves on from a decision
+
+The box under "find best size" (`web/js/resize.js`) solves on from the
+decision on screen. "Closer from here" keeps the solve's sizes: one solve.
+"Other bet sizes" gives the player to act others: one solve per word typed, a
+plus puts sizes in one menu. Two players only. Engine: `solver/src/resize.rs`;
+server: `server/src/resize.rs` (`GET`/`POST /api/resize`, `/loaded`, `/stop`,
+`/node`).
+
+Both:
+
+- `Solver::branch_at` reads the decision out of the loaded solve and only
+  reads. `Branch::spot` builds the tree from the middle of the street
+  (`Tree::start_at`, `TreeBuilder::build_from`) with amounts counted from the
+  whole tree's root, so stacks, rake, prizes, the raise limit and the donk rule
+  carry over and its EVs can be put next to `/api/node`'s.
+- Both ranges stay as they get there. Never call a number of this box the
+  exploitability of the game.
+- Refused, with a sentence: an unfinished "Least exploitable" lock, the trust
+  dial, a running solve and too little memory. Locks above the decision are in
+  the ranges.
+- How far the loaded play is from perfect is measured at the decision, not
+  taken from its whole-game accuracy, and the same way as a branch's own
+  (`Branch::worth`: what a player could still gain from here on against the
+  other's play).
+- Only the newest request runs. A solve that starts, a lock change or another
+  spot ends it and its answers go (`ResizeState::forget`, `From::holds`). The
+  page also ends a running one on a step to another decision, and shows
+  finished answers again when the user comes back.
+- SHOW sets `browser.sizes`: `refresh` then reads `/api/resize/node`, with the
+  same paths. Everything that reads the loaded solve (locks, WHY, EXPLOIT,
+  best size, street report) is off until BACK TO THE SOLVE. A step above the
+  decision goes back by itself.
+- It solves on the processor. The card's solver was never tried on a tree that
+  starts in the middle of a street or with IP to act.
+
+Closer from here:
+
+- A solve works on a line as often as it is played. On a flop solved to 0.27%
+  the play was at most 0.4% of the pot off where every step on the way is
+  taken 5% or more. Behind a step under 1% half the decisions were more than
+  1.1% off, the worst 38%.
+- After a short rest the row says how far off the play here is (`/loaded`,
+  which solves nothing). That is about as much work as Browse's own request
+  for the decision, so `measure` does it in four parts and lets go of the
+  solver in between: Browse must not wait for it. The solve itself starts only
+  with the button, however small it is.
+- It goes to 0.05% of the pot (`CLOSER`), or to half of what the loaded play
+  is off when that is less. There is no setting. At 0.05% the range's shares
+  are within 2 points of where they settle, at 0.15% within 6.
+- The tree below the decision is the solve's, action for action
+  (`the_branch_is_the_same_game_from_every_decision`), and the locks at the
+  decision and after it come along, on every card of their suit group.
+- It makes the play right for the hands that get there, not the hands. Behind
+  a step taken under 1% (`LEFTOVERS`) those are leftovers: in a closer solve 3
+  of 32 such steps were still taken about as often, from 2 to 5% it was 22 of
+  26. The row says so and points to NODE LOCKING, as WHY does. A step the user
+  locked is their choice and does not count.
+
+Other bet sizes:
+
+- Only the first decision gets the typed sizes, exactly as typed (no added
+  all-in). The box must keep saying that it compares sizes at this decision.
+- Refused too: a lock at or below the decision (on the card of its suit group
+  too), and a line behind a step that is taken under 5% (`rare_step`).
+- Accuracy is 0.15% of the pot at the decision. Two rows, or a row and the
+  loaded solve, are level when their EVs are closer than the two gaps
+  together.
+- On the turn and river an open box starts by itself after a short rest, when
+  the first size is small enough (`BY_ITSELF`) and no report, WHY or My Hands
+  check runs. On the flop it always waits for the button.
+
+Tests: `cargo test --release -p solver --test resize`,
+`cargo test --release -p server resize::`, `node tools/test_resize.mjs`.
