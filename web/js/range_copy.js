@@ -56,6 +56,9 @@ export function initRangeCopy(wrap, ranges) {
   const [button, menu] = wrap.children;
   const open = on => {
     menu.classList.toggle('hidden', !on);
+    // in a narrow window the button can stand at the left edge
+    menu.classList.remove('from-left');
+    if (on) menu.classList.toggle('from-left', menu.getBoundingClientRect().left < 0);
     button.classList.toggle('open', on);
     button.setAttribute('aria-expanded', on);
   };
