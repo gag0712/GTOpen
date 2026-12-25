@@ -18,6 +18,7 @@ use std::{
 
 use super::{
     card,
+    driver::longest_piece,
     library::{code_managers, libraries},
 };
 use crate::{
@@ -625,6 +626,15 @@ impl Case {
             took * 1e3 / self.rounds as f64
         ))
     }
+}
+
+/// How long the card was kept busy without a wait since `longest_piece` was
+/// last asked, beside what Windows allows (driver.rs, `Piece`).
+fn at_a_stretch() -> String {
+    format!(
+        "{:.0} ms at most without a pause (Windows allows 2,000)",
+        longest_piece().as_secs_f64() * 1e3
+    )
 }
 
 /// `v` as HIP writes its version: 70253211 is 7.2.53211.
