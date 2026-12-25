@@ -682,6 +682,7 @@ fn run(
                 // Keeps the browsable copy fresh.
                 let mut copies = solver::check_plan::CopyPace::new();
                 let mut synced = true;
+                let mut checked = base;
                 let mut done = false;
                 // how long a check takes, as far as that is known
                 let mut check = Duration::ZERO;
@@ -713,7 +714,8 @@ fn run(
                             break;
                         };
                         check = began.elapsed();
-                        plan.measured(g.iteration, pr.exploit_pct_pot);
+                        checked = g.iteration;
+                        plan.measured(checked, pr.exploit_pct_pot);
                         record(&status, &pr, base, true);
                         let ends = plan.ends(base.saturating_add(req.max_iterations));
                         lock_unpoisoned(&status).ends = ends;
@@ -736,14 +738,17 @@ fn run(
                     blank.algo = s.algo;
                     *s = blank;
                     count(&status, 0, start.elapsed());
-                } else if !synced && !ending.discarded() {
-                    if ending.has_time_for(check) {
+                } else if !ending.discarded() {
+                    // a stopped solve measures its accuracy once more (see below)
+                    if g.iteration > checked && ending.has_time_for(check) {
                         let elapsed = start.elapsed().as_secs_f64();
                         if let Some(pr) = g.progress_unless(elapsed, &|| ending.overdue())? {
                             record(&status, &pr, base, true);
                         }
                     }
-                    *lock_unpoisoned(&solver) = g.to_cpu()?;
+                    if !synced {
+                        *lock_unpoisoned(&solver) = g.to_cpu()?;
+                    }
                 }
                 return Ok(if done {
                     "done"
