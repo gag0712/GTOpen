@@ -46,8 +46,7 @@ pub struct MwSaveHeader {
     /// so: they hold the branches the solver walks and no others).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_isomorphism: Option<bool>,
-    /// Nodes of the tree and numbers held for each player (small saves): the
-    /// tree must come out the same.
+    /// Nodes of the tree and numbers held for each player (small saves).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<[u64; 4]>,
 }
@@ -141,10 +140,10 @@ pub fn peek(r: impl Read) -> Result<MwSaveHeader, String> {
     read_head(&mut BufReader::new(r)).map(|(_, hdr)| hdr)
 }
 
-/// Reads the header and sees that the rest is whole: a small save by its
-/// checksums, a full one by its length, for of a flop it is gigabytes. For the
-/// moment before the loaded spot is dropped for it, so it hands back the tree
-/// as well.
+/// Reads the header and sees that the rest is whole and fits its tree: a small
+/// save by its checksums and its `shape`, a full one by its length, for of a
+/// flop it is gigabytes. For the moment before the loaded spot is dropped for
+/// it, so it hands back the tree as well.
 pub fn check(
     r: impl Read + Seek,
     max_nodes: Option<usize>,
@@ -154,6 +153,7 @@ pub fn check(
     let (small, hdr) = read_head(&mut r)?;
     let spot = MwSpot::new_with_limit(hdr.config.clone(), max_nodes)?;
     if small {
+        fits(&hdr, &spot)?;
         pack::check(&mut r)?;
         return Ok((hdr, spot));
     }
@@ -166,6 +166,15 @@ pub fn check(
         std::cmp::Ordering::Greater => {
             Err("the save does not fit its tree (tree config changed?)".into())
         }
+    }
+}
+
+/// A small save says what each hand does decision by decision, so its tree
+/// must come out the same.
+fn fits(hdr: &MwSaveHeader, spot: &MwSpot) -> Result<(), String> {
+    match hdr.shape == Some(shape(spot)) {
+        true => Ok(()),
+        false => Err("the save does not fit its tree (tree config changed?)".into()),
     }
 }
 
@@ -190,9 +199,7 @@ pub fn load_with_limit(
     s.algo = algo;
     s.use_isomorphism = hdr.use_isomorphism.unwrap_or(true);
     if small {
-        if hdr.shape != Some(shape(&spot)) {
-            return Err("the save does not fit its tree (tree config changed?)".into());
-        }
+        fits(&hdr, &spot)?;
         pack::read(&s, s.algo, s.iteration, &mut r)?;
         s.mark_sym_dirty();
         return Ok((s, hdr));
