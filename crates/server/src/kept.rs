@@ -508,15 +508,19 @@ fn differences(now: &Game, kept: &Game) -> Vec<String> {
         let (now, was) = (count(a.own, "no"), count(b.own, "none"));
         out.push(format!("{now} lock{s}, was {was}"));
     }
-    if a.model != b.model {
-        let word = |l: &Locks| if l.model { "with" } else { "without" };
-        out.push(format!("{} a player model, was {}", word(a), word(b)));
-    }
-    let locks_moved = out.is_empty() && a.print != b.print;
-    let trust = |g: &Game| num(g.trust.filter(|_| g.locks.model).unwrap_or(1.0) as f64 * 100.0);
-    if trust(now) != trust(kept) {
-        let (a, b) = (trust(now), trust(kept));
-        out.push(format!("trust the read {a}%, was {b}%"));
+    let locks_moved = out.is_empty() && a.model == b.model && a.print != b.print;
+    let trust = |g: &Game| num(g.trust.unwrap_or(1.0) as f64 * 100.0);
+    match (a.model, b.model) {
+        (true, false) => out.push(match trust(now).as_str() {
+            "100" => "with a player model, was without".into(),
+            t => format!("with a player model (trust the read {t}%), was without"),
+        }),
+        (false, true) => out.push("without a player model, was with".into()),
+        (true, true) if trust(now) != trust(kept) => {
+            let (a, b) = (trust(now), trust(kept));
+            out.push(format!("trust the read {a}%, was {b}%"));
+        }
+        _ => {}
     }
 
     // the same change for several players is one entry
@@ -1335,8 +1339,7 @@ mod tests {
             said,
             [
                 "2 locks, was none",
-                "with a player model, was without",
-                "trust the read 60%, was 100%",
+                "with a player model (trust the read 60%), was without",
                 "BTN's river bets 33 75 a, was 50",
                 "SB's river raises none, was 3x",
                 "pot 24.5, was 20",
@@ -1347,6 +1350,29 @@ mod tests {
                 "add all-in on, was off",
                 "players SB and BTN, was BB and BTN",
             ]
+        );
+        // the dial says nothing where only one has a model
+        now.trust = None;
+        assert_eq!(
+            differences(&now, &kept)[1],
+            "with a player model, was without"
+        );
+        assert_eq!(
+            differences(&kept, &now)[1],
+            "without a player model, was with"
+        );
+        let dial = |trust| Game {
+            trust,
+            locks: Locks {
+                own: 0,
+                model: true,
+                print: 7,
+            },
+            ..game("Ks8s4d2c7h")
+        };
+        assert_eq!(
+            differences(&dial(Some(0.5)), &dial(None)),
+            ["trust the read 50%, was 100%"]
         );
         // the same number of locks: the same ones, others, or not to tell
         let locks = |print| Locks {
