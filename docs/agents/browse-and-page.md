@@ -1,6 +1,6 @@
 # Browse and the page as a whole
 
-The Compare tab, the best size box, hover tips, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
+The Compare tab, the keys that walk a line, the best size box, hover tips, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
 
 ## Compare tab
 
@@ -15,6 +15,21 @@ bars growing out from the middle; three get a column each, and a folded
 player's column is empty. A bucket row is a filter row (`.cmp-row[data-key]`:
 point to preview, click to keep), and the numbers stay the whole ranges'
 whatever filters are on. Page only.
+
+## The keys that walk a line
+
+`web/js/line_keys.js` (`node tools/test_line_keys.mjs`): one set of keys for
+every line of play. `actionKeys` gives them to a decision's actions, the same
+as `buttonsOf` in `practice_deck.js`, and `walkByKeys` listens, in Browse
+(`pressKey`) and in the Preflop Lab. Any new key goes through `pressed`, not
+`e.key`: with Korean or Russian letters on, the key marked F does not give an
+"f". ← and → belong to the hand grid only while it shows its ring (class
+`keys`): a click on a hand focuses the grid too, and then they still go along
+the line. A key pressed while a decision is still being read waits for it: it
+means the next one.
+
+Another card (`dealCard`, for + and − and for a click in the deck) keeps what
+the line has after it, because every card has the same actions behind it.
 
 ## Hover tips on the hand grids
 
