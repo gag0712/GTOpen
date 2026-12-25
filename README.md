@@ -15,7 +15,7 @@ An open-source GTO solver for no-limit hold'em that runs on your own machine. It
 - **Turn and river reports.** One decision on every turn or river card, read from the solve you have open in seconds: which hands bet which cards and with what size, who keeps barreling, and why a hand bets one card and checks another.
 - **Your own hands, checked.** Load a hand history file and every hand is checked against the solve: before the flop against your Preflop Lab game, after it on a flop solved for that hand with the bet sizes really used. The list shows what each decision cost in big blinds, worst first, and the mistakes are added up into leaks, tracker stats beside the solve's, preflop charts and a trend over time.
 - **ICM.** Malmuth-Harville prize equity preflop and postflop, from a final table to a 1,000-player bubble.
-- **3-way postflop (beta).** Three-player flop, turn and river spots with per-seat stacks, side pots and ICM, set up, solved and browsed on the same pages as heads-up spots.
+- **3-way postflop (beta).** Three-player flop, turn and river spots with per-seat stacks and bet sizes, side pots and ICM, set up, solved and browsed on the same pages as heads-up spots. Node locking, reports, the reasons behind a bet, practice and the check of your own hands work with three players too.
 
 It runs in your browser from a local server, on an NVIDIA GPU (CUDA) or on the CPU. On an RTX 3090 a 1.35M-node flop tree reaches 0.3% of pot in about 7 to 11 seconds ([benchmarks](docs/technical_reference.md#performance)).
 
@@ -228,7 +228,7 @@ Drop a hand history file on the tab, open the game you play in the Preflop Lab, 
 
 ![My Hands: aces played back at a river shove that cost 7.7 bb, with the solve's play for the cards and why the bet loses to a check](docs/screenshots/my-hands-replay.png)
 
-The reader takes the PokerStars-style text most sites and converters write, and CoinPoker's own export. Your hands stay on your computer and no player names are kept.
+It reads the files as your poker site writes them: PokerStars, GGPoker, CoinPoker, Winamax, Ignition, Bovada, Bodog, 888poker, partypoker, ACR and the iPoker rooms, and the PokerStars-style text most converters write. A hand whose chips do not add up is listed but not checked. Your hands stay on your computer and no player names are kept.
 
 ### 5 · Practice
 

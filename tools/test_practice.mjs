@@ -43,6 +43,15 @@ assert.deepEqual(storyOf(lead).map(x => [x.street, x.pot, x.now]), [['pre', null
 assert.deepEqual(buttonsOf(lead, TURN).map(b => [b.word, b.amount, b.key]), [['FOLD', '', 'F'], ['CALL', '20.3', 'C'], ['RAISE TO', '55.9', 'R']]);
 assert.match(plainOdds(lead, TURN)[0], /^Pot odds 28%/);
 assert.match(plainOdds(lead, TURN)[1], /^MDF 60%/);
+// a raise is measured by all the money the other player put in, not by what is
+// left to call: 5 into 10, raised to 20, is 20 to win 15
+{
+  const raised = { id: '', n: 2, hero: 1, cards: ['As', 'Kd'], bb: 1, seats: [{ pos: 'BTN', stack: 100 }, { pos: 'BB', stack: 100 }], ante: 5, posts: [0, 0],
+    board: ['7h', '2c', '2d'], pre: [], flop: [{ p: 1, a: 'bet', to: 5 }, { p: 0, a: 'raise', to: 20 }], turn: [], river: [], end: null };
+  const d = { street: 0, actions: [{ kind: 'fold' }, { kind: 'call', amount: 20 }], evs: [0, 1], freqs: [0.5, 0.5] };
+  assert.match(plainOdds(raised, d)[0], /^Pot odds 30%/);
+  assert.match(plainOdds(raised, d)[1], /^MDF 43%/);
+}
 
 // the answer is the hand's last step, so the replay's table draws it
 let hand = answered(lead, TURN, 1);

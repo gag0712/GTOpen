@@ -2,12 +2,59 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
-## 1.101.0 - 2026-12-25
+## 1.102.0 - 2026-12-25
 
 - AMD graphics cards can solve spots after the flop, with two or three players. This is a first try: nobody has run it on a real card yet. It needs a build of its own, and [the guide](docs/rocm-windows-test.md) says how to make it and what to send back. The Preflop Lab still solves on the processor with these cards.
 - Before its first solve an AMD card has to get a few small spots right. If it does not, the processor solves instead and the line under SOLVE says why.
 - Three players: with `SOLVER_GPU=0`, the switch that keeps solves off the graphics card, their solves stay on the processor too. Until now only two-player solves listened to it.
 - Nothing else changes for NVIDIA cards, or without a graphics card.
+
+## 1.101.0 - 2026-12-25
+
+- My Hands now reads the hand history files of more poker sites, just as the site writes them: Winamax, Ignition, Bovada, Bodog, 888poker, partypoker, ACR and the other rooms of its network, and the iPoker rooms. Cash games and tournaments both work, and you no longer need a converter. PokerStars, GGPoker and CoinPoker files are read as before.
+- You can drop files of several sites at once. iPoker's files end in .xml, and the file picker shows those now too.
+- GTOpen counts the chips of every hand from these sites: what each player put in, and what the winners took. When that does not fit the file, the hand is listed but not checked, and its note says "the amounts do not add up". A wrong pot would give you a wrong answer.
+- Only no-limit hold'em with up to nine players is read. Omaha and other games are counted and left out. Hands with a straddle or an extra blind are listed but not checked, as before.
+- Ignition, Bovada and Bodog files show everybody's cards. My Hands keeps yours, and those of players who were still in at the showdown. Nobody's name is kept, from any site.
+- In knockout tournaments of these sites the bounties of the game you have open are used, because the files do not say what a bounty was at the start.
+- Tried on 7,500 real hands from these sites. Only a few of them were from ACR's files since 2019, and none from the newest iPoker programs. If a file of yours is not read right, please tell us.
+- This works after a refresh of the page.
+
+## 1.100.2 - 2026-12-25
+
+- My Hands: a check no longer loses what it found when you open another session while it runs and come back. The session you look at meanwhile keeps its own results on the page too; it used to look as if it had never been checked.
+- My Hands: when a check ended while GTOpen was not open in any window, the list on the left kept saying how many flops were left. It takes over the numbers when you open the session.
+- My Hands: a session that is open in two windows, on the computer and on the phone for example, keeps the hands you added in the other one when a check starts or ends.
+- My Hands, three-player flops with a graphics card under Windows: some flops were solved on the processor or left out although a leaner menu of bet sizes fits the card. The menu now goes by what the card really takes there, and "GPU only" names the memory it needs.
+- OPPONENTS: the numbers of ALL SESSIONS follow at once when you delete a session, and a typed hand you correct is counted anew. MAKE A PLAYER MODEL works after that too.
+- Turn and river reports: when you go on to another decision while READ THE RIVERS or the reasons for a bet are still being worked out, the numbers of the two decisions no longer mix. Going back reads on where it stopped.
+- Turn and river reports: a click on a card opens it in Browse only while the report's own solve is open, and the page says so otherwise. It used to open the same line in whatever solve was there.
+- FIND BEST SIZE in a turn or river report: the saved report has the pot in its name and no longer replaces the one for the same card after another line or in another spot. In a tournament it now counts the chips both players have left on that street, not what they had on the flop.
+- Reports, Compare: two reports with other tournament payouts or other all-in settings are no longer called the same spot.
+- Reports with three players can be saved as CSV: FLOPS AS CSV did nothing there, and the hand classes left out the third player.
+- Reports: starting a report while another one is running is refused, but it had already deleted a part of an older report with the same name. The old report stays whole.
+- Reports: the warning that a report is too big for your graphics card no longer counts the memory of a three-player solve that is still running.
+- Practice: when another spot is opened during a round, the round says so and ends there. It used to go on with hands of the new spot under the old players and board, or to judge a hand by the wrong spot.
+- Practice: MDF was too high facing a raise, because only what was left to call was counted. It now counts the whole raise, as My Hands does.
+- Browse: a card of a report, or SHOW IN BROWSE in Practice, opens the solve itself again. After SHOW in "Other bet sizes" it could still show the other sizes.
+- WHY with a locked play: two turn or river cards that are alike, a heart and a club on a board of spades for example, could show different reasons, and one of them was wrong. They say the same now. "Closer from here" had the same fault in how good it says the play on screen is; what it solves was right.
+- WHY: when you went on to another decision, the page could keep saying that something was still being worked out.
+- Preflop Lab: a box of the form that is only half filled in, "2.2," for example, no longer stops the page. The end of a running solve was not seen then, and a click on an action did nothing.
+- A saved preflop game keeps how far its solve got. LOAD used to forget it: the Preflop Lab said "accuracy not measured", and a game that was stopped early no longer counted as rough. Games saved before this say nothing, until you press RE-SOLVE and save them again.
+- Preflop Lab, node locking with HERO on or with a frozen seat: a hand that only your lock brings into the pot went on almost at random. In one example it folded 23% of the time to a 3-bet; now it folds 95%.
+- Preflop Lab: freezing the seat that HERO is on holds it as the table was solved. It was held at its best answer to the others instead, or refused right after HERO was chosen.
+- Player models with numbers by raise size: where the smallest sizes reach far, "up to 15 bb" for example, an ordinary open to 2.5 was folded to much less often than the number says.
+- SAVE also asks before it replaces a save whose name differs only in upper and lower case: Windows and macOS keep the two as one file. This goes for solves, the Preflop Lab and reports; a session in My Hands gets a number.
+- A postflop solve that you stopped right after RE-SOLVE against a player model and then saved came back with every hand playing at random. It comes back as it was.
+- A solve made with TRUST THE READ under 100% is saved without its accuracy. The dial is not saved, so the number was not true of what you open.
+- Three players: a save keeps its name in any alphabet. Letters outside a to z used to become dashes, so two Korean or Greek names of the same length were one save, and the second replaced the first.
+- Three players: SAVE while a solve is running is refused, as with two players, because such a save is out of date the moment it is written. A save no longer names the accuracy of an earlier round, or of before you changed a lock.
+- Three players: opening a save that needs more memory than this computer has says so and leaves the open spot alone. The spot was closed first.
+- Three players: a spot in big tournament chips, stacks of millions for example, could make GTOpen close. It opens like any other now.
+- Three players: a new spot waits for the end of a solve that is just being stopped. The last numbers of the old solve could appear on the new spot.
+- On a Mac with solving on its GPU turned on: after you changed a lock in a big spot the next solve could go to the processor. It waits a moment for the memory now.
+- QUIT also says so when other bet sizes, a closer solve or the reasons of a three-player spot are still being worked out.
+- Most of this arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.100.1 - 2026-12-25
 

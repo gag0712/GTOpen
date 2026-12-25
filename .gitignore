@@ -1,5 +1,7 @@
 /target
 /saves
+# The equity table a server test makes for itself.
+/crates/server/cache/
 /screenshots
 *.gto
 node_modules

@@ -45,6 +45,12 @@ assert.match(typed.text, /UTG still plays the rest of the hand as "TAG"\.$/);
 assert.equal(typed.or, 'The long way: change the player type of UTG, for all of the hand.');
 assert.match(studyGuide(limp, { state: 'frozen' }, TYPES, { ...UI, locks: true }).lock.text, /The rest of UTG's play stays frozen\.$/);
 
+// with HERO on only that seat goes on learning
+const rest = (hero, seat = { state: 'solver' }) => studyGuide(limp, seat, TYPES, { ...UI, locks: true, hero }).lock.text;
+assert.match(rest('HJ'), /The rest of UTG's play stays as it was solved, since HERO is on\.$/);
+assert.match(rest('UTG'), /The solver still works out the rest of UTG's play\.$/);
+assert.match(rest('HJ', { state: 'frozen' }), /The rest of UTG's play stays frozen\.$/);
+
 // the first step follows the seat
 assert.match(studyGuide(limp, { state: 'frozen' }, TYPES, UI).steps[0].text, /change UTG from "Frozen" to/);
 const picked = studyGuide(limp, { state: 'picked', label: 'Whale (loose-passive)' }, TYPES, UI).steps[0];

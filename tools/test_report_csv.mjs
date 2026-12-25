@@ -47,6 +47,18 @@ assert.equal(+t.lines[0]['Check freq %'], 56);
 assert.equal(+t.lines[0]['BB EV'], 5.4);
 assert.equal(t.lines[0].Weight, '36');
 
+// three players: three columns each, empty for one who has folded by then
+{
+  const p = (eq, w = 1) => ({ ev: 10 * eq, eq, eqr: 1, w, out: false, hasEq: true, cats: hands({ set: { w: 1, ev: 9, eq: 0.9, freqs: [0, 0, 1] } }) });
+  const gone = { ev: 0, eq: 0, eqr: 0, w: 0, out: true, hasEq: true, cats: null };
+  const three = [{ ...rows[0], players: [p(0.5), p(0.3), p(0.2)] }, { ...rows[1], strat: { ...rows[1].strat, w: 1 }, players: [p(0.6), gone, p(0.4)] }];
+  const at = read(flopsCsv(three, ['BB', 'HJ', 'BTN']));
+  assert.deepEqual(at.head.filter(h => / EV$/.test(h)), ['BB EV', 'HJ EV', 'BTN EV']);
+  assert.deepEqual(at.lines.map(l => [l['HJ equity %'], l['HJ EV'], l['HJ EQR %']]), [['30', '3', '100'], ['30', '3', '100'], ['', '', '']]);
+  assert.deepEqual(at.lines.map(l => l['BTN equity %']), ['26.67', '20', '40']);
+  assert.ok(classesCsv(three.slice(0, 1), ['BB', 'HJ', 'BTN']).split('\r\n').filter(l => /Set/.test(l)).some(l => /BTN/.test(l)));
+}
+
 // no decision, no equity: empty fields, not zeros
 t = read(flopsCsv([{ board: 'AcKd4h', weight: 1, pot: 20, exploit_pct: null, strat: null, players: [{ ev: 11, eq: 0, eqr: 0, w: 1, hasEq: false }, { ev: 9, eq: 0, eqr: 0, w: 1, hasEq: false }] }], ['BB', 'BTN']));
 assert.deepEqual(Object.values(t.lines[1]), ['Ac Kd 4h', '1', '20', '', '11', '', '', '9', '', '']);

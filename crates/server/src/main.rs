@@ -867,10 +867,18 @@ fn gpu_enabled() -> bool {
 
 /// Whether a solve tries the card at all. Without one, solving on the CPU is
 /// no fallback to give a reason for: an installed GTOpen has the engine on
-/// every computer.
+/// every computer. With a driver there is one to try, and when it does not
+/// answer the user is told so.
 #[cfg(feature = "card")]
 fn gpu_there() -> bool {
-    gpu_enabled() && solver::gpu::vram_info_mb().is_some()
+    gpu_enabled() && solver::gpu::driver_installed()
+}
+
+/// Whether the card answers now and may solve, for a solve that is not worth
+/// the wait on the CPU (SHARE SOLVES).
+#[cfg(feature = "card")]
+fn gpu_answers() -> bool {
+    gpu_there() && solver::gpu::vram_info_mb().is_some() && solver::device::refused().is_none()
 }
 
 /// Safety headroom (MB) kept free on top of the VRAM estimate, for the CUDA
@@ -2469,6 +2477,28 @@ impl PreflopStatus {
                 && self.accuracy_iteration == Some(self.published_iteration),
         }
     }
+    /// The last accuracy check, for a save of the game.
+    fn measured(&self) -> Option<solver::preflop::Measured> {
+        Some(solver::preflop::Measured {
+            iteration: self.accuracy_iteration?,
+            gaps: self.gaps.clone(),
+            gap_total: self.gap_total,
+            evs: self.evs.clone(),
+            target_gap: self.target_gap,
+            stop_reason: self.stop_reason.clone(),
+        })
+    }
+
+    /// The check a loaded game was saved with.
+    fn set_measured(&mut self, m: solver::preflop::Measured) {
+        self.accuracy_iteration = Some(m.iteration);
+        self.gaps = m.gaps;
+        self.gap_total = m.gap_total;
+        self.evs = m.evs;
+        self.target_gap = m.target_gap;
+        self.stop_reason = m.stop_reason;
+    }
+
     fn invalidate_accuracy(&mut self, iteration: u32) {
         self.iteration = iteration;
         self.published_iteration = iteration;
@@ -3665,10 +3695,14 @@ async fn pf_save_game(
     std::fs::create_dir_all("saves/preflop").map_err(|e| bad_request(e.to_string()))?;
     let iteration = tokio::task::spawn_blocking(move || {
         let s = pf_solver_lock(&solver);
-        if status.lock().unwrap().state == "running" {
-            return Err("stop the solve first, then save".to_string());
-        }
-        s.save_game(path.to_str().unwrap())?;
+        let measured = {
+            let st = status.lock().unwrap();
+            if st.state == "running" {
+                return Err("stop the solve first, then save".to_string());
+            }
+            st.measured()
+        };
+        s.save_measured(path.to_str().unwrap(), measured)?;
         Ok::<u32, String>(s.iteration)
     })
     .await
@@ -3687,15 +3721,17 @@ async fn pf_load_game(
     pf_stop_and_join(&state).await?;
     let path = pf_game_path(&req.name).map_err(bad_request)?;
     let loaded = tokio::task::spawn_blocking(move || {
-        let loaded =
-            solver::preflop::PreflopSolver::load_game(path.to_str().unwrap(), preflop_equity())?;
+        let (loaded, measured) = solver::preflop::PreflopSolver::load_measured(
+            path.to_str().unwrap(),
+            preflop_equity(),
+        )?;
         let size = PfSize::of(&loaded);
-        Ok::<_, String>((loaded, size))
+        Ok::<_, String>((loaded, measured, size))
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    let (loaded, size) = loaded;
+    let (loaded, measured, size) = loaded;
     let seats: Vec<serde_json::Value> = (0..loaded.cfg.positions.len())
         .map(|i| {
             serde_json::json!({
@@ -3715,7 +3751,7 @@ async fn pf_load_game(
         "seats": seats,
         "plan": size.plan(),
     });
-    let status = PreflopStatus {
+    let mut status = PreflopStatus {
         size: Some(size),
         state: "stopped".into(),
         iteration: loaded.iteration,
@@ -3726,6 +3762,9 @@ async fn pf_load_game(
         multiway_equity_model: loaded.multiway_equity_model().into(),
         ..Default::default()
     };
+    if let Some(m) = measured {
+        status.set_measured(m);
+    }
     pf_install_session(
         &state,
         PreflopSession {
@@ -4060,10 +4099,10 @@ fn report_launch(
     if state.report.lock().unwrap().running {
         return Err((StatusCode::CONFLICT, "a report is already running".into()));
     }
-    // a re-run must not inherit boards from an older run of the same name
-    let _ = std::fs::remove_dir_all(&lines_dir);
-    std::fs::create_dir_all(&lines_dir).map_err(|e| bad_request(e.to_string()))?;
+    // (first: a run that is refused leaves the old report whole)
     claim_report(&state, &req.name, flops.len())?;
+    // a re-run must not inherit boards from an older run of the same name
+    empty_dir(&state, &lines_dir)?;
     let app = state.clone();
     std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
@@ -4250,6 +4289,16 @@ fn report_boards(req: &ReportRequest) -> Result<Vec<(String, u32)>, String> {
         return Err("at most 2000 boards".into());
     }
     Ok(out)
+}
+
+/// A new folder for the boards of a report that was claimed. Where the disk
+/// refuses it the report does not start.
+fn empty_dir(state: &AppState, dir: &std::path::Path) -> Result<(), ApiError> {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| {
+        lock_unpoisoned(&state.report).running = false;
+        bad_request(e.to_string())
+    })
 }
 
 /// Mark a report as running (check-and-set in ONE lock scope: two racing
@@ -6720,6 +6769,10 @@ fn sanitize_name(name: &str) -> Result<String, ApiError> {
     Ok(clean)
 }
 
+/// The answer to a save while a solve runs, with two players and with three.
+const SAVE_WHILE_SOLVING: &str =
+    "A solve is running. Stop it or let it finish, then save: until then the save would be out of date.";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SaveRequest {
@@ -6759,10 +6812,7 @@ async fn save_solve(
     // checkpoint (they refresh every 4th check), so a save now would
     // checkpoint stale data. Stop first to force a final sync.
     if state.status.lock().unwrap().state == "running" {
-        return Err((
-            StatusCode::CONFLICT,
-            "stop the solve before saving (mid-solve saves can checkpoint stale data)".to_string(),
-        ));
+        return Err((StatusCode::CONFLICT, SAVE_WHILE_SOLVING.into()));
     }
     let name = sanitize_name(&req.name)?;
     let solver = {

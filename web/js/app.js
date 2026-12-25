@@ -18,6 +18,7 @@ import { initTrust } from './trust.js';
 import { allinThresholdPercent, allinThresholdRequest } from './threshold.js';
 import { createPostflopIcm, icmFingerprint, payoutsText } from './postflop_icm.js';
 import { initPixelGrids } from './pixel_grid.js';
+import { writtenOver } from './file_name.js';
 import { initVersion } from './version.js';
 import { initQuit, GOODBYE } from './quit.js';
 import { initShare, SHARE_LEVEL } from './share.js';
@@ -1601,8 +1602,8 @@ async function saveSolve() {
   if (!name) return reportError(new Error('enter a save name (letters, digits, - _ . space)'));
   // two-player and three-player saves are kept apart, so only a save of the
   // loaded spot's kind can be overwritten
-  if (savedSolves.some(sv => sv.name === name && sv.players === spotPlayers()) &&
-      !confirm(`"${name}" already exists — overwrite it?`)) return;
+  const there = writtenOver(savedSolves.filter(sv => sv.players === spotPlayers()).map(sv => sv.name), name);
+  if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
   try {
     await api.save(name);
     clearError();
@@ -1978,7 +1979,7 @@ const reports = initReports({
   },
   openInBrowse: openReportSpot,
   // a card of a turn or river report: the open solve at that line
-  openLine: path => { browser.path = path; showTab('browse'); },
+  openLine: path => { browser.leaveSizes(); browser.path = path; showTab('browse'); },
 });
 // MY HANDS: played hands checked against the solve
 const myHands = initMyHands({
@@ -2003,6 +2004,7 @@ const practice = initPractice({
   toast,
   openInMyHands: (session, id, k) => { showTab('hands'); myHands.openAt(session, id, k); },
   openLine: (path, player, hand) => {
+    browser.leaveSizes();
     browser.path = path;
     browser.player = player;
     browser.selectedCell = browseCell(hand);

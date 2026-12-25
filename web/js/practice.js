@@ -182,17 +182,23 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
 
   // a pick of a seat for each kind of solve
   const seatKey = names => (names.length === 3 ? 'seat3' : 'seat');
-  async function dealSolve(form, names) {
-    const deal = await api.practiceDeal({ seat: form[seatKey(names)], street: Math.max(form.street, S.solve.board.length - 3), close: form.close });
+  async function dealSolve(form, names, board) {
+    const deal = await api.practiceDeal({ seat: form[seatKey(names)], street: Math.max(form.street, board.length - 3), close: form.close });
     deal.positions = names;
     return { src: 'solve', deal, was: null, turns: [solveTurn(deal, deal.history, deal.decision)], grade: '' };
   }
-  function startSolve() {
+  function startSolve(solve = null) {   // `solve`: the one the seats and the board of the round are of
     const form = { ...S.form }, { names, board } = S.solve;
+    const deal = async () => {
+      const item = await dealSolve(form, names, board);
+      if (solve && item.deal.solve !== solve) throw new Error('Another spot was opened since this round began. End it and start a new one.');
+      solve = item.deal.solve;
+      return item;
+    };
     const at = form[seatKey(names)], seat = at == null ? null : names[at];
     begin({
       kind: 'solve', title: versus(names), board, who: seat || '', sub: seat ? `You play ${seat}` : names.length === 3 ? 'Any seat' : 'Either seat',
-      deal: () => dealSolve(form, names), again: startSolve, more: 'DEAL MORE',
+      deal, again: () => startSolve(solve), more: 'DEAL MORE',
     });
     dealMore();
   }
@@ -595,7 +601,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     leak: (_, v) => startLeak(S.leaks[+v]),
     mix: () => startLeak(null),
     all: () => { S.allLeaks = !S.allLeaks; draw(); },
-    deal: startSolve, predeal: startGame,
+    deal: () => startSolve(), predeal: startGame,
     act: (_, v) => answer(+v),
     odds: () => { S.odds = !S.odds; draw(); },
     skip: next, go: goOn, again: tryAgain, end: finish,

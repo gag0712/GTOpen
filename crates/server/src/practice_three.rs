@@ -26,7 +26,7 @@ use solver::{
 
 use super::*;
 use crate::{
-    practice::{fresh_rng, two_cards, WhyRequest},
+    practice::{fresh_rng, two_cards, SolveNames, WhyRequest},
     why_three,
 };
 
@@ -51,12 +51,9 @@ async fn with_solve<T: Send + 'static>(
         found => found?,
     };
     tokio::task::spawn_blocking(move || {
+        static NAMES: SolveNames<Mutex<MwSolver>> = SolveNames::new();
+        let name = format!("3-{}", NAMES.of(&solver));
         let mut s = multiway_api::handler_lock(&solver);
-        let name = format!(
-            "3-{:x}-{}",
-            Arc::as_ptr(&solver) as usize,
-            s.spot.tree.nodes.len()
-        );
         if dealt_from.is_some_and(|d| d != name) {
             return Err(MOVED.into());
         }

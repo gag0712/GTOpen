@@ -17,6 +17,7 @@
 import { api } from './api.js';
 import { fmtNum, modelLabel, reportCardFacts, reportTimestamp } from './report_labels.js';
 import { MADE_LABELS, MADE_ORDER, DRAW_LABELS, DRAW_ORDER, EQA_LABELS } from './classify.js';
+import { writtenOver } from './file_name.js';
 import { RANKS, cardsOf, texOf, TEX } from './textures.js';
 import { positionLabel, spotSeats } from './positions.js';
 import { inShort } from './report_short.js';
@@ -29,7 +30,8 @@ import { initBestSizeView } from './best_size.js';
 import { isThreeWay } from './api.js';
 import { menusDiffer, seatMenus } from './seat_sizes.js';
 import { cardHtml, cardsHtml } from './cards.js';
-import { payoutsText } from './postflop_icm.js';
+import { icmFingerprint, payoutsText } from './postflop_icm.js';
+import { allinThresholdPercent } from './threshold.js';
 import { initStreetReports, tagsHtml } from './street_report_view.js';
 
 const EQA_ORDER = Object.keys(EQA_LABELS);
@@ -944,8 +946,8 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     const name = sanitizeReportName(els.name.value.trim() ||
       `report ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`);
     if (!name) return toast('give the report a name (letters, digits, - _ space)', true);
-    if (libraryNames.some(n => sanitizeReportName(n) === name) &&
-        !confirm(`"${name}" already exists — overwrite it?`)) return;
+    const there = writtenOver(libraryNames.map(sanitizeReportName), name);
+    if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
     // a check that takes long must not hold the report up
     checking = true;
     const warning = await Promise.race([cardCheck(body), new Promise(r => setTimeout(r, 10_000, ''))]);
@@ -1227,14 +1229,14 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     csvEl.textContent = classes ? 'HAND CLASSES AS CSV' : 'FLOPS AS CSV';
     csvEl.dataset.tip = (classes
       ? 'Downloads a table for a spreadsheet: every kind of hand on each flop shown, with its share of the range, EV, equity and actions, at the point you are reading.'
-      : 'Downloads a table for a spreadsheet: a line for each flop shown, with both players’ equity, EV and EQR and how often each action is taken, at the point you are reading. In Hand classes this button gives the hand classes.') +
+      : 'Downloads a table for a spreadsheet: a line for each flop shown, with every player’s equity, EV and EQR and how often each action is taken, at the point you are reading. In Hand classes this button gives the hand classes.') +
       (S.tex === 'all' ? '' : ' Only the flops of the filter are in it.');
   }
   csvEl?.addEventListener('click', () => {
     const shown = visibleRows();
     if (!S.report || !shown.length) return;
     const classes = csvClasses(shown);
-    const names = [posName(0), posName(1)];
+    const names = seats().map(posName);
     // an old report keeps no weights per player and no pot
     const rows = S.mode === 'lines' ? shown
       : shown.map(r => ({ board: r.board, weight: r.weight, exploit_pct: r.exploit_pct, players: r.players, strat: stratOf(r) }));
@@ -1729,6 +1731,11 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       }
       if (streets.length) out.push(`${who}sizes ${streets.join(', ')}`);
     }
+    if (!!sa.add_allin !== !!sb.add_allin) out.push(`all-in added ${sa.add_allin ? 'yes' : 'no'} vs ${sb.add_allin ? 'yes' : 'no'}`);
+    const jamA = allinThresholdPercent(sa.allin_threshold), jamB = allinThresholdPercent(sb.allin_threshold);
+    if (jamA !== jamB) out.push(`all-in threshold ${valueText(jamA, '%')} vs ${valueText(jamB, '%')}`);
+    if (icmFingerprint(sa.icm) !== icmFingerprint(sb.icm))
+      out.push(sa.icm && sb.icm ? 'tournament payouts' : `${sa.icm ? 'tournament payouts' : 'cash'} vs ${sb.icm ? 'tournament payouts' : 'cash'}`);
     if ((sa.range_oop ?? '') !== (sb.range_oop ?? '')) out.push(`${posName(0)} range`);
     if ((sa.range_ip ?? '') !== (sb.range_ip ?? '')) out.push(`${posName(1)} range`);
     if ((a.target_pct ?? null) !== (b.target_pct ?? null))

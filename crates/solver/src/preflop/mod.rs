@@ -60,6 +60,7 @@ pub use compare::StrategyDistance;
 mod save;
 #[cfg(feature = "preflop-research")]
 pub use convergence_refine_gpu::AncestorResearchState;
+pub use save::Measured;
 #[cfg(feature = "preflop-research")]
 mod convergence_fixed_units;
 use std::{
@@ -2148,6 +2149,11 @@ impl PreflopSolver {
             .pre_hero_frozen
             .clone()
             .unwrap_or_else(|| self.seat_frozen.clone());
+        if self.hero.is_some_and(|h| frozen[h] && !table_frozen[h]) {
+            // the hero's own seat is held as the table solved it, not at its
+            // best reply (or, right after HERO was set, at nothing)
+            self.set_hero(None)?;
+        }
         // Freezing a seat pins it to its CURRENT average strategy. A seat that
         // a profile ruled never accumulated strategy mass at its forced nodes
         // (forced nodes are not learned), so "Frozen (as solved)" used to pin
@@ -2155,6 +2161,8 @@ impl PreflopSolver {
         // every other seat then exploited a random opponent. Pin its forced
         // nodes to what the profile actually played first; a seat with no
         // mass anywhere (never solved as a live seat) is refused, as before.
+        let held: Vec<bool> = (0..self.n).map(|i| frozen[i] && !table_frozen[i]).collect();
+        self.settle_averages(&held);
         for i in 0..self.n {
             // (a point lock is one more forced node, but not a solved seat)
             if frozen[i]
@@ -2245,6 +2253,13 @@ impl PreflopSolver {
         }
         let learning: Vec<bool> = self.seat_frozen.iter().map(|f| !f).collect();
         self.fade_averages(&learning, 0.0);
+        self.start_counting();
+    }
+
+    /// Back to round 0: what the averages were learned with stays known.
+    fn start_counting(&mut self) {
+        let learned = self.learned_locks().cloned();
+        self.set_learned_locks(learned);
         self.iteration = 0;
     }
 
@@ -2315,9 +2330,10 @@ impl PreflopSolver {
                 }
                 self.hero_backup = Some(self.snapshot_seat(h, table_iter));
                 self.seat_frozen = (0..self.n).map(|i| i != h).collect();
+                self.settle_averages(&self.seat_frozen.clone());
                 self.hero = Some(h);
                 self.zero_seat_blocks(h);
-                self.iteration = 0;
+                self.start_counting();
                 Ok(())
             }
             None => {
@@ -2339,15 +2355,18 @@ impl PreflopSolver {
 
     /// True when the seat's strategy sums hold ANY mass — it has been solved
     /// as a live seat at some node. All-zero sums mean average_strategy would
-    /// fall back to uniform everywhere.
+    /// fall back to uniform everywhere. A locked decision says nothing: it
+    /// keeps its average when all others are wiped.
     fn seat_has_average(&self, seat: usize) -> bool {
-        // SAFETY: &self with no traversal running (callers hold the solver)
-        unsafe {
-            let ss = self.strat_sum.slice();
-            self.seat_blocks(seat)
-                .iter()
-                .any(|&(off, len)| ss[off..off + len].iter().any(|v| *v > 0.0))
-        }
+        let mut open = (0..self.nodes.len())
+            .filter(|&i| {
+                let nd = &self.nodes[i];
+                nd.kind == KIND_ACTION
+                    && nd.actor as usize == seat
+                    && !self.point_locks.contains_key(&(i as u32))
+            })
+            .peekable();
+        open.peek().is_none() || open.any(|i| self.has_sums(i))
     }
 
     /// Before a ruled seat is frozen "as solved": copy the forced sigma into
@@ -2410,7 +2429,7 @@ impl PreflopSolver {
             iteration,
             regrets,
             sums,
-            learned: self.lock_book.learned.clone(),
+            learned: self.learned_locks().cloned(),
         }
     }
 
@@ -2438,7 +2457,7 @@ impl PreflopSolver {
             }
         }
         self.iteration = b.iteration;
-        self.lock_book.learned = b.learned;
+        self.set_learned_locks(b.learned);
     }
 
     fn zero_seat_blocks(&mut self, seat: usize) {

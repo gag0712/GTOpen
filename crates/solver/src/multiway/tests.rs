@@ -228,6 +228,32 @@ fn single_precision_is_a_rounding_error_of_the_pot() {
     assert!(worst < 5e-7, "{worst:e}");
 }
 
+/// Tournament chips: with stacks of millions, rounding leaves a little of a
+/// stack that is all in. Such a spot used to never end (the program ran out of
+/// stack and closed); it is the same tree as in units of a million.
+#[test]
+fn a_spot_in_chips_is_the_same_tree() {
+    for (pot, stacks) in [
+        (9.5, [16.0, 23.0, 28.0]),
+        (10.0, [14.7, 61.0, 35.3]),
+        (0.7, [21.1, 17.3, 44.9]),
+    ] {
+        let shape = |unit: f64| {
+            let mut c = cfg("Ks9d4c7h", [R0, R1, R2], pot, stacks, "33 66", "a");
+            c.tree.starting_pot *= unit;
+            c.tree.stacks = c.tree.stacks.map(|s| s * unit);
+            let t = MwSpot::new_with_limit(c, Some(2_000_000)).unwrap().tree;
+            let node = |n: &MwNode| (n.kind, n.player, n.street, n.live, n.num_children);
+            t.nodes.iter().map(node).collect::<Vec<_>>()
+        };
+        let millions = shape(1.0);
+        assert!(millions.len() > 100);
+        for unit in [1e3, 1e6, 1e9] {
+            assert!(shape(unit) == millions, "pot {pot} million, unit {unit}");
+        }
+    }
+}
+
 #[test]
 fn river_terminals_match_brute_force() {
     check_terminals(
@@ -1050,7 +1076,7 @@ fn small_saves_come_back_and_go_on() {
         let mut small = Vec::new();
         super::save::save_small(&s, Some(e), &mut small).unwrap();
         assert_eq!(
-            super::save::check(&small[..], None).unwrap().iteration,
+            super::save::check(&small[..], None).unwrap().0.iteration,
             rounds
         );
         let (mut t, hdr) = super::save::load(&small[..], Storage::Compressed).unwrap();

@@ -138,6 +138,11 @@ impl ResizeState {
         *lock_unpoisoned(&self.job) = Job::default();
     }
 
+    /// True while a decision is being solved.
+    pub(crate) fn running(&self) -> bool {
+        lock_unpoisoned(&self.job).status.running
+    }
+
     fn is_newest(&self, id: u64) -> bool {
         self.newest.load(Ordering::SeqCst) == id
     }

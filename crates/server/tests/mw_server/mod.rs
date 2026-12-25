@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 pub struct Server {
     child: Child,
     port: u16,
-    dir: PathBuf,
+    pub dir: PathBuf,
 }
 
 impl Drop for Server {
@@ -28,7 +28,13 @@ impl Drop for Server {
 
 impl Server {
     /// `name` tells the folders of the test programs apart.
+    #[allow(dead_code)] // a test program may start its own way
     pub fn start(name: &str) -> Server {
+        Server::start_with(name, &[])
+    }
+
+    /// With settings of its own. Two servers of one name share their folder.
+    pub fn start_with(name: &str, settings: &[(&str, &str)]) -> Server {
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
             .unwrap()
@@ -40,6 +46,7 @@ impl Server {
             .env("PORT", port.to_string())
             .env("SOLVER_GPU", "0")
             .env_remove("GTOPEN_HOST")
+            .envs(settings.iter().copied())
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
@@ -74,7 +81,8 @@ impl Server {
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         s.write_all(request.as_bytes()).unwrap();
         let mut reply = String::new();
-        s.read_to_string(&mut reply).unwrap();
+        s.read_to_string(&mut reply)
+            .unwrap_or_else(|e| panic!("{path} {body}: {e}, after {reply:?}"));
         let (head, body) = reply.split_once("\r\n\r\n").unwrap();
         let code = head.split(' ').nth(1).unwrap().parse().unwrap();
         (code, body.to_string())
@@ -114,6 +122,7 @@ impl Server {
 }
 
 /// How often the player to act takes each action with every hand.
+#[allow(dead_code)] // not every test program looks at a decision
 pub fn strategy(node: &Value) -> Vec<Vec<f64>> {
     let p = node["player"].as_u64().unwrap() as usize;
     let hands = node["players"][p]["hands"].as_array().unwrap();

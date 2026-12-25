@@ -162,6 +162,9 @@ impl MwSolver {
             list: self.locks_from(path, &hands)?,
         };
         let put = node.put.map(f64::from);
+        // What the decision is worth is asked where the locks sit: a best
+        // reply on a twin of that card would find none and beat them.
+        let (at, reach, dealt) = walk(self, &self.canonical_path_with_perm(path).0)?;
         Ok(MwBranch {
             config: MwSpotConfig {
                 board: board.iter().map(|&c| card_to_string(c)).collect(),
@@ -183,7 +186,7 @@ impl MwSolver {
             street: node.street,
             quick: ev_budget(self, node).1,
             at: At {
-                node: idx,
+                node: at,
                 reach,
                 dealt,
             },

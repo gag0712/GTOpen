@@ -131,8 +131,8 @@ export function studyEditorHint(target) {
  * `seat` is the acting seat today: {state: 'solver' | 'frozen' | 'picked' | 'model', label}
  * ('picked' = a player type is chosen but the game has not been solved with it; 'model' = the game
  * already plays that type and it still never takes the action). `types` lists the player types on
- * offer, `ui` the labels the page shows for the model step and the solve button, and whether the
- * server has `locks`.
+ * offer, `ui` the labels the page shows for the model step and the solve button, whether the
+ * server has `locks`, and the seat HERO is set to (`hero`), if any.
  * Returns {why, lock, steps: [{key: 'model' | 'ranges' | 'solve', text, done}], after}. `lock` is the
  * quick way, with the line that leads over to the steps of the long one; null without locks.
  */
@@ -154,7 +154,10 @@ export function studyGuide(target, seat = { state: 'solver' }, types = [], ui = 
       `Start with its rarest step, ${pos}'s ${label}: make ${pos} a player who takes it. The solver then works out how everyone else should play against that player.`;
   const typed = seat.state === 'model' || seat.state === 'picked';
   const rest = typed ? `${pos} still plays the rest of the hand as "${seat.label}".`
-    : seat.state === 'frozen' ? `The rest of ${pos}'s play stays frozen.` : `The solver still works out the rest of ${pos}'s play.`;
+    : seat.state === 'frozen' ? `The rest of ${pos}'s play stays frozen.`
+      // (with HERO on everybody else is held as the table was solved)
+      : ui.hero && ui.hero !== pos ? `The rest of ${pos}'s play stays as it was solved, since HERO is on.`
+      : `The solver still works out the rest of ${pos}'s play.`;
   const lock = !ui.locks ? null : {
     text: `The quick way: lock only that decision. Click the hands in its chart that should ${verb(target)}. ` +
       `In the NODE LOCKING box press "always" beside ${label}, lock the hands and press ${solve}. ${rest}`,

@@ -64,11 +64,12 @@ export function flopsCsv(rows, names) {
     weight += w;
     if (r.pot > 0) pot.add(r.pot, w);
     r.players.forEach((p, i) => {
+      if (p.out) return;   // folded by then, with three players
       const reach = w * (p.w ?? 1);
       all[i].eq.add(eq(p), reach); all[i].ev.add(p.ev, reach); all[i].eqr.add(eqr(p), reach);
     });
     actions.forEach((a, i) => freqs[i].add(freqOf(r.strat, a), w * (r.strat?.w ?? 1)));
-    return [cards(r.board), w, r.pot > 0 ? round(r.pot, 4) : null, ...r.players.flatMap(p => [pct(eq(p) ?? NaN), ev(p.ev), pct(eqr(p) ?? NaN)]),
+    return [cards(r.board), w, r.pot > 0 ? round(r.pot, 4) : null, ...r.players.flatMap(p => (p.out ? [null, null, null] : [pct(eq(p) ?? NaN), ev(p.ev), pct(eqr(p) ?? NaN)])),
       ...actions.map(a => pct(freqOf(r.strat, a) ?? NaN)), round(r.exploit_pct ?? NaN, 3)];
   });
   const total = [`All ${rows.length} flops`, weight, round(pot.value ?? NaN, 4),

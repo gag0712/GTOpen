@@ -6,6 +6,7 @@
 import { api } from './api.js';
 import { createPositionSizing, usesSituationalSizes } from './preflop_sizing.js';
 import { positionsFor, seatNameAt, straddleLabel } from './seat_names.js';
+import { writtenOver } from './file_name.js';
 import { unsupportedPreflopFeatures } from './version.js';
 import { createSeatStacks } from './preflop_stacks.js';
 import { createIcmControls } from './preflop_icm.js';
@@ -613,7 +614,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   const lockBox = createPreflopLock({
     grid: els.grid, cells: S.cells, box: els.lock,
     seatName: pos => seatShown()(pos),
-    solve: () => ({ label: els.solve.textContent, running: S.solveRunning, drift: S.formCfg !== JSON.stringify(config()) }),
+    solve: () => {
+      let drift = true;   // a box that is half filled in is not the built game either
+      try { drift = S.formCfg !== JSON.stringify(config()); } catch { /* SOLVE says what is wrong with it */ }
+      return { label: els.solve.textContent, running: S.solveRunning, drift };
+    },
     resolve: () => els.solve.click(),
     go: goTo,
     changed: () => {
@@ -1126,8 +1131,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       // overwrite check against the on-disk list, refreshed first so a save
       // made elsewhere (other tab, earlier session) still gets a warning
       await refreshSavedGames();
-      if (savedGameNames.includes(name) &&
-          !confirm(`"${name}" already exists — overwrite it?`)) return;
+      const there = writtenOver(savedGameNames, name);
+      if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
       // tendencies edited since the last apply live only client-side; the
       // save stores the SERVER's profiles — push them first (a postflop-only
       // re-send is free: set_table strips postflop from its reset comparison)
@@ -1860,7 +1865,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       : { state: m?.mode === 'frozen' ? 'frozen' : 'solver' };
     const types = ARCHETYPES.map(a => a.name).filter(name => !deletedModels.has(`arch:${name}`));
     const guide = studyGuide(target, seat, types,
-      { modelStep: stepEls.model?.textContent.trim(), solveLabel: els.solve.textContent.trim(), locks: !!S.view.locks });
+      { modelStep: stepEls.model?.textContent.trim(), solveLabel: els.solve.textContent.trim(), locks: !!S.view.locks,
+        hero: S.positions[S.model?.hero ?? -1] });
     const sig = JSON.stringify([guide, si, m?.mode]);
     if (sig === studySig) return; // poll() comes through here every second during a solve
     studySig = sig;
