@@ -9,6 +9,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Three players: a new spot waits for the end of a solve that is just being stopped. The last numbers of the old solve could appear on the new spot.
 - Opening a big save takes a while. A solve you started on another spot in that time could go on behind the save, change the numbers shown for it and not hear STOP. It ends when the save is open.
 - SAVE also asks before it replaces a save whose name differs only in upper and lower case: Windows and macOS keep the two as one file. This goes for solves, the Preflop Lab and reports; a session in My Hands gets a number.
+- Opening a save, a Preflop Lab game or a report that you deleted in another window says that it is not there any more, and the list lets go of it. It said "No such file or directory (os error 2)". Deleting one that is gone already is no error.
 - Practice: a hand that was dealt before you opened another spot could be judged by the new spot. It always says now that another spot was opened.
 - Preflop Lab: freezing the seat that HERO is on holds it as the table was solved. It was held at its best answer to the others instead, or refused right after HERO was chosen. Where only HERO was solved, because every other seat follows a player model, it keeps what HERO plays.
 - Most of this arrives the next time GTOpen is restarted (it rebuilds itself).
