@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 pub struct Server {
     child: Child,
     port: u16,
-    dir: PathBuf,
+    pub dir: PathBuf,
 }
 
 impl Drop for Server {

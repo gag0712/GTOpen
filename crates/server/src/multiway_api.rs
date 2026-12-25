@@ -792,9 +792,18 @@ async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, A
         // the accuracy only while it is true of what is saved
         let exploit = measured.filter(|m| m.0 == s.iteration).map(|m| m.1);
         let tmp = path.with_extension("tmp");
-        let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        solver::multiway::save::save(&s, exploit, f)?;
-        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+        let write = || {
+            let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            solver::multiway::save::save(&s, exploit, &f)?;
+            // on the disk before the save it replaces goes
+            f.sync_all().map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+        };
+        let done = write();
+        if done.is_err() {
+            std::fs::remove_file(&tmp).ok();
+        }
+        done
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
