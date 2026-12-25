@@ -1096,12 +1096,10 @@ fn run(
             Err(why) if engine == "gpu" => return Err(format!("GPU solve unavailable: {why}")),
             Err(why) => why,
         };
-        leave_the_gpu(
-            &mut lock_unpoisoned(&status),
-            base,
-            lock_unpoisoned(&solver).iteration,
-            &why,
-        );
+        // (never the solver with the status held: Browse has them the other way
+        // round, `answer_id`)
+        let round = lock_unpoisoned(&solver).iteration;
+        leave_the_gpu(&mut lock_unpoisoned(&status), base, round, &why);
     }
     let mut done = false;
     let mut checked = base;

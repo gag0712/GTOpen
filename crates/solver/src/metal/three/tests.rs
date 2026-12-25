@@ -142,3 +142,18 @@ fn leaves_are_worth_what_the_cpu_says() {
     compare(config("QsJhTd8c", [20.0; NP]));
     compare(config("QsJh7d8c", [5.0, 9.0, 14.0]));
 }
+
+/// After a command buffer has failed nothing of the solve reaches the CPU's.
+#[test]
+fn a_failure_leaves_the_cpu_solver_alone() {
+    let spot = Arc::new(MwSpot::new(config("Qs7h2d8c3s", [20.0; NP])).unwrap());
+    let mut host = MwSolver::new(spot, crate::Storage::F32);
+    host.iterate();
+    let mut gpu = MwMetalSolver::new(&host).unwrap();
+    gpu.iterate().unwrap();
+    gpu.failed = Some("lost".into());
+    assert!(gpu.iterate().is_err());
+    assert!(gpu.progress(0.0).is_err());
+    assert!(gpu.sync_to_cpu(&mut host).is_err());
+    assert_eq!(host.iteration, 1);
+}

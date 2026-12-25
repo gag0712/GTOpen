@@ -196,6 +196,31 @@ fn what_the_gpu_leaves_goes_to_the_cpu() {
     assert_eq!(lock_unpoisoned(&solver).iteration, 20);
 }
 
+/// Browse holds the solver when it reads the status (`answer_id`). A solve that
+/// changes engines at that moment must not wait for it the other way round.
+#[test]
+fn browse_never_blocks_a_change_of_engine() {
+    let solver = solver_on(TURN);
+    lock_unpoisoned(&solver).algo = Algorithm::PcfrPlus;
+    for _ in 0..20 {
+        let solve = Solve::start(&solver, "auto", 0.0, 1);
+        while !solve.worker.is_finished() {
+            // (as soon as it is free, to be there between any two steps)
+            let Ok(held) = solver.try_lock() else {
+                continue;
+            };
+            std::thread::sleep(Duration::from_millis(1));
+            let asked = Instant::now();
+            while solve.status.try_lock().is_err() {
+                let waits = asked.elapsed();
+                assert!(waits < Duration::from_secs(5), "each waits for the other");
+            }
+            drop(held);
+        }
+        assert_eq!(solve.end().0, Ok("done"));
+    }
+}
+
 /// A GPU that gives up on the way: the solve goes on from the last copy, and
 /// what was measured since is not shown any more.
 #[test]
