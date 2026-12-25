@@ -122,6 +122,12 @@ Nearly all of a three-player solve goes into folds and showdowns
 hands are added, so each hand of the player is read in constant time. Do not go
 back to sums over 52 cards per hand: that was ten times the work.
 
+With tournament prizes it also matters which of the two opponents is ahead. That
+takes one or two more walks (`side_in_order`, `all_in_order`), and a player who
+has folded walks the rest of the hand too, so a round takes about 1.3 times as
+long as for chips. To check a change there, `icm_terminals_count_the_opponents_order`
+counts every three hands by hand.
+
 - A solve adds up in f32, as the card does. The numbers shown (`node_values`,
   `compatible_mass`, `showdown_equity`) use f64. An f32 price is off by a
   rounding error of the pot. Where two actions win as much, that decides which
