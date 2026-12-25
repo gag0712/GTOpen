@@ -2,12 +2,81 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
-## 1.105.0 - 2026-12-26
+## 1.111.0 - 2026-12-26
 
 - AMD graphics cards can solve spots after the flop, with two or three players, and Preflop Lab games. This is a first try: nobody has run it on a real card yet. It needs a build of its own, and [the guide](docs/rocm-windows-test.md) says how to make it and what to send back.
 - Before its first solve an AMD card has to get a few small spots right, and a few small games before its first one in the Preflop Lab. If it does not, the processor solves instead and the page says why.
 - Three players: with `SOLVER_GPU=0`, the switch that keeps solves off the graphics card, their solves stay on the processor too. Until now only two-player solves listened to it.
 - Nothing else changes for NVIDIA cards, or without a graphics card.
+
+## 1.107.0 - 2026-12-26
+
+- Browse and the Preflop Lab: "copy range", above the hand grid, copies a range as text: every hand that gets to the decision on the screen, or the hands that take one of its actions, each with how often. Paste it into the range box in Setup or into another program. In Browse only the hands your filters leave are copied.
+- This works after a refresh of the page.
+
+## 1.106.1 - 2026-12-26
+
+- On a Mac with Apple silicon, SOLVE CLOSER and OTHER BET SIZES in Browse now solve on the Mac's GPU when two players are in the hand. On a flop that is four to five times faster: on an M1 Max a decision that took 100 seconds takes 21, one that took 35 takes 7. With three players the processor still does it.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.106.0 - 2026-12-26
+
+- Preflop Lab, tournaments: a flop that three players see was worth too little to each of them, so the big blind folded too many hands behind a raise and a call. At a 20 bb final table it now calls a button raise and a small blind call with 21% of its hands instead of 6%, and a cutoff raise and a button call with 18% instead of 10%. Against a button raise alone it plays as before.
+- The stacks go in less often when three players see the flop than when two do. The Preflop Lab now counts that with a rate of its own, measured on solved flops, and prices these flops with the three-player net, as in cash games.
+- A tournament game you saved keeps the values it was solved with, also when you build it again. Pick a scenario to start a game with the new ones, and solve it before you check hands in My Hands: calls like these were judged by the old values.
+- My Hands: a hand that lost 6.35 bb said −6.3 in the list and −6.4 when opened. Both say −6.4.
+- The first three arrive the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.105.4 - 2026-12-26
+
+- My Hands: a hand you type in or delete no longer undoes what you added on another device since the page was opened, a phone beside the PC for example. The hand or the note from the other device was gone without a word.
+- My Hands: a second file dropped while the first one is still being read could take its place, when both are of the same stakes and the same day. Files are now read one after the other, and every hand is kept.
+- Preflop Lab: when you press SOLVE while SAVE is still writing the file, the new solve is called unsaved, as it is, and opening another game asks before it is dropped.
+- Preflop Lab: numbers you typed in the lock box stayed there when you built or opened another game, and LOCK WHOLE RANGE used them. The box now starts from the game on the screen.
+- Practice: END while a hand was being dealt could leave every later round of your leaks, or of the hands you missed, at "Dealing…" without buttons. TRY IT AGAIN pressed before the solve had answered left the hand without WHY in the list at the end.
+- Practice: SHOW IN BROWSE says so when the hand is from another spot than the one that is open now. It used to show the same line in that other spot.
+- Reports: with Compare open, a report with another number of players failed to open and left the old comparison on the screen. A double click on RUN REPORT runs one report; a copy with the date as its name went into the queue as well. A report you give no name is named after the time on your own clock, not the one in London.
+- Turn and river reports: the table is no longer empty after you sorted it by ALL-IN and went to a decision without that action, and a report you left while it was still being read opens from the list.
+- My Hands, OPPONENTS: hands typed in with a straddle are left out, as the note under the table says. When there is nothing to count the view says why, instead of "No hand is checked yet".
+- My Hands: a hand whose ending cannot be read from its file says that, and no longer asks for the file again.
+- OPEN IN BROWSE from a report or from My Hands says so when something fails on the way, with a RETRY. Nothing at all happened before.
+- Setup: when a spot is put there and one of its ranges cannot be read, because GTOpen does not answer for a moment, the ranges of the spot before no longer stay under the new pot and board. They are empty then, and the page says why.
+- Setup: after OPEN IN BROWSE the IP tab could be lit while the grid under it was the other player's.
+- This works after a refresh of the page.
+
+## 1.105.3 - 2026-12-26
+
+- A build and a save that is being opened wait for each other: BUILD TREE and SOLVE cannot be pressed while LOAD is at work, and the line under them says that the save is being opened. A tree you built and solved in that time used to go away again as soon as the save was there.
+- Opening a big save while another spot was solving: that solve could go on behind the save, change the numbers shown for it and not hear STOP. It ends when the save is open.
+- Setup shows the spot that is open, also when another browser or a program built it. With two players it showed the last spot of this browser and said "SETUP changed", and SOLVE then threw the open solve away and solved the other spot. A solve whose ranges were written in another way, as `QQ-99, AKs` for example by solve-cli, no longer says so either.
+- Preflop Lab: freezing the seat that HERO is on could be refused and clear HERO's chart at the same time, when every other seat follows a player model. A refused change leaves everything as it was, and there the seat now keeps what HERO plays.
+- Practice: the list of your last rounds fits a window of 760 to 900 pixels, an upright tablet for example.
+- The two repairs of the server arrive the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.105.2 - 2026-12-26
+
+- SAVE and LOAD show "saving…" and "loading…" while they work. A big flop takes a few seconds, and nothing on the page said so. The Preflop Lab's SAVE does the same.
+- Preflop Lab: a size box you leave empty now says what that means, for example "all-in". The first scenario on the list is a push/fold game, so its raise sizes are empty: type one if you want to raise less than all-in.
+
+## 1.105.1 - 2026-12-26
+
+- Preflop Lab: in windows between 1,460 and 1,790 pixels wide, which most laptops have, the chart was squeezed to a narrow strip or not to be seen at all since node locking came in 1.94.0. It has its full size again. With the lock box open the letters of a smaller chart fit their cells.
+- Windows between about 980 and 1,270 pixels wide: the top bar no longer runs out of the window once a tree is built. STOP, the state of the solve, "Share solves" and the version stand in two short lines at its right end, and the words under the name make room for them. Before, the version and half of "Share solves" were cut off, and the whole page could be pushed sideways.
+- The same goes for wider windows while My Hands checks your hands or the note to restart GTOpen shows.
+- My Hands in a window up to 1,260 pixels wide: the list of hands fits, so what a hand lost is no longer cut off at the right. Your sessions stand in one row above the list.
+- Browse no longer keeps a hand grid that is too wide when you make the window narrower.
+
+## 1.105.0 - 2026-12-26
+
+- Macs with Apple silicon (M1 or newer): two-player flops and turns now solve on the Mac's own GPU, by themselves. On an M1 Max a turn takes about a third of the time it took on the processor, a flop a quarter to a fifth, and the processor stays free meanwhile. Rivers, three players and the Preflop Lab solve on the processor as before.
+- It needs macOS 13. On an older system, or when a tree does not fit in the free memory, the processor solves, as before.
+- This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
+
+## 1.104.2 - 2026-12-26
+
+- Macs: GTOpen now looks at how much memory is free before it builds a tree, as it does on Windows and Linux. The Preflop Lab turned down every game over 2 GB on a Mac, however much memory it had; now a game may take 40% of what is free, 16 GB on a 64 GB Mac.
+- After the flop up to 48 GB were allowed on every Mac, so a big tree could bring a small Mac to a standstill. A tree that does not fit is now turned down before it is built, with the numbers.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.104.1 - 2026-12-26
 

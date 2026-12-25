@@ -17,7 +17,7 @@ An open-source GTO solver for no-limit hold'em that runs on your own machine. It
 - **ICM.** Malmuth-Harville prize equity preflop and postflop, from a final table to a 1,000-player bubble.
 - **3-way postflop (beta).** Three-player flop, turn and river spots with per-seat stacks and bet sizes, side pots and ICM, set up, solved and browsed on the same pages as heads-up spots. Node locking, reports, the reasons behind a bet, practice and the check of your own hands work with three players too.
 
-It runs in your browser from a local server, on an NVIDIA GPU (CUDA) or on the CPU. On an RTX 3090 a 1.35M-node flop tree reaches 0.3% of pot in about 7 to 11 seconds ([benchmarks](docs/technical_reference.md#performance)).
+It runs in your browser from a local server, on an NVIDIA GPU (CUDA), on the GPU of an Apple silicon Mac (flops and turns with two players) or on the CPU. On an RTX 3090 a 1.35M-node flop tree reaches 0.3% of pot in about 7 to 11 seconds ([benchmarks](docs/technical_reference.md#performance)).
 
 ## Get started
 
@@ -25,7 +25,7 @@ There are two ways. **Install the app** if you want to study: nothing else is ne
 
 ### Install the app
 
-Get the file for your computer from the [releases page](https://github.com/MatthewPDingle/GTOpen/releases). If the newest release has no such file yet, build from the source as described below. On Windows the app solves on your NVIDIA card (GTX 10 series or newer, driver 551.61 or newer) and without one on the processor. On a Mac it solves on the processor.
+Get the file for your computer from the [releases page](https://github.com/MatthewPDingle/GTOpen/releases). If the newest release has no such file yet, build from the source as described below. On Windows the app solves on your NVIDIA card (GTX 10 series or newer, driver 551.61 or newer) and without one on the processor. On a Mac flops and turns with two players solve on the Mac's own GPU (macOS 13 or newer) and everything else on the processor.
 
 **Mac with Apple silicon** (macOS 11 or newer): open the `.dmg` and drag GTOpen into Applications. Then open it from Applications, not from the disk image. The app is not signed with a paid Apple certificate, so the first time macOS says it cannot verify it. Close that message, open **System Settings > Privacy & Security**, scroll down to the line about GTOpen and click **Open Anyway**.
 
@@ -101,9 +101,7 @@ For a manual CPU build, run `cargo build --release -p server`, then `./target/re
 
 #### macOS (Apple silicon)
 
-GTOpen is reported to work on Apple silicon Macs, but it has not been thoroughly tested there. Follow the Linux steps: `./start.sh` builds for the CPU.
-
-Solving two-player flops and turns on the Mac's own GPU is experimental and not part of that build. To try it, run `cargo build --release -p server --features metal`, then `./target/release/gto-server` (`./start.sh` would build for the CPU again). [What it covers](docs/metal.md).
+Follow the Linux steps: `./start.sh` builds for the Mac's own GPU. Two-player flops and turns solve there, on an M1 Max about three to five times as fast as on its processor. Rivers, three players and the Preflop Lab solve on the processor. The GPU needs an M1 or newer and macOS 13; without them everything solves on the processor. Only an M1 Max has been tested. [What the GPU covers](docs/metal.md).
 
 ### Memory
 
@@ -248,7 +246,7 @@ The table is dealt, you act, and the solve's answer comes after you do: its mix 
 ## Accuracy and limits
 
 - **Heads-up postflop is exact for the tree you give it.** The solution is an equilibrium of your ranges, sizes and rake, as close as the exploitability target you set. Use 0.2 to 0.3% of pot for serious study. Locks change the game being solved, so exploitability then measures the locked game.
-- **Preflop is a model, not a solve through the river.** It works on the 169 hand classes, with a blocker correction for the cards each hand removes from the other ranges. Heads-up flop leaves use learned values that depend on both ranges, the pot, the stack behind and the rake. Flops three players see use a second net trained on solved three-player flops (chip games; about 5% of the pot off per hand class against exact solves of real ranges, where showdown equity was off by 10 to 16%). Flops four or more players see are priced as showdown equity with no postflop play, so ranges that lead to them are the least reliable. ICM games use the same net with its answer turned into prize money. A triple straddle or a large splash pot (well over 10 bb) makes flop pots bigger than the ones the net was trained on, so read those results as rough.
+- **Preflop is a model, not a solve through the river.** It works on the 169 hand classes, with a blocker correction for the cards each hand removes from the other ranges. Heads-up flop leaves use learned values that depend on both ranges, the pot, the stack behind and the rake. Flops three players see use a second net trained on solved three-player flops (about 5% of the pot off per hand class against exact solves of real ranges, where showdown equity was off by 10 to 16%). Flops four or more players see are priced as showdown equity with no postflop play, so ranges that lead to them are the least reliable. ICM games use the same nets, which learned from flops played for chips, with their answers turned into prize money. A triple straddle or a large splash pot (well over 10 bb) makes flop pots bigger than the ones the net was trained on, so read those results as rough.
 - **Known preflop bias.** Flatting ranges against an open come out tighter than full-tree solutions. Treat close preflop decisions as close.
 - **Low-frequency lines are not converged.** CFR weights a node by how often it is reached, so the ranges behind an action taken under 0.1% of the time mean nothing. The Preflop Lab marks these spots and shows how to study them.
 - **Three or more players.** There is no guarantee of reaching a Nash equilibrium, and a multiway equilibrium is not unique. The best-response gap still measures how much each seat could gain by deviating.

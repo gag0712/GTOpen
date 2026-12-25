@@ -11,6 +11,8 @@ const read = f => readHistory(readFileSync(new URL(`./fixtures/${f}.txt`, import
 const db = new Map(), put = (name, hands) => db.set(name, { v: 1, name, bb: 1, hands, summary: { hands: hands.length } });
 const played = read('hands_coinpoker');
 put('Mine', read('hands_sample')); put('Other', played.slice(1)); put('Third', played.slice(0, 1));
+// typed in at a table with a straddle: another game, not counted in any view
+put('Straddled', played.slice(0, 2).map(h => ({ ...h, odd: undefined, straddle: { seat: 0, to: 2 } })));
 let slow = 0;
 const routes = {
   '/api/version': () => ({ version: '1', server_level: 99 }),
@@ -75,6 +77,12 @@ await open('Mine');
 await pick('[data-act="view"][data-v="them"]');
 assert.equal(counted(), mine);
 assert.notEqual(table(), before, 'the corrected hand is counted');
+
+// ----- nothing to count: the view says why, and not that a check is missing -----
+await open('Straddled');
+await pick('[data-act="view"][data-v="them"]');
+assert.match(words(els.main), /The 2 hands here are left out, for a straddle/);
+assert.doesNotMatch(words(els.main), /checked yet/);
 
 console.log('hand them: ok');
 process.exit(0);

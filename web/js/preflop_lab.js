@@ -16,6 +16,7 @@ import { createPreflopLock, lockAt, lockDoes, pathOf, wasText } from './preflop_
 import { publishedIteration, publicationKey, publicationLabel, showsPublicationBanner, supportsEarlyPreview, earlyPreviewRequest } from './preflop_preview.js';
 import { labSegments } from './lab_context.js';
 import { cellInfo } from './cards.js';
+import { initRangeCopy, classEntries } from './range_copy.js';
 import { paintGridText } from './cell_text.js';
 import { AT_READS, EV_WAIT, bestText, createEvStore, evColor, evLegend, evSigned, evState, evText, handEv, isRough, ROUGH } from './preflop_ev.js';
 import { actionText, formatPreflopView } from './preflop_actions.js';
@@ -127,13 +128,13 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // The splash box gives way to tournament payouts: no splash pot in a tournament.
   const splashBox = createSplashBox(els.splash);
   const syncSplash = () => splashBox.hold('icm' in icmControls.scenario());
-  const icmControls = createIcmControls(els, positionsFor, () => { syncSplash(); estSoon(); }, seatStacks);
+  const icmControls = createIcmControls(els, positionsFor, () => { syncSplash(); estSoon(); }, seatStacks, () => leafNets.three());
   syncSplash();
   const leafNets = createLeafNet();
   // a new game prices three-player flops with the three-player net only on a server that knows it
   // and has blockers in a tournament game only on one that takes the two together
   let serverLevel = 0;
-  const onServer = info => { serverLevel = info?.server_level ?? 0; leafNets.server(info); drawChart(); };
+  const onServer = info => { serverLevel = info?.server_level ?? 0; leafNets.server(info); icmControls.server(info); drawChart(); };
   api.version().then(onServer).catch(() => onServer(null));
   // hero mode's trust dial, fed by every status poll
   const trustDial = els.trust ? initPreflopTrust(els.trust, { toast, positions: () => S.positions || [] }) : null;
@@ -191,6 +192,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     builtCfg: null, // actual engine config, including a loaded game's original model
     gameSaved: false, // current solve persisted via SAVE GAME / load (gates discard confirms)
     savedName: null,  // on-disk name behind gameSaved (the save chip)
+    moves: 0,         // times the engine's game became another than the one on disk (gameMoved)
     cursor: [],     // action indices to the node being VIEWED
     lineP: [],      // the full line (cursor is always a prefix of it)
     lineHist: null, // /api/preflop/node history for lineP (ribbon source)
@@ -281,6 +283,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   saveChip.className = 'dim mono';
   saveChip.style.cssText = 'font-size:10px;margin-top:4px;display:flex;gap:5px;align-items:center;flex-wrap:wrap';
   els.saveGame.closest('.btn-row').after(saveChip);
+  /** The engine's game is not the one on disk (any more). */
+  function gameMoved() { S.gameSaved = false; S.moves += 1; }
   function renderSaveState() {
     saveChip.classList.toggle('hidden', canon.on);
     els.saveGame.classList.toggle('hidden', canon.on);
@@ -784,6 +788,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // ----- live tree-size estimate -----
   let estSeq = 0;
   async function updateEstimate() {
+    syncEmptySizes();
     const seq = ++estSeq;
     let e;
     try { e = await api.pfEstimate(config()); }
@@ -824,6 +829,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   window.addEventListener('focus', () => estSoon());
   let estT = null;
   const estSoon = () => { clearTimeout(estT); estT = setTimeout(updateEstimate, 350); };
+  // A size box left empty is a choice, so it says which one.
+  function syncEmptySizes() {
+    const allin = els.allin.checked;
+    els.opens.placeholder = allin ? 'all-in' : 'no raise';
+    els.mult.placeholder = allin && +els.maxRaises.value > 1 ? 'all-in' : 'no 3-bet';
+  }
   // Who pays matters only once there is an ante to pay.
   function syncAnteBy() {
     els.anteBy.closest('label').classList.toggle('pfl-off', !(+els.ante.value > 0));
@@ -992,7 +1003,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       localStorage.setItem('pfl-eq-built', '1');
       S.built = true;
       S.activeModel = cfg.realization;
-      S.gameSaved = false; // fresh tree: nothing of it is on disk
+      gameMoved(); // fresh tree: nothing of it is on disk
       S.savedName = null;
       S.builtCfg = JSON.stringify(cfg);
       S.formCfg = JSON.stringify(cfg);
@@ -1064,7 +1075,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       progressSet(0, 'solving');
       const request = { iterations: SOLVE_ITERS, target_gap: 0.005 };
       await api.pfSolve(earlyPreviewRequest(request, true, await previewCapability));
-      S.gameSaved = false; // strategies are moving away from any on-disk copy
+      gameMoved(); // strategies are moving away from any on-disk copy
       renderSaveState();
       startPolling();
     } catch (e) { toast(errText(e), true); progressHide(); }
@@ -1137,14 +1148,17 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       // save stores the SERVER's profiles — push them first (a postflop-only
       // re-send is free: set_table strips postflop from its reset comparison)
       if (S.postflopDirty && !(await applyModel())) return;
+      els.saveGame.textContent = 'SAVING…';
+      const before = S.moves;
       const out = await api.pfSaveGame(name);
-      S.gameSaved = true; // it IS the on-disk copy now
-      S.savedName = name;
+      // it IS the on-disk copy now, unless a solve began (or another game was
+      // opened) while the file was written: what that made is not in it
+      if (S.moves === before) { S.gameSaved = true; S.savedName = name; }
       renderSaveState();
       toast(`game saved — "${name}" (iter ${out.iteration})`);
       refreshSavedGames();
     } catch (e) { toast(e.message, true); }
-    finally { els.saveGame.disabled = false; renderSaveState(); }
+    finally { els.saveGame.disabled = false; els.saveGame.textContent = 'SAVE'; renderSaveState(); }
   });
 
   els.savedSel.addEventListener('change', async () => {
@@ -1172,6 +1186,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
    *  state, seat models (profiles/frozen), and the solved tree view. */
   async function applyLoadedGame(name, out, opts = {}) {
     const cfg = out.config;
+    lockBox.show(null);
     els.players.value = cfg.positions.length;
     els.stack.value = cfg.stack;
     els.smallBlind.value = cfg.posts[cfg.positions.indexOf('SB')] ?? 0.5;
@@ -1202,6 +1217,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     leafNets.load(cfg);
     S.built = true;
     syncScenarioSelection();
+    gameMoved();
     S.gameSaved = opts.onDisk !== false; // a LOADED game IS the on-disk copy; an adopted live session may not be
     S.savedName = opts.onDisk !== false ? name : null;
     S.builtCfg = JSON.stringify(cfg);
@@ -2188,7 +2204,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       heroBusy--; heroEpoch++;
     }
     if (changedSeats || heroOn) {
-      S.gameSaved = false; // the engine no longer holds the on-disk strategies
+      gameMoved(); // the engine no longer holds the on-disk strategies
       renderSaveState();
     }
     S.lastApplyWasSolve = fromSolve && !pendingChanges().length;
@@ -2217,7 +2233,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       await heroCall(h);
       S.heroPending = false;
       S.appliedHero = h;
-      S.gameSaved = false; // the hero's block was just reset: not what's on disk
+      gameMoved(); // the hero's block was just reset: not what's on disk
       S.lastApplyWasSolve = true;
       toast(`hero ${S.positions[h]} — others frozen as solved`);
       renderSaveState();
@@ -3545,7 +3561,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       let lastAggr = null;
       steps.forEach(st => { if (st.kind === 'raise' || st.kind === 'jam') lastAggr = st.pos; });
       ex.aggressor = lastAggr === ex.oop_pos ? 0 : lastAggr === ex.ip_pos ? 1 : null;
-      onExport(ex, lineText);
+      await onExport(ex, lineText);
     } catch (e) { toast(e.message, true); }
   });
 
@@ -3698,6 +3714,23 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     paintGridText(els.grid);
   }
 
+
+  /** What "copy range" offers (range_copy.js): the hands on the chart and, at a
+   *  decision, those that take each action. */
+  function copyRanges() {
+    const v = S.view, acts = v.kind === 'action';
+    const who = seatShown()(acts ? v.actor_pos : v.positions[S.rangeSeat]);
+    const reach = (acts ? v.reach : v.reaches_all?.[S.rangeSeat]) || [];
+    const part = share => classEntries((i, j) => {
+      const h = (12 - i) * 13 + (12 - j);
+      return (reach[h] || 0) * share(h);
+    });
+    return [
+      { name: `all of ${who}'s hands here`, entries: part(() => 1) },
+      ...(acts ? v.actions : []).map((a, k) => ({ name: `${who}: ${actionText(a)}`, entries: part(h => v.strategy[k * 169 + h]) })),
+    ];
+  }
+  if (els.copyRange) initRangeCopy(els.copyRange, copyRanges);
 
   function renderLegend(v, colors) {
     const hands = evOn && evHands();

@@ -1153,6 +1153,9 @@ export class Browser {
       this.renderEmptyState();
       return;
     }
+    // the lists of locks before the new decision is taken over: until then the
+    // chart, and what a hover or a click on it says, are all of the last one
+    const labels = await locksP, list = await listP;
     if (gen !== this._refreshGen) return; // stale response: user navigated again mid-flight
     let reply = null; // the best reply, so EXPLOIT does not go blank meanwhile
     if (still) {
@@ -1172,10 +1175,9 @@ export class Browser {
     this.live.took = this.live.last - began;
     this.loadingNode = false;
     this.view = view;
-    this.lockLabels = await locksP; // which nodes hold a lock
-    this.locksView = await listP;
+    this.lockLabels = labels; // which nodes hold a lock
+    this.locksView = list;
     this.pruneLockCells();
-    if (gen !== this._refreshGen) return;
     const kept = still ? this.keepPlace() : null;
     // lock undo/redo labels: cheap, and kept off the critical path
     api.lockHistory().then(h => {
@@ -2229,6 +2231,20 @@ export class Browser {
     if (this.mode !== 'exploit') return this.mode;
     return this.exploitReady() && this.exploit.player === this.exploit.exploiter
       ? 'strategy' : 'gain';
+  }
+
+  /** What "copy range" offers (range_copy.js): the hands of the player on the
+   *  grid that get here and, where that player acts, those that take each
+   *  action. Filters count. The play is the solve's, in EXPLOIT too. */
+  copyRanges() {
+    const p = this.player, who = this.posLabel(p);
+    const hands = this.view.players[p].hands.filter((_, hi) => this.handMatches(p, hi));
+    const part = share => hands.map(h => [comboIndex(h.c1, h.c2), h.reach * share(h)]);
+    const acts = this.view.node_type === 'action' && this.view.player === p ? this.view.actions : [];
+    return [
+      { name: `all of ${who}'s ${this.filtersActive() ? 'filtered ' : ''}hands here`, entries: part(() => 1) },
+      ...acts.map((a, k) => ({ name: `${who}: ${a.label}`, entries: part(h => h.strategy?.[k] || 0) })),
+    ];
   }
 
   /** In EXPLOIT the grid shows every hand of the player's range, not only

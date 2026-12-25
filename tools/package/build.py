@@ -139,6 +139,10 @@ def card_programs(server, to):
                 sys.exit(f'the card programs for {family} are not from nvrtc {number}')
 
 
+# Projects whose crates come without their license file: the project's own copy.
+LICENSES = {'https://github.com/madsmtm/objc2': ROOT / 'tools/package/objc2-license.txt'}
+
+
 def notices(target, to, *more):
     """The licenses of what is compiled into the programs."""
     meta = json.loads(output('cargo', 'metadata', '--format-version', '1', '--locked',
@@ -163,6 +167,8 @@ def notices(target, to, *more):
         files = [f for f in sorted(folder.rglob('*')) if f.is_file()
                  and re.match(r'(licen[cs]e|copying|copyright|notice|unlicense)', f.name, re.I)
                  and f.suffix.lower() not in ('.rs', '.c', '.h')]
+        if not files and package['repository'] in LICENSES:
+            files = [LICENSES[package['repository']]]
         if not files:
             sys.exit(f'{package["name"]} has no license file: add its notice by hand')
         for f in files:
@@ -217,7 +223,9 @@ def ico_images():
 
 
 def mac(number, args):
-    server = cargo_build('server', MAC_TARGET, 'apple-m1') / 'gto-server'
+    # Flops and turns solve on the Mac's own GPU (docs/metal.md).
+    card = ('--features', 'server/metal')
+    server = cargo_build('server', MAC_TARGET, 'apple-m1', *card) / 'gto-server'
     launcher = cargo_build('launcher', MAC_TARGET, 'apple-m1') / 'GTOpen'
     stage = OUT / 'macos'
     shutil.rmtree(stage, ignore_errors=True)
@@ -228,7 +236,7 @@ def mac(number, args):
     shutil.copy2(launcher, programs / 'GTOpen')
     shutil.copy2(server, programs / 'gto-server')
     copy_assets(resources / 'app')
-    notices(MAC_TARGET, resources)
+    notices(MAC_TARGET, resources, *card)
     icons = BUILD / 'gtopen.iconset'
     shutil.rmtree(icons, ignore_errors=True)
     icons.mkdir(parents=True)

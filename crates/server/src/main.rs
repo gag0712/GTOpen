@@ -124,6 +124,11 @@ static PF_WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 /// two of those must not send each other away for ever.
 static PF_ASIDE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Held while a postflop spot, for two players or for three, takes the place
+/// of the one that is open. A build or a load that ends late then finds what
+/// was opened while it was at work, and ends its solve before it moves in.
+static OPENING: Mutex<()> = Mutex::new(());
+
 fn pf_solver_lock(
     m: &Mutex<solver::preflop::PreflopSolver>,
 ) -> std::sync::MutexGuard<'_, solver::preflop::PreflopSolver> {
@@ -936,7 +941,7 @@ fn gpu_budget() -> (u64, bool) {
 fn tree_info(spot: &Spot, arena_mb: f64) -> TreeInfo {
     let plan = gpu_budget();
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
-    let plan = metal::plan_mb(spot).map_or(plan, |mb| (mb, true));
+    let plan = metal::plan_mb(spot, arena_mb).map_or(plan, |mb| (mb, true));
     let (gpu_cap_mb, gpu_available) = plan;
     let vram_mb = spot.vram_estimate_bytes() as f64 / 1e6;
     // Only a spot that may not fit whole pays for the second plan.
@@ -2117,6 +2122,9 @@ async fn stop_solve(State(state): State<Arc<AppState>>) -> Json<serde_json::Valu
 /// first. Otherwise that worker ran on as an orphan, writing iteration and
 /// history into the NEW session's status, unstoppable until max_iterations.
 fn install_session(state: &Arc<AppState>, session: Session, status: StatusInfo) {
+    let _turn = lock_unpoisoned(&OPENING);
+    // (the other spot may be one for three players)
+    multiway_api::drop_session();
     let mut guard = lock_unpoisoned(&state.session);
     if let Some(old) = guard.as_mut() {
         state.discard_solve.store(true, Ordering::Relaxed);
@@ -7710,7 +7718,8 @@ mod allin_threshold_tests {
     }
 
     /// The page's field starts on the same number a request without the
-    /// field gets, so a new setup means one thing everywhere.
+    /// field gets, so a new setup means one thing everywhere. The page also
+    /// goes by it when it shows a spot whose request left the field out.
     #[test]
     fn page_field_starts_on_the_default() {
         let page = std::fs::read_to_string(
@@ -7718,6 +7727,10 @@ mod allin_threshold_tests {
         )
         .unwrap();
         let field = format!("id=\"cfg-allinthr\" value=\"{DEFAULT_ALLIN_THRESHOLD_PCT}\"");
+        assert!(page.contains(&field), "web/index.html should hold {field}");
+        // the same for the raises of a three-player request that names none
+        let raises = solver::multiway::tree::MwTreeConfig::uniform(1.0, 1.0, &[], &[]).max_raises;
+        let field = format!("id=\"cfg-maxraises\" value=\"{raises}\"");
         assert!(page.contains(&field), "web/index.html should hold {field}");
     }
 

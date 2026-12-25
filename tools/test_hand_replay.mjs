@@ -188,6 +188,8 @@ assert.equal(stepBadge(frames[8]), 'CHECK');
   assert.equal(handNet({ ...by['5012'], end: { won: {} } }), null);
   assert.equal(netText(6.84), '+6.8');
   assert.equal(netText(-31.26), '−31.3');
+  assert.equal(netText(-6.35), '−6.4');
+  assert.equal(netText(6.35), '+6.4');
   assert.equal(netText(-112), '−112.0');
   assert.equal(netText(0), '0.0');
   assert.equal(netText(-0.04), '0.0');

@@ -1493,6 +1493,45 @@ fn the_heros_seat_is_frozen_as_the_table_solved_it() {
     }
 }
 
+/// Where every other seat follows a profile, HERO needs no solve of the table
+/// before it, and the table then has no play for the hero's seat. Its best
+/// reply is held, the one strategy there is. A hero that has not been solved
+/// either is refused, and a refused table changes nothing.
+#[test]
+fn a_hero_the_table_never_solved_is_frozen_at_its_best_reply() {
+    let station = SeatProfile {
+        name: "station".into(),
+        buckets: (0..NUM_BUCKETS)
+            .map(|_| Some(flat_policy(1.0, 0.0)))
+            .collect(),
+        vs_raise_bands: None,
+        postflop: None,
+        limp_defense: None,
+        response: None,
+    };
+    let mut s = legacy_solver(hu_limp_config(), table()).unwrap();
+    s.set_table(vec![false, false], vec![None, Some(station)])
+        .unwrap();
+    s.set_hero(Some(0)).unwrap();
+    let before = s.arena_snapshot();
+    let err = s
+        .set_table(vec![true, false], vec![None, None])
+        .unwrap_err();
+    assert!(err.contains("solve first"), "{err}");
+    assert_eq!(s.hero, Some(0));
+    assert_eq!(s.seat_frozen, [false, true]);
+    assert!(s.seat_profiles[1].is_some());
+    assert!(s.arena_snapshot() == before);
+
+    (0..100).for_each(|_| s.iterate());
+    let solved = s.average_strategy(0);
+    s.set_table(vec![true, false], vec![None, None]).unwrap();
+    assert_eq!((s.hero, s.iteration), (None, 0));
+    assert_eq!(s.seat_frozen, [true, false]);
+    let held = s.average_strategy(0);
+    assert!(held.iter().zip(&solved).all(|(a, b)| (a - b).abs() < 1e-5));
+}
+
 /// REGRESSION: an explicitly frozen seat must be REFUSED as hero. Hero entry
 /// zeroes the hero's strategy sums ("converges fresh") and hero exit restores
 /// the pre-hero frozen flags, so pin BB -> set_hero(BB) -> hero off used to

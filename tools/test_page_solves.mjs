@@ -14,9 +14,10 @@ process.on('unhandledRejection', e => other.push(e));
 const FLOP = ['7h', '2c', '2d'], TURN = ['Ks', '5d'];
 const SPOT = { board: '7h2c2d', starting_pot: 10, effective_stack: 95, range_oop: 'AA', range_ip: 'KK', oop: [], ip: [], positions: ['BB', 'BTN'] };
 const ELSE = { ...SPOT, board: 'AhKd5s', starting_pot: 22, effective_stack: 40, positions: ['SB', 'CO'] };
-let open = SPOT, slow = 0;
+let open = SPOT, slow = 0, raises = false;
 const HELD = ['AsAc', 'QsQc', 'JsTs'].map(t => [t.slice(0, 2), t.slice(2)].map(cardFromString));
 const CHECK = { kind: 'check', label: 'Check', amount: 0 }, FOLD = { kind: 'fold', label: 'Fold', amount: 0 }, CALL = { kind: 'call', label: 'Call 5', amount: 5 };
+const RAISE = { kind: 'raise', label: 'Raise 15', amount: 15 };
 const bet = (amount, pct = 50) => ({ kind: 'bet', label: `Bet ${amount} (${pct}%)`, amount });
 const act = index => ({ type: 'action', index });
 
@@ -41,10 +42,11 @@ function node(path) {
   if (river >= 0) return decision([...board, rest[river].card], 2, 0, [CHECK, bet(10)], [1 - RIVER[line], RIVER[line]], 20);
   if (line === '') return decision(board, 1, 0, [CHECK, bet(5)], [0.5, 0.5], pot);
   if (line === '0') return decision(board, 1, 1, [CHECK, bet(5)], [0.5, 0.5], pot);
+  if (line === '1' && raises) return decision(board, 1, 1, [FOLD, CALL, RAISE], [0.5, 0.4, 0.1], pot + 5);
   return decision(board, 1, line === '1' ? 1 : 0, [FOLD, CALL], [0.5, 0.5], pot + 5);
 }
 
-const library = new Map(), whys = [], dealt = [];
+const library = new Map(), whys = [], dealt = [], asked = [];
 /** A hand of Practice from the solve that is open: the user is second to act, after a check. */
 const deal = () => ({
   solve: open.board, hero: 1, cards: open === SPOT ? ['QsQc', 'AhJh'] : ['8s8c', 'KcTc'], board: open.board.match(/../g), stack: open.effective_stack, start: open.starting_pot,
@@ -66,8 +68,9 @@ const routes = {
   '/api/reports/get': b => library.get(b.name),
   '/api/hands': () => ({ sessions: [] }),
   '/api/practice': () => ({ rounds: [] }),
-  '/api/practice/deal': () => { dealt.push(open.board); return deal(); },
-  '/api/practice/act': b => (b.solve === open.board ? { history: [], end: { kind: 'blind' } } : null),
+  '/api/practice/deal': async () => { await wait(slow); dealt.push(open.board); return deal(); },
+  '/api/practice/act': async b => { await wait(slow); return b.solve === open.board ? { history: [], end: { kind: 'blind' } } : null; },
+  '/api/practice/why': b => { asked.push(b.chosen); return {}; },
 };
 globalThis.fetch = async (url, opt = {}) => {
   const got = await routes[String(url).split('?')[0]]?.(opt.body ? JSON.parse(opt.body) : {});
@@ -83,7 +86,7 @@ async function report(line = [0, 0]) {
   await view.build({ path: line.map(act) });
   await until('the report is there', () => el.querySelector('#sr-tabs'));
   return {
-    el, sent, said,
+    el, sent, said, view,
     tab: async k => { await el.querySelector(`#sr-tabs [data-k="${k}"]`).click(); await wait(30); },
     /** The buttons of the line above the report: the decision it is at. */
     here: () => el.querySelectorAll('.hist-seg.current button.hist-chip'),
@@ -147,6 +150,38 @@ async function report(line = [0, 0]) {
   open = SPOT;
 }
 
+// ----- the table, sorted by an action the next decision does not have -----
+{
+  raises = true;
+  const r = await report();
+  const table = () => r.el.querySelectorAll('.sr-table tr[data-card]').length;
+  await r.here()[1].click(); await wait(60);   // "Bet 5": fold, call or raise
+  await r.tab('table');
+  await r.el.querySelector('th[data-sort="a2"]').click(); await wait(20);
+  assert.equal(table(), 2);
+  await r.back();
+  await r.tab('table');
+  assert.equal(table(), 2, 'every card is still in it');
+  assert.match(words(r.el.querySelector('th.on')), /CARD/);
+  raises = false;
+}
+
+// ----- a report that is left while it is still being read -----
+{
+  const r = await report();
+  r.view.close();
+  slow = 30;
+  const left = r.view.build({ path: [1, 1].map(act) });
+  await wait(45);
+  r.view.close();
+  await left; await wait(400);
+  slow = 0;
+  const kept = r.view.list().map(m => m.name);
+  assert.ok(kept.length, 'the first one is kept');
+  for (const name of kept) assert.ok(await r.view.open(name), `${name} opens from the list`);
+  assert.deepEqual(r.said, []);
+}
+
 // ----- the best size on one card, after two ways to play the flop -----
 {
   for (const line of [[0, 0], [1, 1], [0, 0]]) {
@@ -186,6 +221,55 @@ async function report(line = [0, 0]) {
   await press('deal');
   assert.match(words(el), /CO vs SB/);
   assert.ok(el.querySelector('[data-p="act"]'));
+}
+
+// ----- END while a hand is being dealt, TRY IT AGAIN before the solve answers, and a miss looked at later -----
+{
+  const { initPractice } = await import('../web/js/practice.js');
+  open = SPOT;
+  const el = new El('div'), said = [], shown = [];
+  document.body.append(el);
+  const app = initPractice({ el, toast: t => said.push(t), openInMyHands() {}, openLine: path => shown.push(path), goTab() {} });
+  const press = async (what, ms = 40) => { await el.querySelector(`[data-p="${what}"]`).click(); await wait(ms); };
+  const answer = async kind => { await el.querySelectorAll('[data-p="act"]').find(b => new RegExp(kind, 'i').test(words(b))).click(); };
+  await app.show();
+  await until('the open solve is offered', () => el.querySelector('[data-p="deal"]'));
+  await press('deal');
+  asked.length = 0;
+  // the first answer is a miss, and the one that counts: its WHY is asked for although it is taken back at once
+  slow = 60;
+  await answer('bet'); await wait(10);
+  await press('again', 10);
+  await answer('check');
+  await until('both answers have their WHY', () => asked.length === 2);
+  assert.deepEqual([...asked].sort(), [0, 1]);
+  await wait(100);
+  // the hand after the next one is still being dealt when the round is ended
+  await press('go');
+  slow = 250;
+  await answer('check');
+  await until('the second hand is over', () => asked.length === 3);
+  await press('go');
+  assert.match(words(el), /Dealing/);
+  await press('end');
+  await press('misses');
+  assert.doesNotMatch(words(el), /Dealing/, 'the missed hand is on the table at once');
+  assert.ok(el.querySelector('[data-p="act"]'));
+  await answer('bet');
+  await wait(300);
+  slow = 0;
+  await press('end');
+  await press('why');
+  await press('browse');
+  assert.equal(shown.length, 1);
+  open = ELSE;
+  await press('browse');
+  assert.equal(shown.length, 1, 'the line of this hand means nothing in the other spot');
+  assert.match(said.join(), /another spot/);
+  open = { ...SPOT, positions: ['SB', 'CO'] };
+  await press('browse');
+  assert.equal(shown.length, 2, 'other names for the seats are the same spot');
+  open = SPOT;
 }
 
 assert.deepEqual(other, []);

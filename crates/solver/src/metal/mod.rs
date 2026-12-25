@@ -53,10 +53,11 @@ const MAX_PENDING: usize = 16;
 /// Memory left to the rest of the machine, in bytes.
 const MARGIN: u64 = 2_000_000_000;
 
-/// The least `tree_work` that goes to the GPU. Provisional: rivers (work up to
-/// 210,000) lose and the bench turn (3 million) wins, but the point between
-/// was only seen on a busy Mac. `tools/metal_bench.sh` measures it.
-const WORTHWHILE: u64 = 1_000_000;
+/// The least `tree_work` that goes to the GPU. On a quiet M1 Max a river of
+/// 210,000 has nothing to gain (0.44 ms a round against 0.62, and 20 ms to
+/// start), a turn of 850,000 takes less than half the time.
+/// `tools/metal_bench.sh` measures it.
+const WORTHWHILE: u64 = 500_000;
 
 /// Field for field `Tables` in kernels.metal: GPU addresses, then sizes.
 #[repr(C)]
@@ -210,8 +211,19 @@ struct Level {
 pub fn budget() -> Option<u64> {
     static WORKING_SET: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     let most = (*WORKING_SET.get_or_init(|| Device::open().ok().map(|d| d.working_set())))?;
-    let free = device::available_memory().unwrap_or(most);
+    let free = crate::sysmem::idle_bytes().unwrap_or(most);
     Some(most.min(free.saturating_sub(MARGIN)))
+}
+
+/// What the CPU's solver holds without macOS counting it as used: arenas that
+/// have not been written to. The strategies come back into them, in the same
+/// memory. (A warm start has filled some of them; they count all the same.)
+fn untouched_bytes(solver: &Solver) -> u64 {
+    if solver.iteration <= crate::warm::WARM_CLOCK {
+        solver.arena_bytes()
+    } else {
+        0
+    }
 }
 
 /// When the last solver here was dropped.
@@ -295,11 +307,13 @@ impl MetalSolver {
     }
 
     /// The solver of a solve in the app: as `new`, within the memory that is
-    /// free now (`budget`), or in a moment (`room_for`).
+    /// free now (`budget`), or in a moment (`room_for`), less what the CPU's
+    /// copy will still take of it.
     pub fn for_solve(solver: &Solver) -> Result<MetalSolver, String> {
+        let copy = untouched_bytes(solver);
         MetalSolver::within(solver, |need| {
             let gone = *GONE.lock().unwrap_or_else(|p| p.into_inner());
-            room_for(need, gone, budget)
+            Some(room_for(need + copy, gone, budget)?.saturating_sub(copy))
         })
     }
 
@@ -812,6 +826,29 @@ mod tests {
             n += 1;
             Some(n)
         }
+    }
+
+    /// The CPU's copy counts until it has been written to.
+    #[test]
+    fn a_new_solver_has_its_memory_still_to_take() {
+        let config = crate::SpotConfig {
+            board: "Ks7h2d9c4s".into(),
+            range_oop: "AA,KQs".into(),
+            range_ip: "QQ,AKo".into(),
+            tree: crate::TreeConfig {
+                starting_pot: 60.0,
+                effective_stack: 200.0,
+                add_allin: true,
+                ..Default::default()
+            },
+        };
+        let mut s = Solver::new(std::sync::Arc::new(Spot::new(config).unwrap()));
+        assert!(s.arena_bytes() > 0);
+        assert_eq!(untouched_bytes(&s), s.arena_bytes());
+        for _ in 0..=crate::warm::WARM_CLOCK {
+            s.iterate();
+        }
+        assert_eq!(untouched_bytes(&s), 0);
     }
 
     #[test]

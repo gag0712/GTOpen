@@ -16,6 +16,16 @@ player's column is empty. A bucket row is a filter row (`.cmp-row[data-key]`:
 point to preview, click to keep), and the numbers stay the whole ranges'
 whatever filters are on. Page only.
 
+## Copy range
+
+"copy range" above the grids of Browse and the Preflop Lab
+(`web/js/range_copy.js`, `node tools/test_range_copy.mjs`) puts a range on the
+clipboard as Setup's range box writes it: every hand that gets here, or its
+part that takes one action (`copyRanges` in `browse.js` and `preflop_lab.js`
+say what is offered). `navigator.clipboard` is only there on https and on the
+computer itself, so a phone that opens GTOpen over the network copies the old
+way (`execCommand`). Page only.
+
 ## Hover tips on the hand grids
 
 Hover tips on the hand grids (the Browse combo popup `#hand-pop` and the
@@ -62,6 +72,18 @@ A normal phone gets the page at its own width, so nothing may be wider than
 the screen: one row that does not wrap makes the whole page wide and small.
 At 760px and less (`app.css`) the text of the hand grids is sized by the grid
 (`cqw`), since a cell is under 30 px there. Check new rows at 390 and 320 px.
+
+## Windows of a laptop
+
+Between a phone's layout and about 1,400 px nothing may stick out of the
+window either. The right end of the top bar holds the most: the solve button
+(longest: REBUILD & SOLVE) or STOP, the state (longest: a My Hands check), the
+share switch, the note to restart, the version and the app's QUIT. Up to 1,270 px it takes two
+lines of 326 px inside the bar's 46 px, wider windows only while the note to
+restart shows; a new button there has to fit those two lines. The list of My
+Hands needs 965 px, so up to 1,260 px the sessions stand in a row above it.
+When you change either, look at 981, 1,100, 1,270, 1,280 and 1,440 px in every
+state, the height too: a third line cuts STOP off without making the page wider.
 
 ## The page opens on the Preflop Lab
 
@@ -152,8 +174,10 @@ Both:
   same paths. Everything that reads the loaded solve (locks, WHY, EXPLOIT,
   best size, street report) is off until BACK TO THE SOLVE. A step above the
   decision goes back by itself.
-- It solves on the processor. The card's solver was never tried on a tree that
-  starts in the middle of a street or with IP to act.
+- With two players a Mac's GPU solves it (`metal::branch_solve`; that it gets
+  there as the CPU does is held by `a_solve_from_a_decision_on_matches_the_cpu`).
+  Everything else is the processor's: NVIDIA's solver was never tried on a tree
+  that starts in the middle of a street or with IP to act.
 
 Closer from here:
 

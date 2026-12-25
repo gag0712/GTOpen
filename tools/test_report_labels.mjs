@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { fmtNum, modelLabel, reportCardFacts } from '../web/js/report_labels.js';
+import { clockText, fmtNum, modelLabel, reportCardFacts } from '../web/js/report_labels.js';
 
 // A card is built from the list endpoint's summary only — no name parsing.
 const full = {
@@ -34,6 +34,8 @@ assert.match(reportCardFacts({ stacks: [60, 40, 60], seat_sizes: [['33'], ['50']
 assert.equal(modelLabel(undefined), 'GTO');
 assert.equal(modelLabel('Data · TAG · station'), 'vs TAG · station');
 assert.equal(modelLabel('fish'), 'vs fish');
+
+assert.equal(clockText(new Date(2026, 0, 5, 3, 7)), '2026-01-05 03:07');
 
 assert.equal(fmtNum(100), '100');
 assert.equal(fmtNum(12.5), '12.5');

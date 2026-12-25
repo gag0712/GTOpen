@@ -170,6 +170,28 @@ b { font-weight: inherit; }
 #solve-controls.hidden { display: none; }
 #btn-solve-top.hidden, #btn-stop-top.hidden { display: none; }
 .btn.sm { padding: 4px 12px; font-size: 11px; letter-spacing: .08em; }
+/* Narrower than this the row does not fit once a solve button or STOP shows:
+   the right end then takes two short lines inside the same height, and the
+   name leaves its tagline out for them. A little wider it does so only while
+   the note to restart is there too. */
+@media (min-width: 981px) and (max-width: 1270px) {
+  .wordmark em { display: none; }
+  #hdr-right { flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; max-width: 326px; }
+  #status-pill { padding: 2px 11px; }
+  #solve-controls .btn { padding: 2px 8px; letter-spacing: .04em; }
+}
+@media (min-width: 1271px) and (max-width: 1400px) {
+  #hdr-right:has(.app-restart:not(.hidden)) { flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; max-width: 326px; }
+  #hdr-right:has(.app-restart:not(.hidden)) #status-pill { padding: 2px 11px; }
+  #hdr-right:has(.app-restart:not(.hidden)) .btn { padding: 2px 8px; letter-spacing: .04em; }
+}
+/* The words of a My Hands check are long: beside a solve button they are cut
+   short (a click on them opens the check). */
+@media (min-width: 981px) and (max-width: 1520px) {
+  #hdr-right:has(#solve-controls:not(.hidden)) #status-pill.hands { max-width: 158px; }
+  #status-pill.hands #status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #status-pill.hands .dot { flex: none; }
+}
 
 /* --------------------------- spot / session strip --------------------------- */
 /* One place for what is loaded, on every heads-up postflop screen. Values come
@@ -657,6 +679,13 @@ textarea {
 .vm-item:hover { background: var(--panel2); }
 .vm-item.sel { background: var(--accent-soft); color: var(--accent); }
 .vm-ico { width: 14px; text-align: center; font-size: 11px; opacity: .85; }
+.vm-item:disabled { background: none; color: var(--ink-dim); cursor: default; }
+/* the menu of "copy range": a range and its combos on each line */
+.copy-menu { white-space: nowrap; }
+.pfl-gridbar .copy-menu, .copy-menu.flip { right: auto; left: 0; }
+.pfl-gridbar .copy-menu.flip { right: 0; left: auto; }
+.copy-menu .vm-cap { padding: 5px 10px 3px; font-size: 10px; text-align: right; color: var(--ink-dim); }
+.copy-menu .vm-count { margin-left: auto; padding-left: 18px; font-family: var(--font-data); font-size: 11px; color: var(--ink-dim); }
 .vm-sep { height: 1px; background: var(--line); margin: 4px 6px; }
 
 .browse-grid { display: grid; grid-template-columns: minmax(560px, 1.4fr) minmax(360px, 1fr); gap: 5px; align-items: start; }
@@ -1590,7 +1619,8 @@ button.lb-go:hover { background: var(--panel2); }
 }
 @media (max-width: 1100px) {
   .setup-grid { grid-template-columns: 1fr; }
-  .browse-grid { grid-template-columns: 1fr; }
+  /* 0, not auto: a hand grid fitted to a wide window would hold it open */
+  .browse-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
   .solve-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "run" "progress" "saves"; }
@@ -1607,10 +1637,17 @@ button.lb-go:hover { background: var(--panel2); }
   .matrix.why .cell .sub { font-size: min(10px, 2cqw); }
   .browse-modes { flex-wrap: wrap; gap: 6px 10px; }
   .browse-modes > .view-menu-wrap { margin-left: auto; }
+  .browse-modes > .view-menu-wrap ~ .view-menu-wrap { margin-left: 0; }
   #seg-mode { order: 1; flex: 1 1 100%; }
   #seg-mode button { flex: 1 1 auto; padding: 9px 4px; }
   .filter-cols { grid-template-columns: minmax(0, 1fr); }
   .setup-heading { flex-wrap: wrap; row-gap: 8px; }
+}
+@media (max-width: 480px) {
+  /* room for "display" and "copy range" beside the players' buttons */
+  .browse-modes { column-gap: 6px; }
+  .browse-modes > .seg-cap { display: none; }
+  .browse-modes .view-menu-btn { padding-inline: 8px; }
 }
 
 /* narrow windows: the header wraps instead of forcing body-level horizontal
@@ -1666,13 +1703,21 @@ button.lb-go:hover { background: var(--panel2); }
 #pfl-lock .lock-panel { margin: 0; padding: 0; border: 0; }
 #pfl-lock .lock-head { flex-wrap: wrap; white-space: nowrap; }
 #pfl-lock .lock-unlock { margin-left: auto; }
-#pfl-lock.folded { flex: 1 0 100%; max-width: 940px; order: -1; margin-bottom: 6px; }
+/* (its content is as wide as the chart, not the box: a box under 100% shares its line and leaves the chart what is over) */
+#pfl-lock.folded { flex: 1 0 100%; order: -1; margin-bottom: 6px; }
+#pfl-lock.folded > * { max-width: 940px; }
 #pfl-lock.folded .lock-head { justify-content: flex-end; }
 #pfl-lock.folded .lock-unlock { margin-left: 0; }
 /* a window with room for both keeps the folded box beside the chart */
 @media (min-width: 1790px) {
   #pfl-lock.folded { flex: 0 0 300px; order: 0; }
   #pfl-lock.folded .lock-head { justify-content: flex-start; }
+}
+/* beside the open box the chart can be small: the letters follow its width */
+@media (min-width: 761px) {
+  .pfl-board:has(> #pfl-lock:not(.folded):not(.hidden)) .matrix { container-type: inline-size; }
+  .pfl-board:has(> #pfl-lock:not(.folded):not(.hidden)) .cell .tag { padding: min(3px, .5cqw) min(5px, .8cqw); font-size: min(14px, 2.9cqw); }
+  .pfl-board:has(> #pfl-lock:not(.folded):not(.hidden)) .cell .sub { padding: min(2px, .3cqw) min(5px, .8cqw); font-size: min(11px, 2.2cqw); }
 }
 /* a phone has it under the chart */
 @media (max-width: 760px) {
@@ -3060,13 +3105,24 @@ button.lh-step:hover { border-color: var(--accent); }
 #tip .mh-tip > span:not(:nth-child(4n + 1)) { text-align: right; font-family: var(--font-data); font-variant-numeric: tabular-nums; }
 #tip .mh-tip > span { white-space: nowrap; }
 #tip .mh-tip > span.me { font-weight: 600; }
-@media (max-width: 1100px) {
+/* the list of hands needs up to 965 px beside the sessions */
+@media (max-width: 1260px) {
   .mh { grid-template-columns: minmax(0, 1fr); }
   .mh-side { position: static; max-height: none; }
   .mh-main { overflow-x: auto; }
   .mh-open .hd, .mh-open .st { grid-template-columns: 66px minmax(0, 1fr) 100px 200px 72px; }
   .mh-table { max-width: 560px; }
   .mh-bar { width: 90px; }
+}
+/* above the list the sessions stand in one row, or many of them would push it far down */
+@media (min-width: 761px) and (max-width: 1260px) {
+  .mh-side { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 0 10px; }
+  .mh-side > * { grid-column: 1 / -1; }
+  .mh-side > .mh-drop { grid-area: 2 / 1; padding: 8px; }
+  .mh-side > #mh-live-open { grid-area: 2 / 2; margin: 0; }
+  .mh-drop br { display: none; }
+  #mh-sessions { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+  .mh-lib { flex: 0 0 auto; min-width: 190px; max-width: 300px; margin: 0; }
 }
 
 /* SHARE SOLVES: the top bar's opt-in switch and its panel (web/js/share.js) */
@@ -3282,6 +3338,8 @@ button.lh-step:hover { border-color: var(--accent); }
 .pr-box .lk .btn { width: 100%; padding: 4px 6px; }
 .pr-box .lks.all { max-height: 420px; overflow-y: auto; margin-right: -8px; padding-right: 8px; }
 .pr-list td.dim { color: var(--ink-dim); }
+/* the long column names take a second line before the table sticks out of the window */
+@media (max-width: 900px) { .pr-list th { white-space: normal; vertical-align: bottom; } }
 
 .pr-head { display: flex; align-items: flex-start; gap: 18px; padding-bottom: 10px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
 .pr-head .t { min-width: 0; }
