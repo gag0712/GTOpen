@@ -25,7 +25,9 @@ For the NVIDIA side set `DYLD_LIBRARY_PATH=/some/folder/cuda` instead of
 - `STANDIN_LOG=<file>` writes down every call. Two versions of the host code
   that ask a card for the same things leave the same file.
 - `STANDIN_FAIL=<call>:<code>` makes a HIP call fail, `STANDIN_WAVE=64` makes a
-  card with wide waves, `STANDIN_MB=<n>` one of another size.
+  card with wide waves, `STANDIN_MB=<n>` one of another size,
+  `STANDIN_SHARED=<KB>` one with more or less shared memory for a block (64 on
+  the AMD side, 96 on the NVIDIA side).
 - `STANDIN_THREADS=<n>` is the number of cores it uses (3).
 - The NVIDIA side does nothing until somebody waits for it, and then no more
   than that, so what the host code forgot to wait for is missing. With

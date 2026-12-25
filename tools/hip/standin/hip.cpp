@@ -6,6 +6,7 @@
 //   STANDIN_FAIL=<call>:<code>   that call fails, always
 //   STANDIN_WAVE=64              waves of 64
 //   STANDIN_MB=<n>               memory of the card
+//   STANDIN_SHARED=<n>           KB of shared memory a block can have (64)
 //   STANDIN_LOG=<file>           every call, one a line
 #include "engine.h"
 using namespace standin;
@@ -43,7 +44,7 @@ API int hipDeviceGetAttribute(int* v, int which, int d)
     switch (which) {
     case 16: *v = d == 0; return 0;
     case 56: *v = 1024; return 0;
-    case 74: *v = 65536; return 0;
+    case 74: *v = (int)shared_memory("64"); return 0;
     case 87: *v = atoi(env("STANDIN_WAVE", "32").c_str()); return 0;
     case 10015: *v = d ? 64 : 2; return 0;
     }
@@ -97,18 +98,38 @@ API int hipModuleLoadData(void** m, const void* image)
     *m = dlopen((const char*)image, RTLD_NOW | RTLD_LOCAL);
     return *m ? 0 : 200;
 }
+// (a kernel started after this takes the program down)
+API int hipModuleUnload(void* m)
+{
+    CALL("hipModuleUnload")
+    log("unload");
+    return dlclose(m) ? 400 : 0;
+}
 API int hipModuleGetFunction(void** f, void* m, const char* name)
 {
     CALL("hipModuleGetFunction")
     *f = kernel(m, name);
     return *f ? 0 : 500;
 }
+API int hipFuncGetAttribute(int* v, int which, void*)
+{
+    CALL("hipFuncGetAttribute")
+    if (which != 1) return 1;
+    *v = FIXED_SHARED;
+    return 0;
+}
 API int hipModuleLaunchKernel(void* f, unsigned gx, unsigned gy, unsigned gz, unsigned bx,
                               unsigned by, unsigned bz, unsigned shared, void* stream,
                               void** arguments, void** extra)
 {
     CALL("hipModuleLaunchKernel") ON_CARD
-    if (stream || extra || shared > 65536 || !gx || (uint64_t)gx * bx > 0xffffffffull) return 1;
+    if (stream || extra || !gx || (uint64_t)gx * bx > 0xffffffffull) return 1;
+    // HIP looks at what the launch asks for alone. What a card does when that
+    // does not fit beside the kernel's fixed arrays, nobody knows.
+    if (shared + FIXED_SHARED > shared_memory("64")) {
+        fprintf(stderr, "stand-in: %u bytes of shared memory at launch\n", shared);
+        abort();
+    }
     unsigned grid[] = {gx, gy, gz}, block[] = {bx, by, bz};
     Launch l((Kernel*)f, grid, block, shared, arguments);
     log(l.line());
