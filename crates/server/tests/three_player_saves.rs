@@ -131,3 +131,87 @@ fn a_save_too_big_for_the_memory_leaves_the_open_spot_alone() {
     let st = small.get("status");
     assert_eq!((&st["state"], &st["tree"]), (&json!("ready"), &open));
 }
+
+/// A river spot for two players or for three, small enough to open at once.
+fn small(players: usize) -> Value {
+    if players == 3 {
+        return river();
+    }
+    let row = json!({"bet": "75", "raise": "a", "donk": ""});
+    json!({
+        "board": "Ks9d4c7h2s", "range_oop": "AA,KK,AK,QJ", "range_ip": "QQ-99,AK,KQ",
+        "starting_pot": 30, "effective_stack": 60, "oop": [row, row, row], "ip": [row, row, row],
+    })
+}
+
+/// A spot whose save takes a while to open.
+fn large(players: usize) -> Value {
+    let wide = "22+,A2s+,K7s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A9o+,KTo+,QJo";
+    if players == 3 {
+        let row = json!({"bet": "66", "raise": "60"});
+        let mut large = spot("Ks9d4c7h", json!([row, row, row]));
+        large["ranges"] = json!([wide, wide, wide]);
+        large["stacks"] = json!([100, 100, 100]);
+        return large;
+    }
+    let row = json!({"bet": "33 75", "raise": "60", "donk": ""});
+    json!({
+        "board": "Ks9d4c", "range_oop": wide, "range_ip": wide,
+        "starting_pot": 30, "effective_stack": 100, "oop": [row, row, row], "ip": [row, row, row],
+    })
+}
+
+/// A save that takes its time to open finds that another spot was opened and
+/// solved meanwhile. That solve ends with the spot it belongs to. It used to
+/// go on behind the opened save, wrote its rounds there and heard no STOP.
+#[test]
+fn a_save_that_opens_late_ends_the_solve_begun_meanwhile() {
+    let s = Server::start_with("mw-late", &[]);
+    let at = |players: usize, call: &str| match players {
+        3 => format!("/api/mw/{call}"),
+        _ => format!("/api/{call}"),
+    };
+    for late in [2, 3] {
+        s.post(&at(late, "spot"), large(late));
+        let one = json!({"max_iterations": 1, "target_exploit_pct": 0});
+        s.post(&at(late, "solve"), one);
+        while s.get(&at(late, "status"))["state"] == "running" {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        s.post(&at(late, "save"), json!({"name": "late"}));
+        for quick in [2, 3] {
+            let begun_meanwhile = (0..5).any(|_| {
+                std::thread::scope(|scope| {
+                    s.post(&at(quick, "spot"), small(quick));
+                    let (server, load) = (&s, at(late, "load"));
+                    let loading = scope.spawn(move || server.post(&load, json!({"name": "late"})));
+                    // the open spot goes before the save is read
+                    while !s.get(&at(quick, "status"))["tree"].is_null() && !loading.is_finished() {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    s.post(&at(quick, "spot"), small(quick));
+                    let endless = json!({"max_iterations": 100000000, "target_exploit_pct": 0});
+                    // (refused when the save was quicker)
+                    let begun = s.try_post(&at(quick, "solve"), endless).is_some();
+                    let meanwhile = begun && !loading.is_finished();
+                    loading.join().unwrap();
+                    meanwhile
+                })
+            });
+            assert!(begun_meanwhile, "the save was always open before the solve");
+            // the save is what is open, and nothing changes in it
+            let opened = s.get(&at(late, "status"));
+            assert_eq!(
+                (&opened["state"], &opened["iteration"]),
+                (&json!("done"), &json!(1)),
+                "{late} players opened late, {quick} players solved"
+            );
+            assert_eq!(opened["spot_request"]["board"], large(late)["board"]);
+            let other = s.get(&at(5 - late, "status"));
+            assert!(other["tree"].is_null() && other["state"] != "running");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert_eq!(s.get(&at(late, "status")), opened);
+            assert_eq!(s.get(&at(5 - late, "status")), other);
+        }
+    }
+}

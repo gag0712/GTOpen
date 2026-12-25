@@ -5,7 +5,10 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 ## 1.105.3 - 2026-12-26
 
 - A build and a save that is being opened wait for each other: BUILD TREE and SOLVE cannot be pressed while LOAD is at work, and the line under them says that the save is being opened. A tree you built and solved in that time used to go away again as soon as the save was there.
+- Opening a big save while another spot was solving: that solve could go on behind the save, change the numbers shown for it and not hear STOP. It ends when the save is open.
+- Preflop Lab: freezing the seat that HERO is on could be refused and clear HERO's chart at the same time, when every other seat follows a player model. A refused change leaves everything as it was, and there the seat now keeps what HERO plays.
 - Practice: the list of your last rounds fits a window of 760 to 900 pixels, an upright tablet for example.
+- The two repairs of the server arrive the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.105.2 - 2026-12-26
 

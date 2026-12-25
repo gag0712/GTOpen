@@ -94,6 +94,13 @@ impl Server {
         serde_json::from_str(&reply).unwrap()
     }
 
+    /// Nothing when the server refuses.
+    #[allow(dead_code)] // not every test program asks what may be refused
+    pub fn try_post(&self, path: &str, body: Value) -> Option<Value> {
+        let (code, reply) = self.call("POST", path, &body);
+        (code == 200).then(|| serde_json::from_str(&reply).unwrap())
+    }
+
     pub fn refused(&self, path: &str, body: Value) -> (u16, String) {
         let (code, reply) = self.call("POST", path, &body);
         assert_ne!(code, 200, "{path} {body}: {reply}");
