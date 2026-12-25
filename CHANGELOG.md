@@ -16,6 +16,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Browse: a card of a report, or SHOW IN BROWSE in Practice, opens the solve itself again. After SHOW in "Other bet sizes" it could still show the other sizes.
 - Preflop Lab: a box of the form that is only half filled in, "2.2," for example, no longer stops the page. The end of a running solve was not seen then, and a click on an action did nothing.
 - OPPONENTS: the numbers of ALL SESSIONS follow at once when you delete a session, and a typed hand you correct is counted anew. MAKE A PLAYER MODEL works after that too.
+- A saved preflop game keeps how far its solve got. LOAD used to forget it: the Preflop Lab said "accuracy not measured", and a game that was stopped early no longer counted as rough. Games saved before this say nothing, until you press RE-SOLVE and save them again.
 - Reports with three players can be saved as CSV: FLOPS AS CSV did nothing there, and the hand classes left out the third player.
 
 ## 1.100.1 - 2026-12-25

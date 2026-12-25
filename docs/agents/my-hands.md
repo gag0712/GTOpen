@@ -94,7 +94,10 @@ stays even when no card answers, for that same reason.
 A preflop game that was stopped early gets the tag "rough solve" beside its
 name (`roughTag`): what its seats can still gain is over `ROUGH_GAP`, ten
 times the Lab's target. A game with a player model or a frozen seat never
-does, because that seat's own losses are in the sum.
+does, because that seat's own losses are in the sum. A saved game keeps its
+last accuracy check (`Measured` in `preflop/save.rs`), so the tag is there
+after LOAD too; it is left out where the game changed since, or was solved
+with the "trust the read" dial, which is not saved.
 
 ## Flops three players take
 
