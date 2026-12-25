@@ -7229,19 +7229,17 @@ fn browser_addr(mut addr: SocketAddr) -> SocketAddr {
     addr
 }
 
-/// `gto-server --write-card-programs FOLDER FAMILY...` compiles what the
-/// NVIDIA card runs, for a package (tools/package/build.py), and ends.
-#[cfg(feature = "gpu")]
+/// `gto-server --write-card-programs FOLDER CARD...` compiles what the
+/// graphics card runs, for a package (tools/package/build.py), and ends.
+#[cfg(feature = "card")]
 fn write_card_programs() {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some("--write-card-programs") {
         return;
     }
     let folder = args.next().expect("the folder to write to");
-    let families: Vec<u32> = args
-        .map(|a| a.parse().expect("a card family, such as 75"))
-        .collect();
-    match solver::gpu::programs::write(folder.as_ref(), &families) {
+    let cards: Vec<String> = args.collect();
+    match solver::gpu::programs::write(folder.as_ref(), &cards) {
         Ok(n) => println!("{n} card programs in {folder}"),
         Err(e) => {
             eprintln!("{e}");
@@ -7253,7 +7251,7 @@ fn write_card_programs() {
 
 #[tokio::main]
 async fn main() {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     write_card_programs();
     init_rayon();
     let state = Arc::new(AppState {

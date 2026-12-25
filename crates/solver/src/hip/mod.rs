@@ -15,6 +15,9 @@ pub mod driver;
 mod library;
 pub mod nvrtc;
 
+/// What a card has to pass before its first solve (`check`).
+pub(crate) const SELF_TEST: &str = include_str!("selftest.cu");
+
 /// Whether AMD's driver is installed: the library solves call comes with it.
 pub(crate) fn driver_installed() -> bool {
     library::libraries().runtime.is_ok()

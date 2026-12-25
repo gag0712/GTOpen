@@ -11,12 +11,15 @@
 //! here, so both ways end in the same code. For an AMD card they hold the
 //! card's own code, one file for each kind of card (`hip/nvrtc.rs`).
 //!
-//! [`write`] makes NVIDIA's files when a package is built
+//! [`write`] makes the files of both when a package is built
 //! (tools/package/build.py) and [`texts`] lists what all of them are made
 //! from. A program that is missing in that list still works in a checkout,
 //! but an installed GTOpen has to solve on the processor whatever needs it.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use crate::device::{
     driver::{CudaContext, CudaModule, DriverError},
@@ -102,8 +105,51 @@ pub fn texts() -> Result<Vec<(&'static str, String)>, String> {
     Ok(texts)
 }
 
-#[cfg(feature = "gpu")]
-pub use nvidia::write;
+/// Compiles every program into `folder` for each of `cards`, for an installed
+/// GTOpen: `75` is NVIDIA's compute_75 and what came after it, `gfx1201` one
+/// kind of AMD card. Needs the maker's compiler, but no card. Says how many
+/// files it made.
+pub fn write(folder: &Path, cards: &[String]) -> Result<usize, String> {
+    std::fs::create_dir_all(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
+    let mut files = 0;
+    for card in cards {
+        for (name, text) in texts_for(card)? {
+            let (file, program) =
+                compile_for(card, &text).map_err(|err| format!("{name}, for {card}: {err}"))?;
+            let file = folder.join(file);
+            std::fs::write(&file, program).map_err(|err| format!("{}: {err}", file.display()))?;
+            files += 1;
+        }
+    }
+    Ok(files)
+}
+
+/// [`texts`], and what an AMD card has to pass before its first solve.
+pub(crate) fn texts_for(card: &str) -> Result<Vec<(&'static str, String)>, String> {
+    #[cfg(feature = "rocm")]
+    if card.starts_with("gfx") {
+        let mut texts = texts()?;
+        texts.push(("self-test", crate::hip::SELF_TEST.into()));
+        return Ok(texts);
+    }
+    let _ = card;
+    texts()
+}
+
+/// `text` compiled for `card` here, and the name of its file.
+fn compile_for(card: &str, text: &str) -> Result<(String, Vec<u8>), String> {
+    #[cfg(feature = "rocm")]
+    if card.starts_with("gfx") {
+        return crate::hip::nvrtc::file(text, card);
+    }
+    #[cfg(feature = "gpu")]
+    if let Ok(family) = card.parse() {
+        let ptx = nvidia::compile(text, family)?.to_src();
+        return Ok((nvidia::file_name(text, family), ptx.into_bytes()));
+    }
+    let _ = text;
+    Err(format!("this GTOpen makes no programs for \"{card}\""))
+}
 
 /// What only NVIDIA's cards need.
 #[cfg(feature = "gpu")]
@@ -112,7 +158,7 @@ mod nvidia {
 
     use cudarc::nvrtc::{CompileOptions, Ptx};
 
-    use super::{e, number, texts, FOLDER};
+    use super::{e, number, FOLDER};
 
     /// `source` for a card of `family` (86 for compute_86): the file that
     /// came with GTOpen, or else compiled here.
@@ -126,7 +172,7 @@ mod nvidia {
     /// `source` compiled here. The family is the card's own: a fixed one is
     /// refused by older cards and leaves newer ones with code that was made
     /// for others.
-    fn compile(source: &str, family: u32) -> Result<Ptx, String> {
+    pub(super) fn compile(source: &str, family: u32) -> Result<Ptx, String> {
         // Only for tests: nothing but the shipped files.
         if std::env::var("SOLVER_NVRTC").is_ok_and(|v| v == "0") {
             return Err("no compiled program for this card (SOLVER_NVRTC=0)".into());
@@ -173,23 +219,6 @@ mod nvidia {
             .max()?;
         std::fs::read_to_string(folder.join(file_name(source, newest))).ok()
     }
-
-    /// Compiles all of [`texts`] into `folder`, for cards of each of `families`
-    /// and the ones after it. Needs nvrtc, but no card.
-    pub fn write(folder: &Path, families: &[u32]) -> Result<usize, String> {
-        std::fs::create_dir_all(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
-        let texts = texts()?;
-        for &family in families {
-            for (name, text) in &texts {
-                let ptx = compile(text, family)
-                    .map_err(|err| format!("{name}, for compute_{family}: {err}"))?
-                    .to_src();
-                let file = folder.join(file_name(text, family));
-                std::fs::write(&file, ptx).map_err(|err| format!("{}: {err}", file.display()))?;
-            }
-        }
-        Ok(families.len() * texts.len())
-    }
 }
 
 #[cfg(test)]
@@ -197,8 +226,6 @@ mod tests {
     use super::*;
     #[cfg(feature = "gpu")]
     use nvidia::{file_name, find};
-    #[cfg(feature = "gpu")]
-    use std::path::Path;
 
     #[test]
     #[cfg(feature = "gpu")]
@@ -283,13 +310,27 @@ mod tests {
         assert_eq!(numbers.len(), texts.len(), "a program is listed twice");
     }
 
+    #[test]
+    fn a_kind_of_card_nobody_makes_gets_no_files() {
+        let folder = std::env::temp_dir().join(format!("gtopen-no-card-{}", std::process::id()));
+        for card in ["", "rtx", "75a"] {
+            let said = write(&folder, &[card.into()]).unwrap_err();
+            assert!(
+                said.ends_with(&format!("no programs for \"{card}\"")),
+                "{said}"
+            );
+        }
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
     /// NVIDIA's compiler takes every program, for every family a package has.
     #[test]
     #[cfg(feature = "gpu")]
     #[ignore = "needs nvrtc (no card)"]
     fn nvidias_compiler_takes_every_program() {
         let folder = std::env::temp_dir().join(format!("gtopen-ptx-{}", std::process::id()));
-        let made = write(&folder, &[61, 75]).unwrap();
+        let made = write(&folder, &["61", "75"].map(String::from)).unwrap();
         assert_eq!(made, 2 * texts().unwrap().len());
         for (name, text) in texts().unwrap() {
             let ptx = find(&folder, &text, 89).unwrap();

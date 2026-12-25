@@ -160,7 +160,7 @@ impl Lab {
     fn new() -> Result<Lab, String> {
         let said = |e: crate::device::driver::DriverError| crate::device::said(e);
         let context = CudaContext::new(0).map_err(said)?;
-        let program = compile_ptx_with_opts(include_str!("selftest.cu"), Default::default())
+        let program = compile_ptx_with_opts(super::SELF_TEST, Default::default())
             .map_err(crate::device::said)?;
         Ok(Lab {
             stream: context.new_stream().map_err(said)?,
@@ -674,7 +674,7 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
         say(&format!("  PROBLEM: {problem}"));
     }
     if let Err(problem) = &libraries.compiler {
-        match nvrtc::available(include_str!("selftest.cu")) {
+        match nvrtc::available(super::SELF_TEST) {
             Ok(()) => {
                 say("  no compiler (hipRTC), and none needed: the kernels were compiled beforehand")
             }
@@ -762,7 +762,7 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
         "copies and clearing",
         Lab::memory().map(|()| String::new()).map_err(Trouble::text),
     );
-    if nvrtc::available(include_str!("selftest.cu")).is_err() {
+    if nvrtc::available(super::SELF_TEST).is_err() {
         say("The kernels cannot be compiled on this computer, so nothing can be solved on the");
         say("card yet and GTOpen solves on the CPU. Install the HIP SDK and run this again.");
         say("RESULT: FAIL (AMD's kernel compiler is missing: install the AMD HIP SDK)");
@@ -771,7 +771,7 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
 
     say("the kernels:");
     for (name, source) in [
-        ("selftest.cu", include_str!("selftest.cu")),
+        ("selftest.cu", super::SELF_TEST),
         ("kernels.cu", include_str!("../gpu/kernels.cu")),
         ("kernels_q.cu", include_str!("../gpu/kernels_q.cu")),
         ("three players", include_str!("../multiway/kernels.cu")),

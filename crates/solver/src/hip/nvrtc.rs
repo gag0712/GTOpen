@@ -89,6 +89,14 @@ pub(super) fn available(source: &str) -> Result<(), String> {
     card::compiler().map(drop)
 }
 
+/// `source` compiled for cards of `arch` here, and the name of its file in an
+/// installed GTOpen.
+pub(crate) fn file(source: &str, arch: &str) -> Result<(String, Vec<u8>), String> {
+    let text = program_text(source);
+    let made = compile_with(card::compiler()?, &text, &options(arch))?;
+    Ok((ready_name(&text, arch), made.code.to_vec()))
+}
+
 pub fn compile_ptx_with_opts<S: AsRef<str>>(
     source: S,
     _options: CompileOptions,
@@ -194,21 +202,9 @@ mod tests {
         let compiler = card::compiler()
             .unwrap_or_else(|e| panic!("{e}\n{:#?}", crate::hip::library::libraries().tried));
         for arch in ["gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201"] {
-            for (name, source) in [
-                ("selftest", include_str!("selftest.cu")),
-                ("two players", include_str!("../gpu/kernels.cu")),
-                (
-                    "two players, small numbers",
-                    include_str!("../gpu/kernels_q.cu"),
-                ),
-                ("three players", include_str!("../multiway/kernels.cu")),
-                (
-                    "three players, small numbers",
-                    crate::multiway::gpu::SMALL_KERNELS,
-                ),
-            ] {
+            for (name, source) in programs::texts_for(arch).unwrap() {
                 let start = std::time::Instant::now();
-                let made = compile_with(compiler, &program_text(source), &options(arch))
+                let made = compile_with(compiler, &program_text(&source), &options(arch))
                     .unwrap_or_else(|e| panic!("{name} for {arch}: {e}"));
                 // the code object's notes: a key, then 32 as one byte
                 let key = b".wavefront_size";
@@ -240,7 +236,6 @@ mod tests {
 
     #[test]
     fn a_program_compiled_beforehand_is_found_by_its_text() {
-        // the number of tools/hip's script, worked out there by itself
         assert_eq!(ready_name("", "gfx1201"), "gfx1201-cbf29ce484222325.bin");
         assert_eq!(ready_name("a", "gfx1100"), "gfx1100-af63dc4c8601ec8c.bin");
         assert_eq!(
