@@ -16,6 +16,16 @@ player's column is empty. A bucket row is a filter row (`.cmp-row[data-key]`:
 point to preview, click to keep), and the numbers stay the whole ranges'
 whatever filters are on. Page only.
 
+## Copy range
+
+"copy range" above the grids of Browse and the Preflop Lab
+(`web/js/range_copy.js`, `node tools/test_range_copy.mjs`) puts a range on the
+clipboard as Setup's range box writes it: every hand that gets here, or its
+part that takes one action (`copyRanges` in `browse.js` and `preflop_lab.js`
+say what is offered). `navigator.clipboard` is only there on https and on the
+computer itself, so a phone that opens GTOpen over the network copies the old
+way (`execCommand`). Page only.
+
 ## Hover tips on the hand grids
 
 Hover tips on the hand grids (the Browse combo popup `#hand-pop` and the

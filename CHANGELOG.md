@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.75.0 - 2026-12-28
+
+- Browse and the Preflop Lab: "copy range", above the hand grid, copies a range as text: every hand that gets to the decision on the screen, or the hands that take one of its actions, each with how often. Paste it into the range box in Setup or into another program. In Browse only the hands your filters leave are copied.
+- This works after a refresh of the page.
+
 ## 1.74.0 - 2026-12-27
 
 - Side games. The Preflop Lab's form has a new choice, "Side game", for cash tables that play one on top of the pots:
