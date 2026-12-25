@@ -2,9 +2,9 @@
 //!
 //! The same rounds as `PreflopSolver::try_iterate`: the seats learn in turn,
 //! each against what the ones before it have just changed, then everything is
-//! discounted. `plan.rs` lays the game out, `kernels.metal` does the sums. What
-//! this engine leaves out (`MetalPreflop::unsupported`) is refused when it is
-//! made, so that the caller solves on the CPU; nothing is approximated.
+//! discounted. `plan.rs` lays the game out, `kernels.metal` does the sums. A
+//! game that is too big is refused when the engine is made, so that the caller
+//! solves on the CPU; nothing is approximated.
 //!
 //! After a seat has learned only its own reaches have moved, so a round goes
 //! down the tree once in all. The flop corrections of the leaf nets are worked
@@ -27,7 +27,7 @@ use super::{
 };
 use crate::preflop::{
     equity::{class_prob, NUM_CLASSES},
-    metal_plan::{self, Blocks, DeckTables, Equities, Plan, Price, Span, LANES},
+    metal_plan::{self, Blocks, DeckTables, Equities, Plan, Price, Span, ThreeTables, LANES},
     rnr::PfTrustReadout,
     PreflopSolver,
 };
@@ -41,6 +41,11 @@ const GROUP: usize = 256;
 /// six simdgroups and one, as the kernels expect.
 const DECK_GROUP: usize = 192;
 const PRIZE_GROUP: usize = 32;
+
+/// The pots the exact table prices at a time, and the threads that share them:
+/// one for each class and four of the pots.
+const EXACT_POTS: usize = 16;
+const EXACT_GROUP: usize = (NUM_CLASSES * EXACT_POTS / 4).next_multiple_of(LANES);
 
 /// Work in one command buffer, in nanoseconds of an M1 Max (`Which::cost`).
 /// The smallest Apple GPU takes four to five times as long.
@@ -76,6 +81,9 @@ struct Tables {
     base: u64,
     order: u64,
     places: u64,
+    pairs: u64,
+    jointly: u64,
+    dealt: u64,
     corrections: u64,
     reads: u64,
     reach: u64,
@@ -122,6 +130,7 @@ enum Which {
     Split,
     /// By the number of opponents.
     Deck(u8),
+    Exact,
     Leaves,
     Sum,
     Own,
@@ -130,7 +139,7 @@ enum Which {
 }
 
 impl Which {
-    const ALL: [Which; 20] = [
+    const ALL: [Which; 21] = [
         Which::Down,
         Which::Masses,
         Which::Ranks,
@@ -139,6 +148,7 @@ impl Which {
         Which::HeadsUp,
         Which::Product,
         Which::Split,
+        Which::Exact,
         Which::Leaves,
         Which::Sum,
         Which::Own,
@@ -167,6 +177,7 @@ impl Which {
             Which::HeadsUp => "heads_up",
             Which::Product => "product",
             Which::Split => "split",
+            Which::Exact => "exact",
             Which::Leaves => "leaves",
             Which::Sum => "up_sum",
             Which::Own => "up_own",
@@ -181,6 +192,7 @@ impl Which {
     fn group(self) -> usize {
         match self {
             Which::Deck(_) => DECK_GROUP,
+            Which::Exact => EXACT_GROUP,
             Which::Prizes => PRIZE_GROUP,
             _ => GROUP,
         }
@@ -193,6 +205,7 @@ impl Which {
             Which::Ranks => 13,
             Which::Deck(_) => DECK_GROUP,
             Which::Prizes => PRIZE_GROUP,
+            Which::Exact => EXACT_GROUP / EXACT_POTS,
             _ => NUM_CLASSES,
         }
     }
@@ -201,6 +214,7 @@ impl Which {
     fn cost(self) -> u64 {
         match self {
             Which::Deck(n) => [2000, 3500, 4500, 7500, 9000, 12000, 15000][n as usize - 2],
+            Which::Exact => 6500,
             Which::HeadsUp | Which::Product | Which::Split | Which::Matchups => 300,
             Which::Leaves | Which::Own => 60,
             _ => 30,
@@ -215,6 +229,10 @@ impl Which {
             Which::Deck(_) => 32,
             // how often each of nine seats beats each, and the seat's values
             Which::Prizes => return vec![81 * 4, 12 * 4],
+            Which::Exact => {
+                let range = NUM_CLASSES * EXACT_POTS * 4;
+                return vec![range, range, 128 * EXACT_POTS * 4];
+            }
             _ => return Vec::new(),
         };
         let parts = DECK_GROUP * each;
@@ -295,15 +313,6 @@ pub struct MetalPreflop {
 }
 
 impl MetalPreflop {
-    /// Why this game needs the CPU engine, if it does.
-    pub fn unsupported(s: &PreflopSolver) -> Option<&'static str> {
-        if s.three_way.is_some() {
-            Some("the exact table for three players runs on the CPU only")
-        } else {
-            None
-        }
-    }
-
     pub fn new(s: &PreflopSolver) -> Result<MetalPreflop, String> {
         MetalPreflop::with_budget(s, u64::MAX)
     }
@@ -328,9 +337,6 @@ impl MetalPreflop {
         s: &PreflopSolver,
         room: impl FnOnce(u64) -> Option<u64>,
     ) -> Result<MetalPreflop, String> {
-        if let Some(why) = MetalPreflop::unsupported(s) {
-            return Err(why.into());
-        }
         let device = Device::open(SOURCE)?;
         let plan = Plan::new(s)?;
         let bytes = bytes_of(s, &plan);
@@ -362,8 +368,10 @@ impl MetalPreflop {
             Some(deck) => DeckTables::new(deck),
             None => DeckTables::default(),
         };
+        let three = s.three_way.as_deref().map(ThreeTables::new);
+        let three = three.unwrap_or_default();
         // what the kernels that share their work take for granted
-        let shares = |w: &&Which| matches!(w, Which::Deck(_) | Which::Prizes);
+        let shares = |w: &&Which| matches!(w, Which::Deck(_) | Which::Exact | Which::Prizes);
         let fits = |w: &Which| {
             let kernel = &kernels[w.index()];
             let shared: usize = w.shared(deck.rooms).iter().sum();
@@ -438,6 +446,9 @@ impl MetalPreflop {
             base: put(device.upload(&eq.base))?,
             order: put(device.upload(&deck.order))?,
             places: put(device.upload(&deck.places))?,
+            pairs: put(device.upload(&three.pairs))?,
+            jointly: put(device.upload(&three.jointly))?,
+            dealt: put(device.upload(&three.dealt))?,
             corrections: corrections.address(),
             reads: put(device.upload(trust.map_or(&[][..], |t| &t.reads)))?,
             reach: reach.address(),
@@ -833,6 +844,10 @@ fn ranks_of(s: &PreflopSolver, plan: &Plan) -> usize {
     }
 }
 
+fn three_of(s: &PreflopSolver) -> usize {
+    s.three_way.as_ref().map_or(0, |_| ThreeTables::LEN)
+}
+
 /// One table for payouts, two with bounties.
 fn matchups_of(s: &PreflopSolver, plan: &Plan) -> usize {
     let tables = match (&s.cfg.icm, s.cfg.has_bounties()) {
@@ -852,6 +867,7 @@ fn bytes_of(s: &PreflopSolver, plan: &Plan) -> u64 {
         + learners
         + blocks * NUM_CLASSES
         + plan.reach_blocks
+        + three_of(s)
         + ranks_of(s, plan)
         + matchups_of(s, plan)
         + plan.forced.len()
@@ -1009,6 +1025,7 @@ impl Schedule<'_> {
                     Price::HeadsUp(model) => (Which::HeadsUp, model as u32),
                     Price::Product => (Which::Product, 0),
                     Price::Deck(n) => (Which::Deck(n), 0),
+                    Price::Exact => (Which::Exact, 0),
                     Price::Split => (Which::Split, 0),
                 };
                 let mut op = op(which, group.span, p, mode);

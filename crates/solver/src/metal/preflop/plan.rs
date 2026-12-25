@@ -23,6 +23,7 @@ use super::{
     equity::{class_prob, TieTable, NUM_CLASSES},
     icm::IcmFlat,
     multiway::{CoupledDeck, SAMPLES},
+    three_way::ThreeWayTable,
     PNode, PreflopSolver, KIND_ACTION, KIND_POT_SHARE,
 };
 
@@ -134,6 +135,8 @@ pub(crate) enum Price {
     Product,
     /// The coupled deck, by the number of opponents (2 to 8).
     Deck(u8),
+    /// Two opponents, by the table that deals all three hands from one deck.
+    Exact,
     /// Not a pot: what it is worth beyond half of it that two players who are
     /// all in split, where a bounty is not split with it.
     Split,
@@ -669,6 +672,9 @@ fn pots_of(s: &PreflopSolver, nd: &PNode) -> Vec<(f64, u32)> {
 fn price_of(s: &PreflopSolver, i: usize, p: usize, mask: u32, amount: f64) -> (Price, f32, f64) {
     let nd = &s.nodes[i];
     let opponents = mask.count_ones() - 1;
+    if opponents == 2 && s.three_way.is_some() {
+        return (Price::Exact, 1.0, amount);
+    }
     if opponents >= 2 && s.multiway.is_some() {
         return (Price::Deck(opponents as u8), 1.0, amount);
     }
@@ -934,6 +940,53 @@ impl DeckTables {
             order,
             places,
             rooms: (rows + 1) * LANES,
+        }
+    }
+}
+
+/// Pairs of classes of two opponents, in as many parts as `exact` in
+/// kernels.metal takes them in.
+const PAIRS: usize = (NUM_CLASSES * (NUM_CLASSES + 1) / 2).next_multiple_of(128);
+
+/// The table for three players (three_way.rs) laid out for `exact`. It does not
+/// tell the opponents apart, so half of it is enough.
+#[derive(Default)]
+pub(crate) struct ThreeTables {
+    /// The classes of each pair, the lower one first (in the low byte).
+    pub pairs: Vec<u32>,
+    /// `[class][pair]`: the chance that the three hands can be dealt times the
+    /// class's share of the pot, and that chance. Half of both where the
+    /// opponents have the same class: a pair counts for both ways to have it.
+    pub jointly: Vec<f32>,
+    pub dealt: Vec<f32>,
+}
+
+impl ThreeTables {
+    /// Numbers in the tables of a game that has them.
+    pub const LEN: usize = PAIRS * (1 + 2 * NUM_CLASSES);
+
+    pub fn new(table: &ThreeWayTable) -> ThreeTables {
+        const NC: usize = NUM_CLASSES;
+        let mut pairs: Vec<u32> = (0..NC as u32)
+            .flat_map(|a| (a..NC as u32).map(move |b| a | b << 8))
+            .collect();
+        let lay_out = |from: &[f32]| {
+            let mut out = vec![0.0; NC * PAIRS];
+            for (row, from) in out.chunks_mut(PAIRS).zip(from.chunks(NC * NC)) {
+                for (x, pair) in row.iter_mut().zip(&pairs) {
+                    let (a, b) = ((pair & 0xff) as usize, (pair >> 8) as usize);
+                    *x = from[a * NC + b] * if a == b { 0.5 } else { 1.0 };
+                }
+            }
+            out
+        };
+        let (jointly, dealt) = table.arrays();
+        let (jointly, dealt) = (lay_out(jointly), lay_out(dealt));
+        pairs.resize(PAIRS, 0);
+        ThreeTables {
+            pairs,
+            jointly,
+            dealt,
         }
     }
 }

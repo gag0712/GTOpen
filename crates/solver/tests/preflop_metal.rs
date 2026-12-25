@@ -19,6 +19,7 @@ use solver::{
         equity::{EquityTable, NUM_CLASSES},
         estimate_tree,
         rnr::PfTrustReadout,
+        three_way::ThreeWayTable,
         BucketPolicy, PreflopSolver, SeatProfile, BUCKET_VS_RAISE, NUM_BUCKETS,
     },
 };
@@ -351,6 +352,49 @@ fn a_tournament_with_its_nets() {
     same_solve(build, 60);
 }
 
+/// Three players by the table that deals all their hands from one deck.
+#[test]
+fn three_players_exactly() {
+    let all_in = json!({"stack": 40.0, "stacks": [40.0, 8.0, 20.0, 40.0], "add_allin": true});
+    let mut nets = all_in.clone();
+    for (key, value) in [
+        ("realization", "leafnet"),
+        ("leaf_net", "v4"),
+        ("leaf_net_3p", "v1"),
+    ] {
+        nets[key] = json!(value);
+    }
+    nets["card_removal"] = json!(true);
+    let mut payouts = all_in.clone();
+    payouts["rake_pct"] = json!(0.0);
+    payouts["icm"] = json!({"payouts": [50.0, 30.0, 20.0]});
+    let games = [
+        seats(3, json!({"stack": 20.0})),
+        seats(
+            3,
+            json!({"stack": 40.0, "stacks": [40.0, 3.0, 40.0], "add_allin": true, "max_raises": 3}),
+        ),
+        seats(4, all_in),
+        seats(4, nets),
+        seats(4, payouts),
+    ];
+    let exact = Arc::new(ThreeWayTable::build(64));
+    for kind in games {
+        println!("{kind}");
+        let build = || {
+            let mut s = game(kind.clone());
+            s.set_three_way_table(exact.clone()).unwrap();
+            s
+        };
+        same_solve(build, 60);
+        // (the size said has the table in it)
+        let s = build();
+        let said = preflop::need_of(&s.cfg, &estimate_tree(&s.cfg).unwrap());
+        let taken = MetalPreflop::new(&s).unwrap().bytes();
+        close(said + preflop::policy_bytes(&s), taken);
+    }
+}
+
 fn policy(call: f32, raise: f32) -> BucketPolicy {
     BucketPolicy {
         raise_multiples: Vec::new(),
@@ -564,6 +608,11 @@ fn a_game_that_does_not_fit_is_refused() {
     assert!(why.contains("GPU memory"), "{why}");
 }
 
+fn close(said: u64, taken: u64) {
+    let part = said as f64 / taken as f64;
+    assert!((0.98..1.05).contains(&part), "{said} said, {taken} taken");
+}
+
 /// What the page says before a game is built, against what it takes then.
 #[test]
 fn the_memory_is_known_before_the_game_is_built() {
@@ -592,10 +641,6 @@ fn the_memory_is_known_before_the_game_is_built() {
             "stack": 30.0, "add_allin": true, "card_removal": true}),
         ),
     ];
-    let close = |said: u64, taken: u64| {
-        let part = said as f64 / taken as f64;
-        assert!((0.98..1.05).contains(&part), "{said} said, {taken} taken");
-    };
     let taken = |s: &PreflopSolver| MetalPreflop::new(s).unwrap().bytes();
     let said = |s: &PreflopSolver| preflop::need_of(&s.cfg, &estimate_tree(&s.cfg).unwrap());
     for kind in games {

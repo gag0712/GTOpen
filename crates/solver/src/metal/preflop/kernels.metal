@@ -2,8 +2,8 @@
 // of the processor's engine (preflop/mod.rs, multiway.rs, removal.rs, icm.rs);
 // keep the two in step. The layout is plan.rs beside this file.
 //
-// One pass of a seat: its pots are priced (heads_up, product, deck_N; before
-// them prizes and after them split in a game with payouts), leaves turns the
+// One pass of a seat: its pots are priced (heads_up, product, deck_N, exact;
+// before them prizes and after them split in a game with payouts), leaves turns the
 // prices into values, up_sum and up_own carry them to the root and update the
 // seat's strategy, down and masses give the seat its new reaches.
 //
@@ -67,6 +67,9 @@ struct Tables {
     device const float* base;
     device const uint4* order;
     device const ushort4* places;
+    device const uint* pairs;     // the table for three players (ThreeTables in plan.rs)
+    device const float4* jointly;
+    device const float4* dealt;
     device const float* corrections;
     device const float* reads; // their reaches, laid out like the learners' arenas
     device float* reach;
@@ -464,6 +467,64 @@ DECK(deck_5, Wide<float>, 5)
 DECK(deck_6, Wide<float2>, 6)
 DECK(deck_7, Wide<float3>, 7)
 DECK(deck_8, Wide<float4>, 8)
+
+// ---- Pots of three by the table that deals all hands from one deck ----
+//
+// A class's share is the sum over the opponents' pairs of classes of the pair's
+// weight * jointly[class][pair], as a part of the same sum of dealt. The table
+// (three_way.rs) does not tell the opponents apart, so a pair stands for both
+// ways to have it. A threadgroup prices 16 pots with every number it reads: it
+// works out the weights of 128 pairs at a time, then a thread for each class
+// and four of the pots adds them up.
+
+#define PAIRS 14464 // 169 * 170 / 2 and some empty ones
+#define PART 128
+
+kernel void exact(constant Tables& t [[buffer(0)]],
+    constant Args& g [[buffer(1)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint tid [[thread_position_in_threadgroup]],
+    uint threads [[threads_per_threadgroup]],
+    threadgroup float4* first [[threadgroup(0)]],
+    threadgroup float4* second [[threadgroup(1)]],
+    threadgroup float4* weights [[threadgroup(2)]])
+{
+    // the opponents' ranges, the pots side by side
+    for (uint i = tid; i < 32 * NC; i += threads) {
+        const uint k = i % 16, at = min(group * 16 + k, g.count - 1), h = i / 32;
+        const Item item = t.items[g.first + at];
+        const uint others = item.mask & ~(1u << g.p);
+        const uint b = t.sources[item.node * t.seats + ctz(i & 16 ? others & (others - 1) : others)];
+        ((threadgroup float*)(i & 16 ? second : first))[h * 16 + k] = t.reach[b * NC + h] / max(t.mass[b], 1e-30f);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint h = min(tid / 4, NC - 1), q = tid % 4;
+    device const float4* jointly = t.jointly + h * (PAIRS / 4);
+    device const float4* dealt = t.dealt + h * (PAIRS / 4);
+    float4 won = 0.f, all = 0.f;
+    for (uint from = 0; from < PAIRS; from += PART) {
+        for (uint i = tid; i < PART * 4; i += threads) {
+            const uint pair = t.pairs[from + i / 4], a = (pair & 0xff) * 4 + i % 4, b = (pair >> 8) * 4 + i % 4;
+            weights[i] = first[a] * second[b] + first[b] * second[a];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint k = 0; k < PART / 4; k++) {
+            const float4 s = jointly[from / 4 + k], d = dealt[from / 4 + k];
+            threadgroup const float4* w = weights + k * 16 + q;
+            won += w[0] * s.x + w[4] * s.y + w[8] * s.z + w[12] * s.w;
+            all += w[0] * d.x + w[4] * d.y + w[8] * d.z + w[12] * d.w;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid >= 4 * NC) return;
+    for (uint i = 0; i < 4; i++) {
+        const uint at = group * 16 + q * 4 + i;
+        if (at >= g.count) return;
+        const Item item = t.items[g.first + at];
+        if (dead(t, t.sources + item.node * t.seats, g.p)) continue;
+        pay(t, g, item.node, h, item.amount * (all[i] > 0.f ? won[i] / all[i] : 1.f / 3.f));
+    }
+}
 
 // ---- Prizes ----
 //

@@ -1,7 +1,7 @@
 //! Rounds of the Preflop Lab on an Apple silicon GPU against the CPU engine.
 //!
 //!   cargo run --release -p solver --features metal --example preflop_metal_bench -- \
-//!       [2|4|6|8|6icm|settings.json]... [--pairs N] [--reversed] [--metal-only]
+//!       [2|4|6|8|6icm|settings.json]... [--pairs N] [--reversed] [--metal-only] [--exact]
 //!
 //! To be run in the repo root. A game first goes through 52 rounds on the GPU,
 //! so that both engines are timed on a solve that is under way (later rounds
@@ -9,7 +9,9 @@
 //! second or more, one after the other, the order changing from pair to pair.
 //! The leaf nets are the CPU's with both engines, every 50 rounds, and have a
 //! line of their own. `cores` is how many processors the CPU engine really
-//! got: on a busy machine its times say little.
+//! got: on a busy machine its times say little. `--exact` prices three players
+//! by the table that deals all hands from one deck (a rough one, made here in
+//! half a minute).
 
 #[cfg(not(all(feature = "metal", target_os = "macos")))]
 fn main() {
@@ -20,7 +22,7 @@ fn main() {
 fn main() {
     use solver::{
         metal::preflop::MetalPreflop,
-        preflop::{equity::EquityTable, PreflopSolver},
+        preflop::{equity::EquityTable, three_way::ThreeWayTable, PreflopSolver},
     };
     use std::{sync::Arc, time::Instant};
 
@@ -52,10 +54,15 @@ fn main() {
     };
     println!("{} CPU threads", rayon::current_num_threads());
     let equity = Arc::new(EquityTable::standard());
+    let exact = args.iter().any(|a| a == "--exact");
+    let exact = exact.then(|| Arc::new(ThreeWayTable::build(100)));
     for name in names {
         let config = serde_json::from_value(game(name)).expect("a game's settings");
         let mut s = PreflopSolver::new(config, equity.clone()).unwrap();
         assert!(s.realization_note.is_empty(), "{}", s.realization_note);
+        if let Some(table) = &exact {
+            s.set_three_way_table(table.clone()).unwrap();
+        }
         let mut gpu = MetalPreflop::new(&s).unwrap();
         println!(
             "\n{name}: {} nodes, {:.0} MB on the CPU, {:.0} MB more on the GPU",
