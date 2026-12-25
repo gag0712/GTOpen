@@ -27,7 +27,7 @@ function node(path) {
   };
 }
 const db = new Map(), asked = [], failing = new Set();   // `failing`: paths whose next request does not get through
-let running = null, done = 0, ran = null, shares = false;
+let running = null, done = 0, slow = 0, ran = null, shares = false;
 let walked = () => {};   // told of every decision of the Lab that is asked for
 let late = null;   // the results of a running check are on their way until this promise is kept
 let config = { positions: SEATS, stack: 100, posts: [0, 0, 0, 0, 0.5, 1], ante: 0 };
@@ -45,7 +45,7 @@ const routes = {
   '/api/hands/status': () => (running ? { running: true, name: running, done, total: 9, seconds: 0 } : { running: false }),
   '/api/share': () => ({ on: true, hands: true }),
   '/api/preflop/session': () => ({ config, state: 'done', iteration: 500, seats: [] }),
-  '/api/preflop/node': async b => { walked(); await wait(0); return node(b.path || []); },
+  '/api/preflop/node': async b => { walked(); await wait(slow); return node(b.path || []); },
   '/api/preflop/action-evs': () => ({ evs: Array.from({ length: 3 * 169 }, (_, i) => Math.floor(i / 169)) }),
   '/api/preflop/export': () => ({ range_oop: 'AA,AQo,KJo', range_ip: 'AA,AQo,KJo', pot_bb: 5.5, eff_stack_bb: 97.5, positions: ['BB', 'BTN'] }),
 };
@@ -89,6 +89,69 @@ const doneB = () => ({
   results: Object.fromEntries(B.map(h => [h.id, { ok: true, decisions: [LOST], cut: null }])),
 });
 const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summary: { hands: A.length } }, results: {} });
+
+// ----- another session is looked at while the hands are walked, then the first one again -----
+{
+  db.set('B', doneB()); startA();
+  slow = 5;
+  const pc = await page();
+  await pc.open('A');
+  pc.check();
+  await pc.open('B'); await pc.open('A');
+  await until('the flops are being solved', () => asked.includes('/api/hands/run'));
+  const walked = saved('A');
+  assert.equal(walked.checked, A.length);
+  assert.ok(walked.flops > 0, 'the sample has flops');
+  solveAll('A');
+  await until('the check has ended', () => !pc.app.busy());
+  await wait(60);
+  const end = saved('A');
+  assert.equal(end.checked, A.length, 'the check before the flop is kept');
+  assert.equal(end.solved, walked.flops, 'and so is every solved flop');
+  assert.ok(end.lost >= 2.5 * walked.flops, `${end.lost}`);
+  assert.doesNotMatch(pc.text(), /CHECK \d+ HANDS/, 'the page does not offer the check again');
+  slow = 0;
+}
+
+// ----- another session stays open: it keeps what it shows -----
+{
+  db.clear(); asked.length = 0;
+  startA(); db.set('B', doneB());
+  const pc = await page();
+  await pc.open('B');
+  const before = pc.text();
+  assert.match(before, /5\.0|2\.50/);
+  await pc.open('A');
+  pc.check();
+  await pc.open('B');
+  await until('the flops are being solved', () => asked.includes('/api/hands/run'));
+  await wait(60);
+  assert.doesNotMatch(pc.text(), /Nothing given up|flop not solved yet/, 'the other session is not emptied');
+  solveAll('A');
+  await until('the check has ended', () => !pc.app.busy());
+  await wait(60);
+  assert.ok(saved('A').lost > 0);
+  assert.deepEqual(saved('B'), { hands: 2, checked: 2, flops: 2, solved: 2, lost: 5 });
+}
+
+// ----- a page that had the session open before another one checked it again -----
+{
+  db.clear();
+  db.set('B', doneB());
+  const phone = await page();
+  await phone.open('B');
+  const newer = doneB();
+  newer.doc.game.text = 'a newer game';
+  newer.doc.hands = B.map((h, i) => (i ? h : { ...h, mark: { note: 'mine' } }));
+  db.set('B', newer);
+  running = 'B';
+  await until('the phone follows', () => phone.app.busy());
+  running = null;
+  await until('the phone sees the end', () => !phone.app.busy());
+  await wait(60);
+  assert.equal(db.get('B').doc.game.text, 'a newer game');
+  assert.deepEqual(db.get('B').doc.hands[0].mark, { note: 'mine' });
+}
 
 // ----- a file is dropped once more while the list of sessions cannot be read -----
 {

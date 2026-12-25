@@ -202,7 +202,10 @@ clear; the file itself stays and holds nothing. The page needs nothing for this:
 follows that check like any it did not start, and reads the session again
 when it ends (`finish`) instead of writing back its own copy. The same goes for
 the page's own check: a hand typed in on the phone while the PC checked the
-session was gone when that check ended, up to 1.72.4. It also reads it again
+session was gone when that check ended, up to 1.72.4. The user may also have been
+to another session and back meanwhile: `S.doc` and `S.results` are of the session
+SHOWN, not of the one checked (`node tools/test_hand_run.mjs`, the real page code
+on `tools/mini_dom.mjs`). It also reads it again
 before a check or a hand's WHY starts: CHECK THE REST on a page that had missed
 a newer check solved the older one's flops, with that game's ranges.
 Reports and solves are NOT told of each other across programs. The server's

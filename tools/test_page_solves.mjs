@@ -1,5 +1,7 @@
-// A turn report (web/js/street_report_view.js) that is read while another spot is opened, run as it is against a small
-// server made up here: what one solve answered is never kept as another's.
+// Pages that go on reading the open solve while the user moves on: a turn
+// report (web/js/street_report_view.js) and a round of Practice
+// (web/js/practice.js), run as they are against a small server made up here.
+// What was read for one decision or solve is never shown or kept as another's.
 // node tools/test_page_solves.mjs
 import assert from 'node:assert/strict';
 import { El, reply, until, wait, words } from './mini_dom.mjs';
@@ -162,6 +164,102 @@ async function report(line = [0, 0]) {
   await wait(400);
   slow = 0; ask = null;
   assert.equal(busy(), '');
+}
+
+// ----- READ THE RIVERS, and on to another decision while it reads -----
+{
+  const stay = await report();
+  await stay.tab('paths');
+  await stay.el.querySelector('#sr-rivers').click();
+  await until('the rivers are read', () => stay.el.querySelector('#sr-busy')?.classList.contains('hidden') !== false);
+  const right = stay.river();
+  assert.match(right, /90%/);
+
+  const r = await report();
+  await r.tab('paths');
+  slow = 4;
+  r.el.querySelector('#sr-rivers').click();
+  await wait(60);
+  await r.here()[0].click();   // "Check": the other player's decision
+  await wait(900);
+  slow = 0;
+  await r.back();
+  if (!r.el.querySelector('.sr-path')) await r.tab('paths');
+  assert.doesNotMatch(r.river(), /[1-8]\d%/, 'no rivers of the other decision are mixed in');
+  await r.el.querySelector('#sr-rivers')?.click();   // it goes on where it stopped
+  await wait(600);
+  assert.equal(r.river(), right);
+}
+
+// ----- why hands bet, and on to another decision while it is worked out -----
+{
+  const r = await report();
+  await r.tab('grids');
+  whys.length = 0;
+  r.el.querySelector('#sr-mode [data-k="why"]').click();
+  await wait(20);
+  await r.here()[0].click();
+  await until('the other decision is worked out', () => whys.filter(x => x === '0 0 5d 0').length);
+  await wait(100);
+  await r.back();
+  await until('the first one is worked out to its end', () => whys.includes('0 0 5d'));
+  assert.deepEqual(whys.slice().sort(), ['0 0 5d', '0 0 5d 0', '0 0 Ks', '0 0 Ks 0'], 'each card of each decision once, and none in place of another');
+}
+
+// ----- a card of a report is opened in Browse only while its own solve is open -----
+{
+  const r = await report();
+  await r.tab('chart');
+  await r.el.querySelector('.sr-col').click();
+  await wait(20);
+  assert.equal(r.sent.length, 1);
+  open = ELSE;
+  await r.el.querySelector('.sr-col').click();
+  await wait(20);
+  assert.equal(r.sent.length, 1, 'the line of this report means nothing in the other solve');
+  assert.match(r.said.join(), /no longer open/);
+  open = SPOT;
+}
+
+// ----- the best size on one card, after two ways to play the flop -----
+{
+  for (const line of [[0, 0], [1, 1], [0, 0]]) {
+    const r = await report(line);
+    await r.tab('sizes');
+    await r.el.querySelector('#sr-sweep').click();
+    await until('the sizes are solved', () => r.el.querySelector('#sr-sweep-open'));
+  }
+  assert.deepEqual([...library].map(([name, x]) => [name, x.spot.starting_pot]), [['Best size 7h2c2dKs BB, pot 10', 10], ['Best size 7h2c2dKs BB, pot 20', 20]]);
+}
+
+// ----- a round of Practice, and another spot is opened meanwhile -----
+{
+  const { initPractice } = await import('../web/js/practice.js');
+  const el = new El('div');
+  document.body.append(el);
+  const app = initPractice({ el, toast: t => assert.fail(t), openInMyHands() {}, openLine() {}, goTab() {} });
+  const press = async what => { await el.querySelector(`[data-p="${what}"]`).click(); await wait(40); };
+  await app.show();
+  await until('the open solve is offered', () => el.querySelector('[data-p="deal"]'));
+  await press('deal');
+  assert.match(words(el), /BTN vs BB/);
+  await press('act');
+  open = ELSE;
+  app.hide();
+  await app.show();
+  await press('go');           // this one was dealt ahead, from the first solve
+  await press('act');
+  await press('go');
+  assert.match(words(el), /Another spot was opened since this round began/);
+  assert.ok(!el.querySelector('[data-p="act"]'), 'no hand of the other solve under the first one\'s name');
+  await press('end');
+  await press('more');         // DEAL MORE is more of the same round
+  assert.match(words(el), /Another spot was opened/);
+  await press('end');
+  await until('the page for picking is back', () => el.querySelector('[data-p="deal"]'));
+  await press('deal');
+  assert.match(words(el), /CO vs SB/);
+  assert.ok(el.querySelector('[data-p="act"]'));
 }
 
 assert.deepEqual(other, []);

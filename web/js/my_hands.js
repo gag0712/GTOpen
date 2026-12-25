@@ -947,8 +947,9 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
         // hands typed in on another device meanwhile stay, and wait for their check
         const { hands: held } = (await api.handsGet(name)).doc;
         Object.assign(doc, { hands: held, game: info, pre, skips, jobs, ranges, noEvs });
-        if (!adds) { results = {}; if (S.name === name) S.results = results; }
-        rebuild();
+        if (!adds) results = {};
+        // (after another session and back the page has a copy of its own)
+        if (S.name === name) { S.doc = doc; S.results = results; rebuild(); }
         doc.summary = summaryOf(doc, rowsOf(doc, results, false));
         await api.handsSave(name, doc, !adds);
       }

@@ -15,6 +15,7 @@
 
 import { inTheMix, lossOf, counted, NOISE_BB } from './hand_check.js';
 import { factsOf, contexts, leakKey } from './hand_leaks.js';
+import { moneyAt } from './hand_odds.js';
 import { replayFrames, rankWords } from './hand_replay.js';
 import { told, num, timeline } from './hand_words.js';
 import { RARE_STEP } from './preflop_reach.js';
@@ -185,6 +186,13 @@ export function storyOf(lead) {
     .filter(x => x.street !== 'pre' || x.words || x.now);
 }
 
+/** The money in front of the user before they act (`moneyAt`). */
+const moneyNow = lead => {
+  const f = replayFrames(lead).at(-1), key = KEY[f.street];
+  const asked = { ...lead, [key]: [...lead[key], { p: lead.hero, a: 'fold' }] };
+  return moneyAt(asked, timeline(asked).length - 1);
+};
+
 /** The pot odds before the answer, without a hint of what the solve does:
  *  sentences, or [] where there is nothing to work out. */
 export function plainOdds(lead, d) {
@@ -196,7 +204,7 @@ export function plainOdds(lead, d) {
   if (call > 0.005) {
     const out = [`Pot odds ${pct(call / (pot + call))}: ${num(call)} to call ÷ ${num(pot + call)}, the pot after your call.`];
     if (d.street !== 'pre' && f.live.filter(Boolean).length === 2) {
-      const bet = Math.min(top, cap) - f.put[me], before = pot - bet;
+      const { bet, before } = moneyNow(lead);   // a raise: all of it, against the pot before it
       if (before > 0) out.push(`MDF ${pct(before / (before + bet))}: how much of your range has to go on.`);
     }
     return out;

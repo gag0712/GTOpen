@@ -2,6 +2,16 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.74.1 - 2026-12-28
+
+- My Hands: when you look at another session while a check runs and come back, the page shows what the check has found so far. It listed the hands without any result until the check had ended.
+- Turn and river reports: when you go on to another decision while READ THE RIVERS or the reasons for a bet are still being worked out, the numbers of the two decisions no longer mix. Going back reads on where it stopped.
+- Turn and river reports: a click on a card opens it in Browse only while the report's own solve is open, and the page says so otherwise. It used to open the same line in whatever solve was there.
+- FIND BEST SIZE in a turn or river report: the saved report has the pot in its name and no longer replaces the one for the same card after another line or in another spot.
+- Reports, Compare: two reports with other tournament payouts or other all-in settings are no longer called the same spot.
+- Practice: when another spot is opened during a round, the round says so and ends there. It used to go on with hands of the new spot under the old players and board.
+- Practice: MDF was too high facing a raise, because only what was left to call was counted. It now counts the whole raise, as My Hands does.
+
 ## 1.74.0 - 2026-12-27
 
 - Side games. The Preflop Lab's form has a new choice, "Side game", for cash tables that play one on top of the pots:

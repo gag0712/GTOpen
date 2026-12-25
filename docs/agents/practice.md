@@ -24,7 +24,9 @@ its play is the user's own, not an answer to learn. The same goes for a seat
 that plays a player model; the user plays the other one, and a locked decision
 later in the hand is played as locked (`settled`, `plays_a_model`). The solve is
 only read, and a hand carries the name of the solve it
-was dealt from: `/act` and `/why` refuse it once another spot is open. `/act`
+was dealt from: `/act` and `/why` refuse it once another spot is open, and a
+round takes no hand of another solve (`startSolve`,
+`node tools/test_page_solves.mjs`). `/act`
 and `/why` are asked while the user reads, so CONTINUE is ready. The first
 answer counts, TRY IT AGAIN does not. Rounds are kept in
 `saves/practice.json` (the last 200), saved after every answer.

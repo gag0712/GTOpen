@@ -208,6 +208,12 @@ export function initStreetReports(el, ctx) {
   }
   const GONE = 'This part is read from the solve itself, and that solve has changed or is no longer open. Open it in Browse and press the report button again.';
 
+  /** A card of the report in Browse, while its own solve is the open one. */
+  async function toBrowse(card) {
+    const path = pathOf(card);
+    if (await stillOpen()) ctx.openInBrowse?.(path); else ctx.toast?.(GONE, true);
+  }
+
   async function readLevel(line, what, seq) {
     const r = S.rep, out = {};
     let meta = null, done = 0;
@@ -310,7 +316,7 @@ export function initStreetReports(el, ctx) {
 
   /** WHY of bet `target` against the check on `cards`: kept per card. */
   async function ensureWhy(target, cards) {
-    const r = S.rep, lvl = level(), key = lineKey() + '|' + target;
+    const seq = S.seq, r = S.rep, lvl = level(), key = lineKey() + '|' + target;
     const kept = r.why[key] || (r.why[key] = {});
     const todo = cards.filter(c => !(c in kept));
     if (!todo.length) return kept;
@@ -318,6 +324,7 @@ export function initStreetReports(el, ctx) {
     const base = lvl.actions.findIndex(a => a.kind === 'check' || a.kind === 'call');
     let done = 0;
     for (const card of todo) {
+      if (seq !== S.seq) return kept;   // the user went on: `pathOf` is another decision's now
       setBusy(`Working out why… ${done} of ${todo.length} cards`, done++ / todo.length);
       if (!SR.whyAsk(lvl, card, base, target)) { kept[card] = { skip: true }; continue; }
       const path = pathOf(card);
@@ -371,8 +378,11 @@ export function initStreetReports(el, ctx) {
     const key = [lineKey(), group.key, bet].join('|');
     if (S.rep.rivers[key]?.v === 4 && (!withCombos || comboRivers.has(S.rep.name + '|' + key))) return S.rep.rivers[key];
     if (!await stillOpen()) throw new Error(GONE);
-    const r = S.rep, lvl = level(), actor = lvl.actor;
-    const ours = async () => { if (!await stillOpen(r)) throw new Error(GONE); };
+    const seq = S.seq, r = S.rep, lvl = level(), actor = lvl.actor;
+    // the user went on to another line or report: what is read by `pathOf` now
+    // belongs to that one (loadThen says nothing about it)
+    const here = () => { if (seq !== S.seq) throw new Error('moved on'); };
+    const ours = async () => { if (!await stillOpen(r)) throw new Error(GONE); here(); };
     const reply = await readNode([...pathOf(group.cards[0]), act(bet)]);
     const call = reply.node_type === 'action' ? reply.actions.findIndex(a => a.kind === 'call') : -1;
     // v 4 (v 3 before the kinds of hand were split finer): one sum per river card and its kind ("over|Ks"), grouped when drawn,
@@ -393,6 +403,7 @@ export function initStreetReports(el, ctx) {
       let done = read.size;
       const left = jobs.filter(([card, rv]) => !read.has(card + rv));
       const readOne = async ([card, rv]) => {
+        here();
         const p = [...pathOf(card), act(bet), act(call), { type: 'card', card: rv }];
         let v = via == null ? await readNode(p) : await readNode([...p, act(via)]);
         if (first == null) {
@@ -403,6 +414,7 @@ export function initStreetReports(el, ctx) {
           }
           work.via = via; work.first = first;
         }
+        here();
         if (read.has(card + rv)) return;
         read.add(card + rv);                  // from here to the end nothing waits, so a card is in whole or not at all
         setBusy(`Reading the rivers… ${++done} of ${all}`, done / all);
@@ -703,7 +715,7 @@ export function initStreetReports(el, ctx) {
       `<div class="sr-chart${S.show === 'strategy' ? '' : ' sr-values'}${tight ? ' sr-tight' : ''}" style="grid-template-columns:${tracks.join(' ')}">${heads}${cols}</div>` +
       (S.show === 'strategy' ? keyHtml(lvl, SR.pool(lvl, r.cards).f) : heatKey);
     bindCtl();
-    body.querySelectorAll('.sr-col').forEach(b => b.addEventListener('click', () => ctx.openInBrowse?.(pathOf(b.dataset.card))));
+    body.querySelectorAll('.sr-col').forEach(b => b.addEventListener('click', () => toBrowse(b.dataset.card)));
   }
 
   // ---- Grids: a hand grid per kind of card ----
@@ -1192,7 +1204,7 @@ export function initStreetReports(el, ctx) {
       if (!await stillOpen()) throw new Error(GONE);
       const view = await readNode([...r.path, { type: 'card', card }]);
       const spot = SR.streetSpot(r.spot, view);
-      const name = `Best size ${spot.board} ${pos(player)}`;
+      const name = await SR.freeName(`Best size ${spot.board} ${pos(player)}, pot ${+spot.starting_pot.toFixed(2)}`, spot, api.reportsGet);
       await api.reportsRun({ name, spot, boards: [spot.board], sweep: { player, sizes, keep_variants: false } });
       if (seq === S.seq && S.sweep) S.sweep.name = name;
       const t0 = Date.now();
@@ -1243,7 +1255,7 @@ export function initStreetReports(el, ctx) {
       S.sort = { key: h.dataset.sort, dir: S.sort.key === h.dataset.sort ? -S.sort.dir : (h.dataset.sort === 'card' || h.dataset.sort === 'kind' ? 1 : -1) };
       render();
     }));
-    body.querySelectorAll('tr[data-card]').forEach(t => t.addEventListener('click', () => ctx.openInBrowse?.(pathOf(t.dataset.card))));
+    body.querySelectorAll('tr[data-card]').forEach(t => t.addEventListener('click', () => toBrowse(t.dataset.card)));
   }
 
   // ---- Compare: two kinds of card for one kind of hand, and why ----

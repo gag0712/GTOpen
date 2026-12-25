@@ -11,6 +11,8 @@
 
 import { rank, suit, cardFromString, comboIndex, weightsToText, RANKS } from './cards.js';
 import { classify } from './classify.js';
+import { icmFingerprint } from './postflop_icm.js';
+import { allinThresholdPercent } from './threshold.js';
 import { GAINS, PLAYED } from './why.js';
 
 export const H = { C1: 0, C2: 1, W: 2, REACH: 3, EV: 4, EQ: 5, S: 6 };
@@ -648,6 +650,22 @@ export function streetSpot(spot, view) {
     out.icm = { ...spot.icm, behind: spot.icm.behind.map(b => Math.max(eff, +(b - spent).toFixed(4))) };
   }
   return out;
+}
+
+/** What two spots have to share to be the same one: the money, both ranges,
+ *  the sizes and the payouts. The players' names are labels only. */
+const spotText = s => JSON.stringify([[s.starting_pot, s.effective_stack, s.rake_pct, s.rake_cap, s.max_raises, allinThresholdPercent(s.allin_threshold)].map(x => +(+x || 0).toFixed(3)),
+  !!s.add_allin, s.range_oop, s.range_ip,
+  [s.oop, s.ip].map(side => (side || []).map(x => [x?.bet || '', x?.raise || '', x?.donk || ''])), icmFingerprint(s.icm)]);
+
+/** The name `spot` is kept under in the library: `name`, which a report of the
+ *  same spot is replaced under, or the next number after it ("(2)") where a
+ *  report of another spot has it. `read(name)`: a kept report. */
+export async function freeName(name, spot, read) {
+  for (let n = 1; ; n++) {
+    const at = n > 1 ? `${name} (${n})` : name, old = await read(at).catch(() => null);
+    if (!old || (old.spot && spotText(old.spot) === spotText(spot))) return at;
+  }
 }
 
 // --------------------------------------------------------------- names ----
