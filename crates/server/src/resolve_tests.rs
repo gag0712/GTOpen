@@ -205,7 +205,7 @@ fn a_report_answers_a_player_in_full() {
 /// STOP during the quick first pass of a flop (`solver::first_pass`): the
 /// solve ends on the real game, and the accuracy shown is the real one of the
 /// strategy it leaves.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn stop_in_the_first_pass_shows_the_real_accuracy() {
     let state = Arc::new(AppState::default());
