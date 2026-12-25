@@ -47,7 +47,7 @@ impl Blocks {
     #[allow(clippy::mut_from_ref)]
     unsafe fn block(&self, off: usize, len: usize) -> &mut [f32] {
         assert!(off.checked_add(len).is_some_and(|end| end <= self.1));
-        std::slice::from_raw_parts_mut(self.0.add(off), len)
+        unsafe { std::slice::from_raw_parts_mut(self.0.add(off), len) }
     }
 }
 

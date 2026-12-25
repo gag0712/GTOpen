@@ -454,10 +454,10 @@ impl Member {
                 into.w = into
                     .w
                     .chunks_exact(into.cols)
-                    .flat_map(|row| row.iter().zip(&keep).filter(|(_, &k)| k).map(|(&w, _)| w))
+                    .flat_map(|row| row.iter().zip(&keep).filter(|&(_, &k)| k).map(|(&w, _)| w))
                     .collect();
                 into.b = (into.b.iter().zip(&keep))
-                    .filter(|(_, &k)| k)
+                    .filter(|&(_, &k)| k)
                     .map(|(&b, _)| b)
                     .collect();
                 into.cols = cols;
@@ -466,7 +466,7 @@ impl Member {
                     .w
                     .chunks_exact(out_of.cols)
                     .zip(&keep)
-                    .filter(|(_, &k)| k)
+                    .filter(|&(_, &k)| k)
                     .flat_map(|(row, _)| row.iter().cloned())
                     .collect();
                 out_of.rows = cols;

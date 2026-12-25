@@ -47,10 +47,8 @@ impl Buf {
     /// # Safety
     /// No kernel that writes the buffer may be queued.
     pub unsafe fn slice<T>(&self) -> &[T] {
-        std::slice::from_raw_parts(
-            self.raw.contents().as_ptr() as *const T,
-            self.bytes / size_of::<T>(),
-        )
+        let from = self.raw.contents().as_ptr() as *const T;
+        unsafe { std::slice::from_raw_parts(from, self.bytes / size_of::<T>()) }
     }
 
     /// # Safety
@@ -59,7 +57,8 @@ impl Buf {
     #[allow(clippy::mut_from_ref)]
     pub unsafe fn part<T>(&self, off: usize, len: usize) -> &mut [T] {
         assert!((off + len) * size_of::<T>() <= self.bytes);
-        std::slice::from_raw_parts_mut((self.raw.contents().as_ptr() as *mut T).add(off), len)
+        let from = self.raw.contents().as_ptr() as *mut T;
+        unsafe { std::slice::from_raw_parts_mut(from.add(off), len) }
     }
 }
 

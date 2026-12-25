@@ -567,21 +567,23 @@ impl PreflopSolver {
     /// nothing without a learned model.
     pub fn leaf_measure_begin(&mut self) {
         self.leaf_bring_latest();
-        if let Some(st) = self.leaf.as_mut() {
-            if st.aside.is_none() && !st.latest.is_empty() && st.latest != st.corr {
-                st.aside = Some(std::mem::replace(&mut st.corr, st.latest.clone()));
-                st.version += 1;
-            }
+        if let Some(st) = self.leaf.as_mut()
+            && st.aside.is_none()
+            && !st.latest.is_empty()
+            && st.latest != st.corr
+        {
+            st.aside = Some(std::mem::replace(&mut st.corr, st.latest.clone()));
+            st.version += 1;
         }
     }
 
     /// After the measurement: back to the corrections the solve iterates on.
     pub fn leaf_measure_end(&mut self) {
-        if let Some(st) = self.leaf.as_mut() {
-            if let Some(blend) = st.aside.take() {
-                st.corr = blend;
-                st.version += 1;
-            }
+        if let Some(st) = self.leaf.as_mut()
+            && let Some(blend) = st.aside.take()
+        {
+            st.corr = blend;
+            st.version += 1;
         }
     }
 
@@ -591,17 +593,16 @@ impl PreflopSolver {
     /// have changed the strategies).
     pub fn leaf_settle(&mut self, force: bool) {
         self.leaf_measure_end();
-        if force {
-            if let Some(st) = self.leaf.as_mut() {
-                st.fresh_at = None;
-            }
+        if force && let Some(st) = self.leaf.as_mut() {
+            st.fresh_at = None;
         }
         self.leaf_bring_latest();
-        if let Some(st) = self.leaf.as_mut() {
-            if !st.latest.is_empty() && st.corr != st.latest {
-                st.corr = st.latest.clone();
-                st.version += 1;
-            }
+        if let Some(st) = self.leaf.as_mut()
+            && !st.latest.is_empty()
+            && st.corr != st.latest
+        {
+            st.corr = st.latest.clone();
+            st.version += 1;
         }
         self.leaf3_settle(force);
     }

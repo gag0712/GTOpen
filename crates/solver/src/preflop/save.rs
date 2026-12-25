@@ -144,30 +144,30 @@ fn validate_header(s: &PreflopSolver, header: &Header) -> Result<(), String> {
     if header.seat_frozen.len() != s.n || header.seat_profiles.len() != s.n {
         return Err("save is inconsistent (seat count mismatch)".to_string());
     }
-    if let Some(h) = header.hero {
-        if h >= s.n {
-            return Err(format!(
-                "save is inconsistent (hero seat {h}, but the game has {} seats)",
-                s.n
-            ));
-        }
+    if let Some(h) = header.hero
+        && h >= s.n
+    {
+        return Err(format!(
+            "save is inconsistent (hero seat {h}, but the game has {} seats)",
+            s.n
+        ));
     }
-    if let Some((seat, _)) = header.hero_backup {
-        if seat >= s.n || header.hero != Some(seat) {
-            return Err(format!(
-                "save is inconsistent (hero backup for seat {seat}, hero is {:?})",
-                header.hero
-            ));
-        }
+    if let Some((seat, _)) = header.hero_backup
+        && (seat >= s.n || header.hero != Some(seat))
+    {
+        return Err(format!(
+            "save is inconsistent (hero backup for seat {seat}, hero is {:?})",
+            header.hero
+        ));
     }
-    if let Some(f) = &header.pre_hero_frozen {
-        if f.len() != s.n {
-            return Err(format!(
-                "save is inconsistent (pre-hero frozen flags have {} entries for {} seats)",
-                f.len(),
-                s.n
-            ));
-        }
+    if let Some(f) = &header.pre_hero_frozen
+        && f.len() != s.n
+    {
+        return Err(format!(
+            "save is inconsistent (pre-hero frozen flags have {} entries for {} seats)",
+            f.len(),
+            s.n
+        ));
     }
     for (idx, sigma) in &header.point_locks {
         let node = s.nodes.get(*idx as usize).ok_or_else(|| {

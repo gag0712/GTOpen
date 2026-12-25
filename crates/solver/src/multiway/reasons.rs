@@ -758,8 +758,9 @@ impl MwSolver {
                             0.0
                         }
                     };
-                    let ev =
-                        |v: f64| (often > TINY_GROUP as f64 * m).then(|| (v / often + put) as f32);
+                    let ev = |v: f64| {
+                        (often > TINY_GROUP as f64 * m).then_some((v / often + put) as f32)
+                    };
                     MwHandGroup {
                         often: (often / m) as f32,
                         raised: share(raised[g][i]),

@@ -279,13 +279,13 @@ fn enumerate(pots: &[(f64, u32)], k: usize, cur: &mut Vec<u8>, out: &mut Vec<Vec
         return;
     }
     let mask = pots[k].1;
-    if let Some(&prev) = cur.last() {
-        if mask & (1 << prev) != 0 {
-            cur.push(prev);
-            enumerate(pots, k + 1, cur, out);
-            cur.pop();
-            return;
-        }
+    if let Some(&prev) = cur.last()
+        && mask & (1 << prev) != 0
+    {
+        cur.push(prev);
+        enumerate(pots, k + 1, cur, out);
+        cur.pop();
+        return;
     }
     for w in 0..32u8 {
         if mask & (1 << w) != 0 {

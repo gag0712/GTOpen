@@ -597,10 +597,10 @@ fn run(
         let _ = write_all(&rows, &boards, variants, false);
     }
     let done = rows.len();
-    if let Err(e) = write_all(&rows, &boards, variants, err.is_empty() && !stopped) {
-        if err.is_empty() {
-            err = e;
-        }
+    if let Err(e) = write_all(&rows, &boards, variants, err.is_empty() && !stopped)
+        && err.is_empty()
+    {
+        err = e;
     }
     if !err.is_empty() {
         mark_report_failed(path, &err);

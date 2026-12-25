@@ -83,7 +83,7 @@ impl MwRunoutsReport {
                     mass += w;
                 }
             }
-            (mass > 0.0).then(|| (sum / mass) as f32)
+            (mass > 0.0).then_some((sum / mass) as f32)
         };
         let freqs = v.player.map_or_else(Vec::new, |p| {
             (0..v.actions.len())
@@ -592,7 +592,7 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
             }
         }
     }
-    let avg = |x: f64| (wsum > 1e-12).then(|| (x / wsum) as f32);
+    let avg = |x: f64| (wsum > 1e-12).then_some((x / wsum) as f32);
     Ok(ExploitView {
         node_type: node_type(node),
         exploiter: p as u8,

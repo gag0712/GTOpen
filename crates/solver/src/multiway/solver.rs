@@ -938,15 +938,15 @@ impl MwSolver {
             }
         }
         match store {
-            Store::F32(b) => permute(b.slice(src_off, n), b.slice(dst_off, n), tbl),
-            Store::I16 { q, scale } => {
+            Store::F32(b) => unsafe { permute(b.slice(src_off, n), b.slice(dst_off, n), tbl) },
+            Store::I16 { q, scale } => unsafe {
                 permute(q.slice(src_off, n), q.slice(dst_off, n), tbl);
                 scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize));
-            }
-            Store::U16 { q, scale } => {
+            },
+            Store::U16 { q, scale } => unsafe {
                 permute(q.slice(src_off, n), q.slice(dst_off, n), tbl);
                 scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize));
-            }
+            },
         }
     }
 

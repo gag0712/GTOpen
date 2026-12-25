@@ -1336,13 +1336,16 @@ mod first_pass_tests {
         fn new() -> Self {
             static ONE_TEST: Mutex<()> = Mutex::new(());
             let turn = lock_unpoisoned(&ONE_TEST);
-            std::env::set_var("SOLVER_FIRST_PASS", "1");
+            // SAFETY: only Rust code reads the environment in these tests, and
+            // the standard library puts reads and writes behind one lock.
+            unsafe { std::env::set_var("SOLVER_FIRST_PASS", "1") };
             EveryFlop(turn)
         }
     }
     impl Drop for EveryFlop {
         fn drop(&mut self) {
-            std::env::remove_var("SOLVER_FIRST_PASS");
+            // SAFETY: as in `new`.
+            unsafe { std::env::remove_var("SOLVER_FIRST_PASS") };
         }
     }
 

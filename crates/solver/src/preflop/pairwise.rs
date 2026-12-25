@@ -289,8 +289,10 @@ pub(crate) mod neon {
     /// `p` must be good for reading four values.
     #[inline(always)]
     unsafe fn widened(p: *const f32) -> [float64x2_t; 2] {
-        let v = vld1q_f32(p);
-        [vcvt_f64_f32(vget_low_f32(v)), vcvt_high_f64_f32(v)]
+        unsafe {
+            let v = vld1q_f32(p);
+            [vcvt_f64_f32(vget_low_f32(v)), vcvt_high_f64_f32(v)]
+        }
     }
 }
 

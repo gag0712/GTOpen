@@ -693,10 +693,10 @@ impl Solver {
                 if i < fit.path.len() && !matches!(fit.path[i], PathStep::Action { .. }) {
                     continue;
                 }
-                if let Ok(w) = self.walk_path(&fit.path[..i]) {
-                    if self.spot.tree.nodes[w.node_idx as usize].kind == KIND_ACTION {
-                        out.push(w.node_idx);
-                    }
+                if let Ok(w) = self.walk_path(&fit.path[..i])
+                    && self.spot.tree.nodes[w.node_idx as usize].kind == KIND_ACTION
+                {
+                    out.push(w.node_idx);
                 }
             }
         }

@@ -660,13 +660,13 @@ pub fn solve3(o: &Opts) {
     let mut done = std::collections::HashSet::new();
     let old = std::fs::read_to_string(&out).unwrap_or_default();
     for line in old.lines() {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-            if v["type"] == "example" || v["type"] == "skipped" {
-                done.insert((
-                    v["job"].as_u64().unwrap_or(0),
-                    v["index"].as_u64().unwrap_or(0),
-                ));
-            }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line)
+            && (v["type"] == "example" || v["type"] == "skipped")
+        {
+            done.insert((
+                v["job"].as_u64().unwrap_or(0),
+                v["index"].as_u64().unwrap_or(0),
+            ));
         }
     }
     let all: Vec<Inputs3> = text

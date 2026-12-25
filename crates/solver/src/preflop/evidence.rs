@@ -621,10 +621,10 @@ fn inspect_profile(
     if request.context.is_some() && request.bucket != BUCKET_VS_3BET {
         return Err("Re-raise context requires the Vs 3-bet+ bucket".into());
     }
-    if let Some(c) = &request.limp_context {
-        if request.bucket != BUCKET_VS_LIMPS || !(1..=3).contains(&c.limpers) {
-            return Err("Invalid limp evidence context".into());
-        }
+    if let Some(c) = &request.limp_context
+        && (request.bucket != BUCKET_VS_LIMPS || !(1..=3).contains(&c.limpers))
+    {
+        return Err("Invalid limp evidence context".into());
     }
     if request.bucket == BUCKET_UNOPENED && cfg.unraised_winner() == Some(seat) {
         return Ok(ModelEvidence::new(
@@ -839,13 +839,13 @@ impl PreflopSolver {
                 ),
             );
         }
-        if let Some(sizing) = e.sizing.as_mut() {
-            if !self.nodes[node].actions.iter().any(|a| a.kind == "raise") {
-                sizing.details.insert(0, sizing.summary.clone());
-                sizing.kind = "fallback".into();
-                sizing.label = "No ordinary raise".into();
-                sizing.summary="This node has no legal non-jam raise; ordinary raise mass follows the existing jam/passive/fold fallback.".into();
-            }
+        if let Some(sizing) = e.sizing.as_mut()
+            && !self.nodes[node].actions.iter().any(|a| a.kind == "raise")
+        {
+            sizing.details.insert(0, sizing.summary.clone());
+            sizing.kind = "fallback".into();
+            sizing.label = "No ordinary raise".into();
+            sizing.summary="This node has no legal non-jam raise; ordinary raise mass follows the existing jam/passive/fold fallback.".into();
         }
         Some(e)
     }
@@ -908,16 +908,16 @@ impl PreflopSolver {
             return Some(solver_evidence(self.seat_frozen[seat], true));
         }
         let status = self.contextual_status(node);
-        if let Some(status) = &status {
-            if status.active {
-                return Some(contextual_evidence(
-                    profile,
-                    status.note.clone(),
-                    &self.cfg,
-                    seat,
-                    Some(&status.context),
-                ));
-            }
+        if let Some(status) = &status
+            && status.active
+        {
+            return Some(contextual_evidence(
+                profile,
+                status.note.clone(),
+                &self.cfg,
+                seat,
+                Some(&status.context),
+            ));
         }
         let fallback = status.map(|s| s.note);
         if (nd.bucket == BUCKET_VS_RAISE || nd.bucket == BUCKET_SQUEEZE) && !self.is_cold(nd) {
@@ -935,24 +935,24 @@ impl PreflopSolver {
                 return Some(fixed(&self.cfg, seat, profile, p, "limp_defense", false));
             }
         }
-        if nd.bucket == BUCKET_VS_RAISE {
-            if let Some(bands) = profile.vs_raise_bands.as_ref().filter(|b| !b.is_empty()) {
-                let faced = self.faced_to(node);
-                let (bound, p) = bands
-                    .iter()
-                    .find(|(bound, _)| faced <= *bound + 1e-9)
-                    .unwrap_or(&bands[bands.len() - 1]);
-                let mut e = fixed(
-                    &self.cfg,
-                    seat,
-                    profile,
-                    p,
-                    &format!("raise_{bound}"),
-                    false,
-                );
-                e.details.insert(0,format!("Actual response band: faced total {faced} bb; upper band threshold {bound} bb."));
-                return Some(e);
-            }
+        if nd.bucket == BUCKET_VS_RAISE
+            && let Some(bands) = profile.vs_raise_bands.as_ref().filter(|b| !b.is_empty())
+        {
+            let faced = self.faced_to(node);
+            let (bound, p) = bands
+                .iter()
+                .find(|(bound, _)| faced <= *bound + 1e-9)
+                .unwrap_or(&bands[bands.len() - 1]);
+            let mut e = fixed(
+                &self.cfg,
+                seat,
+                profile,
+                p,
+                &format!("raise_{bound}"),
+                false,
+            );
+            e.details.insert(0,format!("Actual response band: faced total {faced} bb; upper band threshold {bound} bb."));
+            return Some(e);
         }
         let Some(mut policy) = profile
             .buckets

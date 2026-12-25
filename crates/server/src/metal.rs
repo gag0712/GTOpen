@@ -123,9 +123,9 @@ fn solve_loop(
             st.state = "stopped".to_string();
             return Ok(());
         }
-        let gen = lock_gen.load(Ordering::Relaxed);
-        if gen != seen_gen {
-            seen_gen = gen;
+        let now_gen = lock_gen.load(Ordering::Relaxed);
+        if now_gen != seen_gen {
+            seen_gen = now_gen;
             let mut s = lock_unpoisoned(solver);
             // a new trust level restarted the CPU's copy already
             if s.average_epoch == epoch {

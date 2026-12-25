@@ -1133,10 +1133,10 @@ impl MixSync {
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect();
         for (name, sha) in wanted {
-            if let Some((when, why)) = self.failed.get(&sha) {
-                if when.elapsed() < self.every {
-                    return Err(why.clone());
-                }
+            if let Some((when, why)) = self.failed.get(&sha)
+                && when.elapsed() < self.every
+            {
+                return Err(why.clone());
             }
             match self.load_list(id, &name, &sha) {
                 Ok(list) => {

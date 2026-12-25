@@ -442,7 +442,9 @@ mod tests {
         )
         .unwrap();
         // LEAFNET_WORK is process-wide: this is the only test that sets it
-        std::env::set_var("LEAFNET_WORK", &work);
+        // SAFETY: only Rust code reads the environment in these tests, and the
+        // standard library puts reads and writes behind one lock.
+        unsafe { std::env::set_var("LEAFNET_WORK", &work) };
         let out = list();
         let ids: Vec<&str> = out["nets"]
             .as_array()
@@ -509,7 +511,8 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.contains("snap-1k/r1"), "{err}");
-        std::env::remove_var("LEAFNET_WORK");
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("LEAFNET_WORK") };
         let _ = std::fs::remove_dir_all(&work);
     }
 }

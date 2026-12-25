@@ -1163,10 +1163,10 @@ async fn build_spot(
     let solver = tokio::task::spawn_blocking(move || {
         let last = old.and_then(|old| last_answer(old, &spot, room_mb));
         let mut solver = Solver::with_storage(Arc::new(spot), storage);
-        if let Some(last) = last {
-            if let Err(e) = solver.carry_regrets(&last) {
-                println!("the new spot starts from nothing: {e}");
-            }
+        if let Some(last) = last
+            && let Err(e) = solver.carry_regrets(&last)
+        {
+            println!("the new spot starts from nothing: {e}");
         }
         solver
     })
@@ -1332,15 +1332,14 @@ async fn start_solve(
                 "a trust sweep needs a villain profile lock: lock a villain first",
             ));
         }
-        if let Some(levels) = &sweep_levels {
-            if let Some(t) = levels
+        if let Some(levels) = &sweep_levels
+            && let Some(t) = levels
                 .iter()
                 .find(|t| !t.is_finite() || !(0.0..=1.0).contains(*t))
-            {
-                return Err(bad_request(format!(
-                    "trust must be between 0 and 1, got {t}"
-                )));
-            }
+        {
+            return Err(bad_request(format!(
+                "trust must be between 0 and 1, got {t}"
+            )));
         }
         if let Some(t) = first_trust {
             solver.set_trust(Some(t)).map_err(bad_request)?;
@@ -3753,14 +3752,14 @@ async fn pf_list_games() -> Json<serde_json::Value> {
     if let Ok(rd) = std::fs::read_dir("saves/preflop") {
         for e in rd.flatten() {
             let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) == Some("gtop") {
-                if let Some(stem) = p.file_stem().and_then(|x| x.to_str()) {
-                    let t = e
-                        .metadata()
-                        .and_then(|m| m.modified())
-                        .unwrap_or(std::time::UNIX_EPOCH);
-                    entries.push((stem.to_string(), t));
-                }
+            if p.extension().and_then(|x| x.to_str()) == Some("gtop")
+                && let Some(stem) = p.file_stem().and_then(|x| x.to_str())
+            {
+                let t = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                entries.push((stem.to_string(), t));
             }
         }
     }
@@ -4151,10 +4150,10 @@ fn report_launch(
             let done = rows.len();
             // a user STOP is not an error, but the report is NOT complete: the
             // library must show it as PARTIAL, not pass it off as a full study
-            if let Err(e) = write_report(&path, &req, &rows, err.is_empty() && !stopped) {
-                if err.is_empty() {
-                    err = e;
-                }
+            if let Err(e) = write_report(&path, &req, &rows, err.is_empty() && !stopped)
+                && err.is_empty()
+            {
+                err = e;
             }
             // the file must say WHY it is partial once the transient status is
             // gone (only the panic path used to stamp an error)
@@ -4627,10 +4626,10 @@ fn board_play<'a>(
                     return Err(BoardErr::Stopped);
                 }
                 adapt_pct = Some(pct2);
-                if v.trust.is_some() {
-                    if let Some(r) = gpu_readout.or_else(|| solver.trust_readout().ok()) {
-                        lock_summary["trust"] = serde_json::json!(r);
-                    }
+                if v.trust.is_some()
+                    && let Some(r) = gpu_readout.or_else(|| solver.trust_readout().ok())
+                {
+                    lock_summary["trust"] = serde_json::json!(r);
                 }
             }
             Err(e) => {
@@ -4714,12 +4713,12 @@ fn board_read(
     let (players, root_strat) = report_node_stats(&view, pot);
     // IP's response after a root check, when the root has one
     let mut vs_check = serde_json::Value::Null;
-    if let Some(ci) = view.actions.iter().position(|a| a.kind == "check") {
-        if let Ok(v2) = solver.node_view(&[solver::query::PathStep::Action { index: ci }]) {
-            let (_, st2) = report_node_stats(&v2, pot);
-            if let Some(st2) = st2 {
-                vs_check = st2;
-            }
+    if let Some(ci) = view.actions.iter().position(|a| a.kind == "check")
+        && let Ok(v2) = solver.node_view(&[solver::query::PathStep::Action { index: ci }])
+    {
+        let (_, st2) = report_node_stats(&v2, pot);
+        if let Some(st2) = st2 {
+            vs_check = st2;
         }
     }
     let (mut lines_secs, mut n_lines, mut why_secs) = (0.0, 0, 0.0);
@@ -5689,10 +5688,11 @@ fn report_library(state: &AppState) -> Vec<serde_json::Value> {
             let size = name.and_then(|n| variant_sizes.get(n)).copied();
             let summary = report_summary(&v, size);
             // only a per-size variant can gain a size this way
-            if size.is_none() && v.get("sweep_parent").is_some() {
-                if let Some(n) = name {
-                    pending_sizes.push((out.len(), n.to_string()));
-                }
+            if size.is_none()
+                && v.get("sweep_parent").is_some()
+                && let Some(n) = name
+            {
+                pending_sizes.push((out.len(), n.to_string()));
             }
             if let Some(p) = report_queue::Pace::of(&v) {
                 pace.push(p);
@@ -5744,13 +5744,12 @@ async fn report_delete(Json(req): Json<ReportName>) -> Result<Json<serde_json::V
     if let Some(v) = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        && v.get("kind").and_then(|k| k.as_str()) == Some("sweep")
     {
-        if v.get("kind").and_then(|k| k.as_str()) == Some("sweep") {
-            for name in sweep::variant_names(&v) {
-                if let (Ok(p), Ok(dir)) = (report_path(&name), report_lines_dir(&name)) {
-                    let _ = std::fs::remove_dir_all(dir);
-                    let _ = std::fs::remove_file(p);
-                }
+        for name in sweep::variant_names(&v) {
+            if let (Ok(p), Ok(dir)) = (report_path(&name), report_lines_dir(&name)) {
+                let _ = std::fs::remove_dir_all(dir);
+                let _ = std::fs::remove_file(p);
             }
         }
     }
@@ -5850,14 +5849,13 @@ async fn pf_archetypes() -> Json<serde_json::Value> {
         .iter()
         .find(|a| a["name"] == "Data · Ignition · NL10 regular · Pool")
         .cloned()
+        && candidate["stats"]["dataset"].is_object()
     {
-        if candidate["stats"]["dataset"].is_object() {
-            candidate["name"] = serde_json::json!("Data · Ignition · NL10 regular · Contextual v1");
-            candidate["stats"]["dataset"]["contextual_reraise"] =
-                serde_json::json!(solver::preflop::contextual::MODEL_ID);
-            candidate["note"] = serde_json::json!("Experimental contextual re-raise model v1. Uses actual prior entry, raise depth and call price. Retrospective Ignition NL10 evaluation: 9.3% lower log loss, not a win-rate estimate. Supported on 3–6 player tables without antes, with 0.5/1 blinds; other formats retain the existing measured fallback. Opening, vs-limp and single-raise policies stay with the measured pool. Older profiles and saved games are unchanged.");
-            list.push(candidate);
-        }
+        candidate["name"] = serde_json::json!("Data · Ignition · NL10 regular · Contextual v1");
+        candidate["stats"]["dataset"]["contextual_reraise"] =
+            serde_json::json!(solver::preflop::contextual::MODEL_ID);
+        candidate["note"] = serde_json::json!("Experimental contextual re-raise model v1. Uses actual prior entry, raise depth and call price. Retrospective Ignition NL10 evaluation: 9.3% lower log loss, not a win-rate estimate. Supported on 3–6 player tables without antes, with 0.5/1 blinds; other formats retain the existing measured fallback. Opening, vs-limp and single-raise policies stay with the measured pool. Older profiles and saved games are unchanged.");
+        list.push(candidate);
     }
     Json(serde_json::json!(list))
 }
@@ -6020,10 +6018,10 @@ async fn pf_scenarios_list() -> Json<serde_json::Value> {
     let mut out: Vec<serde_json::Value> = Vec::new();
     if let Ok(rd) = std::fs::read_dir("saves/scenarios") {
         for e in rd.flatten() {
-            if let Ok(text) = std::fs::read_to_string(e.path()) {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                    out.push(v);
-                }
+            if let Ok(text) = std::fs::read_to_string(e.path())
+                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+            {
+                out.push(v);
             }
         }
     }
@@ -7040,10 +7038,10 @@ async fn list_saves() -> Json<Vec<String>> {
     let mut names = Vec::new();
     if let Ok(entries) = std::fs::read_dir(saves_dir()) {
         for e in entries.flatten() {
-            if let Some(name) = e.file_name().to_str() {
-                if let Some(stem) = name.strip_suffix(".gto") {
-                    names.push(stem.to_string());
-                }
+            if let Some(name) = e.file_name().to_str()
+                && let Some(stem) = name.strip_suffix(".gto")
+            {
+                names.push(stem.to_string());
             }
         }
     }

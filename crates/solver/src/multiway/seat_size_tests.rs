@@ -72,7 +72,7 @@ fn bytes(s: &mut MwSolver) -> Vec<u8> {
 
 /// Where the numbers start: after the magic line and the header line.
 fn body(save: &[u8]) -> usize {
-    let mut ends = save.iter().enumerate().filter(|(_, &c)| c == b'\n');
+    let mut ends = save.iter().enumerate().filter(|&(_, &c)| c == b'\n');
     ends.nth(1).unwrap().0 + 1
 }
 

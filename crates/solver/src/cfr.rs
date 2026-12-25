@@ -602,10 +602,8 @@ impl Solver {
     /// otherwise the main arenas.
     #[inline]
     pub(crate) fn arenas(&self, p: usize, free: bool) -> (&Store, &Store, Option<&Store>) {
-        if free {
-            if let Some(f) = self.free_arenas.as_deref().filter(|f| f.villain == p) {
-                return (&f.regrets, &f.strat, f.preds.as_ref());
-            }
+        if free && let Some(f) = self.free_arenas.as_deref().filter(|f| f.villain == p) {
+            return (&f.regrets, &f.strat, f.preds.as_ref());
         }
         (
             &self.regrets[p],
@@ -901,10 +899,10 @@ impl Solver {
                             &mut vals[a * nh..(a + 1) * nh],
                         );
                     }
-                    if !self.fits.is_empty() {
-                        if let Some(fit) = self.fits.get(&node_idx) {
-                            fit.apply(&sigma, reach_p, &mut vals, na, nh);
-                        }
+                    if !self.fits.is_empty()
+                        && let Some(fit) = self.fits.get(&node_idx)
+                    {
+                        fit.apply(&sigma, reach_p, &mut vals, na, nh);
                     }
                     for a in 0..na {
                         let sig = &sigma[a * nh..(a + 1) * nh];
@@ -1341,8 +1339,7 @@ impl Solver {
         let n = na * nh;
         match store {
             Store::F32(b) => {
-                let s = b.slice(src_off, n);
-                let d = b.slice(dst_off, n);
+                let (s, d) = unsafe { (b.slice(src_off, n), b.slice(dst_off, n)) };
                 for a in 0..na {
                     let sb = &s[a * nh..(a + 1) * nh];
                     let db = &mut d[a * nh..(a + 1) * nh];
@@ -1352,8 +1349,7 @@ impl Solver {
                 }
             }
             Store::I16 { q, scale } => {
-                let s = q.slice(src_off, n);
-                let d = q.slice(dst_off, n);
+                let (s, d) = unsafe { (q.slice(src_off, n), q.slice(dst_off, n)) };
                 for a in 0..na {
                     let sb = &s[a * nh..(a + 1) * nh];
                     let db = &mut d[a * nh..(a + 1) * nh];
@@ -1361,11 +1357,10 @@ impl Solver {
                         db[i] = sb[tbl[i] as usize];
                     }
                 }
-                scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize));
+                unsafe { scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize)) };
             }
             Store::U16 { q, scale } => {
-                let s = q.slice(src_off, n);
-                let d = q.slice(dst_off, n);
+                let (s, d) = unsafe { (q.slice(src_off, n), q.slice(dst_off, n)) };
                 for a in 0..na {
                     let sb = &s[a * nh..(a + 1) * nh];
                     let db = &mut d[a * nh..(a + 1) * nh];
@@ -1373,7 +1368,7 @@ impl Solver {
                         db[i] = sb[tbl[i] as usize];
                     }
                 }
-                scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize));
+                unsafe { scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize)) };
             }
         }
     }

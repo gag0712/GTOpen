@@ -422,11 +422,9 @@ fn read(
                 ));
             }
             s.ensure_symmetric();
-            if !rare {
-                if let Some(step) = s.rare_step(&path).map_err(bad_request)? {
-                    let who = name_of(&s, step.player);
-                    return Err(bad_request(never_solved(&who, &step)));
-                }
+            if !rare && let Some(step) = s.rare_step(&path).map_err(bad_request)? {
+                let who = name_of(&s, step.player);
+                return Err(bad_request(never_solved(&who, &step)));
             }
             let step = s.step_under(&path, LEFTOVERS, false).map_err(bad_request)?;
             (
@@ -443,10 +441,8 @@ fn read(
             }
             s.ensure_symmetric();
             let who = |player: u8| s.spot.seat_name(player as usize);
-            if !rare {
-                if let Some(step) = s.rare_step(&path).map_err(bad_request)? {
-                    return Err(bad_request(never_solved(&who(step.player), &step)));
-                }
+            if !rare && let Some(step) = s.rare_step(&path).map_err(bad_request)? {
+                return Err(bad_request(never_solved(&who(step.player), &step)));
             }
             let step = s.step_under(&path, LEFTOVERS, false).map_err(bad_request)?;
             (
@@ -1005,12 +1001,12 @@ mod tests {
         assert!((st.rows[0].freqs[0] - 0.25).abs() < 1e-3, "{:?}", st.rows);
         let v = show(&state, st.id, 0, vec![act(0)]).await.unwrap();
         assert!(v.locked);
-        let gen = lock_unpoisoned(&state.session)
+        let lock_gen = lock_unpoisoned(&state.session)
             .as_ref()
             .unwrap()
             .lock_gen
             .clone();
-        gen.fetch_add(1, Ordering::Relaxed);
+        lock_gen.fetch_add(1, Ordering::Relaxed);
         let e = show(&state, st.id, 0, vec![act(0)]).await.unwrap_err();
         assert_eq!(e.0, StatusCode::CONFLICT);
     }
@@ -1065,7 +1061,7 @@ mod tests {
         assert_eq!((st.id, st.rows.len(), st.player), (b.id, 1, 1));
 
         // a lock changes: what was compared is gone, the lock is not
-        let gen = lock_unpoisoned(&state.session)
+        let lock_gen = lock_unpoisoned(&state.session)
             .as_ref()
             .unwrap()
             .lock_gen
@@ -1074,7 +1070,7 @@ mod tests {
         lock_unpoisoned(&solver)
             .lock_node(&[], LockMode::Range { freqs }, "OOP".into())
             .unwrap();
-        gen.fetch_add(1, Ordering::Relaxed);
+        lock_gen.fetch_add(1, Ordering::Relaxed);
         let e = show(&state, st.id, 0, vec![act(0)]).await.unwrap_err();
         assert_eq!(e.0, StatusCode::CONFLICT);
         let e = ask(&state, vec![], &["50"]).await.unwrap_err();

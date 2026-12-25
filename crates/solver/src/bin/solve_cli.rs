@@ -240,11 +240,11 @@ fn main() {
     let use_gpu = std::env::var("SOLVER_GPU")
         .map(|v| v == "1")
         .unwrap_or(false);
-    if host_paging.is_some() {
-        if let Some(err) = host_paging_refusal(&opts, use_gpu) {
-            eprintln!("error: {err}");
-            std::process::exit(2);
-        }
+    if host_paging.is_some()
+        && let Some(err) = host_paging_refusal(&opts, use_gpu)
+    {
+        eprintln!("error: {err}");
+        std::process::exit(2);
     }
     let storage = env.storage_for(use_gpu);
 

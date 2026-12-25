@@ -427,24 +427,22 @@ impl PreflopConfig {
     /// raiser on the flop) picks the out-of-position list when one is set.
     fn mults_of(&self, actor: usize, raises: u8, oop: bool) -> &[f64] {
         if raises >= 2 {
-            if let Some(per) = &self.fourbet_mults_by_seat {
-                if !per[actor].is_empty() {
-                    return &per[actor];
-                }
+            if let Some(per) = &self.fourbet_mults_by_seat
+                && !per[actor].is_empty()
+            {
+                return &per[actor];
             }
-            if oop {
-                if let Some(out) = &self.fourbet_mults_oop {
-                    return out;
-                }
+            if oop && let Some(out) = &self.fourbet_mults_oop {
+                return out;
             }
             if let Some(global) = &self.fourbet_mults {
                 return global;
             }
         }
-        if let Some(per) = &self.raise_mults_by_seat {
-            if !per[actor].is_empty() {
-                return &per[actor];
-            }
+        if let Some(per) = &self.raise_mults_by_seat
+            && !per[actor].is_empty()
+        {
+            return &per[actor];
         }
         match &self.raise_mults_oop {
             Some(out) if oop => out,
@@ -1019,16 +1017,16 @@ impl Arena {
     }
     #[inline]
     unsafe fn slice(&self) -> &[f32] {
-        &*self.0.get()
+        unsafe { &*self.0.get() }
     }
     #[allow(clippy::mut_from_ref)]
     #[inline]
     unsafe fn slice_mut(&self) -> &mut [f32] {
-        &mut *self.0.get()
+        unsafe { &mut *self.0.get() }
     }
     #[inline]
     unsafe fn add(&self, i: usize, v: f32) {
-        (&mut *self.0.get())[i] += v;
+        unsafe { (&mut *self.0.get())[i] += v };
     }
 }
 
@@ -1683,28 +1681,26 @@ impl PreflopSolver {
             {
                 return None;
             }
-            if nd.bucket == BUCKET_VS_3BET {
-                if let Some(version) = prof
+            if nd.bucket == BUCKET_VS_3BET
+                && let Some(version) = prof
                     .response
                     .as_ref()
                     .and_then(|r| r.contextual_reraise.as_deref())
-                {
-                    if let Some(policy) = self.contextual_policy(node, version) {
-                        let sizing = if self.is_cold(nd) {
-                            prof.response
-                                .as_ref()
-                                .and_then(|r| r.cold_reraise.as_ref())
-                                .or_else(|| prof.buckets[BUCKET_VS_3BET as usize].as_ref())
-                        } else {
-                            prof.buckets[BUCKET_VS_3BET as usize].as_ref()
-                        };
-                        return Some(self.policy_sigma_with_sizes(
-                            node,
-                            &policy,
-                            sizing.unwrap_or(&policy),
-                        ));
-                    }
-                }
+                && let Some(policy) = self.contextual_policy(node, version)
+            {
+                let sizing = if self.is_cold(nd) {
+                    prof.response
+                        .as_ref()
+                        .and_then(|r| r.cold_reraise.as_ref())
+                        .or_else(|| prof.buckets[BUCKET_VS_3BET as usize].as_ref())
+                } else {
+                    prof.buckets[BUCKET_VS_3BET as usize].as_ref()
+                };
+                return Some(self.policy_sigma_with_sizes(
+                    node,
+                    &policy,
+                    sizing.unwrap_or(&policy),
+                ));
             }
             // A seat that LIMPED (or called) and now faces a raise plays its
             // limp-defence policy — built over its limp range at the
@@ -1732,17 +1728,17 @@ impl PreflopSolver {
             // policy overvalues large hero sizes in max-exploit studies).
             // Within the band it moves with the price and the raiser's seat.
             // Squeeze and re-raise buckets keep their single policies.
-            if nd.bucket == BUCKET_VS_RAISE {
-                if let Some(bands) = prof.vs_raise_bands.as_ref().filter(|b| !b.is_empty()) {
-                    let faced = self.faced_to(node);
-                    let k = bands
-                        .iter()
-                        .position(|(max_to, _)| faced <= *max_to + 1e-9)
-                        .unwrap_or(bands.len() - 1);
-                    let (max_to, pol) = &bands[k];
-                    let band = Some((k, *max_to));
-                    return Some(self.raise_sigma(node, prof, "raise", band, pol));
-                }
+            if nd.bucket == BUCKET_VS_RAISE
+                && let Some(bands) = prof.vs_raise_bands.as_ref().filter(|b| !b.is_empty())
+            {
+                let faced = self.faced_to(node);
+                let k = bands
+                    .iter()
+                    .position(|(max_to, _)| faced <= *max_to + 1e-9)
+                    .unwrap_or(bands.len() - 1);
+                let (max_to, pol) = &bands[k];
+                let band = Some((k, *max_to));
+                return Some(self.raise_sigma(node, prof, "raise", band, pol));
             }
             if let Some(pol) = prof
                 .buckets
@@ -2051,10 +2047,10 @@ impl PreflopSolver {
                 (pass_t, c),
                 (fold_t, f),
             ] {
-                if let Some(a) = target {
-                    if mass > 0.0 {
-                        sigma[a * NUM_CLASSES + h] += mass;
-                    }
+                if let Some(a) = target
+                    && mass > 0.0
+                {
+                    sigma[a * NUM_CLASSES + h] += mass;
                 }
             }
             let tot: f32 = (0..na).map(|a| sigma[a * NUM_CLASSES + h]).sum();
@@ -2773,10 +2769,10 @@ impl PreflopSolver {
         if opponents.is_empty() {
             return out;
         }
-        if opponents.len() >= 2 {
-            if let Some(model) = &self.multiway {
-                return self.multiway_shares(model, opponents);
-            }
+        if opponents.len() >= 2
+            && let Some(model) = &self.multiway
+        {
+            return self.multiway_shares(model, opponents);
         }
         if let [dist] = opponents {
             // Symmetrized so a two-way pot pays out exactly what is in it
@@ -4098,14 +4094,13 @@ impl PreflopSolver {
         // with in any of the entry buckets (built first — bucket order)
         let mut raise_range = vec![0f64; NUM_CLASSES];
         for (b, &(t_cont, t_raise)) in targets.iter().enumerate() {
-            if b == BUCKET_VS_LIMPS as usize {
-                if let Some(c) = limp_contexts
+            if b == BUCKET_VS_LIMPS as usize
+                && let Some(c) = limp_contexts
                     .iter()
                     .find(|c| c.free_check == free_limp && c.limpers == 1)
-                {
-                    buckets.push(Some(c.policy.clone()));
-                    continue;
-                }
+            {
+                buckets.push(Some(c.policy.clone()));
+                continue;
             }
             if b != BUCKET_VS_3BET as usize {
                 let key = match b as u8 {
@@ -4119,22 +4114,23 @@ impl PreflopSolver {
                     continue;
                 }
             }
-            if b == BUCKET_UNOPENED as usize && !paid_bb_entry {
-                if let Some(p) = dataset_row.and_then(|r| r.opening.as_ref()) {
-                    let mut p = p.clone();
-                    p.raise_size = stats.raise_size.clone();
-                    if stats.raise_size == "jam" {
-                        for h in 0..NUM_CLASSES {
-                            p.jam[h] += p.raise[h];
-                            p.raise[h] = 0.0;
-                        }
-                        p.raise_size = "max".into();
-                        p.raise_sizes.clear();
-                        p.raise_multiples.clear();
+            if b == BUCKET_UNOPENED as usize
+                && !paid_bb_entry
+                && let Some(p) = dataset_row.and_then(|r| r.opening.as_ref())
+            {
+                let mut p = p.clone();
+                p.raise_size = stats.raise_size.clone();
+                if stats.raise_size == "jam" {
+                    for h in 0..NUM_CLASSES {
+                        p.jam[h] += p.raise[h];
+                        p.raise[h] = 0.0;
                     }
-                    buckets.push(Some(p));
-                    continue;
+                    p.raise_size = "max".into();
+                    p.raise_sizes.clear();
+                    p.raise_multiples.clear();
                 }
+                buckets.push(Some(p));
+                continue;
             }
             if b == BUCKET_VS_3BET as usize {
                 // HUD "fold to 3-bet" is defined for the FIRST raiser: fill
@@ -5387,24 +5383,24 @@ pub fn archetypes_all() -> Vec<Archetype> {
         .find(|p| p.exists())
         .map(|p| p.to_string_lossy().into_owned())
     });
-    if let Some(path) = file {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            match serde_json::from_str::<Vec<Archetype>>(&text) {
-                Ok(list) => {
-                    for a in list {
-                        if validate_stats(&a.stats).is_err() {
-                            eprintln!("archetypes.json: skipping {:?} (invalid stats)", a.name);
-                            continue;
-                        }
-                        if let Some(slot) = out.iter_mut().find(|x| x.name == a.name) {
-                            *slot = a;
-                        } else {
-                            out.push(a);
-                        }
+    if let Some(path) = file
+        && let Ok(text) = std::fs::read_to_string(&path)
+    {
+        match serde_json::from_str::<Vec<Archetype>>(&text) {
+            Ok(list) => {
+                for a in list {
+                    if validate_stats(&a.stats).is_err() {
+                        eprintln!("archetypes.json: skipping {:?} (invalid stats)", a.name);
+                        continue;
+                    }
+                    if let Some(slot) = out.iter_mut().find(|x| x.name == a.name) {
+                        *slot = a;
+                    } else {
+                        out.push(a);
                     }
                 }
-                Err(e) => eprintln!("archetypes.json: {e}"),
             }
+            Err(e) => eprintln!("archetypes.json: {e}"),
         }
     }
     out

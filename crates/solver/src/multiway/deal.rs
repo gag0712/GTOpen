@@ -278,10 +278,10 @@ impl MwSolver {
             return Ok(false);
         }
         for (n, step) in path.iter().enumerate() {
-            if let PathStep::Action { index } = step {
-                if self.range_play(&path[..n])?.1[*index] < PLAYED as f64 {
-                    return Ok(false);
-                }
+            if let PathStep::Action { index } = step
+                && self.range_play(&path[..n])?.1[*index] < PLAYED as f64
+            {
+                return Ok(false);
             }
         }
         Ok(true)

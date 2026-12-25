@@ -1254,38 +1254,6 @@ impl Solver {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A hand whose entire solved mass sits on zero-target actions can't be
-    /// raked; it must be assigned the target distribution — never uniform
-    /// over all actions, which would leak forbidden actions into the lock.
-    #[test]
-    fn rake_assigns_target_to_unrakeable_hands() {
-        // 2 actions x 3 hands; hand 2 is pure on action 1 (the forbidden one)
-        let mut sigma = vec![
-            0.6, 0.3, 0.0, // action 0
-            0.4, 0.7, 1.0, // action 1
-        ];
-        let reach = [1.0f32, 1.0, 1.0];
-        let target = [1.0f32, 0.0];
-        rake_to_target(&mut sigma, 2, 3, &reach, &target);
-        for i in 0..3 {
-            assert!(
-                (sigma[i] - 1.0).abs() < 1e-6,
-                "hand {i} action0 should be 1.0, got {}",
-                sigma[i]
-            );
-            assert!(
-                sigma[3 + i].abs() < 1e-6,
-                "hand {i} action1 should be 0.0, got {}",
-                sigma[3 + i]
-            );
-        }
-    }
-}
-
 // ======================= postflop player profiles ==========================
 //
 // The preflop player model continued past the flop: HUD stats compile into
@@ -1402,22 +1370,22 @@ impl PostflopStats {
         if let Some(data) = &self.contextual_betting {
             data.validate()?;
         }
-        if let Some(p) = self.bet_pct {
-            if !p.is_finite() || p < 0.0 {
-                return Err(format!(
-                    "the usual bet must be 0% of the pot or more, got {p}"
-                ));
-            }
+        if let Some(p) = self.bet_pct
+            && (!p.is_finite() || p < 0.0)
+        {
+            return Err(format!(
+                "the usual bet must be 0% of the pot or more, got {p}"
+            ));
         }
         for (name, v) in [
             ("lead", self.lead),
             ("stab", self.stab),
             ("fold_to_pot", self.fold_to_pot),
         ] {
-            if let Some(v) = v {
-                if !v.is_finite() || !(0.0..=100.0).contains(&v) {
-                    return Err(format!("{name} must be between 0 and 100, got {v}"));
-                }
+            if let Some(v) = v
+                && (!v.is_finite() || !(0.0..=100.0).contains(&v))
+            {
+                return Err(format!("{name} must be between 0 and 100, got {v}"));
             }
         }
         Ok(())
@@ -1813,49 +1781,50 @@ impl ProfileWalk<'_> {
         let pref = stats.preferred_size(&sizes);
 
         // pre-existing manual lock wins (point read > profile), like preflop
-        if let Some(lbl) = self.solver.lock_labels.get(&node_idx) {
-            if !lbl.starts_with(PROFILE_LABEL) {
-                return self.solver.locks[&node_idx].clone();
-            }
+        if let Some(lbl) = self.solver.lock_labels.get(&node_idx)
+            && !lbl.starts_with(PROFILE_LABEL)
+        {
+            return self.solver.locks[&node_idx].clone();
         }
 
         // Contextual no-initiative bets are bounded tilts of ALL solved bet
         // sizes, not a rake to a pooled frequency or a forced min/max size.
-        if !facing && (aggressor != Some(villain) || !history.known) {
-            if let Some(data) = &stats.contextual_betting {
-                let mut sigma = vec![0f32; na * nh];
-                self.solver.solved_strategy_into(node, &mut sigma);
-                let evidence = adjust_betting(
-                    &mut sigma,
-                    acts,
-                    reach,
-                    data,
-                    history.kind(villain, node.street),
-                    node.street,
-                    self.pot_type,
-                );
-                let mass: f64 = reach.iter().map(|&w| w as f64).sum();
-                if !aggro.is_empty() {
-                    found.played.push(Played {
-                        row: 7,
-                        mass,
-                        wanted: mass * evidence.target as f64 / 100.0,
-                        done: mass * evidence.achieved as f64 / 100.0,
-                    });
-                }
-                let label = format!(
-                    "{PROFILE_LABEL} {} {} {:.1}% ({} observations; bounded, solved hand/size mix)",
-                    ["flop", "turn", "river"][st],
-                    evidence.kind,
-                    evidence.achieved,
-                    evidence.opportunities
-                );
-                found.locks.push((node_idx, sigma.clone(), label));
-                if node_idx == 0 {
-                    found.root_evidence = Some(evidence);
-                }
-                return sigma;
+        if !facing
+            && (aggressor != Some(villain) || !history.known)
+            && let Some(data) = &stats.contextual_betting
+        {
+            let mut sigma = vec![0f32; na * nh];
+            self.solver.solved_strategy_into(node, &mut sigma);
+            let evidence = adjust_betting(
+                &mut sigma,
+                acts,
+                reach,
+                data,
+                history.kind(villain, node.street),
+                node.street,
+                self.pot_type,
+            );
+            let mass: f64 = reach.iter().map(|&w| w as f64).sum();
+            if !aggro.is_empty() {
+                found.played.push(Played {
+                    row: 7,
+                    mass,
+                    wanted: mass * evidence.target as f64 / 100.0,
+                    done: mass * evidence.achieved as f64 / 100.0,
+                });
             }
+            let label = format!(
+                "{PROFILE_LABEL} {} {} {:.1}% ({} observations; bounded, solved hand/size mix)",
+                ["flop", "turn", "river"][st],
+                evidence.kind,
+                evidence.achieved,
+                evidence.opportunities
+            );
+            found.locks.push((node_idx, sigma.clone(), label));
+            if node_idx == 0 {
+                found.root_evidence = Some(evidence);
+            }
+            return sigma;
         }
 
         let mut target = vec![0f32; na];
@@ -2061,5 +2030,37 @@ impl Solver {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A hand whose entire solved mass sits on zero-target actions can't be
+    /// raked; it must be assigned the target distribution — never uniform
+    /// over all actions, which would leak forbidden actions into the lock.
+    #[test]
+    fn rake_assigns_target_to_unrakeable_hands() {
+        // 2 actions x 3 hands; hand 2 is pure on action 1 (the forbidden one)
+        let mut sigma = vec![
+            0.6, 0.3, 0.0, // action 0
+            0.4, 0.7, 1.0, // action 1
+        ];
+        let reach = [1.0f32, 1.0, 1.0];
+        let target = [1.0f32, 0.0];
+        rake_to_target(&mut sigma, 2, 3, &reach, &target);
+        for i in 0..3 {
+            assert!(
+                (sigma[i] - 1.0).abs() < 1e-6,
+                "hand {i} action0 should be 1.0, got {}",
+                sigma[i]
+            );
+            assert!(
+                sigma[3 + i].abs() < 1e-6,
+                "hand {i} action1 should be 0.0, got {}",
+                sigma[3 + i]
+            );
+        }
     }
 }
