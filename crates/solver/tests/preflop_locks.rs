@@ -504,3 +504,139 @@ fn hero_mode_and_the_trust_dial_solve_around_locks() {
     s.clear_point_locks();
     assert!(!s.locks_moved(), "and is as it was without them");
 }
+
+/// Hands a lock brings to later decisions play there as the solve would, not
+/// at random, wherever the seat is held: hero mode, a frozen seat, a decision
+/// locked as solved.
+#[test]
+fn hands_a_lock_brings_along_are_not_played_at_random() {
+    // deep enough that a bad hand has no business in a 3-bet pot
+    let cfg: PreflopConfig = serde_json::from_value(serde_json::json!({
+        "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 100.0,
+        "limp": false, "open_raises": [2.5], "raise_mults": [3.5], "fourbet_mults": [2.3],
+        "max_raises": 3, "add_allin": false, "rake_pct": 0.0, "realization": "balanced"
+    }))
+    .unwrap();
+    let mut solved = PreflopSolver::new(cfg, table()).unwrap();
+    (0..200).for_each(|_| solved.iterate());
+    let copy = |s: &PreflopSolver| {
+        with_file(|path| {
+            s.save_game(path).unwrap();
+            PreflopSolver::load_game(path, table()).unwrap()
+        })
+    };
+    let before = play(&solved, &[]);
+    // the button's answer to the big blind's 3-bet
+    let vs3bet = [OPEN, 0, 2];
+
+    let mut hero = copy(&solved);
+    hero.set_hero(Some(BB)).unwrap();
+    let mut frozen = copy(&solved);
+    frozen
+        .set_table(vec![true, false, false], vec![None; 3])
+        .unwrap();
+    let mut held = copy(&solved);
+    held.lock_spot(&vs3bet, &LockMode::Freeze).unwrap();
+    for (what, mut s) in [("hero", hero), ("frozen", frozen), ("as solved", held)] {
+        // the button opens 80%
+        s.lock_spot(
+            &[],
+            &LockMode::Fit {
+                freqs: vec![0.2, 0.8],
+            },
+        )
+        .unwrap();
+        s.restart_after_locks();
+        (0..200).for_each(|_| s.iterate());
+        let (opens, answer) = (play(&s, &[]), play(&s, &vs3bet));
+        let (mut all, mut folded) = (0.0, 0.0);
+        for h in 0..NUM_CLASSES {
+            let was = hand(&before, h)[OPEN];
+            let new = hand(&opens, h)[OPEN] - was;
+            if was < 0.001 && new > 0.0 {
+                all += new;
+                folded += new * hand(&answer, h)[0];
+            }
+        }
+        assert!(all > 20.0, "{what}: the lock brings no new hands: {all}");
+        let folds = folded / all;
+        println!(
+            "{what}: {folds} of the new hands fold, all {:?}",
+            freqs(&s, &vs3bet)
+        );
+        assert!(folds > 0.9, "{what}: {folds} of the new hands fold");
+    }
+    // the hands that did get there play as they did
+    let was = play(&solved, &vs3bet);
+    solved.set_hero(Some(BB)).unwrap();
+    let now = play(&solved, &vs3bet);
+    for (hi, lo, suited) in [(12, 12, false), (12, 11, true), (7, 7, false)] {
+        let h = class_index(hi, lo, suited);
+        assert!(close(&hand(&was, h), &hand(&now, h), 1e-6), "{h}");
+    }
+}
+
+/// A lock keeps the average it was made from. That is no solve of the seat.
+#[test]
+fn a_lock_does_not_make_a_seat_solved() {
+    let mut s = solved();
+    s.lock_spot(&[OPEN, 0, 2], &LockMode::Freeze).unwrap();
+    let station = model(&s, 1, "Calling station");
+    let models = vec![None, station, None];
+    s.set_table(vec![false; 3], models.clone()).unwrap();
+    assert_eq!(s.iteration, 0);
+    let e = s
+        .set_table(vec![true, false, false], models.clone())
+        .unwrap_err();
+    assert!(e.contains("solve first"), "{e}");
+    solve(&mut s);
+    s.set_table(vec![true, false, false], models).unwrap();
+}
+
+/// A seat with a player model goes on as that plays when its lock is taken
+/// off in hero mode, also once it is frozen as solved.
+#[test]
+fn a_lock_taken_off_in_hero_mode_is_gone() {
+    let mut s = solved();
+    let station = model(&s, BB, "Calling station");
+    s.set_table(vec![false; 3], vec![None, None, station])
+        .unwrap();
+    solve(&mut s);
+    let plays = freqs(&s, &FACING_OPEN);
+    s.set_hero(Some(BTN)).unwrap();
+    let mut fold = vec![0.0; plays.len()];
+    fold[0] = 1.0;
+    s.lock_spot(&FACING_OPEN, &range(&fold)).unwrap();
+    s.unlock_point(&FACING_OPEN).unwrap();
+    s.set_hero(None).unwrap();
+    s.set_table(vec![false, false, true], vec![None; 3])
+        .unwrap();
+    let frozen = freqs(&s, &FACING_OPEN);
+    assert!(close(&frozen, &plays, 1e-4), "{frozen:?}, was {plays:?}");
+}
+
+/// The table has adjusted to its locks once a round was run with them, and a
+/// save knows which locks it was solved with.
+#[test]
+fn locks_count_as_learned_after_a_round() {
+    let mut s = solved();
+    s.lock_spot(&FACING_OPEN, &LockMode::Freeze).unwrap();
+    // SOLVE, and STOP before a round was over
+    assert!(s.restart_after_locks());
+    assert!(s.locks_moved());
+    let mut back = with_file(|path| {
+        s.save_game(path).unwrap();
+        PreflopSolver::load_game(path, table()).unwrap()
+    });
+    for s in [&mut s, &mut back] {
+        assert!(s.locks_moved());
+        s.unlock_point(&FACING_OPEN).unwrap();
+        assert!(!s.locks_moved(), "it was solved without locks");
+        s.lock_spot(&FACING_OPEN, &LockMode::Freeze).unwrap();
+        assert!(s.restart_after_locks());
+        s.iterate();
+        assert!(!s.locks_moved());
+        s.unlock_point(&FACING_OPEN).unwrap();
+        assert!(s.locks_moved(), "now it was solved with one");
+    }
+}
