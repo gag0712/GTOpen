@@ -5,9 +5,9 @@
     python  tools\\package\\smoke.py C:\\path\\to\\the\\installed\\folder
 
 It starts the app with an empty home folder on a spare port (never 3737),
-solves a river, saves it, loads it, solves a small preflop game with the
-shipped nets, quits, and checks that nothing was written into the program's
-own folder. No browser is opened.
+solves a river, saves it, loads it, solves a small flop (and says on what) and
+a small preflop game with the shipped nets, quits, and checks that nothing was
+written into the program's own folder. No browser is opened.
 """
 import argparse
 import hashlib
@@ -140,6 +140,13 @@ def main():
             loaded = app.ask('/api/status')
             assert loaded['tree']['board'].startswith('Ks7h2d5c9s'), loaded['tree']
             print('river solved, saved and loaded:', loaded['iteration'], 'rounds')
+
+            # on a Mac's own GPU or an NVIDIA card where there is one
+            app.ask('/api/spot', {**RIVER, 'board': 'Ks7h2d'})
+            app.ask('/api/solve', {'target_exploit_pct': 1.0})
+            solved = app.wait('/api/status')
+            assert solved['state'] == 'done', solved
+            print('flop solved on the', 'GPU' if solved['gpu'] else 'processor', solved['gpu_note'])
 
             app.ask('/api/preflop/spot', TOURNAMENT)
             app.ask('/api/preflop/spot', PREFLOP)
