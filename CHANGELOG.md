@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.71.2 - 2026-12-26
+
+- Setup shows the spot that is open, also when another browser or a program built it. With two players it showed the last spot of this browser and said "SETUP changed", and SOLVE then threw the open solve away and solved the other spot.
+- A solve whose ranges were written in another way, as `QQ-99, AKs` for example by solve-cli or over the API, no longer says "SETUP changed" as soon as you load it.
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.

@@ -36,6 +36,12 @@ without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
 the kind to build (`node tools/test_three_players.mjs`).
 
+Setup shows the spot that is open, whoever built it (`spot_request` of the
+status), and compares it with its own form to say "SETUP changed"
+(`spotFingerprint` in `web/js/app.js`). Ranges are compared in the words of the
+range editor (`editorWords`), so a spot built over the API may write them in
+its own way.
+
 ## Player models after the flop
 
 Player models after the flop (`PostflopStats`, `crates/solver/src/query.rs`;
