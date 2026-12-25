@@ -74,7 +74,7 @@ function showTab(name) {
   // gate on built, not solved: a built tree is browsable even mid-solve (the
   // server keeps mid-solve browse data fresh) — gating on solved showed the
   // PREVIOUS tree's solution until the first solve finished
-  if (name === 'browse' && state.built) browser.refresh();
+  if (name === 'browse') { if (state.built) browser.refresh(); else browser.renderEmptyState(); }
   if (name === 'setup') drawChart(chartHistory); // canvas can't size/draw while hidden
   if (name === 'hands') myHands.show();
   if (name === 'practice') practice.show();
@@ -1536,6 +1536,7 @@ const browser = new Browser({
   eqStats: $('eqchart-stats'),
   segPlayer: $('seg-player'),
   segMode: $('seg-mode'),
+  empty: $('browse-empty'),
 }, { onError: reportError });
 // expose for console debugging / tooling
 window.browser = browser;
@@ -1666,7 +1667,7 @@ initPreflopLab({
     ribbon: $('pfl-ribbon'), nodeTitle: $('pfl-nodetitle'),
     ribbonLeft: $('pfl-ribbon-left'), ribbonRight: $('pfl-ribbon-right'),
     seats: $('pfl-seats'), rangeSeg: $('pfl-rangeseg'), grid: $('pfl-grid'),
-    legend: $('pfl-legend'), gridCap: $('pfl-gridcap'), exportBtn: $('pfl-export'),
+    legend: $('pfl-legend'), gridCap: $('pfl-gridcap'), empty: $('pfl-empty'), exportBtn: $('pfl-export'),
     source: $('pfl-source'), sourceHint: $('pfl-source-hint'), canonBox: $('pfl-canon'), canonGame: $('pfl-canon-game'),
     canonVariant: $('pfl-canon-variant'), canonDepth: $('pfl-canon-depth'),
     canonRakePct: $('pfl-canon-rakepct'), canonRakeCap: $('pfl-canon-rakecap'), canonNote: $('pfl-canon-note'),

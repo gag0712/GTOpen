@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { statusChips, engineChip, isStopping, runningLabel, endedLabel } from '../web/js/preflop_status.js';
+import { readFileSync } from 'node:fs';
+import { statusChips, engineChip, isStopping, runningLabel, endedLabel, noChart } from '../web/js/preflop_status.js';
 
 const labels = (st, opts) => statusChips(st, opts).map(c => c.label);
 const gpuPlan = { engine: 'gpu', reason: '' };
@@ -97,4 +98,17 @@ assert.equal(endedLabel(stoppedNow, '0:42'), 'stopped · iter 647 · 0:42');
 assert.equal(endedLabel(done, '3:10'), 'done · Target gap reached · 3:10');
 assert.equal(endedLabel({ state: 'done', stop_reason: 'iteration_limit', iteration: 3000 }, '9:00'),
   'done · Iteration limit reached · target not reached · 9:00');
+
+// the chart's place while there is no chart: what to do next
+assert.match(noChart().text, /^Pick a scenario, or .* press SOLVE\./);
+assert.equal(noChart({ built: true }).title, 'Not solved yet');
+assert.equal(noChart({ built: true, running: true }).title, 'Solving…');
+// pre-solved charts: a word only when this computer has none (null: not read yet)
+assert.equal(noChart({ canonical: true }), null);
+assert.equal(noChart({ canonical: true, charts: 12, running: true }), null);
+assert.match(noChart({ canonical: true, charts: 0 }).text, /note under .*Ranges from/);
+// Browse has its own, and both start hidden: the page does not flash them while it asks the server
+const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+for (const id of ['browse-empty', 'pfl-empty']) assert.match(html, new RegExp(`id="${id}" class="[^"]*\\bhidden\\b`), id);
+
 console.log('preflop status chips: ok');
