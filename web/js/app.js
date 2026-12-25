@@ -1826,7 +1826,7 @@ const reports = initReports({
   },
   openInBrowse: openReportSpot,
   // a card of a turn or river report: the open solve at that line
-  openLine: path => { browser.path = path; showTab('browse'); },
+  openLine: path => { browser.leaveSizes(); browser.path = path; showTab('browse'); },
 });
 // MY HANDS: played hands checked against the solve
 const myHands = initMyHands({
@@ -1849,6 +1849,7 @@ const practice = initPractice({
   toast,
   openInMyHands: (session, id, k) => { showTab('hands'); myHands.openAt(session, id, k); },
   openLine: (path, player, hand) => {
+    browser.leaveSizes();
     browser.path = path;
     browser.player = player;
     browser.selectedCell = browseCell(hand);
