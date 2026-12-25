@@ -83,7 +83,8 @@ game). Config shape (see `PreflopConfig` in
 - `realization`: new UI scenarios use "leafnet" with `leaf_net: "v4"`
   ("learned flop values", on by default since 2026-11): the balanced model
   plus a net's correction at heads-up flop leaves, trained on exact flop
-  solves. Since 1.56.0 a new game without tournament payouts also names
+  solves. Since 1.56.0 a new game (one with tournament payouts since 1.72.0,
+  server level 41) also names
   `leaf_net_3p: "v1"`, the three-player leaf net (`preflop/leaf3.rs`,
   `tools/leafnet3`), which corrects the check-down value of flops three
   players see; such a game saves as `GTOPREFLOPC` (v12). The page sends it
@@ -132,6 +133,15 @@ game). Config shape (see `PreflopConfig` in
   `docs/technical_reference.md`; tests in
   `crates/solver/src/preflop/splash_tests.rs` and
   `node tools/test_preflop_splash.mjs`.
+- Tournament payouts: `icm.stack_off` (0.4) is how often a flop is played for
+  the stacks, `icm.stack_off_3p` the same for a flop three or more players
+  see. A game without the second one uses the first for both, as every game
+  before it did, so keep it absent in a loaded game, and never send it
+  without `leaf_net_3p` (`createIcmControls` in `web/js/preflop_icm.js`,
+  `node tools/test_lab_prizes.mjs`).
+  Only `IcmTables::build` reads them; the card gets the finished weights.
+  Measure a change with the examples `leafnet_icm_check` and
+  `leafnet_icm_check3` and the scripts in `tools/stack_off/`.
 - Bounties: `icm.bounties` (`{seats, elsewhere, paid, start?}`, the payouts'
   unit; the form counts in starting bounties) adds the bounties taken and a
   chip share of the ones left to every ICM outcome (`icm/bounty.rs`,
