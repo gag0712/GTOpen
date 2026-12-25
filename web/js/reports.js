@@ -1228,14 +1228,14 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     csvEl.textContent = classes ? 'HAND CLASSES AS CSV' : 'FLOPS AS CSV';
     csvEl.dataset.tip = (classes
       ? 'Downloads a table for a spreadsheet: every kind of hand on each flop shown, with its share of the range, EV, equity and actions, at the point you are reading.'
-      : 'Downloads a table for a spreadsheet: a line for each flop shown, with both players’ equity, EV and EQR and how often each action is taken, at the point you are reading. In Hand classes this button gives the hand classes.') +
+      : 'Downloads a table for a spreadsheet: a line for each flop shown, with every player’s equity, EV and EQR and how often each action is taken, at the point you are reading. In Hand classes this button gives the hand classes.') +
       (S.tex === 'all' ? '' : ' Only the flops of the filter are in it.');
   }
   csvEl?.addEventListener('click', () => {
     const shown = visibleRows();
     if (!S.report || !shown.length) return;
     const classes = csvClasses(shown);
-    const names = [posName(0), posName(1)];
+    const names = seats().map(posName);
     // an old report keeps no weights per player and no pot
     const rows = S.mode === 'lines' ? shown
       : shown.map(r => ({ board: r.board, weight: r.weight, exploit_pct: r.exploit_pct, players: r.players, strat: stratOf(r) }));
