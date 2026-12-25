@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.71.2 - 2026-12-26
+
+- Macs: GTOpen now looks at how much memory is free before it builds a tree, as it does on Windows and Linux. The Preflop Lab turned down every game over 2 GB on a Mac, however much memory it had; now a game may take 40% of what is free, 16 GB on a 64 GB Mac.
+- After the flop up to 48 GB were allowed on every Mac, so a big tree could bring a small Mac to a standstill. A tree that does not fit is now turned down before it is built, with the numbers.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.71.1 - 2026-12-24
 
 - My Hands: raises before the flop now say how much of the pot they are too, in brackets after the amount: "SB raises to 24.2 (79%)", "Raise to 9 (83%)". After the flop this was added in 1.70.2. It is in the hand's story, the step's headline and the solve's list of actions.
