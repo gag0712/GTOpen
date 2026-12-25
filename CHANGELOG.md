@@ -4,6 +4,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 ## 1.105.1 - 2026-12-26
 
+- Preflop Lab: in windows between 1,460 and 1,790 pixels wide, which most laptops have, the chart was squeezed to a narrow strip or not to be seen at all since node locking came in 1.94.0. It has its full size again. With the lock box open the letters of a smaller chart fit their cells.
 - Windows between about 980 and 1,270 pixels wide: the top bar no longer runs out of the window once a tree is built. STOP, the state of the solve, "Share solves" and the version stand in two short lines at its right end, and the words under the name make room for them. Before, the version and half of "Share solves" were cut off, and the whole page could be pushed sideways.
 - The same goes for wider windows while My Hands checks your hands or the note to restart GTOpen shows.
 - My Hands in a window up to 1,260 pixels wide: the list of hands fits, so what a hand lost is no longer cut off at the right. Your sessions stand in one row above the list.

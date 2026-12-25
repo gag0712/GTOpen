@@ -1689,13 +1689,21 @@ button.lb-go:hover { background: var(--panel2); }
 #pfl-lock .lock-panel { margin: 0; padding: 0; border: 0; }
 #pfl-lock .lock-head { flex-wrap: wrap; white-space: nowrap; }
 #pfl-lock .lock-unlock { margin-left: auto; }
-#pfl-lock.folded { flex: 1 0 100%; max-width: 940px; order: -1; margin-bottom: 6px; }
+/* (its content is as wide as the chart, not the box: a box under 100% shares its line and leaves the chart what is over) */
+#pfl-lock.folded { flex: 1 0 100%; order: -1; margin-bottom: 6px; }
+#pfl-lock.folded > * { max-width: 940px; }
 #pfl-lock.folded .lock-head { justify-content: flex-end; }
 #pfl-lock.folded .lock-unlock { margin-left: 0; }
 /* a window with room for both keeps the folded box beside the chart */
 @media (min-width: 1790px) {
   #pfl-lock.folded { flex: 0 0 300px; order: 0; }
   #pfl-lock.folded .lock-head { justify-content: flex-start; }
+}
+/* beside the open box the chart can be small: the letters follow its width */
+@media (min-width: 761px) {
+  .pfl-board:has(> #pfl-lock:not(.folded):not(.hidden)) .matrix { container-type: inline-size; }
+  .pfl-board:has(> #pfl-lock:not(.folded):not(.hidden)) .cell .tag { padding: min(3px, .5cqw) min(5px, .8cqw); font-size: min(14px, 2.9cqw); }
+  .pfl-board:has(> #pfl-lock:not(.folded):not(.hidden)) .cell .sub { padding: min(2px, .3cqw) min(5px, .8cqw); font-size: min(11px, 2.2cqw); }
 }
 /* a phone has it under the chart */
 @media (max-width: 760px) {
