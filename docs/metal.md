@@ -86,8 +86,9 @@ The CPU solves, and the page says so before the solve:
 - games too small to gain (`WORTHWHILE` in `size.rs`, nodes times pairs of
   seats);
 - games that do not fit in the memory that is free. The GPU's buffers take about
-  twice the game's tables, beside the CPU's own copy. There is no large-game
-  mode as for CUDA.
+  twice the game's tables, three times with payouts, beside the CPU's own copy.
+  There is no large-game mode as for CUDA;
+- games with more than 32 choices at a decision (`MOST_CHOICES` in `plan.rs`).
 
 An all-in for payouts with more than eight pots, and a game of more than about
 25 million nodes, are refused when the solve starts.
@@ -116,7 +117,32 @@ Accuracy: `tests/preflop_metal.rs` lets both engines go on from the same
 strategies. After one round regrets differ by 0.00001 bb at most. Later, hands
 with nothing to choose between drift apart as they do between any two orders of
 adding up; after 66 rounds gaps and values differ by 0.002 at most. The accuracy
-check of the same strategies agrees to 0.0001.
+check of the same strategies agrees to 0.0001. After 400 rounds of a cash game
+with four players the gaps added up to 0.062 bb on the CPU and 0.045 on the GPU,
+and to 0.056 on the CPU when only the first round was played on the GPU.
+
+Speed: M1 Max, 2026-12-26, macOS 27, `examples/preflop_metal_bench.rs` with the
+games the page builds, milliseconds a round once 52 rounds are played, the least
+and the most of two or three pairs in alternating order. Other programs were at
+work, so these are rough: the CPU engine asked for 10 cores and got 5 to 8, and
+the GPU is slower too while the processor is busy (6 players at 100 bb took it
+up to 306 ms then).
+
+| Game | Nodes | CPU | Metal | Metal against the CPU | Accuracy check, CPU | Metal | GPU buffers |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| heads-up, 100 bb | 40 | 0.15 to 0.17 | 0.37 to 0.40 | 0.4 times | 0.2 to 0.3 | 0.7 | 2 MB |
+| 4 players, 100 bb | 3,242 | 19 to 33 | 3.9 to 5.2 | 4.9 | 30 to 40 | 7 | 11 MB |
+| 6 players, 20 bb, payouts | 12,832 | 132 to 144 | 21 to 22 | 6.4 | 340 | 47 | 48 MB |
+| 6 players, 100 bb | 97,588 | 1,790 to 1,990 | 199 to 210 | 9.0 | 2,240 to 2,560 | 270 to 400 | 273 MB |
+| 8 players, live, 150 bb | 405,831 | 19,000 to 19,400 | 2,160 to 2,280 | 8.8 | 22,000 | 2,800 to 3,100 | 1,113 MB |
+
+"3 players · exact equity" costs the GPU about 6 µs a pot against 2 µs for the
+coupled deck: 16 ms a round with 4 players, 450 to 510 with 6. The small games
+around the threshold take 0.4 to 1.2 ms a round. To measure again:
+
+```sh
+cargo run --release -p solver --features metal --example preflop_metal_bench -- 2 4 6icm 6 8 --pairs 4
+```
 
 ## Tests
 
