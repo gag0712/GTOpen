@@ -11,9 +11,11 @@ import { createSeatStacks } from './preflop_stacks.js';
 import { createIcmControls } from './preflop_icm.js';
 import { RARE_STEP, HOW_LABEL, frequencyText, frequencyDetail, lineStatus, lineNote, lineNoteText, segmentLevels } from './preflop_reach.js';
 import { studyTarget, studyGuide, studyEditorHint } from './preflop_study.js';
+import { createPreflopLock, lockAt, lockDoes, pathOf, wasText } from './preflop_lock.js';
 import { publishedIteration, publicationKey, publicationLabel, showsPublicationBanner, supportsEarlyPreview, earlyPreviewRequest } from './preflop_preview.js';
 import { cellInfo } from './cards.js';
 import { paintGridText } from './cell_text.js';
+import { AT_READS, EV_WAIT, bestText, createEvStore, evColor, evLegend, evSigned, evState, evText, handEv, isRough, ROUGH } from './preflop_ev.js';
 import { actionText, formatPreflopView } from './preflop_actions.js';
 import { blindSizes, blindPosts, smallBlindBb, unraisedWinner } from './preflop_blinds.js';
 import { createStraddle, preflopOrder, straddleConfig, straddleSeats } from './preflop_straddle.js';
@@ -129,7 +131,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // a new game prices three-player flops with the three-player net only on a server that knows it
   // and has blockers in a tournament game only on one that takes the two together
   let serverLevel = 0;
-  const onServer = info => { serverLevel = info?.server_level ?? 0; leafNets.server(info); };
+  const onServer = info => { serverLevel = info?.server_level ?? 0; leafNets.server(info); drawChart(); };
   api.version().then(onServer).catch(() => onServer(null));
   // hero mode's trust dial, fed by every status poll
   const trustDial = els.trust ? initPreflopTrust(els.trust, { toast, positions: () => S.positions || [] }) : null;
@@ -598,6 +600,29 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     }
   })();
 
+  /** Show a decision; the line on the strip stays when it runs through it. */
+  function goTo(path) {
+    if (!path.every((a, d) => a === S.lineP[d])) S.lineP = path.slice();
+    S.cursor = path.slice();
+    refresh(true);
+  }
+  // The lock box beside the chart, the list of locks and the line for a solve older than they are.
+  const lockBox = createPreflopLock({
+    grid: els.grid, cells: S.cells, box: els.lock,
+    seatName: pos => seatShown()(pos),
+    solve: () => ({ label: els.solve.textContent, running: S.solveRunning, drift: S.formCfg !== JSON.stringify(config()) }),
+    resolve: () => els.solve.click(),
+    go: goTo,
+    changed: () => {
+      S.gameSaved = false; // the copy on disk has other locks
+      renderSaveState();
+      startPolling(); // the accuracy of the solve no longer counts
+      refresh();
+    },
+    fail: e => toast(errText(e), true),
+  });
+  els.nodeTitle.parentElement.before(lockBox.bar, lockBox.note);
+
   // ----- config -----
   // Scenarios: the built-in PRESETS plus the user's saved ones
   // (saves/scenarios/). A saved scenario with a built-in's name replaces it.
@@ -761,6 +786,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       return;
     }
     if (seq !== estSeq) return; // stale response: a newer one is coming
+    lockBox.render(); // a changed setup would solve another game, without the locks
     // how big the game is, what memory it needs and where it will solve
     let view;
     try { view = estimateView(e); }
@@ -1282,8 +1308,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       S.engineFrozen = st.frozen; // engine-truth lock badges for the ribbon
     }
     trustDial?.update(st);
-    const running = st.state === 'running';
-    if (running !== S.solveRunning) {
+    S.evAtReads = st.trust != null && st.trust < 1 && st.trust_seats?.length > 0;
+    const running = st.state === 'running', turned = running !== S.solveRunning;
+    if (turned) {
       // the server refuses table/hero changes mid-solve (409) — mirror it
       S.solveRunning = running;
       els.applyBtn.disabled = running;
@@ -1316,6 +1343,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     statusWarn.classList.toggle('hidden', !warnings.length);
     statusWarn.style.color = err ? '#e8847a' : '';
     els.solve.textContent = st.state === 'done' || st.state === 'stopped' ? 'RE-SOLVE' : 'SOLVE';
+    lockBox.render(); // no locking while a solve runs, and it names the solve button
     els.solve.classList.toggle('hidden', st.state === 'running');
     els.stop.classList.toggle('hidden', st.state !== 'running');
     if (!running) S.stopRequested = false;
@@ -1368,6 +1396,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       lastIter = shown;
       renderSaveState();
       refresh(); // only a coherent published snapshot changed
+    } else if (turned) {
+      evs.clear();
+      evLost = null;
+      drawChart(); // a running solve has no EV to show
     }
     if (st.state !== 'running' && S.polling !== null && shown === lastIter) stopPolling(epoch);
   }
@@ -1434,13 +1466,16 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     renderEvidenceLink(nodeEvidence, null);
     els.seats.innerHTML = '';
     S.view = null;
+    lockBox.show(null);
     renderStudy();
     renderExportCard();
     hideGrid();
   }
 
   let refreshSeq = 0;
-  async function refresh() {
+  /** Show the decision at the cursor. `moved`: only the decision changed, not the game. */
+  async function refresh(moved = false) {
+    if (!moved) evs.clear();
     if (canon.on) return refreshCanonical();
     if (!S.built) return;
     if (lastIter < 2) { clearRightPanel(); return; } // nothing meaningful before solving
@@ -1523,7 +1558,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         const adaptive = S.model?.seats[si]?.profile?.response?.adaptive_from != null && !S.engineFrozen?.[si];
         head.title = adaptive ? 'Modeled ordinary actions; adaptive large-bet responses' : '';
         // a seat the charts fold automatically says why where its pot would be
-        head.innerHTML = `<span>${adaptive ? '↔ ' : locked ? '🔒 ' : ''}${esc(shown(h.actor_pos))}</span>` +
+        // a lock on this very decision wins over the seat's model, and has a padlock of its own
+        const lock = lockAt(S.view.locks, S.lineP.slice(0, d));
+        head.innerHTML = `<span>${lock ? '' : adaptive ? '↔ ' : locked ? '🔒 ' : ''}${esc(shown(h.actor_pos))}</span>` +
+          (lock ? `<i class="hist-lock" data-tip="${esc(`You locked ${shown(h.actor_pos)}'s play at this decision: ${lockDoes(lock)}.`)}">🔒 locked</i>` : '') +
           (h.forced ? '<b class="no-chart">no chart</b>' : `<b>${h.pot.toFixed(1)}</b>`);
         const position = head.querySelector('span');
         position.dataset.modelSeat = si;
@@ -1544,9 +1582,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         seg.dataset.tip = autoFoldTip(h.actor_pos);
       }
       seg.addEventListener('click', () => {
-        if (d !== cursor) { S.cursor = S.lineP.slice(0, d); refresh(); }
+        if (d !== cursor) { S.cursor = S.lineP.slice(0, d); refresh(true); }
       });
       if (h.kind === 'action') {
+        const changed = !h.strategy_note && h.actions.some(wasText);
         h.actions.forEach((a, k) => {
           const chip = document.createElement('div');
           const rare = !canon.on && !h.strategy_note && !(a.freq >= RARE_STEP);
@@ -1558,6 +1597,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
           frequency.className = 'hist-frequency';
           // an automatic fold is not a chart frequency: no "100%"
           frequency.textContent = h.forced ? '' : h.strategy_note ? "—" : frequencyText(a.freq);
+          const was = changed ? wasText(a) : '';
+          if (changed) frequency.insertAdjacentHTML('beforeend', ` <small>${was && `was ${esc(was)}`}</small>`);
           chip.append(actionLabel, frequency);
           chip.dataset.tip = h.chosen === k
             ? `${shown(h.actor_pos)} takes ${a.label} ${frequencyDetail(a.freq)} of the time here. Click to view the moment just after it.`
@@ -1566,6 +1607,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
           else if (h.forced) chip.dataset.tip = autoFoldTip(h.actor_pos);
           else if (a.freq === 0) chip.dataset.tip += ' Never played here, so the spots after it may not be solved.';
           else if (rare) chip.dataset.tip += ` The solution has all but dropped this action, so the spots after it are not solved. To study them, take this action and click "${HOW_LABEL}" beside the title.`;
+          if (was) chip.dataset.tip += ` It was ${frequencyDetail(a.was)} before your locks.`;
           if (a.sizingHint) chip.dataset.tip += ` ${a.sizingHint}`;
           chip.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -1575,7 +1617,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
               S.lineP = [...S.lineP.slice(0, d), k]; // branch (or advance) here
               S.cursor = S.lineP.slice();
             }
-            refresh();
+            refresh(true);
           });
           seg.appendChild(chip);
         });
@@ -1631,7 +1673,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       delete reachWarning.dataset.tipHtml;
     }
     for (const el of [els.grid, els.legend]) el.classList.toggle('pfl-unsolved', lineWarning?.level === 'unsolved');
-    previewBanner.classList.toggle('hidden', !showsPublicationBanner(v.publication));
+    // (the locks' own line takes its place while nobody has adjusted to them)
+    previewBanner.classList.toggle('hidden', !!v.locks_moved || !showsPublicationBanner(v.publication));
+    lockBox.show(v, v.kind === 'action' ? actionColors(v.actions) : []);
     renderEvidenceLink(nodeEvidence, v.model_evidence);
     renderStudy();
 
@@ -1666,8 +1710,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       els.rangeSeg.innerHTML = '';
       els.grid.classList.remove('hidden');
       els.fillSeg.classList.remove('hidden');
-      paintGrid();
-      renderLegend(v, colors);
+      drawChart();
       els.gridCap.innerHTML =
         `Showing <b>${esc(shown(v.actor_pos))}</b>. Hover a hand for exact numbers.`;
       if (canon.on) {
@@ -1692,7 +1735,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       els.rangeSeg.innerHTML = '';
       els.grid.classList.remove('hidden');
       els.fillSeg.classList.remove('hidden');
-      paintGrid();
+      drawChart();
       els.legend.innerHTML =
         `<span class="key"><i style="background:#f28c26"></i>${esc(shown(v.positions[wi]))}'s range when everyone folds. Bar height = how much of each hand gets here</span>`;
       els.gridCap.innerHTML = '';
@@ -1720,7 +1763,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       });
       els.grid.classList.remove('hidden');
       els.fillSeg.classList.remove('hidden');
-      paintGrid();
+      drawChart();
       els.legend.innerHTML =
         `<span class="key"><i style="background:#f28c26"></i>${esc(shown(v.positions[S.rangeSeat]))}'s range at the flop. Bar height = how much of each hand gets here</span>`;
       els.gridCap.innerHTML = '';
@@ -1797,7 +1840,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       : { state: m?.mode === 'frozen' ? 'frozen' : 'solver' };
     const types = ARCHETYPES.map(a => a.name).filter(name => !deletedModels.has(`arch:${name}`));
     const guide = studyGuide(target, seat, types,
-      { modelStep: stepEls.model?.textContent.trim(), solveLabel: els.solve.textContent.trim() });
+      { modelStep: stepEls.model?.textContent.trim(), solveLabel: els.solve.textContent.trim(), locks: !!S.view.locks });
     const sig = JSON.stringify([guide, si, m?.mode]);
     if (sig === studySig) return; // poll() comes through here every second during a solve
     studySig = sig;
@@ -1812,6 +1855,15 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     close.type = 'button';
     close.addEventListener('click', () => { studyShown = false; renderStudy(); studyOpen.focus(); });
     head.append(make('strong', '', HOW_LABEL), close);
+    const quick = [];
+    if (guide.lock) {
+      const button = make('button', 'btn ghost xs', `Go to ${target.pos}'s decision`);
+      button.type = 'button';
+      button.dataset.tip = 'Shows that decision with its lock box open.';
+      button.addEventListener('click', () => { lockBox.open(); goTo(S.lineP.slice(0, target.index)); });
+      quick.push(make('p', '', `${guide.lock.text} `), make('p', '', guide.lock.or));
+      quick[0].append(button);
+    }
     const list = make('ol');
     for (const step of guide.steps) {
       const item = make('li', step.done ? 'done' : '');
@@ -1831,7 +1883,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       item.append(' ', button);
       list.append(item);
     }
-    studyPanel.replaceChildren(head, make('p', '', guide.why), list, make('p', 'pfl-study-after', guide.after));
+    studyPanel.replaceChildren(head, make('p', '', guide.why), ...quick, list, make('p', 'pfl-study-after', guide.after));
   }
   studyOpen.addEventListener('click', () => { studyShown = !studyShown; renderStudy(); });
   /** Inside the model editor: where to click for the step the viewed line needs, when it edits that seat. */
@@ -3459,6 +3511,58 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     els.gridCap.innerHTML = '';
   }
 
+  // ----- EV on the chart (web/js/preflop_ev.js) -----
+  // The chart is drawn first and the values are asked for afterwards. The server drops them for any
+  // other request, so a click never waits for them.
+
+  const evs = createEvStore(path => api.pfActionEvs(path, true));
+  let evOn = false;    // EV is chosen above the chart
+  let evLost = null;   // the view whose values did not come through
+
+  const evStateNow = () => evState(S.view, {
+    level: serverLevel, charts: canon.on, solving: S.solveRunning, failed: S.view === evLost,
+    unsolved: lineStatus(S.view).level === 'unsolved', values: evs.at(pathOf(S.view)),
+  });
+
+  /** What each hand makes here ({ acts, ev }, null for one that hardly gets here), when it is known. */
+  function evHands() {
+    if (evStateNow() !== 'ready') return null;
+    const values = evs.at(pathOf(S.view));
+    return S.view.reach.map((r, h) => (r >= 0.002 ? handEv(S.view, values, h) : null));
+  }
+
+  /** Draw the chart of the spot on screen the way it is chosen above it. Its EV is asked for in both
+   *  views: the tips have it too. */
+  function drawChart() {
+    const view = S.view;
+    if (!view || view.strategy_note) return; // no chart here
+    const state = evStateNow();
+    els.modeSeg.classList.toggle('hidden', state === 'none');
+    for (const b of els.modeSeg.children) {
+      const on = (b.dataset.v === 'ev') === evOn;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on);
+    }
+    els.evNote.textContent = (evOn && EV_WAIT[state]) || '';
+    paintGrid();
+    if (view.kind === 'action') renderLegend(view, S.colors);
+    if (state === 'waiting') askEv(view);
+  }
+  async function askEv(view) {
+    let values = null;
+    try { values = await evs.get(pathOf(view)); } catch { evLost = view; }
+    // null: the server had something else to do
+    if (!values && evLost !== view) await new Promise(done => setTimeout(done, 300));
+    if (S.view === view) drawChart();
+  }
+  els.modeSeg.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    evOn = b.dataset.v === 'ev';
+    evLost = null;
+    drawChart();
+  });
+
   /** Repaint the persistent cells from the current view (Browse STRAT style:
    *  discrete action colors at full opacity, reach shown as bottom-anchored
    *  bar height, empty cells dark with a dim label). */
@@ -3477,6 +3581,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     }
     if (!reachVec) return;
     const colors = S.colors;
+    const hands = evHands(), evView = evOn && hands;
+    const most = evView && Math.max(...hands.map(x => Math.abs(x?.ev || 0)));
     // bar height = the actual fraction of the hand's combos still held here
     const fillH = r => (r <= 1e-9 ? 0 : Math.min(1, r));
     for (let i = 0; i < 13; i++) {
@@ -3486,8 +3592,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         const reach = reachVec[idx] || 0;
         const bars = cell.querySelector('.bars');
         const segs = [];
+        const hand = hands?.[idx];
         let cont = 0; // how often the hand continues (everything but fold)
-        if (v.kind === 'action') {
+        if (evView) {
+          if (hand) segs.push(`<div style="width:100%;background:${evColor(hand.ev, most)}"></div>`);
+        } else if (v.kind === 'action') {
           // biggest action on the LEFT (jam / largest raise), fold on the
           // right — the engine lists actions fold-first, so walk backwards
           for (let a = na - 1; a >= 0; a--) {
@@ -3510,17 +3619,21 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
           // two-column table in data-tip-html for tooltip.js to prefer
           const pct = k => `${(v.strategy[k * 169 + idx] * 100).toFixed(1)}%`;
           const inRange = reach < 0.995 ? `${(reach * 100).toFixed(0)}% of combos still in range` : '';
+          const worth = k => (isRough(v.actions[k]) ? '~ ' : '') + evSigned(hand.acts[k]);
+          const notes = !hand ? [] : [S.evAtReads ? `EV ${AT_READS}` : bestText(v.actions, hand.acts, actionText),
+            v.actions.some(isRough) && ROUGH].filter(Boolean);
           if (reach < 0.002) {
             cell.dataset.tip = `${lab} — ${shown(v.actor_pos)} almost never holds this here`;
             cell.dataset.tipHtml = '';
           } else {
             cell.dataset.tip = lab + (inRange ? ` — ${inRange}` : '') + '\n' +
-              v.actions.map((a, k) => `${actionText(a)}  ${pct(k)}`).join('\n');
+              v.actions.map((a, k) => `${actionText(a)}  ${pct(k)}${hand ? `  ${worth(k)} bb` : ''}`).concat(notes).join('\n');
             cell.dataset.tipHtml = `<b>${lab}</b>` +
               (inRange ? ` <span class="dim">${inRange}</span>` : '') +
-              `<div class="tip-rows">` + v.actions.map((a, k) =>
-                `<span>${esc(actionText(a))}</span><span>${pct(k)}</span>`).join('') +
-              `</div>`;
+              (hand ? `<div class="rep-tip-metrics"><span></span><b>HOW OFTEN</b><b>EV, BB</b>` : `<div class="tip-rows">`) +
+              v.actions.map((a, k) =>
+                `<span>${esc(actionText(a))}</span><span>${pct(k)}</span>${hand ? `<span>${worth(k)}</span>` : ''}`).join('') +
+              `</div>` + (notes.length ? `<div class="dim sr-tipnote">${notes.map(esc).join('<br>')}</div>` : '');
           }
         } else {
           const pos = shown(v.positions[S.rangeSeat]);
@@ -3532,7 +3645,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         // corner number, as in Browse: the continue frequency of a MIXED
         // hand (pure folds / pure continues stay clean)
         const mixed = v.kind === 'action' && reach >= 0.002 && cont >= 0.03 && cont <= 0.97;
-        cell.querySelector('.sub').textContent = mixed ? `${Math.round(cont * 100)}%` : '';
+        cell.querySelector('.sub').textContent = evView ? (hand ? evText(hand.ev) : '')
+          : mixed ? `${Math.round(cont * 100)}%` : '';
       }
     }
     paintGridText(els.grid);
@@ -3540,6 +3654,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
 
   function renderLegend(v, colors) {
+    const hands = evOn && evHands();
+    if (hands) {
+      els.legend.innerHTML = evLegend(v, hands, { icm: JSON.parse(S.builtCfg || '{}').icm, atReads: S.evAtReads })
+        .map(([color, words]) => (color ? `<span class="key"><i style="background:${color}"></i>${esc(words)}</span>` : `<span class="key dim">${esc(words)}</span>`)).join('');
+      return;
+    }
     els.legend.innerHTML =
       `<span class="key dim">colors = what ${esc(seatShown()(v.actor_pos))} does:</span>` +
       [...v.actions.keys()].reverse().map(k =>

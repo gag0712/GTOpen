@@ -52,6 +52,8 @@ mod preflop_preview_tests;
 #[cfg(test)]
 mod postflop_context_tests;
 #[cfg(test)]
+mod preflop_lock_tests;
+#[cfg(test)]
 mod preflop_memory_tests;
 #[cfg(test)]
 mod preflop_stop_tests;
@@ -104,6 +106,10 @@ fn lock_unpoisoned<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// status polls down with them. Handlers lock through `pf_solver_lock`; the
 /// worker yields to registered waiters between iterations.
 static PF_WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The waiters among them that would give way themselves (`PfEvsRequest`):
+/// two of those must not send each other away for ever.
+static PF_ASIDE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn pf_solver_lock(
     m: &Mutex<solver::preflop::PreflopSolver>,
@@ -2481,7 +2487,15 @@ async fn pf_solve(
             // nodes and the GPU engine between per-player sweeps, so STOP lands
             // within a fraction of an iteration instead of after a whole one
             // (plus a full accuracy pass) on big games
-            lock_unpoisoned(&solver).set_stop_flag(Some(stop.clone()));
+            {
+                let mut s = lock_unpoisoned(&solver);
+                s.set_stop_flag(Some(stop.clone()));
+                // locks set or taken off since the last solve: the answer so far
+                // counts for a few rounds only, and the round count starts over
+                if s.restart_after_locks() {
+                    status.lock().unwrap().invalidate_accuracy(s.iteration);
+                }
+            }
             // ...and cleared on every exit (normal, stopped, panic) so a later
             // browse/export/hero traversal never sees a stale "stop" and bails
             struct ClearStop(Arc<Mutex<solver::preflop::PreflopSolver>>);
@@ -3641,6 +3655,8 @@ async fn pf_session_info(
             "seats": seats,
             "hero": s.hero,
             "frozen": s.seat_frozen,
+            "locks": s.point_lock_list(),
+            "locks_moved": s.locks_moved(),
             "realization_note": s.realization_note,
             "multiway_equity_model": s.multiway_equity_model(),
             "icm": s.icm_summary(),
@@ -5861,44 +5877,77 @@ async fn pf_scenario_delete(
 #[serde(deny_unknown_fields)]
 struct PfPointLockRequest {
     path: Vec<usize>,
+    /// How to lock the decision, as after the flop; a hand is named by its
+    /// class ("AKs"). Without it: `policy`, or the way it was solved.
+    #[serde(default)]
+    mode: Option<solver::query::LockMode>,
     #[serde(default)]
     policy: Option<solver::preflop::BucketPolicy>,
+}
+
+/// Change the locks of the live game. `edit` says how many it touched
+/// (`removed` in the reply); the reply carries every lock there is now, with
+/// the frequencies that came out (`PointLockView`).
+async fn pf_edit_locks(
+    state: &AppState,
+    edit: impl FnOnce(&mut solver::preflop::PreflopSolver) -> Result<usize, String> + Send + 'static,
+) -> Result<(usize, serde_json::Value), ApiError> {
+    let (solver, _, status) = pf_session(state)?;
+    tokio::task::spawn_blocking(move || {
+        let mut s = pf_solver_lock(&solver);
+        pf_reject_if_running(&status)?;
+        let edited = edit(&mut s).map_err(bad_request)?;
+        if edited > 0 {
+            let mut st = status.lock().unwrap();
+            st.invalidate_accuracy(s.iteration);
+            st.mirror_trust(&s); // locks change what a GPU solve needs too
+        }
+        let reply = serde_json::json!({
+            "ok": true,
+            "locks": s.point_lock_list(),
+            "locks_moved": s.locks_moved(),
+        });
+        Ok((edited, reply))
+    })
+    .await
+    .map_err(|e| bad_request(e.to_string()))?
 }
 
 async fn pf_lock(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PfPointLockRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let (solver, _, status) = pf_session(&state)?;
-    tokio::task::spawn_blocking(move || {
-        let mut s = pf_solver_lock(&solver);
-        pf_reject_if_running(&status)?;
-        s.lock_point(&req.path, req.policy).map_err(bad_request)?;
-        status.lock().unwrap().invalidate_accuracy(s.iteration);
-        Ok::<(), ApiError>(())
+    let (_, reply) = pf_edit_locks(&state, move |s| {
+        match (&req.mode, req.policy) {
+            (Some(_), Some(_)) => Err("send a mode or a policy, not both".to_string()),
+            (Some(mode), None) => s.lock_spot(&req.path, mode),
+            (None, policy) => s.lock_point(&req.path, policy),
+        }
+        .map(|()| 1)
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))??;
-    Ok(Json(serde_json::json!({"ok": true})))
+    .await?;
+    Ok(Json(reply))
 }
 
 async fn pf_unlock(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PfPathRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let (solver, _, status) = pf_session(&state)?;
-    let removed = tokio::task::spawn_blocking(move || {
-        let mut s = pf_solver_lock(&solver);
-        pf_reject_if_running(&status)?;
-        let removed = s.unlock_point(&req.path).map_err(bad_request)?;
-        if removed {
-            status.lock().unwrap().invalidate_accuracy(s.iteration);
-        }
-        Ok::<_, ApiError>(removed)
+    let (removed, mut reply) = pf_edit_locks(&state, move |s| {
+        s.unlock_point(&req.path)
+            .map(|was_locked| was_locked as usize)
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))??;
-    Ok(Json(serde_json::json!({"ok": true, "removed": removed})))
+    .await?;
+    reply["removed"] = (removed > 0).into();
+    Ok(Json(reply))
+}
+
+async fn pf_clear_locks(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (removed, mut reply) = pf_edit_locks(&state, |s| Ok(s.clear_point_locks())).await?;
+    reply["removed"] = removed.into();
+    Ok(Json(reply))
 }
 
 async fn pf_node(
@@ -5926,20 +5975,46 @@ async fn pf_node(
     Ok(Json(view))
 }
 
+#[derive(Deserialize)]
+struct PfEvsRequest {
+    path: Vec<usize>,
+    /// Break off when another request wants the game, and answer null: the
+    /// Lab asks on the side, and a click there must not wait for it.
+    #[serde(default)]
+    give_way: bool,
+}
+
 /// What each action at a preflop decision is worth to every hand class of
-/// the seat to act, in bb (`PreflopSolver::action_values`): My Hands prices a
-/// played action with it. `evs` is `na x 169`, action-major like `strategy`.
+/// the seat to act, in bb (`PreflopSolver::action_values`): the Lab's EV
+/// view, and My Hands prices a played action with it. `evs` is `na x 169`,
+/// action-major like `strategy`; `zero` is what giving the hand up leaves
+/// each class, on the same scale.
 async fn pf_action_evs(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<PfPathRequest>,
+    Json(req): Json<PfEvsRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (solver, _, status) = pf_session(&state)?;
     tokio::task::spawn_blocking(move || {
         // the solver lock first, as every reader of a game that may be solving
+        PF_ASIDE.fetch_add(req.give_way as usize, Ordering::SeqCst);
         let s = pf_solver_lock(&solver);
+        PF_ASIDE.fetch_sub(req.give_way as usize, Ordering::SeqCst);
         pf_reject_if_running(&status)?;
-        let evs = s.action_values(&req.path).map_err(bad_request)?;
+        // remembered, so that every thread stops and the answer knows why
+        let gave_way = AtomicBool::new(false);
+        let stop = || {
+            let wanted = PF_WAITERS.load(Ordering::SeqCst) > PF_ASIDE.load(Ordering::SeqCst);
+            if req.give_way && wanted {
+                gave_way.store(true, Ordering::SeqCst);
+            }
+            gave_way.load(Ordering::SeqCst)
+        };
+        let evs = match s.action_values_until(&req.path, &stop) {
+            Err(_) if gave_way.into_inner() => return Ok(Json(serde_json::Value::Null)),
+            evs => evs.map_err(bad_request)?,
+        };
         Ok(Json(serde_json::json!({
+            "zero": s.give_up_values(&req.path, &evs).map_err(bad_request)?,
             "evs": evs,
             "iteration": s.iteration,
         })))
@@ -6961,6 +7036,7 @@ async fn main() {
         .route("/api/preflop/scenarios/delete", post(pf_scenario_delete))
         .route("/api/preflop/lock", post(pf_lock))
         .route("/api/preflop/unlock", post(pf_unlock))
+        .route("/api/preflop/locks/clear", post(pf_clear_locks))
         // Aggregate research artifacts share the app's local-only listener.
         .nest_service(
             "/research/preflop-evolution",

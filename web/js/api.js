@@ -140,8 +140,9 @@ export const api = {
   pfNode: path => req('POST', '/api/preflop/node', { path }).then(readSeatView),
   pfExport: path => req('POST', '/api/preflop/export', { path }),
   pfExport3: path => req('POST', '/api/preflop/export3', { path }),
-  // what each action is worth to each hand class (My Hands)
-  pfActionEvs: path => req('POST', '/api/preflop/action-evs', { path }),
+  // what each action is worth to each hand class (My Hands). The Preflop Lab's chart asks on the
+  // side (`giveWay`): the server drops it for any other request, and then answers null
+  pfActionEvs: (path, giveWay = false) => req('POST', '/api/preflop/action-evs', { path, give_way: giveWay }),
   // My Hands: sessions of played hands and the worker that solves their flops
   handsList: () => req('GET', '/api/hands'),
   handsGet: (name, resultsOnly = false) => req('POST', '/api/hands/get', resultsOnly ? { name, results_only: true } : { name }),
@@ -169,6 +170,10 @@ export const api = {
   rangeLabNode: request => req('POST', '/api/preflop/rangelab/node', request).then(readSeatView),
   rangeLabExport: request => req('POST', '/api/preflop/rangelab/export', request),
   pfHero: seat => req('POST', '/api/preflop/hero', { seat }),
+  // one decision of the preflop game locked (server level 41): `mode` as for `lock`, a hand by its name ("AKs")
+  pfLock: (path, mode) => req('POST', '/api/preflop/lock', { path, mode }),
+  pfUnlock: path => req('POST', '/api/preflop/unlock', { path }),
+  pfClearLocks: () => req('POST', '/api/preflop/locks/clear'),
   pfTrust: trust => req('POST', '/api/preflop/trust', { trust }),
   pfProfiles: () => req('GET', '/api/preflop/profiles'),
   pfProfileSave: (name, profile) => req('POST', '/api/preflop/profiles/save', { name, profile }),

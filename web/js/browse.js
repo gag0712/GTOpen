@@ -86,6 +86,100 @@ export function handList(names, max = 6) {
   return `${names.slice(0, max - 1).join(', ')} + ${names.length - (max - 1)} more`;
 }
 
+/** One lock in a list of locks: what it is, a click to go there (`go`), × to
+ *  take it off (`remove`). For this tab's list and the Preflop Lab's. */
+export function lockChip(text, tip, { current = false, go = null, remove = null, removeTip = '', model = false } = {}) {
+  const c = document.createElement('span');
+  c.className = 'lb-chip' + (current ? ' current' : '') + (model ? ' model' : '');
+  const main = document.createElement(go ? 'button' : 'span');
+  main.className = 'lb-go';
+  if (go) { main.type = 'button'; main.addEventListener('click', go); }
+  main._tip = tip;
+  main.textContent = text;
+  main.dataset.tip = tip;
+  c.appendChild(main);
+  if (remove) {
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'lb-x';
+    x.textContent = '×';
+    x.setAttribute('aria-label', `remove: ${text}`);
+    x.dataset.tip = removeTip;
+    x.addEventListener('click', remove);
+    c.appendChild(x);
+  }
+  return c;
+}
+
+/** One [ %] box per action, for the lock box here and in the Preflop Lab.
+ *  `init`: the shares it starts from (null: all 0). `draft`: what was typed
+ *  before the box was drawn again, which goes first. `onDraft` gets what is
+ *  typed, and null when it should go back to `init`. */
+export function freqEditor({ acts, colors, init, draft, onDraft }) {
+  const cont = document.createElement('div');
+  cont.className = 'lk-actions';
+  const inputs = [];
+  const pcts = init ? pctShares(init) : acts.map(() => 0); // integers summing to exactly 100
+  const sumRow = document.createElement('div');
+  sumRow.className = 'lk-sumrow';
+  const sumEl = document.createElement('span'); sumEl.className = 'lk-sum';
+  const update = () => {
+    const t = inputs.reduce((a, i) => a + (+i.value || 0), 0);
+    sumEl.textContent = `total ${Math.round(t)}%`;
+    sumEl.classList.toggle('bad', Math.abs(t - 100) > 0.5);
+  };
+  const typed = () => { onDraft(inputs.map(i => i.value)); update(); };
+  acts.forEach((a, k) => {
+    const row = document.createElement('label');
+    row.className = 'lk-act';
+    row.innerHTML = `<i class="lk-sw" style="background:${colors[k]}"></i><span class="lk-lab">${a.label}</span>`;
+    const always = document.createElement('button');
+    always.type = 'button'; always.className = 'btn ghost xs lk-always'; always.textContent = 'always';
+    always.dataset.tip = `Set ${shortAction(a.label)} to 100% and the rest to 0.`;
+    always.addEventListener('click', e => {
+      e.preventDefault();
+      inputs.forEach((inp, m) => { inp.value = m === k ? '100' : '0'; });
+      typed();
+    });
+    const inp = document.createElement('input');
+    inp.type = 'number'; inp.min = '0'; inp.max = '100'; inp.step = '1';
+    inp.value = draft ? draft[k] : `${pcts[k]}`;
+    inp.className = 'lk-pct';
+    inp.setAttribute('aria-label', `${a.label} %`);
+    const unit = document.createElement('span'); unit.className = 'lk-unit'; unit.textContent = '%';
+    row.append(always, inp, unit);
+    cont.appendChild(row);
+    inputs.push(inp);
+  });
+  const norm = document.createElement('button'); norm.type = 'button'; norm.className = 'btn ghost xs'; norm.textContent = 'make it 100%';
+  norm.dataset.tip = 'Scale the numbers so they add up to 100%.';
+  norm.addEventListener('click', () => {
+    const t = inputs.reduce((a, i) => a + (+i.value || 0), 0);
+    if (t > 0) {
+      const np = pctShares(inputs.map(i => +i.value || 0));
+      inputs.forEach((inp, k) => { inp.value = `${np[k]}`; });
+      typed();
+    }
+  });
+  inputs.forEach(i => i.addEventListener('input', typed));
+  update();
+  sumRow.append(sumEl, norm);
+  if (draft && init) {
+    const back = document.createElement('button'); back.type = 'button'; back.className = 'btn ghost xs'; back.textContent = 'as played now';
+    back.dataset.tip = 'Put back how these hands play now.';
+    back.addEventListener('click', () => onDraft(null));
+    sumRow.appendChild(back);
+  }
+  return { cont, inputs, sumRow };
+}
+
+/** The numbers typed in a `freqEditor`; null, with a word why, when all are 0. */
+export function readFreqs(ed) {
+  const freqs = ed.inputs.map(i => Math.max(0, +i.value || 0));
+  if (freqs.reduce((a, b) => a + b, 0) <= 0) { toast('set at least one action above 0%', true); return null; }
+  return freqs;
+}
+
 function betShade(amount, pot) {
   const pct = pot > 0 ? (amount / pot) * 100 : 100;
   if (pct <= 40) return BET_SHADES.small;
@@ -593,28 +687,7 @@ export class Browser {
     bar.appendChild(head);
 
     const here = JSON.stringify(this.path);
-    const chip = (text, tip, { current = false, go = null, remove = null, removeTip = '', model = false } = {}) => {
-      const c = document.createElement('span');
-      c.className = 'lb-chip' + (current ? ' current' : '') + (model ? ' model' : '');
-      const main = document.createElement(go ? 'button' : 'span');
-      main.className = 'lb-go';
-      if (go) { main.type = 'button'; main.addEventListener('click', go); }
-      main._tip = tip;
-      main.textContent = text;
-      main.dataset.tip = tip;
-      c.appendChild(main);
-      if (remove) {
-        const x = document.createElement('button');
-        x.type = 'button';
-        x.className = 'lb-x';
-        x.textContent = '×';
-        x.setAttribute('aria-label', `remove: ${text}`);
-        x.dataset.tip = removeTip;
-        x.addEventListener('click', remove);
-        c.appendChild(x);
-      }
-      bar.appendChild(c);
-    };
+    const chip = (...args) => bar.appendChild(lockChip(...args));
     if (lv) {
       profile.forEach((n, p) => {
         if (!n) return;
@@ -1594,68 +1667,10 @@ export class Browser {
     // --- one [ %] box per action; what is typed stays until it is locked
     const draft = this.lockDraft && this.lockDraft.at === label && this.lockDraft.vals.length === acts.length
       ? this.lockDraft.vals : null;
-    const freqEditor = init => {
-      const cont = document.createElement('div');
-      cont.className = 'lk-actions';
-      const inputs = [];
-      const pcts = init ? pctShares(init) : acts.map(() => 0); // integers summing to exactly 100
-      const sumRow = document.createElement('div');
-      sumRow.className = 'lk-sumrow';
-      const sumEl = document.createElement('span'); sumEl.className = 'lk-sum';
-      const update = () => {
-        const t = inputs.reduce((a, i) => a + (+i.value || 0), 0);
-        sumEl.textContent = `total ${Math.round(t)}%`;
-        sumEl.classList.toggle('bad', Math.abs(t - 100) > 0.5);
-      };
-      const typed = () => { this.lockDraft = { at: label, vals: inputs.map(i => i.value) }; update(); };
-      acts.forEach((a, k) => {
-        const row = document.createElement('label');
-        row.className = 'lk-act';
-        row.innerHTML = `<i class="lk-sw" style="background:${colors[k]}"></i><span class="lk-lab">${a.label}</span>`;
-        const always = document.createElement('button');
-        always.type = 'button'; always.className = 'btn ghost xs lk-always'; always.textContent = 'always';
-        always.dataset.tip = `Set ${shortAction(a.label)} to 100% and the rest to 0.`;
-        always.addEventListener('click', e => {
-          e.preventDefault();
-          inputs.forEach((inp, m) => { inp.value = m === k ? '100' : '0'; });
-          typed();
-        });
-        const inp = document.createElement('input');
-        inp.type = 'number'; inp.min = '0'; inp.max = '100'; inp.step = '1';
-        inp.value = draft ? draft[k] : `${pcts[k]}`;
-        inp.className = 'lk-pct';
-        inp.setAttribute('aria-label', `${a.label} %`);
-        const unit = document.createElement('span'); unit.className = 'lk-unit'; unit.textContent = '%';
-        row.append(always, inp, unit);
-        cont.appendChild(row);
-        inputs.push(inp);
-      });
-      const norm = document.createElement('button'); norm.type = 'button'; norm.className = 'btn ghost xs'; norm.textContent = 'make it 100%';
-      norm.dataset.tip = 'Scale the numbers so they add up to 100%.';
-      norm.addEventListener('click', () => {
-        const t = inputs.reduce((a, i) => a + (+i.value || 0), 0);
-        if (t > 0) {
-          const np = pctShares(inputs.map(i => +i.value || 0));
-          inputs.forEach((inp, k) => { inp.value = `${np[k]}`; });
-          typed();
-        }
-      });
-      inputs.forEach(i => i.addEventListener('input', typed));
-      update();
-      sumRow.append(sumEl, norm);
-      if (draft && init) {
-        const back = document.createElement('button'); back.type = 'button'; back.className = 'btn ghost xs'; back.textContent = 'as played now';
-        back.dataset.tip = 'Put back how these hands play now.';
-        back.addEventListener('click', () => { this.lockDraft = null; this.renderActions(); });
-        sumRow.appendChild(back);
-      }
-      return { cont, inputs, sumRow };
-    };
-    const readFreqs = ed => {
-      const freqs = ed.inputs.map(i => Math.max(0, +i.value || 0));
-      if (freqs.reduce((a, b) => a + b, 0) <= 0) { toast('set at least one action above 0%', true); return null; }
-      return freqs;
-    };
+    const editor = init => freqEditor({ acts, colors, init, draft, onDraft: vals => {
+      this.lockDraft = vals && { at: label, vals };
+      if (!vals) this.renderActions();
+    } });
     const done = () => { this.lockSel.clear(); this.lockDraft = null; this.refresh(); };
     const foot = document.createElement('div'); foot.className = 'btn-row';
 
@@ -1668,7 +1683,7 @@ export class Browser {
           : `Your filters leave none of ${who}'s hands.`;
         body.appendChild(help);
       } else {
-        const ed = freqEditor(cur.mix);
+        const ed = editor(cur.mix);
         const n = target.cells.length;
         const what = target.kind === 'filtered' ? 'FILTERED HANDS'
           : n === 1 ? target.names[0] : `${n} HANDS`;
@@ -1697,7 +1712,7 @@ export class Browser {
       help.textContent = `None of ${who}'s hands gets here in the solve, so there is no range to shift. Pick hands in the grid to set them one by one.`;
       body.appendChild(help);
     } else {
-      const ed = freqEditor(whole.mix);
+      const ed = editor(whole.mix);
       body.append(ed.cont, ed.sumRow);
       const fit = this.view.fit;
       if (fit) {

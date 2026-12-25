@@ -608,6 +608,18 @@ impl PreflopSolver {
 }
 
 impl PreflopSolver {
+    /// What seat `p` loses in prize money when it wins no part of the pot the hand ends in at
+    /// `node`, in bb: the average over who takes it. None in a chip game or where no hand ends.
+    pub(super) fn icm_pot_lost(&self, node: usize, p: usize) -> Option<f32> {
+        let tables = self.icm.as_ref()?;
+        let term = tables.terms.get(tables.index[node] as usize)?;
+        let lost: Vec<f32> = (term.outcomes.iter())
+            .filter(|(winners, _)| !winners.contains(&(p as u8)))
+            .map(|(_, change)| change[p])
+            .collect();
+        (!lost.is_empty()).then(|| lost.iter().sum::<f32>() / lost.len() as f32)
+    }
+
     /// Chance that a hand from range `a` beats one from range `b` (both
     /// normalized), ties split, from the symmetrized pairwise table.
     fn icm_pair_odds(tables: &IcmTables, a: &[f32], b: &[f32]) -> f64 {

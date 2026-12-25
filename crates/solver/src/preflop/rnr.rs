@@ -112,18 +112,13 @@ impl PreflopSolver {
 
     /// Clear the hero's average and the free types' averages, keep the
     /// regrets, and start the discount schedule again.
-    fn restart_hero_average(&mut self) {
+    pub(super) fn restart_hero_average(&mut self) {
         let Some(h) = self.hero else { return };
-        let blocks = self.seat_blocks(h);
-        // SAFETY: &mut self, no traversal running
-        unsafe {
-            let ss = self.strat_sum.slice_mut();
-            for (off, len) in blocks {
-                ss[off..off + len].iter_mut().for_each(|v| *v = 0.0);
-            }
-            if let Some(f) = self.pf_free.as_ref() {
-                f.strat.slice_mut().iter_mut().for_each(|v| *v = 0.0);
-            }
+        self.fade_averages(&self.only(h), 0.0);
+        if let Some(f) = self.pf_free.as_ref() {
+            // SAFETY: &mut self, no traversal running
+            let free = unsafe { f.strat.slice_mut() };
+            free.iter_mut().for_each(|v| *v = 0.0);
         }
         self.iteration = 0;
         self.trust_epoch = self.trust_epoch.wrapping_add(1);
