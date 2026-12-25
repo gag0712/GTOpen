@@ -81,7 +81,7 @@ export function wasText({ freq, was }) {
 export function staleText(view, solve) {
   if (!view?.locks_moved || solve.running) return '';
   const press = `Press <b>${solve.label}</b>`;
-  if (solve.drift) return `Not solved with your locks yet. The setup on the left has changed too, so <b>${solve.label}</b> would build a new game without them. Put the setup back to keep them.`;
+  if (solve.drift) return `Not solved with your locks yet. The setup has changed too, so <b>${solve.label}</b> would build a new game without them. Put the setup back to keep them.`;
   if (!view.locks.length) return `Your locks are off, but this was solved with them. ${press} to solve without them.`;
   if (lockAt(view.locks, pathOf(view))) return `The locked play shows here, but nobody has adjusted to it yet. ${press}.`;
   return `This is how it was solved before your last lock change. ${press} to solve with the locks.`;
@@ -163,7 +163,7 @@ export function createPreflopLock({ grid, cells, box, seatName, solve, resolve, 
     }
     if (view?.locks_moved) {
       bar.append(button(`btn sm ${drift ? 'ghost' : 'due'}`, label, drift
-        ? 'The setup on the left no longer matches this game, so solving builds a new one and drops these locks.'
+        ? 'The setup no longer matches this game, so solving builds a new one and drops these locks.'
         : 'Solve again with the locks as they are now, so the others can adjust to them.', resolve));
     }
   }
