@@ -1593,7 +1593,8 @@ const browseBestSize = initBrowseBestSize($('bestsize-browse'), {
   refreshReports: () => reports.refreshLibrary(),
   openReport: name => reports.openReport(name),
 });
-// Browse "other bet sizes": solve on from the decision on screen, two players only
+// Browse "closer from here" and "other bet sizes": solve on from the decision on
+// screen, two players only
 let solveEpoch = 0; // another solve, or other locks: what was compared is old
 browser.onReset = () => { solveEpoch++; };
 const browseSizes = initResize($('resize-browse'), {
@@ -1602,6 +1603,7 @@ const browseSizes = initResize($('resize-browse'), {
   onScreen: () => $('view-browse').classList.contains('active'),
   solve: () => `${solveEpoch}|${state.status?.solves ?? ''}`,
   show: at => browser.showSizes(at),
+  back: () => browser.backToSolve(),
 });
 // find best size sweeps the two-player solver: a three-player spot has none
 browser.onNodeChange = (view, path) => {

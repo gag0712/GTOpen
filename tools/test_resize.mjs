@@ -1,5 +1,6 @@
-// Browse's "other bet sizes" box (web/js/resize.js): what typed sizes mean,
-// what the comparison says, and the step to a solved menu and back.
+// Browse's "other bet sizes" box and "closer from here" above it
+// (web/js/resize.js): what typed sizes mean, what the comparison and the
+// closer solve say, and the step to a solved menu and back.
 import assert from 'node:assert/strict';
 
 globalThis.document = globalThis.document || {
@@ -7,7 +8,7 @@ globalThis.document = globalThis.document || {
   getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], documentElement: { style: {} },
 };
 globalThis.localStorage = globalThis.localStorage || { getItem: () => null, setItem() {} };
-const { readMenus, menuName, against, verdict, USUAL } = await import('../web/js/resize.js');
+const { readMenus, menuName, against, verdict, closeness, closer, initResize, USUAL } = await import('../web/js/resize.js');
 
 // one solve per word; a plus puts sizes in one menu
 assert.deepEqual(readMenus(USUAL), ['25', '33', '50', '75', '125']);
@@ -35,6 +36,106 @@ assert.match(verdict({ ...tied, rows: tied.rows.slice(0, 2) }, 'BB'), /too close
 assert.match(verdict({ ...st, best: 0, rows: [st.rows[0]] }, 'BB'), /^33% is no better than/);
 for (const s of [verdict(st, 'BB'), verdict(tied, 'BB')]) assert.doesNotMatch(s, /exploit/i);
 
+// closer: how far the play is from perfect, in % of the pot here
+const far = pct => closeness({ gap: pct, pot: 100 });
+assert.equal(far(8.27), 'The play here is rough: 8.3% of the pot from perfect play.');
+assert.equal(far(0.42), 'The play here is 0.42% of the pot from perfect play.');
+assert.equal(far(0.16), 'The play here is fine: 0.16% of the pot from perfect play.');
+assert.equal(far(0.001), 'The play here is fine: under 0.01% of the pot from perfect play.');
+const done = { pot: 200, ev: 41.9, gap: 16.6, closer: true, rows: [{ menu: '', ev: 52.39, gap: 0.09 }] };
+assert.equal(closer(done, 'BTN'), "Now 0.04% of the pot from perfect play, was 8.3%. BTN's EV here is 52.39, was 41.90.");
+// an EV the closer solve cannot tell from the old one is not news
+assert.equal(closer({ ...done, ev: 52.31 }, 'BTN'), 'Now 0.04% of the pot from perfect play, was 8.3%.');
+
+// closer: after a rest the row says how rough the play is, its one button
+// solves, stops and shows, and nothing is solved without it
+{
+  const sent = [];
+  let job = { id: 0, rows: [] }, rough = 16.6;
+  globalThis.fetch = async (url, { method, body }) => {
+    const ask = body ? JSON.parse(body) : null;
+    if (method === 'POST') sent.push([url, ask]);
+    const base = { pot: 200, ev: 41.9, gap: rough, hands: rough > 1 ? 'OOP <b>hardly</b> bets' : '', rows: [] };
+    let reply = job;
+    if (url === '/api/resize/loaded') reply = { ...base, id: 0 };
+    else if (url === '/api/resize/stop') { job = { id: 0, rows: [] }; reply = job; }
+    else if (method === 'POST') reply = job = { ...base, id: 7, running: true, closer: ask.closer, menus: ask.menus || [''], target_pct: 0.05 };
+    return { ok: true, status: 200, json: async () => reply };
+  };
+  const on = {};
+  const el = { innerHTML: '', classList: { add() {}, remove() {}, toggle() {} }, querySelectorAll: () => [],
+    querySelector: q => (q !== '.rz-toggle' && !el.innerHTML.includes(`id="${q.slice(1)}"`) ? null
+      : { addEventListener: (type, f) => { on[`${q} ${type}`] = f; }, focus() {} }) };
+  const shown = [];
+  const box = initResize(el, { posLabel: p => ['BB', 'BTN'][p], running: () => false, onScreen: () => true, solve: () => '1', show: at => shown.push(at), back: () => shown.push('back') });
+  const view = { node_type: 'action', street: 1, board: ['Ks'], player: 1, actions: [{ kind: 'fold' }, { kind: 'call' }, { kind: 'raise' }],
+    players: [{ hands: [] }, { hands: [{ reach: 1, strategy: [0, 1, 0] }] }] };
+  const rest = ms => new Promise(r => setTimeout(r, ms));
+  const button = () => /id="rz-closer"[^>]*>([^<]*)</.exec(el.innerHTML)?.[1];
+  const at = [{ type: 'action', index: 1 }];
+
+  box.update(view, []);
+  assert.equal(button(), undefined, 'at the start of the spot it is the solve itself that goes on');
+  box.update(view, at);
+  assert.equal(button(), 'SOLVE CLOSER');
+  assert.equal(sent.length, 0, 'not before a rest');
+  await rest(800);
+  assert.deepEqual(sent.splice(0), [['/api/resize/loaded', { path: at }]]);
+  assert.match(el.innerHTML, /The play here is rough: 8\.3% of the pot/);
+  assert.match(el.innerHTML, /OOP &lt;b&gt;hardly&lt;\/b&gt; bets/, 'why the hands are not reliable');
+  // there and back: said at once, not measured again
+  box.update(view, [{ type: 'action', index: 0 }]);
+  box.update(view, at);
+  assert.match(el.innerHTML, /The play here is rough/);
+  await rest(800);
+  assert.deepEqual(sent.splice(0), []);
+
+  on['#rz-closer click']();
+  await rest(20);
+  assert.deepEqual(sent.splice(0), [['/api/resize', { path: at, closer: true }]]);
+  assert.equal(button(), 'STOP');
+  Object.assign(job, { exploit_pct: 0.31 });
+  await rest(450);
+  assert.match(el.innerHTML, /Solving: 0\.31% of the pot from perfect play, going to 0\.05%\./);
+  Object.assign(job, { running: false, exploit_pct: null, rows: [{ menu: '', ev: 52.39, gap: 0.09, actions: [], freqs: [], kept: true }] });
+  await rest(450);
+  assert.equal(button(), 'SHOW');
+  assert.match(el.innerHTML, /Now 0\.04% of the pot from perfect play, was 8\.3%\. BTN&#39;s EV here is 52\.39, was 41\.90\./);
+  on['#rz-closer click']();
+  assert.deepEqual(shown.splice(0), [{ id: 7, row: 0, path: at, closer: true, name: 'The same sizes' }]);
+  box.showing(0);
+  assert.equal(button(), undefined);
+  assert.match(el.innerHTML, />shown</);
+  box.showing(0, true);
+  assert.equal(el.innerHTML, '', 'further down that tree there is no box');
+  box.showing(null);
+  assert.equal(button(), 'SHOW', 'back at the solve it can be shown again');
+  const next = [{ type: 'action', index: 2 }];
+  box.update(view, next);
+  assert.equal(button(), 'SOLVE CLOSER');
+  box.update(view, at);
+  assert.equal(button(), 'SHOW', 'a step away and back loses nothing');
+
+  // walking on ends what runs, and the server holds the newest answers only
+  box.update(view, next);
+  on['#rz-closer click']();
+  await rest(20);
+  box.update(view, at);
+  assert.equal(button(), 'SOLVE CLOSER');
+  box.update(view, next);
+  on['#rz-closer click']();
+  await rest(20);
+  sent.length = 0;
+  rough = 0.1; // of 200: 0.05%
+  box.update(view, [...at, { type: 'action', index: 1 }]);
+  assert.deepEqual(sent.splice(0), [['/api/resize/stop', null]]);
+  await rest(800);
+  assert.match(el.innerHTML, /The play here is fine: 0\.05% of the pot/);
+  assert.equal(button(), undefined, 'nothing left to solve closer');
+  assert.deepEqual(sent.map(x => x[0]), ['/api/resize/loaded'], 'no solve starts by itself');
+  box.update(null, []);
+}
+
 // the page: to a solved menu, down its tree, and back to the same line
 const { Browser } = await import('../web/js/browse.js');
 const path = i => i.map(index => ({ type: 'action', index }));
@@ -54,5 +155,12 @@ assert.equal(b.sizes, null);
 assert.deepEqual([b.path, b.line, b.lineHistory], [path([0]), path([0, 1, 1]), ['kept']]);
 b.backToSolve();
 assert.deepEqual(went, [1, 1, 1], 'a second step back does nothing');
+
+// the line above the grid says which of the two is on screen
+b.sizesNote = { style: {}, innerHTML: '', querySelector: () => null };
+const note = at => { b.sizes = at; b.renderSizesNote(); return b.sizesNote.innerHTML.replace(/<[^>]*>/g, ' '); };
+assert.match(note({ name: 'BB bets 75%' }), /OTHER SIZES +BB bets 75%, solved again from that decision/);
+assert.match(note({ name: 'The same sizes', closer: true }), /CLOSER +The same sizes, solved closer from that decision/);
+assert.equal(note(null), '');
 
 console.log('other bet sizes: ok');

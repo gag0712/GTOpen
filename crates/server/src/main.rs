@@ -6857,6 +6857,7 @@ async fn main() {
         .route("/api/why", post(why::why_view))
         .route("/api/why/progress", get(why::why_progress))
         .route("/api/resize", get(resize::status).post(resize::start))
+        .route("/api/resize/loaded", post(resize::loaded))
         .route("/api/resize/stop", post(resize::stop))
         .route("/api/resize/node", post(resize::node))
         .route("/api/lock", post(lock_node))
