@@ -15,11 +15,17 @@ const TURN: &str = "Ks9d4c7h";
 const FLOP: &str = "Ks9d4c";
 
 fn solver_on(board: &str) -> Arc<Mutex<MwSolver>> {
+    solver_for(board, None)
+}
+
+fn solver_for(board: &str, prizes: Option<serde_json::Value>) -> Arc<Mutex<MwSolver>> {
     let [bets, raises] = ["66", "a"].map(|t| parse_sizes(t).unwrap());
+    let mut tree = MwTreeConfig::uniform(30.0, 90.0, &bets, &raises);
+    tree.icm = prizes.map(|p| serde_json::from_value(p).unwrap());
     let spot = MwSpot::new(MwSpotConfig {
         board: board.into(),
         ranges: RANGES.map(String::from),
-        tree: MwTreeConfig::uniform(30.0, 90.0, &bets, &raises),
+        tree,
         seats: None,
     })
     .unwrap();
@@ -125,6 +131,26 @@ fn a_turn_and_its_lock_solve_on_the_gpu() {
     assert_eq!(s.average_strategy(0), locked);
 }
 
+/// Tournament prizes with bounties solve there like chips.
+#[test]
+fn a_final_table_solves_on_the_gpu() {
+    let solver = solver_for(
+        TURN,
+        Some(serde_json::json!({
+            "payouts": [50, 30, 20], "others": [200, 75],
+            "bounties": {"seats": [12, 3, 6], "elsewhere": 21, "paid": 0.5},
+        })),
+    );
+    let info = tree_info(&lock_unpoisoned(&solver).spot, 0.0);
+    assert!(info.gpu_available && info.gpu_locks);
+    let (end, st) = Solve::start(&solver, "auto", 0.2, 2000).end();
+    assert_eq!(end, Ok("done"));
+    assert!(st.gpu && st.gpu_note.is_empty(), "{}", st.gpu_note);
+    assert!(st.exploit_pct <= 0.2);
+    assert!((st.gpu_used_mb / info.vram_mb - 1.0).abs() < 0.05);
+    assert_shown_is_real(&solver, &st);
+}
+
 /// Small trees are the CPU's unless the GPU is asked for, and so is every
 /// spot when the CPU is.
 #[test]
@@ -203,23 +229,23 @@ fn what_the_gpu_leaves_goes_to_the_cpu() {
 fn browse_never_blocks_a_change_of_engine() {
     let solver = solver_on(TURN);
     lock_unpoisoned(&solver).algo = Algorithm::PcfrPlus;
-    for _ in 0..20 {
-        let solve = Solve::start(&solver, "auto", 0.0, 1);
-        while !solve.worker.is_finished() {
-            // (as soon as it is free, to be there between any two steps)
-            let Ok(held) = solver.try_lock() else {
-                continue;
-            };
-            std::thread::sleep(Duration::from_millis(1));
-            let asked = Instant::now();
-            while solve.status.try_lock().is_err() {
-                let waits = asked.elapsed();
-                assert!(waits < Duration::from_secs(5), "each waits for the other");
-            }
-            drop(held);
-        }
-        assert_eq!(solve.end().0, Ok("done"));
+    // It starts, finds that the GPU cannot do this and waits to say so ...
+    let held = lock_unpoisoned(&solver);
+    let solve = Solve::start(&solver, "auto", 0.0, 1);
+    let status = lock_unpoisoned(&solve.status);
+    drop(held);
+    std::thread::sleep(Duration::from_millis(100));
+    // ... and by the time it may, Browse has the solver and wants the status.
+    let held = lock_unpoisoned(&solver);
+    drop(status);
+    std::thread::sleep(Duration::from_millis(100));
+    let asked = Instant::now();
+    while solve.status.try_lock().is_err() {
+        let waits = asked.elapsed();
+        assert!(waits < Duration::from_secs(5), "each waits for the other");
     }
+    drop(held);
+    assert_eq!(solve.end().0, Ok("done"));
 }
 
 /// A GPU that gives up on the way: the solve goes on from the last copy, and
