@@ -65,6 +65,34 @@ fn said(e: JobErr) -> String {
     }
 }
 
+/// WHY of a decision: the user's action against every other one with solved
+/// play behind it, for their two cards alone, each split's parts adding up to
+/// the difference of the two values shown.
+fn why_adds_up(d: &serde_json::Value, combo: &str) {
+    let num = |v: &serde_json::Value| v.as_f64().unwrap_or_else(|| panic!("{v} in {d}"));
+    let chosen = d["chosen"].as_u64().unwrap() as usize;
+    let solved = |a: usize| d["actions"][a]["kind"] == "fold" || num(&d["freqs"][a]) >= 0.05;
+    let others = 0..d["actions"].as_array().unwrap().len();
+    let others: Vec<usize> = others.filter(|&a| a != chosen && solved(a)).collect();
+    assert!(d["why"].is_null());
+    let whys = d["whys"].as_array().unwrap();
+    assert_eq!(whys.len(), others.len(), "{d}");
+    for (w, other) in whys.iter().zip(others) {
+        let [base, target] = [chosen.min(other), chosen.max(other)];
+        assert_eq!((&w["base"], &w["target"]), (&base.into(), &target.into()));
+        let [hand] = &w["hands"].as_array().unwrap()[..] else {
+            panic!("one hand: {w}");
+        };
+        assert_eq!(hand["combo"], combo);
+        let parts = hand["groups"].as_array().unwrap();
+        assert_eq!(parts.len(), w["groups"].as_array().unwrap().len());
+        let sum = |k: &str| parts.iter().map(|g| num(&g[k])).sum::<f64>();
+        assert!((sum("often") - 1.0).abs() < 1e-4, "{w}");
+        let gap = num(&d["evs"][target]) - num(&d["evs"][base]);
+        assert!((sum("gain") - gap).abs() < 2e-3, "{gap}: {w}");
+    }
+}
+
 fn act(who: usize, action: &str) -> serde_json::Value {
     serde_json::json!({"kind": "action", "who": who, "action": action})
 }
@@ -118,9 +146,7 @@ fn a_three_player_hand_is_solved_and_walked() {
         assert!((sum - 1.0).abs() < 1e-3, "{d}");
         assert!(d["loss"].as_f64().unwrap() >= 0.0);
         assert!((0.0..=1.0).contains(&d["eq"].as_f64().unwrap()), "{d}");
-        // WHY is for two players, and says so instead of being missing
-        assert_eq!(d["why"]["none"], "three");
-        assert_eq!(d["whys"].as_array().unwrap().len(), 0);
+        why_adds_up(d, "KhKd");
     }
     // the first one is before anybody did anything, with all three in
     assert_eq!(decisions[0]["players"], 3);
@@ -140,6 +166,15 @@ fn a_three_player_hand_is_solved_and_walked() {
     );
     assert_eq!(last["board"].as_array().unwrap().len(), 4);
     assert!(last["loss"].as_f64().unwrap() > 5.0, "{last}");
+    // the flop's call: the big blind may still fold or stay behind it. The
+    // turn's: nobody is left to act, so it goes one way
+    let ways = |d: &serde_json::Value| d["whys"][0]["groups"].clone();
+    let way = |folds: &[u8], stays: &[u8]| serde_json::json!({"folds": folds, "stays": stays});
+    assert_eq!(
+        ways(&decisions[1]),
+        serde_json::json!([way(&[1], &[2]), way(&[], &[1, 2])])
+    );
+    assert_eq!(ways(last), serde_json::json!([way(&[], &[2])]));
 }
 
 /// The numbers of a decision are those Browse shows for it: the best-reply
@@ -257,6 +292,9 @@ fn a_play_of_the_users_own_that_is_not_solved() {
         assert_eq!(last["aside"], true, "{last}");
         assert!(last["loss"].as_f64().unwrap() > 0.5, "{last}");
         assert!(out.aside_rounds >= ASIDE_FIRST);
+        // (WHY reads the line that was solved on for it)
+        why_adds_up(last, "QhJh");
+        assert_eq!(last["whys"].as_array().unwrap().len(), 1);
     } else {
         panic!("queen high called a bet and a call: {}", out.cut);
     }

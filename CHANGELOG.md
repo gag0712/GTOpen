@@ -2,6 +2,16 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.91.0 - 2026-12-25
+
+- My Hands: WHY works on flops that three players took. At each of your decisions after the flop, under the table, your play is compared with the others the solve has: a bet with a check, a raise with a call or a fold, a call with a fold. It goes by what the other two do after it: both fold, one of them stays in, or both do. For each you see how often it happens, what the two plays make then in big blinds, how often you are ahead and what the others mostly have. Where your play lost chips the best one comes first.
+- Practice shows the same after your answer when you play against a three-player solve. On a big flop it can take some seconds the first time. You can go on without waiting for it.
+- After a call with a player still to act behind you, WHY shows how often that player folds or stays in, and what your call makes then. When nobody acts behind you it shows what you are up against; the price of the call is in ODDS, as before.
+- A play the solve makes less than 5% of the time is left out, because what comes after it was never solved. The hand says so. If you made such a play yourself, My Hands solves on for it and does explain it.
+- Three-player hands you checked before: open one and press WHY under it. That solves the flop again, which takes as long as it did the first time.
+- On the first street of the very biggest spots Practice has no WHY, the same as Browse.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.90.0 - 2026-12-25
 
 - Setup: open a tree from PioSOLVER. Copy the tree's settings in PioSOLVER and pick "PioSOLVER tree…" in the list above the range grid, or just paste them into the range box. Ranges, board, pot, stacks, rake, all-in threshold and every bet size are filled in; a tree saved as a .txt file opens too.

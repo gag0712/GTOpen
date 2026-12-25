@@ -447,6 +447,9 @@ function flopOrder(hand) {
   const blinds = hand.n === 2 ? [1, 0] : [hand.n - 2, hand.n - 1];
   return [...blinds, ...hand.seats.map((_, i) => i).filter(i => !blinds.includes(i))];
 }
+/** The seats that saw the flop, in the order they act after it: the players
+ *  of the flop's solve. */
+export const flopSeats = (hand, flop = atTheFlop(hand)) => flopOrder(hand).filter(i => flop.live[i]);
 
 // The hand after the flop as a tree to solve: who acts first, the menus with
 // the real sizes on them, and the hand's steps. `wide` keeps the menu's own
@@ -458,7 +461,7 @@ function handTree(hand, menu, wide) {
   const flop = atTheFlop(hand);
   if (flop.players.length !== 2) return { skip: `${flop.players.length} players saw the flop` };
   if (!flop.players.includes(hand.hero)) return { skip: 'you had folded' };
-  const [first, last] = flopOrder(hand).filter(i => flop.live[i]);
+  const [first, last] = flopSeats(hand, flop);
   const seat = [first, last];
   const who = p => seat.indexOf(p);
   const stack = Math.min(flop.behind[first], flop.behind[last]);
@@ -633,7 +636,7 @@ export const isThreeJob = job => Array.isArray(job?.spot?.ranges);
 function threeTree(hand) {
   const flop = atTheFlop(hand);
   if (!flop.players.includes(hand.hero)) return { skip: 'you had folded' };
-  const seat = flopOrder(hand).filter(i => flop.live[i]);
+  const seat = flopSeats(hand, flop);
   const stacks = seat.map(i => flop.behind[i]);
   if (stacks.some(x => !(x > 0.01))) return { skip: '3 players saw the flop, one of them all-in before it' };
   const hero = seat.indexOf(hand.hero);

@@ -307,10 +307,9 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
       item.endAt = performance.now();
     }
     if (t.waiting && out.decision) { goOn(); } else draw();
-    // (with three players WHY splits a whole range at once: Browse only)
-    if (t.d.actions.length > 1 && !g.off && held.length === 2) {
+    if (t.d.actions.length > 1 && !g.off && !g.unpriced) {
       g.whyWait = true; if (mine()) draw();
-      try { Object.assign(g, await api.practiceWhy({ solve, path, cards: held[hero], chosen: i })); } catch { /* the answer stands without it */ }
+      try { Object.assign(g, await api.practiceWhy({ solve, path, hero, cards: held, chosen: i })); } catch { /* the answer stands without it */ }
       g.whyWait = false;
       if (S.R === R) draw();
     }
@@ -409,7 +408,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
   function solveBox() {
     const x = S.solve, f = S.form;
     const three = x.names?.length === 3;
-    const head = `<h3>The solve you have open</h3><p>Whole hands from the flop on. You play one seat, the solve plays the other${three ? ' two. The answers have no WHY with three players' : ''}.</p>`;
+    const head = `<h3>The solve you have open</h3><p>Whole hands from the flop on. You play one seat, the solve plays the other${three ? ' two' : ''}.</p>`;
     const deep = x.names && (x.stacks.every(s => s === x.stacks[0]) ? num(x.stacks[0]) : x.stacks.map(num).join(' / '));
     const spot = x.names ? row('Spot', `<span class="sp">${esc(versus(x.names))} ${cards(x.board)} ${deep} bb</span>`) : '';
     if (x.why) return head + spot + cannot(x);
