@@ -308,6 +308,24 @@ pub(crate) fn arena_credit_mb() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Refuse a spot this computer has no memory for, while the one that is open
+/// is still there.
+fn fits_in_memory(
+    app: &AppState,
+    info: &MwTreeInfo,
+    what: &str,
+    instead: &str,
+) -> Result<(), ApiError> {
+    let cap = ram_cap_mb() + arena_credit_mb() + crate::old_arena_credit_mb(app);
+    if info.arena_mb <= cap {
+        return Ok(());
+    }
+    Err(bad_request(format!(
+        "{what} needs {:.0} MB of solver memory, over the RAM cap of {cap:.0} MB{instead}",
+        info.arena_mb
+    )))
+}
+
 /// Stops and joins the solve worker, if one is running. The session stays.
 fn stop_worker(discard: bool) {
     let worker = {
@@ -381,14 +399,8 @@ async fn build(
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
     let info = tree_info(&spot, secs);
-    let cap = ram_cap_mb() + arena_credit_mb() + crate::old_arena_credit_mb(&app);
-    if info.arena_mb > cap {
-        return Err(bad_request(format!(
-            "this tree needs {:.0} MB of solver memory, over the RAM cap of {cap:.0} MB; \
-             use fewer bet sizes or a later street",
-            info.arena_mb
-        )));
-    }
+    let instead = "; use fewer bet sizes or a later street";
+    fits_in_memory(&app, &info, "this tree", instead)?;
     drop_all(&app).await?;
     let solver =
         tokio::task::spawn_blocking(move || MwSolver::new(Arc::new(spot), Storage::Compressed))
@@ -750,23 +762,11 @@ async fn exploit(Json(req): Json<ExploitRequest>) -> Result<Json<ExploitView>, A
     Ok(Json(v))
 }
 
-fn save_path(name: &str) -> Result<std::path::PathBuf, String> {
-    let clean: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let clean = clean.trim_matches('.').trim().to_string();
-    if clean.is_empty() {
-        return Err("save name is empty".into());
-    }
-    Ok(std::path::Path::new(SAVE_DIR).join(format!("{clean}.gtomw")))
+/// The file of a save. Its name is made as with two players, which is also
+/// what the page goes by when it asks before a save is written over.
+fn save_path(name: &str) -> Result<std::path::PathBuf, ApiError> {
+    let name = crate::sanitize_name(name)?;
+    Ok(std::path::Path::new(SAVE_DIR).join(format!("{name}.gtomw")))
 }
 
 #[derive(Deserialize)]
@@ -776,17 +776,22 @@ struct NameRequest {
 }
 
 async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, ApiError> {
+    if running() {
+        return Err((StatusCode::CONFLICT, crate::SAVE_WHILE_SOLVING.into()));
+    }
     let solver = session_solver()?;
-    let path = save_path(&req.name).map_err(bad_request)?;
-    let exploit = {
-        let st = lock_unpoisoned(&MW.status);
-        (st.iteration > 0).then_some(st.exploit_pct)
-    };
+    let path = save_path(&req.name)?;
+    let measured = lock_unpoisoned(&MW.status)
+        .history
+        .last()
+        .map(|h| (h.iteration, h.exploit_pct));
     let out = path.clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(SAVE_DIR).map_err(|e| e.to_string())?;
         let mut s = handler_lock(&solver);
         s.ensure_symmetric();
+        // the accuracy only while it is true of what is saved
+        let exploit = measured.filter(|m| m.0 == s.iteration).map(|m| m.1);
         let tmp = path.with_extension("tmp");
         let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
         solver::multiway::save::save(&s, exploit, f)?;
@@ -804,16 +809,21 @@ async fn load(
     State(app): State<Arc<AppState>>,
     Json(req): Json<NameRequest>,
 ) -> Result<Json<MwStatus>, ApiError> {
-    let path = save_path(&req.name).map_err(bad_request)?;
-    // Vet the file before the loaded spot is dropped for it.
+    let path = save_path(&req.name)?;
+    // Vet the file, and the memory it needs, before the loaded spot is
+    // dropped for it.
     let probe = path.clone();
-    tokio::task::spawn_blocking(move || {
+    let info = tokio::task::spawn_blocking(move || {
+        let t0 = Instant::now();
         let f = std::fs::File::open(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
-        solver::multiway::save::peek(f).map(|_| ())
+        let hdr = solver::multiway::save::peek(f)?;
+        let spot = MwSpot::new_with_limit(hdr.config, Some(MAX_NODES))?;
+        Ok::<_, String>(tree_info(&spot, t0.elapsed().as_secs_f64()))
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
+    fits_in_memory(&app, &info, "this save", "")?;
     drop_all(&app).await?;
     let (s, hdr, secs) = tokio::task::spawn_blocking(move || {
         let t0 = Instant::now();
