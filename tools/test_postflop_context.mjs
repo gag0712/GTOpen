@@ -44,10 +44,10 @@ const measured = { ...old, fold_to_pot: 52.34 };
 assert.equal(postflopBoxes(measured).foldPot, 52.3);
 assert.equal(editPostflopBoxes(measured, {}, { ...boxes, foldPot: '52.3' }).fold_to_pot, 52.34, 'an untouched box keeps the measured number');
 assert.equal('fold_to_pot' in editPostflopBoxes(measured, {}, { ...boxes, foldPot: '' }), false);
-// what the empty box says is what the server plays: the same two numbers
+// what the empty box says is what the server plays: the same numbers
 const rust = readFileSync(new URL('../crates/solver/src/query.rs', import.meta.url), 'utf8');
 const page = readFileSync(new URL('../web/js/postflop_context.js', import.meta.url), 'utf8');
-for (const name of ['USUAL_BET', 'SIZE_SENSE']) {
+for (const name of ['USUAL_BET', 'SIZE_SENSE', 'RAISE_COUNTS', 'ALL_IN_COUNTS']) {
   const there = rust.match(new RegExp(`const ${name}: [^=]+ = ([^;]+);`)), here = page.match(new RegExp(`const ${name} = ([^;]+);`));
   assert.deepEqual(JSON.parse(here[1]), JSON.parse(there[1]), name);
 }
