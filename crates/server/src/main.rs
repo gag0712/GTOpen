@@ -758,6 +758,7 @@ struct SizesRequest {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SpotRequest {
+    #[serde(deserialize_with = "deserialize_board")]
     board: String,
     range_oop: String,
     range_ip: String,
@@ -799,6 +800,25 @@ struct SpotRequest {
 fn clean_positions(positions: Option<[String; 2]>) -> Option<[String; 2]> {
     let names = positions?.map(|name| name.trim().chars().take(12).collect::<String>());
     names.iter().any(|name| !name.is_empty()).then_some(names)
+}
+
+/// A board the way the page writes it and reads it, two letters a card:
+/// "Ks7h2d" for "ks 7h 2d" or "Ks,7h,2d". What is no board stays as it is, and
+/// building the spot says what is wrong with it.
+pub(crate) fn board_text(board: &str) -> String {
+    match solver::cards::parse_cards(board) {
+        Ok(cards) => solver::cards::cards_to_string(&cards),
+        Err(_) => board.to_string(),
+    }
+}
+
+/// `deserialize_with` for the board of a spot request, which goes back to the
+/// page with the status.
+pub(crate) fn deserialize_board<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(|board| board_text(&board))
 }
 
 /// The all-in threshold of a new postflop setup, as a percent. The page's
@@ -4458,7 +4478,7 @@ fn report_boards(req: &ReportRequest) -> Result<Vec<(String, u32)>, String> {
     };
     let mut out: Vec<(String, u32)> = Vec::new();
     for b in boards {
-        let b = b.trim().to_string();
+        let b = board_text(b.trim());
         let cards = solver::cards::parse_cards(&b).map_err(|e| format!("board {b:?}: {e}"))?;
         if !(3..=5).contains(&cards.len()) {
             return Err(format!("board {b:?} must have 3 to 5 cards"));
@@ -7315,7 +7335,7 @@ fn spot_request_from_config(config: &SpotConfig) -> Option<SpotRequest> {
             .collect()
     };
     Some(SpotRequest {
-        board: config.board.clone(),
+        board: board_text(&config.board),
         range_oop: config.range_oop.clone(),
         range_ip: config.range_ip.clone(),
         starting_pot: t.starting_pot,
@@ -7909,6 +7929,36 @@ mod allin_threshold_tests {
             "message should name the unit: {err}"
         );
         assert!(err.contains("0.85"), "message should echo the value: {err}");
+    }
+
+    /// The page cuts a board into cards of two letters, so it gets no other
+    /// text: not from a request over the API, nor from a save made of one.
+    #[test]
+    fn a_board_comes_back_the_way_the_page_writes_it() {
+        let read = |board: &str| {
+            let mut spot: serde_json::Value = serde_json::from_str(BASE).unwrap();
+            spot["board"] = serde_json::json!(board);
+            serde_json::from_value::<SpotRequest>(spot).unwrap()
+        };
+        for typed in ["Ks7h2d", "Ks 7h 2d", "ks,7H, 2d", "KS7H2D"] {
+            let req = read(typed);
+            assert_eq!(req.board, "Ks7h2d", "{typed}");
+            let mut saved = req.to_spot_config().unwrap();
+            saved.board = typed.into();
+            assert_eq!(spot_request_from_config(&saved).unwrap().board, "Ks7h2d");
+        }
+        // the spot of a report has none; a wrong one is named when it is built
+        for typed in ["", "Ks7h2", "Ks7hKs"] {
+            assert_eq!(read(typed).board, typed);
+        }
+        // the boards a report is asked for, and the same one twice is one
+        let report = serde_json::json!({"spot": serde_json::from_str::<serde_json::Value>(BASE).unwrap(),
+            "name": "", "boards": ["Ks 7h 2d", "Ks7h2d", " ah,kh,2d"]});
+        let boards = report_boards(&serde_json::from_value(report).unwrap()).unwrap();
+        assert_eq!(
+            boards,
+            [("Ks7h2d".to_string(), 1), ("AhKh2d".to_string(), 1)]
+        );
     }
 
     /// A solve that is opened shows its sizes the way they were typed.

@@ -191,6 +191,7 @@ pub(crate) struct SizeRow {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MwSpotRequest {
+    #[serde(deserialize_with = "crate::deserialize_board")]
     board: String,
     /// Ranges in postflop action order (first to act first).
     ranges: [String; NP],
@@ -242,7 +243,7 @@ fn spot_request_from_config(config: &MwSpotConfig) -> MwSpotRequest {
     };
     let shared = t.shared_sizing();
     MwSpotRequest {
-        board: config.board.clone(),
+        board: crate::board_text(&config.board),
         ranges: config.ranges.clone(),
         starting_pot: t.starting_pot,
         stacks: t.stacks,
@@ -1708,6 +1709,17 @@ mod size_tests {
         let back = spot_request_from_config(&cfg);
         assert!(back.sizes.is_none());
         assert_eq!(json!(back.seat_sizes), menus);
+    }
+
+    /// As with two players: the page reads a board two letters at a time.
+    #[test]
+    fn a_board_comes_back_the_way_the_page_writes_it() {
+        let menu = rows(["", "50", "75"], ["", "", ""]);
+        let req = request(json!({"sizes": menu, "board": "ks 9D,4c 7h"})).unwrap();
+        assert_eq!(req.board, "Ks9d4c7h");
+        let mut saved = spot_config(&req).unwrap();
+        saved.board = "ks 9d 4c 7h".into();
+        assert_eq!(spot_request_from_config(&saved).board, "Ks9d4c7h");
     }
 
     #[test]
