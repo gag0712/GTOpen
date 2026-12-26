@@ -9,6 +9,12 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Three players: with `SOLVER_GPU=0`, the switch that keeps solves off the graphics card, their solves stay on the processor too. Until now only two-player solves listened to it.
 - Nothing else changes for NVIDIA cards, or without a graphics card.
 
+## 1.115.4 - 2026-12-26
+
+- While a big flop is being solved on a graphics card, a PC's or a Mac's own, Browse shows numbers that say something much sooner. It got the solve's numbers once right after the start, when every action still has the same share, and on a big flop the next ones came minutes later or not before the end. Now the first ones come when the solve is within about 10% of the pot, and the next ones when it has got much better. On a three-player flop that takes a Mac 87 seconds, Check and Bet stayed at 50% each until the end. Now Check shows 69% after 33 seconds, 80% after 51 and 85% after 75, and ends at 86%. The solve takes as long as before.
+- The line over the grid says how far the solve is by now. On such a flop it kept saying that the solve has just started. It also said that when you press SOLVE once more for a finer answer, although the numbers on screen are good.
+- It arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.115.3 - 2026-12-26
 
 - Browse follows a solve that is still running on a flop with wide ranges too. Its chart went on showing the start of the solve, such as Check 50% and Bet 50%, until a few seconds after the solve had ended. The page asked for new numbers every second without waiting for the answer, and that also slowed the solve down: on a Mac a flop that takes 50 seconds took 90. It happened when Browse was open during such a solve. The line over the grid now also says when the numbers on screen are from an earlier stage of the solve.

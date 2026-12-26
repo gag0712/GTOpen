@@ -49,11 +49,11 @@ To update, save, press QUIT and install the newer file over the old one. GTOpen 
 Install [Rust](https://www.rust-lang.org/tools/install) (1.98 or newer; `rustup update` brings an older install up to date) and Git, then get the code:
 
 ```sh
-git clone --depth 1 https://github.com/MatthewPDingle/GTOpen.git
+git clone --filter=blob:none https://github.com/MatthewPDingle/GTOpen.git
 cd GTOpen
 ```
 
-`--depth 1` leaves out the project's history, which the app does not need: the download is about 140 MB instead of more than 1 GB. If an earlier copy stopped on Windows with "Filename too long", see [Filename too long](docs/windows_updates.md#filename-too-long).
+`--filter=blob:none` leaves out old versions of the files, which the app does not need: the download is about 160 MB instead of more than 1 GB, and later updates bring only what is new. If an earlier copy stopped on Windows with "Filename too long", see [Filename too long](docs/windows_updates.md#filename-too-long).
 
 #### Windows
 
@@ -260,6 +260,8 @@ The engine, the preflop models and their validation are covered in the [technica
 Use the Save controls before closing GTOpen. Everything is kept in the `saves/` folder inside the repository (for the installed app, in [your own folder](#install-the-app)): postflop solves, preflop games, scenarios, player models and reports.
 
 To update a source build, stop any running solve, save, and run `git pull`. Then close GTOpen and start it again so it rebuilds. The header shows "restart GTOpen" while the running app is older than the files. Windows details are in [Updating on Windows](docs/windows_updates.md).
+
+A copy made with `git clone --depth 1`, as this page said for a while, needs one more command before its next `git pull`: `git fetch --unshallow --filter=blob:none`. Without it the update can download the project's whole history, more than 1 GB.
 
 The version and its date show at the right end of the top bar. Click it for the [change log](CHANGELOG.md).
 

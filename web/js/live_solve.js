@@ -50,10 +50,12 @@ export function pctText(pct) {
 
 /** The note over the grid while a solve runs; '' when there is none. `shown`
  *  is how accurate the solve was when the numbers on screen were read: null
- *  when that was before its first check, undefined when nobody knows. */
+ *  when that was before its first check, undefined when nobody knows. On a
+ *  graphics card the solve is often further than what there is to read, and
+ *  one that goes on from an earlier answer has nothing measured at first. */
 export function liveNote(st, target, shown) {
   if (st?.state !== 'running') return '';
-  const pct = shownPct(st);
+  const pct = [st.history?.at(-1)?.exploit_pct, shownPct(st), shown].find(Number.isFinite);
   if (pct == null) return 'The solve has just started, so these numbers mean little yet.';
   const aim = target > 0 && target < pct ? `, going on to ${pctText(target)}` : '';
   const move = shown === null ? 'The numbers on screen are from its start and mean little yet.'
@@ -66,9 +68,11 @@ export function liveNote(st, target, shown) {
  *  measured since (`pct` against `shown`), and never while a read is under way
  *  (`reading`): on a big flop one takes seconds. Reading may take no more than
  *  about a twentieth of the time, because it holds the solve up; a ninth while
- *  what is on screen is from the start or was four times as far off. */
-export function rereadDue({ pct, shown, now, last, took, reading }) {
+ *  what is on screen is from the start or was four times as far off. A solve on
+ *  a graphics card (`gpu`) goes on meanwhile, so there a third of the time, and
+ *  from twice as far off. */
+export function rereadDue({ pct, shown, now, last, took, reading, gpu }) {
   if (reading || pct == null || pct === shown) return false;
-  const old = shown == null || shown >= 4 * pct;
-  return now - last >= Math.max(3000, (old ? 8 : 20) * (took || 0));
+  const old = shown == null || shown >= (gpu ? 2 : 4) * pct;
+  return now - last >= Math.max(3000, (!old ? 20 : gpu ? 2 : 8) * (took || 0));
 }

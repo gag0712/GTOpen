@@ -1316,7 +1316,7 @@ export class Browser {
     this.live.pct = shownPct(st);
     this.renderLiveNote();
     if (st.state !== 'running' || !this.onScreen()) return;
-    const due = { pct: this.live.pct, shown: this.live.shown, now: Date.now(), last: this.live.last, took: this.live.took, reading: this.live.reading };
+    const due = { pct: this.live.pct, shown: this.live.shown, now: Date.now(), last: this.live.last, took: this.live.took, reading: this.live.reading, gpu: st.gpu };
     if (rereadDue(due)) this.reread();
   }
 

@@ -255,3 +255,35 @@ fn a_save_that_opens_late_ends_the_solve_begun_meanwhile() {
         }
     }
 }
+
+/// SOLVE once more: until something newer is measured the status keeps the
+/// accuracy of the answer that is there, which is what Browse reads.
+#[test]
+fn a_solve_that_goes_on_starts_with_the_accuracy_of_its_answer() {
+    let s = Server::start("mw-goes-on");
+    s.post("spot", river());
+    let first = s.solve("cpu");
+    assert!(first["exploit_pct"].as_f64().unwrap() > 0.0, "{first}");
+    assert_eq!(first["shown_pct"], first["exploit_pct"]);
+    // nothing is measured in these: what the status says at their start
+    let begin = || {
+        let many = 1_000_000;
+        s.post(
+            "solve",
+            json!({"max_iterations": many, "target_exploit_pct": 0, "check_every": many, "engine": "cpu"}),
+        );
+        let st = s.get("status");
+        s.post("stop", Value::Null);
+        while s.get("status")["state"] == "running" {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        (st["state"].clone(), st["shown_pct"].clone())
+    };
+    assert_eq!(begin(), (json!("running"), first["exploit_pct"].clone()));
+    // with a lock it is another game
+    s.post(
+        "lock",
+        json!({"path": [], "mode": {"kind": "range", "freqs": [100, 0]}}),
+    );
+    assert_eq!(begin(), (json!("running"), Value::Null));
+}

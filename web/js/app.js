@@ -1505,6 +1505,7 @@ async function pollStatus(epoch = statusPollEpoch) {
     reportError(new Error(st.error), null, 'solve');
   }
   if (st.state === 'error' && state.polling !== null) stopPolling(epoch);
+  browser.followSolve(st, solveTarget); // first, so what is read below counts as this accurate
   // solve completion: toast once per run, and refresh an open Browse view so
   // the lock → re-solve → inspect loop shows the adapted strategies (the view
   // renders from a cached node payload until refreshed)
@@ -1517,7 +1518,6 @@ async function pollStatus(epoch = statusPollEpoch) {
     }
     if (state.polling !== null) stopPolling(epoch);
   }
-  browser.followSolve(st, solveTarget);
   maybeOpenBrowse(st);
   // first poll after the page loads: the page opens on the Preflop Lab
   // unless this is a refresh (then the tab it was on) or a link to a Browse

@@ -192,6 +192,7 @@ fn solve_loop(
                 epoch = s.average_epoch;
                 base = gpu.iteration;
                 plan.restart(base);
+                copies = CopyPace::new();
                 level_start = Instant::now();
                 let mut st = app.status.lock().unwrap();
                 st.history.clear();
@@ -207,6 +208,7 @@ fn solve_loop(
             let e = gpu.exploitability(&s)?;
             let pct = e / pot * 100.0;
             plan.measured(it, pct);
+            copies.measured(pct);
             let ends = plan.ends(base.saturating_add(req.max_iterations));
             let finished = pct <= req.target_exploit_pct || run_it >= req.max_iterations;
             if finished {
@@ -237,7 +239,7 @@ fn solve_loop(
             }
         } else {
             let mut copied = false;
-            if copies.due() {
+            if copies.due_to_read() {
                 gpu.synchronize()?;
                 let mut s = lock_unpoisoned(solver);
                 // locks or a trust level that changed meanwhile come first

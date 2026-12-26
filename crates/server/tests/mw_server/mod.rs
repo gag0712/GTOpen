@@ -7,7 +7,10 @@ use std::{
     net::{TcpListener, TcpStream},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Mutex, PoisonError,
+    },
     time::Duration,
 };
 
@@ -43,6 +46,12 @@ fn free_port() -> u16 {
     }
 }
 
+/// Held while a port is looked for and its server started: the tests of one
+/// program run at the same time. A server started just when another test has a
+/// port open to look at it can inherit it on a Mac, and keeps it. Calls to that
+/// port then find nobody, and end in a reset when that server is gone.
+static STARTING: Mutex<()> = Mutex::new(());
+
 impl Server {
     /// `name` tells the folders of the test programs apart.
     #[allow(dead_code)] // a test program may start its own way
@@ -52,6 +61,7 @@ impl Server {
 
     /// With settings of its own. Two servers of one name share their folder.
     pub fn start_with(name: &str, settings: &[(&str, &str)]) -> Server {
+        let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let port = free_port();
         let dir = std::env::temp_dir().join(format!("gtopen-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -64,6 +74,7 @@ impl Server {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
+        drop(starting);
         let server = Server { child, port, dir };
         for _ in 0..600 {
             if TcpStream::connect(("127.0.0.1", port)).is_ok() {

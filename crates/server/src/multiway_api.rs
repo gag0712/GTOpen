@@ -669,6 +669,7 @@ async fn solve(
     }
     sess.stop.store(false, Ordering::Relaxed);
     app.resize.forget();
+    let moved = lock_unpoisoned(&sess.solver).locks_moved();
     {
         let mut st = lock_unpoisoned(&MW.status);
         st.state = "running".into();
@@ -677,11 +678,14 @@ async fn solve(
         st.gpu_note.clear();
         st.gpu = false;
         st.gpu_used_mb = 0.0;
-        st.shown_pct = None;
         // the accuracy it goes on from is that of the answer until a round is
         // run: STOP may come before the first one
         let now = st.iteration;
         st.history.retain(|h| h.iteration == now);
+        // (Browse reads that answer until there is something newer; with
+        // other locks the figure is not that of the game any more)
+        let known = st.history.last().filter(|_| !moved);
+        st.shown_pct = known.map(|h| h.exploit_pct);
         st.ends = None;
     }
     app.kept.solve_starts();
@@ -784,6 +788,7 @@ fn forget_accuracy(status: &Mutex<MwStatus>, base: u32) {
     let mut st = lock_unpoisoned(status);
     st.iteration = base;
     st.exploit_pct = 0.0;
+    st.shown_pct = None;
     st.history.clear();
 }
 
@@ -917,12 +922,13 @@ fn on_metal(
             check = began.elapsed();
             checked = gpu.iteration;
             plan.measured(checked, pr.exploit_pct_pot);
+            copies.measured(pr.exploit_pct_pot);
             record(status, &pr, base, true);
             let ends = plan.ends(last);
             lock_unpoisoned(status).ends = ends;
             done = pr.exploit_pct_pot <= req.target_exploit_pct;
         }
-        if done || gpu.iteration >= last || copies.due() {
+        if done || gpu.iteration >= last || copies.due_to_read() {
             // Browse waits for the copy only, not for the rounds before it
             gpu.synchronize()?;
             copies.copied(|| gpu.sync_to_cpu(&mut lock_unpoisoned(solver)))?;
@@ -1075,12 +1081,13 @@ fn run(
                         check = began.elapsed();
                         checked = g.iteration;
                         plan.measured(checked, pr.exploit_pct_pot);
+                        copies.measured(pr.exploit_pct_pot);
                         record(&status, &pr, base, true);
                         let ends = plan.ends(base.saturating_add(req.max_iterations));
                         lock_unpoisoned(&status).ends = ends;
                         done = pr.exploit_pct_pot <= req.target_exploit_pct;
                     }
-                    if done || k >= req.max_iterations || copies.due() {
+                    if done || k >= req.max_iterations || copies.due_to_read() {
                         let s = copies.copied(|| g.to_cpu())?;
                         replace_solver(&solver, s);
                         let mut st = lock_unpoisoned(&status);
