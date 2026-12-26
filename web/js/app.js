@@ -24,7 +24,7 @@ import { andLeft } from './time_left.js';
 import { initVersion } from './version.js';
 import { initQuit, GOODBYE } from './quit.js';
 import { initShare, SHARE_LEVEL } from './share.js';
-import { cleanPositions, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
+import { cleanPositions, spotSeats, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
 import { SEAT_SIZES_LEVEL, menusDiffer, seatMenus, sizeFields, threeWaySummary } from './seat_sizes.js';
 import { startTab, DEFAULT_TAB, TAB_STORE } from './start_tab.js';
 import { openBrowse, HANDS_OFF } from './live_solve.js';
@@ -827,7 +827,7 @@ function spotFingerprint(req) {
       num(req.rake_pct || 0), num(req.rake_cap || 0),
       num(req.allin_threshold ?? startsOn('cfg-allinthr')), !!req.add_allin,
       +(req.max_raises ?? startsOn('cfg-maxraises')),
-      seatMenus(req).map(sizes), req.seats || SEAT_DEFAULTS,
+      seatMenus(req).map(sizes), spotSeats(req),
       icmFingerprint(req.icm),
     ]);
   }
@@ -932,7 +932,7 @@ function sizeSeq(rows, kind) {
 
 function sizeSummary(spot) {
   if (isThreeWay(spot)) {
-    return threeWaySummary(spot, spot.seats || SEAT_DEFAULTS, sizeSeq);
+    return threeWaySummary(spot, spotSeats(spot), sizeSeq);
   }
   const parts = [];
   for (const who of ['oop', 'ip']) {
@@ -976,7 +976,7 @@ function renderStrip() {
   renderStripBoard(spot.board);
   const three = isThreeWay(spot);
   const pos = three
-    ? (spot.seats || SEAT_DEFAULTS).join(' · ')
+    ? spotSeats(spot).join(' · ')
     : [posLabel(0), posLabel(1)].filter(Boolean).join(' · ');
   $('ss-pos').textContent = pos;
   const amount = x => Number.isFinite(+x) ? +x : '—';
@@ -1489,7 +1489,7 @@ async function pollStatus(epoch = statusPollEpoch) {
   state.running = st.state === 'running';
   $('mem-info').textContent = st.tree ? detailLine(st.tree, st) : '';
   // Browse names three players by their seats (also after a page reload)
-  browser.seats = isThreeWay(st.spot_request) ? (st.spot_request.seats || SEAT_DEFAULTS).slice() : null;
+  browser.seats = isThreeWay(st.spot_request) ? spotSeats(st.spot_request) : null;
   // ... and two players by their positions; the server keeps those with the
   // spot, so they are there after a reload and on a loaded save. (An older
   // server does not: the names set at BUILD then stay as they are.)
