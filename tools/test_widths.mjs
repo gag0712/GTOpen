@@ -46,4 +46,8 @@ assert.equal(says(390, '.rep-display', 'flex-wrap'), 'wrap');
 // the grids of a turn report are at least 330 px wide, but never wider than the page
 assert.match(says(320, '.sr-grids', 'grid-template-columns'), /minmax\(min\(100%, max\(330px,/);
 
+// Practice's "CLOSE ONES" has 122 px beside its label on the narrowest phones, and no word there breaks
+assert.equal(says(320, '.pr-box .f .seg button', 'letter-spacing'), '0');
+assert.equal(says(390, '.pr-box .f .seg button', 'letter-spacing'), '.05em');
+
 console.log('widths: ok');
