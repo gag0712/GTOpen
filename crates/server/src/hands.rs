@@ -191,9 +191,8 @@ fn notes_path(doc: &std::path::Path) -> std::path::PathBuf {
 /// place. Every write has one of its own. Two windows may save a session at the
 /// same moment, and in one file the end of the longer text stood behind the
 /// shorter one: nobody could read the session after that.
-pub(crate) fn write_atomic(path: &std::path::Path, v: &serde_json::Value) -> Result<(), String> {
+pub(crate) fn write_whole(path: &std::path::Path, text: &str) -> Result<(), String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let text = serde_json::to_string(v).map_err(|e| e.to_string())?;
     // (another GTOpen program may write in this folder too)
     let nth = NEXT.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("tmp{}-{nth}", std::process::id()));
@@ -203,6 +202,10 @@ pub(crate) fn write_atomic(path: &std::path::Path, v: &serde_json::Value) -> Res
             let _ = std::fs::remove_file(&tmp);
             e.to_string()
         })
+}
+
+pub(crate) fn write_atomic(path: &std::path::Path, v: &serde_json::Value) -> Result<(), String> {
+    write_whole(path, &serde_json::to_string(v).map_err(|e| e.to_string())?)
 }
 
 pub(crate) fn read_json(path: &std::path::Path) -> Option<serde_json::Value> {
