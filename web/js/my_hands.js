@@ -634,7 +634,10 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       if (S.run?.phase === 'pre' && S.run.name === name) throw say('This session is being checked. Try again in a moment.');
       if (replaces) mine = await marksOn(name, replaces);
     } else {
-      const base = cleanName(title.replace(/\//g, '-')) || 'Live hands', taken = S.sessions.map(s => s.name);
+      // the names as they are now: another page (a phone) may have begun this
+      // evening's session since this one read the list, and would lose it here
+      const list = await api.handsList().catch(e => { throw say(plain(e)); });
+      const base = cleanName(title.replace(/\//g, '-')) || 'Live hands', taken = (list.sessions || []).map(s => s.name);
       name = base;
       let k = 2;
       for (; writtenOver(taken, name); k++) name = cleanName(`${base} ${k}`);

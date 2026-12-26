@@ -274,6 +274,8 @@ dropped file brings are filled in: the user may have been to another
 session and back meanwhile (`S.doc` and `S.results` are of the session SHOWN,
 not of the one checked), or have added hands on another page
 (`node tools/test_hand_run.mjs`, the real page code on `tools/mini_dom.mjs`).
+A new typed session asks for the list again before it picks its name: a phone
+may have begun one of the same name since the page read it.
 Dropped files are read one drop at a time (`addFiles`): the next one has to
 know the hands and the session names the one before it took.
 Reports and solves are NOT told of each other across programs. The server's

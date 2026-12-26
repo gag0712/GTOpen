@@ -197,8 +197,9 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   const live = { game: G, unit: '$' };
   db.set('Live', { doc: { v: 1, name: 'Live', title: 'Live', bb: 2, live, hands: [typed('one', ['Ah', 'Kh']), typed('two', ['Qs', 'Qd'])], summary: { typed: true, hands: 2, last: '2026-12-26 20:00', live } }, results: {} });
   const now = () => db.get('Live').doc.hands.map(h => h.cards.join(''));
-  const type = async (p, cards) => {
-    localStorage.setItem('gtopen-live-hand', JSON.stringify({ d: draft(cards), unit: '$', session: 'Live', title: 'Live', at: Date.now() }));
+  const type = async (p, cards, session = 'Live') => {
+    await p.els.live.querySelector('[data-l="close"]')?.click(); await wait(20);
+    localStorage.setItem('gtopen-live-hand', JSON.stringify({ d: draft(cards), unit: '$', session, title: 'Live', at: Date.now() }));
     await p.els.liveOpen.click(); await wait(20);
     await p.els.live.querySelector('[data-l="save"]').click(); await wait(60);
   };
@@ -213,6 +214,11 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   assert.deepEqual(now(), ['AhKh', 'JcJd', 'Ts9s', '8c8d'], 'and so does one deleted there');
   assert.equal(db.get('Live').doc.summary.hands, 4);
   assert.equal(pc.els.main.querySelectorAll('.mh-row').length, 4, 'the PC shows what is there now');
+  // each begins a session of its own, and the PC does not know yet of the phone's
+  await type(phone, ['5c', '5d'], null);
+  await type(pc, ['4c', '4d'], null);
+  assert.deepEqual([...db].slice(1).map(([name, s]) => [name, s.doc.title, s.doc.hands.map(h => h.cards.join(''))]),
+    [['Live 2', 'Live (2)', ['5c5d']], ['Live 3', 'Live (3)', ['4c4d']]], 'the PC takes a name that is free now');
 }
 
 console.log('hand run: ok');
