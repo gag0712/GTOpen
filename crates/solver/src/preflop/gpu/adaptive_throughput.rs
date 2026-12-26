@@ -76,6 +76,16 @@ impl PreflopGpu {
         budget_mb: u64,
     ) -> Result<(Self, ThroughputSelection), String> {
         allowed(s)?;
+        let left = crate::gpu::left_by_others(budget_mb.saturating_mul(1_000_000));
+        let modest = left.and_then(|left| Self::throughput_within(s, left / 1_000_000).ok());
+        modest.map_or_else(|| Self::throughput_within(s, budget_mb), Ok)
+    }
+
+    /// `new_throughput` within `budget_mb`, whatever others use.
+    fn throughput_within(
+        s: &PreflopSolver,
+        budget_mb: u64,
+    ) -> Result<(Self, ThroughputSelection), String> {
         // ICM games keep the normal plan, whose terminal kernels read the
         // per-traverser ICM coefficients; so does the trust dial, whose
         // passes swap the seat modes those kernels read.

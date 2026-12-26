@@ -165,7 +165,8 @@ pub fn bind(card: &Card) -> Result<&'static Runtime, String> {
     Ok(runtime)
 }
 
-/// Free and total memory in bytes.
+/// Free and total memory in bytes. On Windows all that this program has not
+/// taken counts as free (see windows.rs).
 pub fn memory(card: &Card) -> Result<(usize, usize), String> {
     let runtime = bind(card)?;
     let (mut free, mut total) = (0usize, 0usize);

@@ -15,6 +15,8 @@ pub mod check;
 pub mod driver;
 mod library;
 pub mod nvrtc;
+#[cfg(windows)]
+mod windows;
 
 /// What a card has to pass before its first solve (`check`).
 pub(crate) const SELF_TEST: &str = include_str!("selftest.cu");
@@ -29,6 +31,19 @@ pub(crate) fn texts() -> Result<Vec<(&'static str, String)>, String> {
 /// Whether AMD's driver is installed: the library solves call comes with it.
 pub(crate) fn driver_installed() -> bool {
     library::libraries().runtime.is_ok()
+}
+
+/// Bytes of the card that no program uses now, where its driver does not say:
+/// on Windows.
+pub(crate) fn left_now() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        let card = card::card().ok()?;
+        let (not_ours, _) = card::memory(card).ok()?;
+        windows::others(card.memory).map(|others| (not_ours as u64).saturating_sub(others))
+    }
+    #[cfg(not(windows))]
+    None
 }
 
 pub(crate) fn card_name() -> Option<&'static str> {

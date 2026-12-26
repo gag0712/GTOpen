@@ -7,6 +7,7 @@
 //!      (re-check the GPU result's exploitability on the CPU),
 //!      SOLVER_GPU_STORAGE=f32|i16 and SOLVER_GPU_GROUP=<cards per group>
 //!      (override the GPU memory plan), SOLVER_GPU_MEM_GB (device budget),
+//!      SOLVER_GPU_SMALL=1 (small numbers if nothing else fits, like the app),
 //!      SOLVER_PROFILE=1 (per-kernel times, without CUDA graphs).
 
 use std::{sync::Arc, time::Instant};
@@ -64,6 +65,10 @@ fn main() {
             max_cards_per_group: std::env::var("SOLVER_GPU_GROUP")
                 .ok()
                 .and_then(|s| s.parse().ok()),
+            small: match std::env::var("SOLVER_GPU_SMALL").as_deref() {
+                Ok("1") => solver::multiway::gpu::SmallNumbers::ToFit,
+                _ => Default::default(),
+            },
             ..Default::default()
         };
         let ti = Instant::now();

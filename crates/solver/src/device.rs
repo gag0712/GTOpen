@@ -70,6 +70,23 @@ pub fn is_amd() -> bool {
     return cfg!(feature = "rocm");
 }
 
+/// Bytes of the card that no program uses now, where its driver says something
+/// else: on Windows AMD's counts everybody else's share as free. In tests
+/// `SOLVER_GPU_LEFT_GB` says it.
+pub(crate) fn left_now() -> Option<u64> {
+    if let Some(gb) = std::env::var("SOLVER_GPU_LEFT_GB")
+        .ok()
+        .and_then(|gb| gb.parse::<f64>().ok())
+    {
+        return Some((gb * 1e9) as u64);
+    }
+    #[cfg(feature = "rocm")]
+    if is_amd() {
+        return crate::hip::left_now();
+    }
+    None
+}
+
 /// The AMD card solves run on, by name; `None` without one.
 pub fn amd_card() -> Option<&'static str> {
     #[cfg(feature = "rocm")]

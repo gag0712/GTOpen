@@ -406,6 +406,11 @@ pub fn estimate_resident_bytes(spot: &crate::game::Spot, use_iso: bool) -> u64 {
             ..Default::default()
         },
     );
+    resident_bytes(&plan)
+}
+
+/// Bytes of the normal layout of a `plan`, with what a solve leaves free on top.
+fn resident_bytes(plan: &GpuPlan) -> u64 {
     let compact = (plan.arena_elements[0] + plan.arena_elements[1]) as u64 * 8;
     plan.staging_bytes() + compact + HEADROOM
 }
@@ -1255,6 +1260,34 @@ impl GpuSolver {
         let ready = ready
             .filter(|r| !r.blank[0] && r.use_isomorphism == solver.use_isomorphism)
             .or_else(|| GpuReady::of_new(solver));
+        Self::auto_beside(solver, left_by_others(budget_bytes), budget_bytes, ready)
+    }
+
+    /// `new_auto_from` when other programs leave `left` bytes of the card, if
+    /// that is less than the budget.
+    fn auto_beside(
+        solver: &Solver,
+        left: Option<u64>,
+        budget_bytes: u64,
+        ready: Option<GpuReady>,
+    ) -> Result<GpuSolver, String> {
+        let Some(left) = left else {
+            return Self::auto(solver, budget_bytes, ready);
+        };
+        // (`ready` is for the normal layout, wherever that fits)
+        let fits = ready
+            .as_ref()
+            .is_some_and(|r| resident_bytes(&r.plan) <= left);
+        let (first, second) = if fits { (ready, None) } else { (None, ready) };
+        Self::auto(solver, left, first).or_else(|_| Self::auto(solver, budget_bytes, second))
+    }
+
+    /// `new_auto_from` within `budget_bytes`, whatever others use.
+    fn auto(
+        solver: &Solver,
+        budget_bytes: u64,
+        ready: Option<GpuReady>,
+    ) -> Result<GpuSolver, String> {
         if let Ok(gpu) = Self::normal(solver, budget_bytes, ready) {
             return Ok(gpu);
         }
@@ -3674,6 +3707,20 @@ pub fn estimate_vram(spot: &crate::game::Spot) -> u64 {
     spot.vram_estimate_bytes()
 }
 
+/// The budget to plan a solve with before `budget`: what other programs leave
+/// of the card now, if that is less.
+///
+/// Windows gives a program what it asks for even when others use the card, and
+/// moves what does not fit to the computer's own memory. A solve is much slower
+/// then: a two-player flop took 373 ms a round instead of 49 when a program held
+/// 13 of 17 GB, and a big flop of three players 2.7 s instead of 0.9 in less
+/// memory. What does not fit into the rest is still solved with `budget`, since
+/// Windows takes memory back from programs nobody looks at.
+pub(crate) fn left_by_others(budget: u64) -> Option<u64> {
+    let left = crate::device::left_now()?.saturating_sub(HEADROOM);
+    (left < budget).then_some(left)
+}
+
 /// (free, total) device VRAM in MB for GPU 0, or None if it can't be queried
 /// now (no device / driver, or a card another program has filled). Caches the
 /// primary-context handle so repeated queries don't re-init the device;
@@ -5050,6 +5097,25 @@ mod tests {
         assert!(lean.device_bytes().total() <= three);
         let mut reference = GpuSolver::with_options(&f, &resident(None)).unwrap();
         assert_same_exploitability(&mut reference, &mut lean, &f, 30, "auto, groups");
+    }
+
+    /// What other programs leave of the card is tried first, and the whole
+    /// budget only when nothing fits in there.
+    #[test]
+    fn new_auto_goes_by_what_others_leave_of_the_card() {
+        let s = scratch_solver("KsQs2d", 0.0);
+        let s = Solver::with_storage(s.spot.clone(), crate::store::Storage::Compressed);
+        let need = resident_bytes(&GpuReady::of_new(&s).unwrap().plan);
+        for (left, whole) in [
+            (None, true),
+            (Some(need), true),
+            (Some(need - 1), false),
+            (Some(1), true),
+        ] {
+            let ready = GpuReady::of_new(&s);
+            let gpu = GpuSolver::auto_beside(&s, left, need, ready).expect("test requires CUDA");
+            assert_eq!(gpu.small_numbers().is_none(), whole, "{left:?} of {need}");
+        }
     }
 
     fn small_options(river: RiverMode, cards: usize) -> HuGpuOptions {

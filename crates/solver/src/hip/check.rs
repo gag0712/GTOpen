@@ -1,8 +1,8 @@
 //! What an AMD card must show before it is trusted with a solve, and the
 //! report `solve-cli hip-check` prints.
 //!
-//! The code that drives AMD cards was written without one. So the first solve
-//! of every process waits for two small checks (`passed`): that the card runs
+//! Only one kind of AMD card has run this code so far. So the first solve of
+//! every process waits for two small checks (`passed`): that the card runs
 //! threads, shared memory and arguments the way the kernels take for granted
 //! (selftest.cu), and that a small turn spot or preflop game comes out as on
 //! the CPU, once for every set of kernels. A card that fails is not used, and
@@ -772,10 +772,12 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
     say(&format!("  used: {} ({})", card.name, card.ordinal));
     let free = match card::memory(card) {
         Ok((free, total)) => {
+            // (Windows' driver leaves out what other programs have)
+            let left = super::left_now().map_or(free, |left| free.min(left as usize));
             say(&format!(
-                "  memory: {} MB free of {} MB",
-                free / 1_000_000,
-                total / 1_000_000
+                "  memory: {} MB, {} MB of it not in use now",
+                total / 1_000_000,
+                left / 1_000_000
             ));
             free
         }

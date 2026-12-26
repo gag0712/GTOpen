@@ -364,3 +364,19 @@ for it to stay opt-in and out of the app.
 - AMD's runtime asks Windows not to watch the time, and Windows can interrupt a
   launch when hardware scheduling is on. Nobody has seen either hold here, so
   do not count on them.
+
+### Memory other programs use
+
+- On Windows AMD's driver calls everything free that this program has not taken
+  itself, a game's memory too. Windows gives a solve what it asks for all the
+  same and moves what does not fit to the computer's own memory, which slows the
+  card many times: with 13 of 17 GB taken by another program a two-player flop
+  took 373 ms a round instead of 49.
+- So `hip/windows.rs` asks Windows how much others use, and every engine first
+  plans with the rest (`left_by_others` in `gpu/mod.rs`): in more card groups or
+  in smaller numbers, which cost much less. Only a spot that does not fit into
+  the rest gets the old budget. DXGI's answer to the same question is no use: it
+  promises nearly the whole card.
+- `SOLVER_GPU_LEFT_GB` says how much is left, for tests, on any card. NVIDIA's
+  cards have the same blind spot on Windows and keep their rule (12% of the card
+  stay free): there was none to measure with.

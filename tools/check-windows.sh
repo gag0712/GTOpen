@@ -18,7 +18,7 @@ export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang
 export AR_x86_64_pc_windows_gnullvm=llvm-ar
 # (in place of .cargo/config.toml's "the processor of this computer")
 export RUSTFLAGS="-C target-cpu=x86-64-v3"
-for features in "" server/gpu,solver/gpu; do
-  echo "== Windows${features:+, with NVIDIA cards}"
+for features in "" server/gpu,solver/gpu server/rocm,solver/rocm; do
+  echo "== Windows${features:+, with $features}"
   ${CARGO:-cargo} check --workspace --all-targets --target $target ${features:+--features "$features"} "$@"
 done

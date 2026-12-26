@@ -1424,10 +1424,8 @@ impl ShowLayout {
         lean: bool,
     ) -> Result<(CudaFunction, ShowLayout), String> {
         let best = ShowLayout::best();
-        if !lean {
-            if let Ok(f) = best.kernel(module, max_sorted) {
-                return Ok((f, best));
-            }
+        if !lean && let Ok(f) = best.kernel(module, max_sorted) {
+            return Ok((f, best));
         }
         let f = ShowLayout::Lean.kernel(module, max_sorted)?;
         Ok((f, ShowLayout::Lean))
@@ -1625,8 +1623,12 @@ impl MwGpuSolver {
         if opts.small == SmallNumbers::ToFit && init.is_some_and(|s| s.storage == Storage::F32) {
             opts.small = SmallNumbers::Never; // they start from 16-bit ones
         }
-        let (storage, small, groups, bytes) =
-            choose(&spot, &layout, algo, budget, &opts, term.river_keys.len())?;
+        let rivers = term.river_keys.len();
+        let within = |bytes| choose(&spot, &layout, algo, bytes, &opts, rivers);
+        let asked_for = opts.budget_bytes.or_else(budget_override).is_some();
+        let left = crate::gpu::left_by_others(budget).filter(|_| !asked_for);
+        let modest = left.and_then(|left| within(left).ok());
+        let (storage, small, groups, bytes) = modest.map_or_else(|| within(budget), Ok)?;
         #[cfg(feature = "rocm")]
         if small.is_some() {
             crate::hip::check::passed(crate::hip::check::Kernels::ThreeSmall)?;
