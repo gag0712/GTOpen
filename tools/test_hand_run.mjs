@@ -184,5 +184,26 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   await until('the check has ended', () => !pc.app.busy());
 }
 
+// ----- another game is opened in the Preflop Lab while the hands are walked: no session of two games -----
+{
+  db.clear(); asked.length = 0;
+  startA();
+  const pc = await page(), lab = config;
+  await pc.open('A');
+  pc.check();
+  await until('some hands are walked', () => asked.filter(x => x === '/api/preflop/node').length > 6);
+  config = { ...lab, stack: 40 };
+  await until('the check has ended', () => !pc.app.busy());
+  assert.match(pc.text(), /The game in the Preflop Lab changed/);
+  assert.deepEqual(saved('A'), { hands: A.length, checked: 0, flops: 0, solved: 0, lost: undefined });
+  assert.ok(!asked.includes('/api/hands/run'));
+  pc.check();
+  await until('the flops are being solved', () => asked.includes('/api/hands/run'));
+  assert.equal(db.get('A').doc.game.stack, 40, 'the next check is against that game');
+  solveAll('A');
+  await until('the second check has ended', () => !pc.app.busy());
+  config = lab;
+}
+
 console.log('hand run: ok');
 process.exit(0);
