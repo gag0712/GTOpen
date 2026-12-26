@@ -647,6 +647,27 @@ pub(crate) fn answer_id(s: &MwSolver) -> u64 {
     id.finish()
 }
 
+/// A solve starts, on the answer `st` tells of. `moved`: the locks changed
+/// since that was worked out.
+fn starts(st: &mut MwStatus, moved: bool) {
+    st.state = "running".into();
+    st.solves += 1;
+    st.error.clear();
+    st.gpu_note.clear();
+    st.gpu = false;
+    st.gpu_used_mb = 0.0;
+    // the last accuracy measured stays, with its round: STOP may come before
+    // the next check. It is that of the answer, or of one a few rounds older
+    // where the solve before was stopped without a check
+    let older = st.history.len().saturating_sub(1);
+    st.history.drain(..older);
+    // (Browse reads that answer until there is something newer; with other
+    // locks the figure is not that of the game any more)
+    let known = st.history.last().filter(|_| !moved);
+    st.shown_pct = known.map(|h| h.exploit_pct);
+    st.ends = None;
+}
+
 async fn solve(
     State(app): State<Arc<AppState>>,
     Json(req): Json<SolveRequest>,
@@ -671,24 +692,7 @@ async fn solve(
     sess.stop.store(false, Ordering::Relaxed);
     app.resize.forget();
     let moved = lock_unpoisoned(&sess.solver).locks_moved();
-    {
-        let mut st = lock_unpoisoned(&MW.status);
-        st.state = "running".into();
-        st.solves += 1;
-        st.error.clear();
-        st.gpu_note.clear();
-        st.gpu = false;
-        st.gpu_used_mb = 0.0;
-        // the accuracy it goes on from is that of the answer until a round is
-        // run: STOP may come before the first one
-        let now = st.iteration;
-        st.history.retain(|h| h.iteration == now);
-        // (Browse reads that answer until there is something newer; with
-        // other locks the figure is not that of the game any more)
-        let known = st.history.last().filter(|_| !moved);
-        st.shown_pct = known.map(|h| h.exploit_pct);
-        st.ends = None;
-    }
+    starts(&mut lock_unpoisoned(&MW.status), moved);
     app.kept.solve_starts();
     let solver = sess.solver.clone();
     let open = crate::resize::Of::Three(solver.clone());
@@ -1892,6 +1896,35 @@ mod ending_tests {
 mod live_tests {
     use super::*;
     use solver::tree::parse_sizes;
+
+    /// STOP on a slow spot skips the last check. The solve that goes on from
+    /// there still says how accurate the answer was, and after which round.
+    #[test]
+    fn a_solve_that_goes_on_keeps_the_last_accuracy_and_its_round() {
+        let at = |iteration, exploit_pct| MwHistoryPoint {
+            iteration,
+            exploit_pct,
+            elapsed_secs: 0.0,
+        };
+        let stopped = MwStatus {
+            state: "stopped".into(),
+            iteration: 47,
+            exploit_pct: 1.32,
+            history: vec![at(30, 2.5), at(40, 1.32)],
+            ..Default::default()
+        };
+        for moved in [false, true] {
+            let mut st = stopped.clone();
+            starts(&mut st, moved);
+            let kept: Vec<_> = st.history.iter().map(|h| h.iteration).collect();
+            assert_eq!((kept, st.exploit_pct), (vec![40], 1.32));
+            // with other locks it is not the accuracy of what Browse reads
+            assert_eq!(st.shown_pct, (!moved).then_some(1.32));
+        }
+        let mut st = MwStatus::default();
+        starts(&mut st, false);
+        assert!(st.history.is_empty() && st.shown_pct.is_none());
+    }
 
     /// A river solved on the CPU, with somebody looking at it or not.
     fn solved(look: bool) -> (MwStatus, String, usize) {
