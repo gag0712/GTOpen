@@ -100,15 +100,12 @@ export function readPioTree(text) {
     const of = name => get(`${street}Config${suffix}.${name}`);
     const where = `${street}, ${who}`;
     if (k < first) return { bet: '', raise: '', donk: '' };
+    // "Add all-in" adds one to the sizes there are: where none is set, its
+    // manual says, there is no all-in either
     const all = yes(of('AddAllin')) ? [allin] : [];
-    const row = list => [...new Set([...list, ...all])].join(' ');
-    const donk = donks && k > first ? sizes(of('DonkBetSize'), `${where} donk`, false) : [];
+    const row = (name, what) => (of(name) ? [...new Set([...sizes(of(name), `${where} ${what}`, what === 'raise'), ...all])].join(' ') : '');
     if (yes(of('Dont3bet'))) noRaise.push(`${street.toLowerCase()} (${who})`);
-    return {
-      bet: row(sizes(of('BetSize'), `${where} bet`, false)),
-      raise: row(sizes(of('RaiseSize'), `${where} raise`, true)),
-      donk: donk.length ? row(donk) : '',
-    };
+    return { bet: row('BetSize', 'bet'), raise: row('RaiseSize', 'raise'), donk: donks && k > first ? row('DonkBetSize', 'donk') : '' };
   });
   spot.oop = side('OOP', '', true);
   spot.ip = side('IP', 'IP', false);

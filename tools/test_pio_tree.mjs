@@ -47,8 +47,9 @@ assert.equal(pioTreeLine(spot), 'Qs Jh 2h · pot 40 · stack 230');
 assert.equal(readPioTree(tree({ AddAllinOnlyIfLessThanThisTimesThePot: '1000000' })).spot.oop[2].bet, '65 a');
 assert.equal(readPioTree(tree({ AddAllinOnlyIfLessThanThisTimesThePot: null })).spot.oop[2].bet, '65 a');
 assert.equal(readPioTree(tree({ EffectiveStacks: '120' })).spot.oop[2].bet, '65 a', 'exactly the limit is within it');
-// an all-in alone, and none twice
-assert.equal(readPioTree(tree({ 'RiverConfig.BetSize': '' })).spot.oop[2].bet, 'a300');
+// PioSOLVER adds one to the sizes there are: a row without any stays empty, one with only a size left out here does not. None twice
+const bare = readPioTree(tree({ 'RiverConfig.BetSize': '', 'RiverConfigIP.RaiseSize': null, 'RiverConfig.RaiseSize': '20c', 'RiverConfig.DonkBetSize': '20c' })).spot;
+assert.deepEqual([bare.oop[2], bare.ip[2]], [{ bet: '', raise: 'a300', donk: 'a300' }, { bet: '65 a300', raise: '', donk: '' }]);
 assert.equal(readPioTree(tree({ 'RiverConfig.BetSize': '50 allin', AddAllinOnlyIfLessThanThisTimesThePot: '0' })).spot.oop[2].bet, '50 a');
 // no donk size means no donk bet, an all-in one neither
 assert.equal(readPioTree(tree({ 'RiverConfig.DonkBetSize': '' })).spot.oop[2].donk, '');
