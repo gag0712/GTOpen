@@ -814,6 +814,45 @@ fn equity_matches_brute_force() {
     }
 }
 
+/// A hand that no pair of the others' hands fits beside has no EV and no
+/// equity. The sums over shared cards leave a crumb of weight for some.
+#[test]
+fn a_hand_nobody_fits_beside_has_no_numbers() {
+    let cards = ["As", "Ad", "Ac", "Kh", "Kd", "Qs", "Qh", "Jc"];
+    let mut rng = Rng(9);
+    let (mut alone, mut others) = (0, 0);
+    for _ in 0..200 {
+        let ranges: [String; 3] = std::array::from_fn(|_| {
+            let mut hand = || {
+                let (a, b) = ((rng.f() * 7.99) as usize, (rng.f() * 6.99) as usize);
+                let b = b + (b >= a) as usize;
+                format!("{}{}:{:.4}", cards[a], cards[b], 0.001 + 0.99 * rng.f())
+            };
+            (0..6).map(|_| hand()).collect::<Vec<_>>().join(",")
+        });
+        let ranges = ranges.each_ref().map(String::as_str);
+        let c = cfg("9d4c7h2s2d", ranges, 30.0, [90.0; 3], "66", "a");
+        let Ok(spot) = MwSpot::new(c) else { continue };
+        let s = MwSolver::new(Arc::new(spot), Storage::F32);
+        let view = super::query::node_view(&s, &[]).unwrap();
+        for p in 0..3 {
+            let (q, r) = super::tree::others(p);
+            for (h, seen) in s.spot.hands[p].iter().zip(&view.players[p].hands) {
+                let beside = |o: usize, mask: u64| {
+                    let held = s.spot.hands[o].iter().map(|x| x.mask);
+                    held.filter(move |x| x & mask == 0)
+                };
+                let fits = beside(q, h.mask).any(|x| beside(r, h.mask | x).next().is_some());
+                assert_eq!(seen.ev.is_some(), fits, "{} {:?}", seen.combo, seen.ev);
+                assert_eq!(seen.eq.is_some(), fits, "{} {:?}", seen.combo, seen.eq);
+                assert_eq!(seen.valid > 0.0, fits, "{} {}", seen.combo, seen.valid);
+                *(if fits { &mut others } else { &mut alone }) += 1;
+            }
+        }
+    }
+    assert!(alone > 100 && others > 1000, "{alone} {others}");
+}
+
 // --- Tournament (ICM) payoffs -------------------------------------------
 
 fn icm_cfg(payouts: &[f64], others: &[f64]) -> crate::icm::postflop::PostflopIcm {
