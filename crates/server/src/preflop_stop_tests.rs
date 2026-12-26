@@ -1,6 +1,6 @@
 //! Preflop Lab STOP over HTTP: the solve ends with one last accuracy check,
 //! so the gap it reports belongs to the strategies it leaves; a session that
-//! is being replaced ends without one.
+//! is being replaced ends without one. The last test: which game is a saved one.
 use axum::{
     body::{to_bytes, Body},
     http::Request,
@@ -16,6 +16,7 @@ fn app(state: &Arc<AppState>) -> Router {
         .route("/api/preflop/status", get(pf_status))
         .route("/api/preflop/save", post(pf_save_game))
         .route("/api/preflop/load", post(pf_load_game))
+        .route("/api/preflop/session", get(pf_session_info))
         .with_state(state.clone())
 }
 
@@ -191,6 +192,7 @@ async fn a_saved_game_says_how_far_its_solve_got() {
         (after.state.as_str(), after.stop_reason.as_str()),
         ("stopped", "stopped")
     );
+    assert!(after.opened && !before.opened);
     assert_eq!(after.accuracy_iteration, Some(before.iteration));
     assert_close(&after.gaps, &before.gaps);
     assert_close(&after.evs, &before.evs);
@@ -202,7 +204,7 @@ async fn a_saved_game_says_how_far_its_solve_got() {
     let after = again().await;
     std::fs::remove_file(pf_game_path(&name).unwrap()).unwrap();
     assert_eq!(after.accuracy_iteration, None);
-    assert!(after.gaps.is_empty() && after.stop_reason.is_empty());
+    assert!(after.gaps.is_empty() && after.stop_reason == "loaded");
 }
 
 #[tokio::test]
@@ -281,4 +283,33 @@ async fn status_says_a_stop_is_on_its_way_while_the_solve_is_still_running() {
     assert_eq!(http_status(&state).await["stopping"], false);
     stop.store(true, Ordering::Relaxed);
     assert_eq!(http_status(&state).await["stopping"], true);
+}
+
+/// A page that is opened again asks whether the game it finds is on disk.
+#[tokio::test]
+async fn the_session_names_its_save_until_the_game_changes() {
+    let state = session(serde_json::json!({"realization": "raw"}));
+    let (solver, _, _) = pf_session(&state).unwrap();
+    solver.lock().unwrap().iterate();
+    let saved = || async {
+        let get = Request::get("/api/preflop/session").body(Body::empty());
+        call(&state, get.unwrap()).await.1["saved"].clone()
+    };
+    assert_eq!(saved().await, serde_json::Value::Null);
+
+    let name = format!("known until it changes {}", std::process::id());
+    let save = serde_json::json!({ "name": name });
+    let (code, out) = post_json(&state, "/api/preflop/save", save.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{out}");
+    assert_eq!(saved().await, serde_json::json!(name));
+    solver.lock().unwrap().iterate();
+    assert_eq!(saved().await, serde_json::Value::Null);
+
+    // saved again, and the file is taken away
+    post_json(&state, "/api/preflop/save", save).await;
+    assert_eq!(saved().await, serde_json::json!(name));
+    std::fs::remove_file(pf_game_path(&name).unwrap()).unwrap();
+    assert_eq!(saved().await, serde_json::Value::Null);
+    // the test's own folder, unless something else is in it
+    let _ = std::fs::remove_dir("saves/preflop").and_then(|_| std::fs::remove_dir("saves"));
 }
