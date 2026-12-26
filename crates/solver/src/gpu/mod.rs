@@ -415,6 +415,26 @@ pub fn estimate_resident_bytes(spot: &crate::game::Spot, use_iso: bool) -> u64 {
     resident_bytes(&plan)
 }
 
+/// The least VRAM a new solve of `spot` in a batch needs ([`GpuSolver::in_batch`]).
+/// That is the normal layout. Where a card's driver does not count other
+/// programs, it is the smallest one in one piece that `storage` allows.
+pub fn estimate_batch_bytes(
+    spot: &crate::game::Spot,
+    use_iso: bool,
+    storage: crate::store::Storage,
+) -> u64 {
+    let normal = estimate_resident_bytes(spot, use_iso);
+    if left_by_others(u64::MAX).is_none() {
+        return normal;
+    }
+    let small = storage == crate::store::Storage::Compressed;
+    let o = HuGpuOptions {
+        small: small.then_some(RiverMode::CompactU8Sqrt),
+        ..low_memory_options(None, Some(0))
+    };
+    normal.min(estimate_hu_layout(spot, use_iso, &o).bytes.total())
+}
+
 /// Bytes of the normal layout of a `plan`, with what a solve leaves free on top.
 fn resident_bytes(plan: &GpuPlan) -> u64 {
     let compact = (plan.arena_elements[0] + plan.arena_elements[1]) as u64 * 8;
@@ -1203,24 +1223,25 @@ impl GpuSolver {
     /// does, if `solver` holds its numbers in 16 bits ([`without_others`]).
     /// Always in one piece, for the caller may lock decisions later.
     pub fn in_batch(solver: &Solver, ready: Option<GpuReady>) -> Result<GpuSolver, String> {
-        let left = left_by_others(u64::MAX);
-        if let Some(gpu) = left.and_then(|left| Self::beside(solver, left, ready.as_ref())) {
+        let Some(left) = left_by_others(u64::MAX) else {
+            return match ready {
+                Some(ready) => Self::from_ready(solver, ready),
+                None => Self::new(solver),
+            };
+        };
+        let ready = ready
+            .filter(|_| GpuReady::is_new(solver))
+            .unwrap_or_else(|| GpuReady::of_spot(&solver.spot, solver.use_isomorphism));
+        if let Some(gpu) = Self::beside(solver, left, &ready) {
             return Ok(gpu);
         }
-        match ready {
-            Some(ready) => Self::from_ready(solver, ready),
-            None => Self::new(solver),
-        }
+        Self::normal(solver, u64::MAX, Some(ready))
     }
 
     /// What `in_batch` takes instead of the normal layout, if that needs more
     /// than `left` and something else does not.
-    fn beside(solver: &Solver, left: u64, ready: Option<&GpuReady>) -> Option<GpuSolver> {
-        let need = match ready {
-            Some(ready) => resident_bytes(&ready.plan),
-            None => estimate_resident_bytes(&solver.spot, solver.use_isomorphism),
-        };
-        if need <= left {
+    fn beside(solver: &Solver, left: u64, ready: &GpuReady) -> Option<GpuSolver> {
+        if resident_bytes(&ready.plan) <= left {
             return None;
         }
         let mut gpu = Self::smaller(solver, left, true).ok()?;
@@ -1295,6 +1316,10 @@ impl GpuSolver {
         budget_bytes: u64,
         ready: Option<GpuReady>,
     ) -> Result<GpuSolver, String> {
+        // (every layout below takes its time to be planned)
+        if let Some(why) = crate::device::trouble() {
+            return Err(why);
+        }
         let ready = ready
             .filter(|r| !r.blank[0] && r.use_isomorphism == solver.use_isomorphism)
             .or_else(|| GpuReady::of_new(solver));
@@ -3450,7 +3475,7 @@ impl GpuSolver {
 
     /// This solve in one piece, from where it is: it may be in card groups only
     /// because other programs hold much of the card (`new_auto`). `solver` has
-    /// everything of it then, after an error too.
+    /// everything of it then, after an error too, unless the card was lost.
     pub fn in_one_piece(
         mut self,
         solver: &mut Solver,
@@ -3799,11 +3824,15 @@ pub(crate) fn left_by_others(budget: u64) -> Option<u64> {
     (left < budget).then_some(left)
 }
 
-/// What is left of `mb`, all a solve may use of the card, without what other
+/// How much of `mb`, all a solve may use of the card, fits beside what other
 /// programs hold of it now, where the card's driver does not count that.
 pub fn without_others(mb: f64) -> f64 {
-    let others = crate::device::others_now().unwrap_or(0);
-    (mb - others as f64 / 1e6).max(0.0)
+    let room = || {
+        let others = crate::device::others_now()?;
+        let (_, total) = vram_info_mb()?;
+        Some((total * 1_000_000).saturating_sub(others + HEADROOM))
+    };
+    room().map_or(mb, |room| mb.min(room as f64 / 1e6))
 }
 
 /// (free, total) device VRAM in MB for GPU 0, or None if it can't be queried
@@ -5210,15 +5239,10 @@ mod tests {
         let s = scratch_solver("KsQs2d", 0.0);
         let s = Solver::with_storage(s.spot.clone(), crate::store::Storage::Compressed);
         let need = resident_bytes(&GpuReady::of_new(&s).unwrap().plan);
-        for ready in [false, true] {
-            let beside = |left| {
-                let ready = GpuReady::of_new(&s).filter(|_| ready);
-                GpuSolver::beside(&s, left, ready.as_ref())
-            };
-            assert!(beside(need).is_none() && beside(1).is_none());
-            let gpu = beside(need - 1).expect("test requires CUDA");
-            assert!(gpu.device_bytes().total() < need && gpu.groups.is_empty());
-        }
+        let beside = |left| GpuSolver::beside(&s, left, &GpuReady::of_new(&s).unwrap());
+        assert!(beside(need).is_none() && beside(1).is_none());
+        let gpu = beside(need - 1).expect("test requires CUDA");
+        assert!(gpu.device_bytes().total() < need && gpu.groups.is_empty());
     }
 
     /// A solve in card groups takes no locks. In one piece it goes on with them

@@ -66,6 +66,7 @@ pub(crate) fn play<'a>(job: &BoardJob<'a>, ready: Ready<'a>) -> Result<Played<'a
         _room,
     } = ready;
     let t0 = Instant::now();
+    let _in_a_report = InAReport::begin();
     let (solver, exploit_pct, engine) = solve(job, solver)?;
     Ok(Played {
         iterations: solver.iteration,

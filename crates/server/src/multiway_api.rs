@@ -146,6 +146,8 @@ pub struct MwStatus {
     /// took there (MB).
     pub gpu: bool,
     pub gpu_used_mb: f64,
+    /// True once it runs on the CPU, as in the two-player status.
+    pub cpu: bool,
     /// Why a solve that could have used the GPU is on the CPU.
     pub gpu_note: String,
     pub error: String,
@@ -653,7 +655,7 @@ fn starts(st: &mut MwStatus, moved: bool) {
     st.solves += 1;
     st.error.clear();
     st.gpu_note.clear();
-    st.gpu = false;
+    (st.gpu, st.cpu) = (false, false);
     st.gpu_used_mb = 0.0;
     // the last accuracy measured stays, with its round: STOP may come before
     // the next check. It is that of the answer, or of one a few rounds older
@@ -1184,6 +1186,7 @@ fn run(
     req: SolveRequest,
     engine: String,
 ) -> Result<&'static str, String> {
+    lock_unpoisoned(&status).cpu = engine == "cpu";
     #[cfg(feature = "card")]
     if engine == "gpu" && !crate::gpu_enabled() {
         return Err("GPU solve unavailable: it is switched off (SOLVER_GPU=0)".into());
@@ -1284,6 +1287,7 @@ fn on_cpu(
     let Begun {
         base, moved, start, ..
     } = *begun;
+    lock_unpoisoned(status).cpu = true;
     let from = lock_unpoisoned(solver).iteration;
     let mut bare = begun.warm && from == base;
     let mut done = false;
@@ -2189,6 +2193,8 @@ mod live_tests {
         }
         assert_eq!(solve.join().unwrap(), Ok("done"));
         let st = lock_unpoisoned(&status).clone();
+        // (the user's own choice of the CPU has no reason to give)
+        assert!(st.cpu && !st.gpu && st.gpu_note.is_empty());
         (st, view(), looks)
     }
 

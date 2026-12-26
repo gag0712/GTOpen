@@ -1,9 +1,10 @@
 //! Which of a report's flops are too big for the graphics card, said before
 //! the report runs.
 //!
-//! A report solves a flop whole on the card. One the card cannot hold goes to
-//! the processor (`report_solve_inner`), which can take a hundred times as
-//! long, so the New report form warns first. How much memory a flop needs
+//! A report solves a flop whole on the card, on an AMD card under Windows in
+//! smaller numbers if it has to (`GpuSolver::in_batch`). One the card cannot
+//! hold goes to the processor (`report_solve_inner`), which can take a hundred
+//! times as long, so the New report form warns first. How much memory a flop needs
 //! follows from its tree and from how many suits it treats alike, not from its
 //! ranks, so one flop of each kind is built and measured; nothing is solved.
 //!
@@ -116,12 +117,11 @@ fn needs_of(req: &ReportRequest, boards: &[(String, u32)]) -> Option<Vec<(f64, u
     for (board, n) in kinds {
         spot.board = board;
         let cfg = spot.to_spot_config().ok()?;
-        let nodes = node_budget(cap_mb, &cfg, batch_storage_policy().budget_storage());
+        let storage = batch_storage_policy().budget_storage();
+        let nodes = node_budget(cap_mb, &cfg, storage);
         let built = Spot::new_with_limit(cfg, Some(nodes)).ok()?;
-        needs.push((
-            solver::gpu::estimate_resident_bytes(&built, true) as f64 / 1e6,
-            n,
-        ));
+        let need = solver::gpu::estimate_batch_bytes(&built, true, storage);
+        needs.push((need as f64 / 1e6, n));
     }
     *last = Some((key, needs.clone()));
     Some(needs)

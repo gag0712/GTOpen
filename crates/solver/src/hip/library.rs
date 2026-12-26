@@ -188,6 +188,8 @@ impl Compiler {
 pub struct Libraries {
     pub runtime: Result<Runtime, String>,
     pub compiler: Result<Compiler, String>,
+    /// Why they were left alone: a second program did not live through them.
+    pub crashed: Option<String>,
     /// What was tried and what came of it, for hip-check.
     pub tried: Vec<String>,
 }
@@ -201,7 +203,8 @@ pub fn libraries() -> &'static Libraries {
         if let Err(why) = super::apart::may_look() {
             return Libraries {
                 runtime: Err(why.clone()),
-                compiler: Err(why),
+                compiler: Err(why.clone()),
+                crashed: Some(why),
                 tried,
             };
         }
@@ -216,6 +219,7 @@ pub fn libraries() -> &'static Libraries {
         Libraries {
             runtime,
             compiler,
+            crashed: None,
             tried,
         }
     })

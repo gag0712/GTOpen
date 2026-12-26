@@ -165,7 +165,7 @@ pub(crate) fn from_cuda(context: &Arc<cudarc::driver::CudaContext>) -> Arc<drive
 /// trying it: for what the page says before a solve.
 pub fn trouble() -> Option<String> {
     #[cfg(feature = "rocm")]
-    if amd_card().is_some() {
+    if card_or_crash() {
         return crate::hip::check::trouble();
     }
     None
@@ -174,10 +174,26 @@ pub fn trouble() -> Option<String> {
 /// The same for the Preflop Lab.
 pub fn lab_refused() -> Option<String> {
     #[cfg(feature = "rocm")]
-    if amd_card().is_some() {
+    if card_or_crash() {
         return crate::hip::check::lab_refused();
     }
     None
+}
+
+/// The same for three players in small numbers.
+pub fn small_three_refused() -> Option<String> {
+    #[cfg(feature = "rocm")]
+    if card_or_crash() {
+        return crate::hip::check::small_three_refused();
+    }
+    None
+}
+
+/// Whether there is an AMD card, or a driver for one that crashed before it
+/// showed any.
+#[cfg(feature = "rocm")]
+fn card_or_crash() -> bool {
+    amd_card().is_some() || is_amd() && crate::hip::crashed().is_some()
 }
 
 /// A failed call of the card in words.

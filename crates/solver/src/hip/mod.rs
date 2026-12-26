@@ -30,9 +30,16 @@ pub(crate) fn texts() -> Result<Vec<(&'static str, String)>, String> {
 }
 
 /// Whether AMD's driver is installed (the library solves call comes with it),
-/// and for more than a processor's small graphics unit.
+/// and for more than a processor's small graphics unit. One that crashed before
+/// it showed its cards counts: a solve then asks for the card and says why not.
 pub(crate) fn driver_installed() -> bool {
-    library::libraries().runtime.is_ok() && !card::only_small()
+    crashed().is_some() || library::libraries().runtime.is_ok() && !card::only_small()
+}
+
+/// Why AMD's libraries are left alone, if they crashed where they were tried
+/// first (`apart`).
+pub(crate) fn crashed() -> Option<&'static str> {
+    library::libraries().crashed.as_deref()
 }
 
 /// Whether the card stopped doing anything while this program ran: there is

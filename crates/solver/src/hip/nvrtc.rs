@@ -103,9 +103,13 @@ pub fn compile_ptx_with_opts<S: AsRef<str>>(
     }
     let compiler = card::compiler()?;
     let number = crate::gpu::programs::number(source);
-    let known = in_vain().iter().find(|(n, _)| *n == number).cloned();
-    if let Some((_, refused)) = known {
-        return Err(refused);
+    {
+        let mut in_vain = in_vain();
+        if let Some(at) = in_vain.iter().position(|(n, _)| *n == number) {
+            // (the last one asked for stands last)
+            in_vain[at..].rotate_left(1);
+            return Err(in_vain[in_vain.len() - 1].1.clone());
+        }
     }
     compile_with(compiler, &program_text(source), &card.arch).map_err(|log| {
         let why = format!(
@@ -119,8 +123,8 @@ pub fn compile_ptx_with_opts<S: AsRef<str>>(
     })
 }
 
-/// What the compiler did not take, by the text's number: asked again it says
-/// the same, after some seconds.
+/// What the compiler did not take, by the text's number, the last one asked for
+/// at the end: asked again it says the same, after some seconds.
 fn in_vain() -> MutexGuard<'static, Vec<(u64, CompileError)>> {
     static IN_VAIN: Mutex<Vec<(u64, CompileError)>> = Mutex::new(Vec::new());
     IN_VAIN.lock().unwrap_or_else(|p| p.into_inner())
@@ -130,7 +134,7 @@ fn in_vain() -> MutexGuard<'static, Vec<(u64, CompileError)>> {
 /// a text: it will fail as long as this program runs.
 pub(super) fn for_good(why: &str) -> Option<String> {
     let in_vain = in_vain();
-    let found = in_vain.iter().find(|(_, e)| why.contains(&e.why));
+    let found = in_vain.iter().rev().find(|(_, e)| why.contains(&e.why));
     found.map(|(_, e)| e.log.clone())
 }
 

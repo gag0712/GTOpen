@@ -714,6 +714,9 @@ struct StatusInfo {
     /// True while the current/last solve ran on the GPU.
     #[serde(default)]
     gpu: bool,
+    /// True once it runs on the CPU. Neither is: it is on its way to the GPU.
+    #[serde(default)]
+    cpu: bool,
     /// Why the solve is (not) on the GPU — set on fallback so the UI can
     /// explain it (empty when on GPU or solving on CPU by choice).
     #[serde(default)]
@@ -1573,7 +1576,7 @@ async fn start_solve(
         let mut status = state.status.lock().unwrap();
         status.state = "running".to_string();
         status.solves += 1;
-        status.gpu = false;
+        (status.gpu, status.cpu) = (false, false);
         status.gpu_note = String::new();
         status.error = String::new();
         // what Browse reads until there is something newer
@@ -1842,6 +1845,7 @@ fn cpu_solve_loop(
 ) {
     let start = std::time::Instant::now();
     let mut level_start = std::time::Instant::now();
+    app.status.lock().unwrap().cpu = true;
     let (pot, mut seen_epoch) = {
         let mut s = lock_unpoisoned(solver);
         let pot = s.spot.tree.config.starting_pot;
@@ -2087,7 +2091,7 @@ fn first_pass(
 }
 
 /// `engine` holds the solve on the card. After an error it may hold nothing: the
-/// solver has it all then.
+/// solver then has what could be read of it.
 #[cfg(feature = "card")]
 #[allow(clippy::too_many_arguments)]
 fn gpu_solve_inner(
@@ -4897,6 +4901,7 @@ fn board_play<'a>(
         seconds,
         _room,
     } = ready;
+    let _in_a_report = InAReport::begin();
     let (stop, max_iterations, target) = (job.stop, job.max_iterations, job.target);
     let t0 = std::time::Instant::now();
     let mut lock_summary = serde_json::Value::Null;
@@ -4962,8 +4967,7 @@ fn board_play<'a>(
                                 }
                             }
                         }
-                        Err(e) => {
-                            let why = format!("it does not fit the card: {e}");
+                        Err(why) => {
                             report_on_cpu(&solver.spot.config.board, &why);
                             report_solve_cpu(&mut solver, max_iterations, target, stop, &|_, _| {})
                         }
@@ -5538,13 +5542,36 @@ fn report_solve_with_sync(
 /// Why the card did not take the last flop that a report solved on the CPU.
 static NOT_ON_THE_CARD: Mutex<Option<String>> = Mutex::new(None);
 
-/// A flop of a report goes to the CPU, because of `why`. That is said aloud, and
-/// in the report: one silently crawling on the CPU is the worst way to lose an
-/// afternoon.
+thread_local! {
+    /// This thread plays a flop of a report. (WHY and My Hands solve the same way.)
+    static IN_A_REPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, this thread plays a flop of a report.
+struct InAReport;
+
+impl InAReport {
+    fn begin() -> InAReport {
+        IN_A_REPORT.set(true);
+        InAReport
+    }
+}
+
+impl Drop for InAReport {
+    fn drop(&mut self) {
+        IN_A_REPORT.set(false);
+    }
+}
+
+/// A solve goes to the CPU, because of `why`. That is said aloud, and in the
+/// report if it is for one: one silently crawling on the CPU is the worst way to
+/// lose an afternoon.
 #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
 fn report_on_cpu(spot: &str, why: &str) {
     println!("report: no GPU solve of {spot} ({why}); solving on CPU");
-    *lock_unpoisoned(&NOT_ON_THE_CARD) = Some(why.into());
+    if IN_A_REPORT.get() {
+        *lock_unpoisoned(&NOT_ON_THE_CARD) = Some(why.into());
+    }
 }
 
 /// For a report's file with these flops: the reason, if any of them was solved
@@ -5574,9 +5601,14 @@ impl CardStart {
         }
     }
 
+    /// The solve on the card, or why not, in words for the user.
     #[cfg(feature = "card")]
     fn go(self, solver: &Solver) -> Result<solver::gpu::GpuSolver, String> {
+        if let Some(why) = solver::device::refused() {
+            return Err(why);
+        }
         solver::gpu::GpuSolver::in_batch(solver, self.ready)
+            .map_err(|e| format!("the card did not take it: {e}"))
     }
 }
 
@@ -5680,15 +5712,12 @@ fn gpu_solve_with_sync(
     if !gpu_enabled() {
         return GpuRun::Failed("the graphics card is switched off (SOLVER_GPU=0)".into());
     }
-    if let Some(why) = solver::device::refused() {
-        return GpuRun::Failed(why);
-    }
     let base = solver.iteration;
     // Both fresh and profile-adaptation solves can run on the GPU. New
     // devices upload the current arenas and locks, preserving the baseline.
     let mut gpu = match card.go(solver) {
         Ok(gpu) => gpu,
-        Err(e) => return GpuRun::Failed(format!("it does not fit the card: {e}")),
+        Err(why) => return GpuRun::Failed(why),
     };
     match gpu_run_loop(&mut gpu, solver, base, max_iterations, target, stop, seen) {
         GpuRun::Done(it, pct) => match gpu_sync_solver(&mut gpu, solver, sync_regrets) {

@@ -127,6 +127,11 @@ pub fn lab_refused() -> Option<String> {
     known_trouble(&[Kernels::Lab])
 }
 
+/// The same for three players in small numbers.
+pub fn small_three_refused() -> Option<String> {
+    known_trouble(&[Kernels::ThreeSmall])
+}
+
 /// What is known against solving with `needed`: a failed check, that there is no
 /// compiler here, or that the card was lost.
 fn known_trouble(needed: &[Kernels]) -> Option<String> {
@@ -164,6 +169,9 @@ pub fn all_passed(needed: &[Kernels]) -> Result<(), String> {
     if cfg!(feature = "gpu") && !super::driver_installed() {
         // (a program for either make: nothing says it should be an AMD card)
         return Err(crate::device::NO_CARD.into());
+    }
+    if let Some(why) = super::crashed() {
+        return Err(why.into());
     }
     let mut sets = vec![Kernels::Basics];
     sets.extend(needed.iter().filter(|&&set| set != Kernels::Basics));

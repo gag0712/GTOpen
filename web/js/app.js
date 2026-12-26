@@ -749,8 +749,8 @@ function memSummary(info) {
   const plan = gpuPlanText(info);
   return `${ram}${vram}${plan ? ' · ' + plan : ''}`;
 }
-/** Whether a solve is still on its way to the GPU. (One that the CPU does after all says why.) */
-const startsGpu = st => st.state === 'running' && !st.gpu && !st.gpu_note && !!st.tree?.gpu_available;
+/** Whether a solve is still on its way to the GPU. (`cpu` is not in the replies of a server before 1.116.0.) */
+const startsGpu = st => st.state === 'running' && !st.gpu && st.cpu === false && !st.gpu_note && !!st.tree?.gpu_available;
 // live compute indicator from a poll status. Only asserts GPU/CPU once a solve
 // has actually started this session; until then the estimate line carries the plan.
 function computeText(st) {

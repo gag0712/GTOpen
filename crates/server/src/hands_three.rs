@@ -450,12 +450,13 @@ fn solve_card(
     Err("this GTOpen was built without the graphics card engine".into())
 }
 
-/// Whether the card got three players wrong, and two right.
+/// Whether the card got three players wrong, all or those that need small
+/// numbers, and two right.
 fn only_for_two() -> bool {
     #[cfg(feature = "card")]
     {
-        use solver::device::{refused, refused_three};
-        refused_three().is_some() && refused().is_none()
+        use solver::device::{refused, refused_three, small_three_refused};
+        refused().is_none() && (refused_three().is_some() || small_three_refused().is_some())
     }
     #[cfg(not(feature = "card"))]
     false

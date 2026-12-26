@@ -26,6 +26,7 @@ fn main() {
         apart::try_first(WORD, notes.into());
         println!("card: {}", solver::device::amd_card().is_some());
         println!("refused: {:?}", solver::device::refused());
+        println!("trouble: {:?}", solver::device::trouble());
         return;
     }
     // (cargo's words for its own tests)
@@ -40,7 +41,7 @@ fn main() {
 
     let folder = std::env::temp_dir().join(format!("gtopen-apart-test-{}", std::process::id()));
     let notes = folder.join("tried.txt");
-    let good = "card: true\nrefused: None\n";
+    let good = "card: true\nrefused: None\ntrouble: None\n";
     assert_eq!(first_program(&notes, false), good);
     let noted = fs::read_to_string(&notes).unwrap();
     assert!(noted.ends_with("\ntried: look 0 1\n"), "{noted}");
@@ -50,12 +51,21 @@ fn main() {
     fs::write(&notes, noted.replace("look 0 1", "look")).unwrap();
     let said = first_program(&notes, true);
     assert!(said.starts_with("card: true\n"), "{said}");
-    let refused = "\nrefused: Some(\"AMD's graphics driver crashed (";
-    assert!(said.contains(refused), "{said}");
+    let why = |what: &str| format!("\n{what}: Some(\"AMD's graphics driver crashed (");
+    assert!(said.contains(&why("refused")), "{said}");
+    assert!(said.contains(&why("trouble")), "{said}");
 
-    // another version of any of the files, and everything is new
+    // another version of any of the files, and everything is new: it crashes
+    // before anybody sees a card, and the reason is not lost
     fs::write(&notes, format!("other 1 1\n{noted}")).unwrap();
-    assert!(first_program(&notes, true).starts_with("AMD card: AMD's graphics driver crashed"));
+    let said = first_program(&notes, true);
+    assert!(
+        said.starts_with("AMD card: AMD's graphics driver crashed"),
+        "{said}"
+    );
+    assert!(said.contains("\ncard: false\n"), "{said}");
+    assert!(said.contains(&why("refused")), "{said}");
+    assert!(said.contains(&why("trouble")), "{said}");
     let noted = fs::read_to_string(&notes).unwrap();
     assert!(noted.ends_with("\ntried: \n"), "{noted}");
 
