@@ -5,6 +5,8 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 ## 1.115.1 - 2026-12-26
 
 - Setup: SPEED also shows a number for a solve that is done within a second, such as a river, and after a refresh of the page. It stayed empty there.
+- The page opens after you switch between two copies of GTOpen, such as the installed app and a folder of your own with an older version. The browser could mix the files of both, and the page stayed half empty until you emptied the browser's cache.
+- The first is in the page and works after a refresh, the second arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.115.0 - 2026-12-26
 
