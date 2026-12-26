@@ -76,13 +76,14 @@ fn launch() -> Result<(), String> {
         println!("server {}", server.id());
     }
     let started = Instant::now();
-    loop {
-        match probe(port) {
-            Found::GTOpen => break,
-            Found::Other => return Err(occupied(port)),
-            Found::Nothing => {}
-        }
+    // Someone on the port who does not answer as GTOpen is our own server on a
+    // busy computer, not ready yet: without the port it would have ended.
+    while probe(port) != Found::GTOpen {
         if let Ok(Some(_)) = server.try_wait() {
+            // (the port may have been taken since the look above)
+            if already_there(port)? {
+                break;
+            }
             return Err(format!(
                 "GTOpen could not start. The reason is at the end of {}",
                 log.display()
