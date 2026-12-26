@@ -212,7 +212,7 @@ Object.assign(globalThis, {
   ResizeObserver: nothing, IntersectionObserver: nothing, MutationObserver: nothing,
   requestAnimationFrame: fn => setTimeout(() => fn(performance.now()), 0), cancelAnimationFrame: clearTimeout,
   getComputedStyle: () => ({ getPropertyValue: () => '', fontSize: '10px', font: '10px x' }),
-  CSS: { escape: s => s, supports: () => false }, confirm: () => true, scrollTo() {}, innerWidth: 1280, innerHeight: 800,
+  CSS: { escape: s => s, supports: () => false }, confirm: () => true, scrollTo() {}, scrollX: 0, scrollY: 0, innerWidth: 1280, innerHeight: 800,
 });
 
 export const wait = ms => new Promise(done => setTimeout(done, ms));

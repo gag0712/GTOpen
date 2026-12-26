@@ -337,9 +337,12 @@ out stays, "" takes it off), and come as `notes` with every
 (`takeMarks`). Each row of the list has its hand's as `row.mark`. A change is
 sent 0.7 s after the last key, or at once when the box or the page closes
 (`keepalive`), and again every 5 s while GTOpen does not answer (`unsaved`).
-The box hangs on `document.body`, so a list drawn again under it leaves the
-typing alone (`placeMark`). A changed typed hand takes its mark along to its
-new id (`saveTyped`); deleting a session deletes the file.
+A reply that was already on its way then does not have it, so the page puts it
+on top of that one itself (`sent`): without that the note was gone from the
+page after a check, and the box opened empty over the note on disk. The box
+hangs on `document.body`, so a list drawn again under it leaves the typing
+alone (`placeMark`). A changed typed hand takes its mark along to its new id
+(`saveTyped`); deleting a session deletes the file.
 
 ## Leaks
 
