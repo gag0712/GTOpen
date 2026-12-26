@@ -334,9 +334,10 @@ impl PreflopSolver {
     }
 
     /// One number for what a save of this game holds beside its tables. It
-    /// moves with every round, lock, player model and hero seat, so two equal
-    /// numbers mean that the game is still the one that was saved. Only for
-    /// comparing within one run of the program.
+    /// moves with every round, lock, player model and hero seat. Two equal
+    /// numbers mean that the game is still the one that was saved, as long as
+    /// no solve ran in between: that can end at the same round with other
+    /// tables. Only for comparing within one run of the program.
     pub fn save_mark(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hasher = DefaultHasher::new();

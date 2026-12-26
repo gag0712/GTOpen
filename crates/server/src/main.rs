@@ -2769,6 +2769,9 @@ async fn pf_solve(
         st.state = "running".into();
         st.stop_reason.clear();
         st.opened = false;
+        // what it makes is in no file, also where it ends at the round the
+        // save was made at (`save_mark` does not look at the tables)
+        st.saved = None;
         st.preview_note.clear();
         st.target_gap = Some(req.target_gap);
         st.error = String::new();

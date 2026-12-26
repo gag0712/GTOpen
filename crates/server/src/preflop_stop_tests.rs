@@ -285,6 +285,43 @@ async fn status_says_a_stop_is_on_its_way_while_the_solve_is_still_running() {
     assert_eq!(http_status(&state).await["stopping"], true);
 }
 
+/// A solve that ends at the round the save was made at is another solve all
+/// the same.
+#[tokio::test]
+async fn a_game_solved_again_is_not_the_saved_one() {
+    let state = session(serde_json::json!({"realization": "raw"}));
+    let (solver, _, _) = pf_session(&state).unwrap();
+    (0..25).for_each(|_| solver.lock().unwrap().iterate());
+    // with a lock and without it again, ten rounds from round 20 each time
+    let there_and_back = || async {
+        for lock in [true, false] {
+            {
+                let mut s = solver.lock().unwrap();
+                match lock {
+                    true => s.lock_spot(&[], &solver::query::LockMode::Freeze).unwrap(),
+                    false => assert!(s.unlock_point(&[]).unwrap()),
+                }
+            }
+            let body = serde_json::json!({"iterations": 10, "check_every": 10, "target_gap": 0.0});
+            let (code, out) = post_json(&state, "/api/preflop/solve", body).await;
+            assert_eq!(code, StatusCode::OK, "{out}");
+            assert_eq!(join(&state).await.iteration, 30);
+        }
+        solver.lock().unwrap().arena_snapshot()
+    };
+    let tables = there_and_back().await;
+    let name = format!("solved again {}", std::process::id());
+    let save = serde_json::json!({ "name": name });
+    let (code, out) = post_json(&state, "/api/preflop/save", save).await;
+    assert_eq!(code, StatusCode::OK, "{out}");
+    let other = there_and_back().await != tables;
+    let get = Request::get("/api/preflop/session").body(Body::empty());
+    let saved = call(&state, get.unwrap()).await.1["saved"].clone();
+    std::fs::remove_file(pf_game_path(&name).unwrap()).unwrap();
+    assert!(other);
+    assert_eq!(saved, serde_json::Value::Null);
+}
+
 /// A page that is opened again asks whether the game it finds is on disk.
 #[tokio::test]
 async fn the_session_names_its_save_until_the_game_changes() {
