@@ -385,7 +385,7 @@ impl PreflopSolver {
     /// The actions that lead to a node. A child's whole subtree is built
     /// before the next child, so the branch that holds the node is the last
     /// one that starts at or before it.
-    fn path_to(&self, target: usize) -> Vec<usize> {
+    pub(super) fn path_to(&self, target: usize) -> Vec<usize> {
         let (mut node, mut path) = (0, Vec::new());
         while node != target {
             let a = (0..self.nodes[node].actions.len())
