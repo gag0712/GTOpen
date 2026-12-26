@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.114.0 - 2026-12-26
+
+- Setup, bet sizes: there is a new size, `e`. It bets the same share of the pot on every street that is left, so that the last bet is all-in (geometric sizes). With 100 in the pot and 1,300 behind it bets the pot on the flop, the turn and the river. `2e` does that over two streets, and `e150` never bets more than 150% of the pot. It works for bets, raises and leads, with two players and with three.
+- With three players it counts on one caller each time. When both others call, the next bet is a smaller share.
+- A solve with this size stays on your computer when SHARE SOLVES is on: the data pool does not know it yet.
+- Browse, OTHER BET SIZES takes `e` too, and a PioSOLVER tree with geometric sizes keeps them.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.113.0 - 2026-12-26
 
 - My Hands: the tag and the note on a hand are quicker to reach. Point at a hand in the list and click the small ring in front of its number: a box opens with the five colors and room to write, without opening the hand. On a phone, open the hand and tap the ring beside your seat. It saves by itself.

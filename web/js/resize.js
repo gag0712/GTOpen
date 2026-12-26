@@ -37,7 +37,7 @@ export function readMenus(text) {
   const out = [];
   for (const word of String(text).toLowerCase().replace(/%/g, '').replace(/\s*\+\s*/g, '+').split(/[\s,;]+/).filter(Boolean)) {
     const sizes = word.split('+');
-    if (!sizes.every(s => /^(a|all-?in|\d+(\.\d+)?x?)$/.test(s) && !/^0+(\.0*)?x?$/.test(s))) return null;
+    if (!sizes.every(s => /^(a|all-?in|[123]?e([1-9]\d*(\.\d+)?)?|\d+(\.\d+)?x?)$/.test(s) && !/^0+(\.0*)?x?$/.test(s))) return null;
     const menu = sizes.join(' ');
     if (!out.includes(menu)) out.push(menu);
   }
@@ -45,10 +45,13 @@ export function readMenus(text) {
 }
 
 /** "33 75" as "33% + 75%", "a" as "all-in", "a300" as "all-in up to 300%",
- *  "2.5x" as it is. */
+ *  "2e" as "geometric over 2 streets", "2.5x" as it is. */
 export function menuName(menu) {
-  return menu.split(' ').map(s => /^a\d/.test(s) ? `all-in up to ${s.slice(1)}%`
-    : /^a/.test(s) ? 'all-in' : /x$/.test(s) ? s : `${s}%`).join(' + ');
+  return menu.split(' ').map(s => {
+    const [, streets, most] = /^(\d?)e(.*)$/.exec(s) || [];
+    if (streets != null) return `geometric${streets ? ` over ${streets} street${streets > 1 ? 's' : ''}` : ''}${most ? ` up to ${most}%` : ''}`;
+    return /^a\d/.test(s) ? `all-in up to ${s.slice(1)}%` : /^a/.test(s) ? 'all-in' : /x$/.test(s) ? s : `${s}%`;
+  }).join(' + ');
 }
 
 const chips = x => (Math.abs(x) >= 100 ? x.toFixed(1) : x.toFixed(2));

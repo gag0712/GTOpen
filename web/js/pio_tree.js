@@ -82,6 +82,8 @@ export function readPioTree(text) {
       const t = token.toLowerCase();
       const pct = /^(\d+(?:\.\d+)?)%?$/.exec(t), mult = /^(\d+(?:\.\d+)?)x$/.exec(t);
       if (/^(a|all-?in)$/.test(t)) out.push('a');
+      // "Geometric betsize" in its manual is the same as here
+      else if (/^[123]?e([1-9]\d*(\.\d+)?)?$/.test(t)) out.push(t);
       else if (pct && +pct[1] > 0) out.push(plain(pct[1]));
       else if (mult && raise && +mult[1] > 1) out.push(`${plain(mult[1])}x`);
       else notes.push(`${where}: the size “${token}” is one GTOpen does not have, so it was left out.`);
