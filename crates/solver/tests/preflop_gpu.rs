@@ -523,6 +523,32 @@ fn gpu_matches_cpu_frozen_hero() {
     run_equivalence(cpu, gs);
 }
 
+/// After a point lock the host restarts its averages and the card goes on from
+/// them. It measures the locked seat as the host does.
+#[test]
+fn gpu_goes_on_after_a_lock_and_measures_the_locked_seat_as_the_cpu() {
+    let mut s = legacy_solver(hu25(), table()).unwrap();
+    s.prune = false;
+    for _ in 0..200 {
+        s.iterate();
+    }
+    let raise = s.nodes[0].actions.iter().position(|a| a.kind == "raise");
+    s.lock_point(&[raise.unwrap()], Some(flat_policy(0.12, 0.03)))
+        .unwrap();
+    assert!(s.restart_after_locks());
+    let mut g = PreflopGpu::new(&s, 8_000).expect("gpu init");
+    for _ in 0..300 {
+        g.iterate(&mut s).unwrap();
+    }
+    g.sync_to_cpu(&mut s).unwrap();
+    assert_eq!(s.iteration, 320);
+    let (on_card, on_host) = (g.gaps_and_evs().unwrap().0, s.br_gaps());
+    for (x, y) in on_card.iter().zip(&on_host) {
+        assert!((x - y).abs() < 1e-3, "{on_card:?} vs {on_host:?}");
+    }
+    assert!(on_card.iter().sum::<f64>() < 0.02, "{on_card:?}");
+}
+
 fn run_equivalence(mut cpu: PreflopSolver, mut gs: PreflopSolver) {
     let mut g = PreflopGpu::new(&gs, 8_000).expect("gpu init");
 

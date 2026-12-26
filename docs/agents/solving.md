@@ -186,6 +186,12 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   `web/js/browse.js`). Three players do the same (`multiway/locks.rs`); on the
   card, which only sees such a solve once its last lock is gone, it always
   restarts, without measuring first.
+- AFTER A LOCK BEFORE THE FLOP the Preflop Lab does the same
+  (`pf_take_up_locks` in the server, `preflop/lock.rs`; see "Locks on one spot"
+  in [preflop-lab.md](preflop-lab.md)). Three seats, Leafnet, target 0.005 bb: a
+  big lock 580 rounds in place of 2,550; a spot locked as solved 50 rounds, and
+  about 500 if it restarted too, hence the check before. 50 rounds in place of
+  20 do about as well, 100 and 200 worse.
 - AGAINST A PLAYER MODEL (`read_villain`) only the hero learns. His regrets
   start from nothing at clock 0 and the averages keep a thousandth, so a line
   nobody plays still shows how it was played. On flops that takes 15 to 20
@@ -207,7 +213,9 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   spot with fewer sizes gained nothing at 1.1M nodes, lost 15 to 30% on one of
   two flops at 3.4M and won 4 to 16% at 5.6M (RTX 5090).
 - Tests: `tests/restart.rs`, `tests/warm.rs`, `resolve_tests.rs` in the server,
-  `tests/gpu.rs::gpu_lock_change_restarts_the_averages_in_place`. Manual bench,
+  `tests/gpu.rs::gpu_lock_change_restarts_the_averages_in_place`; before the
+  flop `preflop_lock_tests.rs` in the server, `tests/preflop_locks.rs` and the
+  tests with `lock` in their name in `tests/preflop.rs` and `preflop_gpu.rs`. Manual bench,
   old against new with a long solve as the judge: `tests/resolve_bench.rs`.
 
 ## Trees larger than the card (solve-cli only)
