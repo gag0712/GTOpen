@@ -80,7 +80,12 @@ fn status(state: &Arc<AppState>) -> PreflopStatus {
 }
 
 async fn solve(state: &Arc<AppState>, rounds: u32) -> PreflopStatus {
-    let body = json!({"iterations": rounds, "check_every": rounds, "target_gap": 0.0});
+    solve_to(state, rounds, 0.0).await
+}
+
+/// `rounds` more, with one accuracy check at the end.
+async fn solve_to(state: &Arc<AppState>, rounds: u32, target: f64) -> PreflopStatus {
+    let body = json!({"iterations": rounds, "check_every": rounds, "target_gap": target});
     ok(state, "/api/preflop/solve", body).await;
     let handle = {
         let mut session = state.preflop.lock().unwrap();
@@ -167,6 +172,55 @@ async fn a_lock_is_listed_solved_around_and_taken_off() {
     let out = ok(&state, "/api/preflop/locks/clear", json!({})).await;
     assert_eq!((&out["removed"], &out["locks"]), (&json!(2), &json!([])));
     assert_eq!(out["locks_moved"], true);
+}
+
+/// A lock with next to nothing to relearn does not send the solve back to round
+/// 20, one that changes the game does, and so does taking that one off again.
+#[tokio::test]
+async fn a_lock_the_old_answer_survives_goes_on_from_it() {
+    let state = session();
+    let target = 1.5 * status_gap(&solve(&state, 100).await);
+    let lock = |mode: Value| json!({"path": FACING_OPEN, "mode": mode});
+    let freeze = lock(json!({"kind": "freeze"}));
+    ok(&state, "/api/preflop/lock", freeze).await;
+    let st = solve_to(&state, 20, target).await;
+    assert_eq!((st.iteration, &*st.stop_reason), (320, "target_reached"));
+    let view = ok(&state, "/api/preflop/node", json!({"path": []})).await;
+    assert_eq!(view["locks_moved"], false);
+
+    // the big blind folds everything to the button's open
+    let mut fold = vec![0.0; freqs(&state, &FACING_OPEN).await.len()];
+    fold[0] = 1.0;
+    let fold = lock(json!({"kind": "range", "freqs": fold}));
+    ok(&state, "/api/preflop/lock", fold).await;
+    let st = solve_to(&state, 10, target).await;
+    assert_eq!((st.iteration, &*st.stop_reason), (30, "iteration_limit"));
+    let body = json!({"path": FACING_OPEN});
+    ok(&state, "/api/preflop/unlock", body).await;
+    assert_eq!(solve_to(&state, 10, target).await.iteration, 30);
+}
+
+/// What was measured at the end of a solve, in bb.
+fn status_gap(st: &PreflopStatus) -> f64 {
+    assert!(st.accuracy_iteration == Some(st.iteration) && st.gap_total > 0.0);
+    st.gap_total
+}
+
+/// STOP while the solve looks at its old answer: nothing has taken up the lock
+/// yet, so the next solve does.
+#[tokio::test]
+async fn a_stop_before_the_locks_are_taken_up_leaves_them_to_the_next_solve() {
+    let state = session();
+    let body = json!({"path": FACING_OPEN, "mode": {"kind": "freeze"}});
+    ok(&state, "/api/preflop/lock", body).await;
+    let (solver, _, status) = pf_session(&state).unwrap();
+    let mut s = solver.lock().unwrap();
+    pf_take_up_locks(&mut s, &status, &AtomicBool::new(true), 100.0);
+    assert!(s.locks_moved());
+    assert_eq!(s.iteration, 200);
+    pf_take_up_locks(&mut s, &status, &AtomicBool::new(false), 100.0);
+    assert!(!s.locks_moved());
+    assert_eq!(s.iteration, 200);
 }
 
 /// The first way to lock, hand by hand with a policy, or as solved by saying
