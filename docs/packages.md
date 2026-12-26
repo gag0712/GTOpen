@@ -21,7 +21,7 @@ When the port is taken, the launcher asks `/api/status` whether it is GTOpen, as
 
 **Quitting.** The server has no window. The page shows a QUIT button when `/api/version` says `packaged` (`web/js/quit.js`, `crates/server/src/quit.rs`). `POST /api/quit` answers 409 with what is running unless `force` is true, and the page then asks a second time. A save being written is finished first. A Mac lets the user move or remove the app while it runs, and the page goes with it: `/` then answers with a small page out of the program itself that holds QUIT, because opening the app again only leads back to the running server. A checkout's server refuses `/api/quit`.
 
-**Updating.** The Windows setup and uninstaller look for a mark the running server holds and ask the user to quit GTOpen; they never end it. On a Mac, replacing the app while it runs leaves the old server running until QUIT.
+**Updating.** The Windows setup and uninstaller look for a mark the running server holds and ask the user to quit GTOpen; they never end it. On a Mac, replacing the app while it runs leaves the old server running until QUIT. Its page and its version number are those of the new files, so `/api/version` says `replaced` and the header asks for a restart, also when the server level is the same.
 
 ## What is in a package
 
