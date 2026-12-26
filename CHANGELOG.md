@@ -6,7 +6,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 - GTOpen solves on AMD graphics cards: spots after the flop, with two or three players, and Preflop Lab games. All it needs is AMD's newest graphics driver. Start GTOpen as always: it finds the card and builds itself for it, which takes a few minutes once.
 - It was tried on a Radeon RX 9070 XT with Windows 11. A two-player flop is solved about as fast there as on an RTX 3090, and almost 8 times as fast as on the processor of that PC (a Ryzen 7 9800X3D). Other Radeons from the RX 5000 series on may work too but nobody has tried them yet. [The page about AMD cards](docs/amd-cards.md) has more speeds and a check that says what works on yours.
-- Before its first solve an AMD card has to get a few small spots right, and a few small games before its first one in the Preflop Lab. If it does not, the processor solves instead and the page says why.
+- Before its first solve an AMD card has to get a few small spots right, and a few small games before its first one in the Preflop Lab. If it does not, the processor solves instead and the page says why. The very first time this takes the Preflop Lab some seconds, and its progress line says "getting the graphics card ready".
 - Three players: with `SOLVER_GPU=0`, the switch that keeps solves off the graphics card, their solves stay on the processor too. Until now only two-player solves listened to it.
 - Nothing else changes for NVIDIA cards, or without a graphics card.
 

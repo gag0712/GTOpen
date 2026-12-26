@@ -295,9 +295,10 @@ struct PreflopStatus {
     /// "idle" | "running" | "done" | "stopped"
     state: String,
     /// While running: "waiting" (for a stopped solve to give the graphics
-    /// card back), "iterating", "publishing", "measuring" (the
-    /// best-response accuracy pass — long on big trees; the UI explains the
-    /// pause) or "final_check" (that pass as the last act of a stopped solve).
+    /// card back), "starting" (the card loads its programs), "iterating",
+    /// "publishing", "measuring" (the best-response accuracy pass — long on
+    /// big trees; the UI explains the pause) or "final_check" (that pass as
+    /// the last act of a stopped solve).
     #[serde(default)]
     phase: String,
     /// True from the STOP request until the solve has ended (filled in by
@@ -2838,7 +2839,12 @@ async fn pf_solve(
             let mut gpu: Option<solver::preflop::gpu::PreflopGpu> = if gpu_there() {
                 let budget = gpu_budget().0;
                 let s = lock_unpoisoned(&solver);
-                match solver::preflop::gpu::PreflopGpu::new_throughput(&s, budget) {
+                // The first time a card also loads its programs, and an AMD
+                // card has to show that it is right: some seconds, the page says so.
+                lock_unpoisoned(&status).phase = "starting".into();
+                let engine = solver::preflop::gpu::PreflopGpu::new_throughput(&s, budget);
+                lock_unpoisoned(&status).phase = "iterating".into();
+                match engine {
                     Ok((mut g, selection)) => {
                         // Pots with three or more players: learn on a rotating
                         // share of the sample deals, check on all of them. The
