@@ -1344,6 +1344,10 @@ textarea {
 .bk-head:hover { background: var(--panel2); color: var(--ink); }
 .bk-head.sorted { color: var(--accent); }
 .bk-head i { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
+@media (max-width: 480px) {
+  /* a phone: a long name takes two lines, so the sorted column keeps its arrow */
+  .bk-head { white-space: normal; padding: 3px 2px; gap: 3px; }
+}
 .bk-card {
   display: flex; align-items: center; gap: 3px;
   font-family: var(--font-data); font-size: 12px; font-weight: 400;
