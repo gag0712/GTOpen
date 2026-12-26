@@ -845,11 +845,12 @@ fn run(
                         if let Some(pr) = g.progress_until(elapsed(), Some(&quit))? {
                             measured = true;
                             plan.measured(g.iteration, pr.exploit_pct_pot);
+                            copies.measured(pr.exploit_pct_pot);
                             record(&status, &pr, base, true);
                             done = pr.exploit_pct_pot <= req.target_exploit_pct;
                         }
                     }
-                    if done || k >= req.max_iterations || copies.due() {
+                    if done || k >= req.max_iterations || copies.due_to_read() {
                         let s = copies.copied(|| g.to_cpu())?;
                         *lock_unpoisoned(&solver) = s;
                         let mut st = lock_unpoisoned(&status);
