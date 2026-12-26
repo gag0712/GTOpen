@@ -353,6 +353,10 @@ struct PreflopStatus {
     /// What the game takes in memory, measured at build/load.
     #[serde(skip)]
     size: Option<PfSize>,
+    /// The file the game was last saved in or opened from, and what the game
+    /// was then (`PreflopSolver::save_mark`).
+    #[serde(skip)]
+    saved: Option<(std::path::PathBuf, u64)>,
     /// Where the next solve will run, from the memory free right now
     /// (filled in when the status is read).
     plan: Option<PfEnginePlan>,
@@ -3830,6 +3834,7 @@ async fn pf_save_game(
             st.measured()
         };
         s.save_measured(path.to_str().unwrap(), measured)?;
+        status.lock().unwrap().saved = Some((path, s.save_mark()));
         Ok::<u32, String>(s.iteration)
     })
     .await
@@ -3848,6 +3853,7 @@ async fn pf_load_game(
     still_there(&path, &req.name)?;
     // stop AND join a running preflop solve before replacing the session
     pf_stop_and_join(&state).await?;
+    let file = path.clone();
     let loaded = tokio::task::spawn_blocking(move || {
         let (loaded, measured) = solver::preflop::PreflopSolver::load_measured(
             path.to_str().unwrap(),
@@ -3888,6 +3894,8 @@ async fn pf_load_game(
         frozen: loaded.seat_frozen.clone(),
         realization_note: loaded.realization_note.clone(),
         multiway_equity_model: loaded.multiway_equity_model().into(),
+        saved: Some((file, loaded.save_mark())),
+        stop_reason: "loaded".into(),
         ..Default::default()
     };
     if let Some(m) = measured {
@@ -3911,6 +3919,7 @@ async fn pf_load_game(
 /// and solve state — in the shape `/api/preflop/load` returns, so a
 /// reloaded lab tab can adopt the running (or solved) game instead of
 /// showing an empty lab whose next BUILD/SOLVE would silently kill it.
+/// `saved` is the name of the save that holds this very game, or null.
 async fn pf_session_info(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -3943,6 +3952,9 @@ async fn pf_session_info(
             "multiway_equity_model": s.multiway_equity_model(),
             "icm": s.icm_summary(),
             "state": st.state,
+            "saved": st.saved.as_ref()
+                .filter(|(file, mark)| *mark == s.save_mark() && file.exists())
+                .and_then(|(file, _)| file.file_stem()?.to_str()),
         })
     })
     .await

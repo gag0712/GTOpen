@@ -1,8 +1,3 @@
-# Some of the graphics card's programs are cut out of these files at line ends.
-crates/solver/src/**/*.cu text eol=lf
-# (This one is stored with CR LF, and nothing is cut out of it. Under the rule
-# above git would call it modified in every fresh clone.)
-crates/solver/src/gpu/continuation_storage_copy.cu -text
 # These artifacts are identified by byte hashes; checkout must preserve them.
 cache/contextual/*.json -text
 cache/realization_fit.json -text
