@@ -3,7 +3,7 @@
 #![cfg(unix)]
 
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -74,17 +74,24 @@ fn a_server_that_is_not_ready_yet_is_waited_for() {
     let server = std::thread::spawn(move || {
         wait_for(&started);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
-        for reply in [
-            "",
-            "HTTP/1.0 200 OK\r\n\r\n{\"state\":\"idle\",\"iteration\":0,\"history\":[],\
-             \"tree\":null,\"spot_request\":null}",
-        ] {
-            let (mut asked, _) = listener.accept().unwrap();
-            let _ = asked.read(&mut [0; 512]);
-            asked.write_all(reply.as_bytes()).unwrap();
+        let mut reply = "";
+        // until the launcher has ended: on a busy computer an answer can be too
+        // late for it, and it asks again
+        for asked in listener.incoming() {
+            let mut asked = asked.unwrap();
+            let mut words = [0; 512];
+            let n = asked.read(&mut words).unwrap_or(0);
+            if words[..n].starts_with(b"end") {
+                return;
+            }
+            let _ = asked.write_all(reply.as_bytes());
+            reply = "HTTP/1.0 200 OK\r\n\r\n{\"state\":\"idle\",\"iteration\":0,\"history\":[],\
+                     \"tree\":null,\"spot_request\":null}";
         }
     });
     let opened = app.open();
+    let mut last = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    last.write_all(b"end").unwrap();
     let words = String::from_utf8_lossy(&opened.stderr);
     assert!(opened.status.success(), "{words}");
     assert!(
