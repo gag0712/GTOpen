@@ -21,13 +21,13 @@ pub use continuation_capacity::stored_capacity_plan;
 mod continuation_paging;
 use std::sync::Arc;
 
-use arena::{ArenaLayout, ZeroCheck};
-#[cfg(feature = "preflop-research")]
-pub use continuation_paging::{ContinuationWorkspace, PagedContinuationGpu};
-use cudarc::driver::{
+use crate::device::driver::{
     sys, CudaContext, CudaFunction, CudaGraph, CudaModule, CudaSlice, CudaStream, DevicePtr,
     LaunchConfig, PushKernelArg,
 };
+use arena::{ArenaLayout, ZeroCheck};
+#[cfg(feature = "preflop-research")]
+pub use continuation_paging::{ContinuationWorkspace, PagedContinuationGpu};
 pub use plan::RiverMode;
 use plan::{GpuPlan, HuLayout, LevelSpan, PlanOptions, SweepSpans};
 use rayon::prelude::*;
@@ -478,7 +478,7 @@ fn prof_acc(
 }
 
 fn e(err: impl std::fmt::Debug) -> String {
-    format!("cuda: {err:?}")
+    crate::device::said(err)
 }
 
 /// Raw device pointer of a buffer. Everything in a `GpuSolver` runs on one
@@ -2808,6 +2808,9 @@ impl GpuSolver {
 /// be free to try again, as it was when every solve made its own context.
 fn shared_context_and_module() -> Result<(Arc<CudaContext>, Arc<CudaModule>), String> {
     type Shared = (Arc<CudaContext>, Arc<CudaModule>);
+    // an AMD card shows first that it computes what the CPU does
+    #[cfg(feature = "rocm")]
+    crate::hip::check::passed(crate::hip::check::Kernels::Normal)?;
     static SHARED: std::sync::Mutex<Option<Shared>> = std::sync::Mutex::new(None);
     let mut slot = SHARED.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(shared) = slot.as_ref() {
@@ -2822,16 +2825,16 @@ fn shared_context_and_module() -> Result<(Arc<CudaContext>, Arc<CudaModule>), St
     // compute_86 refuses to load on an A100 (8.0) and makes newer cards
     // JIT from stale PTX. (&'static is what cudarc's CompileOptions
     // wants; one tiny leak per process is fine.)
-    static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
+    static PTX: std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>> =
         std::sync::OnceLock::new();
     let ptx = PTX
         .get_or_init(|| {
             let (cc_maj, cc_min) = ctx.compute_capability().map_err(e)?;
             let arch: &'static str =
                 Box::leak(format!("compute_{cc_maj}{cc_min}").into_boxed_str());
-            cudarc::nvrtc::compile_ptx_with_opts(
+            crate::device::nvrtc::compile_ptx_with_opts(
                 include_str!("kernels.cu"),
-                cudarc::nvrtc::CompileOptions {
+                crate::device::nvrtc::CompileOptions {
                     arch: Some(arch),
                     ..Default::default()
                 },
@@ -2899,8 +2902,9 @@ unsafe impl Send for PinnedBuf {}
 unsafe impl Sync for PinnedBuf {}
 
 impl PinnedBuf {
-    pub(crate) fn new(ctx: &Arc<CudaContext>, len: usize) -> Result<PinnedBuf, String> {
-        Self::alloc(ctx, len, false)
+    #[cfg(feature = "gpu")] // the Preflop Lab's engine
+    pub(crate) fn new(ctx: &impl crate::device::Context, len: usize) -> Result<PinnedBuf, String> {
+        Self::alloc(&ctx.shared(), len, false)
     }
 
     /// Acquire a pooled staging buffer of at least `min_len` floats, reusing
@@ -2928,7 +2932,8 @@ impl PinnedBuf {
     fn alloc(ctx: &Arc<CudaContext>, len: usize, pooled: bool) -> Result<PinnedBuf, String> {
         ctx.bind_to_thread().map_err(e)?;
         let alloc_len = len.max(1);
-        let ptr = unsafe { cudarc::driver::result::malloc_host(alloc_len * 4, 0) }.map_err(e)?;
+        let ptr =
+            unsafe { crate::device::driver::result::malloc_host(alloc_len * 4, 0) }.map_err(e)?;
         Ok(PinnedBuf {
             ctx: ctx.clone(),
             ptr: ptr as *mut f32,
@@ -2970,7 +2975,7 @@ impl Drop for PinnedBuf {
         }
         let _ = self.ctx.bind_to_thread();
         unsafe {
-            cudarc::driver::result::free_host(self.ptr as _).ok();
+            crate::device::driver::result::free_host(self.ptr as _).ok();
         }
     }
 }
@@ -2986,6 +2991,10 @@ pub fn estimate_vram(spot: &crate::game::Spot) -> u64 {
 /// (no device / driver). Caches the primary-context handle so repeated queries
 /// don't re-init the device; `mem_get_info` always reads live free memory.
 pub fn vram_info_mb() -> Option<(u64, u64)> {
+    #[cfg(feature = "rocm")]
+    if crate::hip::check::hopeless() {
+        return None;
+    }
     static MEM_CTX: std::sync::OnceLock<Option<Arc<CudaContext>>> = std::sync::OnceLock::new();
     // Without a CUDA runtime on the machine cudarc panics while loading it;
     // that is "no device" here, not a crash of the caller.

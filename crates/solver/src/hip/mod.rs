@@ -1,0 +1,20 @@
+//! Solving on AMD cards through HIP, AMD's twin of CUDA.
+//!
+//! The engines are the CUDA ones: their host code runs on `driver` and
+//! `nvrtc` here, which have the names of cudarc's (see device.rs), and their
+//! kernels are compiled by AMD's hipRTC from the same text (prelude.h). AMD's
+//! libraries are opened while the program runs, so nothing of AMD's is needed
+//! to build it.
+//!
+//! Not yet run on a card. That is why every process first has the card prove
+//! itself (`check`), and why `solve-cli hip-check` exists.
+
+mod card;
+pub mod check;
+pub mod driver;
+mod library;
+pub mod nvrtc;
+
+pub(crate) fn card_name() -> Option<&'static str> {
+    card::card().ok().map(|c| c.name.as_str())
+}

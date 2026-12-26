@@ -1,0 +1,840 @@
+//! What an AMD card must show before it is trusted with a solve, and the
+//! report `solve-cli hip-check` prints.
+//!
+//! The code that drives AMD cards was written without one. So the first solve
+//! of every process waits for two small checks (`passed`): that the card runs
+//! threads, shared memory and arguments the way the kernels take for granted
+//! (selftest.cu), and that a small turn spot comes out as on the CPU. A card
+//! that fails is not used, and whoever asked for it solves on the CPU with the
+//! reason in its message.
+
+use std::{
+    cell::Cell,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+use super::{
+    card,
+    library::{code_managers, libraries},
+};
+use crate::{
+    device::{
+        driver::{CudaContext, CudaModule, CudaSlice, CudaStream, LaunchConfig, PushKernelArg},
+        nvrtc::compile_ptx_with_opts,
+    },
+    gpu::{GpuSolver, HuGpuOptions, RiverMode},
+    icm::postflop::PostflopIcm,
+    query::PostflopStats,
+    tree::parse_sizes,
+    LockMode, PathStep, Solver, Spot, SpotConfig, Storage, StreetSizing, TreeConfig,
+};
+
+/// The two sets of two-player kernels, each checked when first needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kernels {
+    /// `gpu/kernels.cu`
+    Normal,
+    /// `gpu/kernels_q.cu`, for solves too big for the card in f32
+    Small,
+}
+
+thread_local! {
+    /// The check itself solves on the card.
+    static CHECKING: Cell<bool> = const { Cell::new(false) };
+}
+
+struct Checking;
+
+impl Checking {
+    fn start() -> Checking {
+        CHECKING.set(true);
+        Checking
+    }
+}
+
+impl Drop for Checking {
+    fn drop(&mut self) {
+        CHECKING.set(false);
+    }
+}
+
+/// What is known of the two sets.
+static KNOWN: [Mutex<Option<Result<(), String>>>; 2] = [Mutex::new(None), Mutex::new(None)];
+
+/// Whether it is known already, without asking the card, that nothing can be
+/// solved on it: no compiler for its kernels, or it failed the check. The
+/// app then plans for the CPU, as without a card.
+pub fn hopeless() -> bool {
+    if CHECKING.get() || !crate::device::is_amd() {
+        return false;
+    }
+    // (while the check runs, nothing is known)
+    let failed = KNOWN[Kernels::Normal as usize]
+        .try_lock()
+        .is_ok_and(|known| matches!(*known, Some(Err(_))));
+    failed || libraries().compiler.is_err()
+}
+
+/// Whether the card may solve with `kernels`. Checked once: a wrong result is
+/// remembered for good, a card that could not be asked (full, busy) is asked
+/// again next time. Always `Ok` on an NVIDIA card.
+pub fn passed(kernels: Kernels) -> Result<(), String> {
+    if CHECKING.get() || !crate::device::is_amd() {
+        return Ok(());
+    }
+    let mut known = KNOWN[(kernels == Kernels::Small) as usize]
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(result) = known.as_ref() {
+        return result.clone();
+    }
+    let _checking = Checking::start();
+    let result = (|| {
+        let case = match kernels {
+            Kernels::Normal => {
+                let lab = Lab::new().map_err(Trouble::Card)?;
+                lab.warp()?;
+                lab.shared()?;
+                lab.arguments()?;
+                Case::SELF_CHECK
+            }
+            Kernels::Small => Case::SELF_CHECK_SMALL,
+        };
+        case.run().map(|_| ())
+    })();
+    match result {
+        Ok(()) => {
+            *known = Some(Ok(()));
+            Ok(())
+        }
+        Err(Trouble::Wrong(why)) => {
+            let why = format!("this AMD card failed GTOpen's own check and is not used: {why}");
+            *known = Some(Err(why.clone()));
+            Err(why)
+        }
+        Err(Trouble::Card(why)) => Err(why),
+    }
+}
+
+/// Why a check did not pass.
+#[derive(Debug)]
+enum Trouble {
+    /// The card answered, and not what it should have.
+    Wrong(String),
+    /// A call failed.
+    Card(String),
+}
+
+impl Trouble {
+    fn text(self) -> String {
+        match self {
+            Trouble::Wrong(s) => format!("wrong result: {s}"),
+            Trouble::Card(s) => s,
+        }
+    }
+}
+
+type Checked<T = ()> = Result<T, Trouble>;
+
+fn failed(e: impl std::fmt::Debug) -> Trouble {
+    Trouble::Card(format!("{e:?}"))
+}
+
+/// The kernels of selftest.cu, loaded.
+struct Lab {
+    stream: Arc<CudaStream>,
+    module: Arc<CudaModule>,
+}
+
+impl Lab {
+    fn new() -> Result<Lab, String> {
+        let said = |e: crate::device::driver::DriverError| crate::device::said(e);
+        let context = CudaContext::new(0).map_err(said)?;
+        let program = compile_ptx_with_opts(include_str!("selftest.cu"), Default::default())
+            .map_err(crate::device::said)?;
+        Ok(Lab {
+            stream: context.new_stream().map_err(said)?,
+            module: context.load_module(program).map_err(said)?,
+        })
+    }
+
+    fn config(blocks: u32, threads: u32, shared: u32) -> LaunchConfig {
+        LaunchConfig {
+            grid_dim: (blocks, 1, 1),
+            block_dim: (threads, 1, 1),
+            shared_mem_bytes: shared,
+        }
+    }
+
+    /// Copies there, on the card and back, and clearing: needs no kernel.
+    fn memory() -> Checked {
+        let context = CudaContext::new(0).map_err(failed)?;
+        let stream = context.new_stream().map_err(failed)?;
+        let numbers: Vec<f32> = (0..100_000).map(|i| i as f32).collect();
+        let first = stream.clone_htod(&numbers).map_err(failed)?;
+        let mut second: CudaSlice<f32> = stream.alloc_zeros(100_000).map_err(failed)?;
+        stream
+            .memcpy_dtod(&first.slice(50_000..), &mut second.slice_mut(10..50_010))
+            .map_err(failed)?;
+        stream
+            .memset_zeros(&mut second.slice_mut(20..30))
+            .map_err(failed)?;
+        let got = stream.clone_dtoh(&second).map_err(failed)?;
+        let want = |i: usize| match i {
+            10..20 | 30..50_010 => numbers[50_000 + i - 10],
+            _ => 0.0,
+        };
+        match got.iter().enumerate().find(|&(i, &x)| x != want(i)) {
+            None => Ok(()),
+            Some((i, x)) => Err(Trouble::Wrong(format!(
+                "number {i} is {x}, not {}",
+                want(i)
+            ))),
+        }
+    }
+
+    /// Waves of 32 and shuffles inside them, as `up_show` uses them.
+    fn warp(&self) -> Checked {
+        let kernel = self.module.load_function("st_warp").map_err(failed)?;
+        let out: CudaSlice<u32> = self.stream.alloc_zeros(4 * 128).map_err(failed)?;
+        // SAFETY: four words for each of 128 threads.
+        unsafe {
+            self.stream
+                .launch_builder(&kernel)
+                .arg(&out)
+                .launch(Self::config(1, 128, 0))
+                .map_err(failed)?;
+        }
+        check_warp(&self.stream.clone_dtoh(&out).map_err(failed)?).map_err(Trouble::Wrong)
+    }
+
+    /// Shared memory sized at launch beside a fixed array, with barriers.
+    fn shared(&self) -> Checked {
+        let kernel = self.module.load_function("st_shared").map_err(failed)?;
+        const N: usize = 1326;
+        let numbers: Vec<f32> = (0..N).map(|i| (i % 7) as f32).collect();
+        let want: f32 = numbers.iter().sum();
+        let input = self.stream.clone_htod(&numbers).map_err(failed)?;
+        let out: CudaSlice<f32> = self.stream.alloc_zeros(300).map_err(failed)?;
+        // SAFETY: N numbers in, one out per block, N floats of shared memory.
+        unsafe {
+            self.stream
+                .launch_builder(&kernel)
+                .arg(&input)
+                .arg(&out)
+                .arg(&(N as i32))
+                .launch(Self::config(300, 128, 4 * N as u32))
+                .map_err(failed)?;
+        }
+        let got = self.stream.clone_dtoh(&out).map_err(failed)?;
+        match got.iter().enumerate().find(|&(i, &x)| x != want + i as f32) {
+            None => Ok(()),
+            Some((i, x)) => Err(Trouble::Wrong(format!(
+                "shared memory: block {i} added up to {x}, not {}",
+                want + i as f32
+            ))),
+        }
+    }
+
+    /// Arguments of 4 and 8 bytes in one call.
+    fn arguments(&self) -> Checked {
+        let kernel = self.module.load_function("st_args").map_err(failed)?;
+        let out: CudaSlice<u64> = self.stream.alloc_zeros(6).map_err(failed)?;
+        let pointer = 0x1234_5678_9abc_def0u64;
+        // SAFETY: six words out; `pointer` is only written down.
+        unsafe {
+            self.stream
+                .launch_builder(&kernel)
+                .arg(&out)
+                .arg(&-3i32)
+                .arg(&pointer)
+                .arg(&1.5f32)
+                .arg(&i64::MIN)
+                .arg(&7i32)
+                .launch(Self::config(2, 32, 0))
+                .map_err(failed)?;
+        }
+        let got = self.stream.clone_dtoh(&out).map_err(failed)?;
+        let want = [
+            -3i64 as u64,
+            pointer,
+            1.5f32.to_bits() as u64,
+            i64::MIN as u64,
+            7,
+            8,
+        ];
+        if got == want {
+            Ok(())
+        } else {
+            Err(Trouble::Wrong(format!(
+                "arguments arrived as {got:x?}, not {want:x?}"
+            )))
+        }
+    }
+
+    /// One buffer of more than 4 GB, written past that point. What it found.
+    fn far(&self, free: usize) -> Checked<String> {
+        const WORDS: usize = 1_150_000_000;
+        if free < WORDS * 4 + (1 << 30) {
+            return Ok("skipped: less than 5.7 GB free".into());
+        }
+        let kernel = self.module.load_function("st_far").map_err(failed)?;
+        let far: CudaSlice<f32> = self.stream.alloc_zeros(WORDS).map_err(failed)?;
+        let at = WORDS - 1000;
+        // SAFETY: the last 1000 words of the buffer.
+        unsafe {
+            self.stream
+                .launch_builder(&kernel)
+                .arg(&far)
+                .arg(&(at as u64))
+                .arg(&5f32)
+                .arg(&1000i32)
+                .launch(Self::config(8, 128, 0))
+                .map_err(failed)?;
+        }
+        let end = self.stream.clone_dtoh(&far.slice(at..)).map_err(failed)?;
+        // where a 32-bit offset would have landed
+        let low = (at * 4) % (1 << 32) / 4;
+        let low = self
+            .stream
+            .clone_dtoh(&far.slice(low..low + 1000))
+            .map_err(failed)?;
+        let right = end.iter().enumerate().all(|(i, &x)| x == 5.0 + i as f32);
+        if right && low.iter().all(|&x| x == 0.0) {
+            Ok("a buffer of 4.6 GB is written where it should be".into())
+        } else {
+            Err(Trouble::Wrong(
+                "writes past 4 GB of a buffer land elsewhere".into(),
+            ))
+        }
+    }
+}
+
+/// What `st_warp` wrote: see there.
+fn check_warp(words: &[u32]) -> Result<(), String> {
+    for (t, w) in words.chunks(4).enumerate() {
+        let (width, lane) = (w[0], w[1]);
+        if width != 32 {
+            return Err(format!(
+                "the kernels run in waves of {width} threads; they are written for 32"
+            ));
+        }
+        if lane != t as u32 % 32 {
+            return Err(format!("thread {t} runs in lane {lane}, not {}", t % 32));
+        }
+        for (delta, got) in [(1, w[2]), (16, w[3])] {
+            // a lane with none below it keeps its own value, t + 1
+            let from = if t % 32 >= delta { t - delta } else { t };
+            if got != from as u32 + 1 {
+                return Err(format!(
+                    "a shuffle by {delta} gave thread {t} the value {got}, not {}",
+                    from + 1
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Extra {
+    None,
+    /// The player in position always calls the first bet.
+    Lock,
+    /// The first player bets half the time ("least exploitable" that way).
+    Fit,
+    /// A player who folds too much, believed at 60%.
+    Trust,
+}
+
+/// One small spot solved on the CPU and on the card.
+#[derive(Clone, Copy, Debug)]
+struct Case {
+    name: &'static str,
+    board: &'static str,
+    /// The pot is 100.
+    stack: f64,
+    rake: bool,
+    /// Tournament prizes.
+    icm: bool,
+    suits: bool,
+    extra: Extra,
+    small: Option<RiverMode>,
+    cards_per_group: Option<usize>,
+    rounds: u32,
+}
+
+impl Case {
+    const PLAIN: Case = Case {
+        name: "river",
+        board: "Ks9h5d3c2s",
+        stack: 200.0,
+        rake: false,
+        icm: false,
+        suits: true,
+        extra: Extra::None,
+        small: None,
+        cards_per_group: None,
+        rounds: 200,
+    };
+    const SELF_CHECK: Case = Case {
+        name: "turn, rake",
+        board: "Kh9d5c2h",
+        rake: true,
+        rounds: 100,
+        ..Case::PLAIN
+    };
+    const SELF_CHECK_SMALL: Case = Case {
+        name: "turn, small numbers",
+        board: "Kh9d5c2h",
+        small: Some(RiverMode::CompactU8Sqrt),
+        rounds: 100,
+        ..Case::PLAIN
+    };
+    const ALL: [Case; 13] = [
+        Case::PLAIN,
+        Case {
+            name: "river, rake",
+            rake: true,
+            ..Case::PLAIN
+        },
+        Case::SELF_CHECK,
+        Case {
+            name: "turn, tournament prizes (ICM)",
+            board: "Kh9d5c2h",
+            icm: true,
+            rounds: 100,
+            ..Case::PLAIN
+        },
+        Case {
+            name: "turn, every suit by itself",
+            board: "Kh9d5c2h",
+            suits: false,
+            rounds: 100,
+            ..Case::PLAIN
+        },
+        Case {
+            name: "flop",
+            board: "Ks7h2d",
+            stack: 60.0,
+            rounds: 40,
+            ..Case::PLAIN
+        },
+        Case {
+            name: "river with a locked node",
+            extra: Extra::Lock,
+            ..Case::PLAIN
+        },
+        Case {
+            name: "river with a player model (fit)",
+            extra: Extra::Fit,
+            rounds: 400,
+            ..Case::PLAIN
+        },
+        Case {
+            name: "turn, trusting a read",
+            board: "Kh9d5c2h",
+            extra: Extra::Trust,
+            rounds: 100,
+            ..Case::PLAIN
+        },
+        Case {
+            name: "turn, deeper",
+            board: "Kh9d5c2h",
+            stack: 500.0,
+            rounds: 60,
+            ..Case::PLAIN
+        },
+        Case {
+            name: "flop in 16 bits",
+            board: "Ks7h2d",
+            stack: 60.0,
+            small: Some(RiverMode::Exact16),
+            rounds: 40,
+            ..Case::PLAIN
+        },
+        Case {
+            name: "flop with 8-bit rivers",
+            board: "Ks7h2d",
+            stack: 60.0,
+            small: Some(RiverMode::CompactU8Sqrt),
+            rounds: 40,
+            ..Case::PLAIN
+        },
+        Case {
+            name: "flop, ten turn cards at a time",
+            board: "Ks7h2d",
+            stack: 60.0,
+            cards_per_group: Some(10),
+            rounds: 40,
+            ..Case::PLAIN
+        },
+    ];
+
+    fn solver(&self) -> Result<Solver, String> {
+        let bets = |bet: &str, raise: &str| -> Result<StreetSizing, String> {
+            Ok(StreetSizing {
+                bet: parse_sizes(bet)?,
+                raise: parse_sizes(raise)?,
+                donk: vec![],
+            })
+        };
+        let sizing =
+            || -> Result<_, String> { Ok([bets("75", "")?, bets("75", "")?, bets("75", "100")?]) };
+        let spot = Spot::new(SpotConfig {
+            board: self.board.into(),
+            // not the same number of hands, and some held only in part
+            range_oop: "AA,KK,99,AK,KQ:0.5,QJs,JTs,T8s,76s,A5s".into(),
+            range_ip: "AK,KQ,KJ,QQ:0.25,JJ,TT,A9s,98s,55".into(),
+            tree: TreeConfig {
+                starting_pot: 100.0,
+                effective_stack: self.stack,
+                rake_pct: if self.rake { 0.05 } else { 0.0 },
+                rake_cap: if self.rake { 3.0 } else { 0.0 },
+                oop: sizing()?,
+                ip: sizing()?,
+                icm: self.icm.then(|| PostflopIcm {
+                    payouts: vec![50.0, 30.0, 20.0],
+                    behind: Some(vec![200.0, 310.0]),
+                    others: vec![120.0, 250.0],
+                    field_groups: vec![],
+                    bounties: None,
+                }),
+                ..Default::default()
+            },
+        })?;
+        let storage = match self.small {
+            Some(_) => Storage::Compressed,
+            None => Storage::F32,
+        };
+        let mut solver = Solver::with_storage(Arc::new(spot), storage);
+        solver.use_isomorphism = self.suits;
+        if self.extra != Extra::None {
+            // locks and models start from a strategy
+            (0..40).for_each(|_| solver.iterate());
+        }
+        match self.extra {
+            Extra::None => {}
+            Extra::Lock => {
+                let after_a_bet = [PathStep::Action { index: 1 }];
+                let actions = solver.node_view(&after_a_bet)?.actions.len();
+                let mut freqs = vec![0.0; actions];
+                freqs[1] = 1.0;
+                solver.lock_node(&after_a_bet, LockMode::Range { freqs }, "calls".into())?;
+            }
+            Extra::Fit => {
+                solver.add_fit(&[], &[0.5, 0.5], "bets half".into())?;
+                solver.prepare_fits();
+            }
+            Extra::Trust => {
+                let folds = PostflopStats {
+                    contextual_betting: None,
+                    cbet: [60.0, 55.0, 50.0],
+                    fold_to_bet: [70.0, 70.0, 75.0],
+                    raise_bet: 0.0,
+                    donk: 30.0,
+                    bet_size: "min".into(),
+                    lead: None,
+                    stab: None,
+                    bet_pct: None,
+                };
+                solver.lock_profile(1, &folds, None)?;
+                solver.set_trust(Some(0.6))?;
+            }
+        }
+        Ok(solver)
+    }
+
+    /// Solve it on both and compare. In words, how close they were.
+    fn run(&self) -> Checked<String> {
+        let mut cpu = self.solver().map_err(Trouble::Card)?;
+        let mut host = self.solver().map_err(Trouble::Card)?;
+        let options = HuGpuOptions {
+            small: self.small,
+            max_cards_per_group: self.cards_per_group,
+            ..Default::default()
+        };
+        let mut gpu = GpuSolver::with_options(&host, &options).map_err(Trouble::Card)?;
+        let start = Instant::now();
+        for _ in 0..self.rounds {
+            gpu.iterate().map_err(Trouble::Card)?;
+        }
+        gpu.synchronize().map_err(Trouble::Card)?;
+        let took = start.elapsed().as_secs_f64();
+        // twice: the second time is asked for from a recording
+        let measured = [0; 2].map(|_| gpu.exploitability(&host));
+        gpu.sync_to_cpu(&mut host).map_err(Trouble::Card)?;
+        if self.extra == Extra::Fit {
+            gpu.download_fits(&mut host).map_err(Trouble::Card)?;
+        }
+        (0..self.rounds).for_each(|_| cpu.iterate());
+        // (the pot is 100: chips are percent)
+        let of_cards = host.exploitability();
+        let of_cpu = cpu.exploitability();
+        // smaller numbers are coarser
+        let (same, behind) = if self.small.is_some() {
+            (0.05, 0.4)
+        } else {
+            (0.01, 0.15)
+        };
+        for x in measured {
+            let x = x.map_err(Trouble::Card)?;
+            let apart = (x - of_cards).abs();
+            if apart.is_nan() || apart >= same {
+                return Err(Trouble::Wrong(format!(
+                    "{}: the card measures its own solve at {x:.4}% of the pot, the CPU measures \
+                     the same solve at {of_cards:.4}%",
+                    self.name
+                )));
+            }
+        }
+        if of_cards.is_nan() || of_cards >= of_cpu + behind {
+            return Err(Trouble::Wrong(format!(
+                "{}: after {} rounds the card is {of_cards:.3}% of the pot from equilibrium, the \
+                 CPU {of_cpu:.3}%",
+                self.name, self.rounds
+            )));
+        }
+        Ok(format!(
+            "{of_cards:.4}% of the pot (CPU {of_cpu:.4}%) after {} rounds, {:.2} ms each",
+            self.rounds,
+            took * 1e3 / self.rounds as f64
+        ))
+    }
+}
+
+/// `v` as HIP writes its version: 70253211 is 7.2.53211.
+fn version(v: i32) -> String {
+    format!("{}.{}.{}", v / 10_000_000, v / 100_000 % 100, v % 100_000)
+}
+
+/// `solve-cli hip-check`: everything about the card and whether each engine
+/// works on it, a line at a time to `say`. Goes on after a failure. True when
+/// the engines that are there all passed.
+pub fn report(say: &mut dyn FnMut(&str)) -> bool {
+    let _checking = Checking::start();
+    say("GTOpen check of solving on an AMD card");
+    say(&format!(
+        "  system: {} {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    if !crate::device::is_amd() {
+        say("  this computer has an NVIDIA card, which GTOpen uses: nothing to check");
+        say("RESULT: FAIL (no AMD card in use)");
+        return false;
+    }
+    let libraries = libraries();
+    say("libraries:");
+    for line in &libraries.tried {
+        say(&format!("  {line}"));
+    }
+    let managers = code_managers();
+    if managers.is_empty() {
+        say("  amd_comgr (the compiler hipRTC and OpenCL use): none found");
+    }
+    for path in managers {
+        say(&format!("  found {}", path.display()));
+    }
+    for problem in [
+        libraries.runtime.as_ref().err(),
+        libraries.compiler.as_ref().err(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        say(&format!("  PROBLEM: {problem}"));
+    }
+    if let Ok(runtime) = card::runtime() {
+        let (mut api, mut driver) = (0, 0);
+        // SAFETY: out-pointers to locals.
+        unsafe {
+            (runtime.hipRuntimeGetVersion)(&mut api);
+            (runtime.hipDriverGetVersion)(&mut driver);
+        }
+        say(&format!(
+            "  HIP runtime {} ({api}), driver {driver}",
+            version(api)
+        ));
+    }
+    if let Ok(compiler) = card::compiler() {
+        let (mut major, mut minor) = (0, 0);
+        // SAFETY: out-pointers to locals.
+        unsafe { (compiler.hiprtcVersion)(&mut major, &mut minor) };
+        say(&format!("  hipRTC {major}.{minor}"));
+    }
+
+    say("cards:");
+    match card::cards() {
+        Ok(cards) => {
+            for c in &cards {
+                say(&format!(
+                    "  {}: {} ({}), {} MB, {} compute units, waves of {}, {} KB shared memory \
+                     per block, {} threads per block{}",
+                    c.ordinal,
+                    c.name,
+                    if c.arch.is_empty() { "?" } else { &c.arch },
+                    c.memory / 1_000_000,
+                    c.units,
+                    c.wave,
+                    c.shared_memory / 1024,
+                    c.threads_per_block,
+                    if c.integrated { ", integrated" } else { "" }
+                ));
+            }
+        }
+        Err(e) => say(&format!("  PROBLEM: {e}")),
+    }
+    let card = match card::card() {
+        Ok(card) => card,
+        Err(e) => {
+            say(&format!("  no card to solve on: {e}"));
+            say("RESULT: FAIL (no usable AMD card)");
+            return false;
+        }
+    };
+    say(&format!("  used: {} ({})", card.name, card.ordinal));
+    let free = match card::memory(card) {
+        Ok((free, total)) => {
+            say(&format!(
+                "  memory: {} MB free of {} MB",
+                free / 1_000_000,
+                total / 1_000_000
+            ));
+            free
+        }
+        Err(e) => {
+            say(&format!("  PROBLEM: {e}"));
+            0
+        }
+    };
+
+    let mut failures = 0;
+    let mut tell =
+        |say: &mut dyn FnMut(&str), name: &str, result: Result<String, String>| match result {
+            Ok(what) if what.is_empty() => say(&format!("  PASS  {name}")),
+            Ok(what) => say(&format!("  PASS  {name}: {what}")),
+            Err(why) => {
+                failures += 1;
+                say(&format!("  FAIL  {name}: {why}"));
+            }
+        };
+
+    say("the card's memory:");
+    tell(
+        say,
+        "copies and clearing",
+        Lab::memory().map(|()| String::new()).map_err(Trouble::text),
+    );
+    if libraries.compiler.is_err() {
+        say("The kernels cannot be compiled on this computer, so nothing can be solved on the");
+        say("card yet and GTOpen solves on the CPU. Install the HIP SDK and run this again.");
+        say("RESULT: FAIL (AMD's kernel compiler is missing: install the AMD HIP SDK)");
+        return false;
+    }
+
+    say("compiling the kernels:");
+    for (name, source) in [
+        ("selftest.cu", include_str!("selftest.cu")),
+        ("kernels.cu", include_str!("../gpu/kernels.cu")),
+        ("kernels_q.cu", include_str!("../gpu/kernels_q.cu")),
+    ] {
+        let start = Instant::now();
+        let result = super::nvrtc::compile_ptx_with_opts(source, Default::default())
+            .map(|p| {
+                let log = match p.log.is_empty() {
+                    true => String::new(),
+                    false => format!("; the compiler said:\n{}", p.log),
+                };
+                format!(
+                    "{} KB in {:.1} s{log}",
+                    p.code.len() / 1024,
+                    start.elapsed().as_secs_f64()
+                )
+            })
+            .map_err(|e| format!("{e:?}"));
+        tell(say, name, result);
+    }
+
+    say("the card's basics:");
+    match Lab::new() {
+        Ok(lab) => {
+            let plain = |r: Checked| r.map(|()| String::new()).map_err(Trouble::text);
+            tell(say, "waves of 32 threads and shuffles", plain(lab.warp()));
+            tell(say, "shared memory and barriers", plain(lab.shared()));
+            tell(say, "kernel arguments", plain(lab.arguments()));
+            tell(
+                say,
+                "buffers over 4 GB",
+                lab.far(free).map_err(Trouble::text),
+            );
+        }
+        Err(e) => tell(say, "small test kernels", Err(e)),
+    }
+
+    say("two-player postflop, against the CPU:");
+    for case in Case::ALL {
+        // a panic is a finding too, and the next spot may still work
+        let result = std::panic::catch_unwind(|| case.run().map_err(Trouble::text))
+            .unwrap_or_else(|_| Err("the program broke off (the message is above)".into()));
+        tell(say, case.name, result);
+    }
+
+    say("engines:");
+    say(&format!(
+        "  two-player postflop: {}",
+        if failures == 0 { "PASS" } else { "FAIL" }
+    ));
+    say("  three-player postflop: not ported yet (solves on the CPU)");
+    say("  Preflop Lab: not ported yet (solves on the CPU)");
+    match failures {
+        0 => say("RESULT: PASS"),
+        n => say(&format!("RESULT: FAIL ({n} of the checks above)")),
+    }
+    failures == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn warp_words(width: u32) -> Vec<u32> {
+        (0..128u32)
+            .flat_map(|t| {
+                let up = |d: u32| if t % width >= d { t - d + 1 } else { t + 1 };
+                [width, t % width, up(1), up(16)]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn waves_other_than_32_and_wrong_shuffles_are_refused() {
+        assert_eq!(check_warp(&warp_words(32)), Ok(()));
+        assert!(check_warp(&warp_words(64)).unwrap_err().contains("64"));
+        let mut wrong = warp_words(32);
+        wrong[4 * 40 + 3] += 1;
+        let said = check_warp(&wrong).unwrap_err();
+        assert!(said.contains("by 16") && said.contains("thread 40"));
+    }
+
+    #[test]
+    fn every_spot_of_the_check_builds_and_the_cpu_solves_it() {
+        for case in Case::ALL.iter().chain([&Case::SELF_CHECK_SMALL]) {
+            let mut solver = case
+                .solver()
+                .unwrap_or_else(|e| panic!("{}: {e}", case.name));
+            (0..10).for_each(|_| solver.iterate());
+            assert!(solver.exploitability().is_finite(), "{}", case.name);
+            // the wide showdown path of the kernels is among them
+            assert!(solver.spot.hands[0].len() > 32);
+            assert_ne!(solver.spot.hands[0].len(), solver.spot.hands[1].len());
+        }
+    }
+
+    #[test]
+    fn versions_read_as_amd_writes_them() {
+        assert_eq!(version(70_253_211), "7.2.53211");
+        assert_eq!(version(60_443_483), "6.4.43483");
+    }
+}

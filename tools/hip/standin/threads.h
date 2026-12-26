@@ -1,0 +1,211 @@
+// Put in front of a kernel file to run it on the CPU: the words of CUDA and HIP
+// the kernels use, and a scheduler that runs the threads of a block in turn,
+// each until its next barrier. Compiled by engine.h, not part of GTOpen.
+#pragma once
+#include <dispatch/dispatch.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <vector>
+
+#define __global__ __attribute__((visibility("default")))
+#define __device__
+#define __forceinline__ inline __attribute__((always_inline))
+#define __shared__ static thread_local
+#define __constant__ static const
+#define __launch_bounds__(...)
+
+struct gto_dim { unsigned int x, y, z; };
+static thread_local gto_dim threadIdx, blockIdx, blockDim, gridDim;
+static thread_local char* gto_dynamic;
+
+// ---- one stack per thread of a block, switched by hand (arm64)
+extern "C" void gto_switch(void** save, void* to);
+__asm__(R"(
+.p2align 2
+.private_extern _gto_switch
+_gto_switch:
+    stp x19, x20, [sp, #-160]!
+    stp x21, x22, [sp, #16]
+    stp x23, x24, [sp, #32]
+    stp x25, x26, [sp, #48]
+    stp x27, x28, [sp, #64]
+    stp x29, x30, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
+    mov x9, sp
+    str x9, [x0]
+    mov sp, x1
+    ldp x21, x22, [sp, #16]
+    ldp x23, x24, [sp, #32]
+    ldp x25, x26, [sp, #48]
+    ldp x27, x28, [sp, #64]
+    ldp x29, x30, [sp, #80]
+    ldp d8, d9, [sp, #96]
+    ldp d10, d11, [sp, #112]
+    ldp d12, d13, [sp, #128]
+    ldp d14, d15, [sp, #144]
+    ldp x19, x20, [sp], #160
+    ret
+)");
+
+enum { GTO_MAX = 1024, GTO_STACK = 128 * 1024 };
+enum gto_stop { GTO_DONE, GTO_BARRIER, GTO_SHUFFLE };
+
+struct gto_block {
+    void* main = nullptr;
+    void* at[GTO_MAX];
+    gto_stop stop[GTO_MAX];
+    char* stacks = (char*)malloc((size_t)GTO_MAX * GTO_STACK);
+    void (*kernel)(void**) = nullptr;
+    void** arguments = nullptr;
+    alignas(16) uint64_t lane[GTO_MAX];
+};
+static thread_local gto_block* gto_now;
+
+static __attribute__((noinline)) void gto_wait(gto_stop why)
+{
+    gto_block* b = gto_now;
+    unsigned int t = threadIdx.x;
+    b->stop[t] = why;
+    gto_switch(&b->at[t], b->main);
+    threadIdx = {t, 0, 0};
+}
+static void gto_thread()
+{
+    gto_block* b = gto_now;
+    unsigned int t = threadIdx.x;
+    b->kernel(b->arguments);
+    b->stop[t] = GTO_DONE;
+    gto_switch(&b->at[t], b->main);
+    abort();
+}
+
+static void gto_run_block(const char* name)
+{
+    gto_block* b = gto_now;
+    unsigned int n = blockDim.x;
+    for (unsigned int t = 0; t < n; t++) {
+        char* top = b->stacks + (size_t)(t + 1) * GTO_STACK - 160;
+        memset(top, 0, 160);
+        *(void**)(top + 88) = (void*)&gto_thread;
+        b->at[t] = top;
+        b->stop[t] = GTO_BARRIER;
+    }
+    for (bool waiting = true; waiting;) {
+        // every warp up to the block's next barrier...
+        for (unsigned int w = 0; w < n; w += GTO_WAVE) {
+            unsigned int end = w + GTO_WAVE < n ? w + GTO_WAVE : n;
+            for (unsigned int t = w; t < end; t++)
+                if (b->stop[t] == GTO_BARRIER) b->stop[t] = GTO_SHUFFLE;
+            for (unsigned int shuffling = 1; shuffling;) {
+                shuffling = 0;
+                for (unsigned int t = w; t < end; t++) {
+                    if (b->stop[t] != GTO_SHUFFLE) continue;
+                    threadIdx = {t, 0, 0};
+                    gto_switch(&b->main, b->at[t]);
+                    shuffling += b->stop[t] == GTO_SHUFFLE;
+                }
+                // ...where a shuffle takes all of a warp's threads
+                if (shuffling && shuffling != GTO_WAVE) {
+                    fprintf(stderr, "stand-in: %s: %u threads of a warp shuffle\n", name, shuffling);
+                    abort();
+                }
+            }
+        }
+        waiting = false;
+        for (unsigned int t = 0; t < n; t++) waiting |= b->stop[t] == GTO_BARRIER;
+    }
+}
+
+static void gto_launch(const char* name, void (*kernel)(void**), void** arguments,
+                       const unsigned int* grid, const unsigned int* block, size_t shared)
+{
+    if (block[0] > GTO_MAX || block[1] != 1 || block[2] != 1 || grid[1] != 1 || grid[2] != 1) abort();
+    gto_dim g = {grid[0], 1, 1}, bd = {block[0], 1, 1};
+    const char* many = getenv("STANDIN_THREADS");
+    const unsigned int workers = many ? atoi(many) : 3, step = 8;
+    __block unsigned int next = 0;
+    dispatch_apply(g.x <= step ? 1 : workers, DISPATCH_APPLY_AUTO, ^(size_t) {
+        if (!gto_now) gto_now = new gto_block;
+        std::vector<char> dynamic(shared + 64, (char)0x7f);
+        gto_dynamic = dynamic.data();
+        gto_now->kernel = kernel;
+        gto_now->arguments = arguments;
+        gridDim = g;
+        blockDim = bd;
+        for (;;) {
+            unsigned int from = __atomic_fetch_add(&next, step, __ATOMIC_RELAXED);
+            if (from >= g.x) break;
+            for (unsigned int i = from; i < g.x && i < from + step; i++) {
+                blockIdx = {i, 0, 0};
+                gto_run_block(name);
+            }
+        }
+    });
+}
+
+// ---- what the kernels call
+static inline void __syncthreads() { gto_wait(GTO_BARRIER); }
+static inline float __shfl_up(float value, unsigned int delta)
+{
+    gto_block* b = gto_now;
+    unsigned int t = threadIdx.x;
+    memcpy(&b->lane[t], &value, 4);
+    gto_wait(GTO_SHUFFLE);
+    float got;
+    memcpy(&got, &b->lane[t % GTO_WAVE >= delta ? t - delta : t], 4);
+    gto_wait(GTO_SHUFFLE);
+    return got;
+}
+static inline unsigned int __lane_id() { return threadIdx.x % GTO_WAVE; }
+#define __builtin_amdgcn_wavefrontsize() GTO_WAVE
+#ifdef GTO_CUDA
+static inline float __shfl_up_sync(unsigned int mask, float value, int delta)
+{
+    if (mask != 0xffffffffu) abort();
+    return __shfl_up(value, (unsigned int)delta);
+}
+#endif
+static inline unsigned int __float_as_uint(float f) { unsigned int u; memcpy(&u, &f, 4); return u; }
+static inline float __uint_as_float(unsigned int u) { float f; memcpy(&f, &u, 4); return f; }
+static inline int min(int a, int b) { return a < b ? a : b; }
+static inline int max(int a, int b) { return a > b ? a : b; }
+static inline unsigned int min(unsigned int a, unsigned int b) { return a < b ? a : b; }
+static inline float min(float a, float b) { return fminf(a, b); }
+static inline float max(float a, float b) { return fmaxf(a, b); }
+
+// ---- arguments: from the array of pointers a launch gets
+template <class... A, size_t... I>
+static void gto_call(void (*f)(A...), void** p, std::index_sequence<I...>)
+{
+    f(*(typename std::remove_const<A>::type*)p[I]...);
+}
+template <class... A>
+static void gto_call(void (*f)(A...), void** p)
+{
+    gto_call(f, p, std::index_sequence_for<A...>{});
+}
+/// Sizes of the arguments, 0 at the end.
+template <class... A>
+static const size_t* gto_sizes(void (*)(A...))
+{
+    static const size_t sizes[] = {sizeof(A)..., 0};
+    return sizes;
+}
+#define GTO_KERNEL(name)                                                                   \
+    static void name##__call(void** p) { gto_call(&name, p); }                              \
+    extern "C" __attribute__((visibility("default"))) void name##__launch(                  \
+        void** p, const unsigned int* grid, const unsigned int* block, size_t shared)      \
+    {                                                                                      \
+        gto_launch(#name, &name##__call, p, grid, block, shared);                           \
+    }                                                                                      \
+    extern "C" __attribute__((visibility("default"))) const size_t* name##__sizes()         \
+    {                                                                                      \
+        return gto_sizes(&name);                                                           \
+    }
