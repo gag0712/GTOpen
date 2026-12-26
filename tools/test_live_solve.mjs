@@ -168,6 +168,16 @@ const browser = () => {
   globalThis.fetch = quick;
 }
 {
+  // another solve is opened while a decision is read: nothing of the old one
+  // is taken over, also not its boxes above the chart
+  const b = browser(), before = b.view;
+  const going = b.navigate([{ type: 'action', index: 1 }]);
+  b.reset();
+  await going;
+  assert.ok(!b.painted && b.view === before);
+  assert.deepEqual([b.path, b.line, b.lineHistory], [[], [], null]);
+}
+{
   // moved on while it was being read: the new node wins, and a failed read is silent
   const b = browser();
   const going = b.refresh({ still: true });

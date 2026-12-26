@@ -1557,6 +1557,7 @@ export class Browser {
 
   /** Reset the line + cursor (call when a new spot is built/loaded). */
   reset() {
+    this._refreshGen++; // a decision still being read is one of the solve before: its answer is not taken over
     this.sizes = null;
     this.was = null;
     this._wasAsk++;
