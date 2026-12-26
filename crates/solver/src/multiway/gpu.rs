@@ -3442,6 +3442,32 @@ mod tests {
         }
     }
 
+    /// The same all through a solve: what a player learns on the card, in the
+    /// smallest layouts too, is what he learns on the CPU from where the card is.
+    /// `SOLVER_SOAK=N` plays N rounds instead of 12.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn gpu_solves_stay_with_the_cpu() {
+        let rounds = std::env::var("SOLVER_SOAK").map_or(12, |n| n.parse().unwrap());
+        let sp = spot("Ks9d4c7h", [90.0; 3], "66", "a", 0.0);
+        let layouts = RiverMode::ALL.map(|river| small_opts(river, Some(5)));
+        for options in layouts.into_iter().chain([opts(Storage::F32, None)]) {
+            let mut g = MwGpuSolver::with_options(sp.clone(), Algorithm::Dcfr, &options).unwrap();
+            let mut far = [0.0f32; 2];
+            for turn in 0..rounds * NP {
+                let mut here = g.to_cpu().unwrap();
+                let p = turn % NP;
+                g.learn(p).unwrap();
+                let there = g.to_cpu().unwrap();
+                here.learn(std::array::from_fn(|k| k == p), &|| false);
+                let label = format!("{}, turn {turn}", g.describe());
+                let apart = apart_by(&here, &there, p, &label);
+                far = std::array::from_fn(|i| far[i].max(apart[i]));
+            }
+            println!("{}: regrets and sums apart by {far:?}", g.describe());
+        }
+    }
+
     /// The same solve once more, with its numbers held in `storage`.
     fn held_in(from: &MwSolver, storage: Storage) -> MwSolver {
         let mut to = MwSolver::new(from.spot.clone(), storage);
