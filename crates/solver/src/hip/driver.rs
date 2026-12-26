@@ -463,11 +463,11 @@ impl Piece {
     const NONE: Piece = Piece {
         blocks: 0,
         since: None,
-        most: Piece::MOST,
+        most: Piece::FIRST,
         longest: Duration::ZERO,
     };
 
-    /// `most` for a fast card, and to begin with.
+    /// `most` for a fast card.
     ///
     /// AMD's runtime hands Windows up to 256 launches at once. With the
     /// largest games of the Preflop Lab that is an estimated ten seconds of work
@@ -478,7 +478,11 @@ impl Piece {
     /// a hundredth of that.
     const MOST: u64 = 2_000_000;
 
-    /// What a piece should take at most: pieces that take longer are halved.
+    /// `most` to begin with, before the card has shown how fast it is.
+    const FIRST: u64 = Piece::MOST / 8;
+
+    /// What a piece should take at most: after a longer one the next are half as
+    /// big, and twice as big after one that took a quarter of it.
     const LONG: Duration = Duration::from_millis(250);
 
     /// A launch went out. Whether that is enough for now.
@@ -983,14 +987,14 @@ mod tests {
             shared_mem_bytes: 0,
         };
         let mut piece = Piece::NONE;
-        let sent = (1..).find(|_| piece.add(&launch(50_000))).unwrap();
-        assert_eq!(sent, 5);
+        let sent = (1..).find(|_| piece.add(&launch(5_000))).unwrap();
+        assert_eq!(sent, 7);
         // (all of this can fit between two ticks of the clock)
         std::thread::sleep(Duration::from_millis(2));
         piece.done();
         let longest = piece.longest;
         assert!(piece.since.is_none() && longest > Duration::ZERO);
-        assert!(!piece.add(&launch(50_000)));
+        assert!(!piece.add(&launch(5_000)));
         // one launch can be more than a piece should be
         assert!(piece.add(&launch(400_000_000)));
         // a wait with nothing before it is none
@@ -1002,9 +1006,10 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_card_gets_shorter_pieces() {
+    fn pieces_grow_on_a_fast_card_and_shrink_on_a_slow_one() {
         let ms = Duration::from_millis;
         let mut piece = Piece::NONE;
+        assert_eq!(piece.most, 250_000);
         // `each` milliseconds for a million blocks
         let mut work = |each: u64| {
             for _ in 0..12 {

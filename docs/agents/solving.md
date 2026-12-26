@@ -338,14 +338,16 @@ for it to stay opt-in and out of the app.
   seconds, and what the card was doing is lost. AMD's runtime collects up to 256
   launches and hands them over as one piece. In a big Preflop Lab game that can
   be more than ten seconds of work (an estimate).
-- So `hip/driver.rs` waits for the card after every 2 million blocks of threads
-  (`Piece`), for all three engines and on every system. The number of blocks is
-  what a launch asks for, not how long it takes, so after a piece of more than
-  0.25 seconds the next ones have half as many. The wait costs less than a
-  hundredth of a piece.
-- The longest piece on an RX 9070 XT was 0.31 seconds, on a three-player flop of
-  8.3 GB, and 0.05 in the Lab (the two speed lines of `hip-check` say it). No
-  launch is cut in two, so a card many times slower can still get near the limit.
+- So `hip/driver.rs` waits for the card after a number of blocks of threads
+  (`Piece`), for all three engines and on every system. How long a block takes
+  depends on the card and the kernel, so it begins with 250,000 blocks, takes
+  half as many after a piece of more than 0.25 seconds, and twice as many, up to
+  2 million, after one of less than a quarter of that. The wait costs less than
+  a hundredth of a piece.
+- With 2 million blocks each the longest piece on an RX 9070 XT was 0.31 seconds,
+  on a three-player flop of 8.3 GB, and 0.05 in the Lab (the two speed lines of
+  `hip-check` say it). No launch is cut in two, so a card many times slower can
+  still get near the limit.
 - AMD's runtime asks Windows not to watch the time, and Windows can interrupt a
   launch when hardware scheduling is on. Nobody has seen either hold here, so
   do not count on them.
