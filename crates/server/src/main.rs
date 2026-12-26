@@ -30,6 +30,11 @@ type ApiError = (StatusCode, String);
 #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos"), test))]
 use solver::check_plan::CopyPace;
 
+#[cfg_attr(
+    not(any(feature = "card", all(feature = "metal", target_os = "macos"))),
+    allow(dead_code)
+)]
+mod card;
 mod hands;
 mod kept;
 #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
@@ -289,7 +294,8 @@ impl PreflopSession {
 struct PreflopStatus {
     /// "idle" | "running" | "done" | "stopped"
     state: String,
-    /// While running: "iterating", "publishing", "measuring" (the
+    /// While running: "waiting" (for a stopped solve to give the graphics
+    /// card back), "iterating", "publishing", "measuring" (the
     /// best-response accuracy pass — long on big trees; the UI explains the
     /// pause) or "final_check" (that pass as the last act of a stopped solve).
     #[serde(default)]
@@ -542,17 +548,6 @@ fn pf_engine_plan(
         return PfEnginePlan { reason, ..plan };
     }
     plan
-}
-
-/// A postflop solve that is being stopped keeps its share of the card's memory
-/// until it has ended: waits for that. Whether it had to wait.
-#[cfg(feature = "card")]
-fn wait_for_stopped_solves(app: &AppState) -> bool {
-    let started = std::time::Instant::now();
-    // (whoever stops a solve holds its session meanwhile)
-    drop(app.session.lock());
-    multiway_api::wait_for_stop();
-    started.elapsed() > std::time::Duration::from_millis(50)
 }
 
 /// `gpu_need_mb` is what the normal GPU solve needs and `gpu_large_mb` what
@@ -1898,13 +1893,14 @@ fn cpu_solve_loop(
 #[cfg(feature = "card")]
 fn gpu_solve_loop(
     solver: &Arc<Mutex<Solver>>,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     lock_gen: &std::sync::atomic::AtomicU64,
     app: &Arc<AppState>,
     req: &SolveRequest,
     base: u32,
 ) -> Result<(), String> {
     use solver::gpu::GpuSolver;
+    let _card = card::take(stop, || {});
     let started = std::time::Instant::now();
     let budget = gpu_budget().0 * 1_000_000;
     let headstart = first_pass(solver, stop, app, req, budget, started);
@@ -2733,6 +2729,23 @@ fn pf_reject_if_running(status: &Mutex<PreflopStatus>) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// A Preflop Lab solve's use of the graphics card. As long as a stopped
+/// postflop solve still holds that one, the status says that it waits.
+#[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
+fn pf_take_card(stop: &Arc<AtomicBool>, status: &Mutex<PreflopStatus>) -> card::CardUse<'static> {
+    let waiting = std::cell::Cell::new(false);
+    let card = card::take(stop, || {
+        waiting.set(true);
+        lock_unpoisoned(status).phase = "waiting".into();
+    });
+    if waiting.get() {
+        let mut st = lock_unpoisoned(status);
+        st.phase = "iterating".into();
+        st.plan = st.engine_plan();
+    }
+    card
+}
+
 async fn pf_solve(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PfSolveRequest>,
@@ -2779,8 +2792,6 @@ async fn pf_solve(
     if let Some(h) = session.worker.take() {
         let _ = h.join();
     }
-    #[cfg(feature = "card")]
-    let app = state.clone();
     let handle = std::thread::spawn(move || {
         // Unwind guard: like the postflop worker, state leaves "running"
         // only on the loop's normal exits — an uncaught panic would 409
@@ -2816,12 +2827,10 @@ async fn pf_solve(
             // VRAM budget; anything else — including a card that fails in the
             // middle — falls back to the CPU + system RAM without losing progress.
             #[cfg(feature = "card")]
+            let _card = gpu_there().then(|| pf_take_card(&stop, &status));
+            #[cfg(feature = "card")]
             // no card (or no driver for it) is the processor's job, not an error
             let mut gpu: Option<solver::preflop::gpu::PreflopGpu> = if gpu_there() {
-                if wait_for_stopped_solves(&app) {
-                    let mut st = status.lock().unwrap();
-                    st.plan = st.engine_plan();
-                }
                 let budget = gpu_budget().0;
                 let s = lock_unpoisoned(&solver);
                 match solver::preflop::gpu::PreflopGpu::new_throughput(&s, budget) {

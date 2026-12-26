@@ -104,7 +104,7 @@ fn solve(job: &BoardJob, solver: MwSolver) -> Result<(MwSolver, f64, &'static st
         }
     }
     loop {
-        if !solver.iterate_unless(&|| job.stop.load(Ordering::Relaxed)) {
+        if !solver.iterate_until(&|| job.stop.load(Ordering::Relaxed)) {
             return Err(BoardErr::Stopped);
         }
         if let Some(pct) = checked(job, solver.iteration, || {
@@ -144,7 +144,7 @@ fn on_card(job: &BoardJob, solver: &MwSolver) -> Result<Option<(MwSolver, f64)>,
     let mut gpu = MwGpuSolver::from_solver_with(solver, &options)?;
     let quit = || job.stop.load(Ordering::Relaxed);
     loop {
-        if quit() || !gpu.iterate_unless(&quit)? {
+        if quit() || !gpu.iterate_until(&quit)? {
             return Ok(None);
         }
         let it = gpu.iteration;
@@ -159,7 +159,7 @@ fn on_card(job: &BoardJob, solver: &MwSolver) -> Result<Option<(MwSolver, f64)>,
 #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
 fn on_metal(job: &BoardJob, solver: &mut MwSolver) -> Result<Option<f64>, String> {
     let mut gpu = solver::metal::three::MwMetalSolver::for_solve(solver)?;
-    while gpu.iterate_unless(&|| job.stop.load(Ordering::Relaxed))? {
+    while gpu.iterate_until(&|| job.stop.load(Ordering::Relaxed))? {
         let it = gpu.iteration;
         if let Some(pct) = checked(job, it, || Ok(gpu.progress(0.0)?.exploit_pct_pot))? {
             gpu.sync_to_cpu(solver)?;

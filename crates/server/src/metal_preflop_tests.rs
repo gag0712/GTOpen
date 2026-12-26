@@ -123,6 +123,25 @@ async fn a_game_solves_on_the_gpu_and_goes_on_after_stop() {
     assert_shown_is_real(&state, &st);
 }
 
+/// A postflop solve that is still stopping has the memory the GPU needs: the
+/// solve waits for it and says so. A game for the CPU does not.
+#[tokio::test]
+async fn a_solve_waits_for_one_that_is_stopping() {
+    let small = build(serde_json::json!({"limp": false, "open_raises": [], "max_raises": 1}));
+    let state = build(serde_json::json!({}));
+    let stopped = Arc::new(AtomicBool::new(false));
+    let postflop = card::take(&stopped, || {});
+    stopped.store(true, Ordering::Relaxed);
+    start(&small, serde_json::json!({"target_gap": 0.02})).await;
+    assert_eq!(end(&small).await.state, "done");
+    start(&state, serde_json::json!({"target_gap": 0.1})).await;
+    let st = when(&state, |st| st.phase == "waiting").await;
+    assert_eq!((st.iteration, st.gpu), (0, false));
+    drop(postflop);
+    let st = end(&state).await;
+    assert!(st.gpu && st.gpu_note.is_empty(), "{}", st.gpu_note);
+}
+
 /// Whoever browses a running solve sees it move, asked for or not.
 #[tokio::test]
 async fn a_running_solve_can_be_browsed() {

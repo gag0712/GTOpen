@@ -86,7 +86,7 @@ pub(crate) fn room_mb(arena_mb: f64) -> Option<u64> {
 /// it: the solver then holds a finished round to go on from.
 pub(crate) fn solve(
     solver: &Arc<Mutex<Solver>>,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     lock_gen: &AtomicU64,
     app: &Arc<AppState>,
     req: &SolveRequest,
@@ -115,12 +115,13 @@ pub(crate) fn solve(
 /// builds the GPU's solver anew from the CPU's.
 fn solve_loop(
     solver: &Arc<Mutex<Solver>>,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     lock_gen: &AtomicU64,
     app: &Arc<AppState>,
     req: &SolveRequest,
     mut base: u32,
 ) -> Result<(), String> {
+    let _card = crate::card::take(stop, || {});
     let start = Instant::now();
     let mut seen_gen = lock_gen.load(Ordering::Relaxed);
     let (mut gpu, pot) = {
@@ -352,7 +353,7 @@ impl Engine for MwMetalSolver {
         self.iteration
     }
     fn step(&mut self, going: Going) -> Result<bool, String> {
-        self.iterate_unless(&|| !going())
+        self.iterate_until(&|| !going())
     }
     fn gap(&mut self, cpu: &MwResized) -> Result<f64, String> {
         Ok(cpu.gap_of(self.exploitability()?.1))
