@@ -243,7 +243,7 @@ export function initStreetReports(el, ctx) {
     if (await stillOpen()) ctx.openInBrowse?.(path); else ctx.toast?.(GONE, true);
   }
 
-  async function readLevel(r, line, what) {
+  async function readLevel(r, line, what, seq) {
     const out = {};
     let meta = null, done = 0;
     await inParallel(r.cards, async card => {
@@ -253,19 +253,19 @@ export function initStreetReports(el, ctx) {
       meta = meta || { actor: v.player, actions: v.actions, pot: v.pot, ...(three() ? { next: v.next, able: SR.ableOf(v, r.spot) } : {}) };
       out[card] = SR.packNode(v);
       done += 1;
-      if (S.rep === r) setBusy(`${what} ${done} of ${r.cards.length}`, done / r.cards.length);
+      if (seq === S.seq) setBusy(`${what} ${done} of ${r.cards.length}`, done / r.cards.length);   // else the user went on
     });
     return { ...meta, cards: out };
   }
 
   async function ensureLevel(line) {
-    const key = lineKey(line), r = S.rep;
+    const key = lineKey(line), r = S.rep, seq = S.seq;
     if (!r.levels[key]) {
       if (Object.keys(r.levels).length && !await stillOpen()) throw new Error(GONE);
       const st = three() ? await api.status().catch(() => null) : null;
       // the processor's rounds of a big three-player solve take long, and every read waits for one
       const slow = st?.state === 'running' && !st.gpu ? 'The solve is still running, so each card waits for one of its rounds. Stop it to read faster. ' : '';
-      const lvl = await readLevel(r, line, `${slow}Reading the ${r.street} cards…`);
+      const lvl = await readLevel(r, line, `${slow}Reading the ${r.street} cards…`, seq);
       if (!await stillOpen(r, true)) throw new Error(GONE);
       r.levels[key] = lvl;
       save(r);
