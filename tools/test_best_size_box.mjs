@@ -25,7 +25,7 @@ globalThis.fetch = async (url, opt = {}) => {
 const { initBrowseBestSize } = await import('../web/js/best_size.js');
 const el = document.body.appendChild(new El('div'));
 let spot = { board: 'AhKs2d', starting_pot: 20, effective_stack: 60, oop: [], ip: [], positions: ['BB', 'BTN'] };
-const box = initBrowseBestSize(el, { toast: text => told.push(text), currentSpot: () => JSON.parse(JSON.stringify(spot)), posLabel: p => ['BB', 'BTN'][p], openInBrowse() {}, refreshReports() {}, openReport() {} });
+const box = initBrowseBestSize(el, { toast: text => told.push(text), currentSpot: () => JSON.parse(JSON.stringify(spot)), tree: () => `pot ${spot.starting_pot}`, posLabel: p => ['BB', 'BTN'][p], openInBrowse() {}, refreshReports() {}, openReport() {} });
 const at = (path = []) => box.update({ node_type: 'action', player: path.length, board: ['Ah', 'Ks', '2d'], actions: [{ kind: 'check' }, { kind: 'bet' }] }, path);
 const check = { type: 'action', index: 0 };
 const shown = () => words(el);
@@ -62,6 +62,27 @@ saved(NAME, 75);
 status = { running: false, name: 'a long one', error: 'QcJd3c: no room on the disk' };
 await until('its own answer again', () => /Best 75%/.test(shown()));
 assert.doesNotMatch(shown(), /no room/);
+
+// ----- the answer stands at the decision it was asked for, and only there -----
+await find('33 75');
+at([check]);   // the button's bet after a check, with the big blind's sizes still solving
+saved(NAME, 33);
+status = { running: false, name: NAME, error: '' };
+await until('the end again', () => /FIND/.test(shown()));
+assert.match(shown(), /BTN's bet here/);
+assert.doesNotMatch(shown(), /Best \d/, 'the big blind\'s answer is not the button\'s');
+assert.deepEqual(told.splice(0), [`${NAME}: done`]);
+at();
+assert.match(shown(), /BB's bet here.*Best 33%/, 'it is there again on the way back');
+spot = { ...spot, starting_pot: 60 };
+at();
+assert.doesNotMatch(shown(), /Best \d/, 'nor is it the answer for another pot on the same board');
+// what went wrong is told where it did
+routes['/api/reports/run'] = () => null;
+await el.querySelector('#bsb-run').click();
+await until('the refusal', () => /not there any more/.test(shown()));
+at([check]);
+assert.doesNotMatch(shown(), /not there any more/);
 
 await wait(40);
 assert.deepEqual(told, []);
