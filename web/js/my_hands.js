@@ -425,15 +425,20 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
   /** What a session is called on the page. */
   const titleOf = name => S.sessions.find(s => s.name === name)?.summary?.title || (S.doc?.name === name && S.doc.title) || name;
 
+  /** Reads the list. Returns what went wrong, null when nothing did: a request
+   *  that fails leaves the list as it was. */
   async function loadSessions() {
+    let wrong = null;
     try {
       S.sessions = (await api.handsList()).sessions || [];
       S.old = false;
     } catch (e) {
+      wrong = e;
       S.old = e?.status === 404 || e?.status === 405;
-      S.sessions = [];
+      if (S.old) S.sessions = [];
     }
     renderSide();
+    return wrong;
   }
 
   async function select(name) {
@@ -493,7 +498,10 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
       if (!all.some(h => h.cards.length === 2)) throw say('The file has hands, but none shows your own cards, so there is nothing to check.');
       // a hand another session holds is not taken twice: a newer export of the
       // same table brings only its new hands, and no flop is solved again
-      await loadSessions();
+      const wrong = await loadSessions();
+      // without the list nobody knows which hands and names are taken: the
+      // file would be written over the session it became before, check and all
+      if (wrong) throw wrong;
       const docs = await sessionDocs();
       const known = new Map();
       for (const [name, doc] of docs) knownFrom(known, name, doc.hands);
