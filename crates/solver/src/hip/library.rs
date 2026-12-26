@@ -288,7 +288,8 @@ fn places(name: &str, sdk: &[PathBuf]) -> Vec<PathBuf> {
 
 /// The first runtime that shows a card, the driver's own before the SDK's. An
 /// SDK newer than the driver can come without support for an older card. When
-/// none shows one, the first that could be loaded says what is wrong.
+/// none shows one, the first that could be loaded says what is wrong. In tests
+/// `SOLVER_HIP=6` leaves out all but that version: a new driver has both.
 #[allow(clippy::type_complexity)]
 fn load_runtime(sdk: &[PathBuf], tried: &mut Vec<String>) -> Result<(Runtime, [usize; 2]), String> {
     let named = |&(major, compilers): &(u32, [usize; 2])| {
@@ -297,7 +298,11 @@ fn load_runtime(sdk: &[PathBuf], tried: &mut Vec<String>) -> Result<(Runtime, [u
             .enumerate()
             .map(move |(place, path)| (place > 0, path, compilers))
     };
-    let mut all: Vec<_> = MAJORS.iter().flat_map(named).collect();
+    let only = std::env::var("SOLVER_HIP")
+        .ok()
+        .and_then(|major| major.parse().ok());
+    let wanted = |&&(major, _): &&(u32, [usize; 2])| only.is_none_or(|only: u32| only == major);
+    let mut all: Vec<_> = MAJORS.iter().filter(wanted).flat_map(named).collect();
     all.sort_by_key(|&(in_sdk, ..)| in_sdk);
     let mut without_card = None;
     for (_, path, compilers) in all {

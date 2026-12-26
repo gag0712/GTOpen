@@ -114,6 +114,10 @@ impl PreflopGpu {
         // Keep the primary context alive while the selected constructor acquires it.
         // Dropping the probe first tears it down and repeats CUDA initialization.
         let probe = crate::gpu::context();
+        #[cfg(feature = "rocm")]
+        if let (Err(why), true) = (&probe, crate::hip::lost()) {
+            return Err(why.clone());
+        }
         let free = match &probe {
             Ok(ctx) => ctx.mem_get_info().map(|(free, _)| free).map_err(e),
             Err(error) => Err(error.clone()),

@@ -25,8 +25,8 @@ use std::{
 };
 
 use super::{
-    card::{self, Card, HELD},
-    library::Handle,
+    card::{self, Card, HELD, LOST},
+    library::{Handle, Runtime},
     nvrtc::Ptx,
 };
 
@@ -125,11 +125,9 @@ pub struct CudaContext {
 impl CudaContext {
     /// `_ordinal` is ignored: [`card::card`] picks the card.
     pub fn new(_ordinal: usize) -> Done<Arc<Self>> {
-        let context = CudaContext {
-            card: card::card()?,
-        };
-        context.bind_to_thread()?;
-        Ok(Arc::new(context))
+        let card = card::card()?;
+        still_works(card)?;
+        Ok(Arc::new(CudaContext { card }))
     }
 
     /// Nothing is tracked here.
@@ -539,9 +537,59 @@ static PULSE: Mutex<Pulse> = Mutex::new(Pulse {
     number: 0,
 });
 
-/// Shown to players, after "AMD card: ".
-const LOST: &str = "it no longer answers. Windows may have restarted its driver: stop GTOpen \
-    and start it again to use the card";
+impl Pulse {
+    /// The card writes the next number. Whether that is what comes back.
+    fn beats(&mut self, runtime: &Runtime) -> Result<bool, String> {
+        if self.address == 0 {
+            let mut pointer = null_mut();
+            // SAFETY: the pointer goes to a local of ours.
+            let code = unsafe { (runtime.hipMalloc)(&mut pointer, size_of::<u32>()) };
+            runtime.check("hipMalloc of 4 bytes", code)?;
+            self.address = pointer as u64;
+        }
+        self.number = self.number.wrapping_add(1);
+        let (sent, mut came) = (self.number, 0u32);
+        let at = self.address as *mut c_void;
+        let to = &mut came as *mut u32 as *mut c_void;
+        // SAFETY: the four bytes above, and a local as large.
+        let codes = unsafe {
+            [
+                (runtime.hipMemsetD32)(at, sent as c_int, 1),
+                (runtime.hipMemcpy)(to, at, size_of::<u32>(), Way::ToHost as c_int),
+            ]
+        };
+        Ok(codes == [0, 0] && came == sent)
+    }
+}
+
+/// An error once the card does nothing any more. That lasts, so when there is
+/// none everything it was asked before was done too.
+fn still_works(card: &Card) -> Done {
+    let runtime = card::bind(card)?;
+    let mut pulse = PULSE.lock().unwrap_or_else(|p| p.into_inner());
+    if !pulse.beats(runtime)? {
+        LOST.store(true, Ordering::Relaxed);
+        card::bind(card)?;
+    }
+    Ok(())
+}
+
+/// `still_works` for the card of this computer.
+pub(super) fn answers() -> Result<(), String> {
+    let asked = card::card().map_err(DriverError).and_then(still_works);
+    asked.map_err(|e| format!("{e:?}"))
+}
+
+/// `call` answered `code`: an error in words unless it is 0. For a card that
+/// does nothing any more they say that, and not which call was the first to fail.
+fn check(card: &Card, call: &str, code: c_int) -> Done {
+    let Err(said) = card::runtime()?.check(call, code) else {
+        return Ok(());
+    };
+    let _ = still_works(card);
+    card::bind(card)?;
+    Err(said.into())
+}
 
 #[derive(Debug)]
 pub struct CudaStream {
@@ -566,9 +614,8 @@ impl CudaStream {
     pub fn synchronize(&self) -> Done {
         let runtime = card::bind(self.context.card)?;
         // SAFETY: plain call.
-        runtime.check("hipDeviceSynchronize", unsafe {
-            (runtime.hipDeviceSynchronize)()
-        })?;
+        let code = unsafe { (runtime.hipDeviceSynchronize)() };
+        check(self.context.card, "hipDeviceSynchronize", code)?;
         piece().done();
         Ok(())
     }
@@ -623,7 +670,7 @@ impl CudaStream {
                         "kernel {} ({} blocks of {} threads, {} bytes shared)",
                         function.name, grid.0, block.0, config.shared_mem_bytes
                     );
-                    runtime.check(&call, code)?;
+                    check(self.context.card, &call, code)?;
                 }
                 let enough = piece().add(config);
                 if enough {
@@ -639,9 +686,8 @@ impl CudaStream {
                     return Ok(());
                 }
                 // SAFETY: a live range of the card.
-                Ok(runtime.check("hipMemset", unsafe {
-                    (runtime.hipMemset)(at as *mut c_void, 0, bytes)
-                })?)
+                let code = unsafe { (runtime.hipMemset)(at as *mut c_void, 0, bytes) };
+                check(self.context.card, "hipMemset", code)
             }
         }
     }
@@ -654,41 +700,16 @@ impl CudaStream {
         // SAFETY: live ranges of at least `bytes` on both sides (the callers).
         // A copy on the card may return early; what follows it waits.
         let code = unsafe { (runtime.hipMemcpy)(to, from, bytes, way as c_int) };
-        runtime.check(&format!("hipMemcpy of {bytes} bytes"), code)?;
+        check(
+            self.context.card,
+            &format!("hipMemcpy of {bytes} bytes"),
+            code,
+        )?;
         if matches!(way, Way::ToHost) {
-            self.still_works()?;
+            still_works(self.context.card)?;
             piece().done();
         }
         Ok(())
-    }
-
-    /// The card writes the next number, and that is what comes back. A lost card
-    /// stays lost for this program, so everything before was done too.
-    fn still_works(&self) -> Done {
-        let runtime = card::bind(self.context.card)?;
-        let mut pulse = PULSE.lock().unwrap_or_else(|p| p.into_inner());
-        if pulse.address == 0 {
-            let mut pointer = null_mut();
-            // SAFETY: the pointer goes to a local of ours.
-            let code = unsafe { (runtime.hipMalloc)(&mut pointer, size_of::<u32>()) };
-            runtime.check("hipMalloc of 4 bytes", code)?;
-            pulse.address = pointer as u64;
-        }
-        pulse.number = pulse.number.wrapping_add(1);
-        let (sent, mut came) = (pulse.number, 0u32);
-        let at = pulse.address as *mut c_void;
-        let to = &mut came as *mut u32 as *mut c_void;
-        // SAFETY: the four bytes above, and a local as large.
-        unsafe {
-            let code = (runtime.hipMemsetD32)(at, sent as c_int, 1);
-            runtime.check("hipMemsetD32", code)?;
-            let code = (runtime.hipMemcpy)(to, at, size_of::<u32>(), Way::ToHost as c_int);
-            runtime.check("hipMemcpy of 4 bytes", code)?;
-        }
-        match came == sent {
-            true => Ok(()),
-            false => Err(LOST.to_string().into()),
-        }
     }
 
     fn not_recording(&self, what: &str) -> Done {
@@ -712,6 +733,7 @@ impl CudaStream {
             let (free, _) = card::memory(self.context.card)?;
             let megabytes = |bytes: usize| bytes / 1_000_000;
             if bytes > free {
+                still_works(self.context.card)?;
                 return Err(format!(
                     "out of memory: a buffer of {} MB, {} MB free",
                     megabytes(bytes),
@@ -719,16 +741,16 @@ impl CudaStream {
                 )
                 .into());
             }
-            runtime.check(
-                &format!(
-                    "hipMalloc of {} MB ({} MB free)",
-                    megabytes(bytes),
-                    megabytes(free)
-                ),
-                // SAFETY: the pointer goes to a local of ours.
-                unsafe { (runtime.hipMalloc)(&mut pointer, bytes) },
-            )?;
+            let call = format!(
+                "hipMalloc of {} MB ({} MB free)",
+                megabytes(bytes),
+                megabytes(free)
+            );
+            // SAFETY: the pointer goes to a local of ours.
+            let code = unsafe { (runtime.hipMalloc)(&mut pointer, bytes) };
+            check(self.context.card, &call, code)?;
             if pointer.is_null() {
+                still_works(self.context.card)?;
                 return Err("hipMalloc gave no memory".to_string().into());
             }
             HELD.fetch_add(bytes, Ordering::Relaxed);
