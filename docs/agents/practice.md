@@ -109,10 +109,10 @@ takes at least `PLAYED` (5%); a user's answer under that is `off` in
 `graded` (no price, a small miss, the hand ends) unless it ends the betting
 (`ends`), is in the mix of those cards, or is what the check solved on
 aside. A decision the user locked is not dealt, in the Preflop Lab and in an open
-solve of two players: its play is the user's own, not an answer to learn. The
-same goes for a seat that plays a player model; the user plays the other one, and
-a locked decision later in the hand is played as locked (`settled`,
-`plays_a_model`). The solve is only read, and a hand
+solve of two or three players: its play is the user's own, not an answer to
+learn. The same goes for a seat that plays a player model (two players); the user
+plays the other one, and a locked decision later in the hand is played as locked
+(`settled`, `plays_a_model`). The solve is only read, and a hand
 carries the name of the solve it was dealt from: `/act` and `/why` refuse it
 once another spot is open, and a round takes no hand of another solve
 (`startSolve`, `node tools/test_page_solves.mjs`) nor of another game in the

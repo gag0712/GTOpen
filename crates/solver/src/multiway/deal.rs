@@ -5,7 +5,8 @@
 //! page's user sits in one seat (`hero`): play stops at their decisions, and
 //! `play_on` goes on from the action they chose. As with two players only
 //! solved play is dealt: a seat never takes an action its range takes under
-//! `PLAYED` of the time.
+//! `PLAYED` of the time. And only solved play is asked for: a decision the
+//! user locked is played as they said, not put to them as an answer to learn.
 //!
 //! `decision` is what an answer is graded with. It works out what each action
 //! is worth for the player to act alone, one walk of the tree below the
@@ -188,10 +189,21 @@ impl MwSolver {
         }
     }
 
+    /// True when the user locked how the decision at `path` is played. A lock
+    /// sits on the branch the solver visits, so suit twins agree.
+    fn settled(&self, path: &[PathStep]) -> Result<bool, String> {
+        if self.locks.is_empty() {
+            return Ok(false);
+        }
+        let at = walk(self, &self.canonical_path_with_perm(path).0)?.0;
+        Ok(self.locks.contains_key(&at))
+    }
+
     /// Play the hand on from the end of `path`, adding the steps to it: the
     /// next cards come off the deck, and the seats act as the solve does with
     /// their cards, until it is `hero`'s turn on street `from` or later
-    /// (0 flop, 1 turn, 2 river), `hero` has folded or the hand is over.
+    /// (0 flop, 1 turn, 2 river), `hero` has folded or the hand is over. A
+    /// decision of `hero`'s that the user locked is played as locked.
     pub fn play_on(
         &self,
         path: &mut Vec<PathStep>,
@@ -211,7 +223,7 @@ impl MwSolver {
             match node.kind {
                 KIND_ACTION => {
                     let p = node.player as usize;
-                    if p == hero && node.street >= from {
+                    if p == hero && node.street >= from && !self.settled(path)? {
                         return Ok(MwStand::Turn);
                     }
                     let (na, nh) = (node.num_children as usize, spot.hands[p].len());
@@ -264,17 +276,27 @@ impl MwSolver {
                 return Ok(MwDealt { cards, hero, path });
             }
         }
-        Err("the solve hardly ever gets to a decision of yours there".into())
+        Err(if self.locks.is_empty() {
+            "the solve hardly ever gets to a decision of yours there".into()
+        } else {
+            "the solve hardly ever gets to a decision of yours there that you did not lock".into()
+        })
     }
 
     /// True when the decision at `path` can be practiced (see
-    /// `Solver::can_deal_at`): solved, something to decide, and no step on
-    /// the way that the acting range takes under `PLAYED` of the time. Read on
-    /// the branch the solver visits, where the locks are, so suit twins agree.
+    /// `Solver::can_deal_at`): solved, something to decide, not locked, and no
+    /// step on the way that the acting range takes under `PLAYED` of the time.
+    /// Read on the branch the solver visits, where the locks are, so suit twins
+    /// agree.
     pub fn can_deal_at(&self, path: &[PathStep]) -> Result<bool, String> {
         let path = self.canonical_path_with_perm(path).0;
-        let node = &self.spot.tree.nodes[walk(self, &path)?.0 as usize];
-        if self.iteration == 0 || node.kind != KIND_ACTION || node.num_children < 2 {
+        let at = walk(self, &path)?.0;
+        let node = &self.spot.tree.nodes[at as usize];
+        if self.iteration == 0
+            || node.kind != KIND_ACTION
+            || node.num_children < 2
+            || self.locks.contains_key(&at)
+        {
             return Ok(false);
         }
         for (n, step) in path.iter().enumerate() {
@@ -295,6 +317,12 @@ impl MwSolver {
         let node = &self.spot.tree.nodes[idx as usize];
         if node.kind != KIND_ACTION {
             return Err("nobody acts there".into());
+        }
+        if self.settled(path)? {
+            return Err(
+                "you locked how this decision is played, so there is no answer to learn there"
+                    .into(),
+            );
         }
         if !self.can_deal_at(path)? {
             return Err("the solve hardly ever gets to this decision, so there is no play to practice there".into());
