@@ -683,7 +683,8 @@ textarea {
 .hist-chip.taken { background: #3c3c3c; color: #fff; }
 .hist-cards { display: flex; gap: 3px; align-items: center; flex: 1; }
 
-.browse-modes { display: flex; gap: 10px; align-items: center; }
+/* it wraps: a window on half a screen, or a phone on its side, has no room for all of it in one line */
+.browse-modes { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 .seg-cap {
   font-family: var(--font-disp); font-size: 10px; font-weight: 700;
   letter-spacing: .14em; color: var(--ink-dim); margin-right: -4px;
@@ -1756,7 +1757,6 @@ button.lb-go:hover { background: var(--panel2); }
   .cell .tag, .matrix.editor .cell .tag { padding: 2px; font-size: min(14px, 2.8cqw); letter-spacing: 0; }
   .cell .sub, .matrix.editor .cell .sub { padding: 1px 2px; font-size: min(11px, 2.2cqw); }
   .matrix.why .cell .sub { font-size: min(10px, 2cqw); }
-  .browse-modes { flex-wrap: wrap; gap: 6px 10px; }
   .browse-modes > .view-menu-wrap { margin-left: auto; }
   .browse-modes > .view-menu-wrap ~ .view-menu-wrap { margin-left: 0; }
   #seg-mode { order: 1; flex: 1 1 100%; }

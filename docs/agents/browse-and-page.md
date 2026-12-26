@@ -114,7 +114,10 @@ tag names the fitting scale once so the browser zooms out to the whole page.
 A normal phone gets the page at its own width, so nothing may be wider than
 the screen: one row that does not wrap makes the whole page wide and small.
 At 760px and less (`app.css`) the text of the hand grids is sized by the grid
-(`cqw`), since a cell is under 30 px there. Check new rows at 390 and 320 px.
+(`cqw`), since a cell is under 30 px there. Check new rows at 390 and 320 px,
+and at 844 and 960 px too: a phone on its side and a window on half a screen are
+past the phone rules, and Browse's row of buttons lost WHY there once
+(`node tools/test_widths.mjs`).
 
 A tapped hand opens the combo popup and fills the tiles under the grid. At
 480px and less those tiles stand two in a row and take the compact names of
