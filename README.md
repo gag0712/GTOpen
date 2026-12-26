@@ -163,6 +163,10 @@ Walk any line of the solved tree, including lines the solution does not take, an
 
 ![Browse Postflop: the button is locked to a 100% small c-bet, and the big blind's response after a re-solve, with J9s picked for the next lock](docs/screenshots/locking.png)
 
+**What changed** says at a glance what such a lock does to the other player: each hand shows the action it now takes more or less often, and by how many points.
+
+![Browse Postflop, CHANGES view: how the big blind's play against the small c-bet differs from the solve without the lock, with what 98s did before and does now in the popup](docs/screenshots/changes.png)
+
 ### 3 · Postflop Reports
 
 Solve the setup across a 47, 95, 184 or 1,755 flop subset and read strategy, EV, equity and EQR at any node of the line, grouped by flop, high card, texture or hand class.

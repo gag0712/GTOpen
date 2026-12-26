@@ -10,92 +10,22 @@
 //   --chrome PATH   Google Chrome, when it is not in the usual place
 //
 // Needs Node 22, Chrome and the internet, where the page has its fonts from. The
-// server runs in a new folder with an empty saves/, so it touches nobody's solves,
-// and shares nothing. The four pictures of My Hands are not here: they need a hand
-// history to show.
-import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
-import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+// server runs in a new folder with an empty saves/ (own_app.mjs), so it touches
+// nobody's solves, and shares nothing. The four pictures of My Hands are not here:
+// they need a hand history to show.
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { weightsToText } from '../web/js/cards.js';
-import { needsRestart } from '../web/js/version.js';
+import { REPO, api, errors, page, send, site, sleep, startChrome, startServer, until, waiting } from './own_app.mjs';
 
-const REPO = resolve(import.meta.dirname, '..');
 // README shows a picture about 900 wide: twice the pixels are sharp on any screen.
-// In a window under 1565 the WHY view has words cut off, or a "?" alone on a line.
 const WIDTH = 1568, SCALE = 1.15;
 
 const { values: options, positionals: names } = parseArgs({
   options: { server: { type: 'string' }, chrome: { type: 'string' } }, allowPositionals: true,
 });
-const sleep = ms => new Promise(done => setTimeout(done, ms));
 
-// ---------------------------------------------------------------- the server
-
-const home = mkdtempSync(join(tmpdir(), 'gtopen-pictures-'));
-const children = [];
-process.on('exit', () => {
-  for (const child of children) child.kill('SIGKILL');
-  rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-});
-for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(1));
-
-/** The first free port from `port` on. */
-const freePort = port => new Promise((found, failed) => {
-  const probe = createServer().once('error', () => freePort(port + 1).then(found, failed));
-  probe.listen(port, '127.0.0.1', () => probe.close(() => found(port)));
-});
-
-/** Starts a program that has to run until the last picture is taken. */
-function run(program, args, settings) {
-  const child = spawn(program, args, { cwd: home, stdio: ['ignore', 'ignore', 'inherit'], ...settings });
-  const ended = why => { console.error(`${program} ended: ${why}`); process.exit(1); };
-  child.on('error', ended).on('exit', (code, signal) => ended(signal ?? `code ${code}`));
-  children.push(child);
-}
-
-/** A link to one of the repository's files or folders (a copy where the system allows no link). */
-function lend(name) {
-  try { symlinkSync(join(REPO, name), join(home, name)); } catch { cpSync(join(REPO, name), join(home, name), { recursive: true }); }
-}
-
-/** The server program: the one named, or this checkout's own. When there is none yet it is built, on a Mac for its GPU as in start.sh. */
-function serverProgram() {
-  if (options.server) return resolve(options.server);
-  const program = resolve(REPO, process.env.CARGO_TARGET_DIR || 'target', 'release', process.platform === 'win32' ? 'gto-server.exe' : 'gto-server');
-  const gpu = process.platform === 'darwin' && process.arch === 'arm64' ? ['--features', 'metal'] : [];
-  if (!existsSync(program)) execFileSync('cargo', ['build', '--release', '-p', 'server', ...gpu], { cwd: REPO, stdio: 'inherit' });
-  return program;
-}
-
-let site;
-async function startServer() {
-  const program = serverProgram();
-  for (const name of ['saves', 'cache']) mkdirSync(join(home, name));
-  // what users put into cache/ themselves (the ready-made charts) stays out of the pictures
-  for (const name of ['web', 'docs', 'CHANGELOG.md', ...readdirSync(join(REPO, 'cache')).filter(f => f !== 'rangelab').map(f => `cache/${f}`)]) lend(name);
-  const port = await freePort(3958);
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GTOPEN_')));
-  // nobody listens on port 9: no solve can leave this computer
-  run(program, [], { env: { ...env, PORT: String(port), GTOPEN_SHARE_RELAY: 'http://127.0.0.1:9' } });
-  site = `http://127.0.0.1:${port}`;
-  let info;
-  while (!info) { await sleep(200); info = await api('/api/version').catch(() => null); }
-  if (needsRestart(info)) throw new Error('the server program is older than the page: build it again');
-  console.log(`GTOpen ${info.version}`);
-}
-
-/** One call of the server. It waits as long as the answer takes: fetch() would give up after five minutes. */
-const api = (path, body) => new Promise((done, failed) => {
-  request(site + path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json' } }, reply => {
-    let text = '';
-    reply.setEncoding('utf8').on('data', part => { text += part; });
-    reply.on('end', () => (reply.statusCode === 200 ? done(JSON.parse(text)) : failed(new Error(`${path}: ${reply.statusCode} ${text}`))));
-  }).on('error', failed).end(body && JSON.stringify(body));
-});
 /** Waits for the end of the solve or the report that `path` tells about. */
 async function finished(path) {
   for (;;) {
@@ -108,65 +38,6 @@ async function finished(path) {
 
 // ------------------------------------------------------------------ the page
 
-const errors = [];         // what went wrong in the page: a picture of that is worth nothing
-const waiting = new Map(); // the requests the page has no answer to yet, by their id
-let send;                  // one call of Chrome's debugging port
-async function startChrome() {
-  const program = options.chrome || [
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    'C:/Program Files/Google/Chrome/Application/chrome.exe',
-    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-  ].find(existsSync);
-  if (!program) throw new Error('no Google Chrome found: name it with --chrome');
-  const port = await freePort(4410);
-  run(program, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${join(home, 'chrome')}`,
-    // a real scale: with an emulated one some of the thin lines between the cells of a grid are lost
-    `--force-device-scale-factor=${SCALE}`, '--no-first-run', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore' });
-  let tab;
-  while (!tab) {
-    await sleep(200);
-    const tabs = await fetch(`http://127.0.0.1:${port}/json`).then(r => r.json()).catch(() => []);
-    tab = tabs.find(t => t.type === 'page');
-  }
-  const socket = new WebSocket(tab.webSocketDebuggerUrl);
-  await new Promise(open => { socket.onopen = open; });
-  const asked = new Map();
-  let id = 0;
-  send = (method, params = {}) => new Promise((done, failed) => {
-    asked.set(++id, { done, failed });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-  socket.onmessage = ({ data }) => {
-    const { id, result, error, method, params } = JSON.parse(data);
-    if (method === 'Runtime.exceptionThrown') errors.push(params.exceptionDetails.exception?.description || params.exceptionDetails.text);
-    if (method === 'Page.javascriptDialogOpening') { console.error(`the page asks, and nobody answers: ${params.message}`); process.exit(1); }
-    if (method === 'Page.frameNavigated') waiting.clear(); // Chrome does not tell the end of what the page before had asked for
-    if (method === 'Network.requestWillBeSent') waiting.set(params.requestId, params.request.url);
-    if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') waiting.delete(params.requestId);
-    if (!asked.has(id)) return;
-    if (error) asked.get(id).failed(new Error(error.message)); else asked.get(id).done(result);
-    asked.delete(id);
-  };
-  for (const part of ['Runtime', 'Page', 'Network']) await send(`${part}.enable`);
-}
-
-/** In the page: the first element on screen that `selector` finds and that has `text` in it. */
-const seek = (selector, text = '') => [...document.querySelectorAll(selector)].find(e => e.offsetParent && e.textContent.includes(text));
-/** Runs a function in the page; it may use seek(). */
-async function page(what, ...args) {
-  const { result, exceptionDetails: wrong } = await send('Runtime.evaluate',
-    { expression: `{ const seek = ${seek}; (${what})(...${JSON.stringify(args)}) }`, awaitPromise: true, returnByValue: true });
-  if (wrong) throw new Error(wrong.exception?.description || wrong.text);
-  return result.value;
-}
-/** Waits until a function is true in the page (ten minutes at most). */
-async function until(what, ...args) {
-  for (let k = 0; k < 6000; k++) {
-    if (await page(what, ...args).catch(() => false)) return;
-    await sleep(100);
-  }
-  throw new Error(`the page did not get there: ${what} ${args.join(' ')}`);
-}
 /** Waits until the page has every answer it asked for and has looked the same for a second. */
 async function still() {
   for (let calm = 0, k = 0; calm < 10; k++) {
@@ -307,6 +178,21 @@ const report = once(async () => {
 });
 const tab = name => click('#tabs .tab', name);
 
+/** The button is locked to its small bet with every hand and the spot solved again. Opens the big blind's answer
+ *  to it, with the solve from before the lock kept to compare when it says `keep`. */
+async function alwaysBetsSmall({ keep = false } = {}) {
+  const spot = await single();
+  await api('/api/kept/drop', {});
+  await openSolved(spot, '/#line=a0', { 'gtopen.lockOpen': 1 });
+  if (keep) await click('button', 'KEEP TO COMPARE');
+  await click('.lk-act:nth-child(2) .lk-always');
+  await click('.lk-go', 'LOCK WHOLE RANGE');
+  await still();
+  await solve('/api');
+  await openSolved(spot, '/#line=a0,a1', keep ? {} : { 'gtopen.lockOpen': 1 });
+  held = null; // the next picture wants the spot without the lock
+}
+
 // -------------------------------------------------------------- the pictures
 
 // In this order: the game of the first one makes room for the small one of the others,
@@ -359,15 +245,13 @@ const PICTURES = {
     await until(() => seek('#sr-ribbon .current', 'BTN')); // the big blind can only check the turn
     await pointAt('.sr-col[data-card=Ah]');
   },
+  async changes() {
+    await alwaysBetsSmall({ keep: true });
+    await click('#seg-mode button', 'CHANGES');
+    await pointAt('#browse-matrix .cell', '98s');
+  },
   async locking() {
-    const spot = await single();
-    await openSolved(spot, '/#line=a0', { 'gtopen.lockOpen': 1 });
-    await click('.lk-act:nth-child(2) .lk-always'); // the small bet, with every hand
-    await click('.lk-go', 'LOCK WHOLE RANGE');
-    await still();
-    await solve('/api');
-    await openSolved(spot, '/#line=a0,a1', { 'gtopen.lockOpen': 1 });
-    held = null;
+    await alwaysBetsSmall();
     const at = await pointAt('#browse-matrix .cell', 'J9s');
     await mouse('mousePressed', ...at);
     await mouse('mouseReleased', ...at);
@@ -405,8 +289,9 @@ const PICTURES = {
 const unknown = names.filter(name => !PICTURES[name]);
 if (unknown.length) throw new Error(`no picture called ${unknown.join(', ')}. There are: ${Object.keys(PICTURES).join(', ')}`);
 const from = Date.now();
-await startServer();
-await startChrome();
+await startServer(options.server);
+// what went wrong in the page is in `errors`: a picture of that is worth nothing
+await startChrome(options.chrome, SCALE, asks => { console.error(`the page asks, and nobody answers: ${asks.message}`); process.exit(1); });
 for (const name of Object.keys(PICTURES).filter(name => !names.length || names.includes(name))) {
   await PICTURES[name]();
   await photograph(name);
