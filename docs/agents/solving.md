@@ -364,7 +364,8 @@ for it to stay opt-in and out of the app.
 - The longest piece on an RX 9070 XT was 0.08 seconds on a three-player flop of
   8.3 GB and 0.05 in the Lab (the two speed lines of `hip-check` say it), and 0.5
   and 0.15 while another program kept the card busy. No launch is cut in two, so
-  a card many times slower can still get near the limit.
+  a card many times slower can still get near the limit. The limit itself has not
+  been tried: that PC allows its driver 20 seconds (`TdrDelay` in the registry).
 - AMD's runtime asks Windows not to watch the time, and Windows can interrupt a
   launch when hardware scheduling is on. Nobody has seen either hold here, so
   do not count on them.
