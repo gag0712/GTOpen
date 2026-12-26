@@ -1,5 +1,6 @@
-// A GTOpen of its own for the tools here (readme_pictures.mjs, random_use.mjs): the server in a new folder with an
-// empty saves/, so that nobody's solves are touched, and Chrome with nothing remembered. Both end with the tool.
+// A GTOpen of its own for the tools here (readme_pictures.mjs, random_use.mjs, app-check.mjs): the server in a new
+// folder with an empty saves/, so that nobody's solves are touched, and Chrome with nothing remembered. Both end with
+// the tool.
 import { execFileSync, spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { request } from 'node:http';
