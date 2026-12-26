@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 
+use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::{
@@ -136,6 +137,20 @@ pub struct LocksView {
     pub locks: Vec<LockView>,
     /// Decisions locked by a player profile, for [OOP, IP].
     pub profile: [usize; 2],
+    /// Another text for any other play locked, a player profile's included.
+    pub print: String,
+}
+
+/// Another number for other locks (or for the same in another tree), in
+/// whatever order they come. `locks`: node and strategy.
+pub fn locks_print<'a>(locks: impl ParallelIterator<Item = (&'a u32, &'a Vec<f32>)>) -> u64 {
+    let one = |(node, play): (&u32, &Vec<f32>)| {
+        let start = 0xcbf2_9ce4_8422_2325 ^ *node as u64;
+        play.iter().fold(start, |h, x| {
+            (h ^ x.to_bits() as u64).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    locks.map(one).reduce(|| 0, u64::wrapping_add)
 }
 
 fn value_bytes(v: &LockValue) -> usize {
@@ -441,7 +456,11 @@ impl Solver {
                 }
             })
             .collect();
-        LocksView { locks, profile }
+        LocksView {
+            locks,
+            profile,
+            print: format!("{:x}", locks_print(self.locks.par_iter())),
+        }
     }
 
     /// Remove every lock and running fit. Returns how many locks went. Call

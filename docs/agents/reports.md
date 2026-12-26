@@ -134,7 +134,9 @@ report's key (`reportName`) is its line, its spot and what was settled
 `/api/locks/list`): made again from the same it takes the old one's place, and
 the same cards in another pot or with play locked are a report of their own,
 with its pot and "locked play" or "player model" (`settledTags`) in the
-library and over the report. Rules worth keeping: every
+library and over the report. Two player models lock the same decisions, so the
+reply's `print` (the locked play itself as a short text, server level 64) is
+part of what was settled. Rules worth keeping: every
 card is exactly ONE kind (`cardKind`: pairs the board, flush, straight,
 overcard, high card T+, blank, in that order; the pair, flush and straight
 rules are `report_turns.js`'s and the test holds them together) so a grid per

@@ -701,11 +701,13 @@ export const STREET_NAMES = ['flop', 'turn', 'river'];
 
 /** What the user settled in a solve instead of leaving it to be solved: the
  *  locked decisions, the players who play a player model, and how far that read
- *  is trusted. Null when there is nothing. `list`: the server's locks. */
+ *  is trusted. Null when there is nothing. `list`: the server's locks; its
+ *  `print` tells two models, or two locks with the same averages, apart (an
+ *  older server has none). */
 export function settledOf(list, trust = null) {
   const locks = (list?.locks || []).map(l => ({ player: l.player, path: l.path, line: l.line || [], freqs: l.freqs }));
   const models = (list?.profile || []).flatMap((n, p) => (n > 0 ? [p] : []));
-  return locks.length || models.length ? { locks, models, trust: trust ?? null } : null;
+  return locks.length || models.length ? { locks, models, trust: trust ?? null, print: list.print } : null;
 }
 
 /** The tags of a report read from such a solve: [{ word, tip }]. `pos(p)`: a

@@ -236,6 +236,10 @@ assert.deepEqual([290, 300, 0].map(iteration => SR.sameSolve(rep, { spot_request
   assert.ok(name(spot, null).startsWith('turn cards As7h2d a0,a1,a1 #'));
   const other = SR.settledOf({ ...list, locks: [{ ...list.locks[0], freqs: [0.5, 0.5] }] });
   assert.equal(new Set([name(spot, null), name({ ...spot, starting_pot: 20 }, null), name(spot, locked), name(spot, other), name(spot, SR.settledOf({ locks: [], profile: [0, 12] }))]).size, 5);
+  // two player models lock the same decisions, and only the server's `print` tells them apart
+  const model = print => SR.settledOf({ locks: [], profile: [0, 12], print });
+  assert.equal(new Set(['a1', 'b2', 'a1'].map(p => name(spot, model(p)))).size, 2);
+  assert.deepEqual(['a1', 'b2'].map(p => SR.sameSolve({ spot, iteration: 60, settled: model('a1') }, { spot_request: spot, iteration: 60 }, model(p))), [true, false]);
   // what is read later has to come from the solve with the same play locked
   const now = { spot_request: spot, iteration: 60 }, r = { spot, iteration: 60, settled: locked };
   assert.equal(SR.sameSolve(r, now, SR.settledOf(list)), true);
