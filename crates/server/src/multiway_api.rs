@@ -917,12 +917,13 @@ fn on_metal(
             check = began.elapsed();
             checked = gpu.iteration;
             plan.measured(checked, pr.exploit_pct_pot);
+            copies.measured(pr.exploit_pct_pot);
             record(status, &pr, base, true);
             let ends = plan.ends(last);
             lock_unpoisoned(status).ends = ends;
             done = pr.exploit_pct_pot <= req.target_exploit_pct;
         }
-        if done || gpu.iteration >= last || copies.due() {
+        if done || gpu.iteration >= last || copies.due_to_read() {
             // Browse waits for the copy only, not for the rounds before it
             gpu.synchronize()?;
             copies.copied(|| gpu.sync_to_cpu(&mut lock_unpoisoned(solver)))?;
@@ -1075,12 +1076,13 @@ fn run(
                         check = began.elapsed();
                         checked = g.iteration;
                         plan.measured(checked, pr.exploit_pct_pot);
+                        copies.measured(pr.exploit_pct_pot);
                         record(&status, &pr, base, true);
                         let ends = plan.ends(base.saturating_add(req.max_iterations));
                         lock_unpoisoned(&status).ends = ends;
                         done = pr.exploit_pct_pot <= req.target_exploit_pct;
                     }
-                    if done || k >= req.max_iterations || copies.due() {
+                    if done || k >= req.max_iterations || copies.due_to_read() {
                         let s = copies.copied(|| g.to_cpu())?;
                         replace_solver(&solver, s);
                         let mut st = lock_unpoisoned(&status);

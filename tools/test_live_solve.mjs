@@ -55,6 +55,10 @@ assert.ok(!due({ reading: 1 }), 'one read at a time');
 // what is on screen is from the start, or was four times as far off: sooner
 assert.ok(due({ took: 1000, shown: 4 }) && due({ took: 1000, shown: null }));
 assert.ok(!due({ took: 1300, shown: null }));
+// a graphics card goes on while the node is read
+assert.ok(due({ took: 4900, shown: 2, gpu: true }) && due({ took: 4900, shown: null, gpu: true }));
+assert.ok(!due({ took: 5100, shown: null, gpu: true }));
+assert.ok(!due({ took: 1000, shown: 1.9, gpu: true }), 'not much better: a twentieth again');
 
 // the note says how old the numbers on screen are, when that matters
 const at = (pct, shown) => liveNote({ state: 'running', shown_pct: pct }, 0.3, shown);
@@ -63,6 +67,19 @@ assert.match(at(1.1, 17), /1\.1% .*The numbers on screen are from when it was at
 assert.match(at(1.1, 1.3), /still move a little/);
 assert.match(at(3.4, undefined), /still move a lot/);
 assert.match(at(null, null), /just started/);
+// on a graphics card the solve is ahead of the last copy there is to read
+const ahead = (copied, shown) => liveNote({ state: 'running', shown_pct: copied, history: [{ exploit_pct: 45 }, { exploit_pct: 1.9 }] }, 0.5, shown);
+assert.equal(ahead(null, null), 'Solved to 1.9% of the pot so far, going on to 0.50%. The numbers on screen are from its start and mean little yet.');
+assert.equal(ahead(7, null), ahead(null, null), 'read again soon');
+assert.equal(ahead(7, 7), 'Solved to 1.9% of the pot so far, going on to 0.50%. The numbers on screen are from when it was at 7.0%.');
+assert.match(ahead(1.9, 1.9), /still move a lot/);
+// SOLVE once more for a finer answer: what is on screen is the last one's
+const on = (history, shown) => liveNote({ state: 'running', shown_pct: null, history }, 0.1, shown);
+for (const history of [[], [{ exploit_pct: 0.42 }]]) {
+  assert.equal(on(history, 0.42), 'Solved to 0.42% of the pot so far, going on to 0.10%. The numbers still move a little.');
+}
+assert.equal(on([], null), at(null, null));
+assert.equal(on([], undefined), at(null, null));
 
 // reading the node again moves nothing the user set
 const node = freq => ({
