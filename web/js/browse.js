@@ -3833,7 +3833,9 @@ export class Browser {
     const ref = this.hoverCell || this.selectedCell;
     if (!ref) {
       label.textContent = '';
-      content.innerHTML = '<div class="dim" style="padding:10px 4px;font-size:11px">hover a hand in the matrix — click to pin</div>';
+      // a finger does not hover
+      const how = matchMedia('(hover: none)').matches ? 'tap a hand of the grid' : 'hover a hand in the matrix — click to pin';
+      content.innerHTML = `<div class="dim" style="padding:10px 4px;font-size:11px">${how}</div>`;
       return;
     }
     const [i, j] = ref;
