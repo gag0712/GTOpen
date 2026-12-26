@@ -65,7 +65,7 @@ export function statusChips(st, { positions = [], formEngine = null } = {}) {
     const stoppedEarly = st.state === 'stopped' && st.stop_reason === 'stopped';
     if (iteration > 0) {
       chips.push({
-        label: `${st.state} · iter ${iteration}`,
+        label: `${st.stop_reason === 'loaded' ? 'opened' : st.state} · iter ${iteration}`,
         tip: `${solveCompletionLabel(st)}. The iteration count carries over resumes and loads.`,
       });
     }

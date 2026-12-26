@@ -203,6 +203,39 @@ impl PreflopSolver {
         res
     }
 
+    fn header(&self) -> Header {
+        let mut point_locks: Vec<_> = self
+            .point_locks
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        point_locks.sort_by_key(|(node, _)| *node);
+        Header {
+            config: self.cfg.clone(),
+            multiway_equity_model: self.multiway_equity_model().into(),
+            iteration: self.iteration,
+            seat_frozen: self.seat_frozen.clone(),
+            seat_profiles: self.seat_profiles.clone(),
+            point_locks,
+            hero: self.hero,
+            pre_hero_frozen: self.pre_hero_frozen.clone(),
+            hero_backup: self.hero_backup_meta(),
+        }
+    }
+
+    /// One number for what a save of this game holds beside its tables. It
+    /// moves with every round, lock, player model and hero seat, so two equal
+    /// numbers mean that the game is still the one that was saved. Only for
+    /// comparing within one run of the program.
+    pub fn save_mark(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        serde_json::to_string(&self.header())
+            .unwrap_or_default()
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+
     fn write_game(&self, path: &str) -> Result<(), String> {
         let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
         let mut w = BufWriter::new(file);
@@ -239,22 +272,7 @@ impl PreflopSolver {
             MAGIC_COUPLED_DECK
         };
         w.write_all(magic).map_err(|e| e.to_string())?;
-        let header = Header {
-            config: self.cfg.clone(),
-            multiway_equity_model: self.multiway_equity_model().into(),
-            iteration: self.iteration,
-            seat_frozen: self.seat_frozen.clone(),
-            seat_profiles: self.seat_profiles.clone(),
-            point_locks: self
-                .point_locks
-                .iter()
-                .map(|(k, v)| (*k, v.clone()))
-                .collect(),
-            hero: self.hero,
-            pre_hero_frozen: self.pre_hero_frozen.clone(),
-            hero_backup: self.hero_backup_meta(),
-        };
-        let hjson = serde_json::to_string(&header).map_err(|e| e.to_string())?;
+        let hjson = serde_json::to_string(&self.header()).map_err(|e| e.to_string())?;
         w.write_all(hjson.as_bytes()).map_err(|e| e.to_string())?;
         w.write_all(b"\n").map_err(|e| e.to_string())?;
         // SAFETY: callers hold exclusive access (the server serializes solver
@@ -485,6 +503,42 @@ mod tests {
             EQ.get_or_init(|| Arc::new(EquityTable::build(8))).clone(),
         )
         .unwrap()
+    }
+
+    /// A game is the one in its file until something of it changes.
+    #[test]
+    fn a_saved_game_is_known_until_it_changes() {
+        let dir = std::env::temp_dir().join(format!("gtopen-save-mark-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("game.gtop");
+        let mut s = fixture();
+        for _ in 0..3 {
+            s.iterate();
+        }
+        let saved = s.save_mark();
+        s.save_game(file.to_str().unwrap()).unwrap();
+        assert_eq!(s.save_mark(), saved);
+        let opened = PreflopSolver::load_game(file.to_str().unwrap(), s.eq.clone()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(opened.save_mark(), saved);
+        // a hero seat and back again: his table was started over
+        s.set_hero(Some(0)).unwrap();
+        assert_ne!(s.save_mark(), saved);
+        // a lock, a round
+        let mut s = opened;
+        let jams = super::super::BucketPolicy {
+            call: vec![0.0; super::super::equity::NUM_CLASSES],
+            raise: vec![0.0; super::super::equity::NUM_CLASSES],
+            jam: vec![1.0; super::super::equity::NUM_CLASSES],
+            raise_size: "min".into(),
+            raise_sizes: vec![],
+            raise_multiples: vec![],
+        };
+        s.lock_point(&[], Some(jams)).unwrap();
+        let locked = s.save_mark();
+        assert_ne!(locked, saved);
+        s.iterate();
+        assert_ne!(s.save_mark(), locked);
     }
 
     fn rewrite_model(path: &str, model: Option<&str>) {

@@ -22,6 +22,7 @@ export function showsPublicationBanner(publication) {
   return !!publication && !publication.converged;
 }
 export function solveCompletionLabel(status) {
+  if (status.stop_reason === 'loaded') return 'Opened from a save';
   if (status.stop_reason === 'target_reached') return 'Target gap reached';
   if (status.stop_reason === 'iteration_limit') return 'Iteration limit reached · target not reached';
   if (status.stop_reason === 'stopped') return 'Stopped before the target gap · you keep the strategy it had, and RE-SOLVE carries on from there';
