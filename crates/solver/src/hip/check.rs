@@ -1004,6 +1004,42 @@ mod tests {
         }
     }
 
+    /// hipRTC of HIP 6 is taken too (library.rs), and it knows fewer of CUDA's
+    /// words than 7: one it lacks, and a kernel text does not compile.
+    #[test]
+    fn every_word_the_kernels_use_is_in_hip_6_or_set_right_in_the_prelude() {
+        // (in the headers of HIP 6.2 and 6.4, or the compiler's own)
+        const IN_HIP_6: [&str; 15] = [
+            "__global__",
+            "__device__",
+            "__forceinline__",
+            "__launch_bounds__",
+            "__shared__",
+            "__constant__",
+            "__restrict__",
+            "__syncthreads",
+            "__lane_id",
+            "__popc",
+            "__ffs",
+            "__clz",
+            "__float_as_uint",
+            "__uint_as_float",
+            "__builtin_amdgcn_wavefrontsize",
+        ];
+        let prelude = include_str!("prelude.h");
+        for (name, text) in texts().unwrap() {
+            let code = text.lines().map(|l| l.split("//").next().unwrap_or(""));
+            let words =
+                code.flat_map(|l| l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_'));
+            for word in words.filter(|w| w.starts_with("__")) {
+                assert!(
+                    IN_HIP_6.contains(&word) || prelude.contains(&format!("#define {word}(")),
+                    "{name}: HIP 6 has no {word}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn versions_read_as_amd_writes_them() {
         assert_eq!(version(70_253_211), "7.2.53211");

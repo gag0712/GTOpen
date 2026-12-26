@@ -163,6 +163,9 @@ static inline void __syncthreads() { gto_wait(GTO_BARRIER); }
 static inline void __syncwarp() { gto_wait(GTO_SHUFFLE); }
 static inline unsigned int __lane_id() { return gto_number % GTO_WAVE; }
 #define __builtin_amdgcn_wavefrontsize() GTO_WAVE
+// (of these the prelude's __syncwarp is made)
+#define __builtin_amdgcn_wave_barrier() gto_wait(GTO_SHUFFLE)
+#define __builtin_amdgcn_fence(...)
 
 // Every thread of a warp lays its value down, then takes that of `lane`; its
 // own where there is no such lane.

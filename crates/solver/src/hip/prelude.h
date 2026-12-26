@@ -27,3 +27,15 @@ __device__ __forceinline__ T gto_shfl_xor(T value, int lanes) { return __shfl_xo
 #define __shfl_down_sync(mask, value, delta) gto_shfl_down((value), (delta))
 #define __shfl_xor_sync(mask, value, lanes) gto_shfl_xor((value), (lanes))
 #define __all_sync(mask, predicate) __all(predicate)
+
+// HIP 6 has no __syncwarp. The lanes of a wave run in step, so it only has to
+// keep the compiler from moving loads and stores past it; these are the lines
+// HIP 7 has for it.
+__device__ __forceinline__ void gto_syncwarp()
+{
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "wavefront");
+    __builtin_amdgcn_wave_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "wavefront");
+}
+#undef __syncwarp
+#define __syncwarp() gto_syncwarp()
