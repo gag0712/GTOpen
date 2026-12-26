@@ -2817,7 +2817,9 @@ async fn pf_solve(
             // within a fraction of an iteration instead of after a whole one
             // (plus a full accuracy pass) on big games
             {
-                let mut s = lock_unpoisoned(&solver);
+                // waits as a handler does, so that EVs being worked out on the
+                // side for the chart are broken off (`PfEvsRequest`)
+                let mut s = pf_solver_lock(&solver);
                 s.set_stop_flag(Some(stop.clone()));
                 pf_take_up_locks(&mut s, &status, &stop, req.target_gap);
             }
