@@ -101,7 +101,8 @@ function showTab(name) {
   // gate on built, not solved: a built tree is browsable even mid-solve (the
   // server keeps mid-solve browse data fresh) — gating on solved showed the
   // PREVIOUS tree's solution until the first solve finished
-  if (name === 'browse') { if (state.built) browser.refresh(); else browser.renderEmptyState(); }
+  // (before the first status nobody knows whether a solve is open: it says so)
+  if (name === 'browse') { if (state.built) browser.refresh(); else if (!firstPoll) browser.renderEmptyState(); }
   if (name === 'setup') drawChart(chartHistory); // canvas can't size/draw while hidden
   if (name === 'hands') myHands.show();
   if (name === 'practice') practice.show();
@@ -1539,6 +1540,8 @@ async function pollStatus(epoch = statusPollEpoch) {
       showTab('browse');
     } else if (!tabShown && tab !== DEFAULT_TAB) {
       showTab(tab);
+    } else if ($('view-browse').classList.contains('active') && !browser.view && !browser.loadingNode) {
+      showTab('browse'); // picked before it was known what is open
     }
   }
 }
