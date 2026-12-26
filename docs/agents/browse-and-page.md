@@ -351,3 +351,18 @@ On the page:
 Tests: `cargo test --release -p solver --lib alike`,
 `cargo test --release -p server kept::`,
 `cargo test --release -p server --test kept`, `node tools/test_kept.mjs`.
+
+## The README's pictures
+
+`node tools/readme_pictures.mjs` takes the pictures in `docs/screenshots` again,
+or only those it is given by name (`browse why`). It needs Node 22 and Google
+Chrome, and builds the server when there is none yet (`--server PATH` names
+another one; one that is there already is taken as it is, so build it first after
+a change of the server). It solves the spots itself, on a server of its own in a
+temporary folder with an empty `saves/` (`tools/own_app.mjs`), and cleans up at
+the end. All of them take about 6 minutes on an M1 Max with its GPU, and 40 on
+three processor threads, most of it for `preflop` and the reports.
+Each picture is a small function in `PICTURES`: when a button or a heading it
+looks for gets another name, change it there. Look at every new picture before
+you commit it, and check README's text for it and the version README names for
+the screenshots. The four of My Hands are not in it: they need a hand history.

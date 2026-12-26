@@ -142,6 +142,7 @@ Walk any line of the solved tree, including lines the solution does not take, an
 - **What changed.** Keep a solve, change a lock, a bet size or a range, and solve again: every decision shows how often each action is taken now and how often it was, and a view of the grid marks the hands that play differently. A save can be compared with the open solve the same way.
 - **Keys.** The keys of Practice walk the line: F folds, C checks or calls, 1 2 3 bet, ← and → go along it. + and − put another turn or river card under the same line, so one press shows how the play changes with the card.
 - **Tips.** Point at a hand for its combos, each with how often it takes every action and the EV. Most numbers in the app carry a tip like it.
+- **Colors.** The **display** menu has a second set of colors for the whole app, for people who tell red from green badly.
 
 ![Browse Postflop, COMPARE tab: both ranges side by side with combos, EV, equity, EQR and equity buckets. The pointer is on the 0 to 25% bucket, so the grid shows the button's hands in it](docs/screenshots/compare.png)
 
@@ -162,6 +163,10 @@ Walk any line of the solved tree, including lines the solution does not take, an
 **Node locking.** Pick combos in the grid, use the hands your filters show, or leave it on the whole range. Type the frequencies and press **Lock**. For a range-level lock, choose how the frequency is spread over hands: scaled evenly, least EV loss, or least exploitable. **Exploit** shows the best response to the opponent as locked, with no solve. **Re-solve** finds the equilibrium of the locked game. A player model can also be locked onto every one of a seat's postflop decisions.
 
 ![Browse Postflop: the button is locked to a 100% small c-bet, and the big blind's response after a re-solve, with J9s picked for the next lock](docs/screenshots/locking.png)
+
+**What changed** says at a glance what such a lock does to the other player: each hand shows the action it now takes more or less often, and by how many points.
+
+![Browse Postflop, CHANGES view: how the big blind's play against the small c-bet differs from the solve without the lock, with what 98s did before and does now in the popup](docs/screenshots/changes.png)
 
 ### 3 · Postflop Reports
 
@@ -234,7 +239,7 @@ The table is dealt, you act, and the solve's answer comes after you do: its mix 
 - **What has no price.** An action the range takes less than 5% of the time after the flop has no trained line behind it. Choosing one counts as a miss with no cost shown, and the hand ends there.
 - **Read the player.** Needs no solve. You watch a stranger for 12, 25 or 60 hands at a live table and say which of [seven player types](docs/player_types.md) they are. The answer shows how likely each type is after exactly those hands, what gave the stranger away and what to do against them, and prices a wrong read in bb/100.
 
-*Screenshots are from version 1.50 (December 2026). The hands in the My Hands pictures are made up.*
+*Screenshots are from version 1.115, those of My Hands from version 1.50 (December 2026). The hands in the My Hands pictures are made up.*
 
 ## Accuracy and limits
 
