@@ -896,14 +896,22 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
   // reported even if the run died before the first tick painted progress —
   // only the init-time call (page load, nothing started) stays quiet.
   let runStep = -1;
-  /** A report ended: say so, and show it when nothing else is open. */
-  function reportEnded(name) {
+  /** A report ended: say so, and show it when nothing else is open. How it
+   *  ended stands in its file: with a report behind it in the queue, the
+   *  server's status is that one's by now. */
+  async function reportEnded(name) {
     refreshLibrary();
+    const kept = await api.reportsGet(name).catch(() => null);
+    if (!kept) return;                        // taken out of the line, or deleted
+    const how = kept.complete ? 'done' : 'stopped';
+    if (kept.error) fail(`“${runLabel(name)}” failed: ${kept.error}`);
     const open = S.report?.name || bestSize.name;
     if (open === name) loadReport(name);      // opened while it was writing
-    else if (!open) { toast(`report "${name}" done`); loadReport(name); }
-    else toastAction(`“${runLabel(name)}” done`, 'OPEN', () => loadReport(name));
+    else if (kept.error) return;
+    else if (!open) { toast(`report "${name}" ${how}`); loadReport(name); }
+    else toastAction(`“${runLabel(name)}” ${how}`, 'OPEN', () => loadReport(name));
   }
+  let awaited = [];   // the reports that ran or waited at the last look
   // The reports waiting for the running one, each with a way out of the line.
   const queueEl = document.getElementById('rep-queue');
   let queueKey = '';
@@ -927,7 +935,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       remove.dataset.tip = 'Take this report out of the queue';
       remove.setAttribute('aria-label', `Take ${entry.name} out of the queue`);
       remove.addEventListener('click', async () => {
-        try { await api.reportsQueueRemove(entry.id); } catch (e) { fail(e); }
+        try { await api.reportsQueueRemove(entry.id); awaited = awaited.filter(name => name !== entry.name); } catch (e) { fail(e); }
         pollStatus(true);
       });
       row.append(text, remove);
@@ -945,10 +953,13 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       els.run.classList.toggle('hidden', st.running && !canQueue(st));
       els.run.textContent = st.running ? 'ADD TO QUEUE' : 'RUN REPORT';
       renderQueue(st.queue);
+      // the queue went straight on: the report before has ended, and maybe one that came and went since
+      const now = [...(st.running ? [st.name] : []), ...(st.queue || []).map(q => q.name)];
+      const ended = awaited.filter(name => !now.includes(name) && (st.running || name !== st.name));
+      awaited = now;
+      ended.forEach(reportEnded);
       if (st.running) {
         const started = S.running?.name !== st.name;
-        // the queue went straight on to its next report: the one before has ended
-        if (started && S.running) reportEnded(S.running.name);
         active = true;
         S.running = st;
         const left = timeLeft(st);
@@ -1031,7 +1042,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       : '';
     els.subtitle.textContent =
       `pot ${rep.spot.starting_pot} · stack ${rep.spot.effective_stack} · rake ${rep.spot.rake_pct}%` +
-      ` · sizes ${sz} · target ${rep.target_pct}% pot${rep.complete ? '' : ' · PARTIAL RUN'}${engine}`;
+      ` · sizes ${sz} · target ${rep.target_pct}% pot${rep.complete ? '' : ' · PARTIAL RUN'}${engine}${rep.error ? ` · it failed: ${rep.error}` : ''}`;
 
     renderRibbon();
     renderShort();
