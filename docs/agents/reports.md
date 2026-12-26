@@ -33,7 +33,8 @@ The report queue and time estimate (`crates/server/src/report_queue.rs`,
 `web/js/report_form.js`, `node tools/test_report_form.mjs`): one report runs
 at a time. `POST /api/reports/queue` takes the body of `/api/reports/run`; it
 starts the report when nothing runs and otherwise keeps it in line (`{ok,
-queued, position, id}`; 409 for a name that is running or waiting). A report
+queued, position, id}`; 409 for a name that is running or waiting, in upper or
+lower case: Windows and macOS keep both in one file). A report
 worker starts the next one as its last step. A run is claimed before its
 folder of flops is emptied (`claim_report`, `empty_dir`): one that is refused
 leaves the old report of that name whole. What a run is writing cannot be deleted
