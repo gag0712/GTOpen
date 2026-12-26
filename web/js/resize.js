@@ -188,7 +188,8 @@ export function initResize(el, ctx) {
     clearTimeout(S.rest);
     if (S.shown != null) ctx.back(); // what is on the page goes with the next request
     const mine = ++S.asked;
-    Object.assign(S, { error: '', done: null });
+    // the measuring of `look` ends with this request, so it does not reset its own mark
+    Object.assign(S, { error: '', done: null, looking: false });
     if (!itself) { S.st = { running: true, closer: S.closer, rows: [], menus }; paint(); }
     try {
       const st = await (S.closer ? api.resizeCloser(S.path) : api.resize(S.path, menus, itself));

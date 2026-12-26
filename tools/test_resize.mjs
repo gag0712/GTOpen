@@ -65,13 +65,13 @@ assert.equal(closer({ ...done, ev: 52.31 }, 'BTN', true), 'Now a player could st
 // solves, stops and shows, and nothing is solved without it
 {
   const sent = [];
-  let job = { id: 0, rows: [] }, rough = 16.6;
+  let job = { id: 0, rows: [] }, rough = 16.6, measuring = 0;
   globalThis.fetch = async (url, { method, body }) => {
     const ask = body ? JSON.parse(body) : null;
     if (method === 'POST') sent.push([url, ask]);
     const base = { pot: 200, ev: 41.9, gap: rough, hands: rough > 1 ? 'OOP <b>hardly</b> bets' : '', rows: [] };
     let reply = job;
-    if (url === '/api/resize/loaded') reply = { ...base, id: 0 };
+    if (url === '/api/resize/loaded') { await rest(measuring); reply = { ...base, id: 0 }; }
     else if (url === '/api/resize/stop') { job = { id: 0, rows: [] }; reply = job; }
     else if (method === 'POST') reply = job = { ...base, id: 7, running: true, closer: ask.closer, menus: ask.menus || [''], target_pct: 0.05 };
     return { ok: true, status: 200, json: async () => reply };
@@ -132,6 +132,20 @@ assert.equal(closer({ ...done, ev: 52.31 }, 'BTN', true), 'Now a player could st
   assert.equal(button(), 'SOLVE CLOSER');
   box.update(view, at);
   assert.equal(button(), 'SHOW', 'a step away and back loses nothing');
+  // nor does it when the button was pressed before the play there was measured
+  const slow = [{ type: 'action', index: 0 }];
+  measuring = 300;
+  box.update(view, [...slow, ...at]);
+  await rest(800);
+  on['#rz-closer click']();
+  await rest(20);
+  Object.assign(job, { running: false, rows: [{ menu: '', ev: 52.39, gap: 0.09, actions: [], freqs: [], kept: true }] });
+  await rest(450);
+  assert.equal(button(), 'SHOW');
+  box.update(view, at);
+  box.update(view, [...slow, ...at]);
+  assert.equal(button(), 'SHOW', 'pressed while it was being measured');
+  measuring = 0;
 
   // walking on ends what runs, and the server holds the newest answers only
   box.update(view, next);
