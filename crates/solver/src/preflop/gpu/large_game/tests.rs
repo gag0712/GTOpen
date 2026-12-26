@@ -783,7 +783,7 @@ mod on_the_card {
     #[cfg(feature = "rocm")]
     fn used_bytes(ctx: &Arc<CudaContext>) -> u64 {
         if crate::device::is_amd() {
-            let held = &crate::hip::driver::HELD;
+            let held = &crate::hip::card::HELD;
             return held.load(std::sync::atomic::Ordering::Relaxed) as u64;
         }
         let (free, total) = ctx.mem_get_info().unwrap();

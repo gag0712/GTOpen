@@ -87,9 +87,15 @@ GTO_HERE void __syncwarp()
     __builtin_amdgcn_wave_barrier();
     __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "wavefront");
 }
+// (compilers from before ROCm 7 do not know this word and are that careful by themselves)
+#if __has_cpp_attribute(clang::atomic)
+#define GTO_ANY_MEMORY [[clang::atomic(fine_grained_memory, remote_memory)]]
+#else
+#define GTO_ANY_MEMORY
+#endif
 GTO_HERE float atomicAdd(float* to, float x)
 {
-    [[clang::atomic(fine_grained_memory, remote_memory)]] {
+    GTO_ANY_MEMORY {
         return __hip_atomic_fetch_add(to, x, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
     }
 }
@@ -107,6 +113,9 @@ GTO_HERE unsigned int atomicCAS(unsigned int* to, unsigned int was, unsigned int
 // The threads of a warp. The mask CUDA wants is not needed: the kernels only
 // shuffle and vote with every lane of a 32-wide warp taking part, which is why
 // the host refuses a card or a build whose waves are not 32 wide (selftest.cu).
+#if !__has_builtin(__builtin_amdgcn_wavefrontsize) // before ROCm 7
+#define __builtin_amdgcn_wavefrontsize() __AMDGCN_WAVEFRONT_SIZE
+#endif
 GTO_HERE int __lane_id() { return __builtin_amdgcn_mbcnt_lo(-1, 0); }
 template <class T>
 __device__ inline T gto_of(int lane, __attribute__((maybe_undef)) T x)

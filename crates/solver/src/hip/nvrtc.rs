@@ -111,14 +111,35 @@ fn compile_with(compiler: &Compiler, source: &str, arch: &str) -> Result<Ptx, St
     })
 }
 
-/// Numbers of amd_comgr.h, version 3: kinds of data, what to do, the language.
+/// Kinds of data in amd_comgr.h.
 const SOURCE: c_int = 1;
 const LOG: c_int = 5;
 const OBJECT: c_int = 7; // RELOCATABLE
 const PROGRAM: c_int = 8; // EXECUTABLE
-const LINK: c_int = 0x7; // LINK_RELOCATABLE_TO_EXECUTABLE
-const COMPILE: c_int = 0xD; // COMPILE_SOURCE_TO_RELOCATABLE
-const HIP: c_int = 3;
+
+/// What else has a number there. Version 3 left some out, so that the others
+/// moved up.
+#[derive(Clone, Copy)]
+enum Step {
+    /// AMD_COMGR_ACTION_COMPILE_SOURCE_TO_RELOCATABLE
+    Compile,
+    /// AMD_COMGR_ACTION_LINK_RELOCATABLE_TO_EXECUTABLE
+    Link,
+}
+
+impl Step {
+    /// The step's number and the one of the language HIP.
+    fn numbers(self, compiler: &Compiler) -> (c_int, c_int) {
+        let old = compiler.version().0 < 3;
+        let step = match (self, old) {
+            (Step::Compile, true) => 0x10,
+            (Step::Compile, false) => 0xD,
+            (Step::Link, true) => 0x9,
+            (Step::Link, false) => 0x7,
+        };
+        (step, if old { 4 } else { 3 })
+    }
+}
 
 fn compile_once(
     compiler: &Compiler,
@@ -127,9 +148,9 @@ fn compile_once(
     options: &[String],
 ) -> Result<Ptx, String> {
     let given = (SOURCE, c"gtopen.cu", source.as_bytes());
-    let (object, log) = step(compiler, COMPILE, given, OBJECT, arch, options)?;
+    let (object, log) = step(compiler, Step::Compile, given, OBJECT, arch, options)?;
     let given = (OBJECT, c"gtopen.o", &object[..]);
-    let (code, _) = step(compiler, LINK, given, PROGRAM, arch, &[])?;
+    let (code, _) = step(compiler, Step::Link, given, PROGRAM, arch, &[])?;
     Ok(Ptx {
         code: Arc::new(code),
         log,
@@ -151,7 +172,7 @@ impl Drop for Held {
 /// the kind `wanted`. With what it said.
 fn step(
     c: &Compiler,
-    what: c_int,
+    what: Step,
     (kind, name, bytes): (c_int, &CStr, &[u8]),
     wanted: c_int,
     arch: &str,
@@ -162,6 +183,7 @@ fn step(
             c.check(stringify!($call), (c.$call)($($argument),*))
         };
     }
+    let (what, language) = what.numbers(c);
     let plain = |text: String| CString::new(text).expect("plain text");
     let isa = plain(format!("amdgcn-amd-amdhsa--{arch}"));
     let kept: Vec<CString> = options.iter().cloned().map(plain).collect();
@@ -188,7 +210,7 @@ fn step(
         let mut how = Held(nothing(), c.amd_comgr_destroy_action_info);
         ask!(amd_comgr_create_action_info, &mut how.0)?;
         ask!(amd_comgr_action_info_set_isa_name, how.0, isa.as_ptr())?;
-        ask!(amd_comgr_action_info_set_language, how.0, HIP)?;
+        ask!(amd_comgr_action_info_set_language, how.0, language)?;
         ask!(
             amd_comgr_action_info_set_option_list,
             how.0,

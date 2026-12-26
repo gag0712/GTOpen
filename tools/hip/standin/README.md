@@ -18,6 +18,10 @@ export HIP_PATH=/some/folder STANDIN_HEADERS=$PWD/tools/hip/standin
 cargo test --release -p solver --features rocm --test hip -- --test-threads=1 --nocapture
 ```
 
+`HIP_PATH=/some/folder/old` has the pair of libraries of drivers from before May
+2026, which GTOpen takes too: runtime 6 and compiler 2, with other numbers for
+what it is asked.
+
 For the NVIDIA side set `DYLD_LIBRARY_PATH=/some/folder/cuda` instead of
 `HIP_PATH`, build with `--features gpu` and start the test program itself:
 `cargo` does not pass that variable on.
@@ -26,7 +30,8 @@ For the NVIDIA side set `DYLD_LIBRARY_PATH=/some/folder/cuda` instead of
   that ask a card for the same things leave the same file.
 - `STANDIN_FAIL=<call>:<code>` makes a HIP call fail. `STANDIN_FAIL=*:719:5000`
   is a driver that Windows restarts in the middle of a solve: every call fails
-  once 5000 kernels have run.
+  once 5000 kernels have run. With code 0 every call says it succeeded and does
+  nothing, which is what AMD's runtime on Windows really did until late in 2026.
 - `STANDIN_O1=1` is a compiler that fails unless it may optimize little, as
   AMD's does with one kernel text for RX 5000 and 6000 cards.
 - `STANDIN_WAVE=64` makes a card with wide waves, `STANDIN_MB=<n>` one of
@@ -46,7 +51,7 @@ For the NVIDIA side set `DYLD_LIBRARY_PATH=/some/folder/cuda` instead of
   rounds, hours with three players and more. A copy with 10 to 25 ends within an
   hour and passes. With all its rounds `gpu_matches_cpu` misses its limit here
   (18 of 7,601 spots, 15 allowed), and so it does with the code from before AMD.
-- Of the 76 tests in the Lab's engine (`--lib preflop::gpu`) 46 end as they are.
+- Of the 79 tests in the Lab's engine (`--lib preflop::gpu`) 46 end as they are.
   26 play games of hundreds or thousands of spots: a copy with smaller ones (one
   raise, mostly three players, and fewer rounds in two tests) ends and passes, in
   up to 20 minutes for a test. Four need their large game and do not end:

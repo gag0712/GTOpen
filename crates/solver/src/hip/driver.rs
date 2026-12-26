@@ -11,6 +11,8 @@
 //!   are the same: a kernel gets the same arguments either way.
 //! - It waits for the card now and then, so that no piece of work comes near the
 //!   time Windows gives one (`Piece`).
+//! - After every copy to the host the card has to show that it still works
+//!   (`Pulse`).
 
 use std::{
     ffi::{c_int, c_void, CString},
@@ -18,15 +20,12 @@ use std::{
     marker::PhantomData,
     ops::{Bound, RangeBounds},
     ptr::{null_mut, NonNull},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{atomic::Ordering, Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use super::{
-    card::{self, Card},
+    card::{self, Card, HELD},
     library::Handle,
     nvrtc::Ptx,
 };
@@ -172,7 +171,10 @@ impl CudaContext {
         runtime.check("hipModuleLoadData", unsafe {
             (runtime.hipModuleLoadData)(&mut module, program.code.as_ptr() as *const c_void)
         })?;
-        Ok(Arc::new(CudaModule { module }))
+        Ok(Arc::new(CudaModule {
+            module,
+            _code: program.code,
+        }))
     }
 }
 
@@ -180,6 +182,8 @@ impl CudaContext {
 #[derive(Debug)]
 pub struct CudaModule {
     module: Handle,
+    /// HIP keeps no copy of it, and reads it again when a kernel is looked up.
+    _code: Arc<Vec<u8>>,
 }
 
 // SAFETY: HIP's handles may be used from any thread.
@@ -201,7 +205,8 @@ impl Drop for CudaModule {
 
 impl CudaModule {
     pub fn load_function(self: &Arc<Self>, name: &str) -> Done<CudaFunction> {
-        let runtime = card::runtime()?;
+        // (a kernel is looked up for the card the thread talks to)
+        let runtime = card::bind(card::card()?)?;
         let text = CString::new(name).map_err(|e| e.to_string())?;
         let mut function = null_mut();
         // SAFETY: a loaded module and a terminated name.
@@ -251,11 +256,6 @@ impl CudaFunction {
     }
 }
 
-/// Bytes in all the buffers there are, for tests. (HIP's own count goes on with
-/// what it keeps of freed ones for the next.)
-#[cfg(test)]
-pub static HELD: AtomicUsize = AtomicUsize::new(0);
-
 /// Device memory of `len` values.
 #[derive(Debug)]
 pub struct CudaSlice<T> {
@@ -281,7 +281,6 @@ impl<T> Drop for CudaSlice<T> {
             // SAFETY: from hipMalloc, and this is its only owner.
             unsafe { (runtime.hipFree)(self.address as *mut c_void) };
         }
-        #[cfg(test)]
         HELD.fetch_sub(self.len * size_of::<T>(), Ordering::Relaxed);
     }
 }
@@ -521,6 +520,29 @@ impl Piece {
     }
 }
 
+/// Four bytes of the card's, for the number it writes to show that it did what
+/// it was asked before.
+///
+/// Windows restarts the driver of a card that does not answer for some seconds,
+/// and from then on a program's work on it is not done. AMD's runtime told
+/// nobody until the end of 2026: a launch, a wait and a copy all succeeded, and
+/// the copy gave whatever was there. A solve would have ended "finished" with
+/// numbers that nobody had worked out.
+struct Pulse {
+    /// 0 until the first one. Kept until the program ends.
+    address: u64,
+    number: u32,
+}
+
+static PULSE: Mutex<Pulse> = Mutex::new(Pulse {
+    address: 0,
+    number: 0,
+});
+
+/// Shown to players, after "AMD card: ".
+const LOST: &str = "it no longer answers. Windows may have restarted its driver: stop GTOpen \
+    and start it again to use the card";
+
 #[derive(Debug)]
 pub struct CudaStream {
     context: Arc<CudaContext>,
@@ -634,9 +656,39 @@ impl CudaStream {
         let code = unsafe { (runtime.hipMemcpy)(to, from, bytes, way as c_int) };
         runtime.check(&format!("hipMemcpy of {bytes} bytes"), code)?;
         if matches!(way, Way::ToHost) {
+            self.still_works()?;
             piece().done();
         }
         Ok(())
+    }
+
+    /// The card writes the next number, and that is what comes back. A lost card
+    /// stays lost for this program, so everything before was done too.
+    fn still_works(&self) -> Done {
+        let runtime = card::bind(self.context.card)?;
+        let mut pulse = PULSE.lock().unwrap_or_else(|p| p.into_inner());
+        if pulse.address == 0 {
+            let mut pointer = null_mut();
+            // SAFETY: the pointer goes to a local of ours.
+            let code = unsafe { (runtime.hipMalloc)(&mut pointer, size_of::<u32>()) };
+            runtime.check("hipMalloc of 4 bytes", code)?;
+            pulse.address = pointer as u64;
+        }
+        pulse.number = pulse.number.wrapping_add(1);
+        let (sent, mut came) = (pulse.number, 0u32);
+        let at = pulse.address as *mut c_void;
+        let to = &mut came as *mut u32 as *mut c_void;
+        // SAFETY: the four bytes above, and a local as large.
+        unsafe {
+            let code = (runtime.hipMemsetD32)(at, sent as c_int, 1);
+            runtime.check("hipMemsetD32", code)?;
+            let code = (runtime.hipMemcpy)(to, at, size_of::<u32>(), Way::ToHost as c_int);
+            runtime.check("hipMemcpy of 4 bytes", code)?;
+        }
+        match came == sent {
+            true => Ok(()),
+            false => Err(LOST.to_string().into()),
+        }
     }
 
     fn not_recording(&self, what: &str) -> Done {
@@ -679,7 +731,6 @@ impl CudaStream {
             if pointer.is_null() {
                 return Err("hipMalloc gave no memory".to_string().into());
             }
-            #[cfg(test)]
             HELD.fetch_add(bytes, Ordering::Relaxed);
         }
         Ok(CudaSlice {
@@ -935,7 +986,10 @@ mod tests {
         let function = CudaFunction {
             function: null_mut(),
             name: "k".into(),
-            _module: Arc::new(CudaModule { module: null_mut() }),
+            _module: Arc::new(CudaModule {
+                module: null_mut(),
+                _code: Arc::default(),
+            }),
         };
         let mut a = slice(0x1_0000_0000, 8, &stream);
         let b = slice(0x2_0000_0000, 8, &stream);
