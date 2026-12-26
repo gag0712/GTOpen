@@ -92,3 +92,17 @@ fn a_server_that_is_not_ready_yet_is_waited_for() {
     );
     server.join().unwrap();
 }
+
+#[test]
+fn a_data_folder_that_cannot_be_written_is_named() {
+    let app = Installed::new("locked", "exit 1");
+    let data = app.data();
+    std::fs::create_dir_all(data.join("logs")).unwrap();
+    let allow = |mode| std::fs::set_permissions(&data, PermissionsExt::from_mode(mode)).unwrap();
+    allow(0o555);
+    let opened = app.open();
+    allow(0o755); // so that it can be taken away again
+    let words = String::from_utf8_lossy(&opened.stderr);
+    assert!(!opened.status.success());
+    assert!(words.contains(&*data.to_string_lossy()), "{words}");
+}
