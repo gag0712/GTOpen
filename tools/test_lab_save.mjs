@@ -1,7 +1,8 @@
 // The Preflop Lab's SAVE (web/js/preflop_lab.js) on the page's own index.html
 // against a small server made up here: a solve that is begun while the file is
 // still being written is not in it, so the game is not called saved and
-// loading another one asks first.
+// loading another one asks first. Its name is that of the solved game, not of
+// what the form holds.
 // node tools/test_lab_save.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -41,7 +42,8 @@ globalThis.fetch = async (url, opt = {}) => {
 };
 const asks = [];
 globalThis.confirm = text => { asks.push(text); return false; };
-globalThis.prompt = () => 'mine';
+let offered = '';
+globalThis.prompt = (text, name) => { offered = name; return 'mine'; };
 
 const { initPreflopLab } = await import('../web/js/preflop_lab.js');
 // the same boxes as app.js gives it
@@ -49,6 +51,7 @@ const app = web('js/app.js'), from = app.indexOf('initPreflopLab({');
 const els = Object.fromEntries([...app.slice(from, app.indexOf('toast,', from)).matchAll(/(\w+): \$\('([^']+)'\)/g)].map(m => [m[1], document.getElementById(m[2])]));
 initPreflopLab({ els, onExport() {}, onExport3() {}, toast() {}, gotoSetup() {} });
 await wait(50);
+const stack = els.stack.value, built = `${els.players.value}-max ${stack}bb`;
 await els.build.click();
 await wait(20);
 const running = () => !els.stop.classList.contains('hidden');
@@ -65,8 +68,13 @@ const loadAnother = async () => { asks.length = 0; els.savedSel.value = 'old gam
 // ----- saved, and nothing happened since -----
 await solve(700);
 assert.match(chip(), /unsaved/);
+els.stack.value = '77'; // a game nobody has built yet
+await els.stack.fire('input');
 await els.saveGame.click();
 await until('it is on disk', () => /^mine · iter 700 · saved/.test(chip()));
+assert.equal(offered, `${built} iter700`, 'the name is of the game that was solved');
+els.stack.value = stack;
+await els.stack.fire('input');
 
 // ----- solved on while the file is written -----
 write = 600;
@@ -74,7 +82,7 @@ els.saveGame.click();
 await wait(50);
 await solve(1400);
 await wait(700);
-assert.match(chip(), /iter 1400 · unsaved/, 'the rounds since are not in the file');
+assert.equal(chip(), `${built} · iter 1400 · unsaved`, 'the rounds since are not in the file');
 assert.equal(await loadAnother(), 1, 'loading another game asks before it drops them');
 
 assert.deepEqual(lost, []);

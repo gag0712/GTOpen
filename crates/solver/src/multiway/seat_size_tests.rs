@@ -1,6 +1,6 @@
 //! A bet and a raise menu per seat, and what a shared menu always built.
 
-use std::sync::Arc;
+use std::{io::Cursor, sync::Arc};
 
 use super::{
     query::node_view,
@@ -97,7 +97,7 @@ fn an_older_save_loads_into_the_tree_it_was_written_for() {
     // a shared menu is still written byte for byte as it was
     assert_eq!(String::from_utf8_lossy(&new[..body(&new)]), OLD_SAVE);
     let old = [OLD_SAVE.as_bytes(), &new[body(&new)..]].concat();
-    let (t, hdr) = load(&old[..], Storage::F32).unwrap();
+    let (t, hdr) = load(Cursor::new(&old[..]), Storage::F32).unwrap();
     assert!(hdr.config.tree.shared_sizing().is_some());
     assert_eq!(t.iteration, 12);
     assert_eq!(text(&t.spot.tree), text(&s.spot.tree));
@@ -193,7 +193,7 @@ fn menus_per_seat_solve_and_survive_a_save_with_locks() {
         let file = bytes(&mut s);
         assert!(file.starts_with(b"GTOMW4\n"), "older programs refuse it");
         assert!(peek(&file[..]).unwrap().locks.is_empty());
-        let (t, _) = load(&file[..], storage).unwrap();
+        let (t, _) = load(Cursor::new(&file[..]), storage).unwrap();
         assert_eq!(t.spot.config.tree.sizing[1][2].bet.len(), 2);
         assert_eq!(text(&t.spot.tree), text(&s.spot.tree));
         same_play(&s, &t);
@@ -210,7 +210,7 @@ fn menus_per_seat_solve_and_survive_a_save_with_locks() {
         (0..30).for_each(|_| s.iterate());
         let file = bytes(&mut s);
         assert!(file.starts_with(b"GTOMW4\n"));
-        let (t, _) = load(&file[..], storage).unwrap();
+        let (t, _) = load(Cursor::new(&file[..]), storage).unwrap();
         assert_eq!(t.locks, s.locks);
         let v = node_view(&t, &at).unwrap();
         assert!(v.locked);
@@ -221,8 +221,8 @@ fn menus_per_seat_solve_and_survive_a_save_with_locks() {
         let mut small = Vec::new();
         save_small(&s, Some(1.5), &mut small).unwrap();
         assert!(small.starts_with(b"GTOMW6\n"), "older programs refuse it");
-        check(&small[..], None).unwrap();
-        let (t, _) = load(&small[..], storage).unwrap();
+        check(Cursor::new(&small[..]), None).unwrap();
+        let (t, _) = load(Cursor::new(&small[..]), storage).unwrap();
         assert_eq!(text(&t.spot.tree), text(&s.spot.tree));
         assert_eq!(t.locks, s.locks);
         let gap = |s: &mut MwSolver| s.progress(0.0).exploit_pct_pot;

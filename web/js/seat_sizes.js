@@ -8,9 +8,14 @@ export const SEAT_SIZES_LEVEL = 42;
 
 const row = r => ({ bet: (r?.bet || '').trim(), raise: (r?.raise || '').trim() });
 
-/** The menu of each seat: a request of either form as three lists of rows. */
+/** The menu of each seat: a request of either form as three lists of a row per
+ *  street. One that is left out has no bets, a fourth is not read: as the
+ *  server takes them. */
 export function seatMenus(spot) {
-  return [0, 1, 2].map(p => ((spot?.seat_sizes ? spot.seat_sizes[p] : spot?.sizes) || []).map(row));
+  return [0, 1, 2].map(p => {
+    const rows = spot?.seat_sizes ? spot.seat_sizes[p] : spot?.sizes;
+    return [0, 1, 2].map(st => row(rows?.[st]));
+  });
 }
 
 /** True when the seats do not all have the same sizes. */

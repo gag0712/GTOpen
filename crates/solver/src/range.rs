@@ -165,8 +165,13 @@ fn pieces(text: &str) -> Result<Vec<Piece>, String> {
             continue;
         }
         let blank = c.is_whitespace();
-        if blank && (hands.ends_with(':') || rest.trim_start().starts_with(':')) {
-            continue;
+        if blank {
+            // the whole gap at once: looking past it from each of its blanks
+            // took minutes for a few hundred thousand of them
+            rest = rest.trim_start();
+            if hands.ends_with(':') || rest.starts_with(':') {
+                continue;
+            }
         }
         if blank || c == ',' || c == ';' {
             if !hands.is_empty() {
@@ -484,6 +489,15 @@ mod tests {
         same("AKs:75%;AQs:0.5%", "AKs:0.75,AQs:0.005");
         // one hand per line, as from a spreadsheet
         same("AA: 1\r\nKK: 0.5\r\n", "AA,KK:0.5");
+    }
+
+    /// However many blanks a text has: this one took half a minute.
+    #[test]
+    fn a_long_gap_is_read_at_once() {
+        let gap = " \t\n ".repeat(25_000);
+        let start = std::time::Instant::now();
+        same(&format!("AA{gap}:{gap}0.5{gap}KK{gap}"), "AA:0.5,KK");
+        assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
     }
 
     #[test]

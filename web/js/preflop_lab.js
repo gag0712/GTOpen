@@ -286,6 +286,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   els.saveGame.closest('.btn-row').after(saveChip);
   /** The engine's game is not the one on disk (any more). */
   function gameMoved() { S.gameSaved = false; S.moves += 1; }
+  /** A name for the built game (the form may hold another one by now). */
+  const gameName = () => `${S.positions.length}-max ${JSON.parse(S.builtCfg).stack}bb`;
   function renderSaveState() {
     saveChip.classList.toggle('hidden', canon.on);
     els.saveGame.classList.toggle('hidden', canon.on);
@@ -297,7 +299,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       saveChip.dataset.tip = 'A save stores the solved strategies.';
       return;
     }
-    const name = S.gameSaved && S.savedName ? S.savedName : `${S.positions.length}-max ${els.stack.value}bb`;
+    const name = S.gameSaved && S.savedName ? S.savedName : gameName();
     saveChip.innerHTML = `<span>${esc(name)}</span><span>·</span><span>iter ${lastIter}</span><span>·</span>` +
       `<b style="color:${S.gameSaved ? '#8fbf8a' : '#e4c377'}">${S.gameSaved ? 'saved' : 'unsaved'}</b>`;
     saveChip.dataset.tip = S.gameSaved
@@ -700,7 +702,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   const laterSizes = s => `${bare(s.laterMult) || bare(s.mult)} ${bare(s.laterOop) || (bare(s.laterMult) ? '' : bare(s.multOop))}`;
   function syncScenarioSelection() {
     const cur = currentScenario();
-    const same = s => Object.entries(cur).every(([k, v]) =>
+    const same = s => icmControls.same(s) && Object.entries(cur).every(([k, v]) =>
+      k === 'icm' || (cur.icm && k.startsWith('rake')) ? true : // (a tournament has no rake)
       k === 'smallBlind' || k === 'bigBlind' ? Math.abs(blindSizes(s).smallBlind / blindSizes(s).bigBlind - cur.smallBlind / cur.bigBlind) < 1e-9 :
       k === 'positionSizes' || k === 'seatStacks' || k === 'seatBounties' ? filledIn(s[k]) === filledIn(v) :
       k === 'laterMult' || k === 'laterOop' ? laterSizes(s) === laterSizes(cur) :
@@ -1013,11 +1016,13 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       S.multiwayModel = info.multiway_equity_model || S.multiwayModel;
       renderModelStrip();
       icmControls.showSummary(info.icm, cfg.positions);
-      if (!eqCold && expected > 0) {
-        const took = performance.now() - t0;
-        localStorage.setItem(BUILD_RATE_STORE, String(took / expected * 1e6));
-      }
-      localStorage.setItem('pfl-eq-built', '1');
+      try {
+        if (!eqCold && expected > 0) {
+          const took = performance.now() - t0;
+          localStorage.setItem(BUILD_RATE_STORE, String(took / expected * 1e6));
+        }
+        localStorage.setItem('pfl-eq-built', '1');
+      } catch { /* storage full: the game is built all the same */ }
       S.built = true;
       S.activeModel = cfg.realization;
       gameMoved(); // fresh tree: nothing of it is on disk
@@ -1149,7 +1154,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   els.saveGame.addEventListener('click', async () => {
     if (!S.built || lastIter < 1) return toast('solve something first — a save stores the solved strategies', true);
     if (pendingChanges().length) return toast('APPLY the unapplied table changes first — SAVE stores the engine’s table', true);
-    const def = `${S.positions.length}-max ${els.stack.value}bb iter${lastIter}`;
+    const def = `${gameName()} iter${lastIter}`;
     const raw = window.prompt('save game as…', def);
     if (!raw || !raw.trim()) return;
     const name = sanitizeGameName(raw);
@@ -1570,6 +1575,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         needLine ? api.pfNode(S.lineP) : Promise.resolve(null),
       ]);
       if (seq !== refreshSeq) return; // stale: superseded while in flight
+      // another window may have locked or solved on since the EVs were kept
+      const game = JSON.stringify([view.publication, view.locks, view.locks_moved]);
+      if (game !== evGame) evs.clear();
+      evGame = game;
       S.view = formatPreflopView(view, JSON.parse(S.builtCfg || '{}'));
       S.lineHist = lineView ? formatPreflopView(lineView, JSON.parse(S.builtCfg || '{}')).history : S.view.history;
     } catch (e) { if (seq === refreshSeq) { toast(e.message, true); shownSeq = seq; walk.forget(); } return; }
@@ -1989,7 +1998,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   const BUCKET_TIPS = [
     'Nobody has entered yet: open-limp, open-raise, or fold.',
     'Facing limper(s), no raise: limp behind, raise, or fold.',
-    'Facing one raise and no callers. The same range is used against every open size.',
+    'Facing one raise and no callers.',
     'Facing a raise that has callers: the squeeze spot.',
     'Facing a re-raise. With money already in and with none in are two separate ranges; choose which one under Situation.',
   ];
@@ -2396,7 +2405,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         <label data-tip="How often they fold when they limped and someone raises. Limpers fold much less than players with no money in, about 30 to 55%, and it matters a lot in games with many limpers. The number is for a usual size, about 4 bb: they fold far more to a bigger raise and hardly ever to the smallest.">fold vs raise after limping % <input id="pfe-fvrl" type="number" value="${st.cont_vs_raise_limped != null ? (100 - st.cont_vs_raise_limped).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="How often they raise when one or more players have limped in front of them.">iso-raise vs limpers % <input id="pfe-ir" type="number" value="${st.iso_raise != null ? st.iso_raise : ''}" min="0" max="100" step="0.5"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="How often they limp along after other limpers. This is what builds the big multiway pots in loose live games.">limp behind % <input id="pfe-lb" type="number" value="${st.limp_behind != null ? st.limp_behind : ''}" min="0" max="100" step="0.5"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
-        <label data-tip="How often they fold to a raise to at least the size in the second box. Leave it empty for a player who reacts to the size like most do. With it, every raise from that size on goes by this number, and every smaller one by the number for a raise.">fold vs big raise % <span style="display:inline-flex;align-items:center;gap:3px"><input id="pfe-fvrb" type="number" value="${(st.cont_vs_raise_bands && st.cont_vs_raise_bands.length > 1) ? (100 - st.cont_vs_raise_bands[st.cont_vs_raise_bands.length - 1][1]).toFixed(0) : ''}" min="0" max="100"><span class="dim">\u2265</span><input id="pfe-fvrthr" type="number" value="${(st.cont_vs_raise_bands && st.cont_vs_raise_bands.length > 1) ? st.cont_vs_raise_bands[0][0] : ''}" min="1" step="0.5" placeholder="bb" style="width:56px"><span class="dim">bb</span></span><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
+        <label data-tip="How often they fold to a raise to at least the size in the second box. Leave it empty for a player who reacts to the size like most do. With it, every raise from that size on goes by this number, and every smaller one by the number for a raise.">fold vs big raise % <span style="display:inline-flex;align-items:center;gap:3px"><input id="pfe-fvrb" type="number" value="${(st.cont_vs_raise_bands && st.cont_vs_raise_bands.length > 1) ? (100 - st.cont_vs_raise_bands[st.cont_vs_raise_bands.length - 1][1]).toFixed(0) : ''}" min="0" max="100"><span class="dim">\u2265</span><input id="pfe-fvrthr" type="number" value="${(st.cont_vs_raise_bands && st.cont_vs_raise_bands.length > 1) ? st.cont_vs_raise_bands[0][0] : ''}" min="1" step="0.5" placeholder="bb" style="width:56px"><span class="dim">bb</span></span><span class="pfe-needs" id="pfe-fvrb-needs" hidden></span></label>
         <label data-tip="How often they fold to a raise that already has callers, with no money in yet. They fold more to a big raise than to a small one.">fold vs squeeze % <input id="pfe-fsq" type="number" value="${st.cont_squeeze != null ? (100 - st.cont_squeeze).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="From 0 to 1: which hands they pick, not how many. At 0 they choose hands like a solver, by position and by how well a hand plays. At 1 they play their cards: the same hands from every seat, high cards and anything suited. A regular is about 0.2, a very loose player 0.7 or more.">naiveté <input id="pfe-flat" type="number" value="${st.flatten}" min="0" max="1" step="0.05"></label>
         <label data-tip="The raise size used when there is no measured size for this player: the smallest, the largest, or all-in.">fallback raise size <select id="pfe-size"><option value="min">min</option><option value="max">max</option><option value="jam">jam</option></select></label>
@@ -2489,9 +2498,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       // in the squeeze spot; shown as approximations
       'pfe-fvr': () => [100 - 0.65 * (numOf('pfe-vpip') ?? 0), true],
       'pfe-fsq': () => [100 - 0.5 * (numOf('pfe-vpip') ?? 0), true],
-      // blank = the cold number, after limping and for big raises
+      // blank = the cold number after limping; for big raises it has none:
+      // how much more they fold depends on the size
       'pfe-fvrl': () => [numOf('pfe-fvr') ?? (100 - 0.65 * (numOf('pfe-vpip') ?? 0)), true],
-      'pfe-fvrb': () => [numOf('pfe-fvr') ?? (100 - 0.65 * (numOf('pfe-vpip') ?? 0)), true],
     };
     function syncDerived() {
       for (const [id, value] of Object.entries(derivedPlaceholders)) {
@@ -2503,10 +2512,15 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         const tag = input.closest('label')?.querySelector('.pfe-derived');
         if (tag) tag.hidden = !usable;
       }
+      // a number for big raises counts with its size, and beside one for the
+      // smaller raises (collectStats)
+      const needs = document.getElementById('pfe-fvrb-needs');
+      needs.textContent = numOf('pfe-fvrb') === null ? ''
+        : !(numOf('pfe-fvrthr') > 0) ? 'not used without its size'
+        : numOf('pfe-fvr') === null ? 'not used without \u201cfold vs raise\u201d' : '';
+      needs.hidden = !needs.textContent;
     }
-    for (const id of ['pfe-vpip', 'pfe-pfr', 'pfe-fvr', 'pfe-or', 'pfe-ol']) {
-      document.getElementById(id)?.addEventListener('input', syncDerived);
-    }
+    document.getElementById('pfe-stats').addEventListener('input', syncDerived);
     syncDerived();
     for (const id of ['pfe-context-invested','pfe-context-to','pfe-context-pot']) {
       document.getElementById(id).addEventListener('input', () => {
@@ -3628,6 +3642,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // other request, so a click never waits for them.
 
   const evs = createEvStore(path => api.pfActionEvs(path, true));
+  let evGame = '';     // the game they are of, as its last solve and its locks tell it
   let evOn = false;    // EV is chosen above the chart
   let evLost = null;   // the view whose values did not come through
 

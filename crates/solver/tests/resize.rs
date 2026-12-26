@@ -598,4 +598,13 @@ fn what_cannot_be_done_is_said() {
     assert!(e.contains("no bet or raise"), "{e}");
     let b = s.branch_at(&[]).unwrap();
     assert!(b.spot(Some(&parse_sizes("50").unwrap()), Some(20)).is_err());
+    // nothing to raise yet, and an all-in over its limit: the stacks are not in
+    for sizes in ["3x", "a50"] {
+        let e = b.takes(&parse_sizes(sizes).unwrap()).unwrap_err();
+        assert!(
+            e.starts_with("One of these sizes is no bet"),
+            "{sizes}: {e}"
+        );
+    }
+    assert!(b.takes(&parse_sizes("a5000").unwrap()).is_ok());
 }

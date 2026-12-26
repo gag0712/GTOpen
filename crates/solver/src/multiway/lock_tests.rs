@@ -1,6 +1,6 @@
 //! Node locks of three-player solves (`locks.rs`).
 
-use std::sync::Arc;
+use std::{io::Cursor, sync::Arc};
 
 use super::{
     query::{exploit_view, node_view, walk, MwNodeView},
@@ -455,7 +455,7 @@ fn saves_keep_locks_and_older_saves_load() {
     let mut keys: Vec<_> = keys.as_object().unwrap().keys().cloned().collect();
     keys.sort();
     assert_eq!(keys, ["algo", "config", "exploit_pct_pot", "iteration"]);
-    let (t, _) = load(&plain[..], Storage::F32).unwrap();
+    let (t, _) = load(Cursor::new(&plain[..]), Storage::F32).unwrap();
     assert!(t.locks.is_empty() && !t.locks_moved() && t.use_isomorphism);
 
     let at = vec![act(0), act(0), act(0), card("7d")];
@@ -465,7 +465,7 @@ fn saves_keep_locks_and_older_saves_load() {
     assert_eq!(header(&locked).0, "GTOMW3", "older programs must refuse it");
     assert_eq!(peek(&locked[..]).unwrap().locks.len(), 2);
     for storage in [Storage::F32, Storage::Compressed] {
-        let (mut t, _) = load(&locked[..], storage).unwrap();
+        let (mut t, _) = load(Cursor::new(&locked[..]), storage).unwrap();
         assert_eq!(t.locks, s.locks);
         assert_eq!(t.lock_labels, s.lock_labels);
         assert!(t.locks_moved(), "the next solve restarts for them");
@@ -489,8 +489,11 @@ fn saves_keep_locks_and_older_saves_load() {
     let mut small = Vec::new();
     save_small(&s, None, &mut small).unwrap();
     assert_eq!(header(&small).0, "GTOMW6", "older programs must refuse it");
-    assert_eq!(check(&small[..], None).unwrap().0.locks.len(), 2);
-    let (mut t, _) = load(&small[..], Storage::Compressed).unwrap();
+    assert_eq!(
+        check(Cursor::new(&small[..]), None).unwrap().0.locks.len(),
+        2
+    );
+    let (mut t, _) = load(Cursor::new(&small[..]), Storage::Compressed).unwrap();
     assert_eq!((&t.locks, &t.lock_labels), (&s.locks, &s.lock_labels));
     assert!(t.locks_moved());
     let mut again = Vec::new();
@@ -523,7 +526,10 @@ fn saves_keep_locks_and_older_saves_load() {
     let end = text.match_indices('\n').nth(1).unwrap().0;
     let bad = text[..end].replacen("\"locks\":[[0,[", "\"locks\":[[0,[0.5,", 1);
     let bad = [bad.as_bytes(), &small[end..]].concat();
-    assert!(check(&bad[..], None).err().unwrap().contains("bad lock"));
+    assert!(check(Cursor::new(&bad[..]), None)
+        .err()
+        .unwrap()
+        .contains("bad lock"));
 
     // damaged locks are refused before anything reads them
     let ok = s.locks[&0].clone();

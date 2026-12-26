@@ -25,7 +25,7 @@ use crate::{
     cards::*,
     game::HandInfo,
     query::{ActionView, HistoryStep, PathStep},
-    resize::{Lock, Locks, ARRIVES},
+    resize::{some_bet, Lock, Locks, ARRIVES},
     store::Storage,
     tree::BetSize,
 };
@@ -301,10 +301,11 @@ impl MwBranch {
     }
 
     /// Refuses, in words for the user, `sizes` that leave a lock from here on
-    /// without its place (`Locks::check`).
-    pub fn keeps_locks(&self, sizes: &[BetSize]) -> Result<(), String> {
-        self.locks
-            .check(&self.start.actions(&self.config.tree, sizes))
+    /// without its place (`Locks::check`) or are no bet here (`some_bet`).
+    pub fn takes(&self, sizes: &[BetSize]) -> Result<(), String> {
+        let now = |sizes: &[BetSize]| self.start.actions(&self.config.tree, sizes);
+        self.locks.check(&now(sizes))?;
+        some_bet(now, sizes)
     }
 
     /// Everything after the decision, unsolved, with `sizes` (and no others)
@@ -316,9 +317,9 @@ impl MwBranch {
         max_nodes: Option<usize>,
     ) -> Result<MwSpot, String> {
         if let Some(sizes) = sizes {
-            self.keeps_locks(sizes)?;
+            self.takes(sizes)?;
         }
-        let spot = MwSpot::from_start(
+        MwSpot::from_start(
             self.config.clone(),
             self.board.clone(),
             self.hands.clone(),
@@ -326,12 +327,7 @@ impl MwBranch {
             &self.start,
             sizes,
             max_nodes,
-        )?;
-        let first = spot.tree.node_actions(&spot.tree.nodes[0]);
-        if sizes.is_some() && !first.iter().any(|a| a.is_aggressive()) {
-            return Err(crate::resize::NO_BET.into());
-        }
-        Ok(spot)
+        )
     }
 
     /// The branch on `spot` (one of `MwBranch::spot`), ready to be solved.

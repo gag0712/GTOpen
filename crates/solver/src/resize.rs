@@ -33,7 +33,26 @@ use crate::{
 pub(crate) const ARRIVES: f32 = 1e-5;
 
 /// Said where the player to act has no bet or raise to size.
-pub(crate) const NO_BET: &str = "There is no bet or raise to make here: the stacks are in, or the raises for this street are used up.";
+const NO_BET: &str = "There is no bet or raise to make here: the stacks are in, or the raises for this street are used up.";
+/// ... and where there is one, but not of the sizes given.
+const NOT_OF_THESE: &str = "One of these sizes is no bet here: 3x raises a bet that somebody made, and a300 is all-in only where that is at most 300% of the pot. Give percent of the pot instead, like 75.";
+
+/// Refuses, in words for the user, `sizes` that are no bet or raise at a
+/// decision. `now`: what can be done there with the sizes it is given.
+pub(crate) fn some_bet(
+    now: impl Fn(&[BetSize]) -> Vec<Action>,
+    sizes: &[BetSize],
+) -> Result<(), String> {
+    let bets = |sizes: &[BetSize]| now(sizes).iter().any(Action::is_aggressive);
+    if bets(sizes) {
+        return Ok(());
+    }
+    let why = match bets(&[BetSize::AllIn]) {
+        true => NOT_OF_THESE,
+        false => NO_BET,
+    };
+    Err(why.into())
+}
 
 /// What a decision is worth to both players, in the units of `/api/node`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -371,10 +390,11 @@ impl Branch {
     }
 
     /// Refuses, in words for the user, `sizes` that leave a lock from here on
-    /// without its place (`Locks::check`).
-    pub fn keeps_locks(&self, sizes: &[BetSize]) -> Result<(), String> {
-        self.locks
-            .check(&self.start.actions(&self.config.tree, sizes))
+    /// without its place (`Locks::check`) or are no bet here (`some_bet`).
+    pub fn takes(&self, sizes: &[BetSize]) -> Result<(), String> {
+        let now = |sizes: &[BetSize]| self.start.actions(&self.config.tree, sizes);
+        self.locks.check(&now(sizes))?;
+        some_bet(now, sizes)
     }
 
     /// Everything after the decision, unsolved, with `sizes` (and no others)
@@ -386,9 +406,9 @@ impl Branch {
         max_nodes: Option<usize>,
     ) -> Result<Spot, String> {
         if let Some(sizes) = sizes {
-            self.keeps_locks(sizes)?;
+            self.takes(sizes)?;
         }
-        let spot = Spot::from_start(
+        Spot::from_start(
             self.config.clone(),
             self.board.clone(),
             self.hands.clone(),
@@ -396,14 +416,7 @@ impl Branch {
             &self.start,
             sizes,
             max_nodes,
-        )?;
-        let bets = spot.tree.actions[..spot.tree.nodes[0].num_children as usize]
-            .iter()
-            .any(|a| a.is_aggressive());
-        if sizes.is_some() && !bets {
-            return Err(NO_BET.into());
-        }
-        Ok(spot)
+        )
     }
 
     /// The branch on `spot` (one of `Branch::spot`), ready to be solved.

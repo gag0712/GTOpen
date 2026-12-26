@@ -108,19 +108,25 @@ weights, plays the other seat and the board to the user's next decision) and
 takes at least `PLAYED` (5%); a user's answer under that is `off` in
 `graded` (no price, a small miss, the hand ends) unless it ends the betting
 (`ends`), is in the mix of those cards, or is what the check solved on
-aside. A decision the user locked in the Preflop Lab is not dealt: its play
-is the user's own, not an answer to learn. The solve is only read, and a hand
+aside. A decision the user locked is not dealt, in the Preflop Lab and in an open
+solve of two or three players: its play is the user's own, not an answer to
+learn. The same goes for a seat that plays a player model (two players); the user
+plays the other one, and a locked decision later in the hand is played as locked
+(`settled`, `plays_a_model`). The solve is only read, and a hand
 carries the name of the solve it was dealt from: `/act` and `/why` refuse it
 once another spot is open, and a round takes no hand of another solve
-(`startSolve`, `node tools/test_page_solves.mjs`). SHOW IN BROWSE opens a hand
+(`startSolve`, `node tools/test_page_solves.mjs`) nor of another game in the
+Lab (`startGame`). DEAL reads what is open again before a round begins
+(`nowOpen`): the picks can be older, when a phone opened something else
+meanwhile. SHOW IN BROWSE opens a hand
 only while its spot is open (`stillOpen`): its line means something else in
 another one. `/act` and `/why` are asked while the user reads, so CONTINUE is
 ready. The first answer counts, TRY IT AGAIN does not. DRILL
 HERE under Browse's actions (`renderDrill`, `practice.drill`, `drillTitle`) is a round
 from one decision: `/deal` takes its `path` (server level 41, `deal_at`) and
 deals the two hands by how often they get there. `/api/node` says where that
-works (`drill`, `can_deal_at`): solved, something to decide, and no step on the
-way under `PLAYED`. The page shows the button by that, but not while a solve
+works (`drill`, `can_deal_at`): solved, something to decide, not locked, and no
+step on the way under `PLAYED`. The page shows the button by that, but not while a solve
 runs or while a decision solved with other sizes is on screen (`this.sizes`):
 a drill deals from the loaded solve. Rounds are kept in
 `saves/practice.json` (the last 200), saved after every answer.

@@ -286,7 +286,13 @@ impl Solver {
             .tree
             .carry_aggressor_through_checks
             .get_or_insert(true);
-        let spot = Spot::new_lenient(config)?;
+        // how many numbers the file holds: a full save says it right behind
+        // the header, before each part
+        let mut first = match small {
+            true => header.shape.map(|s| s[1]),
+            false => Some(length(&mut r)?),
+        };
+        let spot = Spot::of_save(config, None, first)?;
         // Refuse malformed lock entries here, while no state depends on them:
         // installed unchecked they would panic at the first query instead.
         validate_locks(&spot, &header.locks).map_err(|e| format!("bad lock section: {e}"))?;
@@ -334,9 +340,10 @@ impl Solver {
         }
         for arena in [0usize, 1, 2, 3] {
             let p = arena % 2;
-            let mut len_bytes = [0u8; 8];
-            r.read_exact(&mut len_bytes).map_err(|e| e.to_string())?;
-            let len = u64::from_le_bytes(len_bytes) as usize;
+            let len = match first.take() {
+                Some(len) => len,
+                None => length(&mut r)?,
+            } as usize;
             let expected = solver.spot.tree.data_size[p] as usize;
             if len != expected {
                 return Err(format!(
@@ -376,6 +383,13 @@ impl Solver {
         }
         Ok(solver)
     }
+}
+
+/// How many numbers the next part of a full save has.
+fn length(r: &mut impl Read) -> Result<u64, String> {
+    let mut len_bytes = [0u8; 8];
+    r.read_exact(&mut len_bytes).map_err(|e| e.to_string())?;
+    Ok(u64::from_le_bytes(len_bytes))
 }
 
 fn write_header(w: &mut impl Write, header: &Header) -> Result<(), String> {

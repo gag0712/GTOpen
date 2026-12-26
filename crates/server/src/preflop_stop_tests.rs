@@ -1,6 +1,8 @@
 //! Preflop Lab STOP over HTTP: the solve ends with one last accuracy check,
 //! so the gap it reports belongs to the strategies it leaves; a session that
-//! is being replaced ends without one. The last test: which game is a saved one.
+//! is being replaced ends without one. The last tests: which game is a saved
+//! one, the EVs a game has once HERO is off again, and SOLVE while EVs are
+//! being worked out.
 use axum::{
     body::{to_bytes, Body},
     http::Request,
@@ -289,6 +291,43 @@ async fn status_says_a_stop_is_on_its_way_while_the_solve_is_still_running() {
     assert_eq!(http_status(&state).await["stopping"], true);
 }
 
+/// A solve that ends at the round the save was made at is another solve all
+/// the same.
+#[tokio::test]
+async fn a_game_solved_again_is_not_the_saved_one() {
+    let state = session(serde_json::json!({"realization": "raw"}));
+    let (solver, _, _) = pf_session(&state).unwrap();
+    (0..25).for_each(|_| solver.lock().unwrap().iterate());
+    // with a lock and without it again, ten rounds from round 20 each time
+    let there_and_back = || async {
+        for lock in [true, false] {
+            {
+                let mut s = solver.lock().unwrap();
+                match lock {
+                    true => s.lock_spot(&[], &solver::query::LockMode::Freeze).unwrap(),
+                    false => assert!(s.unlock_point(&[]).unwrap()),
+                }
+            }
+            let body = serde_json::json!({"iterations": 10, "check_every": 10, "target_gap": 0.0});
+            let (code, out) = post_json(&state, "/api/preflop/solve", body).await;
+            assert_eq!(code, StatusCode::OK, "{out}");
+            assert_eq!(join(&state).await.iteration, 30);
+        }
+        solver.lock().unwrap().arena_snapshot()
+    };
+    let tables = there_and_back().await;
+    let name = format!("solved again {}", std::process::id());
+    let save = serde_json::json!({ "name": name });
+    let (code, out) = post_json(&state, "/api/preflop/save", save).await;
+    assert_eq!(code, StatusCode::OK, "{out}");
+    let other = there_and_back().await != tables;
+    let get = Request::get("/api/preflop/session").body(Body::empty());
+    let saved = call(&state, get.unwrap()).await.1["saved"].clone();
+    std::fs::remove_file(pf_game_path(&name).unwrap()).unwrap();
+    assert!(other);
+    assert_eq!(saved, serde_json::Value::Null);
+}
+
 /// A page that is opened again asks whether the game it finds is on disk.
 #[tokio::test]
 async fn the_session_names_its_save_until_the_game_changes() {
@@ -316,4 +355,77 @@ async fn the_session_names_its_save_until_the_game_changes() {
     assert_eq!(saved().await, serde_json::Value::Null);
     // the test's own folder, unless something else is in it
     let _ = std::fs::remove_dir("saves/preflop").and_then(|_| std::fs::remove_dir("saves"));
+}
+
+/// HERO off brings the table's play back, so every EV on the chart is what it
+/// was before HERO: none may keep the flop values of the hero's solve.
+#[tokio::test]
+async fn action_values_are_the_tables_again_once_hero_is_off() {
+    let state = session(serde_json::json!({"realization": "leafnet", "leaf_net": "v1"}));
+    let solve = || async {
+        let body = serde_json::json!({"iterations": 60, "check_every": 60, "target_gap": 0.0});
+        let (code, out) = post_json(&state, "/api/preflop/solve", body).await;
+        assert_eq!(code, StatusCode::OK, "{out}");
+        assert_eq!(join(&state).await.state, "done");
+    };
+    let hero = |seat: Option<usize>| {
+        let request = serde_json::from_value(serde_json::json!({ "seat": seat })).unwrap();
+        pf_hero(State(state.clone()), Json(request))
+    };
+    // the small blind facing the button's raise
+    let evs = || async {
+        let request = serde_json::from_value(serde_json::json!({"path": [1]})).unwrap();
+        let Json(out) = pf_action_evs(State(state.clone()), Json(request))
+            .await
+            .unwrap();
+        serde_json::from_value::<Vec<f64>>(out["evs"].clone()).unwrap()
+    };
+    let apart = |a: &[f64], b: &[f64]| {
+        let gaps = a.iter().zip(b).map(|(x, y)| (x - y).abs());
+        gaps.fold(0f64, f64::max)
+    };
+    solve().await;
+    let table = evs().await;
+    let _ = hero(Some(0)).await.unwrap();
+    solve().await;
+    let against_hero = apart(&evs().await, &table);
+    assert!(against_hero > 0.05, "only {against_hero} bb apart");
+    let _ = hero(None).await.unwrap();
+    let after = apart(&evs().await, &table);
+    assert!(after < 1e-4, "{after} bb from what the table had");
+}
+
+/// The EVs of a big game take seconds. SOLVE must not wait for them: they are
+/// worked out on the side and stop for whoever waits for the game.
+#[tokio::test]
+async fn action_values_on_the_side_stop_for_a_solve() {
+    let state = session(serde_json::json!({"realization": "raw"}));
+    let (solver, _, _) = pf_session(&state).unwrap();
+    // holds the game as such a request does
+    let (busy, is_busy) = std::sync::mpsc::channel();
+    let (enough, until) = std::sync::mpsc::channel::<()>();
+    let aside = std::thread::spawn(move || {
+        let _game = solver.lock().unwrap();
+        busy.send(()).unwrap();
+        until.recv().unwrap();
+    });
+    is_busy.recv().unwrap();
+    let body = serde_json::json!({"iterations": 1, "target_gap": 0.0});
+    let (code, out) = post_json(&state, "/api/preflop/solve", body).await;
+    assert_eq!(code, StatusCode::OK, "{out}");
+    // what the request looks at. The other tests share it and may have it move
+    // for a moment, so it has to stay.
+    let mut wanted = 0;
+    for _ in 0..1000 {
+        let waits = PF_WAITERS.load(Ordering::SeqCst) > PF_ASIDE.load(Ordering::SeqCst);
+        wanted = if waits { wanted + 1 } else { 0 };
+        if wanted == 50 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    enough.send(()).unwrap();
+    aside.join().unwrap();
+    assert_eq!(join(&state).await.state, "done");
+    assert_eq!(wanted, 50, "nobody told the request that a solve waits");
 }

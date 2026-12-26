@@ -1,6 +1,8 @@
 // REPORTS (web/js/reports.js) on the page's own index.html against a small
 // server made up here: Compare is open on two reports, and one of another
-// number of players is opened from the library.
+// number of players is opened from the library. Equity where a report keeps
+// none. And what the last one was sorted by goes when the next one has no such
+// column. And what the players' EVs add up to.
 // node tools/test_report_compare.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -18,17 +20,20 @@ const BOARDS = ['AhKd2c', '7s6s5h', 'QdQh3c', 'Jc8d4s'];
 const size = { bet: '33,75', raise: '60' }, menu = [size, size, size];
 const two = { board: 'AhKd2c', starting_pot: 6, effective_stack: 97, rake_pct: 0, rake_cap: 0, max_raises: 3, range_oop: 'AA', range_ip: 'KK', oop: menu, ip: menu, positions: ['BB', 'BTN'] };
 const three = { board: 'AhKd2c', starting_pot: 9, stacks: [97, 97, 97], ranges: ['AA', 'KK', 'QQ'], seats: ['BB', 'CO', 'BTN'], rake_pct: 0, rake_cap: 0, max_raises: 3, sizes: menu };
-const spots = { A: two, B: { ...two, effective_stack: 60 }, T: three, U: { ...three, starting_pot: 12 } };
+const icm = { payouts: [50, 30, 20], field: [97] };
+const spots = { A: two, B: { ...two, effective_stack: 60 }, T: three, U: { ...three, starting_pot: 12 }, raked: { ...two, rake_pct: 5, rake_cap: 3 }, prizes: { ...three, icm } };
 const players = name => (spots[name].ranges ? 3 : 2);
 const kind = name => (players(name) === 3 ? { kind: 'three' } : {});
 const bets = { kind: 'action', actor: 0, street: 0, pot: 6, actions: ['Check', 'Bet 2 (33%)'], kinds: ['check', 'bet'] };
+// at the first decision a report has each player's equity, at a later one of the turn or river it has not
+const equity = line => (line ? {} : { eq: 0.4, eqr: 1 });
 const routes = {
   '/api/version': () => ({ version: '1', server_level: 99 }),
   '/api/reports': () => Object.keys(spots).map(name => ({ name, created: 1766000000, lines: true, complete: true, n_flops: 4, ...kind(name), summary: { title: `report ${name}` } })),
   '/api/reports/get': b => ({ name: b.name, spot: spots[b.name], created: 1766000000, lines: true, complete: true, target_pct: 0.35, ...kind(b.name), flops: BOARDS.map(board => ({ board, weight: 12, exploit_pct: 0.3 })) }),
   '/api/reports/lines': b => ({
-    history: [{ ...bets, freqs: [0.6, 0.4], ev: Array(players(b.name)).fill(2), n_flops: 4 }],
-    rows: BOARDS.map((board, i) => ({ board, weight: 12, exploit_pct: 0.3, s: { ...bets, freqs: [0.6 - i / 10, 0.4 + i / 10], players: Array.from({ length: players(b.name) }, () => ({ w: 1, ev: 2, eq: 0.4, eqr: 1 })) } })),
+    history: Array(b.line ? 2 : 1).fill({ ...bets, freqs: [0.6, 0.4], ev: Array(players(b.name)).fill(2), n_flops: 4 }),
+    rows: BOARDS.map((board, i) => ({ board, weight: 12, exploit_pct: 0.3, s: { ...bets, freqs: [0.6 - i / 10, 0.4 + i / 10], players: Array.from({ length: players(b.name) }, () => ({ w: 1, ev: 2, ...equity(b.line) })) } })),
   }),
   '/api/reports/status': () => ({ running: false, queue: [] }),
 };
@@ -68,6 +73,64 @@ for (const [first, other, next, last] of [['A', 'B', 'T', 'U'], ['T', 'U', 'A', 
   assert.match(shown(), /EV/, `${next} beside ${last}`);
   await compare('');
 }
+
+// ----- a decision the report keeps no equity for: none is shown, not 0% -----
+for (const [first, other] of [['A', 'B'], ['T', 'U']]) {
+  await open(first);
+  const seen = async (view, el) => { await document.querySelectorAll('#rep-display button').find(b => b.dataset.display === view).click(); await wait(40); return `${words(el)} ${el.querySelectorAll('[data-tip]').map(e => e.dataset.tip).join(' ')}`; };
+  const all = async () => {
+    const table = await seen('table', els.table), textures = await seen('textures', els.textures), overall = words(els.aggregate);
+    await compare(other);
+    return { table, textures, overall, both: shown() };
+  };
+  const there = await all();
+  for (const [view, text] of Object.entries(there)) assert.match(text, view === 'both' ? /EQR 100%/ : /40\.0/, `${first}: ${view}`);
+  await compare('');
+  await els.ribbon.querySelectorAll('.hist-chip').find(c => /Check/.test(c.textContent)).click(); await wait(40);
+  const none = await all();
+  for (const [view, text] of Object.entries(none)) {
+    assert.doesNotMatch(text, /(?<![\d.±])0(\.0+)?%?(?![\d.])|NaN/, `${first}: ${view}`);
+    assert.match(text, /2\.00|33\.3%/, `${first}: ${view} has the EV`);
+  }
+  assert.match(none.overall, first === 'A' ? /BB equity — BB EQR —/ : /equity — · EQR —/);
+  assert.match(none.table, /Equity: BB — · /);
+  assert.doesNotMatch(none.both, /equity \d|EQR \d/, `${first} beside ${other}: no line for a number that is not there`);
+  await compare('');
+}
+assert.deepEqual(failed, []);
+
+// a report sorted by the third seat, then one of two players: the menu says how the flops are sorted
+{
+  const display = async name => { await document.querySelectorAll('#rep-display button').find(b => b.dataset.display === name).click(); await wait(40); };
+  const picked = () => $('rep-sort').querySelectorAll('option').find(o => o.getAttribute('selected') != null)?.value;
+  const sortBy = async key => { $('rep-sort').value = key; await $('rep-sort').fire('change'); await wait(40); };
+  await open('T');
+  for (const [view, key] of [['compare', 'dev2'], ['textures', 'eq2'], ['table', 'ev2']]) {
+    if (view === 'compare') await compare('U'); else await display(view);
+    await sortBy(key);
+    assert.equal(picked(), key, `${view}: ${key}`);
+  }
+  await open('A');
+  assert.equal(picked(), 'rank');
+  assert.deepEqual(els.table.querySelectorAll('.rep-board').map(words), ['7♠ 6♠ 5♥', 'J♣ 8♦ 4♠', 'Q♦ Q♥ 3♣', 'A♥ K♦ 2♣']);
+  await display('textures');
+  assert.equal(picked(), 'name');
+  await compare('B');
+  assert.equal(picked(), 'adbet');
+  await sortBy('deqr0');
+  await open('T');
+  await compare('U');
+  assert.equal(picked(), 'adbet', 'three players have no such column');
+}
+
+// what the EVs of the players add up to: rake and prizes take from the pot
+await document.querySelectorAll('#rep-display button').find(b => b.dataset.display === 'table').click(); await wait(40);
+for (const [name, sum] of [['A', "the two players' EVs add up to the pot."], ['T', "the three players' EVs add up to the pot."], ['raked', "the two players' EVs add up to the pot less the rake."], ['prizes', "EV is prize money counted in chips, so the three players' EVs do not add up to the pot."]]) {
+  await open(name);
+  const tip = els.legend.querySelector('.info-dot').dataset.tip;
+  assert.ok(tip.endsWith(sum), `${name}: ${tip}`);
+}
+assert.deepEqual(failed, []);
 
 assert.deepEqual(lost, []);
 console.log('report compare: ok');

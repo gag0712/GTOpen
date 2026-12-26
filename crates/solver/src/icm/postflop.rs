@@ -172,13 +172,11 @@ impl IcmPricer {
         }
     }
 
-    /// The stack that counts as nothing left. A bounty is all or nothing, so
-    /// with bounties it allows for stacks that come from sums of `f32`.
+    /// The stack that counts as nothing left. It allows for stacks that come
+    /// from sums of `f32`: who is out is all or nothing, for a bounty and for
+    /// the order of two players who bust in the same hand.
     fn busted(&self) -> f64 {
-        match self.bounties {
-            Some(_) => 1e-6 * self.reference.iter().sum::<f64>(),
-            None => 1e-9,
-        }
+        1e-6 * self.reference.iter().sum::<f64>()
     }
 
     /// The hand players left without chips, as a mask of bits, when the game

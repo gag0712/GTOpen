@@ -318,3 +318,22 @@ fn the_plan_counts_one_memory() {
     assert_eq!((plan.engine, plan.card), ("cpu", "too_big"));
     assert!((plan.ram_mb - (size.arena_mb + tree)).abs() < 1e-6);
 }
+
+/// Tables that are in memory already are not counted once more, though no round
+/// is behind them: the GPU's solver has read them once, or they got the memory
+/// of the game before.
+#[test]
+fn tables_in_memory_leave_the_gpu_its_room() {
+    let state = build(serde_json::json!({}));
+    let (solver, ..) = pf_session(&state).unwrap();
+    let s = lock_unpoisoned(&solver);
+    drop(solver::metal::preflop::MetalPreflop::new(&s).unwrap());
+    assert_eq!(s.iteration, 0);
+    let size = PfSize::of(&s);
+    assert!(
+        size.arena_mb > 0.1 && size.copy_mb == 0.0,
+        "{} of {} MB",
+        size.copy_mb,
+        size.arena_mb
+    );
+}

@@ -248,7 +248,8 @@ impl Kept {
                 Of::Two(s)
             }
             _ => {
-                let (mut s, _) = multiway::save::load(&self.bytes[..], Storage::Compressed)?;
+                let file = io::Cursor::new(&self.bytes[..]);
+                let (mut s, _) = multiway::save::load(file, Storage::Compressed)?;
                 s.ensure_symmetric();
                 Of::Three(s)
             }
@@ -330,18 +331,11 @@ impl Locks {
         labels: impl Iterator<Item = &'a String>,
         count: usize,
     ) -> Locks {
-        let one = |(node, play): (&u32, &Vec<f32>)| {
-            let start = 0xcbf2_9ce4_8422_2325 ^ *node as u64;
-            play.iter().fold(start, |h, x| {
-                (h ^ x.to_bits() as u64).wrapping_mul(0x0000_0100_0000_01b3)
-            })
-        };
         let model = labels.filter(|l| l.starts_with(PROFILE_LABEL)).count();
         Locks {
             own: count - model.min(count),
             model: model > 0,
-            // in whatever order they come
-            print: locks.map(one).reduce(|| 0, u64::wrapping_add),
+            print: solver::locks_print(locks),
         }
     }
 }

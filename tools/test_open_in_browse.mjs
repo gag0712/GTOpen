@@ -1,7 +1,8 @@
 // A report's flop and a hand of My Hands on their way into SETUP and Browse
 // (openReportSpot and openHandSpot of web/js/app.js): what fails on the way is
 // said, with a RETRY that goes the whole way again. And the ranges of any spot
-// put into SETUP (putRanges): all of them, or none.
+// put into SETUP (putRanges): all of them, or none. And a save (loadPicked),
+// for an open Browse page.
 // node tools/test_open_in_browse.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -54,4 +55,26 @@ await putRanges(2, ['QQ', undefined, 'JJ']);
 assert.deepEqual([tabs, open], [['AA', 'KK', 'QQ', '', 'JJ'], 2], 'a seat without a range is an empty one');
 await assert.rejects(putRanges(0, ['TT', '??']), /server unreachable/);
 assert.deepEqual([tabs, open], [['', '', 'QQ', '', 'JJ'], 0], 'BUILD TREE then says that a range is empty');
+
+// ----- a big save takes seconds to open: Browse, opened meanwhile, shows it then -----
+{
+  const at = app.indexOf('async function loadPicked'), end = app.indexOf('\n}\n', at) + 3;
+  assert.ok(at > 0 && end > at);
+  let tab = 'setup', did = [];
+  const page = {
+    $: id => (id === 'load-select' ? { value: '0' } : { classList: { contains: () => id === `view-${tab}` } }),
+    savedSolves: [{ name: 'a flop', players: 2 }], state: {}, labCheckedFor: '', localStorage: { setItem() {} },
+    api: { load: async name => { did.push(name); tab = clicked; }, status: async () => ({ spot_request: {} }), locks: async () => [] },
+    browser: { reset: () => did.push('reset'), setPositions() {}, refresh: () => did.push('read again') },
+    isThreeWay: () => false, applySpotToSetup: async () => did.push('SETUP'), pollStatus: async () => did.push('status'),
+    clearError() {}, toast() {}, reportError: e => { throw e; },
+  };
+  let clicked = 'setup';
+  const loadPicked = new Function('page', `with (page) { ${app.slice(at, end)}; return loadPicked; }`)(page);
+  await loadPicked();
+  assert.deepEqual(did.splice(0), ['a flop', 'reset', 'SETUP', 'status'], 'still in SETUP: the tab reads it when it is opened');
+  clicked = 'browse';
+  await loadPicked();
+  assert.deepEqual(did, ['a flop', 'reset', 'SETUP', 'status', 'read again']);
+}
 console.log('open in browse: ok');

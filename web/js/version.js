@@ -11,7 +11,7 @@
 // crates/server/src/version.rs); when that is below what this page needs,
 // the header asks for a restart. Raise both together whenever the page
 // starts to need something new from the server.
-export const NEEDS_SERVER_LEVEL = 63;
+export const NEEDS_SERVER_LEVEL = 64;
 
 export const RESTART_LABEL = '\u26a0 restart GTOpen';
 export const RESTART_TIP = 'This page is newer than the GTOpen program that is running, so some things will be missing or wrong. ' +
@@ -24,9 +24,10 @@ export const RESTART_TIP_INSTALLED = 'This page is newer than the GTOpen program
 /** Where an installed GTOpen's new versions are. Nothing looks there by itself. */
 export const RELEASES_URL = 'https://github.com/MatthewPDingle/GTOpen/releases';
 
-/** True when the running server is older than this page needs (no reply = older still). */
+/** True when the running server is older than this page needs (no reply = older still), or when another version
+ *  was put over the installed GTOpen that runs: the version shown is that of the files, not of the program. */
 export function needsRestart(info) {
-  return !((info?.server_level ?? 0) >= NEEDS_SERVER_LEVEL);
+  return !((info?.server_level ?? 0) >= NEEDS_SERVER_LEVEL) || !!info?.replaced;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

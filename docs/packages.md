@@ -19,9 +19,9 @@ A checkout keeps everything in one folder and the server runs in it. An installe
 
 When the port is taken, the launcher asks `/api/status` whether it is GTOpen, as `tools/server-status.ps1` does. If it is, also one started from a checkout, only the page opens. If it is something else, the launcher says so and stops nothing.
 
-**Quitting.** The server has no window. The page shows a QUIT button when `/api/version` says `packaged` (`web/js/quit.js`, `crates/server/src/quit.rs`). `POST /api/quit` answers 409 with what is running unless `force` is true, and the page then asks a second time. A save being written is finished first. A checkout's server refuses `/api/quit`.
+**Quitting.** The server has no window. The page shows a QUIT button when `/api/version` says `packaged` (`web/js/quit.js`, `crates/server/src/quit.rs`). `POST /api/quit` answers 409 with what is running unless `force` is true, and the page then asks a second time. A save being written is finished first. A Mac lets the user move or remove the app while it runs, and the page goes with it: `/` then answers with a small page out of the program itself that holds QUIT, because opening the app again only leads back to the running server. A checkout's server refuses `/api/quit`.
 
-**Updating.** The Windows setup and uninstaller look for a mark the running server holds and ask the user to quit GTOpen; they never end it. On a Mac, replacing the app while it runs leaves the old server running until QUIT.
+**Updating.** The Windows setup and uninstaller look for a mark the running server holds and ask the user to quit GTOpen; they never end it. On a Mac, replacing the app while it runs leaves the old server running until QUIT. Its page and its version number are those of the new files, so `/api/version` says `replaced` and the header asks for a restart, also when the server level is the same.
 
 ## What is in a package
 
@@ -88,7 +88,7 @@ python3 tools/package/smoke.py /path/to/GTOpen.app  # try a copy of it
 python tools\package\build.py                       # on Windows, with Inno Setup 6
 ```
 
-The result is in `target/package/`. The smoke test uses an empty home folder and a spare port, so it does not touch a GTOpen that is running. It solves, saves and loads, quits during a solve, and checks that the program's folder did not change. For tests the launcher reads `PORT`, `GTOPEN_DATA` (another data folder) and `GTOPEN_NO_BROWSER=1`.
+The result is in `target/package/`. The smoke test uses an empty home folder and a spare port, so it does not touch a GTOpen that is running. It solves, saves and loads, quits during a solve, moves the app while it runs (on a Mac), and checks that the program's folder did not change. `cargo test --release -p launcher` tries the launcher alone, with a stand-in for the server. For tests the launcher reads `PORT`, `GTOPEN_DATA` (another data folder) and `GTOPEN_NO_BROWSER=1`.
 
 A package that is given out must come from the official Rust toolchain, which holds the notices of the Rust standard library. Homebrew's does not; `build.py` says so, and stops for it on GitHub.
 

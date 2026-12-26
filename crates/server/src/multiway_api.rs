@@ -46,9 +46,11 @@ const SAVE_DIR: &str = "saves/3way";
 struct MwState {
     session: Mutex<Option<MwSession>>,
     status: Arc<Mutex<MwStatus>>,
-    /// `discard` of the open session, for a caller that cannot have `session`
-    /// yet: it is held until a solve that is being stopped has ended.
-    discard: Mutex<Option<Arc<AtomicBool>>>,
+    /// Held by whoever ends a solve until it has ended: a new spot waits for
+    /// that, as the solve still writes into the status they share. It can take
+    /// ten seconds, so it is not `session`, which every request needs for a
+    /// moment, on one of the few threads that answer the page.
+    ending: Mutex<()>,
 }
 
 struct MwSession {
@@ -191,6 +193,7 @@ pub(crate) struct SizeRow {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MwSpotRequest {
+    #[serde(deserialize_with = "crate::deserialize_board")]
     board: String,
     /// Ranges in postflop action order (first to act first).
     ranges: [String; NP],
@@ -242,7 +245,7 @@ fn spot_request_from_config(config: &MwSpotConfig) -> MwSpotRequest {
     };
     let shared = t.shared_sizing();
     MwSpotRequest {
-        board: config.board.clone(),
+        board: crate::board_text(&config.board),
         ranges: config.ranges.clone(),
         starting_pot: t.starting_pot,
         stacks: t.stacks,
@@ -410,14 +413,12 @@ fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
 }
 
 /// GPU memory (MB) a solve of the tree may use now: more than before, once the
-/// spot that was open is gone. `solved`: its arenas are full, so they are not
-/// among the free memory (a Mac's GPU works in the same).
+/// spot that was open is gone and this one has its memory.
 #[cfg_attr(not(feature = "metal"), allow(unused_variables))]
-fn gpu_cap_mb(info: &MwTreeInfo, solved: bool) -> u64 {
+fn gpu_cap_mb(info: &MwTreeInfo, solver: &MwSolver) -> u64 {
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     if info.gpu_available {
-        let copy_mb = if solved { 0.0 } else { info.arena_mb };
-        return crate::metal::room_mb(copy_mb).unwrap_or(info.gpu_cap_mb);
+        return crate::metal::room_three_mb(solver).unwrap_or(info.gpu_cap_mb);
     }
     match crate::gpu_budget() {
         (mb, true) => mb,
@@ -472,33 +473,32 @@ fn fits_in_memory(
 }
 
 /// Tells a solve that nobody will read its result, so that it skips its last
-/// accuracy check, also when it is being stopped already: whoever stops one
-/// holds the session until it has ended, and this does not wait for that.
+/// accuracy check, also when it is being stopped already.
 fn discard_solve() {
-    if let Some(d) = lock_unpoisoned(&MW.discard).as_ref() {
-        d.store(true, Ordering::Relaxed);
+    if let Some(s) = lock_unpoisoned(&MW.session).as_ref() {
+        s.discard.store(true, Ordering::Relaxed);
     }
 }
 
-/// Ends the solve of a session, if one is running, and waits for it.
-/// `discard`: nobody will read its result.
-fn end_solve(session: &mut MwSession, discard: bool) {
-    if discard {
-        session.discard.store(true, Ordering::Relaxed);
-    }
+/// Ends the solve of a session that goes, if one is running, and waits for it.
+fn end_solve(session: &mut MwSession) {
+    session.discard.store(true, Ordering::Relaxed);
     session.stop.store(true, Ordering::Relaxed);
     if let Some(w) = session.worker.take() {
         let _ = w.join();
     }
 }
 
-/// Stops and joins the solve worker, if one is running. The session stays.
-/// It is locked meanwhile, as with two players (`stop_current`): a new spot
-/// waits for the end of a solve that is being stopped, which still writes
-/// into the status they share.
-fn stop_worker() {
-    if let Some(s) = lock_unpoisoned(&MW.session).as_mut() {
-        end_solve(s, false);
+/// Stops and joins the solve worker, if one is running. The session stays, and
+/// Browse can read it meanwhile.
+fn stop_worker(mw: &MwState) {
+    let _ending = lock_unpoisoned(&mw.ending);
+    let worker = lock_unpoisoned(&mw.session).as_mut().and_then(|s| {
+        s.stop.store(true, Ordering::Relaxed);
+        s.worker.take()
+    });
+    if let Some(w) = worker {
+        let _ = w.join();
     }
 }
 
@@ -515,9 +515,10 @@ pub(crate) fn has_the_card() -> bool {
 /// started in between would run on with nobody left to stop it.
 pub(crate) fn drop_session() {
     discard_solve();
+    let _ending = lock_unpoisoned(&MW.ending);
     let mut open = lock_unpoisoned(&MW.session);
     if let Some(s) = open.as_mut() {
-        end_solve(s, true);
+        end_solve(s);
     }
     *open = None;
     *lock_unpoisoned(&MW.status) = MwStatus::default();
@@ -534,16 +535,15 @@ async fn install(app: &Arc<AppState>, solver: MwSolver, status: MwStatus) -> Res
         // other bet sizes belonged to the solve that is gone
         app.resize.forget();
         discard_solve();
+        let _ending = lock_unpoisoned(&MW.ending);
         let mut open = lock_unpoisoned(&MW.session);
         if let Some(s) = open.as_mut() {
-            end_solve(s, true);
+            end_solve(s);
         }
-        let discard = Arc::new(AtomicBool::new(false));
-        *lock_unpoisoned(&MW.discard) = Some(discard.clone());
         *open = Some(MwSession {
             solver: Arc::new(Mutex::new(solver)),
             stop: Arc::new(AtomicBool::new(false)),
-            discard,
+            discard: Arc::new(AtomicBool::new(false)),
             worker: None,
             lock_gen: Arc::new(AtomicU64::new(0)),
         });
@@ -586,11 +586,11 @@ async fn build(
     let instead = "; use fewer bet sizes or a later street";
     fits_in_memory(&app, &info, "this tree", instead)?;
     drop_all(&app).await?;
-    info.gpu_cap_mb = gpu_cap_mb(&info, false);
     let solver =
         tokio::task::spawn_blocking(move || MwSolver::new(Arc::new(spot), Storage::Compressed))
             .await
             .map_err(|e| bad_request(e.to_string()))?;
+    info.gpu_cap_mb = gpu_cap_mb(&info, &solver);
     // the request goes back word for word, so the page can tell that its form
     // still describes the tree
     let status = MwStatus {
@@ -646,10 +646,38 @@ pub(crate) fn answer_id(s: &MwSolver) -> u64 {
     id.finish()
 }
 
+/// A solve starts, on the answer `st` tells of. `moved`: the locks changed
+/// since that was worked out.
+fn starts(st: &mut MwStatus, moved: bool) {
+    st.state = "running".into();
+    st.solves += 1;
+    st.error.clear();
+    st.gpu_note.clear();
+    st.gpu = false;
+    st.gpu_used_mb = 0.0;
+    // the last accuracy measured stays, with its round: STOP may come before
+    // the next check. It is that of the answer, or of one a few rounds older
+    // where the solve before was stopped without a check
+    let older = st.history.len().saturating_sub(1);
+    st.history.drain(..older);
+    // (Browse reads that answer until there is something newer; with other
+    // locks the figure is not that of the game any more)
+    let known = st.history.last().filter(|_| !moved);
+    st.shown_pct = known.map(|h| h.exploit_pct);
+    st.ends = None;
+}
+
 async fn solve(
     State(app): State<Arc<AppState>>,
     Json(req): Json<SolveRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    if !running() {
+        // SAVE has the solver until its file is written. That is waited for
+        // here and not with the session in hand (`MwState::ending`).
+        let solver = session_solver()?;
+        let free = tokio::task::spawn_blocking(move || drop(handler_lock(&solver)));
+        free.await.map_err(|e| bad_request(e.to_string()))?;
+    }
     let mut g = lock_unpoisoned(&MW.session);
     let sess = g
         .as_mut()
@@ -670,24 +698,7 @@ async fn solve(
     sess.stop.store(false, Ordering::Relaxed);
     app.resize.forget();
     let moved = lock_unpoisoned(&sess.solver).locks_moved();
-    {
-        let mut st = lock_unpoisoned(&MW.status);
-        st.state = "running".into();
-        st.solves += 1;
-        st.error.clear();
-        st.gpu_note.clear();
-        st.gpu = false;
-        st.gpu_used_mb = 0.0;
-        // the accuracy it goes on from is that of the answer until a round is
-        // run: STOP may come before the first one
-        let now = st.iteration;
-        st.history.retain(|h| h.iteration == now);
-        // (Browse reads that answer until there is something newer; with
-        // other locks the figure is not that of the game any more)
-        let known = st.history.last().filter(|_| !moved);
-        st.shown_pct = known.map(|h| h.exploit_pct);
-        st.ends = None;
-    }
+    starts(&mut lock_unpoisoned(&MW.status), moved);
     app.kept.solve_starts();
     let solver = sess.solver.clone();
     let open = crate::resize::Of::Three(solver.clone());
@@ -982,10 +993,13 @@ fn run(
     req: SolveRequest,
     engine: String,
 ) -> Result<&'static str, String> {
+    #[cfg(feature = "card")]
+    if engine == "gpu" && !crate::gpu_enabled() {
+        return Err("GPU solve unavailable: it is switched off (SOLVER_GPU=0)".into());
+    }
     // ("auto" on a computer without a card is the processor, with no reason to give)
     #[cfg(feature = "card")]
-    let card =
-        (engine == "gpu" && crate::gpu_enabled()) || (engine == "auto" && crate::gpu_there());
+    let card = engine == "gpu" || (engine == "auto" && crate::gpu_there());
     // the card does not know locks: a locked spot is solved on the CPU
     #[cfg(feature = "card")]
     let locked = !lock_unpoisoned(&solver).locks.is_empty();
@@ -1051,7 +1065,8 @@ fn run(
                 let mut check = Duration::ZERO;
                 let mut plan =
                     CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
-                while g.iteration < base + req.max_iterations {
+                let last = base.saturating_add(req.max_iterations);
+                while g.iteration < last {
                     // a warm start has no strategy to show before its first round
                     let bare = started.is_some() && g.iteration == base;
                     if ending.asked() && !bare {
@@ -1084,7 +1099,7 @@ fn run(
                         plan.measured(checked, pr.exploit_pct_pot);
                         copies.measured(pr.exploit_pct_pot);
                         record(&status, &pr, base, true);
-                        let ends = plan.ends(base.saturating_add(req.max_iterations));
+                        let ends = plan.ends(last);
                         lock_unpoisoned(&status).ends = ends;
                         done = pr.exploit_pct_pot <= req.target_exploit_pct;
                     }
@@ -1192,6 +1207,7 @@ fn run(
     let mut done = false;
     let mut checked = base;
     let mut check = Duration::ZERO;
+    let last = base.saturating_add(req.max_iterations);
     let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
     loop {
         if ending.asked() {
@@ -1199,7 +1215,7 @@ fn run(
         }
         yield_to_waiters();
         let mut s = lock_unpoisoned(&solver);
-        if s.iteration >= base + req.max_iterations {
+        if s.iteration >= last {
             break;
         }
         let round = Instant::now();
@@ -1210,8 +1226,7 @@ fn run(
             check = 2 * round.elapsed();
         }
         count(&status, s.iteration, start.elapsed(), base);
-        let k = s.iteration - base;
-        if plan.due(s.iteration) || k >= req.max_iterations {
+        if plan.due(s.iteration) || s.iteration >= last {
             let began = Instant::now();
             let elapsed = start.elapsed().as_secs_f64();
             let late = || ending.too_late(began, check);
@@ -1223,7 +1238,7 @@ fn run(
             plan.measured(checked, pr.exploit_pct_pot);
             drop(s);
             record(&status, &pr, base, false);
-            let ends = plan.ends(base.saturating_add(req.max_iterations));
+            let ends = plan.ends(last);
             lock_unpoisoned(&status).ends = ends;
             if pr.exploit_pct_pot <= req.target_exploit_pct {
                 done = true;
@@ -1256,7 +1271,7 @@ fn run(
 /// Returns when the solve has ended (after its last accuracy check, if that
 /// is one of `LAST_WORDS`).
 async fn stop() -> Json<serde_json::Value> {
-    tokio::task::spawn_blocking(stop_worker).await.ok();
+    tokio::task::spawn_blocking(|| stop_worker(&MW)).await.ok();
     Json(serde_json::json!({"ok": true}))
 }
 
@@ -1581,7 +1596,7 @@ async fn load(
     let iteration = s.iteration;
     let exploit_pct = hdr.exploit_pct_pot;
     let mut info = tree_info(&s.spot, secs);
-    info.gpu_cap_mb = gpu_cap_mb(&info, true);
+    info.gpu_cap_mb = gpu_cap_mb(&info, &s);
     let status = MwStatus {
         state: "done".into(),
         iteration,
@@ -1715,6 +1730,17 @@ mod size_tests {
         let back = spot_request_from_config(&cfg);
         assert!(back.sizes.is_none());
         assert_eq!(json!(back.seat_sizes), menus);
+    }
+
+    /// As with two players: the page reads a board two letters at a time.
+    #[test]
+    fn a_board_comes_back_the_way_the_page_writes_it() {
+        let menu = rows(["", "50", "75"], ["", "", ""]);
+        let req = request(json!({"sizes": menu, "board": "ks 9D,4c 7h"})).unwrap();
+        assert_eq!(req.board, "Ks9d4c7h");
+        let mut saved = spot_config(&req).unwrap();
+        saved.board = "ks 9d 4c 7h".into();
+        assert_eq!(spot_request_from_config(&saved).board, "Ks9d4c7h");
     }
 
     #[test]
@@ -1887,6 +1913,75 @@ mod ending_tests {
 mod live_tests {
     use super::*;
     use solver::tree::parse_sizes;
+
+    /// STOP on a slow spot skips the last check. The solve that goes on from
+    /// there still says how accurate the answer was, and after which round.
+    #[test]
+    fn a_solve_that_goes_on_keeps_the_last_accuracy_and_its_round() {
+        let at = |iteration, exploit_pct| MwHistoryPoint {
+            iteration,
+            exploit_pct,
+            elapsed_secs: 0.0,
+        };
+        let stopped = MwStatus {
+            state: "stopped".into(),
+            iteration: 47,
+            exploit_pct: 1.32,
+            history: vec![at(30, 2.5), at(40, 1.32)],
+            ..Default::default()
+        };
+        for moved in [false, true] {
+            let mut st = stopped.clone();
+            starts(&mut st, moved);
+            let kept: Vec<_> = st.history.iter().map(|h| h.iteration).collect();
+            assert_eq!((kept, st.exploit_pct), (vec![40], 1.32));
+            // with other locks it is not the accuracy of what Browse reads
+            assert_eq!(st.shown_pct, (!moved).then_some(1.32));
+        }
+        let mut st = MwStatus::default();
+        starts(&mut st, false);
+        assert!(st.history.is_empty() && st.shown_pct.is_none());
+    }
+
+    /// STOP waits for the solve to end. Every request takes the session for a
+    /// moment on one of the few threads that answer the page, so it has to be
+    /// free all that time.
+    #[test]
+    fn stop_leaves_the_session_to_others_while_it_waits() {
+        let bets = parse_sizes("66").unwrap();
+        let spot = MwSpot::new(MwSpotConfig {
+            board: "Ks9s4s2cQd".into(),
+            ranges: ["AA", "JJ", "88"].map(String::from),
+            tree: MwTreeConfig::uniform(30.0, 45.0, &bets, &[]),
+            seats: None,
+        })
+        .unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        // a solve at its last accuracy check, until this test lets it end
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let mw = MwState::default();
+        *lock_unpoisoned(&mw.session) = Some(MwSession {
+            solver: Arc::new(Mutex::new(MwSolver::new(Arc::new(spot), Storage::F32))),
+            stop: stop.clone(),
+            discard: Arc::new(AtomicBool::new(false)),
+            worker: Some(std::thread::spawn(move || ended.recv().unwrap())),
+            lock_gen: Arc::new(AtomicU64::new(0)),
+        });
+        std::thread::scope(|s| {
+            let stopping = s.spawn(|| stop_worker(&mw));
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let free = (0..500).any(|_| {
+                std::thread::sleep(Duration::from_millis(2));
+                mw.session.try_lock().is_ok()
+            });
+            let waits = !stopping.is_finished();
+            end.send(()).unwrap();
+            assert!(free, "the session is held until the solve has ended");
+            assert!(waits, "STOP did not wait for the end of the solve");
+        });
+    }
 
     /// A river solved on the CPU, with somebody looking at it or not.
     fn solved(look: bool) -> (MwStatus, String, usize) {

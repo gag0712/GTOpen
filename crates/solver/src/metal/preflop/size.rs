@@ -5,7 +5,10 @@
 use std::sync::OnceLock;
 
 use super::Device;
-use crate::preflop::{equity::NUM_CLASSES, metal_plan, PreflopConfig, PreflopSolver, TreeEstimate};
+use crate::{
+    preflop::{equity::NUM_CLASSES, metal_plan, PreflopConfig, PreflopSolver, TreeEstimate},
+    sysmem::untouched_bytes,
+};
 
 /// The least nodes times pairs of seats (each seat with each other) that go to
 /// the GPU. A round there takes 0.4 ms for two seats and 1 ms for three however
@@ -66,6 +69,13 @@ pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
 /// that prices three players exactly.
 pub fn policy_bytes(s: &PreflopSolver) -> u64 {
     4 * (metal_plan::policy_numbers(s) + super::three_of(s) as u64)
+}
+
+/// What the CPU's copy of a game will still take of the memory that is free, in
+/// bytes: see `metal::copy_to_come`.
+pub fn copy_to_come(s: &PreflopSolver) -> u64 {
+    let (regrets, sums) = metal_plan::arenas(s);
+    untouched_bytes(regrets) + untouched_bytes(sums)
 }
 
 /// The equity tables and the deck, in bytes.

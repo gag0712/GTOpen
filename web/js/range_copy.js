@@ -93,6 +93,8 @@ export function initRangeCopy(wrap, ranges) {
     open(true);
   });
   document.addEventListener('click', e => { if (!wrap.contains(e.target)) open(false); });
+  // a key that walks the line leaves the decision whose hands the open menu has
+  document.addEventListener('keydown', e => { if (e.defaultPrevented && !menu.classList.contains('hidden')) open(false); });
   wrap.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || menu.classList.contains('hidden')) return;
     e.stopPropagation();

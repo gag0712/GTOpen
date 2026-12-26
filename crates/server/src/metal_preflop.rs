@@ -13,7 +13,7 @@ use solver::{
     check_plan::{CheckPlan, CopyPace},
     metal::{
         budget,
-        preflop::{most, need_of, policy_bytes, refused, worthwhile, MetalPreflop},
+        preflop::{copy_to_come, most, need_of, policy_bytes, refused, worthwhile, MetalPreflop},
     },
     preflop::{rnr::PfTrustReadout, PreflopConfig, PreflopSolver, TreeEstimate},
 };
@@ -37,6 +37,7 @@ impl PfSize {
             gpu_policy_mb: policy_mb(s),
             gpu_large_tree_mb: f64::INFINITY, // this engine has no such mode
             gpu_large_policy_mb: 0.0,
+            copy_mb: copy_to_come(s) as f64 / 1e6,
             cpu_only: too_small(s.nodes.len(), s.n).or_else(|| refused(est.as_ref()?)),
         }
     }
@@ -50,13 +51,14 @@ impl PfSize {
             gpu_policy_mb: 0.0,
             gpu_large_tree_mb: f64::INFINITY,
             gpu_large_policy_mb: 0.0,
+            copy_mb: est.arena_len as f64 * 8.0 / 1e6,
             cpu_only: too_small(est.nodes as usize, cfg.positions.len()).or_else(|| refused(est)),
         }
     }
 
     /// Where it will solve, from the memory free right now. The GPU works in
     /// the computer's own memory: the CPU's copy of the game goes in there too,
-    /// unless a solve has filled it already (`solved`).
+    /// unless it was there already or a solve has filled it (`solved`).
     pub(crate) fn plan(&self, solved: bool) -> PfEnginePlan {
         let (card, cpu) = match (budget().zip(most()), self.cpu_only) {
             _ if !enabled() => (PfCard::Off, None),
@@ -66,7 +68,7 @@ impl PfSize {
             ),
             (_, Some(why)) => (PfCard::Missing, Some(("unused", why))),
             (Some((room, most)), None) => {
-                let copy = if solved { 0.0 } else { self.arena_mb * 1e6 };
+                let copy = if solved { 0.0 } else { self.copy_mb * 1e6 };
                 let card = PfCard::Ready {
                     budget_mb: room.saturating_sub(copy as u64) / 1_000_000,
                     total_mb: most / 1_000_000,

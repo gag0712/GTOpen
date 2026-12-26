@@ -335,8 +335,11 @@ pub(crate) async fn start(
         return Ok(Json(ResizeStatus::default()));
     }
     let id = state.resize.ids.fetch_add(1, Ordering::SeqCst) + 1;
-    // an older request ends here, and its answers make room
-    state.resize.forget();
+    // an older request ends here, and its answers make room. What the page asks
+    // by itself may come to nothing: until it starts, finished answers stay
+    if !req.by_itself || state.resize.running() {
+        state.resize.forget();
+    }
     state.resize.newest.store(id, Ordering::SeqCst);
     let app = state.clone();
     tokio::task::spawn_blocking(move || begin(&app, id, &solver, lock_gen, req, menus))
@@ -533,9 +536,10 @@ fn begin(
     menus: Vec<Menu>,
 ) -> Result<ResizeStatus, ApiError> {
     let read = read(solver, lock_gen, req.path, req.closer)?;
-    // a lock that a size leaves behind is said before anything starts
+    // a lock that a size leaves behind, and a size that is no bet here, are
+    // said before anything starts: the sizes after it would not be solved
     for sizes in menus.iter().filter_map(|m| m.1.as_deref()) {
-        both!(&read.branch, b => b.keeps_locks(sizes)).map_err(bad_request)?;
+        both!(&read.branch, b => b.takes(sizes)).map_err(bad_request)?;
     }
     // the first menu's tree says at once whether this can be done
     let room = room_mb(read.held);
@@ -783,8 +787,8 @@ pub(crate) async fn stop(State(state): State<Arc<AppState>>) -> Json<ResizeStatu
         job.status.running = false;
         job.status.exploit_pct = None;
         job.status.ends = None;
-    } else if job.status.id == 0 {
-        // still being read out of the solve
+    } else {
+        // a newer one may still be being read out of the solve
         state.resize.newest.store(0, Ordering::SeqCst);
     }
     Json(job.status.clone())
@@ -1126,6 +1130,10 @@ mod tests {
         for menus in [&[][..], &["x"], &["0"], &["-5"], &[""], &["1 2 3 4 5 6"]] {
             assert!(ask(&state, vec![], menus).await.is_err(), "{menus:?}");
         }
+        // a size that is no bet here ends nothing in the middle: 75 would
+        // never be solved
+        let e = said(ask(&state, vec![], &["50", "3x", "75"]).await);
+        assert!(e.1.starts_with("One of these sizes is no bet"), "{}", e.1);
         assert!(ask(&state, vec![act(7)], &["50"]).await.is_err());
         assert!(see(&state, vec![act(7)]).await.is_err());
         let both = ResizeRequest {

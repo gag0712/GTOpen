@@ -24,8 +24,11 @@ FLOPS AS CSV / HAND CLASSES AS CSV (`web/js/report_csv.js`, `paintCsv` in
 ribbon's decision as a file, a line per flop, or per kind of hand in the Hand
 classes view. Page only, from what the report stores, so old reports work too.
 The first lines are the flops pooled with the page's own weights. A number the
-report does not have is an empty field, never a 0. Not for size sweeps or turn
-and river reports, which open in views of their own.
+report does not have is an empty field, never a 0, and "—" on the page: equity
+and EQR are kept at every flop decision, but on the turn only for the first
+decision and the replies to it, on the river only for the first, and never
+where a card is still to come (`hasEq`). Not for size sweeps or turn and river
+reports, which open in views of their own.
 
 ## Queue and time estimate
 
@@ -33,12 +36,19 @@ The report queue and time estimate (`crates/server/src/report_queue.rs`,
 `web/js/report_form.js`, `node tools/test_report_form.mjs`): one report runs
 at a time. `POST /api/reports/queue` takes the body of `/api/reports/run`; it
 starts the report when nothing runs and otherwise keeps it in line (`{ok,
-queued, position, id}`; 409 for a name that is running or waiting). A report
-worker starts the next one as its last step. A run is claimed before its
+queued, position, id}`; 409 for a name that is running or waiting, in upper or
+lower case: Windows and macOS keep both in one file). A report
+worker starts the next one as its last step. The status is then the next one's, so
+the page reads from a report's file how it ended (`reportEnded`: `complete`,
+and `error` where it failed). A run is claimed before its
 folder of flops is emptied (`claim_report`, `empty_dir`): one that is refused
-leaves the old report of that name whole. `/api/reports/status` lists the
+leaves the old report of that name whole. What a run is writing cannot be deleted
+(409), the per-size reports of a size run included: it would stop with an
+error. Those go with their run, when it is deleted and when
+another report is written over it (`delete_variants`; the page says so before). `/api/reports/status` lists the
 line in `queue`, `POST /api/reports/queue/remove {id}` takes one out, and STOP
-stops only the running report. The line is in memory only. `/api/reports/run`
+stops only the running report, by its name (`{name}`), so one that has begun
+since is left alone. The line is in memory only. `/api/reports/run`
 itself still answers 409 while a report runs (Browse's best size box relies
 on it). `POST /api/reports/estimate` (same body, the name may be empty)
 answers `{flops, estimate?: {seconds, basis, from, why_unknown?}}`: the flops
@@ -124,7 +134,9 @@ report's key (`reportName`) is its line, its spot and what was settled
 `/api/locks/list`): made again from the same it takes the old one's place, and
 the same cards in another pot or with play locked are a report of their own,
 with its pot and "locked play" or "player model" (`settledTags`) in the
-library and over the report. Rules worth keeping: every
+library and over the report. Two player models lock the same decisions, so the
+reply's `print` (the locked play itself as a short text, server level 64) is
+part of what was settled. Rules worth keeping: every
 card is exactly ONE kind (`cardKind`: pairs the board, flush, straight,
 overcard, high card T+, blank, in that order; the pair, flush and straight
 rules are `report_turns.js`'s and the test holds them together) so a grid per
@@ -147,7 +159,9 @@ size sweep on that one 4- or 5-card board, saved as "Best size <board>
 that name (`freeName`; two players only). What is read later goes on while the
 user moves to another line, and `pathOf` means that line from then on: every
 such loop looks at `S.seq` before each read and stops
-(`node tools/test_page_solves.mjs`). A report is in the library from its first
+(`node tools/test_page_solves.mjs`). Another spot can be opened meanwhile too,
+and it answers the same line with hands of its own: `stillOpen` is asked again
+before anything that was read is kept. A report is in the library from its first
 save on (`save`), not while it is read. Layout rules Pan set
 while testing: the Chart is ONE CSS grid with a track per card, so columns
 cannot overlap at any width; every hand grid is the same box in every view

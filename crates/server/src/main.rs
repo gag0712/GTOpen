@@ -42,6 +42,7 @@ mod metal;
 #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
 mod metal_preflop;
 mod multiway_api;
+mod other_sites;
 mod page_files;
 mod pipeline;
 mod practice;
@@ -60,6 +61,12 @@ mod why_three;
 
 #[cfg(all(test, feature = "card"))]
 mod report_tests;
+
+#[cfg(all(
+    test,
+    any(feature = "card", all(feature = "metal", target_os = "macos"))
+))]
+mod card_lock_tests;
 
 #[cfg(all(test, feature = "metal", target_os = "macos", not(feature = "card")))]
 mod metal_preflop_tests;
@@ -103,6 +110,22 @@ fn still_there(path: &std::path::Path, name: &str) -> Result<(), ApiError> {
         true => Ok(()),
         false => Err(bad_request(format!("\"{name}\" is not there any more"))),
     }
+}
+
+/// Writes one of the user's files. The one it replaces stays until the new one
+/// is there whole: on a full disk it would be lost otherwise.
+fn replace_file(path: &std::path::Path, v: &serde_json::Value) -> Result<(), ApiError> {
+    let text = serde_json::to_string_pretty(v).map_err(|e| bad_request(e.to_string()))?;
+    hands::write_whole(path, &text).map_err(bad_request)
+}
+
+/// The files of a folder of such ones (a write that a crash ended leaves
+/// another beside them).
+fn json_files(dir: &str) -> impl Iterator<Item = std::path::PathBuf> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    files
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
 }
 
 /// Deletes one of the user's files; one that is gone already is no fault.
@@ -207,6 +230,12 @@ fn yield_to_browse() {
 #[derive(Default)]
 struct AppState {
     session: Mutex<Option<Session>>,
+    /// Held by whoever ends a postflop solve until it has ended: a new spot
+    /// waits for that, as the solve still writes into the status they share.
+    /// It can take many seconds (one more accuracy check), so it is not
+    /// `session`, which every request needs for a moment, on one of the few
+    /// threads that answer the page.
+    ending: Mutex<()>,
     /// Set while the postflop session is being replaced: a solve stopped for
     /// that skips its last exploitability measurement, which nobody would read.
     discard_solve: AtomicBool,
@@ -390,6 +419,10 @@ struct PfSize {
     /// not cover the game.
     gpu_large_tree_mb: f64,
     gpu_large_policy_mb: f64,
+    /// What of the tables was still to come into memory when the game was built
+    /// or loaded (MB): a Mac's GPU works in the same.
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
+    copy_mb: f64,
     /// Why the game is not one for the Mac's GPU, however much memory is free.
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     cpu_only: Option<&'static str>,
@@ -775,6 +808,7 @@ struct SizesRequest {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SpotRequest {
+    #[serde(deserialize_with = "deserialize_board")]
     board: String,
     range_oop: String,
     range_ip: String,
@@ -816,6 +850,25 @@ struct SpotRequest {
 fn clean_positions(positions: Option<[String; 2]>) -> Option<[String; 2]> {
     let names = positions?.map(|name| name.trim().chars().take(12).collect::<String>());
     names.iter().any(|name| !name.is_empty()).then_some(names)
+}
+
+/// A board the way the page writes it and reads it, two letters a card:
+/// "Ks7h2d" for "ks 7h 2d" or "Ks,7h,2d". What is no board stays as it is, and
+/// building the spot says what is wrong with it.
+pub(crate) fn board_text(board: &str) -> String {
+    match solver::cards::parse_cards(board) {
+        Ok(cards) => solver::cards::cards_to_string(&cards),
+        Err(_) => board.to_string(),
+    }
+}
+
+/// `deserialize_with` for the board of a spot request, which goes back to the
+/// page with the status.
+pub(crate) fn deserialize_board<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(|board| board_text(&board))
 }
 
 /// The all-in threshold of a new postflop setup, as a percent. The page's
@@ -1000,16 +1053,11 @@ fn gpu_budget() -> (u64, bool) {
 
 /// Build the tree-info summary returned to the UI, including the RAM (arena)
 /// and estimated VRAM footprint plus the live GPU budget for this spot.
-/// `solved`: its arenas are full, so they are not among the free memory (a
-/// Mac's GPU works in the same).
-#[cfg_attr(not(feature = "metal"), allow(unused_variables))]
-fn tree_info(spot: &Spot, arena_mb: f64, solved: bool) -> TreeInfo {
+fn tree_info(solver: &Solver) -> TreeInfo {
+    let spot = &solver.spot;
     let plan = gpu_budget();
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
-    let plan = {
-        let copy_mb = if solved { 0.0 } else { arena_mb };
-        metal::plan_mb(spot, copy_mb).map_or(plan, |mb| (mb, true))
-    };
+    let plan = metal::plan_mb(solver).map_or(plan, |mb| (mb, true));
     let (gpu_cap_mb, gpu_available) = plan;
     let vram_mb = spot.vram_estimate_bytes() as f64 / 1e6;
     // Only a spot that may not fit whole pays for the second plan.
@@ -1024,7 +1072,7 @@ fn tree_info(spot: &Spot, arena_mb: f64, solved: bool) -> TreeInfo {
     TreeInfo {
         nodes: spot.tree.nodes.len(),
         action_nodes: spot.num_action_nodes(),
-        arena_mb,
+        arena_mb: solver.arena_bytes() as f64 / 1e6,
         vram_mb,
         gpu_min_mb,
         gpu_cap_mb,
@@ -1307,7 +1355,7 @@ async fn build_spot(
     .await
     .map_err(|e| bad_request(e.to_string()))?;
     // (now that the old one is gone: a GPU has that much more room)
-    let info = tree_info(&solver.spot, arena_mb, false);
+    let info = tree_info(&solver);
 
     let session = Session {
         solver: Arc::new(Mutex::new(solver)),
@@ -1383,6 +1431,13 @@ async fn start_solve(
     State(state): State<Arc<AppState>>,
     Json(req): Json<SolveRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    if state.status.lock().unwrap().state != "running" {
+        // SAVE has the solver until its file is written. That is waited for
+        // here and not with the session in hand, which every request needs.
+        let (solver, _) = session_solver(&state)?;
+        let free = tokio::task::spawn_blocking(move || drop(browse_lock(&solver)));
+        free.await.map_err(|e| bad_request(e.to_string()))?;
+    }
     let mut session_guard = state.session.lock().unwrap();
     let session = session_guard
         .as_mut()
@@ -2018,31 +2073,8 @@ fn gpu_solve_inner(
     let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
     let mut copies = CopyPace::new();
     loop {
-        // a warm start has no strategy to show before its first round
-        let bare = base == solver::warm::WARM_CLOCK && gpu.iteration == base;
-        if stop.load(Ordering::Relaxed) && !bare {
-            let mut s = lock_unpoisoned(&solver);
-            // the number shown for a stopped solve belongs to what it leaves
-            // (best response on the device, as at every check)
-            let last = if measure_at_stop(app, gpu.iteration) {
-                Some((gpu.iteration, gpu.exploitability(&s)?))
-            } else {
-                None
-            };
-            gpu.sync_to_cpu(&mut s)?;
-            gpu.download_fits(&mut s)?;
-            let note = finish_fits(&mut s);
-            s.ensure_symmetric();
-            drop(s);
-            end_sweep(app);
-            let mut st = app.status.lock().unwrap();
-            if let Some((it, e)) = last {
-                record_last_measurement(&mut st, it, e, pot, start.elapsed().as_secs_f64());
-            }
-            end_fits_status(&mut st, note);
-            st.state = "stopped".to_string();
-            return Ok(());
-        }
+        // locks that changed come before STOP: the accuracy on show for a
+        // stopped solve is that of the spot with them
         let g = lock_gen.load(Ordering::Relaxed);
         if g != seen_gen {
             seen_gen = g;
@@ -2074,6 +2106,31 @@ fn gpu_solve_inner(
                 st.ends = None;
             }
         }
+        // a warm start has no strategy to show before its first round
+        let bare = base == solver::warm::WARM_CLOCK && gpu.iteration == base;
+        if stop.load(Ordering::Relaxed) && !bare {
+            let mut s = lock_unpoisoned(&solver);
+            // the number shown for a stopped solve belongs to what it leaves
+            // (best response on the device, as at every check)
+            let last = if measure_at_stop(app, gpu.iteration) {
+                Some((gpu.iteration, gpu.exploitability(&s)?))
+            } else {
+                None
+            };
+            gpu.sync_to_cpu(&mut s)?;
+            gpu.download_fits(&mut s)?;
+            let note = finish_fits(&mut s);
+            s.ensure_symmetric();
+            drop(s);
+            end_sweep(app);
+            let mut st = app.status.lock().unwrap();
+            if let Some((it, e)) = last {
+                record_last_measurement(&mut st, it, e, pot, start.elapsed().as_secs_f64());
+            }
+            end_fits_status(&mut st, note);
+            st.state = "stopped".to_string();
+            return Ok(());
+        }
         gpu.iterate()?;
         let it = gpu.iteration;
         // per-run budget: cumulative counter, per-run termination (like the
@@ -2083,6 +2140,12 @@ fn gpu_solve_inner(
             let mut advanced = false;
             let (e, finished, fits, note) = {
                 let mut s = lock_unpoisoned(&solver);
+                // locks or a trust level that changed meanwhile come first
+                if lock_gen.load(Ordering::Relaxed) != seen_gen
+                    || s.average_epoch != gpu.average_epoch()
+                {
+                    continue;
+                }
                 // best response runs on the GPU (~50ms); the full arena
                 // download is only paid now and then and when it ends
                 let e = gpu.exploitability(&s)?;
@@ -2203,14 +2266,8 @@ fn install_session(state: &Arc<AppState>, session: Session, status: StatusInfo) 
     let _turn = lock_unpoisoned(&OPENING);
     // (the other spot may be one for three players)
     multiway_api::drop_session();
-    let mut guard = lock_unpoisoned(&state.session);
-    if let Some(old) = guard.as_mut() {
-        state.discard_solve.store(true, Ordering::Relaxed);
-        old.stop.store(true, Ordering::Relaxed);
-        if let Some(handle) = old.worker.take() {
-            let _ = handle.join();
-        }
-    }
+    let _ending = lock_unpoisoned(&state.ending);
+    let mut guard = without_solve(state);
     *guard = Some(session);
     *lock_unpoisoned(&state.status) = status;
     // WHY's private copy and other bet sizes belonged to the solve that is gone
@@ -2218,29 +2275,48 @@ fn install_session(state: &Arc<AppState>, session: Session, status: StatusInfo) 
     state.resize.forget();
 }
 
-/// Stop the running solve and wait for its end. With `drop_session` the
-/// session goes too: it is returned, to be dropped or learned from.
-fn stop_current(state: &Arc<AppState>, drop_session: bool) -> Option<Session> {
-    let mut guard = state.session.lock().unwrap();
-    if let Some(session) = guard.as_mut() {
-        if drop_session {
+/// The session with no solve in it, for a caller that holds `ending` and puts
+/// another one in its place. The session is free while this waits for a solve
+/// to end; one that begins in the meantime is ended too.
+fn without_solve(state: &AppState) -> std::sync::MutexGuard<'_, Option<Session>> {
+    loop {
+        let mut open = lock_unpoisoned(&state.session);
+        let worker = open.as_mut().and_then(|s| {
             state.discard_solve.store(true, Ordering::Relaxed);
-        }
-        session.stop.store(true, Ordering::Relaxed);
-        if let Some(handle) = session.worker.take() {
-            let _ = handle.join();
-        }
-        if drop_session {
-            let old = guard.take();
-            let mut status = state.status.lock().unwrap();
-            *status = StatusInfo {
-                state: "idle".to_string(),
-                ..Default::default()
-            };
-            return old;
-        }
+            s.stop.store(true, Ordering::Relaxed);
+            s.worker.take()
+        });
+        let Some(worker) = worker else { return open };
+        drop(open);
+        let _ = worker.join();
     }
-    None
+}
+
+/// Stop the running solve and wait for its end; Browse can read the session
+/// meanwhile. With `drop_session` the session goes too: it is returned, to be
+/// dropped or learned from.
+fn stop_current(state: &Arc<AppState>, drop_session: bool) -> Option<Session> {
+    if drop_session {
+        // (for a solve that somebody else is stopping, too)
+        state.discard_solve.store(true, Ordering::Relaxed);
+    }
+    let _ending = lock_unpoisoned(&state.ending);
+    if !drop_session {
+        let worker = lock_unpoisoned(&state.session).as_mut().and_then(|s| {
+            s.stop.store(true, Ordering::Relaxed);
+            s.worker.take()
+        });
+        if let Some(worker) = worker {
+            let _ = worker.join();
+        }
+        return None;
+    }
+    let old = without_solve(state).take()?;
+    *lock_unpoisoned(&state.status) = StatusInfo {
+        state: "idle".to_string(),
+        ..Default::default()
+    };
+    Some(old)
 }
 
 async fn get_status(State(state): State<Arc<AppState>>) -> Json<StatusInfo> {
@@ -2787,6 +2863,9 @@ async fn pf_solve(
         st.state = "running".into();
         st.stop_reason.clear();
         st.opened = false;
+        // what it makes is in no file, also where it ends at the round the
+        // save was made at (`save_mark` does not look at the tables)
+        st.saved = None;
         st.preview_note.clear();
         st.target_gap = Some(req.target_gap);
         st.error = String::new();
@@ -2813,7 +2892,9 @@ async fn pf_solve(
             // within a fraction of an iteration instead of after a whole one
             // (plus a full accuracy pass) on big games
             {
-                let mut s = lock_unpoisoned(&solver);
+                // waits as a handler does, so that EVs being worked out on the
+                // side for the chart are broken off (`PfEvsRequest`)
+                let mut s = pf_solver_lock(&solver);
                 s.set_stop_flag(Some(stop.clone()));
                 pf_take_up_locks(&mut s, &status, &stop, req.target_gap);
             }
@@ -4161,6 +4242,37 @@ fn report_path(name: &str) -> Result<std::path::PathBuf, String> {
     Ok(std::path::PathBuf::from("saves/reports").join(format!("{}.json", clean.trim())))
 }
 
+/// Whether two names are kept in one file. Windows and macOS take names that
+/// differ in upper and lower case only for the same one, so they are the same
+/// everywhere (the page's `fileKey`).
+fn same_report(a: &str, b: &str) -> bool {
+    let file = |name: &str| report_path(name).map(|p| p.to_string_lossy().to_lowercase());
+    matches!((file(a), file(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// A report's file as it was written; `None` when there is none to read.
+fn kept_report(path: &std::path::Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// Deletes the per-size reports of the size sweep kept at `path`, if it is
+/// one: they go with it, and when another report takes its place.
+fn delete_variants(path: &std::path::Path) {
+    let Some(v) = kept_report(path).filter(|v| v["kind"] == "sweep") else {
+        return;
+    };
+    for name in sweep::variant_names(&v) {
+        if let (Ok(p), Ok(dir)) = (report_path(&name), report_lines_dir(&name)) {
+            // (one the user has written over with a report of its own stays)
+            if kept_report(&p).is_some_and(|r| r["sweep_parent"] != v["name"]) {
+                continue;
+            }
+            let _ = std::fs::remove_dir_all(dir);
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// Per-player EV/EQ aggregates (weighted by reach x valid, the convention
 /// used everywhere else — per-hand EVs are normalized by the card-removal-
 /// adjusted opponent mass, so only the pair mass aggregates them back to a
@@ -4311,7 +4423,9 @@ fn report_launch(
     }
     // (first: a run that is refused leaves the old report whole)
     claim_report(&state, &req.name, flops.len())?;
-    // a re-run must not inherit boards from an older run of the same name
+    // a re-run must not inherit boards from an older run of the same name,
+    // nor the per-size reports of a size sweep it is written over
+    delete_variants(&path);
     empty_dir(&state, &lines_dir)?;
     let app = state.clone();
     std::thread::spawn(move || {
@@ -4478,7 +4592,7 @@ fn report_boards(req: &ReportRequest) -> Result<Vec<(String, u32)>, String> {
     };
     let mut out: Vec<(String, u32)> = Vec::new();
     for b in boards {
-        let b = b.trim().to_string();
+        let b = board_text(b.trim());
         let cards = solver::cards::parse_cards(&b).map_err(|e| format!("board {b:?}: {e}"))?;
         if !(3..=5).contains(&cards.len()) {
             return Err(format!("board {b:?} must have 3 to 5 cards"));
@@ -5714,8 +5828,17 @@ async fn report_status(State(state): State<Arc<AppState>>) -> Json<ReportStatus>
     Json(status)
 }
 
-async fn report_stop_run(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    state.report_stop.store(true, Ordering::Relaxed);
+/// STOP names the report it stands beside: when that one has just ended, the
+/// next of the queue is running and is not to be stopped for it. Without a
+/// name (an older page, a script) it is the running one.
+async fn report_stop_run(
+    State(state): State<Arc<AppState>>,
+    report: Result<Json<ReportName>, axum::extract::rejection::JsonRejection>,
+) -> Json<serde_json::Value> {
+    let run = lock_unpoisoned(&state.report);
+    if report.map_or(true, |Json(report)| same_report(&report.name, &run.name)) {
+        state.report_stop.store(true, Ordering::Relaxed);
+    }
     Json(serde_json::json!({"ok": true}))
 }
 
@@ -6038,21 +6161,27 @@ async fn report_get(Json(req): Json<ReportName>) -> Result<Json<serde_json::Valu
     ))
 }
 
-async fn report_delete(Json(req): Json<ReportName>) -> Result<Json<serde_json::Value>, ApiError> {
+async fn report_delete(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ReportName>,
+) -> Result<Json<serde_json::Value>, ApiError> {
     let path = report_path(&req.name).map_err(bad_request)?;
-    // a size sweep owns its per-size variant reports
-    if let Some(v) = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        && v.get("kind").and_then(|k| k.as_str()) == Some("sweep")
-    {
-        for name in sweep::variant_names(&v) {
-            if let (Ok(p), Ok(dir)) = (report_path(&name), report_lines_dir(&name)) {
-                let _ = std::fs::remove_dir_all(dir);
-                let _ = std::fs::remove_file(p);
-            }
-        }
+    // the run that writes a report needs its folder to the end, and a size
+    // sweep those of its sizes too: without one it would stop with an error
+    let kept = kept_report(&path);
+    let parent = kept.as_ref().and_then(|v| v["sweep_parent"].as_str());
+    let written = {
+        let run = lock_unpoisoned(&state.report);
+        let of_run = |name: &str| same_report(name, &run.name);
+        run.running && (of_run(&req.name) || parent.is_some_and(of_run))
+    };
+    if written {
+        return Err((
+            StatusCode::CONFLICT,
+            "this report is still running: stop it before you delete it".into(),
+        ));
     }
+    delete_variants(&path);
     if let Ok(dir) = report_lines_dir(&req.name) {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -6174,7 +6303,13 @@ async fn pf_hero(
     tokio::task::spawn_blocking(move || {
         let mut s = pf_solver_lock(&solver);
         pf_reject_if_running(&status)?;
+        let back_to_table = s.hero.is_some() && req.seat.is_none();
         s.set_hero(req.seat).map_err(bad_request)?;
+        // learned realization: the table's play is back, but the flop
+        // corrections are still the ones the hero's solve ended with
+        if back_to_table {
+            s.leaf_settle(true);
+        }
         // mirror engine truth (hero mode rewrites the frozen mask)
         let mut st = status.lock().unwrap();
         st.hero = s.hero;
@@ -6235,17 +6370,9 @@ fn profile_path(name: &str) -> Result<std::path::PathBuf, String> {
 }
 
 async fn pf_profiles_list() -> Json<serde_json::Value> {
-    let mut names: Vec<String> = std::fs::read_dir("saves/profiles")
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    e.path()
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut names: Vec<String> = json_files("saves/profiles")
+        .filter_map(|p| Some(p.file_stem()?.to_string_lossy().to_string()))
+        .collect();
     names.sort();
     Json(serde_json::json!(names))
 }
@@ -6266,11 +6393,7 @@ async fn pf_profile_save(
     serde_json::from_value::<solver::preflop::SeatProfile>(req.profile.clone())
         .map_err(|e| bad_request(format!("not a valid profile: {e}")))?;
     std::fs::create_dir_all("saves/profiles").map_err(|e| bad_request(e.to_string()))?;
-    std::fs::write(
-        &path,
-        serde_json::to_vec_pretty(&req.profile).map_err(|e| bad_request(e.to_string()))?,
-    )
-    .map_err(|e| bad_request(e.to_string()))?;
+    replace_file(&path, &req.profile)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -6316,16 +6439,9 @@ fn scenario_path(name: &str) -> Result<std::path::PathBuf, String> {
 
 /// Every saved scenario, name + the field values the lab form holds.
 async fn pf_scenarios_list() -> Json<serde_json::Value> {
-    let mut out: Vec<serde_json::Value> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir("saves/scenarios") {
-        for e in rd.flatten() {
-            if let Ok(text) = std::fs::read_to_string(e.path())
-                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
-            {
-                out.push(v);
-            }
-        }
-    }
+    let mut out: Vec<serde_json::Value> = json_files("saves/scenarios")
+        .filter_map(|p| hands::read_json(&p))
+        .collect();
     out.sort_by(|a, b| {
         a.get("name")
             .and_then(|x| x.as_str())
@@ -6357,11 +6473,7 @@ async fn pf_scenario_save(
     let mut v = req.scenario;
     v["name"] = serde_json::Value::String(req.name.trim().to_string());
     std::fs::create_dir_all("saves/scenarios").map_err(|e| bad_request(e.to_string()))?;
-    std::fs::write(
-        &path,
-        serde_json::to_vec_pretty(&v).map_err(|e| bad_request(e.to_string()))?,
-    )
-    .map_err(|e| bad_request(e.to_string()))?;
+    replace_file(&path, &v)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -7155,7 +7267,19 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
         .tree
         .carry_aggressor_through_checks
         .get_or_insert(true);
-    let spot = Spot::new_lenient_with_limit(config, Some(node_cap))?;
+    // how many numbers the file holds tells which tree it was solved on: a
+    // full save says it right behind the header
+    let numbers = match header.shape {
+        Some(shape) if small => Some(shape[1]),
+        _ => {
+            let at = r.stream_position().map_err(|e| e.to_string())?;
+            let mut len = [0u8; 8];
+            let there = r.read_exact(&mut len).is_ok();
+            r.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
+            there.then_some(u64::from_le_bytes(len))
+        }
+    };
+    let spot = Spot::of_save(config, Some(node_cap), numbers)?;
     // Malformed lock entries would panic at the first query once installed:
     // refuse them HERE, while the current session (and its unsaved solve)
     // still exists — load_with_storage validates too, but by then the old
@@ -7269,7 +7393,7 @@ async fn load_solve(
         .map_err(bad_request)?;
 
     let spot = &solver.spot;
-    let info = tree_info(spot, solver.arena_bytes() as f64 / 1e6, true);
+    let info = tree_info(&solver);
     let iteration = solver.iteration;
     let unsolved_locks = solver.locks_moved();
     let spot_pot = spot.tree.config.starting_pot;
@@ -7338,7 +7462,7 @@ fn spot_request_from_config(config: &SpotConfig) -> Option<SpotRequest> {
             .collect()
     };
     Some(SpotRequest {
-        board: config.board.clone(),
+        board: board_text(&config.board),
         range_oop: config.range_oop.clone(),
         range_ip: config.range_ip.clone(),
         starting_pot: t.starting_pot,
@@ -7488,6 +7612,7 @@ async fn main() {
     init_rayon();
     let state = Arc::new(AppState {
         session: Mutex::new(None),
+        ending: Mutex::new(()),
         discard_solve: AtomicBool::new(false),
         status: Mutex::new(StatusInfo {
             state: "idle".to_string(),
@@ -7668,6 +7793,7 @@ async fn main() {
         .merge(multiway_api::routes())
         .fallback_service(serve_dir)
         .layer(axum::middleware::from_fn(page_files::keep_only_the_same))
+        .layer(axum::middleware::from_fn(other_sites::refuse))
         .with_state(state);
 
     let port: u16 = std::env::var("PORT")
@@ -7839,6 +7965,51 @@ mod scenario_filename_tests {
         );
         assert!(!path.file_name().unwrap().to_str().unwrap().contains(':'));
     }
+
+    /// Saved over an older one, a player model or a scenario takes its place at
+    /// once: the old file is never emptied first, which on a full disk would
+    /// leave neither. What reads the old one reads it to its end.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_model_or_a_scenario_is_replaced_whole() {
+        use super::*;
+        let name = format!("unit whole {}", std::process::id());
+        let paths = [profile_path(&name).unwrap(), scenario_path(&name).unwrap()];
+        let save = |note: &'static str| {
+            let name = name.clone();
+            async move {
+                let profile = serde_json::json!({"name": name, "buckets": [], "note": note});
+                let scenario = serde_json::json!({ "note": note });
+                let (a, b) = (name.clone(), name);
+                let _ = pf_profile_save(Json(PfProfileSave { name: a, profile })).await?;
+                pf_scenario_save(Json(PfScenarioSave { name: b, scenario })).await
+            }
+        };
+        let _ = save("old").await.unwrap();
+        let open = paths.each_ref().map(|p| std::fs::File::open(p).unwrap());
+        let _ = save("new").await.unwrap();
+        let old = open.map(|f| std::io::read_to_string(f).unwrap());
+        let new = paths
+            .each_ref()
+            .map(|p| hands::read_json(p).unwrap()["note"].clone());
+        // what a crash in the middle of a write leaves is in no list
+        let left = paths.each_ref().map(|p| p.with_extension("tmp1-1"));
+        for path in &left {
+            std::fs::write(path, "{}").unwrap();
+        }
+        let Json(models) = pf_profiles_list().await;
+        let Json(scenarios) = pf_scenarios_list().await;
+        for path in paths.iter().chain(&left) {
+            std::fs::remove_file(path).unwrap();
+        }
+        assert!(old.iter().all(|t| t.contains("\"old\"")), "{old:?}");
+        assert_eq!(new, ["new", "new"]);
+        let of = |list: &serde_json::Value, own: fn(&serde_json::Value) -> &serde_json::Value| {
+            let all = list.as_array().unwrap().iter();
+            all.filter(|v| *own(v) == name).count()
+        };
+        assert_eq!((of(&models, |v| v), of(&scenarios, |v| &v["name"])), (1, 1));
+    }
 }
 
 #[cfg(test)]
@@ -7930,6 +8101,36 @@ mod allin_threshold_tests {
             "message should name the unit: {err}"
         );
         assert!(err.contains("0.85"), "message should echo the value: {err}");
+    }
+
+    /// The page cuts a board into cards of two letters, so it gets no other
+    /// text: not from a request over the API, nor from a save made of one.
+    #[test]
+    fn a_board_comes_back_the_way_the_page_writes_it() {
+        let read = |board: &str| {
+            let mut spot: serde_json::Value = serde_json::from_str(BASE).unwrap();
+            spot["board"] = serde_json::json!(board);
+            serde_json::from_value::<SpotRequest>(spot).unwrap()
+        };
+        for typed in ["Ks7h2d", "Ks 7h 2d", "ks,7H, 2d", "KS7H2D"] {
+            let req = read(typed);
+            assert_eq!(req.board, "Ks7h2d", "{typed}");
+            let mut saved = req.to_spot_config().unwrap();
+            saved.board = typed.into();
+            assert_eq!(spot_request_from_config(&saved).unwrap().board, "Ks7h2d");
+        }
+        // the spot of a report has none; a wrong one is named when it is built
+        for typed in ["", "Ks7h2", "Ks7hKs"] {
+            assert_eq!(read(typed).board, typed);
+        }
+        // the boards a report is asked for, and the same one twice is one
+        let report = serde_json::json!({"spot": serde_json::from_str::<serde_json::Value>(BASE).unwrap(),
+            "name": "", "boards": ["Ks 7h 2d", "Ks7h2d", " ah,kh,2d"]});
+        let boards = report_boards(&serde_json::from_value(report).unwrap()).unwrap();
+        assert_eq!(
+            boards,
+            [("Ks7h2d".to_string(), 1), ("AhKh2d".to_string(), 1)]
+        );
     }
 
     /// A solve that is opened shows its sizes the way they were typed.

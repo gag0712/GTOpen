@@ -420,8 +420,10 @@ pub(crate) fn start(
     // (first: a run that is refused leaves the old reports whole)
     claim_report(&state, &req.name, flops.len())?;
     // a sweep's own name holds no line summaries; a re-run must not inherit
-    // boards from an older run of any of its variants
+    // boards from an older run of any of its variants, nor the variants of
+    // sizes (and maybe a spot) that only the older run had
     let _ = std::fs::remove_dir_all(own_lines);
+    delete_variants(&path);
     for v in &variants {
         empty_dir(&state, &v.lines_dir)?;
     }

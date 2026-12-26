@@ -1,6 +1,7 @@
 // The range editor of Setup (web/js/range_editor.js): what undo takes back, and what it does not.
 // node tools/test_range_editor.mjs
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { RangeEditor } from '../web/js/range_editor.js';
 
 const N = 1326, all = w => new Float32Array(N).fill(w);
@@ -73,5 +74,50 @@ await ed.setRangeText(1, '');
 assert.equal(ed.past[1].length, 1, 'a spot without a range for a player: the one before can be had back');
 await ed.setRangeText(1, '');
 assert.equal(ed.past[1].length, 1);
+
+// a page that opens on the spot the server holds puts its ranges over the starting ones: that is no step
+// either, or undo would change the spot that is open
+ed = editor(all(0), all(0));
+await ed.setRangeText(0, 'AA');
+await ed.setRangeText(0, 'KK');
+ed.begin();
+assert.deepEqual([can(ed), ed.step('undo'), ed.weights[0]], [[false, false], false, 0.5]);
+paint(ed, 7);
+assert.deepEqual(can(ed), [true, false]);
+const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
+for (const fill of ['fillThreeWayForm(held)', 'applySpotToSetup(held2)']) {
+  assert.ok(app.split(`await ${fill}.catch(() => {});\n`)[1]?.trimStart().startsWith('editor.begin();'), fill);
+}
+
+// the mouse on the grid itself: its main button paints, the one for the menu does not, and a stroke whose
+// end went to a menu stops when the mouse comes back with no button down
+const { El } = await import('./mini_dom.mjs');
+let release;
+globalThis.addEventListener = (_, listener) => { release = listener; };
+const part = tag => new El(tag), grid = part('div'), brushEl = Object.assign(part('input'), { value: '100' });
+ed = new RangeEditor(grid, { textEl: part('textarea'), countEl: part('span'), brushEl, brushValEl: part('span'), undoEl: part('button'), redoEl: part('button') });
+const mouse = (type, cell, buttons, button = 0) => grid.children[cell].fire(type, { button, buttons });
+mouse('mousedown', 0, 2, 2);
+mouse('mouseover', 1, 2);
+assert.deepEqual([ed.weights.some(w => w > 0), ed.stroke, can(ed)], [false, null, [false, false]], 'the right button paints nothing');
+mouse('mousedown', 0, 1);
+mouse('mouseover', 1, 1);
+mouse('mouseover', 2, 0);
+mouse('mouseover', 3, 1);
+assert.deepEqual([ed.textEl.value, ed.stroke, can(ed)], ['AA,AKs', null, [true, false]]);
+release();
+mouse('mousedown', 2, 1);
+release();
+assert.deepEqual([ed.textEl.value, ed.past[0].length], ['AA,AKs,AQs', 2]);
+
+// Ctrl+Z on a button of a window over the page (the one for a PioSOLVER tree) does nothing to the range behind it
+document.body.append(grid);
+const over = document.createElement('dialog');
+over.setAttribute('open', '');
+document.body.append(over);
+const undo = () => { over.fire('keydown', { key: 'z', ctrlKey: true }); return ed.textEl.value; };
+assert.equal(undo(), 'AA,AKs,AQs');
+over.removeAttribute('open');
+assert.equal(undo(), 'AA,AKs');
 
 console.log('range editor ok');

@@ -193,6 +193,27 @@ fn more_hands_fold_to_a_bigger_3bet() {
     }
 }
 
+/// A chart pasted into the editor counts as painted, every hand of it, and is
+/// played alike against every size. The words beside the chart say so too.
+#[test]
+fn the_words_beside_the_chart_say_what_folds() {
+    let mut s = game(serde_json::json!({}));
+    s.iterate();
+    let (mut profile, _) = s.generate_profile(0, &stats(), "p").unwrap();
+    profile.response.as_mut().unwrap().painted_hands =
+        [("reraise".to_string(), (0..NUM_CLASSES as u8).collect())].into();
+    put_on(&mut s, 0, profile);
+    for to in ["6", "9", "13.5"] {
+        let line = ["3", "fold", to];
+        let (folds, _) = answer(&s, &line);
+        assert!((folds - 0.5).abs() < 0.01, "to {to}: {folds}");
+        let view = s.node_view(&path(&s, &line)).unwrap();
+        let words = &view.model_evidence.unwrap().details[0];
+        let want = format!("and {:.0}% of this seat's hands fold", 100.0 * folds);
+        assert!(words.contains(&want), "to {to}: {want}, not {words}");
+    }
+}
+
 /// Who 3-bet has a narrower range than who opened. A little less of it folds to
 /// a 4-bet than of the opens to a 3-bet that costs the same; with the hands of
 /// the opening range it was nobody.
@@ -209,6 +230,32 @@ fn a_3bettor_folds_some_hands_to_a_4bet() {
         assert!((folds - want).abs() < 0.02, "to {to}: {folds} for {want}");
         // (the third raise is the last this game allows)
         assert_eq!(raises, 0.0);
+    }
+}
+
+/// Who called a small raise has more hands left than who called a big one, and
+/// the price of the next raise says how many of those fold.
+#[test]
+fn a_caller_folds_some_of_the_hands_he_called_with() {
+    let sizes = serde_json::json!({"open_raises": [2.0, 3.0, 5.0], "raise_mults": [3.0, 4.0]});
+    for (seat, line, by) in [
+        // the small blind called and the big blind 3-bets
+        (1, vec!["2", "call", "6", "fold"], -0.2),
+        (1, vec!["2", "call", "8", "fold"], -0.2),
+        (1, vec!["3", "call", "12", "fold"], -0.2),
+        (1, vec!["5", "call", "15", "fold"], -0.2),
+        (1, vec!["5", "call", "20", "fold"], -0.2),
+        // the button raised, called a 3-bet and is raised again
+        (0, vec!["5", "call", "15", "call", "30", "fold"], 0.3),
+        (0, vec!["5", "call", "20", "call", "40", "fold"], 0.3),
+    ] {
+        let mut s = game(sizes.clone());
+        s.iterate();
+        let (profile, _) = s.generate_profile(seat, &stats(), "p").unwrap();
+        put_on(&mut s, seat, profile);
+        let want = at(0.5, 22.0 * (price(&s, &line) - RERAISE.0) + by);
+        let (folds, _) = answer(&s, &line);
+        assert!((folds - want).abs() < 0.01, "{line:?}: {folds} for {want}");
     }
 }
 

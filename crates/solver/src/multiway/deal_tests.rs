@@ -249,11 +249,44 @@ fn a_drill_needs_a_decision_the_solve_gets_to() {
         assert_eq!(s.can_deal_at(&[act(1)]).unwrap(), drills);
         assert_eq!(s.deal_at(&[act(1)], &mut rng).is_ok(), drills);
         assert_eq!(s.can_deal_at(&[act(0)]).unwrap(), !drills);
-        assert!(s.can_deal_at(&[]).unwrap(), "the locked decision itself");
     }
     // not solved yet
     let s = solver("Ks9d4c7h2s", RANGES, [60.0; 3], 0);
     assert!(!s.can_deal_at(&[]).unwrap());
+}
+
+#[test]
+fn what_the_user_locked_is_played_and_never_asked() {
+    let mut rng = Rng::new(3);
+    let halves = || LockMode::Range {
+        freqs: vec![0.5, 0.5],
+    };
+    // the first player's first decision: they are asked about later ones
+    let mut s = river();
+    assert!(s.can_deal_at(&[]).unwrap());
+    s.lock_node(&[], halves(), String::new()).unwrap();
+    s.ensure_symmetric();
+    assert!(!s.can_deal_at(&[]).unwrap());
+    let locked = s.deal_at(&[], &mut rng).err().unwrap();
+    assert!(locked.contains("locked"), "{locked}");
+    for _ in 0..30 {
+        let d = s.deal_hand(0, 0, &mut rng).unwrap();
+        assert!(!d.path.is_empty());
+        check_deal(&s, &d, 0);
+    }
+    // a lock on one river goes for its suit twin too
+    let mut s = turn();
+    let river = |c: &str| vec![act(0), act(0), act(0), PathStep::Card { card: c.into() }];
+    s.lock_node(&river("8h"), halves(), String::new()).unwrap();
+    s.ensure_symmetric();
+    for (card, asked) in [("8h", false), ("8s", false), ("2c", true)] {
+        let mut path = river(card);
+        assert_eq!(s.can_deal_at(&path).unwrap(), asked, "{card}");
+        let hands = [two("AdKd"), two("JhJd"), two("TdTh")];
+        let stand = s.play_on(&mut path, &hands, 0, 0, &mut rng).unwrap();
+        let first = path.len() == 4 && stand == MwStand::Turn;
+        assert_eq!(first, asked, "{card}");
+    }
 }
 
 #[test]

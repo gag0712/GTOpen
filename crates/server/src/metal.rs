@@ -21,13 +21,13 @@ use std::{
 use solver::{
     check_plan::{CheckPlan, CopyPace},
     metal::{
-        budget,
+        budget, copy_to_come,
         three::{self, MwMetalSolver},
         worthwhile, MetalSolver,
     },
-    multiway::{resize::MwResized, MwSpot},
+    multiway::{resize::MwResized, MwSolver, MwSpot},
     resize::Resized,
-    Solver, Spot, Storage,
+    Solver, Storage,
 };
 
 use crate::{
@@ -47,11 +47,11 @@ fn tries(solver: &Solver) -> bool {
 }
 
 /// GPU memory (MB) a solve of this tree may use, when it would run there: what
-/// the CPU's copy of `arena_mb`, in the same memory, leaves of it.
-pub(crate) fn plan_mb(spot: &Spot, arena_mb: f64) -> Option<u64> {
-    let room = budget().filter(|_| enabled() && worthwhile(spot))?;
-    let room = room.saturating_sub((arena_mb * 1e6) as u64);
-    (spot.vram_estimate_bytes() <= room).then_some(room / 1_000_000)
+/// the CPU's copy, in the same memory, leaves of it.
+pub(crate) fn plan_mb(solver: &Solver) -> Option<u64> {
+    let room = budget().filter(|_| enabled() && worthwhile(&solver.spot))?;
+    let room = room.saturating_sub(copy_to_come(&solver.regrets, &solver.strat));
+    (solver.spot.vram_estimate_bytes() <= room).then_some(room / 1_000_000)
 }
 
 /// Whether a solve of three players tries the GPU: small trees are the CPU's.
@@ -72,13 +72,13 @@ pub(crate) fn plan_three_mb(spot: &MwSpot, arena_mb: f64) -> Option<(f64, u64)> 
     if !tries_three(spot) {
         return None;
     }
-    let room = room_mb(arena_mb)?;
-    Some((three::estimate(spot) as f64 / 1e6, room))
+    let room = budget()?.saturating_sub((arena_mb * 1e6) as u64);
+    Some((three::estimate(spot) as f64 / 1e6, room / 1_000_000))
 }
 
-/// GPU memory (MB) a solve may use now beside the CPU's copy of `arena_mb`.
-pub(crate) fn room_mb(arena_mb: f64) -> Option<u64> {
-    let room = budget()?.saturating_sub((arena_mb * 1e6) as u64);
+/// GPU memory (MB) a solve of three players may use now that its solver is made.
+pub(crate) fn room_three_mb(solver: &MwSolver) -> Option<u64> {
+    let room = budget()?.saturating_sub(copy_to_come(&solver.regrets, &solver.strat));
     Some(room / 1_000_000)
 }
 
@@ -150,27 +150,8 @@ fn solve_loop(
     let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
     let mut copies = CopyPace::new();
     loop {
-        // a warm start has no strategy to show before its first round
-        let bare = base == solver::warm::WARM_CLOCK && gpu.iteration == base;
-        if stop.load(Ordering::Relaxed) && !bare {
-            let mut s = lock_unpoisoned(solver);
-            // the number shown for a stopped solve belongs to what it leaves
-            let last = if measure_at_stop(app, gpu.iteration) {
-                Some((gpu.iteration, gpu.exploitability(&s)?))
-            } else {
-                None
-            };
-            gpu.sync_to_cpu(&mut s)?;
-            s.ensure_symmetric();
-            drop(s);
-            end_sweep(app);
-            let mut st = app.status.lock().unwrap();
-            if let Some((it, e)) = last {
-                record_last_measurement(&mut st, it, e, pot, start.elapsed().as_secs_f64());
-            }
-            st.state = "stopped".to_string();
-            return Ok(());
-        }
+        // locks that changed come before STOP: the accuracy on show for a
+        // stopped solve is that of the spot with them
         let now_gen = lock_gen.load(Ordering::Relaxed);
         if now_gen != seen_gen {
             seen_gen = now_gen;
@@ -200,11 +181,36 @@ fn solve_loop(
                 st.ends = None;
             }
         }
+        // a warm start has no strategy to show before its first round
+        let bare = base == solver::warm::WARM_CLOCK && gpu.iteration == base;
+        if stop.load(Ordering::Relaxed) && !bare {
+            let mut s = lock_unpoisoned(solver);
+            // the number shown for a stopped solve belongs to what it leaves
+            let last = if measure_at_stop(app, gpu.iteration) {
+                Some((gpu.iteration, gpu.exploitability(&s)?))
+            } else {
+                None
+            };
+            gpu.sync_to_cpu(&mut s)?;
+            s.ensure_symmetric();
+            drop(s);
+            end_sweep(app);
+            let mut st = app.status.lock().unwrap();
+            if let Some((it, e)) = last {
+                record_last_measurement(&mut st, it, e, pot, start.elapsed().as_secs_f64());
+            }
+            st.state = "stopped".to_string();
+            return Ok(());
+        }
         gpu.iterate()?;
         let it = gpu.iteration;
         let run_it = it.saturating_sub(base);
         if plan.due(it) || run_it >= req.max_iterations {
             let mut s = lock_unpoisoned(solver);
+            // locks or a trust level that changed meanwhile come first
+            if lock_gen.load(Ordering::Relaxed) != seen_gen || s.average_epoch != epoch {
+                continue;
+            }
             let e = gpu.exploitability(&s)?;
             let pct = e / pot * 100.0;
             plan.measured(it, pct);
@@ -242,7 +248,7 @@ fn solve_loop(
             if copies.due_to_read() {
                 gpu.synchronize()?;
                 let mut s = lock_unpoisoned(solver);
-                // locks or a trust level that changed meanwhile come first
+                // (as above)
                 if lock_gen.load(Ordering::Relaxed) == seen_gen && s.average_epoch == epoch {
                     copies.copied(|| gpu.sync_to_cpu(&mut s))?;
                     copied = true;

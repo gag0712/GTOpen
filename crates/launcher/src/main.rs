@@ -59,10 +59,10 @@ fn launch() -> Result<(), String> {
 
     let data = data_dir().ok_or("GTOpen cannot find your user folder.")?;
     let logs = data.join("logs");
-    std::fs::create_dir_all(&logs)
-        .map_err(|e| format!("GTOpen cannot write to {}: {e}", data.display()))?;
+    let not_writable = |e| format!("GTOpen cannot write to {}: {e}", data.display());
+    std::fs::create_dir_all(&logs).map_err(not_writable)?;
     // Two quick clicks: the second one waits here, then finds the server.
-    let turn = File::create(data.join("launcher.lock")).map_err(|e| e.to_string())?;
+    let turn = File::create(data.join("launcher.lock")).map_err(not_writable)?;
     turn.lock().map_err(|e| e.to_string())?;
     if already_there(port)? {
         return open_page(&url);
@@ -76,13 +76,14 @@ fn launch() -> Result<(), String> {
         println!("server {}", server.id());
     }
     let started = Instant::now();
-    loop {
-        match probe(port) {
-            Found::GTOpen => break,
-            Found::Other => return Err(occupied(port)),
-            Found::Nothing => {}
-        }
+    // Someone on the port who does not answer as GTOpen is our own server on a
+    // busy computer, not ready yet: without the port it would have ended.
+    while probe(port) != Found::GTOpen {
         if let Ok(Some(_)) = server.try_wait() {
+            // (the port may have been taken since the look above)
+            if already_there(port)? {
+                break;
+            }
             return Err(format!(
                 "GTOpen could not start. The reason is at the end of {}",
                 log.display()

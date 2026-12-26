@@ -24,7 +24,7 @@ import { andLeft } from './time_left.js';
 import { initVersion } from './version.js';
 import { initQuit, GOODBYE } from './quit.js';
 import { initShare, SHARE_LEVEL } from './share.js';
-import { cleanPositions, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
+import { cleanPositions, sidesText, spotSeats, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
 import { SEAT_SIZES_LEVEL, menusDiffer, seatMenus, sizeFields, threeWaySummary } from './seat_sizes.js';
 import { startTab, DEFAULT_TAB, TAB_STORE } from './start_tab.js';
 import { openBrowse, HANDS_OFF } from './live_solve.js';
@@ -101,7 +101,8 @@ function showTab(name) {
   // gate on built, not solved: a built tree is browsable even mid-solve (the
   // server keeps mid-solve browse data fresh) — gating on solved showed the
   // PREVIOUS tree's solution until the first solve finished
-  if (name === 'browse') { if (state.built) browser.refresh(); else browser.renderEmptyState(); }
+  // (before the first status nobody knows whether a solve is open: it says so)
+  if (name === 'browse') { if (state.built) browser.refresh(); else if (!firstPoll) browser.renderEmptyState(); }
   if (name === 'setup') drawChart(chartHistory); // canvas can't size/draw while hidden
   if (name === 'hands') myHands.show();
   if (name === 'practice') practice.show();
@@ -234,6 +235,7 @@ async function pushPositions() {
     const names = positionNames();
     browser.setPositions(names);
     state.builtSpot = withPositions(state.builtSpot, names);
+    renderStrip();
     try { localStorage.setItem('gtopen-last-spot', JSON.stringify(withPositions(cfg, names))); } catch { /* storage off */ }
     if (serverKeepsPositions) await api.setPositions(names);
   } catch (e) {
@@ -608,7 +610,9 @@ function renderDeckPicker() {
         const i = state.board.indexOf(cs);
         if (i >= 0) state.board.splice(i, 1);
         else if (state.board.length < 5) state.board.push(cs);
+        const at = [...el.children].indexOf(b);
         renderBoardInput(); renderDeckPicker();
+        el.children[at].focus({ preventScroll: true }); // drawn anew: the keyboard goes on from this card
       });
       el.appendChild(b);
     }
@@ -827,7 +831,7 @@ function spotFingerprint(req) {
       num(req.rake_pct || 0), num(req.rake_cap || 0),
       num(req.allin_threshold ?? startsOn('cfg-allinthr')), !!req.add_allin,
       +(req.max_raises ?? startsOn('cfg-maxraises')),
-      seatMenus(req).map(sizes), req.seats || SEAT_DEFAULTS,
+      seatMenus(req).map(sizes), spotSeats(req),
       icmFingerprint(req.icm),
     ]);
   }
@@ -932,7 +936,7 @@ function sizeSeq(rows, kind) {
 
 function sizeSummary(spot) {
   if (isThreeWay(spot)) {
-    return threeWaySummary(spot, spot.seats || SEAT_DEFAULTS, sizeSeq);
+    return threeWaySummary(spot, spotSeats(spot), sizeSeq);
   }
   const parts = [];
   for (const who of ['oop', 'ip']) {
@@ -947,12 +951,6 @@ function sizeSummary(spot) {
     if (bits.length) parts.push(`${who.toUpperCase()} ${bits.join(' ')}`);
   }
   return parts.join(' · ');
-}
-
-function posLabel(i) {
-  const text = (document.querySelectorAll('.rtab')[i]?.textContent || '').trim();
-  const [pos, side] = text.split(' · ');
-  return pos && side ? `${side} ${pos}` : (pos || side || '');
 }
 
 function renderStripBoard(board) {
@@ -975,10 +973,9 @@ function renderStrip() {
   const spot = stripSource();
   renderStripBoard(spot.board);
   const three = isThreeWay(spot);
-  const pos = three
-    ? (spot.seats || SEAT_DEFAULTS).join(' · ')
-    : [posLabel(0), posLabel(1)].filter(Boolean).join(' · ');
-  $('ss-pos').textContent = pos;
+  // two players as Browse names them; SETUP's own names are those of the next spot, once it has changed
+  $('ss-pos').textContent = three ? spotSeats(spot).join(' · ')
+    : sidesText(state.built && state.builtSpot ? browser.positions : positionNames());
   const amount = x => Number.isFinite(+x) ? +x : '—';
   const stacks = spot.stacks || [];
   const money = [`pot ${amount(spot.starting_pot)}`, !three
@@ -1258,12 +1255,13 @@ async function buildTree({ quiet = false, sure = false } = {}) {
     // below looks the spot up among the exports this browser kept.)
     browser.preflop = sentFits && state.pendingPreflop ? labBrowseContext(state.pendingPreflop) : null;
     labCheckedFor = null;
-    localStorage.setItem(three ? 'gtopen-last-spot-3' : 'gtopen-last-spot', JSON.stringify(cfg));
+    try { localStorage.setItem(three ? 'gtopen-last-spot-3' : 'gtopen-last-spot', JSON.stringify(cfg)); } catch { /* storage full: the tree is built all the same */ }
     // the server reset its status to "ready" (iteration 0, no history): resync
     // the pill, strip, readouts, chart and header solve bar — after a finished
     // solve nothing polls any more, so they kept describing the previous solve
     state.building = false;
     refreshSession();
+    updateIps({ state: 'ready' }); // not left to the status: SOLVE can start before it is back, and it is dropped then
     pollStatus();
     // an open Browse page still shows a decision of the tree that is gone
     if ($('view-browse').classList.contains('active')) browser.refresh();
@@ -1489,7 +1487,7 @@ async function pollStatus(epoch = statusPollEpoch) {
   state.running = st.state === 'running';
   $('mem-info').textContent = st.tree ? detailLine(st.tree, st) : '';
   // Browse names three players by their seats (also after a page reload)
-  browser.seats = isThreeWay(st.spot_request) ? (st.spot_request.seats || SEAT_DEFAULTS).slice() : null;
+  browser.seats = isThreeWay(st.spot_request) ? spotSeats(st.spot_request) : null;
   // ... and two players by their positions; the server keeps those with the
   // spot, so they are there after a reload and on a loaded save. (An older
   // server does not: the names set at BUILD then stay as they are.)
@@ -1542,6 +1540,8 @@ async function pollStatus(epoch = statusPollEpoch) {
       showTab('browse');
     } else if (!tabShown && tab !== DEFAULT_TAB) {
       showTab(tab);
+    } else if ($('view-browse').classList.contains('active') && !browser.view && !browser.loadingNode) {
+      showTab('browse'); // picked before it was known what is open
     }
   }
 }
@@ -1718,12 +1718,16 @@ async function loadPicked() {
         // a page refresh restores SETUP from this key: left on the last BUILT
         // spot, the refreshed page would call the loaded solve "SETUP changed"
         // and offer to rebuild it
-        localStorage.setItem(isThreeWay(st.spot_request) ? 'gtopen-last-spot-3' : 'gtopen-last-spot',
-          JSON.stringify(st.spot_request));
+        try {
+          localStorage.setItem(isThreeWay(st.spot_request) ? 'gtopen-last-spot-3' : 'gtopen-last-spot',
+            JSON.stringify(st.spot_request));
+        } catch { /* storage full */ }
       }
     } catch (e) { reportError(e, null, 'SETUP not updated'); }
     toast('loaded — go to BROWSE');
-    pollStatus(); // also refreshes the memory line under SOLVE from the new session
+    await pollStatus(); // also refreshes the memory line under SOLVE from the new session, and names the seats
+    // gone to BROWSE before the save was open: the page still shows a decision of the solve that is gone
+    if ($('view-browse').classList.contains('active')) browser.refresh();
   } catch (e) {
     refreshSaves();   // another window may have deleted it
     reportError(e, loadSolve);
@@ -1824,6 +1828,7 @@ const browseBestSize = initBrowseBestSize($('bestsize-browse'), {
   toast,
   // the tree being browsed (not SETUP, which may have been edited since)
   currentSpot: () => state.builtSpot ? JSON.parse(JSON.stringify(state.builtSpot)) : currentSpotRequest(),
+  tree: () => state.builtFingerprint,
   // the bettor's name in the box: its seat (BB, BTN) when the spot has one
   posLabel: p => browser.posLabel(p),
   openInBrowse: (spot, board) => openReportSpot(spot, board, []),
@@ -1904,6 +1909,12 @@ for (const [btn, menu] of displayMenus) {
     syncDisplayMenus();
   });
   document.addEventListener('click', e => { if (!btn.parentElement.contains(e.target)) open(false); });
+  btn.parentElement.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || menu.classList.contains('hidden')) return;
+    e.stopPropagation(); // Browse would let go of the hand that is picked
+    open(false);
+    btn.focus();
+  });
 }
 syncDisplayMenus();
 
@@ -1945,7 +1956,7 @@ const preflopLab = initPreflopLab({
     ex.name = `${ex.positions.join(' vs ')} \u00b7 ${+(+ex.pot_bb).toFixed(2)}bb pot \u00b7 ${lineText}`;
     const spots = pflSpots().filter(sp => sp.name !== ex.name);
     spots.unshift(ex);
-    localStorage.setItem('gtopen-pfl-spots', JSON.stringify(spots.slice(0, 20)));
+    try { localStorage.setItem('gtopen-pfl-spots', JSON.stringify(spots.slice(0, 20))); } catch { /* storage full: SETUP gets it all the same */ }
     refreshPresetDropdown();
     await applyExportedThreeWay(ex);
     toast('3-player spot loaded: pick a board, then SOLVE');
@@ -1954,7 +1965,7 @@ const preflopLab = initPreflopLab({
     ex.name = `${ex.oop_pos} vs ${ex.ip_pos} \u00b7 ${ex.pot_bb}bb pot \u00b7 ${lineText}`;
     const spots = pflSpots().filter(sp => sp.name !== ex.name);
     spots.unshift(ex);
-    localStorage.setItem('gtopen-pfl-spots', JSON.stringify(spots.slice(0, 20)));
+    try { localStorage.setItem('gtopen-pfl-spots', JSON.stringify(spots.slice(0, 20))); } catch { /* storage full: SETUP gets it all the same */ }
     refreshPresetDropdown();
     await applyExportedSpot(ex);
   },
@@ -2155,6 +2166,7 @@ try {
   if (held && spotFingerprint(held) !== spotFingerprint(lastSpot3)) {
     await rangesReady.catch(() => {}); // the starting ranges must not land on top
     await fillThreeWayForm(held).catch(() => {});
+    editor.begin(); // undo would put the starting ranges into the spot that is open
   } else if (want === 3 && lastSpot3) {
     await fillThreeWayForm(lastSpot3, { ranges: false }).catch(() => {});
   }
@@ -2164,6 +2176,7 @@ try {
   if (held2 && spotFingerprint(held2) !== spotFingerprint(lastSpot)) {
     await rangesReady.catch(() => {});
     await applySpotToSetup(held2).catch(() => {});
+    editor.begin();
   } else if (serverKeepsPositions && held2) {
     // the server's names for the two-player spot it holds win over the ones
     // this browser remembered (they may have been typed somewhere else)

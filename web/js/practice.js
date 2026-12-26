@@ -194,8 +194,19 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     deal.positions = names;
     return { src: 'solve', deal, spot, was: null, turns: [solveTurn(deal, deal.history, deal.decision)], grade: '' };
   }
-  function startSolve(solve = null) {   // `solve`: the one the seats and the board of the round are of
-    const form = { ...S.form }, open = S.solve, { names, board } = open;
+  // DEAL takes what is open now, which another window (a phone) may have
+  // changed since the picks were drawn.
+  async function nowOpen(key, read) {
+    const at = S[key] = await read();
+    if (!at.why) return at;
+    drawPick();
+    toast(at.why, true);
+    return null;
+  }
+  async function startSolve(solve = null) {   // `solve`: the one the seats and the board of the round are of
+    const open = solve ? S.solve : await nowOpen('solve', readSolve);
+    if (!open) return;
+    const form = { ...S.form }, { names, board } = open;
     const deal = async () => {
       const item = await dealSolve(form, open);
       if (solve && item.deal.solve !== solve) throw new Error('Another spot was opened since this round began. End it and start a new one.');
@@ -242,13 +253,22 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     const deal = await api.practicePreflop({ seat: form.pseat && names.includes(form.pseat) ? names.indexOf(form.pseat) : null, spot: form.pspot, close: form.pclose });
     return { src: 'pre', deal, was: null, turns: [{ lead: preflopHand(deal), d: deal.decision }], grade: '' };
   }
-  function startGame() {
-    const form = { ...S.form }, { names, text } = S.game;
+  async function startGame() {
+    const open = await nowOpen('game', readGame);
+    if (!open) return;
+    const form = { ...S.form }, { names, text } = open;
+    let rules = '';   // of the game the round is dealt from
+    const deal = async () => {
+      const item = await dealGame(form, names), now = JSON.stringify(item.deal.config);
+      if (rules && now !== rules) throw new Error('Another game was opened in the Preflop Lab since this round began. End it and start a new one.');
+      rules = now;
+      return item;
+    };
     const spot = SPOTS.find(s => s[0] === form.pspot)[1];
     const who = names.includes(form.pseat) ? form.pseat : '';
     begin({
       kind: 'pre', title: form.pspot === 'any' ? 'Before the flop' : spot, who, sub: `${text}${who ? ` · you play ${who}` : ''}`,
-      deal: () => dealGame(form, names), again: startGame, more: 'DEAL MORE',
+      deal, again: startGame, more: 'DEAL MORE',
     });
     dealMore();
   }
