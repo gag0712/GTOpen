@@ -1,6 +1,7 @@
 // Position names of a two-player postflop spot (web/js/positions.js): the
 // page shows BB / BTN when the spot knows them and OOP / IP when it does not.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { cleanName, cleanPositions, positionLabel, tabLabel, samePositions, withPositions }
   from '../web/js/positions.js';
 
@@ -66,6 +67,24 @@ assert.deepEqual(withPositions(null, null), {});
   const ranges = ['AA', 'KK', 'QQ'];
   assert.deepEqual(spotSeats({ ranges }), ['BB', 'CO', 'BTN']);
   assert.deepEqual(spotSeats({ ranges, seats: ['SB', ' ', 'BTN'] }), ['SB', 'CO', 'BTN']);
+}
+
+// the SPOT line at the top: the names of the spot that is open, whatever SETUP holds by now
+{
+  const { sidesText, spotSeats } = await import('../web/js/positions.js');
+  assert.deepEqual([['BB', 'BTN'], ['', 'BTN'], null].map(sidesText), ['OOP BB · IP BTN', 'OOP · IP BTN', 'OOP · IP']);
+  const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
+  const from = app.indexOf('function renderStrip()'), to = app.indexOf('  const amount = x =>', from);
+  assert.ok(from > 0 && to > from);
+  const line = {}, open = { board: 'Ks7h2d', positions: ['BB', 'BTN'] };
+  const state = { built: true, builtSpot: open }, typed = ['SB', 'CO'];
+  const render = new Function('stripSource', 'renderStripBoard', 'isThreeWay', '$', 'state', 'browser', 'positionNames', 'sidesText', 'spotSeats',
+    `${app.slice(from, to)} } return renderStrip;`)(() => open, () => {}, spot => Array.isArray(spot.ranges), () => line, state, { positions: ['BB', 'BTN'] }, () => typed, sidesText, spotSeats);
+  render();
+  assert.equal(line.textContent, 'OOP BB · IP BTN');
+  state.built = false; // nothing open: the line describes the spot on the page
+  render();
+  assert.equal(line.textContent, 'OOP SB · IP CO');
 }
 
 console.log('positions: ok');

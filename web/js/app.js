@@ -24,7 +24,7 @@ import { andLeft } from './time_left.js';
 import { initVersion } from './version.js';
 import { initQuit, GOODBYE } from './quit.js';
 import { initShare, SHARE_LEVEL } from './share.js';
-import { cleanPositions, spotSeats, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
+import { cleanPositions, sidesText, spotSeats, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
 import { SEAT_SIZES_LEVEL, menusDiffer, seatMenus, sizeFields, threeWaySummary } from './seat_sizes.js';
 import { startTab, DEFAULT_TAB, TAB_STORE } from './start_tab.js';
 import { openBrowse, HANDS_OFF } from './live_solve.js';
@@ -234,6 +234,7 @@ async function pushPositions() {
     const names = positionNames();
     browser.setPositions(names);
     state.builtSpot = withPositions(state.builtSpot, names);
+    renderStrip();
     try { localStorage.setItem('gtopen-last-spot', JSON.stringify(withPositions(cfg, names))); } catch { /* storage off */ }
     if (serverKeepsPositions) await api.setPositions(names);
   } catch (e) {
@@ -949,12 +950,6 @@ function sizeSummary(spot) {
   return parts.join(' · ');
 }
 
-function posLabel(i) {
-  const text = (document.querySelectorAll('.rtab')[i]?.textContent || '').trim();
-  const [pos, side] = text.split(' · ');
-  return pos && side ? `${side} ${pos}` : (pos || side || '');
-}
-
 function renderStripBoard(board) {
   const el = $('ss-board');
   el.replaceChildren();
@@ -975,10 +970,9 @@ function renderStrip() {
   const spot = stripSource();
   renderStripBoard(spot.board);
   const three = isThreeWay(spot);
-  const pos = three
-    ? spotSeats(spot).join(' · ')
-    : [posLabel(0), posLabel(1)].filter(Boolean).join(' · ');
-  $('ss-pos').textContent = pos;
+  // two players as Browse names them; SETUP's own names are those of the next spot, once it has changed
+  $('ss-pos').textContent = three ? spotSeats(spot).join(' · ')
+    : sidesText(state.built && state.builtSpot ? browser.positions : positionNames());
   const amount = x => Number.isFinite(+x) ? +x : '—';
   const stacks = spot.stacks || [];
   const money = [`pot ${amount(spot.starting_pot)}`, !three
