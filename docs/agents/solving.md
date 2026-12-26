@@ -322,9 +322,11 @@ for it to stay opt-in and out of the app.
   The second is all that drivers from before May 2026 have, and the ones AMD
   still makes for RX 5000 and 6000 cards. That compiler has other numbers for
   what it is asked and does not know every word 3 knows, so after a change of
-  the kernels both have to take them. Linux has both without a card (the packages
-  `comgr`, `hip-runtime-amd` and `rocm-device-libs` of ROCm 6.2.4 and 7.2, in a
-  container): `--lib amds_compiler_takes_every_kernel -- --ignored`.
+  the kernels both have to take them. A new driver on Windows has both pairs:
+  `SOLVER_HIP=6` takes the older one, for tests. On Linux the compilers run
+  without a card, in a container with the packages `comgr`, `hip-runtime-amd`
+  and `rocm-device-libs` of ROCm 6.2.4 and 7.2:
+  `--lib amds_compiler_takes_every_kernel -- --ignored`.
 - When Windows restarts the driver, AMD's runtime says nothing: every call goes
   on to succeed and does nothing (its waits report it since November 2026, in
   HIP's source). So after every copy to the host the card has to write a number
