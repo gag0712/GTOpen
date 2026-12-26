@@ -152,22 +152,26 @@ API int hipModuleLaunchKernel(void* f, unsigned gx, unsigned gy, unsigned gz, un
     return 0;
 }
 
-// ---- the compiler (amd_comgr), version 3 or the one before it
+// ---- the compiler (amd_comgr), version 3 or the one before it. NUMBERS: whose
+// numbers its steps and languages have. One that says 2.9 has those of 3
 #ifndef COMGR
 #define COMGR 3
+#endif
+#ifndef NUMBERS
+#define NUMBERS COMGR
 #endif
 struct Handle { uint64_t at; };
 struct Data { int kind; std::string bytes; };
 using Shared = std::shared_ptr<Data>;
 using Set = std::vector<Shared>;
-struct Info { std::string card; std::vector<std::string> options; };
+struct Info { std::string card; std::vector<std::string> options; int language = 0; };
 template <class T> static int make(Handle* h, T* it) { h->at = (uint64_t)it; return 0; }
 template <class T> static T& at(Handle h) { return *(T*)h.at; }
 template <class T> static int drop(Handle h) { delete (T*)h.at; return 0; }
 enum { LOG = 5, OBJECT = 7, PROGRAM = 8 };
-enum { LINK = COMGR == 2 ? 0x9 : 0x7, COMPILE = COMGR == 2 ? 0x10 : 0xD, HIP = COMGR == 2 ? 4 : 3 };
+enum { LINK = NUMBERS == 2 ? 0x9 : 0x7, COMPILE = NUMBERS == 2 ? 0x10 : 0xD, HIP = NUMBERS == 2 ? 4 : 3 };
 
-API void amd_comgr_get_version(size_t* a, size_t* b) { *a = COMGR; *b = 0; }
+API void amd_comgr_get_version(size_t* a, size_t* b) { *a = COMGR; *b = NUMBERS == COMGR ? 0 : 9; }
 API int amd_comgr_status_string(int, const char** s) { *s = "ERROR"; return 0; }
 API int amd_comgr_create_data(int kind, Handle* h) { return make(h, new Shared(new Data{kind, ""})); }
 API int amd_comgr_release_data(Handle h) { return drop<Shared>(h); }
@@ -192,7 +196,12 @@ API int amd_comgr_action_data_get_data(Handle set, int kind, size_t which, Handl
 API int amd_comgr_create_action_info(Handle* h) { return make(h, new Info); }
 API int amd_comgr_destroy_action_info(Handle h) { return drop<Info>(h); }
 API int amd_comgr_action_info_set_isa_name(Handle h, const char* name) { at<Info>(h).card = name; return 0; }
-API int amd_comgr_action_info_set_language(Handle, int language) { return language == HIP ? 0 : 2; }
+API int amd_comgr_action_info_set_language(Handle h, int language)
+{
+    if (language > HIP + 1) return 2; // (the last one is LLVM_IR)
+    at<Info>(h).language = language;
+    return 0;
+}
 API int amd_comgr_action_info_set_option_list(Handle h, const char** options, size_t n)
 {
     at<Info>(h).options.assign(options, options + n);
@@ -205,7 +214,9 @@ API int amd_comgr_do_action(int what, Handle h, Handle from, Handle to)
     if (int code = fail("amd_comgr_do_action"); code != WORKS) return code;
     const Info& info = at<Info>(h);
     const Set& given = at<Set>(from);
-    if (info.card != "amdgcn-amd-amdhsa--gfx1201" || given.size() != 1) return 2;
+    // the real one jumps to nowhere
+    if (COMGR != NUMBERS && what == 0x10) abort();
+    if (info.card != "amdgcn-amd-amdhsa--gfx1201" || info.language != HIP || given.size() != 1) return 2;
     std::string said, made;
     if (what == LINK && given[0]->kind == OBJECT) made = given[0]->bytes;
     if (what == COMPILE) {

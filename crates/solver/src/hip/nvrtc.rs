@@ -130,7 +130,7 @@ enum Step {
 impl Step {
     /// The step's number and the one of the language HIP.
     fn numbers(self, compiler: &Compiler) -> (c_int, c_int) {
-        let old = compiler.version().0 < 3;
+        let old = !compiler.new_numbers();
         let step = match (self, old) {
             (Step::Compile, true) => 0x10,
             (Step::Compile, false) => 0xD,

@@ -158,6 +158,30 @@ impl Compiler {
         unsafe { (self.amd_comgr_get_version)(&mut major, &mut minor) };
         (major, minor)
     }
+
+    /// Whether its steps and languages have the numbers of version 3. AMD gave
+    /// them out in November 2024 and called that version 3 in April 2025. What
+    /// it built in between says 2.9, and there the old number of "compile" ends
+    /// the whole program. Only the old languages go up to 5.
+    pub fn new_numbers(&self) -> bool {
+        match self.version() {
+            (2, 0..=8) => false,
+            (2, _) => !self.knows_language(5),
+            _ => true,
+        }
+    }
+
+    fn knows_language(&self, language: c_int) -> bool {
+        let mut info = Item::default();
+        // SAFETY: an out-pointer to a local. A number that is none is an error,
+        // and so is giving back the 0 of an info that could not be made.
+        unsafe {
+            let made = (self.amd_comgr_create_action_info)(&mut info);
+            let known = (self.amd_comgr_action_info_set_language)(info, language);
+            (self.amd_comgr_destroy_action_info)(info);
+            (made, known) == (0, 0)
+        }
+    }
 }
 
 /// The libraries as they were found.
@@ -174,6 +198,13 @@ pub fn libraries() -> &'static Libraries {
     static LIBRARIES: OnceLock<Libraries> = OnceLock::new();
     LIBRARIES.get_or_init(|| {
         let mut tried = Vec::new();
+        if let Err(why) = super::apart::may_look() {
+            return Libraries {
+                runtime: Err(why.clone()),
+                compiler: Err(why),
+                tried,
+            };
+        }
         let sdk = sdk_folders();
         let (runtime, compiler) = match load_runtime(&sdk, &mut tried) {
             Ok((runtime, majors)) => (Ok(runtime), load_compiler(&sdk, majors, &mut tried)),
@@ -286,6 +317,18 @@ fn places(name: &str, sdk: &[PathBuf]) -> Vec<PathBuf> {
     [driver].into_iter().chain(sdk).collect()
 }
 
+/// The files among all the places where the libraries can be.
+pub(super) fn files() -> Vec<PathBuf> {
+    let sdk = sdk_folders();
+    let runtimes = MAJORS.map(|(major, _)| places(&runtime_name(major), &sdk));
+    let compilers = MAJORS[0].1.map(|major| compiler_places(&sdk, major));
+    let mut files = [runtimes, compilers].concat().concat();
+    files.retain(|path| path.is_file());
+    files.sort();
+    files.dedup();
+    files
+}
+
 /// The first runtime that shows a card, the driver's own before the SDK's. An
 /// SDK newer than the driver can come without support for an older card. When
 /// none shows one, the first that could be loaded says what is wrong. In tests
@@ -374,7 +417,11 @@ fn load_compiler(
             });
             match loaded {
                 Ok((compiler, minor)) => {
-                    let version = format!("version {wanted}.{minor}");
+                    let numbers = match wanted == 2 && compiler.new_numbers() {
+                        true => " with the numbers of version 3",
+                        false => "",
+                    };
+                    let version = format!("version {wanted}.{minor}{numbers}");
                     tried.push(format!("{}: loaded, {version}", path.display()));
                     return Ok(compiler);
                 }

@@ -20,7 +20,8 @@ cargo test --release -p solver --features rocm --test hip -- --test-threads=1 --
 
 `HIP_PATH=/some/folder/old` has the pair of libraries of drivers from before May
 2026, which GTOpen takes too: runtime 6 and compiler 2, with other numbers for
-what it is asked.
+what it is asked. `HIP_PATH=/some/folder/between` has the compiler of a driver
+whose version is 2.9: there the numbers are those of version 3 already.
 
 For the NVIDIA side set `DYLD_LIBRARY_PATH=/some/folder/cuda` instead of
 `HIP_PATH`, build with `--features gpu` and start the test program itself:
