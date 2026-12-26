@@ -11,7 +11,7 @@ For installing and using the app, start with the [README](../README.md). For wor
 | `crates/launcher` | Starts an installed GTOpen (the Mac app, the Windows setup). A checkout does not use it. See [the installable packages](packages.md) |
 | `web` | The browser page: plain HTML, CSS and JavaScript modules, no build step |
 | `tools` | Launchers, page tests (`test_*.mjs`), the data generator and the leaf-net training harness |
-| `research` | Records and tools from performance and modeling studies |
+| `research` | Reports, scripts and figures from performance and modeling studies; [where the raw records are](../research/README.md) |
 | `docs` | Guides and reference |
 
 [Engine, runtime settings, CLI and API](technical_reference.md) is the main reference.
@@ -25,13 +25,16 @@ other folders, so a sparse or vendored checkout needs these as well:
 - `cache/contextual/ignition-nl10-reraise-v1.json`
 - `research/preflop-evolution/behavior/pass3/evidence-metadata.json`
 
-[`tools/app-files.txt`](../tools/app-files.txt) is the list for a checkout without the
-research records (README, "Get started"). The tests read more of `research/`:
-`git sparse-checkout disable` brings back the rest.
-
 Keep `.cargo/config.toml` too: it builds for your own processor, which makes CPU solves
 faster. The Preflop Lab also reads its models from `cache/` when it runs, relative to
 the working directory.
+
+### The whole history
+
+The README's `git clone --depth 1` brings the current files only. `git fetch --unshallow` adds
+the history (about 1 GB), which `git log` and `git blame` need. On Windows run
+`git config core.longpaths true` before checking out a commit older than 26 December 2026:
+those hold research records with very long file names.
 
 ## Tests
 
@@ -90,6 +93,7 @@ The [postflop GPU dashboard](../web/research/postflop-gpu-20261016/index.html),
 [experiment ledger](../research/postflop-gpu-20261016/experiments.md) and
 [workspace record](../research/postflop-gpu-20261016/workspace-layout.json) explain the results and retained local evidence.
 Open the dashboard through the local server at `/research/postflop-gpu-20261016/`.
+Its evidence links open the files on GitHub, in the last commit that had them.
 Links marked **local dump** require that desktop's research data; the raw dumps are not distributed through GitHub.
 
 The former `GTOpen-fix` and `GTOpen-gpu-research-20261016` checkouts are preserved as archive tags:

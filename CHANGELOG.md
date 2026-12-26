@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.113.0 - 2026-12-26
+
+- My Hands: the tag and the note on a hand are quicker to reach. Point at a hand in the list and click the small ring in front of its number: a box opens with the five colors and room to write, without opening the hand. On a phone, open the hand and tap the ring beside your seat. It saves by itself.
+- The ring becomes a dot in the tag's color, or a small page when there is a note. Point at it to read the note. In an opened hand the note is beside the table; click it to change it. The filter for them is called **Tag** and is there once a hand has one.
+- Tags and notes are kept beside the session, hand by hand, so what you mark on your phone while the PC checks the same hands is on both. Deleting a session deletes them too.
+- Browse, node locking: a "Least EV loss" lock now lands on the frequencies you ask for. With three or more actions it could stop a little short of them, and in a spot that was hardly solved yet by several points. It is also worked out much quicker.
+- This arrives the next time GTOpen is restarted (it rebuilds itself). Until then the page shows no tags and notes.
+
 ## 1.112.0 - 2026-12-26
 
 - Setup: the range grid has undo and redo, also with Ctrl+Z and Ctrl+Shift+Z. They take back a stroke, clear, fill 100%, an applied text or a range that came with another spot. Each player's range has its own steps. A slip of the mouse or a click on clear could not be taken back before.

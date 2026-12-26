@@ -654,3 +654,9 @@ web/research/** linguist-detectable=false
 
 # A saved solve is read back byte for byte.
 crates/solver/tests/fixtures/small_save*.bin -text
+
+# The CUDA sources are compiled into the program as they are, and some are
+# rewritten by matching several lines at once: they need LF on Windows too.
+crates/solver/src/**/*.cu text eol=lf
+# This one is stored with CRLF; nothing rewrites it.
+crates/solver/src/gpu/continuation_storage_copy.cu -text
