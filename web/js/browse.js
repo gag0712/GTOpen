@@ -7,6 +7,7 @@ import { api, toast } from './api.js';
 import { cleanPositions, positionLabel, samePositions } from './positions.js';
 import { placeGridTip } from './tip_place.js';
 import { paintGridText, remeasureGridText, textOn, BLACK } from './cell_text.js';
+import { either, heat, onColors, real } from './palette.js';
 import { GAINS, WHY_COLORS, WHY_REST, WHY_PENDING, WHY_COST, gainsKey,
          GROUPS, storyGroup, kindKey, readWhy, cellStory, handTypeRows, rangeStory, popRows,
          popFoot, verbsOf, netOf, comboStories, comboKinds, subsetWords, rareLines, sideNote, howRarely,
@@ -24,24 +25,25 @@ import { classify, suitTags, MADE_LABELS, MADE_ORDER, DRAW_LABELS, DRAW_ORDER,
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-// Strategy color palette.
+// Strategy color palette, by name (the colors of both sets are in app.css).
 const ACTION_COLORS = {
-  fold: '#4a78c8',
-  check: '#5ca75f',
-  call: '#5ca75f',
+  fold: 'var(--c-fold)',
+  check: 'var(--c-check)',
+  call: 'var(--c-check)',
 };
-// Bet/raise reds by size category (Small / Medium / Large / Overbet),
-// classified by the wager as a fraction of the pot.
+// Bets and raises by size category (Small / Medium / Large / Overbet), light
+// to dark, classified by the wager as a fraction of the pot.
 const BET_SHADES = {
-  small: '#e8484c',
-  medium: '#c24345',
-  large: '#a23a3c',
-  overbet: '#7c3134',
+  small: 'var(--c-bet1)',
+  medium: 'var(--c-bet2)',
+  large: 'var(--c-bet3)',
+  overbet: 'var(--c-bet4)',
 };
-// Player colors: OOP light cyan, IP green; with three players the first to
-// act is cyan, the second amber, the last green.
-const EQ_COLORS = ['#8edced', '#46b556'];
-const EQ_COLORS_3 = ['#8edced', '#f2a23a', '#46b556'];
+// How much of a hand is in the range.
+const RANGE_COLOR = 'var(--c-range)';
+// Player colors, in the order they act.
+const EQ_COLORS = ['var(--p-first)', 'var(--p-last)'];
+const EQ_COLORS_3 = ['var(--p-first)', 'var(--p-mid)', 'var(--p-last)'];
 const playerColor = (p, np) => (np === 3 ? EQ_COLORS_3 : EQ_COLORS)[p];
 /** "BB", "BB and CO": names in a sentence. */
 const joinNames = names => names.length <= 1 ? (names[0] || '')
@@ -381,6 +383,11 @@ export class Browser {
       window.addEventListener('resize', () => this.updateHistNav());
     }
     window.addEventListener('resize', () => this.drawEquityChart());
+    // (what only names its color has changed already)
+    onColors(() => {
+      if (!this.view) return;
+      this.renderMatrix(); this.renderLegend(); this.renderHandsPanel(); this.drawEquityChart();
+    });
     // the keys that walk the line
     this.walk = walkByKeys({
       shown: () => !!this.view && !!document.getElementById('view-browse')?.classList.contains('active'),
@@ -3268,8 +3275,8 @@ export class Browser {
     };
     // EV colour ramp range across the displayed (filtered) combos
     const evRange = effMode === 'ev' ? this.evRange(p) : null;
-    // EXPLOIT with the other player to act: grey = nothing to gain, greener =
-    // more to gain with the best reply from here on
+    // EXPLOIT with the other player to act: grey = nothing to gain, greener
+    // (or bluer) = more to gain with the best reply from here on
     let gainMax = 0;
     if (effMode === 'gain') {
       hands.forEach((h, hi) => {
@@ -3281,7 +3288,7 @@ export class Browser {
     const gainColor = g => {
       if (!(g > 0.005) || gainMax <= 0.005) return '#3d3d3d';
       const t = Math.min(1, g / gainMax);
-      return `hsl(130 ${(25 + 40 * t).toFixed(0)}% ${(30 + 16 * t).toFixed(0)}%)`;
+      return `hsl(${either(130, 207)} ${(25 + 40 * t).toFixed(0)}% ${(30 + either(16, 30) * t).toFixed(0)}%)`;
     };
     // CHANGES: how much more or less often than in the kept solve
     const was = effMode === 'change' ? this.was : null;
@@ -3455,10 +3462,10 @@ export class Browser {
           sub.textContent =
             agg.ev != null && agg.reach > 1e-9 && !faded ? fmt(agg.ev) : '';
         } else if (effMode === 'strategy') {
-          // not the actor: range-weight presence as a vertical orange bar
+          // not the actor: range-weight presence as a vertical bar
           bars.style.opacity = 0;
           fill.style.height = `${(intensity * 100).toFixed(1)}%`;
-          fill.style.background = '#f28c26';
+          fill.style.background = RANGE_COLOR;
           fill.style.opacity = agg.reach > 1e-9 ? 0.9 : 0;
           sub.textContent = '';
         } else if (effMode === 'ev') {
@@ -3498,7 +3505,7 @@ export class Browser {
           const pairs = this.wasPairs(i, j, p, pv);
           const all = cellChange(pairs, change.most, change.of);
           const bar = (c, combo) => {
-            const color = c?.text === 'new' ? '#3d3d3d' : c?.k != null ? colors[c.k] : '#f28c26';
+            const color = c?.text === 'new' ? '#3d3d3d' : c?.k != null ? colors[c.k] : RANGE_COLOR;
             const size = `${(c?.text === 'new' ? 100 : c?.text ? Math.min(100, Math.abs(c.by) * 100) : 0).toFixed(1)}%`;
             return `<div${combo ? ` data-combo="${combo}" style="width:${(100 / pairs.length).toFixed(3)}%;height:${size};` : ` style="width:${size};`}` +
               (c?.by < 0 && c.text ? `box-sizing:border-box;border:2px solid ${color}` : `background:${color}`) + '"></div>';
@@ -3569,16 +3576,16 @@ export class Browser {
     } else if (this.mode === 'ev') {
       // per-combo columns exist only in the Vertical orientation; Horizontal
       // paints one combined bar per cell, so the caption would mislead there
-      el.innerHTML = `<span class="key"><i style="background:hsl(0 70% 50%)"></i>lowest EV</span>
-                      <span class="key"><i style="background:hsl(65 70% 50%)"></i>mid</span>
-                      <span class="key"><i style="background:hsl(130 70% 50%)"></i>highest EV</span>` +
+      el.innerHTML = `<span class="key"><i style="background:${heat(0)}"></i>lowest EV</span>
+                      <span class="key"><i style="background:${heat(0.5)}"></i>mid</span>
+                      <span class="key"><i style="background:${heat(1)}"></i>highest EV</span>` +
         (this.comboRows ? `<span class="key dim">· each column = one combo</span>` : '');
     } else if (this.mode === 'eq') {
-      el.innerHTML = `<span class="key"><i style="background:hsl(0 75% 52%)"></i>0%</span>
-                      <span class="key"><i style="background:hsl(65 75% 52%)"></i>50%</span>
-                      <span class="key"><i style="background:hsl(130 75% 52%)"></i>100%</span>`;
+      el.innerHTML = `<span class="key"><i style="background:${eqHeat(0)}"></i>0%</span>
+                      <span class="key"><i style="background:${eqHeat(0.5)}"></i>50%</span>
+                      <span class="key"><i style="background:${eqHeat(1)}"></i>100%</span>`;
     } else {
-      el.innerHTML = `<span class="key"><i style="background:#f28c26"></i>range weight</span>`;
+      el.innerHTML = `<span class="key"><i style="background:${RANGE_COLOR}"></i>range weight</span>`;
     }
     // the grid can show one player's hands at the other player's decision
     if (this.view.node_type === 'action' && this.view.player !== this.player) {
@@ -3598,7 +3605,7 @@ export class Browser {
       const colors = this.actionColors(), only = this.actionFilter;
       for (const k of only != null ? [only] : [...actions.keys()].reverse()) key(`<i style="background:${colors[k]}"></i>${actions[k].label}`);
     } else {
-      key('<i style="background:#f28c26"></i>how often each hand gets here');
+      key(`<i style="background:${RANGE_COLOR}"></i>how often each hand gets here`);
     }
     key('+23 = 52% now, was 29%. A hollow bar: less often. No number: about the same.', true);
     if (node_type === 'action' && !acts) key(`These are ${this.posLabel(this.player)}'s hands. ${this.posLabel(player)} acts here.`, true);
@@ -4293,7 +4300,7 @@ export class Browser {
     for (const p of this.everyPlayer().reverse()) {
       const { pts } = this.eqCurves[p];
       if (!pts.length) continue;
-      ctx.strokeStyle = playerColor(p, np);
+      ctx.strokeStyle = real(playerColor(p, np));
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.moveTo(px(0), py(pts[0].y));
@@ -4305,7 +4312,7 @@ export class Browser {
 
     // legend
     this.everyPlayer().forEach(p => {
-      ctx.fillStyle = playerColor(p, np);
+      ctx.fillStyle = real(playerColor(p, np));
       ctx.beginPath(); ctx.arc(L + 14, T + 10 + p * 17, 4, 0, 7); ctx.fill();
       ctx.fillStyle = '#a8a8a8';
       ctx.fillText(this.posLabel(p), L + 24, T + 14 + p * 17);
@@ -4349,7 +4356,7 @@ export class Browser {
         for (const q of pts) { if (q.x <= xv) pt = q; else break; }
         const h = this.view.players[p].hands[pt.i];
         lines.push({ p, text: `${this.posLabel(p)} ${h.combo} ${(pt.y * 100).toFixed(1)}%`, y: pt.y });
-        ctx.fillStyle = playerColor(p, np);
+        ctx.fillStyle = real(playerColor(p, np));
         ctx.beginPath(); ctx.arc(px(pt.x), py(pt.y), 3.5, 0, 7); ctx.fill();
       }
       // label box
@@ -4359,7 +4366,7 @@ export class Browser {
       ctx.fillStyle = 'rgba(18,18,18,.92)';
       ctx.fillRect(bx, by, bw, 18 * lines.length + 10);
       lines.forEach((l, k) => {
-        ctx.fillStyle = playerColor(l.p, np);
+        ctx.fillStyle = real(playerColor(l.p, np));
         ctx.fillText(l.text, bx + 8, by + 16 + 18 * k);
       });
     }
@@ -4499,24 +4506,23 @@ export class Browser {
         `<i style="background:${colors[k]}"></i>${a.label}${arrow(k)}</button>`
       ).join('') + `</div>`;
 
+    // from -1 (red: holding it folds more) to 1 (green: plays more), or orange to blue
+    const tint = t => (t >= 0
+      ? either(`hsl(${70 + 50 * t} 50% ${40 - 6 * t}%)`, `hsl(207 ${12 + 60 * t}% ${36 + 8 * t}%)`)
+      : either(`hsl(${35 + 27 * t} 65% ${46 + 5 * t}%)`, `hsl(29 ${12 - 78 * t}% ${36 - 3 * t}%)`));
     const body = rows.map(r => {
       const cardHtml =
         `<span class="bk-card"><b>${RANKS[rank(r.c)]}</b><span class="suit-${SUITS[suit(r.c)]}">${SUIT_GLYPH[SUITS[suit(r.c)]]}</span></span>`;
       const cells = r.deltas.map(d => {
-        const t = Math.min(1, Math.abs(d) / maxAbs);
-        const bg = d >= 0
-          ? `hsl(${70 + 50 * t} 50% ${40 - 6 * t}%)`
-          : `hsl(${35 - 27 * t} 65% ${46 - 5 * t}%)`;
-        return `<span class="bk-cell" style="background:${bg}">${d >= 0 ? '+' : '−'} ${(Math.abs(d) * 100).toFixed(2)}%</span>`;
+        return `<span class="bk-cell" style="background:${tint(Math.max(-1, Math.min(1, d / maxAbs)))}">${d >= 0 ? '+' : '−'} ${(Math.abs(d) * 100).toFixed(2)}%</span>`;
       }).join('');
       return `<div class="blocker-row" style="grid-template-columns:52px repeat(${na},1fr)">${cardHtml}${cells}</div>`;
     }).join('');
 
-    // delta key: colours run red (holding it folds more) -> green (plays more)
     const key = `<div class="dim" style="display:flex;gap:10px;align-items:center;font-size:10px;margin-bottom:6px">` +
-      [['−', 'hsl(8 65% 41%)'], ['0', 'hsl(70 50% 40%)'], ['+', 'hsl(120 50% 34%)']]
-        .map(([s, c]) => `<span style="display:flex;align-items:center;gap:3px">` +
-          `<i style="width:9px;height:9px;border-radius:2px;background:${c}"></i>${s}</span>`).join('') +
+      [['−', -1], ['0', 0], ['+', 1]]
+        .map(([s, t]) => `<span style="display:flex;align-items:center;gap:3px">` +
+          `<i style="width:9px;height:9px;border-radius:2px;background:${tint(t)}"></i>${s}</span>`).join('') +
       `</div>`;
 
     content.innerHTML =
@@ -4687,18 +4693,15 @@ export function freqPct(f) {
   return `${p.toFixed(1)}%`;
 }
 
-/** The EV view's colour for one value: red at the lowest EV on the grid,
- *  green at the highest (`range` from `evRange`). */
+/** The EV view's colour for one value, from the lowest EV on the grid to the
+ *  highest (`range` from `evRange`). */
 function evHeat(ev, range) {
-  const t = range && range.span > 1e-6
-    ? Math.max(0, Math.min(1, (ev - range.min) / range.span)) : 0.5;
-  return `hsl(${(t * 130).toFixed(0)} 70% 50%)`;
+  return heat(range && range.span > 1e-6
+    ? Math.max(0, Math.min(1, (ev - range.min) / range.span)) : 0.5);
 }
 
-/** The EQ view's colour: red at 0% equity, green at 100%. */
-function eqHeat(eq) {
-  return `hsl(${(eq * 130).toFixed(0)} 75% 52%)`;
-}
+/** The EQ view's colour, from 0% equity to 100%. */
+const eqHeat = eq => heat(eq, 75, 52);
 
 function fmt(x) {
   if (x == null || Number.isNaN(x)) return '—';

@@ -16,6 +16,8 @@ try { localStorage.getItem(''); } catch {
   } });
 }
 </script>
+<!-- the set of colors (js/palette.js), before the page is first drawn -->
+<script>try { if (localStorage.getItem('gtopen.colors') === '2') document.documentElement.dataset.colors = '2'; } catch { /* storage off */ }</script>
 <title>GTOpen — Poker Solver</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2016%2016'%3E%3Crect%20width='16'%20height='16'%20rx='3'%20fill='%23141414'/%3E%3Cpath%20fill='%232fc26e'%20d='M8%201.6C6%204.2%203.2%205.6%203.2%208.3a2.4%202.4%200%200%200%203.9%201.9C7%2011.4%206.4%2012.5%205.5%2013.6c-.2.2%200%20.4.2.4h4.6c.2%200%20.4-.2.2-.4-.9-1.1-1.5-2.2-1.6-3.4a2.4%202.4%200%200%200%203.9-1.9C12.8%205.6%2010%204.2%208%201.6z'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -274,10 +276,10 @@ try { localStorage.getItem(''); } catch {
           <button data-v="0" class="active" data-tip="Whose hands the grid shows. It switches to the player to act each time you move along the line above.">OOP</button><button data-v="1" data-tip="Whose hands the grid shows. It switches to the player to act each time you move along the line above.">IP</button>
         </div>
         <div class="seg" id="seg-mode">
-          <button data-v="strategy" class="active" data-tip="Cells split into action colors by frequency; brightness = how much of the hand reaches this node.">STRAT</button><button data-v="ev" data-tip="EV in chips, pot-share: capturing the whole pot = pot, a fold = 0. Colors are relative to the displayed hands (red = lowest here, green = highest), not win/lose. Bar height = how much of the hand reaches this node.">EV</button><button data-v="eq" data-tip="Equity at showdown vs the opponent's current range if all betting stopped. Compare with EV to see which hands over/under-realize their equity.">EQ</button><button data-v="exploit" data-tip="The best play for the player whose hands are showing, against the other player as that player plays now, locks included. It needs no solve. Lock how someone plays, then read here what beats it. The number is what each hand gains.">EXPLOIT</button><button data-v="why" data-tip="Why each hand bets: what the bet gains over a check, split into value, bluff, denial and draw. The colored part of a hand is how often it bets. Hover a hand for its gains and costs.">WHY</button><button data-v="change" class="hidden" data-tip="What changed since the kept solve. A hand shows the action that changed most, in its color: +23 means 23% of the time more often than before (52%, was 29%), −8 and a hollow bar mean less often. Hands without a number play about the same.">CHANGES</button>
+          <button data-v="strategy" class="active" data-tip="Cells split into action colors by frequency; brightness = how much of the hand reaches this node.">STRAT</button><button data-v="ev" data-tip="EV in chips, pot-share: capturing the whole pot = pot, a fold = 0. Colors are relative to the displayed hands (from the lowest here to the highest, as in the key under the grid), not win/lose. Bar height = how much of the hand reaches this node.">EV</button><button data-v="eq" data-tip="Equity at showdown vs the opponent's current range if all betting stopped. Compare with EV to see which hands over/under-realize their equity.">EQ</button><button data-v="exploit" data-tip="The best play for the player whose hands are showing, against the other player as that player plays now, locks included. It needs no solve. Lock how someone plays, then read here what beats it. The number is what each hand gains.">EXPLOIT</button><button data-v="why" data-tip="Why each hand bets: what the bet gains over a check, split into value, bluff, denial and draw. The colored part of a hand is how often it bets. Hover a hand for its gains and costs.">WHY</button><button data-v="change" class="hidden" data-tip="What changed since the kept solve. A hand shows the action that changed most, in its color: +23 means 23% of the time more often than before (52%, was 29%), −8 and a hollow bar mean less often. Hands without a number play about the same.">CHANGES</button>
         </div>
         <div class="view-menu-wrap">
-          <button id="view-menu-btn" class="view-menu-btn" data-tip="Vertical = per-combo columns; horizontal = combined bar.">▦ display ▾</button>
+          <button id="view-menu-btn" class="view-menu-btn" data-tip="Vertical = per-combo columns; horizontal = combined bar. The colors are those of every page.">▦ display ▾</button>
           <div id="view-menu" class="view-menu hidden">
             <button class="vm-item" data-fill="normalized"><span class="vm-ico">▆</span>Normalized</button>
             <button class="vm-item" data-fill="range"><span class="vm-ico">▃</span>Range height</button>
@@ -285,6 +287,9 @@ try { localStorage.getItem(''); } catch {
             <div class="vm-sep"></div>
             <button class="vm-item" data-orient="vertical"><span class="vm-ico">‖</span>Vertical</button>
             <button class="vm-item" data-orient="horizontal"><span class="vm-ico">☰</span>Horizontal</button>
+            <div class="vm-sep"></div>
+            <button type="button" class="vm-item" data-colors="1"><span class="vm-ico set"></span>Colors: usual</button>
+            <button type="button" class="vm-item" data-colors="2" data-tip="On every page: blue where green was, orange where red was, and more difference in brightness. This browser remembers it."><span class="vm-ico set"></span>Colors: for red-green color blindness</button>
           </div>
         </div>
         <div class="view-menu-wrap" id="copy-range">
@@ -548,6 +553,13 @@ try { localStorage.getItem(''); } catch {
               <div class="view-menu-wrap" id="pfl-copy-range">
                 <button type="button" class="view-menu-btn" aria-haspopup="true" aria-expanded="false" data-tip="Copies a range at this decision as text, for Setup's range box or another program: every hand that gets here, or those that take one action.">⧉ copy range ▾</button>
                 <div class="view-menu copy-menu hidden"></div>
+              </div>
+              <div class="view-menu-wrap">
+                <button type="button" id="pfl-display-btn" class="view-menu-btn" aria-label="display" aria-haspopup="true" aria-expanded="false" data-tip="The colors of every page.">▦ <span>display</span> ▾</button>
+                <div id="pfl-display" class="view-menu copy-menu hidden">
+                  <button type="button" class="vm-item" data-colors="1"><span class="vm-ico set"></span>Colors: usual</button>
+                  <button type="button" class="vm-item" data-colors="2" data-tip="On every page: blue where green was, orange where red was, and more difference in brightness. This browser remembers it."><span class="vm-ico set"></span>Colors: for red-green color blindness</button>
+                </div>
               </div>
               <span id="pfl-evnote" class="dim" role="status"></span>
             </div>
