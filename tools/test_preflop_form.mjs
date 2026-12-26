@@ -40,10 +40,16 @@ const { initPreflopLab } = await import('../web/js/preflop_lab.js');
 // the same boxes as app.js gives it
 const app = web('js/app.js'), from = app.indexOf('initPreflopLab({');
 const els = Object.fromEntries([...app.slice(from, app.indexOf('toast,', from)).matchAll(/(\w+): \$\('([^']+)'\)/g)].map(m => [m[1], document.getElementById(m[2])]));
-initPreflopLab({ els, onExport() {}, onExport3() {}, toast() {}, gotoSetup() {} });
+const errors = [];
+initPreflopLab({ els, onExport() {}, onExport3() {}, toast: (text, bad) => { if (bad) errors.push(text); }, gotoSetup() {} });
 await wait(50);
+// a browser whose storage is full: what the page cannot note there is no reason to call the game not built
+const { setItem } = localStorage;
+localStorage.setItem = () => { throw new Error('The quota has been exceeded.'); };
 await els.build.click();
 await wait(20);
+localStorage.setItem = setItem;
+assert.deepEqual(errors, []);
 
 // ----- a list that ends in a comma, while the solve runs -----
 const later = document.querySelectorAll('#view-preflop input').find(x => (x.getAttribute('aria-label') || '').startsWith('4-bet and later multipliers; empty'));
