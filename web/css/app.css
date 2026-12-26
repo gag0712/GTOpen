@@ -1051,7 +1051,7 @@ small.was { margin-left: 5px; font: 10px var(--font-data); color: var(--ink-dim)
 .rep-settings { color: var(--ink-faint); margin-bottom: 10px; }
 .rep-settings summary { cursor: pointer; font-size: 11px; }
 #rep-subtitle { padding: 8px 0; line-height: 1.6; }
-.rep-display { margin: 8px 0; width: max-content; max-width: 100%; }
+.rep-display { flex-wrap: wrap; margin: 8px 0; width: max-content; max-width: 100%; }
 .rep-display button { padding: 7px 14px; }
 #rep-controls { padding: 8px 0 10px; border-top: 1px solid var(--line); gap: 8px 16px; align-items: center; }
 .rep-order-controls, .rep-filter-controls { display: flex; align-items: center; gap: 8px; min-width: 0; }

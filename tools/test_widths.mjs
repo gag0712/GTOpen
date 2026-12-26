@@ -40,4 +40,7 @@ for (const width of [390, 1280, 1440]) assert.notEqual(says(width, '.bk-head', '
 // the Preflop Lab's "Sizes by seat": its boxes are 90 px wide like the others of that side, where a phone has less
 assert.equal(says(360, '.pfl-position-sizes input', 'max-width'), '100%');
 
+// the views of a report, Chart to Compare: a phone has room for half of them in one line
+assert.equal(says(390, '.rep-display', 'flex-wrap'), 'wrap');
+
 console.log('widths: ok');
