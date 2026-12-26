@@ -91,6 +91,12 @@ const has = re => assert.equal(said.notes.filter(n => re.test(n)).length, 1, Str
   /cap on raises/, /taken out of the tree/, /added to the tree/, /smallest bet there \(5 chips\)/, /tournament payouts/].forEach(has);
 assert.equal(said.notes.length, 10);
 
+// PioSOLVER 3 has other names for the lines changed by hand (this is how 3.3 writes them), and two more rules
+const third = readPioTree(tree({ AllinThreshold: '100', RemovedLines: null, ExtraLines: null, UseUnifiedBetAfterRaise: null, UseUnifiedRaiseAfterRaise: 'True',
+  MergeSimilarBets: 'True', RemovedLines_2: 'Check, Bet 33, Call, Check, Bet 33\\\\0Bet 75, Call, Bet 33', ExtraLines_2: 'Check, Check, Bet 300, Raise 2.2x' })).notes;
+assert.equal(third.length, 4);
+[/^One raise size after a raise/, /^Sizes close to each other are merged there/, /taken out of the tree by hand/, /added to the tree by hand/].forEach(re => assert.equal(third.filter(n => re.test(n)).length, 1, String(re)));
+
 // the same rule on several streets is one note
 assert.match(readPioTree(tree({ AllinThreshold: '100', 'FlopConfigIP.Dont3bet': 'True', 'RiverConfigIP.Dont3bet': 'True', 'TurnConfig.Dont3bet': 'True' })).notes.join('|'),
   /^PioSOLVER is told not to 3-bet on the turn \(OOP\), flop \(IP\), river \(IP\)\. GTOpen has no such rule, so the re-raise is in the tree\.$/);

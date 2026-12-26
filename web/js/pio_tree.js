@@ -135,10 +135,13 @@ export function readPioTree(text) {
   told('ForceIPBet', 'The player in position is made to bet there. GTOpen lets every player check.');
   told('ForceOOPCheckIPBet', 'The start of the hand is fixed there (check, then a bet). GTOpen lets both players choose.');
   told('UseUnifiedBetAfterRaise', 'One bet size after a raise is not carried over: the sizes of the street count.');
+  told('UseUnifiedRaiseAfterRaise', 'One raise size after a raise is not carried over: the sizes of the street count.');
+  told('MergeSimilarBets', 'Sizes close to each other are merged there. Here each of them is in the tree.');
   told('CapEnabled', 'The cap on raises is not carried over.');
   told('ICM.Enabled', 'The tournament payouts are not carried over. Set them under Pot & stack.');
-  if (get('RemovedLines')) notes.push('Lines taken out of the tree by hand are in it here.');
-  if (get('ExtraLines')) notes.push('Lines added to the tree by hand are not carried over.');
+  // version 3 writes both with a 2 behind
+  if (get('RemovedLines') || get('RemovedLines_2')) notes.push('Lines taken out of the tree by hand are in it here.');
+  if (get('ExtraLines') || get('ExtraLines_2')) notes.push('Lines added to the tree by hand are not carried over.');
   if (number(get('MinimumBetsize')) > 0) notes.push(`The smallest bet there (${get('MinimumBetsize')} chips) is not carried over.`);
   return { spot, notes };
 }
