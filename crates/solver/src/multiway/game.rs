@@ -207,6 +207,33 @@ impl MwSpot {
         config: MwSpotConfig,
         max_nodes: Option<usize>,
     ) -> Result<MwSpot, String> {
+        MwSpot::new_impl(config, max_nodes, false)
+    }
+
+    /// The spot of a save, from its header's config, or `None` where `fits`
+    /// says that the file holds another one.
+    ///
+    /// In big tournament chips a rounding error could once allow a raise over
+    /// an all-in (`MwTreeBuilder::eps`). A save from then belongs to the tree
+    /// with that raise, which is built where the file does not fit today's.
+    pub fn of_save(
+        config: MwSpotConfig,
+        max_nodes: Option<usize>,
+        fits: impl Fn(&MwSpot) -> bool,
+    ) -> Result<Option<MwSpot>, String> {
+        let spot = MwSpot::new_with_limit(config.clone(), max_nodes)?;
+        if fits(&spot) {
+            return Ok(Some(spot));
+        }
+        let old = MwSpot::new_impl(config, max_nodes, true);
+        Ok(old.ok().filter(fits))
+    }
+
+    fn new_impl(
+        config: MwSpotConfig,
+        max_nodes: Option<usize>,
+        fixed_limit: bool,
+    ) -> Result<MwSpot, String> {
         let board = parse_cards(&config.board)?;
         if !(3..=5).contains(&board.len()) {
             return Err("board must have 3 to 5 cards".into());
@@ -243,7 +270,17 @@ impl MwSpot {
         }
         let root_street = (board.len() - 3) as u8;
         MwSpot::assemble(config, board, hands, None, |cfg, board_mask, num_hands| {
-            MwTreeBuilder::build(cfg, board_mask, root_street, num_hands, max_nodes)
+            if fixed_limit {
+                MwTreeBuilder::build_with_fixed_limit(
+                    cfg,
+                    board_mask,
+                    root_street,
+                    num_hands,
+                    max_nodes,
+                )
+            } else {
+                MwTreeBuilder::build(cfg, board_mask, root_street, num_hands, max_nodes)
+            }
         })
     }
 

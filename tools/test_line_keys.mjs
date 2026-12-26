@@ -13,6 +13,10 @@ assert.equal(press('Process', 'KeyC'), 'C');
 assert.equal(press('q', 'KeyA'), 'Q', 'a French keyboard has its Q where others have the A');
 assert.equal(press('&', 'Digit1'), '1', '... and its 1 without Shift');
 assert.equal(press('3', 'Numpad3'), '3');
+for (const [key, code] of [['ArrowLeft', 'Numpad4'], ['ArrowRight', 'Numpad6'], ['ArrowUp', 'Numpad8'], ['End', 'Numpad1'], ['PageDown', 'Numpad3'], ['Insert', 'Numpad0']]) {
+  assert.equal(press(key, code), key, 'the number pad with Num Lock off');
+}
+assert.equal(press('Process', 'Numpad1'), '1');
 assert.equal(press('=', 'Equal'), '+', 'the + key without Shift');
 assert.equal(press('+', 'Digit1'), '+', 'where a Swiss keyboard has it');
 assert.equal(press('-', 'Minus'), '-');

@@ -336,7 +336,7 @@ async function useGame() {
     () => post('/api/preflop/export', { path }), () => post('/api/preflop/export3', { path }), () => post('/api/preflop/action-evs', { path }),
     () => post('/api/preflop/lock', { path, mode }), () => post('/api/preflop/unlock', { path }), () => post('/api/preflop/hero', { seat: chance(0.3) ? null : int(seats) }),
     () => post('/api/preflop/trust', { trust: pick([1, 0.6]) }), () => get('/api/preflop/session'), () => post('/api/preflop/save', { name }),
-    async () => { const { ok, json } = await post('/api/preflop/load', { name }); if (ok) seats = json.cfg?.positions.length ?? seats; },
+    async () => { const { ok, json } = await post('/api/preflop/load', { name }); if (ok) seats = json.config.positions.length; },
   ])();
 }
 

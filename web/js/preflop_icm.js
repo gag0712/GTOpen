@@ -330,6 +330,21 @@ export function createIcmControls(els, positionsFor, changed, seatStacks = null,
       return icm ? { icm } : {};
     },
     scenario: () => (state.on ? icmScenario(state, state.rakePct, state.rakeCap) : {}),
+    /** Whether a scenario has the tournament on the form, or neither has one.
+     *  A loaded game has no stage, writes out what a scenario leaves empty and
+     *  keeps its own rate for three players. */
+    same: scenario => {
+      const settings = (icm, stack, players, bounties) => {
+        if (!icm?.on) return null;
+        const { stack_off = STACK_OFF, ...rest } = icmConfig({ ...NO_BOUNTIES, ...icm, stackOff3: null },
+          stack || 100, positionsFor(players), bounties);
+        return { stack_off, ...rest };
+      };
+      try {
+        return JSON.stringify(settings(scenario.icm, scenario.stack, scenario.players, scenario.seatBounties))
+          === JSON.stringify(settings(state, +els.stack.value, +els.players.value, seatStacks?.bounties()));
+      } catch { return false; } // a box cannot be read
+    },
     restore: value => {
       state = value?.icm ? { ...NO_BOUNTIES, ...value.icm, edited: !!value.icm.edited, rakePct: '', rakeCap: '' }
         : { ...state, on: false, stackOff3: undefined }; // (a loaded game's rate goes with that game)

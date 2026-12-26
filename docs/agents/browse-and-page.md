@@ -55,8 +55,10 @@ that of a `.info-dot` or a `data-tip-click` control, and that of anything
 that is not a control itself (`TAP_DOES` lists what a tap is for already:
 buttons, fields, rows that open, the range editors). The next touch closes it.
 A control that should do both, such as a hand in the Preflop Lab's chart, gets
-`data-tip-tap`.
+`data-tip-tap`. A number or a word with a tip and `tabindex="0"` is no control:
+the keyboard stops there for the tip alone.
 The mouse events a browser sends after a tap are not taken for a hover.
+`node tools/test_tap_tips.mjs`.
 
 ## Two sets of colors
 
@@ -112,7 +114,10 @@ tag names the fitting scale once so the browser zooms out to the whole page.
 A normal phone gets the page at its own width, so nothing may be wider than
 the screen: one row that does not wrap makes the whole page wide and small.
 At 760px and less (`app.css`) the text of the hand grids is sized by the grid
-(`cqw`), since a cell is under 30 px there. Check new rows at 390 and 320 px.
+(`cqw`), since a cell is under 30 px there. Check new rows at 390 and 320 px,
+and at 844 and 960 px too: a phone on its side and a window on half a screen are
+past the phone rules, and Browse's row of buttons lost WHY there once
+(`node tools/test_widths.mjs`).
 
 A tapped hand opens the combo popup and fills the tiles under the grid. At
 480px and less those tiles stand two in a row and take the compact names of
@@ -193,7 +198,11 @@ only says which solve is running (`step`: "size 50% (3/5)", then "refine 62%
 bar and the minutes out itself (`sweepProgress`,
 `node tools/test_best_size_progress.mjs`): finished solves out of sizes +
 `refine`, plus the clock inside the running solve. No refinement runs when the
-best size is at an edge, so the result can show with the bar near 60%. The box
+best size is at an edge, so the result can show with the bar near 60%. With a
+report waiting behind the sweep the status is soon that one's, so the box goes
+by the name in it (`node tools/test_best_size_box.mjs`). Its answer stands at
+the decision, and in the tree, it was asked for (`asked`), and is there again
+on the way back. The box
 and the sweep's Reports view name the players by seat (BB, BTN) when the
 sweep's saved `spot.positions` has them, else OOP / IP; the saved name ends in
 the bettor's name ("Find best size JsTh6d BB").
@@ -272,14 +281,18 @@ Other bet sizes:
   lock behind it means what it meant and comes along. Refused, before anything
   starts, are a lock on the decision itself and one behind a bet that a menu
   leaves out (`Locks::check`): without it that row would be about another
-  opponent than the rest. Say so, never drop a lock.
+  opponent than the rest. Say so, never drop a lock. So is a size that is no
+  bet there (`some_bet`: `3x` with nothing to raise, `a300` where all-in is
+  more): the sizes after it would not be solved.
 - Refused too: a line behind a step that is taken under 5% (`rare_step`).
 - Accuracy is 0.15% of the pot at the decision. Two rows, or a row and the
   loaded solve, are level when their EVs are closer than the two gaps
   together.
 - On the turn and river an open box starts by itself after a short rest, when
   the first size is small enough (`BY_ITSELF`) and no report, WHY or My Hands
-  check runs. On the flop it always waits for the button.
+  check runs. On the flop it always waits for the button. The server holds the
+  newest answers only, and a request that comes by itself takes their place
+  only when it starts: a closer solve can have taken minutes.
 
 Three players:
 

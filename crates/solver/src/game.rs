@@ -141,6 +141,26 @@ impl Spot {
         Spot::new_impl(config, max_nodes, Strictness::LenientLoad)
     }
 
+    /// The spot of a save, from its header's config. `numbers`: how many the
+    /// file holds for the first player's decisions.
+    ///
+    /// In big tournament chips a rounding error could once allow a raise over
+    /// an all-in (`TreeBuilder::eps`). A save from then belongs to the tree
+    /// with that raise, which is built where the file does not fit today's.
+    pub fn of_save(
+        config: SpotConfig,
+        max_nodes: Option<usize>,
+        numbers: Option<u64>,
+    ) -> Result<Spot, String> {
+        let spot = Spot::new_lenient_with_limit(config.clone(), max_nodes)?;
+        let fits = |s: &Spot| numbers.is_none_or(|n| n == s.tree.data_size[0]);
+        if fits(&spot) {
+            return Ok(spot);
+        }
+        let old = Spot::new_impl(config, max_nodes, Strictness::FixedLimit).ok();
+        Ok(old.filter(fits).unwrap_or(spot))
+    }
+
     fn new_impl(
         mut config: SpotConfig,
         max_nodes: Option<usize>,

@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rayon::prelude::*;
 
 use self::size::TABLES;
-pub use self::size::{most, need_of, policy_bytes, refused, worthwhile};
+pub use self::size::{copy_to_come, most, need_of, policy_bytes, refused, worthwhile};
 use super::{
     app_room,
     device::{Buf, Device, Encoder, Kernel, Pending},
@@ -326,10 +326,8 @@ impl MetalPreflop {
 
     /// The solver of a solve in the app: as `new`, within the memory that is
     /// free now or in a moment, less what the CPU's copy will still take of it.
-    /// (Its arenas count as used once they have been written to.)
     pub fn for_solve(s: &PreflopSolver) -> Result<MetalPreflop, String> {
-        let arenas = 8 * metal_plan::arenas(s).0.len() as u64;
-        let copy = if s.iteration == 0 { arenas } else { 0 };
+        let copy = copy_to_come(s);
         MetalPreflop::within(s, |need| app_room(need, copy))
     }
 

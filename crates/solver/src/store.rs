@@ -184,6 +184,17 @@ impl Store {
         }
     }
 
+    /// Bytes of it that macOS does not count as used (`sysmem`).
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub(crate) fn untouched_bytes(&self) -> u64 {
+        use crate::sysmem::untouched_bytes as of;
+        match self {
+            Store::F32(b) => of(b.as_slice()),
+            Store::I16 { q, scale } => of(q.as_slice()) + of(scale.as_slice()),
+            Store::U16 { q, scale } => of(q.as_slice()) + of(scale.as_slice()),
+        }
+    }
+
     /// Decode `len` entries at `offset` into `out` (f32 stores copy directly).
     ///
     /// # Safety

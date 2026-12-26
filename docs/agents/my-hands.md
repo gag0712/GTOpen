@@ -30,7 +30,9 @@ tree's nearest raise, and at each decision of the user it reads the solve's
 mix for the hand class and `POST /api/preflop/action-evs {path}`
 (`PreflopSolver::action_values`: bb per action and class, the seat's best
 reply afterwards against the others' solved play; a fold is minus what the
-seat has in). AFTER THE FLOP the page builds one job per hand that two players
+seat has in). When the Lab holds another game by the time the last hand is
+walked (`sameGame`), nothing of the walk is written: some of the hands were
+answered by that one. AFTER THE FLOP the page builds one job per hand that two players
 took there (three have a section below), `flopJob`: the two ranges of
 `/api/preflop/export` at the line's end, the real pot and stacks, the report menus with every real bet size put in
 place of the nearest one, real raises as `N.NNx`; then `POST /api/hands/run
@@ -38,8 +40,9 @@ place of the nearest one, real raises as `N.NNx`; then `POST /api/hands/run
 board (0.3% of the pot, 600 rounds), walks the hand and prices each decision
 of the user with the best-reply values of `exploit_view`. Progress is GET
 `/api/hands/status`, `POST /api/hands/stop` stops it; results are written
-beside the session (`<name>.flops.json`) every few hands, so a stopped check
-is picked up by CHECK THE REST. Reports and a hands run both want the solver,
+beside the session (`<name>.flops.json`) every few hands, and at once after a
+flop three players took, which can be a quarter of an hour's work; so a stopped
+check, or a GTOpen that was closed, is picked up by CHECK THE REST. Reports and a hands run both want the solver,
 so each refuses to start while the other runs (`claim_report`,
 `hands::run`), and the worker starts the report queue when it ends. Rules:
 a decision's loss is the best SOLVED action's value less the chosen one's
@@ -183,7 +186,10 @@ only) and `live` (the table it was played at), and its summary `typed`. A
 changed hand gets a NEW id in the old one's place, so nothing kept for the
 old hand is read for it. `check('new')` checks only the hands without a
 `pre` and keeps the others' results, unless the Lab has another game open
-now: then it checks everything. `gameFit` compares straddles: a hand with
+now: then it checks everything. `rules` in the session's `game` tells the
+games apart, a number made from the config, the player models and the locks:
+as many seats and chips has a game with other raise sizes or another rake too.
+`gameFit` compares straddles: a hand with
 one needs a game with the same one, and the other way round. It takes the
 game's own config, never `gameInfo`'s summary: that one has no `posts` and
 no straddle, and up to 1.64.1 CHECK THIS HAND refused every straddle hand
@@ -268,12 +274,19 @@ killed loses the lock with its process, so there is never a stale lock to
 clear; the file itself stays and holds nothing. The page needs nothing for this: it
 follows that check like any it did not start. Whoever started it, the page
 reads the session again when it ends (`finish(name)`) and before the walk's
-save, instead of writing back its own copy, and the same before a typed hand
+save, instead of writing back its own copy, and before a check or a hand's WHY
+starts (CHECK THE REST on a page that had missed a newer check solved the older
+one's flops, with that game's ranges), and the same before a typed hand
 is added or deleted (`saveTyped`, `deleteTyped`) and before the endings a
 dropped file brings are filled in: the user may have been to another
 session and back meanwhile (`S.doc` and `S.results` are of the session SHOWN,
 not of the one checked), or have added hands on another page
 (`node tools/test_hand_run.mjs`, the real page code on `tools/mini_dom.mjs`).
+A new typed session asks for the list again before it picks its name: a phone
+may have begun one of the same name since the page read it. A session deleted
+in another window is a 404 like an endpoint an older server lacks: `isGone`
+tells them apart, the page drops the session from its list, and a hand typed in
+for it goes into a new one with the next SAVE.
 Dropped files are read one drop at a time (`addFiles`): the next one has to
 know the hands and the session names the one before it took.
 Reports and solves are NOT told of each other across programs. The server's
@@ -325,9 +338,12 @@ out stays, "" takes it off), and come as `notes` with every
 (`takeMarks`). Each row of the list has its hand's as `row.mark`. A change is
 sent 0.7 s after the last key, or at once when the box or the page closes
 (`keepalive`), and again every 5 s while GTOpen does not answer (`unsaved`).
-The box hangs on `document.body`, so a list drawn again under it leaves the
-typing alone (`placeMark`). A changed typed hand takes its mark along to its
-new id (`saveTyped`); deleting a session deletes the file.
+A reply that was already on its way then does not have it, so the page puts it
+on top of that one itself (`sent`): without that the note was gone from the
+page after a check, and the box opened empty over the note on disk. The box
+hangs on `document.body`, so a list drawn again under it leaves the typing
+alone (`placeMark`). A changed typed hand takes its mark along to its new id
+(`saveTyped`); deleting a session deletes the file.
 
 ## Leaks
 

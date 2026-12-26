@@ -10,8 +10,11 @@ const A = menu('33', 'a'), B = menu('50 100', '2.5x');
 // both forms read as a menu per seat
 assert.deepEqual(seatMenus({ sizes: A }), [A, A, A]);
 assert.deepEqual(seatMenus({ seat_sizes: [A, B, A] }), [A, B, A]);
-assert.deepEqual(seatMenus(null), [[], [], []]);
-assert.deepEqual(seatMenus({ sizes: [{ bet: ' 33 ' }] })[2], [{ bet: '33', raise: '' }]);
+// a request over the API may leave streets out, or go on after the river
+const none = { bet: '', raise: '' };
+assert.deepEqual(seatMenus(null), [0, 1, 2].map(() => [none, none, none]));
+assert.deepEqual(seatMenus({ sizes: [{ bet: ' 33 ' }] })[2], [{ bet: '33', raise: '' }, none, none]);
+assert.deepEqual(seatMenus({ seat_sizes: [A, [...B, none], []] }), [A, B, [none, none, none]]);
 assert.equal(menusDiffer({ sizes: A }), false);
 assert.equal(menusDiffer({ seat_sizes: [A, A, A] }), false);
 assert.equal(menusDiffer({ seat_sizes: [A, A, B] }), true);

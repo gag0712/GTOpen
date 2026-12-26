@@ -5,6 +5,7 @@ mod mw_server;
 
 use mw_server::Server;
 use serde_json::{json, Value};
+use solver::{multiway::save, store::Storage};
 
 fn spot(board: &str, sizes: Value) -> Value {
     json!({
@@ -79,6 +80,35 @@ fn saves_keep_their_names_and_only_what_is_finished() {
     assert_eq!(left.count(), 0);
 }
 
+/// A save as older versions wrote it is looked at too before the solve that is
+/// open goes for it: one that was cut off takes nobody's work along.
+#[test]
+fn an_older_save_that_was_cut_off_leaves_the_open_solve_alone() {
+    let s = Server::start_with("mw-cut-off", &[]);
+    s.post("spot", river());
+    let st = s.solve("cpu");
+    s.post("save", json!({"name": "small"}));
+    let file = |name: &str| s.dir.join("saves/3way").join(name);
+    let small = std::fs::File::open(file("small.gtomw")).unwrap();
+    let (open, _) = save::load(small, Storage::Compressed).unwrap();
+    let mut full = Vec::new();
+    save::save(&open, None, &mut full).unwrap();
+    for left in [full.len() - 1, full.len() / 2] {
+        std::fs::write(file("cut.gtomw"), &full[..left]).unwrap();
+        let (code, why) = s.refused("load", json!({"name": "cut"}));
+        let now = s.get("status");
+        assert_eq!(
+            (code, &now["state"], &now["iteration"]),
+            (400, &json!("done"), &st["iteration"]),
+            "{why}"
+        );
+        s.post("node", json!({"path": []}));
+    }
+    std::fs::write(file("full.gtomw"), &full).unwrap();
+    let back = s.post("load", json!({"name": "full"}));
+    assert_eq!(back["iteration"], st["iteration"]);
+}
+
 /// A turn whose rounds take a while.
 fn slow() -> Value {
     let wide = "22+,A2s+,K7s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A9o+,KTo+,QJo";
@@ -122,6 +152,25 @@ fn a_solve_stopped_in_its_first_round_keeps_the_accuracy_it_had() {
         (&back["iteration"], &back["exploit_pct"]),
         (&st["iteration"], &st["exploit_pct"])
     );
+}
+
+/// A solve that goes on may be given any number of rounds: its target ends it.
+#[test]
+fn a_solve_that_goes_on_takes_any_number_of_rounds() {
+    let s = Server::start_with("mw-any-rounds", &[]);
+    s.post("spot", river());
+    for (rounds, target) in [(10, 0.0), (u32::MAX, 0.5)] {
+        s.post(
+            "solve",
+            json!({"max_iterations": rounds, "target_exploit_pct": target}),
+        );
+        while s.get("status")["state"] == "running" {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    let st = s.get("status");
+    assert!(st["exploit_pct"].as_f64().unwrap() <= 0.5, "{st}");
+    assert!(st["iteration"].as_u64().unwrap() > 10, "{st}");
 }
 
 #[test]

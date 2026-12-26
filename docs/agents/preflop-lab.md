@@ -233,6 +233,11 @@ saved game keeps the answers it was solved with. A band by size
 around it. Measured `raise_tilts` and `contextual_reraise` go first. The seats
 move the folds too (`PreflopSolver::seats`), not heads-up. `fold_to_3bet` is the
 raiser's own rate; who came in otherwise has `REBET`, `CALLED` or `LIMPED`.
+The share is one of the hands the seat has left there: `range_at` plays the
+model through the line, every earlier decision at the price it had. Answers are
+kept by `PNode::past`, one number for all the model looked at on the way, so a
+new input of `profile_sigma` goes into `past` too (a test asks every node alone
+and after all others: `--lib preflop::price`).
 Hands painted in the editor are listed in `ProfileResponse.painted_hands` and
 stay as painted. Tests: `--test preflop_price`.
 
@@ -284,10 +289,13 @@ colors and the kept values: `web/js/preflop_ev.js`; drawing: `drawChart` in
   bb. My Hands and the least EV loss lock use the same walk; the accuracy check
   does not.
 - The page draws the chart, then asks, in both views, and keeps the last 12
-  decisions until the game changes (every `refresh()` that is not a plain move
-  drops them). `give_way` makes the server break off and answer null as soon as
+  decisions until the game changes: every `refresh()` that is not a plain move
+  drops them, and a decision that comes back from another solve or with other
+  locks does (another window's, `evGame`; `node tools/test_lab_ev.mjs`).
+  `give_way` makes the server break off and answer null as soon as
   another request wants the game, so a click never waits: under 0.1 s while the
-  first decision of that game is worked out, 1.3 s without it. The page asks
+  first decision of that game is worked out, 1.3 s without it. A solve that
+  starts counts as one (it takes the game through `pf_solver_lock`). The page asks
   again if it is still there. Two that give way do not stop each other
   (`PF_ASIDE`), or two windows of the app would never get an answer.
 - There is no switch at a flop, after the hand, on the ready-made charts and on
@@ -297,6 +305,9 @@ colors and the kept values: `web/js/preflop_ev.js`; drawing: `drawChart` in
 - With TRUST THE READ under 100% the values are against the reads as if they
   were fully right (`action_values` knows no free types). The legend and the tip
   say so, and the tip names no best action.
+- HERO off brings the table's play back, and `hero` runs the flop nets on it
+  again: with what the hero's solve left, an EV was up to 0.4 bb off. That takes
+  as long as one refresh of a solve.
 
 ## Locks on one spot
 

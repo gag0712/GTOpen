@@ -10,7 +10,8 @@
 // list PioSOLVER itself wrote for a tree with two sizes, donk bets and
 // all-ins: the same 408 bets and raises, but for the all-in threshold (it
 // counts from the whole stack there, from the stack a street starts with
-// here) and for its rounding of every bet to whole chips.
+// here) and for its rounding of every bet to whole chips. That tree had no
+// raise like 3x: see `times`.
 // No DOM here; tools/test_pio_tree.mjs.
 
 const STREETS = ['Flop', 'Turn', 'River'];
@@ -73,7 +74,11 @@ export function readPioTree(text) {
   else notes.push(boardText ? `The board “${boardText}” could not be read, so the one in Setup stays.` : 'The tree has no board, so the one in Setup stays.');
   const first = board ? board.length - 3 : 0; // streets before the board's are never played
 
-  // sizes: percentages of the pot and raise multiples mean the same in both
+  // sizes: percentages of the pot mean the same in both. A 3x does for the first
+  // raise of a street; a re-raise PioSOLVER counts from what is left to call: its
+  // manual has 50, 100, 200, 300, 500 for raises of 2x and 3x in turn, here they
+  // are 50, 100, 300, 600, 1800.
+  let times = '';
   const limit = number(get('AddAllinOnlyIfLessThanThisTimesThePot'));
   const allin = limit > 0 && 100 * stack / pot > limit ? `a${plain(limit)}` : 'a';
   const sizes = (raw, where, raise) => {
@@ -85,7 +90,7 @@ export function readPioTree(text) {
       // "Geometric betsize" in its manual is the same as here
       else if (/^[123]?e([1-9]\d*(\.\d+)?)?$/.test(t)) out.push(t);
       else if (pct && +pct[1] > 0) out.push(plain(pct[1]));
-      else if (mult && raise && +mult[1] > 1) out.push(`${plain(mult[1])}x`);
+      else if (mult && raise && +mult[1] > 1) out.push(times = `${plain(mult[1])}x`);
       else notes.push(`${where}: the size “${token}” is one GTOpen does not have, so it was left out.`);
     }
     return out;
@@ -95,18 +100,19 @@ export function readPioTree(text) {
     const of = name => get(`${street}Config${suffix}.${name}`);
     const where = `${street}, ${who}`;
     if (k < first) return { bet: '', raise: '', donk: '' };
+    // "Add all-in" adds one to the sizes there are: where none is set, its
+    // manual says, there is no all-in either
     const all = yes(of('AddAllin')) ? [allin] : [];
-    const row = list => [...new Set([...list, ...all])].join(' ');
-    const donk = donks && k > first ? sizes(of('DonkBetSize'), `${where} donk`, false) : [];
+    const row = (name, what) => (of(name) ? [...new Set([...sizes(of(name), `${where} ${what}`, what === 'raise'), ...all])].join(' ') : '');
     if (yes(of('Dont3bet'))) noRaise.push(`${street.toLowerCase()} (${who})`);
-    return {
-      bet: row(sizes(of('BetSize'), `${where} bet`, false)),
-      raise: row(sizes(of('RaiseSize'), `${where} raise`, true)),
-      donk: donk.length ? row(donk) : '',
-    };
+    return { bet: row('BetSize', 'bet'), raise: row('RaiseSize', 'raise'), donk: donks && k > first ? row('DonkBetSize', 'donk') : '' };
   });
   spot.oop = side('OOP', '', true);
   spot.ip = side('IP', 'IP', false);
+  if (times) {
+    notes.push(`Raises like ${times}: PioSOLVER counts a re-raise from what is left to call, GTOpen from the whole bet. ` +
+      'The first raise of a street is the same, the re-raises after it are larger here.');
+  }
   if (noRaise.length) notes.push(`PioSOLVER is told not to 3-bet on the ${noRaise.join(', ')}. GTOpen has no such rule, so the re-raise is in the tree.`);
 
   const threshold = number(get('AllinThreshold'));
@@ -129,10 +135,13 @@ export function readPioTree(text) {
   told('ForceIPBet', 'The player in position is made to bet there. GTOpen lets every player check.');
   told('ForceOOPCheckIPBet', 'The start of the hand is fixed there (check, then a bet). GTOpen lets both players choose.');
   told('UseUnifiedBetAfterRaise', 'One bet size after a raise is not carried over: the sizes of the street count.');
+  told('UseUnifiedRaiseAfterRaise', 'One raise size after a raise is not carried over: the sizes of the street count.');
+  told('MergeSimilarBets', 'Sizes close to each other are merged there. Here each of them is in the tree.');
   told('CapEnabled', 'The cap on raises is not carried over.');
   told('ICM.Enabled', 'The tournament payouts are not carried over. Set them under Pot & stack.');
-  if (get('RemovedLines')) notes.push('Lines taken out of the tree by hand are in it here.');
-  if (get('ExtraLines')) notes.push('Lines added to the tree by hand are not carried over.');
+  // version 3 writes both with a 2 behind
+  if (get('RemovedLines') || get('RemovedLines_2')) notes.push('Lines taken out of the tree by hand are in it here.');
+  if (get('ExtraLines') || get('ExtraLines_2')) notes.push('Lines added to the tree by hand are not carried over.');
   if (number(get('MinimumBetsize')) > 0) notes.push(`The smallest bet there (${get('MinimumBetsize')} chips) is not carried over.`);
   return { spot, notes };
 }

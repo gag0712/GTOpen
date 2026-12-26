@@ -12,9 +12,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::{Request, State};
+use axum::http::header::CACHE_CONTROL;
 use axum::http::StatusCode;
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, Router};
 use serde::Deserialize;
 
@@ -110,13 +111,50 @@ async fn count_saves(req: Request, next: Next) -> Response {
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+/// The page of an app that was moved or removed while it ran, which a Mac
+/// allows. The real one went with it, and QUIT with the page; opening the app
+/// again only leads back to this server.
+const MOVED: &str = r#"<!doctype html><meta charset="utf-8"><title>GTOpen was moved</title>
+<body style="background:#141414;color:#e6e6e6;font:16px system-ui,sans-serif;display:grid;place-content:center;justify-items:center;height:90vh;text-align:center">
+<h1 style="font-size:22px">GTOpen was moved while it was running</h1>
+<p>It cannot show its page from the new place. Press QUIT, then open GTOpen again.<br>
+Solves and games you have not saved are lost. If another tab still shows GTOpen, save them there first.</p>
+<button style="font:inherit;padding:6px 18px">QUIT</button>
+<script>
+const quit = force => fetch('/api/quit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force }) });
+document.querySelector('button').onclick = async () => {
+  let reply = await quit(false);
+  if (reply.status === 409 && confirm(`GTOpen is ${await reply.text()}.\n\nQuitting now throws that away. Quit anyway?`)) reply = await quit(true);
+  if (!reply.ok) return;
+  document.querySelector('h1').textContent = 'GTOpen has quit';
+  document.querySelector('p').textContent = 'You can close this tab. To use GTOpen again, open the app.';
+  document.querySelector('button').remove();
+};
+</script>"#;
+
+async fn quit_without_the_page(req: Request, next: Next) -> Response {
+    let page = req.uri().path() == "/";
+    let res = next.run(req).await;
+    if page && res.status() == StatusCode::NOT_FOUND {
+        return (res.status(), [(CACHE_CONTROL, "no-cache")], Html(MOVED)).into_response();
+    }
+    res
+}
+
+/// What the server of an installed GTOpen does on top of a checkout's.
+fn installed(app: Router) -> Router {
+    app.layer(axum::middleware::from_fn(count_saves))
+        .layer(axum::middleware::from_fn(quit_without_the_page))
+}
+
 /// Serve until QUIT, then end the program.
 pub(crate) async fn serve_until_quit(
     listener: tokio::net::TcpListener,
     app: Router,
 ) -> std::io::Result<()> {
     hold_running_mark();
-    let app = app.layer(axum::middleware::from_fn(count_saves));
+    crate::version::started();
+    let app = installed(app);
     let left = Arc::new(AtomicBool::new(false));
     let leaving = left.clone();
     let server = axum::serve(listener, app).with_graceful_shutdown(async move {
@@ -168,6 +206,7 @@ fn hold_running_mark() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tower::ServiceExt;
 
     #[test]
     fn quit_names_running_work_and_a_checkout_refuses() {
@@ -178,5 +217,25 @@ mod tests {
         let (code, words) = may_quit(true, &["a postflop solve", "a report"], false).unwrap_err();
         assert_eq!(code, StatusCode::CONFLICT);
         assert_eq!(words, "still running: a postflop solve, a report");
+    }
+
+    #[tokio::test]
+    async fn an_app_that_was_moved_while_it_ran_still_offers_quit() {
+        let web = std::env::temp_dir().join(format!("gtopen-moved-{}", std::process::id()));
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(web.join("index.html"), "the page").unwrap();
+        let files = tower_http::services::ServeDir::new(&web);
+        let app = installed(Router::new().fallback_service(files));
+        let ask = async |path: &str| {
+            let req = Request::get(path).body(axum::body::Body::empty()).unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            let body = axum::body::to_bytes(res.into_body(), 10_000).await.unwrap();
+            String::from_utf8(body.to_vec()).unwrap()
+        };
+        assert_eq!(ask("/").await, "the page");
+        std::fs::remove_dir_all(&web).unwrap();
+        assert!(ask("/").await.contains("fetch('/api/quit'"));
+        // in place of the page only, not of every file it asks for
+        assert_eq!(ask("/js/app.js").await, "");
     }
 }

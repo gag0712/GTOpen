@@ -226,6 +226,9 @@ assert.ok(changed > 700 && cut > 300, `${changed} amounts changed, ${cut} moves 
   assert.deepEqual(one(shove.replace(' TBL#21034567 HOLDEM', '  Zone Poker ID#1708 HOLDEMZonePoker')), one(shove));
   // some files have every line three times
   assert.deepEqual(one(shove.replace(/^(\S.*)$/gm, '$1\n$1\n$1').replace(/^(Ignition.*\n)\1+/m, '$1')), one(shove));
+  // two side pots of one size are two lines that say the same, and both were won
+  const parts = swap(shove, 'Dealer  [ME] : Hand result $24.89 \n', `${'Dealer  [ME] : Hand result-Side pot $1 \n'.repeat(2)}Dealer  [ME] : Hand result $22.89 \n`);
+  assert.deepEqual(one(parts), one(shove));
   // until 2012 a raise is only what it comes to, an all-in the whole stack
   assert.deepEqual(one(shove.replace(/(Raises) \S+ to /g, '$1 ').replace('$37.75 to ', '')), one(shove));
   // a hand broken off in the middle of a line, and the next hand behind it
@@ -294,6 +297,9 @@ Quiet checks
 Quiet shows [ Kc, Qc ]high card, Ace.
 mossgarden shows [ Ah, Kd ]a pair of Aces.
 mossgarden wins 1,060 chips from the main pot with a pair of Aces.`).odd, 'a move is missing');
+  // without its button line nobody can say who had them: that hand is left out, the others are read
+  const { hands, skipped } = readHistory(`${swap(tour, 'Seat 6 is the button\n', '')}\n\n${limped}`);
+  assert.deepEqual([hands, skipped], [[one(limped)], 1]);
   // a player who sat down as the hand began has no seat in the file
   assert.equal(one(limped.replace(/^Seat 6: .*\n/m, '')).odd, 'a player has no seat in the file');
   assert.equal(readHistory(shove.replace("NL Texas Hold'em", "PL Omaha")).left.other, 1);

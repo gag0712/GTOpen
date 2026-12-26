@@ -37,7 +37,7 @@ export function readMenus(text) {
   const out = [];
   for (const word of String(text).toLowerCase().replace(/%/g, '').replace(/\s*\+\s*/g, '+').split(/[\s,;]+/).filter(Boolean)) {
     const sizes = word.split('+');
-    if (!sizes.every(s => /^(a|all-?in|[123]?e([1-9]\d*(\.\d+)?)?|\d+(\.\d+)?x?)$/.test(s) && !/^0+(\.0*)?x?$/.test(s))) return null;
+    if (!sizes.every(s => /^(a(\d+(\.\d+)?)?|all-?in|[123]?e([1-9]\d*(\.\d+)?)?|\d+(\.\d+)?x?)$/.test(s) && !/^a?0+(\.0*)?x?$/.test(s))) return null;
     const menu = sizes.join(' ');
     if (!out.includes(menu)) out.push(menu);
   }
@@ -188,10 +188,15 @@ export function initResize(el, ctx) {
     clearTimeout(S.rest);
     if (S.shown != null) ctx.back(); // what is on the page goes with the next request
     const mine = ++S.asked;
-    Object.assign(S, { error: '', done: null });
-    if (!itself) { S.st = { running: true, closer: S.closer, rows: [], menus }; paint(); }
+    // the measuring of `look` ends with this request, so it does not reset its own mark
+    Object.assign(S, { error: '', looking: false });
+    if (!itself) { Object.assign(S, { done: null, st: { running: true, closer: S.closer, rows: [], menus } }); paint(); }
     try {
       const st = await (S.closer ? api.resizeCloser(S.path) : api.resize(S.path, menus, itself));
+      if (itself && st.id) { // only now are the answers from before gone, also where the user went back to them
+        if (S.st && S.st === S.done?.st) { S.st = null; paint(); }
+        S.done = null;
+      }
       if (mine !== S.asked) { if (st.id) api.resizeStop().catch(() => {}); return; }
       // too much work to start unasked: the button is there
       S.st = st.id ? st : null;
@@ -213,7 +218,12 @@ export function initResize(el, ctx) {
       let st;
       try { st = await api.resizeStatus(); } catch { if (mine === S.asked) follow(mine); return; }
       if (mine !== S.asked) return;
-      if (!st.id) { S.st = null; S.error = 'The solve has changed, so this ended.'; paint(); return; }
+      if (st.id !== S.st.id) { // the rows there are now can be about another decision
+        S.st = null;
+        S.error = st.id ? 'Another window asked for something else, so this ended.' : 'The solve has changed, so this ended.';
+        paint();
+        return;
+      }
       S.st = st.running || st.rows.length ? st : null; // one that failed leaves its error
       S.error = st.error || '';
       paint();

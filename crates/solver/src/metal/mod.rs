@@ -220,15 +220,14 @@ pub fn budget() -> Option<u64> {
     Some(most.min(free.saturating_sub(MARGIN)))
 }
 
-/// What the CPU's solver holds without macOS counting it as used: arenas that
-/// have not been written to. The strategies come back into them, in the same
-/// memory. (A warm start has filled some of them; they count all the same.)
-fn untouched_bytes(iteration: u32, arena_bytes: u64) -> u64 {
-    if iteration <= crate::warm::WARM_CLOCK {
-        arena_bytes
-    } else {
-        0
-    }
+/// What the CPU's copy of a solve will still take of the memory that is free, in
+/// bytes: arenas that nobody has read or written yet. The strategies come back
+/// into them, in the same memory. The count of rounds does not tell: a solve
+/// that starts anew after a lock has its arenas there already, and so has a new
+/// solver that got the memory of the one before it, cleared.
+pub fn copy_to_come(regrets: &[Store], strat: &[Store]) -> u64 {
+    let arenas = regrets.iter().chain(strat);
+    arenas.map(Store::untouched_bytes).sum()
 }
 
 /// When the last solver here was dropped.
@@ -327,7 +326,7 @@ impl MetalSolver {
     /// free now (`budget`), or in a moment (`room_for`), less what the CPU's
     /// copy will still take of it.
     pub fn for_solve(solver: &Solver) -> Result<MetalSolver, String> {
-        let copy = untouched_bytes(solver.iteration, solver.arena_bytes());
+        let copy = copy_to_come(&solver.regrets, &solver.strat);
         MetalSolver::within(solver, |need| app_room(need, copy))
     }
 
@@ -842,13 +841,16 @@ mod tests {
         }
     }
 
-    /// The CPU's copy counts until it has been written to.
+    /// The CPU's copy counts only until it is in memory. After a lock a solve
+    /// begins again at round `WARM_CLOCK`, as young as one that has just been
+    /// made, and has its arenas there.
     #[test]
-    fn a_new_solver_has_its_memory_still_to_take() {
+    fn a_solve_that_starts_anew_has_its_memory_already() {
+        let any = "22+,A2+,K2+,Q2+,J2+,T2+,92+,82+,72+,62+,52+,42+,32";
         let config = crate::SpotConfig {
-            board: "Ks7h2d9c4s".into(),
-            range_oop: "AA,KQs".into(),
-            range_ip: "QQ,AKo".into(),
+            board: "Ks7h2d9c".into(),
+            range_oop: any.into(),
+            range_ip: any.into(),
             tree: crate::TreeConfig {
                 starting_pot: 60.0,
                 effective_stack: 200.0,
@@ -857,13 +859,19 @@ mod tests {
             },
         };
         let mut s = Solver::new(std::sync::Arc::new(Spot::new(config).unwrap()));
-        assert!(s.arena_bytes() > 0);
-        let untouched = |s: &Solver| untouched_bytes(s.iteration, s.arena_bytes());
-        assert_eq!(untouched(&s), s.arena_bytes());
+        assert!(s.arena_bytes() > 1 << 20);
+        let to_come = |s: &Solver| copy_to_come(&s.regrets, &s.strat);
+        // the first thing a GPU's solver does with them (`read_arena`)
+        assert!(s.regrets.iter().chain(&s.strat).all(Store::is_blank));
+        assert_eq!(to_come(&s), 0);
         for _ in 0..=crate::warm::WARM_CLOCK {
             s.iterate();
         }
-        assert_eq!(untouched(&s), 0);
+        let freeze = crate::LockMode::Freeze;
+        s.lock_node(&[], freeze, "root".into()).unwrap();
+        s.restart_after_locks(s.iteration);
+        assert_eq!(s.iteration, crate::warm::WARM_CLOCK);
+        assert_eq!(to_come(&s), 0);
     }
 
     #[test]

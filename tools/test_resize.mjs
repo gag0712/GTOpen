@@ -22,6 +22,8 @@ assert.equal(menuName('50 a300'), '50% + all-in up to 300%');
 assert.equal(menuName('2.5x'), '2.5x');
 assert.deepEqual(readMenus('E 2e 33+3e150'), ['e', '2e', '33 3e150']);
 for (const bad of ['4e', 'e0', '2.5e', 'e-20']) assert.equal(readMenus(bad), null, bad);
+assert.deepEqual(readMenus('A300 50+a150%'), ['a300', '50 a150'], 'as in Setup');
+for (const bad of ['a0', 'a-5', 'a3x']) assert.equal(readMenus(bad), null, bad);
 assert.equal(menuName('e'), 'geometric');
 assert.equal(menuName('33 2e150'), '33% + geometric over 2 streets up to 150%');
 
@@ -65,14 +67,15 @@ assert.equal(closer({ ...done, ev: 52.31 }, 'BTN', true), 'Now a player could st
 // solves, stops and shows, and nothing is solved without it
 {
   const sent = [];
-  let job = { id: 0, rows: [] }, rough = 16.6;
+  let job = { id: 0, rows: [] }, rough = 16.6, measuring = 0, unasked = 'too much';
   globalThis.fetch = async (url, { method, body }) => {
     const ask = body ? JSON.parse(body) : null;
     if (method === 'POST') sent.push([url, ask]);
     const base = { pot: 200, ev: 41.9, gap: rough, hands: rough > 1 ? 'OOP <b>hardly</b> bets' : '', rows: [] };
     let reply = job;
-    if (url === '/api/resize/loaded') reply = { ...base, id: 0 };
+    if (url === '/api/resize/loaded') { await rest(measuring); reply = { ...base, id: 0 }; }
     else if (url === '/api/resize/stop') { job = { id: 0, rows: [] }; reply = job; }
+    else if (ask?.by_itself && unasked === 'too much') reply = { id: 0, rows: [] };
     else if (method === 'POST') reply = job = { ...base, id: 7, running: true, closer: ask.closer, menus: ask.menus || [''], target_pct: 0.05 };
     return { ok: true, status: 200, json: async () => reply };
   };
@@ -132,6 +135,44 @@ assert.equal(closer({ ...done, ev: 52.31 }, 'BTN', true), 'Now a player could st
   assert.equal(button(), 'SOLVE CLOSER');
   box.update(view, at);
   assert.equal(button(), 'SHOW', 'a step away and back loses nothing');
+  // nor does it when the button was pressed before the play there was measured
+  const slow = [{ type: 'action', index: 0 }];
+  measuring = 300;
+  box.update(view, [...slow, ...at]);
+  await rest(800);
+  on['#rz-closer click']();
+  await rest(20);
+  Object.assign(job, { running: false, rows: [{ menu: '', ev: 52.39, gap: 0.09, actions: [], freqs: [], kept: true }] });
+  await rest(450);
+  assert.equal(button(), 'SHOW');
+  box.update(view, at);
+  box.update(view, [...slow, ...at]);
+  assert.equal(button(), 'SHOW', 'pressed while it was being measured');
+  measuring = 0;
+  // the open box asks for its sizes by itself where the user rests: only when
+  // that starts are the answers from before gone
+  on['.rz-toggle click']();
+  for (const [starts, left] of [['too much', 'SHOW'], ['a moment', 'SOLVE CLOSER']]) {
+    unasked = starts;
+    sent.length = 0;
+    box.update(view, next);
+    await rest(800);
+    assert.equal(sent.at(-1)[1].by_itself, true);
+    box.update(view, [...slow, ...at]);
+    assert.equal(button(), left, `${starts}: a step back to the closer answer`);
+  }
+  on['.rz-toggle click']();
+
+  // another window asks for another decision: its rows are not shown here
+  box.update(view, next);
+  on['#rz-closer click']();
+  await rest(20);
+  job = { ...job, id: 8, running: false, rows: [{ menu: '', ev: 77.7, gap: 0.09, actions: [], freqs: [], kept: true }] };
+  await rest(450);
+  assert.doesNotMatch(el.innerHTML, /77\.70/);
+  assert.match(el.innerHTML, /Another window asked for something else, so this ended\./);
+  assert.equal(button(), 'SOLVE CLOSER');
+  box.update(view, at);
 
   // walking on ends what runs, and the server holds the newest answers only
   box.update(view, next);

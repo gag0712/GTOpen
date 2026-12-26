@@ -10,13 +10,20 @@ weight range aggregates by reach×valid or EV_OOP+EV_IP≠pot), `/api/exploit`
 (best response), `/api/lock` (node locking; `lock_path_own: true` also keeps the
 locked player's own earlier decisions on the line as solved, `lock_path: true`
 keeps both players'), GET `/api/locks/list` (every lock with its path, player,
-actions and reach-weighted frequencies; the Browse tab's list of locks) and
+actions and reach-weighted frequencies, and `print`, another text for any other
+locked play, a player model's included; the Browse tab's list of locks) and
 POST `/api/locks/clear` (one undoable edit), `/api/save`|`load`, `/api/runouts`,
 `/api/reports/*` (batch flop reports; `/api/reports/lines {name, line}` reads a
 finished report at any node — `a<i>` per action, `c` per any-card step). The
 web UI at :3737 drives all of it. `/api/stop` returns when the solve has ended;
 a stopped solve measures its exploitability once more, so `exploit_pct` and the
 last `history` point belong to the iteration it stopped at.
+
+In the tree "no chips left" grows with the amounts (`eps` in `tree.rs`): what
+rounding leaves over in a spot in millions of chips is more than a fixed limit,
+and an all-in could be raised by it once more (up to 1.115.4). A save from then
+belongs to the tree with that raise. `Spot::of_save` builds it when the file
+does not fit today's tree, and other bet sizes in such a solve stay on it.
 
 ## Three players
 
@@ -34,10 +41,14 @@ heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
 refused while a solve runs, its name is cleaned like a two-player save's
 (`sanitize_name`; the page asks before one is replaced and compares the names
 as the disk does, `web/js/file_name.js`), and a load is held against the memory
-before the open spot goes. In the tree "no chips left" grows with the amounts
-(`eps` in `tree.rs`): stacks of millions leave more of a rounding error than a
-fixed limit, and such a player would act for ever. Flop reports:
-[reports.md](reports.md#flop-reports-of-three-players). `/api/resize` (closer
+and seen to be whole before the open spot goes. In the tree "no chips left" grows
+with the amounts, as with two players: stacks of millions leave more of a
+rounding error than a fixed limit, and such a player would act for ever. A save
+from before that (1.72.4 and older) can be of a larger tree. Its numbers then
+stood at the wrong decisions without a word, so `MwSpot::of_save` builds that
+tree when the file does not fit today's; a full save is known by its length.
+Flop reports: [reports.md](reports.md#flop-reports-of-three-players).
+`/api/resize` (closer
 from here, other bet sizes) has no `mw` form: it takes the spot that is loaded
 ([browse-and-page.md](browse-and-page.md#the-box-that-solves-on-from-a-decision)),
 and so does `/api/kept`
@@ -163,11 +174,14 @@ window is `web/js/pio_import.js`). The two build the same tree from the same
 numbers, checked bet by bet against the 408 lines PioSOLVER wrote for one of
 its own trees: a raise is a share of the pot after the call in both, and an
 all-in is added only up to `AddAllinOnlyIfLessThanThisTimesThePot`. `e` was not
-in that tree; its manual describes the same size. Two things differ: PioSOLVER
-counts the all-in threshold from the whole stack (GTOpen from the stack a
-street starts with), and it rounds every bet to whole chips. The first is said
-under the ranges with everything else GTOpen has no place for (`notes`). There
-is no way back into PioSOLVER: nobody could check it here.
+in that tree; its manual describes the same size. Three things differ:
+PioSOLVER counts the all-in threshold from the whole stack (GTOpen from the
+stack a street starts with), it counts a re-raise of `3x` from what is left to
+call (its manual: a bet of 50, then raises of 2x and 3x in turn are 100, 200,
+300 and 500; GTOpen takes the whole bet times three: 100, 300, 600, 1800), and
+it rounds every bet to whole chips. The first two are said under the ranges
+with everything else GTOpen has no place for (`notes`). There is no way back
+into PioSOLVER: nobody could check it here.
 Tests: `node tools/test_pio_tree.mjs`, `cargo test -p solver --test
 build_validation`.
 

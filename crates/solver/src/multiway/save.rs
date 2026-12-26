@@ -9,7 +9,7 @@
 //! Locks are in the header of both.
 
 use std::{
-    io::{BufRead, BufReader, BufWriter, Read, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     sync::Arc,
 };
 
@@ -201,35 +201,52 @@ pub fn peek(r: impl Read) -> Result<MwSaveHeader, String> {
     read_head(&mut BufReader::new(r)).map(|(_, hdr)| hdr)
 }
 
-/// Reads the header and sees that the locks fit the tree they are for and, in
-/// a small save, that the rest does and is whole. Gives the spot too, for a
-/// look at the memory it needs. For the moment before the loaded spot is
-/// dropped for it.
-pub fn check(r: impl Read, max_nodes: Option<usize>) -> Result<(MwSaveHeader, MwSpot), String> {
+/// Reads the header and sees that the locks and the rest fit the tree they
+/// are for and that the file is whole. Gives the spot too, for a look at the
+/// memory it needs. For the moment before the loaded spot is dropped for it.
+pub fn check(
+    r: impl Read + Seek,
+    max_nodes: Option<usize>,
+) -> Result<(MwSaveHeader, MwSpot), String> {
     let mut r = BufReader::new(r);
     let (small, hdr) = read_head(&mut r)?;
-    let spot = MwSpot::new_with_limit(hdr.config.clone(), max_nodes)?;
+    let spot = spot_of(&mut r, small, &hdr, max_nodes)?;
     validate_locks(&spot, &hdr.locks)?;
     if small {
-        fits(&hdr, &spot)?;
         pack::check(&mut r)?;
     }
     Ok((hdr, spot))
 }
 
-/// A small save says what each hand does decision by decision, so its tree
-/// must come out the same.
-fn fits(hdr: &MwSaveHeader, spot: &MwSpot) -> Result<(), String> {
-    match hdr.shape == Some(shape(spot)) {
-        true => Ok(()),
-        false => Err("the save does not fit its tree (tree config changed?)".into()),
-    }
+/// The spot of a save, with `r` behind the header. The file goes through the
+/// tree decision by decision, so that must come out the same. A small save
+/// says how large it is, and a full one holds its numbers and nothing else.
+fn spot_of(
+    r: &mut (impl Read + Seek),
+    small: bool,
+    hdr: &MwSaveHeader,
+    max_nodes: Option<usize>,
+) -> Result<MwSpot, String> {
+    let io = |e: std::io::Error| e.to_string();
+    let at = r.stream_position().map_err(io)?;
+    let rest = r.seek(SeekFrom::End(0)).map_err(io)? - at;
+    r.seek(SeekFrom::Start(at)).map_err(io)?;
+    let fits = |spot: &MwSpot| match small {
+        true => hdr.shape == Some(shape(spot)),
+        // (a regret and a strategy sum, four bytes each)
+        false => rest == 8 * spot.tree.data_size.iter().sum::<u64>(),
+    };
+    let spot = MwSpot::of_save(hdr.config.clone(), max_nodes, fits)?;
+    spot.ok_or_else(|| match small {
+        true => "the save does not fit its tree (tree config changed?)".into(),
+        false => "the save is cut short or does not fit its tree".into(),
+    })
 }
 
-pub fn load(r: impl Read, storage: Storage) -> Result<(MwSolver, MwSaveHeader), String> {
+pub fn load(r: impl Read + Seek, storage: Storage) -> Result<(MwSolver, MwSaveHeader), String> {
     let mut r = BufReader::new(r);
     let (small, mut hdr) = read_head(&mut r)?;
-    let spot = Arc::new(MwSpot::new(hdr.config.clone())?);
+    let spot = Arc::new(spot_of(&mut r, small, &hdr, None)?);
     validate_locks(&spot, &hdr.locks)?;
     let mut s = MwSolver::new(spot.clone(), storage);
     s.iteration = hdr.iteration;
@@ -241,7 +258,6 @@ pub fn load(r: impl Read, storage: Storage) -> Result<(MwSolver, MwSaveHeader), 
         s.algo = Algorithm::parse(a)?;
     }
     if small {
-        fits(&hdr, &spot)?;
         pack::read(&s, s.algo, s.iteration, &mut r)?;
         s.mark_sym_dirty();
         return Ok((s, hdr));

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{io::Cursor, sync::Arc};
 
 use super::{
     eval::{compatible_mass, terminal_cfv, terminal_cfv_brute},
@@ -251,6 +251,30 @@ fn a_spot_in_chips_is_the_same_tree() {
         for unit in [1e3, 1e6, 1e9] {
             assert!(shape(unit) == millions, "pot {pot} million, unit {unit}");
         }
+    }
+}
+
+/// The money in is kept as f32, which is a little off for most amounts. An
+/// all-in is called one all the same, in big blinds and in chips.
+#[test]
+fn an_all_in_has_its_name_at_any_amount() {
+    for (pot, stack) in [
+        (20.0, 97.5),
+        (18.0, 96.0),
+        (36.4, 44.6),
+        (7_875_217.0, 5_867_037.0),
+    ] {
+        let c = cfg("Ks9d4c7h2s", [R0, R1, R2], pot, [stack; 3], "50 a", "a");
+        let s = MwSolver::new(Arc::new(MwSpot::new(c).unwrap()), Storage::F32);
+        let labels = |n: u32| {
+            let views = super::query::action_views(&s, n).into_iter();
+            views.map(|a| a.label).collect::<Vec<_>>()
+        };
+        let first = labels(0);
+        assert!(!first[1].starts_with("All-in"), "{first:?}");
+        assert!(first[2].starts_with("All-in"), "{first:?}");
+        let answer = labels(s.spot.tree.child(&s.spot.tree.nodes[0], 1));
+        assert!(answer[2].starts_with("All-in"), "{answer:?}");
     }
 }
 
@@ -571,7 +595,7 @@ fn save_load_round_trip_and_browse() {
     let mut bytes = Vec::new();
     super::save::save(&s, Some(e), &mut bytes).unwrap();
     assert_eq!(super::save::peek(&bytes[..]).unwrap().iteration, 20);
-    let (t, hdr) = super::save::load(&bytes[..], Storage::F32).unwrap();
+    let (t, hdr) = super::save::load(Cursor::new(&bytes[..]), Storage::F32).unwrap();
     assert_eq!(hdr.exploit_pct_pot, Some(e));
     for (i, n) in s.spot.tree.nodes.iter().enumerate() {
         if n.kind == KIND_ACTION {
@@ -814,6 +838,45 @@ fn equity_matches_brute_force() {
     }
 }
 
+/// A hand that no pair of the others' hands fits beside has no EV and no
+/// equity. The sums over shared cards leave a crumb of weight for some.
+#[test]
+fn a_hand_nobody_fits_beside_has_no_numbers() {
+    let cards = ["As", "Ad", "Ac", "Kh", "Kd", "Qs", "Qh", "Jc"];
+    let mut rng = Rng(9);
+    let (mut alone, mut others) = (0, 0);
+    for _ in 0..200 {
+        let ranges: [String; 3] = std::array::from_fn(|_| {
+            let mut hand = || {
+                let (a, b) = ((rng.f() * 7.99) as usize, (rng.f() * 6.99) as usize);
+                let b = b + (b >= a) as usize;
+                format!("{}{}:{:.4}", cards[a], cards[b], 0.001 + 0.99 * rng.f())
+            };
+            (0..6).map(|_| hand()).collect::<Vec<_>>().join(",")
+        });
+        let ranges = ranges.each_ref().map(String::as_str);
+        let c = cfg("9d4c7h2s2d", ranges, 30.0, [90.0; 3], "66", "a");
+        let Ok(spot) = MwSpot::new(c) else { continue };
+        let s = MwSolver::new(Arc::new(spot), Storage::F32);
+        let view = super::query::node_view(&s, &[]).unwrap();
+        for p in 0..3 {
+            let (q, r) = super::tree::others(p);
+            for (h, seen) in s.spot.hands[p].iter().zip(&view.players[p].hands) {
+                let beside = |o: usize, mask: u64| {
+                    let held = s.spot.hands[o].iter().map(|x| x.mask);
+                    held.filter(move |x| x & mask == 0)
+                };
+                let fits = beside(q, h.mask).any(|x| beside(r, h.mask | x).next().is_some());
+                assert_eq!(seen.ev.is_some(), fits, "{} {:?}", seen.combo, seen.ev);
+                assert_eq!(seen.eq.is_some(), fits, "{} {:?}", seen.combo, seen.eq);
+                assert_eq!(seen.valid > 0.0, fits, "{} {}", seen.combo, seen.valid);
+                *(if fits { &mut others } else { &mut alone }) += 1;
+            }
+        }
+    }
+    assert!(alone > 100 && others > 1000, "{alone} {others}");
+}
+
 // --- Tournament (ICM) payoffs -------------------------------------------
 
 fn icm_cfg(payouts: &[f64], others: &[f64]) -> crate::icm::postflop::PostflopIcm {
@@ -1019,6 +1082,45 @@ fn icm_terminals_count_the_opponents_order() {
     assert!(folded > 5 && own > 100, "{folded} {own}");
 }
 
+/// Two players who bust in the same hand: whoever had more chips finishes
+/// higher. Also where a third of the pot is no round number, so that what they
+/// put in and what they had differ by the last digit of an f32.
+#[test]
+fn two_who_bust_together_are_placed_by_their_stacks() {
+    let prizes = [50.0, 30.0, 20.0];
+    let mut seen = 0;
+    for pot in [6.0, 7.0, 10.0, 20.0, 100.0, 1000.0] {
+        for stacks in [[19.0, 76.0, 63.0], [76.0, 19.0, 63.0], [63.0, 19.0, 76.0]] {
+            let mut c = cfg("Ks9d4c7h2s", [R0, R1, R2], pot, stacks, "a", "a");
+            c.tree.icm = Some(icm_cfg(&prizes, &[]));
+            let spot = MwSpot::new(c).unwrap();
+            let mw = spot.icm.as_ref().unwrap();
+            let big = (0..3).find(|&i| stacks[i] == 76.0).unwrap();
+            let all_in = |n: &&MwNode| {
+                let most = |i: usize| n.put[i] as f64 > stacks[i] + pot / 3.0 - 1e-3;
+                n.live == 0b111 && (0..3).all(|i| i == big || most(i))
+            };
+            let ends = spot.tree.nodes.iter().filter(all_in);
+            for node in ends.filter(|n| n.kind == KIND_TERM_SHOWDOWN) {
+                seen += 1;
+                let strength = std::array::from_fn(|i| if i == big { 9 } else { i as i32 });
+                let got = mw.values(node, strength, &mut super::icm::Priced::new());
+                for p in 0..3 {
+                    let place = stacks.iter().filter(|&&s| s > stacks[p]).count();
+                    let want = (prizes[place] - mw.start_equity()[p]) * mw.scale();
+                    assert!(
+                        (got[p] - want).abs() < 1e-3,
+                        "pot {pot} stacks {stacks:?} put {:?} p{p}: {} vs {want}",
+                        node.put,
+                        got[p]
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen >= 18, "{seen}");
+}
+
 #[test]
 fn icm_river_solve_converges() {
     let mut c = cfg(
@@ -1208,10 +1310,13 @@ fn small_saves_come_back_and_go_on() {
         let mut small = Vec::new();
         super::save::save_small(&s, Some(e), &mut small).unwrap();
         assert_eq!(
-            super::save::check(&small[..], None).unwrap().0.iteration,
+            super::save::check(Cursor::new(&small[..]), None)
+                .unwrap()
+                .0
+                .iteration,
             rounds
         );
-        let (mut t, hdr) = super::save::load(&small[..], Storage::Compressed).unwrap();
+        let (mut t, hdr) = super::save::load(Cursor::new(&small[..]), Storage::Compressed).unwrap();
         // (read back from text, which can be off in the last digit)
         assert!((hdr.exploit_pct_pot.unwrap() - e).abs() < 1e-9);
         // the same file again, so a solve does not wear out
@@ -1281,14 +1386,17 @@ fn a_damaged_small_save_is_refused() {
     for at in (head..file.len()).step_by(file.len() / 20) {
         let mut bad = file.clone();
         bad[at] ^= 1;
-        assert!(super::save::check(&bad[..], None).is_err(), "bit at {at}");
-        assert!(super::save::load(&bad[..], Storage::Compressed).is_err());
         assert!(
-            super::save::check(&file[..at], None).is_err(),
+            super::save::check(Cursor::new(&bad[..]), None).is_err(),
+            "bit at {at}"
+        );
+        assert!(super::save::load(Cursor::new(&bad[..]), Storage::Compressed).is_err());
+        assert!(
+            super::save::check(Cursor::new(&file[..at]), None).is_err(),
             "cut at {at}"
         );
     }
-    assert!(super::save::check(&b"not a save, and no line end"[..], None).is_err());
+    assert!(super::save::check(Cursor::new(b"not a save, and no line end"), None).is_err());
     // for another tree the play would land on the wrong decisions
     let head = String::from_utf8_lossy(&file[..head]);
     let mut other = head
@@ -1296,7 +1404,9 @@ fn a_damaged_small_save_is_refused() {
         .into_bytes();
     assert_ne!(other, head.as_bytes());
     other.extend_from_slice(&file[head.len()..]);
-    let err = super::save::check(&other[..], None).err().unwrap();
+    let err = super::save::check(Cursor::new(&other[..]), None)
+        .err()
+        .unwrap();
     assert!(err.contains("does not fit its tree"), "{err}");
 }
 
@@ -1312,7 +1422,7 @@ const FIRST: &str = concat!(
 #[test]
 fn a_small_save_of_the_first_version_opens() {
     let file = std::fs::read(FIRST).unwrap();
-    let (s, hdr) = super::save::load(&file[..], Storage::Compressed).unwrap();
+    let (s, hdr) = super::save::load(Cursor::new(&file[..]), Storage::Compressed).unwrap();
     assert_eq!((s.iteration, s.algo), (30, Algorithm::Dcfr));
     let gap = s.exploitability().1.iter().sum::<f64>() / 3.0 / 30.0 * 100.0;
     let was = hdr.exploit_pct_pot.unwrap();
@@ -1322,6 +1432,74 @@ fn a_small_save_of_the_first_version_opens() {
     super::save::save_small(&s, None, &mut again).unwrap();
     let packed = |f: &[u8]| f.splitn(3, |b| *b == b'\n').nth(2).unwrap().to_vec();
     assert!(packed(&again) == packed(&file));
+}
+
+/// A full save of a river in tournament chips, 7.9 million in the pot, as
+/// 1.72.4 wrote it. A rounding error could be raised over an all-in then
+/// (`MwTreeBuilder::eps`), so the file is for a larger tree than the spot has
+/// today. Read into that one it was other play, and nothing said so.
+#[test]
+fn a_full_save_in_chips_opens_on_the_tree_it_was_solved_on() {
+    let file = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/full_save_three_chips.bin"
+    ))
+    .unwrap();
+    let (_, spot) = super::save::check(Cursor::new(&file[..]), None).unwrap();
+    let now = MwSpot::new(spot.config.clone()).unwrap();
+    assert_eq!((spot.tree.nodes.len(), now.tree.nodes.len()), (348, 166));
+
+    let (s, hdr) = super::save::load(Cursor::new(&file[..]), Storage::Compressed).unwrap();
+    let pot = s.spot.config.tree.starting_pot;
+    let was = hdr.exploit_pct_pot.unwrap();
+    let is_it = |s: &MwSolver| {
+        assert_eq!(s.spot.tree.nodes.len(), 348);
+        let gap = s.exploitability().1.iter().sum::<f64>() / 3.0 / pot * 100.0;
+        assert!((gap - was).abs() < 0.02, "{gap}% of the pot, was {was}%");
+    };
+    is_it(&s);
+    let mut small = Vec::new();
+    super::save::save_small(&s, None, &mut small).unwrap();
+    is_it(
+        &super::save::load(Cursor::new(&small[..]), Storage::Compressed)
+            .unwrap()
+            .0,
+    );
+
+    // what comes after a decision is that tree's too
+    let check = [crate::query::PathStep::Action { index: 0 }];
+    let after = s.branch_at(&check).unwrap().spot(None, None).unwrap();
+    let root = &s.spot.tree.nodes[0];
+    let next = s.spot.tree.child(root, 1) - s.spot.tree.child(root, 0);
+    assert_eq!(after.tree.nodes.len(), next as usize);
+}
+
+/// The spot that is open goes for a save only once the file is known to be
+/// whole, a full one too.
+#[test]
+fn a_full_save_that_is_cut_is_refused_at_the_first_look() {
+    let ranges = ["KK,JTs,A5s", "QQ,AJs,T9s", "99,KQs,65s"];
+    let c = cfg("Ks9d4c7h2s", ranges, 30.0, [90.0; 3], "66", "a");
+    let (s, _) = solve(c, 5, Storage::Compressed, true, Algorithm::Dcfr);
+    let mut file = Vec::new();
+    super::save::save(&s, None, &mut file).unwrap();
+    let look = |f: &[u8]| super::save::check(Cursor::new(f), None);
+    assert!(look(&file).is_ok());
+    for cut in [file.len() - 4, file.len() / 2] {
+        let err = look(&file[..cut]).err().unwrap();
+        assert!(err.contains("cut short"), "{err}");
+    }
+    file.extend([0; 4]);
+    assert!(look(&file).is_err());
+}
+
+/// A file that does not fit is looked at with the tree of old saves as well,
+/// and in some spots that one never ends (it closed the program).
+#[test]
+fn a_save_that_fits_no_tree_is_refused() {
+    let stacks = [16.0, 23.0, 28.0].map(|s| s * 1e6);
+    let c = cfg("Ks9d4c7h", [R0, R1, R2], 9.5e6, stacks, "33 66", "a");
+    assert!(MwSpot::of_save(c, None, |_| false).unwrap().is_none());
 }
 
 #[test]

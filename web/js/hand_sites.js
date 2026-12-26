@@ -357,9 +357,11 @@ function ignition(lines, notes) {
   const antes = lines.some(l => /: Ante chip /.test(l));
   const cards = new Map(), ranks = new Map(), paid = new Set();
   let part = 'blinds', returned = false;
+  const again = [];
   for (const [i, line] of lines.entries()) {
     // some files have a move three or four times over; nobody moves twice in a row
-    if (!i || line === lines[i - 1]) continue;
+    const same = line === lines[i - 1];
+    if (!i || (same && !/: *Hand result/.test(line))) continue;
     let m;
     if ((m = line.match(/^\*\*\* ([A-Z ]+?) \*\*\*(.*)$/))) {
       if (m[1] === 'SUMMARY') part = 'end';
@@ -422,9 +424,11 @@ function ignition(lines, notes) {
     }
     else if ((m = said.match(/^All-in(?:\([^)]*\))? (\S+)/))) d.move(seat, 'shove', chipsOf(m[1]));
     else if (/^Return uncalled/.test(said)) returned = true;
-    else if ((m = said.match(/^Hand result(?:-Side pot)? (\S+)/i))) d.won.push({ seat, x: chipsOf(m[1]) });
+    else if ((m = said.match(/^Hand result(?:-Side pot)? (\S+)/i))) (same ? again : d.won).push({ seat, x: chipsOf(m[1]) });
     else if ((m = said.match(/^(?:Showdown|Mucks|Does not show)\b.*\(([^()]*)\)$/))) ranks.set(seat, m[1]);
   }
+  // but two side pots of one size are two equal lines: both count when the pot has room for them
+  if ([...d.won, ...again].reduce((a, w) => a + w.x, 0) < d.pot + 0.011) d.won.push(...again);
   // a big blind nobody plays against has no "Return" line, it is in the result
   d.withBack = !returned;
   const live = d.stayed();
@@ -587,7 +591,7 @@ function partyNotes(lines, notes) {
 // with no move to write down) makes this wrong, and then the sums say so.
 function blindsFromButton(d, sb, bb) {
   const seats = d.seats.filter(s => s.plays).sort((a, b) => a.no - b.no);
-  if (seats.length < 2) return;
+  if (seats.length < 2 || !Number.isFinite(d.button)) return;
   const from = [...seats.filter(s => s.no > d.button), ...seats.filter(s => s.no <= d.button)];
   if (seats.length === 2) from.reverse();
   const paid = s => d.moves.reduce((a, o) => a + (o.seat === s && o.a === 'ante' ? o.x : 0), 0);

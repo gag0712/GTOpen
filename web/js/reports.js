@@ -95,8 +95,10 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
   const three = () => isThree(S.report);
   const seats = () => three() ? [0, 1, 2] : [0, 1];
   const evText = (pl, digits = 2) => pl.out ? '—' : pl.ev.toFixed(digits);
-  const eqText = (pl, unit = '%') => pl.out ? '—' : (100 * pl.eq).toFixed(1) + unit;
-  const eqrText = pl => pl.out ? '—' : `${(100 * pl.eqr).toFixed(0)}%`;
+  // a report keeps no equity where a card is still to come, nor deep in the turn and river
+  const noEq = pl => pl.out || pl.hasEq === false;
+  const eqText = (pl, unit = '%') => noEq(pl) ? '—' : (100 * pl.eq).toFixed(1) + unit;
+  const eqrText = pl => noEq(pl) ? '—' : `${(100 * pl.eqr).toFixed(0)}%`;
 
   // size-sweep reports open in their own Best size view
   const bestSize = initBestSizeView(document.getElementById('rep-sweep-viewer'), {
@@ -278,7 +280,8 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     }
     return {
       strat: st0 ? { ...st0, freqs: sums.map(s => fw > 0 ? s / fw : 0) } : null,
-      players: P.map((p, i) => ({ out: rows.length > 0 && rows.every(r => r.players[i].out), ev: p.w > 0 ? p.ev / p.w : 0, eq: p.w > 0 ? p.eq / p.w : 0, eqr: p.w > 0 ? p.eqr / p.w : 0 })),
+      players: P.map((p, i) => ({ out: rows.length > 0 && rows.every(r => r.players[i].out), hasEq: rows.some(r => r.players[i].hasEq !== false),
+        ev: p.w > 0 ? p.ev / p.w : 0, eq: p.w > 0 ? p.eq / p.w : 0, eqr: p.w > 0 ? p.eqr / p.w : 0 })),
       n: rows.length,
     };
   }
@@ -534,6 +537,11 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       S.line = '';
       S.lineData = null;
       S.rows = [];
+      // sorted by what this report has no column for: the third seat, or in Compare the EQR of two
+      const has = three() ? key => key !== 'deqr0' : key => !key.endsWith('2');
+      if (!has(S.sort.key)) S.sort = { key: 'rank', dir: S.grouping === 'high' ? 1 : -1 };
+      if (!has(S.textureSort.key)) S.textureSort = { key: 'name', dir: -1 };
+      if (!has(S.cmpSort.key)) S.cmpSort = { key: 'adbet', dir: 1 };
       // the report compared with the last one stays, unless it is this one or of other players
       if (S.cmp && (S.cmp.name === name || S.mode !== 'lines' || isThree(S.cmp.report) !== three())) { ++S.cmpSeq; S.cmp = null; }
       // no flop finished yet: there is nothing to read at any point of the hand
@@ -953,7 +961,9 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       `report ${clockText()}`);
     if (!name) return toast('give the report a name (letters, digits, - _ space)', true);
     const there = writtenOver(libraryNames.map(sanitizeReportName), name);
-    if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
+    // a size run is written over with the reports of its sizes
+    const sizes = there ? libraryData.filter(r => r.sweep_parent && writtenOver([sanitizeReportName(r.sweep_parent)], there)).length : 0;
+    if (there && !confirm(sizes ? `"${there}" already exists, with ${sizes} size report${sizes === 1 ? '' : 's'}. Overwrite all of them?` : `"${there}" already exists — overwrite it?`)) return;
     // a check that takes long must not hold the report up
     checking = true;
     const warning = await Promise.race([cardCheck(body), new Promise(r => setTimeout(r, 10_000, ''))]);
@@ -988,20 +998,28 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       refreshLibrary();
     }
   });
-  els.stop.addEventListener('click', () => api.reportsStop().catch(() => {}));
+  els.stop.addEventListener('click', () => { if (S.running) api.reportsStop(S.running.name).catch(() => {}); });
 
   // fromRun: the poll follows a RUN click, so a not-running status must be
   // reported even if the run died before the first tick painted progress —
   // only the init-time call (page load, nothing started) stays quiet.
   let runStep = -1;
-  /** A report ended: say so, and show it when nothing else is open. */
-  function reportEnded(name) {
+  /** A report ended: say so, and show it when nothing else is open. How it
+   *  ended stands in its file: with a report behind it in the queue, the
+   *  server's status is that one's by now. */
+  async function reportEnded(name) {
     refreshLibrary();
+    const kept = await api.reportsGet(name).catch(() => null);
+    if (!kept) return;                        // taken out of the line, or deleted
+    const how = kept.complete ? 'done' : 'stopped';
+    if (kept.error) fail(`“${runLabel(name)}” failed: ${kept.error}`);
     const open = S.report?.name || bestSize.name;
     if (open === name) loadReport(name);      // opened while it was writing
-    else if (!open) { toast(`report "${name}" done`); loadReport(name); }
-    else toastAction(`“${runLabel(name)}” done`, 'OPEN', () => loadReport(name));
+    else if (kept.error) return;
+    else if (!open) { toast(`report "${name}" ${how}`); loadReport(name); }
+    else toastAction(`“${runLabel(name)}” ${how}`, 'OPEN', () => loadReport(name));
   }
+  let awaited = [];   // the reports that ran or waited at the last look
   // The reports waiting for the running one, each with a way out of the line.
   const queueEl = document.getElementById('rep-queue');
   let queueKey = '';
@@ -1025,7 +1043,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       remove.dataset.tip = 'Take this report out of the queue';
       remove.setAttribute('aria-label', `Take ${entry.name} out of the queue`);
       remove.addEventListener('click', async () => {
-        try { await api.reportsQueueRemove(entry.id); } catch (e) { fail(e); }
+        try { await api.reportsQueueRemove(entry.id); awaited = awaited.filter(name => name !== entry.name); } catch (e) { fail(e); }
         pollStatus(true);
       });
       row.append(text, remove);
@@ -1043,10 +1061,13 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       els.run.classList.toggle('hidden', st.running && !canQueue(st));
       els.run.textContent = st.running ? 'ADD TO QUEUE' : 'RUN REPORT';
       renderQueue(st.queue);
+      // the queue went straight on: the report before has ended, and maybe one that came and went since
+      const now = [...(st.running ? [st.name] : []), ...(st.queue || []).map(q => q.name)];
+      const ended = awaited.filter(name => !now.includes(name) && (st.running || name !== st.name));
+      awaited = now;
+      ended.forEach(reportEnded);
       if (st.running) {
         const started = S.running?.name !== st.name;
-        // the queue went straight on to its next report: the one before has ended
-        if (started && S.running) reportEnded(S.running.name);
         active = true;
         S.running = st;
         const left = timeLeft(st);
@@ -1134,7 +1155,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       : '';
     els.subtitle.textContent =
       `pot ${rep.spot.starting_pot} · stack ${stacks} · ${payoutsText(rep.spot.icm) || `rake ${rep.spot.rake_pct}%`}` +
-      ` · sizes ${sz} · target ${rep.target_pct}% pot${rep.complete ? '' : ' · PARTIAL RUN'}${engine}`;
+      ` · sizes ${sz} · target ${rep.target_pct}% pot${rep.complete ? '' : ' · PARTIAL RUN'}${engine}${rep.error ? ` · it failed: ${rep.error}` : ''}`;
 
     renderRibbon();
     renderShort();
@@ -1406,7 +1427,10 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       els.legend.innerHTML += `<span class="key"><i style="background:${colors[i]}"></i>${esc(st.actions[i])}</span>`;
     });
     if (S.mode === 'lines') {
-      els.legend.innerHTML += `<button type="button" class="info-dot" aria-label="How the numbers are pooled" data-tip-click data-tip="${esc(posName(st.actor))} is the player acting. Each flop counts by how often it comes, and each hand by how often it gets to this point. EV is in chips of the pot, so the ${three() ? 'three' : 'two'} players' EVs add up to the pot.">?</button>`;
+      const evs = `the ${three() ? 'three' : 'two'} players' EVs`, { icm, rake_pct } = S.report.spot;
+      const ev = icm ? `EV is prize money counted in chips, so ${evs} do not add up to the pot.`
+        : `EV is in chips of the pot, so ${evs} add up to the pot${rake_pct ? ' less the rake' : ''}.`;
+      els.legend.innerHTML += `<button type="button" class="info-dot" aria-label="How the numbers are pooled" data-tip-click data-tip="${esc(posName(st.actor))} is the player acting. Each flop counts by how often it comes, and each hand by how often it gets to this point. ${ev}">?</button>`;
     }
   }
 
@@ -1429,7 +1453,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       (three() ? seats().map(p => agg.players[p].out ? [posName(p), 'folded']
         : [`${posName(p)} EV`, evText(agg.players[p]), `<small>equity ${eqText(agg.players[p])} · EQR ${eqrText(agg.players[p])}</small>`])
       : [[`${posName(0)} EV`, agg.players[0].ev.toFixed(2)], [`${posName(1)} EV`, agg.players[1].ev.toFixed(2)],
-       [`${posName(0)} equity`, (100 * agg.players[0].eq).toFixed(1) + '%'], [`${posName(0)} EQR`, (100 * agg.players[0].eqr).toFixed(0) + '%']])
+       [`${posName(0)} equity`, eqText(agg.players[0])], [`${posName(0)} EQR`, eqrText(agg.players[0])]])
       .map(stat).join('');
   }
 
@@ -1847,16 +1871,17 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       }).join('') + revIdx(hB.actions.length).filter(j => !used.has(j)).map(j =>
         `<span><i style="background:${colorsB[j]}"></i>${esc(hB.actions[j])} <b>${(100 * hB.freqs[j]).toFixed(1)}%</b> <span class="dim">(B only)</span></span>`).join('') + `</div>`;
     }
+    const eq = (agg, p, key) => noEq(agg.players[p]) ? null : agg.players[p][key];
     const metrics = [
       ['Bet / raise', aggrOf(aggA), aggrOf(aggB), x => `${(100 * x).toFixed(1)}%`, d => signed(100 * d, 1)],
       ...(three() ? seats().filter(p => !aggA.players[p].out).flatMap(p => [
         [`${posName(p)} ${evUnit}`, aggA.players[p].ev, aggB.players[p].ev, fmtEv, d => signed(d, pctEv ? 1 : 2)],
-        [`${posName(p)} EQR`, aggA.players[p].eqr, aggB.players[p].eqr, x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
+        [`${posName(p)} EQR`, eq(aggA, p, 'eqr'), eq(aggB, p, 'eqr'), x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
       ]) : [
       [`${posName(0)} ${evUnit}`, aggA.players[0].ev, aggB.players[0].ev, fmtEv, d => signed(d, pctEv ? 1 : 2)],
-      [`${posName(0)} equity`, aggA.players[0].eq, aggB.players[0].eq, x => `${(100 * x).toFixed(1)}%`, d => signed(100 * d, 1)],
-      [`${posName(0)} EQR`, aggA.players[0].eqr, aggB.players[0].eqr, x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
-      [`${posName(1)} EQR`, aggA.players[1].eqr, aggB.players[1].eqr, x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
+      [`${posName(0)} equity`, eq(aggA, 0, 'eq'), eq(aggB, 0, 'eq'), x => `${(100 * x).toFixed(1)}%`, d => signed(100 * d, 1)],
+      [`${posName(0)} EQR`, eq(aggA, 0, 'eqr'), eq(aggB, 0, 'eqr'), x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
+      [`${posName(1)} EQR`, eq(aggA, 1, 'eqr'), eq(aggB, 1, 'eqr'), x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
       ]),
     ].filter(m => m[1] != null && m[2] != null);
     const overall = `<div class="rep-cmp-overall">` +
@@ -1904,7 +1929,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
           `<span class="cbar" ${tooltipAttributes(ta)}>${cellBar(r.a)}</span><span class="cbar" ${tooltipAttributes(tb)}>${cellBar(r.b)}</span>` +
           deltaCell(r) +
           (three() ? seats().map(p => `<span class="cnum">${r.a.players[p].out ? '—' : signed(r[`dev${p}`], pctEv ? 1 : 2)}</span>`).join('')
-            : `<span class="cnum">${signed(r.dev0, pctEv ? 1 : 2)}</span><span class="cnum">${signed(100 * r.deqr0, 0)}</span>`) + `</div>`;
+            : `<span class="cnum">${signed(r.dev0, pctEv ? 1 : 2)}</span><span class="cnum">${noEq(r.a.players[0]) || noEq(r.b.players[0]) ? '—' : signed(100 * r.deqr0, 0)}</span>`) + `</div>`;
       }).join('') +
       (rows.length > CAP ? `<div class="dim mono rep-cmp-more">showing ${CAP} of ${rows.length} flops — sort or filter to bring others up (the summary covers all ${rows.length})</div>` : '') +
       `</div>`;

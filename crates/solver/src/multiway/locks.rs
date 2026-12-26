@@ -10,6 +10,8 @@
 
 use std::collections::HashMap;
 
+use rayon::prelude::*;
+
 use super::{
     eval::compatible_mass,
     query::{action_views, ev_budget, walk},
@@ -20,7 +22,7 @@ use crate::{
     cards::*,
     cfr::Algorithm,
     fit::{fit_least_loss, QUICK_TAU_POT},
-    lock_history::{LockHistoryView, LockValue, LockView, LocksView},
+    lock_history::{locks_print, LockHistoryView, LockValue, LockView, LocksView},
     query::{normalize_freqs, rake_to_target, LockMode, PathStep},
     tree::SENTINEL,
     warm::{warm_ahead, WARM_CLOCK},
@@ -466,6 +468,7 @@ impl MwSolver {
         LocksView {
             locks,
             profile: [0; 2],
+            print: format!("{:x}", locks_print(self.locks.par_iter())),
         }
     }
 

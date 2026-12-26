@@ -567,6 +567,9 @@ fn resume_settings(solver: &mut Solver, env: &EnvOpts) {
             "warning: SOLVER_ISO={} overrides the save's isomorphism setting {}",
             env.iso as u8, solver.use_isomorphism as u8
         );
+        // a small save holds one branch of each group that is alike by suit:
+        // the others need its play before they are solved on their own
+        solver.ensure_symmetric();
         solver.use_isomorphism = env.iso;
     }
 }

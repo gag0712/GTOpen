@@ -701,11 +701,13 @@ export const STREET_NAMES = ['flop', 'turn', 'river'];
 
 /** What the user settled in a solve instead of leaving it to be solved: the
  *  locked decisions, the players who play a player model, and how far that read
- *  is trusted. Null when there is nothing. `list`: the server's locks. */
+ *  is trusted. Null when there is nothing. `list`: the server's locks; its
+ *  `print` tells two models, or two locks with the same averages, apart (an
+ *  older server has none). */
 export function settledOf(list, trust = null) {
   const locks = (list?.locks || []).map(l => ({ player: l.player, path: l.path, line: l.line || [], freqs: l.freqs }));
   const models = (list?.profile || []).flatMap((n, p) => (n > 0 ? [p] : []));
-  return locks.length || models.length ? { locks, models, trust: trust ?? null } : null;
+  return locks.length || models.length ? { locks, models, trust: trust ?? null, print: list.print } : null;
 }
 
 /** The tags of a report read from such a solve: [{ word, tip }]. `pos(p)`: a
@@ -725,8 +727,8 @@ export function settledTags(settled, pos) {
 
 // a spot without the players' names, which are labels only
 const spotOnly = spot => { if (!spot) return null; const { positions, seats, ...rest } = spot; void positions; void seats; return rest; };
-// a short number for a text (FNV-1a)
-const numberOf = text => {
+/** A short number for a text (FNV-1a). */
+export const numberOf = text => {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
   return (h >>> 0).toString(36);
@@ -747,8 +749,10 @@ export function sameSpot(a, b) {
 }
 
 /** Two spots are the same solve for reading more of it later. `settled`: of
- *  the solve that is open now (a report from before 1.71.3 does not say). */
-export function sameSolve(report, status, settled = null) {
-  return sameSpot(status?.spot_request, report.spot) && (status.iteration ?? 0) === (report.iteration ?? 0)
+ *  the solve that is open now (a report from before 1.71.3 does not say).
+ *  `going`: it may have gone on since (it runs), but not have begun again. */
+export function sameSolve(report, status, settled = null, going = false) {
+  const now = status?.iteration ?? 0, then = report.iteration ?? 0;
+  return sameSpot(status?.spot_request, report.spot) && (going ? now >= then : now === then)
     && (report.settled === undefined || JSON.stringify(report.settled) === JSON.stringify(settled));
 }

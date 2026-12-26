@@ -1,89 +1,9 @@
 //! Solves on an Apple silicon GPU through the server: which go there, what
 //! they leave, and how locks, trust and STOP reach a running one. (Solve
 //! Postflop with three players: metal_three_tests.rs.)
-use super::*;
+use super::{card_lock_tests::*, *};
 use crate::resize::Of;
-use solver::{warm::WARM_CLOCK, LockMode, PathStep, Storage};
-
-const OOP: &str = "TT,99,88,77,AKs,AQs,AJs,KQs,QJs,JTs,T9s,98s,87s,AKo,AQo,KQo";
-const IP: &str = "QQ,JJ,TT,99,88,AKs,AQs,AJs,KQs,QJs,JTs,T9s,98s,87s,AKo,AQo,KQo";
-
-fn request(board: &str) -> SpotRequest {
-    let street = || SizesRequest {
-        bet: "50".into(),
-        raise: "60".into(),
-        donk: String::new(),
-    };
-    SpotRequest {
-        board: board.into(),
-        range_oop: OOP.into(),
-        range_ip: IP.into(),
-        starting_pot: 60.0,
-        effective_stack: 200.0,
-        rake_pct: 0.0,
-        rake_cap: 0.0,
-        allin_threshold: 67.0,
-        add_allin: false,
-        max_raises: 2,
-        oop: (0..3).map(|_| street()).collect(),
-        ip: (0..3).map(|_| street()).collect(),
-        icm: None,
-        positions: None,
-    }
-}
-
-async fn build(state: &Arc<AppState>, board: &str) -> Arc<Mutex<Solver>> {
-    let req = request(board);
-    let _ = build_spot(State(state.clone()), Json(req)).await.unwrap();
-    let guard = lock_unpoisoned(&state.session);
-    guard.as_ref().unwrap().solver.clone()
-}
-
-async fn start(state: &Arc<AppState>, target: f64, rounds: u32) {
-    let req = SolveRequest {
-        max_iterations: rounds,
-        target_exploit_pct: target,
-        check_every: None,
-        algorithm: None,
-        trust: None,
-        sweep: None,
-    };
-    let _ = start_solve(State(state.clone()), Json(req)).await.unwrap();
-}
-
-fn status(state: &Arc<AppState>) -> StatusInfo {
-    lock_unpoisoned(&state.status).clone()
-}
-
-async fn pause() {
-    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-}
-
-async fn end(state: &Arc<AppState>) -> StatusInfo {
-    while status(state).state == "running" {
-        pause().await;
-    }
-    status(state)
-}
-
-/// The accuracy on show is that of the strategies the solve left.
-fn assert_shown_is_real(solver: &Arc<Mutex<Solver>>, st: &StatusInfo) {
-    let s = lock_unpoisoned(solver);
-    assert_eq!(s.iteration, st.iteration);
-    let real = s.exploitability() / 60.0 * 100.0;
-    assert!(
-        (real - st.exploit_pct).abs() < 0.02,
-        "{} shown, really {real}",
-        st.exploit_pct
-    );
-}
-
-fn bets_little(solver: &Arc<Mutex<Solver>>) {
-    let freqs = vec![0.9, 0.1];
-    lock_unpoisoned(solver)
-        .lock_node(&[], LockMode::Range { freqs }, "x".into())
-        .unwrap();
-}
+use solver::{warm::WARM_CLOCK, PathStep, Storage};
 
 #[tokio::test]
 async fn a_flop_and_its_lock_solve_on_the_gpu() {

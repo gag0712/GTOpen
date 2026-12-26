@@ -14,7 +14,7 @@ process.on('unhandledRejection', e => other.push(e));
 const FLOP = ['7h', '2c', '2d'], TURN = ['Ks', '5d'];
 const SPOT = { board: '7h2c2d', starting_pot: 10, effective_stack: 95, range_oop: 'AA', range_ip: 'KK', oop: [], ip: [], positions: ['BB', 'BTN'] };
 const ELSE = { ...SPOT, board: 'AhKd5s', starting_pot: 22, effective_stack: 40, positions: ['SB', 'CO'] };
-let open = SPOT, slow = 0, raises = false;
+let open = SPOT, slow = 0, raises = false, ask = null;
 const HELD = ['AsAc', 'QsQc', 'JsTs'].map(t => [t.slice(0, 2), t.slice(2)].map(cardFromString));
 const CHECK = { kind: 'check', label: 'Check', amount: 0 }, FOLD = { kind: 'fold', label: 'Fold', amount: 0 }, CALL = { kind: 'call', label: 'Call 5', amount: 5 };
 const RAISE = { kind: 'raise', label: 'Raise 15', amount: 15 };
@@ -23,6 +23,7 @@ const act = index => ({ type: 'action', index });
 
 function decision(board, street, player, actions, freqs, pot = 10) {
   const dead = board.map(cardFromString);
+  if (open !== SPOT) freqs = freqs.slice().reverse();   // the other solve plays it the other way round
   const hands = f => HELD.filter(h => !h.some(c => dead.includes(c))).map(([c1, c2]) => ({ c1, c2, combo: '', reach: 1, valid: 1, weight: 1, ev: 1, eq: 0.5, strategy: f }));
   return { node_type: 'action', street, board, player, actions, pot, put: [pot / 2, pot / 2], players: [0, 1].map(p => ({ hands: hands(p === player ? freqs : null) })), history: [] };
 }
@@ -53,10 +54,20 @@ const deal = () => ({
   history: [{ kind: 'action', street: 0, player: 0, chosen: 0, actions: [CHECK, bet(5)] }],
   decision: { street: 0, board: open.board.match(/../g), pot: open.starting_pot, path: [act(0)], actions: [CHECK, bet(5)], freqs: [0.5, 0.5], mine: [1, 0], held: 1, evs: [3, 2], eq: 0.5, ends: [true, false], folds: [null, 0.3] },
 });
+/** The game open in the Preflop Lab, and a decision of Practice in it. */
+let game = null;
+const table = (positions, stack) => ({ positions, stack, posts: positions.map(p => ({ SB: 0.5, BB: 1 })[p] || 0), ante: 0 });
+const first = seat => ({
+  seat, cards: 'AhKh', config: game, history: [],
+  decision: { street: 'pre', pos: game.positions[seat], pot: 1.5, path: [], actions: [{ kind: 'fold', label: 'Fold', to: 0 }, { kind: 'raise', label: 'Raise 2.5', to: 2.5 }], freqs: [0.5, 0.5], mine: [0, 1], held: 1, evs: [0, 1] },
+});
 const routes = {
+  '/api/preflop/status': () => game && { state: 'done' },
+  '/api/preflop/session': () => game && { config: game, iteration: 300, seats: [] },
+  '/api/practice/preflop': b => first(b.seat),
   '/api/version': () => ({ version: '1', server_level: 40 }),
   '/api/status': () => ({ state: 'done', iteration: 300, exploit_pct: 0.3, tree: {}, spot_request: open }),
-  '/api/node': async b => { await wait(slow); return node(b.path); },
+  '/api/node': async b => { ask?.(b.path); await wait(slow); return node(b.path); },
   '/api/why': async b => {
     await wait(30);
     const v = node(b.path), gain = v.player === 0 ? 1 : 9;   // tells whose decision it was asked for
@@ -72,10 +83,15 @@ const routes = {
   '/api/practice/act': async b => { await wait(slow); return b.solve === open.board ? { history: [], end: { kind: 'blind' } } : null; },
   '/api/practice/why': b => { asked.push(b.chosen); return {}; },
 };
+let waiting = 0;   // requests without an answer yet
 globalThis.fetch = async (url, opt = {}) => {
+  waiting += 1;
   const got = await routes[String(url).split('?')[0]]?.(opt.body ? JSON.parse(opt.body) : {});
+  waiting -= 1;
   return got ? reply(200, got) : reply(400, { error: 'none' });
 };
+/** The page has all its answers and has drawn them, however busy this computer is. */
+const settled = async () => { do await wait(20); while (waiting); await wait(20); };
 
 const { initStreetReports } = await import('../web/js/street_report_view.js');
 /** A turn report of the flop that went `line`, on a page of its own. */
@@ -166,6 +182,66 @@ async function report(line = [0, 0]) {
   raises = false;
 }
 
+// ----- another spot is opened while a report is read: nothing of that one is in it -----
+{
+  /** The other spot opens as soon as the page asks for a line that `wanted` picks. */
+  const otherAt = async (wanted, press, ended) => {
+    ask = path => { if (wanted(path.map(s => s.card || s.index).join(' '))) { open = ELSE; ask = null; } };
+    await press();
+    await until('that has ended', ended);
+    assert.equal(ask, null);
+    open = SPOT;
+  };
+  const GONE = /that solve has changed or is no longer open/;
+  // the cards
+  const el = new El('div');
+  document.body.append(el);
+  const view = initStreetReports(el, { toast() {}, onChange() {}, openInBrowse() {}, openReport() {}, refreshReports() {} });
+  await otherAt(at => at === '0 0 5d', () => view.build({ path: [0, 0].map(act) }), () => el.querySelector('.sr-error'));
+  assert.match(words(el), GONE);
+  assert.ok(!el.querySelector('#sr-tabs'), 'no cards of the other solve are shown');
+  assert.deepEqual(view.list(), [], 'and none are kept');
+  // the flop, for the paths
+  const r = await report(), flop = () => words(r.el.querySelector('.sr-pcol') || new El('i'));
+  await otherAt(at => at === '', () => r.tab('paths'), () => r.el.querySelector('#sr-error-top'));
+  assert.match(words(r.el), GONE);
+  await r.tab('paths');
+  await until('the flop is read again', flop);
+  assert.match(flop(), /Check 70%/);
+  // the rivers
+  let rivers = 0;
+  const press = () => r.el.querySelector('#sr-rivers').click();
+  await otherAt(at => at.split(' ').length > 5 && ++rivers === 10, press, () => r.el.querySelector('#sr-error-here'));
+  assert.match(words(r.el), GONE);
+  await press();
+  await until('the rivers are read', () => !r.el.querySelector('#sr-rivers') && !r.el.querySelector('#sr-busy-here'));
+  assert.deepEqual([...new Set(r.river().match(/again \d+%/g))], ['again 90%'], 'no rivers of the other solve are mixed in');
+  // why hands bet, card by card
+  await r.tab('grids');
+  whys.length = 0;
+  await otherAt(at => at === '0 0 5d', () => r.el.querySelector('#sr-mode [data-k="why"]').click(), () => r.el.querySelector('.sr-error'));
+  await r.tab('grids');
+  await until('the rest is worked out', () => whys.length === 3);
+  assert.deepEqual(whys, ['0 0 Ks', '0 0 5d', '0 0 5d'], 'what the other solve answered is asked again');
+  await wait(60);
+}
+
+// ----- back to a decision while the next one's cards are read: "Reading the turn cards…" goes with it -----
+{
+  const r = await report();
+  await r.here()[0].click(); await wait(60);
+  const first = what => r.el.querySelectorAll('.hist-seg').at(-2).querySelectorAll('.hist-chip').find(c => what.test(words(c)));
+  const busy = () => { const e = r.el.querySelector('#sr-busy'); return e.classList.contains('hidden') ? '' : words(e); };
+  let read = 0;
+  slow = 60; ask = () => { read += 1; };
+  first(/Bet/).click();
+  await until('its cards are asked for', () => read === 2);
+  await first(/Check/).click();
+  await wait(400);
+  slow = 0; ask = null;
+  assert.equal(busy(), '');
+}
+
 // ----- a report that is left while it is still being read -----
 {
   const r = await report();
@@ -199,7 +275,7 @@ async function report(line = [0, 0]) {
   const el = new El('div');
   document.body.append(el);
   const app = initPractice({ el, toast: t => assert.fail(t), openInMyHands() {}, openLine() {}, goTab() {} });
-  const press = async what => { await el.querySelector(`[data-p="${what}"]`).click(); await wait(40); };
+  const press = async what => { await el.querySelector(`[data-p="${what}"]`).click(); await settled(); };
   await app.show();
   await until('the open solve is offered', () => el.querySelector('[data-p="deal"]'));
   await press('deal');
@@ -223,6 +299,36 @@ async function report(line = [0, 0]) {
   assert.ok(el.querySelector('[data-p="act"]'));
 }
 
+// ----- DEAL on picks drawn before a phone opened another spot, and another game in the Preflop Lab -----
+{
+  const { initPractice } = await import('../web/js/practice.js');
+  const six = table(['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'], 100), eight = table(['UTG', 'UTG1', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'], 200);
+  open = SPOT; game = six;
+  localStorage.setItem('gtopen-practice-form', JSON.stringify({ pseat: 'CO' }));
+  const el = new El('div');
+  document.body.append(el);
+  const app = initPractice({ el, toast: t => assert.fail(t), openInMyHands() {}, openLine() {}, goTab() {} });
+  const press = async what => { await el.querySelector(`[data-p="${what}"]`).click(); await settled(); };
+  await app.show();
+  await until('both are offered', () => el.querySelector('[data-p="deal"]') && el.querySelector('[data-p="predeal"]'));
+  assert.match(words(el), /BTN vs BB 7♥ 2♣ 2♦.*6 seats, 100 bb/);
+  open = ELSE; game = eight;
+  await press('deal');
+  assert.match(words(el), /^CO vs SB A♥ K♦ 5♠ You play CO/);
+  open = SPOT; game = six;
+  await press('end');
+  await until('the picks are drawn again', () => /BTN vs BB.*6 seats, 100 bb/.test(words(el)));
+  game = eight;
+  await press('predeal');
+  assert.match(words(el), /8 seats, 200 bb · you play CO/);
+  assert.match(words(el), /YOUR MOVE A♥ K♥ CO/, 'and that is the seat the hands are dealt to');
+  game = six;
+  await press('skip');
+  assert.match(words(el), /Another game was opened in the Preflop Lab since this round began/);
+  localStorage.removeItem('gtopen-practice-form');
+  game = null;
+}
+
 // ----- END while a hand is being dealt, TRY IT AGAIN before the solve answers, and a miss looked at later -----
 {
   const { initPractice } = await import('../web/js/practice.js');
@@ -230,7 +336,7 @@ async function report(line = [0, 0]) {
   const el = new El('div'), said = [], shown = [];
   document.body.append(el);
   const app = initPractice({ el, toast: t => said.push(t), openInMyHands() {}, openLine: path => shown.push(path), goTab() {} });
-  const press = async (what, ms = 40) => { await el.querySelector(`[data-p="${what}"]`).click(); await wait(ms); };
+  const press = async (what, ms = 40) => { await el.querySelector(`[data-p="${what}"]`).click(); await (slow ? wait(ms) : settled()); };
   const answer = async kind => { await el.querySelectorAll('[data-p="act"]').find(b => new RegExp(kind, 'i').test(words(b))).click(); };
   await app.show();
   await until('the open solve is offered', () => el.querySelector('[data-p="deal"]'));
