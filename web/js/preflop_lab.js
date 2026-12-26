@@ -702,7 +702,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   const laterSizes = s => `${bare(s.laterMult) || bare(s.mult)} ${bare(s.laterOop) || (bare(s.laterMult) ? '' : bare(s.multOop))}`;
   function syncScenarioSelection() {
     const cur = currentScenario();
-    const same = s => Object.entries(cur).every(([k, v]) =>
+    const same = s => icmControls.same(s) && Object.entries(cur).every(([k, v]) =>
+      k === 'icm' || (cur.icm && k.startsWith('rake')) ? true : // (a tournament has no rake)
       k === 'smallBlind' || k === 'bigBlind' ? Math.abs(blindSizes(s).smallBlind / blindSizes(s).bigBlind - cur.smallBlind / cur.bigBlind) < 1e-9 :
       k === 'positionSizes' || k === 'seatStacks' || k === 'seatBounties' ? filledIn(s[k]) === filledIn(v) :
       k === 'laterMult' || k === 'laterOop' ? laterSizes(s) === laterSizes(cur) :
