@@ -95,3 +95,15 @@ fn a_report_written_over_a_size_run_takes_the_place_of_its_size_reports_too() {
     assert_eq!(library(&s), rest);
     assert_eq!(pot("spot"), 20.0);
 }
+
+#[test]
+fn names_that_differ_in_case_only_do_not_wait_for_one_another() {
+    let s = Server::start("size-reports-case");
+    s.post("/api/reports/queue", request("running", 20, &[33, 75]));
+    s.post("/api/reports/queue", request("BTN vs BB", 20, &[]));
+    for name in ["btn vs bb", "Running"] {
+        let (code, why) = s.refused("/api/reports/queue", request(name, 90, &[]));
+        assert_eq!(code, 409, "{why}");
+        assert!(why.contains("already running or waiting"), "{why}");
+    }
+}
