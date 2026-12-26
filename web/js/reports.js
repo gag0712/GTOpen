@@ -537,6 +537,11 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       S.line = '';
       S.lineData = null;
       S.rows = [];
+      // sorted by what this report has no column for: the third seat, or in Compare the EQR of two
+      const has = three() ? key => key !== 'deqr0' : key => !key.endsWith('2');
+      if (!has(S.sort.key)) S.sort = { key: 'rank', dir: S.grouping === 'high' ? 1 : -1 };
+      if (!has(S.textureSort.key)) S.textureSort = { key: 'name', dir: -1 };
+      if (!has(S.cmpSort.key)) S.cmpSort = { key: 'adbet', dir: 1 };
       // the report compared with the last one stays, unless it is this one or of other players
       if (S.cmp && (S.cmp.name === name || S.mode !== 'lines' || isThree(S.cmp.report) !== three())) { ++S.cmpSeq; S.cmp = null; }
       // no flop finished yet: there is nothing to read at any point of the hand

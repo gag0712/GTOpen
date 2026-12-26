@@ -1,7 +1,8 @@
 // REPORTS (web/js/reports.js) on the page's own index.html against a small
 // server made up here: Compare is open on two reports, and one of another
-// number of players is opened from the library. And equity where a report
-// keeps none.
+// number of players is opened from the library. Equity where a report keeps
+// none. And what the last one was sorted by goes when the next one has no such
+// column.
 // node tools/test_report_compare.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -96,6 +97,30 @@ for (const [first, other] of [['A', 'B'], ['T', 'U']]) {
   await compare('');
 }
 assert.deepEqual(failed, []);
+
+// a report sorted by the third seat, then one of two players: the menu says how the flops are sorted
+{
+  const display = async name => { await document.querySelectorAll('#rep-display button').find(b => b.dataset.display === name).click(); await wait(40); };
+  const picked = () => $('rep-sort').querySelectorAll('option').find(o => o.getAttribute('selected') != null)?.value;
+  const sortBy = async key => { $('rep-sort').value = key; await $('rep-sort').fire('change'); await wait(40); };
+  await open('T');
+  for (const [view, key] of [['compare', 'dev2'], ['textures', 'eq2'], ['table', 'ev2']]) {
+    if (view === 'compare') await compare('U'); else await display(view);
+    await sortBy(key);
+    assert.equal(picked(), key, `${view}: ${key}`);
+  }
+  await open('A');
+  assert.equal(picked(), 'rank');
+  assert.deepEqual(els.table.querySelectorAll('.rep-board').map(words), ['7♠ 6♠ 5♥', 'J♣ 8♦ 4♠', 'Q♦ Q♥ 3♣', 'A♥ K♦ 2♣']);
+  await display('textures');
+  assert.equal(picked(), 'name');
+  await compare('B');
+  assert.equal(picked(), 'adbet');
+  await sortBy('deqr0');
+  await open('T');
+  await compare('U');
+  assert.equal(picked(), 'adbet', 'three players have no such column');
+}
 
 assert.deepEqual(lost, []);
 console.log('report compare: ok');
