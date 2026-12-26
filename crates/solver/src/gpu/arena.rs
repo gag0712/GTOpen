@@ -213,6 +213,7 @@ impl ArenaLayout {
         self.small.as_ref()
     }
 
+    #[cfg(all(test, feature = "preflop-research"))]
     pub(super) fn upload(
         &mut self,
         stream: &Arc<CudaStream>,

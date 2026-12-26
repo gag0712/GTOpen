@@ -2608,6 +2608,7 @@ impl GpuSolver {
 
     // Standalone/continuation calls may follow changed roots or a workspace
     // swap, so even p=1 must refresh both players' reaches.
+    #[cfg(any(test, feature = "preflop-research"))]
     fn sweep(&mut self, p: usize, prof: Option<&mut Profile>) -> Result<(), String> {
         self.paired_sweep(p, prof, false, false)
     }
