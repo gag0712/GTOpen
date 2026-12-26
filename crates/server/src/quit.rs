@@ -153,6 +153,7 @@ pub(crate) async fn serve_until_quit(
     app: Router,
 ) -> std::io::Result<()> {
     hold_running_mark();
+    crate::version::started();
     let app = installed(app);
     let left = Arc::new(AtomicBool::new(false));
     let leaving = left.clone();

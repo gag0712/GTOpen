@@ -121,7 +121,7 @@ def main():
         try:
             assert app.open(), 'the first start starts a server'
             version = app.ask('/api/version')
-            assert version['packaged'] is True and version['version'], version
+            assert version['packaged'] is True and version['version'] and not version['replaced'], version
             print('running', version['version'])
             assert 'id="app-quit"' in app.ask('/')
             assert not app.open(), 'a second start only opens the page'
@@ -173,6 +173,7 @@ def main():
                 elsewhere = program.rename(program.with_name('moved ' + program.name))
                 try:
                     assert '/api/quit' in app.ask('/', status=404), 'a moved app can still be quit'
+                    assert app.ask('/api/version')['replaced'], 'it knows that its files are not those it started with'
                 finally:
                     elsewhere.rename(program)
             app.ask('/api/quit', {'force': False})

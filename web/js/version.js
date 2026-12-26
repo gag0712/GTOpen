@@ -24,9 +24,10 @@ export const RESTART_TIP_INSTALLED = 'This page is newer than the GTOpen program
 /** Where an installed GTOpen's new versions are. Nothing looks there by itself. */
 export const RELEASES_URL = 'https://github.com/MatthewPDingle/GTOpen/releases';
 
-/** True when the running server is older than this page needs (no reply = older still). */
+/** True when the running server is older than this page needs (no reply = older still), or when another version
+ *  was put over the installed GTOpen that runs: the version shown is that of the files, not of the program. */
 export function needsRestart(info) {
-  return !((info?.server_level ?? 0) >= NEEDS_SERVER_LEVEL);
+  return !((info?.server_level ?? 0) >= NEEDS_SERVER_LEVEL) || !!info?.replaced;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
