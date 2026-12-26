@@ -3523,10 +3523,12 @@ mod tests {
                     x.read_f32(at, n.data_offset, len, &mut u);
                     y.read_f32(at, n.data_offset, len, &mut v);
                 }
-                // (what a hand with a card of the board learns is never used)
+                // (what a hand with a card of the board learns is never used, but
+                // the device rounds to a share of the largest number of all)
                 let used = |i: usize| hands[i % hands.len()].mask & dealt == 0;
                 let pairs = u.iter().zip(&v).enumerate().filter(|(i, _)| used(*i));
-                let most = pairs.clone().fold(least, |m, (_, (s, _))| m.max(s.abs()));
+                let scale = v.iter().fold(least, |m, t| m.max(t.abs()));
+                let most = pairs.clone().fold(scale, |m, (_, (s, _))| m.max(s.abs()));
                 for (i, (s, t)) in pairs {
                     let apart = (s - t).abs() / most;
                     assert!(
