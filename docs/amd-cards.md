@@ -17,10 +17,12 @@ The RX 9070 XT, in a PC with a Ryzen 7 9800X3D:
 | | On the card | For comparison |
 | --- | --- | --- |
 | Two players, a flop of 1.35 million nodes (`bench_spot.json`) | 50 ms a round, 0.3% of the pot after 8 seconds | RTX 3090 about 52 ms, the PC's processor 385 ms |
-| Three players, a turn (`bench/multiway/turn_srp.json`) | 55 ms a round | |
-| Three players, a flop that takes 8.3 GB on the card | 1.1 s a round | RTX 5090 about 0.35 s |
-| Three players, a flop too big for 16 GB (5.6 billion numbers) | 12.7 s a round | |
+| Three players, a turn (`bench/multiway/turn_srp.json`) | 13 ms a round | |
+| Three players, a flop that takes 8.3 GB on the card | 0.29 s a round | RTX 5090 0.35 s with GTOpen 1.60, which has become about a third faster there since |
 | Preflop Lab, six players, 145,590 spots | 28 ms a round | |
+
+A three-player flop too big for the card is solved in parts, in numbers that take
+less room.
 
 ## What solves on the card
 
@@ -33,6 +35,18 @@ The same as on an NVIDIA card. These go to the processor:
   a block of threads).
 - Everything, when the only AMD graphics are a small unit inside the processor.
   It would be slower than the processor itself.
+
+## When other programs use the card
+
+A game, a video or an AI program can hold much of the card's memory. On Windows
+GTOpen asks how much, and solves in what they leave: in smaller parts, or in
+numbers that take less room. That costs little. With half of the card taken, a
+two-player flop of the size above went on at the same speed.
+
+If even the smallest form does not fit beside them, GTOpen takes the memory all
+the same. Windows then moves something into the computer's own memory, and the
+solve can take many times as long. It helps to close the other program before
+SOLVE.
 
 ## How GTOpen knows the card is right
 
@@ -88,5 +102,6 @@ cmd /c "cargo test --release -p solver --features rocm --lib multiway -- --ignor
 
 Windows restarts a graphics driver that does not answer for about two seconds,
 and what the card was solving is lost. GTOpen sends the card its work in short
-pieces to stay well below that: the longest on the RX 9070 XT was 0.3 seconds.
+pieces to stay well below that: the longest on the RX 9070 XT was 0.1 seconds,
+and 0.5 while another program kept the card busy.
 If it happens, send the log of the check as it is.

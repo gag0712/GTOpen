@@ -283,7 +283,8 @@ for it to stay opt-in and out of the app.
   not to cudarc. With feature `gpu` alone that IS cudarc; `rocm` puts AMD's HIP
   behind the same names (`hip/`); with both, the card that is there decides at
   run time (`device_either.rs`). What the two share is behind feature `card`.
-  The kernels are one text for both, with `hip/prelude.h` in front on AMD.
+  The kernels are one text for both, with `hip/prelude.h` in front on AMD and,
+  for three players, two kernels more behind (`hip/three.cu`, below).
 - One card has run them, a Radeon RX 9070 XT on Windows (December 2026): every
   check and test, at the speeds in [amd-cards.md](../amd-cards.md).
   `hip::check::passed` makes a card prove itself before its first solve, once for
@@ -357,10 +358,10 @@ for it to stay opt-in and out of the app.
   half as many after a piece of more than 0.25 seconds, and twice as many, up to
   2 million, after one of less than a quarter of that. The wait costs less than
   a hundredth of a piece.
-- With 2 million blocks each the longest piece on an RX 9070 XT was 0.31 seconds,
-  on a three-player flop of 8.3 GB, and 0.05 in the Lab (the two speed lines of
-  `hip-check` say it). No launch is cut in two, so a card many times slower can
-  still get near the limit.
+- The longest piece on an RX 9070 XT was 0.08 seconds on a three-player flop of
+  8.3 GB and 0.05 in the Lab (the two speed lines of `hip-check` say it), and 0.5
+  and 0.15 while another program kept the card busy. No launch is cut in two, so
+  a card many times slower can still get near the limit.
 - AMD's runtime asks Windows not to watch the time, and Windows can interrupt a
   launch when hardware scheduling is on. Nobody has seen either hold here, so
   do not count on them.
