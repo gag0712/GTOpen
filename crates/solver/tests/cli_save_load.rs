@@ -9,10 +9,11 @@
 use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use solver::{Algorithm, Solver};
+use solver::{Algorithm, Solver, Spot};
 
 const CONFIG: &str = r#"{
   "board": "Th9h2c",
@@ -323,6 +324,35 @@ fn resume_env_override_warns_and_wins() {
     assert_eq!(next.algo, Algorithm::CfrPlus);
     assert!(!next.use_isomorphism);
     assert_eq!(next.iteration, 3);
+}
+
+/// A small save, the kind the app writes, holds one branch of each group that
+/// is alike by suit. Without the symmetry every branch is solved on its own, so
+/// each of them has to go on from what was saved.
+#[test]
+fn a_small_save_resumes_without_suit_symmetry() {
+    let dir = workdir("small-no-symmetry");
+    let config = CONFIG
+        .replace("Th9h2c", "Th9h2c3h")
+        .replace("{}, {}]", r#"{}, {"bet": [{"PotPct": 50}]}]"#);
+    let spot = Spot::new(serde_json::from_str(&config).unwrap()).unwrap();
+    assert_eq!(spot.suit_perms.len(), 2, "spades and diamonds are alike");
+    let mut s = Solver::new(Arc::new(spot));
+    for _ in 0..60 {
+        s.iterate();
+    }
+    s.save_small(dir.join("small.gto").to_str().unwrap(), None)
+        .unwrap();
+    let resumed = |envs| {
+        let args = ["resume", "small.gto", "1", "0", "--save", "next.gto"];
+        assert_ok(&solve_cli_env(&dir, &args, envs));
+        load(&dir.join("next.gto")).exploitability()
+    };
+    let (on, off) = (resumed(&[]), resumed(&[("SOLVER_ISO", "0")]));
+    assert!(
+        (on - off).abs() < 0.001,
+        "{on} chips from the best with the symmetry, {off} without"
+    );
 }
 
 /// Saves written before the header carried engine settings ran dcfr with
