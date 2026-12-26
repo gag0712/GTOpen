@@ -187,11 +187,22 @@ fn notes_path(doc: &std::path::Path) -> std::path::PathBuf {
     doc.with_extension("notes.json")
 }
 
+/// Writes a file whole or not at all: into one beside it that then takes its
+/// place. Every write has one of its own. Two windows may save a session at the
+/// same moment, and in one file the end of the longer text stood behind the
+/// shorter one: nobody could read the session after that.
 pub(crate) fn write_atomic(path: &std::path::Path, v: &serde_json::Value) -> Result<(), String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let text = serde_json::to_string(v).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    // (another GTOpen program may write in this folder too)
+    let nth = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp{}-{nth}", std::process::id()));
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })
 }
 
 pub(crate) fn read_json(path: &std::path::Path) -> Option<serde_json::Value> {
@@ -1814,6 +1825,27 @@ mod tests {
         assert!(elsewhere_in(&dir).is_none());
         std::fs::write(dir.join(MARK_FILE), "{ half a fi").unwrap();
         assert!(elsewhere_in(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_windows_that_save_a_session_at_once_leave_it_whole() {
+        let dir = std::env::temp_dir().join(format!("gtopen-hands-twice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("evening.json");
+        // one window has a hand more than the other
+        let docs = [300, 299].map(|n| serde_json::json!({ "hands": vec!["x".repeat(400); n] }));
+        for _ in 0..500 {
+            let saved = std::thread::scope(|s| {
+                let both = docs.each_ref().map(|d| s.spawn(|| write_atomic(&path, d)));
+                both.map(|save| save.join().unwrap())
+            });
+            assert_eq!(saved, [Ok(()), Ok(())]);
+            let kept = read_json(&path).expect("the session can be read");
+            assert!(docs.contains(&kept));
+        }
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(left, 1, "nothing is left beside the session");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
