@@ -1664,17 +1664,18 @@ pub(crate) async fn run(
                     }
                     done = i + 1;
                     worked += sizes.as_ref().map_or(0.0, |s| s[order[i]]);
-                    {
-                        let mut st = lock_unpoisoned(&app.hands.status);
-                        st.done = done;
-                        st.left = left;
-                        // the clock of the solving alone: the page works the pace out of it
-                        st.seconds = t1.elapsed().as_secs_f64();
-                        st.work = if all > 0.0 { worked / all } else { 0.0 };
-                    }
-                    if done % 4 == 0 {
+                    // a three-player flop can take the processor a quarter of an
+                    // hour: it does not wait for three more to be kept. Before
+                    // it is told as done, as the page then reads the file
+                    if done % 4 == 0 || job(i).spot.players() == 3 {
                         let _ = save(&results);
                     }
+                    let mut st = lock_unpoisoned(&app.hands.status);
+                    st.done = done;
+                    st.left = left;
+                    // the clock of the solving alone: the page works the pace out of it
+                    st.seconds = t1.elapsed().as_secs_f64();
+                    st.work = if all > 0.0 { worked / all } else { 0.0 };
                     true
                 },
             );

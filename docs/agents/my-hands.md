@@ -40,8 +40,9 @@ place of the nearest one, real raises as `N.NNx`; then `POST /api/hands/run
 board (0.3% of the pot, 600 rounds), walks the hand and prices each decision
 of the user with the best-reply values of `exploit_view`. Progress is GET
 `/api/hands/status`, `POST /api/hands/stop` stops it; results are written
-beside the session (`<name>.flops.json`) every few hands, so a stopped check
-is picked up by CHECK THE REST. Reports and a hands run both want the solver,
+beside the session (`<name>.flops.json`) every few hands, and at once after a
+flop three players took, which can be a quarter of an hour's work; so a stopped
+check, or a GTOpen that was closed, is picked up by CHECK THE REST. Reports and a hands run both want the solver,
 so each refuses to start while the other runs (`claim_report`,
 `hands::run`), and the worker starts the report queue when it ends. Rules:
 a decision's loss is the best SOLVED action's value less the chosen one's
