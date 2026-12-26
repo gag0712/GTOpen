@@ -197,7 +197,9 @@ bar and the minutes out itself (`sweepProgress`,
 `refine`, plus the clock inside the running solve. No refinement runs when the
 best size is at an edge, so the result can show with the bar near 60%. With a
 report waiting behind the sweep the status is soon that one's, so the box goes
-by the name in it (`node tools/test_best_size_box.mjs`). The box
+by the name in it (`node tools/test_best_size_box.mjs`). Its answer stands at
+the decision, and in the tree, it was asked for (`asked`), and is there again
+on the way back. The box
 and the sweep's Reports view name the players by seat (BB, BTN) when the
 sweep's saved `spot.positions` has them, else OOP / IP; the saved name ends in
 the bettor's name ("Find best size JsTh6d BB").

@@ -1821,6 +1821,7 @@ const browseBestSize = initBrowseBestSize($('bestsize-browse'), {
   toast,
   // the tree being browsed (not SETUP, which may have been edited since)
   currentSpot: () => state.builtSpot ? JSON.parse(JSON.stringify(state.builtSpot)) : currentSpotRequest(),
+  tree: () => state.builtFingerprint,
   // the bettor's name in the box: its seat (BB, BTN) when the spot has one
   posLabel: p => browser.posLabel(p),
   openInBrowse: (spot, board) => openReportSpot(spot, board, []),

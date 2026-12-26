@@ -437,11 +437,12 @@ export function sweepProgress({ step, grid, total, ms = 0, stepMs = 0 }) {
 /** Browse "find best size": at the first bet decision of the root street
  *  (OOP's root, or IP after a check), run a one-board sweep of that bet on
  *  the spot being browsed and show EV by size inline. `ctx`: { toast,
- *  currentSpot, posLabel(player), openInBrowse(spot, board), refreshReports,
- *  openReport(name) }.
+ *  currentSpot, tree() (tells one built tree from another), posLabel(player),
+ *  openInBrowse(spot, board), refreshReports, openReport(name) }.
  *  Returns { update(view, path) }. */
 export function initBrowseBestSize(el, ctx) {
-  const S = { key: null, player: null, board: null, running: false, rep: null, poll: null, error: '', progress: 0 };
+  const S = { key: null, player: null, board: null, running: false, rep: null, poll: null, error: '', progress: 0,
+    asked: null };   // the decision the last run was for: its answer shows there and nowhere else
 
   function decisionAt(view, path) {
     if (!view || view.node_type !== 'action') return null;
@@ -457,9 +458,9 @@ export function initBrowseBestSize(el, ctx) {
   function update(view, path) {
     const player = decisionAt(view, path);
     const board = view ? (view.board || []).join('') : '';
-    const key = player == null ? null : `${board}|${player}`;
-    if (key !== S.key && !S.running) { S.rep = null; S.error = ''; }
-    S.key = key; S.player = player; S.board = board;
+    // (another pot or range on the same board is another question)
+    S.key = player == null ? null : `${board}|${player}|${ctx.tree()}`;
+    S.player = player; S.board = board;
     render();
   }
 
@@ -472,10 +473,11 @@ export function initBrowseBestSize(el, ctx) {
     el.classList.remove('hidden');
     const sizes = el.querySelector('#bsb-sizes')?.value || '25 33 50 75 125';
     let body = '';
+    const here = S.key === S.asked;
     if (S.running) body = `<div class="mono dim" id="bsb-status">${esc(S.status || 'starting…')}</div>` +
       `<div class="bsb-bar" id="bsb-bar" role="progressbar" aria-label="Find best size progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct()}"><i style="width:${pct()}%"></i></div>`;
-    else if (S.error) body = `<div class="bs-error">${esc(S.error)}</div>`;
-    if (S.rep && !S.running) {
+    else if (S.error && here) body = `<div class="bs-error">${esc(S.error)}</div>`;
+    if (S.rep && !S.running && here) {
       const row = S.rep.flops[0];
       if (row) {
         const grid = S.rep.grid || S.rep.sweep.sizes;
@@ -520,13 +522,14 @@ export function initBrowseBestSize(el, ctx) {
     const uniq = [...new Set(sizes.map(s => +s.toFixed(3)))].sort((a, b) => a - b);
     spot.board = S.board;
     const name = reportName(spot);
+    S.asked = S.key;
     let started;
     try {
       started = await api.reportsRun({
         name, spot, boards: [S.board],
         sweep: { player: S.player, sizes: uniq, keep_variants: false },
       });
-    } catch (e) { S.error = e.message; render(); return; }
+    } catch (e) { S.rep = null; S.error = e.message; render(); return; }
     S.running = true; S.rep = null; S.error = ''; S.status = 'starting…'; S.name = name;
     // the progress bar: every solve the sweep may run, and when each began
     const grid = uniq.length, total = started?.solves_per_board || grid + 3;
@@ -564,6 +567,7 @@ export function initBrowseBestSize(el, ctx) {
         if (rep.flops?.length) S.rep = rep;
         else if (!S.error) S.error = 'stopped before the sweep finished';
       } catch (e) { S.error = S.error || e.message; }
+      if (S.key !== S.asked) ctx.toast(`${name}: ${S.error || 'done'}`, !!S.error);
       render();
     }, 2000);
   }
