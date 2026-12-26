@@ -3450,8 +3450,10 @@ mod tests {
     fn gpu_solves_stay_with_the_cpu() {
         let rounds = std::env::var("SOLVER_SOAK").map_or(12, |n| n.parse().unwrap());
         let sp = spot("Ks9d4c7h", [90.0; 3], "66", "a", 0.0);
-        // (8-bit numbers go up or down by chance, and a step of them is up to 1.6%)
-        let limit = |river: RiverMode| if river.is_compact() { 0.02 } else { 1e-3 };
+        // 8-bit numbers go up or down by chance, and a step of them is up to 1.6%.
+        // The CPU goes on from a copy in 16 bits, where the smallest ones, 4 and 3
+        // of 127 for example, are up to 1% apart from what the card plays.
+        let limit = |river: RiverMode| if river.is_compact() { 0.03 } else { 1e-3 };
         let small = RiverMode::ALL.map(|river| (small_opts(river, Some(5)), limit(river)));
         let whole = (opts(Storage::F32, None), 1e-3);
         for (options, limit) in small.into_iter().chain([whole]) {
