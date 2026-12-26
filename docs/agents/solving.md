@@ -77,8 +77,9 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
 - The small game's own accuracy means little (it called itself 0.3% where the
   real game stood at 2.2 and 2.9%): never show it. So the server shows no
   accuracy before the real game is measured, and STOP during the pass still
-  plays and measures one round of the real game. (With three players for ten
-  seconds at most: when that round takes longer the spot is left unsolved.)
+  plays and measures one round of the real game.
+- With three players that round is given up 10 seconds after STOP, and the spot
+  is back to unsolved (see STOP below).
 - `iteration` in the status runs from 0 to 20 during the pass and goes on from
   there; the time includes the pass. If anything about the pass fails, the
   solve starts from nothing.
@@ -86,6 +87,31 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
   small: a test switch, not a setting. Tests:
   `tests/first_pass.rs` (card), those in `clusters.rs`; manual bench
   `tests/first_pass_bench.rs`.
+
+## STOP on the card, and the solve after it
+
+- THREE PLAYERS ON A SMALL CARD. A big flop is solved a few turn cards at a
+  time there, and one round can take ten seconds and more. STOP used to wait
+  for the round, then for the last accuracy check (two rounds of work at least,
+  much longer where the turn cards take turns) and the copy (#326): 116 s on a
+  rented T4 with 7.4 GB free, where a round took 7 to 15 s. It takes 3 now, 15
+  during the first pass. Now a round of half a second or more waits for the
+  card between its parts and asks for STOP there
+  (`MwGpuSolver::iterate_until`); a shorter one is played to its end, because
+  the waiting would cost it time. The last check, and the one round a warm
+  start needs before it has anything to show, have to be over 10 seconds after
+  STOP (`Ending::too_late` in `multiway_api.rs`, the same for the processor and
+  a Mac's GPU); a check that cannot be, going by the last one or the quickest
+  round so far, is not even begun. What part of a round had changed stays
+  changed and does not count as a round. Without a last check, `exploit_pct` is
+  still the one of the last check in `history`.
+- A SOLVE THAT STARTS WHILE ANOTHER IS STOPPING waits until that one has given
+  back its graphics memory (`crates/server/src/card.rs`; the Preflop Lab says
+  so, `phase: "waiting"`). Before, it could find the card full and stay on the
+  processor. It does not wait for a solve that simply runs: on a card with
+  room for both, they share it. Whatever takes graphics memory for a solve the
+  user starts takes a `CardUse` first, and drops it last. On a Mac too, whose
+  GPU works in the same memory as everything else.
 
 ## When a solve checks its accuracy
 
@@ -186,6 +212,12 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   `web/js/browse.js`). Three players do the same (`multiway/locks.rs`); on the
   card, which only sees such a solve once its last lock is gone, it always
   restarts, without measuring first.
+- AFTER A LOCK BEFORE THE FLOP the Preflop Lab does the same
+  (`pf_take_up_locks` in the server, `preflop/lock.rs`; see "Locks on one spot"
+  in [preflop-lab.md](preflop-lab.md)). Three seats, Leafnet, target 0.005 bb: a
+  big lock 580 rounds in place of 2,550; a spot locked as solved 50 rounds, and
+  about 500 if it restarted too, hence the check before. 50 rounds in place of
+  20 do about as well, 100 and 200 worse.
 - AGAINST A PLAYER MODEL (`read_villain`) only the hero learns. His regrets
   start from nothing at clock 0 and the averages keep a thousandth, so a line
   nobody plays still shows how it was played. On flops that takes 15 to 20
@@ -207,7 +239,9 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   spot with fewer sizes gained nothing at 1.1M nodes, lost 15 to 30% on one of
   two flops at 3.4M and won 4 to 16% at 5.6M (RTX 5090).
 - Tests: `tests/restart.rs`, `tests/warm.rs`, `resolve_tests.rs` in the server,
-  `tests/gpu.rs::gpu_lock_change_restarts_the_averages_in_place`. Manual bench,
+  `tests/gpu.rs::gpu_lock_change_restarts_the_averages_in_place`; before the
+  flop `preflop_lock_tests.rs` in the server, `tests/preflop_locks.rs` and the
+  tests with `lock` in their name in `tests/preflop.rs` and `preflop_gpu.rs`. Manual bench,
   old against new with a long solve as the judge: `tests/resolve_bench.rs`.
 
 ## Trees larger than the card (solve-cli only)

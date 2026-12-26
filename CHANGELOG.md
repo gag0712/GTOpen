@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.115.2 - 2026-12-26
+
+- Three-player spots after the flop solve faster on an NVIDIA graphics card. Working out who wins at the end of a hand took most of the time, and that step now skips cards nobody can hold and looks up less. A round of a big flop takes about a third less time, measured on a rented NVIDIA L4 card. The answers stay the same. Thanks to Thomas-MMJ, who found and built it (pull request 321).
+- Preflop Lab: games you save here open in the original GTOpen again, also in its version 1.72.2, which refused them. A game saved there after a lock was changed opens here too. Both note in a save whether a lock was changed since the last solve, but in two forms. (A lock restarts the solve there too since that version, built by Alergenic in pull request 328.)
+- A solve that starts while another one is still stopping waits until that one has given back the graphics memory. It could find too little of it and solve on the processor instead. The Preflop Lab did wait already; now it also says so, a flop or turn waits for a stopping Preflop Lab, and Macs do the same with their own GPU.
+- Three players: STOP in the middle of an accuracy check that takes long ends it at once. It went on for up to ten seconds.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.115.1 - 2026-12-26
 
 - Setup: SPEED also shows a number for a solve that is done within a second, such as a river, and after a refresh of the page. It stayed empty there.

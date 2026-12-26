@@ -182,7 +182,8 @@ config, seats, iteration, hero/frozen, state), `stop` (returns at once; the
 solve then ends with one last accuracy check, so `gaps` and
 `accuracy_iteration` belong to the strategies it leaves; until `state` leaves
 "running", `status` has `stopping: true` and, during that check, `phase:
-"final_check"`; a build or load over a running solve skips the check),
+"final_check"`; a build or load over a running solve skips the check; `phase:
+"waiting"` is a solve that waits for a stopped postflop solve to free the card),
 `node` `{"path":[i,j,...]}` (action indices; returns actor, actions+freqs,
 `strategy` as na×169 action-major flat array, per-class reach), `action-evs`
 (what each action is worth to each class, see "EV on the chart"), `generate`
@@ -424,6 +425,7 @@ Caveats to carry into any writeup: EVs vs frozen profiles are ceilings;
 calibrated HU realization is pessimistic on no-initiative flatting (call ranges
 are the soft numbers; folds and value-raises are robust); ordinary villain fold-vs-raise remains fixed per bucket/band. New app-generated
 profiles learn responses from 25% of stack, so keep HERO off for joint solves.
-Adaptive-seat gaps respect their fixed actions; fully fixed/frozen gaps remain
-bleed. Historical fully fixed results and old saves keep their original model.
+Adaptive-seat gaps respect their fixed actions, and the gap of a seat with a
+point lock its lock (`constrained_br`: what the lock costs it is no gap, or the
+solve would never reach its target); fully fixed/frozen gaps remain bleed. Historical fully fixed results and old saves keep their original model.
 See `docs/preflop_modeling_fix.md`; the Data sample is online, not live casino.

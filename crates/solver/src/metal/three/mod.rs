@@ -488,12 +488,12 @@ impl MwMetalSolver {
 
     /// Queue one round (every player's update).
     pub fn iterate(&mut self) -> Result<(), String> {
-        self.iterate_unless(&|| false).map(|_| ())
+        self.iterate_until(&|| false).map(|_| ())
     }
 
     /// `iterate`, given up as soon as `quit` says so: false when it was. Such a
-    /// round is not counted (`MwSolver::iterate_unless`).
-    pub fn iterate_unless(&mut self, quit: Quit) -> Result<bool, String> {
+    /// round is not counted (`MwSolver::iterate_until`).
+    pub fn iterate_until(&mut self, quit: Quit) -> Result<bool, String> {
         let round = self.iteration + 1;
         let d = Discounts::for_solve(self.algo, self.spot.board.len(), round).regrets_ahead(
             self.algo,
@@ -585,11 +585,11 @@ impl MwMetalSolver {
     /// The accuracy of the average strategies, as `MwSolver::exploitability`
     /// measures it.
     pub fn exploitability(&mut self) -> Result<Worth, String> {
-        Ok(self.exploitability_unless(&|| false)?.unwrap())
+        Ok(self.exploitability_until(&|| false)?.unwrap())
     }
 
     /// `exploitability`, or None when `quit` said so on the way.
-    fn exploitability_unless(&mut self, quit: Quit) -> Result<Option<Worth>, String> {
+    fn exploitability_until(&mut self, quit: Quit) -> Result<Option<Worth>, String> {
         let none = Discounts {
             pos: 0.0,
             neg: 0.0,
@@ -615,16 +615,16 @@ impl MwMetalSolver {
     }
 
     pub fn progress(&mut self, elapsed: f64) -> Result<MwProgress, String> {
-        Ok(self.progress_unless(elapsed, &|| false)?.unwrap())
+        Ok(self.progress_until(elapsed, &|| false)?.unwrap())
     }
 
     /// `progress`, given up when `quit` says so (None then).
-    pub fn progress_unless(
+    pub fn progress_until(
         &mut self,
         elapsed: f64,
         quit: Quit,
     ) -> Result<Option<MwProgress>, String> {
-        let measured = self.exploitability_unless(quit)?;
+        let measured = self.exploitability_until(quit)?;
         let pot = self.spot.tree.config.starting_pot;
         Ok(measured.map(|(evs, gaps)| MwProgress::new(self.iteration, evs, gaps, pot, elapsed)))
     }

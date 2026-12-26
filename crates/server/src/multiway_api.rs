@@ -502,13 +502,6 @@ fn stop_worker() {
     }
 }
 
-/// Returns when no solve is being stopped (any more). Until then it has its
-/// share of the card's memory.
-#[cfg(feature = "gpu")]
-pub(crate) fn wait_for_stop() {
-    drop(lock_unpoisoned(&MW.session));
-}
-
 /// Whether a three-player solve runs on the card right now.
 #[cfg(feature = "gpu")]
 pub(crate) fn has_the_card() -> bool {
@@ -755,12 +748,19 @@ impl Ending {
         self.stop.load(Ordering::Relaxed) || self.discarded()
     }
 
+    /// Whether to give up on what began at `began` and takes `whole` (as far as
+    /// that is known): once it has to end, as soon as it cannot be done in time.
+    fn too_late(&self, began: Instant, whole: Duration) -> bool {
+        if self.discarded() || !self.asked() {
+            return self.discarded();
+        }
+        let now = Instant::now();
+        now.max(began + whole) > *self.since.get_or_init(|| now) + self.patience
+    }
+
     /// Whether there is time for something that takes `long`.
     fn has_time_for(&self, long: Duration) -> bool {
-        if self.discarded() {
-            return false;
-        }
-        !self.asked() || self.since.get_or_init(Instant::now).elapsed() + long <= self.patience
+        !self.too_late(Instant::now(), long)
     }
 
     /// Whether even `LAST_WORDS` are over.
@@ -769,11 +769,13 @@ impl Ending {
     }
 }
 
-/// A round is done. (Its accuracy is `record`ed only now and then.)
-fn count(status: &Mutex<MwStatus>, iteration: u32, elapsed: Duration) {
+/// A round is done, of a solve that began with round `base`. (Its accuracy is
+/// `record`ed only now and then.)
+fn count(status: &Mutex<MwStatus>, iteration: u32, elapsed: Duration, base: u32) {
     let mut st = lock_unpoisoned(status);
     st.iteration = iteration;
     st.elapsed_secs = elapsed.as_secs_f64();
+    st.iters_per_sec = (iteration - base) as f64 / st.elapsed_secs.max(1e-9);
 }
 
 /// The locks changed: the accuracy on show is not that of the answer any more,
@@ -845,7 +847,9 @@ fn first_pass(
             Ok(false) => break,
             Err(_) => return None,
         }
-        count(status, plan.counts_as(rounds), started.elapsed());
+        // (rounds of a smaller game: they tell nothing about the speed)
+        let round = plan.counts_as(rounds);
+        count(status, round, started.elapsed(), round);
     }
     let (warm, ready) = pass.hand_over().ok()?;
     replace_solver(solver, warm);
@@ -875,6 +879,7 @@ fn on_metal(
     start: Instant,
 ) -> Result<&'static str, String> {
     use solver::{check_plan::CopyPace, metal::three::MwMetalSolver};
+    let _card = crate::card::take(&ending.stop, || {});
     let mut gpu = MwMetalSolver::for_solve(&lock_unpoisoned(solver))?;
     println!(
         "solving on the GPU (Metal), {:.1} GB",
@@ -893,7 +898,7 @@ fn on_metal(
     let mut done = false;
     while !done && gpu.iteration < last {
         let round = Instant::now();
-        if !gpu.iterate_unless(&|| ending.asked())? {
+        if !gpu.iterate_until(&|| ending.asked())? {
             break;
         }
         if check.is_zero() {
@@ -901,11 +906,12 @@ fn on_metal(
             gpu.synchronize()?;
             check = 2 * round.elapsed();
         }
-        count(status, gpu.iteration, start.elapsed());
+        count(status, gpu.iteration, start.elapsed(), base);
         if plan.due(gpu.iteration) || gpu.iteration >= last {
             let began = Instant::now();
             let elapsed = start.elapsed().as_secs_f64();
-            let Some(pr) = gpu.progress_unless(elapsed, &|| ending.overdue())? else {
+            let late = || ending.too_late(began, check);
+            let Some(pr) = gpu.progress_until(elapsed, &late)? else {
                 break;
             };
             check = began.elapsed();
@@ -929,8 +935,9 @@ fn on_metal(
         // a stopped solve measures its accuracy once more, and so does one
         // whose locks moved before it (as on the CPU, below)
         if (gpu.iteration > checked || (moved && checked == base)) && ending.has_time_for(check) {
-            let elapsed = start.elapsed().as_secs_f64();
-            if let Some(pr) = gpu.progress_unless(elapsed, &|| ending.overdue())? {
+            let (began, elapsed) = (Instant::now(), start.elapsed().as_secs_f64());
+            let late = || ending.too_late(began, check);
+            if let Some(pr) = gpu.progress_until(elapsed, &late)? {
                 record(status, &pr, base, true);
             }
         }
@@ -990,6 +997,7 @@ fn run(
     #[cfg(feature = "gpu")]
     if card && !locked {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
+        let _card = crate::card::take(&ending.stop, || {});
         let started = Instant::now();
         let headstart = first_pass(&solver, &ending, &status, &req, started);
         let started = headstart.as_ref().map(|_| started);
@@ -1018,6 +1026,7 @@ fn run(
         };
         match gpu {
             Ok(mut g) => {
+                println!("solving three players: {}", g.describe());
                 {
                     let mut st = lock_unpoisoned(&status);
                     st.gpu = true;
@@ -1042,22 +1051,25 @@ fn run(
                         break;
                     }
                     let round = Instant::now();
-                    if !g.iterate_unless(&|| match bare {
+                    if !g.iterate_until(&|| match bare {
                         true => ending.overdue(),
                         false => ending.asked(),
                     })? {
                         break;
                     }
-                    if check.is_zero() {
-                        check = 2 * round.elapsed();
-                    }
-                    count(&status, g.iteration, start.elapsed());
                     synced = false;
+                    count(&status, g.iteration, start.elapsed(), base);
                     let k = g.iteration - base;
+                    // (the first round also loads the kernels)
+                    if k > 1 && checked == base {
+                        let two = 2 * round.elapsed();
+                        check = if k == 2 { two } else { check.min(two) };
+                    }
                     if plan.due(g.iteration) || k >= req.max_iterations {
                         let began = Instant::now();
                         let elapsed = start.elapsed().as_secs_f64();
-                        let Some(pr) = g.progress_unless(elapsed, &|| ending.overdue())? else {
+                        let late = || ending.too_late(began, check);
+                        let Some(pr) = g.progress_until(elapsed, Some(&late))? else {
                             break;
                         };
                         check = began.elapsed();
@@ -1089,15 +1101,16 @@ fn run(
                         blank
                     };
                     replace_solver(&solver, blank);
-                    count(&status, 0, start.elapsed());
+                    count(&status, 0, start.elapsed(), 0);
                 } else if !ending.discarded() {
                     // a stopped solve measures its accuracy once more (see
                     // below), and so does one whose locks moved before it
                     if (g.iteration > checked || (moved && checked == base))
                         && ending.has_time_for(check)
                     {
-                        let elapsed = start.elapsed().as_secs_f64();
-                        if let Some(pr) = g.progress_unless(elapsed, &|| ending.overdue())? {
+                        let (began, elapsed) = (Instant::now(), start.elapsed().as_secs_f64());
+                        let late = || ending.too_late(began, check);
+                        if let Some(pr) = g.progress_until(elapsed, Some(&late))? {
                             record(&status, &pr, base, true);
                         }
                     }
@@ -1132,7 +1145,7 @@ fn run(
             // An answer that still meets the target with the locks as they
             // are goes on as it was; any other restarts from there.
             let still_meets_it = s.iteration > solver::warm::WARM_CLOCK
-                && s.progress_unless(0.0, &|| ending.overdue())
+                && s.progress_until(0.0, &|| ending.overdue())
                     .is_some_and(|pr| pr.exploit_pct_pot <= req.target_exploit_pct);
             if still_meets_it {
                 s.accept_locks();
@@ -1176,18 +1189,19 @@ fn run(
             break;
         }
         let round = Instant::now();
-        if !s.iterate_unless(&|| ending.asked()) {
+        if !s.iterate_until(&|| ending.asked()) {
             break;
         }
         if check.is_zero() {
             check = 2 * round.elapsed();
         }
-        count(&status, s.iteration, start.elapsed());
+        count(&status, s.iteration, start.elapsed(), base);
         let k = s.iteration - base;
         if plan.due(s.iteration) || k >= req.max_iterations {
             let began = Instant::now();
             let elapsed = start.elapsed().as_secs_f64();
-            let Some(pr) = s.progress_unless(elapsed, &|| ending.overdue()) else {
+            let late = || ending.too_late(began, check);
+            let Some(pr) = s.progress_until(elapsed, &late) else {
                 break;
             };
             check = began.elapsed();
@@ -1210,8 +1224,8 @@ fn run(
     if ending.has_time_for(check) {
         let s = lock_unpoisoned(&solver);
         if s.iteration > checked || (moved && checked == base) {
-            let elapsed = start.elapsed().as_secs_f64();
-            let pr = s.progress_unless(elapsed, &|| ending.overdue());
+            let (began, elapsed) = (Instant::now(), start.elapsed().as_secs_f64());
+            let pr = s.progress_until(elapsed, &|| ending.too_late(began, check));
             drop(s);
             if let Some(pr) = pr {
                 record(&status, &pr, base, false);
@@ -1832,6 +1846,13 @@ mod ending_tests {
         assert!(e.asked() && !e.overdue());
         assert!(e.has_time_for(LAST_WORDS / 2));
         assert!(!e.has_time_for(LAST_WORDS * 2));
+        // most of it was done when STOP came
+        let before = Instant::now()
+            .checked_sub(LAST_WORDS * 3 / 2)
+            .expect("the computer runs for longer");
+        assert!(!e.too_late(before, LAST_WORDS * 2));
+        // a check that cannot be done in time ends at once, not after the ten seconds
+        assert!(e.too_late(before, LAST_WORDS * 3));
         // the clock starts when the solve sees STOP
         let e = ending();
         e.since.set(Instant::now() - LAST_WORDS).unwrap();

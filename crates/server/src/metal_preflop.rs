@@ -6,7 +6,7 @@
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Mutex,
+    Arc, Mutex,
 };
 
 use solver::{
@@ -20,8 +20,8 @@ use solver::{
 
 use crate::{
     lock_unpoisoned, metal::enabled, pf_engine_plan_on, pf_finish_preflop, pf_preview_due,
-    pf_publish_gpu_snapshot, pf_yield_to_waiters, PfCard, PfEnd, PfEnginePlan, PfSize,
-    PfSolveRequest, PreflopStatus,
+    pf_publish_gpu_snapshot, pf_take_card, pf_yield_to_waiters, PfCard, PfEnd, PfEnginePlan,
+    PfSize, PfSolveRequest, PreflopStatus,
 };
 
 /// What a game takes here and where it solves, as main.rs has it for the other
@@ -116,7 +116,7 @@ pub(crate) fn policy_mb(s: &PreflopSolver) -> f64 {
 pub(crate) fn solve(
     solver: &Mutex<PreflopSolver>,
     status: &Mutex<PreflopStatus>,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     abandon: &AtomicBool,
     req: &PfSolveRequest,
     start: u32,
@@ -132,9 +132,11 @@ pub(crate) fn solve(
             return false;
         }
     }
+    let card = pf_take_card(stop, status);
     let Err(why) = solve_loop(solver, status, stop, abandon, req, start, plan) else {
         return true;
     };
+    drop(card);
     let round = lock_unpoisoned(solver).iteration;
     println!("preflop: solving on the CPU from round {round} ({why})");
     let mut st = lock_unpoisoned(status);

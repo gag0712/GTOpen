@@ -395,6 +395,11 @@ fn a_saved_game_keeps_its_locks() {
             s.save_game(path).unwrap();
             let l = load(path).unwrap();
             assert_eq!(l.locks_moved(), !solve_first);
+            // plain yes, or nothing: other versions read it too
+            let yes = serde_json::json!(true);
+            header(path, |h| {
+                assert_eq!(h.get("locks_moved"), (!solve_first).then_some(&yes));
+            });
             let made = |s: &PreflopSolver| {
                 let locks = s.point_lock_list().into_iter();
                 locks
@@ -408,7 +413,6 @@ fn a_saved_game_keeps_its_locks() {
         // a save from before: the locks alone, and nothing said about them
         header(path, |h| {
             h.remove("lock_notes").unwrap();
-            h.remove("locks_moved").unwrap();
         });
         let l = load(path).unwrap();
         assert!(!l.locks_moved());
@@ -417,6 +421,14 @@ fn a_saved_game_keeps_its_locks() {
             .iter()
             .all(|k| k.kind == PointLockKind::Policy));
         assert_eq!(play(&l, &FACING_OPEN), play(&s, &FACING_OPEN));
+
+        // a pair of answers: this table's and that of the table behind HERO
+        for moved in [true, false] {
+            header(path, |h| {
+                h.insert("locks_moved".into(), serde_json::json!([moved, false]));
+            });
+            assert_eq!(load(path).unwrap().locks_moved(), moved);
+        }
 
         // a note no list of locks could show
         for (what, past_the_end) in [("hands", 169), ("guessed", 99)] {

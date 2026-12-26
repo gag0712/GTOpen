@@ -321,12 +321,12 @@ fn solve_cpu(
     let mut plan = solver::check_plan::CheckPlan::postflop(base, target);
     let quit = || stop.load(Ordering::Relaxed);
     loop {
-        if !solver.iterate_unless(&quit) {
+        if !solver.iterate_until(&quit) {
             return Ran::Stopped;
         }
         let ran = solver.iteration - base;
         if ran >= rounds || (ran >= first && plan.due(solver.iteration)) {
-            let Some(progress) = solver.progress_unless(0.0, &quit) else {
+            let Some(progress) = solver.progress_until(0.0, &quit) else {
                 return Ran::Stopped;
             };
             let pct = progress.exploit_pct_pot;
@@ -374,11 +374,11 @@ fn solve_card(
     let mut plan = solver::check_plan::CheckPlan::postflop(0, target);
     let quit = || stop.load(Ordering::Relaxed);
     loop {
-        if quit() || !gpu.iterate_unless(&quit)? {
+        if quit() || !gpu.iterate_until(&quit)? {
             return Ok(Ran::Stopped);
         }
         if gpu.iteration >= rounds || plan.due(gpu.iteration) {
-            let Some(progress) = gpu.progress_unless(0.0, &quit)? else {
+            let Some(progress) = gpu.progress_until(0.0, Some(&quit))? else {
                 return Ok(Ran::Stopped);
             };
             let pct = progress.exploit_pct_pot;
@@ -417,10 +417,10 @@ fn on_metal(
     let base = gpu.iteration;
     let mut plan = solver::check_plan::CheckPlan::postflop(base, target);
     let quit = || stop.load(Ordering::Relaxed);
-    while gpu.iterate_unless(&quit)? {
+    while gpu.iterate_until(&quit)? {
         let ran = gpu.iteration - base;
         if ran >= rounds || (ran >= first && plan.due(gpu.iteration)) {
-            let Some(progress) = gpu.progress_unless(0.0, &quit)? else {
+            let Some(progress) = gpu.progress_until(0.0, &quit)? else {
                 break;
             };
             let pct = progress.exploit_pct_pot;
