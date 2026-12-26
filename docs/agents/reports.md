@@ -24,8 +24,11 @@ FLOPS AS CSV / HAND CLASSES AS CSV (`web/js/report_csv.js`, `paintCsv` in
 ribbon's decision as a file, a line per flop, or per kind of hand in the Hand
 classes view. Page only, from what the report stores, so old reports work too.
 The first lines are the flops pooled with the page's own weights. A number the
-report does not have is an empty field, never a 0. Not for size sweeps or turn
-and river reports, which open in views of their own.
+report does not have is an empty field, never a 0, and "—" on the page: equity
+and EQR are kept at every flop decision, but on the turn only for the first
+decision and the replies to it, on the river only for the first, and never
+where a card is still to come (`hasEq`). Not for size sweeps or turn and river
+reports, which open in views of their own.
 
 ## Queue and time estimate
 

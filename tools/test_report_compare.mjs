@@ -1,6 +1,7 @@
 // REPORTS (web/js/reports.js) on the page's own index.html against a small
 // server made up here: Compare is open on two reports, and one of another
-// number of players is opened from the library.
+// number of players is opened from the library. And equity where a report
+// keeps none.
 // node tools/test_report_compare.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -22,13 +23,15 @@ const spots = { A: two, B: { ...two, effective_stack: 60 }, T: three, U: { ...th
 const players = name => (spots[name].ranges ? 3 : 2);
 const kind = name => (players(name) === 3 ? { kind: 'three' } : {});
 const bets = { kind: 'action', actor: 0, street: 0, pot: 6, actions: ['Check', 'Bet 2 (33%)'], kinds: ['check', 'bet'] };
+// at the first decision a report has each player's equity, at a later one of the turn or river it has not
+const equity = line => (line ? {} : { eq: 0.4, eqr: 1 });
 const routes = {
   '/api/version': () => ({ version: '1', server_level: 99 }),
   '/api/reports': () => Object.keys(spots).map(name => ({ name, created: 1766000000, lines: true, complete: true, n_flops: 4, ...kind(name), summary: { title: `report ${name}` } })),
   '/api/reports/get': b => ({ name: b.name, spot: spots[b.name], created: 1766000000, lines: true, complete: true, target_pct: 0.35, ...kind(b.name), flops: BOARDS.map(board => ({ board, weight: 12, exploit_pct: 0.3 })) }),
   '/api/reports/lines': b => ({
-    history: [{ ...bets, freqs: [0.6, 0.4], ev: Array(players(b.name)).fill(2), n_flops: 4 }],
-    rows: BOARDS.map((board, i) => ({ board, weight: 12, exploit_pct: 0.3, s: { ...bets, freqs: [0.6 - i / 10, 0.4 + i / 10], players: Array.from({ length: players(b.name) }, () => ({ w: 1, ev: 2, eq: 0.4, eqr: 1 })) } })),
+    history: Array(b.line ? 2 : 1).fill({ ...bets, freqs: [0.6, 0.4], ev: Array(players(b.name)).fill(2), n_flops: 4 }),
+    rows: BOARDS.map((board, i) => ({ board, weight: 12, exploit_pct: 0.3, s: { ...bets, freqs: [0.6 - i / 10, 0.4 + i / 10], players: Array.from({ length: players(b.name) }, () => ({ w: 1, ev: 2, ...equity(b.line) })) } })),
   }),
   '/api/reports/status': () => ({ running: false, queue: [] }),
 };
@@ -68,6 +71,31 @@ for (const [first, other, next, last] of [['A', 'B', 'T', 'U'], ['T', 'U', 'A', 
   assert.match(shown(), /EV/, `${next} beside ${last}`);
   await compare('');
 }
+
+// ----- a decision the report keeps no equity for: none is shown, not 0% -----
+for (const [first, other] of [['A', 'B'], ['T', 'U']]) {
+  await open(first);
+  const seen = async (view, el) => { await document.querySelectorAll('#rep-display button').find(b => b.dataset.display === view).click(); await wait(40); return `${words(el)} ${el.querySelectorAll('[data-tip]').map(e => e.dataset.tip).join(' ')}`; };
+  const all = async () => {
+    const table = await seen('table', els.table), textures = await seen('textures', els.textures), overall = words(els.aggregate);
+    await compare(other);
+    return { table, textures, overall, both: shown() };
+  };
+  const there = await all();
+  for (const [view, text] of Object.entries(there)) assert.match(text, view === 'both' ? /EQR 100%/ : /40\.0/, `${first}: ${view}`);
+  await compare('');
+  await els.ribbon.querySelectorAll('.hist-chip').find(c => /Check/.test(c.textContent)).click(); await wait(40);
+  const none = await all();
+  for (const [view, text] of Object.entries(none)) {
+    assert.doesNotMatch(text, /(?<![\d.±])0(\.0+)?%?(?![\d.])|NaN/, `${first}: ${view}`);
+    assert.match(text, /2\.00|33\.3%/, `${first}: ${view} has the EV`);
+  }
+  assert.match(none.overall, first === 'A' ? /BB equity — BB EQR —/ : /equity — · EQR —/);
+  assert.match(none.table, /Equity: BB — · /);
+  assert.doesNotMatch(none.both, /equity \d|EQR \d/, `${first} beside ${other}: no line for a number that is not there`);
+  await compare('');
+}
+assert.deepEqual(failed, []);
 
 assert.deepEqual(lost, []);
 console.log('report compare: ok');

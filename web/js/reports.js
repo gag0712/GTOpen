@@ -95,8 +95,10 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
   const three = () => isThree(S.report);
   const seats = () => three() ? [0, 1, 2] : [0, 1];
   const evText = (pl, digits = 2) => pl.out ? '—' : pl.ev.toFixed(digits);
-  const eqText = (pl, unit = '%') => pl.out ? '—' : (100 * pl.eq).toFixed(1) + unit;
-  const eqrText = pl => pl.out ? '—' : `${(100 * pl.eqr).toFixed(0)}%`;
+  // a report keeps no equity where a card is still to come, nor deep in the turn and river
+  const noEq = pl => pl.out || pl.hasEq === false;
+  const eqText = (pl, unit = '%') => noEq(pl) ? '—' : (100 * pl.eq).toFixed(1) + unit;
+  const eqrText = pl => noEq(pl) ? '—' : `${(100 * pl.eqr).toFixed(0)}%`;
 
   // size-sweep reports open in their own Best size view
   const bestSize = initBestSizeView(document.getElementById('rep-sweep-viewer'), {
@@ -278,7 +280,8 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     }
     return {
       strat: st0 ? { ...st0, freqs: sums.map(s => fw > 0 ? s / fw : 0) } : null,
-      players: P.map((p, i) => ({ out: rows.length > 0 && rows.every(r => r.players[i].out), ev: p.w > 0 ? p.ev / p.w : 0, eq: p.w > 0 ? p.eq / p.w : 0, eqr: p.w > 0 ? p.eqr / p.w : 0 })),
+      players: P.map((p, i) => ({ out: rows.length > 0 && rows.every(r => r.players[i].out), hasEq: rows.some(r => r.players[i].hasEq !== false),
+        ev: p.w > 0 ? p.ev / p.w : 0, eq: p.w > 0 ? p.eq / p.w : 0, eqr: p.w > 0 ? p.eqr / p.w : 0 })),
       n: rows.length,
     };
   }
@@ -1442,7 +1445,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       (three() ? seats().map(p => agg.players[p].out ? [posName(p), 'folded']
         : [`${posName(p)} EV`, evText(agg.players[p]), `<small>equity ${eqText(agg.players[p])} · EQR ${eqrText(agg.players[p])}</small>`])
       : [[`${posName(0)} EV`, agg.players[0].ev.toFixed(2)], [`${posName(1)} EV`, agg.players[1].ev.toFixed(2)],
-       [`${posName(0)} equity`, (100 * agg.players[0].eq).toFixed(1) + '%'], [`${posName(0)} EQR`, (100 * agg.players[0].eqr).toFixed(0) + '%']])
+       [`${posName(0)} equity`, eqText(agg.players[0])], [`${posName(0)} EQR`, eqrText(agg.players[0])]])
       .map(stat).join('');
   }
 
@@ -1860,16 +1863,17 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       }).join('') + revIdx(hB.actions.length).filter(j => !used.has(j)).map(j =>
         `<span><i style="background:${colorsB[j]}"></i>${esc(hB.actions[j])} <b>${(100 * hB.freqs[j]).toFixed(1)}%</b> <span class="dim">(B only)</span></span>`).join('') + `</div>`;
     }
+    const eq = (agg, p, key) => noEq(agg.players[p]) ? null : agg.players[p][key];
     const metrics = [
       ['Bet / raise', aggrOf(aggA), aggrOf(aggB), x => `${(100 * x).toFixed(1)}%`, d => signed(100 * d, 1)],
       ...(three() ? seats().filter(p => !aggA.players[p].out).flatMap(p => [
         [`${posName(p)} ${evUnit}`, aggA.players[p].ev, aggB.players[p].ev, fmtEv, d => signed(d, pctEv ? 1 : 2)],
-        [`${posName(p)} EQR`, aggA.players[p].eqr, aggB.players[p].eqr, x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
+        [`${posName(p)} EQR`, eq(aggA, p, 'eqr'), eq(aggB, p, 'eqr'), x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
       ]) : [
       [`${posName(0)} ${evUnit}`, aggA.players[0].ev, aggB.players[0].ev, fmtEv, d => signed(d, pctEv ? 1 : 2)],
-      [`${posName(0)} equity`, aggA.players[0].eq, aggB.players[0].eq, x => `${(100 * x).toFixed(1)}%`, d => signed(100 * d, 1)],
-      [`${posName(0)} EQR`, aggA.players[0].eqr, aggB.players[0].eqr, x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
-      [`${posName(1)} EQR`, aggA.players[1].eqr, aggB.players[1].eqr, x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
+      [`${posName(0)} equity`, eq(aggA, 0, 'eq'), eq(aggB, 0, 'eq'), x => `${(100 * x).toFixed(1)}%`, d => signed(100 * d, 1)],
+      [`${posName(0)} EQR`, eq(aggA, 0, 'eqr'), eq(aggB, 0, 'eqr'), x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
+      [`${posName(1)} EQR`, eq(aggA, 1, 'eqr'), eq(aggB, 1, 'eqr'), x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
       ]),
     ].filter(m => m[1] != null && m[2] != null);
     const overall = `<div class="rep-cmp-overall">` +
@@ -1917,7 +1921,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
           `<span class="cbar" ${tooltipAttributes(ta)}>${cellBar(r.a)}</span><span class="cbar" ${tooltipAttributes(tb)}>${cellBar(r.b)}</span>` +
           deltaCell(r) +
           (three() ? seats().map(p => `<span class="cnum">${r.a.players[p].out ? '—' : signed(r[`dev${p}`], pctEv ? 1 : 2)}</span>`).join('')
-            : `<span class="cnum">${signed(r.dev0, pctEv ? 1 : 2)}</span><span class="cnum">${signed(100 * r.deqr0, 0)}</span>`) + `</div>`;
+            : `<span class="cnum">${signed(r.dev0, pctEv ? 1 : 2)}</span><span class="cnum">${noEq(r.a.players[0]) || noEq(r.b.players[0]) ? '—' : signed(100 * r.deqr0, 0)}</span>`) + `</div>`;
       }).join('') +
       (rows.length > CAP ? `<div class="dim mono rep-cmp-more">showing ${CAP} of ${rows.length} flops — sort or filter to bring others up (the summary covers all ${rows.length})</div>` : '') +
       `</div>`;
