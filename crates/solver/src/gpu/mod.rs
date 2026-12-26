@@ -5967,6 +5967,10 @@ mod tests {
     /// invalid). Dropping the solver with a sweep open drains it first.
     #[test]
     fn gpu_paged_abandoned_sweep_recovers() {
+        #[cfg(feature = "rocm")]
+        if crate::device::is_amd() {
+            return println!("left out: {}", crate::device::NVIDIA_ONLY);
+        }
         let s = scratch_solver("KsQs2d", 0.0);
         let resident_o = HuGpuOptions {
             host_paging: Some(false),
@@ -6018,6 +6022,10 @@ mod tests {
     /// host stores read identically after `finish_compact`.
     #[test]
     fn gpu_paged_groups_match_resident() {
+        #[cfg(feature = "rocm")]
+        if crate::device::is_amd() {
+            return println!("left out: {}", crate::device::NVIDIA_ONLY);
+        }
         let mut cases: Vec<(String, Solver)> = Vec::new();
         // a paired board: setwise isomorphism (the paired suits swap)
         for (board, iso) in [

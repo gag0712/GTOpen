@@ -22,6 +22,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::{
     card::{self, Card},
     library::Handle,
@@ -248,6 +251,11 @@ impl CudaFunction {
     }
 }
 
+/// Bytes in all the buffers there are, for tests. (HIP's own count goes on with
+/// what it keeps of freed ones for the next.)
+#[cfg(test)]
+pub static HELD: AtomicUsize = AtomicUsize::new(0);
+
 /// Device memory of `len` values.
 #[derive(Debug)]
 pub struct CudaSlice<T> {
@@ -273,6 +281,8 @@ impl<T> Drop for CudaSlice<T> {
             // SAFETY: from hipMalloc, and this is its only owner.
             unsafe { (runtime.hipFree)(self.address as *mut c_void) };
         }
+        #[cfg(test)]
+        HELD.fetch_sub(self.len * size_of::<T>(), Ordering::Relaxed);
     }
 }
 
@@ -669,6 +679,8 @@ impl CudaStream {
             if pointer.is_null() {
                 return Err("hipMalloc gave no memory".to_string().into());
             }
+            #[cfg(test)]
+            HELD.fetch_add(bytes, Ordering::Relaxed);
         }
         Ok(CudaSlice {
             address: pointer as u64,

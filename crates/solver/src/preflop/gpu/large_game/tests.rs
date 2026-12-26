@@ -778,10 +778,14 @@ mod on_the_card {
         bytes
     }
 
-    /// The same from what the card has free: HIP is asked for each buffer by
-    /// itself, so there is no pool to ask.
+    /// The same by the buffers there are on an AMD card, which has no pool to
+    /// ask, and by what is free on an NVIDIA card.
     #[cfg(feature = "rocm")]
     fn used_bytes(ctx: &Arc<CudaContext>) -> u64 {
+        if crate::device::is_amd() {
+            let held = &crate::hip::driver::HELD;
+            return held.load(std::sync::atomic::Ordering::Relaxed) as u64;
+        }
         let (free, total) = ctx.mem_get_info().unwrap();
         (total - free) as u64
     }
