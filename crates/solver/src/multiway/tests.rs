@@ -1019,6 +1019,45 @@ fn icm_terminals_count_the_opponents_order() {
     assert!(folded > 5 && own > 100, "{folded} {own}");
 }
 
+/// Two players who bust in the same hand: whoever had more chips finishes
+/// higher. Also where a third of the pot is no round number, so that what they
+/// put in and what they had differ by the last digit of an f32.
+#[test]
+fn two_who_bust_together_are_placed_by_their_stacks() {
+    let prizes = [50.0, 30.0, 20.0];
+    let mut seen = 0;
+    for pot in [6.0, 7.0, 10.0, 20.0, 100.0, 1000.0] {
+        for stacks in [[19.0, 76.0, 63.0], [76.0, 19.0, 63.0], [63.0, 19.0, 76.0]] {
+            let mut c = cfg("Ks9d4c7h2s", [R0, R1, R2], pot, stacks, "a", "a");
+            c.tree.icm = Some(icm_cfg(&prizes, &[]));
+            let spot = MwSpot::new(c).unwrap();
+            let mw = spot.icm.as_ref().unwrap();
+            let big = (0..3).find(|&i| stacks[i] == 76.0).unwrap();
+            let all_in = |n: &&MwNode| {
+                let most = |i: usize| n.put[i] as f64 > stacks[i] + pot / 3.0 - 1e-3;
+                n.live == 0b111 && (0..3).all(|i| i == big || most(i))
+            };
+            let ends = spot.tree.nodes.iter().filter(all_in);
+            for node in ends.filter(|n| n.kind == KIND_TERM_SHOWDOWN) {
+                seen += 1;
+                let strength = std::array::from_fn(|i| if i == big { 9 } else { i as i32 });
+                let got = mw.values(node, strength, &mut super::icm::Priced::new());
+                for p in 0..3 {
+                    let place = stacks.iter().filter(|&&s| s > stacks[p]).count();
+                    let want = (prizes[place] - mw.start_equity()[p]) * mw.scale();
+                    assert!(
+                        (got[p] - want).abs() < 1e-3,
+                        "pot {pot} stacks {stacks:?} put {:?} p{p}: {} vs {want}",
+                        node.put,
+                        got[p]
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen >= 18, "{seen}");
+}
+
 #[test]
 fn icm_river_solve_converges() {
     let mut c = cfg(
