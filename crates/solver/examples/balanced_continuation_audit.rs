@@ -147,7 +147,7 @@ fn prepare(save: &str, output: &str) -> Result<(), String> {
         "canonical_flops":solver::canonical_flops(),"probes":PROBES});
     std::fs::write(output, serde_json::to_vec_pretty(&out).unwrap()).map_err(|e| e.to_string())
 }
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn run(manifest: &str, limit: usize) -> Result<(), String> {
     use solver::gpu::GpuSolver;
     let m: Value =
@@ -261,7 +261,7 @@ fn main() -> Result<(), String> {
     let a: Vec<_> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
         Some("prepare") => prepare(&a[2], &a[3]),
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "card")]
         Some("run") => run(&a[2], a.get(3).map_or(usize::MAX, |s| s.parse().unwrap())),
         _ => Err("prepare SAVE OUTPUT or run MANIFEST [JOB_LIMIT] (GPU feature)".into()),
     }

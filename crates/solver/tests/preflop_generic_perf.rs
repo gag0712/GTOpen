@@ -1,6 +1,6 @@
 //! Frozen generic-seat CUDA terminal benchmark (3/5/7/9 players). Run manually:
 //! cargo test --release -p solver --features gpu --test preflop_generic_perf -- --ignored --nocapture
-#![cfg(feature = "gpu")]
+#![cfg(feature = "card")]
 
 use std::{sync::Arc, time::Instant};
 

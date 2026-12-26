@@ -1,5 +1,5 @@
 //! Frozen readback/resume controls for compact GPU action arenas.
-#![cfg(feature = "gpu")]
+#![cfg(feature = "card")]
 use std::sync::Arc;
 
 use solver::{
