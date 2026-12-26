@@ -68,14 +68,18 @@ assert.deepEqual([raked.rake_pct, raked.rake_cap], [5, 12]);
 assert.equal(pioTreeLine(raked), 'Qs Jh 2h · pot 40 · stack 230 · 5% rake');
 assert.equal(readPioTree(tree({ 'Rake.Fraction': '0.05' })).spot.rake_pct, 0);
 
+// a geometric size is the same in both
+assert.deepEqual(readPioTree(tree({ AllinThreshold: '100', 'FlopConfig.BetSize': 'e, 33', 'TurnConfig.BetSize': '2e150', 'TurnConfigIP.RaiseSize': 'E' })).spot.oop.slice(0, 2).map(s => s.bet), ['e 33', '2e150']);
+assert.equal(readPioTree(tree({ 'TurnConfigIP.RaiseSize': 'E' })).spot.ip[1].raise, 'e');
+
 // what is left out or different is said, once each
-const said = readPioTree(tree({ AllinThreshold: '100', Board: 'Qs Qs 2h', 'FlopConfig.BetSize': '30 2e', 'FlopConfigIP.BetSize': '3x', 'FlopConfigIP.Dont3bet': 'True',
+const said = readPioTree(tree({ AllinThreshold: '100', Board: 'Qs Qs 2h', 'FlopConfig.BetSize': '30 20c', 'FlopConfigIP.BetSize': '3x', 'FlopConfigIP.Dont3bet': 'True',
   ForceOOPBet: 'True', CapEnabled: 'True', RemovedLines: '0 12', ExtraLines: '0 99', MinimumBetsize: '5', 'ICM.Enabled': 'True' }));
 assert.equal(said.spot.board, undefined);
 assert.equal(said.spot.oop[0].bet, '30');
 assert.equal(said.spot.ip[0].bet, '');
 const has = re => assert.equal(said.notes.filter(n => re.test(n)).length, 1, String(re));
-[/board “Qs Qs 2h” could not be read/, /Flop, OOP bet: the size “2e”/, /Flop, IP bet: the size “3x”/, /not to 3-bet on the flop \(IP\)\./, /first player is made to bet/,
+[/board “Qs Qs 2h” could not be read/, /Flop, OOP bet: the size “20c”/, /Flop, IP bet: the size “3x”/, /not to 3-bet on the flop \(IP\)\./, /first player is made to bet/,
   /cap on raises/, /taken out of the tree/, /added to the tree/, /smallest bet there \(5 chips\)/, /tournament payouts/].forEach(has);
 assert.equal(said.notes.length, 10);
 

@@ -22,6 +22,7 @@ to run, which choices are the owner's and what went wrong before.
 | Practice | [practice.md](docs/agents/practice.md) |
 | Share solves, its relay and what may be sent | [share-solves.md](docs/agents/share-solves.md) |
 | Size comparisons, warm starts, the first pass, accuracy checks, re-solves | [solving.md](docs/agents/solving.md) |
+| Solving on a Mac's GPU: what it covers, its limits, its tests | [metal.md](docs/metal.md) |
 | The Mac app and the Windows setup: a new shipped file, where files are read and written, QUIT, a release | [packages.md](docs/packages.md) |
 | Older notes on the owner's computers and research drives | [machines-and-storage.md](docs/agents/machines-and-storage.md) |
 
@@ -50,6 +51,11 @@ How the engine works is in `docs/technical_reference.md`, the data pool in
 - Useful source, benchmark tools, the dashboard and bounded reports belong in Git.
   Raw dumps, saved research fixtures, build outputs and preserved checkout files
   stay in the research data folder. Do not upload raw dumps or commit runtime caches.
+- `research/` and `web/research/` hold reports, scripts, figures and the files they
+  link to. The raw records that used to be there (86,660 files, 4.2 GB) left on
+  2026-12-26 because every new user downloaded them and their long names stopped
+  `git clone` on Windows (issue 325). `research/README.md` says how to get them
+  back. Keep new paths under 150 characters.
 - The previous `GTOpen-fix` and `GTOpen-gpu-research-20261016` checkouts were
   preserved on GitHub before retirement. The unfinished adaptive-HERO changes
   are archived at `archive/unfinished-hero-fix-20261030`; they are not an accepted

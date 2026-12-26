@@ -13,7 +13,6 @@
 //   { v, name, file, added, bb, hands: [...], game, pre: { id: {decisions,
 //     cut, end} }, skips: { id: why }, jobs: { id: job }, ranges: [...],
 //     summary }
-// A hand the user tagged or wrote a note on has `mark` (hand_mark.js).
 // A session of hands typed in one by one (live_page.js) has `title`, the name
 // people read (the server keeps only plain letters in `name`), and `live`, the
 // table they were played at; its hands say `typed`.
@@ -47,7 +46,7 @@ import {
   emptyFilter, keeps, anyOn, isOn, KINDS, kindText, toggle, toggleShape, SHAPES, gridClass, pickCounts, seatsOf, daysOf, dayBefore,
   POTS, PARTS, FLOPS, STREETS, LOSSES, NOTES,
 } from './hand_filter.js';
-import { TAGS, NOTE_MAX, markOf, applyMarks } from './hand_mark.js';
+import { TAGS, NOTE_MAX, markOf, changed, isMarked, markWords } from './hand_mark.js';
 
 /** Said where a hand typed in has no ending. */
 const NO_END_TYPED = 'You did not say who won this hand. CHANGE THIS HAND adds it.';
@@ -57,10 +56,13 @@ const NO_END = 'How this hand ended is not stored yet. Drop your hand history fi
 export const noEnd = h => (h.typed ? NO_END_TYPED : h.end === null ? `How this hand ended cannot be read from its file${h.odd ? `: ${h.odd}` : ''}.` : NO_END);
 /** The RESULT column's heading tip. */
 const NET_TIP = 'What you won or lost in the hand, in big blinds: what you took from the pot less what you put in. Click to sort by it, biggest loss first.';
+/** How long after the last key a note is saved, and after how long a save
+ *  that found no GTOpen is tried again, in ms. */
+const NOTE_WAIT = 700, NOTE_AGAIN = 5000;
+/** The server that keeps tags and notes. */
+const NOTE_LEVEL = 62;
 /** Rows drawn before SHOW ALL is pressed. */
 const ROWS_SHOWN = 200;
-/** How long after the last key a note is saved, in ms. */
-const NOTE_WAIT = 700;
 /** Leaks drawn before SHOW ALL is pressed. */
 const LEAKS_SHOWN = 12;
 /** The gap between the user and the solve is drawn from this many points,
@@ -442,6 +444,8 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   const store = typeof localStorage === 'undefined' ? null : localStorage;
   const S = {
     sessions: [], name: null, doc: null, results: {}, rows: [],
+    // the user's own tags and notes, by hand id (hand_mark.js)
+    marks: {},
     sort: { key: 'lost', dir: -1 }, open: null, all: false,
     filter: emptyFilter(), pop: null, counts: null, kept: null,
     // the view under the filters ('hands' the list, 'leaks', 'stats' you
@@ -499,7 +503,8 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   }
 
   async function select(name) {
-    S.name = name; S.doc = null; S.results = {}; S.rows = []; S.open = null; S.step = null; S.all = false; S.note = '';
+    closeMark();
+    S.name = name; S.doc = null; S.results = {}; S.marks = {}; S.rows = []; S.open = null; S.step = null; S.all = false; S.note = '';
     S.filter = emptyFilter(); S.pop = null; S.leak = null; S.lall = false; S.cspot = null; S.cvs = ''; S.tby = null;
     renderSide(); render();
     if (!name) return;
@@ -507,6 +512,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       const got = await api.handsGet(name);
       if (S.name !== name) return;
       S.doc = got.doc; S.results = got.results || {};
+      takeMarks(got.notes);
       rebuild();
     } catch (e) { S.note = plain(e); }
     render();
@@ -520,7 +526,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
 
   const runningHere = () => !!S.run && S.run.name === S.name;
   function rebuild() {
-    S.rows = S.doc ? rowsOf(S.doc, S.results, runningHere()) : [];
+    S.rows = S.doc ? withMarks(rowsOf(S.doc, S.results, runningHere())) : [];
     S.counts = null;
   }
 
@@ -564,7 +570,6 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       if (!all.some(h => h.cards.length === 2)) throw say('The file has hands, but none shows your own cards, so there is nothing to check.');
       // a hand another session holds is not taken twice: a newer export of the
       // same table brings only its new hands, and no flop is solved again
-      await saveMarks();
       await loadSessions();
       const docs = await sessionDocs();
       const known = new Map();
@@ -578,7 +583,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       for (const [name, doc] of docs) {
         if (!fillEnds(doc.hands, read)) continue;
         await inTurn(async () => {
-          // once more: reading them all took a while, and a note may have come in
+          // once more: reading them all took a while, and a hand may have come in
           const now = (await api.handsGet(name)).doc;
           endings += fillEnds(now.hands, read);
           await api.handsSave(name, now, false);
@@ -616,16 +621,17 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   // new one, or the one the table's other hands are in. A changed hand takes
   // the old one's place under a new id, so nothing the check kept of the old
   // hand is read for the new one. The session is read again before it is
-  // written back: this page's copy knows nothing of a hand or a note that came
-  // in on another one (a phone beside the PC). Reading and writing are one turn
-  // (`inTurn`), so a note of this page does not fall between the two either.
-  let lastTyped = null;
+  // written back: this page's copy knows nothing of a hand that came in on
+  // another one (a phone beside the PC). Reading and writing are one turn
+  // (`inTurn`), so no other change of this page falls between the two.
+  let lastTyped = null, turns = Promise.resolve();
+  const inTurn = fn => (turns = turns.then(fn, fn));
   async function saveTyped({ hand, session, title, live, check: now, replaces }) {
-    let name = session, doc;
+    let name = session, doc, mine = null;
     if (name) {
       // the check writes the session back when it has walked its hands before the flop
       if (S.run?.phase === 'pre' && S.run.name === name) throw say('This session is being checked. Try again in a moment.');
-      await saveMarks();
+      if (replaces) mine = await marksOn(name, replaces);
     } else {
       const base = cleanName(title.replace(/\//g, '-')) || 'Live hands', taken = S.sessions.map(s => s.name);
       name = base;
@@ -639,14 +645,18 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         if (session) {
           ({ doc, results = {} } = await api.handsGet(name));
           const at = replaces ? doc.hands.findIndex(h => h.id === replaces) : -1;
-          // the tag and the note are the user's own and stay with a changed hand
-          if (at >= 0) { const { mark } = doc.hands[at]; doc.hands[at] = mark ? { ...hand, mark } : hand; dropChecked(doc, replaces); } else doc.hands.push(hand);
+          if (at >= 0) { doc.hands[at] = hand; dropChecked(doc, replaces); } else doc.hands.push(hand);
         }
         doc.live = live;
         doc.summary = summaryOf(doc, rowsOf(doc, results, false));
         await api.handsSave(name, doc, !session);
       });
     } catch (e) { throw say(plain(e)); }
+    // the tag and the note are the user's own and go with a changed hand
+    if (mine) {
+      try { await api.handsNote(name, hand.id, mine); await api.handsNote(name, replaces, { tag: '', note: '' }); }
+      catch (e) { toast(`The hand is saved, its tag and note are not. ${plain(e)}`, true); }
+    }
     await loadSessions();
     lastTyped = name;
     if (now || replaces || S.name === name) {
@@ -665,7 +675,6 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   async function deleteTyped(id) {
     const name = S.name;
     if (S.run || !S.doc?.hands.find(h => h.id === id)?.typed) return;
-    await saveMarks();
     try {
       await inTurn(async () => {
         // as it is now, with what another page added
@@ -680,7 +689,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
           doc.summary = summaryOf(doc, rowsOf(doc, results, false));
           await api.handsSave(name, doc, false);
         }
-        if (S.name === name) { Object.assign(S, { doc, results, open: null, step: null }); rebuild(); }
+        if (S.name === name) { Object.assign(S, { doc, results, open: null, step: null }); rebuild(); if (S.marks[id]) mark(id, { tag: '', note: '' }); }
       });
     } catch (e) { toast(plain(e), true); }
     await loadSessions();
@@ -688,87 +697,145 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   }
   // -------------------------------------------------- tag and note --
 
-  // The user's own tag and note on a hand. A change is on the page at once
-  // and saved a moment later: the session is read again, the changes are put
-  // on it and it is written back, so a page that was open for long (a phone
-  // beside the PC) cannot write its old copy over a newer check. One write at
-  // a time (`inTurn`), and none while this page walks the hands before the
-  // flop: the check writes the session itself at the end of that.
-  const unsaved = new Map();   // session name -> Map(hand id -> { tag?, note? })
-  let writing = Promise.resolve(), markTimer = null;
-  const inTurn = fn => (writing = writing.then(fn, fn));
+  // The user's own tag and note on a hand. One small mark stands in front of
+  // the hand's number: a dot for a tag, a page for a note, in the tag's
+  // color. A click on it opens the box to change both. The server keeps them
+  // beside the session, hand by hand (`/api/hands/note`): only what changed is
+  // sent, so two windows do not undo each other and a big session costs no more.
+  const canMark = () => S.level >= NOTE_LEVEL;
+  const withMarks = rows => { for (const r of rows) r.mark = markOf(S.marks[r.hand.id]); return rows; };
+  const unsaved = new Map();   // session and hand id -> { name, id, change, timer, told }
+  let writing = Promise.resolve();
+  // what the server has, under what this page has not sent yet
+  function takeMarks(notes) {
+    S.marks = { ...notes };
+    for (const u of unsaved.values()) if (u.name === S.name) S.marks[u.id] = changed(S.marks[u.id], u.change);
+  }
   function mark(id, change, wait = 0) {
-    const name = S.name;
-    const both = new Set([S.doc, S.run?.name === name ? S.run.doc : null]);
-    for (const doc of both) if (doc) applyMarks(doc, new Map([[id, change]]));
-    if (!unsaved.has(name)) unsaved.set(name, new Map());
-    const of = unsaved.get(name);
-    of.set(id, { ...of.get(id), ...change });
+    const key = JSON.stringify([S.name, id]), was = unsaved.get(key);
+    clearTimeout(was?.timer);
+    unsaved.set(key, { name: S.name, id, change: { ...was?.change, ...change }, told: was?.told, timer: setTimeout(() => sendMark(key), wait) });
+    S.marks[id] = changed(S.marks[id], change);
     S.counts = null;
-    clearTimeout(markTimer);
-    markTimer = setTimeout(saveMarks, wait);
-  }
-  function saveMarks() {
-    clearTimeout(markTimer);
-    return inTurn(async () => {
-      for (const [name, changes] of [...unsaved]) {
-        if (S.run?.phase === 'pre' && S.run.name === name) { markTimer = setTimeout(saveMarks, 1000); continue; }
-        unsaved.delete(name);
-        try {
-          const { doc } = await api.handsGet(name);
-          if (applyMarks(doc, changes)) await api.handsSave(name, doc, false);
-        } catch (e) {
-          // kept for the next try, under anything newer
-          const now = unsaved.get(name) || new Map();
-          for (const [id, c] of changes) now.set(id, { ...c, ...now.get(id) });
-          unsaved.set(name, now);
-          toast(`Your tag or note is not saved yet. ${plain(e)}`, true);
-        }
-      }
-    });
-  }
-  /** The tag and the note in the hand's row of the list. */
-  function markHtml(h) {
-    const { tag, note } = markOf(h);
-    if (!tag && !note) return '';
-    const label = TAGS.find(([k]) => k === tag)?.[1];
-    const tip = [label ? `Your tag: ${label.toLowerCase()}` : '', note].filter(Boolean).join('\n');
-    return `<span class="mh-mark" data-tip="${esc(tip)}">${tag ? `<i class="mh-dot ${tag}" role="img" aria-label="${label} tag"></i>` : ''}${note ? `<span>${esc(note)}</span>` : ''}</span> `;
-  }
-  /** Under the open hand: the tags to pick from and the note to write in. */
-  function markBox(h) {
-    const { tag, note } = markOf(h);
-    return `<div class="mh-own"><span class="k">TAG</span><span class="tags" role="group" aria-label="Your tag">` +
-      TAGS.map(([k, label]) => `<button type="button" class="${tag === k ? 'on' : ''}" data-act="tag" data-v="${k}" data-id="${esc(h.id)}" aria-pressed="${tag === k}" aria-label="${label}" data-tip="${label}. Click again to take the tag off."><i class="mh-dot ${k}"></i></button>`).join('') +
-      `</span><label class="k" for="mh-note-box">NOTE</label><textarea id="mh-note-box" data-id="${esc(h.id)}" rows="1" maxlength="${NOTE_MAX}" placeholder="Your own words about this hand">${esc(note)}</textarea></div>`;
-  }
-  // The marked hand's row, without drawing the list again.
-  function markedRow(id) {
     const r = S.rows.find(x => x.hand.id === id);
-    const at = els.main.querySelector(`.mh-row[data-id="${CSS.escape(id)}"] .mh-markat`);
-    if (r && at) at.innerHTML = markHtml(r.hand);
+    if (r) { r.mark = markOf(S.marks[id]); showMark(r); }
   }
-  function tagHand(id, tag) {
-    const h = S.doc?.hands.find(x => x.id === id);
-    if (!h) return;
-    const now = markOf(h).tag === tag ? '' : tag;
-    mark(id, { tag: now });
-    markedRow(id);
-    for (const b of els.main.querySelectorAll('.mh-own [data-act="tag"]')) {
-      b.classList.toggle('on', b.dataset.v === now);
-      b.setAttribute('aria-pressed', b.dataset.v === now);
+  // one at a time, so that a later change never lands before an earlier one
+  const sendMark = key => (writing = writing.then(async () => {
+    const u = unsaved.get(key);
+    if (!u) return;
+    clearTimeout(u.timer);
+    unsaved.delete(key);
+    try { await api.handsNote(u.name, u.id, u.change); } catch (e) {
+      // GTOpen is not answering (it is being restarted): kept, and tried again
+      const again = !e?.status, now = unsaved.get(key);
+      if (again) {
+        clearTimeout(now?.timer);
+        unsaved.set(key, { ...u, change: { ...u.change, ...now?.change }, told: true, timer: setTimeout(() => sendMark(key), NOTE_AGAIN) });
+      }
+      if (!again || !u.told) toast(again ? 'Your tag or note is not saved yet: GTOpen is not answering. It is tried again every few seconds.' : `Your tag or note could not be saved. ${plain(e)}`, true);
     }
+  }));
+  const sendMarks = () => Promise.all([...unsaved.keys()].map(sendMark));
+  // the page is being closed or put away: what waits for the typing to stop goes now
+  addEventListener('pagehide', () => { for (const [key, u] of unsaved) { unsaved.delete(key); clearTimeout(u.timer); void api.handsNote(u.name, u.id, u.change).catch(() => {}); } });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) void sendMarks(); });
+  /** What a session's hand has now, another window's changes with it. */
+  async function marksOn(name, id) {
+    if (!canMark()) return null;
+    await sendMarks();
+    const m = (await api.handsGet(name, true)).notes?.[id];
+    return m ? markOf(m) : null;
   }
-  const noteBox = () => (document.activeElement?.id === 'mh-note-box' ? document.activeElement : null);
-  // Draws something the note box is in: a note being written keeps the cursor.
-  function keepingNote(draw) {
-    const box = noteBox(), at = box && [box.dataset.id, box.selectionStart, box.selectionEnd];
-    draw();
-    const now = at && els.main.querySelector('#mh-note-box');
-    if (!now || now === box || now.dataset.id !== at[0]) return;
-    now.focus({ preventScroll: true });
-    now.setSelectionRange(at[1], at[2]);
+
+  const MARK_ICON = {
+    none: '<circle cx="7" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="1.2"/>',
+    tag: '<circle cx="7" cy="7" r="4.5" fill="currentColor"/>',
+    note: '<path d="M2.5 1h6l3 3v9h-9z" fill="currentColor"/><path class="ln" d="M4.6 6h4.8M4.6 8.2h4.8M4.6 10.4h3" fill="none"/>',
+  };
+  const markIcon = m => `<svg viewBox="0 0 14 14" aria-hidden="true">${MARK_ICON[m.note ? 'note' : m.tag ? 'tag' : 'none']}</svg>`;
+  const markClass = m => `mh-mk ${m.tag || 'plain'}${isMarked(m) ? ' has' : ''}`;
+  const markLabel = m => (isMarked(m) ? `Tag and note. ${markWords(m)}` : 'Add a tag or a note');
+  /** The mark in front of a hand's number. */
+  const markHtml = r => (!canMark() ? '' : `<button type="button" class="${markClass(r.mark)}" data-act="mark" data-id="${esc(r.hand.id)}" ${isMarked(r.mark) || S.open === r.hand.id ? '' : 'tabindex="-1"'} aria-haspopup="dialog" aria-label="${esc(markLabel(r.mark))}" data-tip="${esc(markWords(r.mark) || 'Add a tag or a note.')}">${markIcon(r.mark)}</button>`);
+  /** The note beside the table of the open hand; nothing when there is none. */
+  const noteHtml = r => `<button type="button" class="mh-mynote ${r.mark.tag || 'plain'}" data-act="mark" data-id="${esc(r.hand.id)}" aria-haspopup="dialog" ${r.mark.note ? '' : 'hidden'}>${markIcon(r.mark)}<span>${esc(r.mark.note)}</span></button>`;
+  // A mark changed: its hand's row, the note of the open hand and the filter
+  // button, without drawing the list again.
+  function showMark(r) {
+    const id = r.hand.id, at = els.main.querySelector(`.mh-row[data-id="${CSS.escape(id)}"] .mh-mk`);
+    if (at) {
+      at.className = markClass(r.mark);
+      at.innerHTML = markIcon(r.mark);
+      at.dataset.tip = markWords(r.mark) || 'Add a tag or a note.';
+      at.setAttribute('aria-label', markLabel(r.mark));
+    }
+    const note = S.open === id ? els.main.querySelector('.mh-mynote') : null;
+    if (note) note.outerHTML = noteHtml(r);
+    if (S.pop !== 'mark' && !!els.main.querySelector('.mh-fb[data-k="mark"]') !== filterShown('mark')) renderFilters();
+    placeMark();
   }
+
+  // The box. It hangs on the page, not in the list, so a list drawn again
+  // under it (a check that is running) leaves the typing alone.
+  let markBox = null;   // { el, id }
+  function openMark(id, from) {
+    const same = markBox?.id === id;
+    closeMark();
+    const r = S.rows.find(x => x.hand.id === id);
+    if (!r || same) return;
+    const el = document.createElement('div');
+    el.className = 'mh-markbox';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', 'Tag and note');
+    el.innerHTML = `<div class="tags" role="group" aria-label="Your tag">${TAGS.map(([k, label]) => `<button type="button" class="${k}${r.mark.tag === k ? ' on' : ''}" data-v="${k}" aria-pressed="${r.mark.tag === k}" aria-label="${label}"><i class="mh-dot ${k}"></i></button>`).join('')}</div>` +
+      `<textarea rows="2" maxlength="${NOTE_MAX}" aria-label="Your note" placeholder="Your note">${esc(r.mark.note)}</textarea>`;
+    document.body.append(el);
+    markBox = { el, id };
+    const box = el.querySelector('textarea');
+    el.addEventListener('click', e => {
+      const b = e.target.closest?.('[data-v]');
+      if (!b) return;
+      const tag = markOf(S.marks[id]).tag === b.dataset.v ? '' : b.dataset.v;
+      for (const x of el.querySelectorAll('[data-v]')) { x.classList.toggle('on', x.dataset.v === tag); x.setAttribute('aria-pressed', x.dataset.v === tag); }
+      mark(id, { tag });
+    });
+    box.addEventListener('input', () => mark(id, { note: box.value }, NOTE_WAIT));
+    el.addEventListener('focusout', e => { if (e.relatedTarget && !el.contains(e.relatedTarget)) closeMark(); });
+    placeMark(from);
+    // a phone's keyboard would cover the colors: it comes when the note is tapped
+    if (matchMedia('(hover: hover)').matches) { box.focus({ preventScroll: true }); box.setSelectionRange(box.value.length, box.value.length); }
+    else el.querySelector('button').focus({ preventScroll: true });
+  }
+  // under the mark that was clicked, inside the window; over it where the
+  // window ends. A hand that is no longer in the list takes its box with it.
+  function placeMark(from = null) {
+    if (!markBox) return;
+    const { el, id } = markBox;
+    if (from) markBox.from = from;
+    if (!markBox.from?.isConnected || !markBox.from.offsetParent) markBox.from = els.main.querySelector(`.mh-row[data-id="${CSS.escape(id)}"] .mh-mk`);
+    const r = markBox.from?.getBoundingClientRect();
+    if (!r?.width) return void closeMark();
+    const wide = document.documentElement.clientWidth, low = r.bottom + 7;
+    const top = low + el.offsetHeight > innerHeight - 8 && r.top - 7 - el.offsetHeight > 60 ? r.top - 7 - el.offsetHeight : low;
+    el.style.left = `${Math.max(8, Math.min(r.left - 12, wide - el.offsetWidth - 8)) + scrollX}px`;
+    el.style.top = `${top + scrollY}px`;
+  }
+  function closeMark(focus = false) {
+    if (!markBox) return;
+    const { el, id } = markBox;
+    markBox = null;
+    el.remove();
+    void sendMarks();
+    if (focus) els.main.querySelector(`.mh-row[data-id="${CSS.escape(id)}"] .mh-mk`)?.focus({ preventScroll: true });
+  }
+  addEventListener('resize', () => placeMark());
+  document.addEventListener('pointerdown', e => {
+    if (markBox && !markBox.el.contains(e.target) && !e.target.closest?.('[data-act="mark"]')) closeMark();
+  }, true);
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && markBox) { e.preventDefault(); e.stopImmediatePropagation(); closeMark(true); }
+  });
 
   function openLive(edit = null) {
     els.main.classList.add('hidden');
@@ -814,8 +881,9 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   async function remove(name) {
     if (!confirm(`Delete “${titleOf(name)}”?\n\nThe hands, what was checked and your tags and notes are removed from GTOpen.${S.sessions.find(x => x.name === name)?.summary?.typed ? '' : ' Your hand history file is not touched.'}`)) return;
     try {
-      unsaved.delete(name);
-      await writing;   // a tag on its way would bring the session back
+      for (const [key, u] of unsaved) if (u.name === name) { clearTimeout(u.timer); unsaved.delete(key); }
+      await writing;
+      await turns.catch(() => {});   // a hand on its way would bring the session back
       await api.handsDelete(name);
       if (S.name === name) await select(null);
       await loadSessions();
@@ -876,12 +944,12 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     stopAsked = false;
     S.note = '';
     const fresh = doc.hands.filter(h => !doc.pre?.[h.id]);
-    S.run = { name, phase: 'pre', done: 0, total: (mode === 'new' ? fresh : doc.hands).length, doc };
+    S.run = { name, phase: 'pre', done: 0, total: (mode === 'new' ? fresh : doc.hands).length };
     render();
     // with hands added to a checked session, the flops of those hands alone
     let only = null;
     try {
-      await writing;   // a tag or note on its way is written before the check writes
+      await turns.catch(() => {});   // a change on its way is written before the check writes
       if (mode !== 'rest' && mode !== 'big3') {
         const game = await api.pfSession().catch(e => { throw e?.status === 400 ? say('No game is open in the Preflop Lab. Open or solve the game you play there first.') : e; });
         if (game.state === 'running') throw say('The Preflop Lab is solving. Check the hands when it has stopped.');
@@ -939,9 +1007,8 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
           S.run.done = i + 1;
           if (i % 5 === 4) renderRun();
         }
-        // hands, tags and notes that came in meanwhile, on another page, are kept
+        // hands that came in meanwhile, on another page, are kept
         doc.hands = (await api.handsGet(name)).doc.hands;
-        applyMarks(doc, unsaved.get(name) || new Map());
         Object.assign(doc, { game: info, pre, skips, jobs, ranges, noEvs });
         if (!adds) results = {};
         if (S.name === name) { S.doc = doc; S.results = results; rebuild(); }
@@ -1009,7 +1076,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         // the list fills in while the flops are solved (the worker saves every few hands)
         if (S.name === run.name && !run.sizing && st.done >= run.seen + 4) {
           run.seen = st.done;
-          try { S.results = (await api.handsGet(run.name, true)).results || {}; rebuild(); if (!noteBox()) renderList(); } catch { /* next round */ }
+          try { const got = await api.handsGet(run.name, true); S.results = got.results || {}; if (canMark()) takeMarks(got.notes); rebuild(); renderList(); } catch { /* next round */ }
         }
         renderRun();
         poll();
@@ -1058,12 +1125,11 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     try {
       await inTurn(async () => {
         const got = await api.handsGet(name);
-        applyMarks(got.doc, unsaved.get(name) || new Map());   // a note that is still being typed
         got.results = got.results || {};
         const rows = rowsOf(got.doc, got.results, false);
         got.doc.summary = summaryOf(got.doc, rows);
         await api.handsSave(name, got.doc, false);
-        if (S.name === name) { S.doc = got.doc; S.results = got.results; S.rows = rows; }
+        if (S.name === name) { S.doc = got.doc; S.results = got.results; takeMarks(got.notes); S.rows = withMarks(rows); S.counts = null; }
       });
     } catch (e) { if (S.name === name) S.note = plain(e); }
     await loadSessions();
@@ -1223,7 +1289,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     const p = replayPanel(r, f);
     return `<div class="mh-replay" data-at="${at}" data-frames="${frames.length}">` +
       `<div class="top"><div class="mh-left">${tableOf(r, f, uncalled(frames, at))}${replayStrip(r, frames, at)}</div>` +
-      `<div class="mh-say">${p.say}${more}</div>${p.under ? `<div class="mh-under">${p.under}</div>` : ''}</div></div>`;
+      `<div class="mh-say">${noteHtml(r)}${p.say}${more}</div>${p.under ? `<div class="mh-under">${p.under}</div>` : ''}</div></div>`;
   }
 
   // Draws the open hand again in its place. A step with less on it makes the
@@ -1300,7 +1366,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       `<div class="ft">${at ? `<button type="button" class="btn primary sm" data-act="browse" data-id="${esc(h.id)}" data-tip="Builds this hand’s flop in Setup, solves it again and opens Browse at your ${STREET_NAME[at.street].toLowerCase()} decision with your hand picked. ${isThreeJob(r.job) ? 'Bet sizing gets the sizes the hand was checked with, with Players on 3.' : 'Bet sizing gets the sizes the hand was played with and common sizes beside them, as many as your machine has room for.'} It replaces the spot that is open in Browse.">OPEN IN BROWSE</button>` : ''}` +
       whyButton(r, post) + (h.typed ? `<button type="button" class="btn sm" data-act="tedit" data-id="${esc(h.id)}" ${S.run ? 'disabled' : ''} data-tip="Opens the hand as you typed it in, to change any part of it. It is then checked again.">CHANGE THIS HAND</button>` +
         `<button type="button" class="btn sm" data-act="tdel" data-id="${esc(h.id)}" ${S.run ? 'disabled' : ''} data-tip="Takes this hand out of the session.">DELETE</button>` : '') + `<span>${notes.map(esc).join(' ')}</span></div>` +
-      markBox(h) + (failed ? `<div class="mh-note" role="status">${esc(failed.text)} <button type="button" class="info-dot" aria-label="Why it failed" data-tip="${esc(failed.tip)}">?</button></div>` : '') + `</div>`;
+      (failed ? `<div class="mh-note" role="status">${esc(failed.text)} <button type="button" class="info-dot" aria-label="Why it failed" data-tip="${esc(failed.tip)}">?</button></div>` : '') + `</div>`;
   }
 
   // A hand checked before the check kept WHY for every choice: a button that
@@ -1358,10 +1424,10 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     const no = `Hand ${many(r.n + 1)} of ${many(S.rows.length)}, in the order ${h.typed ? 'you typed them in' : 'of your file'}.${h.id && !h.typed ? ` The site’s number for it is ${siteNumber(h.id)}.` : ''}`;
     const day = dayText(h.date);
     return `<tr class="mh-row${S.open === h.id ? ' sel' : ''}${r.any ? '' : ' off'}" data-id="${esc(h.id)}" tabindex="0">` +
-      `<td class="no" data-tip="${esc(no)}">${many(r.n + 1)}</td>` +
+      `<td class="no" data-tip="${esc(no)}">${markHtml(r)}<span>${many(r.n + 1)}</span></td>` +
       `<td class="day" ${day ? `data-tip="${esc(h.typed ? `Typed in ${whenText(h.date)}.` : `${whenText(h.date)}, as the file has it.`)}"` : ''}>${day ? esc(day) : '<span class="dim">—</span>'}</td>` +
       `<td>${h.cards.length === 2 ? cards(h.cards) : '<span class="dim">—</span>'}</td><td class="seat">${esc(h.seats[h.hero]?.pos || '')}</td>` +
-      `<td class="w"><span class="mh-markat">${markHtml(h)}</span>${esc(preWords(h))}.${board}${tag}</td><td class="net">${net}</td><td>${w ? STREET_NAME[w.street] : ''}</td><td>${you}</td>` +
+      `<td class="w">${esc(preWords(h))}.${board}${tag}</td><td class="net">${net}</td><td>${w ? STREET_NAME[w.street] : ''}</td><td>${you}</td>` +
       `<td>${w ? solveCell(r, w) : ''}</td><td class="lost">${lost}</td></tr>` + (S.open === h.id ? openHtml(r) : '');
   }
 
@@ -1373,7 +1439,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       const on = S.sort.key === key;
       return `<th class="${cls}${on ? ' s' : ''}"><button type="button" data-sort="${key}" data-tip="${esc(`${tip} Click again to turn the order round.`)}">${label}${on ? (S.sort.dir < 0 ? ' ▾' : ' ▴') : ''}</button></th>`;
     };
-    return `<table class="mh-list"><thead><tr>${th('n', '#', 'r')}${th('date', 'DATE')}<th>HAND</th>${th('seat', 'SEAT')}<th>THE SPOT</th>${th('net', 'RESULT, BB', 'r net', NET_TIP)}${th('street', 'WORST DECISION')}<th>YOU</th>` +
+    return `<table class="mh-list${canMark() ? ' marks' : ''}"><thead><tr>${th('n', '#', 'r')}${th('date', 'DATE')}<th>HAND</th>${th('seat', 'SEAT')}<th>THE SPOT</th>${th('net', 'RESULT, BB', 'r net', NET_TIP)}${th('street', 'WORST DECISION')}<th>YOU</th>` +
       `<th>THE SOLVE <button type="button" class="info-dot" aria-label="What the solve column shows" data-tip="What the solve does with your exact cards at your costliest decision of the hand. Point at a bar for every action: how often the solve takes it and what it gives up.">?</button></th>${th('lost', 'LOST, BB', 'r')}</tr></thead>` +
       `<tbody>${shown.map(rowHtml).join('')}</tbody></table>` +
       (rows.length > shown.length ? `<button type="button" class="btn sm mh-more" data-act="all">SHOW ALL ${rows.length} HANDS</button>` : '');
@@ -1725,19 +1791,21 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     if (box) box.innerHTML = viewsHtml();
   }
 
-  function renderList() { keepingNote(drawList); }
-  function drawList() {
+  function renderList() {
     if (room.px && room.id !== S.open) setRoom(0);
     const box = els.main.querySelector('#mh-listbox');
     if (box) box.innerHTML = S.view === 'leaks' ? leaksHtml() : S.view === 'stats' ? statsHtml() : S.view === 'chart' ? chartHtml() : S.view === 'time' ? timeHtml() : S.view === 'them' ? themHtml() : listHtml();
     const sum = els.main.querySelector('#mh-fsum');
     if (sum) sum.innerHTML = keptHtml();
+    placeMark();
   }
 
   // ----------------------------------------------------------- filters --
 
   // One line of buttons over the list; each opens a small box of picks.
-  const FILTER_NAME = { date: 'Date', spot: 'Spot', seats: 'Seat', streets: 'Worst street', cards: 'Hole cards', lost: 'Lost', mark: 'Tag and note' };
+  const FILTER_NAME = { date: 'Date', spot: 'Spot', seats: 'Seat', streets: 'Worst street', cards: 'Hole cards', lost: 'Lost', mark: 'Tag' };
+  // the tags have a filter once there is one to look for
+  const filterShown = k => k !== 'mark' || isOn(S.filter, k) || S.rows.some(r => isMarked(r.mark));
   const dayWords = (a, b) => (a && b ? daysText([a, b]) : dayText(a || b));
   const keptHtml = () => (S.kept
     ? `<span><b>${many(S.kept.n)}</b> of ${many(S.kept.of ?? S.rows.length)} hands${S.doc?.pre && S.kept.lost != null ? ` · ${bbText(S.kept.lost)} bb lost` : ''}</span>` +
@@ -1794,7 +1862,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     if (!S.doc?.hands?.length) return '';
     const f = S.filter;
     const btn = k => `<button type="button" class="mh-fb${isOn(f, k) ? ' on' : ''}${S.pop === k ? ' open' : ''}" data-act="fpop" data-k="${k}" aria-expanded="${S.pop === k}">${FILTER_NAME[k]}: <b>${esc(kindText(f, k, dayWords))}</b><em>▾</em></button>`;
-    return `<span class="k">FILTERS</span>${(S.view === 'them' ? POOL_KINDS : KINDS).map(btn).join('')}${leakChip()}<span class="mh-fsum" id="mh-fsum">${keptHtml()}</span>${S.pop ? popHtml(S.pop) : ''}`;
+    return `<span class="k">FILTERS</span>${(S.view === 'them' ? POOL_KINDS : KINDS).filter(filterShown).map(btn).join('')}${leakChip()}<span class="mh-fsum" id="mh-fsum">${keptHtml()}</span>${S.pop ? popHtml(S.pop) : ''}`;
   }
   // The open box sits under its button, inside the line's width.
   function placePop() {
@@ -1964,8 +2032,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     return `<p>You gave up <b>${bbText(sum.lost)} bb</b> against the solve in ${n} hand${n === 1 ? '' : 's'}, <b>${num(sum.per100)} bb per 100 hands</b>.${leak}${wait}</p>`;
   }
 
-  function render() { keepingNote(draw); }
-  function draw() {
+  function render() {
     const doc = S.doc;
     // the leaks need a check; a session that lost its own goes back to the list
     if (doc && !doc.pre && !NO_CHECK.includes(S.view)) S.view = 'hands';
@@ -2081,18 +2148,11 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     if (act === 'order') { S.opts.order = t.closest('[data-act]').dataset.v === 'file' ? 'file' : 'quickest'; keepOpts(); renderRun(); return; }
     if (act === 'gpuonly') { S.opts.gpuOnly = !!t.closest('[data-act]').checked; keepOpts(); renderRun(); return; }
     if (act === 'step') return void stepTo(+t.closest('[data-act]').dataset.to);
-    if (act === 'tag') { const b = t.closest('[data-act]'); return void tagHand(b.dataset.id, b.dataset.v); }
+    if (act === 'mark') { const b = t.closest('[data-act]'); return void openMark(b.dataset.id, b); }
     if (act === 'fold') return void foldBlock(t.closest('[data-act]').dataset.v);
     const row = t.closest('.mh-row');
     if (row) { S.open = S.open === row.dataset.id ? null : row.dataset.id; S.step = null; renderList(); }
   });
-  // the note of the open hand: saved when the typing stops, or on leaving the box
-  els.main.addEventListener('input', e => {
-    if (e.target?.id !== 'mh-note-box') return;
-    mark(e.target.dataset.id, { note: e.target.value }, NOTE_WAIT);
-    markedRow(e.target.dataset.id);
-  });
-  els.main.addEventListener('change', e => { if (e.target?.id === 'mh-note-box') void saveMarks(); });
   // a day or a number typed into an open filter
   els.main.addEventListener('input', e => {
     const key = e.target?.dataset?.f;

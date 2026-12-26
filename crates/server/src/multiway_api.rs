@@ -39,7 +39,7 @@ use solver::{
 use crate::{bad_request, lock_unpoisoned, panic_msg, ApiError, AppState};
 
 /// Largest tree the builder will attempt (nodes).
-const MAX_NODES: usize = 150_000_000;
+pub(crate) const MAX_NODES: usize = 150_000_000;
 const SAVE_DIR: &str = "saves/3way";
 
 #[derive(Default)]
@@ -409,6 +409,22 @@ fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
     }
 }
 
+/// GPU memory (MB) a solve of the tree may use now: more than before, once the
+/// spot that was open is gone. `solved`: its arenas are full, so they are not
+/// among the free memory (a Mac's GPU works in the same).
+#[cfg_attr(not(feature = "metal"), allow(unused_variables))]
+fn gpu_cap_mb(info: &MwTreeInfo, solved: bool) -> u64 {
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    if info.gpu_available {
+        let copy_mb = if solved { 0.0 } else { info.arena_mb };
+        return crate::metal::room_mb(copy_mb).unwrap_or(info.gpu_cap_mb);
+    }
+    match crate::gpu_budget() {
+        (mb, true) => mb,
+        _ => info.gpu_cap_mb,
+    }
+}
+
 fn ram_cap_mb() -> f64 {
     if let Some(v) = std::env::var("SOLVER_MEM_MB")
         .ok()
@@ -428,11 +444,13 @@ pub(crate) fn arena_credit_mb() -> f64 {
     if std::env::var("SOLVER_MEM_MB").is_ok() {
         return 0.0;
     }
-    0.8 * lock_unpoisoned(&MW.status)
-        .tree
-        .as_ref()
-        .map(|t| t.arena_mb)
-        .unwrap_or(0.0)
+    0.8 * loaded_mb()
+}
+
+/// Solver memory (MB) of the loaded 3-way spot, 0 when there is none.
+pub(crate) fn loaded_mb() -> f64 {
+    let st = lock_unpoisoned(&MW.status);
+    st.tree.as_ref().map_or(0.0, |t| t.arena_mb)
 }
 
 /// Refuse a spot this computer has no memory for, while the one that is open
@@ -560,6 +578,7 @@ async fn build(
     Json(req): Json<MwSpotRequest>,
 ) -> Result<Json<MwTreeInfo>, ApiError> {
     let cfg = spot_config(&req).map_err(bad_request)?;
+    let _room = crate::kept::make_room(&app).await;
     // Validate, then swap: the new spot is built and sized before the loaded
     // one is touched, so a refused build leaves an unsaved solve intact.
     let (spot, secs) = tokio::task::spawn_blocking(move || -> Result<(MwSpot, f64), String> {
@@ -570,10 +589,11 @@ async fn build(
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    let info = tree_info(&spot, secs);
+    let mut info = tree_info(&spot, secs);
     let instead = "; use fewer bet sizes or a later street";
     fits_in_memory(&app, &info, "this tree", instead)?;
     drop_all(&app).await?;
+    info.gpu_cap_mb = gpu_cap_mb(&info, false);
     let solver =
         tokio::task::spawn_blocking(move || MwSolver::new(Arc::new(spot), Storage::Compressed))
             .await
@@ -665,10 +685,15 @@ async fn solve(
         st.gpu = false;
         st.gpu_used_mb = 0.0;
         st.shown_pct = None;
-        st.history.clear();
+        // the accuracy it goes on from is that of the answer until a round is
+        // run: STOP may come before the first one
+        let now = st.iteration;
+        st.history.retain(|h| h.iteration == now);
         st.ends = None;
     }
+    app.kept.solve_starts();
     let solver = sess.solver.clone();
+    let open = crate::resize::Of::Three(solver.clone());
     let ending = Ending::new(sess.stop.clone(), sess.discard.clone());
     let status = MW.status.clone();
     sess.worker = Some(std::thread::spawn(move || {
@@ -676,6 +701,9 @@ async fn solve(
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run(solver, ending, status, req, engine)
         }));
+        if let Ok(Ok(_)) = r {
+            app.kept.settled(&open);
+        }
         let mut st = lock_unpoisoned(&st2);
         match r {
             Ok(Ok(final_state)) => st.state = final_state.into(),
@@ -754,6 +782,7 @@ fn forget_accuracy(status: &Mutex<MwStatus>, base: u32) {
     let mut st = lock_unpoisoned(status);
     st.iteration = base;
     st.exploit_pct = 0.0;
+    st.history.clear();
 }
 
 fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter: u32, gpu: bool) {
@@ -1436,9 +1465,16 @@ async fn list_locks_detail() -> Result<Json<solver::LocksView>, ApiError> {
 
 /// The file of a save. Its name is made as with two players, which is also
 /// what the page goes by when it asks before a save is written over.
-fn save_path(name: &str) -> Result<std::path::PathBuf, ApiError> {
+pub(crate) fn save_path(name: &str) -> Result<std::path::PathBuf, ApiError> {
     let name = crate::sanitize_name(name)?;
     Ok(std::path::Path::new(SAVE_DIR).join(format!("{name}.gtomw")))
+}
+
+/// The last accuracy the loaded spot was measured at (percent of the pot), and
+/// after how many rounds.
+pub(crate) fn measured() -> Option<(u32, f64)> {
+    let st = lock_unpoisoned(&MW.status);
+    st.history.last().map(|h| (h.iteration, h.exploit_pct))
 }
 
 #[derive(Deserialize)]
@@ -1453,10 +1489,7 @@ async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, A
     }
     let solver = session_solver()?;
     let path = save_path(&req.name)?;
-    let measured = lock_unpoisoned(&MW.status)
-        .history
-        .last()
-        .map(|h| (h.iteration, h.exploit_pct));
+    let measured = measured();
     let out = path.clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(SAVE_DIR).map_err(|e| e.to_string())?;
@@ -1492,6 +1525,8 @@ async fn load(
     Json(req): Json<NameRequest>,
 ) -> Result<Json<MwStatus>, ApiError> {
     let path = save_path(&req.name)?;
+    crate::still_there(&path, &req.name)?;
+    let _room = crate::kept::make_room(&app).await;
     // Vet the file, and the memory it needs, before the loaded spot is
     // dropped for it.
     let probe = path.clone();
@@ -1517,6 +1552,8 @@ async fn load(
     .map_err(bad_request)?;
     let iteration = s.iteration;
     let exploit_pct = hdr.exploit_pct_pot;
+    let mut info = tree_info(&s.spot, secs);
+    info.gpu_cap_mb = gpu_cap_mb(&info, true);
     let status = MwStatus {
         state: "done".into(),
         iteration,
@@ -1529,12 +1566,17 @@ async fn load(
             })
             .into_iter()
             .collect(),
-        tree: Some(tree_info(&s.spot, secs)),
+        tree: Some(info),
         // a save has no request: one is made from its config
         spot_request: Some(spot_request_from_config(&s.spot.config)),
         ..Default::default()
     };
+    let unsolved_locks = s.locks_moved();
     install(&app, s, status.clone()).await?;
+    if !unsolved_locks {
+        app.kept
+            .settled(&crate::resize::Of::Three(session_solver()?));
+    }
     Ok(Json(status))
 }
 

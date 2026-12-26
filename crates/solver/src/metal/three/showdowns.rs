@@ -7,14 +7,17 @@
 //! where a hand of the traverser finds what counts for it. A strength is one of
 //! the traverser's; a slot is a strength together with a card held at it.
 
-use super::hands::{cards_of, in_rows, none, number, stride, Classes, HandTables, Mine, DEAD};
+use super::{
+    hands::{cards_of, in_rows, none, number, stride, Classes, HandTables, Mine, DEAD},
+    orders::{Order, SIDES},
+};
 use crate::multiway::{
     game::{MwRiverEval, MwSpot},
     tree::{others, NP},
 };
 
 /// Lanes of a simdgroup: they share a row of pieces.
-const ROW: usize = 32;
+pub(super) const ROW: usize = 32;
 
 /// What becomes of an opponent's hand from one strength to the next, as two
 /// bits: it is not stronger from now on, it is weaker from now on. A hand that
@@ -28,8 +31,8 @@ const WHOLE: u32 = 3;
 const NO_STRENGTH: u32 = 1023;
 
 /// The traverser's strengths on a river, and who has them.
-struct Strengths {
-    classes: Vec<u16>,
+pub(super) struct Strengths {
+    pub classes: Vec<u16>,
     /// By strength, the cards held.
     held: Vec<u64>,
     /// By hand.
@@ -37,7 +40,7 @@ struct Strengths {
 }
 
 impl Strengths {
-    fn new(spot: &MwSpot, t: &HandTables, eval: &MwRiverEval, p: usize) -> Strengths {
+    pub fn new(spot: &MwSpot, t: &HandTables, eval: &MwRiverEval, p: usize) -> Strengths {
         let mut classes: Vec<u16> = eval.places[p].iter().map(|h| h.class).collect();
         classes.dedup();
         let mut held = vec![0u64; classes.len()];
@@ -56,8 +59,15 @@ impl Strengths {
         self.classes.len()
     }
 
-    fn holds(&self, s: usize, card: usize) -> bool {
+    pub fn holds(&self, s: usize, card: usize) -> bool {
         self.held[s] >> card & 1 == 1
+    }
+
+    /// The strength a hand of the traverser is valued at, unless the board
+    /// blocks it.
+    pub fn of(&self, mine: &Mine) -> Option<usize> {
+        let of = self.of.get(mine[3] as usize);
+        of.filter(|&&s| s != NO_STRENGTH).map(|&s| s as usize)
     }
 
     /// Goes through hands from weak to strong with what becomes of them at each
@@ -221,13 +231,13 @@ impl One {
         // lanes that work side by side should have lists of the same length
         me.slots.sort_by_key(|s| std::cmp::Reverse(s[0] >> 20));
         me.hands = (mine.iter())
-            .map(|m| match strengths.of.get(m[3] as usize) {
-                None | Some(&NO_STRENGTH) => [63 << 26, 15 << 24],
-                Some(&s) => {
-                    let of = |first: &[u32], at: &[Vec<u32>]| {
-                        cards_of(m).map(|c| first[c] + at[c][s as usize])
-                    };
+            .map(|m| match strengths.of(m) {
+                None => [63 << 26, 15 << 24],
+                Some(s) => {
+                    let of =
+                        |first: &[u32], at: &[Vec<u32>]| cards_of(m).map(|c| first[c] + at[c][s]);
                     let ([a, b], [c, d]) = (of(&first_state, &state), of(&first_slot, &slot));
+                    let s = s as u32;
                     [a | b << 13 | s << 26, c | d << 12 | (s >> 6) << 24]
                 }
             })
@@ -244,8 +254,96 @@ fn room_in_row<T: Copy>(rows: &mut Vec<T>, pieces: usize, nothing: T) -> usize {
     rows.len() % ROW
 }
 
-/// Hands a lane takes at once in `Two::rows`.
-const HANDS: usize = 14;
+/// Hands a lane takes at once in `ByCard::rows`.
+pub(super) const HANDS: usize = 14;
+
+/// A hand of an opponent on its way into the tables: where the kernels keep its
+/// weight, how strong it is, and its cards as they number them.
+#[derive(Clone, Copy)]
+pub(super) struct Held {
+    pub at: u16,
+    pub class: u16,
+    pub cards: [usize; 2],
+}
+
+/// The hands of both opponents on a river, the weakest first. Their weights lie
+/// one after the other, with one of nobody after each.
+pub(super) fn held(
+    spot: &MwSpot,
+    t: &HandTables,
+    eval: &MwRiverEval,
+    [q, r]: [usize; 2],
+) -> [Vec<Held>; 2] {
+    let half = none(spot, q) as u16 + 1;
+    [(q, 0), (r, half)].map(|(k, first)| {
+        let hands = eval.places[k].iter().map(|h| Held {
+            at: first + h.hand,
+            class: h.class,
+            cards: h.cards.map(|c| t.seat[c as usize] as usize),
+        });
+        hands.collect()
+    })
+}
+
+/// The hands of two opponents by card in rows of 32 pieces, a card's in one row,
+/// for the sums over them up to each hand (`add_up` in leaves.metal).
+pub(super) struct ByCard {
+    /// Where the piece writes, its first lane and how many hands it has, the
+    /// hands.
+    pub rows: Vec<[u16; HANDS + 2]>,
+    /// By opponent and card: where the sums start, with that of no hand, and how
+    /// strong its hands are.
+    pub starts: [Vec<u16>; 2],
+    pub classes: [Vec<Vec<u16>>; 2],
+    /// How many sums there are, with one that nobody reads.
+    pub sums: usize,
+}
+
+impl ByCard {
+    /// `hands` by opponent in the order they are added up.
+    pub fn new(cards: usize, hands: &[Vec<Held>; 2], nobody: u16) -> ByCard {
+        let mut me = ByCard {
+            rows: Vec::new(),
+            starts: [vec![0; cards], vec![0; cards]],
+            classes: [vec![Vec::new(); cards], vec![Vec::new(); cards]],
+            sums: 0,
+        };
+        let mut to = 0u16;
+        let mut idle = [nobody; HANDS + 2];
+        idle[1] = 0;
+        for (i, hands) in hands.iter().enumerate() {
+            let mut of_card = vec![vec![nobody]; cards];
+            for h in hands {
+                for c in h.cards {
+                    of_card[c].push(h.at);
+                    me.classes[i][c].push(h.class);
+                }
+            }
+            for (c, hands) in of_card.iter().enumerate() {
+                me.starts[i][c] = to;
+                let lane = room_in_row(&mut me.rows, hands.len().div_ceil(HANDS), idle);
+                for piece in hands.chunks(HANDS) {
+                    let mut row = idle;
+                    row[0] = to;
+                    row[1] = (lane | piece.len() << 8) as u16;
+                    row[2..2 + piece.len()].copy_from_slice(piece);
+                    me.rows.push(row);
+                    to += piece.len() as u16;
+                }
+            }
+        }
+        me.rows.resize(me.rows.len().next_multiple_of(ROW), idle);
+        for (i, row) in me.rows.iter_mut().enumerate() {
+            if row[1] == 0 {
+                // a lane without a card writes the last sum, which nobody reads
+                row[0] = to;
+                row[1] = ((i % ROW) | (1 << 8)) as u16;
+            }
+        }
+        me.sums = to as usize + 1;
+        me
+    }
+}
 
 /// Against both opponents.
 ///
@@ -255,8 +353,7 @@ const HANDS: usize = 14;
 /// and card, and once more above all strengths, where every hand counts.
 #[derive(Default)]
 pub(super) struct Two {
-    /// The hands of either opponent by card in rows of 32 pieces, a card's in
-    /// one row: where the piece writes, its first lane and how many it has.
+    /// `ByCard::rows`.
     pub rows: Vec<[u16; HANDS + 2]>,
     /// By strength and card: the places after the weaker hands and after those
     /// not stronger, for both opponents.
@@ -295,43 +392,13 @@ impl Two {
             strengths: strengths.len(),
             ..Two::default()
         };
-        // by opponent and card: where its sums start, and its hands' classes
-        let mut starts = [vec![0u16; cards], vec![0u16; cards]];
-        let mut classes = [vec![Vec::new(); cards], vec![Vec::new(); cards]];
-        let nobody = none(spot, q) as u16;
-        let mut to = 0u16;
-        let mut idle = [nobody; HANDS + 2];
-        idle[1] = 0;
-        for (i, (k, first)) in [(q, 0), (r, nobody + 1)].into_iter().enumerate() {
-            let mut of_card = vec![vec![nobody]; cards];
-            for h in &eval.places[k] {
-                for c in h.cards.map(|c| t.seat[c as usize] as usize) {
-                    of_card[c].push(first + h.hand);
-                    classes[i][c].push(h.class);
-                }
-            }
-            for (c, hands) in of_card.iter().enumerate() {
-                starts[i][c] = to;
-                let lane = room_in_row(&mut me.rows, hands.len().div_ceil(HANDS), idle);
-                for piece in hands.chunks(HANDS) {
-                    let mut row = idle;
-                    row[0] = to;
-                    row[1] = (lane | piece.len() << 8) as u16;
-                    row[2..2 + piece.len()].copy_from_slice(piece);
-                    me.rows.push(row);
-                    to += piece.len() as u16;
-                }
-            }
-        }
-        me.rows.resize(me.rows.len().next_multiple_of(ROW), idle);
-        for (i, row) in me.rows.iter_mut().enumerate() {
-            if row[1] == 0 {
-                // a lane without a card writes the last sum, which nobody reads
-                row[0] = to;
-                row[1] = ((i % ROW) | (1 << 8)) as u16;
-            }
-        }
-        me.sums = to as usize + 1;
+        let ByCard {
+            rows,
+            starts,
+            classes,
+            sums,
+        } = ByCard::new(cards, &held(spot, t, eval, [q, r]), none(spot, q) as u16);
+        (me.rows, me.sums) = (rows, sums);
 
         let place = |i: usize, c: usize, s: usize| -> [u16; 2] {
             let of = &classes[i][c];
@@ -425,11 +492,12 @@ impl Two {
             slot[(s >> 6 & 1023) as usize * cards + (s & 63) as usize] = i as u32;
         }
         me.hands = (mine.iter())
-            .map(|m| match strengths.of.get(m[3] as usize) {
-                None | Some(&NO_STRENGTH) => [255 << 24, 3 << 24],
-                Some(&s) => {
+            .map(|m| match strengths.of(m) {
+                None => [255 << 24, 3 << 24],
+                Some(s) => {
                     let at = |s: usize| cards_of(m).map(|c| slot[s * cards + c]);
-                    let ([a, b], [c, d]) = (at(s as usize), at(above));
+                    let ([a, b], [c, d]) = (at(s), at(above));
+                    let s = s as u32;
                     [a | b << 12 | (s & 255) << 24, c | d << 12 | (s >> 8) << 24]
                 }
             })
@@ -523,17 +591,29 @@ impl Twos {
     }
 }
 
-fn fit(room: &mut [u32; 3], needed: [usize; 3], more: usize) {
+pub(super) fn fit(room: &mut [u32; 3], needed: [usize; 3], more: usize) {
     for (room, n) in room.iter_mut().zip(needed) {
         *room = (*room).max((n + more) as u32);
     }
 }
+
+/// Which pairs of the opponents' hands pay by their order: those that both beat
+/// the traverser's hand, those that both lose to it, and all.
+pub(super) const COUNTS: [fn([u16; NP]) -> bool; SIDES + 1] = [
+    |[mine, x, y]| x > mine && y > mine,
+    |[mine, x, y]| x < mine && y < mine,
+    |_| true,
+];
 
 /// A river's tables for all traversers.
 pub(super) struct River {
     pub ones: Vec<(usize, One)>,
     pub twos: Vec<Two>,
     pub relations: [Vec<u16>; NP],
+    /// By traverser and side, where prizes ask for it.
+    pub orders: Vec<(usize, Option<Order>)>,
+    /// `HandTables::ahead` by what counts (`COUNTS`) and traverser.
+    pub ahead: [[Vec<u8>; NP]; SIDES + 1],
 }
 
 impl River {
@@ -546,12 +626,25 @@ impl River {
             let two = if i % 2 == 0 { [q, r] } else { [r, q] };
             (p, One::new(spot, t, eval, p, two, &mine[p]))
         };
+        let by_order = (spot.icm.as_ref()).map_or([[false; SIDES]; NP], |icm| icm.by_order());
+        let order = |i: usize| {
+            let (p, side) = (i / SIDES, i % SIDES);
+            let new = || Order::new(spot, t, eval, p, side, &mine[p], &class);
+            (p, by_order[p][side].then(new))
+        };
+        // (a traverser who has folded has the tables of the first side)
+        let ahead = |i: usize, p: usize| match by_order[p][i % SIDES] {
+            true => t.ahead(p, &class, COUNTS[i]),
+            false => Vec::new(),
+        };
         River {
             ones: (0..2 * NP).map(one).collect(),
             twos: (0..NP)
                 .map(|p| Two::new(spot, t, eval, p, &mine[p], &class))
                 .collect(),
             relations: std::array::from_fn(|p| t.relations(p, &class)),
+            orders: (0..SIDES * NP).map(order).collect(),
+            ahead: std::array::from_fn(|i| std::array::from_fn(|p| ahead(i, p))),
         }
     }
 
@@ -574,6 +667,12 @@ impl River {
                 + size_of_val(&t.holdings[..])
         });
         let relations = self.relations.iter().map(|r| size_of_val(&r[..]));
-        ones.sum::<usize>() + twos.sum::<usize>() + relations.sum::<usize>()
+        let orders = self.orders.iter().flat_map(|(_, t)| t).map(Order::bytes);
+        let ahead = self.ahead.iter().flatten().map(Vec::len);
+        ones.sum::<usize>()
+            + twos.sum::<usize>()
+            + relations.sum::<usize>()
+            + orders.sum::<usize>()
+            + ahead.sum::<usize>()
     }
 }

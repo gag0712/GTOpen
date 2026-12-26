@@ -7,6 +7,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+pub mod alike;
 pub mod assets;
 pub mod best_response;
 pub mod cards;

@@ -477,6 +477,7 @@ textarea {
 .range-editor-wrap { display: grid; grid-template-columns: minmax(380px, 1fr) 240px; gap: 10px; }
 .range-tools { display: flex; flex-direction: column; }
 #range-combo-count { margin-left: auto; }
+#range-undo, #range-redo { line-height: 14px; } /* the arrows come from a font with higher lines */
 
 .range-tabs { display: flex; gap: 6px; margin-bottom: 9px; align-items: center; }
 .rtab {
@@ -537,7 +538,7 @@ textarea {
 .deck-picker .pick.on.cbg-c { background: #36953f; }
 .deck-picker .pick.on.cbg-s { background: #45494f; }
 
-.deck-picker { display: grid; grid-template-columns: repeat(13, 1fr); gap: 2px; margin-top: 7px; }
+.deck-picker { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 2px; margin-top: 7px; }
 .deck-picker .pick {
   font-family: var(--font-data); font-size: 14px; font-weight: 700;
   color: var(--ink); /* buttons don't inherit text color */
@@ -722,6 +723,12 @@ textarea {
   line-height: 1.15; opacity: .9; text-shadow: 0 1px 2px rgba(0,0,0,.45);
 }
 .at-combos small { display: block; font-size: 8px; opacity: .85; }
+/* how often it was taken in the kept solve, and the actions only that one has */
+.at-was { margin-top: 4px; font: 11px/1.2 var(--font-data); text-shadow: 0 1px 2px rgba(0,0,0,.45); }
+.at-was:empty { display: none; }
+.act-gone { margin-top: 6px; padding: 4px 9px; border: 1px dashed var(--line2); border-radius: 4px; font: 12px/1.4 var(--font-data); color: var(--ink-dim); }
+.act-gone:empty { display: none; }
+small.was { margin-left: 5px; font: 10px var(--font-data); color: var(--ink-dim); white-space: nowrap; }
 .act-sumbar {
   display: flex; height: 6px; border-radius: 3px; overflow: hidden;
   margin: 6px 0 2px; background: var(--bg2);
@@ -740,7 +747,9 @@ textarea {
 
 /* WHY: the reasons behind a bet (web/js/why.js). The reason word sits bottom
    left of a cell, under the bar it names. */
-.matrix.why .cell .sub { justify-content: flex-start; font-size: 10px; font-weight: 400; }
+/* words, not numbers: in the narrower font they fit a laptop's cells too */
+.matrix.why .cell .sub { justify-content: flex-start; padding: 2px 2px 2px 4px; font: 400 10px var(--font-body); }
+@media (max-width: 1400px) { .matrix.why .cell .sub { font-size: 9.5px; letter-spacing: -.015em; } }
 .legend .why-key { color: var(--ink-dim); }
 .legend .why-key b { color: var(--ink); font-weight: 400; }
 /* a decision where one of the two actions is hardly played: no reasons, a button that solves that line */
@@ -757,7 +766,8 @@ textarea {
 .why-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 2px 2px 8px; }
 .why-head b { font-family: var(--font-disp); font-size: 11px; letter-spacing: .14em; color: var(--ink); text-transform: uppercase; }
 .why-head span { font-family: var(--font-data); font-size: 10.5px; color: var(--ink-dim); }
-.why-head .info-dot { margin-left: 0; align-self: center; }
+.why-head .why-end { white-space: nowrap; }
+.why-head .info-dot { margin-left: 4px; vertical-align: middle; }
 .why-all { display: flex; height: 16px; border-radius: 3px; overflow: hidden; margin: 0 2px 4px; gap: 2px; }
 .why-all div {
   display: flex; align-items: center; justify-content: center; overflow: hidden;
@@ -911,7 +921,22 @@ textarea {
 .hand-line.hl-head, .htb-h.short .hand-line.hl-head {
   font-size: 9px; line-height: 1.5; letter-spacing: .06em; text-transform: uppercase;
 }
-.hl-head .hl-f, .hl-head .hl-ev { font-weight: 400; opacity: .85; }
+.hl-head .hl-f, .hl-head .hl-w, .hl-head .hl-ev { font-weight: 400; opacity: .85; }
+/* one column more, from the kept solve. A name that has no room beside its
+   numbers goes above them, and a narrow panel has two tiles in a row, not three */
+.hand-line .hl-w { flex: none; min-width: 42px; text-align: right; opacity: .92; }
+.htb-h.short .hl-w { min-width: 36px; }
+.hand-tiles.was { grid-template-columns: repeat(auto-fill, minmax(max(130px, 34%), 1fr)); }
+.hand-tiles.was.cols3 { grid-template-columns: repeat(auto-fill, minmax(max(130px, 26%), 1fr)); }
+.hand-tiles.was .hand-line { flex-wrap: wrap; justify-content: flex-end; row-gap: 0; line-height: 1.25; }
+.hand-tiles.was .hand-line + .hand-line { margin-top: 3px; }
+.hand-tiles.was .hl-lab { flex: 0 1 auto; margin-right: auto; }
+.hl-n { display: flex; gap: inherit; }
+@media (max-width: 480px) {
+  .hand-tiles.was .hand-line { column-gap: 6px; }
+  .hand-tiles.was .hand-line.hl-head { letter-spacing: 0; }
+  .hand-tiles.was :is(.hl-f, .hl-w, .hl-ev) { min-width: 36px; }
+}
 /* EV / EQ view: one solid block in the grid cell's colour with the number
    the grid shows. White letters as on the strategy tiles; on a bright colour
    (class `ink`, see textOn in cell_text.js) plain black ones. */
@@ -1251,6 +1276,7 @@ textarea {
 #hand-pop .hand-lines { padding: 1px 5px 2px; }
 #hand-pop .hand-line, #hand-pop .htb-h.short .hand-line { font-size: 10px; line-height: 1.2; gap: 5px; }
 #hand-pop .hl-f, #hand-pop .htb-h.short .hl-f { min-width: 32px; }
+#hand-pop .hl-w, #hand-pop .htb-h.short .hl-w { min-width: 32px; }
 #hand-pop .hl-ev, #hand-pop .htb-h.short .hl-ev { min-width: 26px; }
 /* in the popup the column heads ride in the tile's top line */
 #hand-pop .hth .hl-head {
@@ -1349,6 +1375,9 @@ textarea {
 .eqstat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 10px; }
 .eqstat-grid label { display: block; font-size: 9px; color: var(--ink-faint); letter-spacing: .08em; text-transform: uppercase; }
 .eqstat-grid div { font-family: var(--font-data); font-size: 13px; font-weight: 400; }
+.eqstat-grid small.was, .stat small.was { display: block; margin: 0; }
+.stat small.was { white-space: normal; } /* (at 320 px the card is as wide as its number) */
+.summary-row .num.was { text-align: right; }
 
 /* Compare tab: the ranges side by side, bars growing out from the row's name */
 .cmp-row { display: grid; grid-template-columns: 54px 1fr 112px 1fr 54px; gap: 0 8px; align-items: center; }
@@ -1468,20 +1497,37 @@ button.lb-go:hover { background: var(--panel2); }
 /* the grid shows a decision solved again with other sizes (resize.js) */
 .stale-note.sizes { align-items: center; flex-wrap: wrap; border-left-color: var(--accent); background: var(--accent-soft); }
 .stale-note.sizes .sn-tag { color: var(--accent); }
-.stale-note.sizes span { flex: 1 1 200px; }
+.stale-note.sizes span, .stale-note.kept span { flex: 1 1 200px; }
+/* another solve is kept to compare with: news about nothing, so no color */
+.stale-note.kept { align-items: center; flex-wrap: wrap; border-left-color: var(--ink-faint); background: var(--panel2); }
+.stale-note.kept .sn-tag { color: var(--ink); }
+.stale-note.kept .info-dot { margin-left: 6px; }
+.stale-note.kept i { font-style: normal; white-space: nowrap; }
+@media (max-width: 480px) { /* the buttons in a row of their own */
+  .stale-note.kept { gap: 6px 5px; }
+  .stale-note.kept span { flex-basis: calc(100% - 60px); }
+  .stale-note.kept .btn { padding: 4px 8px; letter-spacing: .04em; }
+}
 .matrix-panel.stale { box-shadow: inset 0 0 0 1px rgba(245,197,66,.5); }
 #actions-title.stale::after {
   content: 'OLD SOLVE'; margin-left: 10px; padding: 1px 6px; border-radius: 3px;
   font-size: 10px; letter-spacing: .14em; color: #f5c542; border: 1px solid rgba(245,197,66,.6);
 }
 .hist-lock { font-style: normal; font-size: 9px; margin-left: 4px; }
-/* the arrow on an action tile: follow the action instead of filtering by it */
+/* the arrow on an action tile, with its key: follow the action instead of filtering by it. It and the tag of a chosen
+   tile float, so that a long name goes round them */
 .at-go {
-  position: absolute; top: 4px; right: 4px; width: 18px; height: 18px;
+  float: right; box-sizing: border-box; min-width: 18px; height: 18px; margin: -3px -5px 0 3px; padding: 0 5px;
   border-radius: 3px; background: rgba(0,0,0,.3); color: #fff;
-  font-size: 15px; line-height: 16px; text-align: center;
+  font-size: 15px; line-height: 16px; text-align: center; white-space: nowrap;
 }
+.at-go kbd { font: 500 10px var(--font-data); margin-right: 4px; opacity: .8; vertical-align: 1px; }
 .at-go:hover, .at-go:focus-visible { background: rgba(0,0,0,.6); outline: 1px solid #fff; }
+.at-badge {
+  float: right; margin: -1px 2px 3px 4px; padding: 2px 4px; border-radius: 2px; text-shadow: none;
+  background: #fff; color: #111; font: 9px/1 var(--font-disp); letter-spacing: .08em;
+}
+@media (hover: none) { .at-go kbd { display: none; } } /* no keyboard */
 
 /* node-lock panel */
 .lock-panel { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
@@ -1640,6 +1686,8 @@ button.lb-go:hover { background: var(--panel2); }
   .browse-modes > .view-menu-wrap ~ .view-menu-wrap { margin-left: 0; }
   #seg-mode { order: 1; flex: 1 1 100%; }
   #seg-mode button { flex: 1 1 auto; padding: 9px 4px; }
+  /* a sixth one, CHANGES: at 320 px the row has no room for it otherwise */
+  #seg-mode:has([data-v="change"]:not(.hidden)) button { padding: 9px 3px; letter-spacing: .03em; }
   .filter-cols { grid-template-columns: minmax(0, 1fr); }
   .setup-heading { flex-wrap: wrap; row-gap: 8px; }
 }
@@ -2518,24 +2566,43 @@ table.sr-table tr[data-card]:hover td { background: var(--panel2); }
 .mh-tag { font: 10px var(--font-data); color: var(--ink-dim); border: 1px solid var(--line2); border-radius: 3px; padding: 1px 5px; white-space: nowrap; }
 .mh-tag[data-tip] { cursor: help; }
 .mh-more { margin-top: 8px; }
-/* the user's own tag and note: no green, yellow or red, which say how a decision compares with the solve */
-.mh-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; }
-.mh-dot.blue { background: #5b9bff; }
-.mh-dot.purple { background: #b279d6; }
-.mh-dot.pink { background: #f07ab8; }
-.mh-dot.teal { background: #3cc9c9; }
-.mh-dot.white { background: #e6e6e6; }
-.mh-mark { display: inline-flex; align-items: center; gap: 5px; max-width: 190px; margin-right: 4px; vertical-align: middle; cursor: help; }
-.mh-mark span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: italic; color: var(--ink-dim); }
+/* the user's own tag and note: one mark in front of the hand's number, a dot
+   for a tag and a page for a note, in the tag's color. No green, yellow or
+   red: those say how a decision compares with the solve. */
+.mh-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+.blue:is(.mh-dot, .mh-mk, .mh-mynote) { color: #5b9bff; }
+.purple:is(.mh-dot, .mh-mk, .mh-mynote) { color: #b279d6; }
+.pink:is(.mh-dot, .mh-mk, .mh-mynote) { color: #f07ab8; }
+.teal:is(.mh-dot, .mh-mk, .mh-mynote) { color: #3cc9c9; }
+.white:is(.mh-dot, .mh-mk, .mh-mynote) { color: #e6e6e6; }
+.plain:is(.mh-mk, .mh-mynote) { color: var(--ink-dim); }
+.mh-list.marks th:first-child, .mh-list.marks tr.mh-row > td.no { padding-left: 21px; }
+.mh-list.marks tr.mh-row > td.no { position: relative; }
+.mh-mk { position: absolute; left: 3px; top: 50%; width: 14px; height: 14px; margin-top: -7px; padding: 0; background: none; border: 0; border-radius: 3px; cursor: pointer; opacity: 0; }
+.mh-mk::after { content: ''; position: absolute; inset: -9px -5px; }   /* easier to hit than it is big */
+.mh-mk svg, .mh-mynote svg { display: block; flex: none; width: 14px; height: 14px; }
+.mh-mk .ln, .mh-mynote .ln { stroke: #1b1b1b; stroke-width: 1.1; }
+.mh-mk.has { opacity: 1; }
+.mh-row.sel .mh-mk:not(.has) { opacity: .7; }
+@media (hover: hover) { .mh-row:hover .mh-mk:not(.has) { opacity: .7; } .mh-row .mh-mk:not(.has):hover { opacity: 1; color: var(--ink); } }
+@media (hover: none) { .mh-row:not(.sel) .mh-mk:not(.has) { pointer-events: none; } }   /* not seen, so not hit */
+.mh-mk:focus-visible { opacity: 1; outline: 1px solid var(--accent); outline-offset: 2px; }
+.mh-markbox { position: absolute; z-index: 44; width: 330px; max-width: calc(100vw - 16px); padding: 9px 11px 11px; background: var(--panel); border: 1px solid var(--line2); border-radius: 6px; box-shadow: 0 10px 28px rgba(0, 0, 0, .55); }
+.mh-markbox .tags { display: flex; gap: 4px; margin: 0 0 8px -5px; }
+.mh-markbox .tags button { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; background: none; border: 1px solid transparent; border-radius: 4px; cursor: pointer; }
+.mh-markbox .tags button:hover { border-color: var(--line2); }
+.mh-markbox .tags button.on { border-color: var(--ink); background: var(--bg2); }
+.mh-markbox .tags button:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.mh-markbox .mh-dot { width: 10px; height: 10px; }
+.mh-markbox textarea { display: block; width: 100%; min-height: 52px; max-height: 220px; margin: 0; font: 400 12.5px/1.45 var(--font-body); field-sizing: content; resize: none; }
 .mh-pick .mh-dot { margin-right: 6px; }
-.mh-own { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
-.mh-own .k { flex: none; font: 700 9.5px var(--font-disp); letter-spacing: .14em; color: var(--ink-dim); }
-.mh-own .tags { display: flex; flex: none; gap: 3px; margin-right: 8px; }
-.mh-own .tags button { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; background: none; border: 1px solid transparent; border-radius: 4px; cursor: pointer; }
-.mh-own .tags button:hover { border-color: var(--line2); }
-.mh-own .tags button.on { border-color: var(--ink); background: var(--bg2); }
-.mh-own .tags button:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
-.mh-own textarea { flex: 1; min-width: 0; min-height: 30px; margin: 0; font-family: var(--font-body); field-sizing: content; max-height: 220px; }
+/* the note of the open hand, beside the table; a click changes it */
+.mh-mynote { display: flex; align-items: flex-start; gap: 9px; align-self: flex-start; max-width: 620px; margin: 0 0 6px; padding: 0; background: none; border: 0; border-radius: 3px; text-align: left; cursor: pointer; }
+.mh-mynote[hidden] { display: none; }
+.mh-mynote svg { margin-top: 2px; }
+.mh-mynote span { font: 400 12.5px/1.45 var(--font-body); color: var(--ink); white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.mh-mynote:hover span { text-decoration: underline; text-decoration-color: var(--line2); text-underline-offset: 3px; }
+.mh-mynote:focus-visible { outline: 1px solid var(--accent); outline-offset: 3px; }
 /* the views under the session's numbers (the list of hands, the leaks) */
 .mh-views { display: flex; margin: 2px 0 8px; }
 .mh-views .seg button { padding: 5px 12px; font-size: 10.5px; }
@@ -3298,12 +3365,15 @@ button.lh-step:hover { border-color: var(--accent); }
   .mh-open .st.bad, .mh-open .st.now { margin: 0 -10px; padding: 9px 10px; }
   .mh-open .ft { flex-wrap: wrap; }
   .mh-open .ft .btn { height: 40px; border-radius: 10px; }
-  .mh-own { flex-wrap: wrap; }
-  .mh-own .tags { flex: 1; margin: 0; }
-  .mh-own label.k { flex: 1 0 100%; margin-bottom: -4px; }
-  .mh-own .tags button { width: 40px; height: 40px; border-radius: 10px; }
-  .mh-own .tags .mh-dot { width: 14px; height: 14px; }
-  .mh-own textarea { flex: 1 0 100%; font-size: 16px; }   /* under 16 px a phone zooms in on a field */
+  .mh-list.marks > tbody > tr.mh-row > td.no:has(.has), .mh-list.marks > tbody > tr.mh-row.sel > td.no { display: block; grid-area: 2 / 1; justify-self: end; padding: 0; }
+  .mh-list.marks > tbody > tr.mh-row > td.no > span { display: none; }
+  .mh-mk { position: relative; left: 0; top: 0; display: block; margin: 0; }
+  .mh-mk::after { inset: -16px -14px; }
+  .mh-markbox .tags { gap: 6px; }
+  .mh-markbox .tags button { width: 42px; height: 42px; border-radius: 10px; }
+  .mh-markbox .mh-dot { width: 16px; height: 16px; }
+  .mh-markbox textarea { font-size: 16px; }   /* under 16 px a phone zooms in on a field */
+  .mh-mynote { padding: 4px 0; }
 }
 
 /* PRACTICE (practice.js): what to practice, the table with the user's move,

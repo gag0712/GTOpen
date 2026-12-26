@@ -28,6 +28,7 @@ import { cleanPositions, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS }
 import { SEAT_SIZES_LEVEL, menusDiffer, seatMenus, sizeFields, threeWaySummary } from './seat_sizes.js';
 import { startTab, DEFAULT_TAB, TAB_STORE } from './start_tab.js';
 import { openBrowse, HANDS_OFF } from './live_solve.js';
+import { KEPT_LEVEL } from './kept.js';
 import { isPioTree } from './pio_tree.js';
 import { pioImport } from './pio_import.js';
 
@@ -144,6 +145,9 @@ const editor = new RangeEditor($('range-matrix'), {
   countEl: $('range-combo-count'),
   brushEl: $('brush-weight'),
   brushValEl: $('brush-weight-val'),
+  undoEl: $('range-undo'),
+  redoEl: $('range-redo'),
+  onStep: () => scheduleSessionRefresh(),
   slots: THREE_SLOT + 3,
 });
 
@@ -1164,6 +1168,9 @@ for (const ev of ['input', 'change', 'click']) {
 }
 window.addEventListener('mouseup', scheduleSessionRefresh);
 
+/** For the questions before the open solve goes: the kept one does not. */
+const keptNote = () => (browser.kept ? ' What you kept to compare stays.' : '');
+
 /** Build the tree from SETUP. Resolves true when the build landed — shared by
  *  the BUILD TREE button, SOLVE's auto-rebuild on a changed SETUP, and the
  *  reports' OPEN IN BROWSE build-then-solve. */
@@ -1196,11 +1203,11 @@ async function buildTree({ quiet = false, sure = false } = {}) {
   const lockNote = locks.length
     ? ` It also throws away your ${locks.length} locked decision${locks.length > 1 ? 's' : ''}.` : '';
   if (!sure && state.running &&
-      !confirm(`A solve is RUNNING. Building a new tree stops and discards it.${lockNote} Continue?`)) {
+      !confirm(`A solve is RUNNING. Building a new tree stops and discards it.${lockNote}${keptNote()} Continue?`)) {
     return false;
   }
   if (!sure && state.solved && !state.saved &&
-      !confirm(`The current solve has not been saved. Building a new tree discards it.${lockNote} Continue?`)) {
+      !confirm(`The current solve has not been saved. Building a new tree discards it.${lockNote}${keptNote()} Continue?`)) {
     return false;
   }
   if (locks.length && !state.running && !(state.solved && !state.saved) && !confirm(
@@ -1607,13 +1614,15 @@ $('run-target').addEventListener('input', () => drawChart(chartHistory));
 let savedSolves = []; // [{ name, players }], for the list and the overwrite confirm
 async function refreshSaves() {
   try {
-    savedSolves = await api.saves();
-    const sel = $('load-select');
+    const now = await api.saves();
+    const sel = $('load-select'), picked = sel.value && savedSolves[+sel.value];
+    savedSolves = now;
     sel.innerHTML = '<option value="">saved solves…</option>';
     savedSolves.forEach((sv, i) => {
       const o = document.createElement('option');
       o.value = String(i);
       o.textContent = sv.players === 3 ? `${sv.name} · 3 players` : sv.name;
+      o.selected = sv.name === picked?.name && sv.players === picked.players;
       sel.appendChild(o);
     });
   } catch {}
@@ -1672,9 +1681,9 @@ async function loadPicked() {
   // a running solve is stopped and dropped by the session swap — confirm it
   // (state.solved is false mid-run, so the unsaved check below can't fire)
   if (state.running &&
-      !confirm('A solve is RUNNING — loading a save stops and discards it. Continue?')) return;
+      !confirm(`A solve is RUNNING — loading a save stops and discards it.${keptNote()} Continue?`)) return;
   if (state.solved && !state.saved &&
-      !confirm('The current solve has not been saved — loading discards it. Continue?')) return;
+      !confirm(`The current solve has not been saved — loading discards it.${keptNote()} Continue?`)) return;
   // node locks live only in the session: a saved solve still loses them. Same
   // check as BUILD (buildTree) so neither swap is the quiet one.
   if (state.solved && state.saved && state.built) {
@@ -1710,9 +1719,30 @@ async function loadPicked() {
     } catch (e) { reportError(e, null, 'SETUP not updated'); }
     toast('loaded — go to BROWSE');
     pollStatus(); // also refreshes the memory line under SOLVE from the new session
-  } catch (e) { reportError(e, loadSolve); }
+  } catch (e) {
+    refreshSaves();   // another window may have deleted it
+    reportError(e, loadSolve);
+  }
 }
 $('btn-load').addEventListener('click', loadSolve);
+
+/** A save beside the solve that is open: Browse shows what is different. */
+async function compareSave() {
+  const pick = savedSolves[+$('load-select').value];
+  if ($('load-select').value === '' || !pick) return reportError(new Error('pick a save'));
+  if (browser.kept && !browser.kept.save &&
+      !confirm('The solve you kept to compare is in memory only, and this save takes its place. Continue?')) return;
+  try {
+    await whileBusy($('btn-compare'), 'reading…', () => browser.keep({ save: pick.name, players: pick.players }));
+    clearError();
+    toast(state.built ? 'kept beside the open solve — go to BROWSE' : 'kept — now solve or load the spot to compare it with');
+  } catch (e) {
+    refreshSaves();
+    reportError(e, compareSave);
+  }
+}
+$('btn-compare').addEventListener('click', compareSave);
+serverLevel.then(lv => $('btn-compare').classList.toggle('hidden', lv < KEPT_LEVEL));
 
 // ---------------------------------------------------------------------------
 // Browser
@@ -1746,6 +1776,7 @@ browser.solveInfo = () => ({
   label: $('btn-solve-top').textContent,
   drift: !!state.drift,
   running: !!state.running,
+  solved: !!state.solved,
   gpu: !!state.status?.tree?.gpu_available,
   gpuLocks: !!state.status?.tree?.gpu_locks,
 });

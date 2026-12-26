@@ -12,6 +12,7 @@ use std::sync::{
 };
 
 use solver::{
+    icm::{bounty::Bounties, postflop::PostflopIcm},
     metal::three::{estimate, MwMetalSolver},
     multiway::{query::node_view, MwProgress, MwSolver, MwSpot, MwSpotConfig, MwTreeConfig, NP},
     store::Store,
@@ -45,6 +46,24 @@ fn config(board: &str, stacks: [f64; NP], bets: &str, raises: &str) -> MwSpotCon
 fn raked(mut config: MwSpotConfig) -> MwSpotConfig {
     config.tree.rake_pct = 0.05;
     config.tree.rake_cap = 3.0;
+    config
+}
+
+/// The same for tournament prizes, five players left, with a bounty on each of
+/// the three in a progressive knockout.
+fn for_prizes(mut config: MwSpotConfig, bounties: Option<[f64; NP]>) -> MwSpotConfig {
+    config.tree.icm = Some(PostflopIcm {
+        payouts: vec![40.0, 25.0, 15.0, 10.0, 10.0],
+        behind: None,
+        others: vec![30.0, 50.0],
+        field_groups: vec![],
+        bounties: bounties.map(|seats| Bounties {
+            start: 0.0,
+            seats: seats.to_vec(),
+            elsewhere: 21.0,
+            paid: 0.5,
+        }),
+    });
     config
 }
 
@@ -188,6 +207,9 @@ fn first_rounds_are_the_cpus() {
         (config("Ks9d4c7h", [25.0, 70.0, 40.0], "75", "a"), 1),
         (config("QsQd3c3h", [60.0; NP], "75", "a"), 1),
         (config("Ks9d4c", [30.0, 45.0, 60.0], "75", ""), 1),
+        (prizes("Ks9d4c7h2s", [25.0, 140.0, 60.0], None), 2),
+        (prizes("9h9d8c8s", [20.0, 60.0, 45.0], None), 1),
+        (prizes("Ks9d4c7h", [60.0; NP], Some([12.0, 3.0, 6.0])), 1),
     ] {
         let name = format!("{} {:?}", config.board, config.tree.stacks);
         let spot = spot(config);
@@ -228,6 +250,37 @@ fn rounds_come_as_far_as_the_cpus() {
     }
     assert!(seats.tree.shared_sizing().is_none());
     compare("a menu per seat", seats, true, Dcfr, 60);
+}
+
+fn prizes(board: &str, stacks: [f64; NP], bounties: Option<[f64; NP]>) -> MwSpotConfig {
+    for_prizes(config(board, stacks, "75", "a"), bounties)
+}
+
+/// Tournament prizes and bounties: it also counts who of the others wins.
+#[test]
+fn prizes_come_as_far_as_on_the_cpu() {
+    use Algorithm::Dcfr;
+    let bounties = Some([12.0, 3.0, 6.0]);
+    let river = prizes("Ks9d4c7h2s", [25.0, 140.0, 60.0], None);
+    assert!(compare("river for prizes", river, true, Dcfr, 300) < 0.2);
+    for iso in [false, true] {
+        let table = prizes("9h9d8c8s", [20.0, 60.0, 45.0], None);
+        compare("final table", table.clone(), iso, Dcfr, 30);
+        let table = for_prizes(table, bounties);
+        assert!(compare("with bounties", table, iso, Dcfr, 160) < 0.5);
+        let flop = prizes("KsQs2d", [30.0, 45.0, 60.0], bounties);
+        compare("flop for prizes", flop, iso, Dcfr, 20);
+    }
+    // the first is paid everything: that is playing for chips
+    let mut all = config("Ks9d4c7h", [20.0, 60.0, 45.0], "75", "a");
+    all.tree.icm = Some(PostflopIcm {
+        payouts: vec![1.0],
+        behind: None,
+        others: vec![],
+        field_groups: vec![],
+        bounties: None,
+    });
+    compare("winner takes all", all, true, Dcfr, 60);
 }
 
 /// Ranges that are nothing alike: hands no opponent holds, a lone hand, any
@@ -305,7 +358,13 @@ fn compressed_host_store() {
 /// it was, whatever was measured on the way.
 #[test]
 fn rounds_repeat_and_resume_exactly() {
-    let spot = spot(config("KsQs2d7h", [20.0, 60.0, 45.0], "75", "a"));
+    let chips = config("KsQs2d7h", [20.0, 60.0, 45.0], "75", "a");
+    repeat_and_resume(chips.clone());
+    repeat_and_resume(for_prizes(chips, None));
+}
+
+fn repeat_and_resume(config: MwSpotConfig) {
+    let spot = spot(config);
     let bits = |s: &MwSolver| -> Vec<u32> {
         let all = s.regrets.iter().chain(&s.strat);
         all.flat_map(|s| values(s).iter().map(|v| v.to_bits()))
@@ -486,6 +545,7 @@ fn memory_is_told_beforehand() {
         config("Ks9d4c7h", [60.0; NP], "50 100", "a"),
         config("QsQd3c3h", [20.0, 120.0, 60.0], "75", "a"),
         config("KsQs2d", [30.0; NP], "75", ""),
+        prizes("QsQd3c3h", [20.0, 120.0, 60.0], None),
     ] {
         let name = config.board.clone();
         let spot = spot(config);

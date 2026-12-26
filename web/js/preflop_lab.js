@@ -38,6 +38,7 @@ import { estimateView } from './preflop_memory.js';
 import { SITE_SCENARIOS } from './preflop_sites.js';
 import { adaptiveFrom } from './model_defaults.js';
 import { statusChips as chipsFor, isStopping, runningLabel, endedLabel, noChart } from './preflop_status.js';
+import { actionKeys, pressed, walkByKeys } from './line_keys.js';
 
 // Same key as the Browse matrix (browse.js): fold blue, check/call green,
 // raises in the postflop bet reds — small / medium / large by size rank,
@@ -639,6 +640,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // Scenarios: the built-in PRESETS plus the user's saved ones
   // (saves/scenarios/). A saved scenario with a built-in's name replaces it.
   let SCENARIOS = [];   // [{...preset, mine: bool}]
+  const PICKED_SCENARIO = 'gtopen-pfl-scenario';
+  const rememberScenario = name => { try { localStorage.setItem(PICKED_SCENARIO, name); } catch { /* storage off */ } };
   const applyPreset = (p) => {
     els.smallBlind.value = smallBlindBb(p);
     els.bigBlind.value = 1;
@@ -687,12 +690,21 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     // remembered numbers replace the zero the form is displaying
     ...icmControls.scenario(),
   });
+  // A loaded game fills the form in more fully than a scenario does: a box for
+  // every seat, most of them empty, and the 4-bet sizes written out where an
+  // empty box means the 3-bet's (situationalConfig in preflop_sizing.js).
+  const bare = v => String(v ?? '').replace(/\s/g, '');
+  const filledIn = rows => JSON.stringify(Object.entries(rows || {})
+    .flatMap(([seat, row]) => (row && typeof row === 'object' ? Object.entries(row).map(([k, v]) => [`${seat} ${k}`, v]) : [[seat, row]]))
+    .map(([k, v]) => [k, bare(v)]).filter(([, v]) => v).sort());
+  const laterSizes = s => `${bare(s.laterMult) || bare(s.mult)} ${bare(s.laterOop) || (bare(s.laterMult) ? '' : bare(s.multOop))}`;
   function syncScenarioSelection() {
     const cur = currentScenario();
     const same = s => Object.entries(cur).every(([k, v]) =>
       k === 'smallBlind' || k === 'bigBlind' ? Math.abs(blindSizes(s).smallBlind / blindSizes(s).bigBlind - cur.smallBlind / cur.bigBlind) < 1e-9 :
-      k === 'positionSizes' || k === 'seatStacks' || k === 'seatBounties' ? JSON.stringify(s[k] || {}) === JSON.stringify(v) :
-      k === 'laterMult' || k === 'limperExtra' || k === 'multOop' || k === 'laterOop' ? String(s[k] || '') === String(v) :
+      k === 'positionSizes' || k === 'seatStacks' || k === 'seatBounties' ? filledIn(s[k]) === filledIn(v) :
+      k === 'laterMult' || k === 'laterOop' ? laterSizes(s) === laterSizes(cur) :
+      k === 'limperExtra' || k === 'multOop' ? String(s[k] || '') === String(v) :
       k === 'callerMoney' ? !!s[k] === v :
       k === 'jamPct' ? sameJam(s, cur) :
       k === 'rakeType' ? sameRakeType(s, cur) :
@@ -700,8 +712,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       k === 'splash' ? sameSplash(s, cur) :
       k === 'straddle' ? Number(s.straddle || 0) === v :
       k === 'straddleType' || k === 'straddleSeat' || k === 'straddleFirst' || k === 'straddleAmounts' ? String(s[k] || '') === v :
-      k === 'opens' || k === 'mult' ? String(s[k]).replace(/\s/g, '') === String(v).replace(/\s/g, '') : s[k] === v);
-    const idx = SCENARIOS.findIndex(same);
+      k === 'opens' || k === 'mult' ? bare(s[k]) === bare(v) : s[k] === v);
+    // two poker sites can have a table with the same numbers: the one picked last
+    let picked = null;
+    try { picked = localStorage.getItem(PICKED_SCENARIO); } catch { /* storage off */ }
+    const fits = SCENARIOS.filter(same);
+    const idx = SCENARIOS.indexOf(fits.find(s => s.name === picked) || fits[0]);
     if (idx >= 0) {
       els.preset.value = String(idx);
     }
@@ -753,7 +769,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   }
   els.preset.addEventListener('change', () => {
     const s = SCENARIOS[+els.preset.value];
-    if (s) applyPreset(s);
+    if (s) { applyPreset(s); rememberScenario(s.name); }
     if (els.scnDel) els.scnDel.classList.toggle('hidden', !(s && s.mine));
     updateEstimate();
   });
@@ -763,6 +779,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     if (!name) return;
     try {
       await api.pfScenarioSave(name, { ...currentScenario(), realization: DEFAULT_REALIZATION });
+      rememberScenario(name);
       await loadScenarios(name);
       toast(`scenario "${name}" saved`);
     } catch (e) { toast(errText(e), true); }
@@ -1179,7 +1196,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       await applyLoadedGame(name, out);
       progressSet(100, 'loaded \u2713');
       setTimeout(() => { if (S.lastState !== 'running') progressHide(); }, 1500);
-    } catch (e) { progressHide(); toast(e.message, true); }
+    } catch (e) { progressHide(); toast(e.message, true); refreshSavedGames(); }
   });
 
   /** Restore the whole lab session from a loaded game: config form, built
@@ -1512,7 +1529,31 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     renderNoChart();
   }
 
-  let refreshSeq = 0;
+  let refreshSeq = 0, shownSeq = 0; // what was asked for last, and what is on screen
+
+  // the keys that walk the line, as in Browse
+  const walk = walkByKeys({
+    shown: () => !!els.ribbon.offsetParent && !!S.lineHist?.length,
+    busy: () => shownSeq !== refreshSeq,
+    press(key) {
+      const at = S.cursor.length, h = S.lineHist[at];
+      if (key === 'Backspace' || key === 'ArrowLeft') {
+        if (!at) return false;
+        S.cursor = S.lineP.slice(0, at - 1);
+      } else if (key === 'ArrowRight') {
+        if (S.lineP.length <= at) return false;
+        S.cursor = S.lineP.slice(0, at + 1);
+      } else {
+        const k = h?.kind === 'action' ? actionKeys(h.actions).indexOf(key) : -1;
+        if (k < 0) return false;
+        if (h.chosen !== k) S.lineP = [...S.lineP.slice(0, at), k];
+        S.cursor = S.lineP.slice(0, at + 1);
+      }
+      refresh(true);
+      return true;
+    },
+  });
+
   /** Show the decision at the cursor. `moved`: only the decision changed, not the game. */
   async function refresh(moved = false) {
     if (!moved) evs.clear();
@@ -1531,9 +1572,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       if (seq !== refreshSeq) return; // stale: superseded while in flight
       S.view = formatPreflopView(view, JSON.parse(S.builtCfg || '{}'));
       S.lineHist = lineView ? formatPreflopView(lineView, JSON.parse(S.builtCfg || '{}')).history : S.view.history;
-    } catch (e) { if (seq === refreshSeq) toast(e.message, true); return; }
+    } catch (e) { if (seq === refreshSeq) { toast(e.message, true); shownSeq = seq; walk.forget(); } return; }
     renderRibbon();
     renderNode();
+    shownSeq = seq;
+    walk.ready();
   }
 
   /** How the results name a seat: a straddling seat reads "UTG (str)".
@@ -1626,6 +1669,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       });
       if (h.kind === 'action') {
         const changed = !h.strategy_note && h.actions.some(wasText);
+        const keys = d === cursor && !h.forced ? actionKeys(h.actions) : [];
         h.actions.forEach((a, k) => {
           const chip = document.createElement('div');
           const rare = !canon.on && !h.strategy_note && !(a.freq >= RARE_STEP);
@@ -1649,6 +1693,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
           else if (rare) chip.dataset.tip += ` The solution has all but dropped this action, so the spots after it are not solved. To study them, take this action and click "${HOW_LABEL}" beside the title.`;
           if (was) chip.dataset.tip += ` It was ${frequencyDetail(a.was)} before your locks.`;
           if (a.sizingHint) chip.dataset.tip += ` ${a.sizingHint}`;
+          if (keys[k]) chip.dataset.tip += ` Its key is ${keys[k]}.`;
           chip.addEventListener('click', (e) => {
             e.stopPropagation();
             if (h.chosen === k) {
@@ -2845,7 +2890,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         e.preventDefault();
         strokeStart = true;
         paintClass(+cell.dataset.idx);
-      } else if (e.key === 'c' || e.key === 'C') {
+      } else if (pressed(e) === 'C') {
+        e.preventDefault(); // it is not the C of the line above, a call
         pickUpHand(+cell.dataset.idx);
       } else if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') {
         e.preventDefault();
@@ -2933,7 +2979,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   function editorContextualConfig() {
     // Preview the built game, even if the scenario form has unbuilt edits.
-    return S.builtCfg ? JSON.parse(S.builtCfg) : config();
+    if (S.builtCfg) return JSON.parse(S.builtCfg);
+    try { return config(); } catch {
+      // a field that cannot be read: SOLVE says which, the editor opens all the same
+      const positions = positionsFor(+els.players.value);
+      return { positions, stack: 100, posts: positions.map(p => ({ SB: .5, BB: 1 })[p] || 0) };
+    }
   }
 
   function resetContextualAmounts() {
@@ -3718,7 +3769,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   /** What "copy range" offers (range_copy.js): the hands on the chart and, at a
    *  decision, those that take each action. */
   function copyRanges() {
-    const v = S.view, acts = v.kind === 'action';
+    const v = S.view, acts = v?.kind === 'action';
+    if (!v) return []; // the chart is still on its way
     const who = seatShown()(acts ? v.actor_pos : v.positions[S.rangeSeat]);
     const reach = (acts ? v.reach : v.reaches_all?.[S.rangeSeat]) || [];
     const part = share => classEntries((i, j) => {
@@ -3828,9 +3880,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       const cfg = { posts: lineView.posts };
       S.view = formatPreflopView(view, cfg);
       S.lineHist = formatPreflopView(lineView, cfg).history;
-    } catch (e) { if (seq === refreshSeq) toast(e.message, true); return; }
+    } catch (e) { if (seq === refreshSeq) { toast(e.message, true); shownSeq = seq; walk.forget(); } return; }
     renderRibbon();
     renderNode();
+    shownSeq = seq;
+    walk.ready();
   }
 
   function setSource(on) {
@@ -3844,6 +3898,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       S.lineHist = null;
       S.view = null;
       canon.on = on;
+      refreshSeq++; // a decision still on its way is of the other source
     }
     els.canonBox.classList.toggle('hidden', !on);
     els.solveSetup.classList.toggle('hidden', on);
@@ -3885,7 +3940,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     sessionRead = true;
     if (!sess || !sess.config) { renderNoChart(); return; }
     try {
-      await applyLoadedGame('current session', sess, { quiet: true, onDisk: false });
+      // `saved`: the save that holds this very game, when there is one
+      await applyLoadedGame(sess.saved || 'current session', sess, { quiet: true, onDisk: !!sess.saved });
       els.buildInfo.textContent = 'session resumed';
       if (sess.state === 'running') { progressSet(0, 'solving'); }
     } catch (e) { console.warn('could not adopt the preflop session', e); }

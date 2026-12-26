@@ -1,7 +1,7 @@
 //! Postflop solves on an Apple silicon GPU (`solver::metal`), for builds with
 //! the `metal` feature: Solve Postflop, SOLVE CLOSER and OTHER BET SIZES,
-//! reports, size comparisons and My Hands. Preflop and SHARE SOLVES stay on
-//! the CPU.
+//! reports, size comparisons and My Hands. The Preflop Lab has
+//! metal_preflop.rs; SHARE SOLVES stay on the CPU.
 //!
 //! Whether a solve goes to the GPU is decided here, by the size of its tree
 //! and the memory free at the time; `SOLVER_GPU=0` keeps every solve on the
@@ -63,17 +63,23 @@ pub(crate) fn tries_three(spot: &MwSpot) -> bool {
 /// room for it beside the CPU's copy.
 pub(crate) fn takes_three(spot: &MwSpot) -> bool {
     let copy = spot.arena_bytes(Storage::Compressed);
-    tries_three(spot) && three::refuses(spot).is_none() && three::fits(spot, copy)
+    tries_three(spot) && three::fits(spot, copy)
 }
 
 /// GPU memory (MB) a solve of three players takes, when the GPU covers it, and
 /// what it may use now beside the CPU's copy of `arena_mb`.
 pub(crate) fn plan_three_mb(spot: &MwSpot, arena_mb: f64) -> Option<(f64, u64)> {
-    if !tries_three(spot) || three::refuses(spot).is_some() {
+    if !tries_three(spot) {
         return None;
     }
+    let room = room_mb(arena_mb)?;
+    Some((three::estimate(spot) as f64 / 1e6, room))
+}
+
+/// GPU memory (MB) a solve may use now beside the CPU's copy of `arena_mb`.
+pub(crate) fn room_mb(arena_mb: f64) -> Option<u64> {
     let room = budget()?.saturating_sub((arena_mb * 1e6) as u64);
-    Some((three::estimate(spot) as f64 / 1e6, room / 1_000_000))
+    Some(room / 1_000_000)
 }
 
 /// Run a solve on the GPU. False when the CPU has to run it, or the rest of

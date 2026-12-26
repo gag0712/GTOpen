@@ -79,15 +79,55 @@ fn saves_keep_their_names_and_only_what_is_finished() {
     assert_eq!(left.count(), 0);
 }
 
-#[test]
-fn a_new_spot_has_nothing_of_the_solve_that_was_stopped() {
-    let s = Server::start_with("mw-stop", &[]);
+/// A turn whose rounds take a while.
+fn slow() -> Value {
     let wide = "22+,A2s+,K7s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A9o+,KTo+,QJo";
     let row = json!({"bet": "66", "raise": "60"});
     let mut slow = spot("Ks9d4c7h", json!([row, row, row]));
     slow["ranges"] = json!([wide, wide, wide]);
     slow["stacks"] = json!([100, 100, 100]);
-    s.post("spot", slow);
+    slow
+}
+
+/// STOP can come before a solve that goes on has finished a round. The answer
+/// is the one from before then, and so is its accuracy.
+#[test]
+fn a_solve_stopped_in_its_first_round_keeps_the_accuracy_it_had() {
+    let s = Server::start_with("mw-first-round", &[]);
+    s.post("spot", slow());
+    let go_on = |rounds: u32| {
+        s.post(
+            "solve",
+            json!({"max_iterations": rounds, "target_exploit_pct": 0}),
+        );
+    };
+    go_on(10);
+    while s.get("status")["state"] == "running" {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let had = s.get("status");
+    assert_eq!(had["iteration"], 10, "{had}");
+    go_on(100);
+    s.post("stop", Value::Null);
+    let st = s.get("status");
+    if st["iteration"] == 10 {
+        // (it was cut short, as it nearly always is)
+        let last = had["history"].as_array().unwrap().last();
+        assert_eq!(st["exploit_pct"], had["exploit_pct"]);
+        assert_eq!(st["history"], json!([last]));
+    }
+    s.post("save", json!({"name": "cut"}));
+    let back = s.post("load", json!({"name": "cut"}));
+    assert_eq!(
+        (&back["iteration"], &back["exploit_pct"]),
+        (&st["iteration"], &st["exploit_pct"])
+    );
+}
+
+#[test]
+fn a_new_spot_has_nothing_of_the_solve_that_was_stopped() {
+    let s = Server::start_with("mw-stop", &[]);
+    s.post("spot", slow());
     s.post(
         "solve",
         json!({"max_iterations": 100000000, "target_exploit_pct": 0}),

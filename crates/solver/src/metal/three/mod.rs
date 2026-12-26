@@ -12,6 +12,7 @@
 //! given up there.
 
 mod hands;
+mod orders;
 mod plan;
 mod showdowns;
 
@@ -21,6 +22,7 @@ use rayon::prelude::*;
 
 use self::{
     hands::{stride, HandTables, Mine},
+    orders::{Orders, SIDES},
     plan::{Kind, Plan, Span, BATCH},
     showdowns::{Ones, River, Twos},
 };
@@ -36,6 +38,13 @@ use crate::{
 };
 
 const SOURCE: &str = concat!(include_str!("kernels.metal"), include_str!("leaves.metal"));
+
+/// With the kernels for prizes, which a solve for chips need not wait for.
+const WITH_PRIZES: &str = concat!(
+    include_str!("kernels.metal"),
+    include_str!("leaves.metal"),
+    include_str!("orders.metal")
+);
 
 /// Lanes of an Apple simdgroup. The tables of the leaf kernels count on them.
 const LANES: usize = 32;
@@ -85,6 +94,17 @@ struct Tables {
     two_slots: u64,
     two_hands: u64,
     two_holdings: u64,
+    order_at: u64,
+    order_rows: u64,
+    order_walk: u64,
+    order_hands: u64,
+    order_cards: u64,
+    order_ranks: u64,
+    order_steps: u64,
+    order_holdings: u64,
+    order_slots: u64,
+    order_mine: u64,
+    order_ahead: [[u64; NP]; SIDES + 1],
     acts: [u64; NP],
     falls: [u64; NP],
     sums: [u64; NP],
@@ -103,8 +123,8 @@ struct Tables {
     pairs: [u32; NP],
     one_room: [[u32; 3]; NP],
     two_room: [[u32; 3]; NP],
+    order_room: [[u32; 3]; NP],
     cards: u32,
-    pad: u32,
 }
 
 /// `Args` in kernels.metal.
@@ -130,6 +150,8 @@ enum Which {
     HeadsUp,
     OnePot,
     Table,
+    SideInOrder,
+    AllInOrder,
     Deal,
     Sum,
     Learn,
@@ -147,6 +169,8 @@ impl Which {
             Which::HeadsUp => "heads_up",
             Which::OnePot => "one_pot",
             Which::Table => "payoff_table",
+            Which::SideInOrder => "side_in_order",
+            Which::AllInOrder => "all_in_order",
             Which::Deal => "up_deal",
             Which::Sum => "up_sum",
             Which::Learn => "up_learn",
@@ -160,7 +184,7 @@ impl Which {
         match self {
             Which::Mass => 128,
             Which::HeadsUp => 192,
-            Which::OnePot | Which::Table => 256,
+            Which::OnePot | Which::Table | Which::SideInOrder | Which::AllInOrder => 256,
             Which::Deal => 512,
             _ => 128,
         }
@@ -174,6 +198,7 @@ impl Which {
             Which::HeadsUp => 3 * leaves,
             Which::OnePot => 5 * leaves,
             Which::Table => 12 * leaves,
+            Which::SideInOrder | Which::AllInOrder => 6 * leaves,
             Which::Learn => 4,
             Which::Deal => 25,
             _ => 1,
@@ -231,12 +256,6 @@ pub struct MwMetalSolver {
 
 /// Every player's value and best-response gain in chips.
 type Worth = ([f64; NP], [f64; NP]);
-
-/// Why this spot needs the CPU engine, if it does.
-pub fn refuses(spot: &MwSpot) -> Option<&'static str> {
-    let by_order = spot.icm.as_ref().is_some_and(|icm| icm.by_order());
-    by_order.then_some("prizes that depend on which of the others wins are counted on the CPU")
-}
 
 /// Whether a tree is big enough for the GPU to be the faster engine.
 pub fn worthwhile(spot: &MwSpot) -> bool {
@@ -297,10 +316,7 @@ impl MwMetalSolver {
     /// Why this solve needs the CPU engine, if it does. (`new` may still find
     /// that the ranges are too wide.)
     pub fn unsupported(solver: &MwSolver) -> Option<&'static str> {
-        if solver.algo == Algorithm::PcfrPlus {
-            return Some("pcfr+ runs on the CPU only");
-        }
-        refuses(&solver.spot)
+        (solver.algo == Algorithm::PcfrPlus).then_some("pcfr+ runs on the CPU only")
     }
 
     pub fn new(solver: &MwSolver) -> Result<MwMetalSolver, String> {
@@ -328,8 +344,13 @@ impl MwMetalSolver {
         if let Some(why) = MwMetalSolver::unsupported(solver) {
             return Err(why.into());
         }
-        let device = Device::open(SOURCE)?;
         let spot = &*solver.spot;
+        let source = if spot.icm.is_some() {
+            WITH_PRIZES
+        } else {
+            SOURCE
+        };
+        let device = Device::open(source)?;
         let hands = HandTables::new(spot);
         let (mut lock_at, mut locks) = (HashMap::new(), Vec::new());
         for (&node, sigma) in &solver.locks {
@@ -686,6 +707,8 @@ struct Lookup {
     ones: Ones,
     twos: Twos,
     relations: [Vec<u16>; NP],
+    orders: Orders,
+    ahead: [[Vec<u8>; NP]; SIDES + 1],
 }
 
 impl Lookup {
@@ -702,6 +725,8 @@ impl Lookup {
             ones: Ones::default(),
             twos: Twos::default(),
             relations: Default::default(),
+            orders: Orders::default(),
+            ahead: Default::default(),
         };
         for river in rivers {
             for (p, one) in river.ones {
@@ -711,6 +736,13 @@ impl Lookup {
                 me.twos.add(p, two);
             }
             for (all, more) in me.relations.iter_mut().zip(river.relations) {
+                all.extend(more);
+            }
+            for (p, order) in river.orders {
+                me.orders.add(p, order);
+            }
+            let ahead = me.ahead.iter_mut().flatten();
+            for (all, more) in ahead.zip(river.ahead.into_iter().flatten()) {
                 all.extend(more);
             }
         }
@@ -742,11 +774,22 @@ impl Lookup {
             two_slots: put(bytes_of(&self.twos.all.slots))?,
             two_hands: put(bytes_of(&self.twos.all.hands))?,
             two_holdings: put(bytes_of(&self.twos.all.holdings))?,
+            order_at: put(bytes_of(&self.orders.at))?,
+            order_rows: put(bytes_of(&self.orders.all.rows))?,
+            order_walk: put(bytes_of(&self.orders.all.walk))?,
+            order_hands: put(bytes_of(&self.orders.all.hands))?,
+            order_cards: put(bytes_of(&self.orders.all.cards))?,
+            order_ranks: put(bytes_of(&self.orders.all.ranks))?,
+            order_steps: put(bytes_of(&self.orders.all.steps))?,
+            order_holdings: put(bytes_of(&self.orders.all.holdings))?,
+            order_slots: put(bytes_of(&self.orders.all.slots))?,
+            order_mine: put(bytes_of(&self.orders.all.mine))?,
             payoffs: put(bytes_of(&plan.payoffs))?,
             deal: put(bytes_of(&plan.cards))?,
             locks: put(bytes_of(locks))?,
             one_room: self.ones.room,
             two_room: self.twos.room,
+            order_room: self.orders.room,
             cards: hands.cards() as u32,
             ..Tables::default()
         };
@@ -788,6 +831,9 @@ impl Lookup {
             t.deals[p] = put(bytes_of(&plan.deals[p]))?;
             t.leaves[p] = put(bytes_of(&plan.leaves[p]))?;
             t.batches[p] = put(bytes_of(&plan.batches[p]))?;
+            for (to, ahead) in t.order_ahead.iter_mut().zip(&self.ahead) {
+                to[p] = put(&ahead[p])?;
+            }
         }
         Ok(t)
     }
@@ -802,6 +848,7 @@ fn bytes_of<T: Plain>(data: &[T]) -> &[u8] {
 /// # Safety
 /// No bytes between the fields.
 unsafe trait Plain: Copy {}
+unsafe impl Plain for u8 {}
 unsafe impl Plain for u16 {}
 unsafe impl Plain for u32 {}
 unsafe impl Plain for f32 {}
@@ -906,6 +953,14 @@ impl Ops<'_> {
                 let [states, strengths, slots] = t.one_room[p];
                 cards + part + states + 2 * strengths + slots
             }
+            Which::SideInOrder => {
+                let [sums, strengths, slots] = t.order_room[p];
+                hands + sums + 3 * strengths + slots
+            }
+            Which::AllInOrder => {
+                let [sums, strengths, _] = t.order_room[p];
+                hands + sums + 2 * strengths + cards + part
+            }
             _ => {
                 let [sums, strengths, slots] = t.two_room[p];
                 sums + 6 * strengths + slots + 6 * part
@@ -914,9 +969,14 @@ impl Ops<'_> {
         (hands + more) as usize
     }
 
-    /// All leaves of a traverser. Each has a row of values of its own.
+    /// All leaves of a traverser. Each has a row of values of its own, to which
+    /// what depends on the opponents' order is added afterwards: a side at a time,
+    /// since a leaf may have both.
     fn leaves(&mut self, ops: &mut Vec<Op>, p: usize) -> Result<(), String> {
         for (kind, &(start, count)) in Kind::ALL.iter().zip(&self.plan.kinds[p]) {
+            if matches!(kind, Kind::SideInOrder(_)) {
+                self.end(ops);
+            }
             if count == 0 {
                 continue;
             }
@@ -925,6 +985,8 @@ impl Ops<'_> {
                 Kind::HeadsUp(k) => (Which::HeadsUp, *k as u32),
                 Kind::OnePot => (Which::OnePot, 0),
                 Kind::Table => (Which::Table, 0),
+                Kind::SideInOrder(k) => (Which::SideInOrder, *k as u32),
+                Kind::AllInOrder => (Which::AllInOrder, 0),
             };
             // as many leaves at a time as fit
             let numbers = self.room(which, p, which.group() / LANES);

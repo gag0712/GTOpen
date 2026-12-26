@@ -12,6 +12,7 @@
 //! that runs for seconds, and the screen is drawn between them.
 
 mod device;
+pub mod preflop;
 // Shared with the CUDA engine, which has uses for all of it.
 #[allow(dead_code, clippy::needless_range_loop)]
 #[path = "../gpu/plan.rs"]

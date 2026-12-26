@@ -1,8 +1,0 @@
-# What building and running GTOpen needs: all of the repository but the research
-# records, for a checkout without them (README, "Get started"):
-#   git show HEAD:tools/app-files.txt | git sparse-checkout set --no-cone --stdin
-/*
-!/research/
-!/web/research/
-# compiled into the solver
-/research/preflop-evolution/behavior/pass3/

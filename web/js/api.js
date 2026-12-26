@@ -47,8 +47,8 @@ export function normalizeError(e) {
   return new Error(summarize(String(e)) || 'unknown error');
 }
 
-async function req(method, url, body) {
-  const opts = { method, headers: {} };
+async function req(method, url, body, more = {}) {
+  const opts = { method, headers: {}, ...more };
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -154,6 +154,13 @@ export const api = {
   resizeStop: () => req('POST', '/api/resize/stop'),
   /** A node of one of those solves, in the shape of `node`. */
   resizeNode: (id, row, path) => req('POST', '/api/resize/node', { id, row, path }),
+  /** The kept solve (kept.js): what it is, null when none is. */
+  kept: () => req('GET', '/api/kept'),
+  /** Keep the open solve, or a save: `{ save, players }`. */
+  keep: (save = {}) => req('POST', '/api/kept', save),
+  keptDrop: () => req('POST', '/api/kept/drop'),
+  /** A decision of the open solve in the kept one: `view` in the shape of `node`. */
+  keptNode: path => req('POST', '/api/kept/node', { path }),
   pfBuild: (cfg, model) => req('POST', '/api/preflop/spot' + (model ? `?multiway_model=${encodeURIComponent(model)}` : ''), cfg),
   pfEstimate: cfg => req('POST', '/api/preflop/estimate', cfg),
   pfSolve: opts => req('POST', '/api/preflop/solve', opts || {}),
@@ -172,6 +179,8 @@ export const api = {
   handsList: () => req('GET', '/api/hands'),
   handsGet: (name, resultsOnly = false) => req('POST', '/api/hands/get', resultsOnly ? { name, results_only: true } : { name }),
   handsSave: (name, doc, fresh = false) => req('POST', '/api/hands/save', { name, doc, fresh }),
+  // the user's tag or note on a hand: sent to the end even when the page is being closed
+  handsNote: (name, id, change) => req('POST', '/api/hands/note', { name, id, ...change }, { keepalive: true }),
   handsDelete: name => req('POST', '/api/hands/delete', { name }),
   handsRun: (name, jobs, opts = {}) => req('POST', '/api/hands/run', { name, jobs, ...opts }),
   handsStatus: () => req('GET', '/api/hands/status'),

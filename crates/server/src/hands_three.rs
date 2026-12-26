@@ -46,7 +46,7 @@ const CPU_ENTRIES_PER_THREAD: f64 = 200e6;
 /// many flops, and more sizes are not worth twice the wait for each.
 const RICHER_SHARE: f64 = 0.5;
 /// How much longer a round takes when prizes are played for: then it also
-/// counts which of two opponents wins (measured 1.27 and 1.29 on that Mac).
+/// counts which of two opponents wins (measured 1.27 to 1.38 on that Mac).
 const PRIZES: f64 = 1.3;
 /// Largest tree tried, in nodes (0.75 GB of tree).
 const MAX_NODES: usize = 16_000_000;

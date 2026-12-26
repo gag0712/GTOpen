@@ -27,12 +27,15 @@ use solver::{
 
 type ApiError = (StatusCode, String);
 
-#[cfg(any(feature = "gpu", test))]
+#[cfg(any(feature = "gpu", all(feature = "metal", target_os = "macos"), test))]
 use solver::check_plan::CopyPace;
 
 mod hands;
+mod kept;
 #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
 mod metal;
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+mod metal_preflop;
 mod multiway_api;
 mod pipeline;
 mod practice;
@@ -52,6 +55,8 @@ mod why_three;
 #[cfg(all(test, feature = "gpu"))]
 mod report_tests;
 
+#[cfg(all(test, feature = "metal", target_os = "macos", not(feature = "gpu")))]
+mod metal_preflop_tests;
 #[cfg(all(test, feature = "metal", target_os = "macos", not(feature = "gpu")))]
 mod metal_tests;
 
@@ -83,6 +88,23 @@ mod trust_tests;
 
 fn bad_request(msg: impl Into<String>) -> ApiError {
     (StatusCode::BAD_REQUEST, msg.into())
+}
+
+/// Before one of the user's files is read: another window may have deleted
+/// it, and the system's words for that ("os error 2") say nothing to a player.
+fn still_there(path: &std::path::Path, name: &str) -> Result<(), ApiError> {
+    match path.is_file() {
+        true => Ok(()),
+        false => Err(bad_request(format!("\"{name}\" is not there any more"))),
+    }
+}
+
+/// Deletes one of the user's files; one that is gone already is no fault.
+fn delete_file(path: &std::path::Path) -> Result<(), ApiError> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(bad_request(e.to_string())),
+        _ => Ok(()),
+    }
 }
 
 /// Human-readable panic payload (panics carry a `&str` or `String`).
@@ -197,6 +219,8 @@ struct AppState {
     why: why::WhyState,
     /// Browse's "other bet sizes": the newest request and its solved menus.
     resize: resize::ResizeState,
+    /// Browse's kept solve, which the open one is compared with.
+    kept: kept::KeptState,
     /// My Hands: the run that checks played hands against their flop solves.
     hands: hands::HandsState,
     /// SHARE SOLVES: the opt-in gift of studied flops to the public pool.
@@ -329,6 +353,10 @@ struct PreflopStatus {
     /// What the game takes in memory, measured at build/load.
     #[serde(skip)]
     size: Option<PfSize>,
+    /// The file the game was last saved in or opened from, and what the game
+    /// was then (`PreflopSolver::save_mark`).
+    #[serde(skip)]
+    saved: Option<(std::path::PathBuf, u64)>,
     /// Where the next solve will run, from the memory free right now
     /// (filled in when the status is read).
     plan: Option<PfEnginePlan>,
@@ -350,8 +378,13 @@ struct PfSize {
     /// not cover the game.
     gpu_large_tree_mb: f64,
     gpu_large_policy_mb: f64,
+    /// Why the game is not one for the Mac's GPU, however much memory is free.
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    cpu_only: Option<&'static str>,
 }
 
+// (a build for the Mac's GPU has its own of these, in metal_preflop.rs)
+#[cfg(not(all(feature = "metal", target_os = "macos", not(feature = "gpu"))))]
 impl PfSize {
     fn of(s: &solver::preflop::PreflopSolver) -> Self {
         #[cfg(feature = "gpu")]
@@ -374,7 +407,28 @@ impl PfSize {
         }
     }
 
-    fn plan(&self) -> PfEnginePlan {
+    /// The same for a game that is not built yet.
+    #[cfg_attr(not(feature = "gpu"), allow(unused_variables))]
+    fn before(cfg: &solver::preflop::PreflopConfig, est: &solver::preflop::TreeEstimate) -> Self {
+        #[cfg(feature = "gpu")]
+        let (gpu_tree_mb, gpu_large_tree_mb) = (
+            solver::preflop::gpu::minimum_need_of(cfg, est),
+            solver::preflop::gpu::large_need_of(cfg, est),
+        );
+        #[cfg(not(feature = "gpu"))]
+        let (gpu_tree_mb, gpu_large_tree_mb) = (0.0, f64::INFINITY);
+        PfSize {
+            arena_mb: est.arena_len as f64 * 8.0 / 1e6,
+            nodes: est.nodes as usize,
+            gpu_tree_mb,
+            gpu_policy_mb: 0.0,
+            gpu_large_tree_mb,
+            gpu_large_policy_mb: 0.0,
+        }
+    }
+
+    /// `_solved`: the game has rounds behind it (only the Mac's plan asks).
+    fn plan(&self, _solved: bool) -> PfEnginePlan {
         pf_engine_plan(
             self.arena_mb,
             self.nodes,
@@ -410,8 +464,13 @@ struct PfEnginePlan {
     gpu_limit_mb: f64,
     /// The card's side of the plan, for the lab to word on its own line:
     /// "fits" | "too_big" (for the card even when empty) | "busy" (too
-    /// little free right now) | "none" | "off" | "unsupported".
+    /// little free right now) | "none" | "off" | "unsupported" | "unused"
+    /// (the Mac's GPU leaves the game to the CPU, for `reason`).
     card: &'static str,
+    /// The GPU works in the computer's own memory (a Mac's): what it needs is
+    /// a part of `ram_mb`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    shared: bool,
 }
 
 /// The tree outside the two big tables: about 400 bytes a node (measured
@@ -433,6 +492,7 @@ enum PfCard {
     Ready { budget_mb: u64, total_mb: u64 },
 }
 
+#[cfg(not(all(feature = "metal", target_os = "macos", not(feature = "gpu"))))]
 fn pf_card() -> PfCard {
     #[cfg(feature = "gpu")]
     {
@@ -452,6 +512,7 @@ fn pf_card() -> PfCard {
     PfCard::NoEngine
 }
 
+#[cfg(not(all(feature = "metal", target_os = "macos", not(feature = "gpu"))))]
 fn pf_engine_plan(
     arena_mb: f64,
     nodes: usize,
@@ -921,10 +982,16 @@ fn gpu_budget() -> (u64, bool) {
 
 /// Build the tree-info summary returned to the UI, including the RAM (arena)
 /// and estimated VRAM footprint plus the live GPU budget for this spot.
-fn tree_info(spot: &Spot, arena_mb: f64) -> TreeInfo {
+/// `solved`: its arenas are full, so they are not among the free memory (a
+/// Mac's GPU works in the same).
+#[cfg_attr(not(feature = "metal"), allow(unused_variables))]
+fn tree_info(spot: &Spot, arena_mb: f64, solved: bool) -> TreeInfo {
     let plan = gpu_budget();
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
-    let plan = metal::plan_mb(spot, arena_mb).map_or(plan, |mb| (mb, true));
+    let plan = {
+        let copy_mb = if solved { 0.0 } else { arena_mb };
+        metal::plan_mb(spot, copy_mb).map_or(plan, |mb| (mb, true))
+    };
     let (gpu_cap_mb, gpu_available) = plan;
     let vram_mb = spot.vram_estimate_bytes() as f64 / 1e6;
     // Only a spot that may not fit whole pays for the second plan.
@@ -1179,6 +1246,7 @@ async fn build_spot(
     // arenas); the new arenas are allocated only after the old session is
     // dropped below.
     let storage = storage_from_env();
+    let _room = kept::make_room(&state).await;
     let cap_mb = mem_cap_mb() + old_arena_credit_mb(&state) + multiway_api::arena_credit_mb();
     let node_cap = node_budget(cap_mb, &config, storage);
     let spot = tokio::task::spawn_blocking(move || Spot::new_with_limit(config, Some(node_cap)))
@@ -1194,8 +1262,6 @@ async fn build_spot(
              reduce bet sizes or set SOLVER_MEM_MB to override"
         )));
     }
-
-    let info = tree_info(&spot, arena_mb);
 
     // The new spot is valid and fits: NOW stop any running solve and drop
     // the old session, freeing its arena before the new one is allocated.
@@ -1222,6 +1288,8 @@ async fn build_spot(
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?;
+    // (now that the old one is gone: a GPU has that much more room)
+    let info = tree_info(&solver.spot, arena_mb, false);
 
     let session = Session {
         solver: Arc::new(Mutex::new(solver)),
@@ -1430,6 +1498,7 @@ async fn start_solve(
             });
         }
     }
+    state.kept.solve_starts();
 
     let handle = std::thread::spawn(move || {
         // Unwind guard: the worker's "not running" states are set only on
@@ -1486,6 +1555,8 @@ async fn start_solve(
             if let Some(sw) = st.trust_sweep.as_mut() {
                 sw.running = false;
             }
+        } else {
+            app.kept.settled(&resize::Of::Two(solver.clone()));
         }
         // a flop solved to the end is one the user studied: SHARE SOLVES may
         // give that solve, as it is, to the pool
@@ -2310,6 +2381,7 @@ async fn pf_build(
     let model = options.model()?.to_string();
     // stop AND join a running preflop solve before replacing the session
     pf_stop_and_join(&state).await?;
+    state.kept.let_go();
     let built = tokio::task::spawn_blocking(move || {
         let eq = preflop_equity();
         let mut built = solver::preflop::PreflopSolver::new(cfg, eq)?;
@@ -2349,7 +2421,7 @@ async fn pf_build(
     Ok(Json(serde_json::json!({
         "nodes": nodes, "action_nodes": action_nodes, "arena_mb": arena_mb,
         "multiway_equity_model": multiway_equity_model, "icm": icm,
-        "plan": size.plan()
+        "plan": size.plan(false)
     })))
 }
 
@@ -2359,19 +2431,13 @@ async fn pf_estimate(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let est = tokio::task::spawn_blocking(move || {
         let est = solver::preflop::estimate_tree(&cfg)?;
-        #[cfg(feature = "gpu")]
-        let gpu_need_mb = (
-            solver::preflop::gpu::minimum_need_of(&cfg, &est),
-            solver::preflop::gpu::large_need_of(&cfg, &est),
-        );
-        #[cfg(not(feature = "gpu"))]
-        let gpu_need_mb = (0.0, f64::INFINITY);
-        Ok::<_, String>((est, gpu_need_mb))
+        let plan = PfSize::before(&cfg, &est).plan(false);
+        Ok::<_, String>((est, plan))
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    let (est, (gpu_need_mb, gpu_large_mb)) = est;
+    let (est, plan) = est;
     let arena_mb = est.arena_len as f64 * 8.0 / 1e6;
     let (limit_nodes, limit_mb) = (
         solver::preflop::limit_nodes(),
@@ -2386,7 +2452,7 @@ async fn pf_estimate(
         "ok": ok,
         "limit_nodes": limit_nodes,
         "limit_arena_mb": limit_mb,
-        "plan": pf_engine_plan(arena_mb, est.nodes as usize, gpu_need_mb, gpu_large_mb),
+        "plan": plan,
     })))
 }
 
@@ -2404,7 +2470,7 @@ struct PfSolveRequest {
     target_gap: f64,
     /// Versioned opt-in: publish real learned snapshots from iteration 2 on.
     // only a GPU solve publishes previews; the field keeps the opt-in on the wire
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "gpu", feature = "metal")), allow(dead_code))]
     #[serde(default)]
     early_preview: bool,
 }
@@ -2418,7 +2484,7 @@ fn pf_default_target() -> f64 {
 /// The first preview comes after two rounds, later ones when `copies` says so.
 /// Cadence is independent of the accuracy/convergence schedule and solver math.
 // only a GPU solve publishes previews; the tests pin the cadence
-#[cfg(any(feature = "gpu", test))]
+#[cfg(any(feature = "gpu", all(feature = "metal", target_os = "macos"), test))]
 fn pf_preview_due(done: u32, enabled: bool, copies: &CopyPace) -> bool {
     enabled && (done == 2 || (done > 2 && copies.due()))
 }
@@ -2426,7 +2492,7 @@ fn pf_preview_due(done: u32, enabled: bool, copies: &CopyPace) -> bool {
 /// Caller holds the solver mutex throughout the transactional download and
 /// metadata commit. Failed transfers leave the previous CPU generation tagged.
 /// The download callback must itself stage both arenas before modifying either.
-#[cfg(any(feature = "gpu", test))]
+#[cfg(any(feature = "gpu", all(feature = "metal", target_os = "macos"), test))]
 fn pf_publish_gpu_snapshot(
     s: &mut solver::preflop::PreflopSolver,
     status: &Mutex<PreflopStatus>,
@@ -2548,6 +2614,11 @@ impl PreflopStatus {
         self.trust_readout = None;
     }
 
+    /// Where the next solve will run, from the memory free right now.
+    fn engine_plan(&self) -> Option<PfEnginePlan> {
+        self.size.map(|size| size.plan(self.iteration > 0))
+    }
+
     /// Mirror the dial's engine state (hero, profiles and trust shape it).
     fn mirror_trust(&mut self, s: &solver::preflop::PreflopSolver) {
         self.trust = s.trust();
@@ -2557,6 +2628,10 @@ impl PreflopStatus {
         if let Some(size) = self.size.as_mut() {
             size.gpu_policy_mb = solver::preflop::gpu::policy_need_mb(s);
             size.gpu_large_policy_mb = solver::preflop::gpu::large_policy_need_mb(s);
+        }
+        #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+        if let Some(size) = self.size.as_mut() {
+            size.gpu_policy_mb = metal_preflop::policy_mb(s);
         }
     }
 }
@@ -2613,6 +2688,7 @@ async fn pf_solve(
     if !req.target_gap.is_finite() || req.target_gap < 0.0 {
         return Err(bad_request("target_gap must be finite and nonnegative"));
     }
+    state.kept.let_go();
     let mut guard = state.preflop.lock().unwrap();
     let session = guard
         .as_mut()
@@ -2636,7 +2712,7 @@ async fn pf_solve(
         state.share.stand_down();
         stop.store(false, Ordering::Relaxed);
         abandon.store(false, Ordering::Relaxed);
-        st.plan = st.size.map(|size| size.plan());
+        st.plan = st.engine_plan();
         st.state = "running".into();
         st.stop_reason.clear();
         st.preview_note.clear();
@@ -2695,7 +2771,7 @@ async fn pf_solve(
             let mut gpu: Option<solver::preflop::gpu::PreflopGpu> = if gpu_there() {
                 if wait_for_stopped_solves(&app) {
                     let mut st = status.lock().unwrap();
-                    st.plan = st.size.map(|size| size.plan());
+                    st.plan = st.engine_plan();
                 }
                 let budget = gpu_budget().0;
                 let s = lock_unpoisoned(&solver);
@@ -2760,7 +2836,7 @@ async fn pf_solve(
                         let mut st = status.lock().unwrap();
                         st.gpu = false;
                         // the plan's plain reason when it saw this coming
-                        st.gpu_note = match st.size.map(|size| size.plan()) {
+                        st.gpu_note = match st.engine_plan() {
                             Some(plan) if plan.engine == "cpu" => {
                                 format!("Solving on the CPU: {}.", plan.reason)
                             }
@@ -2797,6 +2873,22 @@ async fn pf_solve(
                     .every(s.iteration, req.check_every);
                 (s.iteration, plan)
             };
+            // the Mac's own GPU first: what it leaves goes on below
+            #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+            {
+                if metal_preflop::solve(
+                    &solver,
+                    &status,
+                    &stop,
+                    &abandon,
+                    &req,
+                    start_round,
+                    &mut plan,
+                ) {
+                    return;
+                }
+                done += lock_unpoisoned(&solver).iteration - start_round;
+            }
 
             loop {
                 pf_yield_to_waiters();
@@ -3378,7 +3470,7 @@ async fn pf_status(State(state): State<Arc<AppState>>) -> Json<PreflopStatus> {
         .unwrap_or_default();
     // a running solve keeps the plan it started with: the card is its own now
     if st.state != "running" {
-        st.plan = st.size.map(|size| size.plan());
+        st.plan = st.engine_plan();
     }
     Json(st)
 }
@@ -3742,6 +3834,7 @@ async fn pf_save_game(
             st.measured()
         };
         s.save_measured(path.to_str().unwrap(), measured)?;
+        status.lock().unwrap().saved = Some((path, s.save_mark()));
         Ok::<u32, String>(s.iteration)
     })
     .await
@@ -3756,9 +3849,11 @@ async fn pf_load_game(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PfGameName>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let path = pf_game_path(&req.name).map_err(bad_request)?;
+    still_there(&path, &req.name)?;
     // stop AND join a running preflop solve before replacing the session
     pf_stop_and_join(&state).await?;
-    let path = pf_game_path(&req.name).map_err(bad_request)?;
+    let file = path.clone();
     let loaded = tokio::task::spawn_blocking(move || {
         let (loaded, measured) = solver::preflop::PreflopSolver::load_measured(
             path.to_str().unwrap(),
@@ -3788,7 +3883,7 @@ async fn pf_load_game(
         "arena_mb": loaded.arena_mb(),
         "iteration": loaded.iteration,
         "seats": seats,
-        "plan": size.plan(),
+        "plan": size.plan(loaded.iteration > 0),
     });
     let mut status = PreflopStatus {
         size: Some(size),
@@ -3799,6 +3894,8 @@ async fn pf_load_game(
         frozen: loaded.seat_frozen.clone(),
         realization_note: loaded.realization_note.clone(),
         multiway_equity_model: loaded.multiway_equity_model().into(),
+        saved: Some((file, loaded.save_mark())),
+        stop_reason: "loaded".into(),
         ..Default::default()
     };
     if let Some(m) = measured {
@@ -3822,6 +3919,7 @@ async fn pf_load_game(
 /// and solve state — in the shape `/api/preflop/load` returns, so a
 /// reloaded lab tab can adopt the running (or solved) game instead of
 /// showing an empty lab whose next BUILD/SOLVE would silently kill it.
+/// `saved` is the name of the save that holds this very game, or null.
 async fn pf_session_info(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -3842,7 +3940,7 @@ async fn pf_session_info(
             "nodes": s.nodes.len(),
             "action_nodes": s.nodes.iter().filter(|n| n.kind == 0).count(),
             "arena_mb": s.arena_mb(),
-            "plan": st.size.map(|size| size.plan()),
+            "plan": st.engine_plan(),
             "iteration": s.iteration,
             "publication": st.publication(),
             "seats": seats,
@@ -3854,6 +3952,9 @@ async fn pf_session_info(
             "multiway_equity_model": s.multiway_equity_model(),
             "icm": s.icm_summary(),
             "state": st.state,
+            "saved": st.saved.as_ref()
+                .filter(|(file, mark)| *mark == s.save_mark() && file.exists())
+                .and_then(|(file, _)| file.file_stem()?.to_str()),
         })
     })
     .await
@@ -4365,6 +4466,7 @@ fn claim_report(state: &AppState, name: &str, total: usize) -> Result<(), ApiErr
     };
     drop(r);
     state.share.stand_down();
+    state.kept.let_go();
     Ok(())
 }
 
@@ -5856,6 +5958,7 @@ struct ReportName {
 
 async fn report_get(Json(req): Json<ReportName>) -> Result<Json<serde_json::Value>, ApiError> {
     let path = report_path(&req.name).map_err(bad_request)?;
+    still_there(&path, &req.name)?;
     let text = std::fs::read_to_string(&path).map_err(|e| bad_request(e.to_string()))?;
     Ok(Json(
         serde_json::from_str(&text).map_err(|e| bad_request(e.to_string()))?,
@@ -5880,7 +5983,7 @@ async fn report_delete(Json(req): Json<ReportName>) -> Result<Json<serde_json::V
     if let Ok(dir) = report_lines_dir(&req.name) {
         let _ = std::fs::remove_dir_all(dir);
     }
-    std::fs::remove_file(&path).map_err(|e| bad_request(e.to_string()))?;
+    delete_file(&path)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -6107,6 +6210,7 @@ async fn pf_profile_get(
     Json(req): Json<PfProfileGet>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let path = profile_path(&req.name).map_err(bad_request)?;
+    still_there(&path, &req.name)?;
     let bytes = std::fs::read(&path).map_err(|e| bad_request(e.to_string()))?;
     let v: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| bad_request(e.to_string()))?;
@@ -6197,7 +6301,7 @@ async fn pf_scenario_delete(
     Json(req): Json<PfScenarioName>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let path = scenario_path(&req.name).map_err(bad_request)?;
-    std::fs::remove_file(&path).map_err(|e| bad_request(e.to_string()))?;
+    delete_file(&path)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -6896,7 +7000,6 @@ const SAVE_MAGIC_SMALL: &[u8] = b"GTOSOLVE4\n";
 #[derive(Deserialize)]
 struct SaveHeaderPeek {
     config: SpotConfig,
-    #[allow(dead_code)]
     iteration: u32,
     /// Typed here only so peek rejects a malformed value; `Solver::load`
     /// applies it. Anything load can refuse must fail in the peek, or the
@@ -6910,8 +7013,9 @@ struct SaveHeaderPeek {
     #[serde(default)]
     locks: Vec<(u32, Vec<f32>)>,
     #[serde(default)]
-    #[allow(dead_code)]
     lock_labels: Vec<(u32, String)>,
+    #[serde(default)]
+    positions: Option<[String; 2]>,
     /// Small saves only.
     #[serde(default)]
     exploit_pct: Option<f64>,
@@ -6922,10 +7026,15 @@ struct SaveHeaderPeek {
 /// What `peek_save` found out about a save.
 struct PeekedSave {
     spot: Spot,
+    small: bool,
+    iteration: u32,
     /// The accuracy it was saved with, percent of the pot.
     exploit_pct: Option<f64>,
     /// Memory the loader takes for a moment on top of the solve, in MB.
     staging_mb: f64,
+    locks: Vec<(u32, Vec<f32>)>,
+    lock_labels: Vec<(u32, String)>,
+    positions: Option<[String; 2]>,
 }
 
 /// Validate a .gto save WITHOUT allocating solver arenas: file exists, magic
@@ -6980,13 +7089,20 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     // session is already gone.
     solver::save::validate_locks(&spot, &header.locks)
         .map_err(|e| format!("bad lock section: {e}"))?;
+    let save = PeekedSave {
+        spot,
+        small,
+        iteration: header.iteration,
+        exploit_pct: header.exploit_pct.filter(|_| small),
+        staging_mb: 0.0, // a small one is unpacked straight into the arenas
+        locks: header.locks,
+        lock_labels: header.lock_labels,
+        positions: header.positions,
+    };
+    let spot = &save.spot;
     if small {
-        solver::save::check_small(&spot, header.shape, &mut r)?;
-        return Ok(PeekedSave {
-            spot,
-            exploit_pct: header.exploit_pct,
-            staging_mb: 0.0, // unpacked straight into the arenas
-        });
+        solver::save::check_small(spot, header.shape, &mut r)?;
+        return Ok(save);
     }
     // Four arena sections (regrets x2, strategy x2), each length-prefixed:
     // verify the recorded lengths and the total file size, so a truncated or
@@ -7014,11 +7130,7 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     }
     // each section is decoded through a transient f32 buffer of its size
     let staging_mb = spot.tree.data_size[0].max(spot.tree.data_size[1]) as f64 * 4.0 / 1e6;
-    Ok(PeekedSave {
-        spot,
-        exploit_pct: None,
-        staging_mb,
-    })
+    Ok(PeekedSave { staging_mb, ..save })
 }
 
 async fn load_solve(
@@ -7027,6 +7139,7 @@ async fn load_solve(
 ) -> Result<Json<TreeInfo>, ApiError> {
     let name = sanitize_name(&req.name)?;
     let path = saves_dir().join(format!("{name}.gto"));
+    still_there(&path, &name)?;
     let path_str = path
         .to_str()
         .ok_or_else(|| bad_request("bad path"))?
@@ -7038,6 +7151,7 @@ async fn load_solve(
     // probe spot (tree, no arenas) coexists with the old session; the loaded
     // arenas are allocated after the old ones are freed.
     let storage = storage_from_env();
+    let _room = kept::make_room(&state).await;
     let cap_mb = mem_cap_mb() + old_arena_credit_mb(&state) + multiway_api::arena_credit_mb();
     let probe_path = path_str.clone();
     let probe = tokio::task::spawn_blocking(move || peek_save(&probe_path, cap_mb, storage))
@@ -7082,8 +7196,9 @@ async fn load_solve(
         .map_err(bad_request)?;
 
     let spot = &solver.spot;
-    let info = tree_info(spot, solver.arena_bytes() as f64 / 1e6);
+    let info = tree_info(spot, solver.arena_bytes() as f64 / 1e6, true);
     let iteration = solver.iteration;
+    let unsolved_locks = solver.locks_moved();
     let spot_pot = spot.tree.config.starting_pot;
     let mut spot_request = spot_request_from_config(&spot.config);
     if let Some(req) = spot_request.as_mut() {
@@ -7095,6 +7210,9 @@ async fn load_solve(
         worker: None,
         lock_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     };
+    if !unsolved_locks {
+        state.kept.settled(&resize::Of::Two(session.solver.clone()));
+    }
     let status = StatusInfo {
         state: "done".to_string(),
         iteration,
@@ -7125,6 +7243,11 @@ fn sizes_to_string(sizes: &[solver::tree::BetSize]) -> String {
             solver::tree::BetSize::PrevMult(m) => format!("{m}x"),
             solver::tree::BetSize::AllIn => "a".to_string(),
             solver::tree::BetSize::AllInUpTo(p) => format!("a{p}"),
+            solver::tree::BetSize::Geometric(n, most) => {
+                let streets = if *n > 0 { n.to_string() } else { String::new() };
+                let most = most.map_or(String::new(), |p| p.to_string());
+                format!("{streets}e{most}")
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -7306,6 +7429,7 @@ async fn main() {
         report_queue: Default::default(),
         why: Default::default(),
         resize: Default::default(),
+        kept: Default::default(),
         hands: Default::default(),
         share: Default::default(),
     });
@@ -7341,6 +7465,9 @@ async fn main() {
         .route("/api/resize/loaded", post(resize::loaded))
         .route("/api/resize/stop", post(resize::stop))
         .route("/api/resize/node", post(resize::node))
+        .route("/api/kept", get(kept::status).post(kept::keep))
+        .route("/api/kept/drop", post(kept::discard))
+        .route("/api/kept/node", post(kept::node))
         .route("/api/lock", post(lock_node))
         .route(
             "/api/profile_locks",
@@ -7403,6 +7530,7 @@ async fn main() {
             "/api/hands/save",
             post(hands::save).layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)),
         )
+        .route("/api/hands/note", post(hands::note))
         .route("/api/hands/delete", post(hands::delete))
         .route(
             "/api/hands/run",
@@ -7501,14 +7629,20 @@ async fn main() {
         );
     }
     let shown = browser_addr(addr);
-    println!("GTO solver running at http://{shown}");
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(error) => {
             eprintln!("cannot bind {addr}: {error}");
+            if error.kind() == std::io::ErrorKind::AddrInUse {
+                eprintln!(
+                    "GTOpen may be running already: open http://{shown}, or set PORT to start \
+                     another one"
+                );
+            }
             std::process::exit(1);
         }
     };
+    println!("GTO solver running at http://{shown}");
     let served = if solver::assets::package_dir().is_some() {
         quit::serve_until_quit(listener, app).await
     } else {
@@ -7736,6 +7870,15 @@ mod allin_threshold_tests {
             "message should name the unit: {err}"
         );
         assert!(err.contains("0.85"), "message should echo the value: {err}");
+    }
+
+    /// A solve that is opened shows its sizes the way they were typed.
+    #[test]
+    fn sizes_come_back_as_they_were_typed() {
+        for typed in ["33 75", "2.5x a", "e", "2e 33", "e150", "3e87.5 a"] {
+            let sizes = solver::tree::parse_sizes(typed).unwrap();
+            assert_eq!(sizes_to_string(&sizes), typed);
+        }
     }
 
     #[test]

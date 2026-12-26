@@ -1,6 +1,6 @@
 # Browse and the page as a whole
 
-The Compare tab, the best size box, the box that solves on from a decision (closer from here, other bet sizes), hover tips, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
+The Compare tab, the keys that walk a line, the best size box, the box that solves on from a decision (closer from here, other bet sizes), what changed since a kept solve, hover tips, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
 
 ## Compare tab
 
@@ -25,6 +25,21 @@ part that takes one action (`copyRanges` in `browse.js` and `preflop_lab.js`
 say what is offered). `navigator.clipboard` is only there on https and on the
 computer itself, so a phone that opens GTOpen over the network copies the old
 way (`execCommand`). Page only.
+
+## The keys that walk a line
+
+`web/js/line_keys.js` (`node tools/test_line_keys.mjs`): one set of keys for
+every line of play. `actionKeys` gives them to a decision's actions, the same
+as `buttonsOf` in `practice_deck.js`, and `walkByKeys` listens, in Browse
+(`pressKey`) and in the Preflop Lab. Any new key goes through `pressed`, not
+`e.key`: with Korean or Russian letters on, the key marked F does not give an
+"f". ← and → belong to the hand grid only while it shows its ring (class
+`keys`): a click on a hand focuses the grid too, and then they still go along
+the line. A key pressed while a decision is still being read waits for it: it
+means the next one.
+
+Another card (`dealCard`, for + and − and for a click in the deck) keeps what
+the line has after it, because every card has the same actions behind it.
 
 ## Hover tips on the hand grids
 
@@ -236,6 +251,11 @@ Three players:
   turn 1 with two left, 8 facing a bet, 50 after a check; flop 20 with two
   left, 80 to 130 facing a bet, and after a check 770 to get to 0.15% (760 MB).
   That is 35 to 60 ns per hand, action and round, and 70 to 390 rounds.
+- From the click to the answer on an M1 Max, its 10 cores against its GPU (K72
+  rainbow, 169 hands each, 460 million entries a round, 60 rounds solved
+  before): facing a bet 72 and 82 s against 16 and 19 s, after a bet and a call
+  6.5 s against 1.6 s. The flop's first decision takes the GPU 79 s, and two
+  other bet sizes there 98 s.
 - So the limit for what starts by itself is a twelfth of the two-player one
   (`BY_ITSELF_THREE`), and `/loaded` stays empty where Browse leaves EVs out
   (`MwBranch::quick`): the row then has only its button.
@@ -247,6 +267,64 @@ Tests: `cargo test --release -p solver --test resize`,
 `cargo test --release -p server resize::`,
 `cargo test --release -p server --test three_player_resize`,
 `node tools/test_resize.mjs`.
+
+## What changed between two solves
+
+KEEP TO COMPARE puts the open solve aside; from then on every decision says
+what is different from it. Page: `web/js/kept.js` (arithmetic and words) and
+"the kept solve" in `browse.js`; server: `server/src/kept.rs`; the same
+decision in the other tree: `solver/src/alike.rs`. Two players or three.
+
+- `GET /api/kept`: what is kept, or null. `POST /api/kept` keeps the open solve
+  (`{}`) or a save (`{save, players}`), `/api/kept/drop` lets go of it.
+  `/api/kept/node {path}` takes a path of the OPEN solve and answers `{id,
+  unchanged, differences, why, note, view, same}`: `view` is the kept solve's
+  decision in the shape of `/api/node` (or `/api/mw/node`), `same` the place of
+  each open action in it. Without a `view`, `why` names the reason in one word
+  and `note` in a sentence for the page. Only "missing" is about this one
+  decision. Like `/api/resize` it has no `mw` form.
+- It is held as the bytes of a small save, in memory and never in `saves/`, so
+  its numbers are rounded a little: a decision that read 68.8% can say "was
+  68.9%". A build, a load and a solve leave it alone.
+- To be read it becomes a solver, which takes the memory of a second solve
+  (`room_mb`). That one goes when a solve of any kind starts, while a spot is
+  built or loaded (`make_room`, before the memory is counted) and after ten
+  minutes of rest, and comes back from the bytes.
+- The session's solver is locked only to ask what it solves and where the line
+  leads, never while the kept one is unpacked or read. While a solve runs
+  nothing is compared; the page asks again when it is done.
+- Kept is the solve with the locks it was SOLVED with (`settled`): somebody who
+  locks first and then presses KEEP gets the solve from before the lock.
+- Decisions are matched by what the actions are, never by their place in the
+  list. A bet is matched by its amount in pots of the root, so a 75% bet stays
+  the 75% bet in a spot with another pot.
+- Compared are spots with the same players and the same cards on the board.
+  Everything else may differ and is named in the line above the grid, in the
+  words of the setup form (`differences`).
+
+On the page:
+
+- With nothing kept the page is as it was before this came. Kept and hidden:
+  only the line above the grid is there.
+- The decision is drawn first and the old numbers are added when they are
+  there (`readWas`). They belong to one `view` object: an answer for another
+  one is dropped. What draws a decision anew has to go through `refresh`.
+- CHANGES shows for each hand the action whose share moved most, in points, and
+  the one it takes MORE often when two moved about as far. An action that only
+  the kept solve has is never shown there: after a change of sizes it would be
+  on every hand that bets. One dashed line under the action tiles names it
+  ("Gone: Bet 10 (50%), was 16.7%"). Under 2 points a cell says nothing, and a
+  hand that gets here under 2% as often as the busiest one has no play to
+  compare.
+- The bar is as long as the change is big, hollow when it is less often. It lies
+  under the name, on a faint track: bars from the bottom up ran through the
+  number, and on a phone the number had no other place that is not the name's.
+- EXPLOIT has no old numbers (the best reply is no solve's), and neither has a
+  decision solved on from (`browser.sizes`).
+
+Tests: `cargo test --release -p solver --lib alike`,
+`cargo test --release -p server kept::`,
+`cargo test --release -p server --test kept`, `node tools/test_kept.mjs`.
 
 ## The README's pictures
 

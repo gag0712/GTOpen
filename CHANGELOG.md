@@ -2,11 +2,75 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.114.1 - 2026-12-26
+
+- Preflop Lab: a saved game still reads "saved", under its name, after a refresh of the page. It read "unsaved", as if the save had not worked. It becomes "unsaved" again when you solve on, lock something or change a player.
+- Preflop Lab: after a refresh, or after opening a saved game, the scenario list names the scenario the game was built from. It said "Current game (custom settings)".
+- Preflop Lab: an opened game says "opened" beside its iterations. It said "stopped", also when its solve had been finished.
+- Browse, WHY: the words in the hand grid ("semi-bluff", "eq. denial") are no longer cut off in windows of 1280 to 1440 pixels, and the "?" of the heading stays beside its last word.
+- "saved" and "opened" arrive the next time GTOpen is restarted (it rebuilds itself), the rest after a refresh.
+
+## 1.114.0 - 2026-12-26
+
+- Setup, bet sizes: there is a new size, `e`. It bets the same share of the pot on every street that is left, so that the last bet is all-in (geometric sizes). With 100 in the pot and 1,300 behind it bets the pot on the flop, the turn and the river. `2e` does that over two streets, and `e150` never bets more than 150% of the pot. It works for bets, raises and leads, with two players and with three.
+- With three players it counts on one caller each time. When both others call, the next bet is a smaller share.
+- A solve with this size stays on your computer when SHARE SOLVES is on: the data pool does not know it yet.
+- Browse, OTHER BET SIZES takes `e` too, and a PioSOLVER tree with geometric sizes keeps them.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.113.0 - 2026-12-26
+
+- My Hands: the tag and the note on a hand are quicker to reach. Point at a hand in the list and click the small ring in front of its number: a box opens with the five colors and room to write, without opening the hand. On a phone, open the hand and tap the ring beside your seat. It saves by itself.
+- The ring becomes a dot in the tag's color, or a small page when there is a note. Point at it to read the note. In an opened hand the note is beside the table; click it to change it. The filter for them is called **Tag** and is there once a hand has one.
+- Tags and notes are kept beside the session, hand by hand, so what you mark on your phone while the PC checks the same hands is on both. Deleting a session deletes them too.
+- Browse, node locking: a "Least EV loss" lock now lands on the frequencies you ask for. With three or more actions it could stop a little short of them, and in a spot that was hardly solved yet by several points. It is also worked out much quicker.
+- This arrives the next time GTOpen is restarted (it rebuilds itself). Until then the page shows no tags and notes.
+
+## 1.112.0 - 2026-12-26
+
+- Setup: the range grid has undo and redo, also with Ctrl+Z and Ctrl+Shift+Z. They take back a stroke, clear, fill 100%, an applied text or a range that came with another spot. Each player's range has its own steps. A slip of the mouse or a click on clear could not be taken back before.
+- Setup: beside the number of combos stands what share of all hands the range is, for example "272.0 combos · 20.5%".
+- This is in the page: it works after a refresh.
+
+## 1.111.0 - 2026-12-26
+
+- Browse and the Preflop Lab can be walked with the keys of Practice: F folds, C checks or calls, A goes all-in, R makes the one bet or raise there is, and 1 2 3 choose among several. In Browse every action shows its key. ← (or Backspace) goes back a decision, → goes forward again.
+- Browse: + and − put the next higher or lower card on the turn or the river and stay at the decision you are looking at, so one press shows how the play changes with the card. Picking another card with the mouse keeps what was played after it too. The line used to end there.
+- The keys work with Korean, Russian, Greek or other letters turned on, in Practice and for typing in a hand too. They did nothing there.
+- Browse: the FILTER tag on a chosen action no longer covers its name when the actions stand close together.
+- This is in the page: it works after a refresh.
+
+## 1.110.1 - 2026-12-26
+
+- Opening a save, a Preflop Lab game or a report that you deleted in another window says that it is not there any more, and the list lets go of it. It said "No such file or directory (os error 2)". Deleting one that is gone already is no error.
+- The list of saved solves keeps the one you picked when you save another one.
+- On the narrowest phones Setup no longer slides sideways a little.
+- The plain words of the messages arrive the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.110.0 - 2026-12-26
+
+- Browse shows what changed between two solves. Press KEEP TO COMPARE, change something (a lock, a bet size, a range, the stacks) and solve again: every decision then says how often each action is taken now and how often it was, for the whole range, for each hand and for its combos, and what the EV of each player was.
+- A new view of the hand grid, CHANGES, shows at one look which hands play differently. +23 in the color of a bet means that the hand makes this bet 23% of the time more often than before (52%, was 29%). Click an action to see the change in that action alone.
+- The line above the grid says what is different about the two spots, for example "1 lock, was none" or "river bets 33 75, was 50". HIDE takes the old numbers off the page, DROP lets go of the kept solve.
+- The kept solve stays while you build, open and solve other spots, until you drop it, keep another one or close GTOpen. A save can be the kept one too: pick it in the list of saved solves and press "compare".
+- It works with two players and with three. GTOpen has to be restarted for it (it rebuilds itself).
+
+## 1.109.0 - 2026-12-26
+
+- Macs with Apple silicon (M1 or newer, macOS 13): the Preflop Lab now solves on the Mac's own GPU, cash games and tournaments alike, by itself. With four players or more it is about four to six times as fast on an M1 Max, and the processor stays free meanwhile. The line under the game's settings says where a game will solve; very small games, heads-up with the usual sizes for example, stay on the processor.
+- This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
+
 ## 1.108.0 - 2026-12-26
 
 - Macs with Apple silicon: three-player flops and turns now solve on the Mac's own GPU too, by themselves: on the Setup/Solve Postflop page, in the flop reports, in My Hands, and with SOLVE CLOSER and OTHER BET SIZES in Browse. On an M1 Max a flop takes about a quarter of the time it took on the processor, and the processor stays free meanwhile. STOP, the time left and the accuracy work as before, and a spot with locks is solved there as well.
 - My Hands: a Mac now checks a three-player flop with more bet sizes where the memory allows it, because the GPU has the time for them. The line under the hand says which sizes it was solved with, as before.
-- Three players who play for tournament prizes are solved on the processor, as before, and so is a spot that does not fit in the free memory.
+- Three players who play for tournament prizes are solved on the GPU too, with bounties or without. That takes it about 1.7 times as long as playing for chips, and it is still three to four times as fast as the processor. A spot that does not fit in the free memory is solved on the processor, as before.
+- On a Mac, what a new tree says about the GPU's memory no longer counts the spot that was open before it. After a big one it could say that the processor would solve, although the GPU did.
+- Three players: a solve that you let go on and stopped right away is saved with its accuracy again. The save could say that the accuracy was not known.
+- "copy range" pressed while Browse or the chart is still opening does nothing now. It ran into an error.
+- Preflop Lab: the model editor works while a size in the form cannot be read, "3x" for example. It opened half empty, and nothing could be painted in it.
+- Preflop Lab: a decision that arrives after you changed to the pre-solved charts is no longer drawn as one of them.
+- Starting GTOpen while it is already running says so and gives the address to open. It first said that it was running, and then that it could not start.
 - This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
 
 ## 1.107.0 - 2026-12-26

@@ -1,8 +1,8 @@
 // Vector CFR kernels for three players. What they work out is that of
 // multiway/solver.rs, multiway/eval.rs and multiway/pairs.rs; how a tree
 // becomes lists of work stands in plan.rs, the tables of hands in hands.rs and
-// showdowns.rs. The kernels for leaves are in leaves.metal, which follows this
-// file.
+// showdowns.rs. The kernels for leaves are in leaves.metal and orders.metal,
+// which follow this file.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -67,6 +67,18 @@ struct Tables {
     device const uint* two_slots;
     device const uint2* two_hands;
     device const uint4* two_holdings;
+    // by river, traverser and side (orders.rs)
+    device const uint* order_at;
+    device const ushort4* order_rows;
+    device const uint* order_walk;
+    device const ushort4* order_hands;
+    device const ushort4* order_cards;
+    device const uint* order_ranks;
+    device const ushort* order_steps;
+    device const uint4* order_holdings;
+    device const uint* order_slots;
+    device const uint2* order_mine;
+    device const uchar* order_ahead[3][3]; // by what counts and traverser
     // the work (plan.rs)
     device const Act* acts[3];
     device const Fall* falls[3];
@@ -87,15 +99,15 @@ struct Tables {
     uint pairs[3]; // fours of `crossed`
     uint one_room[3][3]; // states, strengths, slots
     uint two_room[3][3]; // sums, strengths, slots
+    uint order_room[3][3]; // the same
     uint cards;
-    uint pad;
 };
 
 struct Args {
     uint start; // first entry of the list
     uint p;     // the traverser, or whose reaches
     uint mode;  // down: 1 = average strategy; eval: 0 best response, 1 average
-    uint side;  // heads_up: which opponent is still in
+    uint side;  // heads_up: which opponent is still in; prizes: which side
     uint out;   // where in `roots`
     float pos, neg, strat; // discounts
 };
