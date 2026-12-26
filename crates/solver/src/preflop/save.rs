@@ -104,8 +104,10 @@ struct Header {
     lock_notes: Vec<(u32, LockNote)>,
     /// Whether the locks changed since the last solve: of the hero or the
     /// table on screen, and of the table behind hero mode.
-    #[serde(default)]
-    locks_moved: (bool, bool),
+    #[serde(default, skip_serializing_if = "Moved::is_no")]
+    locks_moved: Moved,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    locks_moved_behind: bool,
     /// Where they did, the locks that solve was made with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     learned_locks: Option<LockList>,
@@ -146,6 +148,27 @@ impl Measured {
 }
 
 type LockList = Vec<(u32, Vec<f32>)>;
+
+/// `Header::locks_moved`: yes or no. The versions from 1.94 to 1.115.1 of this
+/// fork wrote both answers as a pair here.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Moved {
+    Here(bool),
+    HereAndBehind(bool, bool),
+}
+
+impl Default for Moved {
+    fn default() -> Self {
+        Moved::Here(false)
+    }
+}
+
+impl Moved {
+    fn is_no(&self) -> bool {
+        *self == Self::default()
+    }
+}
 
 fn write_slice(w: &mut BufWriter<std::fs::File>, slice: &[f32]) -> Result<(), String> {
     w.write_all(&(slice.len() as u64).to_le_bytes())
@@ -299,7 +322,8 @@ impl PreflopSolver {
             pre_hero_frozen: self.pre_hero_frozen.clone(),
             hero_backup: self.hero_backup_meta(),
             lock_notes: sorted(self.lock_book.notes.iter().map(|(k, v)| (*k, v.clone()))),
-            locks_moved: (self.locks_moved(), behind.is_some()),
+            locks_moved: Moved::Here(self.locks_moved()),
+            locks_moved_behind: behind.is_some(),
             learned_locks: self
                 .locks_moved()
                 .then(|| self.learned_locks().map(list))
@@ -527,7 +551,11 @@ impl PreflopSolver {
             false => Some(locks.clone()),
             true => with.map(|l| l.into_iter().collect()),
         };
-        s.set_learned_locks(learned(header.locks_moved.0, header.learned_locks));
+        let (moved, moved_behind) = match header.locks_moved {
+            Moved::Here(moved) => (moved, header.locks_moved_behind),
+            Moved::HereAndBehind(moved, behind) => (moved, behind),
+        };
+        s.set_learned_locks(learned(moved, header.learned_locks));
         s.hero = header.hero;
         s.pre_hero_frozen = header.pre_hero_frozen;
         if let Some((seat, iteration)) = header.hero_backup {
@@ -541,7 +569,7 @@ impl PreflopSolver {
                 iteration,
                 regrets,
                 sums,
-                learned: learned(header.locks_moved.1, header.learned_locks_behind),
+                learned: learned(moved_behind, header.learned_locks_behind),
             }));
         }
         // The learned correction is not saved: recompute it from the loaded
