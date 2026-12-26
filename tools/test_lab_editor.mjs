@@ -1,7 +1,7 @@
 // The numbers before the flop in the Preflop Lab's model editor
 // (web/js/preflop_lab.js) on the page's own index.html against a small server
 // made up here. An empty box shows the number it stands for, and none where
-// the answer goes by the size.
+// the answer goes by the size; a number that is not used says what it needs.
 // node tools/test_lab_editor.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -80,6 +80,27 @@ assert.match(box('pfe-fvr').placeholder, /84\.4/, '100 - 0.65 x 24');
 assert.ok(derived('pfe-fvr') && derived('pfe-fsq'));
 assert.ok(!box('pfe-fvrb').placeholder, 'they fold more to a big raise, how much more goes by the size');
 assert.doesNotMatch(box('pfe-buckets').querySelector('[data-b="2"]').dataset.tip, /every open size/);
+await type('pfe-fsq', '80');
+assert.ok(!derived('pfe-fsq'), 'a typed number is not a derived one');
+
+// ----- a number for big raises: with its size, and beside one for the others -----
+const needs = box('pfe-fvrb-needs');
+assert.ok(needs.hidden);
+let stats = await type('pfe-fvrb', '90');
+assert.equal(stats.cont_vs_raise_bands, null);
+assert.equal(needs.textContent, 'not used without its size');
+assert.ok(!needs.hidden);
+stats = await type('pfe-fvrthr', '5');
+assert.equal(stats.cont_vs_raise_bands, null);
+assert.equal(needs.textContent, 'not used without \u201cfold vs raise\u201d');
+stats = await type('pfe-fvr', '85');
+assert.deepEqual(stats.cont_vs_raise_bands, [[4.99, 15], [999, 10]]);
+assert.ok(needs.hidden);
+stats = await type('pfe-fvr', '');
+assert.equal(stats.cont_vs_raise_bands, null);
+assert.ok(!needs.hidden);
+stats = await type('pfe-fvrb', '');
+assert.ok(needs.hidden, 'empty again: they react to the size like most do');
 
 assert.deepEqual(lost, []);
 console.log('lab editor: ok');
