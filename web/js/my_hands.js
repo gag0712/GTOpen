@@ -1766,8 +1766,10 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   };
   async function readPool() {
     const hands = new Map();
-    for (const [, doc] of await sessionDocs()) for (const h of doc.hands || []) if (!hands.has(h.id)) hands.set(h.id, h);
+    // a hand two sessions hold counts once, as the one that could read it has it (`newHands`)
+    for (const [, doc] of await sessionDocs()) for (const h of doc.hands || []) if (!hands.has(h.id) || (hands.get(h.id).odd && !h.odd)) hands.set(h.id, h);
     S.pool.hands = [...hands.values()];
+    S.pool.key = '';   // the same hands may be other copies now
     if (S.view === 'them' && S.pool.all) { renderList(); renderFilters(); }
   }
   // The hands counted, and what was counted in them (kept until one of them changes).
