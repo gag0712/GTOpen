@@ -1025,6 +1025,15 @@ fn gpu_answers() -> bool {
     gpu_there() && solver::gpu::vram_info_mb().is_some() && solver::device::refused().is_none()
 }
 
+/// Why the card that is there is not used, where that is known.
+fn card_trouble() -> Option<String> {
+    #[cfg(feature = "card")]
+    if gpu_enabled() {
+        return solver::device::trouble();
+    }
+    None
+}
+
 /// Safety headroom (MB) kept free on top of the VRAM estimate, for the CUDA
 /// context, plan arrays and lock tables not counted in the estimate.
 const GPU_MARGIN_MB: u64 = 512;
@@ -1183,6 +1192,16 @@ impl StoragePolicy {
 pub(crate) fn batch_card_mb() -> Option<f64> {
     let (budget_mb, usable) = gpu_budget();
     usable.then_some(budget_mb as f64)
+}
+
+/// What is left of it for a two-player solve beside other programs. One that
+/// does not fit there has to hold its numbers in 16 bits: only then can the
+/// card solve it in less memory (`GpuSolver::in_batch`).
+fn beside_others(card_mb: Option<f64>) -> Option<f64> {
+    #[cfg(feature = "card")]
+    return card_mb.map(solver::gpu::without_others);
+    #[cfg(not(feature = "card"))]
+    card_mb
 }
 
 /// Arena-copy headroom multiplier required before `StoragePolicy::Auto` picks
@@ -1970,7 +1989,7 @@ fn gpu_solve_loop(
         app.status.lock().unwrap().state = "stopped".to_string();
         return Ok(());
     }
-    let (mut gpu, pot, base) = {
+    let (gpu, pot, base) = {
         let mut s = lock_unpoisoned(&solver);
         // fits restart their node's average before the arenas are uploaded
         s.prepare_fits();
@@ -2008,8 +2027,20 @@ fn gpu_solve_loop(
     println!("solving on GPU");
     // the time shown is the user's wait, so a first pass counts
     let start = started.unwrap_or_else(std::time::Instant::now);
-    let result = gpu_solve_inner(&mut gpu, solver, stop, lock_gen, app, req, base, pot, start);
-    if result.is_err() {
+    let mut engine = Some(gpu);
+    let result = gpu_solve_inner(
+        &mut engine,
+        budget,
+        solver,
+        stop,
+        lock_gen,
+        app,
+        req,
+        base,
+        pot,
+        start,
+    );
+    if let (Err(_), Some(gpu)) = (&result, &mut engine) {
         // best-effort final sync — see the fallback guarantee above
         let mut s = lock_unpoisoned(&solver);
         let _ = gpu.sync_to_cpu(&mut s);
@@ -2055,10 +2086,13 @@ fn first_pass(
     pass.hand_over(&mut s).ok()
 }
 
+/// `engine` holds the solve on the card. After an error it may hold nothing: the
+/// solver has it all then.
 #[cfg(feature = "card")]
 #[allow(clippy::too_many_arguments)]
 fn gpu_solve_inner(
-    gpu: &mut solver::gpu::GpuSolver,
+    engine: &mut Option<solver::gpu::GpuSolver>,
+    budget: u64,
     solver: &Arc<Mutex<Solver>>,
     stop: &AtomicBool,
     lock_gen: &std::sync::atomic::AtomicU64,
@@ -2068,6 +2102,7 @@ fn gpu_solve_inner(
     pot: f64,
     start: std::time::Instant,
 ) -> Result<(), String> {
+    const NOT_THERE: &str = "this solve is not on the card";
     let mut level_start = std::time::Instant::now();
     let mut seen_gen = lock_gen.load(Ordering::Relaxed);
     let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
@@ -2079,6 +2114,11 @@ fn gpu_solve_inner(
         if g != seen_gen {
             seen_gen = g;
             let mut s = lock_unpoisoned(&solver);
+            let prev_epoch = engine.as_ref().map(|gpu| gpu.average_epoch());
+            if let Some(gpu) = engine.take_if(|gpu| !gpu.takes_locks_of(&s)) {
+                *engine = Some(gpu.in_one_piece(&mut s, budget)?);
+            }
+            let gpu = engine.as_mut().ok_or(NOT_THERE)?;
             // keep the device's dual progress for fits that stay, then a fit
             // added mid-solve restarts its node's average on both sides
             gpu.download_fits(&mut s)?;
@@ -2090,10 +2130,9 @@ fn gpu_solve_inner(
                 }
                 s.accept_locks();
             }
-            let prev_epoch = gpu.average_epoch();
             gpu.update_locks(&s)?;
             gpu.update_fits(&s, &fresh)?;
-            if gpu.average_epoch() != prev_epoch || gpu.iteration < base {
+            if Some(gpu.average_epoch()) != prev_epoch || gpu.iteration < base {
                 // a new trust level (POST /api/trust) or a lock restarted the
                 // averages: the budget and chart start again
                 base = gpu.iteration;
@@ -2106,6 +2145,7 @@ fn gpu_solve_inner(
                 st.ends = None;
             }
         }
+        let gpu = engine.as_mut().ok_or(NOT_THERE)?;
         // a warm start has no strategy to show before its first round
         let bare = base == solver::warm::WARM_CLOCK && gpu.iteration == base;
         if stop.load(Ordering::Relaxed) && !bare {
@@ -3237,6 +3277,8 @@ async fn pf_solve(
                                     );
                                 }
                             }
+                            // (rounds that were lost with the card are not done)
+                            done = s.iteration.saturating_sub(start_round);
                             {
                                 let mut st = status.lock().unwrap();
                                 st.gpu = false;
@@ -3476,6 +3518,7 @@ async fn pf_solve(
                                     );
                                 }
                             }
+                            done = s.iteration.saturating_sub(start_round);
                             let mut st = status.lock().unwrap();
                             st.gpu = false;
                             st.gpu_note = format!("GPU failed: {err} — continuing on CPU");
@@ -4642,6 +4685,7 @@ fn claim_report(state: &AppState, name: &str, total: usize) -> Result<(), ApiErr
         ));
     }
     state.report_stop.store(false, Ordering::Relaxed);
+    *lock_unpoisoned(&NOT_ON_THE_CARD) = None;
     *r = ReportStatus {
         running: true,
         name: name.to_string(),
@@ -4808,7 +4852,7 @@ fn board_set_up<'a>(
         .map_or_else(batch_card_mb, |(_, card)| card.budget_mb());
     let (storage, arena_mb) = job
         .storage
-        .choose(&built, cap_mb, factor, card_mb)
+        .choose(&built, cap_mb, factor, beside_others(card_mb))
         .map_err(|(_, arena_mb)| {
             BoardErr::Failed(format!(
                 "{board}: tree too large ({arena_mb:.0} MB of solver data, \
@@ -4893,10 +4937,8 @@ fn board_play<'a>(
                                             (it, pct, "gpu")
                                         }
                                         Err(e) => {
-                                            println!(
-                                                "report: GPU readback failed on {} ({e}); solving on CPU",
-                                                solver.spot.config.board
-                                            );
+                                            let why = format!("its answer was lost: {e}");
+                                            report_on_cpu(&solver.spot.config.board, &why);
                                             report_solve_cpu(
                                                 &mut solver,
                                                 max_iterations,
@@ -4909,10 +4951,7 @@ fn board_play<'a>(
                                 }
                                 GpuRun::Stopped(it) => (it, -1.0, "gpu"),
                                 GpuRun::Failed(e) => {
-                                    println!(
-                                        "report: no GPU solve of {} ({e}); solving on CPU",
-                                        solver.spot.config.board
-                                    );
+                                    report_on_cpu(&solver.spot.config.board, &e);
                                     report_solve_cpu(
                                         &mut solver,
                                         max_iterations,
@@ -4924,10 +4963,8 @@ fn board_play<'a>(
                             }
                         }
                         Err(e) => {
-                            println!(
-                                "report: no GPU solve of {} (it does not fit the card: {e}); solving on CPU",
-                                solver.spot.config.board
-                            );
+                            let why = format!("it does not fit the card: {e}");
+                            report_on_cpu(&solver.spot.config.board, &why);
                             report_solve_cpu(&mut solver, max_iterations, target, stop, &|_, _| {})
                         }
                     }
@@ -5498,6 +5535,25 @@ fn report_solve_with_sync(
     )
 }
 
+/// Why the card did not take the last flop that a report solved on the CPU.
+static NOT_ON_THE_CARD: Mutex<Option<String>> = Mutex::new(None);
+
+/// A flop of a report goes to the CPU, because of `why`. That is said aloud, and
+/// in the report: one silently crawling on the CPU is the worst way to lose an
+/// afternoon.
+#[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
+fn report_on_cpu(spot: &str, why: &str) {
+    println!("report: no GPU solve of {spot} ({why}); solving on CPU");
+    *lock_unpoisoned(&NOT_ON_THE_CARD) = Some(why.into());
+}
+
+/// For a report's file with these flops: the reason, if any of them was solved
+/// on the CPU for one.
+fn cpu_because(on_cpu: impl IntoIterator<Item = bool>) -> Option<String> {
+    let why = lock_unpoisoned(&NOT_ON_THE_CARD).clone();
+    why.filter(|_| on_cpu.into_iter().any(|cpu| cpu))
+}
+
 /// What the graphics card's start of a solve needs from the processor, when
 /// it was worked out ahead ([`CardStart::of`]); empty, the start does it all.
 #[derive(Default)]
@@ -5520,10 +5576,7 @@ impl CardStart {
 
     #[cfg(feature = "card")]
     fn go(self, solver: &Solver) -> Result<solver::gpu::GpuSolver, String> {
-        match self.ready {
-            Some(ready) => solver::gpu::GpuSolver::from_ready(solver, ready),
-            None => solver::gpu::GpuSolver::new(solver),
-        }
+        solver::gpu::GpuSolver::in_batch(solver, self.ready)
     }
 }
 
@@ -5713,12 +5766,7 @@ fn report_solve_inner(
         ) {
             GpuRun::Done(iterations, pct) => return (iterations, pct, "gpu"),
             GpuRun::Stopped(iterations) => return (iterations, -1.0, "gpu"),
-            // LOUD fallback: a report silently crawling on CPU because the
-            // trees don't fit VRAM is the worst way to lose an afternoon
-            GpuRun::Failed(e) => println!(
-                "report: no GPU solve of {} ({e}); solving on CPU",
-                solver.spot.config.board
-            ),
+            GpuRun::Failed(e) => report_on_cpu(&solver.spot.config.board, &e),
         }
     }
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
@@ -5782,6 +5830,7 @@ fn write_report(
         "lines": true,
         "why": req.why,
         "sweep_parent": req.sweep_parent,
+        "cpu_because": cpu_because(rows.iter().map(|row| row["engine"] == "cpu")),
         "flops": rows,
     });
     if let Some(three) = &req.three {

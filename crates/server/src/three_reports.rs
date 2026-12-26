@@ -84,11 +84,7 @@ fn solve(job: &BoardJob, solver: MwSolver) -> Result<(MwSolver, f64, &'static st
         match on_card(job, &solver) {
             Ok(Some((solver, pct))) => return Ok((solver, pct, "gpu")),
             Ok(None) => return Err(BoardErr::Stopped),
-            // said aloud, as for two players: a report on the processor is slow
-            Err(e) => println!(
-                "report: no GPU solve of {} ({e}); solving on CPU",
-                solver.spot.config.board
-            ),
+            Err(e) => report_on_cpu(&solver.spot.config.board, &e),
         }
     }
     let mut solver = solver;
@@ -97,10 +93,7 @@ fn solve(job: &BoardJob, solver: MwSolver) -> Result<(MwSolver, f64, &'static st
         match on_metal(job, &mut solver) {
             Ok(Some(pct)) => return Ok((solver, pct, "gpu")),
             Ok(None) => return Err(BoardErr::Stopped),
-            Err(e) => println!(
-                "report: no GPU solve of {} ({e}); solving on CPU",
-                solver.spot.config.board
-            ),
+            Err(e) => report_on_cpu(&solver.spot.config.board, &e),
         }
     }
     loop {

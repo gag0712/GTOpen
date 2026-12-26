@@ -287,6 +287,10 @@ pub(super) fn set_up<'a>(
         .batch
         .map_or_else(batch_card_mb, |(_, card)| card.budget_mb());
     let (gpu, cap) = (gpu_for(card_mb), check.cap_mb);
+    if check.gpu_only && matches!(gpu, Gpu::No) {
+        let why = card_trouble().unwrap_or_else(|| "none is answering".into());
+        return Err(card_verdict(0.0, None, &why));
+    }
     let sized = choose(spot, &job.leaner, cap, gpu, check.gpu_only, cpu_limit())?;
     let held = arena_mb(&sized.spot) + 2.0 * sized.spot.tree.bytes() as f64 / 1e6;
     let room = check.batch.map(|(room, _)| room.claim(held, cap));
@@ -446,6 +450,17 @@ fn solve_card(
     Err("this GTOpen was built without the graphics card engine".into())
 }
 
+/// Whether the card got three players wrong, and two right.
+fn only_for_two() -> bool {
+    #[cfg(feature = "card")]
+    {
+        use solver::device::{refused, refused_three};
+        refused_three().is_some() && refused().is_none()
+    }
+    #[cfg(not(feature = "card"))]
+    false
+}
+
 pub(super) fn solve<'a>(check: &Check<'a>, mut flop: Flop3<'a>) -> Result<Flop3<'a>, JobErr> {
     let t0 = std::time::Instant::now();
     let (rounds, target) = (check.max_iterations, check.target);
@@ -454,6 +469,12 @@ pub(super) fn solve<'a>(check: &Check<'a>, mut flop: Flop3<'a>) -> Result<Flop3<
         .then(|| solve_card(&mut flop.solver, rounds, target, check.stop, check.seen));
     let (ran, engine) = match on_card {
         Some(Ok(ran)) => (ran, "gpu"),
+        // a card may be good for two players only: the hands of two go on
+        Some(Err(why)) if check.gpu_only && only_for_two() => {
+            return Err(JobErr::Left(format!(
+                "The graphics card is not used for three players: {why}."
+            )));
+        }
         Some(Err(why)) if check.gpu_only => {
             return Err(card_verdict(flop.least_mb, card_mb(), &why));
         }

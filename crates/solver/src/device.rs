@@ -74,17 +74,30 @@ pub fn is_amd() -> bool {
 /// else: on Windows AMD's counts everybody else's share as free. In tests
 /// `SOLVER_GPU_LEFT_GB` says it.
 pub(crate) fn left_now() -> Option<u64> {
-    if let Some(gb) = std::env::var("SOLVER_GPU_LEFT_GB")
-        .ok()
-        .and_then(|gb| gb.parse::<f64>().ok())
-    {
-        return Some((gb * 1e9) as u64);
+    let told = left_as_told();
+    #[cfg(feature = "rocm")]
+    if is_amd() {
+        return told.or_else(crate::hip::left_now);
+    }
+    told
+}
+
+/// Bytes of the card that other programs use now, in the same places.
+pub(crate) fn others_now() -> Option<u64> {
+    if let Some(left) = left_as_told() {
+        let (_, total) = crate::gpu::vram_info_mb()?;
+        return Some((total * 1_000_000).saturating_sub(left));
     }
     #[cfg(feature = "rocm")]
     if is_amd() {
-        return crate::hip::left_now();
+        return crate::hip::others_now();
     }
     None
+}
+
+fn left_as_told() -> Option<u64> {
+    let gb = std::env::var("SOLVER_GPU_LEFT_GB").ok()?;
+    Some((gb.parse::<f64>().ok()? * 1e9) as u64)
 }
 
 /// The AMD card solves run on, by name; `None` without one.
@@ -148,8 +161,17 @@ pub(crate) fn from_cuda(context: &Arc<cudarc::driver::CudaContext>) -> Arc<drive
     Arc::new(driver::CudaContext::Nvidia(context.clone()))
 }
 
-/// Why the Preflop Lab does not use the AMD card that is there, as far as that
-/// is known without trying it: for what the page says before a solve.
+/// Why the AMD card that is there is not used, as far as that is known without
+/// trying it: for what the page says before a solve.
+pub fn trouble() -> Option<String> {
+    #[cfg(feature = "rocm")]
+    if amd_card().is_some() {
+        return crate::hip::check::trouble();
+    }
+    None
+}
+
+/// The same for the Preflop Lab.
 pub fn lab_refused() -> Option<String> {
     #[cfg(feature = "rocm")]
     if amd_card().is_some() {

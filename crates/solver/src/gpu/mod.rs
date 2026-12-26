@@ -368,6 +368,12 @@ fn low_memory_options(
     }
 }
 
+/// Whether something fixes or bends a part of the play: node locks,
+/// least-exploitable fits or "trust the read".
+fn has_locks(solver: &Solver) -> bool {
+    !solver.locks.is_empty() || solver.has_fits() || solver.rnr_active().is_some()
+}
+
 /// Whether `solver` can be solved in small numbers: its host arenas are the
 /// 16-bit ones that go to the card as they are, and no hand starts with more
 /// weight than a 16-bit reach holds.
@@ -1191,6 +1197,38 @@ impl GpuSolver {
         Self::normal(solver, u64::MAX, Some(ready))
     }
 
+    /// One solve of many (a report's flops, the hands of a check):
+    /// [`GpuSolver::from_ready`], or `new` without `ready`. Where that does not
+    /// fit beside other programs (`left_by_others`) it is something smaller that
+    /// does, if `solver` holds its numbers in 16 bits ([`without_others`]).
+    /// Always in one piece, for the caller may lock decisions later.
+    pub fn in_batch(solver: &Solver, ready: Option<GpuReady>) -> Result<GpuSolver, String> {
+        let left = left_by_others(u64::MAX);
+        if let Some(gpu) = left.and_then(|left| Self::beside(solver, left, ready.as_ref())) {
+            return Ok(gpu);
+        }
+        match ready {
+            Some(ready) => Self::from_ready(solver, ready),
+            None => Self::new(solver),
+        }
+    }
+
+    /// What `in_batch` takes instead of the normal layout, if that needs more
+    /// than `left` and something else does not.
+    fn beside(solver: &Solver, left: u64, ready: Option<&GpuReady>) -> Option<GpuSolver> {
+        let need = match ready {
+            Some(ready) => resident_bytes(&ready.plan),
+            None => estimate_resident_bytes(&solver.spot, solver.use_isomorphism),
+        };
+        if need <= left {
+            return None;
+        }
+        let mut gpu = Self::smaller(solver, left, true).ok()?;
+        // (locks may take more than that, as in the normal layout)
+        gpu.budget = None;
+        Some(gpu)
+    }
+
     /// The small game of a first pass (`first_pass.rs`) for `solver`, a new one.
     pub(crate) fn of_clusters(
         solver: &Solver,
@@ -1279,7 +1317,12 @@ impl GpuSolver {
             .as_ref()
             .is_some_and(|r| resident_bytes(&r.plan) <= left);
         let (first, second) = if fits { (ready, None) } else { (None, ready) };
-        Self::auto(solver, left, first).or_else(|_| Self::auto(solver, budget_bytes, second))
+        let Ok(mut gpu) = Self::auto(solver, left, first) else {
+            return Self::auto(solver, budget_bytes, second);
+        };
+        // (what comes later, a lock for one, may use the rest)
+        gpu.budget = gpu.budget.and(Some(budget_bytes));
+        Ok(gpu)
     }
 
     /// `new_auto_from` within `budget_bytes`, whatever others use.
@@ -1288,12 +1331,16 @@ impl GpuSolver {
         budget_bytes: u64,
         ready: Option<GpuReady>,
     ) -> Result<GpuSolver, String> {
-        if let Ok(gpu) = Self::normal(solver, budget_bytes, ready) {
-            return Ok(gpu);
-        }
+        let whole = has_locks(solver);
+        Self::normal(solver, budget_bytes, ready)
+            .or_else(|_| Self::smaller(solver, budget_bytes, whole))
+    }
+
+    /// What `new_auto` tries after the normal layout. `whole`: nothing in
+    /// first-layer card groups.
+    fn smaller(solver: &Solver, budget_bytes: u64, whole: bool) -> Result<GpuSolver, String> {
+        let grouped = !whole;
         let whole = Some(0);
-        let grouped =
-            solver.locks.is_empty() && !solver.has_fits() && solver.rnr_active().is_none();
         let fewest = if grouped { None } else { whole };
         let small = small_numbers_hold(solver);
         let steps = [
@@ -3395,6 +3442,36 @@ impl GpuSolver {
         Ok(())
     }
 
+    /// Whether the solve can go on with the locks, fits and trust `solver` has
+    /// now: in first-layer card groups it takes none.
+    pub fn takes_locks_of(&self, solver: &Solver) -> bool {
+        self.groups.is_empty() || !has_locks(solver)
+    }
+
+    /// This solve in one piece, from where it is: it may be in card groups only
+    /// because other programs hold much of the card (`new_auto`). `solver` has
+    /// everything of it then, after an error too.
+    pub fn in_one_piece(
+        mut self,
+        solver: &mut Solver,
+        budget_bytes: u64,
+    ) -> Result<GpuSolver, String> {
+        let restarted = solver.average_epoch != self.average_epoch;
+        self.sync_to_cpu(solver)?;
+        drop(self);
+        if restarted {
+            // (the averages that came back are those from before)
+            solver.free_arenas = None;
+            solver.restart_averages();
+        }
+        Self::new_auto(solver, budget_bytes).map_err(|why| {
+            format!(
+                "this tree only fits the GPU a part at a time, which cannot take node locks or \
+                 trust the read ({why})"
+            )
+        })
+    }
+
     /// Re-upload the lock table after `solver.locks` changed, or after
     /// `Solver::set_trust` (the "trust the read" dial).
     pub fn update_locks(&mut self, solver: &Solver) -> Result<(), String> {
@@ -3720,6 +3797,13 @@ pub fn estimate_vram(spot: &crate::game::Spot) -> u64 {
 pub(crate) fn left_by_others(budget: u64) -> Option<u64> {
     let left = crate::device::left_now()?.saturating_sub(HEADROOM);
     (left < budget).then_some(left)
+}
+
+/// What is left of `mb`, all a solve may use of the card, without what other
+/// programs hold of it now, where the card's driver does not count that.
+pub fn without_others(mb: f64) -> f64 {
+    let others = crate::device::others_now().unwrap_or(0);
+    (mb - others as f64 / 1e6).max(0.0)
 }
 
 /// (free, total) device VRAM in MB for GPU 0, or None if it can't be queried
@@ -5117,6 +5201,64 @@ mod tests {
             let gpu = GpuSolver::auto_beside(&s, left, need, ready).expect("test requires CUDA");
             assert_eq!(gpu.small_numbers().is_none(), whole, "{left:?} of {need}");
         }
+    }
+
+    /// One solve of many takes less memory beside other programs, and always
+    /// stays in one piece. Where nothing fits beside them, they do not count.
+    #[test]
+    fn a_batch_is_solved_beside_other_programs() {
+        let s = scratch_solver("KsQs2d", 0.0);
+        let s = Solver::with_storage(s.spot.clone(), crate::store::Storage::Compressed);
+        let need = resident_bytes(&GpuReady::of_new(&s).unwrap().plan);
+        for ready in [false, true] {
+            let beside = |left| {
+                let ready = GpuReady::of_new(&s).filter(|_| ready);
+                GpuSolver::beside(&s, left, ready.as_ref())
+            };
+            assert!(beside(need).is_none() && beside(1).is_none());
+            let gpu = beside(need - 1).expect("test requires CUDA");
+            assert!(gpu.device_bytes().total() < need && gpu.groups.is_empty());
+        }
+    }
+
+    /// A solve in card groups takes no locks. In one piece it goes on with them
+    /// from where it was: as many rounds, and the same accuracy as before.
+    #[test]
+    fn a_solve_in_parts_goes_on_whole_for_a_lock() {
+        let mut s = scratch_solver("KsQs2d", 0.0);
+        let pot = s.spot.tree.config.starting_pot;
+        let parts = low_memory_options(None, Some(5));
+        let mut gpu = GpuSolver::with_options(&s, &parts).expect("test requires CUDA");
+        for _ in 0..60 {
+            gpu.iterate().unwrap();
+        }
+        assert!(gpu.takes_locks_of(&s));
+        let before = gpu.exploitability(&s).unwrap() / pot * 100.0;
+        gpu.sync_to_cpu(&mut s).unwrap();
+        s.lock_node(&[], LockMode::Freeze, "root".into()).unwrap();
+        assert!(!gpu.takes_locks_of(&s));
+        let mut gpu = gpu.in_one_piece(&mut s, u64::MAX).unwrap();
+        assert!(gpu.takes_locks_of(&s));
+        assert_eq!((gpu.iteration, s.iteration), (60, 60));
+        gpu.update_locks(&s).unwrap();
+        let mut accuracy = |gpu: &mut GpuSolver| {
+            let e = gpu.exploitability(&s).unwrap() / pot * 100.0;
+            gpu.sync_to_cpu(&mut s).unwrap();
+            s.ensure_symmetric();
+            let cpu = s.exploitability() / pot * 100.0;
+            assert!((e - cpu).abs() < 0.03, "gpu {e} cpu {cpu}");
+            e
+        };
+        let now = accuracy(&mut gpu);
+        for _ in 0..100 {
+            gpu.iterate().unwrap();
+        }
+        let later = accuracy(&mut gpu);
+        println!("in parts {before}%, whole {now}%, 100 rounds later {later}%");
+        assert!(
+            later < now && now < before + 0.5,
+            "{before}, {now}, {later}"
+        );
     }
 
     fn small_options(river: RiverMode, cards: usize) -> HuGpuOptions {

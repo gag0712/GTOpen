@@ -1173,7 +1173,7 @@ fn card_verdict(need_mb: f64, card: Option<(u64, u64)>, why: &str) -> JobErr {
         }
     };
     let Some((free, total)) = card else {
-        return JobErr::NoCard("No graphics card is answering.".into());
+        return JobErr::NoCard(format!("No graphics card can be used: {why}."));
     };
     let room = format!("{} of its {} are free", gb(free as f64), gb(total as f64));
     if free < CARD_FLOOR_MB {
@@ -1329,14 +1329,13 @@ fn set_up_two<'a>(check: &Check<'a>, spot: &SpotRequest) -> Result<Flop<'a>, Job
     let card_mb = check
         .batch
         .map_or_else(batch_card_mb, |(_, card)| card.budget_mb());
-    let (storage, arena_mb) =
-        policy
-            .choose(&built, cap_mb, 1.0, card_mb)
-            .map_err(|(_, arena_mb)| {
-                JobErr::Failed(format!(
-                    "the tree is too large ({arena_mb:.0} MB of solver data, cap {cap_mb:.0} MB)"
-                ))
-            })?;
+    let (storage, arena_mb) = policy
+        .choose(&built, cap_mb, 1.0, beside_others(card_mb))
+        .map_err(|(_, arena_mb)| {
+            JobErr::Failed(format!(
+                "the tree is too large ({arena_mb:.0} MB of solver data, cap {cap_mb:.0} MB)"
+            ))
+        })?;
     let need_mb = built.vram_estimate_bytes() as f64 / 1e6;
     let room = check
         .batch
@@ -1496,7 +1495,10 @@ pub(crate) async fn run(
     if req.gpu_only && card_mb().is_none() {
         return Err((
             StatusCode::CONFLICT,
-            "GPU only is ticked, but no graphics card is answering. If this PC has one, close GTOpen and start it again; if not, untick GPU only.".into(),
+            match card_trouble() {
+                Some(why) => format!("GPU only is ticked, but the graphics card cannot be used: {why}"),
+                None => "GPU only is ticked, but no graphics card is answering. If this PC has one, close GTOpen and start it again; if not, untick GPU only.".into(),
+            },
         ));
     }
     std::fs::create_dir_all(hands_dir()).map_err(|e| bad_request(e.to_string()))?;
@@ -2630,10 +2632,12 @@ mod tests {
     #[test]
     fn gpu_only_tells_a_big_flop_from_a_card_that_cannot_be_used() {
         // no card answers: the run ends
-        assert!(matches!(
-            card_verdict(6_000.0, None, "x"),
-            JobErr::NoCard(_)
-        ));
+        match card_verdict(6_000.0, None, "its driver has stopped") {
+            JobErr::NoCard(why) => {
+                assert_eq!(why, "No graphics card can be used: its driver has stopped.")
+            }
+            _ => panic!("without a card the run ends"),
+        }
         // more than the card holds: this flop is left out, the run goes on
         match card_verdict(40_000.0, Some((30_000, 32_000)), "x") {
             JobErr::Left(why) => assert_eq!(

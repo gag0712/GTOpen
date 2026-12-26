@@ -41,17 +41,20 @@ pub(crate) fn lost() -> bool {
     card::LOST.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Bytes of the card that no program uses now, where its driver does not say:
-/// on Windows.
-pub(crate) fn left_now() -> Option<u64> {
+/// Bytes of the card that other programs use now, where its driver calls them
+/// free: on Windows.
+pub(crate) fn others_now() -> Option<u64> {
     #[cfg(windows)]
-    {
-        let card = card::card().ok()?;
-        let (not_ours, _) = card::memory(card).ok()?;
-        windows::others(card).map(|others| (not_ours as u64).saturating_sub(others))
-    }
+    return windows::others(card::card().ok()?);
     #[cfg(not(windows))]
     None
+}
+
+/// Bytes of the card that no program uses now, where its driver does not say.
+pub(crate) fn left_now() -> Option<u64> {
+    let others = others_now()?;
+    let (not_ours, _) = card::memory(card::card().ok()?).ok()?;
+    Some((not_ours as u64).saturating_sub(others))
 }
 
 pub(crate) fn card_name() -> Option<&'static str> {
