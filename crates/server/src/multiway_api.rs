@@ -431,6 +431,13 @@ pub(crate) fn running() -> bool {
 }
 
 async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>, ApiError> {
+    if !running() {
+        // SAVE has the solver until its file is written. That is waited for
+        // here and not with the session in hand, which every request needs.
+        let solver = session_solver()?;
+        let free = tokio::task::spawn_blocking(move || drop(handler_lock(&solver)));
+        free.await.map_err(|e| bad_request(e.to_string()))?;
+    }
     let mut g = lock_unpoisoned(&MW.session);
     let sess = g
         .as_mut()
@@ -602,7 +609,11 @@ fn run(
     engine: String,
 ) -> Result<&'static str, String> {
     #[cfg(feature = "gpu")]
-    if engine != "cpu" {
+    if engine == "gpu" && !crate::gpu_enabled() {
+        return Err("GPU solve unavailable: it is switched off (SOLVER_GPU=0)".into());
+    }
+    #[cfg(feature = "gpu")]
+    if engine != "cpu" && crate::gpu_enabled() {
         use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
         let _card = crate::card::take(&stop, || {});
         let started = Instant::now();
@@ -896,7 +907,7 @@ async fn load(
     let probe = path.clone();
     tokio::task::spawn_blocking(move || {
         let f = std::fs::File::open(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
-        solver::multiway::save::peek(f).map(|_| ())
+        solver::multiway::save::check(&f).map(|_| ())
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
@@ -995,6 +1006,54 @@ mod last_words_tests {
         stop.store(false, Ordering::Relaxed);
         discard.store(true, Ordering::Relaxed);
         assert!(last_words.too_late(now, Duration::ZERO));
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+    use solver::{multiway::MwTreeConfig, tree::parse_sizes};
+
+    fn river(iterations: u32) -> MwSolver {
+        let spot = MwSpot::new(MwSpotConfig {
+            board: "Ks9d4c7h2s".into(),
+            ranges: ["AA,KQs,QJs", "KK-JJ,AKs", "QQ-88,AQs"].map(String::from),
+            tree: MwTreeConfig::uniform(30.0, 45.0, &parse_sizes("66").unwrap(), &[]),
+            seats: None,
+        })
+        .unwrap();
+        let mut s = MwSolver::new(Arc::new(spot), Storage::Compressed);
+        s.iteration = iterations;
+        s
+    }
+
+    /// A save is looked at before the solve that is open goes for it: one that
+    /// was cut off takes nobody's work along.
+    #[tokio::test]
+    async fn a_save_that_was_cut_off_leaves_the_open_solve_alone() {
+        let open = river(7);
+        let info = tree_info(&open.spot, 0.0);
+        install(open, info, "done", None);
+        let iteration = || {
+            let session = lock_unpoisoned(&MW.session);
+            let solver = session.as_ref().map(|s| s.solver.clone());
+            solver.map(|s| lock_unpoisoned(&s).iteration)
+        };
+        let mut full = Vec::new();
+        solver::multiway::save::save(&river(9), None, &mut full).unwrap();
+        let name = format!("unit cut {}", std::process::id());
+        let path = save_path(&name).unwrap();
+        std::fs::create_dir_all(SAVE_DIR).unwrap();
+        let mut seen = Vec::new();
+        for left in [full.len() - 1, full.len() / 2, full.len()] {
+            std::fs::write(&path, &full[..left]).unwrap();
+            let request = Json(NameRequest { name: name.clone() });
+            let opened = load(State(Arc::new(AppState::default())), request).await;
+            seen.push((opened.is_ok(), iteration()));
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(seen, [(false, Some(7)), (false, Some(7)), (true, Some(9))]);
+        drop_session();
     }
 }
 
