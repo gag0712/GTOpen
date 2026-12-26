@@ -96,7 +96,7 @@ Paint the ranges or paste them as text (`AA,KQs:0.5,A5s-A2s,AhKh`), or load them
 
 ![Setup/Solve Postflop: ranges, board, pot, bet sizes and the solve on one page](docs/screenshots/setup-solve.png)
 
-- **Sizes** are per player and per street: bets as % of pot, raises as % of pot or a multiple, donk bets for the out-of-position player, an all-in threshold and an optional all-in everywhere.
+- **Sizes** are per player and per street: bets as % of pot, raises as % of pot or a multiple, geometric sizes, donk bets for the out-of-position player, an all-in threshold and an optional all-in everywhere.
 - **Solve** runs to an exploitability target in % of pot (0.3 by default) and plots the convergence. Solves can be stopped, resumed and saved.
 - **Three players (beta).** One range and one stack per seat, side pots and ICM, a raise cap, and one bet menu and one raise menu shared by the three seats. The solve runs on the GPU when the tree fits, a part at a time when it nearly fits, and on the CPU otherwise.
 

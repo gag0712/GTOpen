@@ -5,7 +5,7 @@ The details behind the [README](../README.md)'s tour: units, preflop sizes and v
 ## Units
 
 - **Preflop:** every amount is in big blinds, the blinds too. For $2/$5, enter a small blind of `0.4` and a big blind of `1`.
-- **Postflop bet sizes** are percentages of the pot. `33 75` offers two sizes, `a` means all-in, and `2.5x` means a raise multiple.
+- **Postflop bet sizes** are percentages of the pot. `33 75` offers two sizes, `a` means all-in, and `2.5x` means a raise multiple. `e` is the geometric size: the same share of the pot on every street that is left, so that the last bet is all-in. With 100 in the pot and 1,300 behind it bets the pot on the flop, the turn and the river. `2e` does that over two streets (this one and the next), and `e150` never bets more than 150% of the pot.
 - **Preflop Lab action labels** read in bb: "Raise 4 bb", "Call 3 bb", "3-bet 11 bb (2.75x)". A raise shows the total it goes to, a call shows what you add.
 
 ## Preflop Lab
