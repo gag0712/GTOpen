@@ -27,7 +27,7 @@ function node(path) {
     actions: actions.map(a => ({ ...a, freq: 1 / 3 })), strategy: Array(3 * 169).fill(1 / 3),
   };
 }
-const db = new Map(), asked = [];
+const db = new Map(), asked = [], failing = new Set();   // `failing`: paths whose next request does not get through
 let running = null, slow = 0, ran = null, shares = false;
 const config = { positions: SEATS, stack: 100, posts: [0, 0, 0, 0, 0.5, 1], ante: 0 };
 const routes = {
@@ -46,6 +46,7 @@ const routes = {
 globalThis.fetch = async (url, opt = {}) => {
   const path = String(url).split('?')[0], said = opt.body ? JSON.parse(opt.body) : {};
   asked.push(path);
+  if (failing.delete(path)) throw new TypeError('Failed to fetch');
   if (path === '/api/hands/get' && !db.has(said.name)) return reply(404, 'no such session of hands');
   return routes[path] ? reply(200, await routes[path](said)) : reply(400, { error: 'none' });
 };
@@ -233,6 +234,15 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   const held = () => [...db].filter(([n]) => n !== 'B').map(([, s]) => s.doc);
   await until('both are read in', () => held().length === 2);
   assert.deepEqual(held().map(d => [d.file, d.hands.length]), [['table1.txt', ids.length], ['table2.txt', ids2.length]]);
+
+  // dropped once more while the request for the list does not get through: the session the
+  // file became before is not written over, nor does it leave the list
+  const name = held()[0].name, listed = () => pc.els.sessions.querySelectorAll('.mh-lib').length;
+  db.get(name).results = { solved: 1 };
+  failing.add('/api/hands');
+  drop(file('table1.txt', text, 0));
+  await until('the page has said something', () => /is not answering/.test(words(pc.els.addNote)));
+  assert.deepEqual([db.get(name).results, db.size, listed()], [{ solved: 1 }, 3, 3]);
 }
 
 // ----- hands typed in on a phone and on a PC that has the same session open -----
