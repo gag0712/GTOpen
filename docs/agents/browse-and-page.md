@@ -77,7 +77,8 @@ goes on underneath. The rules are in `web/js/live_solve.js`
   (`CopyPace::due_to_read` in [solving.md](solving.md)).
 - `Browser.reread()` reads the node on screen again after each new accuracy
   check, at most a twentieth of the time (a ninth while what is on screen is
-  from the start or was four times as far off), and once when the solve ends.
+  from the start or was four times as far off; on a graphics card, which goes
+  on meanwhile, a third from twice as far off), and once when the solve ends.
   Never while a read is under way (`live.reading`): a node of a big flop takes
   seconds, and asked for again at every status the reads piled up. Each made
   the one before it worthless, so nothing new was shown until the end, and a
