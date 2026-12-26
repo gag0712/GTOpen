@@ -1,4 +1,5 @@
 //! C13: narrow element arithmetic only where the whole CDF fits u32 indices.
+#[cfg(feature = "preflop-research")]
 use super::*;
 
 pub(super) fn check_elements(elements: usize) -> Result<(), String> {

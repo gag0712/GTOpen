@@ -3,10 +3,9 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 
-use super::{
-    super::multiway::{CoupledDeck, SAMPLES},
-    *,
-};
+#[cfg(feature = "preflop-research")]
+use super::super::multiway::SAMPLES;
+use super::{super::multiway::CoupledDeck, *};
 struct Maps {
     prefix: Vec<u32>,
     hand: Vec<u32>,
@@ -860,12 +859,14 @@ pub(super) struct Packed {
     pub writer: CudaFunction,
     pub terminal: CudaFunction,
     pub stride: u32,
+    #[cfg_attr(not(all(test, feature = "preflop-research")), allow(dead_code))]
     pub original_bytes: usize,
 }
 impl Packed {
     pub fn bytes(&self) -> usize {
         (self.prefix.len() + self.hand.len() + self.offsets.len()) * 4
     }
+    #[cfg_attr(not(all(test, feature = "preflop-research")), allow(dead_code))]
     pub fn report(&self) -> serde_json::Value {
         json!({"row_stride":self.stride,"static_bytes":self.bytes(),"original_cdf_bytes":self.original_bytes})
     }
