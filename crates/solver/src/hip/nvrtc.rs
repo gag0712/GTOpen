@@ -8,7 +8,6 @@
 use std::{
     ffi::{c_char, c_int, CStr, CString},
     fmt,
-    path::PathBuf,
     ptr::null_mut,
     sync::Arc,
 };
@@ -17,7 +16,6 @@ use super::{
     card,
     library::{Compiler, Item},
 };
-use crate::gpu::programs;
 
 /// What the kernels lack on AMD.
 const PRELUDE: &str = include_str!("prelude.h");
@@ -28,8 +26,6 @@ pub struct Ptx {
     pub(super) code: Arc<Vec<u8>>,
     /// What the compiler said although it succeeded.
     pub log: String,
-    /// It was not compiled here ([`ready`]).
-    pub ready: bool,
 }
 
 /// Has the fields the engines set. They name an NVIDIA architecture, so
@@ -70,40 +66,6 @@ fn options(arch: &str) -> Vec<String> {
     ]
 }
 
-/// The file of a program compiled beforehand, for a card of `arch`. `text` is
-/// all the compiler got, with prelude.h.
-fn ready_name(text: &str, arch: &str) -> String {
-    format!("{arch}-{:016x}.bin", programs::number(text))
-}
-
-/// Where that file lies in an installed GTOpen, if it brought one. What is in
-/// there needs no compiler on this computer.
-fn ready_file(text: &str, arch: &str) -> Option<PathBuf> {
-    if arch.is_empty() || std::env::var("SOLVER_HIP_READY").is_ok_and(|v| v == "0") {
-        return None;
-    }
-    let folder = crate::assets::shipped(programs::FOLDER);
-    Some(folder.join(ready_name(text, arch))).filter(|file| file.is_file())
-}
-
-/// Whether `source` can be had for this computer's card: compiled beforehand,
-/// or by AMD's compiler. In words if not.
-pub(super) fn available(source: &str) -> Result<(), String> {
-    let card = card::card()?;
-    if ready_file(&program_text(source), &card.arch).is_some() {
-        return Ok(());
-    }
-    card::compiler().map(drop)
-}
-
-/// `source` compiled for cards of `arch` here, and the name of its file in an
-/// installed GTOpen.
-pub(crate) fn file(source: &str, arch: &str) -> Result<(String, Vec<u8>), String> {
-    let text = program_text(source);
-    let made = compile_with(card::compiler()?, &text, arch)?;
-    Ok((ready_name(&text, arch), made.code.to_vec()))
-}
-
 pub fn compile_ptx_with_opts<S: AsRef<str>>(
     source: S,
     _options: CompileOptions,
@@ -114,21 +76,13 @@ pub fn compile_ptx_with_opts<S: AsRef<str>>(
 fn compile(source: &str) -> Result<Ptx, String> {
     let card = card::card()?;
     card::bind(card)?;
-    let text = program_text(source);
-    if let Some(code) = ready_file(&text, &card.arch).and_then(|file| std::fs::read(file).ok()) {
-        return Ok(Ptx {
-            code: Arc::new(code),
-            log: String::new(),
-            ready: true,
-        });
-    }
     if card.arch.is_empty() {
         return Err(format!(
             "AMD's driver does not say which kind of card the {} is",
             card.name
         ));
     }
-    compile_with(card::compiler()?, &text, &card.arch)
+    compile_with(card::compiler()?, &program_text(source), &card.arch)
 }
 
 /// Once more with less optimization if it fails: for RX 5000 and 6000 cards
@@ -166,7 +120,6 @@ fn compile_once(
     Ok(Ptx {
         code: Arc::new(code),
         log,
-        ready: false,
     })
 }
 
@@ -279,8 +232,10 @@ mod tests {
     fn amds_compiler_takes_every_kernel() {
         let compiler = card::compiler()
             .unwrap_or_else(|e| panic!("{e}\n{:#?}", crate::hip::library::libraries().tried));
-        for arch in ["gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201"] {
-            for (name, source) in programs::texts_for(arch).unwrap() {
+        for arch in [
+            "gfx1010", "gfx1030", "gfx1100", "gfx1101", "gfx1200", "gfx1201",
+        ] {
+            for (name, source) in crate::hip::texts().unwrap() {
                 let start = std::time::Instant::now();
                 let made = compile_with(compiler, &program_text(&source), arch)
                     .unwrap_or_else(|e| panic!("{name} for {arch}: {e}"));
@@ -310,16 +265,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn a_program_compiled_beforehand_is_found_by_its_text() {
-        assert_eq!(ready_name("", "gfx1201"), "gfx1201-cbf29ce484222325.bin");
-        assert_eq!(ready_name("a", "gfx1100"), "gfx1100-af63dc4c8601ec8c.bin");
-        assert_eq!(
-            ready_name("a\r\nb", "gfx1201"),
-            ready_name("a\nb", "gfx1201")
-        );
-        assert_ne!(ready_name("a\nb", "gfx1201"), ready_name("a\nc", "gfx1201"));
     }
 }

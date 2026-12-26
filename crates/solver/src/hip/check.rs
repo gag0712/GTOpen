@@ -17,13 +17,13 @@ use std::{
     time::Instant,
 };
 
-use super::{card, driver::longest_piece, library::libraries, nvrtc};
+use super::{card, driver::longest_piece, library::libraries};
 use crate::{
     device::{
         driver::{CudaContext, CudaModule, CudaSlice, CudaStream, LaunchConfig, PushKernelArg},
         nvrtc::compile_ptx_with_opts,
     },
-    gpu::{programs, GpuSolver, HuGpuOptions, RiverMode},
+    gpu::{GpuSolver, HuGpuOptions, RiverMode},
     icm::postflop::PostflopIcm,
     query::PostflopStats,
     tree::parse_sizes,
@@ -87,19 +87,17 @@ static KNOWN: [Mutex<Option<Result<(), String>>>; 12] = [const { Mutex::new(None
 /// solved on it: no compiler for its kernels, or it failed the check. The
 /// app then plans for the CPU, as without a card.
 pub fn hopeless() -> bool {
-    let text = include_str!("../gpu/kernels.cu");
-    known_trouble(&[Kernels::Basics, Kernels::Normal], text).is_some()
+    known_trouble(&[Kernels::Basics, Kernels::Normal]).is_some()
 }
 
 /// The same for the Preflop Lab, and why.
 pub fn lab_refused() -> Option<String> {
-    let text = include_str!("../preflop/kernels.cu");
-    known_trouble(&[Kernels::Basics, Kernels::Normal, Kernels::Lab], text)
+    known_trouble(&[Kernels::Basics, Kernels::Normal, Kernels::Lab])
 }
 
-/// What is known against solving with `needed`: a failed check, or that `text`,
-/// the first program they need, cannot be had here.
-fn known_trouble(needed: &[Kernels], text: &str) -> Option<String> {
+/// What is known against solving with `needed`: a failed check, or that there is
+/// no compiler here.
+fn known_trouble(needed: &[Kernels]) -> Option<String> {
     if CHECKING.get() || !crate::device::is_amd() {
         return None;
     }
@@ -108,8 +106,8 @@ fn known_trouble(needed: &[Kernels], text: &str) -> Option<String> {
         let known = KNOWN[kernels as usize].try_lock().ok()?;
         known.as_ref()?.as_ref().err().cloned()
     };
-    let no_program = || nvrtc::available(text).err();
-    needed.iter().find_map(failed).or_else(no_program)
+    let no_compiler = || card::compiler().err();
+    needed.iter().find_map(failed).or_else(no_compiler)
 }
 
 /// Whether the card may solve with `kernels`. Checked once: a wrong result is
@@ -728,10 +726,7 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
         say(&format!("  PROBLEM: {problem}"));
     }
     if let Err(problem) = &libraries.compiler {
-        match nvrtc::available(super::SELF_TEST) {
-            Ok(()) => say("  no compiler, and none needed: the kernels were compiled beforehand"),
-            Err(_) => say(&format!("  PROBLEM: {problem}")),
-        }
+        say(&format!("  PROBLEM: {problem}"));
     }
     if let Ok(runtime) = card::runtime() {
         let (mut api, mut driver) = (0, 0);
@@ -809,7 +804,7 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
             .map(|()| String::new())
             .map_err(Trouble::text),
     );
-    if nvrtc::available(super::SELF_TEST).is_err() {
+    if card::compiler().is_err() {
         say("The kernels cannot be compiled on this computer, so nothing can be solved on the");
         say("card yet and GTOpen solves on the CPU. A newer graphics driver brings the compiler.");
         say("RESULT: FAIL (AMD's compiler is missing: update the AMD graphics driver)");
@@ -817,7 +812,7 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
     }
 
     say("the kernels:");
-    let texts = programs::texts_for("gfx").unwrap_or_else(|e| {
+    let texts = super::texts().unwrap_or_else(|e| {
         tell(say, "putting the kernels together", Err(e));
         Vec::new()
     });
@@ -829,11 +824,8 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
                     true => String::new(),
                     false => format!("; the compiler said:\n{}", p.log),
                 };
-                let kb = p.code.len() / 1024;
-                match p.ready {
-                    true => format!("{kb} KB, compiled beforehand"),
-                    false => format!("{kb} KB in {:.1} s{log}", start.elapsed().as_secs_f64()),
-                }
+                let (kb, time) = (p.code.len() / 1024, start.elapsed().as_secs_f64());
+                format!("{kb} KB in {time:.1} s{log}")
             })
             .map_err(|e| format!("{e:?}"));
         tell(say, name, result);
@@ -963,7 +955,7 @@ mod tests {
     #[test]
     fn every_kernel_text_has_kernels() {
         let folder = std::env::var("KERNELS_TO").ok();
-        for (name, text) in programs::texts_for("gfx").unwrap() {
+        for (name, text) in crate::hip::texts().unwrap() {
             assert!(text.contains("extern \"C\" __global__ "), "{name}");
             if let Some(folder) = &folder {
                 let file = name.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
