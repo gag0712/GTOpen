@@ -1,0 +1,60 @@
+//! The reports a size run writes, one per size: they belong to the run.
+
+mod mw_server;
+
+use std::time::Duration;
+
+use mw_server::Server;
+use serde_json::{json, Value};
+
+fn request(name: &str, pot: u32, sizes: &[u32]) -> Value {
+    let row = |bet: &str| json!({"bet": bet, "raise": "", "donk": ""});
+    let side = json!([row("50"), row(""), row("")]);
+    let mut req = json!({
+        "name": name, "boards": ["AhKs2d", "Qh7s2d", "9h8s3d"], "max_iterations": 20, "target": 1e-6,
+        "spot": {
+            "board": "AhKs2d", "range_oop": "AA,QQ,T9s", "range_ip": "KK,JJ,A5s",
+            "starting_pot": pot, "effective_stack": 40, "oop": side, "ip": side,
+        },
+    });
+    if !sizes.is_empty() {
+        req["sweep"] = json!({
+            "player": 0, "sizes": sizes, "refine": 0, "target": 1e-6, "max_iterations": 20,
+        });
+    }
+    req
+}
+
+fn wait(s: &Server, until: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..6000 {
+        let st = s.get("/api/reports/status");
+        if until(&st) {
+            return st;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the report did not get there");
+}
+
+fn ended(st: &Value) -> bool {
+    st["running"] == false && st["queue"] == json!([])
+}
+
+#[test]
+fn a_size_report_stays_while_its_run_writes_it() {
+    let s = Server::start("size-reports-run");
+    s.post("/api/reports/run", request("BTN vs BB", 20, &[33, 75]));
+    wait(&s, |st| st["done"] == 1);
+    // (the name as the disk has it: a dot or a slash is not in the file's)
+    for name in ["BTN vs BB size 33", "BTN vs BB", "BTN/ vs BB size 75"] {
+        let (code, why) = s.refused("/api/reports/delete", json!({"name": name}));
+        assert_eq!(code, 409, "{name}: {why}");
+        assert!(why.contains("still running"), "{why}");
+    }
+    let st = wait(&s, ended);
+    assert_eq!((&st["done"], &st["error"]), (&json!(3), &json!("")));
+    // when the run is over any of them can go
+    s.post("/api/reports/delete", json!({"name": "BTN vs BB size 33"}));
+    let (_, why) = s.refused("/api/reports/get", json!({"name": "BTN vs BB size 33"}));
+    assert!(why.contains("not there any more"), "{why}");
+}

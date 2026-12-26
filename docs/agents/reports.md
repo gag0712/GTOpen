@@ -36,7 +36,9 @@ starts the report when nothing runs and otherwise keeps it in line (`{ok,
 queued, position, id}`; 409 for a name that is running or waiting). A report
 worker starts the next one as its last step. A run is claimed before its
 folder of flops is emptied (`claim_report`, `empty_dir`): one that is refused
-leaves the old report of that name whole. `/api/reports/status` lists the
+leaves the old report of that name whole. What a run is writing cannot be deleted
+(409), the per-size reports of a size run included: it would stop with an
+error. `/api/reports/status` lists the
 line in `queue`, `POST /api/reports/queue/remove {id}` takes one out, and STOP
 stops only the running report. The line is in memory only. `/api/reports/run`
 itself still answers 409 while a report runs (Browse's best size box relies
