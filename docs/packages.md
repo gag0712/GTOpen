@@ -75,7 +75,7 @@ The files need nvrtc, but no card, so GitHub's machines can make them. They also
 
 ## AMD cards on Windows
 
-Both Windows servers have the `rocm` feature too, and use the card that is there ([amd-cards.md](amd-cards.md)). Nothing for it is in the setup: AMD's graphics driver brings the runtime and the compiler, which makes the card's own code out of the same `.cu` files the first time a solve needs them, and keeps it.
+Both Windows servers have the `rocm` feature too, and use the card that is there ([amd-cards.md](amd-cards.md)). Nothing for it is in the setup: AMD's graphics driver brings the runtime and the compiler, which makes the card's own code out of the same `.cu` files the first time a solve needs them, and keeps it. With both cards in one computer the NVIDIA card solves.
 
 ## Build one
 

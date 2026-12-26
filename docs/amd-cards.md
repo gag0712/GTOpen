@@ -1,14 +1,18 @@
 # GTOpen on an AMD card
 
 GTOpen solves on AMD graphics cards: spots after the flop with two or three
-players, and Preflop Lab games. The card's driver is all it needs. Start GTOpen
-as the [README](../README.md#get-started) says; it finds the card by itself.
+players, reports and the hands of My Hands among them, and Preflop Lab games. The
+card's driver is all it needs. Start GTOpen as the
+[README](../README.md#get-started) says; it finds the card by itself. In a
+computer with an NVIDIA card too, that one solves.
 
 **One card has been tried so far**, a Radeon RX 9070 XT (16 GB) on Windows 11
 with the driver of December 2026. What the card runs also compiles for every
-other Radeon from the RX 5000 series on, so those may work too, and GTOpen finds
-out by itself (see [below](#how-gtopen-knows-the-card-is-right)). On Linux with
-AMD's ROCm it is untried.
+other Radeon from the RX 5000 series on, with the compiler in AMD's newest driver
+and with the older one in its drivers for the RX 5000 and 6000 series. So those
+cards may work too, and GTOpen finds out by itself (see
+[below](#how-gtopen-knows-the-card-is-right)). On Linux with AMD's ROCm it is
+untried.
 
 ## How fast it is
 
@@ -28,13 +32,15 @@ less room.
 
 The same as on an NVIDIA card. These go to the processor:
 
+- Three players with a locked spot, as on an NVIDIA card.
 - A spot or game that does not fit the card's memory in any of the smaller
   forms GTOpen has. SOLVE says so before it starts.
 - Three players with very wide ranges in a tournament with prizes: such a spot
   can need more of the card's fast shared memory than AMD cards have (64 KB for
   a block of threads).
 - Everything, when the only AMD graphics are a small unit inside the processor.
-  It would be slower than the processor itself.
+  It would be slower than the processor itself, so GTOpen works as in a computer
+  without a graphics card.
 
 ## When other programs use the card
 
@@ -53,8 +59,9 @@ SOLVE.
 The first time a solve wants the card, GTOpen gives it a few small spots or
 games and compares with what the processor finds. If the card gets one wrong,
 the processor solves instead. The line under **SOLVE** says what solves, and why
-if it is not the card. In the Preflop Lab that is a mark, `GPU` or `CPU`, and
-the mouse on it shows the reason.
+if it is not the card. In the Preflop Lab the lines about the size of the game say
+it before a solve, and a mark, `CPU`, after one that the card did not do: the
+mouse on it shows the reason.
 
 So the first solve after every start of GTOpen begins a little later. The very
 first one ever takes longest: the driver then compiles the programs for your
@@ -64,16 +71,24 @@ card. It keeps them.
 
 The reason stands under SOLVE (see above). The likely ones:
 
-- **AMD's compiler is not on this computer.** The driver is too old: install the
-  newest one from AMD's website and start GTOpen again.
-- **The launcher built GTOpen without the AMD part.** It looks for the driver's
-  `amdhip64_7.dll`. Install the newest driver and start `GTOpen.cmd` again.
-- **The card got a spot wrong.** Please tell us, with the check below.
+- **"AMD's compiler for the card's programs (amd_comgr) is not on this
+  computer."** The driver is too old. Install the newest one from AMD's website.
+- **"this AMD card failed GTOpen's own check and is not used".** The card got a
+  spot wrong. Please [tell us](https://github.com/MatthewPDingle/GTOpen/issues),
+  with the check below.
+- **No word of a card, with GTOpen from the source code.** The launcher builds it
+  without the AMD part when it does not find the driver (`amdhip64_7.dll`, or
+  `amdhip64_6.dll` in the ones for older cards). Install the newest one.
+
+After a new driver stop GTOpen before you start it again: **QUIT** at the top
+right in the installed app, and from the source code `gto-server.exe` in Windows'
+Task Manager. Save first.
 
 ## The check
 
-It looks at everything one by one and says what works. In the folder with the
-source code, in PowerShell:
+It looks at everything one by one and says what works. The installed app does not
+have it. In the folder with the [source code](../README.md#get-started), in
+PowerShell:
 
 ```powershell
 cmd /c "cargo run --release -p solver --features rocm --bin solve-cli -- hip-check 2>&1" | Tee-Object hip-check.log
@@ -88,8 +103,10 @@ is `RESULT: PASS` or `RESULT: FAIL` with a reason. The screen may stutter while
 it runs. Lines such as `preflop gpu: …` are notes of the engines.
 
 If you have another AMD card, `hip-check.log` tells us whether GTOpen works on
-it, also when all is well. It contains the name of the card, versions and folder
-names (which can include your Windows user name), nothing else about you.
+it, also when all is well: please attach it to an
+[issue](https://github.com/MatthewPDingle/GTOpen/issues). It contains the name of
+the card, versions and folder names (which can include your Windows user name),
+nothing else about you.
 
 The tests, for more:
 
@@ -105,4 +122,8 @@ and what the card was solving is lost. GTOpen sends the card its work in short
 pieces to stay well below that: the longest on the RX 9070 XT was 0.1 seconds,
 and 0.5 while another program kept the card busy. It never happened there, but
 that PC allows its driver 20 seconds, so the usual two have not been tried.
-If it happens, send the log of the check as it is.
+
+If it happens, GTOpen notices that the card no longer answers, says so and solves
+on with the processor. Save, stop GTOpen and start it again to use the card. And
+please tell us in an [issue](https://github.com/MatthewPDingle/GTOpen/issues),
+with the log of the check.

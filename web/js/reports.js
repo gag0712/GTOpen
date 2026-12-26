@@ -1148,7 +1148,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     const sz = !three() ? menu(rep.spot.oop) : !menusDiffer(rep.spot) ? menu(seatMenus(rep.spot)[0])
       : seatMenus(rep.spot).map((rows, p) => `${posName(p)} ${menu(rows)}`).join(' · ');
     const stacks = !three() ? rep.spot.effective_stack : new Set(rep.spot.stacks).size === 1 ? rep.spot.stacks[0] : rep.spot.stacks.join(' / ');
-    // Recorded engine only: CPU can be selected explicitly or used after CUDA fallback.
+    // Recorded engine only: CPU can be selected explicitly or used when the card did not take a board.
     const cpuBoards = rep.flops.filter(f => f.engine === 'cpu').length;
     const engine = rep.flops.some(f => f.engine)
       ? (cpuBoards ? ` · ⚠ ${cpuBoards} of ${rep.flops.length} boards solved on CPU` : ' · ⚡ GPU')

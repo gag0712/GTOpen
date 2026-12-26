@@ -163,8 +163,9 @@ game). Config shape (see `PreflopConfig` in
   `legacy_product`; RE-SOLVE preserves that model. Build a fresh game to change
   models. V2 saves require model metadata and are refused by old binaries.
 - Three engines play the same rounds: the CPU's (`preflop/mod.rs`), CUDA's
-  (`preflop/kernels.cu`) and the Mac's (`metal/preflop/kernels.metal`, laid out
-  by `plan.rs` beside it; [metal.md](../metal.md#the-preflop-lab)). Change what a
+  (`preflop/kernels.cu`, which AMD cards run too) and the Mac's
+  (`metal/preflop/kernels.metal`, laid out by `plan.rs` beside it;
+  [metal.md](../metal.md#the-preflop-lab)). Change what a
   round, an ending or the accuracy check does in all three, and run
   `tests/preflop_gpu.rs` and `tests/preflop_metal.rs`.
 

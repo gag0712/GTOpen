@@ -43,7 +43,8 @@ about 10% of the pot (RMS) of the default model's error.
   works but gets the smaller spots. That is fine: big cards are handed the
   big spots (see [Cards of different sizes](#cards-of-different-sizes)), and
   training weighs every card's work so the pool counts as one. It also runs
-  on a CPU, but each example takes minutes instead of seconds.
+  on a CPU, but each example takes minutes instead of seconds. AMD cards are
+  not used for this yet: with one, it runs on the CPU too.
 - [Rust](https://www.rust-lang.org/tools/install) and Git, set up as in the
   [README](../README.md#get-started). On Windows, also install the CUDA
   runtime compiler as described there (`python -m pip install --target .cuda-nvrtc nvidia-cuda-nvrtc-cu12`).

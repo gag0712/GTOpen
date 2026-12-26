@@ -318,6 +318,17 @@ for it to stay opt-in and out of the app.
   hipRTC takes (`hip/nvrtc.rs`). hipRTC and HIP's headers come with AMD's SDK
   only, so `prelude.h` has the names the kernels use. A kernel that needs one
   more of CUDA's names needs it there too.
+- Two pairs of AMD's libraries work: runtime 7 with compiler 3, and 6 with 2.
+  The second is all that drivers from before May 2026 have, and the ones AMD
+  still makes for RX 5000 and 6000 cards. That compiler has other numbers for
+  what it is asked and does not know every word 3 knows, so after a change of
+  the kernels both have to take them. Linux has both without a card (the packages
+  `comgr`, `hip-runtime-amd` and `rocm-device-libs` of ROCm 6.2.4 and 7.2, in a
+  container): `--lib amds_compiler_takes_every_kernel -- --ignored`.
+- When Windows restarts the driver, AMD's runtime says nothing: every call goes
+  on to succeed and does nothing (its waits report it since November 2026, in
+  HIP's source). So after every copy to the host the card has to write a number
+  and give it back (`Pulse` in `hip/driver.rs`).
 - After a change of the kernels or of `prelude.h`: `tools/hip/compile_kernels.sh`
   (any clang with the amdgcn target, no card). After a change of the host code:
   `tools/hip/standin/README.md` runs it on a Mac without a card, for either make.
