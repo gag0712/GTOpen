@@ -614,10 +614,11 @@ fn run(
                     if plan.due(g.iteration) || k >= req.max_iterations {
                         let pr = g.progress(start.elapsed().as_secs_f64())?;
                         plan.measured(g.iteration, pr.exploit_pct_pot);
+                        copies.measured(pr.exploit_pct_pot);
                         record(&status, &pr, base, true);
                         done = pr.exploit_pct_pot <= req.target_exploit_pct;
                     }
-                    if done || k >= req.max_iterations || copies.due() {
+                    if done || k >= req.max_iterations || copies.due_to_read() {
                         let s = copies.copied(|| g.to_cpu())?;
                         *lock_unpoisoned(&solver) = s;
                         let mut st = lock_unpoisoned(&status);

@@ -73,7 +73,8 @@ goes on underneath. The rules are in `web/js/live_solve.js`
   on the card that is the last check before the last copy (`CopyPace`), so it
   can lag `exploit_pct`. It is null until a new solve has something to show.
   `exploit_pct` keeps the last solve's figure until the first check, so do not
-  go by it. No copy is made for the opening: a solve never pays for it.
+  go by it. For the opening one copy may come somewhat sooner
+  (`CopyPace::due_to_read` in [solving.md](solving.md)).
 - `Browser.reread()` reads the node on screen again after each new accuracy
   check, at most a twentieth of the time (a ninth while what is on screen is
   from the start or was four times as far off), and once when the solve ends.
@@ -82,7 +83,8 @@ goes on underneath. The rules are in `web/js/live_solve.js`
   the one before it worthless, so nothing new was shown until the end, and a
   flop of 50 seconds took 90, because a read holds the solver. To look at it:
   a flop with wide ranges, Browse opened right after SOLVE. The note over the
-  grid says how far the solve was when the numbers on screen were read.
+  grid says how far the solve is, by its last check, and how far it was when
+  the numbers on screen were read.
   `refresh({ still: true })` keeps whose hands, the picked hand, filters, sort,
   typed lock numbers and scroll, and waits while a box is typed in, a button is
   held or the keyboard is on a control. A plain `refresh()` is for a new node.

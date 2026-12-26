@@ -109,7 +109,13 @@ rounds (the plan would save them 0.4%).
 `CopyPace` (same file) says when a running solve is copied off the card so that
 Browse can show it: at least a second apart and at most about 5% of the time.
 This one does go by the clock, because a copy changes nothing. On a 5090 a copy
-of a big flop costs as much as 17 rounds, more than all the checks. To
+of a big flop costs as much as 17 rounds, more than all the checks. After the
+flop (`due_to_read`) the first copy waits until the solve is within 10% of the
+pot or was checked three times; a later one comes after 8 instead of 20 times
+the copy's length when the gap is a quarter of what the last copy had, or when
+Browse may open now. With the first copy after the first round, as it was, a
+three-player flop whose copy takes six seconds showed an even split for two
+minutes. To
 judge a change: `examples/check_trace.rs` records a solve's gap at every grid
 point and replays a plan on it; `tools/research/check_timing.py app` runs
 two builds of the server on ten spots and compares rounds, times and strategies.

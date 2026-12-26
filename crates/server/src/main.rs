@@ -1891,6 +1891,7 @@ fn gpu_solve_inner(
                 // averages: the budget and chart start again
                 base = gpu.iteration;
                 plan.restart(base);
+                copies = CopyPace::new();
                 level_start = std::time::Instant::now();
                 let mut st = app.status.lock().unwrap();
                 st.history.clear();
@@ -1953,6 +1954,7 @@ fn gpu_solve_inner(
                 (e, finished, fits, note)
             };
             let pct = e / pot * 100.0;
+            copies.measured(pct);
             let mut st = app.status.lock().unwrap();
             st.iteration = it;
             st.exploit_chips = e;
@@ -1977,7 +1979,7 @@ fn gpu_solve_inner(
                 gpu.synchronize()?;
             }
             let mut copied = false;
-            if copies.due() {
+            if copies.due_to_read() {
                 // FULL sync, not strategy-only: keeps mid-solve browsing
                 // fresh, and leaves a coherent regret+strategy checkpoint
                 // for the CPU fallback (a strategy-only sync would strand

@@ -50,10 +50,12 @@ export function pctText(pct) {
 
 /** The note over the grid while a solve runs; '' when there is none. `shown`
  *  is how accurate the solve was when the numbers on screen were read: null
- *  when that was before its first check, undefined when nobody knows. */
+ *  when that was before its first check, undefined when nobody knows. On a
+ *  graphics card the solve is often further than what there is to read, and
+ *  one that goes on from an earlier answer has nothing measured at first. */
 export function liveNote(st, target, shown) {
   if (st?.state !== 'running') return '';
-  const pct = shownPct(st);
+  const pct = [st.history?.at(-1)?.exploit_pct, shownPct(st), shown].find(Number.isFinite);
   if (pct == null) return 'The solve has just started, so these numbers mean little yet.';
   const aim = target > 0 && target < pct ? `, going on to ${pctText(target)}` : '';
   const move = shown === null ? 'The numbers on screen are from its start and mean little yet.'
