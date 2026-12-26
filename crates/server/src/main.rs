@@ -105,6 +105,22 @@ fn still_there(path: &std::path::Path, name: &str) -> Result<(), ApiError> {
     }
 }
 
+/// Writes one of the user's files. The one it replaces stays until the new one
+/// is there whole: on a full disk it would be lost otherwise.
+fn replace_file(path: &std::path::Path, v: &serde_json::Value) -> Result<(), ApiError> {
+    let text = serde_json::to_string_pretty(v).map_err(|e| bad_request(e.to_string()))?;
+    hands::write_whole(path, &text).map_err(bad_request)
+}
+
+/// The files of a folder of such ones (a write that a crash ended leaves
+/// another beside them).
+fn json_files(dir: &str) -> impl Iterator<Item = std::path::PathBuf> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    files
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+}
+
 /// Deletes one of the user's files; one that is gone already is no fault.
 fn delete_file(path: &std::path::Path) -> Result<(), ApiError> {
     match std::fs::remove_file(path) {
@@ -6287,17 +6303,9 @@ fn profile_path(name: &str) -> Result<std::path::PathBuf, String> {
 }
 
 async fn pf_profiles_list() -> Json<serde_json::Value> {
-    let mut names: Vec<String> = std::fs::read_dir("saves/profiles")
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    e.path()
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut names: Vec<String> = json_files("saves/profiles")
+        .filter_map(|p| Some(p.file_stem()?.to_string_lossy().to_string()))
+        .collect();
     names.sort();
     Json(serde_json::json!(names))
 }
@@ -6318,11 +6326,7 @@ async fn pf_profile_save(
     serde_json::from_value::<solver::preflop::SeatProfile>(req.profile.clone())
         .map_err(|e| bad_request(format!("not a valid profile: {e}")))?;
     std::fs::create_dir_all("saves/profiles").map_err(|e| bad_request(e.to_string()))?;
-    std::fs::write(
-        &path,
-        serde_json::to_vec_pretty(&req.profile).map_err(|e| bad_request(e.to_string()))?,
-    )
-    .map_err(|e| bad_request(e.to_string()))?;
+    replace_file(&path, &req.profile)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -6368,16 +6372,9 @@ fn scenario_path(name: &str) -> Result<std::path::PathBuf, String> {
 
 /// Every saved scenario, name + the field values the lab form holds.
 async fn pf_scenarios_list() -> Json<serde_json::Value> {
-    let mut out: Vec<serde_json::Value> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir("saves/scenarios") {
-        for e in rd.flatten() {
-            if let Ok(text) = std::fs::read_to_string(e.path())
-                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
-            {
-                out.push(v);
-            }
-        }
-    }
+    let mut out: Vec<serde_json::Value> = json_files("saves/scenarios")
+        .filter_map(|p| hands::read_json(&p))
+        .collect();
     out.sort_by(|a, b| {
         a.get("name")
             .and_then(|x| x.as_str())
@@ -6409,11 +6406,7 @@ async fn pf_scenario_save(
     let mut v = req.scenario;
     v["name"] = serde_json::Value::String(req.name.trim().to_string());
     std::fs::create_dir_all("saves/scenarios").map_err(|e| bad_request(e.to_string()))?;
-    std::fs::write(
-        &path,
-        serde_json::to_vec_pretty(&v).map_err(|e| bad_request(e.to_string()))?,
-    )
-    .map_err(|e| bad_request(e.to_string()))?;
+    replace_file(&path, &v)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -7892,6 +7885,51 @@ mod scenario_filename_tests {
             "8-max 150bb $2-2- limps + 10%, 9 cap rake.json"
         );
         assert!(!path.file_name().unwrap().to_str().unwrap().contains(':'));
+    }
+
+    /// Saved over an older one, a player model or a scenario takes its place at
+    /// once: the old file is never emptied first, which on a full disk would
+    /// leave neither. What reads the old one reads it to its end.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_model_or_a_scenario_is_replaced_whole() {
+        use super::*;
+        let name = format!("unit whole {}", std::process::id());
+        let paths = [profile_path(&name).unwrap(), scenario_path(&name).unwrap()];
+        let save = |note: &'static str| {
+            let name = name.clone();
+            async move {
+                let profile = serde_json::json!({"name": name, "buckets": [], "note": note});
+                let scenario = serde_json::json!({ "note": note });
+                let (a, b) = (name.clone(), name);
+                let _ = pf_profile_save(Json(PfProfileSave { name: a, profile })).await?;
+                pf_scenario_save(Json(PfScenarioSave { name: b, scenario })).await
+            }
+        };
+        let _ = save("old").await.unwrap();
+        let open = paths.each_ref().map(|p| std::fs::File::open(p).unwrap());
+        let _ = save("new").await.unwrap();
+        let old = open.map(|f| std::io::read_to_string(f).unwrap());
+        let new = paths
+            .each_ref()
+            .map(|p| hands::read_json(p).unwrap()["note"].clone());
+        // what a crash in the middle of a write leaves is in no list
+        let left = paths.each_ref().map(|p| p.with_extension("tmp1-1"));
+        for path in &left {
+            std::fs::write(path, "{}").unwrap();
+        }
+        let Json(models) = pf_profiles_list().await;
+        let Json(scenarios) = pf_scenarios_list().await;
+        for path in paths.iter().chain(&left) {
+            std::fs::remove_file(path).unwrap();
+        }
+        assert!(old.iter().all(|t| t.contains("\"old\"")), "{old:?}");
+        assert_eq!(new, ["new", "new"]);
+        let of = |list: &serde_json::Value, own: fn(&serde_json::Value) -> &serde_json::Value| {
+            let all = list.as_array().unwrap().iter();
+            all.filter(|v| *own(v) == name).count()
+        };
+        assert_eq!((of(&models, |v| v), of(&scenarios, |v| &v["name"])), (1, 1));
     }
 }
 
