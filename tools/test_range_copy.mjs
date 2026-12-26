@@ -2,7 +2,8 @@
 // offers there. Run: node tools/test_range_copy.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { rangeText, classEntries } from '../web/js/range_copy.js';
+import { rangeText, classEntries, initRangeCopy } from '../web/js/range_copy.js';
+import { walkByKeys } from '../web/js/line_keys.js';
 import { Browser } from '../web/js/browse.js';
 import { cardFromString, comboIndex } from '../web/js/cards.js';
 
@@ -44,6 +45,23 @@ assert.deepEqual(read(browser({ filtersActive: () => true, handMatches: (_, hi) 
   ["all of BB's filtered hands here", '7d7c:0.5'], ['BB: Check', '7d7c:0.5'], ['BB: Bet 45 (75%)', ''],
 ]);
 assert.deepEqual(browser({ view: null }).copyRanges(), [], 'the first decision is still on its way');
+
+// ---- the open menu has the hands of the decision it was opened at: a key that walks on from there shuts it ----
+{
+  const { El } = await import('./mini_dom.mjs');
+  const wrap = new El();
+  wrap.innerHTML = '<button></button><div class="hidden"></div>';
+  document.body.append(wrap);
+  walkByKeys({ shown: () => true, busy: () => false, press: key => key === 'C' }); // both pages have the keys first
+  initRangeCopy(wrap, () => [{ name: "all of BB's hands here", entries: aks.map(k => [k, 1]) }]);
+  const [button, menu] = wrap.children, shut = () => menu.classList.contains('hidden');
+  await button.click();
+  assert.match(menu.textContent, /all of BB's hands here4\.0/);
+  await button.fire('keydown', { key: 'Shift' });
+  assert.equal(shut(), false, 'this key does nothing');
+  await button.fire('keydown', { key: 'c' });
+  assert.equal(shut(), true, 'a check');
+}
 
 // ---- both pages have the button with its menu behind it ----
 const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
