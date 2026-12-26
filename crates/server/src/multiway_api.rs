@@ -986,6 +986,10 @@ fn run(
     req: SolveRequest,
     engine: String,
 ) -> Result<&'static str, String> {
+    #[cfg(feature = "gpu")]
+    if engine == "gpu" && !crate::gpu_enabled() {
+        return Err("GPU solve unavailable: it is switched off (SOLVER_GPU=0)".into());
+    }
     // ("auto" on a computer without a card is the processor, with no reason to give)
     #[cfg(feature = "gpu")]
     let card = engine == "gpu" || (engine == "auto" && crate::gpu_there());
