@@ -1,4 +1,4 @@
-// Put in front of a kernel file to run it on the CPU: the words of CUDA and HIP
+// Put in front of a kernel file to run it on the CPU: the words of CUDA
 // the kernels use, and a scheduler that runs the threads of a block in turn,
 // each until its next barrier. Compiled by engine.h, not part of GTOpen.
 #pragma once
@@ -178,12 +178,15 @@ static inline T gto_shuffle(T value, unsigned int lane)
     __syncwarp();
     return got;
 }
-template <class T> static inline T __shfl(T value, int lane) { return gto_shuffle(value, (unsigned int)lane % GTO_WAVE); }
-template <class T> static inline T __shfl_up(T value, unsigned int delta) { return gto_shuffle(value, __lane_id() - delta); }
-template <class T> static inline T __shfl_down(T value, unsigned int delta) { return gto_shuffle(value, __lane_id() + delta); }
-template <class T> static inline T __shfl_xor(T value, int lanes) { return gto_shuffle(value, __lane_id() ^ (unsigned int)lanes); }
-static inline int __all(int predicate)
+// The mask says which threads take part: here always the whole warp.
+static inline void gto_whole(unsigned int mask) { if (mask != 0xffffffffu) abort(); }
+template <class T> static inline T __shfl_sync(unsigned int mask, T value, int lane) { gto_whole(mask); return gto_shuffle(value, (unsigned int)lane % GTO_WAVE); }
+template <class T> static inline T __shfl_up_sync(unsigned int mask, T value, int delta) { gto_whole(mask); return gto_shuffle(value, __lane_id() - (unsigned int)delta); }
+template <class T> static inline T __shfl_down_sync(unsigned int mask, T value, int delta) { gto_whole(mask); return gto_shuffle(value, __lane_id() + (unsigned int)delta); }
+template <class T> static inline T __shfl_xor_sync(unsigned int mask, T value, int lanes) { gto_whole(mask); return gto_shuffle(value, __lane_id() ^ (unsigned int)lanes); }
+static inline int __all_sync(unsigned int mask, int predicate)
 {
+    gto_whole(mask);
     gto_block* b = gto_now;
     unsigned int t = gto_number, first = t - t % GTO_WAVE, threads = blockDim.x * blockDim.y;
     b->lane[t] = predicate != 0;
@@ -193,15 +196,6 @@ static inline int __all(int predicate)
     __syncwarp();
     return all;
 }
-#ifdef GTO_CUDA
-// CUDA's have a mask of the threads that take part: here always the whole warp.
-static inline void gto_whole(unsigned int mask) { if (mask != 0xffffffffu) abort(); }
-template <class T> static inline T __shfl_sync(unsigned int mask, T value, int lane) { gto_whole(mask); return __shfl(value, lane); }
-template <class T> static inline T __shfl_up_sync(unsigned int mask, T value, int delta) { gto_whole(mask); return __shfl_up(value, (unsigned int)delta); }
-template <class T> static inline T __shfl_down_sync(unsigned int mask, T value, int delta) { gto_whole(mask); return __shfl_down(value, (unsigned int)delta); }
-template <class T> static inline T __shfl_xor_sync(unsigned int mask, T value, int lanes) { gto_whole(mask); return __shfl_xor(value, lanes); }
-static inline int __all_sync(unsigned int mask, int predicate) { gto_whole(mask); return __all(predicate); }
-#endif
 // (these on the card's memory, where blocks meet that run at the same time)
 static inline unsigned int atomicExch(unsigned int* at, unsigned int value)
 {

@@ -49,7 +49,7 @@ The Mac's server has the `metal` feature, as `start.sh` builds it: the Preflop L
 
 ## NVIDIA cards on Windows
 
-Both Windows servers have the `gpu` feature. With an NVIDIA card they solve on it; without one, on the processor.
+Both Windows servers have the `gpu` feature. With an NVIDIA card they solve on it.
 
 What a card runs (the `.cu` files) has to be compiled. A checkout does that on the user's computer, with NVIDIA's runtime compiler (nvrtc), which the user installs. A package brings the result along instead, in `cache/card-programs/`, so a player needs the card's driver and nothing else, and no file of NVIDIA's is in the setup. The files hold PTX, a text that the driver turns into the card's own code the first time it is used. nvrtc makes the same text on a player's computer, so both ways end in the same code.
 
@@ -72,6 +72,10 @@ SOLVER_NVRTC=0 cargo test --release --features gpu -p solver --test gpu --test p
 ```
 
 The files need nvrtc, but no card, so GitHub's machines can make them. They also work in a checkout on a computer without nvrtc.
+
+## AMD cards on Windows
+
+Both Windows servers have the `rocm` feature too, and use the card that is there ([amd-cards.md](amd-cards.md)). Nothing for it is in the setup: AMD's graphics driver brings the runtime and the compiler, which makes the card's own code out of the same `.cu` files the first time a solve needs them, and keeps it.
 
 ## Build one
 

@@ -3,7 +3,7 @@
 //!
 //!     cargo test --release --features gpu --test preflop_gpu -- --test-threads=1
 //!
-//! On an AMD card the same with `--features rocm` (docs/rocm-windows-test.md).
+//! On an AMD card the same with `--features rocm` (docs/amd-cards.md).
 //!
 //! The GPU engine was written to mirror the CPU traversal exactly; any
 //! disagreement beyond float-order noise is a GPU bug.

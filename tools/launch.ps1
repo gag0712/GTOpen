@@ -41,8 +41,10 @@ try {
     $exe = Join-Path $repo 'target\desktop-runtime\release\gto-server.exe'
     if (Get-Command cargo -ErrorAction SilentlyContinue) {
         $buildArgs = @('build', '--release', '-p', 'server', '--target-dir', 'target/desktop-runtime')
-        if ($env:SOLVER_GPU -ne '0' -and (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) {
-            $buildArgs += @('--features', 'gpu')
+        if ($env:SOLVER_GPU -ne '0') {
+            if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) { $buildArgs += @('--features', 'gpu') }
+            # AMD's graphics driver brings all that solving on its cards needs
+            elseif (Test-Path "$env:SystemRoot\System32\amdhip64_7.dll") { $buildArgs += @('--features', 'rocm') }
         }
         Write-Host "Building release: cargo $buildArgs"
         & cargo @buildArgs

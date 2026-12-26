@@ -1,15 +1,22 @@
-//! The part of `cudarc::nvrtc` the engines use, by hipRTC: the same kernel
-//! text, with prelude.h in front, compiled for the AMD card.
+//! The part of `cudarc::nvrtc` the engines use, by AMD's compiler: the same
+//! kernel text, with prelude.h in front, compiled for the AMD card.
+//!
+//! The two steps are the ones AMD's hipRTC 7.2 takes (it says so with
+//! `AMD_COMGR_EMIT_VERBOSE_LOGS=1`), with its options. The compiler keeps what
+//! it made in a folder of its own and is fast the next time.
 
 use std::{
     ffi::{c_char, c_int, CStr, CString},
     fmt,
     path::PathBuf,
-    ptr::{null, null_mut},
+    ptr::null_mut,
     sync::Arc,
 };
 
-use super::{card, library::Compiler};
+use super::{
+    card,
+    library::{Compiler, Item},
+};
 use crate::gpu::programs;
 
 /// What the kernels lack on AMD.
@@ -26,7 +33,7 @@ pub struct Ptx {
 }
 
 /// Has the fields the engines set. They name an NVIDIA architecture, so
-/// nothing in here is for hipRTC: the card itself says what to compile for.
+/// nothing in here is for AMD: the card itself says what to compile for.
 #[derive(Clone, Debug, Default)]
 pub struct CompileOptions {
     pub arch: Option<&'static str>,
@@ -47,20 +54,20 @@ impl fmt::Debug for CompileError {
     }
 }
 
-/// The text hipRTC gets. Line numbers in its messages are the kernel file's.
+/// The text the compiler gets. Line numbers in its messages are the kernel file's.
 fn program_text(source: &str) -> String {
     format!("{PRELUDE}\n#line 1 \"kernels.cu\"\n{source}")
 }
 
 /// Options for a card of `arch`. Waves of 32 are the compiler's default from
-/// gfx10 on (check.rs asks the compiled code), and so is `-O3`.
+/// gfx10 on (check.rs asks the compiled code). HIP's headers are not there, and
+/// prelude.h does without them.
 fn options(arch: &str) -> Vec<String> {
-    if arch.is_empty() {
-        // hipRTC then asks the runtime for the thread's current card
-        Vec::new()
-    } else {
-        vec![format!("--offload-arch={arch}")]
-    }
+    vec![
+        "-O3".into(),
+        "-nogpuinc".into(),
+        format!("--offload-arch={arch}"),
+    ]
 }
 
 /// The file of a program compiled beforehand, for a card of `arch`. `text` is
@@ -93,7 +100,7 @@ pub(super) fn available(source: &str) -> Result<(), String> {
 /// installed GTOpen.
 pub(crate) fn file(source: &str, arch: &str) -> Result<(String, Vec<u8>), String> {
     let text = program_text(source);
-    let made = compile_with(card::compiler()?, &text, &options(arch))?;
+    let made = compile_with(card::compiler()?, &text, arch)?;
     Ok((ready_name(&text, arch), made.code.to_vec()))
 }
 
@@ -115,82 +122,141 @@ fn compile(source: &str) -> Result<Ptx, String> {
             ready: true,
         });
     }
-    let compiler = card::compiler()?;
-    compile_with(compiler, &text, &options(&card.arch))
+    if card.arch.is_empty() {
+        return Err(format!(
+            "AMD's driver does not say which kind of card the {} is",
+            card.name
+        ));
+    }
+    compile_with(card::compiler()?, &text, &card.arch)
 }
 
 /// Once more with less optimization if it fails: for RX 5000 and 6000 cards
 /// AMD's optimizer (ROCm 7.2) makes an instruction out of gpu/kernels_q.cu that
 /// it then refuses itself.
-fn compile_with(compiler: &Compiler, source: &str, options: &[String]) -> Result<Ptx, String> {
-    compile_once(compiler, source, options).or_else(|why| {
-        let less = [options, &["-O1".into()]].concat();
-        let made = compile_once(compiler, source, &less).map_err(|_| why.clone())?;
+fn compile_with(compiler: &Compiler, source: &str, arch: &str) -> Result<Ptx, String> {
+    let options = options(arch);
+    compile_once(compiler, source, arch, &options).or_else(|why| {
+        let less = [&options[..], &["-O1".into()]].concat();
+        let made = compile_once(compiler, source, arch, &less).map_err(|_| why.clone())?;
         let log = format!("this is with -O1. Without it:\n{why}");
         Ok(Ptx { log, ..made })
     })
 }
 
-fn compile_once(compiler: &Compiler, source: &str, options: &[String]) -> Result<Ptx, String> {
-    let source = CString::new(source).map_err(|_| "a zero byte in the kernels")?;
-    let options: Vec<CString> = options
-        .iter()
-        .map(|o| CString::new(o.as_str()).expect("options are plain text"))
-        .collect();
-    let pointers: Vec<*const c_char> = options.iter().map(|o| o.as_ptr()).collect();
-    let mut program = null_mut();
-    // SAFETY: strings live until the end of the function; no headers.
-    compiler.check("hiprtcCreateProgram", unsafe {
-        (compiler.hiprtcCreateProgram)(
-            &mut program,
-            source.as_ptr(),
-            c"gtopen.cu".as_ptr(),
-            0,
-            null(),
-            null(),
-        )
-    })?;
-    // SAFETY: a live program, buffers of the sizes it names.
-    let result = unsafe {
-        let done = compiler.check(
-            "hiprtcCompileProgram",
-            (compiler.hiprtcCompileProgram)(program, pointers.len() as c_int, pointers.as_ptr()),
-        );
-        let mut size = 0usize;
-        let mut log = String::new();
-        if (compiler.hiprtcGetProgramLogSize)(program, &mut size) == 0 && size > 1 {
-            let mut text = vec![0u8; size + 1];
-            if (compiler.hiprtcGetProgramLog)(program, text.as_mut_ptr() as *mut c_char) == 0 {
-                log = CStr::from_bytes_until_nul(&text)
-                    .map(|t| t.to_string_lossy().trim().to_string())
-                    .unwrap_or_default();
-            }
-        }
-        done.map_err(|e| {
-            let with: Vec<_> = options.iter().map(|o| o.to_string_lossy()).collect();
-            format!("{e}\noptions: {}\ncompiler log:\n{log}", with.join(" "))
-        })
-        .and_then(|()| {
+/// Numbers of amd_comgr.h, version 3: kinds of data, what to do, the language.
+const SOURCE: c_int = 1;
+const LOG: c_int = 5;
+const OBJECT: c_int = 7; // RELOCATABLE
+const PROGRAM: c_int = 8; // EXECUTABLE
+const LINK: c_int = 0x7; // LINK_RELOCATABLE_TO_EXECUTABLE
+const COMPILE: c_int = 0xD; // COMPILE_SOURCE_TO_RELOCATABLE
+const HIP: c_int = 3;
+
+fn compile_once(
+    compiler: &Compiler,
+    source: &str,
+    arch: &str,
+    options: &[String],
+) -> Result<Ptx, String> {
+    let given = (SOURCE, c"gtopen.cu", source.as_bytes());
+    let (object, log) = step(compiler, COMPILE, given, OBJECT, arch, options)?;
+    let given = (OBJECT, c"gtopen.o", &object[..]);
+    let (code, _) = step(compiler, LINK, given, PROGRAM, arch, &[])?;
+    Ok(Ptx {
+        code: Arc::new(code),
+        log,
+        ready: false,
+    })
+}
+
+/// Something the compiler made, given back when it is no longer needed.
+struct Held(Item, unsafe extern "C" fn(Item) -> c_int);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: the call that belongs to the one that made it. It takes 0, for
+        // when that failed.
+        unsafe { (self.1)(self.0) };
+    }
+}
+
+/// One step of the compiler: `given`, a kind of data with a name, becomes one of
+/// the kind `wanted`. With what it said.
+fn step(
+    c: &Compiler,
+    what: c_int,
+    (kind, name, bytes): (c_int, &CStr, &[u8]),
+    wanted: c_int,
+    arch: &str,
+    options: &[String],
+) -> Result<(Vec<u8>, String), String> {
+    macro_rules! ask {
+        ($call:ident, $($argument:expr),*) => {
+            c.check(stringify!($call), (c.$call)($($argument),*))
+        };
+    }
+    let plain = |text: String| CString::new(text).expect("plain text");
+    let isa = plain(format!("amdgcn-amd-amdhsa--{arch}"));
+    let kept: Vec<CString> = options.iter().cloned().map(plain).collect();
+    let words: Vec<*const c_char> = kept.iter().map(|o| o.as_ptr()).collect();
+    let nothing = Item::default;
+    // SAFETY: what is made here and what the pointers point to live until the
+    // end of the function; buffers have the sizes named.
+    unsafe {
+        let mut data = Held(nothing(), c.amd_comgr_release_data);
+        ask!(amd_comgr_create_data, kind, &mut data.0)?;
+        ask!(
+            amd_comgr_set_data,
+            data.0,
+            bytes.len(),
+            bytes.as_ptr().cast()
+        )?;
+        ask!(amd_comgr_set_data_name, data.0, name.as_ptr())?;
+        let mut from = Held(nothing(), c.amd_comgr_destroy_data_set);
+        ask!(amd_comgr_create_data_set, &mut from.0)?;
+        ask!(amd_comgr_data_set_add, from.0, data.0)?;
+        let mut to = Held(nothing(), c.amd_comgr_destroy_data_set);
+        ask!(amd_comgr_create_data_set, &mut to.0)?;
+
+        let mut how = Held(nothing(), c.amd_comgr_destroy_action_info);
+        ask!(amd_comgr_create_action_info, &mut how.0)?;
+        ask!(amd_comgr_action_info_set_isa_name, how.0, isa.as_ptr())?;
+        ask!(amd_comgr_action_info_set_language, how.0, HIP)?;
+        ask!(
+            amd_comgr_action_info_set_option_list,
+            how.0,
+            words.as_ptr(),
+            words.len()
+        )?;
+        ask!(amd_comgr_action_info_set_logging, how.0, true)?;
+        let done = ask!(amd_comgr_do_action, what, how.0, from.0, to.0);
+
+        let first = |kind: c_int| {
+            let mut data = Held(nothing(), c.amd_comgr_release_data);
+            ask!(amd_comgr_action_data_get_data, to.0, kind, 0, &mut data.0)?;
             let mut size = 0usize;
-            compiler.check(
-                "hiprtcGetCodeSize",
-                (compiler.hiprtcGetCodeSize)(program, &mut size),
+            ask!(amd_comgr_get_data, data.0, &mut size, null_mut())?;
+            let mut bytes = vec![0u8; size];
+            ask!(
+                amd_comgr_get_data,
+                data.0,
+                &mut size,
+                bytes.as_mut_ptr().cast()
             )?;
-            let mut code = vec![0u8; size];
-            compiler.check(
-                "hiprtcGetCode",
-                (compiler.hiprtcGetCode)(program, code.as_mut_ptr() as *mut c_char),
-            )?;
-            Ok(Ptx {
-                code: Arc::new(code),
-                log,
-                ready: false,
-            })
-        })
-    };
-    // SAFETY: as above; the program is not used again.
-    unsafe { (compiler.hiprtcDestroyProgram)(&mut program) };
-    result
+            Ok::<_, String>(bytes)
+        };
+        let log = first(LOG).unwrap_or_default();
+        let log = String::from_utf8_lossy(&log);
+        let log = log.trim_matches(['\0', '\n', ' ']).to_string();
+        match done.and_then(|()| first(wanted)) {
+            Ok(made) => Ok((made, log)),
+            Err(e) => Err(format!(
+                "{e}\noptions: {}\ncompiler log:\n{log}",
+                options.join(" ")
+            )),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -209,14 +275,14 @@ mod tests {
     /// AMD's own compiler takes every kernel, for every card it may meet, and
     /// makes waves of 32 of them. Needs its libraries, but no card.
     #[test]
-    #[ignore = "needs AMD's compiler (hipRTC)"]
+    #[ignore = "needs AMD's compiler"]
     fn amds_compiler_takes_every_kernel() {
         let compiler = card::compiler()
             .unwrap_or_else(|e| panic!("{e}\n{:#?}", crate::hip::library::libraries().tried));
         for arch in ["gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201"] {
             for (name, source) in programs::texts_for(arch).unwrap() {
                 let start = std::time::Instant::now();
-                let made = compile_with(compiler, &program_text(&source), &options(arch))
+                let made = compile_with(compiler, &program_text(&source), arch)
                     .unwrap_or_else(|e| panic!("{name} for {arch}: {e}"));
                 // the code object's notes: a key, then 32 as one byte
                 let key = b".wavefront_size";
@@ -255,12 +321,5 @@ mod tests {
             ready_name("a\nb", "gfx1201")
         );
         assert_ne!(ready_name("a\nb", "gfx1201"), ready_name("a\nc", "gfx1201"));
-    }
-
-    #[test]
-    fn options_name_the_card_and_never_wide_waves() {
-        assert_eq!(options("gfx1201"), ["--offload-arch=gfx1201"]);
-        assert!(options("").is_empty());
-        assert!(!options("gfx1201").iter().any(|o| o.contains("wavefront")));
     }
 }

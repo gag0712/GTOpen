@@ -354,7 +354,7 @@ API int nvrtcCompileProgram(void* p, int n, const char* const* options)
     std::string with;
     for (int i = 0; i < n; i++) with += std::string(" ") + options[i];
     fprintf(stderr, "nvrtc %s%s\n", digest(program->source).c_str(), with.c_str());
-    program->path = compile(program->source, true, program->log);
+    program->path = compile(program->source, program->log);
     return program->path.empty() ? 6 : 0;
 }
 API int nvrtcGetProgramLogSize(void* p, size_t* n) { *n = ((Program*)p)->log.size() + 1; return 0; }

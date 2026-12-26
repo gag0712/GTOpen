@@ -1,6 +1,5 @@
-//! Solving on an AMD card, against the CPU. Needs an AMD card and the HIP SDK
-//! (docs/rocm-windows-test.md); without a card every test here says so and
-//! passes:
+//! Solving on an AMD card, against the CPU. Without a card (docs/amd-cards.md)
+//! every test here says so and passes:
 //!   cargo test --release --features rocm --test hip -- --test-threads=1 --nocapture
 //!
 //! The suites written for NVIDIA cards run on an AMD card too, with the same

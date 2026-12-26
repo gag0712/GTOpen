@@ -17,7 +17,7 @@ An open-source GTO solver for no-limit hold'em that runs on your own machine. It
 - **ICM.** Malmuth-Harville prize equity preflop and postflop, from a final table to a 1,000-player bubble.
 - **3-way postflop (beta).** Three-player flop, turn and river spots with per-seat stacks and bet sizes, side pots and ICM, set up, solved and browsed on the same pages as heads-up spots. Node locking, reports, the reasons behind a bet, practice and the check of your own hands work with three players too.
 
-It runs in your browser from a local server, on an NVIDIA GPU (CUDA), on the GPU of an Apple silicon Mac (the Preflop Lab, and flops and turns with two or three players) or on the CPU. On an RTX 3090 a 1.35M-node flop tree reaches 0.3% of pot in about 7 to 11 seconds ([benchmarks](docs/technical_reference.md#performance)).
+It runs in your browser from a local server, on an NVIDIA GPU (CUDA), on an AMD GPU (HIP), on the GPU of an Apple silicon Mac (the Preflop Lab, and flops and turns with two or three players) or on the CPU. On an RTX 3090 a 1.35M-node flop tree reaches 0.3% of pot in about 7 to 11 seconds ([benchmarks](docs/technical_reference.md#performance)).
 
 ## Get started
 
@@ -25,7 +25,7 @@ There are two ways. **Install the app** if you want to study: nothing else is ne
 
 ### Install the app
 
-Get the file for your computer from the [releases page](https://github.com/MatthewPDingle/GTOpen/releases). If the newest release has no such file yet, build from the source as described below. On Windows the app solves on your NVIDIA card (GTX 10 series or newer, driver 551.61 or newer) and without one on the processor. On a Mac the Preflop Lab and flops and turns with two or three players solve on the Mac's own GPU (macOS 13 or newer) and everything else on the processor.
+Get the file for your computer from the [releases page](https://github.com/MatthewPDingle/GTOpen/releases). If the newest release has no such file yet, build from the source as described below. On Windows the app solves on your NVIDIA card (GTX 10 series or newer, driver 551.61 or newer) or your AMD card ([with a new driver](docs/amd-cards.md)), and without one on the processor. On a Mac the Preflop Lab and flops and turns with two or three players solve on the Mac's own GPU (macOS 13 or newer) and everything else on the processor.
 
 **Mac with Apple silicon** (macOS 11 or newer): open the `.dmg` and drag GTOpen into Applications. Then open it from Applications, not from the disk image. The app is not signed with a paid Apple certificate, so the first time macOS says it cannot verify it. Close that message, open **System Settings > Privacy & Security**, scroll down to the line about GTOpen and click **Open Anyway**.
 
@@ -72,7 +72,7 @@ python -m pip install --target .cuda-nvrtc nvidia-cuda-nvrtc-cu12
 .\GTOpen.cmd
 ```
 
-An AMD card can be tried with a build of its own, after the flop and in the Preflop Lab. It has not yet been run on a card: see [docs/rocm-windows-test.md](docs/rocm-windows-test.md).
+An AMD card needs nothing but its newest driver: the launcher finds it and builds GTOpen for it. So far a Radeon RX 9070 XT has been tried, which is about as fast as an RTX 3090 on a two-player flop. [More on AMD cards](docs/amd-cards.md).
 
 #### Linux / WSL
 
@@ -82,7 +82,7 @@ Install a C/C++ build toolchain, then run:
 ./start.sh
 ```
 
-Open **http://127.0.0.1:3737** in your browser. The launcher builds for the GPU when it finds NVIDIA support and for the CPU otherwise. To use the GPU without a full CUDA toolkit:
+Open **http://127.0.0.1:3737** in your browser. The launcher builds for the GPU when it finds NVIDIA support or AMD's ROCm, and for the CPU otherwise. To use an NVIDIA GPU without a full CUDA toolkit:
 
 ```sh
 python3 -m pip install --target ~/.local/cuda-nvrtc nvidia-cuda-nvrtc-cu12

@@ -2,12 +2,13 @@
 //!
 //! The engines are the CUDA ones: their host code runs on `driver` and
 //! `nvrtc` here, which have the names of cudarc's (see device.rs), and their
-//! kernels are compiled by AMD's hipRTC from the same text (prelude.h). AMD's
+//! kernels are compiled by AMD's compiler from the same text (prelude.h). AMD's
 //! libraries are opened while the program runs, so nothing of AMD's is needed
-//! to build it.
+//! to build it, and only the graphics driver to run it.
 //!
-//! Not yet run on a card. That is why every process first has the card prove
-//! itself (`check`), and why `solve-cli hip-check` exists.
+//! Only one kind of card has run it so far (docs/amd-cards.md). That is why
+//! every process first has the card prove itself (`check`), and why
+//! `solve-cli hip-check` exists.
 
 mod card;
 pub mod check;

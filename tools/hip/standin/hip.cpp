@@ -1,4 +1,4 @@
-// A stand-in for AMD's HIP runtime and hipRTC that runs the kernels on the CPU
+// A stand-in for AMD's HIP runtime and compiler that runs the kernels on the CPU
 // (threads.h). It shows two cards, a processor's small unit first, as a desktop
 // Ryzen with a Radeon may. It says nothing about a real card's hardware or
 // driver: it checks GTOpen's side of the calls. See README.md.
@@ -11,6 +11,7 @@
 //   STANDIN_SHARED=<n>           KB of shared memory a block can have (64)
 //   STANDIN_LOG=<file>           every call, one a line
 #include "engine.h"
+#include <memory>
 using namespace standin;
 
 static thread_local int current = 0;
@@ -142,32 +143,70 @@ API int hipModuleLaunchKernel(void* f, unsigned gx, unsigned gy, unsigned gz, un
     return 0;
 }
 
-// ---- hipRTC
-struct Program { std::string source, log, path; };
-API int hiprtcVersion(int* a, int* b) { *a = 9; *b = 0; return 0; }
-API const char* hiprtcGetErrorString(int c) { return c == 6 ? "HIPRTC_ERROR_COMPILATION" : "HIPRTC_ERROR"; }
-API int hiprtcCreateProgram(void** p, const char* source, const char*, int, const char**, const char**)
+// ---- the compiler (amd_comgr)
+struct Handle { uint64_t at; };
+struct Data { int kind; std::string bytes; };
+using Shared = std::shared_ptr<Data>;
+using Set = std::vector<Shared>;
+struct Info { std::string card; std::vector<std::string> options; };
+template <class T> static int make(Handle* h, T* it) { h->at = (uint64_t)it; return 0; }
+template <class T> static T& at(Handle h) { return *(T*)h.at; }
+template <class T> static int drop(Handle h) { delete (T*)h.at; return 0; }
+enum { LOG = 5, OBJECT = 7, PROGRAM = 8, LINK = 0x7, COMPILE = 0xD };
+
+API void amd_comgr_get_version(size_t* a, size_t* b) { *a = 3; *b = 0; }
+API int amd_comgr_status_string(int, const char** s) { *s = "ERROR"; return 0; }
+API int amd_comgr_create_data(int kind, Handle* h) { return make(h, new Shared(new Data{kind, ""})); }
+API int amd_comgr_release_data(Handle h) { return drop<Shared>(h); }
+API int amd_comgr_set_data(Handle h, size_t n, const char* from) { at<Shared>(h)->bytes.assign(from, n); return 0; }
+API int amd_comgr_set_data_name(Handle, const char*) { return 0; }
+API int amd_comgr_get_data(Handle h, size_t* n, char* to)
 {
-    *p = new Program{source, "", ""};
+    const std::string& bytes = at<Shared>(h)->bytes;
+    if (to) memcpy(to, bytes.data(), *n);
+    *n = bytes.size();
     return 0;
 }
-API int hiprtcCompileProgram(void* p, int n, const char** options)
+API int amd_comgr_create_data_set(Handle* h) { return make(h, new Set); }
+API int amd_comgr_destroy_data_set(Handle h) { return drop<Set>(h); }
+API int amd_comgr_data_set_add(Handle set, Handle data) { at<Set>(set).push_back(at<Shared>(data)); return 0; }
+API int amd_comgr_action_data_get_data(Handle set, int kind, size_t which, Handle* h)
+{
+    for (auto& data : at<Set>(set))
+        if (data->kind == kind && which-- == 0) return make(h, new Shared(data));
+    return 2;
+}
+API int amd_comgr_create_action_info(Handle* h) { return make(h, new Info); }
+API int amd_comgr_destroy_action_info(Handle h) { return drop<Info>(h); }
+API int amd_comgr_action_info_set_isa_name(Handle h, const char* name) { at<Info>(h).card = name; return 0; }
+API int amd_comgr_action_info_set_language(Handle, int language) { return language == 3 ? 0 : 2; }
+API int amd_comgr_action_info_set_option_list(Handle h, const char** options, size_t n)
+{
+    at<Info>(h).options.assign(options, options + n);
+    return 0;
+}
+API int amd_comgr_action_info_set_logging(Handle, bool) { return 0; }
+API int amd_comgr_do_action(int what, Handle h, Handle from, Handle to)
 {
     GUARD;
-    if (int code = fail("hiprtcCompileProgram")) return code;
-    auto* program = (Program*)p;
-    bool less = n == 2 && !strcmp(options[1], "-O1");
-    if ((n != 1 && !less) || strcmp(options[0], "--offload-arch=gfx1201")) return 5;
-    if (!less && env("STANDIN_O1") == "1") {
-        program->log = "stand-in: only with -O1";
-        return 6;
+    if (int code = fail("amd_comgr_do_action")) return code;
+    const Info& info = at<Info>(h);
+    const Set& given = at<Set>(from);
+    if (info.card != "amdgcn-amd-amdhsa--gfx1201" || given.size() != 1) return 2;
+    std::string said, made;
+    if (what == LINK && given[0]->kind == OBJECT) made = given[0]->bytes;
+    if (what == COMPILE) {
+        std::vector<std::string> usual = {"-O3", "-nogpuinc", "--offload-arch=gfx1201"}, less = usual;
+        less.push_back("-O1");
+        if (info.options != usual && info.options != less) return 2;
+        std::string source = given[0]->bytes;
+        log("compile " + digest(source));
+        // threads.h stands in for prelude.h, which is for AMD's compiler alone
+        source.erase(0, source.find("#line 1 \"kernels.cu\""));
+        if (info.options == usual && env("STANDIN_O1") == "1") said = "stand-in: only with -O1";
+        else made = compile(source, said);
+        made.push_back(0);
     }
-    log("compile " + digest(program->source));
-    program->path = compile(program->source, false, program->log);
-    return program->path.empty() ? 6 : 0;
+    at<Set>(to) = {Shared(new Data{LOG, said}), Shared(new Data{what == LINK ? PROGRAM : OBJECT, made})};
+    return made.size() < 2;
 }
-API int hiprtcGetProgramLogSize(void* p, size_t* n) { *n = ((Program*)p)->log.size() + 1; return 0; }
-API int hiprtcGetProgramLog(void* p, char* to) { strcpy(to, ((Program*)p)->log.c_str()); return 0; }
-API int hiprtcGetCodeSize(void* p, size_t* n) { *n = ((Program*)p)->path.size() + 1; return 0; }
-API int hiprtcGetCode(void* p, char* to) { strcpy(to, ((Program*)p)->path.c_str()); return 0; }
-API int hiprtcDestroyProgram(void** p) { delete (Program*)*p; *p = nullptr; return 0; }

@@ -1,9 +1,10 @@
 //! The programs the graphics card runs (the `.cu` files), compiled for it.
 //!
 //! A checkout compiles each of them the first time it is needed, with the
-//! compiler of the card's maker, which the user installs: NVIDIA's nvrtc or
-//! AMD's hipRTC. An installed GTOpen (`crate::assets`) brings them along
-//! compiled, so the card's driver is all a player needs.
+//! compiler of the card's maker: NVIDIA's nvrtc, which the user installs, or
+//! AMD's, which comes with the driver. An installed GTOpen (`crate::assets`)
+//! brings them along compiled for NVIDIA's cards, so the card's driver is all a
+//! player needs.
 //!
 //! For an NVIDIA card the files hold PTX: the driver turns it into the card's
 //! own code, whatever card it is, as long as it is not older than the family

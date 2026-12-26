@@ -1,12 +1,11 @@
-//! AMD's HIP runtime and its compiler (hipRTC), found and loaded while the
-//! program runs: building GTOpen needs nothing from AMD, and a computer
-//! without the libraries just has no AMD card.
+//! AMD's HIP runtime and its compiler (comgr, the "code object manager"),
+//! found and loaded while the program runs: building GTOpen needs nothing from
+//! AMD, and a computer without the libraries just has no AMD card.
 //!
-//! On Windows the runtime (`amdhip64_7.dll`) comes with the graphics driver
-//! and lies in System32. The compiler is a library of its own, named after its
-//! version (`hiprtc0702.dll`), and comes only with the HIP SDK: AMD documents
-//! that the runtime lacks its functions on Windows, and a driver of 2026 (a
-//! Radeon RX 9070 XT's) had no such file (docs/rocm-windows-test.md).
+//! On Windows both come with the graphics driver and lie in System32
+//! (`amdhip64_7.dll`, `amd_comgr_3.dll`). hipRTC, which compiles for programs
+//! that follow AMD's documentation, does not: it is part of the HIP SDK. All it
+//! does is what `nvrtc` here asks comgr itself (docs/amd-cards.md).
 
 use std::{
     ffi::{c_char, c_int, c_uint, c_void, CStr},
@@ -19,6 +18,9 @@ use libloading::Library;
 /// Major versions of the runtime whose calls are the ones declared here, the
 /// one to try first in front.
 const MAJORS: [u32; 2] = [7, 6];
+
+/// The compiler's. 2 has other numbers for what it can be asked.
+const COMPILER_MAJOR: usize = 3;
 
 macro_rules! api {
     ($name:ident { $($call:ident: fn($($arg:ty),*) -> $ret:ty;)* }) => {
@@ -33,7 +35,7 @@ macro_rules! api {
                     $($call: {
                         let name = concat!(stringify!($call), "\0");
                         // SAFETY: the signature is the one in AMD's header
-                        // (hip_runtime_api.h, hiprtc.h) of the majors above.
+                        // (hip_runtime_api.h, amd_comgr.h) of the majors above.
                         *unsafe { library.get(name.as_bytes()) }
                             .map_err(|e| format!("{} is missing: {e}", stringify!($call)))?
                     },)*
@@ -75,19 +77,30 @@ api!(Runtime {
     ) -> c_int;
 });
 
+/// Something of the compiler's own: data, a set of data, what to do with them.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Item(u64);
+
 api!(Compiler {
-    hiprtcVersion: fn(*mut c_int, *mut c_int) -> c_int;
-    hiprtcGetErrorString: fn(c_int) -> *const c_char;
-    hiprtcCreateProgram: fn(
-        *mut Handle, *const c_char, *const c_char, c_int,
-        *const *const c_char, *const *const c_char
-    ) -> c_int;
-    hiprtcCompileProgram: fn(Handle, c_int, *const *const c_char) -> c_int;
-    hiprtcGetProgramLogSize: fn(Handle, *mut usize) -> c_int;
-    hiprtcGetProgramLog: fn(Handle, *mut c_char) -> c_int;
-    hiprtcGetCodeSize: fn(Handle, *mut usize) -> c_int;
-    hiprtcGetCode: fn(Handle, *mut c_char) -> c_int;
-    hiprtcDestroyProgram: fn(*mut Handle) -> c_int;
+    amd_comgr_get_version: fn(*mut usize, *mut usize) -> ();
+    amd_comgr_status_string: fn(c_int, *mut *const c_char) -> c_int;
+    amd_comgr_create_data: fn(c_int, *mut Item) -> c_int;
+    amd_comgr_release_data: fn(Item) -> c_int;
+    amd_comgr_set_data: fn(Item, usize, *const c_char) -> c_int;
+    amd_comgr_set_data_name: fn(Item, *const c_char) -> c_int;
+    amd_comgr_get_data: fn(Item, *mut usize, *mut c_char) -> c_int;
+    amd_comgr_create_data_set: fn(*mut Item) -> c_int;
+    amd_comgr_destroy_data_set: fn(Item) -> c_int;
+    amd_comgr_data_set_add: fn(Item, Item) -> c_int;
+    amd_comgr_action_data_get_data: fn(Item, c_int, usize, *mut Item) -> c_int;
+    amd_comgr_create_action_info: fn(*mut Item) -> c_int;
+    amd_comgr_destroy_action_info: fn(Item) -> c_int;
+    amd_comgr_action_info_set_isa_name: fn(Item, *const c_char) -> c_int;
+    amd_comgr_action_info_set_language: fn(Item, c_int) -> c_int;
+    amd_comgr_action_info_set_option_list: fn(Item, *const *const c_char, usize) -> c_int;
+    amd_comgr_action_info_set_logging: fn(Item, bool) -> c_int;
+    amd_comgr_do_action: fn(c_int, Item, Item, Item) -> c_int;
 });
 
 /// Text of a C string the library owns.
@@ -121,9 +134,17 @@ impl Compiler {
         if code == 0 {
             return Ok(());
         }
-        // SAFETY: takes any code.
-        let what = text(unsafe { (self.hiprtcGetErrorString)(code) });
-        Err(format!("{call} failed: {what} ({code})"))
+        let mut what = std::ptr::null();
+        // SAFETY: takes any code, and an out-pointer to a local.
+        unsafe { (self.amd_comgr_status_string)(code, &mut what) };
+        Err(format!("{call} failed: {} ({code})", text(what)))
+    }
+
+    pub fn version(&self) -> (usize, usize) {
+        let (mut major, mut minor) = (0, 0);
+        // SAFETY: out-pointers to locals.
+        unsafe { (self.amd_comgr_get_version)(&mut major, &mut minor) };
+        (major, minor)
     }
 }
 
@@ -142,12 +163,9 @@ pub fn libraries() -> &'static Libraries {
     LIBRARIES.get_or_init(|| {
         let mut tried = Vec::new();
         let sdk = sdk_folders();
-        let (runtime, major) = match load_runtime(&sdk, &mut tried) {
-            Ok((runtime, major)) => (Ok(runtime), major),
-            Err(e) => (Err(e), 0),
-        };
+        let runtime = load_runtime(&sdk, &mut tried);
         let compiler = match &runtime {
-            Ok(_) => load_compiler(&sdk, major, &mut tried),
+            Ok(_) => load_compiler(&sdk, &mut tried),
             Err(_) => Err("not looked for: there is no HIP runtime".into()),
         };
         Libraries {
@@ -244,7 +262,7 @@ fn system_folder() -> Option<PathBuf> {
 
 /// The driver's own runtime first, since it is the one that fits the driver,
 /// then the SDK's.
-fn load_runtime(sdk: &[PathBuf], tried: &mut Vec<String>) -> Result<(Runtime, u32), String> {
+fn load_runtime(sdk: &[PathBuf], tried: &mut Vec<String>) -> Result<Runtime, String> {
     for major in MAJORS {
         let name = runtime_name(major);
         let places = system_folder()
@@ -260,7 +278,7 @@ fn load_runtime(sdk: &[PathBuf], tried: &mut Vec<String>) -> Result<(Runtime, u3
             }) {
                 Ok(runtime) => {
                     tried.push(format!("{}: loaded", path.display()));
-                    return Ok((runtime, major));
+                    return Ok(runtime);
                 }
                 Err(e) => tried.push(format!("{}: {e}", path.display())),
             }
@@ -272,189 +290,56 @@ fn load_runtime(sdk: &[PathBuf], tried: &mut Vec<String>) -> Result<(Runtime, u3
     ))
 }
 
-/// Version in a compiler library's name: `hiprtc0702.dll` is (7, 2). On Linux
-/// only the major is there (`libhiprtc.so.7`).
-fn compiler_version(name: &str) -> Option<(u32, u32)> {
-    let name = name.to_ascii_lowercase();
-    if let Some(digits) = name
-        .strip_prefix("hiprtc")
-        .and_then(|n| n.strip_suffix(".dll"))
-    {
-        let good = digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit());
-        return good.then(|| {
-            let part = |s: &str| s.parse().unwrap_or(0);
-            (part(&digits[..2]), part(&digits[2..]))
-        });
-    }
-    let major = name
-        .strip_prefix("libhiprtc.so.")
-        .or_else(|| name.strip_prefix("libhiprtc.")?.strip_suffix(".dylib"))?;
-    Some((major.parse().ok()?, 0))
-}
-
-/// Compiler libraries among `names`, the best for a runtime of version `major`
-/// first: the same major, then the newest.
-fn compilers_in_order(names: Vec<PathBuf>, major: u32) -> Vec<PathBuf> {
-    let mut found: Vec<((u32, u32), PathBuf)> = names
-        .into_iter()
-        .filter_map(|path| {
-            let version = compiler_version(&path.file_name()?.to_string_lossy())?;
-            Some((version, path))
-        })
-        .collect();
-    // (stable: what was found first stays first among equals)
-    found.sort_by_key(|(version, _)| (version.0 != major, std::cmp::Reverse(*version)));
-    found.into_iter().map(|(_, path)| path).collect()
-}
-
-fn files_in(folder: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Vec::new();
+/// Where the compiler can be, the driver's own first. In an SDK for Windows it
+/// is named after the SDK's version.
+fn compiler_places(sdk: &[PathBuf]) -> Vec<PathBuf> {
+    let name = if cfg!(windows) {
+        format!("amd_comgr_{COMPILER_MAJOR}.dll")
+    } else if cfg!(target_os = "macos") {
+        format!("libamd_comgr.{COMPILER_MAJOR}.dylib") // the stand-in's
+    } else {
+        format!("libamd_comgr.so.{COMPILER_MAJOR}")
     };
-    entries.flatten().map(|entry| entry.path()).collect()
+    let mut places: Vec<PathBuf> = system_folder().map(|f| f.join(&name)).into_iter().collect();
+    places.push(PathBuf::from(&name));
+    for folder in sdk {
+        places.push(folder.join(&name));
+        if cfg!(windows) {
+            let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+            places.extend(files.map(|file| file.path()).filter(|path| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let name = name.to_ascii_lowercase();
+                name.starts_with("amd_comgr") && name.ends_with(".dll")
+            }));
+        }
+    }
+    places
 }
 
-fn load_compiler(sdk: &[PathBuf], major: u32, tried: &mut Vec<String>) -> Result<Compiler, String> {
-    let mut folders = sdk.to_vec();
-    folders.extend(system_folder());
-    if let Some(path) = std::env::var_os("PATH").filter(|_| cfg!(windows)) {
-        folders.extend(std::env::split_paths(&path).filter(|p| p.is_absolute()));
-    }
-    let mut names: Vec<PathBuf> = folders.iter().flat_map(|f| files_in(f)).collect();
-    if cfg!(target_os = "linux") {
-        names.extend(MAJORS.map(|m| PathBuf::from(format!("libhiprtc.so.{m}"))));
-    }
-    let mut broken = None;
-    for path in compilers_in_order(names, major) {
-        let loaded = (|| {
-            // hipRTC loads the compiler proper (amd_comgr) by its bare name when
-            // it is first used, and Windows would not look beside hipRTC for it.
-            // One that is loaded already is found by name wherever it lies.
-            if let Some(folder) = path.parent().filter(|_| cfg!(windows)) {
-                for file in files_in(folder) {
-                    let name = file.file_name().unwrap_or_default().to_string_lossy();
-                    let name = name.to_ascii_lowercase();
-                    if name.starts_with("amd_comgr") && name.ends_with(".dll") {
-                        match load(&file) {
-                            Ok(library) => {
-                                tried.push(format!("{}: loaded", file.display()));
-                                std::mem::forget(library);
-                            }
-                            Err(e) => tried.push(format!("{}: {e}", file.display())),
-                        }
-                    }
-                }
-            }
-            let library = load(&path)?;
+fn load_compiler(sdk: &[PathBuf], tried: &mut Vec<String>) -> Result<Compiler, String> {
+    for path in compiler_places(sdk) {
+        let loaded = load(&path).and_then(|library| {
             let compiler = Compiler::of(&library)?;
-            std::mem::forget(library);
-            Ok::<_, String>(compiler)
-        })();
+            let (major, minor) = compiler.version();
+            if major != COMPILER_MAJOR {
+                return Err(format!("version {major}.{minor}, not {COMPILER_MAJOR}"));
+            }
+            std::mem::forget(library); // see `libraries`
+            Ok((compiler, minor))
+        });
         match loaded {
-            Ok(compiler) => {
-                tried.push(format!("{}: loaded", path.display()));
+            Ok((compiler, minor)) => {
+                let version = format!("version {COMPILER_MAJOR}.{minor}");
+                tried.push(format!("{}: loaded, {version}", path.display()));
                 return Ok(compiler);
             }
-            Err(e) => {
-                let what = format!("{}: {e}", path.display());
-                broken.get_or_insert_with(|| what.clone());
-                tried.push(what);
-            }
+            Err(e) => tried.push(format!("{}: {e}", path.display())),
         }
     }
-    // in the runtime itself: true of Linux until HIP 7, never of Windows by
-    // AMD's documentation. Asked so that hip-check shows it.
-    for major in MAJORS {
-        let names = system_folder().map(|f| f.join(runtime_name(major)));
-        for path in names.into_iter().chain([runtime_name(major).into()]) {
-            if let Ok(library) = load(&path) {
-                match Compiler::of(&library) {
-                    Ok(compiler) => {
-                        tried.push(format!("{}: has hipRTC inside", path.display()));
-                        std::mem::forget(library);
-                        return Ok(compiler);
-                    }
-                    Err(_) => tried.push(format!("{}: no hipRTC inside", path.display())),
-                }
-                std::mem::forget(library); // see `libraries`
-            }
-        }
-    }
-    Err(match broken {
-        Some(what) => format!(
-            "AMD's kernel compiler (hipRTC) is on this computer but could not be opened ({what}). \
-             Installing the AMD HIP SDK again may help"
-        ),
-        None => NO_COMPILER.into(),
-    })
+    Err(NO_COMPILER.into())
 }
 
 /// Shown to players.
-const NO_COMPILER: &str = "AMD's kernel compiler (hipRTC) is not on this computer, and the \
-    graphics driver does not bring it. To solve on the AMD card install the \"AMD HIP SDK\" for \
-    Windows from AMD's website (its parts \"HIP SDK Core\" and \"HIP Runtime Compiler\") and \
-    start GTOpen again";
-
-/// AMD's compiler libraries (`amd_comgr*`) in the folders that are searched,
-/// for hip-check: hipRTC needs one, and a driver may bring one without hipRTC.
-pub fn code_managers() -> Vec<PathBuf> {
-    let mut folders = sdk_folders();
-    folders.extend(system_folder());
-    folders
-        .iter()
-        .flat_map(|f| files_in(f))
-        .filter(|path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let name = name.to_ascii_lowercase();
-            name.starts_with("amd_comgr") || name.starts_with("libamd_comgr")
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compiler_names_tell_their_version() {
-        assert_eq!(compiler_version("hiprtc0702.dll"), Some((7, 2)));
-        assert_eq!(compiler_version("HIPRTC0604.DLL"), Some((6, 4)));
-        assert_eq!(compiler_version("hiprtc1012.dll"), Some((10, 12)));
-        assert_eq!(compiler_version("libhiprtc.so.7"), Some((7, 0)));
-        for other in [
-            "hiprtc-builtins0702.dll",
-            "hiprtc.dll",
-            "hiprtc07x2.dll",
-            "amdhip64_7.dll",
-            "libhiprtc.so",
-        ] {
-            assert_eq!(compiler_version(other), None, "{other}");
-        }
-    }
-
-    #[test]
-    fn the_runtimes_own_major_comes_first_then_the_newest() {
-        let names = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
-        let found = names(&[
-            "a/hiprtc0604.dll",
-            "a/hiprtc-builtins0702.dll",
-            "a/hiprtc0701.dll",
-            "b/hiprtc0702.dll",
-            "a/readme.txt",
-            "c/hiprtc0702.dll",
-        ]);
-        assert_eq!(
-            compilers_in_order(found.clone(), 7),
-            names(&[
-                "b/hiprtc0702.dll",
-                "c/hiprtc0702.dll",
-                "a/hiprtc0701.dll",
-                "a/hiprtc0604.dll"
-            ])
-        );
-        assert_eq!(
-            compilers_in_order(found, 6)[0],
-            Path::new("a/hiprtc0604.dll")
-        );
-    }
-}
+const NO_COMPILER: &str = "AMD's compiler for the card's programs (amd_comgr_3) is not on this \
+    computer. It comes with AMD's graphics driver: install the newest one from AMD's website \
+    and start GTOpen again";

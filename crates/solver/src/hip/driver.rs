@@ -165,7 +165,7 @@ impl CudaContext {
     pub fn load_module(self: &Arc<Self>, program: Ptx) -> Done<Arc<CudaModule>> {
         let runtime = card::bind(self.card)?;
         let mut module = null_mut();
-        // SAFETY: a code object from hipRTC, alive during the call.
+        // SAFETY: a code object from AMD's compiler, alive during the call.
         runtime.check("hipModuleLoadData", unsafe {
             (runtime.hipModuleLoadData)(&mut module, program.code.as_ptr() as *const c_void)
         })?;
@@ -970,6 +970,8 @@ mod tests {
         let mut piece = Piece::NONE;
         let sent = (1..).find(|_| piece.add(&launch(50_000))).unwrap();
         assert_eq!(sent, 5);
+        // (all of this can fit between two ticks of the clock)
+        std::thread::sleep(Duration::from_millis(2));
         piece.done();
         let longest = piece.longest;
         assert!(piece.since.is_none() && longest > Duration::ZERO);

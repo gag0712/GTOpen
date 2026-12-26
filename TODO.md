@@ -427,13 +427,10 @@ method from the machine), and nothing ships that makes a solve slower.
 
 ### Hardware
 
-- **AMD cards.** All three card engines are written (feature `rocm`,
-  `crates/solver/src/hip/`) but not yet run on a card: do
-  `docs/rocm-windows-test.md` first. Then: how long a piece of work may be on a
-  real card (`docs/agents/solving.md`, the time limit of Windows), the kernels
-  compiled ahead (`gto-server --write-card-programs`) in the Windows setup, so
-  that nobody needs AMD's HIP SDK, and the launcher (it builds the AMD part for
-  nobody yet).
+- **AMD cards.** All three card engines run on a Radeon RX 9070 XT with Windows
+  (feature `rocm`, `docs/amd-cards.md`). Not tried: any other card, above all a
+  slow one with little memory, and Linux with ROCm. Games of the Preflop Lab with
+  prizes or the trust dial cannot be solved a part at a time, on no card.
 - **Apple and Intel graphics.** The GPU of a Mac with Apple silicon solves flops
   and turns with two or three players and the Preflop Lab (`docs/metal.md`).
   Intel cards have no GPU solving at all. Keep the CPU-against-GPU equivalence

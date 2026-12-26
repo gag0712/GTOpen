@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # GTOpen launcher — sets up the CUDA runtime path so the GPU solver engages
 # (without it the server silently falls back to CPU), then starts the server.
-# On an Apple silicon Mac it builds for the Mac's own GPU instead.
+# On an Apple silicon Mac it builds for the Mac's own GPU instead, and on a
+# computer with AMD's ROCm for an AMD card.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -14,9 +15,10 @@ for d in \
   [ -d "$d" ] && export LD_LIBRARY_PATH="$d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 done
 
-# Build with the GPU feature only when an NVIDIA CUDA runtime is actually
-# present (nvidia-smi, or a libcuda the loader can find — WSL puts it in
-# /usr/lib/wsl/lib). On a GPU-less machine this builds and runs CPU-only.
+# Build with a GPU feature only when the runtime of a card is actually present:
+# NVIDIA's CUDA (nvidia-smi, or a libcuda the loader can find — WSL puts it in
+# /usr/lib/wsl/lib) or AMD's HIP. On a GPU-less machine this builds and runs
+# CPU-only.
 # Cargo is incremental, so rebuilding is a fast no-op when nothing changed.
 FEATURES="--features gpu"
 if [ "$(uname -s) $(uname -m)" = "Darwin arm64" ]; then
@@ -25,8 +27,12 @@ if [ "$(uname -s) $(uname -m)" = "Darwin arm64" ]; then
 elif ! command -v nvidia-smi >/dev/null 2>&1 \
    && ! ldconfig -p 2>/dev/null | grep -q libcuda \
    && [ ! -e /usr/lib/wsl/lib/libcuda.so.1 ]; then
-  FEATURES=""
-  echo "no NVIDIA CUDA runtime found — building CPU-only"
+  if ldconfig -p 2>/dev/null | grep -q libamdhip64 || ls /opt/rocm*/lib/libamdhip64.so >/dev/null 2>&1; then
+    FEATURES="--features rocm"
+  else
+    FEATURES=""
+    echo "no graphics card to solve on (NVIDIA CUDA or AMD ROCm) — building CPU-only"
+  fi
 fi
 cargo build --release -p server $FEATURES
 

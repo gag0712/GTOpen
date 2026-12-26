@@ -1,7 +1,7 @@
 //! GPU solver correctness tests. Require an NVIDIA GPU, the `gpu` feature,
 //! and libnvrtc on LD_LIBRARY_PATH:
 //!   cargo test --release --features gpu --test gpu
-//! On an AMD card the same with `--features rocm` (docs/rocm-windows-test.md).
+//! On an AMD card the same with `--features rocm` (docs/amd-cards.md).
 
 #![cfg(feature = "card")]
 

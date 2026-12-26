@@ -3,7 +3,7 @@
 //! GPU solve, and the dial can change mid-solve.
 //! Require an NVIDIA GPU, the `gpu` feature and libnvrtc:
 //!   cargo test --release --features gpu --test gpu_rnr -- --test-threads=1
-//! On an AMD card the same with `--features rocm` (docs/rocm-windows-test.md).
+//! On an AMD card the same with `--features rocm` (docs/amd-cards.md).
 
 #![cfg(feature = "card")]
 

@@ -284,9 +284,11 @@ for it to stay opt-in and out of the app.
   behind the same names (`hip/`); with both, the card that is there decides at
   run time (`device_either.rs`). What the two share is behind feature `card`.
   The kernels are one text for both, with `hip/prelude.h` in front on AMD.
-- NOT YET RUN ON A CARD. `hip::check::passed` makes a card prove itself before
-  its first solve, once for every set of kernels; one that computes something
-  else is not used and the CPU solves, with the reason. Do not take that out.
+- One card has run them, a Radeon RX 9070 XT on Windows (December 2026): every
+  check and test, at the speeds in [amd-cards.md](../amd-cards.md).
+  `hip::check::passed` makes a card prove itself before its first solve, once for
+  every set of kernels; one that computes something else is not used and the CPU
+  solves, with the reason. Do not take that out: the other cards are untried.
 - The kernels need waves of 32 threads. A card or a build with 64 is refused in
   words, for every engine.
 - An AMD card gives a block 64 KB of shared memory, NVIDIA's newer ones more.
@@ -297,16 +299,16 @@ for it to stay opt-in and out of the app.
 - For RX 5000 and 6000 cards AMD's compiler (ROCm 7.2) fails on
   `gpu/kernels_q.cu` with its usual optimization, so `hip/nvrtc.rs` asks once
   more with `-O1`.
-- An installed GTOpen brings the kernels along compiled, one file for each kind
-  of card and kernel (`gpu/programs.rs`, [packages.md](../packages.md)), and
-  then needs nothing of AMD's but the driver.
-  `gto-server --write-card-programs FOLDER gfx1201 ...` makes them. It needs
-  AMD's compiler and no card, so it also runs on Linux.
-  `SOLVER_HIP_READY=0` leaves the files out, for tests.
-- After a change of the kernels: `tools/hip/compile_kernels.sh` (AMD's compile,
-  no card). After a change of the host code: `tools/hip/standin/README.md` runs
-  it on a Mac without a card, for either make. A new cudarc call in one of the
-  engines needs its twin in `hip/driver.rs` and `device_either.rs`.
+- The kernels are compiled on the player's computer by the compiler that comes
+  with AMD's driver (comgr, `amd_comgr_3.dll`), asked in the two steps AMD's own
+  hipRTC takes (`hip/nvrtc.rs`). hipRTC and HIP's headers come with AMD's SDK
+  only, so `prelude.h` has the names the kernels use. A kernel that needs one
+  more of CUDA's names needs it there too.
+- After a change of the kernels or of `prelude.h`: `tools/hip/compile_kernels.sh`
+  (any clang with the amdgcn target, no card). After a change of the host code:
+  `tools/hip/standin/README.md` runs it on a Mac without a card, for either make.
+  A new cudarc call in one of the engines needs its twin in `hip/driver.rs` and
+  `device_either.rs`.
 - Tests: `tests/hip.rs` and, on the card, `tests/gpu.rs`, `gpu_fit.rs`,
   `gpu_rnr.rs`, `first_pass.rs`, `preflop_gpu.rs`, `preflop_gpu_rnr.rs`,
   `--lib multiway -- --ignored` and `--lib preflop::gpu` with `--features rocm`.
@@ -327,8 +329,8 @@ for it to stay opt-in and out of the app.
 - **What stays on NVIDIA**: the research engines (`preflop-research` does not
   build together with `rocm`) and the tests that measure time or memory with
   CUDA's events, pools and error names.
-- **Not known**: how fast it is. How the work is cut up was measured on NVIDIA
-  cards.
+- How the work is cut up was measured on NVIDIA cards. On the RX 9070 XT the
+  plans come out in the same order of speed.
 
 ### The time limit of Windows
 
@@ -337,14 +339,12 @@ for it to stay opt-in and out of the app.
   launches and hands them over as one piece. In a big Preflop Lab game that can
   be more than ten seconds of work (an estimate).
 - So `hip/driver.rs` waits for the card after every 2 million blocks of threads
-  (`Piece`), for all three engines and on every system. A piece is an estimated
-  0.05 to 0.2 seconds on an RX 9070 XT, and the wait costs less than a hundredth
-  of it. The number of blocks is what a launch asks for, not how long it takes.
-- No launch is cut in two. The longest in the largest game that fits 16 GB is an
-  estimated 0.1 to 0.25 seconds.
-- All of this is worked out from an RTX 3090 and a 5090. The two speed lines of
-  `hip-check` say how long the card was really kept busy without a wait. If that
-  is more than half a second, make the piece smaller.
+  (`Piece`), for all three engines and on every system. The number of blocks is
+  what a launch asks for, not how long it takes. The wait costs less than a
+  hundredth of a piece.
+- The longest piece on an RX 9070 XT was 0.31 seconds, on a three-player flop of
+  8.3 GB, and 0.05 in the Lab (the two speed lines of `hip-check` say it). A card
+  a sixth as fast would get near the limit. No launch is cut in two.
 - AMD's runtime asks Windows not to watch the time, and Windows can interrupt a
   launch when hardware scheduling is on. Nobody has seen either hold here, so
   do not count on them.

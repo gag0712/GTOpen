@@ -10,7 +10,7 @@ It shows that the calls fit together, that sizes, arguments and copies are
 right (a bad pointer or a copy past the end of a buffer is an error) and that
 the results match the CPU's. It says nothing about speed, about AMD's compiler,
 or about what a real card or driver does differently. Only `solve-cli
-hip-check` on a card shows that (docs/rocm-windows-test.md).
+hip-check` on a card shows that (docs/amd-cards.md).
 
 ```sh
 tools/hip/standin/build.sh /some/folder

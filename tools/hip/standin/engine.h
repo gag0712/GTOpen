@@ -111,7 +111,7 @@ struct Kernel {
 };
 
 /// Compile `source`; the path of the library, or "" with `said` set.
-inline std::string compile(std::string source, bool cuda, std::string& said)
+inline std::string compile(std::string source, std::string& said)
 {
     std::string base = env("TMPDIR", "/tmp") + "/gtopen-standin-XXXXXX";
     if (!mkdtemp(base.data())) {
@@ -132,7 +132,7 @@ inline std::string compile(std::string source, bool cuda, std::string& said)
     }
     std::string wave = env("STANDIN_WAVE", "32");
     std::string command = "clang++ -std=c++17 -O2 -ffp-contract=fast -fblocks -w -dynamiclib "
-        "-fvisibility=hidden -DGTO_WAVE=" + wave + (cuda ? " -DGTO_CUDA" : "") + " -o " + base +
+        "-fvisibility=hidden -DGTO_WAVE=" + wave + " -o " + base +
         "/k.dylib " + base + "/k.cpp > " + base + "/log 2>&1";
     int code = system(command.c_str());
     std::ifstream l(base + "/log");

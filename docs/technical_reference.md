@@ -101,8 +101,7 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
   `crates/solver/tests/small_numbers_bench.rs`.
   See [current performance and validation](../research/autoresearch/gpu-pass.md).
   An AMD card runs the same kernels through HIP (`--features rocm`), after the
-  flop and in the Preflop Lab, not yet tried on a card:
-  [testing GTOpen on an AMD card](rocm-windows-test.md).
+  flop and in the Preflop Lab: [GTOpen on an AMD card](amd-cards.md).
 - **Metal GPU solver** (`--features metal`, what `start.sh` builds on Apple silicon):
   two-player postflop on the same plan as CUDA; three players and the Preflop
   Lab have engines of their own (`metal/three/`, `metal/preflop/`). See

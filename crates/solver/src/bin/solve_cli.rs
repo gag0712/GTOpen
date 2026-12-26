@@ -2,7 +2,7 @@
 //!
 //! Usage: solve-cli <config.json> [max_iterations] [target_exploit_pct] [--save PATH]
 //!        solve-cli resume <save.gto> [iteration_delta] [target_exploit_pct] [--save PATH]
-//!        solve-cli hip-check   whether solving works on this AMD card (docs/rocm-windows-test.md)
+//!        solve-cli hip-check   whether solving works on this AMD card (docs/amd-cards.md)
 //!
 //! `--save` writes a GTOpen save after the run (magic `GTOSOLVE2`, or
 //! `GTOSOLVE3` for an ICM tree, which older binaries refuse rather than

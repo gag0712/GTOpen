@@ -17,12 +17,7 @@ use std::{
     time::Instant,
 };
 
-use super::{
-    card,
-    driver::longest_piece,
-    library::{code_managers, libraries},
-    nvrtc,
-};
+use super::{card, driver::longest_piece, library::libraries, nvrtc};
 use crate::{
     device::{
         driver::{CudaContext, CudaModule, CudaSlice, CudaStream, LaunchConfig, PushKernelArg},
@@ -729,21 +724,12 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
     for line in &libraries.tried {
         say(&format!("  {line}"));
     }
-    let managers = code_managers();
-    if managers.is_empty() {
-        say("  amd_comgr (the compiler hipRTC and OpenCL use): none found");
-    }
-    for path in managers {
-        say(&format!("  found {}", path.display()));
-    }
     if let Err(problem) = &libraries.runtime {
         say(&format!("  PROBLEM: {problem}"));
     }
     if let Err(problem) = &libraries.compiler {
         match nvrtc::available(super::SELF_TEST) {
-            Ok(()) => {
-                say("  no compiler (hipRTC), and none needed: the kernels were compiled beforehand")
-            }
+            Ok(()) => say("  no compiler, and none needed: the kernels were compiled beforehand"),
             Err(_) => say(&format!("  PROBLEM: {problem}")),
         }
     }
@@ -759,13 +745,6 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
             version(api)
         ));
     }
-    if let Ok(compiler) = card::compiler() {
-        let (mut major, mut minor) = (0, 0);
-        // SAFETY: out-pointers to locals.
-        unsafe { (compiler.hiprtcVersion)(&mut major, &mut minor) };
-        say(&format!("  hipRTC {major}.{minor}"));
-    }
-
     say("cards:");
     match card::cards() {
         Ok(cards) => {
@@ -832,8 +811,8 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
     );
     if nvrtc::available(super::SELF_TEST).is_err() {
         say("The kernels cannot be compiled on this computer, so nothing can be solved on the");
-        say("card yet and GTOpen solves on the CPU. Install the HIP SDK and run this again.");
-        say("RESULT: FAIL (AMD's kernel compiler is missing: install the AMD HIP SDK)");
+        say("card yet and GTOpen solves on the CPU. A newer graphics driver brings the compiler.");
+        say("RESULT: FAIL (AMD's compiler is missing: update the AMD graphics driver)");
         return false;
     }
 
