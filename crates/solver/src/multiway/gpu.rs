@@ -3335,6 +3335,18 @@ mod tests {
         }
     }
 
+    /// Two runs of a spot got about as far, in percent of the pot. Different
+    /// rounding has them drift apart where regrets are exactly zero, so no more
+    /// than that can be asked: a hundred CPU runs of `gpu_matches_cpu_icm_turn`
+    /// with weights that differ by a hundred thousandth end between 0.68 and
+    /// 1.17%.
+    fn assert_as_far(a: f64, b: f64, what: &str) {
+        assert!(
+            a < 2.5 * b + 0.05 && b < 2.5 * a + 0.05,
+            "{what}: {a}% and {b}% of the pot"
+        );
+    }
+
     /// Every decision of a spot, with the cards that come on the way to it.
     fn decisions(sp: &MwSpot) -> Vec<(&MwNode, u64)> {
         let (mut found, mut open) = (Vec::new(), vec![(0u32, 0u64)]);
@@ -3514,14 +3526,7 @@ mod tests {
             assert_eval_matches(&mut g, &label);
             let e_g = g.progress(0.0).unwrap().exploit_pct_pot;
             println!("{label}: gpu {e_g:.4}% cpu {e_c:.4}% after {iters}");
-            // Same dynamics, different rounding: runs drift apart where regrets
-            // are exactly zero, so only about how far they got is compared. (A
-            // hundred CPU runs of the tournament turn below, with weights that
-            // differ by a hundred thousandth, end between 0.68 and 1.17%.)
-            assert!(
-                e_g < 2.5 * e_c + 0.05 && e_c < 2.5 * e_g + 0.05,
-                "{label}: gpu {e_g}% cpu {e_c}% pot"
-            );
+            assert_as_far(e_g, e_c, &format!("{label}: gpu and cpu"));
             g.iterate().unwrap();
             assert_eval_matches(&mut g, &format!("{label} after eval"));
         }
@@ -3812,10 +3817,7 @@ mod tests {
         }
         let ea = a.progress(0.0).unwrap().exploit_pct_pot;
         let eb = b.progress(0.0).unwrap().exploit_pct_pot;
-        assert!(
-            (ea - eb).abs() < 0.2 * ea.max(eb) + 0.02,
-            "resident {ea}% vs grouped {eb}% pot"
-        );
+        assert_as_far(ea, eb, "resident and grouped");
     }
 
     /// STOP leaves a long round at the next card group, and an accuracy check
@@ -3846,10 +3848,7 @@ mod tests {
             assert_eq!(left.iteration, plain.iteration);
             let a = plain.progress(0.0).unwrap().exploit_pct_pot;
             let b = left.progress(0.0).unwrap().exploit_pct_pot;
-            assert!(
-                (a - b).abs() < 0.2 * a.max(b) + 0.02,
-                "plain {a}% vs left at times {b}% pot"
-            );
+            assert_as_far(a, b, "plain and left at times");
             // a short round is played to its end
             left.round_secs = 0.0;
             assert!(left.iterate_until(&|| true).unwrap());
