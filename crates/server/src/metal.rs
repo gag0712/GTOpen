@@ -150,27 +150,8 @@ fn solve_loop(
     let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
     let mut copies = CopyPace::new();
     loop {
-        // a warm start has no strategy to show before its first round
-        let bare = base == solver::warm::WARM_CLOCK && gpu.iteration == base;
-        if stop.load(Ordering::Relaxed) && !bare {
-            let mut s = lock_unpoisoned(solver);
-            // the number shown for a stopped solve belongs to what it leaves
-            let last = if measure_at_stop(app, gpu.iteration) {
-                Some((gpu.iteration, gpu.exploitability(&s)?))
-            } else {
-                None
-            };
-            gpu.sync_to_cpu(&mut s)?;
-            s.ensure_symmetric();
-            drop(s);
-            end_sweep(app);
-            let mut st = app.status.lock().unwrap();
-            if let Some((it, e)) = last {
-                record_last_measurement(&mut st, it, e, pot, start.elapsed().as_secs_f64());
-            }
-            st.state = "stopped".to_string();
-            return Ok(());
-        }
+        // locks that changed come before STOP: the accuracy on show for a
+        // stopped solve is that of the spot with them
         let now_gen = lock_gen.load(Ordering::Relaxed);
         if now_gen != seen_gen {
             seen_gen = now_gen;
@@ -200,11 +181,36 @@ fn solve_loop(
                 st.ends = None;
             }
         }
+        // a warm start has no strategy to show before its first round
+        let bare = base == solver::warm::WARM_CLOCK && gpu.iteration == base;
+        if stop.load(Ordering::Relaxed) && !bare {
+            let mut s = lock_unpoisoned(solver);
+            // the number shown for a stopped solve belongs to what it leaves
+            let last = if measure_at_stop(app, gpu.iteration) {
+                Some((gpu.iteration, gpu.exploitability(&s)?))
+            } else {
+                None
+            };
+            gpu.sync_to_cpu(&mut s)?;
+            s.ensure_symmetric();
+            drop(s);
+            end_sweep(app);
+            let mut st = app.status.lock().unwrap();
+            if let Some((it, e)) = last {
+                record_last_measurement(&mut st, it, e, pot, start.elapsed().as_secs_f64());
+            }
+            st.state = "stopped".to_string();
+            return Ok(());
+        }
         gpu.iterate()?;
         let it = gpu.iteration;
         let run_it = it.saturating_sub(base);
         if plan.due(it) || run_it >= req.max_iterations {
             let mut s = lock_unpoisoned(solver);
+            // locks or a trust level that changed meanwhile come first
+            if lock_gen.load(Ordering::Relaxed) != seen_gen || s.average_epoch != epoch {
+                continue;
+            }
             let e = gpu.exploitability(&s)?;
             let pct = e / pot * 100.0;
             plan.measured(it, pct);
@@ -242,7 +248,7 @@ fn solve_loop(
             if copies.due_to_read() {
                 gpu.synchronize()?;
                 let mut s = lock_unpoisoned(solver);
-                // locks or a trust level that changed meanwhile come first
+                // (as above)
                 if lock_gen.load(Ordering::Relaxed) == seen_gen && s.average_epoch == epoch {
                     copies.copied(|| gpu.sync_to_cpu(&mut s))?;
                     copied = true;

@@ -152,6 +152,63 @@ async fn a_running_solve_takes_a_lock_and_stops() {
     assert!(bets < 0.9, "the lock holds: bets {bets}");
 }
 
+/// A lock and STOP within the same round: the accuracy on show is that of the
+/// spot with the lock.
+#[tokio::test]
+async fn a_lock_right_before_stop_counts() {
+    let state = Arc::new(AppState::default());
+    let solver = build(&state, "KsQs2d").await;
+    start(&state, 0.0, 1_000_000).await;
+    while status(&state).iteration < WARM_CLOCK + 10 {
+        pause().await;
+    }
+    let (_, lock_gen) = session_solver(&state).unwrap();
+    let stop = lock_unpoisoned(&state.session)
+        .as_ref()
+        .unwrap()
+        .stop
+        .clone();
+    bets_little(&solver);
+    lock_gen.fetch_add(1, Ordering::Relaxed);
+    stop.store(true, Ordering::Relaxed);
+    let st = end(&state).await;
+    assert!(st.gpu && st.state == "stopped", "{}", st.gpu_note);
+    assert_shown_is_real(&solver, &st);
+}
+
+/// A lock set in the last round: the solve does not end without it.
+#[tokio::test]
+async fn a_lock_in_the_last_round_counts() {
+    let state = Arc::new(AppState::default());
+    let solver = build(&state, "KsQs2d").await;
+    let rounds = WARM_CLOCK + 10;
+    let req = SolveRequest {
+        max_iterations: rounds,
+        target_exploit_pct: 0.0,
+        check_every: Some(rounds),
+        algorithm: None,
+        trust: None,
+        sweep: None,
+    };
+    let _ = start_solve(State(state.clone()), Json(req)).await.unwrap();
+    while status(&state).iteration + 1 < rounds {
+        pause().await;
+    }
+    let (_, lock_gen) = session_solver(&state).unwrap();
+    {
+        // the only check, after the last round, waits for this
+        let mut s = lock_unpoisoned(&solver);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let freqs = vec![0.9, 0.1];
+        s.lock_node(&[], LockMode::Range { freqs }, "x".into())
+            .unwrap();
+        lock_gen.fetch_add(1, Ordering::Relaxed);
+    }
+    let st = end(&state).await;
+    assert!(st.gpu && st.state == "done", "{}", st.gpu_note);
+    assert_shown_is_real(&solver, &st);
+}
+
 /// Trust in a player model below 100% is the CPU's: a running solve goes on
 /// there, and says so.
 #[tokio::test]
