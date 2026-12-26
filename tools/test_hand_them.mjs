@@ -13,6 +13,8 @@ const played = read('hands_coinpoker');
 put('Mine', read('hands_sample')); put('Other', played.slice(1)); put('Third', played.slice(0, 1));
 // typed in at a table with a straddle: another game, not counted in any view
 put('Straddled', played.slice(0, 2).map(h => ({ ...h, odd: undefined, straddle: { seat: 0, to: 2 } })));
+// the oldest one: hands of Other as an earlier GTOpen left them, which could not read them yet
+put('Before', played.slice(1).map(h => ({ ...h, odd: 'the amounts do not add up' })));
 let slow = 0;
 const routes = {
   '/api/version': () => ({ version: '1', server_level: 99 }),
@@ -45,7 +47,7 @@ assert.ok(mine > 0);
 await pick('[data-act="pool"][data-v="all"]');
 await until('all sessions are read', () => counted() > 0);
 const all = counted();
-assert.ok(all > mine + 1, `${all} hands in the three, ${mine} in one`);
+assert.ok(all > mine + 1, `${all} hands in all of them, ${mine} in one`);
 await pick('[data-act="model"]');
 assert.equal(models.length, 1);
 assert.match(models[0].note, new RegExp(`${all} hands`));
