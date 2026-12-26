@@ -3435,7 +3435,7 @@ mod tests {
                     drop(g);
                     let mut here = held_in(&start, storage);
                     here.learn(std::array::from_fn(|k| k == p), &|| false);
-                    far[p] = apart_by(&here, &there, p, &label);
+                    far[p] = apart_by(&here, &there, p, 1e-3, &label);
                 }
                 println!("{label}: regrets and sums of each player apart by {far:?}");
             }
@@ -3450,8 +3450,11 @@ mod tests {
     fn gpu_solves_stay_with_the_cpu() {
         let rounds = std::env::var("SOLVER_SOAK").map_or(12, |n| n.parse().unwrap());
         let sp = spot("Ks9d4c7h", [90.0; 3], "66", "a", 0.0);
-        let layouts = RiverMode::ALL.map(|river| small_opts(river, Some(5)));
-        for options in layouts.into_iter().chain([opts(Storage::F32, None)]) {
+        // (8-bit numbers go up or down by chance, and a step of them is up to 1.6%)
+        let limit = |river: RiverMode| if river.is_compact() { 0.02 } else { 1e-3 };
+        let small = RiverMode::ALL.map(|river| (small_opts(river, Some(5)), limit(river)));
+        let whole = (opts(Storage::F32, None), 1e-3);
+        for (options, limit) in small.into_iter().chain([whole]) {
             let mut g = MwGpuSolver::with_options(sp.clone(), Algorithm::Dcfr, &options).unwrap();
             let mut far = [0.0f32; 2];
             for turn in 0..rounds * NP {
@@ -3461,7 +3464,7 @@ mod tests {
                 let there = g.to_cpu().unwrap();
                 here.learn(std::array::from_fn(|k| k == p), &|| false);
                 let label = format!("{}, turn {turn}", g.describe());
-                let apart = apart_by(&here, &there, p, &label);
+                let apart = apart_by(&here, &there, p, limit, &label);
                 far = std::array::from_fn(|i| far[i].max(apart[i]));
             }
             println!("{}: regrets and sums apart by {far:?}", g.describe());
@@ -3491,11 +3494,11 @@ mod tests {
 
     /// How far the regrets and the sums of player p are apart in two solves,
     /// each at most and as a share of its decision's largest. Only rounding may
-    /// part them: 16-bit numbers and small differences of large values leave
-    /// some 1e-4, and what computes something else 0.1 and more. (A decision
-    /// that is hardly ever reached is measured by the others: the 16-bit reach
-    /// of a hand that comes there once in a million times is right to 3%.)
-    fn apart_by(x: &MwSolver, y: &MwSolver, p: usize, label: &str) -> [f32; 2] {
+    /// part them (`limit`): 16-bit numbers and small differences of large values
+    /// leave some 1e-4, and what computes something else 0.1 and more. (A
+    /// decision that is hardly ever reached is measured by the others: the 16-bit
+    /// reach of a hand that comes there once in a million times is right to 3%.)
+    fn apart_by(x: &MwSolver, y: &MwSolver, p: usize, limit: f32, label: &str) -> [f32; 2] {
         let hands = &x.spot.hands[p];
         let mut far = [0.0f32; 2];
         let nodes = decisions(&x.spot);
@@ -3527,7 +3530,7 @@ mod tests {
                 for (i, (s, t)) in pairs {
                     let apart = (s - t).abs() / most;
                     assert!(
-                        apart <= 1e-3,
+                        apart <= limit,
                         "{label}: p{p} has {t} for {s} at {i} of node {at}, where {most} is the most"
                     );
                     *far = far.max(apart);
