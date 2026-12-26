@@ -14,7 +14,7 @@ process.on('unhandledRejection', e => other.push(e));
 const FLOP = ['7h', '2c', '2d'], TURN = ['Ks', '5d'];
 const SPOT = { board: '7h2c2d', starting_pot: 10, effective_stack: 95, range_oop: 'AA', range_ip: 'KK', oop: [], ip: [], positions: ['BB', 'BTN'] };
 const ELSE = { ...SPOT, board: 'AhKd5s', starting_pot: 22, effective_stack: 40, positions: ['SB', 'CO'] };
-let open = SPOT, slow = 0, raises = false;
+let open = SPOT, slow = 0, raises = false, ask = null;
 const HELD = ['AsAc', 'QsQc', 'JsTs'].map(t => [t.slice(0, 2), t.slice(2)].map(cardFromString));
 const CHECK = { kind: 'check', label: 'Check', amount: 0 }, FOLD = { kind: 'fold', label: 'Fold', amount: 0 }, CALL = { kind: 'call', label: 'Call 5', amount: 5 };
 const RAISE = { kind: 'raise', label: 'Raise 15', amount: 15 };
@@ -23,6 +23,7 @@ const act = index => ({ type: 'action', index });
 
 function decision(board, street, player, actions, freqs, pot = 10) {
   const dead = board.map(cardFromString);
+  if (open !== SPOT) freqs = freqs.slice().reverse();   // the other solve plays it the other way round
   const hands = f => HELD.filter(h => !h.some(c => dead.includes(c))).map(([c1, c2]) => ({ c1, c2, combo: '', reach: 1, valid: 1, weight: 1, ev: 1, eq: 0.5, strategy: f }));
   return { node_type: 'action', street, board, player, actions, pot, put: [pot / 2, pot / 2], players: [0, 1].map(p => ({ hands: hands(p === player ? freqs : null) })), history: [] };
 }
@@ -56,7 +57,7 @@ const deal = () => ({
 const routes = {
   '/api/version': () => ({ version: '1', server_level: 40 }),
   '/api/status': () => ({ state: 'done', iteration: 300, exploit_pct: 0.3, tree: {}, spot_request: open }),
-  '/api/node': async b => { await wait(slow); return node(b.path); },
+  '/api/node': async b => { ask?.(b.path); await wait(slow); return node(b.path); },
   '/api/why': async b => {
     await wait(30);
     const v = node(b.path), gain = v.player === 0 ? 1 : 9;   // tells whose decision it was asked for
@@ -164,6 +165,50 @@ async function report(line = [0, 0]) {
   assert.equal(table(), 2, 'every card is still in it');
   assert.match(words(r.el.querySelector('th.on')), /CARD/);
   raises = false;
+}
+
+// ----- another spot is opened while a report is read: nothing of that one is in it -----
+{
+  /** The other spot opens as soon as the page asks for a line that `wanted` picks. */
+  const otherAt = async (wanted, press, ended) => {
+    ask = path => { if (wanted(path.map(s => s.card || s.index).join(' '))) { open = ELSE; ask = null; } };
+    await press();
+    await until('that has ended', ended);
+    assert.equal(ask, null);
+    open = SPOT;
+  };
+  const GONE = /that solve has changed or is no longer open/;
+  // the cards
+  const el = new El('div');
+  document.body.append(el);
+  const view = initStreetReports(el, { toast() {}, onChange() {}, openInBrowse() {}, openReport() {}, refreshReports() {} });
+  await otherAt(at => at === '0 0 5d', () => view.build({ path: [0, 0].map(act) }), () => el.querySelector('.sr-error'));
+  assert.match(words(el), GONE);
+  assert.ok(!el.querySelector('#sr-tabs'), 'no cards of the other solve are shown');
+  assert.deepEqual(view.list(), [], 'and none are kept');
+  // the flop, for the paths
+  const r = await report(), flop = () => words(r.el.querySelector('.sr-pcol') || new El('i'));
+  await otherAt(at => at === '', () => r.tab('paths'), () => r.el.querySelector('#sr-error-top'));
+  assert.match(words(r.el), GONE);
+  await r.tab('paths');
+  await until('the flop is read again', flop);
+  assert.match(flop(), /Check 70%/);
+  // the rivers
+  let rivers = 0;
+  const press = () => r.el.querySelector('#sr-rivers').click();
+  await otherAt(at => at.split(' ').length > 5 && ++rivers === 10, press, () => r.el.querySelector('#sr-error-here'));
+  assert.match(words(r.el), GONE);
+  await press();
+  await until('the rivers are read', () => !r.el.querySelector('#sr-rivers') && !r.el.querySelector('#sr-busy-here'));
+  assert.deepEqual([...new Set(r.river().match(/again \d+%/g))], ['again 90%'], 'no rivers of the other solve are mixed in');
+  // why hands bet, card by card
+  await r.tab('grids');
+  whys.length = 0;
+  await otherAt(at => at === '0 0 5d', () => r.el.querySelector('#sr-mode [data-k="why"]').click(), () => r.el.querySelector('.sr-error'));
+  await r.tab('grids');
+  await until('the rest is worked out', () => whys.length === 3);
+  assert.deepEqual(whys, ['0 0 Ks', '0 0 5d', '0 0 5d'], 'what the other solve answered is asked again');
+  await wait(60);
 }
 
 // ----- a report that is left while it is still being read -----

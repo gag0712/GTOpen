@@ -222,6 +222,8 @@ const rep = { spot: { board: 'As7h2d', positions: ['BB', 'BTN'] }, iteration: 29
 assert.equal(SR.sameSolve(rep, { spot_request: { board: 'As7h2d', positions: null }, iteration: 290 }), true, 'seat names are labels only');
 assert.equal(SR.sameSolve(rep, { spot_request: { board: 'As7h2d' }, iteration: 300 }), false);
 assert.equal(SR.sameSolve(rep, { spot_request: null, iteration: 290 }), false);
+// read while it runs: it may go on meanwhile, not begin again
+assert.deepEqual([290, 300, 0].map(iteration => SR.sameSolve(rep, { spot_request: { board: 'As7h2d' }, iteration }, null, true)), [true, true, false]);
 
 // the same cards in another spot, or with play locked, are a report of their own
 {

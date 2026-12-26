@@ -747,8 +747,10 @@ export function sameSpot(a, b) {
 }
 
 /** Two spots are the same solve for reading more of it later. `settled`: of
- *  the solve that is open now (a report from before 1.71.3 does not say). */
-export function sameSolve(report, status, settled = null) {
-  return sameSpot(status?.spot_request, report.spot) && (status.iteration ?? 0) === (report.iteration ?? 0)
+ *  the solve that is open now (a report from before 1.71.3 does not say).
+ *  `going`: it may have gone on since (it runs), but not have begun again. */
+export function sameSolve(report, status, settled = null, going = false) {
+  const now = status?.iteration ?? 0, then = report.iteration ?? 0;
+  return sameSpot(status?.spot_request, report.spot) && (going ? now >= then : now === then)
     && (report.settled === undefined || JSON.stringify(report.settled) === JSON.stringify(settled));
 }
