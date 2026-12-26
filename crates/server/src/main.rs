@@ -389,6 +389,10 @@ struct PfSize {
     /// not cover the game.
     gpu_large_tree_mb: f64,
     gpu_large_policy_mb: f64,
+    /// What of the tables was still to come into memory when the game was built
+    /// or loaded (MB): a Mac's GPU works in the same.
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    copy_mb: f64,
     /// Why the game is not one for the Mac's GPU, however much memory is free.
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
     cpu_only: Option<&'static str>,
@@ -1002,16 +1006,11 @@ fn gpu_budget() -> (u64, bool) {
 
 /// Build the tree-info summary returned to the UI, including the RAM (arena)
 /// and estimated VRAM footprint plus the live GPU budget for this spot.
-/// `solved`: its arenas are full, so they are not among the free memory (a
-/// Mac's GPU works in the same).
-#[cfg_attr(not(feature = "metal"), allow(unused_variables))]
-fn tree_info(spot: &Spot, arena_mb: f64, solved: bool) -> TreeInfo {
+fn tree_info(solver: &Solver) -> TreeInfo {
+    let spot = &solver.spot;
     let plan = gpu_budget();
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
-    let plan = {
-        let copy_mb = if solved { 0.0 } else { arena_mb };
-        metal::plan_mb(spot, copy_mb).map_or(plan, |mb| (mb, true))
-    };
+    let plan = metal::plan_mb(solver).map_or(plan, |mb| (mb, true));
     let (gpu_cap_mb, gpu_available) = plan;
     let vram_mb = spot.vram_estimate_bytes() as f64 / 1e6;
     // Only a spot that may not fit whole pays for the second plan.
@@ -1026,7 +1025,7 @@ fn tree_info(spot: &Spot, arena_mb: f64, solved: bool) -> TreeInfo {
     TreeInfo {
         nodes: spot.tree.nodes.len(),
         action_nodes: spot.num_action_nodes(),
-        arena_mb,
+        arena_mb: solver.arena_bytes() as f64 / 1e6,
         vram_mb,
         gpu_min_mb,
         gpu_cap_mb,
@@ -1309,7 +1308,7 @@ async fn build_spot(
     .await
     .map_err(|e| bad_request(e.to_string()))?;
     // (now that the old one is gone: a GPU has that much more room)
-    let info = tree_info(&solver.spot, arena_mb, false);
+    let info = tree_info(&solver);
 
     let session = Session {
         solver: Arc::new(Mutex::new(solver)),
@@ -7311,7 +7310,7 @@ async fn load_solve(
         .map_err(bad_request)?;
 
     let spot = &solver.spot;
-    let info = tree_info(spot, solver.arena_bytes() as f64 / 1e6, true);
+    let info = tree_info(&solver);
     let iteration = solver.iteration;
     let unsolved_locks = solver.locks_moved();
     let spot_pot = spot.tree.config.starting_pot;

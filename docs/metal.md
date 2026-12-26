@@ -39,7 +39,10 @@ next to the CPU solver's own copy. A round is cut into command buffers of
 bounded work, so that macOS neither stops them nor freezes the screen. The
 server's side is `crates/server/src/metal.rs`.
 Whether a tree fits, in both copies, is asked before each solve: a flop with
-6 GB of GPU buffers takes about 8 GB in all. macOS counts the memory of the
+6 GB of GPU buffers takes about 8 GB in all. The CPU's copy counts only as far as
+it is not in memory yet, which macOS is asked page by page (`copy_to_come`): a
+solve that starts anew after a lock has all of it there, and so has a new solver
+that got the memory of the one before. macOS counts the memory of the GPU's
 solver before it as used for up to a second and a half after it is gone, so
 `for_solve` waits for that memory before it gives the solve to the CPU.
 

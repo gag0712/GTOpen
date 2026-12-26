@@ -411,14 +411,12 @@ fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
 }
 
 /// GPU memory (MB) a solve of the tree may use now: more than before, once the
-/// spot that was open is gone. `solved`: its arenas are full, so they are not
-/// among the free memory (a Mac's GPU works in the same).
+/// spot that was open is gone and this one has its memory.
 #[cfg_attr(not(feature = "metal"), allow(unused_variables))]
-fn gpu_cap_mb(info: &MwTreeInfo, solved: bool) -> u64 {
+fn gpu_cap_mb(info: &MwTreeInfo, solver: &MwSolver) -> u64 {
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
     if info.gpu_available {
-        let copy_mb = if solved { 0.0 } else { info.arena_mb };
-        return crate::metal::room_mb(copy_mb).unwrap_or(info.gpu_cap_mb);
+        return crate::metal::room_three_mb(solver).unwrap_or(info.gpu_cap_mb);
     }
     match crate::gpu_budget() {
         (mb, true) => mb,
@@ -587,11 +585,11 @@ async fn build(
     let instead = "; use fewer bet sizes or a later street";
     fits_in_memory(&app, &info, "this tree", instead)?;
     drop_all(&app).await?;
-    info.gpu_cap_mb = gpu_cap_mb(&info, false);
     let solver =
         tokio::task::spawn_blocking(move || MwSolver::new(Arc::new(spot), Storage::Compressed))
             .await
             .map_err(|e| bad_request(e.to_string()))?;
+    info.gpu_cap_mb = gpu_cap_mb(&info, &solver);
     // the request goes back word for word, so the page can tell that its form
     // still describes the tree
     let status = MwStatus {
@@ -1583,7 +1581,7 @@ async fn load(
     let iteration = s.iteration;
     let exploit_pct = hdr.exploit_pct_pot;
     let mut info = tree_info(&s.spot, secs);
-    info.gpu_cap_mb = gpu_cap_mb(&info, true);
+    info.gpu_cap_mb = gpu_cap_mb(&info, &s);
     let status = MwStatus {
         state: "done".into(),
         iteration,

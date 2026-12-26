@@ -326,7 +326,7 @@ impl MwMetalSolver {
     /// The solver of a solve in the app: as `new`, within the memory that is
     /// free now or in a moment (`MetalSolver::for_solve`).
     pub fn for_solve(solver: &MwSolver) -> Result<MwMetalSolver, String> {
-        let copy = super::untouched_bytes(solver.iteration, solver.arena_bytes());
+        let copy = super::copy_to_come(&solver.regrets, &solver.strat);
         MwMetalSolver::within(solver, |need| super::app_room(need, copy))
     }
 
