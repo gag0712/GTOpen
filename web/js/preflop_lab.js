@@ -1997,7 +1997,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   const BUCKET_TIPS = [
     'Nobody has entered yet: open-limp, open-raise, or fold.',
     'Facing limper(s), no raise: limp behind, raise, or fold.',
-    'Facing one raise and no callers. The same range is used against every open size.',
+    'Facing one raise and no callers.',
     'Facing a raise that has callers: the squeeze spot.',
     'Facing a re-raise. With money already in and with none in are two separate ranges; choose which one under Situation.',
   ];
@@ -2497,9 +2497,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       // in the squeeze spot; shown as approximations
       'pfe-fvr': () => [100 - 0.65 * (numOf('pfe-vpip') ?? 0), true],
       'pfe-fsq': () => [100 - 0.5 * (numOf('pfe-vpip') ?? 0), true],
-      // blank = the cold number, after limping and for big raises
+      // blank = the cold number after limping; for big raises it has none:
+      // how much more they fold depends on the size
       'pfe-fvrl': () => [numOf('pfe-fvr') ?? (100 - 0.65 * (numOf('pfe-vpip') ?? 0)), true],
-      'pfe-fvrb': () => [numOf('pfe-fvr') ?? (100 - 0.65 * (numOf('pfe-vpip') ?? 0)), true],
     };
     function syncDerived() {
       for (const [id, value] of Object.entries(derivedPlaceholders)) {
