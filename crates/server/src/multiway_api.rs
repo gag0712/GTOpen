@@ -669,6 +669,7 @@ async fn solve(
     }
     sess.stop.store(false, Ordering::Relaxed);
     app.resize.forget();
+    let moved = lock_unpoisoned(&sess.solver).locks_moved();
     {
         let mut st = lock_unpoisoned(&MW.status);
         st.state = "running".into();
@@ -677,11 +678,14 @@ async fn solve(
         st.gpu_note.clear();
         st.gpu = false;
         st.gpu_used_mb = 0.0;
-        st.shown_pct = None;
         // the accuracy it goes on from is that of the answer until a round is
         // run: STOP may come before the first one
         let now = st.iteration;
         st.history.retain(|h| h.iteration == now);
+        // (Browse reads that answer until there is something newer; with
+        // other locks the figure is not that of the game any more)
+        let known = st.history.last().filter(|_| !moved);
+        st.shown_pct = known.map(|h| h.exploit_pct);
         st.ends = None;
     }
     app.kept.solve_starts();
@@ -784,6 +788,7 @@ fn forget_accuracy(status: &Mutex<MwStatus>, base: u32) {
     let mut st = lock_unpoisoned(status);
     st.iteration = base;
     st.exploit_pct = 0.0;
+    st.shown_pct = None;
     st.history.clear();
 }
 

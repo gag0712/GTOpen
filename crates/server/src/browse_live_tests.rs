@@ -1,6 +1,7 @@
 //! Browse while a solve runs: a node is answered between rounds, the status
 //! says how accurate it is, and looking changes nothing in the solve.
 use super::*;
+use solver::query::LockMode;
 
 fn spot() -> SpotRequest {
     let sizes = |bet: &str| SizesRequest {
@@ -123,4 +124,54 @@ async fn a_new_solve_does_not_show_the_last_ones_accuracy() {
     let st = lock_unpoisoned(&state.status).clone();
     // STOP measures what it leaves (nothing, when it came before a round)
     assert_eq!(st.shown_pct, st.history.last().map(|h| h.exploit_pct));
+}
+
+/// SOLVE once more for a finer answer: until something newer is measured,
+/// Browse reads the answer that is there, and the status says how good it is.
+#[tokio::test]
+async fn a_solve_that_goes_on_shows_the_accuracy_it_goes_on_from() {
+    let state = Arc::new(AppState::default());
+    let _ = build_spot(State(state.clone()), Json(spot()))
+        .await
+        .unwrap();
+    let solve = |target: f64, check_every: Option<u32>| {
+        let req = SolveRequest {
+            max_iterations: 100_000,
+            target_exploit_pct: target,
+            check_every,
+            algorithm: None,
+            trust: None,
+            sweep: None,
+        };
+        start_solve(State(state.clone()), Json(req))
+    };
+    let status = || lock_unpoisoned(&state.status).clone();
+    let _ = solve(5.0, None).await.unwrap();
+    while status().state == "running" {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let first = status();
+    assert!(first.exploit_pct > 0.0 && first.shown_pct == Some(first.exploit_pct));
+    // nothing is measured in this one
+    let _ = solve(0.0, Some(100_000)).await.unwrap();
+    assert_eq!(status().shown_pct, Some(first.exploit_pct));
+    assert!(status().history.is_empty());
+    let _ = stop_solve(State(state.clone())).await;
+    while status().state == "running" {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    // with a lock it is another game, and the old figure says nothing of it
+    {
+        let session = lock_unpoisoned(&state.session);
+        let mut s = lock_unpoisoned(&session.as_ref().unwrap().solver);
+        let mode = LockMode::Range {
+            freqs: vec![1.0, 0.0],
+        };
+        let path = [PathStep::Action { index: 0 }];
+        s.lock_node(&path, mode, "x".into()).unwrap();
+    }
+    let _ = solve(0.0, Some(100_000)).await.unwrap();
+    assert_eq!(status().shown_pct, None);
+    let _ = stop_solve(State(state.clone())).await;
 }
