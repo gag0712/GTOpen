@@ -75,10 +75,12 @@ struct Need {
 }
 
 /// `card_mb`: what the card has for a flop. `beside_mb`: what other programs
-/// leave of that, where its driver does not count them. One that does not fit
-/// there in any numbers still gets the card if its normal layout does.
+/// leave of that, where its driver does not count them (all of it, if not
+/// `free`). One that does not fit there in any numbers still gets the card if
+/// its normal layout does.
 #[cfg_attr(not(feature = "card"), allow(dead_code))]
 fn short_of(needs: &[Need], card_mb: f64, beside_mb: Option<f64>, free: bool) -> Option<Short> {
+    let has_mb = if free { beside_mb } else { None }.unwrap_or(card_mb);
     let fits = |n: &Need| n.normal <= card_mb || beside_mb.is_some_and(|mb| n.least <= mb);
     let over: usize = needs.iter().filter(|n| !fits(n)).map(|n| n.flops).sum();
     let need = |n: &Need| beside_mb.map_or(n.normal, |_| n.least);
@@ -87,7 +89,7 @@ fn short_of(needs: &[Need], card_mb: f64, beside_mb: Option<f64>, free: bool) ->
         over,
         flops: needs.iter().map(|n| n.flops).sum(),
         need_gb: gb(needs.iter().map(need).fold(0.0, f64::max)),
-        card_gb: gb(beside_mb.unwrap_or(card_mb)),
+        card_gb: gb(has_mb),
         free,
     })
 }
@@ -158,7 +160,10 @@ fn short(state: &AppState, req: &ReportRequest, boards: &[(String, u32)]) -> Opt
     let free = card_is_ours_to_measure(state);
     let (free_mb, total_mb) = card_mb()?;
     let mb = if free { free_mb } else { total_mb } as f64;
-    let beside = solver::gpu::others_mb().map(|o| (mb - o - GPU_MARGIN_MB as f64).max(0.0));
+    let beside = solver::gpu::others_mb().map(|others| {
+        let others = if free { others } else { 0.0 };
+        (mb - others - GPU_MARGIN_MB as f64).max(0.0)
+    });
     short_of(&needs, mb, beside, free)
 }
 
@@ -230,6 +235,10 @@ mod tests {
         assert_eq!((short.over, short.need_gb, short.card_gb), (31, 12.7, 10.0));
         assert_eq!(short_of(16_000.0, Some(5_000.0), true).unwrap().over, 89);
         assert_eq!(short_of(26_000.0, Some(1_000.0), true), None);
+        // another solve has the card: all of it counts, less a margin
+        assert_eq!(short_of(13_100.0, Some(12_700.0), false), None);
+        let short = short_of(12_500.0, Some(12_000.0), false).unwrap();
+        assert_eq!((short.over, short.need_gb, short.card_gb), (31, 12.7, 12.5));
     }
 
     /// Needs no card: the plan is built on the processor.

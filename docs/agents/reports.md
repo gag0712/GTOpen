@@ -68,8 +68,8 @@ solves a flop whole on the card (`GpuSolver::in_batch`), so what counts is
 suits are alike), against the free memory, or against all of it while another
 solve is on the card. An AMD card under Windows also solves a flop that fits
 beside other programs in the smallest numbers (`estimate_whole_bytes`); the reply
-then says that need, and what they leave. The form shows it (`cardWarning`) and
-RUN REPORT asks. The trust dial's extra memory is not counted.
+then says that need, and what they leave of the free memory. The form shows it
+(`cardWarning`) and RUN REPORT asks. The trust dial's extra memory is not counted.
 
 A flop the card did not take is solved on the CPU. Why goes through
 `report_on_cpu` in the server: to its log, and into the report as `cpu_because`

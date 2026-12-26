@@ -1053,11 +1053,12 @@ fn on_card(
     let _card = crate::card::take(&ending.stop, || {});
     begun.start = Instant::now();
     let not_taken = |why: String| format!("the GPU could not take it ({why})");
-    // (asked first: nothing is planned for a card that is not used)
-    if let Some(why) = solver::device::refused_three() {
-        return Err(not_taken(why));
-    }
-    let headstart = first_pass(solver, ending, status, req, begun.start);
+    // (asked first: no first pass is planned for a card that is not used)
+    let refused = solver::device::refused_three();
+    let headstart = match refused {
+        None => first_pass(solver, ending, status, req, begun.start),
+        Some(_) => None,
+    };
     begun.warm = headstart.is_some();
     if ending.discarded() || (ending.asked() && !begun.warm) {
         return Ok("stopped");
@@ -1075,6 +1076,9 @@ fn on_card(
             s.ensure_symmetric();
         }
         begun.base = s.iteration;
+        if let Some(why) = refused {
+            return Err(not_taken(why));
+        }
         // what does not fit otherwise is solved in smaller numbers
         let options = MwGpuOptions {
             small: SmallNumbers::ToFit,

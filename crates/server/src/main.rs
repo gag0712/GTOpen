@@ -1202,11 +1202,11 @@ pub(crate) fn batch_card_mb() -> Option<f64> {
 /// card solve it in less memory (`GpuSolver::in_batch`). A limit set by hand is
 /// cut as well: 16 bits a little early do no harm.
 fn beside_others(card_mb: Option<f64>) -> Option<f64> {
+    // (no card, or it is switched off: its driver is not asked)
+    let mb = card_mb?;
     #[cfg(feature = "card")]
-    if let Some(others) = solver::gpu::others_mb() {
-        return card_mb.map(|mb| (mb - others).max(0.0));
-    }
-    card_mb
+    let mb = solver::gpu::others_mb().map_or(mb, |others| (mb - others).max(0.0));
+    Some(mb)
 }
 
 /// Arena-copy headroom multiplier required before `StoragePolicy::Auto` picks
