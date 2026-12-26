@@ -2,7 +2,7 @@
 // server made up here: Compare is open on two reports, and one of another
 // number of players is opened from the library. Equity where a report keeps
 // none. And what the last one was sorted by goes when the next one has no such
-// column.
+// column. And what the players' EVs add up to.
 // node tools/test_report_compare.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -20,7 +20,8 @@ const BOARDS = ['AhKd2c', '7s6s5h', 'QdQh3c', 'Jc8d4s'];
 const size = { bet: '33,75', raise: '60' }, menu = [size, size, size];
 const two = { board: 'AhKd2c', starting_pot: 6, effective_stack: 97, rake_pct: 0, rake_cap: 0, max_raises: 3, range_oop: 'AA', range_ip: 'KK', oop: menu, ip: menu, positions: ['BB', 'BTN'] };
 const three = { board: 'AhKd2c', starting_pot: 9, stacks: [97, 97, 97], ranges: ['AA', 'KK', 'QQ'], seats: ['BB', 'CO', 'BTN'], rake_pct: 0, rake_cap: 0, max_raises: 3, sizes: menu };
-const spots = { A: two, B: { ...two, effective_stack: 60 }, T: three, U: { ...three, starting_pot: 12 } };
+const icm = { payouts: [50, 30, 20], field: [97] };
+const spots = { A: two, B: { ...two, effective_stack: 60 }, T: three, U: { ...three, starting_pot: 12 }, raked: { ...two, rake_pct: 5, rake_cap: 3 }, prizes: { ...three, icm } };
 const players = name => (spots[name].ranges ? 3 : 2);
 const kind = name => (players(name) === 3 ? { kind: 'three' } : {});
 const bets = { kind: 'action', actor: 0, street: 0, pot: 6, actions: ['Check', 'Bet 2 (33%)'], kinds: ['check', 'bet'] };
@@ -121,6 +122,15 @@ assert.deepEqual(failed, []);
   await compare('U');
   assert.equal(picked(), 'adbet', 'three players have no such column');
 }
+
+// what the EVs of the players add up to: rake and prizes take from the pot
+await document.querySelectorAll('#rep-display button').find(b => b.dataset.display === 'table').click(); await wait(40);
+for (const [name, sum] of [['A', "the two players' EVs add up to the pot."], ['T', "the three players' EVs add up to the pot."], ['raked', "the two players' EVs add up to the pot less the rake."], ['prizes', "EV is prize money counted in chips, so the three players' EVs do not add up to the pot."]]) {
+  await open(name);
+  const tip = els.legend.querySelector('.info-dot').dataset.tip;
+  assert.ok(tip.endsWith(sum), `${name}: ${tip}`);
+}
+assert.deepEqual(failed, []);
 
 assert.deepEqual(lost, []);
 console.log('report compare: ok');

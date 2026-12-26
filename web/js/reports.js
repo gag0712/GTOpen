@@ -1427,7 +1427,10 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       els.legend.innerHTML += `<span class="key"><i style="background:${colors[i]}"></i>${esc(st.actions[i])}</span>`;
     });
     if (S.mode === 'lines') {
-      els.legend.innerHTML += `<button type="button" class="info-dot" aria-label="How the numbers are pooled" data-tip-click data-tip="${esc(posName(st.actor))} is the player acting. Each flop counts by how often it comes, and each hand by how often it gets to this point. EV is in chips of the pot, so the ${three() ? 'three' : 'two'} players' EVs add up to the pot.">?</button>`;
+      const evs = `the ${three() ? 'three' : 'two'} players' EVs`, { icm, rake_pct } = S.report.spot;
+      const ev = icm ? `EV is prize money counted in chips, so ${evs} do not add up to the pot.`
+        : `EV is in chips of the pot, so ${evs} add up to the pot${rake_pct ? ' less the rake' : ''}.`;
+      els.legend.innerHTML += `<button type="button" class="info-dot" aria-label="How the numbers are pooled" data-tip-click data-tip="${esc(posName(st.actor))} is the player acting. Each flop counts by how often it comes, and each hand by how often it gets to this point. ${ev}">?</button>`;
     }
   }
 
