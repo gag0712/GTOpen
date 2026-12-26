@@ -376,6 +376,19 @@ fn save_load_round_trip_and_browse() {
     let mut bytes = Vec::new();
     super::save::save(&s, Some(e), &mut bytes).unwrap();
     assert_eq!(super::save::peek(&bytes[..]).unwrap().iteration, 20);
+    let file = std::env::temp_dir().join(format!("gtomw-check-{}", std::process::id()));
+    let check = |bytes: &[u8]| {
+        std::fs::write(&file, bytes).unwrap();
+        super::save::check(&std::fs::File::open(&file).unwrap()).map(|hdr| hdr.iteration)
+    };
+    assert_eq!(check(&bytes), Ok(20));
+    assert!(check(&bytes[..bytes.len() - 1])
+        .unwrap_err()
+        .contains("cut short"));
+    assert!(check(&[&bytes[..], b"more"].concat())
+        .unwrap_err()
+        .contains("does not fit"));
+    std::fs::remove_file(&file).unwrap();
     let (t, hdr) = super::save::load(&bytes[..], Storage::F32).unwrap();
     assert_eq!(hdr.exploit_pct_pot, Some(e));
     for (i, n) in s.spot.tree.nodes.iter().enumerate() {
