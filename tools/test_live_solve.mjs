@@ -51,6 +51,18 @@ assert.ok(!due({ pct: 2 }), 'the same measurement');
 assert.ok(!due({ pct: null }));
 assert.ok(!due({ last: 98000 }), 'just read');
 assert.ok(!due({ took: 1000 }), 'a slow node waits longer');
+assert.ok(!due({ reading: 1 }), 'one read at a time');
+// what is on screen is from the start, or was four times as far off: sooner
+assert.ok(due({ took: 1000, shown: 4 }) && due({ took: 1000, shown: null }));
+assert.ok(!due({ took: 1300, shown: null }));
+
+// the note says how old the numbers on screen are, when that matters
+const at = (pct, shown) => liveNote({ state: 'running', shown_pct: pct }, 0.3, shown);
+assert.match(at(5.5, null), /5\.5% of the pot so far, going on to 0\.30%\. The numbers on screen are from its start/);
+assert.match(at(1.1, 17), /1\.1% .*The numbers on screen are from when it was at 17%\./);
+assert.match(at(1.1, 1.3), /still move a little/);
+assert.match(at(3.4, undefined), /still move a lot/);
+assert.match(at(null, null), /just started/);
 
 // reading the node again moves nothing the user set
 const node = freq => ({
@@ -74,7 +86,7 @@ const browser = () => {
   const b = Object.create(Browser.prototype);
   Object.assign(b, {
     els: { matrix: { style: {} }, pot: { textContent: 'pot 6' }, history: { scrollTop: 0, scrollLeft: 90 } },
-    live: { text: '', pct: 1.2, shown: 3, last: 0, took: 0, timer: null },
+    live: { text: '', pct: 1.2, shown: 3, last: 0, took: 0, reading: 0, timer: null },
     path: [{ type: 'action', index: 0 }], line: [{ type: 'action', index: 0 }], lineHistory: [],
     view: node(0.2), _refreshGen: 0, _exploitGen: 0, lockSel: new Set(['0,0']), lockLabels: [], lockCells: new Map(),
     player: 0, mode: 'ev', actionFilter: 1, blockerSort: { col: 1, dir: 1 }, selectedCell: [0, 0],
@@ -119,6 +131,25 @@ const browser = () => {
   clearTimeout(b.live.timer);
 }
 {
+  // a node of a big flop takes longer than the next status: it is not asked for
+  // again meanwhile (every such read made the one before it worthless, so
+  // nothing new was shown and the solve hardly went on)
+  const b = browser(), quick = globalThis.fetch;
+  let asked = 0, answer;
+  const slow = new Promise(done => { answer = done; });
+  globalThis.fetch = async url => { if (url === '/api/node') { asked++; await slow; } return quick(url); };
+  for (const pct of [1.2, 0.6, 0.35]) {
+    b.followSolve({ state: 'running', shown_pct: pct }, 0.3);
+    await new Promise(done => setTimeout(done));
+  }
+  assert.deepEqual([asked, b.live.reading], [1, 1]);
+  answer();
+  await new Promise(done => setTimeout(done, 5));
+  assert.equal(b.view.players[1].hands[0].strategy[1], 0.7);
+  assert.deepEqual([b.live.shown, b.live.reading], [1.2, 0], 'shown: as far as the solve was when it was asked');
+  globalThis.fetch = quick;
+}
+{
   // moved on while it was being read: the new node wins, and a failed read is silent
   const b = browser();
   const going = b.refresh({ still: true });
@@ -129,5 +160,6 @@ const browser = () => {
   b.fail = () => assert.fail('a failed re-read is not an error on screen');
   await b.refresh({ still: true });
   assert.equal(b.view.players[1].hands[0].strategy[1], 0.2);
+  assert.equal(b.live.reading, 0);
 }
 console.log('test_live_solve: ok');
