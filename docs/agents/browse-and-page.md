@@ -120,7 +120,9 @@ the actions (`tileAction` in `browse.js`, for the columns of BLOCKERS too), and
 the popup's go from three to two in a row when their numbers would be cut
 (`fitTiles` in `tip_place.js`).
 A new column on a tile needs a look at a hand of 12 combos at 390 and 360 px:
-the last column, the EV, is what goes first.
+the last column, the EV, is what goes first. Under the grid three tiles in a
+row also take the compact names in a window of 1,280 px, where the panel is
+under 570 px wide.
 
 ## Windows of a laptop
 
