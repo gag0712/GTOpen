@@ -296,6 +296,19 @@ for it to stay opt-in and out of the app.
   and with tournament prizes on top such a spot can need more than there is:
   the CPU solves it and the note says why. A 20-series card does the same. The
   Preflop Lab needs at most 9 KB.
+- Three players have kernels of their own on AMD, `hip/three.cu`. They come
+  after `multiway/kernels.cu` in the text the compiler gets (`program_text` in
+  `hip/nvrtc.rs`), take the same arguments and give the same numbers, which
+  `gpu_kernels_that_stand_in_agree` compares. A round takes a third to a quarter
+  of the time with them. What made the others slow on the RX 9070 XT:
+  - Reads of an address that can lie in shared memory or not. `mw_up_show` chose
+    its layout while it ran, so nearly all of its reads were of that kind.
+  - Searches, where every number is waited for before the next one is asked for.
+  - Much shared memory for a block: fewer blocks run at the same time.
+- Tried there and left out: 128 threads instead of 256 for a showdown (slower),
+  `-mcumode` (two players 2 to 5% faster, three no difference) and stores past
+  the caches (`__builtin_nontemporal_store`: up to three times as fast in a
+  kernel that only writes, slower in a solve).
 - For RX 5000 and 6000 cards AMD's compiler (ROCm 7.2) fails on
   `gpu/kernels_q.cu` with its usual optimization, so `hip/nvrtc.rs` asks once
   more with `-O1`.

@@ -1055,14 +1055,20 @@ impl Plan {
             let ev = spot.river.entries[key]
                 .as_deref()
                 .ok_or("river eval missing")?;
-            rank_pair.extend_from_slice(&ev.rank_pair);
+            // The showdowns only compare strengths. An AMD card's kernel holds
+            // them in 16 bits (hip/three.cu), so it gets their classes.
+            let classes = crate::device::is_amd().then(|| ev.class_pair());
+            rank_pair.extend_from_slice(classes.as_deref().unwrap_or(&ev.rank_pair));
             for k in 0..NP {
                 srt_off[k].push(srt_str[k].len() as u32);
                 let list = &ev.sorted[k];
                 max_sorted[k] = max_sorted[k].max(list.len());
                 let mut by_card: Vec<Vec<u32>> = vec![Vec::new(); 52];
                 for (pos, &(s, i)) in list.iter().enumerate() {
-                    srt_str[k].push(s);
+                    srt_str[k].push(match &classes {
+                        Some(_) => ev.places[k][pos].class.into(),
+                        None => s,
+                    });
                     srt_idx[k].push(i as u32);
                     let h = &spot.hands[k][i as usize];
                     by_card[h.c1 as usize].push(pos as u32);
@@ -1387,6 +1393,97 @@ impl<'a> Start<'a> {
     }
 }
 
+/// How the showdowns use the shared memory of a block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ShowLayout {
+    /// `mw_up_show` with copies of the rank table and the card lists.
+    Fast,
+    /// `mw_up_show` reads those where they lie. Same numbers, slower reads: for
+    /// cards that give a block less than `Fast` asks for on wide ranges (64 KB on
+    /// NVIDIA's 20-series, where up to 80 KB is asked).
+    Lean,
+    /// `amd_up_show` (hip/three.cu), which only AMD cards have. Same numbers: a
+    /// round of a turn took the RX 9070 XT 13 ms with it, 29 with `Lean` and 42
+    /// with `Fast`. `Lean` is for ranges it has no room for.
+    Table,
+}
+
+impl ShowLayout {
+    /// What this make of card is fastest with.
+    fn best() -> ShowLayout {
+        match crate::device::is_amd() {
+            true => ShowLayout::Table,
+            false => ShowLayout::Fast,
+        }
+    }
+
+    /// The kernel for this card and these ranges, ready to be launched.
+    fn load(
+        module: &Arc<CudaModule>,
+        max_sorted: &[usize; NP],
+        lean: bool,
+    ) -> Result<(CudaFunction, ShowLayout), String> {
+        let best = ShowLayout::best();
+        if !lean {
+            if let Ok(f) = best.kernel(module, max_sorted) {
+                return Ok((f, best));
+            }
+        }
+        let f = ShowLayout::Lean.kernel(module, max_sorted)?;
+        Ok((f, ShowLayout::Lean))
+    }
+
+    /// An error if the card gives a block less shared memory than it needs.
+    fn kernel(
+        self,
+        module: &Arc<CudaModule>,
+        max_sorted: &[usize; NP],
+    ) -> Result<CudaFunction, String> {
+        let f = module
+            .load_function(match self {
+                ShowLayout::Fast | ShowLayout::Lean => "mw_up_show",
+                ShowLayout::Table => "amd_up_show",
+            })
+            .map_err(e)?;
+        // Always opt in: the kernel's static shared memory counts toward the
+        // 48 KB default too.
+        let need = (0..NP).map(|p| self.shared_bytes(max_sorted, p)).max();
+        let need = need.unwrap_or(0);
+        f.set_attribute(
+            sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+            need as i32,
+        )
+        .map_err(|err| format!("showdown kernel needs {need} bytes of shared memory: {err:?}"))?;
+        Ok(f)
+    }
+
+    /// Dynamic shared memory of a block for traverser p.
+    fn shared_bytes(self, max_sorted: &[usize; NP], p: usize) -> usize {
+        let (q, r) = others(p);
+        let (mq, mr) = (max_sorted[q], max_sorted[r]);
+        match self {
+            ShowLayout::Fast => (3 * 2704 + 6 * mq + 5 * mr) * 4,
+            ShowLayout::Lean => (2 * 2704 + 4 * mq + 3 * mr) * 4,
+            ShowLayout::Table => {
+                let words = (mq / 32 + 1) + (mr / 32 + 1);
+                let fixed = 1378 * 10 + (9 + 24 + 4 * 52 + 2) * 4;
+                fixed + 52 * words * 8 + (4 * mq + 3 * mr + 2 * 52) * 4 + (mq + mr) * 2
+            }
+        }
+    }
+}
+
+/// The kernel for pots that a fold decided, and the bytes of shared memory a
+/// block needs. AMD's cards have one of their own (hip/three.cu): the same
+/// numbers in about three quarters of the time.
+fn fold_kernel(module: &Arc<CudaModule>, amd: bool) -> Result<(CudaFunction, usize), String> {
+    let (name, shared) = match amd {
+        true => ("amd_up_fold", ((1378 + 52) * 2 + 3 * BLOCK as usize) * 4),
+        false => ("mw_up_fold", 2 * 2704 * 4),
+    };
+    Ok((module.load_function(name).map_err(e)?, shared))
+}
+
 pub struct MwGpuSolver {
     pub spot: Arc<MwSpot>,
     pub iteration: u32,
@@ -1402,6 +1499,7 @@ pub struct MwGpuSolver {
     f_down_action_q: CudaFunction,
     f_down_chance: CudaFunction,
     f_up_fold: CudaFunction,
+    fold_shared: usize,
     f_up_show: CudaFunction,
     /// ICM spots only: corrections for the opponents' order.
     f_icm_order: Option<CudaFunction>,
@@ -1413,8 +1511,7 @@ pub struct MwGpuSolver {
     nh_max: i32,
     max_sorted: [usize; NP],
     show_threads: Option<u32>,
-    /// The showdown kernel runs in its lean shared-memory layout.
-    show_lean: bool,
+    show_layout: ShowLayout,
     bufs: Bufs,
     use_iso: bool,
     /// None when every branch of the tree is swept.
@@ -1543,39 +1640,9 @@ impl MwGpuSolver {
         };
         let module = crate::gpu::programs::module(&ctx, program)?;
         let func = |name: &str| module.load_function(name).map_err(e);
-        let f_up_show = func("mw_up_show")?;
-        // Always opt in: the kernel's static shared memory counts toward the
-        // 48 KB default too. A card may give less than the kernel's fast
-        // layout asks for on wide ranges (64 KB a block on 20-series and AMD
-        // cards, where up to 80 KB is asked): the lean layout then reads the
-        // rank table and the card lists where they lie instead of from copies
-        // in shared memory. Same numbers, slower reads.
-        let show_attr = |lean: bool| {
-            let need = (0..NP)
-                .map(|p| Self::show_shared_bytes(&plan.max_sorted, p, lean))
-                .max()
-                .unwrap();
-            f_up_show
-                .set_attribute(
-                    sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
-                    need as i32,
-                )
-                .map_err(|err| {
-                    format!("showdown kernel needs {need} bytes of shared memory: {err:?}")
-                })
-        };
-        let show_lean = if std::env::var("SOLVER_SHOW_LEAN")
-            .map(|v| v == "1")
-            .unwrap_or(false)
-        {
-            show_attr(true)?;
-            true
-        } else if show_attr(false).is_ok() {
-            false
-        } else {
-            show_attr(true)?;
-            true
-        };
+        let lean = std::env::var("SOLVER_SHOW_LEAN").is_ok_and(|v| v == "1");
+        let (f_up_show, show_layout) = ShowLayout::load(&module, &plan.max_sorted, lean)?;
+        let (f_up_fold, fold_shared) = fold_kernel(&module, crate::device::is_amd())?;
         let f_icm_order = match spot.icm {
             Some(_) => {
                 let f = func("mw_icm_order")?;
@@ -1749,7 +1816,8 @@ impl MwGpuSolver {
             f_down_action: func("mw_down_action")?,
             f_down_action_q: func("mw_down_action_q")?,
             f_down_chance: func("mw_down_chance")?,
-            f_up_fold: func("mw_up_fold")?,
+            f_up_fold,
+            fold_shared,
             f_up_show,
             f_icm_order,
             f_up_chance: func(match layout.folded {
@@ -1762,7 +1830,7 @@ impl MwGpuSolver {
             nh: nh.map(|x| x as i32),
             nh_max: nh_max as i32,
             max_sorted: plan.max_sorted,
-            show_lean,
+            show_layout,
             show_threads: std::env::var("SOLVER_SHOW_THREADS")
                 .ok()
                 .and_then(|v| v.parse::<u32>().ok())
@@ -1785,18 +1853,6 @@ impl MwGpuSolver {
             stream,
             _module: module,
         })
-    }
-
-    /// Dynamic shared memory of the showdown kernel for traverser p: the
-    /// fast layout, or the lean one without the copies of the rank table
-    /// and the card lists (see `mw_up_show`).
-    fn show_shared_bytes(max_sorted: &[usize; NP], p: usize, lean: bool) -> usize {
-        let (q, r) = others(p);
-        if lean {
-            (2 * 2704 + 4 * max_sorted[q] + 3 * max_sorted[r]) * 4
-        } else {
-            (3 * 2704 + 6 * max_sorted[q] + 5 * max_sorted[r]) * 4
-        }
     }
 
     /// Dynamic shared memory of the ICM order kernel for traverser p.
@@ -2075,8 +2131,7 @@ impl MwGpuSolver {
         let (q, r) = others(p);
         let (pi, qi, ri) = (p as i32, q as i32, r as i32);
         let (nh_p, nh_q, nh_r, nh_max) = (self.nh[p], self.nh[q], self.nh[r], self.nh_max);
-        let fold_shared = 2 * 2704 * 4;
-        let show_shared = Self::show_shared_bytes(&self.max_sorted, p, self.show_lean);
+        let show_shared = self.show_layout.shared_bytes(&self.max_sorted, p);
         // One thread per hand of p in whole warps, at most 256 (the kernel's
         // launch bound; SOLVER_SHOW_THREADS overrides, for tuning).
         let show_threads = self
@@ -2090,7 +2145,7 @@ impl MwGpuSolver {
                     launch!(
                         self.stream,
                         &self.f_up_fold,
-                        Self::cfg(sp.count, fold_shared),
+                        Self::cfg(sp.count, self.fold_shared),
                         [
                             self.p(&b.fold),
                             sp.start,
@@ -2174,7 +2229,7 @@ impl MwGpuSolver {
                             nh_q,
                             nh_r,
                             nh_max,
-                            self.show_lean as i32,
+                            (self.show_layout == ShowLayout::Lean) as i32,
                         ]
                     )
                 })?;
@@ -3275,6 +3330,46 @@ mod tests {
                 let label = format!("case {ci} {storage:?} groups {}", g.num_groups());
                 assert_eval_matches(&mut g, &label);
             }
+        }
+    }
+
+    /// AMD's own kernels give the same values as those they stand in for, and
+    /// the showdowns the same in every layout: on narrow ranges and on wide ones,
+    /// with full reaches and with thinned ones.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn gpu_kernels_that_stand_in_agree() {
+        let mut cases = eval_cases();
+        let mut wide = spot("Ks9d4c7h", [20.0, 60.0, 40.0], "50 a", "a", 0.05)
+            .config
+            .clone();
+        let most = "22+,A2s+,A2o+,K2s+,K2o+,Q2s+,Q2o+,J2s+,J2o+,T2s+,T2o+,92s+,82s+,72s+,62s+";
+        let many = "22+,A2s+,A2o+,K2s+,K6o+,Q2s+,Q8o+,J6s+,T6s+,96s+";
+        wide.ranges = [many, most, R1].map(String::from);
+        cases.push(Arc::new(MwSpot::new(wide).unwrap()));
+        let amd = crate::device::is_amd();
+        for (ci, sp) in cases.into_iter().enumerate() {
+            let c = random_strategies(&sp, 100 + ci as u64);
+            let ways = [(false, ShowLayout::Lean), (amd, ShowLayout::best())];
+            let [usual, other] = ways.map(|(own, layout)| {
+                let mut g = MwGpuSolver::from_solver_with(&c, &opts(Storage::F32, None)).unwrap();
+                (g.f_up_fold, g.fold_shared) = fold_kernel(&g._module, own).unwrap();
+                let kernel = layout.kernel(&g._module, &g.max_sorted);
+                (g.f_up_show, g.show_layout) = (kernel.unwrap(), layout);
+                let before = g.root_values_all().unwrap();
+                (0..3).for_each(|_| g.iterate().unwrap());
+                let after = g.root_values_all().unwrap();
+                let values = [before.0, before.1, after.0, after.1];
+                values.into_iter().flatten().flatten().collect::<Vec<f32>>()
+            });
+            let (mut far, mut most) = (0.0f32, 0.0f32);
+            for (x, y) in usual.iter().zip(&other) {
+                far = far.max((x - y).abs());
+                most = most.max(x.abs());
+            }
+            let label = format!("case {ci}: {far:e} off, of {most:e}");
+            println!("{label}");
+            assert!(most > 0.0 && far <= 2e-6 * most, "{label}");
         }
     }
 

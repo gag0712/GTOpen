@@ -50,9 +50,22 @@ impl fmt::Debug for CompileError {
     }
 }
 
+/// Kernels of three players the way an AMD card likes them.
+const THREE: &str = include_str!("three.cu");
+
 /// The text the compiler gets. Line numbers in its messages are the kernel file's.
+///
+/// The kernels of three players get [`THREE`] in addition. `mw_up_show` is left
+/// for ranges too wide for the one in there, always in its lean layout: which
+/// numbers it reads from shared memory is then known to the compiler. An AMD
+/// card is slow at reading an address that can lie in shared memory or not.
 fn program_text(source: &str) -> String {
-    format!("{PRELUDE}\n#line 1 \"kernels.cu\"\n{source}")
+    let text = format!("{PRELUDE}\n#line 1 \"kernels.cu\"\n{source}");
+    let Some((before, after)) = text.split_once("int lean)") else {
+        return text;
+    };
+    let after = after.replacen('{', "{ const int lean = 1;", 1);
+    format!("{before}int){after}\n#line 1 \"three.cu\"\n{THREE}")
 }
 
 /// Options for a card of `arch`. Waves of 32 are the compiler's default from
@@ -223,6 +236,18 @@ mod tests {
         assert!(text.ends_with(kernels));
         assert_eq!(text.matches("#line 1 ").count(), 1);
         assert!(!text.contains('\0'));
+    }
+
+    /// AMD's own kernels of three players come after the others, which stay as
+    /// they are but for `mw_up_show`, now always in its lean layout.
+    #[test]
+    fn own_kernels_of_three_players_are_added() {
+        let kernels = crate::multiway::gpu::KERNELS;
+        let text = program_text(kernels);
+        assert!(text.ends_with(THREE));
+        let lean = "int)\n{ const int lean = 1;";
+        assert_eq!(text.matches(lean).count(), 1);
+        assert!(text.replace(lean, "int lean)\n{").contains(kernels));
     }
 
     /// AMD's own compiler takes every kernel, for every card it may meet, and
