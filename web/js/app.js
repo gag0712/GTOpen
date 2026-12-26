@@ -609,7 +609,9 @@ function renderDeckPicker() {
         const i = state.board.indexOf(cs);
         if (i >= 0) state.board.splice(i, 1);
         else if (state.board.length < 5) state.board.push(cs);
+        const at = [...el.children].indexOf(b);
         renderBoardInput(); renderDeckPicker();
+        el.children[at].focus({ preventScroll: true }); // drawn anew: the keyboard goes on from this card
       });
       el.appendChild(b);
     }
