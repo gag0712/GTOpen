@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.114.2 - 2026-12-26
+
+- Preflop Lab: SOLVE after a lock that hardly changes anything, such as a spot locked as it was solved, takes a few rounds. It started over every time, which took about as long as solving the game again. A lock that does change the game starts over as before.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.114.1 - 2026-12-26
 
 - Preflop Lab: a saved game still reads "saved", under its name, after a refresh of the page. It read "unsaved", as if the save had not worked. It becomes "unsaved" again when you solve on, lock something or change a player.

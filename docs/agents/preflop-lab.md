@@ -344,6 +344,11 @@ half filled in: `config()` throws then, so nothing that draws may call it bare).
   faster (heads-up 25 bb: 250 rounds against 350, and over 1,500 when every old
   round was kept), and the chart never goes blank. With a hero only the hero
   starts again, from round 0. Unlocking before a solve costs nothing.
+- Unless the old answer still meets the target with the locks as they are: then
+  it goes on as it was (`pf_take_up_locks` in the server, `accept_locks`), so a
+  spot locked as solved or a small change of a few hands does not cost a whole
+  solve. That check is one more accuracy check, on the processor also where a
+  card or the Mac's GPU solves, and only after a change of the locks.
 - `gaps` leaves out what a locked seat could gain by leaving its lock
   (`constrained_br`), which no solving can win back. A frozen seat's bleed
   still counts it.
