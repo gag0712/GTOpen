@@ -29,6 +29,7 @@ import { SEAT_SIZES_LEVEL, menusDiffer, seatMenus, sizeFields, threeWaySummary }
 import { startTab, DEFAULT_TAB, TAB_STORE } from './start_tab.js';
 import { openBrowse, HANDS_OFF } from './live_solve.js';
 import { KEPT_LEVEL } from './kept.js';
+import { colorSet, setColors } from './palette.js';
 import { isPioTree } from './pio_tree.js';
 import { pioImport } from './pio_import.js';
 
@@ -1866,36 +1867,41 @@ $('seg-mode').querySelectorAll('button').forEach(b =>
     browser.renderHandsPanel(); // the combo tiles follow EXPLOIT
   }));
 
-// cell-display menu: fill mode (Normalized/Range/Full) + orientation (Vertical/Horizontal)
-const viewMenu = $('view-menu');
-const viewMenuBtn = $('view-menu-btn');
-function syncViewMenu() {
-  viewMenu.querySelectorAll('[data-fill]').forEach(b =>
-    b.classList.toggle('sel', b.dataset.fill === browser.fillMode));
-  viewMenu.querySelectorAll('[data-orient]').forEach(b =>
-    b.classList.toggle('sel', (b.dataset.orient === 'vertical') === browser.comboRows));
-}
-viewMenuBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
-  const open = viewMenu.classList.toggle('hidden') === false;
-  viewMenuBtn.classList.toggle('open', open);
-  if (open) syncViewMenu();
-});
-viewMenu.querySelectorAll('.vm-item').forEach(b =>
-  b.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (b.dataset.fill) browser.fillMode = b.dataset.fill;
-    else browser.comboRows = b.dataset.orient === 'vertical';
-    syncViewMenu();
-    browser.renderMatrix();
-  }));
-document.addEventListener('click', (e) => {
-  if (!viewMenu.classList.contains('hidden') && !e.target.closest('.view-menu-wrap')) {
-    viewMenu.classList.add('hidden');
-    viewMenuBtn.classList.remove('open');
+// the "display" menus: fill mode (Normalized/Range/Full) and orientation
+// (Vertical/Horizontal) of Browse's cells; there and in the Preflop Lab, the
+// colors of the page
+const displayMenus = [[$('view-menu-btn'), $('view-menu')], [$('pfl-display-btn'), $('pfl-display')]];
+function syncDisplayMenus() {
+  for (const [, menu] of displayMenus) {
+    for (const b of menu.querySelectorAll('.vm-item')) {
+      const { fill, orient, colors } = b.dataset;
+      const on = fill ? fill === browser.fillMode : orient ? (orient === 'vertical') === browser.comboRows : colors === colorSet();
+      b.classList.toggle('sel', on);
+      b.setAttribute('aria-pressed', on);
+    }
   }
-});
-syncViewMenu();
+}
+for (const [btn, menu] of displayMenus) {
+  const open = on => {
+    menu.classList.toggle('hidden', !on);
+    btn.classList.toggle('open', on);
+    btn.setAttribute('aria-expanded', on);
+    // in a narrow window there is room on one side of the button only
+    menu.classList.remove('flip');
+    menu.classList.toggle('flip', on && menu.getBoundingClientRect().right > document.documentElement.clientWidth);
+  };
+  btn.addEventListener('click', () => open(menu.classList.contains('hidden')));
+  menu.addEventListener('click', e => {
+    const { fill, orient, colors } = e.target.closest('.vm-item')?.dataset || {};
+    if (fill) browser.fillMode = fill;
+    if (orient) browser.comboRows = orient === 'vertical';
+    if (colors) setColors(colors);
+    else if (fill || orient) browser.renderMatrix();
+    syncDisplayMenus();
+  });
+  document.addEventListener('click', e => { if (!btn.parentElement.contains(e.target)) open(false); });
+}
+syncDisplayMenus();
 
 // ---------------------------------------------------------------------------
 // Preflop lab (multiway preflop solver) + its bridge into SETUP

@@ -3,10 +3,11 @@
 import { cellInfo, cellCombos, comboIndex, weightsToText } from './cards.js';
 import { api } from './api.js';
 import { paintCellText } from './cell_text.js';
+import { either } from './palette.js';
 import { pressed } from './line_keys.js';
 
-// the editor's orange (the middle of the gradient in app.css), for the text colour
-const FILL = { fillColor: '#ec8c29' };
+// the editor's fill (its orange is the middle of the gradient in app.css), for the text colour
+const FILL = { get fillColor() { return either('#ec8c29', 'var(--c-range)'); } };
 const STEPS = 100; // how many changes of a range can be taken back
 
 export class RangeEditor {

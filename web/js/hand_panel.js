@@ -47,16 +47,16 @@ export const RULES_LEVEL = 37;
 
 // ------------------------------------------------------------- colours --
 
-const REDS = ['#e8484c', '#c24345', '#a23a3c', '#7c3134'];
-/** One colour per action: fold blue, check / call green, bets and raises a
- *  ramp of reds by size, an all-in purple (as in the reports). */
+const BETS = ['var(--c-bet1)', 'var(--c-bet2)', 'var(--c-bet3)', 'var(--c-bet4)'];
+/** One colour per action (app.css): fold, check / call, bets and raises from
+ *  light to dark by size, an all-in purple (as in the reports). */
 export function actionColors(actions) {
   let k = 0;
   return actions.map(a => {
-    if (a.kind === 'fold') return '#4a78c8';
-    if (a.kind === 'check' || a.kind === 'call') return '#5ca75f';
-    if (a.kind === 'jam' || /all-?in/i.test(a.label || '')) return '#7d3ca3';
-    return REDS[Math.min(k++, REDS.length - 1)];
+    if (a.kind === 'fold') return 'var(--c-fold)';
+    if (a.kind === 'check' || a.kind === 'call') return 'var(--c-check)';
+    if (a.kind === 'jam' || /all-?in/i.test(a.label || '')) return 'var(--c-jam)';
+    return BETS[Math.min(k++, BETS.length - 1)];
   });
 }
 

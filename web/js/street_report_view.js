@@ -16,6 +16,7 @@ import { classify } from './classify.js';
 import { GAINS, WHY_COLORS, WHY_REST, gainsKey, partLabel, storyGroup } from './why.js';
 import * as SR from './street_report.js';
 import { reportTimestamp } from './report_labels.js';
+import { either, heat, onColors } from './palette.js';
 
 const STREET_UP = ['FLOP', 'TURN', 'RIVER'];
 const TABS = [['chart', 'Chart'], ['grids', 'Grids'], ['paths', 'Barrel paths'], ['sizes', 'Best size'], ['table', 'Table'], ['compare', 'Compare']];
@@ -24,6 +25,9 @@ const pc = x => Math.round(100 * x) + '%';
 const upper1 = t => t[0].toUpperCase() + t.slice(1);
 const bb = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(2);
 const SHORT_KEY = 'gtopen.reports.short';
+// bets more, or less, than on the average card; the stronger the more
+const more = a => `rgba(${either('232,72,76', '207,98,0')},${a})`;
+const less = a => `rgba(${either('74,120,200', '26,109,208')},${a})`;
 const BY_OPTIONS = [['kind', 'KIND OF CARD', 'What the card does to the board: high card, blank, straight card, flush card, pairs the board.'], ['rank', 'RANK'], ['suit', 'SUIT']];
 const boardHtml = cards => cards.map(cardHtml).join(' ');
 // The small words beside a group's name. A rank on a board with a flush draw
@@ -675,18 +679,18 @@ export function initStreetReports(el, ctx) {
       return S.show === 'ev' ? p.ev : S.show === 'eq' ? p.eq : SR.eqr(p.ev, p.eq, lvl.pot) ?? 0;
     };
     const max = S.show === 'strategy' ? 1 : Math.max(1e-9, ...r.cards.map(value));
-    // EV, EQUITY and EQR bars are shaded as in Browse's EV view: red at the
-    // lowest value among the bars shown, green at the highest
+    // EV, EQUITY and EQR bars are shaded as in Browse's EV view: from the
+    // lowest value among the bars shown to the highest
     const heatOf = vals => {
       const lo = Math.min(...vals), span = Math.max(...vals) - lo;
-      return v => `hsl(${(130 * (span > 1e-9 ? Math.max(0, Math.min(1, (v - lo) / span)) : 0.5)).toFixed(0)} 70% 50%)`;
+      return v => heat(span > 1e-9 ? Math.max(0, Math.min(1, (v - lo) / span)) : 0.5);
     };
-    const heatKey = `<div class="sr-key"><span><i style="background:hsl(0 70% 50%)"></i>lowest</span><span><i style="background:hsl(65 70% 50%)"></i>mid</span>` +
-      `<span><i style="background:hsl(130 70% 50%)"></i>highest</span></div>`;
+    const heatKey = `<div class="sr-key"><span><i style="background:${heat(0)}"></i>lowest</span><span><i style="background:${heat(0.5)}"></i>mid</span>` +
+      `<span><i style="background:${heat(1)}"></i>highest</span></div>`;
     // an EV keeps to four characters so the numbers over the columns never touch
     const bb = x => x.toFixed(Math.abs(x) >= 100 ? 0 : Math.abs(x) >= 10 ? 1 : 2);
     const fmt = x => S.show === 'ev' ? bb(x) : pc(x);
-    const heat = S.show === 'strategy' ? null : heatOf(r.cards.map(value));
+    const shade = S.show === 'strategy' ? null : heatOf(r.cards.map(value));
     const groups = groupsBy(S.by), tight = groups.length > 6;
     const what = S.show === 'strategy' ? lead.verb : S.show === 'ev' ? 'EV' : S.show === 'eq' ? 'equity' : 'EQR';
     const ctl = `<div class="sr-ctl"><span>Group by</span>` + seg('sr-by', BY_OPTIONS, S.by) +
@@ -744,7 +748,7 @@ export function initStreetReports(el, ctx) {
           rows: actRows(f), seats: seatRows(p, lvl.pot), note: 'Click to open this card in Browse.' });
         const stack = S.show === 'strategy'
           ? f.map((x, k) => `<i style="height:${(100 * x).toFixed(1)}%;background:${colors[k]}"></i>`).join('')
-          : `<i style="height:${(100 * (1 - value(card) / max)).toFixed(1)}%;background:none"></i><i style="height:${(100 * value(card) / max).toFixed(1)}%;background:${heat(value(card))}"></i>`;
+          : `<i style="height:${(100 * (1 - value(card) / max)).toFixed(1)}%;background:none"></i><i style="height:${(100 * value(card) / max).toFixed(1)}%;background:${shade(value(card))}"></i>`;
         cols += `<button type="button" class="sr-col" style="grid-column:${at++}" data-card="${card}" ${tipAttrs(ctip)}>` +
           (S.show === 'strategy' ? '' : `<span class="sr-val">${fmt(value(card))}</span>`) +
           `<span class="sr-stack">${stack}</span><span class="sr-lab">${cardHtml(card)}</span></button>`;
@@ -853,7 +857,7 @@ export function initStreetReports(el, ctx) {
             const base = ALL[i][j];
             const d = base.w > 0 ? SR.leadShare(o.f, lead) - SR.leadShare(base.f, lead) : 0;
             const al = (0.18 + 0.82 * Math.min(1, Math.abs(d) / 0.35)).toFixed(2);
-            const bg = Math.abs(d) < 0.04 ? '#2a2a2a' : d > 0 ? `rgba(232,72,76,${al})` : `rgba(74,120,200,${al})`;
+            const bg = Math.abs(d) < 0.04 ? '#2a2a2a' : d > 0 ? more(al) : less(al);
             const tip = `${full} · ${lead.verb} ${pc(SR.leadShare(o.f, lead))} here, ${pc(SR.leadShare(base.f, lead))} on the average card`;
             const rich = () => richTip({ title: full, sub: on, facts: [[`${upper1(lead.verb)} here`, pc(SR.leadShare(o.f, lead))],
               [`${upper1(lead.verb)} on the average card`, pc(SR.leadShare(base.f, lead))], ['Change', `${d >= 0 ? '+' : '−'}${Math.round(100 * Math.abs(d))} points`]] });
@@ -863,7 +867,7 @@ export function initStreetReports(el, ctx) {
             const t = Math.max(0, Math.min(1, o.ev / (lvl.pot || 1)));
             const rich = () => richTip({ title: full, sub: on, facts: [['EV', `${o.ev.toFixed(2)} bb`], ['Share of the pot', pc(o.ev / (lvl.pot || 1))]] });
             cells += `<div class="sr-cell" ${lazy(`${full} · EV ${o.ev.toFixed(2)} bb (${pc(o.ev / (lvl.pot || 1))} of the pot)`, rich)}>` +
-              `<div class="sr-fill" style="height:100%;background:hsl(${(t * 130).toFixed(0)} 60% 34%)"></div><span>${name}</span><em>${o.ev.toFixed(o.ev >= 10 ? 0 : 1)}</em></div>`;
+              `<div class="sr-fill" style="height:100%;background:${heat(t, 60, 34)}"></div><span>${name}</span><em>${o.ev.toFixed(o.ev >= 10 ? 0 : 1)}</em></div>`;
           }
         }
         const x = pc(SR.leadShare(a.f, lead));
@@ -906,11 +910,11 @@ export function initStreetReports(el, ctx) {
     return { main, made, tips };
     };
     const key = S.mode === 'strategy' ? keyHtml(lvl)
-      : S.mode === 'change' ? `<div class="sr-key"><span><i style="background:rgba(232,72,76,.9)"></i>${lead.verb} more than on the average card</span><span><i style="background:rgba(74,120,200,.9)"></i>${lead.verb} less</span><span><i style="background:#2a2a2a"></i>about the same</span><span>the number is the change in points</span></div>`
+      : S.mode === 'change' ? `<div class="sr-key"><span><i style="background:${more(.9)}"></i>${lead.verb} more than on the average card</span><span><i style="background:${less(.9)}"></i>${lead.verb} less</span><span><i style="background:#2a2a2a"></i>about the same</span><span>the number is the change in points</span></div>`
       : S.mode === 'why' ? `<div class="sr-key">` + gainsKey({ told, river: board.length === 4 }).map(k => `<span><i style="background:${WHY_COLORS[k.part]}"></i>${esc(k.label)}: ${esc(k.note)}</span>`).join('') +
         `<span><i style="background:${WHY_REST}"></i>does not make this bet</span>` +
         (left ? `<span>${left} card${left === 1 ? '' : 's'} left out <button type="button" class="info-dot" data-tip-click data-tip="On those cards ${esc(pos(lvl.actor))} makes this bet (or the check) less than 5% of the time, so the solve has too little there to say why.">?</button></span>` : '') + `</div>`
-      : `<div class="sr-key"><span>${esc(pos(lvl.actor))}'s EV of each hand in bb, pooled over the cards of the grid; greener is more of the pot</span></div>`;
+      : `<div class="sr-key"><span>${esc(pos(lvl.actor))}'s EV of each hand in bb, pooled over the cards of the grid; ${either('greener', 'bluer')} is more of the pot</span></div>`;
     body.innerHTML = `<div class="sr-ctl"><span>One grid per</span>` + seg('sr-by', BY_OPTIONS, S.by) +
       seg('sr-gview', [['all', 'ALL GRIDS', 'Every grid at once, four to a row.'], ['one', 'ONE AT A TIME', 'A list with one row per group. Point at a row to see its grid beside the list; click to keep it.']], S.gridView) + `<span>Show</span>` +
       seg('sr-mode', [['strategy', 'STRATEGY'], ['change', 'CHANGE FROM AVERAGE', `How much more or less each hand ${lead.verb} on these cards than over all ${r.street} cards.`],
@@ -1343,7 +1347,7 @@ export function initStreetReports(el, ctx) {
         const moved = SR.whatMoved(wa, wb, pos(1 - lvl.actor));
         const max = Math.max(1e-9, ...moved.rows.map(x => Math.abs(x.d)), Math.abs(moved.total));
         const drow = (label, d, strong) => `<tr><td class="nm${strong ? ' strong' : ''}">${esc(label)}</td><td class="wide"><div class="sr-diff"><u></u>` +
-          `<i style="${d >= 0 ? 'left:50%' : 'right:50%'};width:${(48 * Math.abs(d) / max).toFixed(1)}%;background:${d >= 0 ? '#2fc26e' : '#c24345'}"></i></div></td><td class="word">${bb(d)} bb</td></tr>`;
+          `<i style="${d >= 0 ? 'left:50%' : 'right:50%'};width:${(48 * Math.abs(d) / max).toFixed(1)}%;background:${d >= 0 ? either('#2fc26e', 'var(--ok)') : either('#c24345', 'var(--big)')}"></i></div></td><td class="word">${bb(d)} bb</td></tr>`;
         why = `<div class="sr-ph accent">WHY HERE AND NOT THERE<span>what the bet earns on ${esc(A.words)}, minus what it earns on ${esc(B.words)}</span></div>` +
           `<table class="sr-map">${moved.rows.map(x => drow(x.label, x.d)).join('')}${drow('All together', moved.total, true)}</table>` +
           `<div class="sr-note">${esc(SR.movedText(moved, { hand, a: A.words, b: B.words, bet: SR.sizeLabel(lvl.actions[S.target], lvl.pot) + ' bet' }))}</div>`;
@@ -1366,6 +1370,7 @@ export function initStreetReports(el, ctx) {
     body.querySelector('#sr-why')?.addEventListener('click', () => loadThen(() => ensureWhy(S.target, need), 'why'));
   }
 
+  onColors(render);
   return {
     get name() { return S.rep?.name || null; },
     get busy() { return !!S.busy && !S.rep; },

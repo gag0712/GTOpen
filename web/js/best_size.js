@@ -16,6 +16,7 @@ import { api } from './api.js';
 import { SUIT_GLYPH, cardsHtml } from './cards.js';
 import { RANKS, cardsOf, texOf, TEX } from './textures.js';
 import { positionLabel } from './positions.js';
+import { either, onColors } from './palette.js';
 
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -35,15 +36,16 @@ export const sizeToken = s => String(+(+s).toFixed(3));
 
 // ---------------------------------------------------------------- color ----
 
-/** Ordinal one-hue ramp for n bet sizes (small → large), in the app's
- *  bet reds: lightness falls monotonically with size, so order reads in the
- *  color; identity never relies on it alone (labels, legend, table). */
+/** Ordinal one-hue ramp for n bet sizes (small → large), in the app's bet
+ *  reds, or the oranges of the second set (palette.js): lightness falls
+ *  monotonically with size, so order reads in the color; identity never relies
+ *  on it alone (labels, legend, table). */
 const rampL = t => 0.88 - 0.42 * t;
 export function sizeRamp(n) {
   const out = [];
   for (let i = 0; i < n; i++) {
     const t = n > 1 ? i / (n - 1) : 0;
-    out.push(oklchHex(rampL(t), 0.10 + 0.08 * t, 55 - 50 * t));
+    out.push(oklchHex(rampL(t), 0.10 + either(0.08, 0.02) * t, either(55 - 50 * t, 75 - 25 * t)));
   }
   return out;
 }
@@ -379,6 +381,7 @@ export function initBestSizeView(el, ctx) {
       }).join('') + `</tbody></table></div>`;
   }
 
+  onColors(() => render());
   return { render, get name() { return S.rep?.name || null; } };
 }
 
@@ -563,5 +566,6 @@ export function initBrowseBestSize(el, ctx) {
     }, 2000);
   }
 
+  onColors(render);
   return { update };
 }

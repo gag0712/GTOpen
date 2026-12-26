@@ -18,6 +18,7 @@ import { labSegments } from './lab_context.js';
 import { cellInfo } from './cards.js';
 import { initRangeCopy, classEntries } from './range_copy.js';
 import { paintGridText } from './cell_text.js';
+import { onColors } from './palette.js';
 import { AT_READS, EV_WAIT, bestText, createEvStore, evColor, evLegend, evSigned, evState, evText, handEv, isRough, ROUGH } from './preflop_ev.js';
 import { actionText, formatPreflopView } from './preflop_actions.js';
 import { blindSizes, blindPosts, smallBlindBb, unraisedWinner } from './preflop_blinds.js';
@@ -40,11 +41,10 @@ import { adaptiveFrom } from './model_defaults.js';
 import { statusChips as chipsFor, isStopping, runningLabel, endedLabel, noChart } from './preflop_status.js';
 import { actionKeys, pressed, walkByKeys } from './line_keys.js';
 
-// Same key as the Browse matrix (browse.js): fold blue, check/call green,
-// raises in the postflop bet reds — small / medium / large by size rank,
-// jams in the overbet shade.
-const COLORS = { fold: '#4a78c8', check: '#5ca75f', call: '#5ca75f' };
-const RAISE_SHADES = ['#e8484c', '#c24345', '#a23a3c', '#7c3134'];
+// Same key as the Browse matrix (app.css): raises in the postflop bet colors —
+// small / medium / large by size rank; a jam has a color of its own.
+const COLORS = { fold: 'var(--c-fold)', check: 'var(--c-check)', call: 'var(--c-check)' };
+const RAISE_SHADES = ['var(--c-bet1)', 'var(--c-bet2)', 'var(--c-bet3)', 'var(--lab-jam)'];
 // The balanced model alone: games built with it through the API, and
 // tournament games from before 1.44.0.
 const DEFAULT_REALIZATION = 'balanced';
@@ -1713,7 +1713,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   function actionColors(actions) {
     // raises darken with size rank (the tree lists them ascending); a jam
-    // always takes the overbet shade so it reads the same at every node
+    // always takes the last shade so it reads the same at every node
     const raises = actions.filter(a => !COLORS[a.kind] && a.kind !== 'jam').length;
     let r = 0;
     return actions.map(a => {
@@ -1807,7 +1807,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       els.fillSeg.classList.remove('hidden');
       drawChart();
       els.legend.innerHTML =
-        `<span class="key"><i style="background:#f28c26"></i>${esc(shown(v.positions[wi]))}'s range when everyone folds. Bar height = how much of each hand gets here</span>`;
+        `<span class="key"><i style="background:var(--c-range)"></i>${esc(shown(v.positions[wi]))}'s range when everyone folds. Bar height = how much of each hand gets here</span>`;
       els.gridCap.innerHTML = '';
     } else {
       const live = v.positions.filter((_, i) => v.live[i]).map(shown);
@@ -1835,7 +1835,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       els.fillSeg.classList.remove('hidden');
       drawChart();
       els.legend.innerHTML =
-        `<span class="key"><i style="background:#f28c26"></i>${esc(shown(v.positions[S.rangeSeat]))}'s range at the flop. Bar height = how much of each hand gets here</span>`;
+        `<span class="key"><i style="background:var(--c-range)"></i>${esc(shown(v.positions[S.rangeSeat]))}'s range at the flop. Bar height = how much of each hand gets here</span>`;
       els.gridCap.innerHTML = '';
       if (v.continuation) {
         const estimate = v.continuation;
@@ -1968,7 +1968,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   // ----- 4 · MODEL THE PLAYERS -----
 
-  const PCOLORS = { fold: '#4a78c8', call: '#5ca75f', raise: '#e8484c', jam: '#7d3ca3' };
+  const PCOLORS = { fold: 'var(--c-fold)', call: 'var(--c-check)', raise: 'var(--c-bet1)', jam: 'var(--c-jam)' };
   const BUCKET_NAMES = ['UNOPENED', 'VS LIMPS', 'VS RAISE', 'SQUEEZE', 'VS 3-BET+'];
   const BUCKET_TIPS = [
     'Nobody has entered yet: open-limp, open-raise, or fold.',
@@ -1980,8 +1980,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   // Reuse a color for every seat using the same named model. Keep existing
   // assignments when another seat changes, and recycle unused palette entries.
-  const modelPalette = ['#7dd3fc', '#fbbf75', '#c4a1ff', '#5ee0bc', '#f59fc4',
-    '#e3dc78', '#93b2ff', '#f28f83', '#c1dba0'];
+  const modelPalette = Array.from({ length: 9 }, (_, i) => `var(--m-${i + 1})`);
   const modelColors = new Map();
   const modelKey = m => m?.mode === 'ruled' ? (m.label || m.profile?.name || 'Custom') : null;
   function syncModelColors() {
@@ -3659,6 +3658,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     evLost = null;
     drawChart();
   });
+  onColors(() => { drawChart(); renderStudy(); });
 
   /** Repaint the persistent cells from the current view (Browse STRAT style:
    *  discrete action colors at full opacity, reach shown as bottom-anchored
@@ -3704,7 +3704,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
             }
           }
         } else {
-          segs.push('<div style="width:100%;background:#f28c26"></div>');
+          segs.push('<div style="width:100%;background:var(--c-range)"></div>');
         }
         bars.innerHTML = segs.join('');
         bars.style.height = `${(fillH(reach) * 100).toFixed(1)}%`;

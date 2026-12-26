@@ -27,6 +27,7 @@ import { poolWhy } from './report_why.js';
 import { flopsCsv, classesCsv, hasClasses, csvName } from './report_csv.js';
 import { GAINS, WHY_COLORS, gainsKey, partLabel, betType, typeLabel } from './why.js';
 import { initBestSizeView } from './best_size.js';
+import { either, onColors, real } from './palette.js';
 import { isThreeWay } from './api.js';
 import { menusDiffer, seatMenus } from './seat_sizes.js';
 import { cardHtml, cardsHtml } from './cards.js';
@@ -182,14 +183,14 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     el.querySelectorAll('[data-sort]').forEach(b => b.addEventListener('click', () => changeSort(b.dataset.sort)));
   }
 
-  // action colors: the app's semantic palette (fold blue, check/call green,
-  // bets by size in reds, jam purple) — same mapping as every other view
+  // action colors: the app's semantic palette (app.css: fold, check/call,
+  // bets by size, jam) — same mapping as every other view
   function actionColor(kind, label, idx, n) {
-    if (kind === 'fold') return '#4a78c8';
-    if (kind === 'check' || kind === 'call') return '#5ca75f';
-    if (/All-in/i.test(label)) return '#7d3ca3';
-    const reds = ['#e8484c', '#c73e55', '#a4335f'];
-    return reds[Math.min(idx, reds.length - 1)];
+    if (kind === 'fold') return 'var(--c-fold)';
+    if (kind === 'check' || kind === 'call') return 'var(--c-check)';
+    if (/All-in/i.test(label)) return 'var(--c-jam)';
+    const bets = either(['#e8484c', '#c73e55', '#a4335f'], ['var(--c-bet1)', 'var(--c-bet2)', 'var(--c-bet3)']);
+    return bets[Math.min(idx, bets.length - 1)];
   }
   function stratColors(strat) {
     // strat.kinds/labels; index bets by their order among aggressive acts
@@ -1471,7 +1472,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       let y = top + plotH;
       for (let a = st.freqs.length - 1; a >= 0; a--) {
         const hgt = st.freqs[a] * plotH;
-        ctx.fillStyle = colors[a];
+        ctx.fillStyle = real(colors[a]);
         ctx.fillRect(x, y - hgt, bw, hgt);
         y -= hgt;
       }
@@ -2043,7 +2044,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     const num = r => facing ? r.freqs[fold] : r.bets;
     const line = (r, whole) => {
       const d = r.ev[pool.actor] - pool.all.ev[pool.actor];
-      const tone = whole ? '' : d > 0.05 ? 'color:#5ca75f' : d < -0.05 ? 'color:#e8484c' : '';
+      const tone = whole ? '' : d > 0.05 ? 'color:var(--ok)' : d < -0.05 ? 'color:var(--c-bet1)' : '';
       return `<div class="combo-row${whole ? ' rep-turn-all' : ''}"><span class="cname" style="flex:0 0 310px">${esc(r.title)}${r.note ? ` <span class="dim rep-turn-note">${esc(r.note)}</span>` : ''}</span>` +
         `<span class="cnum" style="min-width:56px">${whole ? '' : `${(100 * r.share).toFixed(0)}%`}</span>` +
         `<span class="cbar">${bar(r.freqs)}</span><span class="cnum">${(100 * num(r)).toFixed(0)}%</span>` +
@@ -2087,7 +2088,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     const words = r => r.quiet ? '<span class="dim">Mostly checks.</span>'
       // a kind of hand has a kind of bet; flops and the whole range mix several
       : (r.own != null && r.gains.length ? `<b>${typeLabel(betType(r.parts, { own: r.own, told: pool.told, base }), { act: facing ? 'raise' : 'bet' })}.</b> ` : '') +
-        r.gains.map(g => `<b style="color:${WHY_COLORS[g.part]}">${partLabel(g.part, { own: r.own ?? null, told: pool.told })}:</b> ${esc(g.text)}`).join('. ') + (r.gains.length ? '.' : '') +
+        r.gains.map(g => `<b class="part" style="--why:${WHY_COLORS[g.part]}">${partLabel(g.part, { own: r.own ?? null, told: pool.told })}:</b> ${esc(g.text)}`).join('. ') + (r.gains.length ? '.' : '') +
         (r.cost ? ` <span class="dim">Cost: ${esc(r.cost.text)}.</span>` : '');
     const size = s => (/\((\d+(?:\.\d+)?%)\)/.exec(s.label) || [])[1] || (/^all-?in/i.test(s.label) ? 'all-in' : s.label);
     const sizes = pool.sizes.map(s => `${esc(size(s))} on ${s.flops}`).join(', ');
@@ -2155,5 +2156,6 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
   });
   pollStatus();
   showForm();
+  onColors(render);
   return { refreshLibrary, openReport: loadReport, showForm, buildStreetReport };
 }
