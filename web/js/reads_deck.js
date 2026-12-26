@@ -492,6 +492,12 @@ const softmax = ll => {
   const top = Math.max(...ll), w = ll.map(x => Math.exp(x - top)), sum = w.reduce((a, b) => a + b, 0);
   return w.map(x => x / sum);
 };
+/** How sure the evidence is of type `is`, as the log of its odds. Not from the
+ *  chances: next to 1 they no longer say how far he stands above the others. */
+const sureOf = (ll, is) => {
+  const rest = ll.filter((_, i) => i !== is), top = Math.max(...rest);
+  return ll[is] - top - Math.log(rest.reduce((a, x) => a + Math.exp(x - top), 0));
+};
 // how well his cards at a showdown go with each type
 const cardLogs = (table, hand) => {
   const { by } = fitting(hand), at = WHERE.get(classOf(...hand.cards));
@@ -629,7 +635,6 @@ const TELLS = 0.3, THIRD = 0.1;
  */
 export function cuesFor(table, sheet, ev, j) {
   const is = TYPES.indexOf(j.is), split = j.fair || j.lucky, rival = j.right ? (j.lucky ? TYPES.indexOf(j.best) : -1) : TYPES.indexOf(j.said);
-  const odds = p => log(p) - log(1 - p);
   // Cards speak for a type by being weak or by being strong. Where neither says it
   // (a hand from the middle of a narrow range), they are not named.
   const sideOf = x => {
@@ -644,9 +649,9 @@ export function cuesFor(table, sheet, ev, j) {
   const scored = [...statements(table, sheet), ...shownStatements(table, sheet)].map(x => {
     if (rival >= 0) return { ...x, than: rival, tells: x.ll[is] - x.ll[rival] };
     // without this one: how much less sure would it be, and who would it be instead?
-    const rest = softmax(ev.ll.map((l, i) => l - x.ll[i])), grown = rest.map((p, i) => (i === is ? -1 : p - ev.chance[i]));
+    const left = ev.ll.map((l, i) => l - x.ll[i]), grown = softmax(left).map((p, i) => (i === is ? -1 : p - ev.chance[i]));
     const than = grown.indexOf(Math.max(...grown));
-    return { ...x, than, tells: Math.min(odds(ev.chance[is]) - odds(rest[is]), x.ll[is] - x.ll[than]) };
+    return { ...x, than, tells: Math.min(sureOf(ev.ll, is) - sureOf(left, is), x.ll[is] - x.ll[than]) };
   }).filter(ratesOf);
   const best = (list, most) => {
     const out = [];
