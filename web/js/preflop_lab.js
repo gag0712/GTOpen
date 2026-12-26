@@ -286,6 +286,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   els.saveGame.closest('.btn-row').after(saveChip);
   /** The engine's game is not the one on disk (any more). */
   function gameMoved() { S.gameSaved = false; S.moves += 1; }
+  /** A name for the built game (the form may hold another one by now). */
+  const gameName = () => `${S.positions.length}-max ${JSON.parse(S.builtCfg).stack}bb`;
   function renderSaveState() {
     saveChip.classList.toggle('hidden', canon.on);
     els.saveGame.classList.toggle('hidden', canon.on);
@@ -297,7 +299,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       saveChip.dataset.tip = 'A save stores the solved strategies.';
       return;
     }
-    const name = S.gameSaved && S.savedName ? S.savedName : `${S.positions.length}-max ${els.stack.value}bb`;
+    const name = S.gameSaved && S.savedName ? S.savedName : gameName();
     saveChip.innerHTML = `<span>${esc(name)}</span><span>·</span><span>iter ${lastIter}</span><span>·</span>` +
       `<b style="color:${S.gameSaved ? '#8fbf8a' : '#e4c377'}">${S.gameSaved ? 'saved' : 'unsaved'}</b>`;
     saveChip.dataset.tip = S.gameSaved
@@ -1151,7 +1153,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   els.saveGame.addEventListener('click', async () => {
     if (!S.built || lastIter < 1) return toast('solve something first — a save stores the solved strategies', true);
     if (pendingChanges().length) return toast('APPLY the unapplied table changes first — SAVE stores the engine’s table', true);
-    const def = `${S.positions.length}-max ${els.stack.value}bb iter${lastIter}`;
+    const def = `${gameName()} iter${lastIter}`;
     const raw = window.prompt('save game as…', def);
     if (!raw || !raw.trim()) return;
     const name = sanitizeGameName(raw);
