@@ -303,13 +303,17 @@ fn a_damaged_or_foreign_file_is_refused() {
     };
     open(&whole).unwrap();
 
+    // the look before the loaded spot goes for it (`peek_save` of the server)
+    let t = &s.spot.tree;
+    let shape = Some([t.nodes.len() as u64, t.data_size[0], t.data_size[1]]);
+    let look = |mut rest: &[u8]| solver::save::check_small(&s.spot, shape, &mut rest);
+    look(&whole[start..]).unwrap();
     // one bit anywhere in the packed play
     for at in (start..whole.len()).step_by(whole.len() / 40) {
         let mut bad = whole.clone();
         bad[at] ^= 16;
         assert!(open(&bad).is_err(), "a flipped bit at {at} went unnoticed");
-        let mut rest = &bad[start..];
-        assert!(solver::save::check_small(&s.spot, None, &mut rest).is_err());
+        assert!(look(&bad[start..]).is_err(), "a look at {at} saw nothing");
     }
     // cut short, also right at the end
     for cut in [start, start + 5, whole.len() / 2, whole.len() - 1] {
