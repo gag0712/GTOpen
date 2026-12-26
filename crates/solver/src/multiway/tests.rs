@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{io::Cursor, sync::Arc};
 
 use super::{
     eval::{compatible_mass, terminal_cfv, terminal_cfv_brute},
@@ -571,7 +571,7 @@ fn save_load_round_trip_and_browse() {
     let mut bytes = Vec::new();
     super::save::save(&s, Some(e), &mut bytes).unwrap();
     assert_eq!(super::save::peek(&bytes[..]).unwrap().iteration, 20);
-    let (t, hdr) = super::save::load(&bytes[..], Storage::F32).unwrap();
+    let (t, hdr) = super::save::load(Cursor::new(&bytes[..]), Storage::F32).unwrap();
     assert_eq!(hdr.exploit_pct_pot, Some(e));
     for (i, n) in s.spot.tree.nodes.iter().enumerate() {
         if n.kind == KIND_ACTION {
@@ -1286,10 +1286,13 @@ fn small_saves_come_back_and_go_on() {
         let mut small = Vec::new();
         super::save::save_small(&s, Some(e), &mut small).unwrap();
         assert_eq!(
-            super::save::check(&small[..], None).unwrap().0.iteration,
+            super::save::check(Cursor::new(&small[..]), None)
+                .unwrap()
+                .0
+                .iteration,
             rounds
         );
-        let (mut t, hdr) = super::save::load(&small[..], Storage::Compressed).unwrap();
+        let (mut t, hdr) = super::save::load(Cursor::new(&small[..]), Storage::Compressed).unwrap();
         // (read back from text, which can be off in the last digit)
         assert!((hdr.exploit_pct_pot.unwrap() - e).abs() < 1e-9);
         // the same file again, so a solve does not wear out
@@ -1359,14 +1362,17 @@ fn a_damaged_small_save_is_refused() {
     for at in (head..file.len()).step_by(file.len() / 20) {
         let mut bad = file.clone();
         bad[at] ^= 1;
-        assert!(super::save::check(&bad[..], None).is_err(), "bit at {at}");
-        assert!(super::save::load(&bad[..], Storage::Compressed).is_err());
         assert!(
-            super::save::check(&file[..at], None).is_err(),
+            super::save::check(Cursor::new(&bad[..]), None).is_err(),
+            "bit at {at}"
+        );
+        assert!(super::save::load(Cursor::new(&bad[..]), Storage::Compressed).is_err());
+        assert!(
+            super::save::check(Cursor::new(&file[..at]), None).is_err(),
             "cut at {at}"
         );
     }
-    assert!(super::save::check(&b"not a save, and no line end"[..], None).is_err());
+    assert!(super::save::check(Cursor::new(b"not a save, and no line end"), None).is_err());
     // for another tree the play would land on the wrong decisions
     let head = String::from_utf8_lossy(&file[..head]);
     let mut other = head
@@ -1374,7 +1380,9 @@ fn a_damaged_small_save_is_refused() {
         .into_bytes();
     assert_ne!(other, head.as_bytes());
     other.extend_from_slice(&file[head.len()..]);
-    let err = super::save::check(&other[..], None).err().unwrap();
+    let err = super::save::check(Cursor::new(&other[..]), None)
+        .err()
+        .unwrap();
     assert!(err.contains("does not fit its tree"), "{err}");
 }
 
@@ -1390,7 +1398,7 @@ const FIRST: &str = concat!(
 #[test]
 fn a_small_save_of_the_first_version_opens() {
     let file = std::fs::read(FIRST).unwrap();
-    let (s, hdr) = super::save::load(&file[..], Storage::Compressed).unwrap();
+    let (s, hdr) = super::save::load(Cursor::new(&file[..]), Storage::Compressed).unwrap();
     assert_eq!((s.iteration, s.algo), (30, Algorithm::Dcfr));
     let gap = s.exploitability().1.iter().sum::<f64>() / 3.0 / 30.0 * 100.0;
     let was = hdr.exploit_pct_pot.unwrap();
@@ -1400,6 +1408,74 @@ fn a_small_save_of_the_first_version_opens() {
     super::save::save_small(&s, None, &mut again).unwrap();
     let packed = |f: &[u8]| f.splitn(3, |b| *b == b'\n').nth(2).unwrap().to_vec();
     assert!(packed(&again) == packed(&file));
+}
+
+/// A full save of a river in tournament chips, 7.9 million in the pot, as
+/// 1.72.4 wrote it. A rounding error could be raised over an all-in then
+/// (`MwTreeBuilder::eps`), so the file is for a larger tree than the spot has
+/// today. Read into that one it was other play, and nothing said so.
+#[test]
+fn a_full_save_in_chips_opens_on_the_tree_it_was_solved_on() {
+    let file = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/full_save_three_chips.bin"
+    ))
+    .unwrap();
+    let (_, spot) = super::save::check(Cursor::new(&file[..]), None).unwrap();
+    let now = MwSpot::new(spot.config.clone()).unwrap();
+    assert_eq!((spot.tree.nodes.len(), now.tree.nodes.len()), (348, 166));
+
+    let (s, hdr) = super::save::load(Cursor::new(&file[..]), Storage::Compressed).unwrap();
+    let pot = s.spot.config.tree.starting_pot;
+    let was = hdr.exploit_pct_pot.unwrap();
+    let is_it = |s: &MwSolver| {
+        assert_eq!(s.spot.tree.nodes.len(), 348);
+        let gap = s.exploitability().1.iter().sum::<f64>() / 3.0 / pot * 100.0;
+        assert!((gap - was).abs() < 0.02, "{gap}% of the pot, was {was}%");
+    };
+    is_it(&s);
+    let mut small = Vec::new();
+    super::save::save_small(&s, None, &mut small).unwrap();
+    is_it(
+        &super::save::load(Cursor::new(&small[..]), Storage::Compressed)
+            .unwrap()
+            .0,
+    );
+
+    // what comes after a decision is that tree's too
+    let check = [crate::query::PathStep::Action { index: 0 }];
+    let after = s.branch_at(&check).unwrap().spot(None, None).unwrap();
+    let root = &s.spot.tree.nodes[0];
+    let next = s.spot.tree.child(root, 1) - s.spot.tree.child(root, 0);
+    assert_eq!(after.tree.nodes.len(), next as usize);
+}
+
+/// The spot that is open goes for a save only once the file is known to be
+/// whole, a full one too.
+#[test]
+fn a_full_save_that_is_cut_is_refused_at_the_first_look() {
+    let ranges = ["KK,JTs,A5s", "QQ,AJs,T9s", "99,KQs,65s"];
+    let c = cfg("Ks9d4c7h2s", ranges, 30.0, [90.0; 3], "66", "a");
+    let (s, _) = solve(c, 5, Storage::Compressed, true, Algorithm::Dcfr);
+    let mut file = Vec::new();
+    super::save::save(&s, None, &mut file).unwrap();
+    let look = |f: &[u8]| super::save::check(Cursor::new(f), None);
+    assert!(look(&file).is_ok());
+    for cut in [file.len() - 4, file.len() / 2] {
+        let err = look(&file[..cut]).err().unwrap();
+        assert!(err.contains("cut short"), "{err}");
+    }
+    file.extend([0; 4]);
+    assert!(look(&file).is_err());
+}
+
+/// A file that does not fit is looked at with the tree of old saves as well,
+/// and in some spots that one never ends (it closed the program).
+#[test]
+fn a_save_that_fits_no_tree_is_refused() {
+    let stacks = [16.0, 23.0, 28.0].map(|s| s * 1e6);
+    let c = cfg("Ks9d4c7h", [R0, R1, R2], 9.5e6, stacks, "33 66", "a");
+    assert!(MwSpot::of_save(c, None, |_| false).unwrap().is_none());
 }
 
 #[test]

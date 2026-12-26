@@ -248,7 +248,8 @@ impl Kept {
                 Of::Two(s)
             }
             _ => {
-                let (mut s, _) = multiway::save::load(&self.bytes[..], Storage::Compressed)?;
+                let file = io::Cursor::new(&self.bytes[..]);
+                let (mut s, _) = multiway::save::load(file, Storage::Compressed)?;
                 s.ensure_symmetric();
                 Of::Three(s)
             }

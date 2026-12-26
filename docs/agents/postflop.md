@@ -40,10 +40,14 @@ heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
 refused while a solve runs, its name is cleaned like a two-player save's
 (`sanitize_name`; the page asks before one is replaced and compares the names
 as the disk does, `web/js/file_name.js`), and a load is held against the memory
-before the open spot goes. In the tree "no chips left" grows with the amounts, as
-with two players: stacks of millions leave more of a rounding error than a
-fixed limit, and such a player would act for ever. Flop reports:
-[reports.md](reports.md#flop-reports-of-three-players). `/api/resize` (closer
+and seen to be whole before the open spot goes. In the tree "no chips left" grows
+with the amounts, as with two players: stacks of millions leave more of a
+rounding error than a fixed limit, and such a player would act for ever. A save
+from before that (1.72.4 and older) can be of a larger tree. Its numbers then
+stood at the wrong decisions without a word, so `MwSpot::of_save` builds that
+tree when the file does not fit today's; a full save is known by its length.
+Flop reports: [reports.md](reports.md#flop-reports-of-three-players).
+`/api/resize` (closer
 from here, other bet sizes) has no `mw` form: it takes the spot that is loaded
 ([browse-and-page.md](browse-and-page.md#the-box-that-solves-on-from-a-decision)),
 and so does `/api/kept`

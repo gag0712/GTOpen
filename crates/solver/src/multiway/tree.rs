@@ -113,6 +113,8 @@ pub struct MwTree {
     pub actions: Vec<Action>,
     /// Arena elements per player (sum of actions x hands over its nodes).
     pub data_size: [u64; NP],
+    /// Chips under this were none when it was built (`MwTreeBuilder::eps`).
+    eps: f64,
 }
 
 impl MwTree {
@@ -143,7 +145,7 @@ impl MwTree {
         // The line is played again from the root instead of read off a node:
         // nodes keep the money in as f32, and the last bit of it counts (the
         // ICM tables go by it).
-        let rules = MwTreeBuilder::new(&self.config, 0, [0; NP], None);
+        let rules = MwTreeBuilder::new(&self.config, 0, [0; NP], None).with(self.eps);
         let (mut st, mut idx) = (St::first(&self.config, self.root_street), 0);
         for slot in slots {
             let node = &self.nodes[idx as usize];
@@ -156,7 +158,7 @@ impl MwTree {
             };
             idx = self.child(node, slot);
         }
-        (self.nodes[idx as usize].kind == KIND_ACTION).then_some(MwStart(st))
+        (self.nodes[idx as usize].kind == KIND_ACTION).then_some(MwStart(st, self.eps))
     }
 }
 
@@ -168,6 +170,8 @@ struct St {
     street_bet: [f64; NP],
     last_increment: f64,
     num_raises: u8,
+    /// Decisions on this street so far.
+    decisions: u32,
     acted: [bool; NP],
     live: u8,
     allin: u8,
@@ -184,6 +188,7 @@ impl St {
             street_bet: [0.0; NP],
             last_increment: 0.0,
             num_raises: 0,
+            decisions: 0,
             acted: [false; NP],
             live: (1 << NP) - 1,
             allin: 0,
@@ -203,15 +208,17 @@ enum Next {
 }
 
 /// A decision of a tree that another tree can begin with
-/// (`MwTreeBuilder::build_from`).
+/// (`MwTreeBuilder::build_from`), and the tree's `eps`, so that what comes
+/// after is the tree's own.
 #[derive(Clone)]
-pub struct MwStart(St);
+pub struct MwStart(St, f64);
 
 impl MwStart {
     /// What the player to act can do there with `sizes` in place of the
     /// config's (as `MwTreeBuilder::build_from` would build it).
     pub fn actions(&self, cfg: &MwTreeConfig, sizes: &[BetSize]) -> Vec<Action> {
-        MwTreeBuilder::new(cfg, 0, [0; NP], None).legal_actions(&self.0, Some(sizes))
+        let rules = MwTreeBuilder::new(cfg, 0, [0; NP], None).with(self.1);
+        rules.legal_actions(&self.0, Some(sizes))
     }
 }
 
@@ -257,6 +264,25 @@ impl<'a> MwTreeBuilder<'a> {
         num_hands: [usize; NP],
         max_nodes: Option<usize>,
     ) -> Result<MwTree, String> {
+        MwTreeBuilder::new(cfg, board_mask, num_hands, max_nodes).whole(root_street)
+    }
+
+    /// The tree as it was before `eps` grew with the amounts, for a save from
+    /// then (`MwSpot::of_save`).
+    pub fn build_with_fixed_limit(
+        cfg: &'a MwTreeConfig,
+        board_mask: u64,
+        root_street: u8,
+        num_hands: [usize; NP],
+        max_nodes: Option<usize>,
+    ) -> Result<MwTree, String> {
+        let builder = MwTreeBuilder::new(cfg, board_mask, num_hands, max_nodes);
+        builder.with(EPS).whole(root_street)
+    }
+
+    /// The tree from the first decision on.
+    fn whole(self, root_street: u8) -> Result<MwTree, String> {
+        let cfg = self.cfg;
         if !(cfg.starting_pot > 0.0 && cfg.starting_pot.is_finite()) {
             return Err("starting pot must be a positive finite number".into());
         }
@@ -279,8 +305,7 @@ impl<'a> MwTreeBuilder<'a> {
                 }
             }
         }
-        let b = MwTreeBuilder::new(cfg, board_mask, num_hands, max_nodes);
-        b.tree(St::first(cfg, root_street))
+        self.tree(St::first(cfg, root_street))
     }
 
     /// Build only what comes after a decision of a tree of this same config:
@@ -297,7 +322,7 @@ impl<'a> MwTreeBuilder<'a> {
         max_nodes: Option<usize>,
     ) -> Result<MwTree, String> {
         validate_sizes(sizes.unwrap_or_default(), "sizes")?;
-        let mut b = MwTreeBuilder::new(cfg, board_mask, num_hands, max_nodes);
+        let mut b = MwTreeBuilder::new(cfg, board_mask, num_hands, max_nodes).with(start.1);
         b.first_sizes = sizes;
         b.tree(start.0.clone())
     }
@@ -322,6 +347,11 @@ impl<'a> MwTreeBuilder<'a> {
         }
     }
 
+    /// The builder with another limit for "no chips left".
+    fn with(self, eps: f64) -> Self {
+        MwTreeBuilder { eps, ..self }
+    }
+
     /// The tree that begins with `st`.
     fn tree(mut self, st: St) -> Result<MwTree, String> {
         let root_street = st.street;
@@ -333,6 +363,7 @@ impl<'a> MwTreeBuilder<'a> {
             children: self.children,
             actions: self.actions,
             data_size: self.data_size,
+            eps: self.eps,
         })
     }
 
@@ -475,6 +506,11 @@ impl<'a> MwTreeBuilder<'a> {
 
     fn action_node(&mut self, st: St) -> Result<u32, String> {
         self.check_budget()?;
+        // (with the fixed limit of old saves what rounding leaves of a stack
+        // can be played, and in some spots that never ends)
+        if st.decisions > 20 + 3 * self.cfg.max_raises as u32 {
+            return Err("a player with nothing left would act for ever".into());
+        }
         let only = self.first_sizes.take();
         let acts = self.legal_actions(&st, only);
         let n = acts.len();
@@ -519,6 +555,7 @@ impl<'a> MwTreeBuilder<'a> {
     fn after(&self, st0: &St, a: Action) -> (St, Next) {
         let mut st = st0.clone();
         let me = st.to_act as usize;
+        st.decisions += 1;
         match a {
             Action::Fold => {
                 st.live &= !(1 << me);
@@ -574,6 +611,7 @@ impl<'a> MwTreeBuilder<'a> {
         cs.street_bet = [0.0; NP];
         cs.last_increment = 0.0;
         cs.num_raises = 0;
+        cs.decisions = 0;
         cs.acted = [false; NP];
         cs.dealt |= 1u64 << card;
         let acts = (0..NP).filter(|&i| Self::can_act(st, i)).count() > 1;
