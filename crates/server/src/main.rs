@@ -5721,7 +5721,13 @@ async fn pf_hero(
     tokio::task::spawn_blocking(move || {
         let mut s = pf_solver_lock(&solver);
         pf_reject_if_running(&status)?;
+        let back_to_table = s.hero.is_some() && req.seat.is_none();
         s.set_hero(req.seat).map_err(bad_request)?;
+        // learned realization: the table's play is back, but the flop
+        // corrections are still the ones the hero's solve ended with
+        if back_to_table {
+            s.leaf_settle(true);
+        }
         // mirror engine truth (hero mode rewrites the frozen mask)
         let mut st = status.lock().unwrap();
         st.hero = s.hero;
