@@ -878,6 +878,10 @@ small.was { margin-left: 5px; font: 10px var(--font-data); color: var(--ink-dim)
   .why-wrap.three .why-row .t { grid-column: 1 / -1; }
   .ways { grid-template-columns: 1fr repeat(4, auto) 36px; column-gap: 7px; }
 }
+@media (max-width: 480px) { /* a phone: no room for the words beside the bar */
+  .why-row { grid-template-columns: 1fr 44px 92px; row-gap: 5px; }
+  .why-row .t { grid-column: 1 / -1; }
+}
 /* one line per combo: name, how often, gains bar, gains, costs, what is left */
 .why-pop .pc-list { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
 .why-pop .pc { display: grid; grid-template-columns: 62px 38px 1fr 44px 44px 76px; gap: 8px; align-items: center; padding: 2px 0; font: 11.5px var(--font-data); }
@@ -1393,7 +1397,7 @@ small.was { margin-left: 5px; font: 10px var(--font-data); color: var(--ink-dim)
 /* Filters tab */
 .filter-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .filter-suits {
-  display: flex; align-items: center; gap: 4px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
   font-size: 10px; letter-spacing: .08em; text-transform: uppercase;
   margin-bottom: 6px;
 }
@@ -1502,6 +1506,7 @@ small.was { margin-left: 5px; font: 10px var(--font-data); color: var(--ink-dim)
 @media (max-width: 480px) {
   /* a phone: a long name takes two lines, so the sorted column keeps its arrow */
   .bk-head { white-space: normal; padding: 3px 2px; gap: 3px; }
+  .cmp.three .cmp-head, .cmp.three .cmp-row { gap: 0 6px; }
 }
 .bk-card {
   display: flex; align-items: center; gap: 3px;

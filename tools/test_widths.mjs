@@ -25,4 +25,13 @@ assert.equal(says(1280, '#topbar', 'flex-wrap'), undefined, 'and their widths');
 // Browse's row of buttons, HANDS OF to KEEP TO COMPARE, needs about 1,000 px in one line
 for (const width of [320, 760, 761, 844, 960, 1440]) assert.equal(says(width, '.browse-modes', 'flex-wrap'), 'wrap', `at ${width} px`);
 
+// the panels beside the grid on the narrowest phones: the words of WHY under the bar, the suits of FILTERS in
+// two lines, and three players side by side in COMPARE
+for (const width of [320, 390, 480]) {
+  assert.equal(says(width, '.why-row .t', 'grid-column'), '1 / -1', `at ${width} px`);
+  assert.equal(says(width, '.filter-suits', 'flex-wrap'), 'wrap', `at ${width} px`);
+  assert.equal(says(width, '.cmp.three .cmp-row', 'gap'), '0 6px', `at ${width} px`);
+}
+assert.equal(says(481, '.why-row .t', 'grid-column'), undefined, 'beside the bar where there is room');
+
 console.log('widths: ok');
