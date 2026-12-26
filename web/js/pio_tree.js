@@ -10,7 +10,8 @@
 // list PioSOLVER itself wrote for a tree with two sizes, donk bets and
 // all-ins: the same 408 bets and raises, but for the all-in threshold (it
 // counts from the whole stack there, from the stack a street starts with
-// here) and for its rounding of every bet to whole chips.
+// here) and for its rounding of every bet to whole chips. That tree had no
+// raise like 3x: see `times`.
 // No DOM here; tools/test_pio_tree.mjs.
 
 const STREETS = ['Flop', 'Turn', 'River'];
@@ -73,7 +74,11 @@ export function readPioTree(text) {
   else notes.push(boardText ? `The board “${boardText}” could not be read, so the one in Setup stays.` : 'The tree has no board, so the one in Setup stays.');
   const first = board ? board.length - 3 : 0; // streets before the board's are never played
 
-  // sizes: percentages of the pot and raise multiples mean the same in both
+  // sizes: percentages of the pot mean the same in both. A 3x does for the first
+  // raise of a street; a re-raise PioSOLVER counts from what is left to call: its
+  // manual has 50, 100, 200, 300, 500 for raises of 2x and 3x in turn, here they
+  // are 50, 100, 300, 600, 1800.
+  let times = '';
   const limit = number(get('AddAllinOnlyIfLessThanThisTimesThePot'));
   const allin = limit > 0 && 100 * stack / pot > limit ? `a${plain(limit)}` : 'a';
   const sizes = (raw, where, raise) => {
@@ -85,7 +90,7 @@ export function readPioTree(text) {
       // "Geometric betsize" in its manual is the same as here
       else if (/^[123]?e([1-9]\d*(\.\d+)?)?$/.test(t)) out.push(t);
       else if (pct && +pct[1] > 0) out.push(plain(pct[1]));
-      else if (mult && raise && +mult[1] > 1) out.push(`${plain(mult[1])}x`);
+      else if (mult && raise && +mult[1] > 1) out.push(times = `${plain(mult[1])}x`);
       else notes.push(`${where}: the size “${token}” is one GTOpen does not have, so it was left out.`);
     }
     return out;
@@ -107,6 +112,10 @@ export function readPioTree(text) {
   });
   spot.oop = side('OOP', '', true);
   spot.ip = side('IP', 'IP', false);
+  if (times) {
+    notes.push(`Raises like ${times}: PioSOLVER counts a re-raise from what is left to call, GTOpen from the whole bet. ` +
+      'The first raise of a street is the same, the re-raises after it are larger here.');
+  }
   if (noRaise.length) notes.push(`PioSOLVER is told not to 3-bet on the ${noRaise.join(', ')}. GTOpen has no such rule, so the re-raise is in the tree.`);
 
   const threshold = number(get('AllinThreshold'));

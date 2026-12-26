@@ -9,7 +9,7 @@ const tree = (over = {}) => {
     AllinThreshold: '67', AddAllinOnlyIfLessThanThisTimesThePot: '300', MinimumBetsize: '0', UseUnifiedBetAfterRaise: 'False',
     ForceIPBet: 'False', ForceOOPBet: 'False', CapEnabled: 'False', RemovedLines: '', ExtraLines: '',
     'FlopConfig.BetSize': '30,60', 'FlopConfig.RaiseSize': '40', 'FlopConfig.AddAllin': 'False', 'FlopConfig.DonkBetSize': '',
-    'TurnConfig.BetSize': '33.33 66.66', 'TurnConfig.RaiseSize': '2.5x', 'TurnConfig.DonkBetSize': '30',
+    'TurnConfig.BetSize': '33.33 66.66', 'TurnConfig.RaiseSize': '50', 'TurnConfig.DonkBetSize': '30',
     'RiverConfig.BetSize': '65', 'RiverConfig.RaiseSize': '40', 'RiverConfig.AddAllin': 'True', 'RiverConfig.DonkBetSize': '65',
     'FlopConfigIP.BetSize': '30,60', 'FlopConfigIP.RaiseSize': '40', 'FlopConfigIP.Dont3bet': 'False',
     'TurnConfigIP.BetSize': '', 'TurnConfigIP.RaiseSize': '', 'RiverConfigIP.BetSize': '65', 'RiverConfigIP.RaiseSize': '40', 'RiverConfigIP.AddAllin': 'True',
@@ -32,7 +32,7 @@ assert.deepEqual([spot.rake_pct, spot.rake_cap], [0, 0]);
 // an all-in is added where PioSOLVER adds it, up to its share of the pot; no donk bet on the first street
 assert.deepEqual(spot.oop, [
   { bet: '30 60', raise: '40', donk: '' },
-  { bet: '33.33 66.66', raise: '2.5x', donk: '30' },
+  { bet: '33.33 66.66', raise: '50', donk: '30' },
   { bet: '65 a300', raise: '40 a300', donk: '65 a300' }]);
 assert.deepEqual(spot.ip, [
   { bet: '30 60', raise: '40', donk: '' },
@@ -71,6 +71,13 @@ assert.equal(readPioTree(tree({ 'Rake.Fraction': '0.05' })).spot.rake_pct, 0);
 // a geometric size is the same in both
 assert.deepEqual(readPioTree(tree({ AllinThreshold: '100', 'FlopConfig.BetSize': 'e, 33', 'TurnConfig.BetSize': '2e150', 'TurnConfigIP.RaiseSize': 'E' })).spot.oop.slice(0, 2).map(s => s.bet), ['e 33', '2e150']);
 assert.equal(readPioTree(tree({ 'TurnConfigIP.RaiseSize': 'E' })).spot.ip[1].raise, 'e');
+
+// a multiple is kept, and that its re-raises are not the same is said once; streets before the board's do not count
+const times = readPioTree(tree({ AllinThreshold: '100', 'FlopConfig.RaiseSize': '3x', 'TurnConfigIP.RaiseSize': '40, 2.50x' }));
+assert.deepEqual([times.spot.oop[0].raise, times.spot.ip[1].raise], ['3x', '40 2.5x']);
+assert.equal(times.notes.length, 1);
+assert.match(times.notes[0], /^Raises like 2\.5x: PioSOLVER counts a re-raise from what is left to call, .* larger here\.$/);
+assert.deepEqual(readPioTree(tree({ Board: 'QsJh2h5c5d', 'FlopConfig.RaiseSize': '3x' })).notes, []);
 
 // what is left out or different is said, once each
 const said = readPioTree(tree({ AllinThreshold: '100', Board: 'Qs Qs 2h', 'FlopConfig.BetSize': '30 20c', 'FlopConfigIP.BetSize': '3x', 'FlopConfigIP.Dont3bet': 'True',
