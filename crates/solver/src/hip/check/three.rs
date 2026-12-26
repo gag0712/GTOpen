@@ -89,6 +89,8 @@ impl Case {
             name: "turn, tournament prizes (ICM)",
             rake: false,
             icm: true,
+            // (after 20 the CPU itself was at 0.59% one time and at 0.88% another)
+            rounds: 100,
             ..Case::SELF_CHECK
         },
         Case {

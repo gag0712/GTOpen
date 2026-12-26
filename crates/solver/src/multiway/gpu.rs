@@ -3337,7 +3337,9 @@ mod tests {
 
     /// AMD's own kernels give the same values as those they stand in for, and
     /// the showdowns the same in every layout: on narrow ranges and on wide ones,
-    /// with full reaches and with thinned ones.
+    /// with full reaches and with thinned ones. One round from the same start is
+    /// compared: after more of them two solves are apart anyway, because sums
+    /// that come in another order decide which regrets are above zero.
     #[test]
     #[ignore = "needs a graphics card"]
     fn gpu_kernels_that_stand_in_agree() {
@@ -3351,27 +3353,36 @@ mod tests {
         cases.push(Arc::new(MwSpot::new(wide).unwrap()));
         let amd = crate::device::is_amd();
         for (ci, sp) in cases.into_iter().enumerate() {
-            let c = random_strategies(&sp, 100 + ci as u64);
-            let ways = [(false, ShowLayout::Lean), (amd, ShowLayout::best())];
-            let [usual, other] = ways.map(|(own, layout)| {
-                let mut g = MwGpuSolver::from_solver_with(&c, &opts(Storage::F32, None)).unwrap();
-                (g.f_up_fold, g.fold_shared) = fold_kernel(&g._module, own).unwrap();
-                let kernel = layout.kernel(&g._module, &g.max_sorted);
-                (g.f_up_show, g.show_layout) = (kernel.unwrap(), layout);
-                let before = g.root_values_all().unwrap();
-                (0..3).for_each(|_| g.iterate().unwrap());
-                let after = g.root_values_all().unwrap();
-                let values = [before.0, before.1, after.0, after.1];
-                values.into_iter().flatten().flatten().collect::<Vec<f32>>()
-            });
-            let (mut far, mut most) = (0.0f32, 0.0f32);
-            for (x, y) in usual.iter().zip(&other) {
-                far = far.max((x - y).abs());
-                most = most.max(x.abs());
+            let full = random_strategies(&sp, 100 + ci as u64);
+            let options = opts(Storage::F32, None);
+            let mut g = MwGpuSolver::from_solver_with(&full, &options).unwrap();
+            (0..3).for_each(|_| g.iterate().unwrap());
+            let thinned = g.to_cpu().unwrap();
+            drop(g);
+            for (start, reaches) in [(&full, "full"), (&thinned, "thinned")] {
+                let ways = [(false, ShowLayout::Lean), (amd, ShowLayout::best())];
+                let [(usual, x), (other, y)] = ways.map(|(own, layout)| {
+                    let mut g = MwGpuSolver::from_solver_with(start, &options).unwrap();
+                    (g.f_up_fold, g.fold_shared) = fold_kernel(&g._module, own).unwrap();
+                    let kernel = layout.kernel(&g._module, &g.max_sorted);
+                    (g.f_up_show, g.show_layout) = (kernel.unwrap(), layout);
+                    let (best, average) = g.root_values_all().unwrap();
+                    let values = best.into_iter().chain(average).flatten();
+                    g.iterate().unwrap();
+                    (values.collect::<Vec<f32>>(), g.to_cpu().unwrap())
+                });
+                let (mut far, mut most) = (0.0f32, 0.0f32);
+                for (x, y) in usual.iter().zip(&other) {
+                    far = far.max((x - y).abs());
+                    most = most.max(x.abs());
+                }
+                // (a regret is the small difference of values that are rounded)
+                let (apart, at) = regrets_apart(&x, &y, 1e-6 * most);
+                let label = format!("case {ci}, {reaches}: {far:e} off, of {most:e}");
+                println!("{label}; regrets {apart:e}, {at}");
+                assert!(most > 0.0 && far <= 2e-6 * most, "{label}");
+                assert!(apart <= 1e-4, "{label}: {at}");
             }
-            let label = format!("case {ci}: {far:e} off, of {most:e}");
-            println!("{label}");
-            assert!(most > 0.0 && far <= 2e-6 * most, "{label}");
         }
     }
 
@@ -3502,9 +3513,10 @@ mod tests {
         );
     }
 
-    /// Every regret of two f32 solvers agrees to rounding: 1e-4 of the
-    /// decision's largest regret, or of `floor` where that is larger.
-    fn assert_regrets_match(x: &MwSolver, y: &MwSolver, floor: f32, label: &str) {
+    /// How far the regrets of two f32 solvers are apart at most, as a share of
+    /// the decision's largest regret, or of `floor` where that is larger. And where.
+    fn regrets_apart(x: &MwSolver, y: &MwSolver, floor: f32) -> (f32, String) {
+        let mut worst = (0.0, String::new());
         for p in 0..NP {
             let (Store::F32(u), Store::F32(v)) = (&x.regrets[p], &y.regrets[p]) else {
                 unreachable!()
@@ -3517,13 +3529,24 @@ mod tests {
                 let (u, v) = (&u.as_slice()[r.clone()], &v.as_slice()[r]);
                 let scale = u.iter().fold(floor, |m, x| m.max(x.abs()));
                 for (s, t) in u.iter().zip(v) {
-                    assert!(
-                        (s - t).abs() <= 1e-4 * scale,
-                        "{label}: p{p} regret {s} vs {t} (node scale {scale})"
-                    );
+                    let apart = (s - t).abs() / scale;
+                    if apart > worst.0 || apart.is_nan() {
+                        let at = format!("p{p} regret {s} vs {t} (node scale {scale})");
+                        worst = (apart, at);
+                    }
+                    if apart.is_nan() {
+                        return worst;
+                    }
                 }
             }
         }
+        worst
+    }
+
+    /// Every regret of two f32 solvers agrees to rounding.
+    fn assert_regrets_match(x: &MwSolver, y: &MwSolver, floor: f32, label: &str) {
+        let (apart, at) = regrets_apart(x, y, floor);
+        assert!(apart <= 1e-4, "{label}: {at}");
     }
 
     /// Boards whose suits can be swapped: two suits off the board, a pair's
@@ -3544,6 +3567,9 @@ mod tests {
     #[test]
     #[ignore = "needs a graphics card"]
     fn gpu_isomorphism_matches_full_tree() {
+        // Early on a solve's accuracy hangs on rounding: with nothing but its
+        // suits swapped, Ks9s4c7s is at 0.6 to 1.7% after 40 rounds on the CPU.
+        const ROUNDS: usize = 100;
         for (board, swaps) in TWIN_BOARDS {
             let sp = spot(board, [60.0; 3], "50", "a", 0.05);
             assert_eq!(sp.suit_perms.len(), swaps, "{board}");
@@ -3573,14 +3599,14 @@ mod tests {
                 y.ensure_symmetric();
                 assert_regrets_match(&copied, &y, 1e-3, board);
             }
-            for _ in 1..40 {
+            for _ in 1..ROUNDS {
                 a.iterate().unwrap();
             }
             let ea = a.progress(0.0).unwrap().exploit_pct_pot;
             for (storage, group) in [(Storage::F32, None), (Storage::Compressed, Some(4))] {
                 let o = opts(storage, group);
                 let mut b = MwGpuSolver::with_options(sp.clone(), Algorithm::Dcfr, &o).unwrap();
-                for _ in 0..40 {
+                for _ in 0..ROUNDS {
                     b.iterate().unwrap();
                 }
                 let label = format!("{board} {storage:?} groups {}", b.num_groups());
@@ -3598,8 +3624,6 @@ mod tests {
                 }
                 let eb = b.progress(0.0).unwrap().exploit_pct_pot;
                 println!("{label}: {eb:.4}% pot, full tree {ea:.4}%");
-                // (Rounding differs from run to run and moves both numbers: the
-                // same card gave 1.30% against 1.03% and 1.62% against 1.16%.)
                 assert!(eb < 2.0 * ea + 0.05, "{label}: {eb}% vs full tree {ea}%");
             }
         }
