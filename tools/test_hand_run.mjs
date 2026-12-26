@@ -139,5 +139,29 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
     [['Live 2', 'Live (2)', ['5c5d']], ['Live 3', 'Live (3)', ['4c4d']]], 'the PC takes a name that is free now');
 }
 
+// ----- another session is opened while the flops solved so far are on their way -----
+{
+  db.clear(); asked.length = 0;
+  startA(); db.set('B', { ...doneB(), notes: { [B[0].id]: { note: 'mine' } } });
+  const pc = await page();
+  await pc.open('A');
+  pc.check();
+  await until('the flops are being solved', () => asked.includes('/api/hands/run'));
+  await wait(60);
+  let arrive;
+  late = new Promise(ok => { arrive = ok; });
+  asked.length = 0; done = 4;
+  await until('the page asks for them', () => asked.includes('/api/hands/get'));
+  await pc.open('B');
+  const before = pc.els.main.innerHTML;
+  assert.match(before, /data-tip="mine"/);
+  arrive(); late = null;
+  await wait(60);
+  assert.equal(pc.els.main.innerHTML, before, 'the session that is open keeps its own flops and notes');
+
+  running = null; done = 0;
+  await until('the check has ended', () => !pc.app.busy());
+}
+
 console.log('hand run: ok');
 process.exit(0);
