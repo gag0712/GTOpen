@@ -65,8 +65,9 @@ export function compactAction(act) {
   return shortAction(act.label);
 }
 
-/** The name on a combo tile of the side panel. A phone has room for the
- *  compact one only (app.css): three bets that all read "Be…" are no use. */
+/** The name on a combo tile of the side panel and over a column of BLOCKERS. A
+ *  phone has room for the compact one only (app.css): three bets that all read
+ *  "Be…" are no use. */
 export function tileAction(act) {
   const compact = compactAction(act);
   return compact === act.label ? act.label
@@ -3879,7 +3880,7 @@ export class Browser {
         `<button type="button" role="columnheader" aria-sort="${ariaSort(k)}" ` +
         `class="bk-head${k === sortCol ? ' sorted' : ''}" data-sort="${k}" ` +
         `style="background:none;border:0;font:inherit;color:inherit">` +
-        `<i style="background:${colors[k]}"></i>${a.label}${arrow(k)}</button>`
+        `<i style="background:${colors[k]}"></i>${tileAction(a)}${arrow(k)}</button>`
       ).join('') + `</div>`;
 
     const body = rows.map(r => {
