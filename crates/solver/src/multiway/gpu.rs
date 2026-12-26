@@ -3492,16 +3492,29 @@ mod tests {
     /// How far the regrets and the sums of player p are apart in two solves,
     /// each at most and as a share of its decision's largest. Only rounding may
     /// part them: 16-bit numbers and small differences of large values leave
-    /// some 1e-4, and what computes something else 0.1 and more.
+    /// some 1e-4, and what computes something else 0.1 and more. (A decision
+    /// that is hardly ever reached is measured by the others: the 16-bit reach
+    /// of a hand that comes there once in a million times is right to 3%.)
     fn apart_by(x: &MwSolver, y: &MwSolver, p: usize, label: &str) -> [f32; 2] {
         let hands = &x.spot.hands[p];
         let mut far = [0.0f32; 2];
-        let nodes = decisions(&x.spot).into_iter();
-        for (at, n, dealt) in nodes.filter(|(_, n, _)| n.player as usize == p) {
+        let nodes = decisions(&x.spot);
+        let nodes = nodes.iter().filter(|(_, n, _)| n.player as usize == p);
+        let mut least = [0.0f32; 2];
+        for (at, n, _) in nodes.clone() {
+            let mut u = vec![0.0; n.num_children as usize * hands.len()];
+            for (least, x) in least.iter_mut().zip([&x.regrets[p], &x.strat[p]]) {
+                // SAFETY: nobody else has this solver.
+                unsafe { x.read_f32(*at, n.data_offset, u.len(), &mut u) };
+                *least = u.iter().fold(*least, |m, v| m.max(v.abs() * 1e-5));
+            }
+        }
+        for &(at, n, dealt) in nodes {
             let len = n.num_children as usize * hands.len();
             let (mut u, mut v) = (vec![0.0; len], vec![0.0; len]);
             let regrets = (&x.regrets[p], &y.regrets[p]);
-            for (far, (x, y)) in far.iter_mut().zip([regrets, (&x.strat[p], &y.strat[p])]) {
+            let both = [regrets, (&x.strat[p], &y.strat[p])].into_iter().zip(least);
+            for (far, ((x, y), least)) in far.iter_mut().zip(both) {
                 // SAFETY: nobody else has these two solvers.
                 unsafe {
                     x.read_f32(at, n.data_offset, len, &mut u);
@@ -3510,7 +3523,7 @@ mod tests {
                 // (what a hand with a card of the board learns is never used)
                 let used = |i: usize| hands[i % hands.len()].mask & dealt == 0;
                 let pairs = u.iter().zip(&v).enumerate().filter(|(i, _)| used(*i));
-                let most = pairs.clone().fold(1e-3f32, |m, (_, (s, _))| m.max(s.abs()));
+                let most = pairs.clone().fold(least, |m, (_, (s, _))| m.max(s.abs()));
                 for (i, (s, t)) in pairs {
                     let apart = (s - t).abs() / most;
                     assert!(
