@@ -55,6 +55,10 @@ assert.ok(!due({ reading: 1 }), 'one read at a time');
 // what is on screen is from the start, or was four times as far off: sooner
 assert.ok(due({ took: 1000, shown: 4 }) && due({ took: 1000, shown: null }));
 assert.ok(!due({ took: 1300, shown: null }));
+// a graphics card goes on while the node is read
+assert.ok(due({ took: 4900, shown: 2, gpu: true }) && due({ took: 4900, shown: null, gpu: true }));
+assert.ok(!due({ took: 5100, shown: null, gpu: true }));
+assert.ok(!due({ took: 1000, shown: 1.9, gpu: true }), 'not much better: a twentieth again');
 
 // the note says how old the numbers on screen are, when that matters
 const at = (pct, shown) => liveNote({ state: 'running', shown_pct: pct }, 0.3, shown);
