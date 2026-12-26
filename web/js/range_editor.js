@@ -131,6 +131,13 @@ export class RangeEditor {
     this.redoEl.disabled = !this.future[p].length;
   }
 
+  /** The page starts with the ranges there are now: no step leads behind them. */
+  begin() {
+    this.past = this.ranges.map(() => []);
+    this.future = this.ranges.map(() => []);
+    this.paintSteps();
+  }
+
   /** Another range for a tab. An empty one that nobody emptied is nothing to go back to. */
   replace(slot, weights) {
     const was = this.ranges[slot];

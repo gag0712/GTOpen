@@ -2155,6 +2155,7 @@ try {
   if (held && spotFingerprint(held) !== spotFingerprint(lastSpot3)) {
     await rangesReady.catch(() => {}); // the starting ranges must not land on top
     await fillThreeWayForm(held).catch(() => {});
+    editor.begin(); // undo would put the starting ranges into the spot that is open
   } else if (want === 3 && lastSpot3) {
     await fillThreeWayForm(lastSpot3, { ranges: false }).catch(() => {});
   }
@@ -2164,6 +2165,7 @@ try {
   if (held2 && spotFingerprint(held2) !== spotFingerprint(lastSpot)) {
     await rangesReady.catch(() => {});
     await applySpotToSetup(held2).catch(() => {});
+    editor.begin();
   } else if (serverKeepsPositions && held2) {
     // the server's names for the two-player spot it holds win over the ones
     // this browser remembered (they may have been typed somewhere else)

@@ -1,6 +1,7 @@
 // The range editor of Setup (web/js/range_editor.js): what undo takes back, and what it does not.
 // node tools/test_range_editor.mjs
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { RangeEditor } from '../web/js/range_editor.js';
 
 const N = 1326, all = w => new Float32Array(N).fill(w);
@@ -73,5 +74,19 @@ await ed.setRangeText(1, '');
 assert.equal(ed.past[1].length, 1, 'a spot without a range for a player: the one before can be had back');
 await ed.setRangeText(1, '');
 assert.equal(ed.past[1].length, 1);
+
+// a page that opens on the spot the server holds puts its ranges over the starting ones: that is no step
+// either, or undo would change the spot that is open
+ed = editor(all(0), all(0));
+await ed.setRangeText(0, 'AA');
+await ed.setRangeText(0, 'KK');
+ed.begin();
+assert.deepEqual([can(ed), ed.step('undo'), ed.weights[0]], [[false, false], false, 0.5]);
+paint(ed, 7);
+assert.deepEqual(can(ed), [true, false]);
+const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
+for (const fill of ['fillThreeWayForm(held)', 'applySpotToSetup(held2)']) {
+  assert.ok(app.split(`await ${fill}.catch(() => {});\n`)[1]?.trimStart().startsWith('editor.begin();'), fill);
+}
 
 console.log('range editor ok');
