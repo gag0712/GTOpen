@@ -81,6 +81,8 @@ with a `gpu_note` (`leave_the_gpu`; so does a solve on a graphics card,
 says so, and the page then leaves out its note about them. Whoever needs both
 locks the solver first and then the status, as `answer_id` does for Browse; the
 other way round both can wait for ever (`browse_never_blocks_a_change_of_engine`).
+In the status `gpu` and `cpu` say which one solves, with two players too; while a
+solve is on its way to the GPU neither is true.
 
 The page (`web/js/api.js`) routes the same calls by which kind is loaded; the
 Players switch on Setup/Solve Postflop picks the kind to build

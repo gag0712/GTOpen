@@ -450,16 +450,23 @@ fn solve_card(
     Err("this GTOpen was built without the graphics card engine".into())
 }
 
-/// Whether the card got three players wrong, all or those that need small
-/// numbers, and two right.
-fn only_for_two() -> bool {
+/// What to say of a card that got three players wrong and two right, or three
+/// players in small numbers only.
+fn only_for_two() -> Option<&'static str> {
     #[cfg(feature = "card")]
     {
         use solver::device::{refused, refused_three, small_three_refused};
-        refused().is_none() && (refused_three().is_some() || small_three_refused().is_some())
+        if refused().is_some() {
+            return None;
+        }
+        if refused_three().is_some() {
+            return Some("is not used for three players");
+        }
+        if small_three_refused().is_some() {
+            return Some("could not take this three-player flop");
+        }
     }
-    #[cfg(not(feature = "card"))]
-    false
+    None
 }
 
 pub(super) fn solve<'a>(check: &Check<'a>, mut flop: Flop3<'a>) -> Result<Flop3<'a>, JobErr> {
@@ -470,14 +477,12 @@ pub(super) fn solve<'a>(check: &Check<'a>, mut flop: Flop3<'a>) -> Result<Flop3<
         .then(|| solve_card(&mut flop.solver, rounds, target, check.stop, check.seen));
     let (ran, engine) = match on_card {
         Some(Ok(ran)) => (ran, "gpu"),
-        // a card may be good for two players only: the hands of two go on
-        Some(Err(why)) if check.gpu_only && only_for_two() => {
-            return Err(JobErr::Left(format!(
-                "The graphics card is not used for three players: {why}."
-            )));
-        }
         Some(Err(why)) if check.gpu_only => {
-            return Err(card_verdict(flop.least_mb, card_mb(), &why));
+            return Err(match only_for_two() {
+                // (the hands of two go on)
+                Some(what) => JobErr::Left(format!("The graphics card {what}: {why}.")),
+                None => card_verdict(flop.least_mb, card_mb(), &why),
+            });
         }
         Some(Err(why)) if a_round(&flop.solver.spot) > cpu_limit() => {
             return Err(JobErr::Left(format!(

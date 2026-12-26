@@ -415,24 +415,21 @@ pub fn estimate_resident_bytes(spot: &crate::game::Spot, use_iso: bool) -> u64 {
     resident_bytes(&plan)
 }
 
-/// The least VRAM a new solve of `spot` in a batch needs ([`GpuSolver::in_batch`]).
-/// That is the normal layout. Where a card's driver does not count other
-/// programs, it is the smallest one in one piece that `storage` allows.
-pub fn estimate_batch_bytes(
+/// The least VRAM a solve of `spot` needs in one piece, in the smallest numbers
+/// `storage` allows, with the same 512 MiB on top: what [`GpuSolver::in_batch`]
+/// comes to beside other programs.
+pub fn estimate_whole_bytes(
     spot: &crate::game::Spot,
     use_iso: bool,
     storage: crate::store::Storage,
 ) -> u64 {
-    let normal = estimate_resident_bytes(spot, use_iso);
-    if left_by_others(u64::MAX).is_none() {
-        return normal;
-    }
     let small = storage == crate::store::Storage::Compressed;
     let o = HuGpuOptions {
         small: small.then_some(RiverMode::CompactU8Sqrt),
+        full_arenas: Some(false),
         ..low_memory_options(None, Some(0))
     };
-    normal.min(estimate_hu_layout(spot, use_iso, &o).bytes.total())
+    estimate_hu_layout(spot, use_iso, &o).bytes.total()
 }
 
 /// Bytes of the normal layout of a `plan`, with what a solve leaves free on top.
@@ -1220,7 +1217,7 @@ impl GpuSolver {
     /// One solve of many (a report's flops, the hands of a check):
     /// [`GpuSolver::from_ready`], or `new` without `ready`. Where that does not
     /// fit beside other programs (`left_by_others`) it is something smaller that
-    /// does, if `solver` holds its numbers in 16 bits ([`without_others`]).
+    /// does, if `solver` holds its numbers in 16 bits ([`others_mb`]).
     /// Always in one piece, for the caller may lock decisions later.
     pub fn in_batch(solver: &Solver, ready: Option<GpuReady>) -> Result<GpuSolver, String> {
         let Some(left) = left_by_others(u64::MAX) else {
@@ -3824,15 +3821,10 @@ pub(crate) fn left_by_others(budget: u64) -> Option<u64> {
     (left < budget).then_some(left)
 }
 
-/// How much of `mb`, all a solve may use of the card, fits beside what other
-/// programs hold of it now, where the card's driver does not count that.
-pub fn without_others(mb: f64) -> f64 {
-    let room = || {
-        let others = crate::device::others_now()?;
-        let (_, total) = vram_info_mb()?;
-        Some((total * 1_000_000).saturating_sub(others + HEADROOM))
-    };
-    room().map_or(mb, |room| mb.min(room as f64 / 1e6))
+/// What other programs hold of the card now (MB), where its driver calls that
+/// free: a solve that wants to fit beside them takes it off itself.
+pub fn others_mb() -> Option<f64> {
+    crate::device::others_now().map(|bytes| bytes as f64 / 1e6)
 }
 
 /// (free, total) device VRAM in MB for GPU 0, or None if it can't be queried
@@ -5243,6 +5235,11 @@ mod tests {
         assert!(beside(need).is_none() && beside(1).is_none());
         let gpu = beside(need - 1).expect("test requires CUDA");
         assert!(gpu.device_bytes().total() < need && gpu.groups.is_empty());
+        // the New report form counts with the least it takes
+        let least = estimate_whole_bytes(&s.spot, s.use_isomorphism, s.storage);
+        let gpu = beside(least).expect("test requires CUDA");
+        assert_eq!(gpu.small_numbers(), Some(RiverMode::CompactU8Sqrt));
+        assert!(beside(least - 1).is_none());
     }
 
     /// A solve in card groups takes no locks. In one piece it goes on with them

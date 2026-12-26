@@ -1052,6 +1052,11 @@ fn on_card(
     };
     let _card = crate::card::take(&ending.stop, || {});
     begun.start = Instant::now();
+    let not_taken = |why: String| format!("the GPU could not take it ({why})");
+    // (asked first: nothing is planned for a card that is not used)
+    if let Some(why) = solver::device::refused_three() {
+        return Err(not_taken(why));
+    }
     let headstart = first_pass(solver, ending, status, req, begun.start);
     begun.warm = headstart.is_some();
     if ending.discarded() || (ending.asked() && !begun.warm) {
@@ -1075,8 +1080,7 @@ fn on_card(
             small: SmallNumbers::ToFit,
             ..Default::default()
         };
-        MwGpuSolver::from_solver_ready(&s, &options, headstart)
-            .map_err(|e| format!("the GPU could not take it ({e})"))?
+        MwGpuSolver::from_solver_ready(&s, &options, headstart).map_err(not_taken)?
     };
     println!("solving three players: {}", g.describe());
     {

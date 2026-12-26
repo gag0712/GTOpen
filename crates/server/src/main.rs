@@ -1199,11 +1199,13 @@ pub(crate) fn batch_card_mb() -> Option<f64> {
 
 /// What is left of it for a two-player solve beside other programs. One that
 /// does not fit there has to hold its numbers in 16 bits: only then can the
-/// card solve it in less memory (`GpuSolver::in_batch`).
+/// card solve it in less memory (`GpuSolver::in_batch`). A limit set by hand is
+/// cut as well: 16 bits a little early do no harm.
 fn beside_others(card_mb: Option<f64>) -> Option<f64> {
     #[cfg(feature = "card")]
-    return card_mb.map(solver::gpu::without_others);
-    #[cfg(not(feature = "card"))]
+    if let Some(others) = solver::gpu::others_mb() {
+        return card_mb.map(|mb| (mb - others).max(0.0));
+    }
     card_mb
 }
 
@@ -1985,6 +1987,10 @@ fn gpu_solve_loop(
     let _card = card::take(stop, || {});
     let started = std::time::Instant::now();
     let budget = gpu_budget().0 * 1_000_000;
+    // (asked first: nothing is planned for a card that is not used)
+    if let Some(why) = solver::device::refused() {
+        return Err(why);
+    }
     let headstart = first_pass(solver, stop, app, req, budget, started);
     let started = headstart.as_ref().map(|_| started);
     if stop.load(Ordering::Relaxed) && app.discard_solve.load(Ordering::Relaxed) {
@@ -5601,14 +5607,13 @@ impl CardStart {
         }
     }
 
-    /// The solve on the card, or why not, in words for the user.
+    /// The solve on the card, or why not.
     #[cfg(feature = "card")]
     fn go(self, solver: &Solver) -> Result<solver::gpu::GpuSolver, String> {
         if let Some(why) = solver::device::refused() {
             return Err(why);
         }
         solver::gpu::GpuSolver::in_batch(solver, self.ready)
-            .map_err(|e| format!("the card did not take it: {e}"))
     }
 }
 
