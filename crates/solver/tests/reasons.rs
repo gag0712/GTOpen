@@ -274,11 +274,16 @@ fn a_river_bet_into_a_player_still_to_act_can_be_a_block() {
             .filter_map(|h| h.parts.map(|p| p[k] * h.reach))
             .sum()
     };
-    // that gain has its own part, apart from the folds a bluff wins, and
-    // nothing is left to draw to
+    // that gain has its own part, apart from the folds a bluff wins
     assert!(total(name("block")) > 1e-3, "{}", total(name("block")));
     assert!(total(name("bluff")) > 1e-3);
-    assert!(total(name("draw")) < 1e-3, "{}", total(name("draw")));
+    // nothing is left to draw to: a call only pays more against the same
+    // hand, which shares the pot
+    for h in &view.hands {
+        for &(g, x) in &h.who[name("draw")] {
+            assert_eq!(g, solver::reasons::SAME_HAND, "{} draw {x}", h.combo);
+        }
+    }
 }
 
 /// A hand that bets the river, is raised by a better hand and folds has
@@ -1283,6 +1288,70 @@ fn one_hand_at_a_time_gives_the_same_split_and_says_which_holdings_it_comes_from
     let plan = s.reasons_plan(&[act(0)], None, None).unwrap();
     let groups = groups(&s, 1 - plan.player);
     assert!(s.reasons_one(&plan, plan.len(), &groups).is_err());
+}
+
+/// Of two cards that are alike only one is solved, and that is where a lock
+/// sits. WHY on the other says the same of the hands in the other suit: what
+/// the hand does after its action keeps to the player's own locks.
+#[test]
+fn on_a_twin_of_the_solved_card_the_split_is_the_same() {
+    // hearts and clubs can be swapped here, and clubs are solved
+    let mut s = solve("Ks8s4s2d", 60);
+    let river = |c: &str| [act(0), act(0), PathStep::Card { card: c.into() }];
+    // OOP folds most of its range to a river bet once it checked
+    let facing = [&river("Th")[..], &[act(0), act(1)]].concat();
+    let na = s.node_view(&facing).unwrap().actions.len();
+    let mut freqs = vec![0.0; na];
+    (freqs[0], freqs[1]) = (0.8, 0.2);
+    s.lock_node(
+        &facing,
+        solver::query::LockMode::Range { freqs },
+        "folds".into(),
+    )
+    .unwrap();
+    (0..60).for_each(|_| s.iterate());
+    s.ensure_symmetric();
+
+    // the other player's hands by how many cards of the river's suit they have
+    let of_suit = |suit: u8| -> Vec<u16> {
+        let is = |c: u8| u16::from(c % 4 == suit);
+        let hands = s.spot.hands[1].iter();
+        hands.map(|h| is(h.c1) + is(h.c2)).collect()
+    };
+    let suit = |c: &str| solver::cards::card_from_str(c).unwrap() % 4;
+    let why = |c: &str| {
+        s.bet_reasons(&river(c), None, None, &of_suit(suit(c)))
+            .unwrap()
+    };
+    let (clubs, hearts) = (why("Tc"), why("Th"));
+    assert_eq!(clubs.base_share, hearts.base_share);
+    let swapped = |combo: &str| -> String {
+        let turn = |c: char| match c {
+            'c' => 'h',
+            'h' => 'c',
+            c => c,
+        };
+        combo.chars().map(turn).collect()
+    };
+    let mut seen = 0;
+    for h in &hearts.hands {
+        let other = swapped(&h.combo);
+        let turned = [&other[2..], &other[..2]].concat();
+        let is = |c: &&solver::reasons::ReasonsHand| c.combo == other || c.combo == turned;
+        let c = clubs.hands.iter().find(is).unwrap();
+        assert_eq!((h.reach, h.freq), (c.reach, c.freq), "{}", h.combo);
+        assert_eq!((h.gain, h.parts), (c.gain, c.parts), "{}", h.combo);
+        assert_eq!((&h.who, &h.how), (&c.who, &c.how), "{}", h.combo);
+        seen += usize::from(h.gain.is_some() && h.combo != c.combo);
+    }
+    assert!(seen > 20, "{seen}");
+    // and what is said of the solved card is right
+    check_adds_up(&s, &river("Tc"));
+    assert!(check_one_hand_at_a_time(&s, &river("Th"), None, None) > 20);
+    // a hand that holds the card that was dealt is not there
+    let gone = hearts.hands.iter().filter(|h| h.combo.contains("Th"));
+    let gone: Vec<_> = gone.collect();
+    assert!(!gone.is_empty() && gone.iter().all(|h| h.gain.is_none() && h.parts.is_none()));
 }
 
 /// How the pot ends against each holding (`Against::base`, `after`) is the

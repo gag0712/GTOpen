@@ -4,14 +4,17 @@
 // the arithmetic and the words. No DOM here; tools/test_street_report.mjs.
 //
 // A LEVEL is one decision of the new street on every card:
-//   { actor, actions: [{label, kind, amount}], pot,
-//     cards: { 'Kc': { p: [{w, ev, eq} x2], h: [[c1, c2, w, reach, ev, eq, s0, s1, ...]] } } }
+//   { actor, actions: [{label, kind, amount}], pot, (three players: next, able,)
+//     cards: { 'Kc': { p: [{w, ev, eq} per player], h: [[c1, c2, w, reach, ev, eq, s0, s1, ...]] } } }
 // `h` holds the acting player's hands. `w` = reach x valid (the weight every
 // range number of the app uses), `reach` alone sets how full a grid cell is.
 
 import { rank, suit, cardFromString, comboIndex, weightsToText, RANKS } from './cards.js';
 import { classify } from './classify.js';
+import { icmFingerprint } from './postflop_icm.js';
+import { allinThresholdPercent } from './threshold.js';
 import { GAINS, PLAYED } from './why.js';
+import { either } from './palette.js';
 
 export const H = { C1: 0, C2: 1, W: 2, REACH: 3, EV: 4, EQ: 5, S: 6 };
 
@@ -211,8 +214,9 @@ const dec = (x, n) => x == null || Number.isNaN(+x) ? 0 : +(+x).toFixed(n);
 
 /** One /api/node reply as a level's card entry (see the top of the file). */
 export function packNode(view) {
-  const p = view.players.slice(0, 2).map(pl => {
+  const p = view.players.map((pl, k) => {
     let w = 0, ev = 0, eq = 0;
+    if (view.live && !view.live[k]) return { w, ev, eq, out: true };   // folded on the way here
     for (const h of pl.hands) {
       const x = h.reach * (h.valid != null ? h.valid : 1);
       if (!(x > 0)) continue;
@@ -258,9 +262,12 @@ export function pool(level, cards, pick = null) {
   return { w, f: w ? f.map(x => x / w) : f, ev: w ? ev / w : 0, eq: w ? eq / w : 0 };
 }
 
-/** Both players at the decision over `cards`: [{w, ev, eq}, {w, ev, eq}]. */
+/** The players at the decision over `cards`: [{w, ev, eq}, ...], `out` for
+ *  one who has folded. */
 export function poolPlayers(level, cards) {
-  return [0, 1].map(p => {
+  const some = Object.values(level.cards)[0]?.p || [0, 1];
+  return some.map((x, p) => {
+    if (x?.out) return { w: 0, ev: 0, eq: 0, out: true };
     let w = 0, ev = 0, eq = 0;
     for (const card of cards) {
       const x = level.cards[card]?.p?.[p];
@@ -273,6 +280,30 @@ export function poolPlayers(level, cards) {
 
 /** Equity realization: EV over (pot x equity). */
 export const eqr = (ev, eq, pot) => eq > 1e-9 && pot > 0 ? ev / (eq * pot) : null;
+
+/** With three players: who can still put money in at a node, that is who has
+ *  neither folded nor gone all-in. */
+export function ableOf(view, spot) {
+  const share = (spot?.starting_pot || 0) / view.players.length;
+  return view.players.map((_, p) => !!view.live?.[p] && view.put[p] - share < spot.stacks[p] - 1e-6);
+}
+
+/** With three players a bet can get to the next card in up to three ways:
+ *  one of the others calls, or both do. [{key, steps: [{p, kind}]}], `steps`
+ *  in the order they act. `able`: a level's (`ableOf`). */
+export function callLines(able, bettor) {
+  const others = able.map((_, k) => (bettor + 1 + k) % able.length).filter(p => p !== bettor && able[p]);
+  const ways = others.length === 2 ? [[1, 0], [0, 1], [1, 1]] : others.length === 1 ? [[1]] : [];
+  return ways.map(way => ({
+    key: others.filter((_, i) => way[i]).join('+'),
+    steps: others.map((p, i) => ({ p, kind: way[i] ? 'call' : 'fold' })),
+  }));
+}
+/** "CO calls, BTN folds", "CO and BTN call". */
+export function callWords(line, name) {
+  if (line.steps.length > 1 && line.steps.every(s => s.kind === 'call')) return `${line.steps.map(s => name(s.p)).join(' and ')} call`;
+  return line.steps.map(s => `${name(s.p)} ${s.kind}s`).join(', ');
+}
 
 /** Row and column of a hand on the 13 x 13 grid (pairs on the diagonal,
  *  suited above it). */
@@ -346,19 +377,21 @@ export function gridOf(level, cards, board, pick = null) {
 
 // ------------------------------------------------------------- sizes ----
 
-/** Colours of a decision's actions for these pages: Browse's green and blue,
- *  and the bets as one ramp of reds, light for the smallest to dark for the
- *  biggest, so two sizes side by side can be told apart at a glance. */
+/** Colours of a decision's actions for these pages: Browse's fold and check,
+ *  and the bets as one ramp, light for the smallest to dark for the biggest,
+ *  so two sizes side by side can be told apart at a glance: reds of its own,
+ *  or as far apart as they go among the bets of the second set (palette.js). */
 const RAMPS = { 1: ['#c24345'], 2: ['#e8545a', '#96303a'], 3: ['#ee6a66', '#c0404a', '#7c2832'], 4: ['#f07a70', '#d64f52', '#a5363f', '#6f232c'] };
+const RAMPS_2 = Object.fromEntries(Object.entries({ 1: [2], 2: [1, 3], 3: [1, 2, 4], 4: [1, 2, 3, 4] }).map(([n, of]) => [n, of.map(k => `var(--c-bet${k})`)]));
 export function actionColors(actions) {
   const bets = actions.map((a, k) => k).filter(k => actions[k].kind === 'bet' || actions[k].kind === 'raise')
     .sort((x, y) => actions[x].amount - actions[y].amount);
-  const ramp = RAMPS[Math.min(4, bets.length)] || [];
+  const ramp = either(RAMPS, RAMPS_2)[Math.min(4, bets.length)] || [];
   return actions.map((a, k) => {
-    if (a.kind === 'fold') return '#4a78c8';
-    if (a.kind === 'check' || a.kind === 'call') return '#5ca75f';
+    if (a.kind === 'fold') return 'var(--c-fold)';
+    if (a.kind === 'check' || a.kind === 'call') return 'var(--c-check)';
     const at = bets.indexOf(k);
-    return ramp[Math.min(ramp.length - 1, Math.round(at * (ramp.length - 1) / Math.max(1, bets.length - 1)))] || '#c24345';
+    return ramp[Math.min(ramp.length - 1, Math.round(at * (ramp.length - 1) / Math.max(1, bets.length - 1)))] || 'var(--c-bet2)';
   });
 }
 
@@ -640,24 +673,86 @@ export function streetSpot(spot, view) {
   const here = (view.history || []).filter(s => s.kind === 'action').pop();
   const paid = Math.max(...(view.put || [0, 0])) - (spot.starting_pot || 0) / 2;
   const stack = here && here.stack > 0 ? here.stack : (spot.effective_stack || 0) - paid;
-  return { ...spot, board: view.board.join(''), range_oop: ranges[0], range_ip: ranges[1],
+  // the payouts count what the two have left here, not what they had on the flop
+  const spent = (spot.effective_stack || 0) - stack, behind = spot.icm?.behind?.map(x => +(x - spent).toFixed(4));
+  return { ...spot, ...(behind ? { icm: { ...spot.icm, behind } } : {}), board: view.board.join(''), range_oop: ranges[0], range_ip: ranges[1],
     starting_pot: +(+view.pot).toFixed(4), effective_stack: +(+stack).toFixed(4) };
+}
+
+/** What two spots have to share to be the same one: the money, both ranges,
+ *  the sizes and the payouts. The players' names are labels only. */
+const spotText = s => JSON.stringify([[s.starting_pot, s.effective_stack, s.rake_pct, s.rake_cap, s.max_raises, allinThresholdPercent(s.allin_threshold)].map(x => +(+x || 0).toFixed(3)),
+  !!s.add_allin, s.range_oop, s.range_ip,
+  [s.oop, s.ip].map(side => (side || []).map(x => [x?.bet || '', x?.raise || '', x?.donk || ''])), icmFingerprint(s.icm)]);
+
+/** The name `spot` is kept under in the library: `name`, which a report of the
+ *  same spot is replaced under, or the next number after it ("(2)") where a
+ *  report of another spot has it. `read(name)`: a kept report. */
+export async function freeName(name, spot, read) {
+  for (let n = 1; ; n++) {
+    const at = n > 1 ? `${name} (${n})` : name, old = await read(at).catch(() => null);
+    if (!old || (old.spot && spotText(old.spot) === spotText(spot))) return at;
+  }
 }
 
 // --------------------------------------------------------------- names ----
 
 export const STREET_NAMES = ['flop', 'turn', 'river'];
 
-/** The report's key in the library and its title. The key holds the line,
- *  so building the same line again replaces the old report. */
-export function reportName(board, path, street) {
-  const steps = path.map(s => s.type === 'card' ? 'c' + s.card : 'a' + s.index).join(',');
-  return `${street} cards ${board.join('')} ${steps}`.trim();
+/** What the user settled in a solve instead of leaving it to be solved: the
+ *  locked decisions, the players who play a player model, and how far that read
+ *  is trusted. Null when there is nothing. `list`: the server's locks; its
+ *  `print` tells two models, or two locks with the same averages, apart (an
+ *  older server has none). */
+export function settledOf(list, trust = null) {
+  const locks = (list?.locks || []).map(l => ({ player: l.player, path: l.path, line: l.line || [], freqs: l.freqs }));
+  const models = (list?.profile || []).flatMap((n, p) => (n > 0 ? [p] : []));
+  return locks.length || models.length ? { locks, models, trust: trust ?? null, print: list.print } : null;
 }
 
-/** Two spots are the same solve for reading more of it later. */
-export function sameSolve(report, status) {
-  const strip = s => { if (!s) return null; const { positions, ...rest } = s; void positions; return JSON.stringify(rest); };
-  return !!status?.spot_request && strip(status.spot_request) === strip(report.spot)
-    && (status.iteration ?? 0) === (report.iteration ?? 0);
+/** The tags of a report read from such a solve: [{ word, tip }]. `pos(p)`: a
+ *  player's name. */
+export function settledTags(settled, pos) {
+  const tags = [];
+  if (settled?.models.length) {
+    const who = settled.models.map(pos), trust = settled.trust != null && settled.trust < 1 ? `, trusted ${Math.round(100 * settled.trust)}%` : '';
+    tags.push({ word: 'player model', tip: `${who.join(' and ')} ${who.length > 1 ? 'play' : 'plays'} a player model in this solve${trust}, so the report shows play against that, not GTO.` });
+  }
+  if (settled?.locks.length) {
+    const at = settled.locks.map(l => `${pos(l.player)} ${l.line.length ? `after ${l.line.join(', ')}` : 'first to act'}`), more = at.length - 3;
+    tags.push({ word: 'locked play', tip: `You locked play in this solve: ${at.slice(0, 3).join('; ')}${more > 0 ? `; and ${more} more` : ''}. So the report shows the answer to that, not GTO.` });
+  }
+  return tags;
+}
+
+// a spot without the players' names, which are labels only
+const spotOnly = spot => { if (!spot) return null; const { positions, seats, ...rest } = spot; void positions; void seats; return rest; };
+/** A short number for a text (FNV-1a). */
+export const numberOf = text => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(36);
+};
+
+/** The key a report is kept under. It holds the line, the spot and what the
+ *  user settled in the solve: building the same again replaces the old report,
+ *  and the same cards in another spot, or with play locked, are a new one. */
+export function reportName(board, path, street, spot = null, settled = null) {
+  const steps = path.map(s => s.type === 'card' ? 'c' + s.card : 'a' + s.index).join(',');
+  return `${street} cards ${board.join('')} ${steps}`.trim() + (spot ? ` #${numberOf(JSON.stringify([spotOnly(spot), settled]))}` : '');
+}
+
+/** The same spot, whatever its seats are called: a line of the one is a line
+ *  of the other. */
+export function sameSpot(a, b) {
+  return !!a && !!b && JSON.stringify(spotOnly(a)) === JSON.stringify(spotOnly(b));
+}
+
+/** Two spots are the same solve for reading more of it later. `settled`: of
+ *  the solve that is open now (a report from before 1.71.3 does not say).
+ *  `going`: it may have gone on since (it runs), but not have begun again. */
+export function sameSolve(report, status, settled = null, going = false) {
+  const now = status?.iteration ?? 0, then = report.iteration ?? 0;
+  return sameSpot(status?.spot_request, report.spot) && (going ? now >= then : now === then)
+    && (report.settled === undefined || JSON.stringify(report.settled) === JSON.stringify(settled));
 }

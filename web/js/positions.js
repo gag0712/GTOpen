@@ -30,11 +30,25 @@ export function positionLabel(positions, p) {
   return cleanName(positions?.[p]) || SIDES[p] || `P${p + 1}`;
 }
 
+/** The three seats of a three-player spot that names none, first to act first. */
+export const THREE_SEATS = ['BB', 'CO', 'BTN'];
+
+/** What the players of a spot request are called, in the order they act: three
+ *  names for a three-player spot, `positions` (or null) for two players. */
+export function spotSeats(spot) {
+  if (!Array.isArray(spot?.ranges)) return spot?.positions || null;
+  return THREE_SEATS.map((seat, p) => cleanName(spot.seats?.[p]) || seat);
+}
+
 /** The SETUP range tab of player p: "BB · OOP" when named, else "OOP". */
 export function tabLabel(positions, p) {
   const name = cleanName(positions?.[p]);
   return name ? `${name} · ${SIDES[p]}` : SIDES[p];
 }
+
+/** Both players on the SPOT line: "OOP BB · IP BTN", or "OOP · IP" without names. */
+export const sidesText = positions =>
+  SIDES.map((side, p) => [side, cleanName(positions?.[p])].filter(Boolean).join(' ')).join(' · ');
 
 export function samePositions(a, b) {
   const x = cleanPositions(a), y = cleanPositions(b);

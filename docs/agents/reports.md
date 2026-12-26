@@ -1,6 +1,6 @@
 # Reports
 
-In short, the queue and time estimate, overlapped flops, turn cards, WHY, turn and river reports. Size comparisons are in [solving.md](solving.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
+In short, the queue and time estimate, overlapped flops, turn cards, WHY, turn and river reports, flop reports of three players. Size comparisons are in [solving.md](solving.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
 
 ## In short
 
@@ -17,16 +17,38 @@ only when its two extremes differ enough; keep the wording plain. Ordinary
 reports name the players with `posName` (the report's `spot.positions`, else
 OOP / IP): never write OOP or IP into a Reports label.
 
+## As CSV
+
+FLOPS AS CSV / HAND CLASSES AS CSV (`web/js/report_csv.js`, `paintCsv` in
+`reports.js`, `node tools/test_report_csv.mjs`): the flops on show at the
+ribbon's decision as a file, a line per flop, or per kind of hand in the Hand
+classes view. Page only, from what the report stores, so old reports work too.
+The first lines are the flops pooled with the page's own weights. A number the
+report does not have is an empty field, never a 0, and "—" on the page: equity
+and EQR are kept at every flop decision, but on the turn only for the first
+decision and the replies to it, on the river only for the first, and never
+where a card is still to come (`hasEq`). Not for size sweeps or turn and river
+reports, which open in views of their own.
+
 ## Queue and time estimate
 
 The report queue and time estimate (`crates/server/src/report_queue.rs`,
 `web/js/report_form.js`, `node tools/test_report_form.mjs`): one report runs
 at a time. `POST /api/reports/queue` takes the body of `/api/reports/run`; it
 starts the report when nothing runs and otherwise keeps it in line (`{ok,
-queued, position, id}`; 409 for a name that is running or waiting). A report
-worker starts the next one as its last step, `/api/reports/status` lists the
+queued, position, id}`; 409 for a name that is running or waiting, in upper or
+lower case: Windows and macOS keep both in one file). A report
+worker starts the next one as its last step. The status is then the next one's, so
+the page reads from a report's file how it ended (`reportEnded`: `complete`,
+and `error` where it failed). A run is claimed before its
+folder of flops is emptied (`claim_report`, `empty_dir`): one that is refused
+leaves the old report of that name whole. What a run is writing cannot be deleted
+(409), the per-size reports of a size run included: it would stop with an
+error. Those go with their run, when it is deleted and when
+another report is written over it (`delete_variants`; the page says so before). `/api/reports/status` lists the
 line in `queue`, `POST /api/reports/queue/remove {id}` takes one out, and STOP
-stops only the running report. The line is in memory only. `/api/reports/run`
+stops only the running report, by its name (`{name}`), so one that has begun
+since is left alone. The line is in memory only. `/api/reports/run`
 itself still answers 409 while a report runs (Browse's best size box relies
 on it). `POST /api/reports/estimate` (same body, the name may be empty)
 answers `{flops, estimate?: {seconds, basis, from, why_unknown?}}`: the flops
@@ -35,6 +57,17 @@ times the mean seconds per flop of the newest report of the same spot
 report (`"other"`, rough; always for a sweep). The paces are taken when the
 library is listed. The New report form shows the spot it runs, the estimate,
 and ADD TO QUEUE while a report runs.
+
+## Flops too big for the card
+
+`POST /api/reports/card` (`crates/server/src/report_card.rs`, server level 41;
+the run request's body) says before a run how many flops the graphics card
+cannot hold: `{short: null | {over, flops, need_gb, card_gb, free}}`. A report
+solves a flop whole on the card (`GpuSolver::new`), so what counts is
+`estimate_resident_bytes`, for one flop of each kind (`suit_swaps`: how many
+suits are alike), against the free memory, or against all of it while another
+solve is on the card. The form shows it (`cardWarning`) and RUN REPORT asks.
+The trust dial's extra memory is not counted.
 
 ## A batch's steps overlap (reports and My Hands)
 
@@ -94,8 +127,16 @@ report lives in the browser's IndexedDB (`gtopen-street-reports`, a small row
 for the library and a big one with the numbers) and the library lists it
 before the server's reports. Everything read later (another level, WHY per
 card for KIND OF BET and Compare, the rivers of Barrel paths, the size sweep)
-needs the same solve to be open still (`sameSolve`: the spot and the
-iteration), else the page says so in one sentence. Rules worth keeping: every
+needs the same solve to be open still (`sameSolve`: the spot, the iteration
+and what the user settled in it), else the page says so in one sentence. A
+report's key (`reportName`) is its line, its spot and what was settled
+(`settledOf`: the locks and the seats with a player model, from
+`/api/locks/list`): made again from the same it takes the old one's place, and
+the same cards in another pot or with play locked are a report of their own,
+with its pot and "locked play" or "player model" (`settledTags`) in the
+library and over the report. Two player models lock the same decisions, so the
+reply's `print` (the locked play itself as a short text, server level 64) is
+part of what was settled. Rules worth keeping: every
 card is exactly ONE kind (`cardKind`: pairs the board, flush, straight,
 overcard, high card T+, blank, in that order; the pair, flush and straight
 rules are `report_turns.js`'s and the test holds them together) so a grid per
@@ -109,11 +150,19 @@ alone; WHY is asked only on cards where the range takes both actions at
 least 5% (`whyAsk`), never on the others, because the server would solve a
 private copy per card; bets are a ramp of reds by size (`actionColors`) and
 not Browse's four fixed shades, since two sizes side by side must be told
-apart. "Try sizes that are not in the solve" builds the street as a spot of
+apart (the second set of colors takes those of Browse's that are furthest
+apart). "Try sizes that are not in the solve" builds the street as a spot of
 its own (`streetSpot`: both ranges as their reach at the street's first
 decision, the pot and stack there, the same menus) and runs the ordinary
 size sweep on that one 4- or 5-card board, saved as "Best size <board>
-<seat>". Two players only. Layout rules Pan set
+<seat>, pot <pot>", with "(2)" after it where a report of another spot has
+that name (`freeName`; two players only). What is read later goes on while the
+user moves to another line, and `pathOf` means that line from then on: every
+such loop looks at `S.seq` before each read and stops
+(`node tools/test_page_solves.mjs`). Another spot can be opened meanwhile too,
+and it answers the same line with hands of its own: `stillOpen` is asked again
+before anything that was read is kept. A report is in the library from its first
+save on (`save`), not while it is read. Layout rules Pan set
 while testing: the Chart is ONE CSS grid with a track per card, so columns
 cannot overlap at any width; every hand grid is the same box in every view
 (`.sr-grids`, four to a row, never under 330 px, text in a line that cannot
@@ -124,3 +173,54 @@ name or a menu is written in its suit colour (`cardsHtml`, `SUIT_COLOR` in
 cards.js). The hand filter of the Grids is a FILTERS panel beside them that reuses
 Browse's `.filter-row` look and rules (point to preview, click to keep,
 INCLUDE / EXCLUDE, `S.hands`), not a row of chips. Browse's old runouts report was removed for these reports.
+
+With three players (server level 51) the same report comes from the same code;
+`three()` in the view tells. Its `positions` are the three seats, its `v` is 2 (a
+page from before that refuses it instead of showing two of the three), and a
+player who folded is `out` in a card's `p`.
+- WHY (KIND OF BET, Compare's reasons) and trying other sizes need the
+  two-player solver: they are greyed with one tooltip (`twoOnly`).
+- Which action leads to another decision of the street comes from the node's
+  `next`; two players keep their rule (`goesOn`).
+- Barrel paths: a bet can be called by either of the others or by both
+  (`callLines`), so a menu picks who calls. All others checking to the bettor on
+  the river is walked over, one check or two.
+- What needs no EV is read with `strategy_only`: the way there, the earlier
+  streets and the rivers.
+
+## Flop reports of three players
+
+A run request with `three` (a three-player spot request) instead of `spot` is
+a three-player report (server level 52). Only the three steps of a flop are
+its own (`crates/server/src/three_reports.rs`); the run, queue, STOP, files,
+estimate, `Room` and `Card` are the two-player reports'. Each flop's lines come
+from `MwSolver::report_lines` (`crates/solver/src/multiway/report.rs`), with the
+keys, depths and weights of `crates/solver/src/report.rs`, whose accumulators
+both share (`LineAcc<N>`).
+- The file has `kind: "three"`, `lines: 3` and the three-player request as
+  `spot`. A GTOpen from before level 52 wants `lines: true` and answers that it
+  cannot read the report by node, instead of showing two of the three players.
+- A player who folded is `out` in a line's `players` (no EV, no equity) and in
+  the ribbon's `history`. A line nobody plays is kept at zero, so it opens.
+- The file is written after every flop (two players: every eighth), since one
+  flop can take minutes, and the open report follows it.
+- Refused with 400: `sweep`, `villain`, `why`. The page greys them, and
+  Standard report sizes too: that menu makes about 23 GB of solver data at 100
+  big blinds, so a three-player report uses SETUP's sizes.
+- The estimate goes by three-player reports only, as theirs says nothing about
+  two players; without one the form says so. SHARE SOLVES gets none of them.
+- A flop too big for the memory cap ends the report with that message, as with
+  two players; the finished flops stay.
+- Reading a flop out is mostly the three-way equities. On a busy M1 Max a flop
+  of 467 million entries took 14 s to read out, 1.7 s a round and 5.3 s an
+  accuracy check.
+- The card part is compiled but was not run when this was written (a Mac
+  without a card): time it on the owner's computer. A Mac's own GPU solves the
+  flops of these reports (`on_metal`, tried by
+  `a_three_player_report_solves_on_the_gpu`), which leaves reading them out as
+  the longer part.
+- Tests: `cargo test --release -p solver --lib multiway::report_tests`,
+  `cargo test --release -p solver --test report_lines`,
+  `cargo test --release -p server --test three_player_reports`,
+  `node tools/test_report_form.mjs`, `test_report_turns.mjs`,
+  `test_report_labels.mjs`.

@@ -16,6 +16,7 @@ import { api } from './api.js';
 import { SUIT_GLYPH, cardsHtml } from './cards.js';
 import { RANKS, cardsOf, texOf, TEX } from './textures.js';
 import { positionLabel } from './positions.js';
+import { either, onColors } from './palette.js';
 
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -35,15 +36,16 @@ export const sizeToken = s => String(+(+s).toFixed(3));
 
 // ---------------------------------------------------------------- color ----
 
-/** Ordinal one-hue ramp for n bet sizes (small → large), in the app's
- *  bet reds: lightness falls monotonically with size, so order reads in the
- *  color; identity never relies on it alone (labels, legend, table). */
+/** Ordinal one-hue ramp for n bet sizes (small → large), in the app's bet
+ *  reds, or the oranges of the second set (palette.js): lightness falls
+ *  monotonically with size, so order reads in the color; identity never relies
+ *  on it alone (labels, legend, table). */
 const rampL = t => 0.88 - 0.42 * t;
 export function sizeRamp(n) {
   const out = [];
   for (let i = 0; i < n; i++) {
     const t = n > 1 ? i / (n - 1) : 0;
-    out.push(oklchHex(rampL(t), 0.10 + 0.08 * t, 55 - 50 * t));
+    out.push(oklchHex(rampL(t), 0.10 + either(0.08, 0.02) * t, either(55 - 50 * t, 75 - 25 * t)));
   }
   return out;
 }
@@ -220,7 +222,7 @@ export function initBestSizeView(el, ctx) {
       // title is that view's h1 (CSS: #rep-sweep-viewer h1)
       `<div class="pfl-nodehead"><h1 class="bs-title" title="${esc(r.name)}">${cardsHtml(r.name)}</h1></div>` +
       `<div class="bs-context">Best size of <b>${esc(sweepDecision(r))}</b> · sizes ${grid.map(fmtSize).join(' / ')} pot · ` +
-      `${r.flops.length} flops${r.complete ? '' : ' · PARTIAL RUN'}${r.villain ? ` · vs ${esc(r.villain.name)}` : ''}</div>` +
+      `${r.flops.length} flops${r.complete ? '' : ' · PARTIAL RUN'}${r.villain ? ` · vs ${esc(r.villain.name)}` : ''}${r.error ? ` · it failed: ${esc(r.error)}` : ''}</div>` +
       `<details class="rep-settings"><summary>Sweep settings</summary><div class="mono dim bs-settings">` +
       `pot ${r.spot.starting_pot} · stack ${r.spot.effective_stack} · rake ${r.spot.rake_pct}% · ` +
       `target ${r.target_pct}% pot per solve · up to ${r.sweep.refine} refinement solves per flop · ` +
@@ -379,6 +381,7 @@ export function initBestSizeView(el, ctx) {
       }).join('') + `</tbody></table></div>`;
   }
 
+  onColors(() => render());
   return { render, get name() { return S.rep?.name || null; } };
 }
 
@@ -434,11 +437,12 @@ export function sweepProgress({ step, grid, total, ms = 0, stepMs = 0 }) {
 /** Browse "find best size": at the first bet decision of the root street
  *  (OOP's root, or IP after a check), run a one-board sweep of that bet on
  *  the spot being browsed and show EV by size inline. `ctx`: { toast,
- *  currentSpot, posLabel(player), openInBrowse(spot, board), refreshReports,
- *  openReport(name) }.
+ *  currentSpot, tree() (tells one built tree from another), posLabel(player),
+ *  openInBrowse(spot, board), refreshReports, openReport(name) }.
  *  Returns { update(view, path) }. */
 export function initBrowseBestSize(el, ctx) {
-  const S = { key: null, player: null, board: null, running: false, rep: null, poll: null, error: '', progress: 0 };
+  const S = { key: null, player: null, board: null, running: false, rep: null, poll: null, error: '', progress: 0,
+    asked: null };   // the decision the last run was for: its answer shows there and nowhere else
 
   function decisionAt(view, path) {
     if (!view || view.node_type !== 'action') return null;
@@ -454,9 +458,9 @@ export function initBrowseBestSize(el, ctx) {
   function update(view, path) {
     const player = decisionAt(view, path);
     const board = view ? (view.board || []).join('') : '';
-    const key = player == null ? null : `${board}|${player}`;
-    if (key !== S.key && !S.running) { S.rep = null; S.error = ''; }
-    S.key = key; S.player = player; S.board = board;
+    // (another pot or range on the same board is another question)
+    S.key = player == null ? null : `${board}|${player}|${ctx.tree()}`;
+    S.player = player; S.board = board;
     render();
   }
 
@@ -469,10 +473,11 @@ export function initBrowseBestSize(el, ctx) {
     el.classList.remove('hidden');
     const sizes = el.querySelector('#bsb-sizes')?.value || '25 33 50 75 125';
     let body = '';
+    const here = S.key === S.asked;
     if (S.running) body = `<div class="mono dim" id="bsb-status">${esc(S.status || 'starting…')}</div>` +
       `<div class="bsb-bar" id="bsb-bar" role="progressbar" aria-label="Find best size progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct()}"><i style="width:${pct()}%"></i></div>`;
-    else if (S.error) body = `<div class="bs-error">${esc(S.error)}</div>`;
-    if (S.rep && !S.running) {
+    else if (S.error && here) body = `<div class="bs-error">${esc(S.error)}</div>`;
+    if (S.rep && !S.running && here) {
       const row = S.rep.flops[0];
       if (row) {
         const grid = S.rep.grid || S.rep.sweep.sizes;
@@ -501,7 +506,7 @@ export function initBrowseBestSize(el, ctx) {
       (S.running ? `<button type="button" class="btn danger xs" id="bsb-stop">STOP</button>`
         : `<button type="button" class="btn xs" id="bsb-run" ${S.key == null ? 'disabled' : ''}>FIND</button>`) + `</div>` + body;
     el.querySelector('#bsb-run')?.addEventListener('click', run);
-    el.querySelector('#bsb-stop')?.addEventListener('click', () => api.reportsStop().catch(() => {}));
+    el.querySelector('#bsb-stop')?.addEventListener('click', () => api.reportsStop(S.name).catch(() => {}));
     el.querySelector('#bsb-report')?.addEventListener('click', () => openSavedReport(S.rep.name, ctx));
     el.querySelector('#bsb-use')?.addEventListener('click', () => {
       const row = S.rep.flops[0];
@@ -517,14 +522,15 @@ export function initBrowseBestSize(el, ctx) {
     const uniq = [...new Set(sizes.map(s => +s.toFixed(3)))].sort((a, b) => a - b);
     spot.board = S.board;
     const name = reportName(spot);
+    S.asked = S.key;
     let started;
     try {
       started = await api.reportsRun({
         name, spot, boards: [S.board],
         sweep: { player: S.player, sizes: uniq, keep_variants: false },
       });
-    } catch (e) { S.error = e.message; render(); return; }
-    S.running = true; S.rep = null; S.error = ''; S.status = 'starting…';
+    } catch (e) { S.rep = null; S.error = e.message; render(); return; }
+    S.running = true; S.rep = null; S.error = ''; S.status = 'starting…'; S.name = name;
     // the progress bar: every solve the sweep may run, and when each began
     const grid = uniq.length, total = started?.solves_per_board || grid + 3;
     const t0 = Date.now();
@@ -535,7 +541,8 @@ export function initBrowseBestSize(el, ctx) {
     S.poll = setInterval(async () => {
       let st;
       try { st = await api.reportsStatus(); } catch { return; }
-      if (st.running) {
+      // (with a report waiting behind this run, that one is running when it has ended)
+      if (st.running && st.name === name) {
         // the server's clock only moves when a new solve starts: count here
         const now = Date.now();
         S.status = `${st.step || 'starting'} · ${(Math.max(st.seconds || 0, (now - t0) / 1000) / 60).toFixed(1)} min`;
@@ -553,15 +560,18 @@ export function initBrowseBestSize(el, ctx) {
         return;
       }
       clearInterval(S.poll); S.poll = null; S.running = false;
-      if (st.error) S.error = st.error;
+      if (st.error && st.name === name) S.error = st.error;
       try {
         const rep = await api.reportsGet(name);
+        if (rep.error) S.error = rep.error;
         if (rep.flops?.length) S.rep = rep;
         else if (!S.error) S.error = 'stopped before the sweep finished';
       } catch (e) { S.error = S.error || e.message; }
+      if (S.key !== S.asked) ctx.toast(`${name}: ${S.error || 'done'}`, !!S.error);
       render();
     }, 2000);
   }
 
+  onColors(render);
   return { update };
 }

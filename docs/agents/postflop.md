@@ -10,7 +10,8 @@ weight range aggregates by reach×valid or EV_OOP+EV_IP≠pot), `/api/exploit`
 (best response), `/api/lock` (node locking; `lock_path_own: true` also keeps the
 locked player's own earlier decisions on the line as solved, `lock_path: true`
 keeps both players'), GET `/api/locks/list` (every lock with its path, player,
-actions and reach-weighted frequencies; the Browse tab's list of locks) and
+actions and reach-weighted frequencies, and `print`, another text for any other
+locked play, a player model's included; the Browse tab's list of locks) and
 POST `/api/locks/clear` (one undoable edit), `/api/save`|`load`, `/api/runouts`,
 `/api/reports/*` (batch flop reports; `/api/reports/lines {name, line}` reads a
 finished report at any node — `a<i>` per action, `c` per any-card step). The
@@ -18,23 +19,198 @@ web UI at :3737 drives all of it. `/api/stop` returns when the solve has ended;
 a stopped solve measures its exploitability once more, so `exploit_pct` and the
 last `history` point belong to the iteration it stopped at.
 
+In the tree "no chips left" grows with the amounts (`eps` in `tree.rs`): what
+rounding leaves over in a spot in millions of chips is more than a fixed limit,
+and an all-in could be raised by it once more (up to 1.115.4). A save from then
+belongs to the tree with that raise. `Spot::of_save` builds it when the file
+does not fit today's tree, and other bet sizes in such a solve stay on it.
+
 ## Three players
 
 Three-player postflop (`crates/server/src/multiway_api.rs`, solver in
 `crates/solver/src/multiway/`): `/api/mw/spot` takes `{board, ranges[3],
-starting_pot, stacks[3], sizes[3 streets]{bet, raise}, rake_pct, rake_cap,
-max_raises, allin_threshold (a percent), add_allin, seats[3]?, icm?}`;
+starting_pot, stacks[3], sizes[3 streets]{bet, raise} or seat_sizes[3 seats][3
+streets]{bet, raise}, rake_pct, rake_cap, max_raises, allin_threshold (a
+percent), add_allin, seats[3]?, icm?}`;
 `/api/mw/solve` (adds `engine`: `auto|gpu|cpu`, `algorithm`), `stop`, `status`
-(echoes `spot_request`), `node {path}` and `exploit {path, exploiter}` in the
+(echoes `spot_request`), `node {path}`, `runouts {path}` and `exploit {path, exploiter}` in the
 heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
-`save|load {name}`, `saves`. No locks, runouts or reports. ONE postflop spot is
-loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot` and `/api/mw/load`
-each drop the other kind's session. Per-hand `eq` is showdown equity against
+`save|load {name}`, `saves`, `practice/deal|act|why`
+([practice.md](practice.md#three-players)), `why`
+([why.md](why.md#three-players)) and the locks below. A save is
+refused while a solve runs, its name is cleaned like a two-player save's
+(`sanitize_name`; the page asks before one is replaced and compares the names
+as the disk does, `web/js/file_name.js`), and a load is held against the memory
+and seen to be whole before the open spot goes. In the tree "no chips left" grows
+with the amounts, as with two players: stacks of millions leave more of a
+rounding error than a fixed limit, and such a player would act for ever. A save
+from before that (1.72.4 and older) can be of a larger tree. Its numbers then
+stood at the wrong decisions without a word, so `MwSpot::of_save` builds that
+tree when the file does not fit today's; a full save is known by its length.
+Flop reports: [reports.md](reports.md#flop-reports-of-three-players).
+`/api/resize` (closer
+from here, other bet sizes) has no `mw` form: it takes the spot that is loaded
+([browse-and-page.md](browse-and-page.md#the-box-that-solves-on-from-a-decision)),
+and so does `/api/kept`
+([what changed between two solves](browse-and-page.md#what-changed-between-two-solves)).
+ONE postflop spot is loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot`
+and `/api/mw/load` each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot
 without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
-`others` = actor only, `all` = none). The page (`web/js/api.js`) routes the
-same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
-the kind to build (`node tools/test_three_players.mjs`).
+`others` = actor only, `all` = none).
+
+STOP with three players (`Ending` in `multiway_api.rs`): a round of a big flop
+can take a minute, so it is given up in the middle (`iterate_until`). It does
+not count; decisions that were done keep what they learned, and none learns from
+a branch that was left out (`a_round_given_up_teaches_nothing_wrong`). When the
+card and a Mac's GPU ask, and who waits for a solve that is being stopped, is in
+[solving.md](solving.md#stop-on-the-card-and-the-solve-after-it). A last accuracy
+check, or the first round after a first pass, gets at most `LAST_WORDS` (10 s)
+and is left out when the rounds say it takes longer. Then the last `history`
+point is older than `iteration`, and the page says which round it belongs to
+(`accuracyText` in `app.js`). A solve that goes on starts its `history` with that
+point, so one stopped again before its first check still tells its accuracy;
+moving a lock drops it (`forget_accuracy`).
+
+On a Mac its GPU solves three players too (`on_metal`; the engine, what it
+refuses and its speed are in [metal.md](../metal.md#three-players)). `auto` sends
+every spot there that is big enough, covered and has room, `gpu` means that GPU
+or an error, and what it gives up goes on on the processor from the last copy,
+with a `gpu_note` (`leave_the_gpu`). It takes locks, which the card does not:
+`gpu_locks` in the tree info says so, and the page then leaves out its note
+about them. Whoever needs both locks the solver first and then the status, as
+`answer_id` does for Browse; the other way round both can wait for ever
+(`browse_never_blocks_a_change_of_engine`).
+
+The page (`web/js/api.js`) routes the same calls by which kind is loaded; the
+Players switch on Setup/Solve Postflop picks the kind to build
+(`node tools/test_three_players.mjs`).
+
+Runouts with three players: `/api/mw/runouts {path}` is `/api/runouts` with
+three players' numbers: a row per card (`freqs`, `eq[3]`, `ev[3]`, null for a
+player who folded), made from the node after that card, so it is what Browse
+shows there (reach x valid throughout; the two-player `freqs` weigh by reach
+alone). The page reads nodes instead, for the hands
+([reports.md](reports.md#turn-and-river-reports)).
+- The solver is let go after each card, so a running solve waits for one card.
+  A read in turn waits for one of its rounds, which on the processor can take a
+  minute on a big flop; the page says so.
+- Below the first street no EV is skipped. A 5.5 GB flop (1.3 billion entries)
+  took about 0.6 s a turn card on a busy M1 Max (a few threads).
+- `node` with `strategy_only: true` leaves out equities and EVs (3 ms there):
+  use it wherever only the strategy is read. `next` says what each action leads
+  to (`action`, `chance`, `terminal_fold`, `terminal_showdown`).
+- Suit twins: every card's branch is filled by `ensure_symmetric`, locks
+  included, so a card that mirrors a locked one reads as locked.
+- Tests: `cargo test --release -p solver --lib multiway::runout_tests`,
+  `cargo test --release -p server --test three_player_runouts`.
+
+Bet sizes with three players: one menu for all (`sizes`), or one per seat in
+the order they act (`seat_sizes`); a request with both or neither is refused.
+- The tree always kept a menu per player (`MwTreeConfig.sizing`), so nothing
+  that reads the tree (the card's planner, the first pass, locks, warm starts)
+  knows the difference. `shared_sizing()` says whether the three are the same.
+  Max raises, the all-in threshold and "add all-in" stay one for all.
+- `status` echoes the form that was sent. A loaded save comes back as `sizes`
+  when the menus are equal, else as `seat_sizes`. The page does the same: equal
+  menus go out as `sizes`, which every server takes (`web/js/seat_sizes.js`).
+- A save with different menus starts with `GTOMW6` (a full one `GTOMW4`),
+  whatever else it holds: an older GTOpen would show and rebuild the spot with
+  the first seat's menu for all three, so it must refuse it.
+- On Setup, SIZES FOR switches between ALL THREE (the default) and EACH SEAT.
+  The seats' rows start as a copy of the shared ones and keep what is typed.
+  Under server level 42 EACH SEAT is off, with a note to restart.
+- Tests: `cargo test --release -p solver --lib multiway::seat_size_tests`,
+  `cargo test --release -p server size_tests`,
+  `cargo test --release -p server --test three_player_sizes`,
+  `node tools/test_seat_sizes.mjs`; on a card `gpu_matches_cpu_menu_per_seat`.
+
+Locks with three players (`multiway/locks.rs`): `/api/mw/lock`, `unlock`,
+`locks` and `locks/list|clear|history|undo|redo` take the bodies and give the
+replies of the two-player calls, and mean the same: a locked decision plays its
+fixed strategy, learns nothing, and a best response may not leave it.
+- A lock sits on the branch the solver visits and covers the suit twins of its
+  turn and river cards. Hands that mirror each other must be locked alike; the
+  refusal names the missing one in the suits of the card on screen.
+- A change is refused with 409 while a solve runs (a two-player solve takes
+  it in as it goes).
+- The next solve goes on from the last answer (`restart_after_locks`, see
+  [solving.md](solving.md)), so its iteration count restarts: `solves` in the
+  status counts the solves.
+- The card does not solve locks. A locked spot runs on the CPU and
+  `gpu_note` says so; `engine: "gpu"` ends in an error. The kernels do read a
+  lock table, but no lock has been run through them: test that on a card before
+  `from_solver_ready` lets one in.
+- Not there: the least exploitable fit (`/api/fit`), player models and the
+  trust dial. "Least EV loss" (`kind: "fit"`) is refused where the EVs are too
+  much work (`ev_budget`).
+- A save with locks starts with `GTOMW6` (a full one `GTOMW3`), so that an
+  older GTOpen refuses it instead of dropping the locks.
+- Tests: `cargo test --release -p solver --lib multiway::lock_tests`,
+  `cargo test --release -p server --test three_player_locks` (a real server on
+  a free port, in a folder of its own).
+
+My Hands solves flops of three players with the same engine and its own lean
+menus: "Flops three players take" in [my-hands.md](my-hands.md).
+
+## Bet sizes and PioSOLVER trees
+
+A size list (`parse_sizes`, `crates/solver/src/tree.rs`) takes `33` (% of the
+pot; a raise is measured after the call), `2.5x` (raises only), `a` (all-in),
+`a300` (`BetSize::AllInUpTo`: all-in where it is at most 300% of the pot,
+counted like a percentage) and the geometric `e`, `2e`, `3e150`
+(`BetSize::Geometric`: the same share of the pot on this many streets, by
+default all that are left, the last one all-in; the number behind is the most,
+in % of the pot). A geometric size is worked out at each decision from the pot
+and the stack there, with one caller counted on every street, with three
+players too. After a street without a bet or with another size the shares that
+are left are simply new ones. The data pool knows neither `a300` nor `e`, so a
+solve with one is never shared (`OwnTree::check` in
+`crates/solver/src/share.rs`). Tests: `cargo test --release -p solver --test
+geometric_sizes`.
+
+Setup reads PioSOLVER's `#Key#Value` lines (`web/js/pio_tree.js`, no DOM; the
+window is `web/js/pio_import.js`). The two build the same tree from the same
+numbers, checked bet by bet against the 408 lines PioSOLVER wrote for one of
+its own trees: a raise is a share of the pot after the call in both, and an
+all-in is added only up to `AddAllinOnlyIfLessThanThisTimesThePot`. `e` was not
+in that tree; its manual describes the same size. Three things differ:
+PioSOLVER counts the all-in threshold from the whole stack (GTOpen from the
+stack a street starts with), it counts a re-raise of `3x` from what is left to
+call (its manual: a bet of 50, then raises of 2x and 3x in turn are 100, 200,
+300 and 500; GTOpen takes the whole bet times three: 100, 300, 600, 1800), and
+it rounds every bet to whole chips. The first two are said under the ranges
+with everything else GTOpen has no place for (`notes`). There is no way back
+into PioSOLVER: nobody could check it here.
+Tests: `node tools/test_pio_tree.mjs`, `cargo test -p solver --test
+build_validation`.
+
+## Saves
+
+SAVE writes a small file for both kinds of spot (`Solver::save_small`,
+`multiway::save::save_small`; the packing is `crates/solver/src/pack.rs`, the
+numbers are in the [technical reference](../technical_reference.md#small-saves)).
+There is no setting, and the full kind stays for the CLI and for tests that go
+on to the last bit.
+
+- It holds the play, not the regrets. Anything else that has to live through a
+  save goes in the JSON header, or it is gone.
+- Writing and reading are one walk (`Street::decision`, `Coder`). A change to
+  what is packed, to the order of the walk or to the odds makes every older
+  file unreadable: give it a new magic and keep the old walk for old files.
+- `peek_save` and `multiway::save::check` read the whole file before the loaded
+  spot is dropped: every block has a checksum.
+- Saving a loaded solve again must give the same bytes, or a solve would wear
+  out by being opened and saved.
+- Tests: `cargo test --release -p solver --test save_small --test save_compat`,
+  `cargo test --release -p solver --lib pack::`, the same with
+  `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
+
+Setup shows the spot that is open, whoever built it (`spot_request` of the
+status), and compares it with its own form to say "SETUP changed"
+(`spotFingerprint` in `web/js/app.js`). Ranges are compared in the words of the
+range editor (`editorWords`), so a spot built over the API may write them in
+its own way.
 
 ## Player models after the flop
 
@@ -55,6 +231,16 @@ built-in types carry all three (judgment, not measured); the "Data ·" types
 do not. Page logic: `web/js/postflop_context.js`,
 `node tools/test_postflop_context.mjs`; solver tests in
 `crates/solver/tests/postflop_profile.rs`.
+
+`fold_to_bet` is for a bet of the usual size, `USUAL_BET`. Every other size
+moves the folds, for all profiles, old ones too (`fold_at`): more to a bigger
+bet, fewer to a smaller one, to an all-in and to a raise of the player's own
+bet, and the raises follow the hands that stay (`raise_at`). The numbers are
+counted, not judged: [bet_sizes.md](../bet_sizes.md). Change them there, in
+`query.rs` and in `postflop_context.js` together (the page's test compares the
+two). `fold_to_pot` (optional) is one player's own fold to a pot-size bet, the
+average of the streets. The same number as `fold_to_bet` gives a player who
+does not look at the size at all.
 
 ## Position names
 

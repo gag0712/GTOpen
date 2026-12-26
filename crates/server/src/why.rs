@@ -128,12 +128,13 @@ pub(crate) struct WhyRequest {
     groups: Vec<u16>,
 }
 
-fn conflict(msg: &str) -> ApiError {
+pub(crate) fn conflict(msg: &str) -> ApiError {
     (StatusCode::CONFLICT, msg.to_string())
 }
 
-const MOVED: &str = "the strategies changed while this was being worked out";
-const SUPERSEDED: &str = "a newer request replaced this one";
+pub(crate) const SOLVING: &str = "a solve is running: stop it or let it finish first";
+pub(crate) const MOVED: &str = "the strategies changed while this was being worked out";
+pub(crate) const SUPERSEDED: &str = "a newer request replaced this one";
 
 pub(crate) async fn why_view(
     state: State<Arc<AppState>>,
@@ -150,11 +151,15 @@ async fn why_split(
 ) -> Result<Arc<ReasonsView>, ApiError> {
     let (solver, lock_gen) = crate::session_solver(&state)?;
     if lock_unpoisoned(&state.status).state == "running" {
-        return Err(conflict(
-            "a solve is running: stop it or let it finish first",
-        ));
+        return Err(conflict(SOLVING));
     }
-    let me = state.why.newest.fetch_add(1, Ordering::SeqCst) + 1;
+    let me = {
+        // The one this replaces leaves without a word, so what it last said
+        // of itself goes now.
+        let mut progress = lock_unpoisoned(&state.why.progress);
+        *progress = WhyProgress::default();
+        state.why.newest.fetch_add(1, Ordering::SeqCst) + 1
+    };
     let app = state.clone();
     tokio::task::spawn_blocking(move || run(&app, me, &solver, &lock_gen, &req))
         .await
@@ -174,8 +179,9 @@ fn run(
 ) -> Result<Arc<ReasonsView>, ApiError> {
     let newest = || app.why.newest.load(Ordering::SeqCst) == me;
     let set = |p: WhyProgress| {
+        let mut progress = lock_unpoisoned(&app.why.progress);
         if newest() {
-            *lock_unpoisoned(&app.why.progress) = p;
+            *progress = p;
         }
     };
     let locks = lock_gen.load(Ordering::Relaxed);
@@ -184,7 +190,8 @@ fn run(
         // the pieces lean on suit-symmetric strategies, as /api/node does
         s.ensure_symmetric();
         if let Some(rare) = s.rare_step(&req.path).map_err(bad_request)? {
-            return Err(bad_request(never_solved(&s, &rare)));
+            let who = name_of(&s, rare.player);
+            return Err(bad_request(never_solved(&who, &rare)));
         }
         s.reasons_plan(&req.path, req.base, req.target)
             .map_err(bad_request)?
@@ -311,18 +318,47 @@ fn run(
     Ok(result)
 }
 
-/// Words for a decision that sits behind a step nobody was trained on.
-fn never_solved(solver: &Solver, rare: &RareStep) -> String {
-    let who = match &solver.positions {
-        Some(names) => names[rare.player as usize].clone(),
-        None => ["OOP", "IP"][rare.player as usize].to_string(),
-    };
+/// What a sentence calls a player of a two-player solve.
+pub(crate) fn name_of(solver: &Solver, player: u8) -> String {
+    match &solver.positions {
+        Some(names) => names[player as usize].clone(),
+        None => ["OOP", "IP"][player as usize].to_string(),
+    }
+}
+
+/// For a sentence about a rare step: on which street it is taken, and how
+/// often.
+fn seldom(rare: &RareStep) -> (&'static str, String) {
     let street = ["flop", "turn", "river"][(rare.street as usize).min(2)];
+    let often = if rare.share < 0.001 {
+        "less than 0.1%".to_string()
+    } else {
+        format!("only {:.1}%", rare.share * 100.0)
+    };
+    (street, often)
+}
+
+/// Words for a decision that sits behind a step of `who` nobody was trained
+/// on.
+pub(crate) fn never_solved(who: &str, rare: &RareStep) -> String {
+    let (street, often) = seldom(rare);
     format!(
-        "Nothing after \"{}\" on the {street} is solved: {who} takes it only {:.1}% of the time. \
+        "Nothing after \"{}\" on the {street} is solved: {who} takes it {often} of the time. \
          To study this line, give that action some weight in NODE LOCKING on the {street} and solve again.",
-        rare.action,
-        rare.share * 100.0
+        rare.action
+    )
+}
+
+/// Words for solving on from such a decision: that makes the play right, not
+/// the hands that get there.
+pub(crate) fn leftover_hands(who: &str, rare: &RareStep) -> String {
+    let (street, often) = seldom(rare);
+    format!(
+        "{who} takes \"{}\" on the {street} {often} of the time, so the hands that get here are \
+         not reliable. Solving closer finds the right play for these hands, it does not change \
+         them. To study this line, give that action some weight in NODE LOCKING on the {street} \
+         and solve again.",
+        rare.action
     )
 }
 
@@ -554,6 +590,37 @@ mod tests {
             .unwrap();
         assert!(!Arc::ptr_eq(&view, &fresh));
         assert_eq!(lock_unpoisoned(&state.why.cache).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_was_replaced_is_not_left_running() {
+        let (state, solver, path) = ip_checks(0.4);
+        let first = || request(&solver, path.clone());
+        let known = why_split(State(state.clone()), Json(first()))
+            .await
+            .unwrap();
+        // the next one is under way ...
+        *lock_unpoisoned(&state.why.progress) = WhyProgress {
+            running: true,
+            done: 3,
+            total: 9,
+            ..Default::default()
+        };
+        // ... when the first is asked again, which is remembered
+        let again = why_split(State(state.clone()), Json(first()))
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&known, &again));
+        assert!(!why_progress(State(state.clone())).await.0.running);
+        // or when one is asked that cannot be answered
+        lock_unpoisoned(&state.why.progress).running = true;
+        let nobody_acts = vec![PathStep::Action { index: 0 }, PathStep::Action { index: 0 }];
+        let ask = WhyRequest {
+            path: nobody_acts,
+            ..first()
+        };
+        assert!(why_split(State(state.clone()), Json(ask)).await.is_err());
+        assert!(!why_progress(State(state)).await.0.running);
     }
 
     #[tokio::test]

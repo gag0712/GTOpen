@@ -35,8 +35,33 @@
 //!                            that fit. Unset: the resident layout, unchanged.
 //!   SOLVER_GPU_BUDGET_MB=N   VRAM budget of the grouped layout in MB (default:
 //!                            free VRAM - 1024 MB, capped at 88% of the card).
-//!                            An invalid or out-of-range value of either
-//!                            variable is an error (exit 2).
+//!   SOLVER_GPU_HOST_PAGING=auto|all  opt-in solve for trees whose arenas do
+//!                            not fit the card even one first-layer card at
+//!                            a time: the host keeps no arenas of its own
+//!                            (only the final average strategy, compact), and
+//!                            the arenas of the turn groups that do not fit
+//!                            the budget live in page-locked host memory,
+//!                            copied in and out around their sweeps (same
+//!                            arithmetic, bit for bit). `auto`: page only
+//!                            the groups that do not fit (by default when
+//!                            not even single-card groups fit; with
+//!                            SOLVER_GPU_MAX_CARDS_PER_GROUP=k when groups of
+//!                            k cards do not); `all`: page every turn group
+//!                            (to measure the transfer cost). The two
+//!                            variables above still apply. Only a fresh
+//!                            single-spot solve with SOLVER_GPU=1: resume,
+//!                            --save and the batch, realization and datagen
+//!                            modes need host arenas and refuse it.
+//!   SOLVER_GPU_HOST_BUDGET_MB=N  page-locked host memory host paging may
+//!                            allocate, in MB (default: 80% of the available
+//!                            RAM when the solve starts; no limit where it
+//!                            cannot be read). Checked before allocating;
+//!                            a solve that needs more is refused with the
+//!                            MB it needs. The strategy-sum half stays
+//!                            pinned until the solver exits.
+//!                            An invalid or out-of-range value of any of
+//!                            these variables, or a refused combination, is
+//!                            an error (exit 2).
 
 use std::{
     sync::{atomic::AtomicBool, Arc},
@@ -173,6 +198,20 @@ fn main() {
     // The env-var settings are CLI-wide: read them before dispatching, so
     // batch, realization and flops modes honor them too.
     let env = EnvOpts::from_env();
+    let host_paging = match std::env::var("SOLVER_GPU_HOST_PAGING") {
+        Ok(v) => Some(parse_host_paging(&v).unwrap_or_else(|err| {
+            eprintln!("error: {err}");
+            std::process::exit(2);
+        })),
+        Err(_) => None,
+    };
+    if host_paging.is_some() && matches!(args[1].as_str(), "datagen" | "realization" | "batch") {
+        eprintln!(
+            "error: SOLVER_GPU_HOST_PAGING applies to a fresh single-spot solve, not {} (it needs host arenas)",
+            args[1]
+        );
+        std::process::exit(2);
+    }
     if args[1] == "flops" {
         run_flops(&args[2..]);
         return;
@@ -201,6 +240,12 @@ fn main() {
     let use_gpu = std::env::var("SOLVER_GPU")
         .map(|v| v == "1")
         .unwrap_or(false);
+    if host_paging.is_some()
+        && let Some(err) = host_paging_refusal(&opts, use_gpu)
+    {
+        eprintln!("error: {err}");
+        std::process::exit(2);
+    }
     let storage = env.storage_for(use_gpu);
 
     // A save rebuilds its spot from the header config; a JSON config builds
@@ -213,7 +258,12 @@ fn main() {
                 serde_json::from_str(&config_text).expect("invalid config JSON");
             let t0 = std::time::Instant::now();
             let spot = Spot::new(config).expect("failed to build spot");
-            let mut solver = Solver::with_storage(Arc::new(spot), storage);
+            let mut solver = if host_paging.is_some() {
+                // the device holds the arenas; the host gets the strategy at the end
+                Solver::without_arenas(Arc::new(spot))
+            } else {
+                Solver::with_storage(Arc::new(spot), storage)
+            };
             solver.algo = env.algo;
             solver.use_isomorphism = env.iso;
             print_stats("tree built", t0.elapsed().as_secs_f64(), &solver, storage);
@@ -273,7 +323,7 @@ fn main() {
     };
 
     if use_gpu {
-        run_gpu(&mut solver, &run_opts);
+        run_gpu(&mut solver, &run_opts, host_paging);
     } else {
         let stop = AtomicBool::new(false);
         let final_progress = solver.run(&run_opts, &stop, |p| {
@@ -427,6 +477,39 @@ fn parse(rest: &[String]) -> Result<Opts, String> {
     })
 }
 
+/// SOLVER_GPU_HOST_PAGING (see the header).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HostPaging {
+    /// Page turn groups only when the groups do not fit.
+    Auto,
+    /// Page every turn group.
+    All,
+}
+
+fn parse_host_paging(v: &str) -> Result<HostPaging, String> {
+    match v {
+        "auto" => Ok(HostPaging::Auto),
+        "all" => Ok(HostPaging::All),
+        _ => Err(format!(
+            "SOLVER_GPU_HOST_PAGING={v:?} is not \"auto\" or \"all\""
+        )),
+    }
+}
+
+/// Why a host-paged solve cannot run as asked (None: it can). The host
+/// keeps no arenas, so only a fresh GPU solve without `--save` qualifies.
+fn host_paging_refusal(opts: &Opts, use_gpu: bool) -> Option<&'static str> {
+    if !use_gpu {
+        Some("SOLVER_GPU_HOST_PAGING needs SOLVER_GPU=1")
+    } else if matches!(opts.mode, Mode::Resume(_)) {
+        Some("SOLVER_GPU_HOST_PAGING starts a fresh solve; resume needs host arenas")
+    } else if opts.save.is_some() {
+        Some("SOLVER_GPU_HOST_PAGING keeps only the average strategy; --save needs host arenas")
+    } else {
+        None
+    }
+}
+
 fn need<'a>(rest: &'a [String], i: usize, flag: &str) -> Result<&'a str, String> {
     rest.get(i + 1)
         .map(String::as_str)
@@ -484,6 +567,9 @@ fn resume_settings(solver: &mut Solver, env: &EnvOpts) {
             "warning: SOLVER_ISO={} overrides the save's isomorphism setting {}",
             env.iso as u8, solver.use_isomorphism as u8
         );
+        // a small save holds one branch of each group that is alike by suit:
+        // the others need its play before they are solved on their own
+        solver.ensure_symmetric();
         solver.use_isomorphism = env.iso;
     }
 }
@@ -594,7 +680,7 @@ fn run_batch(rest: &[String], env: &EnvOpts) {
         if save_each {
             std::fs::create_dir_all("saves").ok();
             let name = format!("saves/batch_{board}.gto");
-            if let Err(err) = solver.save(&name) {
+            if let Err(err) = solver.save_small(&name, Some(pct)) {
                 println!("          save failed: {err}");
             }
         }
@@ -807,10 +893,50 @@ fn solve_quiet(
     (p.iteration, p.exploit_pct_pot)
 }
 
-#[cfg(not(feature = "gpu"))]
-fn run_gpu(_solver: &mut Solver, _opts: &RunOptions) {
-    eprintln!("SOLVER_GPU=1 requires a build with `--features gpu`");
+#[cfg(not(any(feature = "gpu", all(feature = "metal", target_os = "macos"))))]
+fn run_gpu(_solver: &mut Solver, _opts: &RunOptions, _host_paging: Option<HostPaging>) {
+    eprintln!("SOLVER_GPU=1 requires a build with `--features gpu` (on a Mac: `--features metal`)");
     std::process::exit(1);
+}
+
+/// SOLVER_GPU=1 on an Apple silicon GPU, whatever the size of the tree.
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+fn run_gpu(solver: &mut Solver, opts: &RunOptions, host_paging: Option<HostPaging>) {
+    if host_paging.is_some() {
+        eprintln!("SOLVER_GPU_HOST_PAGING needs an NVIDIA card (`--features gpu`)");
+        std::process::exit(2);
+    }
+    let result = (|| -> Result<(), String> {
+        let pot = solver.spot.tree.config.starting_pot;
+        let mut gpu = solver::metal::MetalSolver::for_solve(solver)?;
+        println!("gpu: Metal, {:.1} MB", gpu.bytes() as f64 / 1e6);
+        let first = gpu.iteration;
+        let start = std::time::Instant::now();
+        loop {
+            gpu.iterate()?;
+            let it = gpu.iteration;
+            let last = it >= opts.max_iterations;
+            if !last && !it.is_multiple_of(opts.check_every.max(1)) {
+                continue;
+            }
+            let e = gpu.exploitability(solver)?;
+            let (pct, secs) = (e / pot * 100.0, start.elapsed().as_secs_f64());
+            println!("iter {it:5}  exploitability {e:8.4} chips ({pct:.3}% pot)  [{secs:.1}s]");
+            if last || pct <= opts.target_exploit_pct {
+                gpu.sync_to_cpu(solver)?;
+                println!(
+                    "done: iter {it} exploitability {pct:.3}% pot in {secs:.1}s ({:.1} ms/iter)  {}",
+                    secs * 1000.0 / (it - first).max(1) as f64,
+                    format_peak_rss(peak_rss_mb()),
+                );
+                return Ok(());
+            }
+        }
+    })();
+    if let Err(err) = result {
+        eprintln!("the GPU solver stopped: {err}");
+        std::process::exit(1);
+    }
 }
 
 /// Budget from the card's real free memory (Windows reports free VRAM
@@ -942,17 +1068,23 @@ fn parse_max_cards(v: &str) -> Result<Option<usize>, String> {
 /// byte count fits in a u64.
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 fn parse_budget_mb(v: &str) -> Result<u64, String> {
+    parse_mb("SOLVER_GPU_BUDGET_MB", v)
+}
+
+/// A positive whole number of MB in variable `var`, in bytes.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+fn parse_mb(var: &str, v: &str) -> Result<u64, String> {
     let mb = match v.parse::<u64>() {
         Ok(mb) if mb > 0 => mb,
         _ => {
             return Err(format!(
-                "SOLVER_GPU_BUDGET_MB={v:?} is not a positive integer number of MB"
+                "{var}={v:?} is not a positive integer number of MB"
             ))
         }
     };
     mb.checked_mul(1_000_000).ok_or_else(|| {
         format!(
-            "SOLVER_GPU_BUDGET_MB={v:?} is out of range (at most {} MB)",
+            "{var}={v:?} is out of range (at most {} MB)",
             u64::MAX / 1_000_000
         )
     })
@@ -978,6 +1110,95 @@ fn grouped_gpu_options(default_budget: u64) -> Result<Option<solver::gpu::HuGpuO
         max_cards_per_group,
         ..Default::default()
     }))
+}
+
+/// The layout options of a host-paged solve (SOLVER_GPU_HOST_PAGING):
+/// SOLVER_GPU_MAX_CARDS_PER_GROUP (default `auto`) and SOLVER_GPU_BUDGET_MB
+/// as for the grouped layout.
+#[cfg(feature = "gpu")]
+fn host_paged_gpu_options(
+    mode: HostPaging,
+    default_budget: u64,
+) -> Result<solver::gpu::HuGpuOptions, String> {
+    let max_cards_per_group = match std::env::var("SOLVER_GPU_MAX_CARDS_PER_GROUP") {
+        Ok(v) => parse_max_cards(&v)?,
+        Err(_) => None,
+    };
+    let budget_bytes = match std::env::var("SOLVER_GPU_BUDGET_MB") {
+        Ok(b) => parse_budget_mb(&b)?,
+        Err(_) => default_budget,
+    };
+    Ok(solver::gpu::HuGpuOptions {
+        budget_bytes: Some(budget_bytes),
+        terminal_scratch: Some(true),
+        full_arenas: None,
+        max_cards_per_group,
+        host_paging: match mode {
+            HostPaging::Auto => None,
+            HostPaging::All => Some(true),
+        },
+        host_budget_bytes: match std::env::var("SOLVER_GPU_HOST_BUDGET_MB") {
+            Ok(b) => Some(parse_mb("SOLVER_GPU_HOST_BUDGET_MB", &b)?),
+            Err(_) => default_host_budget_bytes(),
+        },
+        ..Default::default()
+    })
+}
+
+/// 80% of the available RAM (the server's arena cap uses the same share);
+/// None where it cannot be read.
+#[cfg(feature = "gpu")]
+fn default_host_budget_bytes() -> Option<u64> {
+    solver::sysmem::avail_mem_mb().map(|mb| (mb * 0.8 * 1e6) as u64)
+}
+
+/// Construction for a solver without host arenas (SOLVER_GPU_HOST_PAGING).
+#[cfg(feature = "gpu")]
+fn build_host_paged(solver: &Solver, mode: HostPaging) -> Result<solver::gpu::GpuSolver, String> {
+    let o = host_paged_gpu_options(mode, gpu_budget_bytes()).unwrap_or_else(|err| {
+        eprintln!("error: {err}");
+        std::process::exit(2);
+    });
+    let mb = |b: u64| b as f64 / 1e6;
+    let est = solver::gpu::estimate_compact_host_layout(&solver.spot, solver.use_isomorphism, &o);
+    let paged = est.paging.as_ref().map_or(0, |p| p.paged_groups);
+    println!(
+        "gpu layout: budget {:.0} MB, planned {:.1} MB in {} (arenas {:.1} | reach {:.1} | cfv {:.1} | tables {:.1} MB), {paged} host-paged",
+        mb(o.budget_bytes.unwrap_or(u64::MAX)),
+        mb(est.bytes.total()),
+        if est.groups.is_empty() {
+            "the resident layout".to_string()
+        } else {
+            format!("{} turn groups of {:?} cards", est.groups.len(), est.groups.iter().map(Vec::len).collect::<Vec<_>>())
+        },
+        mb(est.bytes.arenas),
+        mb(est.bytes.reach),
+        mb(est.bytes.cfv),
+        mb(est.bytes.tables),
+    );
+    if let Some(p) = &est.paging {
+        println!(
+            "host paging: {:.0} MB page-locked ({:.0} MB stays pinned for the strategy after the solve), host budget {}",
+            mb(p.host_pinned_bytes),
+            mb(p.host_pinned_after_solve_bytes),
+            o.host_budget_bytes
+                .map_or("unlimited".to_string(), |b| format!("{:.0} MB", mb(b))),
+        );
+    }
+    let gpu = solver::gpu::GpuSolver::with_options(solver, &o)?;
+    println!("gpu: {}", gpu.describe());
+    Ok(gpu)
+}
+
+/// Hand the solve back to the host solver: its arenas, or the compact
+/// average strategy of a solver without host arenas.
+#[cfg(feature = "gpu")]
+fn finish_gpu(mut gpu: solver::gpu::GpuSolver, solver: &mut Solver) {
+    if gpu.compact_host() {
+        gpu.finish_compact(solver).expect("gpu finish failed");
+    } else {
+        gpu.sync_to_cpu(solver).expect("gpu sync failed");
+    }
 }
 
 /// [`grouped_gpu_options`], exiting with the diagnostic on an invalid value.
@@ -1034,14 +1255,17 @@ fn build_grouped(
 }
 
 #[cfg(feature = "gpu")]
-fn run_gpu(solver: &mut Solver, opts: &RunOptions) {
+fn run_gpu(solver: &mut Solver, opts: &RunOptions, host_paging: Option<HostPaging>) {
     let pot = solver.spot.tree.config.starting_pot;
     // A save can record an algorithm the GPU engine cannot run (pcfr+) or a
     // tree the device cannot hold; report that instead of panicking through
     // `expect`.
-    let built = match grouped_gpu_options_or_exit(gpu_budget_bytes()) {
-        Some(o) => build_grouped(solver, &o),
-        None => solver::gpu::GpuSolver::new(solver),
+    let built = match host_paging {
+        Some(mode) => build_host_paged(solver, mode),
+        None => match grouped_gpu_options_or_exit(gpu_budget_bytes()) {
+            Some(o) => build_grouped(solver, &o),
+            None => solver::gpu::GpuSolver::new(solver),
+        },
     };
     let mut gpu = match built {
         Ok(gpu) => gpu,
@@ -1085,7 +1309,7 @@ fn run_gpu(solver: &mut Solver, opts: &RunOptions) {
         // `--save`): without this the save would write the iteration-0
         // arenas that are still on the host while the device holds the
         // profiled ones.
-        gpu.sync_to_cpu(solver).expect("gpu sync failed");
+        finish_gpu(gpu, solver);
         return;
     }
     let start = std::time::Instant::now();
@@ -1117,13 +1341,14 @@ fn run_gpu(solver: &mut Solver, opts: &RunOptions) {
                 gpu_secs,
             );
             if pct <= opts.target_exploit_pct || gpu.iteration >= opts.max_iterations {
-                gpu.sync_to_cpu(solver).expect("gpu sync failed");
+                let iteration = gpu.iteration;
+                finish_gpu(gpu, solver);
                 // A resumed solve starts at the saved iteration, so divide by
                 // the iterations THIS invocation ran, not the cumulative count.
-                let ran = gpu.iteration.saturating_sub(start_iteration).max(1);
+                let ran = iteration.saturating_sub(start_iteration).max(1);
                 println!(
                     "done: iter {} exploitability {:.3}% pot in {:.1}s (gpu kernels {:.2}s = {:.0} ms/iter)  {}",
-                    gpu.iteration,
+                    iteration,
                     pct,
                     start.elapsed().as_secs_f64(),
                     gpu_secs,
@@ -1227,6 +1452,42 @@ mod tests {
         };
         assert!(small(5_400));
         assert!(!small(5_500));
+    }
+
+    #[test]
+    fn host_budget_parses_mb_and_names_its_variable() {
+        assert_eq!(
+            parse_mb("SOLVER_GPU_HOST_BUDGET_MB", "24000"),
+            Ok(24_000_000_000)
+        );
+        for bad in ["", "0", "-1", "1.5", "lots"] {
+            let err = parse_mb("SOLVER_GPU_HOST_BUDGET_MB", bad).unwrap_err();
+            assert!(err.starts_with("SOLVER_GPU_HOST_BUDGET_MB="), "{err}");
+        }
+    }
+
+    #[test]
+    fn host_paging_parses_auto_and_all() {
+        assert_eq!(parse_host_paging("auto"), Ok(HostPaging::Auto));
+        assert_eq!(parse_host_paging("all"), Ok(HostPaging::All));
+        for bad in ["", "1", "0", "on", "Auto", "ALL", " auto"] {
+            assert!(parse_host_paging(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn host_paging_refuses_what_needs_host_arenas() {
+        let fresh = parse_args(&["spot.json"]).unwrap();
+        assert_eq!(host_paging_refusal(&fresh, true), None);
+        assert!(host_paging_refusal(&fresh, false)
+            .unwrap()
+            .contains("SOLVER_GPU=1"));
+        let resume = parse_args(&["resume", "a.gto"]).unwrap();
+        assert!(host_paging_refusal(&resume, true)
+            .unwrap()
+            .contains("resume"));
+        let save = parse_args(&["spot.json", "--save", "out.gto"]).unwrap();
+        assert!(host_paging_refusal(&save, true).unwrap().contains("--save"));
     }
 
     #[test]

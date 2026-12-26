@@ -30,8 +30,8 @@ use serde::Serialize;
 
 use super::{
     equity::{class_prob, NUM_CLASSES},
-    Arena, PreflopSolver, DCFR_ALPHA, DCFR_GAMMA, KIND_ACTION, PAR_DEPTH, PRUNE_REFRESH,
-    PRUNE_WARMUP,
+    normalize_actions, Arena, PreflopSolver, DCFR_ALPHA, DCFR_GAMMA, KIND_ACTION, PAR_DEPTH,
+    PRUNE_REFRESH, PRUNE_WARMUP,
 };
 
 /// The free types' own arenas. Only the ruled seats' action nodes have a
@@ -74,10 +74,10 @@ impl PreflopSolver {
     /// so (in hero mode) the hero's average strategy restarts from its
     /// current regrets, like hero entry.
     pub fn set_trust(&mut self, trust: Option<f32>) -> Result<(), String> {
-        if let Some(t) = trust {
-            if !t.is_finite() || !(0.0..=1.0).contains(&t) {
-                return Err(format!("trust must be between 0 and 1, got {t}"));
-            }
+        if let Some(t) = trust
+            && (!t.is_finite() || !(0.0..=1.0).contains(&t))
+        {
+            return Err(format!("trust must be between 0 and 1, got {t}"));
         }
         let changed = self.trust.unwrap_or(1.0) != trust.unwrap_or(1.0);
         self.trust = trust;
@@ -112,18 +112,13 @@ impl PreflopSolver {
 
     /// Clear the hero's average and the free types' averages, keep the
     /// regrets, and start the discount schedule again.
-    fn restart_hero_average(&mut self) {
+    pub(super) fn restart_hero_average(&mut self) {
         let Some(h) = self.hero else { return };
-        let blocks = self.seat_blocks(h);
-        // SAFETY: &mut self, no traversal running
-        unsafe {
-            let ss = self.strat_sum.slice_mut();
-            for (off, len) in blocks {
-                ss[off..off + len].iter_mut().for_each(|v| *v = 0.0);
-            }
-            if let Some(f) = self.pf_free.as_ref() {
-                f.strat.slice_mut().iter_mut().for_each(|v| *v = 0.0);
-            }
+        self.fade_averages(&self.only(h), 0.0);
+        if let Some(f) = self.pf_free.as_ref() {
+            // SAFETY: &mut self, no traversal running
+            let free = unsafe { f.strat.slice_mut() };
+            free.iter_mut().for_each(|v| *v = 0.0);
         }
         self.iteration = 0;
         self.trust_epoch = self.trust_epoch.wrapping_add(1);
@@ -191,43 +186,19 @@ impl PreflopSolver {
     }
 
     fn free_current(&self, f: &PfFree, node: usize, sigma: &mut [f32]) {
-        let na = self.nodes[node].actions.len();
-        let o = f.off[node] as usize;
         // SAFETY: read-only view of a block only this subtree writes
-        let r = unsafe { f.regrets.slice() };
-        for h in 0..NUM_CLASSES {
-            let mut sum = 0f32;
-            for a in 0..na {
-                sum += r[o + a * NUM_CLASSES + h].max(0.0);
-            }
-            for a in 0..na {
-                sigma[a * NUM_CLASSES + h] = if sum > 1e-12 {
-                    r[o + a * NUM_CLASSES + h].max(0.0) / sum
-                } else {
-                    1.0 / na as f32
-                };
-            }
+        let regrets = unsafe { &f.regrets.slice()[f.off[node] as usize..] };
+        for (s, r) in sigma.iter_mut().zip(regrets) {
+            *s = r.max(0.0);
         }
+        normalize_actions(sigma);
     }
 
     fn free_average(&self, f: &PfFree, node: usize, sigma: &mut [f32]) {
-        let na = self.nodes[node].actions.len();
-        let o = f.off[node] as usize;
         // SAFETY: as free_current
-        let s = unsafe { f.strat.slice() };
-        for h in 0..NUM_CLASSES {
-            let mut sum = 0f32;
-            for a in 0..na {
-                sum += s[o + a * NUM_CLASSES + h];
-            }
-            for a in 0..na {
-                sigma[a * NUM_CLASSES + h] = if sum > 1e-12 {
-                    s[o + a * NUM_CLASSES + h] / sum
-                } else {
-                    1.0 / na as f32
-                };
-            }
-        }
+        let strat = unsafe { &f.strat.slice()[f.off[node] as usize..] };
+        sigma.copy_from_slice(&strat[..sigma.len()]);
+        normalize_actions(sigma);
     }
 
     /// The free type's sigma at its seat's node: a point lock binds it too,
@@ -288,7 +259,7 @@ impl PreflopSolver {
     ) -> Vec<f32> {
         let ps = self.seat_of(f, tp);
         let nd = &self.nodes[node];
-        if nd.kind != KIND_ACTION {
+        if nd.kind != KIND_ACTION || self.settled(nd, ps) {
             let mut out = vec![0f32; NUM_CLASSES];
             let mixed = self.mixed_reaches(f, ps, reaches, mix);
             self.terminal_value(node, ps, &mixed, &mut out);
@@ -449,7 +420,7 @@ impl PreflopSolver {
     ) -> Option<(Vec<f32>, Vec<f32>)> {
         let ps = self.seat_of(f, tp);
         let nd = &self.nodes[node];
-        if nd.kind != KIND_ACTION {
+        if nd.kind != KIND_ACTION || self.settled(nd, ps) {
             let mut out = vec![0f32; NUM_CLASSES];
             let mixed = self.mixed_reaches(f, ps, reaches, mix);
             self.terminal_value(node, ps, &mixed, &mut out);

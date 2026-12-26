@@ -86,26 +86,11 @@ impl Leaf3Gpu {
         ctx: &Arc<CudaContext>,
         stream: &Arc<CudaStream>,
         s: &PreflopSolver,
-        arch: &'static str,
     ) -> Result<Option<Self>, String> {
         let Some(st) = s.leaf3.as_ref().filter(|st| !st.nodes.is_empty()) else {
             return Ok(None);
         };
-        static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        let ptx = PTX
-            .get_or_init(|| {
-                cudarc::nvrtc::compile_ptx_with_opts(
-                    include_str!("leaf3.cu"),
-                    cudarc::nvrtc::CompileOptions {
-                        arch: Some(arch),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)
-            })
-            .clone()?;
-        let module = ctx.load_module(ptx).map_err(e)?;
+        let module = crate::gpu::programs::module(ctx, include_str!("leaf3.cu"))?;
         let seats: Vec<i32> = st
             .seats
             .iter()
@@ -139,7 +124,6 @@ impl Leaf3Gpu {
         ctx: &Arc<CudaContext>,
         stream: &Arc<CudaStream>,
         s: &PreflopSolver,
-        arch: &'static str,
     ) -> Result<(), String> {
         let (Some(st), Some(pot_inputs)) = (s.leaf3.as_ref(), s.leaf3_pot_inputs()) else {
             return Ok(());
@@ -153,7 +137,6 @@ impl Leaf3Gpu {
                 INPUTS3,
                 OUTPUTS3,
                 st.nodes.len(),
-                arch,
             )?,
             d_pot_inputs: stream.clone_htod(&pot_inputs).map_err(e)?,
         });

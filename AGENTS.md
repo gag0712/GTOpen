@@ -14,7 +14,7 @@ to run, which choices are the owner's and what went wrong before.
 | --- | --- |
 | Preflop Lab: game settings, API, saves, scenarios, ready-made charts, running a study | [preflop-lab.md](docs/agents/preflop-lab.md) |
 | Postflop API for two and three players, locks, player models, position names | [postflop.md](docs/agents/postflop.md) |
-| Browse, hand grids, hover tips, screen sizes, which tab opens | [browse-and-page.md](docs/agents/browse-and-page.md) |
+| Browse, hand grids, hover tips, colors on any page, screen sizes, which tab opens | [browse-and-page.md](docs/agents/browse-and-page.md) |
 | WHY: the split, its words, the hidden solve | [why.md](docs/agents/why.md) |
 | Reports, turn and river reports, the report queue, batches that overlap | [reports.md](docs/agents/reports.md) |
 | My Hands: reading files, the check, typed-in hands, tournaments, filters, leaks, charts | [my-hands.md](docs/agents/my-hands.md) |
@@ -22,6 +22,8 @@ to run, which choices are the owner's and what went wrong before.
 | Practice | [practice.md](docs/agents/practice.md) |
 | Share solves, its relay and what may be sent | [share-solves.md](docs/agents/share-solves.md) |
 | Size comparisons, warm starts, the first pass, accuracy checks, re-solves | [solving.md](docs/agents/solving.md) |
+| Solving on a Mac's GPU: what it covers, its limits, its tests | [metal.md](docs/metal.md) |
+| The Mac app and the Windows setup: a new shipped file, where files are read and written, QUIT, a release | [packages.md](docs/packages.md) |
 | Older notes on the owner's computers and research drives | [machines-and-storage.md](docs/agents/machines-and-storage.md) |
 
 How the engine works is in `docs/technical_reference.md`, the data pool in
@@ -75,6 +77,7 @@ GTOpen.cmd                                       # Windows launcher: builds, put
 cargo test --release -p solver                   # full suite; keep green
 cargo test --release --features gpu --test gpu --test preflop_gpu -- --test-threads=1   # GPU equivalence suites
 cargo test --release --features gpu -p solver --lib multiway -- --ignored --test-threads=1   # three-player GPU tests (ignored without a card)
+tools/check-windows.sh                           # on a Mac or Linux: does it still compile for Windows? (what it needs stands in it)
 ```
 
 - No card in this machine, or the owner's card should stay free: put
@@ -82,6 +85,11 @@ cargo test --release --features gpu -p solver --lib multiway -- --ignored --test
   It builds here, runs on a rented Colab card, brings back the log and stops
   the machine (`tools/cloud-gpu/README.md`). A speed given for a particular
   card, and anything about Windows, is still measured on that computer.
+
+- Code that only Windows uses (`cfg(windows)`) is compiled by no build on a Mac
+  or Linux. After a change of it, of the Rust edition or of a dependency run
+  `tools/check-windows.sh`: 1.99.2 to 1.102.1 did not build on Windows, and
+  nobody saw it.
 
 - Every build is for the processor of the machine that builds
   (`.cargo/config.toml`: `-C target-cpu=native`). GTOpen is compiled where it

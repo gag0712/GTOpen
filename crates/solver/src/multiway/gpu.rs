@@ -55,7 +55,9 @@ const HEADROOM: u64 = 512 << 20;
 const MAX_ACTIONS_Q: usize = 16;
 
 /// kernels.cu for solves in small numbers.
-const SMALL_KERNELS: &str = concat!("#define SMALL_NUMBERS 1\n", include_str!("kernels.cu"));
+pub(crate) const SMALL_KERNELS: &str =
+    concat!("#define SMALL_NUMBERS 1\n", include_str!("kernels.cu"));
+pub(crate) const KERNELS: &str = include_str!("kernels.cu");
 
 fn e(err: impl std::fmt::Debug) -> String {
     format!("cuda: {err:?}")
@@ -1155,23 +1157,28 @@ fn estimate(spot: &MwSpot, algo: Algorithm, with_small: bool) -> (u64, u64, u64)
     (full, min, small.min(min))
 }
 
-/// Device bytes a solve may plan for. `SOLVER_GPU_MEM_GB` overrides it.
-/// On Windows (WDDM) the driver's free-memory figure ignores what the
-/// desktop holds and allocations past physical VRAM succeed but page to
-/// system RAM, so the budget also keeps 12% of the card free there.
-fn device_budget(free: u64, total: u64) -> u64 {
-    if let Some(gb) = std::env::var("SOLVER_GPU_MEM_GB")
-        .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-    {
-        return (gb * 1e9) as u64;
+/// `SOLVER_GPU_MEM_GB`: the bytes a solve may plan for, whatever is free.
+fn budget_override() -> Option<u64> {
+    let gb = std::env::var("SOLVER_GPU_MEM_GB").ok()?.parse::<f64>().ok();
+    gb.map(|gb| (gb * 1e9) as u64)
+}
+
+/// How much of a card with `total` bytes a three-player solve may need by
+/// `estimate_with_small`, however much of it is free. On Windows (WDDM) the
+/// driver's free-memory figure ignores what the desktop holds and allocations
+/// past physical VRAM succeed but page to system RAM, so 12% of the card stay
+/// free there.
+pub fn card_share(total: u64) -> u64 {
+    match budget_override() {
+        Some(bytes) => bytes + HEADROOM,
+        None if cfg!(windows) => total - total / 8,
+        None => total,
     }
-    let cap = if cfg!(windows) {
-        total - total / 8
-    } else {
-        total
-    };
-    free.min(cap).saturating_sub(HEADROOM)
+}
+
+/// Device bytes a solve may plan for.
+fn device_budget(free: u64, total: u64) -> u64 {
+    budget_override().unwrap_or_else(|| free.min(card_share(total)).saturating_sub(HEADROOM))
 }
 
 /// Overrides for tests and tuning.
@@ -1450,7 +1457,8 @@ impl MwGpuSolver {
         Self::build(spot, algo, None, opts, None)
     }
 
-    /// Continue from a CPU solver's state (any storage; locks unsupported).
+    /// Continue from a CPU solver's state (any storage). A solve with locks
+    /// is refused: it runs on the CPU.
     pub fn from_solver(s: &MwSolver) -> Result<MwGpuSolver, String> {
         Self::from_solver_with(s, &MwGpuOptions::default())
     }
@@ -1502,7 +1510,7 @@ impl MwGpuSolver {
                 || init.is_none_or(|s| s.regrets.iter().chain(&s.strat).all(Store::is_blank)),
             "a solver at iteration 0 holds a solve"
         );
-        let ctx = CudaContext::new(0).map_err(e)?;
+        let ctx = crate::gpu::context()?;
         let stream = ctx.new_stream().map_err(e)?;
         // One stream: cross-stream event tracking is unnecessary and its
         // events would break graph capture.
@@ -1523,28 +1531,11 @@ impl MwGpuSolver {
         let mut plan = Plan::build(&spot, &layout, term, &groups)?;
         let mut runs = layout.runs(&spot);
 
-        let (cc_maj, cc_min) = ctx.compute_capability().map_err(e)?;
-        let arch: &'static str = Box::leak(format!("compute_{cc_maj}{cc_min}").into_boxed_str());
-        static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        static SMALL_PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        let compile = |source: &str| {
-            cudarc::nvrtc::compile_ptx_with_opts(
-                source,
-                cudarc::nvrtc::CompileOptions {
-                    arch: Some(arch),
-                    ..Default::default()
-                },
-            )
-            .map_err(e)
+        let program = match small {
+            None => KERNELS,
+            Some(_) => SMALL_KERNELS,
         };
-        let ptx = match small {
-            None => PTX.get_or_init(|| compile(include_str!("kernels.cu"))),
-            Some(_) => SMALL_PTX.get_or_init(|| compile(SMALL_KERNELS)),
-        }
-        .clone()?;
-        let module = ctx.load_module(ptx).map_err(e)?;
+        let module = crate::gpu::programs::module(&ctx, program)?;
         let func = |name: &str| module.load_function(name).map_err(e);
         let f_up_show = func("mw_up_show")?;
         // Always opt in: the kernel's static shared memory counts toward the
@@ -2482,7 +2473,7 @@ impl MwGpuSolver {
                     .end_capture(sys::CUgraphInstantiate_flags::CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH)
                     .map_err(e)?;
                 res?;
-                graphs.push(g.ok_or("graph capture failed")?);
+                graphs.push(g.ok_or_else(|| "graph capture failed".to_string())?);
             }
             self.graphs = Some(graphs);
         }
@@ -3083,7 +3074,7 @@ mod tests {
     /// PTX compiles (needs libnvrtc, not a device).
     #[test]
     fn kernels_compile() {
-        for source in [include_str!("kernels.cu"), SMALL_KERNELS] {
+        for source in [KERNELS, SMALL_KERNELS] {
             cudarc::nvrtc::compile_ptx_with_opts(
                 source,
                 cudarc::nvrtc::CompileOptions {
@@ -3335,6 +3326,39 @@ mod tests {
             Algorithm::Dcfr,
             30,
         );
+    }
+
+    /// The players have different sizes, one of them no bets at all.
+    fn menu_per_seat() -> Arc<MwSpot> {
+        let mut c = spot("Ks9d4c7h", [60.0; 3], "50", "a", 0.0).config.clone();
+        for street in &mut c.tree.sizing[1] {
+            street.bet = parse_sizes("33 100").unwrap();
+            street.raise = parse_sizes("3x").unwrap();
+        }
+        for street in &mut c.tree.sizing[2] {
+            street.bet = Vec::new();
+        }
+        assert!(c.tree.shared_sizing().is_none());
+        Arc::new(MwSpot::new(c).unwrap())
+    }
+
+    #[test]
+    #[ignore = "needs a CUDA device"]
+    fn gpu_matches_cpu_menu_per_seat() {
+        check(menu_per_seat(), Algorithm::Dcfr, 8);
+    }
+
+    /// The memory figures follow each player's own sizes (no card needed).
+    #[test]
+    fn estimates_follow_the_sizes_of_each_seat() {
+        let of = |sp: &MwSpot| estimate_with_small(sp, Algorithm::Dcfr);
+        let apart = menu_per_seat();
+        let mut c = apart.config.clone();
+        c.tree.sizing[1][2].bet.pop();
+        let fewer = MwSpot::new(c).unwrap();
+        let (a, b) = (of(&apart), of(&fewer));
+        assert!(b.0 > 0 && b.2 > 0);
+        assert!(b.0 < a.0, "{b:?} against {a:?}");
     }
 
     #[test]

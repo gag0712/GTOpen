@@ -416,14 +416,17 @@ pub(crate) fn start(
     if state.report.lock().unwrap().running {
         return Err((StatusCode::CONFLICT, "a report is already running".into()));
     }
-    // a sweep's own name holds no line summaries; a re-run must not inherit
-    // boards from an older run of any of its variants
-    let _ = std::fs::remove_dir_all(report_lines_dir(&req.name).map_err(bad_request)?);
-    for v in &variants {
-        let _ = std::fs::remove_dir_all(&v.lines_dir);
-        std::fs::create_dir_all(&v.lines_dir).map_err(|e| bad_request(e.to_string()))?;
-    }
+    let own_lines = report_lines_dir(&req.name).map_err(bad_request)?;
+    // (first: a run that is refused leaves the old reports whole)
     claim_report(&state, &req.name, flops.len())?;
+    // a sweep's own name holds no line summaries; a re-run must not inherit
+    // boards from an older run of any of its variants, nor the variants of
+    // sizes (and maybe a spot) that only the older run had
+    let _ = std::fs::remove_dir_all(own_lines);
+    delete_variants(&path);
+    for v in &variants {
+        empty_dir(&state, &v.lines_dir)?;
+    }
     let solves_per_board = grid.len() + spec.refine;
     let app = state.clone();
     std::thread::spawn(move || {
@@ -597,10 +600,10 @@ fn run(
         let _ = write_all(&rows, &boards, variants, false);
     }
     let done = rows.len();
-    if let Err(e) = write_all(&rows, &boards, variants, err.is_empty() && !stopped) {
-        if err.is_empty() {
-            err = e;
-        }
+    if let Err(e) = write_all(&rows, &boards, variants, err.is_empty() && !stopped)
+        && err.is_empty()
+    {
+        err = e;
     }
     if !err.is_empty() {
         mark_report_failed(path, &err);

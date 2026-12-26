@@ -1,0 +1,262 @@
+//! The little of Metal the solver needs: shared buffers, kernels compiled from
+//! source when the program runs, and compute encoders.
+
+use std::{ffi::c_void, ptr::NonNull};
+
+use objc2::{
+    rc::{autoreleasepool, Retained},
+    runtime::ProtocolObject,
+    Message,
+};
+use objc2_foundation::NSString;
+use objc2_metal::{
+    MTLBarrierScope, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineState,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLDispatchType, MTLGPUFamily, MTLLanguageVersion,
+    MTLLibrary, MTLResource, MTLResourceOptions, MTLResourceUsage, MTLSize,
+};
+
+pub(super) struct Device {
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    library: Retained<ProtocolObject<dyn MTLLibrary>>,
+}
+
+pub(super) struct Kernel {
+    state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    group: usize,
+}
+
+impl Kernel {
+    /// Threads of a threadgroup.
+    pub fn group(&self) -> usize {
+        self.group
+    }
+
+    /// Threads of a simdgroup.
+    pub fn lanes(&self) -> usize {
+        self.state.threadExecutionWidth()
+    }
+}
+
+/// A buffer both the CPU and the GPU see.
+pub(super) struct Buf {
+    raw: Retained<ProtocolObject<dyn MTLBuffer>>,
+    bytes: usize,
+}
+
+// SAFETY: a buffer's address and contents may be used from any thread; what is
+// read or written there is up to the callers of `slice` and `part`.
+unsafe impl Sync for Buf {}
+
+impl Buf {
+    pub fn address(&self) -> u64 {
+        self.raw.gpuAddress()
+    }
+
+    /// Entries of `T` it holds.
+    pub fn len<T>(&self) -> usize {
+        self.bytes / size_of::<T>()
+    }
+
+    /// # Safety
+    /// No kernel that writes the buffer may be queued.
+    pub unsafe fn slice<T>(&self) -> &[T] {
+        let from = self.raw.contents().as_ptr() as *const T;
+        unsafe { std::slice::from_raw_parts(from, self.bytes / size_of::<T>()) }
+    }
+
+    /// # Safety
+    /// No kernel that uses the buffer may be queued, and nobody else may hold
+    /// the same part.
+    #[allow(clippy::mut_from_ref)]
+    pub unsafe fn part<T>(&self, off: usize, len: usize) -> &mut [T] {
+        assert!((off + len) * size_of::<T>() <= self.bytes);
+        let from = self.raw.contents().as_ptr() as *mut T;
+        unsafe { std::slice::from_raw_parts_mut(from.add(off), len) }
+    }
+}
+
+impl Device {
+    /// This Mac's GPU, with the kernels of `source` compiled. Apple silicon
+    /// only: they use GPU addresses in a plain struct (Metal 3) and shared
+    /// memory.
+    pub fn open(source: &str) -> Result<Device, String> {
+        autoreleasepool(|_| {
+            let device = MTLCreateSystemDefaultDevice().ok_or("no Metal device")?;
+            if !device.hasUnifiedMemory()
+                || !device.supportsFamily(MTLGPUFamily::Apple7)
+                || !device.supportsFamily(MTLGPUFamily::Metal3)
+            {
+                return Err("the Metal solver needs an Apple silicon GPU and macOS 13".into());
+            }
+            let options = MTLCompileOptions::new();
+            // what macOS 13 understands: anything newer fails here, on every Mac
+            options.setLanguageVersion(MTLLanguageVersion::Version3_0);
+            // No reordering of sums: it costs nothing here, and hands that
+            // break even come out as exact ties more often, as on the CPU.
+            #[allow(deprecated)] // its successor needs macOS 15
+            options.setFastMathEnabled(false);
+            let library = device
+                .newLibraryWithSource_options_error(&NSString::from_str(source), Some(&options))
+                .map_err(|e| format!("Metal compile: {}", e.localizedDescription()))?;
+            let queue = device.newCommandQueue().ok_or("no Metal command queue")?;
+            Ok(Device {
+                device,
+                queue,
+                library,
+            })
+        })
+    }
+
+    /// Memory macOS recommends the GPU to use at most, in bytes.
+    pub fn working_set(&self) -> u64 {
+        self.device.recommendedMaxWorkingSetSize()
+    }
+
+    /// Bytes of threadgroup memory a kernel can have at most.
+    pub fn group_memory(&self) -> usize {
+        self.device.maxThreadgroupMemoryLength()
+    }
+
+    /// `group` threads at most, a multiple of the pipeline's simdgroup.
+    pub fn kernel(&self, name: &str, group: usize) -> Result<Kernel, String> {
+        let f = self
+            .library
+            .newFunctionWithName(&NSString::from_str(name))
+            .ok_or_else(|| format!("Metal kernel {name} is missing"))?;
+        let state = self
+            .device
+            .newComputePipelineStateWithFunction_error(&f)
+            .map_err(|e| format!("Metal kernel {name}: {}", e.localizedDescription()))?;
+        let lanes = state.threadExecutionWidth();
+        let group = group.min(state.maxTotalThreadsPerThreadgroup()) / lanes * lanes;
+        if group == 0 {
+            return Err(format!("Metal kernel {name}: no usable threadgroup size"));
+        }
+        Ok(Kernel { state, group })
+    }
+
+    /// A buffer of `len` zeros (never empty: a table may have no entries).
+    pub fn zeroed<T>(&self, len: usize) -> Result<Buf, String> {
+        let bytes = len.max(1) * size_of::<T>();
+        if bytes > self.device.maxBufferLength() {
+            return Err(format!(
+                "{} MB is more than one Metal buffer holds",
+                bytes / 1_000_000
+            ));
+        }
+        let raw = self
+            .device
+            .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
+            .ok_or_else(|| format!("no room for a Metal buffer of {} MB", bytes / 1_000_000))?;
+        // SAFETY: the buffer is new and `bytes` long.
+        unsafe { std::ptr::write_bytes(raw.contents().as_ptr() as *mut u8, 0, bytes) };
+        Ok(Buf { raw, bytes })
+    }
+
+    pub fn upload<T: Copy>(&self, data: &[T]) -> Result<Buf, String> {
+        let buf = self.zeroed::<T>(data.len())?;
+        // SAFETY: the buffer is new.
+        unsafe { buf.part::<T>(0, data.len()) }.copy_from_slice(data);
+        Ok(buf)
+    }
+
+    /// A command buffer with one encoder whose dispatches may overlap;
+    /// `Encoder::barrier` separates those that must not. The buffers are
+    /// tracked, so command buffers run in the order they are committed.
+    pub fn encoder<T>(
+        &self,
+        tables: &T,
+        fixed: &[&Buf],
+        written: &[&Buf],
+    ) -> Result<Encoder, String> {
+        autoreleasepool(|_| {
+            let commands = self
+                .queue
+                .commandBuffer()
+                .ok_or("no Metal command buffer")?;
+            let enc = commands
+                .computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent)
+                .ok_or("no Metal encoder")?;
+            for (list, usage) in [
+                (fixed, MTLResourceUsage::Read),
+                (written, MTLResourceUsage::Read | MTLResourceUsage::Write),
+            ] {
+                let mut raw: Vec<NonNull<ProtocolObject<dyn MTLResource>>> = list
+                    .iter()
+                    .map(|b| {
+                        let r: &ProtocolObject<dyn MTLResource> = ProtocolObject::from_ref(&*b.raw);
+                        NonNull::from(r)
+                    })
+                    .collect();
+                // SAFETY: `raw` holds `len` live resources.
+                unsafe {
+                    enc.useResources_count_usage(
+                        NonNull::new(raw.as_mut_ptr()).unwrap(),
+                        raw.len(),
+                        usage,
+                    )
+                };
+            }
+            // SAFETY: Metal copies the bytes (under 4 KB) at once.
+            unsafe { enc.setBytes_length_atIndex(NonNull::from(tables).cast(), size_of::<T>(), 0) };
+            Ok(Encoder { commands, enc })
+        })
+    }
+}
+
+pub(super) struct Encoder {
+    commands: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
+    enc: Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
+}
+
+impl Encoder {
+    /// `count` threadgroups of `kernel`, with `shared` bytes of threadgroup
+    /// memory by index.
+    pub fn dispatch<A>(&mut self, kernel: &Kernel, args: &A, count: usize, shared: &[usize]) {
+        self.enc.setComputePipelineState(&kernel.state);
+        // SAFETY: Metal copies the bytes at once.
+        unsafe {
+            let bytes: NonNull<c_void> = NonNull::from(args).cast();
+            self.enc.setBytes_length_atIndex(bytes, size_of::<A>(), 1);
+        }
+        for (i, len) in shared.iter().enumerate() {
+            // SAFETY: a length in multiples of 16 bytes, as Metal asks.
+            unsafe {
+                self.enc
+                    .setThreadgroupMemoryLength_atIndex(len.next_multiple_of(16).max(16), i)
+            };
+        }
+        let size = |width| MTLSize {
+            width,
+            height: 1,
+            depth: 1,
+        };
+        self.enc
+            .dispatchThreadgroups_threadsPerThreadgroup(size(count), size(kernel.group));
+    }
+
+    pub fn barrier(&mut self) {
+        self.enc.memoryBarrierWithScope(MTLBarrierScope::Buffers);
+    }
+
+    pub fn commit(self) -> Pending {
+        self.enc.endEncoding();
+        self.commands.commit();
+        Pending(self.commands.retain())
+    }
+}
+
+pub(super) struct Pending(Retained<ProtocolObject<dyn MTLCommandBuffer>>);
+
+impl Pending {
+    pub fn wait(self) -> Result<(), String> {
+        self.0.waitUntilCompleted();
+        if self.0.status() == MTLCommandBufferStatus::Error {
+            let why = self.0.error().map(|e| e.localizedDescription().to_string());
+            return Err(format!("Metal: {}", why.unwrap_or_default()));
+        }
+        Ok(())
+    }
+}

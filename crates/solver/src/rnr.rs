@@ -109,10 +109,10 @@ impl Solver {
     /// game, weighted by DCFR's schedule, and a warm-started trust
     /// sweep stalls far from the new equilibrium.
     pub fn set_trust(&mut self, trust: Option<f32>) -> Result<(), String> {
-        if let Some(t) = trust {
-            if !t.is_finite() || !(0.0..=1.0).contains(&t) {
-                return Err(format!("trust must be between 0 and 1, got {t}"));
-            }
+        if let Some(t) = trust
+            && (!t.is_finite() || !(0.0..=1.0).contains(&t))
+        {
+            return Err(format!("trust must be between 0 and 1, got {t}"));
         }
         let changed = self.trust.unwrap_or(1.0) != trust.unwrap_or(1.0);
         self.trust = trust;
@@ -136,6 +136,7 @@ impl Solver {
     /// Go on from the current regrets with the discount clock at `clock` and
     /// what `kept` says of the rest.
     pub(crate) fn restart(&mut self, clock: u32, kept: Kept) {
+        assert!(self.has_arenas(), "a restart needs host arenas");
         // the free villain restarts everywhere, his profile nodes included
         self.sync_free_arenas(self.rnr_active());
         if kept.averages > 0.0 {
@@ -343,10 +344,10 @@ impl Solver {
                             &mut vals[a * nh..(a + 1) * nh],
                         );
                     }
-                    if !self.fits.is_empty() {
-                        if let Some(fit) = self.fits.get(&node_idx) {
-                            fit.apply(&sigma, reach_p, &mut vals, na, nh);
-                        }
+                    if !self.fits.is_empty()
+                        && let Some(fit) = self.fits.get(&node_idx)
+                    {
+                        fit.apply(&sigma, reach_p, &mut vals, na, nh);
                     }
                     for a in 0..na {
                         let sig = &sigma[a * nh..(a + 1) * nh];

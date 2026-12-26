@@ -47,6 +47,7 @@ console.log('version label tests passed');
   assert.equal(needsRestart({ ...info, server_level: NEEDS_SERVER_LEVEL + 1 }), false);
   assert.equal(needsRestart(info), true, 'a server from before the level reports none');
   assert.equal(needsRestart(null), true, 'a server with no /api/version is older still');
+  assert.equal(needsRestart({ ...info, server_level: NEEDS_SERVER_LEVEL, replaced: true }), true, 'an update was put over the app that runs');
   const note = () => { const hidden = new Set(['hidden']); return { textContent: '', dataset: {}, classList: { toggle: (c, on) => on ? hidden.add(c) : hidden.delete(c), contains: c => hidden.has(c) } }; };
   let n = note();
   await initVersion(link(), async () => ({ ...info, server_level: NEEDS_SERVER_LEVEL }), n);

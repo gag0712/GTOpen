@@ -621,10 +621,10 @@ fn inspect_profile(
     if request.context.is_some() && request.bucket != BUCKET_VS_3BET {
         return Err("Re-raise context requires the Vs 3-bet+ bucket".into());
     }
-    if let Some(c) = &request.limp_context {
-        if request.bucket != BUCKET_VS_LIMPS || !(1..=3).contains(&c.limpers) {
-            return Err("Invalid limp evidence context".into());
-        }
+    if let Some(c) = &request.limp_context
+        && (request.bucket != BUCKET_VS_LIMPS || !(1..=3).contains(&c.limpers))
+    {
+        return Err("Invalid limp evidence context".into());
     }
     if request.bucket == BUCKET_UNOPENED && cfg.unraised_winner() == Some(seat) {
         return Ok(ModelEvidence::new(
@@ -744,6 +744,9 @@ fn inspect_profile(
     {
         e.details.push("This editor grid is the pooled vs-raise policy. Actual game nodes select the applicable size band or after-entry defense first.".into());
     }
+    if let Some(price) = response.and_then(|r| r.usual_prices.get(&policy_key)) {
+        e.details.push(format!("This is the answer to an ordinary raise, one whose call costs {:.0}% of the pot. In the game more hands fold to a bigger raise and fewer to a smaller one. Hands you painted do the same against every size.",100.0*price));
+    }
     if response.and_then(|r| r.adaptive_from).is_some() {
         e.details.push("At the configured adaptive threshold the game uses a solver response instead of forcing this range.".into());
     }
@@ -806,7 +809,7 @@ impl PreflopSolver {
             let profile = self.seat_profiles[self.nodes[node].actor as usize].as_ref()?;
             self.raise_tilt(node, profile, key)
         });
-        if let Some((_, spot)) = tilted {
+        if let Some((_, spot)) = &tilted {
             e.details.insert(
                 0,
                 format!(
@@ -817,13 +820,32 @@ impl PreflopSolver {
                 ),
             );
         }
-        if let Some(sizing) = e.sizing.as_mut() {
-            if !self.nodes[node].actions.iter().any(|a| a.kind == "raise") {
-                sizing.details.insert(0, sizing.summary.clone());
-                sizing.kind = "fallback".into();
-                sizing.label = "No ordinary raise".into();
-                sizing.summary="This node has no legal non-jam raise; ordinary raise mass follows the existing jam/passive/fold fallback.".into();
-            }
+        if let Some(moved) = e
+            .policy_key
+            .as_deref()
+            .filter(|_| tilted.is_none())
+            .and_then(|key| self.answer_at_price(node, key))
+        {
+            e.details.insert(
+                0,
+                format!(
+                    "A call costs {:.0}% of the pot here (as if only the raiser and the blinds were in), and {:.0}% of this seat's hands fold to that. The model's number, {:.0}%, is for a raise that costs {:.0}%.{}{}",
+                    100.0 * moved.price,
+                    100.0 * moved.fold,
+                    100.0 * moved.usual,
+                    100.0 * moved.about,
+                    if moved.seats.is_some() { " " } else { "" },
+                    moved.seats.unwrap_or_default()
+                ),
+            );
+        }
+        if let Some(sizing) = e.sizing.as_mut()
+            && !self.nodes[node].actions.iter().any(|a| a.kind == "raise")
+        {
+            sizing.details.insert(0, sizing.summary.clone());
+            sizing.kind = "fallback".into();
+            sizing.label = "No ordinary raise".into();
+            sizing.summary="This node has no legal non-jam raise; ordinary raise mass follows the existing jam/passive/fold fallback.".into();
         }
         Some(e)
     }
@@ -845,7 +867,7 @@ impl PreflopSolver {
             ));
         }
         if self.point_locks.contains_key(&(node as u32)) {
-            return Some(ModelEvidence::new("manual_lock","Point lock","A node-specific lock overrides the player model here; it may be painted or frozen from a solve."));
+            return Some(ModelEvidence::new("manual_lock","Locked by you","You locked how this seat plays here. The lock wins over the solver and over a player model."));
         }
         let seat = nd.actor as usize;
         if self.hero == Some(seat) {
@@ -886,51 +908,45 @@ impl PreflopSolver {
             return Some(solver_evidence(self.seat_frozen[seat], true));
         }
         let status = self.contextual_status(node);
-        if let Some(status) = &status {
-            if status.active {
-                return Some(contextual_evidence(
-                    profile,
-                    status.note.clone(),
-                    &self.cfg,
-                    seat,
-                    Some(&status.context),
-                ));
-            }
+        if let Some(status) = &status
+            && status.active
+        {
+            return Some(contextual_evidence(
+                profile,
+                status.note.clone(),
+                &self.cfg,
+                seat,
+                Some(&status.context),
+            ));
         }
         let fallback = status.map(|s| s.note);
         if (nd.bucket == BUCKET_VS_RAISE || nd.bucket == BUCKET_SQUEEZE) && !self.is_cold(nd) {
-            let behind = (0..self.n)
-                .filter(|&i| self.cfg.acts_before(i, seat))
-                .any(|i| nd.invested[i] > self.cfg.posts[i] + self.cfg.ante_of(i) + 1e-9);
-            let p = if behind {
-                profile.limp_defense.as_ref()
-            } else {
-                response
-                    .and_then(|r| r.limp_unopened.as_ref())
-                    .or(profile.limp_defense.as_ref())
-            };
+            let p = response
+                .and_then(|r| r.limp_unopened.as_ref())
+                .filter(|_| self.first_in(nd))
+                .or(profile.limp_defense.as_ref());
             if let Some(p) = p {
                 return Some(fixed(&self.cfg, seat, profile, p, "limp_defense", false));
             }
         }
-        if nd.bucket == BUCKET_VS_RAISE {
-            if let Some(bands) = profile.vs_raise_bands.as_ref().filter(|b| !b.is_empty()) {
-                let faced = self.faced_to(node);
-                let (bound, p) = bands
-                    .iter()
-                    .find(|(bound, _)| faced <= *bound + 1e-9)
-                    .unwrap_or(&bands[bands.len() - 1]);
-                let mut e = fixed(
-                    &self.cfg,
-                    seat,
-                    profile,
-                    p,
-                    &format!("raise_{bound}"),
-                    false,
-                );
-                e.details.insert(0,format!("Actual response band: faced total {faced} bb; upper band threshold {bound} bb."));
-                return Some(e);
-            }
+        if nd.bucket == BUCKET_VS_RAISE
+            && let Some(bands) = profile.vs_raise_bands.as_ref().filter(|b| !b.is_empty())
+        {
+            let faced = self.faced_to(node);
+            let (bound, p) = bands
+                .iter()
+                .find(|(bound, _)| faced <= *bound + 1e-9)
+                .unwrap_or(&bands[bands.len() - 1]);
+            let mut e = fixed(
+                &self.cfg,
+                seat,
+                profile,
+                p,
+                &format!("raise_{bound}"),
+                false,
+            );
+            e.details.insert(0,format!("Actual response band: faced total {faced} bb; upper band threshold {bound} bb."));
+            return Some(e);
         }
         let Some(mut policy) = profile
             .buckets

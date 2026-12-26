@@ -17,9 +17,11 @@ assert.equal(showsPublicationBanner({published_iteration:1600,converged:true}),f
 assert.match(solveCompletionLabel({state:'done',stop_reason:'iteration_limit'}),/target not reached/);
 assert.match(solveCompletionLabel({state:'done',stop_reason:'target_reached'}),/Target gap reached/);
 assert.doesNotMatch(solveCompletionLabel({state:'done'}),/Target gap reached/);
-// stopped by hand says so; a loaded game (stopped, no reason) keeps the neutral line
+// stopped by hand says so; a crashed solve (stopped, no reason) keeps the neutral line
 assert.match(solveCompletionLabel({state:'stopped',stop_reason:'stopped'}),/^Stopped before the target gap/);
 assert.equal(solveCompletionLabel({state:'stopped',stop_reason:''}),'Stopped · current strategy retained');
+// a loaded game was not stopped, whatever ended its solve back then
+assert.equal(solveCompletionLabel({state:'stopped',stop_reason:'loaded'}),'Opened from a save');
 // Same seam the Lab uses: unsupported servers never receive an unknown field.
 const base = Object.freeze({iterations:2000,target_gap:0.005});
 for (const caps of [undefined,null,{}, {early_preview_v1:false}, {early_preview_v1:1}, {early_preview_v1:'true'}]) {

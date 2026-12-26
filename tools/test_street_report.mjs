@@ -137,7 +137,7 @@ assert.equal(SR.sizeSplit([0.95, 0.05, 0], actions, 10).word, 'hardly bets');
 assert.equal(SR.sizeSplit([0, 0.05, 0.95], actions, 10).word, '125%');
 const cols = SR.actionColors([...actions, { label: 'All-in 90', kind: 'bet', amount: 90 }]);
 assert.equal(new Set(cols).size, 4, 'every action its own colour');
-assert.equal(SR.actionColors([{ kind: 'fold' }, { kind: 'call' }, { kind: 'raise', amount: 3 }])[0], '#4a78c8');
+assert.equal(SR.actionColors([{ kind: 'fold' }, { kind: 'call' }, { kind: 'raise', amount: 3 }])[0], 'var(--c-fold)');
 
 // packNode: reach x valid weights, the actor's hands, both players' numbers
 const view = { player: 1, players: [
@@ -195,6 +195,25 @@ const spot = SR.streetSpot({ board: 'As7h2d', range_oop: 'x', range_ip: 'y', sta
   players: [{ hands: [{ c1: cs('9c'), c2: cs('8c'), reach: 0.3 }, { c1: cs('9d'), c2: cs('8d'), reach: 0.6 }] }, { hands: [{ c1: cs('Jh'), c2: cs('Th'), reach: 1 }] }] });
 assert.equal(spot.board, 'As7h2dKc'); assert.equal(spot.starting_pot, 10.79); assert.equal(spot.effective_stack, 94.855);
 assert.equal(spot.range_oop, '9c8c:0.5,9d8d'); assert.equal(spot.range_ip, 'JhTh'); assert.equal(spot.rake_pct, 5); assert.deepEqual(spot.ip, [2]);
+// in a tournament the payouts count what the two have left on that street
+{
+  const icm = { payouts: [50, 30, 20], behind: [8, 21], others: [15, 12] };
+  const turn = SR.streetSpot({ board: 'As7h2d', range_oop: 'x', range_ip: 'y', starting_pot: 5, effective_stack: 8, icm }, {
+    board: ['As', '7h', '2d', 'Kc'], pot: 11, put: [5.5, 5.5], history: [{ kind: 'action', stack: 5 }], players: [{ hands: [] }, { hands: [] }] });
+  assert.deepEqual(turn.icm, { ...icm, behind: [5, 18] });
+  assert.deepEqual(icm.behind, [8, 21], 'the solve\'s own spot is left as it is');
+}
+// the name a street's spot is kept under: its own again, or the next free one
+{
+  const kept = { 'Best size X': { spot: { ...spot, positions: ['BB', 'BTN'] } }, 'Best size X (2)': { spot: { ...spot, range_ip: 'QQ' } }, 'Best size old': {} };
+  const read = async name => kept[name] || Promise.reject(new Error('none'));
+  assert.equal(await SR.freeName('Best size X', spot, read), 'Best size X', 'the same spot; the players\' names are labels');
+  assert.equal(await SR.freeName('Best size X', { ...spot, range_ip: 'QQ' }, read), 'Best size X (2)');
+  for (const other of [{ starting_pot: 20 }, { effective_stack: 40 }, { ip: [{ bet: '50' }] }, { icm: { payouts: [60, 40], others: [10] } }, { add_allin: true }, { allin_threshold: 30 }])
+    assert.equal(await SR.freeName('Best size X', { ...spot, ...other }, read), 'Best size X (3)', JSON.stringify(other));
+  assert.equal(await SR.freeName('Best size Y', spot, read), 'Best size Y');
+  assert.equal(await SR.freeName('Best size old', spot, read), 'Best size old (2)', 'a report that does not say which spot it is of is kept');
+}
 
 // ---- names ----
 const path = [{ type: 'action', index: 0 }, { type: 'action', index: 1 }, { type: 'action', index: 1 }];
@@ -203,6 +222,38 @@ const rep = { spot: { board: 'As7h2d', positions: ['BB', 'BTN'] }, iteration: 29
 assert.equal(SR.sameSolve(rep, { spot_request: { board: 'As7h2d', positions: null }, iteration: 290 }), true, 'seat names are labels only');
 assert.equal(SR.sameSolve(rep, { spot_request: { board: 'As7h2d' }, iteration: 300 }), false);
 assert.equal(SR.sameSolve(rep, { spot_request: null, iteration: 290 }), false);
+// read while it runs: it may go on meanwhile, not begin again
+assert.deepEqual([290, 300, 0].map(iteration => SR.sameSolve(rep, { spot_request: { board: 'As7h2d' }, iteration }, null, true)), [true, true, false]);
+
+// the same cards in another spot, or with play locked, are a report of their own
+{
+  const spot = { board: 'As7h2d', starting_pot: 6.5, positions: ['BB', 'BTN'] }, board = ['As', '7h', '2d'];
+  const list = { locks: [{ path: [{ type: 'action', index: 0 }], line: ['Check'], player: 1, label: 'x', freqs: [0.1, 0.9] }], profile: [0, 0] };
+  const locked = SR.settledOf(list), name = (s, x) => SR.reportName(board, path, 'turn', s, x);
+  assert.equal(SR.settledOf({ locks: [], profile: [0, 0] }), null);
+  assert.equal(SR.settledOf(null, 0.8), null, 'an older server has no list');
+  assert.equal(name(spot, null), name({ ...spot, positions: ['SB', 'CO'] }, null), 'the same spot again takes its place');
+  assert.ok(name(spot, null).startsWith('turn cards As7h2d a0,a1,a1 #'));
+  const other = SR.settledOf({ ...list, locks: [{ ...list.locks[0], freqs: [0.5, 0.5] }] });
+  assert.equal(new Set([name(spot, null), name({ ...spot, starting_pot: 20 }, null), name(spot, locked), name(spot, other), name(spot, SR.settledOf({ locks: [], profile: [0, 12] }))]).size, 5);
+  // two player models lock the same decisions, and only the server's `print` tells them apart
+  const model = print => SR.settledOf({ locks: [], profile: [0, 12], print });
+  assert.equal(new Set(['a1', 'b2', 'a1'].map(p => name(spot, model(p)))).size, 2);
+  assert.deepEqual(['a1', 'b2'].map(p => SR.sameSolve({ spot, iteration: 60, settled: model('a1') }, { spot_request: spot, iteration: 60 }, model(p))), [true, false]);
+  // what is read later has to come from the solve with the same play locked
+  const now = { spot_request: spot, iteration: 60 }, r = { spot, iteration: 60, settled: locked };
+  assert.equal(SR.sameSolve(r, now, SR.settledOf(list)), true);
+  assert.equal(SR.sameSolve(r, now, null), false); assert.equal(SR.sameSolve({ ...r, settled: null }, now, locked), false);
+  assert.equal(SR.sameSolve({ spot, iteration: 60 }, now, locked), true, 'a report from before says nothing about locks');
+  // and it says so
+  const pos = p => ['BB', 'BTN'][p], words = s => SR.settledTags(s, pos).map(t => t.word);
+  assert.deepEqual(words(null), []); assert.deepEqual(words(locked), ['locked play']);
+  assert.match(SR.settledTags(locked, pos)[0].tip, /^You locked play in this solve: BTN after Check\. /);
+  const four = SR.settledOf({ locks: [0, 1, 2, 3].map(() => ({ ...list.locks[0], line: [], player: 0 })), profile: [3, 4] }, 0.8);
+  assert.deepEqual(words(four), ['player model', 'locked play']);
+  assert.match(SR.settledTags(four, pos)[0].tip, /^BB and BTN play a player model in this solve, trusted 80%, /);
+  assert.match(SR.settledTags(four, pos)[1].tip, /BB first to act; BB first to act; BB first to act; and 1 more\./);
+}
 
 // cards inside a name are written in their suit colours; plain words are left alone
 assert.equal(cardsHtml('Best size As7h2dQs BTN'),
@@ -238,4 +289,27 @@ assert.equal(SR.parseHand('A'), null);
 assert.equal(SR.parseHand('top pair'), null);
 assert.equal(SR.handText(['AKs', 'AKo']), 'AK');
 assert.equal(SR.handText(['A5s']), 'A5s');
+// ---- three players ----
+{
+  const spot = { ranges: ['', '', ''], stacks: [60, 40, 60], starting_pot: 30 };
+  const h = (reach, ev, eq, strategy) => ({ c1: 1, c2: 2, reach, valid: 2, ev, eq, strategy });
+  const node = { player: 2, live: [true, false, true], put: [10, 10, 10], next: ['chance', 'action'], players: [
+    { hands: [h(1, 12, 0.4)] }, { hands: [h(1, null, null)] }, { hands: [h(0.5, 18, 0.6, [0.25, 0.75])] }] };
+  const one = SR.packNode(node);
+  assert.deepEqual(one.p, [{ w: 2, ev: 12, eq: 0.4 }, { w: 0, ev: 0, eq: 0, out: true }, { w: 1, ev: 18, eq: 0.6 }]);
+  assert.equal(one.h.length, 1, 'the hands of the third player, who acts');
+  const lvl = { actor: 2, pot: 30, actions: actions.slice(0, 2), cards: { Kc: one, '9c': one } };
+  const all = SR.poolPlayers(lvl, ['Kc', '9c']);
+  assert.deepEqual(all.map(x => x.ev), [12, 0, 18]); assert.equal(all[1].out, true); assert.equal(all[0].w, 4);
+
+  // who can still put money in: not a player who folded or is all-in
+  assert.deepEqual(SR.ableOf(node, spot), [true, false, true]);
+  assert.deepEqual(SR.ableOf({ ...node, live: [true, true, true], put: [50, 50, 50] }, spot), [true, false, true], 'all-in with 40 behind a third of the pot');
+  // the ways a bet gets to the next card, the answers in the order they act
+  const names = p => ['SB', 'BB', 'BTN'][p];
+  const lines = (able, bettor) => SR.callLines(able, bettor).map(l => `${l.key}: ${SR.callWords(l, names)}`);
+  assert.deepEqual(lines([true, true, true], 1), ['2: BTN calls, SB folds', '0: BTN folds, SB calls', '2+0: BTN and SB call']);
+  assert.deepEqual(lines([true, false, true], 2), ['0: SB calls']);
+  assert.deepEqual(lines([false, false, true], 2), []);
+}
 console.log('street report: ok');

@@ -2,51 +2,614 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
-## 1.72.4 - 2026-12-26
+## 1.115.5 - 2026-12-27
 
-- Three-player flops of middle size solve faster on your graphics card. The quick first pass, which plays a much smaller version of the spot first and starts the real solve from what that learned, now helps these too. Until now only the biggest three-player flops got it.
-- Measured on an RTX 5090, to 0.3% of the pot: K♠9♠4♣ with 20 bb in the pot and 90 behind went from 24.3 to 22.5 seconds, T♦9♦6♥ from 24.2 to 22.2, and K♠9♦4♣ with 30 bb in the pot and 85 behind from 40.4 to 34.5. Smaller flops are solved as before.
-- As with the big flops, no accuracy is shown while the first pass runs, here about 6 seconds.
-- This arrives the next time GTOpen is restarted (it rebuilds itself). Thanks to Thomas-MMJ, who proposed it (pull request 322).
+- This version puts right what a second look at the changes since 1.72 found. What could lose your work or show a wrong number comes first.
+- My Hands keeps what you saved. Two windows that saved one session at the same moment lost it. A file dropped while GTOpen did not answer replaced a session you had checked, and a session begun with a typed hand replaced the one another device began that evening. With a full disk, CHECK ALL AGAIN lost the results of the check before, and a player model or scenario saved over an older one was lost too.
+- My Hands: a check no longer mixes two preflop games. It did when another game was opened in the Preflop Lab while the check ran, and when CHECK THE NEW HAND found a game there with as many seats and chips but other raise sizes or another rake. CHECK THE REST and WHY work on the session as it is now, also when another window changed it.
+- My Hands: a flop three players took is saved as soon as it is solved, so closing GTOpen during a check loses none of them. A note you write during a check stays on the page, and a session you open during a check shows its own flops and notes.
+- My Hands reads more hands right: Ignition, Bovada and Bodog hands with two side pots of the same size, partypoker tournament files with a hand that lacks its button line (it stopped the whole file), and hands PokerStars dealt before ten in the morning, which lost their time of day.
+- Preflop Lab: a player model that called a raise of an unusual size folded the wrong share to the next one. A nit that called an open to 4 bb folded 2% to a 3-bet to 12, and folds 44% now. Press RE-SOLVE in a saved game with player models to have the others adjust.
+- Preflop Lab: locking a spot again after a solve keeps the play of hands that hardly ever get there. They were locked at random play: a button that folded 95% of them to a 3-bet folded 23% after the second lock.
+- Preflop Lab: the EVs on the chart belong to the play beside them. After HERO was switched off they were up to 0.4 bb off until the next solve, and after another window or your phone had locked something or solved on, the old ones stayed. SOLVE no longer waits until they are worked out, which took 15 seconds in a big game.
+- Preflop Lab: a saved game that you solve again is no longer called saved after a refresh, so opening another game asks before the new solve is dropped. SAVE offers a name with the stack of the solved game, and the scenario list knows your own tournaments. The model editor says when "fold vs big raise %" is not used.
+- STOP no longer leaves the whole page without an answer. While the last accuracy check of a wide flop ran, 20 seconds and more, a few clicks in Browse were enough for that. SOLVE during a SAVE of a big solve did the same.
+- A lock set right before STOP, or in the last round of a solve on a graphics card, an NVIDIA card or a Mac's own, counts for the accuracy on show. One solve said 1.70% of the pot and was at 3.59%.
+- On a Mac, a spot the GPU has just solved is solved there again after a lock, and so is the next spot of that size. Its memory was counted twice, and big ones went to the processor, several times slower. A GTOpen built with a Rust for Intel processors sees all of the Mac's free memory there, not about a third.
+- Practice no longer deals you the seat of a player model, or a decision you locked yourself. It called that play right even when it lost a lot. DEAL uses the solve or the game that is open now.
+- Three players with tournament prizes: when two bust in the same hand, the one who had more chips finishes higher. With some stacks it was the other one, or they shared.
+- Three players: a solve in big tournament chips, pots of millions for example, that version 1.72 saved opens with the play it was saved with. Opening a save that was cut off no longer closes the solve that is open. A hand that cannot be there shows no EV, and an all-in is called one at any amount (some were shown as "Bet 97.50 (488%)").
+- Two players in chips of that size: an all-in could be raised once more by next to nothing, and part of the calls went there. Such a spot has the same choices as in big blinds now.
+- Reports: equity and EQR show "—" where a report keeps none, not 0%. A turn or river report no longer keeps cards of another solve that was opened while it was being read. A report in the queue that failed says so and why, instead of "done". Deleting one size's report no longer ends the size run that writes it. Reports against different player models, or with names that differ only in capital letters, no longer replace each other.
+- Find best size shows its answer as soon as its own run is done, and only at the decision and in the solve it was asked for. Its STOP no longer stops the report behind it.
+- Browse: a save shows as soon as it is open, and the boxes above the grid are always those of the solve that is open. With two windows, "Other bet sizes" and "Closer from here" no longer show what the other window asked for. A finished SOLVE CLOSER stays when you go on and come back.
+- Setup: undo no longer leads from the open spot back to the ranges of a new page, the right mouse button no longer paints in the range grid, and SPEED no longer shows the number of the solve before. SOLVE works in a browser whose storage is full.
+- PioSOLVER trees: a row without a bet size gets no all-in, raises like 3x say that the re-raises come out larger here, and lines changed by hand in PioSOLVER 3 are named under the ranges.
+- Keys: the arrows of the number pad walk the line when Num Lock is off (they could take an action), Escape closes the display menus, and the board can be picked with the keyboard.
+- On a phone and in a small window: a tap opens the tips of the solve's numbers, a report shows its views Turn cards, Why and Compare, Browse shows all its buttons, and nothing slides sideways on the smallest phones.
+- Another website can no longer stop a solve or throw your locks away through your browser.
+- The installed app can still be quit after you moved it on a Mac while it was running, and asks for a restart when you put a newer version over it. On Linux, `start.sh` finds an NVIDIA card's driver also on a computer with a long list of libraries and without `nvidia-smi`; it could build GTOpen without the card.
+- What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
 
-## 1.72.3 - 2026-12-26
+## 1.115.4 - 2026-12-26
 
-- After the flop, three players: STOP gives the graphics card back within seconds, also on a card where one round of a big flop takes a long time. It used to finish the round, then measure the accuracy, which could take more than a minute there. Now it leaves the round where it is, and measures only where that is done within ten seconds.
-- Where there was no time for that measurement, the line under SOLVE says which round the accuracy is from: "stopped · iter 57 · 1.32% at iter 50". STOP before the first round is over leaves the spot built and not solved.
-- The round count of a three-player solve now moves every round. It used to stand still for ten, so a slow solve looked stuck at 0.
-- A Preflop Lab solve started while a postflop solve is still stopping waits for the graphics card, and says so. It could find the card full before, and solve on the processor instead. The same goes for a postflop solve started while the Preflop Lab is stopping.
-- This arrives the next time GTOpen is restarted (it rebuilds itself). Thanks to Atatapupu for the report (issue 326).
+- While a big flop is being solved on a graphics card, a PC's or a Mac's own, Browse shows numbers that say something much sooner. It got the solve's numbers once right after the start, when every action still has the same share, and on a big flop the next ones came minutes later or not before the end. Now the first ones come when the solve is within about 10% of the pot, and the next ones when it has got much better. On a three-player flop that takes a Mac 87 seconds, Check and Bet stayed at 50% each until the end. Now Check shows 69% after 33 seconds, 80% after 51 and 85% after 75, and ends at 86%. The solve takes as long as before.
+- The line over the grid says how far the solve is by now. On such a flop it kept saying that the solve has just started. It also said that when you press SOLVE once more for a finer answer, although the numbers on screen are good.
+- It arrives the next time GTOpen is restarted (it rebuilds itself).
 
-## 1.72.2 - 2026-12-26
+## 1.115.3 - 2026-12-26
 
-- Preflop Lab: after a spot is locked or unlocked (possible through the API so far), solving again reaches the new answer in a quarter to a third of the rounds. The old answer used to stay in the average for a long time. After a change so small that the old answer still holds, the solve goes on from it as before.
-- A game with a locked spot now stops when it reaches its target. What the locked player loses by the lock used to count as "not solved yet", so such a solve always ran to its last round.
-- This arrives the next time GTOpen is restarted (it rebuilds itself). Thanks to Alergenic, who found and built the restart (pull request 328).
+- Browse follows a solve that is still running on a flop with wide ranges too. Its chart went on showing the start of the solve, such as Check 50% and Bet 50%, until a few seconds after the solve had ended. The page asked for new numbers every second without waiting for the answer, and that also slowed the solve down: on a Mac a flop that takes 50 seconds took 90. It happened when Browse was open during such a solve. The line over the grid now also says when the numbers on screen are from an earlier stage of the solve.
+- This is in the page and works after a refresh.
 
-## 1.72.1 - 2026-12-26
+## 1.115.2 - 2026-12-26
 
-- Three-player spots after the flop solve faster on your graphics card. Working out who wins at the end of a hand took most of the time, and that step now skips cards nobody can hold and looks up less. A round of a big flop takes about a third less time, measured on a rented NVIDIA L4 card.
-- The answers stay the same.
-- This arrives the next time GTOpen is restarted (it rebuilds itself). Thanks to Thomas-MMJ, who found and built it (pull request 321).
+- Three-player spots after the flop solve faster on an NVIDIA graphics card. Working out who wins at the end of a hand took most of the time, and that step now skips cards nobody can hold and looks up less. A round of a big flop takes about a third less time, measured on a rented NVIDIA L4 card. The answers stay the same. Thanks to Thomas-MMJ, who found and built it (pull request 321).
+- Three-player flops of middle size solve faster on an NVIDIA graphics card. The quick first pass, which plays a much smaller version of the spot first and starts the real solve from what that learned, now helps these too. Only the biggest three-player flops got it before. Measured on an RTX 5090, to 0.3% of the pot: K♠9♠4♣ with 20 bb in the pot and 90 behind went from 24.3 to 22.5 seconds, K♠9♦4♣ with 30 bb in the pot and 85 behind from 40.4 to 34.5. No accuracy shows while the first pass runs, about 6 seconds there. Thanks to Thomas-MMJ, who proposed it (pull request 322).
+- Preflop Lab: games you save here open in the original GTOpen again, also in its version 1.72.2, which refused them. A game saved there after a lock was changed opens here too. Both note in a save whether a lock was changed since the last solve, but in two forms. (A lock restarts the solve there too since that version, built by Alergenic in pull request 328.) Tournament games built here since 1.106.0 are the exception: the original cannot price the flops three players see in them, and refuses the file.
+- A solve that starts while another one is still stopping waits until that one has given back the graphics memory. It could find too little of it and solve on the processor instead. The Preflop Lab did wait already; now it also says so, a flop or turn waits for a stopping Preflop Lab, and Macs do the same with their own GPU.
+- Three players: STOP in the middle of an accuracy check that takes long ends it at once. It went on for up to ten seconds.
+- On a phone, tapping a hand in Browse shows all its numbers. With five combos or more the EV was cut off, and next to a kept solve it was missing. What WHY says about a hand no longer ends below the screen, and the tiles under the grid name the bets ("Bet 33%") where they said "Be…", as do the columns of BLOCKERS. On a laptop's window of about 1,280 px those tiles cut the names too, for a hand of five combos or more.
+- The phone part is in the page and works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
 
-## 1.72.0 - 2026-12-26
+## 1.115.1 - 2026-12-26
 
-- My Hands: you can put a color tag and a note on a hand. Point at a hand in the list and click the small ring in front of its number: a box opens with five colors and room to write, without opening the hand. On a phone, open the hand and tap the ring beside your seat. It saves by itself.
-- The ring becomes a dot in the tag's color, or a small page when there is a note. Point at it to read the note. In an opened hand the note is beside the table; click it to change it.
-- Once a hand has a tag or a note there is a new filter, **Tag**: only the tags you pick, or only the hands with a note. Like the other filters it also narrows the leaks, your numbers and the charts.
-- Tags and notes stay when you check the hands again and when you change a hand you typed in, and what you mark on your phone is on your PC too. They are kept with your hands on this computer and are never shared. Deleting a session deletes them too.
-- Green, yellow and red are not among the tags: in My Hands those colors say how a decision compares with the solve.
-- This arrives the next time GTOpen is restarted (it rebuilds itself). Thanks to gag0712, who built the first version.
+- Setup: SPEED also shows a number for a solve that is done within a second, such as a river, and after a refresh of the page. It stayed empty there.
+- The page opens after you switch between two copies of GTOpen, such as the installed app and a folder of your own with an older version. The browser could mix the files of both, and the page stayed half empty until you emptied the browser's cache.
+- The first is in the page and works after a refresh, the second arrives the next time GTOpen is restarted (it rebuilds itself).
 
-## 1.71.3 - 2026-12-26
+## 1.115.0 - 2026-12-26
 
-- Browse, node locking: a "Least EV loss" lock now lands on the frequencies you ask for. With three or more actions it could stop a little short of them, and in a spot that was hardly solved yet by several points. Two actions were always right.
-- It is also worked out much quicker, from about a tenth of a second to a few thousandths with four actions. On one click you will not notice; programs that set many of these locks through the API will.
+- There is a second set of colors for people who tell red from green badly. In the usual colors a check and a bet, a good play and a mistake, or hearts and clubs can look the same to them. In the second set blue stands where green was and orange where red was, a fold is grey, and colors that stand side by side also differ in brightness. White text on them reads at least as well as before.
+- The switch is in the **display** menu above the grid in Browse, and in a new one above the Preflop Lab's chart: "Colors: usual" or "Colors: for red-green color blindness". It counts for every page: Browse with EV, EQ, WHY and CHANGES, the Preflop Lab, the reports, My Hands and Practice. This browser remembers it.
+- Nothing changes for anyone who does not switch: the usual colors are exactly as they were.
+- This is in the page: it works after a refresh.
+
+## 1.114.2 - 2026-12-26
+
+- Preflop Lab: SOLVE after a lock that hardly changes anything, such as a spot locked as it was solved, takes a few rounds. It started over every time, which took about as long as solving the game again. A lock that does change the game starts over as before.
+- The page also works in a browser that is set to keep no site data. It stopped halfway there: the scenario list and the Practice page stayed empty, and buttons did nothing. What it would remember for next time lasts until a refresh then.
+- The first arrives the next time GTOpen is restarted (it rebuilds itself), the second after a refresh.
+
+## 1.114.1 - 2026-12-26
+
+- Preflop Lab: a saved game still reads "saved", under its name, after a refresh of the page. It read "unsaved", as if the save had not worked. It becomes "unsaved" again when you solve on, lock something or change a player.
+- Preflop Lab: after a refresh, or after opening a saved game, the scenario list names the scenario the game was built from. It said "Current game (custom settings)".
+- Preflop Lab: an opened game says "opened" beside its iterations. It said "stopped", also when its solve had been finished.
+- Browse, WHY: the words in the hand grid ("semi-bluff", "eq. denial") are no longer cut off in windows of 1280 to 1440 pixels, and the "?" of the heading stays beside its last word.
+- "saved" and "opened" arrive the next time GTOpen is restarted (it rebuilds itself), the rest after a refresh.
+
+## 1.114.0 - 2026-12-26
+
+- Setup, bet sizes: there is a new size, `e`. It bets the same share of the pot on every street that is left, so that the last bet is all-in (geometric sizes). With 100 in the pot and 1,300 behind it bets the pot on the flop, the turn and the river. `2e` does that over two streets, and `e150` never bets more than 150% of the pot. It works for bets, raises and leads, with two players and with three.
+- With three players it counts on one caller each time. When both others call, the next bet is a smaller share.
+- A solve with this size stays on your computer when SHARE SOLVES is on: the data pool does not know it yet.
+- Browse, OTHER BET SIZES takes `e` too, and a PioSOLVER tree with geometric sizes keeps them.
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.113.0 - 2026-12-26
+
+- My Hands: the tag and the note on a hand are quicker to reach. Point at a hand in the list and click the small ring in front of its number: a box opens with the five colors and room to write, without opening the hand. On a phone, open the hand and tap the ring beside your seat. It saves by itself.
+- The ring becomes a dot in the tag's color, or a small page when there is a note. Point at it to read the note. In an opened hand the note is beside the table; click it to change it. The filter for them is called **Tag** and is there once a hand has one.
+- Tags and notes are kept beside the session, hand by hand, so what you mark on your phone while the PC checks the same hands is on both. Deleting a session deletes them too.
+- Browse, node locking: a "Least EV loss" lock now lands on the frequencies you ask for. With three or more actions it could stop a little short of them, and in a spot that was hardly solved yet by several points. It is also worked out much quicker.
+- This arrives the next time GTOpen is restarted (it rebuilds itself). Until then the page shows no tags and notes.
+
+## 1.112.0 - 2026-12-26
+
+- Setup: the range grid has undo and redo, also with Ctrl+Z and Ctrl+Shift+Z. They take back a stroke, clear, fill 100%, an applied text or a range that came with another spot. Each player's range has its own steps. A slip of the mouse or a click on clear could not be taken back before.
+- Setup: beside the number of combos stands what share of all hands the range is, for example "272.0 combos · 20.5%".
+- This is in the page: it works after a refresh.
+
+## 1.111.0 - 2026-12-26
+
+- Browse and the Preflop Lab can be walked with the keys of Practice: F folds, C checks or calls, A goes all-in, R makes the one bet or raise there is, and 1 2 3 choose among several. In Browse every action shows its key. ← (or Backspace) goes back a decision, → goes forward again.
+- Browse: + and − put the next higher or lower card on the turn or the river and stay at the decision you are looking at, so one press shows how the play changes with the card. Picking another card with the mouse keeps what was played after it too. The line used to end there.
+- The keys work with Korean, Russian, Greek or other letters turned on, in Practice and for typing in a hand too. They did nothing there.
+- Browse: the FILTER tag on a chosen action no longer covers its name when the actions stand close together.
+- This is in the page: it works after a refresh.
+
+## 1.110.1 - 2026-12-26
+
+- Opening a save, a Preflop Lab game or a report that you deleted in another window says that it is not there any more, and the list lets go of it. It said "No such file or directory (os error 2)". Deleting one that is gone already is no error.
+- The list of saved solves keeps the one you picked when you save another one.
+- On the narrowest phones Setup no longer slides sideways a little.
+- The plain words of the messages arrive the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.110.0 - 2026-12-26
+
+- Browse shows what changed between two solves. Press KEEP TO COMPARE, change something (a lock, a bet size, a range, the stacks) and solve again: every decision then says how often each action is taken now and how often it was, for the whole range, for each hand and for its combos, and what the EV of each player was.
+- A new view of the hand grid, CHANGES, shows at one look which hands play differently. +23 in the color of a bet means that the hand makes this bet 23% of the time more often than before (52%, was 29%). Click an action to see the change in that action alone.
+- The line above the grid says what is different about the two spots, for example "1 lock, was none" or "river bets 33 75, was 50". HIDE takes the old numbers off the page, DROP lets go of the kept solve.
+- The kept solve stays while you build, open and solve other spots, until you drop it, keep another one or close GTOpen. A save can be the kept one too: pick it in the list of saved solves and press "compare".
+- It works with two players and with three. GTOpen has to be restarted for it (it rebuilds itself).
+
+## 1.109.0 - 2026-12-26
+
+- Macs with Apple silicon (M1 or newer, macOS 13): the Preflop Lab now solves on the Mac's own GPU, cash games and tournaments alike, by itself. With four players or more it is about four to six times as fast on an M1 Max, and the processor stays free meanwhile. The line under the game's settings says where a game will solve; very small games, heads-up with the usual sizes for example, stay on the processor.
+- This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
+
+## 1.108.0 - 2026-12-26
+
+- Macs with Apple silicon: three-player flops and turns now solve on the Mac's own GPU too, by themselves: on the Setup/Solve Postflop page, in the flop reports, in My Hands, and with SOLVE CLOSER and OTHER BET SIZES in Browse. On an M1 Max a flop takes about a quarter of the time it took on the processor, and the processor stays free meanwhile. STOP, the time left and the accuracy work as before, and a spot with locks is solved there as well.
+- My Hands: a Mac now checks a three-player flop with more bet sizes where the memory allows it, because the GPU has the time for them. The line under the hand says which sizes it was solved with, as before.
+- Three players who play for tournament prizes are solved on the GPU too, with bounties or without. That takes it about 1.7 times as long as playing for chips, and it is still three to four times as fast as the processor. A spot that does not fit in the free memory is solved on the processor, as before.
+- On a Mac, what a new tree says about the GPU's memory no longer counts the spot that was open before it. After a big one it could say that the processor would solve, although the GPU did.
+- Three players: a solve that you let go on and stopped right away is saved with its accuracy again. The save could say that the accuracy was not known.
+- "copy range" pressed while Browse or the chart is still opening does nothing now. It ran into an error.
+- Preflop Lab: the model editor works while a size in the form cannot be read, "3x" for example. It opened half empty, and nothing could be painted in it.
+- Preflop Lab: a decision that arrives after you changed to the pre-solved charts is no longer drawn as one of them.
+- Starting GTOpen while it is already running says so and gives the address to open. It first said that it was running, and then that it could not start.
+- This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
+
+## 1.107.0 - 2026-12-26
+
+- Browse and the Preflop Lab: "copy range", above the hand grid, copies a range as text: every hand that gets to the decision on the screen, or the hands that take one of its actions, each with how often. Paste it into the range box in Setup or into another program. In Browse only the hands your filters leave are copied.
+- This works after a refresh of the page.
+
+## 1.106.1 - 2026-12-26
+
+- On a Mac with Apple silicon, SOLVE CLOSER and OTHER BET SIZES in Browse now solve on the Mac's GPU when two players are in the hand. On a flop that is four to five times faster: on an M1 Max a decision that took 100 seconds takes 21, one that took 35 takes 7. With three players the processor still does it.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.106.0 - 2026-12-26
+
+- Preflop Lab, tournaments: a flop that three players see was worth too little to each of them, so the big blind folded too many hands behind a raise and a call. At a 20 bb final table it now calls a button raise and a small blind call with 21% of its hands instead of 6%, and a cutoff raise and a button call with 18% instead of 10%. Against a button raise alone it plays as before.
+- The stacks go in less often when three players see the flop than when two do. The Preflop Lab now counts that with a rate of its own, measured on solved flops, and prices these flops with the three-player net, as in cash games.
+- A tournament game you saved keeps the values it was solved with, also when you build it again. Pick a scenario to start a game with the new ones, and solve it before you check hands in My Hands: calls like these were judged by the old values.
+- My Hands: a hand that lost 6.35 bb said −6.3 in the list and −6.4 when opened. Both say −6.4.
+- The first three arrive the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.105.4 - 2026-12-26
+
+- My Hands: a hand you type in or delete no longer undoes what you added on another device since the page was opened, a phone beside the PC for example. The hand or the note from the other device was gone without a word.
+- My Hands: a second file dropped while the first one is still being read could take its place, when both are of the same stakes and the same day. Files are now read one after the other, and every hand is kept.
+- Preflop Lab: when you press SOLVE while SAVE is still writing the file, the new solve is called unsaved, as it is, and opening another game asks before it is dropped.
+- Preflop Lab: numbers you typed in the lock box stayed there when you built or opened another game, and LOCK WHOLE RANGE used them. The box now starts from the game on the screen.
+- Practice: END while a hand was being dealt could leave every later round of your leaks, or of the hands you missed, at "Dealing…" without buttons. TRY IT AGAIN pressed before the solve had answered left the hand without WHY in the list at the end.
+- Practice: SHOW IN BROWSE says so when the hand is from another spot than the one that is open now. It used to show the same line in that other spot.
+- Reports: with Compare open, a report with another number of players failed to open and left the old comparison on the screen. A double click on RUN REPORT runs one report; a copy with the date as its name went into the queue as well. A report you give no name is named after the time on your own clock, not the one in London.
+- Turn and river reports: the table is no longer empty after you sorted it by ALL-IN and went to a decision without that action, and a report you left while it was still being read opens from the list.
+- My Hands, OPPONENTS: hands typed in with a straddle are left out, as the note under the table says. When there is nothing to count the view says why, instead of "No hand is checked yet".
+- My Hands: a hand whose ending cannot be read from its file says that, and no longer asks for the file again.
+- OPEN IN BROWSE from a report or from My Hands says so when something fails on the way, with a RETRY. Nothing at all happened before.
+- Setup: when a spot is put there and one of its ranges cannot be read, because GTOpen does not answer for a moment, the ranges of the spot before no longer stay under the new pot and board. They are empty then, and the page says why.
+- Setup: after OPEN IN BROWSE the IP tab could be lit while the grid under it was the other player's.
+- This works after a refresh of the page.
+
+## 1.105.3 - 2026-12-26
+
+- A build and a save that is being opened wait for each other: BUILD TREE and SOLVE cannot be pressed while LOAD is at work, and the line under them says that the save is being opened. A tree you built and solved in that time used to go away again as soon as the save was there.
+- Opening a big save while another spot was solving: that solve could go on behind the save, change the numbers shown for it and not hear STOP. It ends when the save is open.
+- Setup shows the spot that is open, also when another browser or a program built it. With two players it showed the last spot of this browser and said "SETUP changed", and SOLVE then threw the open solve away and solved the other spot. A solve whose ranges were written in another way, as `QQ-99, AKs` for example by solve-cli, no longer says so either.
+- Preflop Lab: freezing the seat that HERO is on could be refused and clear HERO's chart at the same time, when every other seat follows a player model. A refused change leaves everything as it was, and there the seat now keeps what HERO plays.
+- Practice: the list of your last rounds fits a window of 760 to 900 pixels, an upright tablet for example.
+- The two repairs of the server arrive the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.105.2 - 2026-12-26
+
+- SAVE and LOAD show "saving…" and "loading…" while they work. A big flop takes a few seconds, and nothing on the page said so. The Preflop Lab's SAVE does the same.
+- Preflop Lab: a size box you leave empty now says what that means, for example "all-in". The first scenario on the list is a push/fold game, so its raise sizes are empty: type one if you want to raise less than all-in.
+
+## 1.105.1 - 2026-12-26
+
+- Preflop Lab: in windows between 1,460 and 1,790 pixels wide, which most laptops have, the chart was squeezed to a narrow strip or not to be seen at all since node locking came in 1.94.0. It has its full size again. With the lock box open the letters of a smaller chart fit their cells.
+- Windows between about 980 and 1,270 pixels wide: the top bar no longer runs out of the window once a tree is built. STOP, the state of the solve, "Share solves" and the version stand in two short lines at its right end, and the words under the name make room for them. Before, the version and half of "Share solves" were cut off, and the whole page could be pushed sideways.
+- The same goes for wider windows while My Hands checks your hands or the note to restart GTOpen shows.
+- My Hands in a window up to 1,260 pixels wide: the list of hands fits, so what a hand lost is no longer cut off at the right. Your sessions stand in one row above the list.
+- Browse no longer keeps a hand grid that is too wide when you make the window narrower.
+
+## 1.105.0 - 2026-12-26
+
+- Macs with Apple silicon (M1 or newer): two-player flops and turns now solve on the Mac's own GPU, by themselves. On an M1 Max a turn takes about a third of the time it took on the processor, a flop a quarter to a fifth, and the processor stays free meanwhile. Rivers, three players and the Preflop Lab solve on the processor as before.
+- It needs macOS 13. On an older system, or when a tree does not fit in the free memory, the processor solves, as before.
+- This arrives the next time GTOpen is started with start.sh (it rebuilds itself).
+
+## 1.104.2 - 2026-12-26
+
+- Macs: GTOpen now looks at how much memory is free before it builds a tree, as it does on Windows and Linux. The Preflop Lab turned down every game over 2 GB on a Mac, however much memory it had; now a game may take 40% of what is free, 16 GB on a 64 GB Mac.
+- After the flop up to 48 GB were allowed on every Mac, so a big tree could bring a small Mac to a standstill. A tree that does not fit is now turned down before it is built, with the numbers.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.104.1 - 2026-12-26
+
+- Three players with tournament prizes solve about nine times faster on the processor. On an M1 Max with 5 threads one round of a flop went from 17 seconds to 2. Prizes now cost about a quarter more time than playing for chips alone; before it was ten times as much.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.104.0 - 2026-12-26
+
+- Practice has a fourth choice, READ THE PLAYER, and it needs no solve. You watch a stranger for 12, 25 or 60 hands and say which of seven types they are, from nit to maniac.
+- You see what you would see at a live table: how many hands they folded, where they limped, raised, called or 3-bet, what they did when they were raised, how they bet and folded after the flop, and the cards they had to show.
+- The answer says how likely each type is after exactly these hands, the two or three things that gave it away, with numbers, and what to do against this player. The hands are dealt by the types' measured numbers, the same as in the Preflop Lab's player types.
+- You are judged by what the hands say, not by luck: a type they fit about as well is no mistake. A real mix-up has a price in bb/100, and the ones with a nit or a maniac cost the most.
+- After ten players you see how many you read right, what your reads cost and which types you mix up. The round stays in the list under LATELY.
+- This works after a refresh of the page.
+
+## 1.103.0 - 2026-12-26
+
+- A running solve says about how long it still takes, "about 3 min left", beside the round and the accuracy. With two and three players on the Setup/Solve Postflop page and in the top bar, in the Preflop Lab, in Browse for SOLVE CLOSER and other bet sizes, and in My Hands for a flop that takes a while. It is a guess from how fast the solve has gone so far and shows after the second accuracy check.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.102.2 - 2026-12-26
+
+- Windows: GTOpen builds again. Since 1.99.2 an update ended with an error there instead of a new version. If that happened to you, start GTOpen once more after getting this one.
+
+## 1.102.1 - 2026-12-25
+
+- Three players: STOP ends a solve at once, even on a big flop where one round takes a minute. It used to wait for the round to end and then for a last accuracy check, which could take minutes together. Until then the solve kept the graphics card's memory, and a game you solved in the Preflop Lab meanwhile ran on the processor.
+- The last accuracy check is left out when it would take more than about ten seconds. The accuracy you see then is the one measured before, with its round: "stopped · iter 47 · 0.82% at iter 40".
+- STOP of a check in My Hands and of a report ends a three-player flop at once too.
+- Three players: the round counter goes up with every round. It used to move only when the accuracy was measured, so on a big flop it stood at 0 for minutes. After you lock a decision, the accuracy from before the lock is no longer shown while the solve runs.
+- The Preflop Lab waits for a postflop solve that is being stopped, and then takes the graphics card. When a three-player solve is still running there and leaves too little memory, the Lab says so.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.102.0 - 2026-12-25
+
+- My Hands reads Betclic's hand histories too: cash games, Spin & Rush, tournaments and knockouts, as Betclic's own program has written them since December 2024. Betclic sends your hands as a .zip: unpack it and drop the .txt files in it.
+- In Betclic's knockout tournaments each player's own bounty is used, because it can be worked out from these files. For the other sites added in 1.101.0 the bounties of the game you have open still count.
+- When the big blind was all-in with less than a full blind, calling the blind was counted too small, and so the result of the hand was off. That is right now for hands of every site you add from now on. These hands are listed but not checked, as before.
+- Tried on 4,449 real hold'em hands, nearly all of them Spin & Rush, with a few from cash tables and one Smash Knockout. If a file of yours is not read right, please tell us.
+- This works after a refresh of the page.
+
+## 1.101.1 - 2026-12-25
+
+- Windows with an NVIDIA card: the Preflop Lab works again on a copy of GTOpen that was downloaded with Git's usual settings for Windows. Git then ends the lines of every file the Windows way, and some of the card's programs, which are put together from parts of other files, could not be put together from those: building or solving a game stopped with an error. How the lines end no longer matters.
+
+## 1.101.0 - 2026-12-25
+
+- My Hands now reads the hand history files of more poker sites, just as the site writes them: Winamax, Ignition, Bovada, Bodog, 888poker, partypoker, ACR and the other rooms of its network, and the iPoker rooms. Cash games and tournaments both work, and you no longer need a converter. PokerStars, GGPoker and CoinPoker files are read as before.
+- You can drop files of several sites at once. iPoker's files end in .xml, and the file picker shows those now too.
+- GTOpen counts the chips of every hand from these sites: what each player put in, and what the winners took. When that does not fit the file, the hand is listed but not checked, and its note says "the amounts do not add up". A wrong pot would give you a wrong answer.
+- Only no-limit hold'em with up to nine players is read. Omaha and other games are counted and left out. Hands with a straddle or an extra blind are listed but not checked, as before.
+- Ignition, Bovada and Bodog files show everybody's cards. My Hands keeps yours, and those of players who were still in at the showdown. Nobody's name is kept, from any site.
+- In knockout tournaments of these sites the bounties of the game you have open are used, because the files do not say what a bounty was at the start.
+- Tried on 7,500 real hands from these sites. Only a few of them were from ACR's files since 2019, and none from the newest iPoker programs. If a file of yours is not read right, please tell us.
+- This works after a refresh of the page.
+
+## 1.100.2 - 2026-12-25
+
+- My Hands: a check no longer loses what it found when you open another session while it runs and come back. The session you look at meanwhile keeps its own results on the page too; it used to look as if it had never been checked.
+- My Hands: when a check ended while GTOpen was not open in any window, the list on the left kept saying how many flops were left. It takes over the numbers when you open the session.
+- My Hands: a session that is open in two windows, on the computer and on the phone for example, keeps the hands you added in the other one when a check starts or ends.
+- My Hands, three-player flops with a graphics card under Windows: some flops were solved on the processor or left out although a leaner menu of bet sizes fits the card. The menu now goes by what the card really takes there, and "GPU only" names the memory it needs.
+- OPPONENTS: the numbers of ALL SESSIONS follow at once when you delete a session, and a typed hand you correct is counted anew. MAKE A PLAYER MODEL works after that too.
+- Turn and river reports: when you go on to another decision while READ THE RIVERS or the reasons for a bet are still being worked out, the numbers of the two decisions no longer mix. Going back reads on where it stopped.
+- Turn and river reports: a click on a card opens it in Browse only while the report's own solve is open, and the page says so otherwise. It used to open the same line in whatever solve was there.
+- FIND BEST SIZE in a turn or river report: the saved report has the pot in its name and no longer replaces the one for the same card after another line or in another spot. In a tournament it now counts the chips both players have left on that street, not what they had on the flop.
+- Reports, Compare: two reports with other tournament payouts or other all-in settings are no longer called the same spot.
+- Reports with three players can be saved as CSV: FLOPS AS CSV did nothing there, and the hand classes left out the third player.
+- Reports: starting a report while another one is running is refused, but it had already deleted a part of an older report with the same name. The old report stays whole.
+- Reports: the warning that a report is too big for your graphics card no longer counts the memory of a three-player solve that is still running.
+- Practice: when another spot is opened during a round, the round says so and ends there. It used to go on with hands of the new spot under the old players and board, or to judge a hand by the wrong spot.
+- Practice: MDF was too high facing a raise, because only what was left to call was counted. It now counts the whole raise, as My Hands does.
+- Browse: a card of a report, or SHOW IN BROWSE in Practice, opens the solve itself again. After SHOW in "Other bet sizes" it could still show the other sizes.
+- WHY with a locked play: two turn or river cards that are alike, a heart and a club on a board of spades for example, could show different reasons, and one of them was wrong. They say the same now. "Closer from here" had the same fault in how good it says the play on screen is; what it solves was right.
+- WHY: when you went on to another decision, the page could keep saying that something was still being worked out.
+- Preflop Lab: a box of the form that is only half filled in, "2.2," for example, no longer stops the page. The end of a running solve was not seen then, and a click on an action did nothing.
+- A saved preflop game keeps how far its solve got. LOAD used to forget it: the Preflop Lab said "accuracy not measured", and a game that was stopped early no longer counted as rough. Games saved before this say nothing, until you press RE-SOLVE and save them again.
+- Preflop Lab, node locking with HERO on or with a frozen seat: a hand that only your lock brings into the pot went on almost at random. In one example it folded 23% of the time to a 3-bet; now it folds 95%.
+- Preflop Lab: freezing the seat that HERO is on holds it as the table was solved. It was held at its best answer to the others instead, or refused right after HERO was chosen.
+- Player models with numbers by raise size: where the smallest sizes reach far, "up to 15 bb" for example, an ordinary open to 2.5 was folded to much less often than the number says.
+- SAVE also asks before it replaces a save whose name differs only in upper and lower case: Windows and macOS keep the two as one file. This goes for solves, the Preflop Lab and reports; a session in My Hands gets a number.
+- A postflop solve that you stopped right after RE-SOLVE against a player model and then saved came back with every hand playing at random. It comes back as it was.
+- A solve made with TRUST THE READ under 100% is saved without its accuracy. The dial is not saved, so the number was not true of what you open.
+- Three players: a save keeps its name in any alphabet. Letters outside a to z used to become dashes, so two Korean or Greek names of the same length were one save, and the second replaced the first.
+- Three players: SAVE while a solve is running is refused, as with two players, because such a save is out of date the moment it is written. A save no longer names the accuracy of an earlier round, or of before you changed a lock.
+- Three players: opening a save that needs more memory than this computer has says so and leaves the open spot alone. The spot was closed first.
+- Three players: a spot in big tournament chips, stacks of millions for example, could make GTOpen close. It opens like any other now.
+- Three players: a new spot waits for the end of a solve that is just being stopped. The last numbers of the old solve could appear on the new spot.
+- On a Mac with solving on its GPU turned on: after you changed a lock in a big spot the next solve could go to the processor. It waits a moment for the memory now.
+- QUIT also says so when other bet sizes, a closer solve or the reasons of a three-player spot are still being worked out.
+- Most of this arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.100.1 - 2026-12-25
+
+- Practice says "rough solve" too, beside the game or the solve you are about to practice against, when it was stopped too early to learn from.
+- The SPOT line and a report's heading say "tournament payouts" when a spot was solved with them (and "and bounties"). Until now such a solve looked like one of a cash game.
+- Turn and river reports: a report of the same cards no longer takes the place of one from another spot. Until now a report made after you locked a play, or in a 3-bet pot on the same flop, silently replaced the one you had. Only the same spot solved the same way still does.
+- Such a report says what it was read from: the pot is named in the library and over the report, with "locked play" or "player model" beside it when you had settled one of the two. Point at the word to see which play.
+
+## 1.100.0 - 2026-12-25
+
+- The installed GTOpen for Windows now solves on your NVIDIA card, with nothing else to install. It takes a card of the GTX 10 series or newer and a driver from February 2024 or newer (551.61). If the driver is too old, GTOpen says so and solves on the processor.
+- Without such a card it solves on the processor, as before.
+- If you run GTOpen from the source, nothing changes, except for one mistake that is gone: a GTOpen built for NVIDIA cards stopped a postflop solve with an error on a computer that has no NVIDIA driver. It solves on the processor there.
+
+## 1.99.3 - 2026-12-25
+
+- My Hands says when the preflop game your hands are checked against was stopped early: "rough solve" beside the game. Until now a game stopped after ten rounds looked like a finished one, and the losses it gave could be far off.
+- My Hands: "GPU only" is not offered any more by a GTOpen that cannot use a graphics card, such as the one for the Mac. Ticked there, it would have kept every flop from being solved.
+- Browse, node locking: a hand you picked keeps its small letter in the closed box ("K7s picked", not "K7S PICKED").
+- Postflop Reports on a phone: the button that turns the sort order around was partly outside the screen and made the page wider than the phone. It is back beside the sort menu.
+
+## 1.99.2 - 2026-12-25
+
+- Browse and the Preflop Lab say what to do when nothing is solved yet. They were an empty grid and an empty box, and Browse's note about it was below the grid, out of sight on most screens.
+
+## 1.99.1 - 2026-12-25
+
+- An error message is shown in full. Long ones were cut short, often just before the part that says what to do. Every message now also stays up for as long as it takes to read.
+- Browse: after REBUILD & SOLVE the page shows the new spot at once. It kept showing a decision of the old one until the solve was done.
+- Browse, node locking: "Least EV loss" now tells you when you ask for an action the solve hardly ever takes. Which hands do it is a guess then, so look at them in the grid.
+
+## 1.99.0 - 2026-12-25
+
+- Preflop Lab: player models now fold more to a big raise than to a small one. One number used to stand for every size, so a solve against a model found that the smallest re-raise folds out just as many hands, and played little else. The numbers of a model are now for a usual size. A player with 45% in "fold to 3-bet+" who opened to 2.5 in the hijack folds 43% to a 3-bet to 8, 15% to one to 5 and 64% to one to 12.
+- Where a raise comes from counts too. The big blind folds less than the button to the same raise, because its call costs less. Everyone folds less to a raise from the small blind, and more to one from an early seat or over limpers. A button that opened folds more to a 3-bet than an early seat that did.
+- This goes for the measured types as well ("Data · Whale" and the others). They used to fold as many hands in the big blind against a small steal as anywhere else.
+- The measured types of 25 and 50NL had two mistakes in their numbers. "Fold to 3-bet+" counted players who had only called or limped: it is now 19% for a whale instead of 40%, 31% for a loose-passive fish instead of 47% and 39% for a tight-passive player instead of 50%. And heads-up hands had been read with the blinds swapped: first in, the maniac now raises 60% and limps 13%, not 33% and 55%.
+- Hands you paint in the model editor do what you painted against every size. The other hands make up for them.
+- Models and games you saved keep the answers they had. Generate a model again to give it the new ones. The counts are in docs/raise_sizes.md.
+
+## 1.98.2 - 2026-12-25
+
+- Three players, solving on a graphics card: after STOP the accuracy shown could be that of an earlier check, a little too high or too low. The strategies you stopped at are now measured once more.
+
+## 1.98.1 - 2026-12-25
+
+- Preflop Lab: the measured player types ("Data · Nit", "Data · TAG" and so on) called far too often when someone had raised and another player had called in front of them. They were using the number of players who had already called or limped themselves. A nit went on with 59% of all hands there and now does with 9%, a TAG with 16% instead of 53%, a loose-passive fish with 29% instead of 61%. All 19 types were measured again over the same 8 million hands.
+- The types from CoinPoker and Ignition were right and stay as they are.
+- A player model you made from one of these types keeps its old numbers. Make it again from the type, or change "fold vs squeeze %" yourself: 91 for a nit, 84 for a TAG, 71 for a loose-passive fish.
+
+## 1.98.0 - 2026-12-25
+
+- My Hands: a new view, OPPONENTS. It counts what everybody else at your tables did, the way a tracker does, beside your own numbers in the same hands: VPIP, PFR, raises and limps first in, 3-bets, folds to a raise, c-bets, folds on every street, and how often they fold to small, middle and big bets.
+- It works as soon as a file is read, without a check. Count one session or all of them, and narrow it by date or by the seat you had. Nobody's name is kept, so it is all your opponents together, never one of them. Rows counted fewer than 50 times are grey.
+- MAKE A PLAYER MODEL turns the numbers into a player for the Preflop Lab, before the flop and after it: check it in the model editor, save it, and give it to any seat. Numbers with few hands behind them stay close to an average online player's.
+
+## 1.97.0 - 2026-12-25
+
+- Player models: after the flop they now fold more to a big bet than to a small one. Until now one number per street stood for every size, so a player who folds 45% gave up 45% to a third of the pot and to three times the pot alike. The numbers of a model are now for the usual bet, 60% of the pot on the flop, 55% on the turn and half the pot on the river. The other sizes follow from how players fold in 8.1 million hands of 25 and 50NL: on the flop 45% becomes 31% against a third of the pot and 58% against a pot-size bet.
+- They also fold less to an all-in than to another bet of that size, and much less to a raise of their own bet: whoever has bet has more to go on with. One number for everything folded 21 points too much to raises. How often they raise now follows the hands they do not fold.
+- New in the model editor: "fold vs pot-size bet %". Leave it empty for a player who reacts like most, or enter what you have seen. The same number as in the boxes beside it makes a player who does not look at the size.
+- This changes how every model plays after the flop, the ones you saved too: in "Play as model", in the trust dial and in reports against a model. Spots locked before keep their locks until you lock them again. The counts are in docs/bet_sizes.md.
+
+## 1.96.1 - 2026-12-25
+
+- Postflop solves get to the same accuracy in fewer rounds, on the graphics card and on the CPU, with two players and with three. On 13 flops they took 14% fewer to 0.3% of the pot and 20% fewer to 0.1%, on 20 turns 20% and 24% fewer. With the narrow ranges of a 4-bet pot little changes, and a few spots take slightly more. Rivers are as before.
+
+## 1.96.0 - 2026-12-25
+
+- Browse: "Closer from here" and "Other bet sizes" work with three players now. Rest at a decision of a solved three-player spot for a moment and the box says how much a player could still gain there by playing differently, in % of the pot. SOLVE CLOSER solves on from that decision with the same bet sizes, until that is about 0.05%. "Other bet sizes" compares the sizes you type for the player to act.
+- All three players keep the hands they bring to that decision in your solve. The cards of a player who folded on the way stay gone, as in the solve. SHOW puts an answer on the same page, BACK TO THE SOLVE returns to where you were, and your solve, your locks and your saves stay as they are.
+- With three players there is more than one good way to play a spot. A small number means that nobody can gain much by changing, not that this is the only answer, and a small lead of one bet size can come from that too. The box says so. Once a player has folded, the two who are left are told how far their play is from perfect, as with two players.
+- With three players it takes longer: next to nothing on the river, from some seconds to a minute or more on the turn, and from some seconds to many minutes on the flop. On the flop nothing starts unless you press it, and STOP ends it.
+- "Other bet sizes" works beside your locks, with two players and with three. Until now one lock anywhere after the decision was enough to refuse. A lock that comes after a check or a call always counts. One that comes after a bet counts when every size you compare has that bet beside it: with a lock after the 50% bet, compare 33+50 with 75+50. When it has not, the box says so. A lock on the decision itself still means no comparison, because it is for the sizes in the solve.
+- Fixed in "Closer from here": a lock on one river card could also hold on the same card of another suit, or not hold at all. That needed a turn card that pairs the flop, and a flop where nobody ever bets.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.95.2 - 2026-12-25
+
+- On a phone or tablet, tap a hand in the Preflop Lab's chart to see its exact numbers. The same goes for every number, word and column heading that explains itself when a mouse points at it. The next touch closes the box again.
+- The round "?" buttons open on a tap, and on a click with a mouse. Most of them only opened when a mouse pointed at them, so on a phone their help could not be read at all.
+
+## 1.95.1 - 2026-12-25
+
+- Preflop Lab: the player model editor shows its messages again. SAVE PLAYER now says that the player was saved, or what is missing: a name, or a solved game to work out the ranges from. They were written to a hidden line, so a click on SAVE PLAYER looked as if nothing had happened.
+
+## 1.95.0 - 2026-12-25
+
+- Preflop Lab: the chart can show EV. Click EV above it, beside STRAT, and every hand shows what it makes from that decision on, in bb. Green hands make money, grey hands make nothing and red hands lose.
+- 0 means folding now: money already in the pot is gone, the way the Browse tab counts it. Where a player can only check or raise, 0 means giving the hand up. In a tournament with payouts the numbers are prize money, counted in bb.
+- Point at a hand to see what each action is worth beside how often it is taken, and how close it is: "Raise 2 bb is best, 0.07 better than Limp 1 bb". This is there in the STRAT view too. A "~" marks an action the solve hardly ever takes, so its EV is rough.
+- The chart comes first and the EV follows: after about a second at the start of a six-player game, after some seconds in the biggest games, and sooner further on. You can click on without waiting for it.
+- While a solve runs, and on a line that is not solved, the chart keeps showing the play and says why.
+- Working out these values is up to 19 times faster in a big game. My Hands uses them to price your plays before the flop, and so does a lock by least EV loss.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.94.1 - 2026-12-25
+
+- Preflop Lab: without an NVIDIA card a game with three or more players now solves several times as fast. On the Mac this was measured on, a round of a six-handed 100bb game with limps went from 20 seconds to 3, and a four-handed one from 0.8 seconds to 0.2. The accuracy checks got faster by as much.
+- The results are the same as before, to the sixth decimal.
+
+## 1.94.0 - 2026-12-25
+
+- Preflop Lab: you can lock how a seat plays one spot, the way you do on the Browse tab. For example: the big blind folds 70% to a button open, so how should the button open now? Go to the big blind's decision, open NODE LOCKING beside the chart, type 70 for Fold, lock it and press RE-SOLVE. In a three-player game with 40 bb the button then opened 51% of hands instead of 37%.
+- Type how often the whole range takes each action, click hands in the chart to set only those, or lock the decision as it was solved. For a whole range you choose which hands change: every hand's mix is scaled, or the hands that lose the least by switching are moved. When scaling cannot get to your numbers, GTOpen moves hands instead and says so. When you ask for an action the solve hardly ever takes, which hands do it is a guess. The box says that too: click the hands you want instead.
+- A lock counts for that exact spot. The seat's other decisions stay free. A lock wins over a player model, and it works with HERO and with frozen seats.
+- The chart shows the locked play at once. A line above it says that nobody has adjusted yet, until you press RE-SOLVE. After that the strip shows what changed: "Raise 2.5 bb 51%, was 37%".
+- A locked decision has a padlock in the strip. All locks are listed above the chart: click one to go there, press x to take it off. They are kept in saved games.
+- The accuracy of a solve with a lock leaves out what the locked seat would gain by playing differently there. No solve can win that back.
+- "How to study this line" now starts with the quick way: go to the decision that leads there, click the hands that should take that action and lock them.
+- My Hands checks against the game open in the Preflop Lab, so it now says "locked play" when that game has a lock. Practice does not deal a decision you locked. SHARE SOLVES never sends ranges from a game with a lock.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.93.0 - 2026-12-25
+
+- Saved postflop solves are 20 to 40 times smaller now, for two players and for three. A flop that took 4 GB on disk takes about 150 MB.
+- A save now holds how often each hand takes each action, to about a tenth of a percent. Everything works as soon as you open it: every street, EVs, EXPLOIT, WHY, reports and your locks.
+- SOLVE on an opened save goes on from there. It takes a little longer than going on without closing the solve: about a tenth more rounds, with three players about half more.
+- An opened save says how accurate the solve was. It used to show a dash.
+- Your old saves open as before and stay as they are. Open one and press SAVE to make it small. A GTOpen from before this version cannot open the new ones.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.92.0 - 2026-12-25
+
+- Browse now says how good the play on screen is. A solve works on a line as often as it is played. So after a bet it hardly ever makes, the play can be rough, even when the solve as a whole is close. Rest at a decision for a moment and "Closer from here" says how far the play from there on is from perfect, in % of the pot.
+- SOLVE CLOSER solves on from that decision with the same bet sizes, until the play there is within about 0.05% of the pot of perfect play. SHOW puts it on the same page, with its hands and the streets after it. BACK TO THE SOLVE returns to where you were. On the turn and the river it takes seconds, on the flop it can take some minutes. It starts only when you press it. STOP ends it, and so does a step to another decision.
+- Both players keep the hands they bring to that decision in your solve. Behind a bet that is made less than 1% of the time those hands are leftovers, not a range. Solving closer cannot repair that, and the box says so: give the bet some weight in NODE LOCKING and solve again.
+- Your solve, your locks and your saves stay as they are, and locks from that decision on count in the closer solve too. It is for two players.
+- WHY says "less than 0.1% of the time" about a bet that rare. It said "only 0.0%".
+- The solver part arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.91.0 - 2026-12-25
+
+- My Hands: WHY works on flops that three players took. At each of your decisions after the flop, under the table, your play is compared with the others the solve has: a bet with a check, a raise with a call or a fold, a call with a fold. It goes by what the other two do after it: both fold, one of them stays in, or both do. For each you see how often it happens, what the two plays make then in big blinds, how often you are ahead and what the others mostly have. Where your play lost chips the best one comes first.
+- Practice shows the same after your answer when you play against a three-player solve. On a big flop it can take some seconds the first time. You can go on without waiting for it.
+- After a call with a player still to act behind you, WHY shows how often that player folds or stays in, and what your call makes then. When nobody acts behind you it shows what you are up against; the price of the call is in ODDS, as before.
+- A play the solve makes less than 5% of the time is left out, because what comes after it was never solved. The hand says so. If you made such a play yourself, My Hands solves on for it and does explain it.
+- Three-player hands you checked before: open one and press WHY under it. That solves the flop again, which takes as long as it did the first time.
+- On the first street of the very biggest spots Practice has no WHY, the same as Browse.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.90.0 - 2026-12-25
+
+- Setup: open a tree from PioSOLVER. Copy the tree's settings in PioSOLVER and pick "PioSOLVER tree…" in the list above the range grid, or just paste them into the range box. Ranges, board, pot, stacks, rake, all-in threshold and every bet size are filled in; a tree saved as a .txt file opens too.
+- What GTOpen does otherwise is listed under the ranges, for example a rule not to 3-bet, or lines taken out by hand.
+- New bet size "a300": all-in, but only where that is at most 300% of the pot. PioSOLVER trees use such a limit, and it is handy on its own: no shove for ten times the pot. Any number works, for two and for three players.
+
+## 1.89.1 - 2026-12-25
+
+- Browse: a flop three players took shows how the hand went before the flop, in the boxes left of the board ("BTN Raise 2.5 bb", "SB Call 2 bb", "BB Call 1.5 bb"). Until now only two-player spots did. It comes back after a refresh or a loaded save too, as long as the spot is one you sent from the Preflop Lab.
+- "from Preflop Lab…" in Setup names a three-player spot by its preflop line, so two lines with the same players and pot no longer replace each other. Under the ranges it says how far the preflop solve was, as it does for two players.
+- The date on a turn or river report is written like every other date in the app.
+
+## 1.89.0 - 2026-12-25
+
+- My Hands: flops that three players took are now solved on almost any computer, also in single-raised pots 100 bb deep with wide ranges, which needed a graphics card before. Three-player flops solve about ten times faster on the processor since 1.87.0, so GTOpen takes on eight times bigger ones. Such a pot took under 3 minutes on an M1 Max; count on some minutes more with fewer or slower cores.
+- Smaller three-player flops, which used to be solved with bets and calls only where the processor was slow, get raises more often.
+- Hands that were left out as too big before: press TRY AGAIN in My Hands and they are looked at once more.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.88.0 - 2026-12-25
+
+- WHY works with three players. Open a decision of a solved three-player spot in Browse and press WHY: it shows what a bet earns each hand more than a check, split by what the other two do after it. Both fold, one of them stays in and you play heads-up, or both stay in. With one opponent left it is folds or stays. Facing a bet, it compares the raise with the call.
+- Point at a hand for the numbers. For each way it can go you see how often it happens, what the bet makes, what a check would have made against the same hands, and what that adds. Below that it says how often you are ahead, or how often a better hand folds, and what the others mostly have. The HANDS tab shows this for every combo, and the WHY tab has one line per kind of hand.
+- With three players a bet is not called value or a bluff. When one player folds and the other calls, both earned the bet its money together.
+- A bet or a check that is made less than 5% of the time has no WHY with three players, because the play after it was never solved. WHY then says who hardly ever does it. Give it some weight in NODE LOCKING and solve again to see it.
+- A big flop takes some seconds the first time, turns and rivers less, and coming back to a decision is instant. On the very biggest flops, where Browse has no EVs either, WHY works from the turn on.
+- Practice and My Hands have WHY for two players only, as before.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.87.0 - 2026-12-25
+
+- Three players after the flop solve about ten times faster on the processor. On an M1 Max a turn spot that took 17 seconds takes 2, one round and its accuracy check on a flop went from 93 seconds to 8, and river spots are done almost at once. This is for every three-player spot that is not solved on an NVIDIA card. The answers are the same but for the last digits.
+- Reading EV and equity of such a spot in Browse is faster too, so flops up to three times as big as before show them. Above that the first street has no EVs, as before.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.86.0 - 2026-12-25
+
+- Three players: flop reports work. Set up a three-player spot, open REPORTS and press RUN REPORT. The report solves the spot on many flops, in the queue like any other, and shows for each flop and each kind of flop how often every action is played and the EV and equity of all three players. You can walk the hand action by action, onto the turn and river too, and open any flop in Browse.
+- Hand classes, Textures, Turn cards, In short and Compare work with three as well. A player who has folded shows a dash. A three-player report is compared with another three-player report.
+- It uses the bet sizes from SETUP: the standard report sizes make a three-player game too big for most computers. Keep the sizes few. Three players take much longer than two, above all without an NVIDIA card. Once the first flop is done the page says how much time is left, and STOP keeps the finished flops.
+- Still for two players only: find the best bet size, player models and WHY.
+- Your old reports open as before. A GTOpen from before this version cannot open a three-player report.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.85.0 - 2026-12-25
+
+- Three players: the turn report and the river report work. In Browse, go to the point where the next card is dealt and press TURN REPORT or RIVER REPORT. You see one decision on every card that can come: how often each action is played, and each of the three players' EV, equity and EQR, as a chart, hand grids, a table and a comparison of two kinds of card.
+- Barrel paths with three players asks who calls the bet: one of the other two, or both. The rivers that follow are read for that case.
+- A player who has folded shows as "folded". Cards that are the same but for the suit read the same, also when you locked how someone plays on one of them.
+- The report is read from the solve that is open. On a small solve that takes seconds, on a big flop up to a minute or so. While the solve is still running on the processor each card has to wait for it, and the page says so: stop the solve to read faster.
+- Still for two players only: why a bet is made (WHY), trying bet sizes that are not in the solve, and flop reports.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.84.0 - 2026-12-25
+
+- DRILL HERE works with three players. At a decision of a solved three-player spot in Browse, press it and PRACTICE deals you that decision again and again, each time with other cards, and the solve plays the other two. All three hands come as often as the solve brings them there, so your locks count too. The button is missing where the solve hardly ever gets, and while a solve is running.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.83.1 - 2026-12-25
+
+- On a phone, Browse now fits the screen. A row of buttons used to make the page about 620 wide, so everything was drawn small. The buttons and the FILTERS list now wrap.
+- The hand grids on a phone are readable: the hand's name and its number have a line each instead of covering one another. This goes for the range editor in Setup too.
+- WHY on a phone writes the kind of bet into a cell only where the whole word fits ("value", "bluff"). Longer ones were cut in half; the color and the tap still tell them.
+- Setup on a phone shows the "3" players button again; it was cut off.
+
+## 1.83.0 - 2026-12-25
+
+- Practice works with three players. Open a solved three-player spot, go to PRACTICE and pick your seat, or ANY to be dealt all three. The solve plays the other two with its own cards, and after each of your decisions you see how often it makes each play with your hand and what the others give up. Hands that go to showdown with a side pot are paid out the right way.
+- ODDS is there too. With two opponents left it shows your equity against both, and how often both fold to a bet. EQR is left out while two opponents are in, and MDF for a bet made against two players, because those are sums for one against one. WHY is still for two players only.
+- On a very big three-player flop, working out what a flop play is worth takes too long to wait for. Your flop answers are then judged by how often the solve makes the play with your cards, with no price, and the page says so. The turn and river have their prices as usual.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.82.0 - 2026-12-25
+
+- Browse has a new box, "Other bet sizes": at any decision after the flop, solve on from there with other sizes for the player to act and see which one earns more. SHOW puts a size on the same page, with its hands, its answers and the streets after it. BACK TO THE SOLVE returns to where you were.
+- On the turn and the river an open box compares 25, 33, 50, 75 and 125% of the pot by itself when that takes only a moment. On the flop, and for bigger spots, press COMPARE. Type your own sizes, "a" for all-in, or "33+75" to give both at once.
+- Both players keep the hands they bring to that decision in your solve. So it compares sizes at this decision. It does not say how good the whole game would be with them. Sizes that are too close to tell apart are called level.
+- Your solve, your locks and your saves stay as they are. It is for two players, and it says so when it cannot compare: while a solve runs, where the decision or one after it is locked, on a line that is hardly ever played, or when there is too little memory.
+- The solver part arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.81.0 - 2026-12-25
+
+- After the flop, Browse now opens by itself as soon as a solve is close enough to read, at about 1.5% of the pot. The solve goes on to your target underneath and ends with the same result as before. This works with two and with three players.
+- It opens once per solve, and only from Setup/Solve Postflop. If you are on another tab, changing something in the setup or typing, you stay where you are.
+- While the solve runs, a line over the grid says how accurate the numbers are so far and that they still move. They refresh by themselves as the solve gets better. Your line, the hand you picked, your filters and your place on the page stay as they are.
+- Without a graphics card, Browse now answers while a two-player solve runs. Before, a node could stay empty until the solve was over.
+- The solver part arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.80.0 - 2026-12-25
+
+- My Hands now checks flops that three players took. Up to now such a hand was checked before the flop only. Every decision you made after the flop gets what it gave up, the solve's mix with your cards and ODDS, as with two players. When one of the three folds, the hand goes on with the two who are left.
+- A three-player flop is many times bigger than a two-player one, so it is solved with fewer sizes: one bet size on each street, the sizes really used in your hand, and few or no other raises. A line under the hand says which.
+- How big a flop may be goes by your computer, there is nothing to set. A 3-bet pot is fine without a graphics card. A single-raised pot 100 bb deep with wide ranges needs one. A flop that is too big is left out, the play before the flop is still checked, and the grey tag says how far off it was. TRY AGAIN looks at those flops once more.
+- With three players there is more than one equilibrium. The loss is measured against the one that was solved, and the hand says so. WHY stays for flops two players took, and four or more players on the flop are still checked before the flop only.
+- To check three-player flops of a session you checked before, press CHECK AGAIN. Hands you leave alone keep their check. This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.79.2 - 2026-12-25
+
+- Preflop Lab on Apple silicon Macs: pots with two players left are priced faster. A heads-up game needs about a tenth less processor time. The results are the same to the last digit.
+- Pots that three or more players see are priced as before, so games with many callers gain little.
+
+## 1.79.1 - 2026-12-25
+
+- Two-player solves after the flop that run on the processor, not on a graphics card, are faster: on an Apple M1 Max a test turn needs a third less processor time. The results are the same to the last digit, and so are saved solves.
+
+## 1.79.0 - 2026-12-25
+
+- Reports: a warning before a report that is too big for your graphics card. New report now says how many of its flops do not fit the card's memory, how much they need and how much there is, and asks before it starts. Such flops are solved on the processor, which takes many times longer; until now you found out from the clock.
+- Nothing changes for reports that fit, or on a computer without a graphics card GTOpen can use.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.78.0 - 2026-12-25
+
+- Setup: paste ranges from other tools as they are. The range box now also reads one weight for several hands, "[50]AA,KK[/50]" (GTO+, Flopzilla), a space after the colon, "KcQc: 0.56" (GTO Wizard), and a percent sign, "AKs:75%". PioSOLVER's "AA:0.5,AKs:1" and Equilab's "22+,A2s+,KTo+" worked already.
+- A number between square brackets is always a percentage: "[0.5]" is half a percent, "[50]" is half the time.
+- When a part of the text cannot be read, the message names it and your range stays as it was.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.77.0 - 2026-12-25
+
+- Practice one decision from Browse. DRILL HERE, under the actions, opens PRACTICE at the decision you are looking at: you play the player to act, get one hand after another there, and play each on to its end against the solve. Your answers are graded as in any other round.
+- The cards you get are the ones the solve brings to that decision, as often as it brings them. If "Your hands" in Practice is on CLOSE ONES, that counts here too.
+- The button shows for solved spots with two players, and not after an action the solve hardly ever takes: nobody has learned how to play on from there.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.76.0 - 2026-12-25
+
+- Reports: take a report into a spreadsheet. FLOPS AS CSV, beside the report's name, downloads a line for each flop with both players' equity, EV and EQR and how often each action is taken. The first line is all the flops together.
+- In the Hand classes view the button gives the hand classes instead: every kind of hand on each flop, with its share of the range, EV, equity and actions.
+- You get the point of the hand you are reading and only the flops your filter shows. It works on reports you already have.
+
+## 1.75.0 - 2026-12-25
+
+- GTOpen can now be installed like any other program, without Rust, Git or a build: an app for Macs with Apple silicon and a setup file for Windows. The README says how to install them and what to click when your computer warns about a new program. The files come out with GTOpen's releases on GitHub, from the first release that has them.
+- The installed GTOpen starts from its icon and opens in your browser. Opening it again while it runs only opens the page.
+- It has a QUIT button at the right of the top bar. Closing the page leaves GTOpen running, with your solve. QUIT ends it, and asks first when something is still being solved.
+- Your solves, games and hands are kept in a folder of your own, outside the program, so a new version never touches them.
+- The installed GTOpen for Windows solves on the processor only. To solve on an NVIDIA card, install GTOpen from the source as before.
+- If you run GTOpen from the source, nothing changes: same start, same folders, no QUIT button.
+
+## 1.74.0 - 2026-12-25
+
+- Three players: each seat can have its own bet and raise sizes after the flop. On Setup/Solve Postflop with Players on 3, set SIZES FOR to EACH SEAT under Bet sizing: every player then gets a Bet row and a Raise row with their seat's name, as with two players. They start as a copy of the shared sizes, so you only change what differs. Leave a box empty and that player never bets, or never raises, on that street (unless "add all-in" is ticked).
+- One set of sizes for all three stays the default, and gives the same tree as before. Giving a player fewer sizes makes the solve smaller.
+- Max raises, the all-in threshold and "add all-in" still count for all three players.
+- Your older three-player saves open as before. An older GTOpen cannot open a save where the seats have different sizes.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.73.0 - 2026-12-25
+
+- Three players: node locking works after the flop. In Browse, open NODE LOCKING under a decision and set how that player plays there: the whole range, single hands you click in the grid, or the hands your filters show. RE-SOLVE then lets all three players adjust, and EXPLOIT shows one player's best reply right away. Undo, the list of locks and "also keep the earlier decisions" are the same as with two players.
+- A three-player spot with locks is solved on the processor, not on the graphics card, so it takes longer, most of all on a big flop. GTOpen switches by itself and says so. Remove the locks and it uses the card again.
+- Saved three-player solves keep their locks. An older GTOpen cannot open a save with locks in it. Your older saves open as before.
+- The locks cannot be changed while a three-player solve runs: stop it first. Still for two players only: the "Least exploitable" way of locking and locking a seat to a player model.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.72.0 - 2026-12-25
+
+- My Hands: you can put a color tag and a note on a hand. Open the hand and both are at the bottom: five colors to pick from, and a box to write in. They save by themselves.
+- The list shows them in front of the spot: a dot for the tag and the start of the note. Point at it to read the whole note.
+- A new filter, **Tag and note**, shows only the hands with the tags you pick, or only the ones with a note. Like the other filters it also narrows the leaks, your numbers and the charts.
+- Tags and notes stay when you check the hands again, and when you change a hand you typed in. They are kept with your hands on this computer and are never shared. Deleting a session deletes them too.
+- Green, yellow and red are not among the tags: in My Hands those colors say how a decision compares with the solve.
 
 ## 1.71.2 - 2026-12-25
 
-- Windows: Preflop Lab solves on the graphics card no longer stop with "solve crashed" right at the start. It happened to copies of GTOpen downloaded with Git's usual Windows settings.
+- Solving on the processor is faster on Macs with Apple silicon and on other processors with one thread per core: GTOpen now uses every core there. It used to run on half of them. On an M1 Max (10 cores) 40 rounds of a flop took 31 to 32 seconds instead of 47, with the same result.
+- Processors with two threads per core, such as most Ryzen desktops, use one thread per core as before.
 
 ## 1.71.1 - 2026-12-24
 

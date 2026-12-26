@@ -7,12 +7,16 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+pub mod alike;
+pub mod assets;
 pub mod best_response;
 pub mod cards;
 pub mod cfr;
 pub mod check_plan;
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", all(feature = "metal", target_os = "macos")))]
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 pub mod clusters;
+pub mod compact;
 mod contextual_postflop;
 pub mod datagen;
 pub mod datagen3;
@@ -28,12 +32,16 @@ pub mod gpu;
 pub mod gpu_turn;
 pub mod icm;
 pub mod lock_history;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub mod metal;
 pub mod multiway;
+mod pack;
 pub mod preflop;
 pub mod query;
 pub mod range;
 pub mod reasons;
 pub mod report;
+pub mod resize;
 pub mod rnr;
 pub mod save;
 pub mod scratch;
@@ -47,7 +55,7 @@ pub mod warm;
 pub use cards::*;
 pub use cfr::{Algorithm, Progress, RunOptions, Solver};
 pub use game::{Spot, SpotConfig};
-pub use lock_history::{LockHistoryView, LockView, LocksView};
+pub use lock_history::{locks_print, LockHistoryView, LockView, LocksView};
 pub use query::{LockMode, NodeView, PathStep};
 pub use range::Range;
 pub use store::Storage;

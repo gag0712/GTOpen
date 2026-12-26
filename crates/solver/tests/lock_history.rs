@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use solver::{
-    query::{PathStep, PostflopStats},
+    query::{HandEdit, PathStep, PostflopStats},
     tree::{parse_sizes, StreetSizing, TreeConfig},
     LockMode, Solver, Spot, SpotConfig,
 };
@@ -277,6 +277,7 @@ fn profile_compiles_are_undoable_and_reported_per_player() {
         contextual_betting: None,
         cbet: [80.0, 60.0, 40.0],
         fold_to_bet: [65.0, 60.0, 55.0],
+        fold_to_pot: None,
         raise_bet: 8.0,
         donk: 10.0,
         bet_size: "min".into(),
@@ -409,6 +410,51 @@ fn the_lock_list_says_where_each_lock_is_and_what_it_does() {
     assert!(s.locks.is_empty() && s.locks_view().locks.is_empty());
     s.undo_lock_edit().unwrap();
     assert_eq!(s.locks, before);
+}
+
+/// Two player models lock the same decisions, and two locks can bet as often
+/// with other hands: only the play itself tells them apart.
+#[test]
+fn the_lock_list_tells_two_models_apart() {
+    let model = |cbet: f32, fold: f32| PostflopStats {
+        contextual_betting: None,
+        cbet: [cbet; 3],
+        fold_to_bet: [fold; 3],
+        fold_to_pot: None,
+        raise_bet: 5.0,
+        donk: 10.0,
+        bet_size: "min".into(),
+        lead: None,
+        stab: None,
+        bet_pct: None,
+    };
+    let mut s = turn();
+    let mut list = |stats: &PostflopStats| {
+        s.lock_profile(1, stats, Some(1)).unwrap();
+        s.locks_view()
+    };
+    let (station, nit) = (list(&model(40.0, 15.0)), list(&model(70.0, 65.0)));
+    assert!(station.profile[1] > 0 && station.profile == nit.profile);
+    assert_ne!(station.print, nit.print);
+    assert_eq!(list(&model(40.0, 15.0)).print, station.print, "made again");
+
+    let mut s = river();
+    let mut only = |hand: &str| {
+        let edit = |combo: &str| HandEdit {
+            combo: combo.into(),
+            freqs: if combo == hand {
+                vec![0.0, 1.0]
+            } else {
+                vec![1.0, 0.0]
+            },
+        };
+        let edits = ["AcKc", "8h7h", "AsAh"].map(edit).into();
+        lock(&mut s, ROOT, LockMode::Hands { edits }, false);
+        s.locks_view()
+    };
+    let (flush, air) = (only("AcKc"), only("8h7h"));
+    assert_eq!(flush.locks[0].freqs, air.locks[0].freqs);
+    assert_ne!(flush.print, air.print);
 }
 
 #[test]

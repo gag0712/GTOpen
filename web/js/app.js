@@ -2,6 +2,7 @@
 
 import { api, toast, normalizeError, spotPlayers, isThreeWay } from './api.js';
 import { RangeEditor } from './range_editor.js';
+import { initRangeCopy } from './range_copy.js';
 import { Browser, cardChip } from './browse.js';
 import { RANKS, SUITS, SUIT_GLYPH, cardToString, weightsToText } from './cards.js';
 import { initTooltips } from './tooltip.js';
@@ -13,20 +14,38 @@ import { initMyHands } from './my_hands.js';
 import { initPractice } from './practice.js';
 import { browsePath, browseCell, roomFor } from './hand_check.js';
 import { initBrowseBestSize } from './best_size.js';
+import { initResize } from './resize.js';
 import { initTrust } from './trust.js';
 import { allinThresholdPercent, allinThresholdRequest } from './threshold.js';
-import { createPostflopIcm, icmFingerprint } from './postflop_icm.js';
+import { createPostflopIcm, icmFingerprint, payoutsText } from './postflop_icm.js';
 import { initPixelGrids } from './pixel_grid.js';
+import { writtenOver } from './file_name.js';
+import { andLeft } from './time_left.js';
 import { initVersion } from './version.js';
+import { initQuit, GOODBYE } from './quit.js';
 import { initShare, SHARE_LEVEL } from './share.js';
-import { cleanPositions, tabLabel, withPositions } from './positions.js';
+import { cleanPositions, sidesText, spotSeats, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
+import { SEAT_SIZES_LEVEL, menusDiffer, seatMenus, sizeFields, threeWaySummary } from './seat_sizes.js';
 import { startTab, DEFAULT_TAB, TAB_STORE } from './start_tab.js';
+import { openBrowse, HANDS_OFF } from './live_solve.js';
+import { KEPT_LEVEL } from './kept.js';
+import { colorSet, setColors } from './palette.js';
+import { isPioTree } from './pio_tree.js';
+import { pioImport } from './pio_import.js';
+import { averageSpeed, speedText } from './solve_speed.js';
 
 const $ = id => document.getElementById(id);
 initTooltips();
 initPixelGrids();
 const versionInfo = api.version().catch(() => null); // an older server has no /api/version
 initVersion($('app-version'), () => versionInfo, $('app-restart'));
+initQuit({
+  button: $('app-quit'), info: versionInfo, quit: api.quit, ask: text => confirm(text),
+  // The page goes too: everything on it would only fail from here on. The
+  // server is gone, so what replaces it comes from here.
+  done: () => { location.replace(URL.createObjectURL(new Blob([GOODBYE], { type: 'text/html' }))); },
+  fail: e => toast(normalizeError(e).message, true),
+});
 /** True once the running server is known to keep position names with a spot
  *  (server level 9). An older one refuses a spot request that carries them,
  *  so until then the names stay on this page only. */
@@ -38,6 +57,14 @@ const positionsReady = versionInfo.then(info => {
 const serverLevel = versionInfo.then(info => info?.server_level ?? 0);
 let serverShares = false;
 serverLevel.then(lv => { serverShares = lv >= SHARE_LEVEL; });
+// a menu of bet sizes per seat, with three players (seat_sizes.js)
+let serverSeatSizes = false;
+serverLevel.then(lv => {
+  serverSeatSizes = lv >= SEAT_SIZES_LEVEL;
+  const each = document.querySelector('#seg-sizes [data-v="apart"]');
+  each.disabled = !serverSeatSizes;
+  if (!serverSeatSizes) each.dataset.tip = SEAT_SIZES_OLD;
+});
 initShare({
   els: {
     item: $('share-item'), label: $('share-label'), light: $('share-light'), note: $('share-note'),
@@ -74,7 +101,8 @@ function showTab(name) {
   // gate on built, not solved: a built tree is browsable even mid-solve (the
   // server keeps mid-solve browse data fresh) — gating on solved showed the
   // PREVIOUS tree's solution until the first solve finished
-  if (name === 'browse' && state.built) browser.refresh();
+  // (before the first status nobody knows whether a solve is open: it says so)
+  if (name === 'browse') { if (state.built) browser.refresh(); else if (!firstPoll) browser.renderEmptyState(); }
   if (name === 'setup') drawChart(chartHistory); // canvas can't size/draw while hidden
   if (name === 'hands') myHands.show();
   if (name === 'practice') practice.show();
@@ -90,6 +118,7 @@ const state = {
   running: false,       // last /api/status was "running" (gates discard confirms)
   stopping: false,      // STOP clicked and the solve has not ended yet
   building: false,      // a BUILD request is in flight
+  loading: false,       // a save is being opened
   drift: false,         // SETUP no longer describes the built tree
   status: null,         // last /api/status payload (strip + run state derive from it)
   builtFingerprint: null, // canonical fingerprint of the spot the built tree solves
@@ -119,6 +148,9 @@ const editor = new RangeEditor($('range-matrix'), {
   countEl: $('range-combo-count'),
   brushEl: $('brush-weight'),
   brushValEl: $('brush-weight-val'),
+  undoEl: $('range-undo'),
+  redoEl: $('range-redo'),
+  onStep: () => scheduleSessionRefresh(),
   slots: THREE_SLOT + 3,
 });
 
@@ -142,7 +174,6 @@ let setupPlayers = 2;
 /** The count the form was on when the page was last used. */
 let lastPlayers = 2;
 try { lastPlayers = +localStorage.getItem('gtopen-setup-players') === 3 ? 3 : 2; } catch { /* storage off */ }
-const SEAT_DEFAULTS = ['BB', 'CO', 'BTN'];
 const THREE_RANGES = [
   '22-QQ,A2s-AJs,K5s-KJs,Q8s-QJs,J8s+,T7s+,96s+,86s+,75s+,64s+,54s,A8o-AJo,KTo+,QTo+,JTo',
   '22-JJ,A2s-AJs,K9s+,Q9s+,J9s+,T8s+,97s+,87s,76s,65s,ATo-AJo,KJo+,QJo',
@@ -156,6 +187,13 @@ function syncSeatNames() {
   seatNames().forEach((name, i) => {
     const tab = document.querySelector(`.rtab[data-player="${THREE_SLOT + i}"]`);
     if (tab && tab.textContent !== name) tab.textContent = name;
+  });
+  // ... and so do the rows of their bet sizes
+  document.querySelectorAll('#sizes-body tr[data-seat]').forEach(tr => {
+    const label = `${seatName(+tr.dataset.seat)} ${tr.dataset.kind}`;
+    tr.cells[0].textContent = label;
+    tr.querySelectorAll('input').forEach((input, st) =>
+      input.setAttribute('aria-label', `${['Flop', 'Turn', 'River'][st]} ${label}`));
   });
   postflopIcm.showNames();
 }
@@ -197,6 +235,7 @@ async function pushPositions() {
     const names = positionNames();
     browser.setPositions(names);
     state.builtSpot = withPositions(state.builtSpot, names);
+    renderStrip();
     try { localStorage.setItem('gtopen-last-spot', JSON.stringify(withPositions(cfg, names))); } catch { /* storage off */ }
     if (serverKeepsPositions) await api.setPositions(names);
   } catch (e) {
@@ -216,6 +255,16 @@ for (const p of [0, 1]) {
 }
 
 const REPORT_RUN_TIP = $('rep-run').dataset.tip || '';
+/** The server level that came with flop reports for three players; an older
+ *  one refuses them. */
+const THREE_REPORT_LEVEL = 52;
+let serverThreeReports = false;
+serverLevel.then(lv => { serverThreeReports = lv >= THREE_REPORT_LEVEL; gateReports(); });
+function gateReports() {
+  const old = setupPlayers === 3 && !serverThreeReports;
+  $('rep-run').disabled = old;
+  $('rep-run').dataset.tip = old ? 'Restart GTOpen to run a report with three players.' : REPORT_RUN_TIP;
+}
 /** Switch the form between two and three players. Each count keeps its own
  *  ranges, stacks and sizes, so switching back loses nothing. */
 function setSetupPlayers(n) {
@@ -230,11 +279,7 @@ function setSetupPlayers(n) {
   postflopIcm.setSeats(setupPlayers);
   syncSeatNames();
   if ((editor.player >= THREE_SLOT) !== three) selectRangeTab(three ? THREE_SLOT : 0);
-  // Reports solve many flops with the two-player solver
-  $('rep-run').disabled = three;
-  $('rep-run').dataset.tip = three
-    ? 'Reports are for two players only for now. Set Players to 2 on the Setup/Solve Postflop page to run one.'
-    : REPORT_RUN_TIP;
+  gateReports();
   try { localStorage.setItem('gtopen-setup-players', String(setupPlayers)); } catch { /* storage off */ }
 }
 $('seg-players').addEventListener('click', e => {
@@ -246,8 +291,19 @@ $('seg-players').addEventListener('click', e => {
 $('range-clear').addEventListener('click', () => editor.clear());
 $('range-all').addEventListener('click', () => editor.fillAll());
 $('range-apply-text').addEventListener('click', async () => {
+  if (isPioTree($('range-text').value)) return void pio.take($('range-text').value);
   await editor.applyText();
   refreshSession();
+});
+// a whole PioSOLVER tree pasted into the range box is opened as one
+$('range-text').addEventListener('paste', e => {
+  const text = e.clipboardData?.getData('text/plain') || '';
+  if (!isPioTree(text)) return;
+  e.preventDefault();
+  pio.take(text);
+});
+const pio = pioImport({
+  apply: spot => applySpotToSetup(spot), parseRange: text => api.parseRange(text), panel: $('panel-ranges'), toast,
 });
 
 // Range presets are Preflop Lab exports: each one restores both ranges,
@@ -270,30 +326,35 @@ function refreshPresetDropdown() {
     o.disabled = true;
     o.textContent = 'SEND TO POSTFLOP in the Preflop Lab saves spots here';
     sel.appendChild(o);
-    return;
   }
   labs.forEach((sp, i) => {
     const o = document.createElement('option');
     o.value = `pfl:${i}`; o.textContent = sp.name;
     sel.appendChild(o);
   });
+  sel.append(document.createElement('hr'), new Option('PioSOLVER tree\u2026', 'pio'));
 }
 refreshPresetDropdown();
 $('preset-select').addEventListener('change', async () => {
   const sel = $('preset-select');
   const v = sel.value;
   sel.value = '';
+  if (v === 'pio') pio.show();
   if (!v.startsWith('pfl:')) return;
   const sp = pflSpots()[+v.slice(4)];
   if (!sp) return;
-  if (Array.isArray(sp.positions)) await applyExportedThreeWay(sp);
-  else await applyExportedSpot(sp);
+  const put = () => (Array.isArray(sp.positions) ? applyExportedThreeWay(sp) : applyExportedSpot(sp));
+  try { await put(); } catch (e) { reportError(e, put); }
 });
 
 /** Fingerprint of the SETUP fields a Preflop Lab export pins down (ranges,
  *  pot, stack) — compared at build time so a build that no longer matches the
  *  export doesn't inherit its ribbon/positions/villain profiles. */
-function preflopKey() {
+function preflopKey(three = false) {
+  if (three) {
+    return JSON.stringify([[0, 1, 2].map(i => editor.textFor(THREE_SLOT + i)),
+      +$('cfg-pot').value, [0, 1, 2].map(i => +$(`cfg-stack-${i}`).value)]);
+  }
   return JSON.stringify([editor.textFor(0), editor.textFor(1),
     +$('cfg-pot').value, +$('cfg-stack').value]);
 }
@@ -319,7 +380,7 @@ function setupTextOf(text) {
 let labCheckedFor = null;
 async function restoreLabContext() {
   const fp = state.builtFingerprint, req = state.builtSpot;
-  if (!state.built || !fp || !req || isThreeWay(req) || browser.preflop || labCheckedFor === fp) return;
+  if (!state.built || !fp || !req || browser.preflop || labCheckedFor === fp) return;
   labCheckedFor = fp;
   const ex = await findLabExport(pflSpots(), req, setupTextOf).catch(() => null);
   if (!ex || browser.preflop || state.builtFingerprint !== fp) return;
@@ -330,38 +391,41 @@ async function restoreLabContext() {
 /** Load a preflop-lab export into SETUP: both ranges, pot, stack, tab labels.
  *  Also remembered so BUILD TREE hands the preflop line to Browse's ribbon. */
 async function applyExportedSpot(ex) {
+  pio.hideNotes();
   setSetupPlayers(2);
   $('cfg-pot').value = ex.pot_bb;
   $('cfg-stack').value = ex.eff_stack_bb;
   if (ex.rake_pct != null) $('cfg-rake').value = ex.rake_pct;
   if (ex.rake_cap != null) $('cfg-rakecap').value = ex.rake_cap;
   postflopIcm.set(ex.icm || null);
-  editor.setPlayer(1);
-  await editor.setWeightsFromText(ex.range_ip);
-  editor.setPlayer(0);
-  await editor.setWeightsFromText(ex.range_oop);
-  let previewNote = $('setup-preflop-preview');
-  if (!previewNote) {
-    previewNote = document.createElement('div');
-    previewNote.id = 'setup-preflop-preview';
-    previewNote.className = 'pfl-preview-note';
-    $('panel-ranges').appendChild(previewNote);
-  }
-  previewNote.textContent = exportPublicationLabel(ex.publication);
-  previewNote.classList.toggle('hidden', !ex.publication);
+  await putRanges(0, [ex.range_oop, ex.range_ip]);
+  showExportNote(ex);
   state.pendingPreflop = ex;
   state.pendingPreflopKey = preflopKey();
   // the positions from the lab: the range tabs read "BB · OOP" / "UTG · IP"
   // and Browse names the players by them
   setPositionFields([ex.oop_pos, ex.ip_pos]);
-  document.querySelectorAll('.rtab').forEach((x, i) => x.classList.toggle('active', i === 0));
   showTab('setup');
   refreshSession();
+}
+
+/** Under the ranges: how far the preflop solve was that they come from. */
+function showExportNote(ex) {
+  let note = $('setup-preflop-preview');
+  if (!note) {
+    note = document.createElement('div');
+    note.id = 'setup-preflop-preview';
+    note.className = 'pfl-preview-note';
+    $('panel-ranges').appendChild(note);
+  }
+  note.textContent = exportPublicationLabel(ex.publication);
+  note.classList.toggle('hidden', !ex.publication);
 }
 
 /** Load a three-player Preflop Lab export into SETUP: the three ranges, seat
  *  names, stacks, pot and rake, with Players on 3. The board stays as it is. */
 async function applyExportedThreeWay(ex) {
+  pio.hideNotes();
   setSetupPlayers(3);
   const num = x => +(+x).toFixed(2);
   $('cfg-pot').value = num(ex.pot_bb);
@@ -372,13 +436,41 @@ async function applyExportedThreeWay(ex) {
   if (ex.rake_pct != null) $('cfg-rake').value = ex.rake_pct;
   if (ex.rake_cap != null) $('cfg-rakecap').value = ex.rake_cap;
   postflopIcm.set(ex.icm || null);
-  for (let i = 0; i < 3; i++) await editor.setRangeText(THREE_SLOT + i, ex.ranges[i]);
   syncSeatNames();
-  selectRangeTab(THREE_SLOT);
-  $('setup-preflop-preview')?.classList.add('hidden');
+  await putRanges(THREE_SLOT, ex.ranges);
+  showExportNote(ex);
+  state.pendingPreflop = ex;
+  state.pendingPreflopKey = preflopKey(true);
   showTab('setup');
   refreshSession();
 }
+
+/** The editor writes a range in words of its own. A spot that was built
+ *  elsewhere (over the API, by solve-cli) may name the same hands in others:
+ *  this keeps what the editor made of each text it was given, so that such a
+ *  spot does not read as a changed SETUP (`spotFingerprint`). */
+const editorWords = new Map();
+async function putRange(slot, text) {
+  await editor.setRangeText(slot, text || '');
+  if (text) editorWords.set(text, editor.textFor(slot));
+}
+
+/** The ranges of a spot into the editor, `first` the slot of the first one,
+ *  whose tab is then the open one. A range the server could not read rejects
+ *  and leaves all of them empty: the ones of the spot before must not be
+ *  solved under the new pot and board. */
+async function putRanges(first, texts) {
+  try {
+    for (const [i, text] of texts.entries()) await putRange(first + i, text);
+  } catch (e) {
+    for (const i of texts.keys()) await putRange(first + i, '');
+    throw e;
+  } finally { selectRangeTab(first); }
+}
+
+/** What a field starts on. The server uses the same values for the two that a
+ *  three-player request may leave out. */
+const startsOn = id => $(id).defaultValue;
 
 /** Fill the three-player fields from a three-player spot request. */
 async function fillThreeWayForm(spot, { ranges = true } = {}) {
@@ -387,25 +479,25 @@ async function fillThreeWayForm(spot, { ranges = true } = {}) {
   (spot.seats || SEAT_DEFAULTS).forEach((x, i) => { if ($(`cfg-seat-${i}`)) $(`cfg-seat-${i}`).value = x; });
   if (spot.rake_pct != null) $('cfg-rake').value = spot.rake_pct;
   if (spot.rake_cap != null) $('cfg-rakecap').value = spot.rake_cap;
-  if (spot.allin_threshold != null) $('cfg-allinthr').value = +spot.allin_threshold;
+  $('cfg-allinthr').value = +(spot.allin_threshold ?? startsOn('cfg-allinthr'));
   if (spot.add_allin != null) $('cfg-addallin').checked = !!spot.add_allin;
-  if (spot.max_raises != null) $('cfg-maxraises').value = spot.max_raises;
+  $('cfg-maxraises').value = spot.max_raises ?? startsOn('cfg-maxraises');
   postflopIcm.set(spot.icm || null);
   if (spot.board) {
     state.board = spot.board.match(/.{2}/g) || state.board;
     renderBoardInput(); renderDeckPicker();
   }
-  (spot.sizes || []).forEach((sz, st) => {
-    for (const kind of ['bet', 'raise']) {
-      const input = document.querySelector(
-        `#sizes-body input[data-who="all"][data-kind="${kind}"][data-street="${st}"]`);
-      if (input && sz[kind] != null) input.value = sz[kind];
-    }
-  });
+  if (spot.sizes || spot.seat_sizes) {
+    const apart = menusDiffer(spot);
+    const menus = seatMenus(spot);
+    if (apart) menus.forEach((rows, i) => fillSizes(`seat${i}`, rows));
+    else fillSizes('all', menus[0]);
+    seatSizesOwn = apart;
+    setSizesApart(apart);
+  }
   syncSeatNames();
   if (ranges) {
-    for (let i = 0; i < 3; i++) await editor.setRangeText(THREE_SLOT + i, (spot.ranges || [])[i] || '');
-    selectRangeTab(THREE_SLOT);
+    await putRanges(THREE_SLOT, [0, 1, 2].map(i => (spot.ranges || [])[i]));
   }
 }
 
@@ -415,6 +507,7 @@ async function fillThreeWayForm(spot, { ranges = true } = {}) {
  *  restore at the bottom of this file. */
 async function applySpotToSetup(spot, { ranges = true } = {}) {
   $('setup-preflop-preview')?.classList.add('hidden');
+  pio.hideNotes();
   if (isThreeWay(spot)) {
     setSetupPlayers(3);
     await fillThreeWayForm(spot, { ranges });
@@ -444,11 +537,7 @@ async function applySpotToSetup(spot, { ranges = true } = {}) {
     });
   }
   if (ranges) {
-    editor.setPlayer(1);
-    await editor.setWeightsFromText(spot.range_ip || '');
-    editor.setPlayer(0);
-    await editor.setWeightsFromText(spot.range_oop || '');
-    selectRangeTab(0);
+    await putRanges(0, [spot.range_oop, spot.range_ip]);
   }
   refreshSession();
 }
@@ -466,25 +555,18 @@ if (isThreeWay(lastSpot)) lastSpot = null;
 // starting ranges: the last-built spot's when present — a rebuild after a
 // reload must solve what the user configured, not the demo — else demo
 // defaults so the app is usable immediately
-const rangesReady = editor.setWeightsFromText(lastSpot && lastSpot.range_oop ? lastSpot.range_oop :
-  '55-22,A8s-A2s,K9s-K6s,Q9s-Q6s,J9s-J7s,T8s+,97s+,86s+,75s+,64s+,54s,AJo-A8o,KTo-K9o,QTo+,JTo,T9o,98o'
-).then(() => {
-  editor.setPlayer(1);
-  document.querySelectorAll('.rtab').forEach(x =>
-    x.classList.toggle('active', x.dataset.player === '1'));
-  return editor.setWeightsFromText(lastSpot && lastSpot.range_ip ? lastSpot.range_ip :
+const rangesReady = (async () => {
+  // (a range that cannot be read leaves its tab empty)
+  const put = (slot, text) => putRange(slot, text).catch(() => {});
+  await put(0, lastSpot?.range_oop ||
+    '55-22,A8s-A2s,K9s-K6s,Q9s-Q6s,J9s-J7s,T8s+,97s+,86s+,75s+,64s+,54s,AJo-A8o,KTo-K9o,QTo+,JTo,T9o,98o');
+  await put(1, lastSpot?.range_ip ||
     '22+,A2s+,K6s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A8o+,KTo+,QTo+,JTo');
-}).then(() => {
-  editor.setPlayer(0);
-  document.querySelectorAll('.rtab').forEach(x =>
-    x.classList.toggle('active', x.dataset.player === '0'));
   // the three-player ranges: the last-built ones, else the demo defaults
-  return Promise.all([0, 1, 2].map(i =>
-    editor.setRangeText(THREE_SLOT + i, lastSpot3?.ranges?.[i] || THREE_RANGES[i]).catch(() => {})));
-}).then(() => {
+  await Promise.all([0, 1, 2].map(i => put(THREE_SLOT + i, lastSpot3?.ranges?.[i] || THREE_RANGES[i])));
   if (setupPlayers === 3 && editor.player < THREE_SLOT) selectRangeTab(THREE_SLOT);
   refreshSession();
-});
+})();
 
 // ---------------------------------------------------------------------------
 // Board picker
@@ -528,7 +610,9 @@ function renderDeckPicker() {
         const i = state.board.indexOf(cs);
         if (i >= 0) state.board.splice(i, 1);
         else if (state.board.length < 5) state.board.push(cs);
+        const at = [...el.children].indexOf(b);
         renderBoardInput(); renderDeckPicker();
+        el.children[at].focus({ preventScroll: true }); // drawn anew: the keyboard goes on from this card
       });
       el.appendChild(b);
     }
@@ -545,8 +629,10 @@ renderDeckPicker();
 const SIZE_ROWS = [
   ['OOP bet', 'oop', 'bet'], ['OOP raise', 'oop', 'raise'], ['OOP donk', 'oop', 'donk'],
   ['IP bet', 'ip', 'bet'], ['IP raise', 'ip', 'raise'],
-  // three players share one menu
+  // three players share one menu, or have one each (syncSeatNames puts the
+  // seat's name on the row)
   ['Bet', 'all', 'bet'], ['Raise', 'all', 'raise'],
+  ...[0, 1, 2].flatMap(i => [[`Seat ${i + 1} bet`, `seat${i}`, 'bet'], [`Seat ${i + 1} raise`, `seat${i}`, 'raise']]),
 ];
 const SIZE_TIPS = {
   'OOP bet': 'Sizes OOP may bet when no one has bet yet this street (e.g. a c-bet after raising, or a lead after a check-through).',
@@ -556,6 +642,10 @@ const SIZE_TIPS = {
   'IP raise': 'Sizes IP may raise when facing a bet or donk: % of pot after a call, or a 2.5x multiple.',
   'Bet': 'Sizes any of the three players may bet when no one has bet yet this street.',
   'Raise': 'Sizes any of the three players may raise when facing a bet: % of pot after a call, a 2.5x multiple, or a for all-in.',
+};
+const SEAT_SIZE_TIPS = {
+  bet: 'Sizes this player may bet when no one has bet yet this street. Empty: this player never bets here (unless add all-in is ticked).',
+  raise: 'Sizes this player may raise when facing a bet: % of pot after a call, a 2.5x multiple, or a for all-in. Empty: this player only calls or folds (unless add all-in is ticked).',
 };
 const DEFAULT_SIZES = {
   oop: { bet: ['33', '75', '75'], raise: ['60', '60', '60'], donk: ['', '', ''] },
@@ -568,16 +658,58 @@ function buildSizesTable() {
   tbody.innerHTML = '';
   for (const [label, who, kind] of SIZE_ROWS) {
     const tr = document.createElement('tr');
-    tr.className = who === 'all' ? 'only-3' : 'only-2';
-    tr.innerHTML = `<td data-tip="${SIZE_TIPS[label]}" tabindex="0">${label}</td>` + [0, 1, 2].map(st =>
+    const seat = /^seat(\d)$/.exec(who)?.[1];
+    tr.className = seat ? 'only-3 sizes-seat' : who === 'all' ? 'only-3 sizes-all' : 'only-2';
+    if (seat) { tr.dataset.seat = seat; tr.dataset.kind = kind; }
+    tr.innerHTML = `<td data-tip="${SIZE_TIPS[label] || SEAT_SIZE_TIPS[kind]}" tabindex="0">${label}</td>` + [0, 1, 2].map(st =>
       `<td><input type="text" data-who="${who}" data-kind="${kind}" data-street="${st}"
         aria-label="${['Flop', 'Turn', 'River'][st]} ${label}"
-        value="${DEFAULT_SIZES[who][kind][st]}"
+        value="${DEFAULT_SIZES[seat ? 'all' : who][kind][st]}"
         ${kind === 'donk' && st === 0 ? 'disabled placeholder="—"' : ''}></td>`).join('');
     tbody.appendChild(tr);
   }
 }
 buildSizesTable();
+
+/** Put a menu's rows (one per street) into its boxes. */
+function fillSizes(who, rows) {
+  rows.forEach((sz, st) => {
+    for (const kind of ['bet', 'raise']) {
+      const input = document.querySelector(
+        `#sizes-body input[data-who="${who}"][data-kind="${kind}"][data-street="${st}"]`);
+      if (input && sz[kind] != null) input.value = sz[kind];
+    }
+  });
+}
+
+const SEAT_SIZES_OLD = 'Sizes for each seat need the newest GTOpen. Close GTOpen and start it again (it rebuilds itself), then refresh this page.';
+/** Three players: true while each seat has its own rows of sizes. */
+let sizesApart = false;
+/** True once the seats' rows hold sizes of their own. Until then they start
+ *  as a copy of the shared ones. */
+let seatSizesOwn = false;
+function setSizesApart(on) {
+  sizesApart = !!on;
+  $('panel-sizes').classList.toggle('apart', sizesApart);
+  $('seg-sizes').querySelectorAll('button').forEach(b => {
+    const active = (b.dataset.v === 'apart') === sizesApart;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+$('seg-sizes').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || (b.dataset.v === 'apart') === sizesApart) return;
+  if (!sizesApart && !seatSizesOwn) for (const i of [0, 1, 2]) fillSizes(`seat${i}`, collectSizes('all'));
+  setSizesApart(!sizesApart);
+});
+$('sizes-body').addEventListener('input', e => {
+  if (e.target.closest('tr[data-seat]')) seatSizesOwn = true;
+});
+syncSeatNames();
+
+/** The size fields of the three-player request. */
+const threeWaySizes = () => sizeFields([0, 1, 2].map(i => collectSizes(sizesApart ? `seat${i}` : 'all')));
 
 function collectSizes(who) {
   const out = [];
@@ -652,7 +784,7 @@ function currentSpotRequest({ quiet = false } = {}) {
       ranges: [0, 1, 2].map(i => editor.textFor(THREE_SLOT + i)),
       starting_pot: +$('cfg-pot').value,
       stacks: [0, 1, 2].map(i => +$(`cfg-stack-${i}`).value),
-      sizes: collectSizes('all').map(({ bet, raise }) => ({ bet, raise })),
+      ...threeWaySizes(),
       rake_pct: +$('cfg-rake').value,
       rake_cap: +$('cfg-rakecap').value,
       max_raises: +$('cfg-maxraises').value,
@@ -691,18 +823,20 @@ function spotFingerprint(req) {
   const num = x => Math.round(+x * 1e6) / 1e6; // absorb float round-trips
   const sizes = a => (a || []).map(s =>
     [(s.bet || '').trim(), (s.raise || '').trim(), (s.donk || '').trim()]);
+  const range = text => editorWords.get(text) ?? text;
   if (isThreeWay(req)) {
     return JSON.stringify([
-      3, req.board, req.ranges,
+      3, req.board, (req.ranges || []).map(range),
       num(req.starting_pot), (req.stacks || []).map(num),
       num(req.rake_pct || 0), num(req.rake_cap || 0),
-      num(req.allin_threshold), !!req.add_allin, +req.max_raises,
-      sizes(req.sizes), req.seats || SEAT_DEFAULTS,
+      num(req.allin_threshold ?? startsOn('cfg-allinthr')), !!req.add_allin,
+      +(req.max_raises ?? startsOn('cfg-maxraises')),
+      seatMenus(req).map(sizes), spotSeats(req),
       icmFingerprint(req.icm),
     ]);
   }
   return JSON.stringify([
-    req.board, req.range_oop, req.range_ip,
+    req.board, range(req.range_oop), range(req.range_ip),
     num(req.starting_pot), num(req.effective_stack),
     num(req.rake_pct), num(req.rake_cap),
     num(allinThresholdPercent(req.allin_threshold)),
@@ -780,7 +914,7 @@ function stripSource() {
     ...(setupPlayers === 3 ? {
       ranges: [],
       stacks: [0, 1, 2].map(i => +$(`cfg-stack-${i}`).value),
-      sizes: collectSizes('all'),
+      ...threeWaySizes(),
       max_raises: +$('cfg-maxraises').value,
       seats: seatNames(),
     } : {
@@ -802,11 +936,7 @@ function sizeSeq(rows, kind) {
 
 function sizeSummary(spot) {
   if (isThreeWay(spot)) {
-    const bets = sizeSeq(spot.sizes, 'bet');
-    const raises = sizeSeq(spot.sizes, 'raise');
-    const n = +spot.max_raises;
-    return [bets && `bet ${bets}`, raises && `raise ${raises}`,
-      Number.isFinite(n) && `max ${n} raise${n === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
+    return threeWaySummary(spot, spotSeats(spot), sizeSeq);
   }
   const parts = [];
   for (const who of ['oop', 'ip']) {
@@ -821,12 +951,6 @@ function sizeSummary(spot) {
     if (bits.length) parts.push(`${who.toUpperCase()} ${bits.join(' ')}`);
   }
   return parts.join(' · ');
-}
-
-function posLabel(i) {
-  const text = (document.querySelectorAll('.rtab')[i]?.textContent || '').trim();
-  const [pos, side] = text.split(' · ');
-  return pos && side ? `${side} ${pos}` : (pos || side || '');
 }
 
 function renderStripBoard(board) {
@@ -849,10 +973,9 @@ function renderStrip() {
   const spot = stripSource();
   renderStripBoard(spot.board);
   const three = isThreeWay(spot);
-  const pos = three
-    ? (spot.seats || SEAT_DEFAULTS).join(' · ')
-    : [posLabel(0), posLabel(1)].filter(Boolean).join(' · ');
-  $('ss-pos').textContent = pos;
+  // two players as Browse names them; SETUP's own names are those of the next spot, once it has changed
+  $('ss-pos').textContent = three ? spotSeats(spot).join(' · ')
+    : sidesText(state.built && state.builtSpot ? browser.positions : positionNames());
   const amount = x => Number.isFinite(+x) ? +x : '—';
   const stacks = spot.stacks || [];
   const money = [`pot ${amount(spot.starting_pot)}`, !three
@@ -862,6 +985,7 @@ function renderStrip() {
   if (+spot.rake_pct > 0) {
     money.push(`rake ${+spot.rake_pct}%${+spot.rake_cap > 0 ? ` cap ${+spot.rake_cap}` : ''}`);
   }
+  if (spot.icm) money.push(payoutsText(spot.icm));
   $('ss-money').textContent = money.join(' · ');
   $('ss-sizes').textContent = sizeSummary(spot);
 
@@ -913,7 +1037,7 @@ function stripStateInfo() {
   const fits = st?.fits?.length ? ` · fitting ${st.fits.length}` : '';
   if (st?.state === 'running') {
     if (state.stopping) return { text: `stopping · iter ${iter.toLocaleString()}${pct}`, tone: 'live', target: 'solve', phase: 'stopping' };
-    return { text: `${engineToken(st)}iter ${iter.toLocaleString()}${pct}`, tone: 'live', target: 'solve', phase: 'running' };
+    return { text: `${engineToken(st)}iter ${iter.toLocaleString()}${pct}${andLeft(st)}`, tone: 'live', target: 'solve', phase: 'running' };
   }
   if (iter > 0) {
     const word = st?.state === 'stopped' ? 'stopped' : 'solved';
@@ -949,9 +1073,10 @@ let stripPhase = null;
  *  to be a notice box across the top of the page. */
 const RUN_TIPS = {
   building: 'Building the tree from the setup on this page.',
+  loading: 'The save is being opened. It takes the place of what is open now.',
   drift: 'The setup on this page no longer matches the tree that was built. BUILD TREE or SOLVE builds it again from what is on the page now.',
   unbuilt: 'No tree yet. SOLVE builds one from the setup on this page, then solves it.',
-  running: 'The solve is running. The % is how much a perfect opponent could still gain, as a share of the pot.',
+  running: 'The solve is running. The % is how much a perfect opponent could still gain, as a share of the pot. The time left is a guess from how fast it has gone so far.',
   ended: 'How the last solve ended. The % is how much a perfect opponent could still gain, as a share of the pot.',
   built: 'The tree is built. Press SOLVE to solve it.',
 };
@@ -965,11 +1090,12 @@ function syncRunState() {
   const el = $('run-state');
   let text = '', tone = '', tip = '';
   if (state.building) { text = 'building…'; tone = 'warn'; tip = RUN_TIPS.building; }
+  else if (state.loading) { text = 'opening the save…'; tone = 'warn'; tip = RUN_TIPS.loading; }
   else if (state.drift) { text = 'SETUP changed'; tone = 'warn'; tip = RUN_TIPS.drift; }
   else if (!state.built) { text = 'not built'; tone = 'warn'; tip = RUN_TIPS.unbuilt; }
   else if (running) {
     const pct = accuracyText(st);
-    text = `${state.stopping ? 'stopping · ' : engineToken(st)}iter ${st.iteration.toLocaleString()}${pct}`;
+    text = `${state.stopping ? 'stopping · ' : engineToken(st)}iter ${st.iteration.toLocaleString()}${pct}${andLeft(st, state.stopping)}`;
     tone = 'live'; tip = RUN_TIPS.running;
   } else if ((st?.iteration || 0) > 0) {
     const pct = accuracyText(st);
@@ -1002,8 +1128,11 @@ function syncSolveActions() {
     // is dimmed: the status still describes the tree being replaced, so the
     // label would flip to RE-SOLVE for the length of the build
     if (!state.building && $(id).textContent !== label) $(id).textContent = label;
-    $(id).disabled = !!state.building;
+    $(id).disabled = !!(state.building || state.loading);
   }
+  // a save that is being opened takes the place of what is open, as a build
+  // does: neither starts while the other is at work
+  $('btn-build').disabled = $('btn-load').disabled = !!(state.building || state.loading);
   $('solve-controls').classList.toggle('hidden', !state.built);
   // SOLVE and STOP share one place, in the header and on the page (as in the
   // Preflop Lab): STOP takes it while a solve runs
@@ -1039,6 +1168,9 @@ for (const ev of ['input', 'change', 'click']) {
 }
 window.addEventListener('mouseup', scheduleSessionRefresh);
 
+/** For the questions before the open solve goes: the kept one does not. */
+const keptNote = () => (browser.kept ? ' What you kept to compare stays.' : '');
+
 /** Build the tree from SETUP. Resolves true when the build landed — shared by
  *  the BUILD TREE button, SOLVE's auto-rebuild on a changed SETUP, and the
  *  reports' OPEN IN BROWSE build-then-solve. */
@@ -1046,7 +1178,7 @@ window.addEventListener('mouseup', scheduleSessionRefresh);
  *  build asked). `quiet`: a build the server refuses returns null and shows
  *  no error (the caller has another spot to try), and no toast on success. */
 async function buildTree({ quiet = false, sure = false } = {}) {
-  if (state.building) return false;
+  if (state.building || state.loading) return false;
   await positionsReady; // whether the request may carry the position names
   const cfg = currentSpotRequest();
   if (!cfg) {
@@ -1057,6 +1189,7 @@ async function buildTree({ quiet = false, sure = false } = {}) {
   if (three) {
     const empty = cfg.ranges.findIndex(r => !r);
     if (empty >= 0) { reportError(new Error(`${cfg.seats[empty]} range is empty`)); return false; }
+    if (cfg.seat_sizes && !serverSeatSizes) { reportError(new Error(SEAT_SIZES_OLD)); return false; }
   } else {
     if (!cfg.range_oop) { reportError(new Error('OOP range is empty')); return false; }
     if (!cfg.range_ip) { reportError(new Error('IP range is empty')); return false; }
@@ -1070,11 +1203,11 @@ async function buildTree({ quiet = false, sure = false } = {}) {
   const lockNote = locks.length
     ? ` It also throws away your ${locks.length} locked decision${locks.length > 1 ? 's' : ''}.` : '';
   if (!sure && state.running &&
-      !confirm(`A solve is RUNNING. Building a new tree stops and discards it.${lockNote} Continue?`)) {
+      !confirm(`A solve is RUNNING. Building a new tree stops and discards it.${lockNote}${keptNote()} Continue?`)) {
     return false;
   }
   if (!sure && state.solved && !state.saved &&
-      !confirm(`The current solve has not been saved. Building a new tree discards it.${lockNote} Continue?`)) {
+      !confirm(`The current solve has not been saved. Building a new tree discards it.${lockNote}${keptNote()} Continue?`)) {
     return false;
   }
   if (locks.length && !state.running && !(state.solved && !state.saved) && !confirm(
@@ -1109,7 +1242,10 @@ async function buildTree({ quiet = false, sure = false } = {}) {
     // build with edited ranges/pot/stack is a different spot: drop the stale
     // lab context (ribbon, villain profiles) for good. The position names
     // are SETUP's own fields now, so they stay until they are changed there.
-    if (!three && state.pendingPreflop && preflopKey() !== state.pendingPreflopKey) {
+    // An export for the other number of players waits for its own build.
+    const sent = state.pendingPreflop;
+    const sentFits = !!sent && Array.isArray(sent.positions) === three;
+    if (sentFits && preflopKey(three) !== state.pendingPreflopKey) {
       state.pendingPreflop = null;
       state.pendingPreflopKey = null;
     }
@@ -1117,15 +1253,18 @@ async function buildTree({ quiet = false, sure = false } = {}) {
     browser.setPositions(three ? null : positionNames()); // and two by their positions
     // (With no export on the page, e.g. after a refresh, the status poll
     // below looks the spot up among the exports this browser kept.)
-    browser.preflop = !three && state.pendingPreflop ? labBrowseContext(state.pendingPreflop) : null;
+    browser.preflop = sentFits && state.pendingPreflop ? labBrowseContext(state.pendingPreflop) : null;
     labCheckedFor = null;
-    localStorage.setItem(three ? 'gtopen-last-spot-3' : 'gtopen-last-spot', JSON.stringify(cfg));
+    try { localStorage.setItem(three ? 'gtopen-last-spot-3' : 'gtopen-last-spot', JSON.stringify(cfg)); } catch { /* storage full: the tree is built all the same */ }
     // the server reset its status to "ready" (iteration 0, no history): resync
     // the pill, strip, readouts, chart and header solve bar — after a finished
     // solve nothing polls any more, so they kept describing the previous solve
     state.building = false;
     refreshSession();
+    updateIps({ state: 'ready' }); // not left to the status: SOLVE can start before it is back, and it is dropped then
     pollStatus();
+    // an open Browse page still shows a decision of the tree that is gone
+    if ($('view-browse').classList.contains('active')) browser.refresh();
     if (!quiet) toast('tree built');
     // building used to jump to the Solve tab; SOLVE is now on this page, so
     // only make sure it is in view (and leave Browse or Reports alone)
@@ -1166,7 +1305,7 @@ $('btn-build').addEventListener('click', () => { buildTree(); });
  *  buildTree carries the only discard confirms (running/unsaved/locks); an
  *  edited field alone never raises a modal — the run line shows it. */
 async function startSolve() {
-  if (state.running || state.building) return;
+  if (state.running || state.building || state.loading) return;
   // SETUP is the source of truth: board clicks and range/stakes/size edits
   // touch no build state, so after build-A-then-edit-to-B a bare solve would
   // silently study A while the UI shows B. Mirror the Preflop Lab: when the
@@ -1192,6 +1331,9 @@ async function startSolve() {
     state.solved = false;
     state.saved = false;
     toast('solving…');
+    solveTarget = +$('run-target').value;
+    browseOpener = { target: solveTarget };
+    lastTouch = 0; // the press on SOLVE is not somebody busy with the page
     startPolling();
   } catch (e) {
     reportError(e, startSolve);
@@ -1217,11 +1359,42 @@ let firstPoll = true;
 /** The last solve error put in the error bar (a three-player solve that
  *  could not run says so in its status). */
 let solveErrorShown = '';
+/** The aim of the solve started on this page (% of the pot); after a refresh
+ *  of the page nobody knows it, and the note in Browse leaves it out. */
+let solveTarget = null;
 
 // iterations/sec from successive status polls (client-side delta, so it
 // survives resumed solves where iteration is cumulative but elapsed resets);
 // lightly smoothed to keep the readout steady.
 let ipsPrev = null, ipsEma = null;
+
+// Browse opens by itself once per solve started here, when the solve is close
+// enough to read (live_solve.js): never from another tab, never off somebody
+// who is using this one.
+let browseOpener = null; // { target } until it has opened, or need not
+let lastTouch = 0, pointerDown = false;
+for (const ev of ['pointerdown', 'pointerup', 'pointercancel', 'keydown', 'input', 'wheel', 'touchmove']) {
+  window.addEventListener(ev, () => {
+    lastTouch = Date.now();
+    if (ev.startsWith('pointer')) pointerDown = ev === 'pointerdown';
+  }, { capture: true, passive: true });
+}
+function busyOnSetup() {
+  return pointerDown || Date.now() - lastTouch < HANDS_OFF || state.drift || state.building ||
+    /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+}
+function maybeOpenBrowse(st) {
+  if (!browseOpener) return;
+  const tab = document.querySelector('.tab.active')?.dataset.tab;
+  const what = openBrowse({ st, target: browseOpener.target, tab, busy: busyOnSetup() });
+  if (what === 'wait') return;
+  browseOpener = null;
+  if (what !== 'open') return;
+  showTab('browse');
+  window.scrollTo(0, 0); // SOLVE is far down the page on a phone
+  if (st.state === 'running') toast('close enough to browse \u2014 the solve goes on');
+}
+
 function updateIps(st) {
   const el = $('ips-now');
   if (!el) return;
@@ -1230,13 +1403,15 @@ function updateIps(st) {
     // a finished solve keeps its last speed on show; a tree that has not been
     // solved (just built or loaded) has none, so do not leave the old one up
     if (!st.iteration || !(st.elapsed_secs > 0)) el.textContent = '—';
+    // done before the page could look twice, or before it was opened
+    else if (el.textContent === '—' && averageSpeed(st)) el.textContent = speedText(averageSpeed(st));
     return;
   }
   const now = performance.now();
   if (ipsPrev && st.iteration > ipsPrev.iter) {
     const inst = (st.iteration - ipsPrev.iter) / ((now - ipsPrev.t) / 1000);
     ipsEma = ipsEma == null ? inst : 0.7 * ipsEma + 0.3 * inst;
-    el.textContent = ipsEma >= 10 ? ipsEma.toFixed(0) : ipsEma.toFixed(1);
+    el.textContent = speedText(ipsEma);
   }
   if (!ipsPrev || st.iteration !== ipsPrev.iter) ipsPrev = { iter: st.iteration, t: now };
 }
@@ -1312,7 +1487,7 @@ async function pollStatus(epoch = statusPollEpoch) {
   state.running = st.state === 'running';
   $('mem-info').textContent = st.tree ? detailLine(st.tree, st) : '';
   // Browse names three players by their seats (also after a page reload)
-  browser.seats = isThreeWay(st.spot_request) ? (st.spot_request.seats || SEAT_DEFAULTS).slice() : null;
+  browser.seats = isThreeWay(st.spot_request) ? spotSeats(st.spot_request) : null;
   // ... and two players by their positions; the server keeps those with the
   // spot, so they are there after a reload and on a loaded save. (An older
   // server does not: the names set at BUILD then stay as they are.)
@@ -1328,18 +1503,20 @@ async function pollStatus(epoch = statusPollEpoch) {
     reportError(new Error(st.error), null, 'solve');
   }
   if (st.state === 'error' && state.polling !== null) stopPolling(epoch);
+  browser.followSolve(st, solveTarget); // first, so what is read below counts as this accurate
   // solve completion: toast once per run, and refresh an open Browse view so
   // the lock → re-solve → inspect loop shows the adapted strategies (the view
   // renders from a cached node payload until refreshed)
   if (st.state === 'done' || st.state === 'stopped') {
     if (!state.solved && st.iteration > 0) {
       state.solved = true;
-      const measured = st.exploit_pct > 0 || st.history?.length ? `exploitability ${st.exploit_pct.toFixed(3)}% pot` : 'accuracy not measured yet';
+      const measured = st.exploit_pct > 0 || st.history?.length ? `exploitability ${st.exploit_pct.toFixed(3)}% pot` : 'its accuracy was not measured';
       toast(`solve ${st.state} — ${measured}${st.fit_note ? ` · ${st.fit_note}` : ''}`);
-      if ($('view-browse').classList.contains('active')) browser.refresh();
+      if ($('view-browse').classList.contains('active')) browser.reread();
     }
     if (state.polling !== null) stopPolling(epoch);
   }
+  maybeOpenBrowse(st);
   // first poll after the page loads: the page opens on the Preflop Lab
   // unless this is a refresh (then the tab it was on) or a link to a Browse
   // node (start_tab.js). AFTER state.solved is settled above, so the tab
@@ -1363,6 +1540,8 @@ async function pollStatus(epoch = statusPollEpoch) {
       showTab('browse');
     } else if (!tabShown && tab !== DEFAULT_TAB) {
       showTab(tab);
+    } else if ($('view-browse').classList.contains('active') && !browser.view && !browser.loadingNode) {
+      showTab('browse'); // picked before it was known what is open
     }
   }
 }
@@ -1440,13 +1619,15 @@ $('run-target').addEventListener('input', () => drawChart(chartHistory));
 let savedSolves = []; // [{ name, players }], for the list and the overwrite confirm
 async function refreshSaves() {
   try {
-    savedSolves = await api.saves();
-    const sel = $('load-select');
+    const now = await api.saves();
+    const sel = $('load-select'), picked = sel.value && savedSolves[+sel.value];
+    savedSolves = now;
     sel.innerHTML = '<option value="">saved solves…</option>';
     savedSolves.forEach((sv, i) => {
       const o = document.createElement('option');
       o.value = String(i);
       o.textContent = sv.players === 3 ? `${sv.name} · 3 players` : sv.name;
+      o.selected = sv.name === picked?.name && sv.players === picked.players;
       sel.appendChild(o);
     });
   } catch {}
@@ -1460,15 +1641,27 @@ refreshSaves();
 // stays authoritative (it sanitizes again).
 const sanitizeSaveName = s => String(s).replace(/[^\p{L}\p{N} ._-]/gu, '').trim();
 
+/** `button` says what it does until `work` is done, and cannot be pressed
+ *  meanwhile: a big flop takes seconds to write and to read. */
+async function whileBusy(button, words, work) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = words;
+  try { return await work(); } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
 async function saveSolve() {
   const name = sanitizeSaveName($('save-name').value);
   if (!name) return reportError(new Error('enter a save name (letters, digits, - _ . space)'));
   // two-player and three-player saves are kept apart, so only a save of the
   // loaded spot's kind can be overwritten
-  if (savedSolves.some(sv => sv.name === name && sv.players === spotPlayers()) &&
-      !confirm(`"${name}" already exists — overwrite it?`)) return;
+  const there = writtenOver(savedSolves.filter(sv => sv.players === spotPlayers()).map(sv => sv.name), name);
+  if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
   try {
-    await api.save(name);
+    await whileBusy($('btn-save'), 'saving…', () => api.save(name));
     clearError();
     state.saved = true;
     toast('saved');
@@ -1478,15 +1671,24 @@ async function saveSolve() {
 $('btn-save').addEventListener('click', saveSolve);
 
 async function loadSolve() {
+  if (state.building || state.loading) return;
+  state.loading = true;
+  refreshSession();
+  try { await whileBusy($('btn-load'), 'loading…', loadPicked); } finally {
+    state.loading = false;
+    refreshSession();
+  }
+}
+async function loadPicked() {
   const pick = savedSolves[+$('load-select').value];
   if ($('load-select').value === '' || !pick) return reportError(new Error('pick a save'));
   const name = pick.name;
   // a running solve is stopped and dropped by the session swap — confirm it
   // (state.solved is false mid-run, so the unsaved check below can't fire)
   if (state.running &&
-      !confirm('A solve is RUNNING — loading a save stops and discards it. Continue?')) return;
+      !confirm(`A solve is RUNNING — loading a save stops and discards it.${keptNote()} Continue?`)) return;
   if (state.solved && !state.saved &&
-      !confirm('The current solve has not been saved — loading discards it. Continue?')) return;
+      !confirm(`The current solve has not been saved — loading discards it.${keptNote()} Continue?`)) return;
   // node locks live only in the session: a saved solve still loses them. Same
   // check as BUILD (buildTree) so neither swap is the quiet one.
   if (state.solved && state.saved && state.built) {
@@ -1516,15 +1718,40 @@ async function loadSolve() {
         // a page refresh restores SETUP from this key: left on the last BUILT
         // spot, the refreshed page would call the loaded solve "SETUP changed"
         // and offer to rebuild it
-        localStorage.setItem(isThreeWay(st.spot_request) ? 'gtopen-last-spot-3' : 'gtopen-last-spot',
-          JSON.stringify(st.spot_request));
+        try {
+          localStorage.setItem(isThreeWay(st.spot_request) ? 'gtopen-last-spot-3' : 'gtopen-last-spot',
+            JSON.stringify(st.spot_request));
+        } catch { /* storage full */ }
       }
     } catch (e) { reportError(e, null, 'SETUP not updated'); }
     toast('loaded — go to BROWSE');
-    pollStatus(); // also refreshes the memory line under SOLVE from the new session
-  } catch (e) { reportError(e, loadSolve); }
+    await pollStatus(); // also refreshes the memory line under SOLVE from the new session, and names the seats
+    // gone to BROWSE before the save was open: the page still shows a decision of the solve that is gone
+    if ($('view-browse').classList.contains('active')) browser.refresh();
+  } catch (e) {
+    refreshSaves();   // another window may have deleted it
+    reportError(e, loadSolve);
+  }
 }
 $('btn-load').addEventListener('click', loadSolve);
+
+/** A save beside the solve that is open: Browse shows what is different. */
+async function compareSave() {
+  const pick = savedSolves[+$('load-select').value];
+  if ($('load-select').value === '' || !pick) return reportError(new Error('pick a save'));
+  if (browser.kept && !browser.kept.save &&
+      !confirm('The solve you kept to compare is in memory only, and this save takes its place. Continue?')) return;
+  try {
+    await whileBusy($('btn-compare'), 'reading…', () => browser.keep({ save: pick.name, players: pick.players }));
+    clearError();
+    toast(state.built ? 'kept beside the open solve — go to BROWSE' : 'kept — now solve or load the spot to compare it with');
+  } catch (e) {
+    refreshSaves();
+    reportError(e, compareSave);
+  }
+}
+$('btn-compare').addEventListener('click', compareSave);
+serverLevel.then(lv => $('btn-compare').classList.toggle('hidden', lv < KEPT_LEVEL));
 
 // ---------------------------------------------------------------------------
 // Browser
@@ -1547,17 +1774,22 @@ const browser = new Browser({
   eqStats: $('eqchart-stats'),
   segPlayer: $('seg-player'),
   segMode: $('seg-mode'),
+  empty: $('browse-empty'),
 }, { onError: reportError });
 // expose for console debugging / tooling
 window.browser = browser;
+initRangeCopy($('copy-range'), () => browser.copyRanges());
 // the list of locks offers the solve button by its current name, and says so
 // when that button would rebuild the tree (and drop the locks)
 browser.solveInfo = () => ({
   label: $('btn-solve-top').textContent,
   drift: !!state.drift,
   running: !!state.running,
+  solved: !!state.solved,
+  gpu: !!state.status?.tree?.gpu_available,
+  gpuLocks: !!state.status?.tree?.gpu_locks,
 });
-state.onSessionRefresh = () => browser.renderLocksBar();
+state.onSessionRefresh = () => { browser.renderLocksBar(); browseSizes.sync(); };
 // Trust the read: the exploit dial under a villain profile lock
 const trustDial = initTrust($('trust-panel'), {
   toast,
@@ -1580,6 +1812,7 @@ const trustDial = initTrust($('trust-panel'), {
     });
     state.solved = false;
     state.saved = false;
+    solveTarget = +$('run-target').value;
     toast('trust sweep: solving each level…');
     startPolling();
   },
@@ -1589,12 +1822,13 @@ browser.modelDial = () => trustDial.chip();
 browser.onModelChip = () => trustDial.toggle();
 browser.onLocksBar = () => trustDial.place();
 // lock edits clear the server's trust readout: resync once
-browser.onLockEdit = () => pollStatus();
+browser.onLockEdit = () => { solveEpoch++; pollStatus(); };
 // Browse "find best size": a one-board size sweep of the bet at this node
 const browseBestSize = initBrowseBestSize($('bestsize-browse'), {
   toast,
   // the tree being browsed (not SETUP, which may have been edited since)
   currentSpot: () => state.builtSpot ? JSON.parse(JSON.stringify(state.builtSpot)) : currentSpotRequest(),
+  tree: () => state.builtFingerprint,
   // the bettor's name in the box: its seat (BB, BTN) when the spot has one
   posLabel: p => browser.posLabel(p),
   openInBrowse: (spot, board) => openReportSpot(spot, board, []),
@@ -1603,8 +1837,25 @@ const browseBestSize = initBrowseBestSize($('bestsize-browse'), {
   refreshReports: () => reports.refreshLibrary(),
   openReport: name => reports.openReport(name),
 });
-// find best size sweeps the two-player solver: a three-player spot has none
-browser.onNodeChange = (view, path) => browseBestSize.update(spotPlayers() === 3 ? null : view, path);
+// Browse "closer from here" and "other bet sizes": solve on from the decision on
+// screen
+let solveEpoch = 0; // another solve, or other locks: what was compared is old
+browser.onReset = () => { solveEpoch++; };
+const browseSizes = initResize($('resize-browse'), {
+  posLabel: p => browser.posLabel(p),
+  running: () => !!state.running,
+  onScreen: () => $('view-browse').classList.contains('active'),
+  solve: () => `${solveEpoch}|${state.status?.solves ?? ''}`,
+  show: at => browser.showSizes(at),
+  back: () => browser.backToSolve(),
+});
+browser.onNodeChange = (view, path) => {
+  const at = browser.sizes;
+  // find best size sweeps the two-player solver: a three-player spot has none
+  browseBestSize.update(at || spotPlayers() === 3 ? null : view, path);
+  browseSizes.showing(at ? at.row : null, !!at && path.length > at.path.length);
+  if (!at) browseSizes.update(browser.canSolveOn ? view : null, path);
+};
 
 // HANDS OF has a button per player (two or three), so listen on the group
 $('seg-player').addEventListener('click', e => {
@@ -1625,42 +1876,53 @@ $('seg-mode').querySelectorAll('button').forEach(b =>
     browser.renderHandsPanel(); // the combo tiles follow EXPLOIT
   }));
 
-// cell-display menu: fill mode (Normalized/Range/Full) + orientation (Vertical/Horizontal)
-const viewMenu = $('view-menu');
-const viewMenuBtn = $('view-menu-btn');
-function syncViewMenu() {
-  viewMenu.querySelectorAll('[data-fill]').forEach(b =>
-    b.classList.toggle('sel', b.dataset.fill === browser.fillMode));
-  viewMenu.querySelectorAll('[data-orient]').forEach(b =>
-    b.classList.toggle('sel', (b.dataset.orient === 'vertical') === browser.comboRows));
-}
-viewMenuBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
-  const open = viewMenu.classList.toggle('hidden') === false;
-  viewMenuBtn.classList.toggle('open', open);
-  if (open) syncViewMenu();
-});
-viewMenu.querySelectorAll('.vm-item').forEach(b =>
-  b.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (b.dataset.fill) browser.fillMode = b.dataset.fill;
-    else browser.comboRows = b.dataset.orient === 'vertical';
-    syncViewMenu();
-    browser.renderMatrix();
-  }));
-document.addEventListener('click', (e) => {
-  if (!viewMenu.classList.contains('hidden') && !e.target.closest('.view-menu-wrap')) {
-    viewMenu.classList.add('hidden');
-    viewMenuBtn.classList.remove('open');
+// the "display" menus: fill mode (Normalized/Range/Full) and orientation
+// (Vertical/Horizontal) of Browse's cells; there and in the Preflop Lab, the
+// colors of the page
+const displayMenus = [[$('view-menu-btn'), $('view-menu')], [$('pfl-display-btn'), $('pfl-display')]];
+function syncDisplayMenus() {
+  for (const [, menu] of displayMenus) {
+    for (const b of menu.querySelectorAll('.vm-item')) {
+      const { fill, orient, colors } = b.dataset;
+      const on = fill ? fill === browser.fillMode : orient ? (orient === 'vertical') === browser.comboRows : colors === colorSet();
+      b.classList.toggle('sel', on);
+      b.setAttribute('aria-pressed', on);
+    }
   }
-});
-syncViewMenu();
+}
+for (const [btn, menu] of displayMenus) {
+  const open = on => {
+    menu.classList.toggle('hidden', !on);
+    btn.classList.toggle('open', on);
+    btn.setAttribute('aria-expanded', on);
+    // in a narrow window there is room on one side of the button only
+    menu.classList.remove('flip');
+    menu.classList.toggle('flip', on && menu.getBoundingClientRect().right > document.documentElement.clientWidth);
+  };
+  btn.addEventListener('click', () => open(menu.classList.contains('hidden')));
+  menu.addEventListener('click', e => {
+    const { fill, orient, colors } = e.target.closest('.vm-item')?.dataset || {};
+    if (fill) browser.fillMode = fill;
+    if (orient) browser.comboRows = orient === 'vertical';
+    if (colors) setColors(colors);
+    else if (fill || orient) browser.renderMatrix();
+    syncDisplayMenus();
+  });
+  document.addEventListener('click', e => { if (!btn.parentElement.contains(e.target)) open(false); });
+  btn.parentElement.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || menu.classList.contains('hidden')) return;
+    e.stopPropagation(); // Browse would let go of the hand that is picked
+    open(false);
+    btn.focus();
+  });
+}
+syncDisplayMenus();
 
 // ---------------------------------------------------------------------------
 // Preflop lab (multiway preflop solver) + its bridge into SETUP
 // ---------------------------------------------------------------------------
 
-initPreflopLab({
+const preflopLab = initPreflopLab({
   els: {
     preset: $('pfl-preset'), scnSave: $('pfl-scn-save'), scnDel: $('pfl-scn-del'),
     players: $('pfl-players'), stack: $('pfl-stack'),
@@ -1677,12 +1939,12 @@ initPreflopLab({
     ribbon: $('pfl-ribbon'), nodeTitle: $('pfl-nodetitle'),
     ribbonLeft: $('pfl-ribbon-left'), ribbonRight: $('pfl-ribbon-right'),
     seats: $('pfl-seats'), rangeSeg: $('pfl-rangeseg'), grid: $('pfl-grid'),
-    legend: $('pfl-legend'), gridCap: $('pfl-gridcap'), exportBtn: $('pfl-export'),
+    legend: $('pfl-legend'), gridCap: $('pfl-gridcap'), lock: $('pfl-lock'), empty: $('pfl-empty'), exportBtn: $('pfl-export'),
     source: $('pfl-source'), sourceHint: $('pfl-source-hint'), canonBox: $('pfl-canon'), canonGame: $('pfl-canon-game'),
     canonVariant: $('pfl-canon-variant'), canonDepth: $('pfl-canon-depth'),
     canonRakePct: $('pfl-canon-rakepct'), canonRakeCap: $('pfl-canon-rakecap'), canonNote: $('pfl-canon-note'),
     solveSetup: $('pfl-solve-setup'), solveSaved: $('pfl-solve-saved'), step5: $('pfl-step5'),
-    fillSeg: $('pfl-fillseg'), estimate: $('pfl-estimate'),
+    fillSeg: $('pfl-fillseg'), modeSeg: $('pfl-mode'), evNote: $('pfl-evnote'), copyRange: $('pfl-copy-range'), estimate: $('pfl-estimate'),
     modelBox: $('pfl-model'), editor: $('pfl-editor'),
     hero: $('pfl-hero'), applyBtn: $('pfl-apply'), trust: $('pfl-trust'),
     savedSel: $('pfl-savedsel'), saveGame: $('pfl-savegame'),
@@ -1690,11 +1952,11 @@ initPreflopLab({
   toast,
   gotoSetup: () => showTab('setup'),
   // a three-player flop: the same page, with Players on 3
-  onExport3: async ex => {
-    ex.name = `${ex.positions.join(' vs ')} \u00b7 ${+(+ex.pot_bb).toFixed(2)}bb pot \u00b7 3 players`;
+  onExport3: async (ex, lineText) => {
+    ex.name = `${ex.positions.join(' vs ')} \u00b7 ${+(+ex.pot_bb).toFixed(2)}bb pot \u00b7 ${lineText}`;
     const spots = pflSpots().filter(sp => sp.name !== ex.name);
     spots.unshift(ex);
-    localStorage.setItem('gtopen-pfl-spots', JSON.stringify(spots.slice(0, 20)));
+    try { localStorage.setItem('gtopen-pfl-spots', JSON.stringify(spots.slice(0, 20))); } catch { /* storage full: SETUP gets it all the same */ }
     refreshPresetDropdown();
     await applyExportedThreeWay(ex);
     toast('3-player spot loaded: pick a board, then SOLVE');
@@ -1703,7 +1965,7 @@ initPreflopLab({
     ex.name = `${ex.oop_pos} vs ${ex.ip_pos} \u00b7 ${ex.pot_bb}bb pot \u00b7 ${lineText}`;
     const spots = pflSpots().filter(sp => sp.name !== ex.name);
     spots.unshift(ex);
-    localStorage.setItem('gtopen-pfl-spots', JSON.stringify(spots.slice(0, 20)));
+    try { localStorage.setItem('gtopen-pfl-spots', JSON.stringify(spots.slice(0, 20))); } catch { /* storage full: SETUP gets it all the same */ }
     refreshPresetDropdown();
     await applyExportedSpot(ex);
   },
@@ -1717,7 +1979,10 @@ initPreflopLab({
 // `ranges: false` leaves the range editor alone (the same spot again with
 // other sizes).
 async function applySpot(spot, board, { ranges = true } = {}) {
-  setSetupPlayers(2); // reports and hands are two-player spots
+  // a report's flop, or a hand of My Hands three players took to the flop
+  if (isThreeWay(spot)) return applySpotToSetup({ ...spot, board }, { ranges });
+  pio.hideNotes();
+  setSetupPlayers(2);
   setPositionFields(spot.positions);
   $('cfg-pot').value = spot.starting_pot;
   $('cfg-stack').value = spot.effective_stack;
@@ -1738,17 +2003,14 @@ async function applySpot(spot, board, { ranges = true } = {}) {
       }
     });
   }
-  if (!ranges) return;
-  editor.setPlayer(1);
-  await editor.setWeightsFromText(spot.range_ip);
-  editor.setPlayer(0);
-  await editor.setWeightsFromText(spot.range_oop);
+  if (ranges) await putRanges(0, [spot.range_oop, spot.range_ip]);
 }
 
 /** Apply a report's spot + a chosen board into SETUP, then build and solve.
  *  `steps` is where Browse lands: action indices up to the first card. */
 async function openReportSpot(spot, board, steps = []) {
-  await applySpot(spot, board);
+  // the server reads the ranges, and that can fail
+  try { await applySpot(spot, board); } catch (e) { reportError(e, () => openReportSpot(spot, board, steps)); return; }
   showTab('setup');
   refreshSession();
   toast(`report spot loaded on ${board} — building…`);
@@ -1767,8 +2029,13 @@ async function openReportSpot(spot, board, steps = []) {
  *  the check solved it; `menus` are wider Bet sizing for it, widest first
  *  (`browseMenus`): the first one the machine has room for is kept, and with
  *  room for none the check's own sizes. `steps` are the hand's own steps to
- *  the decision, found again in the tree that was built (`browsePath`). */
-async function openHandSpot({ spot, board, menus = [], steps = [], player, cell }) {
+ *  the decision, found again in the tree that was built (`browsePath`), and
+ *  `path` is that place where it is known (three players). */
+async function openHandSpot(hand) {
+  // what fails on the way is said, not lost: the click has nobody to tell
+  try { await handSpot(hand); } catch (e) { reportError(e, () => openHandSpot(hand)); }
+}
+async function handSpot({ spot, board, menus = [], steps = [], path: known = null, player, cell }) {
   const tries = [...menus.map(m => ({ ...spot, ...m })), spot];
   showTab('setup');
   toast(`hand loaded on ${board} — building…`);
@@ -1784,7 +2051,7 @@ async function openHandSpot({ spot, board, menus = [], steps = [], player, cell 
     built = ok && (last || roomFor(state.treeInfo));
   }
   // the hand's line in this tree, read before the solve takes the machine
-  const path = await browsePath(steps, p => api.node(p));
+  const path = known || await browsePath(steps, p => api.node(p));
   startSolve();
   browser.path = path;
   browser.player = player;
@@ -1805,7 +2072,7 @@ const reports = initReports({
   },
   toast,
   onError: reportError,
-  currentSpot: opts => (setupPlayers === 3 ? null : currentSpotRequest(opts)),
+  currentSpot: currentSpotRequest,
   villains: () => {
     const pf = browser.preflop;
     if (!pf || !pf.villains) return null;
@@ -1818,7 +2085,7 @@ const reports = initReports({
   },
   openInBrowse: openReportSpot,
   // a card of a turn or river report: the open solve at that line
-  openLine: path => { browser.path = path; showTab('browse'); },
+  openLine: path => { browser.leaveSizes(); browser.path = path; showTab('browse'); },
 });
 // MY HANDS: played hands checked against the solve
 const myHands = initMyHands({
@@ -1830,6 +2097,8 @@ const myHands = initMyHands({
   toast,
   // a hand's flop, solved again in Browse at one of its decisions
   openHand: openHandSpot,
+  // the opponents' numbers as a player model, in the Lab's editor
+  openModel: player => { showTab('preflop'); preflopLab.newModel(player); },
   // an older server refuses a job that names its Lab export
   namesLab: () => serverShares,
 });
@@ -1841,6 +2110,7 @@ const practice = initPractice({
   toast,
   openInMyHands: (session, id, k) => { showTab('hands'); myHands.openAt(session, id, k); },
   openLine: (path, player, hand) => {
+    browser.leaveSizes();
     browser.path = path;
     browser.player = player;
     browser.selectedCell = browseCell(hand);
@@ -1850,6 +2120,9 @@ const practice = initPractice({
 });
 // Browse's TURN REPORT / RIVER REPORT button at the card picker
 browser.onStreetReport = path => { showTab('reports'); reports.buildStreetReport(path); };
+
+// Browse's DRILL HERE button at a decision
+browser.onDrill = (path, history) => practice.drill(path, history);
 
 // ---------------------------------------------------------------------------
 // State lines for controls this file does not drive
@@ -1887,21 +2160,26 @@ try {
   let want = await api.detectSpot();
   const st = await api.status().catch(() => null);
   if (want === 2 && !st?.tree) want = lastPlayers;
-  // a three-player spot the server holds is what the form shows, even in a
-  // browser that never built it; otherwise the last one built here
+  // a spot the server holds is what the form shows, even in a browser that
+  // never built it; otherwise the last one built here
   const held = want === 3 && isThreeWay(st?.spot_request) ? st.spot_request : null;
   if (held && spotFingerprint(held) !== spotFingerprint(lastSpot3)) {
     await rangesReady.catch(() => {}); // the starting ranges must not land on top
     await fillThreeWayForm(held).catch(() => {});
+    editor.begin(); // undo would put the starting ranges into the spot that is open
   } else if (want === 3 && lastSpot3) {
     await fillThreeWayForm(lastSpot3, { ranges: false }).catch(() => {});
   }
   if (want !== setupPlayers) setSetupPlayers(want);
-  // the server's names for the two-player spot it holds win over the ones
-  // this browser remembered (they may have been typed somewhere else)
   await positionsReady;
   const held2 = st?.spot_request && !isThreeWay(st.spot_request) ? st.spot_request : null;
-  if (serverKeepsPositions && held2 && spotFingerprint(held2) === spotFingerprint(lastSpot)) {
+  if (held2 && spotFingerprint(held2) !== spotFingerprint(lastSpot)) {
+    await rangesReady.catch(() => {});
+    await applySpotToSetup(held2).catch(() => {});
+    editor.begin();
+  } else if (serverKeepsPositions && held2) {
+    // the server's names for the two-player spot it holds win over the ones
+    // this browser remembered (they may have been typed somewhere else)
     setPositionFields(held2.positions);
   }
   refreshSession();

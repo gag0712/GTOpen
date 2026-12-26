@@ -318,6 +318,7 @@ fn why_check() {
         cap_mb: 12_000.0,
         gpu_only,
         share: &shared,
+        seen: &|_, _| {},
         batch: None,
     };
     let todo: Vec<usize> = (0..games.len())
@@ -354,7 +355,8 @@ fn why_check() {
         let solved: Vec<_> = ready
             .into_iter()
             .filter_map(|(n, s, spot, flop)| match solve_job(&check, flop) {
-                Ok(flop) => Some((n, s, spot, flop)),
+                Ok(AnyFlop::Two(flop)) => Some((n, s, spot, *flop)),
+                Ok(AnyFlop::Three(_)) => None,
                 Err(JobErr::Failed(e) | JobErr::Left(e) | JobErr::NoCard(e)) => {
                     eprintln!("{n}: {e}");
                     None

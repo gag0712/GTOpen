@@ -4,7 +4,7 @@
 //! plus input validation on the node-lock path.
 
 use solver::{
-    tree::{parse_sizes, BetSize, StreetSizing, TreeConfig},
+    tree::{parse_sizes, BetSize, Node, StreetSizing, TreeConfig, KIND_ACTION},
     Spot, SpotConfig,
 };
 
@@ -356,4 +356,115 @@ fn overflowing_lock_frequencies_are_rejected() {
     solver
         .lock_node(&[], LockMode::Range { freqs }, "all first".into())
         .expect("valid frequencies must still lock");
+}
+
+#[test]
+fn an_all_in_limit_is_a_size_of_its_own() {
+    assert_eq!(
+        parse_sizes("33, a300 A250.5").unwrap(),
+        [
+            BetSize::PotPct(33.0),
+            BetSize::AllInUpTo(300.0),
+            BetSize::AllInUpTo(250.5)
+        ]
+    );
+    for bad in ["a0", "a-5", "ax", "anan", "ainf", "a 3x3"] {
+        assert!(parse_sizes(bad).is_err(), "{bad}");
+    }
+    // the words for a plain all-in stay what they were
+    assert_eq!(parse_sizes("a allin all-in").unwrap(), [BetSize::AllIn; 3]);
+}
+
+/// The amounts on offer after a line of amounts from a river root. Every
+/// amount is what the player has put in on this street.
+fn offered(pot: f64, stack: f64, bet: &str, raise: &str, line: &[f32]) -> Vec<String> {
+    let mut config = flop_config();
+    config.board = "Th9h2c5d3s".to_string();
+    config.tree = TreeConfig {
+        starting_pot: pot,
+        effective_stack: stack,
+        allin_threshold: 1.0,
+        oop: [sizing("", ""), sizing("", ""), sizing(bet, raise)],
+        ip: [sizing("", ""), sizing("", ""), sizing(bet, raise)],
+        ..Default::default()
+    };
+    let tree = Spot::new(config).unwrap().tree;
+    let label = |node: usize, i: usize| {
+        let n = &tree.nodes[node];
+        format!("{:?}", tree.actions[n.actions_start as usize + i])
+    };
+    let mut at = 0usize;
+    for want in line {
+        let n = &tree.nodes[at];
+        let i = (0..n.num_children as usize)
+            .find(|&i| {
+                let l = label(at, i);
+                (l.starts_with("Bet") || l.starts_with("Raise")) && l.contains(&format!("({want}"))
+            })
+            .unwrap_or_else(|| panic!("no {want} on offer"));
+        at = tree.children[n.children_start as usize + i] as usize;
+    }
+    let n = &tree.nodes[at];
+    assert_eq!(n.kind, KIND_ACTION);
+    (0..n.num_children as usize).map(|i| label(at, i)).collect()
+}
+
+/// "a300" is counted the way a percentage is: a bet against the pot, a raise
+/// against the pot after the call.
+#[test]
+fn an_all_in_limit_leaves_out_shoves_over_it() {
+    // 230 into 40 is 575%: no shove; a raise over a bet of 20 is 210 into 80
+    assert_eq!(
+        offered(40.0, 230.0, "50 a300", "a300", &[]),
+        ["Check", "Bet(20.0)"]
+    );
+    assert_eq!(
+        offered(40.0, 230.0, "50 a300", "a300", &[20.0]),
+        ["Fold", "Call(20.0)", "Raise(230.0)"]
+    );
+    assert_eq!(
+        offered(40.0, 230.0, "50 a300", "a250", &[20.0]),
+        ["Fold", "Call(20.0)"]
+    );
+    // exactly the limit counts as within it
+    assert_eq!(
+        offered(40.0, 120.0, "50 a300", "", &[]),
+        ["Check", "Bet(20.0)", "Bet(120.0)"]
+    );
+    // a plain "a" is offered whatever it is of the pot
+    assert_eq!(
+        offered(40.0, 230.0, "50 a", "", &[]),
+        ["Check", "Bet(20.0)", "Bet(230.0)"]
+    );
+}
+
+/// Tournament chips: in a spot in millions rounding leaves more than a fixed
+/// limit of a stack that is all in, and that was offered as one more raise
+/// over the all-in. Such a spot is the same tree as in units of a million.
+#[test]
+fn a_spot_in_chips_is_the_same_tree() {
+    for (pot, stack, oop, ip) in [
+        (7.230547, 23.253439, ("a", "a"), ("33", "2.5x")),
+        (8.836498, 40.188393, ("33 75", "e"), ("33", "2.5x")),
+        (6.105367, 59.197638, ("33 75", "2.5x"), ("33 75", "60")),
+        (55.09963, 1675.028752, ("50", "60"), ("75", "a")),
+    ] {
+        for board in ["KsQs2d7h7c", "KsQs2d7h"] {
+            let shape = |unit: f64| {
+                let mut c = flop_config();
+                c.board = board.to_string();
+                c.tree.starting_pot = pot * unit;
+                c.tree.effective_stack = stack * unit;
+                c.tree.oop = [(); 3].map(|()| sizing(oop.0, oop.1));
+                c.tree.ip = [(); 3].map(|()| sizing(ip.0, ip.1));
+                let tree = Spot::new(c).unwrap().tree;
+                let node = |n: &Node| (n.kind, n.player, n.street, n.num_children);
+                tree.nodes.iter().map(node).collect::<Vec<_>>()
+            };
+            let millions = shape(1.0);
+            for unit in [1e3, 1e6, 1e9] {
+                assert!(shape(unit) == millions, "pot {pot} million, unit {unit}");
+            }
+        }
+    }
 }

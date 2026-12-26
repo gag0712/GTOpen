@@ -29,6 +29,9 @@ pub struct MwNodeView {
     pub live: [bool; NP],
     pub player: Option<u8>,
     pub actions: Vec<ActionView>,
+    /// What each action leads to: "action" (this street goes on), "chance"
+    /// (the next card), "terminal_fold" or "terminal_showdown".
+    pub next: Vec<String>,
     /// Chance nodes: cards that can come next.
     pub available_cards: Option<Vec<String>>,
     pub players: [PlayerView; NP],
@@ -40,10 +43,103 @@ pub struct MwNodeView {
     pub ev_skipped: Option<&'static str>,
 }
 
-/// Arena entries above which root-street EVs are skipped while browsing
-/// (one CPU pass over a lean flop takes minutes). One pass gives one
+/// One card of a `MwRunoutsReport`: the node after it, each range summed up.
+#[derive(Debug, Clone, Serialize)]
+pub struct MwRunoutRow {
+    pub card: String,
+    /// How often the player to act takes each action (empty when the money
+    /// is in and nobody acts).
+    pub freqs: Vec<f32>,
+    /// Equity and EV of each range, `None` for a player who folded.
+    pub eq: [Option<f32>; NP],
+    pub ev: [Option<f32>; NP],
+}
+
+/// Every card that can come at a chance node, the heads-up `RunoutsReport`
+/// for three players.
+#[derive(Debug, Clone, Serialize)]
+pub struct MwRunoutsReport {
+    pub actions: Vec<ActionView>,
+    pub player: Option<u8>,
+    pub pot: f64,
+    pub rows: Vec<MwRunoutRow>,
+}
+
+impl MwRunoutsReport {
+    /// Add the row of `card`, whose node is `v`. (Cards come in the order of
+    /// `runout_cards`.)
+    pub fn add(&mut self, card: &str, v: &MwNodeView) {
+        self.actions.clone_from(&v.actions);
+        self.player = v.player;
+        self.pot = v.pot;
+        // A hand counts by how often it is there: its reach times what the
+        // others can hold beside it. Only then do the EVs add up to the pot.
+        let mean = |p: usize, of: &dyn Fn(&HandView) -> Option<f32>| {
+            let (mut sum, mut mass) = (0f64, 0f64);
+            for h in &v.players[p].hands {
+                if let Some(x) = of(h) {
+                    let w = h.reach as f64 * h.valid as f64;
+                    sum += w * x as f64;
+                    mass += w;
+                }
+            }
+            (mass > 0.0).then_some((sum / mass) as f32)
+        };
+        let freqs = v.player.map_or_else(Vec::new, |p| {
+            (0..v.actions.len())
+                .map(|a| {
+                    mean(p as usize, &|h| h.strategy.as_ref().map(|s| s[a])).unwrap_or_default()
+                })
+                .collect()
+        });
+        self.rows.push(MwRunoutRow {
+            card: card.to_string(),
+            freqs,
+            eq: std::array::from_fn(|p| mean(p, &|h| h.eq)),
+            ev: std::array::from_fn(|p| mean(p, &|h| h.ev)),
+        });
+    }
+
+    pub fn new() -> Self {
+        MwRunoutsReport {
+            actions: Vec::new(),
+            player: None,
+            pot: 0.0,
+            rows: Vec::new(),
+        }
+    }
+}
+
+impl Default for MwRunoutsReport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The cards that can come at the chance node `path` leads to, high to low.
+pub fn runout_cards(s: &MwSolver, path: &[PathStep]) -> Result<Vec<String>, String> {
+    let (idx, _, dealt) = walk(s, path)?;
+    let node = &s.spot.tree.nodes[idx as usize];
+    if node.kind != KIND_CHANCE {
+        return Err("runouts report requires a chance (card) node".to_string());
+    }
+    let mut cards = next_cards(s, node, dealt);
+    cards.reverse();
+    Ok(cards)
+}
+
+fn next_cards(s: &MwSolver, node: &MwNode, dealt: Dealt) -> Vec<String> {
+    let child = |c: u8| s.spot.tree.children[node.children_start as usize + c as usize];
+    (0..52u8)
+        .filter(|&c| child(c) != SENTINEL && !dealt.contains(c))
+        .map(card_to_string)
+        .collect()
+}
+
+/// Arena entries above which root-street EVs are skipped while browsing (one
+/// pass over this many takes some 4 seconds on an M1 Max). One pass gives one
 /// player's EVs, so all three players get theirs up to a third of this.
-const EV_MAX_ENTRIES: u64 = 400_000_000;
+const EV_MAX_ENTRIES: u64 = 1_200_000_000;
 
 /// Index 0..169 of a combo's hand class: pairs on the diagonal, suited above
 /// (row = higher rank), offsuit below; row 0 = aces.
@@ -135,7 +231,7 @@ fn node_type(node: &MwNode) -> String {
 }
 
 /// The node's actions, labelled like the heads-up solver's.
-fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
+pub fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
     let spot = &*s.spot;
     let node = &spot.tree.nodes[node_idx as usize];
     if node.kind != KIND_ACTION {
@@ -148,8 +244,9 @@ fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
         .map(|a| {
             let action = spot.tree.node_actions(node)[a];
             let child = &spot.tree.nodes[spot.tree.child(node, a) as usize];
-            let all_in = action.is_aggressive()
-                && child.put[k] as f64 >= spot.tree.root_put() + cfg.stacks[k] - 1e-6;
+            // (nodes keep the money in as f32: nearer to all of it is not told)
+            let all = spot.tree.root_put() + cfg.stacks[k];
+            let all_in = action.is_aggressive() && child.put[k] as f64 >= all * (1.0 - 1e-6);
             ActionView {
                 label: action.label(pot, all_in),
                 kind: match action {
@@ -171,7 +268,7 @@ fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
 }
 
 /// One HistoryStep per node along the path, plus the current node.
-fn build_history(s: &MwSolver, path: &[PathStep]) -> Result<Vec<HistoryStep>, String> {
+pub fn build_history(s: &MwSolver, path: &[PathStep]) -> Result<Vec<HistoryStep>, String> {
     let spot = &*s.spot;
     let cfg = &spot.tree.config;
     let stack_of =
@@ -239,7 +336,7 @@ fn build_history(s: &MwSolver, path: &[PathStep]) -> Result<Vec<HistoryStep>, St
 /// Which EVs a node view may work out: (the player to act, the others).
 /// Below the root street a pass is cheap; on it, one pass per player is a
 /// third of an iteration's work each.
-fn ev_budget(s: &MwSolver, node: &MwNode) -> (bool, bool) {
+pub(super) fn ev_budget(s: &MwSolver, node: &MwNode) -> (bool, bool) {
     let tree = &s.spot.tree;
     let first_street = node.street == tree.root_street
         || (node.kind == KIND_CHANCE && node.street == tree.root_street + 1);
@@ -256,6 +353,16 @@ fn ev_budget(s: &MwSolver, node: &MwNode) -> (bool, bool) {
 /// equity and EV; the player to act also gets the strategy and an EV per
 /// action. A folded player has no equity and no EV.
 pub fn node_view(s: &MwSolver, path: &[PathStep]) -> Result<MwNodeView, String> {
+    view(s, path, true)
+}
+
+/// `node_view` with the strategy, reach and `valid` only: no equities and no
+/// EVs, which take nearly all of the time.
+pub fn strategy_view(s: &MwSolver, path: &[PathStep]) -> Result<MwNodeView, String> {
+    view(s, path, false)
+}
+
+fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, String> {
     let spot = &*s.spot;
     let (idx, reach, dealt) = walk(s, path)?;
     let node = &spot.tree.nodes[idx as usize];
@@ -263,19 +370,15 @@ pub fn node_view(s: &MwSolver, path: &[PathStep]) -> Result<MwNodeView, String> 
     board.extend(dealt.as_slice().iter().map(|&c| card_to_string(c)));
     let put = node.put.map(|x| x as f64);
     let rr = [&reach[0][..], &reach[1][..], &reach[2][..]];
-    let (ev_actor, ev_others) = ev_budget(s, node);
+    let (ev_actor, ev_others) = if values {
+        ev_budget(s, node)
+    } else {
+        (false, false)
+    };
     let actor = (node.kind == KIND_ACTION).then_some(node.player as usize);
     let na = node.num_children as usize;
 
-    let available_cards = (node.kind == KIND_CHANCE).then(|| {
-        (0..52u8)
-            .filter(|&c| {
-                spot.tree.children[node.children_start as usize + c as usize] != SENTINEL
-                    && !dealt.contains(c)
-            })
-            .map(card_to_string)
-            .collect::<Vec<_>>()
-    });
+    let available_cards = (node.kind == KIND_CHANCE).then(|| next_cards(s, node, dealt));
 
     let mut skipped_actor = false;
     let mut skipped_others = false;
@@ -284,7 +387,11 @@ pub fn node_view(s: &MwSolver, path: &[PathStep]) -> Result<MwNodeView, String> 
         let live = node.live & (1 << p) != 0;
         let mut mass = vec![0f32; nh];
         compatible_mass(spot, p, rr, &mut mass);
-        let eq = showdown_equity(spot, node.live, dealt.as_slice(), p, rr, &mass);
+        let eq = if values {
+            showdown_equity(spot, node.live, dealt.as_slice(), p, rr, &mass)
+        } else {
+            vec![f32::NAN; nh]
+        };
         let ev_of = |cfv: f32, i: usize| {
             (mass[i] > 0.0).then(|| (cfv as f64 / mass[i] as f64 + put[p]) as f32)
         };
@@ -314,7 +421,8 @@ pub fn node_view(s: &MwSolver, path: &[PathStep]) -> Result<MwNodeView, String> 
             }
             sigma = Some(sg);
         } else if live {
-            if ev_others || node.kind == KIND_TERM_FOLD || node.kind == KIND_TERM_SHOWDOWN {
+            let over = matches!(node.kind, KIND_TERM_FOLD | KIND_TERM_SHOWDOWN);
+            if ev_others || (values && over) {
                 let cfv = s.node_values(idx, p, rr, dealt, false);
                 for i in 0..nh {
                     ev[i] = ev_of(cfv[i], i);
@@ -354,9 +462,12 @@ pub fn node_view(s: &MwSolver, path: &[PathStep]) -> Result<MwNodeView, String> 
         live: std::array::from_fn(|k| node.live & (1 << k) != 0),
         player: actor.map(|k| k as u8),
         actions: action_views(s, idx),
+        next: (actor.is_some().then_some(0..na).into_iter().flatten())
+            .map(|a| node_type(&spot.tree.nodes[spot.tree.child(node, a) as usize]))
+            .collect(),
         available_cards,
         players,
-        locked: s.locks.contains_key(&idx),
+        locked: s.is_locked_at(path),
         history: build_history(s, path)?,
         ev_skipped: if skipped_actor {
             Some("all")
@@ -377,7 +488,13 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
         return Err("exploiter must be 0, 1 or 2".to_string());
     }
     let spot = &*s.spot;
-    let (idx, reach, dealt) = walk(s, path)?;
+    // Worked out on the branch the solver visits, where the locks are, and
+    // read back through the suit swap: `at[i]` is hand i of the board on
+    // screen as that branch holds it.
+    let (canon, perm) = s.canonical_path_with_perm(path);
+    let (idx, reach, dealt) = walk(s, &canon)?;
+    let k = spot.suit_perms.iter().position(|pm| *pm == perm);
+    let at = &spot.hand_perm[p][k.unwrap_or(0)];
     let node = &spot.tree.nodes[idx as usize];
     let (ev_actor, ev_others) = ev_budget(s, node);
     if !(ev_actor && ev_others) {
@@ -422,6 +539,7 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
     let hands: Vec<ExploitHandView> = (0..nh)
         .map(|i| {
             let h = &spot.hands[p][i];
+            let i = at[i] as usize;
             let br_ev = ev_of(br_cfv[i], i);
             let cur_ev = ev_of(cur_cfv[i], i);
             let (br_strategy, evs) = if is_actor {
@@ -475,7 +593,7 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
             }
         }
     }
-    let avg = |x: f64| (wsum > 1e-12).then(|| (x / wsum) as f32);
+    let avg = |x: f64| (wsum > 1e-12).then_some((x / wsum) as f32);
     Ok(ExploitView {
         node_type: node_type(node),
         exploiter: p as u8,

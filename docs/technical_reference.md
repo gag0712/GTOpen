@@ -13,8 +13,8 @@ Optional environment:
 | `GTOPEN_HOST` | `127.0.0.1` | HTTP bind address: an IPv4/IPv6 literal, not a hostname. A non-loopback value exposes the unauthenticated API (solves, locks, saves, the served `docs/`/`research/` files) to the network. The Windows launcher probes and opens the selected address. Wildcards use a loopback URL in the same family: `0.0.0.0` opens `127.0.0.1`, and `::` opens `[::1]`. `::1` remains IPv6-local-only; `0.0.0.0` and `::` expose the listener to the network |
 | `SOLVER_THREADS` | physical cores | rayon worker threads (SMT hurts this workload; 12–16 is the sweet spot on a 5950X) |
 | `SOLVER_COMPRESS` | `1` (interactive), auto (reports / My Hands) | `0` = full-precision f32 arenas; `1` = 16-bit compressed; unset keeps reports, size comparisons and My Hands in full precision when the flop is solved on the GPU and RAM allows, 16-bit compressed otherwise (on the CPU f32 is slightly slower) |
-| `SOLVER_GPU` | 1 (if built with `gpu`) | `0` forces the CPU engine even when CUDA is available |
-| `SOLVER_GPU_MEM_MB` | live free VRAM − 512 MB | manual VRAM cap for the GPU engine; spots over budget are solved in smaller numbers or a part at a time, and on the CPU when even that does not fit |
+| `SOLVER_GPU` | 1 (if built with `gpu` or `metal`) | `0` forces the CPU engine even when there is a GPU |
+| `SOLVER_GPU_MEM_MB` | live free VRAM − 512 MB | manual VRAM cap for the CUDA engine (a Mac's GPU goes by the free memory of the Mac); spots over budget are solved in smaller numbers or a part at a time, and on the CPU when even that does not fit |
 | `SOLVER_MEM_MB` | 80% of free RAM (≤48 GB) | solver-arena + tree RAM budget; bigger builds are refused |
 | `PREFLOP_EQ_SAMPLES` | unset | Research: price with a Monte-Carlo equity table of this many deals per hand-class pair instead of the exact one |
 | `PREFLOP_MAX_NODES` | RAM-derived | Preflop Lab tree-size limit; the lab shows a live estimate + this machine's caps before BUILD |
@@ -27,6 +27,9 @@ Optional environment:
 `67` (67%), the value a new setup shows on the page; `/api/mw/spot` (three
 players) has the same default. Numeric values must be in `[1, 100]`; invalid values return HTTP
 422 before building a tree or replacing the current session.
+
+A report takes a three-player spot as `three` in place of `spot`, with the body
+of `/api/mw/spot`.
 
 | HTTP value | Meaning | Solver/CLI fraction |
 | --- | --- | --- |
@@ -60,8 +63,9 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
 
 ## Engine
 
-- **Algorithm**: Discounted CFR (α=1.5, β=0, γ=4; γ=2 for solves that start
-  on the river) with alternating updates, vectorized over hands. CFR+ and
+- **Algorithm**: Discounted CFR (α from 1.1 to 1.6 over the first 80 rounds,
+  β=0, γ=4; α=1.5 and γ=2 for solves that start on the river) with alternating
+  updates, vectorized over hands. CFR+ and
   Predictive CFR+ (PCFR+) are selectable per solve (`POST /api/solve {"algorithm": "pcfr+"}` or `SOLVER_ALGO` in the CLI).
 - **Compressed arenas (16-bit)**: regrets stored as i16 and strategy
   sums as u16, quantized per node against the node's max magnitude — half the
@@ -96,6 +100,10 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
   numbers can stay further off, so they come last. Timings:
   `crates/solver/tests/small_numbers_bench.rs`.
   See [current performance and validation](../research/autoresearch/gpu-pass.md).
+- **Metal GPU solver** (`--features metal`, what `start.sh` builds on Apple silicon):
+  two-player postflop on the same plan as CUDA; three players and the Preflop
+  Lab have engines of their own (`metal/three/`, `metal/preflop/`). See
+  [metal.md](metal.md).
 - **Terminal evaluation**: O(n) sorted showdown sweep with exact card-removal
   (blocker) accounting via per-card prefix sums; precomputed 7-card strengths
   for every river runout.
@@ -108,8 +116,8 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
   flops, ~2.2x on monotone, no effect on rainbow. Exact (verified against the
   non-isomorphic solver). Read-only CFV traversals can skip zero-opponent-reach
   subtrees; learning traversals still update their own strategy averages there.
-  The three-player engine does the same on the processor and on the card
-  (`multiway/gpu.rs`): about 1.6 times fewer runouts on two-tone and paired
+  The three-player engine does the same on the processor, on the card
+  (`multiway/gpu.rs`) and on a Mac's GPU: about 1.6 times fewer runouts on two-tone and paired
   flops and 3.5 times fewer on one-suit flops, and the arenas on the card hold
   only the branches that are swept.
 - **Trees**: per-street/per-player bet, raise and (OOP) donk sizes, all-in
@@ -229,6 +237,8 @@ New preflop games use `coupled_deck_v1` at leaves with **three or more live play
 
 These latent strengths are an approximation, **not jointly dealt physical hole cards and boards**. Opponent card removal remains approximate: heavily overlapping premium ranges can still produce large errors. Pot conservation and a small best-response gap establish consistency within the configured model; they do not establish accurate real-game equity or a unique multiway Nash strategy.
 
+**On the CPU** nearly all of a multiway solve goes into these shares, so `CoupledDeck::equities` takes eight samples at a time in 32-bit floats, and each group of classes that tie in a sample once (57 groups on average, of 169 classes). It stays within 1e-6 of the plain 64-bit pass its tests keep, and gives the same bits on every processor, which is why it names no fused multiply-add. A seat that has folded is not followed to the end of the hand either: it has lost what it put in, times the chance of being there (`PreflopSolver::settled`; with payouts a folded seat still gains when another one busts, so there the hand is played out). Rounds of three games on four threads of an M1 Max that was busy with other work, before and after (2026-12-25): six-handed 100 bb with limps, 105,536 nodes, 20 to 22 s and 2.6 to 3.0 s; four-handed, 3,414 nodes, 0.8 s and 0.18 s; heads-up, 40 nodes, 16 ms and 1.1 ms (one thread takes a game that small, `first_depth`).
+
 **Two-player equities.** All-ins between two players, the balanced model's flop shares and two-player side pots read a 169 x 169 table of class against class, `cache/preflop_eq169_exact.bin`: win plus half a tie over every deal the two classes can have. `EquityTable::build_exact` counts it from the 134,459 boards that differ by more than a renaming of the suits (about 5 s on four cloud cores) and rebuilds the file when it is missing. Before 1.65.1 the table was a Monte-Carlo estimate of 20,000 deals per pair, 0.0026 off on average and 0.0122 at worst. That file, `cache/preflop_eq169.bin`, stays for finished research, which checks its hash, and for programs built before the change.
 
 **Exact 3-way table (opt-in, `three_way_table_v1`).** Pots with exactly three eligible players can instead use `cache/preflop_eq169x3.bin`. For every class triple it stores the hero's showdown share with all three hands dealt from one deck (20,000 Monte-Carlo boards per triple, seeded per triple), plus the fraction of combo triples that can be dealt together. Against opponent class distributions A and B the hero's share is `sum_ab A[a] B[b] w[h,a,b] e[h,a,b] / sum_ab A[a] B[b] w[h,a,b]`, so card removal among the three hands is exact at the class level. Pots with four or more players keep the coupled-deck model, as do 4+ way side pots; 3-seat side pots use the table. The Preflop Lab enables it with "exact 3-way equity"; the API takes `?multiway_model=three_way_table_v1` on `/api/preflop/spot`. `cargo run --release -p solver --example build_three_way_table` rebuilds the cache, and `three_way_model_compare` solves 3-handed spots under both models. On the GPU, `pf_three_way_terminal` prices single-pot 3-way terminals and `pf_side_pot_terminal` the 3-seat side pots; the throughput variants decline these games. A table lookup costs about 4.8M multiply-adds per 3-way terminal and seat, several times the coupled model's cost on CPU.
@@ -249,7 +259,7 @@ What v2 was checked against (2026-11, details in the pull request that made it t
 
 **Flops three players see (the three-player leaf net).** A pot that three players take to the flop is priced, like every multiway pot, as each class's showdown share against the other ranges (the coupled-deck model above): a check-down. Solved three-player flops show what that leaves out. The seat that acts first on the flop gets less than its showdown share and the last seat more, and single hands are off by far more than the seats' averages. A big blind that faces an open and a call is the plainest case: priced as a check-down it calls two hands in three in a button, small blind and big blind game, where solvers of the whole hand have it calling about one in five. A second net (`crates/solver/src/preflop/leaf3.rs`, training tools in `tools/leafnet3`) predicts, per hand class and seat, how far the solved value is from the check-down value, as a share of the pot, from the three ranges in flop action order, the pot, the stack behind, the rake and the pot type; the solve adds the pot times that correction to the check-down value. Like the heads-up net it is refreshed from the average strategies every 50 iterations, the gap is measured against its output, and it is not saved: a loaded game recomputes it. A correction is held within the whole pot either way. A three-player flop with a side pot, or with nobody's chips behind, keeps the check-down, and so do flops four or more players see. It is not used with ICM payouts. On the GPU the correction is held on the card and added by one kernel after the ordinary terminal pass, in every plan including large-game mode, and the net runs there as the heads-up net does (`preflop/gpu/leaf3.rs`).
 
-A game names its three-player net in `leaf_net_3p` (realization `leafnet` only, no ICM), which a save keeps; a game that names none, every game built before 1.56.0 among them, keeps the check-down, so those saves reload and RE-SOLVE as they were solved. The Preflop Lab names the shipped net in every new game without tournament payouts, and only to a server that knows the field (`SERVER_LEVEL` 29; an older program would ignore it and build the old game). `v1` (`cache/leaf_net_3p_v1.bin`, 2026-12-21) is the mean of three nets of two hidden layers of 512 units that do not see the flop. A flop-aware teacher model, fitted on 2,579 three-player flops solved by the community pool (`three/` in the dataset), gave a value to 129,194 practice flops: random ranges as the pool has them, and the three-way ranges of about 90 solved Preflop Lab cash games of 3 to 8 seats. The nets learned that value averaged over flops, with the flop's own luck taken out of the target. The research switch `LEAF_NET_3P=path` still prices a game that names no net with a net file. `cargo run --release -p solver --example multiway_shape -- GAME ROUNDS v1` solves a game with and without it and prints how play changes.
+A game names its three-player net in `leaf_net_3p` (realization `leafnet` only), which a save keeps; a game that names none, every game built before 1.56.0 among them, keeps the check-down, so those saves reload and RE-SOLVE as they were solved. The Preflop Lab names the shipped net in every new game, and only to a server that knows the field (`SERVER_LEVEL` 29; an older program would ignore it and build the old game). Games with tournament payouts have it since 1.106.0 (`SERVER_LEVEL` 60; servers before that refuse the pair): the net's share of the pot becomes prize money the way the check-down's does ([ICM payoffs](#icm-payoffs-tournaments)). `v1` (`cache/leaf_net_3p_v1.bin`, 2026-12-21) is the mean of three nets of two hidden layers of 512 units that do not see the flop. A flop-aware teacher model, fitted on 2,579 three-player flops solved by the community pool (`three/` in the dataset), gave a value to 129,194 practice flops: random ranges as the pool has them, and the three-way ranges of about 90 solved Preflop Lab cash games of 3 to 8 seats. The nets learned that value averaged over flops, with the flop's own luck taken out of the target. The research switch `LEAF_NET_3P=path` still prices a game that names no net with a net file. `cargo run --release -p solver --example multiway_shape -- GAME ROUNDS v1` solves a game with and without it and prints how play changes.
 
 What v1 was checked against (2026-12-21, details in the pull request that made it the default): eight test games were scored against the teacher's flop average, each with a net of the same recipe that had not seen that kind of game. Per hand class the check-down was 8 to 13% of the pot off and the nets 4% or less; on a range's value the check-down was 4 to 6% off and the nets 1.4 to 2.3% in six of the eight, 3.5% against 5.2% in a live game, and 5.3% against 5.6% in a six-seat live-style game whose three-player flops are rare. Against exact solves of real three-player flops on an RTX 5090 (the solved value averaged over a spot's flops, an unbiased split-half estimate): in a seven-handed 100 bb game with 3.5 bb opens, 3-bet and 4-bet pots, the check-down was 10.5% of the pot off per hand class and 3.3% on a range's value, v1 under 5% and 1.7%; in the six-seat live-style game the check-down was 15.9% off per hand class and v1 5.7%, but on a range's value both were about 7%. The teacher itself was within about 3% of the exact flop average in both. Known limits: flops four or more players see are still a check-down, and in games with many limps they are most multiway flops, so pricing three-way flops better than four-way ones tilts those games toward four-way pots; limped three-way pots 100 bb deep were too big to solve exactly on a 32 GB card and are untested.
 
@@ -322,6 +332,7 @@ So the cap belongs one raise above the last raise a study cares about. The form'
 - **Outcomes.** Stacks after a hand depend only on who wins each pot, so every terminal's outcomes (a winner per pot; the winner of a pot also wins each later pot it is eligible for) and every seat's prize change in each are computed once at build, with identical final-stack vectors priced once.
 - **Pricing.** A seat eligible for pots 1..j wins exactly pots t..j when it holds the best hand among pot t's seats but not pot t−1's, so its own result comes from the same side-pot shares the chip game uses and is exact under the game's showdown model. Who wins the pots it loses is weighted by the other seats' range-against-range chances, which ignore the seat's own hand (an approximation that only matters with three or more live seats): each seat's chance of the best hand among a set is the product of its heads-up chances against the others, normalized. Ties count as fractional wins. The value is linear in the seat's per-pot win chances b[t]: V[j] + Σ b[t] (V[t] − V[t+1]), where V[t] is its average prize change when it first wins pot t.
 - **Flop leaves.** Terminals with chips behind are a pot lottery: the continuation model's share b of the pot is the chance of winning the whole pot, otherwise the seat loses what it put in. On its own that prices the risk on the preflop pot but not on the chips still behind, so ICM would push hands from jams into cheap-looking flats. `icm.stack_off` (k, default 0.4; 0 turns it off) adds the stacks behind: the pot ends all-in with chance k / (k + SPR), SPR being the second largest stack behind over the pot. In that branch every live seat adds up to that stack, and a seat wins every pot it is eligible for with chance (b · pot + its added chips) / (the pots it is eligible for), which keeps its chip EV exactly b · pot − invested. The stack-off therefore changes prize equity only, never chip EV (winner-take-all payouts still reproduce chip EV), and the value stays linear in b, so the GPU blends it in `pf_icm_prepare` the same way. The Preflop Lab panel's Stack-off rate sets k. The default came from a sweep of k against the canonical Range Lab final table and bubble charts at 20bb: 0 left the BB folding almost never to a button open under ICM; 0.3 to 0.5 matched the charts' extra BB folds (0.5 at the final table, 0.3 on the bubble); 1 and above over-penalized flats (BB folds 55 to 63%, jams 25 to 39%) and converged slower. Low-SPR pots stack off more often, so non-all-in 3-bets from the blinds mostly turn into jams.
+- **Flops three or more players see.** `icm.stack_off_3p` is k for them. The formula's all-in is one that every player on the flop joins, and all three putting their stacks in is rarer than two of them doing it. At the two-player rate these flops came out too low, most of all for the player who calls last, so the big blind folded too much behind an open and a call. Measured with `MENU=lean LEAST=0.05 GAP=0.8 cargo run --release -p solver --example leafnet_icm_check3 -- GAME.json LEAVES FLOPS` on 15 pots from seven tournament games (final tables at 20 and 30 bb and one with bounties at 25 bb, 10% of the field left at 20 and 40 bb, 15% left at 15 bb, the start at 30 bb; 19 flops, each solved for chips and with the payouts; `tools/stack_off/fit3.py` reads the rows), root mean square of a range's average value: with the chip share of the same solved flops 2.1% of the pot at 0.4 and 1.1% at 0.2. The share has to come from somewhere, though: with the check-down's it is 5.4% at 0.2, with the three-player net's (`leaf_net_3p`) 2.7%, although that net learned from flops played for chips, so tournament games name it too (servers before level 60 refuse the pair). Without the field k is `stack_off`, so a game saved before it plays on as it was; a program that does not know the field refuses such a game. The Preflop Lab sends it for new games: 0.2, or half of the rate typed for two players, and only together with the net: with the check-down's share a rate of 0.2 values the two players who act first about 3% of the pot too high. Four and more players use the same rate, which nobody has measured.
 - **Learned flop values.** `leafnet` corrects b itself, the share of the pot in chips, and the pot lottery and the stack-off then price that share like any other; the GPU adds the correction scaled by V[t] − V[t+1] in place of the pot. The net was trained on chip solves, so it knows nothing of how payouts change the play after the flop; k stands in for that. `cargo run --release --features gpu -p solver --example leafnet_icm_check -- GAME.gtop LEAVES FLOPS` measures the result: it solves flops of a game's most reached heads-up pots for chips and with the payouts. On 24 pots from four games (8-handed final table at 30bb, 6-handed final table with 11 to 40bb stacks, bubble at 25bb, 10% left at 40bb; 8 flops each, the pool's bet menu) the range-average value was off by 1.5% of the pot (root mean square) with `leafnet` and 2.7% with `balanced`, and single classes by 5.2% against 6.1% (mean absolute, flop sampling noise included). With the chip share of the same solved flops in place of either model the error was 1.2% and 2.4%, so k = 0.4 is close to what those solves need. Two rules that made k depend on the SPR, or on the SPR and the cost of busting, fitted three of the games better and then did not beat the plain one on the fourth, so it stayed.
 - **The payout net.** k says how often the stacks go in, not how prizes and bounties change the way the flop is played. `leaf_net_icm` names a second small net that corrects that at two-player flops (realization `leafnet` with `icm`, at the default stack-off rate; `v1` is `cache/leaf_net_icm_v1.bin`). For each player it reads both ranges, each hand's share of the pot from the leaf net, the stack behind, the seat and pot type, and three numbers that say how the money differs from chips: what winning the stack is worth, what losing it costs, and what a bounty adds. Its output is multiplied by those three numbers and by what the formula leaves open, so it is exactly zero in a game for chips and with winner-take-all payouts. The value it gives is held between the worst and the best outcome of the flop. The formula is linear in the share, so the net's money is divided by the slope and added to the leaf net's correction (`preflop/leaf_icm.rs`; `gpu/leaf_icm.cu` on the card) at every refresh, and the pricing does not change. It was trained on 8,160 flops from 136 tournament games (`tools/leafnet/money_games.mjs`: tables of 4 to 8 seats, average stacks of 8 to 56 bb with single seats from 3.5 to 100 bb, all stages, with no, full, progressive and mystery bounties; 16 of them bounty games from the start of a tournament), each solved for chips and for the money; it learns the money value minus the formula's value for the same solved flop. On eight games it never saw (768 flops), the formula on the flops' own chip shares is off by 1.40% of the pot for a range and 2.18% for a hand (root mean square, flop luck taken out), and with the net by 0.42% and 0.69%. Every one of the eight is closer, most of all mystery bounties with 100 players left (2.66% to 0.59%), least of all a progressive tournament at its start with 30 bb (1.88% to 0.97%). Training games scored by a net that did not see them: 13 bounty games from the start of a tournament go from 2.09% to 0.48%, the other 120 games from 1.27% to 0.29%, and those of them without bounties from 0.80% to 0.26%. (Three more games from the start are left out of the 13: with a full bounty worth a starting stack or more, almost every hand there ends all-in with four or more players, with and without the net, so their two-player flops are lines nobody plays.) Hands that are hardly ever played count in its training as if a fifth of them were, because their value decides whether they enter a range: in the 120 games they go from 1.92% to 0.65%. More games of the same mix add little (0.60% with 60 games, 0.52% with 120); the 16 early ones helped more. Pots with three or more players keep the plain rule. The page names the net in every new tournament game, only to a server of level 38 or more; a game that names none keeps its values. `tools/leafnet/money.py` trains, scores and exports it.
 - **GPU.** Because the value is linear in the per-pot win chances, the chip-EV terminal kernels price ICM unchanged once the money is swapped: before each traverser's terminal pass, `pf_icm_prepare` (`gpu/icm.cu`) computes V[t] for every terminal from the other seats' reach and overwrites that traverser's pot amounts with V[t] − V[t+1] and its investment with −V[j] (fold wins pay −investment). Every multiway model, the 3-way table and side pots carry over. ICM games always take the normal GPU plan; the shared-CDF throughput variants decline them.
@@ -347,10 +358,10 @@ Heads-up and 3-way postflop spots take the same payouts: `TreeConfig.icm` / `MwT
 
 - **Payoffs.** Every terminal pays each player the change in its Malmuth–Harville prize equity in bb equivalents, measured from the root with the pot split evenly between the players in the hand (a constant per player, so strategies do not depend on the split). Final stacks are exact: a fold or showdown settles the pot (side pots in 3-way) and adds it to what each player had behind. Winner-take-all payouts reproduce chip EV exactly. The game is general-sum, so exploitability compares each player's best response with its actual value, as with rake.
 - **Heads-up.** Each player gets its own win, lose and tie value per terminal (`icm::postflop::HuIcmPayoffs`); the CPU evaluators and the GPU kernels read the traverser's values instead of the shared chip amounts.
-- **3-way.** The evaluator writes each terminal as a 3×3 table over how each opponent's hand compares with the traverser's, which fixes every player's chips but, under ICM, not every player's prize: when both opponents beat the traverser (or both lose to it while contesting a side pot it is not in), and when the traverser has folded and the other two show down, the prize also depends on which opponent wins. `multiway::icm` stores the table for one order and corrections for the other order and for a tie; `eval::order_masses` computes the exact reach of opponent hand pairs in each order (pairs above the traverser's hand, below it, or anywhere when it has folded) by inclusion-exclusion over the four cards of the hands involved, with strength-sorted running sums, and `mw_icm_order` (multiway/kernels.cu) does the same on the GPU after each showdown level. Tests check both against brute-force three-hand ICM.
+- **3-way.** The evaluator writes each terminal as a 3×3 table over how each opponent's hand compares with the traverser's, which fixes every player's chips but, under ICM, not every player's prize: when both opponents beat the traverser (or both lose to it while contesting a side pot it is not in), and when the traverser has folded and the other two show down, the prize also depends on which opponent wins. `multiway::icm` stores the table for one order and corrections for the other order and for a tie; the evaluators weight these with the exact reach of opponent hand pairs in each order (pairs above the traverser's hand, below it, or anywhere when it has folded). On the CPU `eval::side_in_order` and `all_in_order` count them in one more walk over the hands in strength order: the hands of the opponent who has to be ahead wait, and each hand of the other is paired with those that wait when it comes (`multiway/pairs.rs`). On the GPU `mw_icm_order` (multiway/kernels.cu) runs after each showdown level and works them out hand by hand, by inclusion-exclusion over the four cards of the hands involved with strength-sorted running sums. A Mac's GPU has kernels of its own for it ([metal.md](metal.md#three-players)). Tests check the CPU and the CUDA kernel against brute-force three-hand ICM, and the Metal ones against the CPU.
 - **Bounties.** `icm.bounties` works as in the Preflop Lab ([Bounties](#bounties)), with `seats` for the players in the hand, first to act first. A two-player terminal gains the bounty in its win value (a split pays nothing, so ties are exact here). In a three-player one the taker is whoever wins the last pot the busted player was in, and because that depends on the order of the hands alone, the same tables hold it and the evaluators and kernels are unchanged. A bounty is all or nothing, so with bounties a stack under a millionth of the chips in the hand counts as gone (three-player pots add up in single precision).
-- **Saves** of ICM spots use `GTOSOLVE3` and `GTOMW2`, so older binaries refuse them rather than continue them as chip-EV games.
-- **Limits.** Postflop ICM needs rake 0. The 3-way order kernel runs after every showdown level and does more work per hand than the showdown itself, so 3-way ICM iterations run slower than chip EV.
+- **Saves** in full of ICM spots use `GTOSOLVE3` and `GTOMW2`, so older binaries refuse them rather than continue them as chip-EV games. Three-player saves in full with node locks use `GTOMW3`, and those whose seats have different bet sizes `GTOMW4` (with or without locks and payouts), for the same reason. Small saves ([below](#small-saves)) have one magic with and without payouts.
+- **Limits.** Postflop ICM needs rake 0. The 3-way order kernel runs after every showdown level and does more work per hand than the showdown itself, so 3-way ICM iterations run slower than chip EV on the GPU. On the CPU they take about 1.3 times as long.
 
 ## Performance
 
@@ -425,6 +436,25 @@ datagen, while `resume` keeps the values the save recorded. Batch rows report
 range-average root EVs weighted by reach × valid (the app's convention, so
 `ev_oop + ev_ip = pot`).
 
+**GPU memory layouts (command line only, off unless set).** The app picks its
+layout by itself and reads none of these. An invalid value, or a combination
+that cannot run, exits with status 2.
+
+| var | meaning |
+|---|---|
+| `SOLVER_GPU_MAX_CARDS_PER_GROUP=k\|auto` | sweep the turn cards (rivers from a turn) in groups of at most `k`; `auto`: only if the whole layout does not fit |
+| `SOLVER_GPU_BUDGET_MB=N` | VRAM budget of the two layouts here (default: free VRAM less 1024 MB, at most 88% of the card) |
+| `SOLVER_GPU_HOST_PAGING=auto\|all` | keep the regrets and strategy sums of the turn groups that do not fit the budget in page-locked host memory, and copy them in and out around their sweeps. `auto` pages only what does not fit, `all` every group (to measure what the copies cost) |
+| `SOLVER_GPU_HOST_BUDGET_MB=N` | page-locked host memory paging may take (default: 80% of the RAM available when the solve starts). Checked before anything is allocated; a solve that needs more is refused with the MB it needs |
+
+Host paging (`gpu/paging.rs`) is for a tree whose arenas are larger than the
+card. The arithmetic is f32 and the same bit for bit; the price is PCIe traffic,
+20 bytes per paged strategy entry and iteration. The solver is built without
+host arenas (`Solver::without_arenas`) and gets only the average strategy, at
+the end (`finish_compact`, `compact.rs`). So it is for one fresh solve with
+`SOLVER_GPU=1`: `resume`, `--save`, `batch`, `realization` and `datagen` refuse
+it, and small numbers, the first pass, locks, fits and warm starts do not go with it.
+
 **Saves and resume.** `--save` writes a `GTOSOLVE2` save after the run (an ICM
 tree writes `GTOSOLVE3`, which older binaries refuse rather than continue as a
 chip-EV game). The header records the spot config, the iteration count, any
@@ -446,13 +476,32 @@ storage and engine settings when comparing an uninterrupted run. The server
 checks the PCFR+ prediction-arena RAM budget even when the solve request keeps
 the algorithm inherited from a save.
 
+<a id="small-saves"></a>
+**Small saves.** The app's SAVE writes another kind, `GTOSOLVE4` (three
+players: `GTOMW5`, or `GTOMW6` with locks or different menus), 20 to 45 times
+smaller, and `resume` and LOAD open both kinds. It holds how often each hand
+takes each action, in steps of 1/960 (coarser for hands that hardly get to the
+decision), packed with an arithmetic coder, and only for the branches the
+solver walks (`crates/solver/src/pack.rs`). Strategy sums are worked out again
+from the play and the number of rounds; regrets start as the shares times the
+usual size of the regrets at the decision. A loaded solve plays what was saved
+to within 0.05 points on average, its exploitability is the same to within
+0.005% of the pot, and going on from it takes about a tenth more rounds than
+going on from a full save (three players: a third to two thirds more, 20 to 35
+rounds). Saving a loaded solve again gives the same file. Locks are kept to the
+last digit. The header also has the accuracy the solve was measured at
+(`exploit_pct`) and the size of its tree (`shape`), and every block of the file
+has a checksum, so a damaged or cut file is refused before the loaded spot is
+dropped. The full kind is there for a run that must go on exactly: `--save` of
+the CLI and `Solver::save`.
+
 **Batch mode** solves the same ranges/tree across many boards (file with one
 board per line, or an inline `b1,b2,..` list), prints one row per board
 (iterations, exploitability, reach-weighted root EVs) and writes
 `batch_results.json` — the raw material for multi-flop aggregate analysis.
 Batch duration depends on each board, ranges, bet menu, target, and any
 CPU fallback; the current single-board measurements above are not a full-set ETA. `SOLVER_BATCH_SAVE=1` also
-writes `saves/batch_<board>.gto` per board.
+writes `saves/batch_<board>.gto` per board (small saves).
 
 When other programs hold the card memory a board needs, `batch` and
 `realization` wait for it and say so on stderr. A board that is too big for the
@@ -482,21 +531,38 @@ response + EV gain vs the current strategy), `POST /api/lock {path, mode}`,
 `GET /api/presets`, `GET /api/version` (`version` and `date` from the newest
 `CHANGELOG.md` entry, the checkout's `commit`, `changelog_url`).
 
-Three-player postflop spots use the same shapes under `/api/mw/`: `spot`,
+Three-player postflop spots use the same shapes under `/api/mw/`: `spot`
+(bet and raise sizes either as `sizes`, one `{bet, raise}` per street shared by
+the three seats, or as `seat_sizes`, those rows for each seat in the order they
+act; `status` echoes what was sent),
 `solve` (also takes `engine` = `auto|gpu|cpu`), `stop`, `status`,
-`node {path}`, `exploit {path, exploiter}`, `save|load {name}`, `saves`. The
+`node {path}`, `exploit {path, exploiter}`, `save|load {name}`, `saves`,
+`practice/deal {seat, street, close}` (or `{path, solve, close}` for a hand at one
+decision, where the node reply says `drill`) and `practice/act {solve, path, hero,
+cards, chosen}`. The
 node reply has three `players` and `put`/`live` per seat; its per-hand `eq` is
-showdown equity against both other ranges, and it has no locks or runouts.
+showdown equity against both other ranges, `next` says what each action leads
+to, and `strategy_only: true` leaves out equities and EVs. `runouts {path}`
+gives a row per next card with three players' numbers. Its locks
+are `lock`, `unlock`, `locks` and `locks/list|clear|history|undo|redo`, with
+the bodies and replies of the two-player calls; a change is refused (409) while
+a solve runs, and a spot with locks is solved on the CPU.
 The server holds one postflop spot at a time, so building or loading either
 kind drops the other.
 
 Preflop lab: `POST /api/preflop/spot {config}`, `POST /api/preflop/solve`,
 `POST /api/preflop/stop`, `GET /api/preflop/status`,
 `POST /api/preflop/node {path}` (path = action indices),
+`POST /api/preflop/lock {path, mode}`, `POST /api/preflop/unlock {path}`,
+`POST /api/preflop/locks/clear` (`mode` as in `/api/lock`, a hand by its class:
+`AKs`),
 `POST /api/preflop/export {path}` (heads-up flop node → postflop spot inputs),
 `POST /api/preflop/save|load {name}` + `GET /api/preflop/saves` (whole-session
 snapshots: config, seat models, point locks, full solver state — loading
 resumes mid-convergence).
+`GET /api/preflop/session` is the game on the server; `saved` in it names the save that
+holds this very game, or is null once it was solved on or changed. `opened` in the status
+is true for a game that came from a save and was not solved on since.
 
 **Lock history.** `/api/lock` (with optional `"lock_path": true`), `/api/unlock`
 and `/api/profile_locks` (POST and DELETE) each record one undoable edit and

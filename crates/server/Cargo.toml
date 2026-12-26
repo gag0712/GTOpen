@@ -1,7 +1,7 @@
 [package]
 name = "server"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 rust-version = "1.98"
 license = "Apache-2.0"
 
@@ -12,14 +12,17 @@ path = "src/main.rs"
 [dependencies]
 solver = { path = "../solver" }
 rayon = "1.10"
+num_cpus = "1.17"
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 tower-http = { version = "0.6", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [features]
 gpu = ["solver/gpu"]
+# postflop solving on an Apple silicon GPU (macOS)
+metal = ["solver/metal"]
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

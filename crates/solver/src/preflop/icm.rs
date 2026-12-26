@@ -74,6 +74,11 @@ pub struct IcmConfig {
     /// bubble charts' ICM shifts (BB folds vs a button open) in a sweep.
     #[serde(default = "default_stack_off")]
     pub stack_off: f64,
+    /// The same rate for a flop that three or more players see. All of them
+    /// going all-in is rarer than two of them doing it. Without it (every
+    /// game from before it) they count at `stack_off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_off_3p: Option<f64>,
     /// Bounties of a knockout tournament, in the payouts' unit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounties: Option<Bounties>,
@@ -140,8 +145,13 @@ impl IcmConfig {
                 self.groups().len()
             ));
         }
-        if !self.stack_off.is_finite() || self.stack_off < 0.0 {
-            return Err("ICM stack_off must be 0 or more".into());
+        for (name, rate) in [
+            ("stack_off", Some(self.stack_off)),
+            ("stack_off_3p", self.stack_off_3p),
+        ] {
+            if rate.is_some_and(|k| !k.is_finite() || k < 0.0) {
+                return Err(format!("ICM {name} must be 0 or more"));
+            }
         }
         if cfg.rake_pct != 0.0 {
             return Err("ICM games have no rake: set rake_pct to 0".into());
@@ -279,13 +289,13 @@ fn enumerate(pots: &[(f64, u32)], k: usize, cur: &mut Vec<u8>, out: &mut Vec<Vec
         return;
     }
     let mask = pots[k].1;
-    if let Some(&prev) = cur.last() {
-        if mask & (1 << prev) != 0 {
-            cur.push(prev);
-            enumerate(pots, k + 1, cur, out);
-            cur.pop();
-            return;
-        }
+    if let Some(&prev) = cur.last()
+        && mask & (1 << prev) != 0
+    {
+        cur.push(prev);
+        enumerate(pots, k + 1, cur, out);
+        cur.pop();
+        return;
     }
     for w in 0..32u8 {
         if mask & (1 << w) != 0 {
@@ -348,6 +358,10 @@ impl IcmTables {
                 .collect();
             behind.sort_by(|a, b| b.partial_cmp(a).unwrap());
             let cover = behind.get(1).copied().unwrap_or(0.0);
+            let rate = match icm.stack_off_3p {
+                Some(k) if behind.len() > 2 => k,
+                _ => icm.stack_off,
+            };
             let all_in = nd.kind == KIND_POT_SHARE && behind.len() == 2 && cover <= 1e-9;
             let split = (icm.bounties.is_some() && all_in).then(|| {
                 let shared: Vec<u32> = pots.iter().map(|&(_, mask)| mask).collect();
@@ -355,7 +369,7 @@ impl IcmTables {
             });
             if nd.kind == KIND_POT_SHARE
                 && nd.side_pots.is_empty()
-                && icm.stack_off > 0.0
+                && rate > 0.0
                 && cover > 1e-9
                 && nd.pot > 0.0
             {
@@ -384,7 +398,7 @@ impl IcmTables {
                     .collect();
                 let (a_winners, a_ids) = endings.outcomes(&a_pots, &paid);
                 stack_off = Some(StackOff {
-                    weight: icm.stack_off / (icm.stack_off + cover / nd.pot),
+                    weight: rate / (rate + cover / nd.pot),
                     pot: nd.pot,
                     pots: a_pots,
                     outcomes: a_winners.into_iter().map(|w| (w, Vec::new())).collect(),
@@ -608,6 +622,18 @@ impl PreflopSolver {
 }
 
 impl PreflopSolver {
+    /// What seat `p` loses in prize money when it wins no part of the pot the hand ends in at
+    /// `node`, in bb: the average over who takes it. None in a chip game or where no hand ends.
+    pub(super) fn icm_pot_lost(&self, node: usize, p: usize) -> Option<f32> {
+        let tables = self.icm.as_ref()?;
+        let term = tables.terms.get(tables.index[node] as usize)?;
+        let lost: Vec<f32> = (term.outcomes.iter())
+            .filter(|(winners, _)| !winners.contains(&(p as u8)))
+            .map(|(_, change)| change[p])
+            .collect();
+        (!lost.is_empty()).then(|| lost.iter().sum::<f32>() / lost.len() as f32)
+    }
+
     /// Chance that a hand from range `a` beats one from range `b` (both
     /// normalized), ties split, from the symmetrized pairwise table.
     fn icm_pair_odds(tables: &IcmTables, a: &[f32], b: &[f32]) -> f64 {

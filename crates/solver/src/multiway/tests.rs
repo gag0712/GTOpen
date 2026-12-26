@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::{io::Cursor, sync::Arc};
 
 use super::{
-    eval::{terminal_cfv, terminal_cfv_brute},
+    eval::{compatible_mass, terminal_cfv, terminal_cfv_brute},
     game::{MwSpot, MwSpotConfig},
     solver::{Dealt, MwSolver},
     tree::*,
@@ -111,7 +111,7 @@ fn check_terminals(c: MwSpotConfig, seed: u64) {
         let rr = [&reach[0][..], &reach[1][..], &reach[2][..]];
         for p in 0..3 {
             let mut out = vec![0f32; spot.hands[p].len()];
-            terminal_cfv(&spot, node, dealt.as_slice(), p, rr, &mut out);
+            terminal_cfv::<f32>(&spot, node, dealt.as_slice(), p, rr, &mut out, None);
             let want = terminal_cfv_brute(&spot, node, dealt.as_slice(), p, rr);
             for (i, h) in spot.hands[p].iter().enumerate() {
                 if h.mask & dm != 0 {
@@ -133,6 +133,149 @@ fn check_terminals(c: MwSpotConfig, seed: u64) {
         kinds[0] > 0 && kinds[1] > 0,
         "need fold and showdown terminals: {kinds:?}"
     );
+}
+
+/// Hands that turn into one another when suits swap play the same, to the last
+/// bit, also below a card that leaves some of the suits alike.
+#[test]
+fn mirrored_hands_play_the_same() {
+    let r = "AA,KK,QQ,JJ,AKs,AKo,KQs,QJs";
+    for board in ["AhKhQh2h", "AhKhQh", "7c7dAh"] {
+        for storage in [Storage::F32, Storage::Compressed] {
+            let c = cfg(board, [r; 3], 20.0, [40.0; 3], "75", "a");
+            let (mut s, _) = solve(c, 12, storage, true, Algorithm::Dcfr);
+            s.ensure_symmetric();
+            let spot = s.spot.clone();
+            let mut seen = 0;
+            // (every node of the first street, and one below each card)
+            let mut at = vec![(0u32, vec![])];
+            while let Some((idx, dealt)) = at.pop() {
+                let n = &spot.tree.nodes[idx as usize];
+                if n.kind == super::tree::KIND_CHANCE {
+                    let child =
+                        |c: u8| (spot.tree.child(n, c as usize), [&dealt[..], &[c]].concat());
+                    let cards = (0..52).map(child).filter(|c| c.0 != crate::tree::SENTINEL);
+                    at.extend(cards.filter(|_| dealt.is_empty()));
+                } else if n.kind == KIND_ACTION {
+                    at.extend(
+                        (0..n.num_children as usize)
+                            .map(|a| (spot.tree.child(n, a), dealt.clone())),
+                    );
+                    let p = n.player as usize;
+                    let Some(first) = spot.mirrors(p, &dealt) else {
+                        continue;
+                    };
+                    let play = s.average_strategy(idx);
+                    for row in play.chunks_exact(first.len()) {
+                        for (h, &f) in first.iter().enumerate() {
+                            seen += (f as usize != h) as u32;
+                            assert_eq!(
+                                row[h].to_bits(),
+                                row[f as usize].to_bits(),
+                                "{board} {dealt:?} {idx}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(seen > 0);
+        }
+    }
+    let one = MwSpot::new(cfg("Ks9d4c7h", [R0; 3], 20.0, [40.0; 3], "75", "a")).unwrap();
+    assert!(one.mirrors(0, &[]).is_none(), "every suit is on the board");
+}
+
+/// The sums a solve uses (f32) against the ones behind the numbers shown
+/// (f64): no hand is off by more than a rounding error of the whole pot.
+#[test]
+fn single_precision_is_a_rounding_error_of_the_pot() {
+    // wide ranges, many ties, and a board that plays for nearly everybody
+    let wide = "22+,A2s+,K2s+,Q5s+,J7s+,T7s+,96s+,85s+,75s+,64s+,A2o+,K8o+,Q9o+,J9o+,T8o+";
+    let mut rng = Rng(29);
+    let mut worst = 0f64;
+    for (board, stacks) in [
+        ("Ks9d4c7h2s", [100.0; 3]),
+        ("9h9d8c8s2c", [20.0, 120.0, 60.0]),
+        ("AsKdQcJhTs", [40.0; 3]),
+    ] {
+        let spot = MwSpot::new(cfg(board, [wide, R1, wide], 30.0, stacks, "50 a", "a")).unwrap();
+        for node in spot.tree.nodes.iter().filter(|n| n.kind != KIND_ACTION) {
+            // most hands take another way: a solve is full of zeros
+            let reach: [Vec<f32>; 3] = std::array::from_fn(|o| {
+                let mut one = || if rng.f() < 0.6 { 0.0 } else { rng.f().powi(3) };
+                spot.hands[o].iter().map(|_| one()).collect()
+            });
+            let rr = [&reach[0][..], &reach[1][..], &reach[2][..]];
+            let pot: f64 = node.put.iter().map(|&x| x as f64).sum();
+            for p in 0..3 {
+                let nh = spot.hands[p].len();
+                let (q, r) = others(p);
+                let whole = |o: usize| reach[o].iter().map(|&w| w as f64).sum::<f64>();
+                let scale = pot * whole(q) * whole(r);
+                let [mut a, mut b, mut m, mut n] = [0; 4].map(|_| vec![0f32; nh]);
+                terminal_cfv::<f32>(&spot, node, &[], p, rr, &mut a, Some(&mut m));
+                terminal_cfv::<f64>(&spot, node, &[], p, rr, &mut b, None);
+                compatible_mass(&spot, p, rr, &mut n);
+                for i in 0..nh {
+                    let off = (a[i] as f64 - b[i] as f64).abs() / scale;
+                    let mass = (m[i] as f64 - n[i] as f64).abs() * pot / scale;
+                    worst = worst.max(off).max(mass);
+                }
+            }
+        }
+    }
+    eprintln!("single precision: at most {worst:.1e} of the pot off");
+    assert!(worst < 5e-7, "{worst:e}");
+}
+
+/// Tournament chips: with stacks of millions, rounding leaves a little of a
+/// stack that is all in. Such a spot used to never end (the program ran out of
+/// stack and closed); it is the same tree as in units of a million.
+#[test]
+fn a_spot_in_chips_is_the_same_tree() {
+    for (pot, stacks) in [
+        (9.5, [16.0, 23.0, 28.0]),
+        (10.0, [14.7, 61.0, 35.3]),
+        (0.7, [21.1, 17.3, 44.9]),
+    ] {
+        let shape = |unit: f64| {
+            let mut c = cfg("Ks9d4c7h", [R0, R1, R2], pot, stacks, "33 66", "a");
+            c.tree.starting_pot *= unit;
+            c.tree.stacks = c.tree.stacks.map(|s| s * unit);
+            let t = MwSpot::new_with_limit(c, Some(2_000_000)).unwrap().tree;
+            let node = |n: &MwNode| (n.kind, n.player, n.street, n.live, n.num_children);
+            t.nodes.iter().map(node).collect::<Vec<_>>()
+        };
+        let millions = shape(1.0);
+        assert!(millions.len() > 100);
+        for unit in [1e3, 1e6, 1e9] {
+            assert!(shape(unit) == millions, "pot {pot} million, unit {unit}");
+        }
+    }
+}
+
+/// The money in is kept as f32, which is a little off for most amounts. An
+/// all-in is called one all the same, in big blinds and in chips.
+#[test]
+fn an_all_in_has_its_name_at_any_amount() {
+    for (pot, stack) in [
+        (20.0, 97.5),
+        (18.0, 96.0),
+        (36.4, 44.6),
+        (7_875_217.0, 5_867_037.0),
+    ] {
+        let c = cfg("Ks9d4c7h2s", [R0, R1, R2], pot, [stack; 3], "50 a", "a");
+        let s = MwSolver::new(Arc::new(MwSpot::new(c).unwrap()), Storage::F32);
+        let labels = |n: u32| {
+            let views = super::query::action_views(&s, n).into_iter();
+            views.map(|a| a.label).collect::<Vec<_>>()
+        };
+        let first = labels(0);
+        assert!(!first[1].starts_with("All-in"), "{first:?}");
+        assert!(first[2].starts_with("All-in"), "{first:?}");
+        let answer = labels(s.spot.tree.child(&s.spot.tree.nodes[0], 1));
+        assert!(answer[2].starts_with("All-in"), "{answer:?}");
+    }
 }
 
 #[test]
@@ -306,29 +449,36 @@ fn isomorphism_matches_full_traversal() {
         ("9h9d9cQs", 6),
     ] {
         let c = cfg(board, [r, r, r], 20.0, [40.0; 3], "75", "a");
-        let (mut a, ea) = solve(c.clone(), 3, Storage::F32, true, Algorithm::Dcfr);
-        let (b, eb) = solve(c.clone(), 3, Storage::F32, false, Algorithm::Dcfr);
-        assert_eq!(a.spot.suit_perms.len(), swaps, "{board}");
-        assert!(
-            (ea - eb).abs() < 1e-3 * (1.0 + eb.abs()),
-            "{board}: {ea} vs {eb}"
-        );
-        // Regret matching is discontinuous near zero regrets, so float-order
-        // differences eventually grow; compare early iterations exactly. Root
-        // street nodes only: deeper nodes also hold (unused) values for hands
-        // blocked by the dealt cards.
-        a.ensure_symmetric();
-        for (i, n) in a.spot.tree.nodes.iter().enumerate() {
-            if n.kind == KIND_ACTION && n.street == a.spot.tree.root_street {
-                let x = a.average_strategy(i as u32);
-                let y = b.average_strategy(i as u32);
-                for (u, v) in x.iter().zip(&y) {
-                    assert!((u - v).abs() < 1e-3, "{board} node {i}: {u} vs {v}");
-                }
+        // What each action gained in the first round, against the whole pot.
+        // (Later a hand that wins as much either way plays on the last digits,
+        // as regret matching is discontinuous at zero, and those depend on the
+        // order in which things are added up.) Root street nodes only: deeper
+        // nodes also hold (unused) values for hands blocked by the dealt cards.
+        let [(x, ex), (y, ey)] =
+            [true, false].map(|iso| solve(c.clone(), 1, Storage::F32, iso, Algorithm::Dcfr));
+        assert_eq!(x.spot.suit_perms.len(), swaps, "{board}");
+        assert!((ex - ey).abs() < 1e-3 * (1.0 + ey), "{board}: {ex} vs {ey}");
+        for (i, n) in x.spot.tree.nodes.iter().enumerate() {
+            if n.kind != KIND_ACTION || n.street != x.spot.tree.root_street {
+                continue;
+            }
+            let p = n.player as usize;
+            let (q, r) = others(p);
+            let whole = |o: usize| x.spot.weights[o].iter().sum::<f32>();
+            let scale = 20.0 * whole(q) * whole(r);
+            let regrets = |s: &MwSolver| {
+                let mut v = vec![0f32; n.num_children as usize * s.spot.hands[p].len()];
+                unsafe { s.regrets[p].read_f32(i as u32, n.data_offset, v.len(), &mut v) };
+                v
+            };
+            for (u, v) in regrets(&x).into_iter().zip(regrets(&y)) {
+                assert!((u - v).abs() < 1e-6 * scale, "{board} node {i}: {u} vs {v}");
             }
         }
         // The branches filled in from their twins are the ones the full
-        // traversal walked: its accuracy check reads every one of them.
+        // traversal walks: its accuracy check reads every one of them.
+        let (mut a, _) = solve(c.clone(), 3, Storage::F32, true, Algorithm::Dcfr);
+        a.ensure_symmetric();
         let (_, gaps) = a.exploitability();
         a.use_isomorphism = false;
         let (_, all) = a.exploitability();
@@ -348,6 +498,75 @@ fn isomorphism_matches_full_traversal() {
             );
         }
     }
+}
+
+/// Every decision's learned numbers: (node, regrets, strategy sums).
+pub(super) fn learned(s: &MwSolver) -> Vec<(usize, Vec<f32>, Vec<f32>)> {
+    let nodes = s.spot.tree.nodes.iter().enumerate();
+    nodes
+        .filter(|(_, n)| n.kind == KIND_ACTION)
+        .map(|(i, n)| {
+            let p = n.player as usize;
+            let len = n.num_children as usize * s.spot.hands[p].len();
+            let read = |store: &crate::store::Store| {
+                let mut out = vec![0f32; len];
+                unsafe { store.read_f32(i as u32, n.data_offset, len, &mut out) };
+                out
+            };
+            (i, read(&s.regrets[p]), read(&s.strat[p]))
+        })
+        .collect()
+}
+
+/// A round that is given up leaves each decision as it was or as the whole
+/// round leaves it: none learns from what was left out below it.
+#[test]
+fn a_round_given_up_teaches_nothing_wrong() {
+    use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+    let r = ["AA,KQs,99,JTs", "KK,AKs,77,T9s", "QQ,99,44,AQs"];
+    let c = cfg("Ks9d4c7h", r, 30.0, [60.0; 3], "66", "a");
+    for storage in [Storage::F32, Storage::Compressed] {
+        let five = || solve(c.clone(), 5, storage, true, Algorithm::Dcfr).0;
+        let before = learned(&five());
+        let (after, questions) = {
+            let mut s = five();
+            let asked = AtomicUsize::new(0);
+            assert!(s.iterate_until(&|| {
+                asked.fetch_add(1, Ordering::Relaxed);
+                false
+            }));
+            assert_eq!(s.iteration, 6);
+            (learned(&s), asked.into_inner())
+        };
+        for part in [0, 1, 40, 60, 95] {
+            let mut s = five();
+            let left = AtomicIsize::new((questions * part / 100) as isize);
+            let quit = || left.fetch_sub(1, Ordering::Relaxed) <= 0;
+            assert!(!s.iterate_until(&quit), "{storage:?} {part}%");
+            assert_eq!(s.iteration, 5, "the round does not count");
+            let mut moved = 0;
+            for ((now, old), new) in learned(&s).iter().zip(&before).zip(&after) {
+                assert!(now == old || now == new, "{storage:?} {part}%: {}", now.0);
+                moved += (now != old) as usize;
+            }
+            assert_eq!(moved > 0, part > 0, "{storage:?} {part}%: {moved}");
+            // and the solve goes on from there
+            if part == 60 {
+                (0..80).for_each(|_| s.iterate());
+                let e = s.progress(0.0).exploit_pct_pot;
+                assert!(e < 1.0, "{storage:?}: {e}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_check_can_be_given_up() {
+    let c = cfg("Ks9d4c7h2s", [R0, R1, R2], 30.0, [90.0; 3], "66", "a");
+    let (s, e) = solve(c, 10, Storage::F32, true, Algorithm::Dcfr);
+    assert!(s.progress_until(0.0, &|| true).is_none());
+    let whole = s.progress_until(0.0, &|| false).unwrap();
+    assert_eq!(whole.exploit_pct_pot, e);
 }
 
 #[test]
@@ -376,7 +595,7 @@ fn save_load_round_trip_and_browse() {
     let mut bytes = Vec::new();
     super::save::save(&s, Some(e), &mut bytes).unwrap();
     assert_eq!(super::save::peek(&bytes[..]).unwrap().iteration, 20);
-    let (t, hdr) = super::save::load(&bytes[..], Storage::F32).unwrap();
+    let (t, hdr) = super::save::load(Cursor::new(&bytes[..]), Storage::F32).unwrap();
     assert_eq!(hdr.exploit_pct_pot, Some(e));
     for (i, n) in s.spot.tree.nodes.iter().enumerate() {
         if n.kind == KIND_ACTION {
@@ -564,7 +783,7 @@ fn equity_brute(spot: &MwSpot, live: u8, dealt: &[u8], p: usize, reach: [&[f32];
 
 #[test]
 fn equity_matches_brute_force() {
-    use super::eval::{compatible_mass, showdown_equity};
+    use super::eval::showdown_equity;
     // (board, ranges, cards dealt below the root): two cards to come, one
     // to come (from a flop and from a turn root) and none.
     let small = [
@@ -619,6 +838,45 @@ fn equity_matches_brute_force() {
     }
 }
 
+/// A hand that no pair of the others' hands fits beside has no EV and no
+/// equity. The sums over shared cards leave a crumb of weight for some.
+#[test]
+fn a_hand_nobody_fits_beside_has_no_numbers() {
+    let cards = ["As", "Ad", "Ac", "Kh", "Kd", "Qs", "Qh", "Jc"];
+    let mut rng = Rng(9);
+    let (mut alone, mut others) = (0, 0);
+    for _ in 0..200 {
+        let ranges: [String; 3] = std::array::from_fn(|_| {
+            let mut hand = || {
+                let (a, b) = ((rng.f() * 7.99) as usize, (rng.f() * 6.99) as usize);
+                let b = b + (b >= a) as usize;
+                format!("{}{}:{:.4}", cards[a], cards[b], 0.001 + 0.99 * rng.f())
+            };
+            (0..6).map(|_| hand()).collect::<Vec<_>>().join(",")
+        });
+        let ranges = ranges.each_ref().map(String::as_str);
+        let c = cfg("9d4c7h2s2d", ranges, 30.0, [90.0; 3], "66", "a");
+        let Ok(spot) = MwSpot::new(c) else { continue };
+        let s = MwSolver::new(Arc::new(spot), Storage::F32);
+        let view = super::query::node_view(&s, &[]).unwrap();
+        for p in 0..3 {
+            let (q, r) = super::tree::others(p);
+            for (h, seen) in s.spot.hands[p].iter().zip(&view.players[p].hands) {
+                let beside = |o: usize, mask: u64| {
+                    let held = s.spot.hands[o].iter().map(|x| x.mask);
+                    held.filter(move |x| x & mask == 0)
+                };
+                let fits = beside(q, h.mask).any(|x| beside(r, h.mask | x).next().is_some());
+                assert_eq!(seen.ev.is_some(), fits, "{} {:?}", seen.combo, seen.ev);
+                assert_eq!(seen.eq.is_some(), fits, "{} {:?}", seen.combo, seen.eq);
+                assert_eq!(seen.valid > 0.0, fits, "{} {}", seen.combo, seen.valid);
+                *(if fits { &mut others } else { &mut alone }) += 1;
+            }
+        }
+    }
+    assert!(alone > 100 && others > 1000, "{alone} {others}");
+}
+
 // --- Tournament (ICM) payoffs -------------------------------------------
 
 fn icm_cfg(payouts: &[f64], others: &[f64]) -> crate::icm::postflop::PostflopIcm {
@@ -667,6 +925,70 @@ fn icm_winner_take_all_tables_are_chips() {
     assert!(n > 20);
 }
 
+/// A player who has folded is priced at once, without walking what the others
+/// do next. A winner-take-all tournament pays chips but does walk it.
+#[test]
+fn a_fold_is_worth_the_same_with_and_without_the_rest_of_the_hand() {
+    let c = cfg(
+        "AhKhQh2h",
+        [R0, R1, R2],
+        20.0,
+        [40.0, 70.0, 55.0],
+        "75",
+        "a",
+    );
+    let (chips, _) = solve(c.clone(), 4, Storage::F32, true, Algorithm::Dcfr);
+    let mut c = c;
+    c.tree.icm = Some(icm_cfg(&[1.0], &[]));
+    let mut walked = MwSolver::new(Arc::new(MwSpot::new(c).unwrap()), Storage::F32);
+    let ((evs, gaps), chips) = (chips.exploitability(), chips);
+    (walked.regrets, walked.strat) = (chips.regrets, chips.strat);
+    let (evs_w, gaps_w) = walked.exploitability();
+    for p in 0..3 {
+        assert!((evs[p] - evs_w[p]).abs() < 1e-3, "{evs:?} {evs_w:?}");
+        assert!((gaps[p] - gaps_w[p]).abs() < 1e-3, "{gaps:?} {gaps_w:?}");
+    }
+}
+
+/// The accuracy check prices the best response and the average strategy in
+/// one walk; read one at a time, and in f64, they are the same.
+#[test]
+fn accuracy_in_one_walk_is_accuracy_in_two() {
+    let c = cfg(
+        "Ks9d4c7h",
+        [R0, R1, R2],
+        30.0,
+        [20.0, 120.0, 60.0],
+        "50 a",
+        "a",
+    );
+    let (mut s, _) = solve(c, 5, Storage::Compressed, true, Algorithm::Dcfr);
+    // a locked decision keeps its strategy in both
+    let n = s.spot.tree.nodes[0].num_children as usize * s.spot.hands[0].len();
+    let lock = vec![1.0 / s.spot.tree.nodes[0].num_children as f32; n];
+    for locked in [false, true] {
+        if locked {
+            s.locks.insert(0, lock.clone());
+        }
+        let (evs, gaps) = s.exploitability();
+        let w = &s.spot.weights;
+        let reach = [&w[0][..], &w[1][..], &w[2][..]];
+        for p in 0..3 {
+            let [br, ev] = [true, false].map(|best| {
+                let v = s.node_values(0, p, reach, Dealt::default(), best);
+                let sum: f64 = w[p]
+                    .iter()
+                    .zip(&v)
+                    .map(|(&a, &b)| a as f64 * b as f64)
+                    .sum();
+                sum / s.spot.root_triple_mass()
+            });
+            assert!((evs[p] - ev).abs() < 1e-4, "{evs:?} {ev}");
+            assert!((gaps[p] - (br - ev)).abs() < 1e-4, "{gaps:?} {}", br - ev);
+        }
+    }
+}
+
 #[test]
 fn icm_terminals_match_brute_force() {
     // Final-table payouts, side pots and a short stack that can bust.
@@ -695,6 +1017,108 @@ fn icm_river_terminals_match_exact_three_hand_icm() {
     );
     c.tree.icm = Some(icm_cfg(&[50.0, 30.0, 20.0], &[]));
     check_terminals(c, 23);
+}
+
+/// Who of two opponents is ahead counts under prizes, for the hands p still
+/// holds and for those p folded. Hand by hand against the count of all triples,
+/// on boards where few hands tie, many do and all do.
+#[test]
+fn icm_terminals_count_the_opponents_order() {
+    let mut rng = Rng(31);
+    let (mut folded, mut own, mut worst) = (0, 0, 0f64);
+    for board in ["Ks9d4c7h2s", "9h9d8c8s2c", "AsKdQcJhTs"] {
+        let mut c = cfg(board, [R0, R1, R2], 30.0, [25.0, 140.0, 60.0], "50", "a");
+        c.tree.icm = Some(icm_cfg(&[50.0, 30.0, 20.0], &[15.0]));
+        let spot = MwSpot::new(c).unwrap();
+        let ends = spot.tree.nodes.iter();
+        for node in ends.filter(|n| n.kind == KIND_TERM_SHOWDOWN) {
+            let reach: [Vec<f32>; 3] = std::array::from_fn(|o| {
+                let mut one = || if rng.f() < 0.4 { 0.0 } else { rng.f() };
+                spot.hands[o].iter().map(|_| one()).collect()
+            });
+            let rr = [&reach[0][..], &reach[1][..], &reach[2][..]];
+            for p in 0..3 {
+                let (q, r) = others(p);
+                let want = terminal_cfv_brute(&spot, node, &[], p, rr);
+                // (every pair of hands at a bb each: where all hands tie the
+                // values themselves are 0)
+                let whole = |o: usize| reach[o].iter().map(|&w| w as f64).sum::<f64>();
+                let most = want.iter().fold(whole(q) * whole(r), |m, v| m.max(v.abs()));
+                let nh = spot.hands[p].len();
+                let [mut exact, mut fast] = [0; 2].map(|_| vec![0f32; nh]);
+                terminal_cfv::<f64>(&spot, node, &[], p, rr, &mut exact, None);
+                terminal_cfv::<f32>(&spot, node, &[], p, rr, &mut fast, None);
+                for h in 0..nh {
+                    let off = |v: f32, much: f64| (v as f64 - want[h]).abs() <= much * most;
+                    assert!(
+                        off(exact[h], 5e-7),
+                        "{board} live {:b} p {p}: {} vs {}",
+                        node.live,
+                        exact[h],
+                        want[h]
+                    );
+                    assert!(
+                        off(fast[h], 1e-5),
+                        "{board} live {:b} p {p}: {} vs {}",
+                        node.live,
+                        fast[h],
+                        want[h]
+                    );
+                    worst = worst.max((fast[h] as f64 - want[h]).abs() / most);
+                }
+                if node.live & (1 << p) == 0 {
+                    folded += 1;
+                    let held = |o: usize, mask: u64| {
+                        let mut hands = spot.hands[o].iter().zip(rr[o]);
+                        hands.any(|(x, &w)| w > 0.0 && x.mask == mask)
+                    };
+                    let mine = spot.hands[p].iter().map(|h| h.mask);
+                    own += mine.filter(|&m| held(q, m) || held(r, m)).count();
+                }
+            }
+        }
+    }
+    eprintln!("order of the opponents: f32 at most {worst:.1e} of the largest value off");
+    assert!(folded > 5 && own > 100, "{folded} {own}");
+}
+
+/// Two players who bust in the same hand: whoever had more chips finishes
+/// higher. Also where a third of the pot is no round number, so that what they
+/// put in and what they had differ by the last digit of an f32.
+#[test]
+fn two_who_bust_together_are_placed_by_their_stacks() {
+    let prizes = [50.0, 30.0, 20.0];
+    let mut seen = 0;
+    for pot in [6.0, 7.0, 10.0, 20.0, 100.0, 1000.0] {
+        for stacks in [[19.0, 76.0, 63.0], [76.0, 19.0, 63.0], [63.0, 19.0, 76.0]] {
+            let mut c = cfg("Ks9d4c7h2s", [R0, R1, R2], pot, stacks, "a", "a");
+            c.tree.icm = Some(icm_cfg(&prizes, &[]));
+            let spot = MwSpot::new(c).unwrap();
+            let mw = spot.icm.as_ref().unwrap();
+            let big = (0..3).find(|&i| stacks[i] == 76.0).unwrap();
+            let all_in = |n: &&MwNode| {
+                let most = |i: usize| n.put[i] as f64 > stacks[i] + pot / 3.0 - 1e-3;
+                n.live == 0b111 && (0..3).all(|i| i == big || most(i))
+            };
+            let ends = spot.tree.nodes.iter().filter(all_in);
+            for node in ends.filter(|n| n.kind == KIND_TERM_SHOWDOWN) {
+                seen += 1;
+                let strength = std::array::from_fn(|i| if i == big { 9 } else { i as i32 });
+                let got = mw.values(node, strength, &mut super::icm::Priced::new());
+                for p in 0..3 {
+                    let place = stacks.iter().filter(|&&s| s > stacks[p]).count();
+                    let want = (prizes[place] - mw.start_equity()[p]) * mw.scale();
+                    assert!(
+                        (got[p] - want).abs() < 1e-3,
+                        "pot {pot} stacks {stacks:?} put {:?} p{p}: {} vs {want}",
+                        node.put,
+                        got[p]
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen >= 18, "{seen}");
 }
 
 #[test]
@@ -833,4 +1257,259 @@ fn bounties_follow_the_side_pots() {
             29,
         );
     }
+}
+
+/// "a300" with three players: against the pot for a bet, against the pot
+/// after the call for a raise.
+#[test]
+fn an_all_in_limit_leaves_out_shoves_over_it() {
+    let offered = |pot: f64, limit: &str, line: &[usize]| {
+        let c = cfg(
+            "Ks7h2d5c9s",
+            [R0, R1, R2],
+            pot,
+            [230.0; 3],
+            &format!("50 {limit}"),
+            limit,
+        );
+        let spot = MwSpot::new(c).unwrap();
+        let t = &spot.tree;
+        let node = line
+            .iter()
+            .fold(0u32, |at, &a| t.child(&t.nodes[at as usize], a));
+        let n = &t.nodes[node as usize];
+        let acts = &t.actions[n.actions_start as usize..][..n.num_children as usize];
+        acts.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()
+    };
+    assert_eq!(offered(40.0, "a300", &[]), ["Check", "Bet(20.0)"]);
+    assert_eq!(
+        offered(40.0, "a300", &[1]),
+        ["Fold", "Call(20.0)", "Raise(230.0)"]
+    );
+    assert_eq!(offered(40.0, "a250", &[1]), ["Fold", "Call(20.0)"]);
+    assert_eq!(
+        offered(100.0, "a300", &[]),
+        ["Check", "Bet(50.0)", "Bet(230.0)"]
+    );
+}
+
+/// A small save opens as the solve it was made of, for a board where suits
+/// swap and one where they do not, and goes on from there.
+#[test]
+fn small_saves_come_back_and_go_on() {
+    let ranges = [
+        "KK,QQ,AQ,JTs,A5s",
+        "QQ,JJ,99,AJs,KQs,T9s",
+        "99,77,AK,KQs,65s",
+    ];
+    for (board, rounds) in [("Ks9d4c7h", 40), ("KsKd4c7h", 40), ("Ks9s4s", 5)] {
+        // (a flop with one bet a street is enough for its deals)
+        let raises = if rounds < 40 { "" } else { "a" };
+        let c = cfg(board, ranges, 30.0, [60.0, 90.0, 75.0], "66", raises);
+        let (mut s, e) = solve(c, rounds, Storage::Compressed, true, Algorithm::Dcfr);
+        let mut small = Vec::new();
+        super::save::save_small(&s, Some(e), &mut small).unwrap();
+        assert_eq!(
+            super::save::check(Cursor::new(&small[..]), None)
+                .unwrap()
+                .0
+                .iteration,
+            rounds
+        );
+        let (mut t, hdr) = super::save::load(Cursor::new(&small[..]), Storage::Compressed).unwrap();
+        // (read back from text, which can be off in the last digit)
+        assert!((hdr.exploit_pct_pot.unwrap() - e).abs() < 1e-9);
+        // the same file again, so a solve does not wear out
+        let mut again = Vec::new();
+        super::save::save_small(&t, Some(e), &mut again).unwrap();
+        assert!(small == again, "{board}: saving again changed the file");
+
+        let pct = |s: &MwSolver| s.exploitability().1.iter().sum::<f64>() / 3.0 / 30.0 * 100.0;
+        let (before, after) = (pct(&s), pct(&t));
+        assert!(
+            (before - after).abs() < 0.02,
+            "{board}: {before}% of the pot became {after}%"
+        );
+        s.ensure_symmetric();
+        t.ensure_symmetric();
+        let (mut sum, mut n) = (0f64, 0u32);
+        for (i, node) in s.spot.tree.nodes.iter().enumerate() {
+            if node.kind != KIND_ACTION {
+                continue;
+            }
+            let (x, y) = (s.average_strategy(i as u32), t.average_strategy(i as u32));
+            for (x, y) in x.iter().zip(&y) {
+                assert!((x - y).abs() < 0.02, "{board}: {x} became {y} at {i}");
+                sum += (x - y).abs() as f64;
+                n += 1;
+            }
+        }
+        assert!(
+            sum / (n as f64) < 1e-3,
+            "{board}: off by {}",
+            sum / n as f64
+        );
+
+        let mut full = Vec::new();
+        super::save::save(&s, Some(e), &mut full).unwrap();
+        let times = full.len() as f64 / small.len() as f64;
+        assert!(times > 12.0, "{board}: only {times:.1} times smaller");
+
+        // twice as good again: the first rounds find the regrets again
+        let goal = before / 2.0;
+        let to = |s: &mut MwSolver| {
+            let start = s.iteration;
+            while pct(s) > goal && s.iteration < start + 400 {
+                for _ in 0..5 {
+                    s.iterate();
+                }
+            }
+            s.iteration - start
+        };
+        let (whole, small) = (to(&mut s), to(&mut t));
+        assert!(
+            small <= whole + 30,
+            "{board}: from {before}% to {goal}% in {whole} rounds, from the small save in {small}"
+        );
+    }
+}
+
+#[test]
+fn a_damaged_small_save_is_refused() {
+    let ranges = ["KK,JTs,A5s", "QQ,AJs,T9s", "99,KQs,65s"];
+    let c = cfg("Ks9d4c7h", ranges, 30.0, [90.0; 3], "66", "a");
+    let (s, _) = solve(c, 5, Storage::Compressed, true, Algorithm::Dcfr);
+    let mut file = Vec::new();
+    super::save::save_small(&s, None, &mut file).unwrap();
+    let head = file.split(|b| *b == b'\n').take(2).map(|l| l.len() + 1);
+    let head: usize = head.sum();
+    for at in (head..file.len()).step_by(file.len() / 20) {
+        let mut bad = file.clone();
+        bad[at] ^= 1;
+        assert!(
+            super::save::check(Cursor::new(&bad[..]), None).is_err(),
+            "bit at {at}"
+        );
+        assert!(super::save::load(Cursor::new(&bad[..]), Storage::Compressed).is_err());
+        assert!(
+            super::save::check(Cursor::new(&file[..at]), None).is_err(),
+            "cut at {at}"
+        );
+    }
+    assert!(super::save::check(Cursor::new(b"not a save, and no line end"), None).is_err());
+    // for another tree the play would land on the wrong decisions
+    let head = String::from_utf8_lossy(&file[..head]);
+    let mut other = head
+        .replace("90.0,90.0,90.0", "50.0,90.0,90.0")
+        .into_bytes();
+    assert_ne!(other, head.as_bytes());
+    other.extend_from_slice(&file[head.len()..]);
+    let err = super::save::check(Cursor::new(&other[..]), None)
+        .err()
+        .unwrap();
+    assert!(err.contains("does not fit its tree"), "{err}");
+}
+
+/// Where the file of `a_small_save_of_the_first_version_opens` is kept.
+const FIRST: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/small_save_three_v1.bin"
+);
+
+/// A file written by the first version that had small saves (1.72.0). When
+/// this fails, people's saves no longer open: give the new kind a magic of its
+/// own and keep the old way of reading.
+#[test]
+fn a_small_save_of_the_first_version_opens() {
+    let file = std::fs::read(FIRST).unwrap();
+    let (s, hdr) = super::save::load(Cursor::new(&file[..]), Storage::Compressed).unwrap();
+    assert_eq!((s.iteration, s.algo), (30, Algorithm::Dcfr));
+    let gap = s.exploitability().1.iter().sum::<f64>() / 3.0 / 30.0 * 100.0;
+    let was = hdr.exploit_pct_pot.unwrap();
+    assert!((gap - was).abs() < 0.02, "{gap}% of the pot, was {was}%");
+    // and is packed the same way again, behind the two lines
+    let mut again = Vec::new();
+    super::save::save_small(&s, None, &mut again).unwrap();
+    let packed = |f: &[u8]| f.splitn(3, |b| *b == b'\n').nth(2).unwrap().to_vec();
+    assert!(packed(&again) == packed(&file));
+}
+
+/// A full save of a river in tournament chips, 7.9 million in the pot, as
+/// 1.72.4 wrote it. A rounding error could be raised over an all-in then
+/// (`MwTreeBuilder::eps`), so the file is for a larger tree than the spot has
+/// today. Read into that one it was other play, and nothing said so.
+#[test]
+fn a_full_save_in_chips_opens_on_the_tree_it_was_solved_on() {
+    let file = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/full_save_three_chips.bin"
+    ))
+    .unwrap();
+    let (_, spot) = super::save::check(Cursor::new(&file[..]), None).unwrap();
+    let now = MwSpot::new(spot.config.clone()).unwrap();
+    assert_eq!((spot.tree.nodes.len(), now.tree.nodes.len()), (348, 166));
+
+    let (s, hdr) = super::save::load(Cursor::new(&file[..]), Storage::Compressed).unwrap();
+    let pot = s.spot.config.tree.starting_pot;
+    let was = hdr.exploit_pct_pot.unwrap();
+    let is_it = |s: &MwSolver| {
+        assert_eq!(s.spot.tree.nodes.len(), 348);
+        let gap = s.exploitability().1.iter().sum::<f64>() / 3.0 / pot * 100.0;
+        assert!((gap - was).abs() < 0.02, "{gap}% of the pot, was {was}%");
+    };
+    is_it(&s);
+    let mut small = Vec::new();
+    super::save::save_small(&s, None, &mut small).unwrap();
+    is_it(
+        &super::save::load(Cursor::new(&small[..]), Storage::Compressed)
+            .unwrap()
+            .0,
+    );
+
+    // what comes after a decision is that tree's too
+    let check = [crate::query::PathStep::Action { index: 0 }];
+    let after = s.branch_at(&check).unwrap().spot(None, None).unwrap();
+    let root = &s.spot.tree.nodes[0];
+    let next = s.spot.tree.child(root, 1) - s.spot.tree.child(root, 0);
+    assert_eq!(after.tree.nodes.len(), next as usize);
+}
+
+/// The spot that is open goes for a save only once the file is known to be
+/// whole, a full one too.
+#[test]
+fn a_full_save_that_is_cut_is_refused_at_the_first_look() {
+    let ranges = ["KK,JTs,A5s", "QQ,AJs,T9s", "99,KQs,65s"];
+    let c = cfg("Ks9d4c7h2s", ranges, 30.0, [90.0; 3], "66", "a");
+    let (s, _) = solve(c, 5, Storage::Compressed, true, Algorithm::Dcfr);
+    let mut file = Vec::new();
+    super::save::save(&s, None, &mut file).unwrap();
+    let look = |f: &[u8]| super::save::check(Cursor::new(f), None);
+    assert!(look(&file).is_ok());
+    for cut in [file.len() - 4, file.len() / 2] {
+        let err = look(&file[..cut]).err().unwrap();
+        assert!(err.contains("cut short"), "{err}");
+    }
+    file.extend([0; 4]);
+    assert!(look(&file).is_err());
+}
+
+/// A file that does not fit is looked at with the tree of old saves as well,
+/// and in some spots that one never ends (it closed the program).
+#[test]
+fn a_save_that_fits_no_tree_is_refused() {
+    let stacks = [16.0, 23.0, 28.0].map(|s| s * 1e6);
+    let c = cfg("Ks9d4c7h", [R0, R1, R2], 9.5e6, stacks, "33 66", "a");
+    assert!(MwSpot::of_save(c, None, |_| false).unwrap().is_none());
+}
+
+#[test]
+#[ignore = "writes the file of a_small_save_of_the_first_version_opens"]
+fn write_the_first_small_save() {
+    let ranges = ["KK,JTs,A5s", "QQ,AJs,T9s", "99,KQs,65s"];
+    let c = cfg("KsKd4c7h", ranges, 30.0, [60.0, 90.0, 75.0], "66", "");
+    let (s, e) = solve(c, 30, Storage::Compressed, true, Algorithm::Dcfr);
+    let mut file = Vec::new();
+    super::save::save_small(&s, Some(e), &mut file).unwrap();
+    println!("{e}% of the pot, {} bytes", file.len());
+    std::fs::write(FIRST, file).unwrap();
 }

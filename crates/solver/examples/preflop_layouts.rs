@@ -136,7 +136,8 @@ fn time_layout(s: &mut PreflopSolver, layout: &str) -> Result<serde_json::Value,
 
 fn main() {
     // rounds only: no refresh of the learned flop values falls in the run
-    std::env::set_var("PREFLOP_LEAF_REFRESH", "1000000");
+    // SAFETY: no other thread runs yet.
+    unsafe { std::env::set_var("PREFLOP_LEAF_REFRESH", "1000000") };
     let games: Vec<String> = std::env::args().skip(1).collect();
     if games.is_empty() {
         eprintln!("usage: preflop_layouts config.json ...");

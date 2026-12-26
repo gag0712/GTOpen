@@ -11,7 +11,8 @@
 //! pot it is not in), and the traverser has folded while the other two show
 //! down. For those the table holds the value when the second opponent wins,
 //! and `order` the corrections when the first wins or they tie, which the
-//! evaluator weights with exact ordered pair masses (`eval::order_masses`).
+//! evaluator weights with the exact mass of the pairs in that order
+//! (`eval::side_in_order`).
 //!
 //! Bounties fit the same tables: who takes one depends on the order of the
 //! hands and nothing else.
@@ -178,6 +179,17 @@ impl MwIcm {
     /// Player p's payoff table at a terminal of the tree this was built for.
     pub fn table(&self, node: &MwNode, p: usize) -> [[f64; 3]; 3] {
         self.tables[&(node.live, node.put.map(f32::to_bits))][p].0
+    }
+
+    /// By player whether some showdown pays by the opponents' order too: when
+    /// both beat that player or the player has folded, and when both lose to it.
+    pub fn by_order(&self) -> [[bool; 2]; NP] {
+        std::array::from_fn(|p| {
+            [0, 2].map(|i| {
+                let mut orders = self.tables.values().map(|t| t[p].1);
+                orders.any(|o| o[i] != 0.0 || o[i + 1] != 0.0)
+            })
+        })
     }
 
     /// Player p's corrections for the opponents' order, added to the table

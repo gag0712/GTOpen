@@ -11,15 +11,23 @@
 // crates/server/src/version.rs); when that is below what this page needs,
 // the header asks for a restart. Raise both together whenever the page
 // starts to need something new from the server.
-export const NEEDS_SERVER_LEVEL = 41;
+export const NEEDS_SERVER_LEVEL = 64;
 
 export const RESTART_LABEL = '\u26a0 restart GTOpen';
 export const RESTART_TIP = 'This page is newer than the GTOpen program that is running, so some things will be missing or wrong. ' +
   'Save your work, close GTOpen, start it again (it rebuilds itself, which takes a few minutes), then refresh this page.';
 
-/** True when the running server is older than this page needs (no reply = older still). */
+/** The same for an installed GTOpen (the Mac app, the Windows setup): there is nothing to rebuild. */
+export const RESTART_TIP_INSTALLED = 'This page is newer than the GTOpen program that is running, so some things will be missing or wrong. ' +
+  'Save your work, press QUIT, then open GTOpen again.';
+
+/** Where an installed GTOpen's new versions are. Nothing looks there by itself. */
+export const RELEASES_URL = 'https://github.com/MatthewPDingle/GTOpen/releases';
+
+/** True when the running server is older than this page needs (no reply = older still), or when another version
+ *  was put over the installed GTOpen that runs: the version shown is that of the files, not of the program. */
 export function needsRestart(info) {
-  return !((info?.server_level ?? 0) >= NEEDS_SERVER_LEVEL);
+  return !((info?.server_level ?? 0) >= NEEDS_SERVER_LEVEL) || !!info?.replaced;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -40,7 +48,8 @@ export function versionLabel(info) {
 
 /** The link's tooltip. */
 export function versionTip(info) {
-  const open = 'Click to see what changed in each version (opens the change log on GitHub).';
+  const open = 'Click to see what changed in each version (opens the change log on GitHub).' +
+    (info?.packaged ? `\nIs a newer version listed there? Its setup is at ${RELEASES_URL.replace('https://', '')}` : '');
   if (!info?.version) return open;
   const date = releaseDate(info.date);
   const commit = info.commit ? ` (commit ${info.commit})` : '';
@@ -55,7 +64,7 @@ export async function initVersion(link, fetchInfo, notice = null) {
   if (notice) {
     const stale = needsRestart(info);
     notice.textContent = stale ? RESTART_LABEL : '';
-    if (stale) notice.dataset.tip = RESTART_TIP;
+    if (stale) notice.dataset.tip = info?.packaged ? RESTART_TIP_INSTALLED : RESTART_TIP;
     notice.classList.toggle('hidden', !stale);
   }
   const label = versionLabel(info), at = label.indexOf(' · ');

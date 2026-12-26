@@ -4,8 +4,8 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::tree::{MwTree, MwTreeBuilder, MwTreeConfig, NP};
-use crate::{cards::*, evaluator::evaluate7, game::HandInfo, range::Range};
+use super::tree::{MwStart, MwTree, MwTreeBuilder, MwTreeConfig, NP};
+use crate::{cards::*, evaluator::evaluate7, game::HandInfo, range::Range, tree::BetSize};
 
 pub const NO_HAND: u16 = u16::MAX;
 
@@ -20,7 +20,8 @@ pub struct MwSpotConfig {
     pub seats: Option<[String; NP]>,
 }
 
-/// Hand strengths on one complete five-card board.
+/// Hand strengths on one board: the five cards of a river, or for WHY the
+/// board as it lies.
 pub struct MwRiverEval {
     /// Strength by combo index (0 for combos touching the board).
     pub rank: Vec<u32>,
@@ -28,6 +29,76 @@ pub struct MwRiverEval {
     pub rank_pair: Vec<u32>,
     /// Each player's valid hands as (strength, hand index), ascending.
     pub sorted: [Vec<(u32, u16)>; NP],
+    /// The same hands with their cards, for the walks of `eval`.
+    pub(crate) places: [Vec<Place>; NP],
+}
+
+/// One hand in strength order.
+#[derive(Clone, Copy)]
+pub(crate) struct Place {
+    /// Hands of any player with the same strength have the same class;
+    /// a stronger hand has a higher one.
+    pub class: u16,
+    pub hand: u16,
+    pub cards: [u8; 2],
+}
+
+impl MwRiverEval {
+    /// On a board of three to five cards.
+    pub fn new(board: &[Card], hands: &[Vec<HandInfo>; NP]) -> MwRiverEval {
+        let n = board.len();
+        let mut full = [0u8; 7];
+        full[..n].copy_from_slice(board);
+        let mask = board.iter().fold(0u64, |m, &c| m | card_mask(c));
+        let mut rank = vec![0u32; NUM_COMBOS];
+        for (k, r) in rank.iter_mut().enumerate() {
+            let (c1, c2) = combo_from_index(k);
+            if (card_mask(c1) | card_mask(c2)) & mask != 0 {
+                continue;
+            }
+            full[n] = c1;
+            full[n + 1] = c2;
+            *r = evaluate7(&full[..n + 2]);
+        }
+        let sorted: [Vec<(u32, u16)>; NP] = std::array::from_fn(|p| {
+            let mut v: Vec<(u32, u16)> = hands[p]
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| h.mask & mask == 0)
+                .map(|(i, h)| (rank[combo_index(h.c1, h.c2)], i as u16))
+                .collect();
+            v.sort_unstable();
+            v
+        });
+        let mut strengths: Vec<u32> = sorted.iter().flatten().map(|h| h.0).collect();
+        strengths.sort_unstable();
+        strengths.dedup();
+        let places = std::array::from_fn(|p| {
+            let place = |&(strength, hand): &(u32, u16)| {
+                let h = &hands[p][hand as usize];
+                Place {
+                    class: strengths.partition_point(|&s| s < strength) as u16,
+                    hand,
+                    cards: [h.c1, h.c2],
+                }
+            };
+            sorted[p].iter().map(place).collect()
+        });
+        let mut rank_pair = vec![0u32; 52 * 52];
+        for a in 0..52usize {
+            for b in 0..52usize {
+                if a != b {
+                    rank_pair[a * 52 + b] = rank[combo_index(a as u8, b as u8)];
+                }
+            }
+        }
+        MwRiverEval {
+            rank,
+            rank_pair,
+            sorted,
+            places,
+        }
+    }
 }
 
 pub struct MwRiverTable {
@@ -74,8 +145,49 @@ pub struct MwSpot {
     /// or trips on the board may swap its own suits) and fix all three ranges.
     pub suit_perms: Vec<[u8; 4]>,
     pub hand_perm: [Vec<Vec<u16>>; NP],
+    mirrors: Mirrors,
     /// Tournament payoff tables when the spot pays ICM.
     pub icm: Option<super::icm::MwIcm>,
+}
+
+/// The hands that `suit_perms` turn into one another.
+struct Mirrors {
+    /// Per card, a bit for each permutation that leaves it where it is.
+    keep: [u32; 52],
+    /// For each set of permutations that dealt cards can leave (but the
+    /// identity alone), by player: the first of every hand's mirror images.
+    first: Vec<(u32, [Vec<u16>; NP])>,
+}
+
+impl Mirrors {
+    fn new(perms: &[[u8; 4]], tables: &[Vec<Vec<u16>>; NP]) -> Mirrors {
+        let bits = |on: &dyn Fn(&[u8; 4]) -> bool| {
+            let set = perms.iter().enumerate().filter(|(_, pm)| on(pm));
+            set.fold(0u32, |set, (k, _)| set | 1 << k)
+        };
+        let keep: [u32; 52] =
+            std::array::from_fn(|c| bits(&|pm| permute_card(c as u8, pm) == c as u8));
+        let mut sets = vec![bits(&|_| true)];
+        for a in keep {
+            sets.extend(keep.map(|b| a & b));
+        }
+        sets.sort_unstable();
+        sets.dedup();
+        let first = |set: u32| {
+            tables.each_ref().map(|tables| {
+                let kept = |&(k, _): &(usize, _)| set & 1 << k != 0;
+                let image = |h: usize| tables.iter().enumerate().filter(kept).map(move |t| t.1[h]);
+                (0..tables[0].len())
+                    .map(|h| image(h).min().unwrap())
+                    .collect()
+            })
+        };
+        let more = sets.into_iter().filter(|set| set.count_ones() > 1);
+        Mirrors {
+            keep,
+            first: more.map(|set| (set, first(set))).collect(),
+        }
+    }
 }
 
 impl MwSpot {
@@ -83,9 +195,44 @@ impl MwSpot {
         MwSpot::new_with_limit(config, None)
     }
 
+    /// What to call player `p`: "BTN", or "player 3" in a spot without seats.
+    pub fn seat_name(&self, p: usize) -> String {
+        match &self.config.seats {
+            Some(seats) => seats[p].clone(),
+            None => format!("player {}", p + 1),
+        }
+    }
+
     pub fn new_with_limit(
         config: MwSpotConfig,
         max_nodes: Option<usize>,
+    ) -> Result<MwSpot, String> {
+        MwSpot::new_impl(config, max_nodes, false)
+    }
+
+    /// The spot of a save, from its header's config, or `None` where `fits`
+    /// says that the file holds another one.
+    ///
+    /// In big tournament chips a rounding error could once allow a raise over
+    /// an all-in (`MwTreeBuilder::eps`). A save from then belongs to the tree
+    /// with that raise, which is built where the file does not fit today's.
+    pub fn of_save(
+        config: MwSpotConfig,
+        max_nodes: Option<usize>,
+        fits: impl Fn(&MwSpot) -> bool,
+    ) -> Result<Option<MwSpot>, String> {
+        let spot = MwSpot::new_with_limit(config.clone(), max_nodes)?;
+        if fits(&spot) {
+            return Ok(Some(spot));
+        }
+        let old = MwSpot::new_impl(config, max_nodes, true);
+        Ok(old.ok().filter(fits))
+    }
+
+    fn new_impl(
+        config: MwSpotConfig,
+        max_nodes: Option<usize>,
+        fixed_limit: bool,
     ) -> Result<MwSpot, String> {
         let board = parse_cards(&config.board)?;
         if !(3..=5).contains(&board.len()) {
@@ -121,6 +268,50 @@ impl MwSpot {
                 return Err("range too large".into());
             }
         }
+        let root_street = (board.len() - 3) as u8;
+        MwSpot::assemble(config, board, hands, None, |cfg, board_mask, num_hands| {
+            if fixed_limit {
+                MwTreeBuilder::build_with_fixed_limit(
+                    cfg,
+                    board_mask,
+                    root_street,
+                    num_hands,
+                    max_nodes,
+                )
+            } else {
+                MwTreeBuilder::build(cfg, board_mask, root_street, num_hands, max_nodes)
+            }
+        })
+    }
+
+    /// What comes after one decision of a spot, as a spot of its own (see
+    /// `multiway::resize`). `hands` are those that get there, weighted by how
+    /// often; `config` is the whole spot's with the board as it lies at the
+    /// decision (its range texts describe the root and are not read). `swaps`,
+    /// if given, are the only suit swaps to look for (`resize::Locks::swaps`).
+    pub(super) fn from_start(
+        config: MwSpotConfig,
+        board: Vec<Card>,
+        hands: [Vec<HandInfo>; NP],
+        swaps: Option<&[[u8; 4]]>,
+        start: &MwStart,
+        sizes: Option<&[BetSize]>,
+        max_nodes: Option<usize>,
+    ) -> Result<MwSpot, String> {
+        MwSpot::assemble(config, board, hands, swaps, |cfg, board_mask, num_hands| {
+            MwTreeBuilder::build_from(cfg, start, sizes, board_mask, num_hands, max_nodes)
+        })
+    }
+
+    /// The spot of these hands on the tree `build` makes.
+    fn assemble(
+        config: MwSpotConfig,
+        board: Vec<Card>,
+        hands: [Vec<HandInfo>; NP],
+        swaps: Option<&[[u8; 4]]>,
+        build: impl FnOnce(&MwTreeConfig, u64, [usize; NP]) -> Result<MwTree, String>,
+    ) -> Result<MwSpot, String> {
+        let board_mask = board.iter().fold(0u64, |m, &c| m | card_mask(c));
         let mut combo_hand: [Vec<u16>; NP] = Default::default();
         let mut hand_combo: [Vec<u16>; NP] = Default::default();
         for p in 0..NP {
@@ -146,14 +337,7 @@ impl MwSpot {
         }
         let weights: [Vec<f32>; NP] =
             std::array::from_fn(|p| hands[p].iter().map(|h| h.weight).collect());
-        let root_street = (board.len() - 3) as u8;
-        let tree = MwTreeBuilder::build(
-            &config.tree,
-            board_mask,
-            root_street,
-            std::array::from_fn(|p| hands[p].len()),
-            max_nodes,
-        )?;
+        let tree = build(&config.tree, board_mask, hands.each_ref().map(Vec::len))?;
         let icm = match &config.tree.icm {
             Some(icm) => {
                 if icm.behind.is_some() {
@@ -174,7 +358,8 @@ impl MwSpot {
             None => None,
         };
         let river = build_river_table(&board, board_mask, &hands);
-        let (suit_perms, hand_perm) = suit_symmetries(&board, &hands, &combo_hand);
+        let (suit_perms, hand_perm) = suit_symmetries(&board, &hands, &combo_hand, swaps);
+        let mirrors = Mirrors::new(&suit_perms, &hand_perm);
         Ok(MwSpot {
             config,
             board,
@@ -188,6 +373,7 @@ impl MwSpot {
             river,
             suit_perms,
             hand_perm,
+            mirrors,
             icm,
         })
     }
@@ -222,6 +408,16 @@ impl MwSpot {
             .filter(|(_, pm)| dealt.iter().all(|&c| permute_card(c, pm) == c))
             .map(|(k, _)| k)
             .collect()
+    }
+
+    /// Per hand of player p, the first of the hands it turns into when suits
+    /// swap that the board and the dealt cards leave alike. `None` when every
+    /// hand is its own.
+    pub fn mirrors(&self, p: usize, dealt: &[u8]) -> Option<&[u16]> {
+        let set = dealt.iter().map(|&c| self.mirrors.keep[c as usize]);
+        let set = set.fold(self.mirrors.first.last()?.0, |a, b| a & b);
+        let of_set = self.mirrors.first.iter().find(|m| m.0 == set)?;
+        Some(&of_set.1[p])
     }
 
     /// The card standing for `c` among its suit twins, and the index of the
@@ -289,45 +485,7 @@ fn triple_mass(hands: &[Vec<HandInfo>; NP]) -> f64 {
 
 fn build_river_table(board: &[Card], board_mask: u64, hands: &[Vec<HandInfo>; NP]) -> MwRiverTable {
     let root_street = (board.len() - 3) as u8;
-    let eval_board = |extra: &[Card]| -> Box<MwRiverEval> {
-        let mut full = [0u8; 7];
-        full[..board.len()].copy_from_slice(board);
-        full[board.len()..5].copy_from_slice(extra);
-        let mask = full[..5].iter().fold(0u64, |m, &c| m | card_mask(c));
-        let mut rank = vec![0u32; NUM_COMBOS];
-        for (k, r) in rank.iter_mut().enumerate() {
-            let (c1, c2) = combo_from_index(k);
-            if (card_mask(c1) | card_mask(c2)) & mask != 0 {
-                continue;
-            }
-            full[5] = c1;
-            full[6] = c2;
-            *r = evaluate7(&full);
-        }
-        let sorted = std::array::from_fn(|p| {
-            let mut v: Vec<(u32, u16)> = hands[p]
-                .iter()
-                .enumerate()
-                .filter(|(_, h)| h.mask & mask == 0)
-                .map(|(i, h)| (rank[combo_index(h.c1, h.c2)], i as u16))
-                .collect();
-            v.sort_unstable();
-            v
-        });
-        let mut rank_pair = vec![0u32; 52 * 52];
-        for a in 0..52usize {
-            for b in 0..52usize {
-                if a != b {
-                    rank_pair[a * 52 + b] = rank[combo_index(a as u8, b as u8)];
-                }
-            }
-        }
-        Box::new(MwRiverEval {
-            rank,
-            rank_pair,
-            sorted,
-        })
-    };
+    let eval_board = |extra: &[Card]| Box::new(MwRiverEval::new(&[board, extra].concat(), hands));
     let entries = match root_street {
         2 => vec![Some(eval_board(&[]))],
         1 => {
@@ -373,6 +531,7 @@ fn suit_symmetries(
     board: &[Card],
     hands: &[Vec<HandInfo>; NP],
     combo_hand: &[Vec<u16>; NP],
+    only: Option<&[[u8; 4]]>,
 ) -> (Vec<[u8; 4]>, [Vec<Vec<u16>>; NP]) {
     let mut perms = Vec::new();
     let mut tables: [Vec<Vec<u16>>; NP] = Default::default();
@@ -386,6 +545,9 @@ fn suit_symmetries(
                         .iter()
                         .all(|&s| !std::mem::replace(&mut seen[s as usize], true))
                     {
+                        continue;
+                    }
+                    if only.is_some_and(|only| !only.contains(&pm)) {
                         continue;
                     }
                     if board

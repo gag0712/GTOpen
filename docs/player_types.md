@@ -20,13 +20,13 @@ the whale's whole identity):
 
 | type | VPIP | PFR | 3-bet | first-in: raise / limp | vs limpers: iso / limp behind | folds to a raise: cold / after limping | folds to 3-bet (as raiser) | c-bet F | folds to flop bet | players |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Nit | 10.5 | 7.1 | 3.0 | 10 / 2 | 7 / 7 | 93 / 58 | 47 | 72 | 72 | 3,287 |
-| Tight-passive | 18.8 | 7.2 | 2.2 | 10 / 10 | 7 / 21 | 87 / 58 | 50 | 67 | 64 | 4,115 |
-| TAG | 18.3 | 13.9 | 4.7 | 20 / 1 | 15 / 9 | 87 / 62 | 56 | 69 | 64 | 4,408 |
-| Loose-passive fish | 33.4 | 10.1 | 3.1 | 14 / 25 | 11 / 36 | 74 / 48 | 47 | 66 | 56 | 9,861 |
-| LAG | 29.9 | 21.6 | 7.2 | 29 / 6 | 21 / 15 | 76 / 51 | 49 | 67 | 56 | 1,566 |
-| Whale | 56.5 | 12.5 | 4.8 | 16 / 52 | 14 / 58 | 52 / 35 | 40 | 69 | 49 | 2,284 |
-| Maniac | 56.3 | 37.1 | 13.5 | 33 / 55 | 34 / 29 | 48 / 43 | 38 | 64 | 46 | 743 |
+| Nit | 10.5 | 7.1 | 3.0 | 10 / 2 | 7 / 7 | 93 / 58 | 45 | 72 | 72 | 3,300 |
+| Tight-passive | 18.7 | 7.1 | 2.2 | 10 / 10 | 7 / 21 | 87 / 58 | 39 | 67 | 64 | 4,100 |
+| TAG | 18.3 | 14.0 | 4.7 | 20 / 1 | 15 / 9 | 87 / 62 | 55 | 69 | 64 | 4,436 |
+| Loose-passive fish | 33.3 | 10.0 | 3.1 | 14 / 24 | 10 / 36 | 75 / 48 | 31 | 66 | 56 | 9,664 |
+| LAG | 30.5 | 22.7 | 7.6 | 35 / 2 | 21 / 15 | 75 / 51 | 46 | 67 | 56 | 1,672 |
+| Whale | 57.1 | 13.1 | 5.4 | 17 / 51 | 14 / 57 | 51 / 35 | 19 | 68 | 49 | 2,513 |
+| Maniac | 56.0 | 38.0 | 14.3 | 60 / 13 | 34 / 31 | 46 / 46 | 36 | 64 | 45 | 579 |
 
 All percentages; 25–50NL online cash, July 2009 (HandHQ via the U of
 Toronto PHH dataset), every player with 300+ hands, 6-max and full ring
@@ -34,12 +34,18 @@ pooled (a type's numbers were within a couple of points across table
 sizes). *Players* is the count in that bucket; by hands dealt the regs
 weigh more and the whales less.
 
+*Corrected on 2026-12-25*, and sections 2 to 4 below were worked out before that.
+Heads-up hands had been read with the two blinds the wrong way round, so a big blind
+who checked counted as a limper: the maniac came out raising 33% and limping 55%
+first in. "Folds to 3-bet" had counted players who only called or limped too
+([the numbers](preflop_modeling_research.md)).
+
 Each type also ships with up to two **postflop modifiers**, split on the
 one postflop stat with the most exploit value and the least preflop
 predictability: `· station` folds to a flop bet under 45% of the time,
 `· folder` over 65%. A station's numbers are its own measured subgroup —
 stations are also a little looser preflop and fold less to 3-bets (a
-TAG station folds 41% to 3-bets, a TAG folder 60%).
+TAG station folds 43% to 3-bets, a TAG folder 59%).
 
 In the Preflop Lab these are the `Data · <type>` entries of the seat
 dropdown. Every one carries the first-in and vs-limpers rates the engine
@@ -183,6 +189,10 @@ the *relative* losses are the point. Mixed tables will be milder.
    (c-bet / barrel / fold-to-bet), which is where the modifiers pay.
 2. Mixed tables: your actual seat map (two fish, a nit, four TAGs) rather
    than seven copies of one type.
-3. A live read-training drill built on §3's cues, scored against these
-   loss numbers (a wrong nit read costs you more than a wrong TAG read, so
-   it should cost more in the drill).
+3. Done (2026-12-25): a live read-training drill built on §3's cues, READ
+   THE PLAYER in the PRACTICE tab. It deals a stranger's hands by the
+   numbers of §1 and prices a wrong read by the $2/$5 table of §4.2, so a
+   wrong nit read costs more than a wrong TAG read. After 25 hands the best
+   guess is right 7 times in 10, after 60 nearly 9
+   ([how it works](agents/practice.md#read-the-player)). Left: station or
+   folder as a second question, and whole tables instead of one player.

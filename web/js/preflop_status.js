@@ -8,6 +8,7 @@
 // here too.
 import { publishedIteration, solveCompletionLabel } from './preflop_preview.js';
 import { planChip } from './preflop_memory.js';
+import { andLeft } from './time_left.js';
 
 const TARGET = '0.0050';
 
@@ -29,7 +30,7 @@ export function runningLabel(st, { clock, shown = 0, earlyPreviews = true, stopp
   if (st.phase === 'waiting') return `waiting for the stopped solve to free the GPU · ${clock}`;
   if (st.phase === 'publishing') return `solving · ${head} · publishing preview…`;
   if (st.phase === 'measuring') return `solving · ${head} · measuring accuracy…`;
-  if (st.gap_total > 0) return `solving · ${head} · gap ${st.gap_total.toFixed(4)} \u2192 ${TARGET}`;
+  if (st.gap_total > 0) return `solving · ${head} · gap ${st.gap_total.toFixed(4)} \u2192 ${TARGET}${andLeft(st)}`;
   const waiting = shown >= 2 ? `preview at ${shown}; accuracy every 50 iter`
     : earlyPreviews ? 'preparing first learned preview' : 'first strategy at accuracy checkpoint';
   return `solving · ${head} · ${waiting}`;
@@ -39,6 +40,24 @@ export function runningLabel(st, { clock, shown = 0, earlyPreviews = true, stopp
 export function endedLabel(st, clock) {
   if (st.stop_reason === 'stopped') return `stopped · iter ${st.iteration} · ${clock}`;
   return `done · ${solveCompletionLabel(st)} · ${clock}`;
+}
+
+/** What stands in the chart's place while there is no chart: {title, text}, or
+ *  null when nothing needs saying. `charts`: how many pre-solved charts this
+ *  computer has (null: not read yet), for `canonical`, that source. */
+export function noChart({ canonical = false, charts = null, built = false, running = false } = {}) {
+  if (canonical) {
+    return charts === 0 ? {
+      title: 'No pre-solved charts here',
+      text: 'The note under \u201cRanges from\u201d says where the chart files go. Or pick GTOpen\'s solver there and solve a game of your own.',
+    } : null;
+  }
+  if (running) return { title: 'Solving…', text: 'The chart shows here after the first rounds.' };
+  if (built) return { title: 'Not solved yet', text: 'Press SOLVE. The chart of every decision shows here after the first rounds.' };
+  return {
+    title: 'No game yet',
+    text: 'Pick a scenario, or set up a game of your own, and press SOLVE. The chart of every decision shows here.',
+  };
 }
 
 /** The engine chip {label, tip}, or null when it would repeat the size line
@@ -67,7 +86,7 @@ export function statusChips(st, { positions = [], formEngine = null } = {}) {
     const stoppedEarly = st.state === 'stopped' && st.stop_reason === 'stopped';
     if (iteration > 0) {
       chips.push({
-        label: `${st.state} · iter ${iteration}`,
+        label: `${st.opened ? 'opened' : st.state} · iter ${iteration}`,
         tip: `${solveCompletionLabel(st)}. The iteration count carries over resumes and loads.`,
       });
     }

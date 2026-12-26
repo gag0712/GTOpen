@@ -18,6 +18,8 @@
 //! The hand lives in the page: every request brings the steps so far. The
 //! solves are only read, never changed.
 
+use std::sync::{LazyLock, Weak};
+
 use solver::{
     cards::{cards_to_string, combo_to_string, parse_cards},
     datagen::Rng,
@@ -36,7 +38,7 @@ type Cards = (u8, u8);
 
 /// A new random start for each deal: the clock, stirred by a counter so two
 /// deals of one moment differ.
-fn fresh_rng() -> Rng {
+pub(crate) fn fresh_rng() -> Rng {
     static DEALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -46,7 +48,34 @@ fn fresh_rng() -> Rng {
     Rng::new(nanos ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
 }
 
-fn two_cards(text: &str) -> Result<Cards, String> {
+/// Names for the solves hands are dealt from, none of them given twice. The
+/// address of a solve would not do: it is free again once the solve is gone,
+/// and the next one often gets it.
+pub(crate) struct SolveNames<T>(Mutex<(Weak<T>, u64)>);
+
+impl<T> SolveNames<T> {
+    pub(crate) const fn new() -> Self {
+        SolveNames(Mutex::new((Weak::new(), 0)))
+    }
+
+    /// The same name for as long as `solve` is the one that is open.
+    pub(crate) fn of(&self, solve: &Arc<T>) -> String {
+        // a page left open knows names from before a restart
+        static STARTED: LazyLock<u128> = LazyLock::new(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis())
+        });
+        let mut last = lock_unpoisoned(&self.0);
+        // (while the `Weak` is kept, nothing else can be at its address)
+        if last.0.as_ptr() != Arc::as_ptr(solve) {
+            *last = (Arc::downgrade(solve), last.1 + 1);
+        }
+        format!("{:x}-{}", *STARTED, last.1)
+    }
+}
+
+pub(crate) fn two_cards(text: &str) -> Result<Cards, String> {
     match parse_cards(text)?.as_slice() {
         [a, b] if a != b => Ok((*a, *b)),
         _ => Err(format!("{text} is not two cards")),
@@ -75,12 +104,9 @@ async fn with_solve<T: Send + 'static>(
 ) -> Result<T, ApiError> {
     let solver = open_solve(state)?;
     tokio::task::spawn_blocking(move || {
+        static NAMES: SolveNames<Mutex<Solver>> = SolveNames::new();
+        let name = NAMES.of(&solver);
         let mut s = lock_unpoisoned(&solver);
-        let name = format!(
-            "{:x}-{}",
-            Arc::as_ptr(&solver) as usize,
-            s.spot.tree.nodes.len()
-        );
         if dealt_from.is_some_and(|d| d != name) {
             return Err("Another spot was opened since this hand was dealt.".into());
         }
@@ -149,21 +175,39 @@ pub(crate) struct DealRequest {
     /// Only cards for which the two best actions are worth about the same.
     #[serde(default)]
     close: bool,
+    /// Deal to this decision and no other, for the player who acts there
+    /// (Browse's DRILL HERE); `seat` and `street` then do not count.
+    #[serde(default)]
+    path: Option<Vec<PathStep>>,
+    /// The solve `path` was dealt from before: it means something else in
+    /// another one.
+    #[serde(default)]
+    solve: Option<String>,
 }
 
 pub(crate) async fn deal(
     State(state): State<Arc<AppState>>,
     Json(req): Json<DealRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let out = with_solve(&state, None, move |s, name| {
+    let out = with_solve(&state, req.solve.clone(), move |s, name| {
         if req.street > 2 || req.seat.is_some_and(|p| p > 1) {
             return Err("no such seat or street".into());
         }
         let mut rng = fresh_rng();
-        let seat = req.seat.unwrap_or_else(|| rng.below(2) as usize);
-        // a spot that begins on the turn or river has no earlier street
-        let street = req.street.max(s.spot.tree.nodes[0].street);
-        let mut d = s.deal_hand(seat, street, &mut rng)?;
+        let mut d = match &req.path {
+            Some(path) => s.deal_at(path, &mut rng)?,
+            None => {
+                // either seat: not the one that plays a player model
+                let any = rng.below(2) as usize;
+                let seat = req
+                    .seat
+                    .unwrap_or_else(|| if s.plays_a_model(any) { 1 - any } else { any });
+                // a spot that begins on the turn or river has no earlier street
+                let street = req.street.max(s.spot.tree.nodes[0].street);
+                s.deal_hand(seat, street, &mut rng)?
+            }
+        };
+        let seat = d.hero;
         let view = s.node_view(&d.path)?;
         let worth: Vec<_> = s
             .exploit_view(&d.path, seat)?
@@ -299,10 +343,10 @@ pub(crate) async fn act(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WhyRequest {
-    solve: String,
-    path: Vec<PathStep>,
-    cards: String,
-    chosen: usize,
+    pub(crate) solve: String,
+    pub(crate) path: Vec<PathStep>,
+    pub(crate) cards: String,
+    pub(crate) chosen: usize,
 }
 
 /// WHY for an answer: the chosen action against every other solved choice.
@@ -456,6 +500,27 @@ mod tests {
         add_round(&mut rounds, serde_json::json!({"id": "7", "n": 2}));
         assert_eq!(rounds.len(), ROUNDS);
         assert_eq!(rounds[2]["n"], 2);
+    }
+
+    #[test]
+    fn a_new_solve_never_gets_the_name_of_one_that_is_gone() {
+        let names = SolveNames::new();
+        let mut given = std::collections::HashSet::new();
+        let mut addresses = std::collections::HashSet::new();
+        // until some have stood where one before them did, which is up to the
+        // other tests too
+        let mut again = 0;
+        for i in 0.. {
+            let solve = Arc::new([i; 8]);
+            again += u32::from(!addresses.insert(Arc::as_ptr(&solve)));
+            let name = names.of(&solve);
+            assert_eq!(names.of(&solve), name);
+            assert!(given.insert(name), "{i}");
+            if again == 10 {
+                break;
+            }
+            assert!(i < 1_000_000, "the test shows nothing");
+        }
     }
 
     #[test]

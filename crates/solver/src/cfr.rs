@@ -56,6 +56,12 @@ pub struct Discounts {
     pub strat: f32,
 }
 
+/// What is left of a positive regret after iteration `t`: t^a / (t^a + 1).
+fn kept(t: f64, a: f64) -> f32 {
+    let ta = t.powf(a);
+    (ta / (ta + 1.0)) as f32
+}
+
 impl Discounts {
     /// Iteration `t` of a solve that starts with `board_cards` cards dealt.
     /// One that starts on the river counts iteration t as t^2, as the paper
@@ -64,10 +70,14 @@ impl Discounts {
     /// iterations keeps more of them: with t^4 such rivers took up to four
     /// times the iterations, and ordinary rivers, solved in a moment, only
     /// gained a tenth. Turns and flops with such ranges break even.
+    ///
+    /// Its regrets keep the published alpha of 1.5 as well: the growing one of
+    /// `for_iteration` saved a river 6% on average and cost some a third more.
     pub fn for_solve(algo: Algorithm, board_cards: usize, t: u32) -> Discounts {
         let mut d = Self::for_iteration(algo, t);
         if algo == Algorithm::Dcfr && board_cards == 5 {
             let t = t as f64;
+            d.pos = kept(t, 1.5);
             d.strat = (t / (t + 1.0)).powi(2) as f32;
         }
         d
@@ -94,9 +104,18 @@ impl Discounts {
         let t = t as f64;
         match algo {
             Algorithm::Dcfr => {
-                let ta = t.powf(1.5);
                 Discounts {
-                    pos: (ta / (ta + 1.0)) as f32,
+                    // A small a forgets the play of the first iterations
+                    // sooner. Regrets that shrink as fast as new ones come in
+                    // let the play of a line swing later on, so a grows from
+                    // 1.1 to 1.6 over 80 iterations. Against the published 1.5
+                    // (2026-12-25), iterations to 0.5, 0.3 and 0.1% of the pot:
+                    // 17, 20 and 24% fewer on 20 turns, 9, 14 and 20% fewer on
+                    // 10 flops and 3 flops of three players. To 0.3% three of
+                    // the 33 took more, by 15 at most, and to 0.1% one, by 5.
+                    // Narrow ranges (13 spots, 4-bet pots and the like) break
+                    // even: 2 and 3% fewer to 0.3 and 0.1%.
+                    pos: kept(t, 1.1 + 0.5 * (t / 80.0).min(1.0)),
                     neg: 0.5,
                     // Iteration t counts t^4 in the average strategy. Measured
                     // against t^2 (2026-12-23, issue #78): 7 to 15% fewer
@@ -170,6 +189,12 @@ pub struct Solver {
     pub use_isomorphism: bool,
     /// Non-representative branches hold stale data until symmetrize() runs.
     sym_dirty: bool,
+    /// Built by `without_arenas`: the arenas live elsewhere (a GPU solve with
+    /// a compact host store), the stores above are empty.
+    external_arenas: bool,
+    /// The compact host strategy of such a solver (`attach_compact`): the
+    /// reached blocks plus a view resolving every node (compact.rs).
+    compact: Option<Box<crate::compact::CompactStrategy>>,
     #[cfg(test)]
     traversal_visits: std::sync::atomic::AtomicUsize,
 }
@@ -250,8 +275,12 @@ impl Solver {
     }
 
     pub fn with_storage(spot: Arc<Spot>, storage: Storage) -> Solver {
-        let num_nodes = spot.tree.nodes.len();
         let ds = spot.tree.data_size;
+        Solver::with_arena_sizes(spot, storage, ds)
+    }
+
+    fn with_arena_sizes(spot: Arc<Spot>, storage: Storage, ds: [u64; 2]) -> Solver {
+        let num_nodes = spot.tree.nodes.len();
         let signed = |len: u64| match storage {
             Storage::F32 => Store::f32(len),
             Storage::Compressed => Store::i16(len, num_nodes),
@@ -282,9 +311,46 @@ impl Solver {
             regrets_ahead: 0,
             use_isomorphism: true,
             sym_dirty: false,
+            external_arenas: false,
+            compact: None,
             #[cfg(test)]
             traversal_visits: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// A solver without host arenas (f32 bookkeeping, empty stores): for a
+    /// GPU solve that keeps its own compact host store and attaches the
+    /// average strategy afterwards (`attach_compact`). Until then, strategy
+    /// reads panic; CPU iterations, saves, locks and fits are not supported.
+    pub fn without_arenas(spot: Arc<Spot>) -> Solver {
+        let mut s = Solver::with_arena_sizes(spot, Storage::F32, [0, 0]);
+        s.external_arenas = true;
+        s
+    }
+
+    /// False for `without_arenas` solvers.
+    pub fn has_arenas(&self) -> bool {
+        !self.external_arenas
+    }
+
+    /// The refusal of whatever changes or copies the arenas, on a solver
+    /// without them.
+    pub(crate) fn require_arenas(&self) -> Result<(), String> {
+        if self.external_arenas {
+            return Err("the solve keeps no host arenas (Solver::without_arenas)".into());
+        }
+        Ok(())
+    }
+
+    /// Serve every strategy read from a compact host strategy (compact.rs);
+    /// reads equal the symmetrized full store's bit for bit.
+    pub fn attach_compact(&mut self, c: crate::compact::CompactStrategy) {
+        self.compact = Some(Box::new(c));
+        self.sym_dirty = false;
+    }
+
+    pub fn compact_strategy(&self) -> Option<&crate::compact::CompactStrategy> {
+        self.compact.as_deref()
     }
 
     /// A private copy of the solve: the same tree (shared), arenas, iteration
@@ -299,6 +365,7 @@ impl Solver {
         if self.trust.is_some() || self.free_arenas.is_some() {
             return Err("the \"trust the read\" dial is on".to_string());
         }
+        self.require_arenas()?;
         Ok(Solver {
             spot: self.spot.clone(),
             storage: self.storage,
@@ -324,6 +391,8 @@ impl Solver {
             regrets_ahead: self.regrets_ahead,
             use_isomorphism: self.use_isomorphism,
             sym_dirty: self.sym_dirty,
+            external_arenas: false,
+            compact: None,
             #[cfg(test)]
             traversal_visits: std::sync::atomic::AtomicUsize::new(0),
         })
@@ -336,6 +405,7 @@ impl Solver {
     /// was gathered there answers play that is no longer made, and left in
     /// the sums it would weigh on the average for hundreds of rounds.
     pub fn forget_below(&mut self, node_idx: u32, regrets: bool) {
+        assert!(!self.external_arenas, "forget_below needs host arenas");
         let spot = self.spot.clone();
         let mut todo = vec![node_idx];
         while let Some(idx) = todo.pop() {
@@ -384,6 +454,9 @@ impl Solver {
         if let Some(f) = &self.free_arenas {
             total += f.bytes();
         }
+        if let Some(c) = &self.compact {
+            total += c.bytes();
+        }
         total
     }
 
@@ -408,6 +481,10 @@ impl Solver {
     }
 
     pub fn iterate(&mut self) {
+        assert!(
+            !self.external_arenas,
+            "CPU iterations need host arenas (this solver was built without_arenas)"
+        );
         if self.algo == Algorithm::PcfrPlus && self.preds.is_none() {
             self.ensure_preds();
         }
@@ -525,10 +602,8 @@ impl Solver {
     /// otherwise the main arenas.
     #[inline]
     pub(crate) fn arenas(&self, p: usize, free: bool) -> (&Store, &Store, Option<&Store>) {
-        if free {
-            if let Some(f) = self.free_arenas.as_deref().filter(|f| f.villain == p) {
-                return (&f.regrets, &f.strat, f.preds.as_ref());
-            }
+        if free && let Some(f) = self.free_arenas.as_deref().filter(|f| f.villain == p) {
+            return (&f.regrets, &f.strat, f.preds.as_ref());
         }
         (
             &self.regrets[p],
@@ -824,10 +899,10 @@ impl Solver {
                             &mut vals[a * nh..(a + 1) * nh],
                         );
                     }
-                    if !self.fits.is_empty() {
-                        if let Some(fit) = self.fits.get(&node_idx) {
-                            fit.apply(&sigma, reach_p, &mut vals, na, nh);
-                        }
+                    if !self.fits.is_empty()
+                        && let Some(fit) = self.fits.get(&node_idx)
+                    {
+                        fit.apply(&sigma, reach_p, &mut vals, na, nh);
                     }
                     for a in 0..na {
                         let sig = &sigma[a * nh..(a + 1) * nh];
@@ -1059,6 +1134,14 @@ impl Solver {
             sigma.copy_from_slice(lock);
             return;
         }
+        if self.external_arenas {
+            let c = self
+                .compact
+                .as_deref()
+                .expect("no strategy attached to a solver built without_arenas");
+            c.strategy_into(&self.spot, node_idx, node, sigma);
+            return;
+        }
         let p = node.player as usize;
         self.strategy_from(self.arenas(p, free).1, node, sigma);
     }
@@ -1067,6 +1150,10 @@ impl Solver {
     /// on the node. This is the stable base for (re)computing a lock, so
     /// re-locking never compounds onto an already-locked strategy.
     pub fn solved_strategy_into(&self, node: &Node, sigma: &mut [f32]) {
+        assert!(
+            !self.external_arenas,
+            "solved_strategy_into needs host arenas"
+        );
         self.strategy_from(&self.strat[node.player as usize], node, sigma)
     }
 
@@ -1147,7 +1234,12 @@ impl Solver {
     /// isomorphic siblings (suit-permuted), so queries and saves see a fully
     /// populated tree. Cheap no-op when nothing changed or no symmetry exists.
     pub fn ensure_symmetric(&mut self) {
-        if !self.sym_dirty || !self.use_isomorphism || self.spot.suit_perms.len() < 2 {
+        // a compact store resolves orbit members through its view
+        if !self.sym_dirty
+            || self.external_arenas
+            || !self.use_isomorphism
+            || self.spot.suit_perms.len() < 2
+        {
             self.sym_dirty = false;
             return;
         }
@@ -1247,8 +1339,7 @@ impl Solver {
         let n = na * nh;
         match store {
             Store::F32(b) => {
-                let s = b.slice(src_off, n);
-                let d = b.slice(dst_off, n);
+                let (s, d) = unsafe { (b.slice(src_off, n), b.slice(dst_off, n)) };
                 for a in 0..na {
                     let sb = &s[a * nh..(a + 1) * nh];
                     let db = &mut d[a * nh..(a + 1) * nh];
@@ -1258,8 +1349,7 @@ impl Solver {
                 }
             }
             Store::I16 { q, scale } => {
-                let s = q.slice(src_off, n);
-                let d = q.slice(dst_off, n);
+                let (s, d) = unsafe { (q.slice(src_off, n), q.slice(dst_off, n)) };
                 for a in 0..na {
                     let sb = &s[a * nh..(a + 1) * nh];
                     let db = &mut d[a * nh..(a + 1) * nh];
@@ -1267,11 +1357,10 @@ impl Solver {
                         db[i] = sb[tbl[i] as usize];
                     }
                 }
-                scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize));
+                unsafe { scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize)) };
             }
             Store::U16 { q, scale } => {
-                let s = q.slice(src_off, n);
-                let d = q.slice(dst_off, n);
+                let (s, d) = unsafe { (q.slice(src_off, n), q.slice(dst_off, n)) };
                 for a in 0..na {
                     let sb = &s[a * nh..(a + 1) * nh];
                     let db = &mut d[a * nh..(a + 1) * nh];
@@ -1279,7 +1368,7 @@ impl Solver {
                         db[i] = sb[tbl[i] as usize];
                     }
                 }
-                scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize));
+                unsafe { scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize)) };
             }
         }
     }
@@ -1394,24 +1483,33 @@ impl Solver {
     }
 }
 
-/// Regret matching: sigma[a][i] = max(r,0)/sum, uniform when all non-positive.
+/// Hands regret matching works on at a time. It goes action by action over a
+/// block of hands, which compiles to vector code; hand by hand it does not.
+/// Each hand's sum still adds its actions in order, so no bit changes.
+const MATCH_BLOCK: usize = 64;
+
+/// Regret matching: sigma proportional to positive regrets, uniform when all
+/// regrets are non-positive.
 pub fn regret_match(regrets: &[f32], na: usize, nh: usize, sigma: &mut [f32]) {
     debug_assert_eq!(regrets.len(), na * nh);
     debug_assert_eq!(sigma.len(), na * nh);
-    for i in 0..nh {
-        let mut sum = 0f32;
+    let u = 1.0 / na as f32;
+    for start in (0..nh).step_by(MATCH_BLOCK) {
+        let w = MATCH_BLOCK.min(nh - start);
+        let mut sum = [0f32; MATCH_BLOCK];
         for a in 0..na {
-            sum += regrets[a * nh + i].max(0.0);
-        }
-        if sum > 1e-12 {
-            let inv = 1.0 / sum;
-            for a in 0..na {
-                sigma[a * nh + i] = regrets[a * nh + i].max(0.0) * inv;
+            let row = &regrets[a * nh + start..][..w];
+            for (s, &r) in sum.iter_mut().zip(row) {
+                *s += r.max(0.0);
             }
-        } else {
-            let u = 1.0 / na as f32;
-            for a in 0..na {
-                sigma[a * nh + i] = u;
+        }
+        let inv = sum.map(|s| 1.0 / s);
+        for a in 0..na {
+            let row = &regrets[a * nh + start..][..w];
+            let out = &mut sigma[a * nh + start..][..w];
+            for i in 0..w {
+                let share = row[i].max(0.0) * inv[i];
+                out[i] = if sum[i] > 1e-12 { share } else { u };
             }
         }
     }
@@ -1422,20 +1520,23 @@ pub fn regret_match(regrets: &[f32], na: usize, nh: usize, sigma: &mut [f32]) {
 pub fn regret_match_q(q: &[i16], na: usize, nh: usize, sigma: &mut [f32]) {
     debug_assert_eq!(q.len(), na * nh);
     debug_assert_eq!(sigma.len(), na * nh);
-    for i in 0..nh {
-        let mut sum = 0i32;
+    let u = 1.0 / na as f32;
+    for start in (0..nh).step_by(MATCH_BLOCK) {
+        let w = MATCH_BLOCK.min(nh - start);
+        let mut sum = [0i32; MATCH_BLOCK];
         for a in 0..na {
-            sum += q[a * nh + i].max(0) as i32;
-        }
-        if sum > 0 {
-            let inv = 1.0 / sum as f32;
-            for a in 0..na {
-                sigma[a * nh + i] = q[a * nh + i].max(0) as f32 * inv;
+            let row = &q[a * nh + start..][..w];
+            for (s, &v) in sum.iter_mut().zip(row) {
+                *s += v.max(0) as i32;
             }
-        } else {
-            let u = 1.0 / na as f32;
-            for a in 0..na {
-                sigma[a * nh + i] = u;
+        }
+        let inv = sum.map(|s| 1.0 / s as f32);
+        for a in 0..na {
+            let row = &q[a * nh + start..][..w];
+            let out = &mut sigma[a * nh + start..][..w];
+            for i in 0..w {
+                let share = row[i].max(0) as f32 * inv[i];
+                out[i] = if sum[i] > 0 { share } else { u };
             }
         }
     }
@@ -1445,20 +1546,92 @@ pub fn regret_match_q(q: &[i16], na: usize, nh: usize, sigma: &mut [f32]) {
 /// regret values; normalized in place.
 pub fn regret_match_inplace(sigma: &mut [f32], na: usize, nh: usize) {
     debug_assert_eq!(sigma.len(), na * nh);
-    for i in 0..nh {
-        let mut sum = 0f32;
+    let u = 1.0 / na as f32;
+    for start in (0..nh).step_by(MATCH_BLOCK) {
+        let w = MATCH_BLOCK.min(nh - start);
+        let mut sum = [0f32; MATCH_BLOCK];
         for a in 0..na {
-            sum += sigma[a * nh + i].max(0.0);
-        }
-        if sum > 1e-12 {
-            let inv = 1.0 / sum;
-            for a in 0..na {
-                sigma[a * nh + i] = sigma[a * nh + i].max(0.0) * inv;
+            let row = &sigma[a * nh + start..][..w];
+            for (s, &r) in sum.iter_mut().zip(row) {
+                *s += r.max(0.0);
             }
-        } else {
-            let u = 1.0 / na as f32;
+        }
+        let inv = sum.map(|s| 1.0 / s);
+        for a in 0..na {
+            let row = &mut sigma[a * nh + start..][..w];
+            for i in 0..w {
+                let share = row[i].max(0.0) * inv[i];
+                row[i] = if sum[i] > 1e-12 { share } else { u };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod regret_match_tests {
+    use super::*;
+
+    /// Regret matching hand by hand, as it was written before.
+    fn by_hand(regrets: &[f32], na: usize, nh: usize, least: f32) -> Vec<u32> {
+        let mut sigma = vec![0u32; na * nh];
+        for i in 0..nh {
+            let mut sum = 0f32;
             for a in 0..na {
-                sigma[a * nh + i] = u;
+                sum += regrets[a * nh + i].max(0.0);
+            }
+            for a in 0..na {
+                let v = if sum > least {
+                    let inv = 1.0 / sum;
+                    regrets[a * nh + i].max(0.0) * inv
+                } else {
+                    1.0 / na as f32
+                };
+                sigma[a * nh + i] = v.to_bits();
+            }
+        }
+        sigma
+    }
+
+    #[test]
+    fn blocks_of_hands_match_as_one_hand_does_to_the_bit() {
+        let mut k = 7u32;
+        let mut next = move || {
+            k = k.wrapping_mul(1664525).wrapping_add(1013904223);
+            k >> 8
+        };
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for na in 1..=6 {
+            for nh in [1, 2, 7, 63, 64, 65, 128, 257, 1326] {
+                // a third of the hands have no positive regret
+                let q: Vec<i16> = (0..na * nh)
+                    .map(|k| match next() {
+                        v if (k % nh) % 3 == 0 => -((v % 32768) as i16),
+                        v if v % 5 == 0 => 0,
+                        v => (v % 65535) as u16 as i16,
+                    })
+                    .collect();
+                // ties, both zeros and sums on either side of the threshold
+                let r: Vec<f32> = q
+                    .iter()
+                    .map(|&v| match next() % 8 {
+                        0 => 0.0,
+                        1 => -0.0,
+                        2 => v as f32 * 1e-17,
+                        _ => v as f32 * 0.0137,
+                    })
+                    .collect();
+                let mut got = vec![9.0; na * nh];
+                regret_match_q(&q, na, nh, &mut got);
+                // the integer sums are exact in f32 only below 2^24, which
+                // six actions of at most 32767 stay under
+                let as_f32: Vec<f32> = q.iter().map(|&v| v as f32).collect();
+                assert_eq!(bits(&got), by_hand(&as_f32, na, nh, 0.0), "{na} x {nh}");
+                let want = by_hand(&r, na, nh, 1e-12);
+                regret_match(&r, na, nh, &mut got);
+                assert_eq!(bits(&got), want, "{na} x {nh}");
+                got.copy_from_slice(&r);
+                regret_match_inplace(&mut got, na, nh);
+                assert_eq!(bits(&got), want, "{na} x {nh}");
             }
         }
     }

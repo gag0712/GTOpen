@@ -18,6 +18,7 @@ import {
 import { tableHtml, cardHtml, cardsHtml, EMPTY_CARD } from './hand_table.js';
 import { positionsFor } from './seat_names.js';
 import { SUIT_GLYPH } from './cards.js';
+import { pressed } from './line_keys.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const KEEP = 'gtopen-live-hand', KEEP_GAME = 'gtopen-live-game';
@@ -358,8 +359,11 @@ export function initLivePage({ root, save, sessions, status, dayText, close }) {
       draw();
       flash('Saved. The button has moved on one seat for the next hand.');
     } catch (e) {
-      S.saving = false; drawFoot();
-      flash(e?.message || 'The hand could not be saved.');
+      S.saving = false;
+      // its session was deleted in another window: the hand stays here, for a new one
+      if (e?.gone) { Object.assign(S, { session: null, replaces: null, title: titleFor(S.d.game) }); keep(); draw(); }
+      else drawFoot();
+      flash(`${e?.message || 'The hand could not be saved.'}${e?.gone ? ' Save the hand once more and it goes into a new one.' : ''}`);
     }
   }
 
@@ -455,7 +459,7 @@ export function initLivePage({ root, save, sessions, status, dayText, close }) {
       if (e.key === 'Escape') { e.target.blur(); if (S.ask) { reset(); draw(); } }
       return;
     }
-    const s = now(), g = stage(s), k = e.key.toLowerCase();
+    const s = now(), g = stage(s), k = pressed(e).toLowerCase();
     if (e.key === 'Backspace') { e.preventDefault(); return undo(); }
     if (e.key === 'Escape') { if (S.ask || S.edit != null || S.pick.length) { reset(); draw(); } return; }
     if (wants(g, s)) {

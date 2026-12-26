@@ -567,21 +567,23 @@ impl PreflopSolver {
     /// nothing without a learned model.
     pub fn leaf_measure_begin(&mut self) {
         self.leaf_bring_latest();
-        if let Some(st) = self.leaf.as_mut() {
-            if st.aside.is_none() && !st.latest.is_empty() && st.latest != st.corr {
-                st.aside = Some(std::mem::replace(&mut st.corr, st.latest.clone()));
-                st.version += 1;
-            }
+        if let Some(st) = self.leaf.as_mut()
+            && st.aside.is_none()
+            && !st.latest.is_empty()
+            && st.latest != st.corr
+        {
+            st.aside = Some(std::mem::replace(&mut st.corr, st.latest.clone()));
+            st.version += 1;
         }
     }
 
     /// After the measurement: back to the corrections the solve iterates on.
     pub fn leaf_measure_end(&mut self) {
-        if let Some(st) = self.leaf.as_mut() {
-            if let Some(blend) = st.aside.take() {
-                st.corr = blend;
-                st.version += 1;
-            }
+        if let Some(st) = self.leaf.as_mut()
+            && let Some(blend) = st.aside.take()
+        {
+            st.corr = blend;
+            st.version += 1;
         }
     }
 
@@ -591,17 +593,16 @@ impl PreflopSolver {
     /// have changed the strategies).
     pub fn leaf_settle(&mut self, force: bool) {
         self.leaf_measure_end();
-        if force {
-            if let Some(st) = self.leaf.as_mut() {
-                st.fresh_at = None;
-            }
+        if force && let Some(st) = self.leaf.as_mut() {
+            st.fresh_at = None;
         }
         self.leaf_bring_latest();
-        if let Some(st) = self.leaf.as_mut() {
-            if !st.latest.is_empty() && st.corr != st.latest {
-                st.corr = st.latest.clone();
-                st.version += 1;
-            }
+        if let Some(st) = self.leaf.as_mut()
+            && !st.latest.is_empty()
+            && st.corr != st.latest
+        {
+            st.corr = st.latest.clone();
+            st.version += 1;
         }
         self.leaf3_settle(force);
     }
@@ -1341,13 +1342,14 @@ impl PreflopSolver {
     /// share with the public pool (`crate::share`), or why it may not be.
     /// Only a plain solve of this game counts: the dataset holds ranges a
     /// GTOpen solve produced, so a game with a player model, a frozen seat,
-    /// a lock or a seat that may not raise is refused (its ranges are partly
-    /// somebody's own input), and so are tournament payouts (their flop
+    /// a lock (or one taken off and not solved without since) or a seat that
+    /// may not raise is refused (its ranges are partly somebody's own
+    /// input), and so are tournament payouts (their flop
     /// values are not chips) and a game solved for too few rounds to mean
     /// anything.
     pub fn share_situation(&self, path: &[usize]) -> Result<crate::share::Situation, String> {
         use crate::share::{class_weights, Situation, Table, MIN_ROUNDS};
-        if self.has_overrides() || self.hero.is_some() {
+        if self.has_overrides() || self.hero.is_some() || self.locks_moved() {
             return Err("the game has a player model, a hero or a lock".into());
         }
         if !self.cfg.call_only_seats.is_empty() {

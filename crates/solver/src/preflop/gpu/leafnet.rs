@@ -84,7 +84,6 @@ impl LeafNetGpu {
         ctx: &Arc<CudaContext>,
         stream: &Arc<CudaStream>,
         s: &PreflopSolver,
-        arch: &'static str,
     ) -> Result<Option<Self>, String> {
         if !s.leaf_can_run_on_gpu() {
             return Ok(None);
@@ -102,33 +101,11 @@ impl LeafNetGpu {
         if n == 0 {
             return Ok(None);
         }
-        static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        let ptx = PTX
-            .get_or_init(|| {
-                cudarc::nvrtc::compile_ptx_with_opts(
-                    include_str!("leafnet.cu"),
-                    cudarc::nvrtc::CompileOptions {
-                        arch: Some(arch),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)
-            })
-            .clone()?;
-        let module = ctx.load_module(ptx).map_err(e)?;
-        let net = NetGpu::new(
-            ctx,
-            stream,
-            &source.member_refs(),
-            FEAT_DIM,
-            OUT_DIM,
-            n,
-            arch,
-        )?;
+        let module = crate::gpu::programs::module(ctx, include_str!("leafnet.cu"))?;
+        let net = NetGpu::new(ctx, stream, &source.member_refs(), FEAT_DIM, OUT_DIM, n)?;
         let shift_len = Self::shift_len(s, net.chunk);
         let payout = match s.leaf_payout_net() {
-            Some(p) => Some(PayoutGpu::new(ctx, stream, p, arch)?),
+            Some(p) => Some(PayoutGpu::new(ctx, stream, p)?),
             None => None,
         };
         Ok(Some(Self {

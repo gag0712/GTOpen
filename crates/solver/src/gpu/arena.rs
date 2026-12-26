@@ -47,7 +47,7 @@ impl Blocks {
     #[allow(clippy::mut_from_ref)]
     unsafe fn block(&self, off: usize, len: usize) -> &mut [f32] {
         assert!(off.checked_add(len).is_some_and(|end| end <= self.1));
-        std::slice::from_raw_parts_mut(self.0.add(off), len)
+        unsafe { std::slice::from_raw_parts_mut(self.0.add(off), len) }
     }
 }
 
@@ -108,6 +108,12 @@ impl<'a> ZeroCheck<'a> {
 }
 
 impl ArenaLayout {
+    /// No host mapping (compact host store: nothing is uploaded from or
+    /// written back into the CPU solver's stores).
+    pub(super) fn empty() -> Self {
+        Self::default()
+    }
+
     pub(super) fn new(solver: &Solver, plan: &GpuPlan, p: usize) -> Self {
         if let Some(small) = &plan.small {
             return Self {

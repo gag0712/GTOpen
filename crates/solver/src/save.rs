@@ -1,27 +1,37 @@
-//! Save/load of solved spots: a JSON header line followed by raw f32 arenas.
+//! Save/load of solved spots, in two kinds. Both start with a magic line and a
+//! JSON header line.
 //!
-//! The on-disk format is always full-precision f32 regardless of the in-RAM
-//! storage mode, so files written by compressed and uncompressed solvers are
-//! interchangeable (and older saves keep loading).
+//! * The full one (`Solver::save`) holds the raw f32 arenas and goes on to
+//!   the last bit. It is always full precision regardless of the in-RAM
+//!   storage mode, so files written by compressed and uncompressed solvers
+//!   are interchangeable (and older saves keep loading).
+//! * The small one (`Solver::save_small`) holds how often each hand takes
+//!   each action, packed (`pack.rs`): about a thirtieth of the size. The app
+//!   writes this kind. It answers everything the full one does; solving on
+//!   from it takes about a tenth more rounds.
 
 use std::{
-    io::{BufReader, BufWriter, Read, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Write},
     sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    cards::permute_card,
     cfr::{Algorithm, Solver},
-    game::{Spot, SpotConfig},
+    game::{Dealt, HandInfo, Spot, SpotConfig},
+    pack::{self, PackedSolve, Step},
     store::{Storage, Store},
-    tree::KIND_ACTION,
+    tree::{KIND_ACTION, KIND_CHANCE, SENTINEL},
 };
 
 const MAGIC: &[u8] = b"GTOSOLVE2\n";
 /// Tournament (ICM) saves: older binaries refuse them instead of continuing
 /// the arenas as a chip-EV game.
 const MAGIC_ICM: &[u8] = b"GTOSOLVE3\n";
+/// Small saves, with or without payouts.
+const MAGIC_SMALL: &[u8] = b"GTOSOLVE4\n";
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -58,6 +68,28 @@ struct Header {
     // step, so that the next solve of the loaded spot restarts for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     locks_moved: Option<bool>,
+    // Small saves only: the measured accuracy in percent of the pot, and
+    // `shape` of the tree the shares belong to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exploit_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shape: Option<[u64; 3]>,
+}
+
+/// Nodes of the tree and numbers held for each player: a small save says what
+/// each hand does decision by decision, so its tree must come out the same.
+fn shape(spot: &Spot) -> [u64; 3] {
+    let [a, b] = spot.tree.data_size;
+    [spot.tree.nodes.len() as u64, a, b]
+}
+
+/// See that the rest of a small save, from behind its header line, is whole
+/// and belongs to `spot`. `saved` is the header's `shape`.
+pub fn check_small(spot: &Spot, saved: Option<[u64; 3]>, r: &mut impl Read) -> Result<(), String> {
+    if saved != Some(shape(spot)) {
+        return Err("the save does not fit its tree (tree config changed?)".into());
+    }
+    pack::check(r)
 }
 
 /// Validate saved lock entries against the tree a [`Spot`] built.
@@ -130,30 +162,40 @@ impl Solver {
     /// stale data. `ensure_symmetric` is idempotent, so callers that already
     /// materialized (or disabled isomorphism) pay nothing.
     pub fn save(&mut self, path: &str) -> Result<(), String> {
-        self.ensure_symmetric();
-        // Stage into `{path}.tmp`, then rename over the destination (the
-        // idiom the server's report writer uses): creating the destination
-        // directly truncates the previous valid save BEFORE the new bytes
-        // exist, so disk-full or a kill mid-write destroyed the only copy.
-        let tmp = format!("{path}.tmp");
-        let res = self
-            .write_save(&tmp)
-            .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| e.to_string()));
-        if res.is_err() {
-            std::fs::remove_file(&tmp).ok();
+        if !self.has_arenas() {
+            return Err(
+                "a solve without host arenas (Solver::without_arenas) cannot be saved".into(),
+            );
         }
-        res
+        self.ensure_symmetric();
+        replace_file(path, |w| self.write_full(w))
     }
 
-    fn write_save(&self, path: &str) -> Result<(), String> {
-        let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-        let mut w = BufWriter::new(file);
-        let magic = if self.spot.config.tree.icm.is_some() {
-            MAGIC_ICM
-        } else {
-            MAGIC
+    /// Write the solved spot to `path` in the small kind, with the accuracy
+    /// it was measured at (percent of the pot) if that is known. It is left
+    /// out where the solve trusts a player model less than fully: that is not
+    /// saved, so what is loaded is another game.
+    ///
+    /// What each hand does is kept to about a tenth of a percent, so the
+    /// loaded solve answers what this one does. Its regrets are a stand-in:
+    /// solving on takes a little longer than from a full save.
+    pub fn save_small(&self, path: &str, exploit_pct: Option<f64>) -> Result<(), String> {
+        replace_file(path, |w| self.write_small(w, exploit_pct))
+    }
+
+    /// The same save into anything that takes bytes, such as memory.
+    pub fn write_small(&self, w: &mut impl Write, exploit_pct: Option<f64>) -> Result<(), String> {
+        w.write_all(MAGIC_SMALL).map_err(|e| e.to_string())?;
+        let header = Header {
+            exploit_pct: exploit_pct.filter(|_| self.rnr_active().is_none()),
+            shape: Some(shape(&self.spot)),
+            ..self.header()
         };
-        w.write_all(magic).map_err(|e| e.to_string())?;
+        write_header(w, &header)?;
+        pack::write(self, self.algo, self.iteration, w)
+    }
+
+    fn header(&self) -> Header {
         // Node-index order, not HashMap order: the header is part of the file
         // identity, and a load-then-save round trip must reproduce it byte for
         // byte even with several locks.
@@ -166,7 +208,7 @@ impl Solver {
             .map(|(k, v)| (*k, v.clone()))
             .collect();
         lock_labels.sort_unstable_by_key(|(idx, _)| *idx);
-        let header = Header {
+        Header {
             config: self.spot.config.clone(),
             iteration: self.iteration,
             algo: Some(self.algo.name().to_string()),
@@ -176,10 +218,19 @@ impl Solver {
             positions: self.positions.clone(),
             board_swaps: self.spot.symmetry_moves_board().then_some(true),
             locks_moved: self.locks_moved().then_some(true),
+            exploit_pct: None,
+            shape: None,
+        }
+    }
+
+    fn write_full(&self, w: &mut BufWriter<std::fs::File>) -> Result<(), String> {
+        let magic = if self.spot.config.tree.icm.is_some() {
+            MAGIC_ICM
+        } else {
+            MAGIC
         };
-        let hjson = serde_json::to_string(&header).map_err(|e| e.to_string())?;
-        w.write_all(hjson.as_bytes()).map_err(|e| e.to_string())?;
-        w.write_all(b"\n").map_err(|e| e.to_string())?;
+        w.write_all(magic).map_err(|e| e.to_string())?;
+        write_header(w, &self.header())?;
         for (store, p) in [
             (&self.regrets[0], 0usize),
             (&self.regrets[1], 1),
@@ -196,13 +247,11 @@ impl Solver {
                 w.write_all(bytes).map_err(|e| e.to_string())
             };
             match store {
-                Store::F32(b) => write_slice(&mut w, b.as_slice())?,
-                _ => write_slice(&mut w, &self.arena_to_f32(store, p))?,
+                Store::F32(b) => write_slice(w, b.as_slice())?,
+                _ => write_slice(w, &self.arena_to_f32(store, p))?,
             }
         }
-        w.flush().map_err(|e| e.to_string())?;
-        // the data must be durable before the rename unlinks the old save
-        w.get_ref().sync_all().map_err(|e| e.to_string())
+        Ok(())
     }
 
     pub fn load(path: &str) -> Result<Solver, String> {
@@ -211,21 +260,20 @@ impl Solver {
 
     pub fn load_with_storage(path: &str, storage: Storage) -> Result<Solver, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let mut r = BufReader::new(file);
+        Solver::read_from(BufReader::new(file), storage)
+    }
+
+    /// Load a save of either kind from anywhere, such as from memory.
+    pub fn read_from(mut r: impl BufRead, storage: Storage) -> Result<Solver, String> {
         let mut magic = [0u8; 10];
         r.read_exact(&mut magic).map_err(|e| e.to_string())?;
-        if magic != MAGIC && magic != MAGIC_ICM {
+        let small = magic == MAGIC_SMALL;
+        if !small && magic != MAGIC && magic != MAGIC_ICM {
             return Err("not a solver save file".to_string());
         }
         let mut header_line = Vec::new();
-        loop {
-            let mut b = [0u8; 1];
-            r.read_exact(&mut b).map_err(|e| e.to_string())?;
-            if b[0] == b'\n' {
-                break;
-            }
-            header_line.push(b[0]);
-        }
+        r.read_until(b'\n', &mut header_line)
+            .map_err(|e| e.to_string())?;
         let header: Header =
             serde_json::from_slice(&header_line).map_err(|e| format!("bad header: {e}"))?;
         // Lenient: a saved config may carry sizing quirks the pre-validation
@@ -238,7 +286,13 @@ impl Solver {
             .tree
             .carry_aggressor_through_checks
             .get_or_insert(true);
-        let spot = Spot::new_lenient(config)?;
+        // how many numbers the file holds: a full save says it right behind
+        // the header, before each part
+        let mut first = match small {
+            true => header.shape.map(|s| s[1]),
+            false => Some(length(&mut r)?),
+        };
+        let spot = Spot::of_save(config, None, first)?;
         // Refuse malformed lock entries here, while no state depends on them:
         // installed unchecked they would panic at the first query instead.
         validate_locks(&spot, &header.locks).map_err(|e| format!("bad lock section: {e}"))?;
@@ -275,11 +329,21 @@ impl Solver {
             // sibling branches must re-materialize the locked sigmas
             solver.mark_sym_dirty();
         }
+        if small {
+            if header.shape != Some(shape(&solver.spot)) {
+                return Err("the save does not fit its tree (tree config changed?)".into());
+            }
+            pack::read(&solver, solver.algo, solver.iteration, &mut r)?;
+            // it holds the branches the solver walks and no others
+            solver.mark_sym_dirty();
+            return Ok(solver);
+        }
         for arena in [0usize, 1, 2, 3] {
             let p = arena % 2;
-            let mut len_bytes = [0u8; 8];
-            r.read_exact(&mut len_bytes).map_err(|e| e.to_string())?;
-            let len = u64::from_le_bytes(len_bytes) as usize;
+            let len = match first.take() {
+                Some(len) => len,
+                None => length(&mut r)?,
+            } as usize;
             let expected = solver.spot.tree.data_size[p] as usize;
             if len != expected {
                 return Err(format!(
@@ -318,5 +382,115 @@ impl Solver {
             }
         }
         Ok(solver)
+    }
+}
+
+/// How many numbers the next part of a full save has.
+fn length(r: &mut impl Read) -> Result<u64, String> {
+    let mut len_bytes = [0u8; 8];
+    r.read_exact(&mut len_bytes).map_err(|e| e.to_string())?;
+    Ok(u64::from_le_bytes(len_bytes))
+}
+
+fn write_header(w: &mut impl Write, header: &Header) -> Result<(), String> {
+    let line = serde_json::to_string(header).map_err(|e| e.to_string())?;
+    writeln!(w, "{line}").map_err(|e| e.to_string())
+}
+
+/// Write a file under a name that may be taken: into `{path}.tmp`, then
+/// renamed over the destination (the idiom the server's report writer uses).
+/// Creating the destination directly truncates the previous valid save BEFORE
+/// the new bytes exist, so disk-full or a kill mid-write destroyed the only
+/// copy.
+fn replace_file(
+    path: &str,
+    write: impl FnOnce(&mut BufWriter<std::fs::File>) -> Result<(), String>,
+) -> Result<(), String> {
+    let tmp = format!("{path}.tmp");
+    let all = || {
+        let file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut w = BufWriter::new(file);
+        write(&mut w)?;
+        w.flush().map_err(|e| e.to_string())?;
+        // the data must be durable before the rename unlinks the old save
+        w.get_ref().sync_all().map_err(|e| e.to_string())?;
+        drop(w);
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    };
+    let res = all();
+    if res.is_err() {
+        std::fs::remove_file(&tmp).ok();
+    }
+    res
+}
+
+impl PackedSolve for Solver {
+    fn hands(&self) -> &[Vec<HandInfo>] {
+        &self.spot.hands
+    }
+
+    fn weights(&self) -> &[Vec<f32>] {
+        &self.spot.weights
+    }
+
+    fn step(&self, node: u32) -> Step {
+        let node = &self.spot.tree.nodes[node as usize];
+        match node.kind {
+            KIND_ACTION => Step::Decision {
+                player: node.player as usize,
+                actions: node.num_children as usize,
+            },
+            KIND_CHANCE => Step::Deal,
+            _ => Step::End,
+        }
+    }
+
+    fn after(&self, node: u32, a: usize) -> u32 {
+        let tree = &self.spot.tree;
+        tree.children[tree.nodes[node as usize].children_start as usize + a]
+    }
+
+    fn deals(&self, node: u32, dealt: &[u8]) -> Vec<(u8, u32)> {
+        let spot = &*self.spot;
+        let at = (dealt.iter()).fold(Dealt::default(), |d, &c| d.push(c));
+        // the solver walks one card of each group that is alike by suit
+        let swaps = match self.use_isomorphism {
+            true => spot.perms_fixing(&at),
+            false => Vec::new(),
+        };
+        (0..52u8)
+            .map(|c| (c, self.after(node, c as usize)))
+            .filter(|&(c, child)| {
+                child != SENTINEL
+                    && !dealt.contains(&c)
+                    && (swaps.iter()).all(|&k| permute_card(c, &spot.suit_perms[k]) >= c)
+            })
+            .collect()
+    }
+
+    fn to_come(&self) -> usize {
+        5 - self.spot.board.len()
+    }
+
+    fn read(&self, node: u32, shares: &mut [f32], regrets: &mut [f32]) {
+        let n = &self.spot.tree.nodes[node as usize];
+        self.solved_strategy_into(n, shares);
+        let store = &self.regrets[n.player as usize];
+        // SAFETY: nothing writes the arenas while a save is made of them
+        unsafe { store.read_f32(node, n.data_offset, regrets.len(), regrets) };
+    }
+
+    fn write(&self, node: u32, sums: &[f32], regrets: &[f32]) {
+        let n = &self.spot.tree.nodes[node as usize];
+        let p = n.player as usize;
+        // SAFETY: every node is written once, and nodes share no entry
+        unsafe {
+            self.strat[p].write_f32(node, n.data_offset, sums.len(), sums);
+            self.regrets[p].write_f32(node, n.data_offset, regrets.len(), regrets);
+        }
+    }
+
+    fn lock(&self, node: u32) -> Option<&[f32]> {
+        self.locks.get(&node).map(Vec::as_slice)
     }
 }

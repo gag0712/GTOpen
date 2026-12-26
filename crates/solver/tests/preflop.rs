@@ -1471,6 +1471,67 @@ fn hero_off_restores_explicit_frozen_seats() {
     );
 }
 
+/// Freezing the hero's own seat holds it as the table was solved, whether HERO
+/// was turned off before or goes with the same change. It used to be held at
+/// its best reply, and refused as unsolved right after HERO was set.
+#[test]
+fn the_heros_seat_is_frozen_as_the_table_solved_it() {
+    for rounds in [0, 100] {
+        let mut s = legacy_solver(hu_limp_config(), table()).unwrap();
+        (0..200).for_each(|_| s.iterate());
+        let solved = s.average_strategy(0);
+        s.set_hero(Some(0)).unwrap();
+        (0..rounds).for_each(|_| s.iterate());
+        s.set_table(vec![true, false], vec![None, None]).unwrap();
+        s.set_hero(None).unwrap();
+        assert_eq!(s.seat_frozen, [true, false]);
+        let held = s.average_strategy(0);
+        assert!(
+            held.iter().zip(&solved).all(|(a, b)| (a - b).abs() < 1e-5),
+            "after {rounds} rounds of HERO"
+        );
+    }
+}
+
+/// Where every other seat follows a profile, HERO needs no solve of the table
+/// before it, and the table then has no play for the hero's seat. Its best
+/// reply is held, the one strategy there is. A hero that has not been solved
+/// either is refused, and a refused table changes nothing.
+#[test]
+fn a_hero_the_table_never_solved_is_frozen_at_its_best_reply() {
+    let station = SeatProfile {
+        name: "station".into(),
+        buckets: (0..NUM_BUCKETS)
+            .map(|_| Some(flat_policy(1.0, 0.0)))
+            .collect(),
+        vs_raise_bands: None,
+        postflop: None,
+        limp_defense: None,
+        response: None,
+    };
+    let mut s = legacy_solver(hu_limp_config(), table()).unwrap();
+    s.set_table(vec![false, false], vec![None, Some(station)])
+        .unwrap();
+    s.set_hero(Some(0)).unwrap();
+    let before = s.arena_snapshot();
+    let err = s
+        .set_table(vec![true, false], vec![None, None])
+        .unwrap_err();
+    assert!(err.contains("solve first"), "{err}");
+    assert_eq!(s.hero, Some(0));
+    assert_eq!(s.seat_frozen, [false, true]);
+    assert!(s.seat_profiles[1].is_some());
+    assert!(s.arena_snapshot() == before);
+
+    (0..100).for_each(|_| s.iterate());
+    let solved = s.average_strategy(0);
+    s.set_table(vec![true, false], vec![None, None]).unwrap();
+    assert_eq!((s.hero, s.iteration), (None, 0));
+    assert_eq!(s.seat_frozen, [true, false]);
+    let held = s.average_strategy(0);
+    assert!(held.iter().zip(&solved).all(|(a, b)| (a - b).abs() < 1e-5));
+}
+
 /// REGRESSION: an explicitly frozen seat must be REFUSED as hero. Hero entry
 /// zeroes the hero's strategy sums ("converges fresh") and hero exit restores
 /// the pre-hero frozen flags, so pin BB -> set_hero(BB) -> hero off used to
@@ -2213,7 +2274,9 @@ fn banded_vs_raise_tightens_vs_big_opens() {
         limp_behind: None,
         dataset: None,
     };
-    let (prof, implied) = s.generate_profile(1, &stats, "banded").unwrap();
+    let (mut prof, implied) = s.generate_profile(1, &stats, "banded").unwrap();
+    // (which band a size falls in; how it moves inside is in preflop_price.rs)
+    prof.response.as_mut().unwrap().usual_prices.clear();
     let bands = prof
         .vs_raise_bands
         .as_ref()
@@ -3116,7 +3179,9 @@ fn limper_defends_at_its_after_limping_rate() {
     whale.flatten = 0.7;
     whale.cont_vs_raise = Some(45.0);
     whale.cont_vs_raise_limped = Some(65.0);
-    let (prof, _) = s.generate_profile(1, &whale, "whale").unwrap(); // HJ
+    // the HJ (how the rate moves with the size is tested in preflop_price.rs)
+    let (mut prof, _) = s.generate_profile(1, &whale, "whale").unwrap();
+    prof.response.as_mut().unwrap().usual_prices.clear();
     assert!(
         prof.limp_defense.is_some(),
         "a limping player gets a limp-defence policy"
@@ -3268,7 +3333,9 @@ fn distinct_limp_entry_ranges_keep_their_conditional_defense() {
     st.iso_raise = Some(8.0);
     st.limp_behind = Some(55.0);
     st.cont_vs_raise_limped = Some(68.7);
-    let (p, _) = s.generate_profile(1, &st, "asymmetric limper").unwrap();
+    let (mut p, _) = s.generate_profile(1, &st, "asymmetric limper").unwrap();
+    // (at any size: how the rate moves with it is tested in preflop_price.rs)
+    p.response.as_mut().unwrap().usual_prices.clear();
     for (entry, defense) in [
         (
             BUCKET_UNOPENED,
@@ -3336,6 +3403,8 @@ fn adaptive_profiles_learn_large_responses_and_preserve_locks() {
     p.buckets = vec![Some(flat_policy(1.0, 0.0)); NUM_BUCKETS];
     p.response = Some(ProfileResponse {
         raise_tilts: Default::default(),
+        usual_prices: Default::default(),
+        painted_hands: Default::default(),
         contextual_reraise: None,
         limp_unopened: None,
         adaptive_from: Some(0.25),
@@ -3414,6 +3483,8 @@ fn adaptive_gap_respects_fixed_actions_instead_of_reporting_their_bleed() {
     let mut p = profile_with(BUCKET_UNOPENED, flat_policy(0.0, 0.0), "fold first in");
     p.response = Some(ProfileResponse {
         raise_tilts: Default::default(),
+        usual_prices: Default::default(),
+        painted_hands: Default::default(),
         contextual_reraise: None,
         limp_unopened: None,
         adaptive_from: Some(0.25),
@@ -3704,6 +3775,25 @@ fn raise_tilts_tell_raisers_and_sizes_apart() {
     assert_eq!(made(&stats), 0);
 }
 
+/// A player who has put nothing in goes on a little more often once a raise
+/// was called, by a third at most. The shipped types once held the number of
+/// players who had called themselves: a nit went on with 59% of all hands.
+#[test]
+fn shipped_types_answer_a_called_raise_much_like_the_raise_alone() {
+    let mut seen = 0;
+    for a in solver::preflop::archetypes_all() {
+        if let (Some(raise), Some(called)) = (a.stats.cont_vs_raise, a.stats.cont_squeeze) {
+            assert!(
+                called <= 1.5 * raise,
+                "{}: {raise}% against a raise, {called}% once it was called",
+                a.name
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen > 40, "only {seen} types");
+}
+
 /// After a point lock the old answer counts as a few rounds, so the seat that
 /// can still adapt gets to its new answer sooner than by outweighing it.
 #[test]
@@ -3713,7 +3803,7 @@ fn a_changed_point_lock_restarts_the_averages() {
         s.iterate();
     }
     assert!(!s.locks_moved());
-    assert_eq!(s.restart_after_locks(), None, "no lock changed");
+    assert!(!s.restart_after_locks(), "no lock changed");
     assert_eq!(s.iteration, 600);
 
     let raise = s.nodes[0]
@@ -3735,9 +3825,8 @@ fn a_changed_point_lock_restarts_the_averages() {
     assert!(kept_on.locks_moved());
 
     let before = s.average_strategy(0);
-    assert_eq!(s.restart_after_locks(), Some(20.0 / 600.0));
+    assert!(s.restart_after_locks());
     assert_eq!(s.iteration, solver::warm::WARM_CLOCK);
-    assert!(!s.locks_moved());
     // the averages count for less and say the same
     for (a, b) in before.iter().zip(s.average_strategy(0)) {
         assert!((a - b).abs() < 1e-5);
@@ -3747,6 +3836,7 @@ fn a_changed_point_lock_restarts_the_averages() {
     for _ in 0..80 {
         s.iterate();
     }
+    assert!(!s.locks_moved(), "it was solved with the lock");
     for _ in 0..600 {
         kept_on.iterate();
     }
@@ -3756,7 +3846,8 @@ fn a_changed_point_lock_restarts_the_averages() {
 
     // unlocking changes the game too, locking the same again does not
     assert!(s.unlock_point(&[raise]).unwrap());
-    assert!(s.restart_after_locks().is_some());
+    assert!(s.restart_after_locks());
+    s.iterate();
     assert!(!s.unlock_point(&[raise]).unwrap());
     assert!(!s.locks_moved());
 }

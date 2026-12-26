@@ -2,14 +2,14 @@
 
 import { readSeatGame, readSeatLibrary, readSeatScenario, readSeatView } from './seat_names.js';
 
-/** Longest error detail the UI will show — the first line of an error body,
- *  clamped, never a whole HTML response. */
-const MAX_DETAIL = 180;
+/** Longest error detail the UI will show: GTOpen's own are a sentence or two
+ *  that end with what to do, so they are shown whole. Of an HTML error page
+ *  only the start of its first line. */
+const MAX_DETAIL = 500;
+const MAX_PAGE_DETAIL = 180;
 
-/** Plain text out of a body that may be an HTML error page. */
+/** Plain text out of an HTML error page. */
 function stripMarkup(text) {
-  if (!text) return '';
-  if (!/<[a-z!/]/i.test(text)) return text;
   try {
     const doc = new DOMParser().parseFromString(text, 'text/html');
     return doc.body ? (doc.body.textContent || '') : '';
@@ -20,13 +20,15 @@ function stripMarkup(text) {
 
 /** First non-empty line of an error body, whitespace collapsed and clamped. */
 function summarize(text) {
-  const first = stripMarkup(text)
+  const page = /<[a-z!/]/i.test(text || '');
+  const most = page ? MAX_PAGE_DETAIL : MAX_DETAIL;
+  const first = (page ? stripMarkup(text) : text || '')
     .split(/\r?\n/)
     .map(line => line.trim())
     .find(Boolean) || '';
   const clean = first.replace(/\s+/g, ' ').trim();
   if (!clean) return '';
-  return clean.length > MAX_DETAIL ? `${clean.slice(0, MAX_DETAIL - 1).trimEnd()}…` : clean;
+  return clean.length > most ? `${clean.slice(0, most - 1).trimEnd()}…` : clean;
 }
 
 /** A failed API call: HTTP status (0 = no response) plus a clamped detail. */
@@ -81,6 +83,8 @@ let players = 2;
 export const spotPlayers = () => players;
 export function setSpotPlayers(n) { players = n === 3 ? 3 : 2; }
 const mw = () => players === 3;
+/** The lock calls take the same bodies for both kinds of spot. */
+const lockUrl = path => (mw() ? '/api/mw' : '/api') + path;
 /** A spot request for three players carries `ranges`, a heads-up one
  *  `range_oop` / `range_ip`. */
 export const isThreeWay = spot => Array.isArray(spot?.ranges);
@@ -97,6 +101,12 @@ function mwStatus(st) {
     history: (st.history || []).map(h => Array.isArray(h) ? { iteration: h[0], exploit_pct: h[1] } : h),
     tree: st.tree ? { arena_mb: st.tree.arena_mb_compressed, vram_mb: st.tree.gpu_mb, ...st.tree } : st.tree,
   };
+}
+
+/** A request whose reply stays the same: asked once, and again only after it failed. */
+function once(ask) {
+  let got = null;
+  return () => (got ||= ask().catch(e => { got = null; throw e; }));
 }
 
 export const api = {
@@ -121,14 +131,36 @@ export const api = {
   stop: () => req('POST', mw() ? '/api/mw/stop' : '/api/stop'),
   status: () => mw() ? req('GET', '/api/mw/status').then(mwStatus) : req('GET', '/api/status'),
   version: () => req('GET', '/api/version'),
+  /** End an installed GTOpen; 409 names what is running unless `force`. */
+  quit: force => req('POST', '/api/quit', { force }),
   /** Name the two players of the loaded two-player spot (labels only, no rebuild). */
   setPositions: positions => req('POST', '/api/spot/positions', { positions }),
-  node: path => req('POST', mw() ? '/api/mw/node' : '/api/node', { path }),
+  // `light`: only the strategy is wanted. A three-player node can then leave
+  // out its EVs, which take minutes at the flop of a big solve.
+  node: (path, light = false) => mw() ? req('POST', '/api/mw/node', light ? { path, strategy_only: true } : { path }) : req('POST', '/api/node', { path }),
   exploit: (path, exploiter) => req('POST', mw() ? '/api/mw/exploit' : '/api/exploit', { path, exploiter }),
   /** Why a bet (action `target`) gains over the check, hand by hand; `groups`
-   *  labels the other player's hands. Two-player spots only. */
-  why: (path, target, groups) => req('POST', '/api/why', { path, target, groups }),
-  whyProgress: () => req('GET', '/api/why/progress'),
+   *  labels the other player's hands, with three players every player's. */
+  why: (path, target, groups) => req('POST', mw() ? '/api/mw/why' : '/api/why', { path, target, groups }),
+  whyProgress: () => req('GET', mw() ? '/api/mw/why/progress' : '/api/why/progress'),
+  /** Solve on from a decision with other sizes, one solve per menu ("33 75");
+   *  `itself`: the page asks unasked, so only what takes a moment starts. */
+  resize: (path, menus, itself = false) => req('POST', '/api/resize', { path, menus, by_itself: itself }),
+  /** The same with the sizes the solve has, closer than it plays there. */
+  resizeCloser: path => req('POST', '/api/resize', { path, closer: true }),
+  /** How close the loaded solve plays a decision: a status with nothing solved. */
+  resizeLoaded: path => req('POST', '/api/resize/loaded', { path }),
+  resizeStatus: () => req('GET', '/api/resize'),
+  resizeStop: () => req('POST', '/api/resize/stop'),
+  /** A node of one of those solves, in the shape of `node`. */
+  resizeNode: (id, row, path) => req('POST', '/api/resize/node', { id, row, path }),
+  /** The kept solve (kept.js): what it is, null when none is. */
+  kept: () => req('GET', '/api/kept'),
+  /** Keep the open solve, or a save: `{ save, players }`. */
+  keep: (save = {}) => req('POST', '/api/kept', save),
+  keptDrop: () => req('POST', '/api/kept/drop'),
+  /** A decision of the open solve in the kept one: `view` in the shape of `node`. */
+  keptNode: path => req('POST', '/api/kept/node', { path }),
   pfBuild: (cfg, model) => req('POST', '/api/preflop/spot' + (model ? `?multiway_model=${encodeURIComponent(model)}` : ''), cfg),
   pfEstimate: cfg => req('POST', '/api/preflop/estimate', cfg),
   pfSolve: opts => req('POST', '/api/preflop/solve', opts || {}),
@@ -140,8 +172,9 @@ export const api = {
   pfNode: path => req('POST', '/api/preflop/node', { path }).then(readSeatView),
   pfExport: path => req('POST', '/api/preflop/export', { path }),
   pfExport3: path => req('POST', '/api/preflop/export3', { path }),
-  // what each action is worth to each hand class (My Hands)
-  pfActionEvs: path => req('POST', '/api/preflop/action-evs', { path }),
+  // what each action is worth to each hand class (My Hands). The Preflop Lab's chart asks on the
+  // side (`giveWay`): the server drops it for any other request, and then answers null
+  pfActionEvs: (path, giveWay = false) => req('POST', '/api/preflop/action-evs', { path, give_way: giveWay }),
   // My Hands: sessions of played hands and the worker that solves their flops
   handsList: () => req('GET', '/api/hands'),
   handsGet: (name, resultsOnly = false) => req('POST', '/api/hands/get', resultsOnly ? { name, results_only: true } : { name }),
@@ -155,9 +188,10 @@ export const api = {
   // Practice: hands dealt from the open solves, and the rounds played
   practiceRounds: () => req('GET', '/api/practice'),
   practiceKeep: round => req('POST', '/api/practice', { round }),
-  practiceDeal: body => req('POST', '/api/practice/deal', body),
-  practiceAct: body => req('POST', '/api/practice/act', body),
-  practiceWhy: body => req('POST', '/api/practice/why', body),
+  practiceDeal: body => req('POST', mw() ? '/api/mw/practice/deal' : '/api/practice/deal', body),
+  // a hand goes on in the kind of solve it was dealt from
+  practiceAct: body => req('POST', body.cards.length === 3 ? '/api/mw/practice/act' : '/api/practice/act', body),
+  practiceWhy: ({ hero, cards, ...body }) => req('POST', cards.length === 3 ? '/api/mw/practice/why' : '/api/practice/why', { ...body, cards: cards[hero] }),
   practicePreflop: body => req('POST', '/api/practice/preflop', body),
   share: () => req('GET', '/api/share'),
   shareSet: body => req('POST', '/api/share', body),
@@ -166,11 +200,16 @@ export const api = {
   pfGenerate: (seat, stats, name, adaptive_from = 0.25) => req('POST', '/api/preflop/generate', { seat, stats, name, adaptive_from }),
   pfContextualPreview: (version, cfg, seat, context) => req('POST', '/api/preflop/contextual-preview', { version, cfg, seat, context }),
   pfModelEvidence: body => req('POST', '/api/preflop/model-evidence', body),
-  pfArchetypes: () => req('GET', '/api/preflop/archetypes'),
+  // several MB and always the same: one load for the Preflop Lab and Practice
+  pfArchetypes: once(() => req('GET', '/api/preflop/archetypes')),
   rangeLab: () => req('GET', '/api/preflop/rangelab').then(readSeatLibrary),
   rangeLabNode: request => req('POST', '/api/preflop/rangelab/node', request).then(readSeatView),
   rangeLabExport: request => req('POST', '/api/preflop/rangelab/export', request),
   pfHero: seat => req('POST', '/api/preflop/hero', { seat }),
+  // one decision of the preflop game locked (server level 41): `mode` as for `lock`, a hand by its name ("AKs")
+  pfLock: (path, mode) => req('POST', '/api/preflop/lock', { path, mode }),
+  pfUnlock: path => req('POST', '/api/preflop/unlock', { path }),
+  pfClearLocks: () => req('POST', '/api/preflop/locks/clear'),
   pfTrust: trust => req('POST', '/api/preflop/trust', { trust }),
   pfProfiles: () => req('GET', '/api/preflop/profiles'),
   pfProfileSave: (name, profile) => req('POST', '/api/preflop/profiles/save', { name, profile }),
@@ -184,13 +223,13 @@ export const api = {
   // keep: false = lock this decision only; 'own' = also keep the locked
   // player's earlier decisions on the line as solved; 'all' = both players'
   // (all an older server knows)
-  lock: (path, mode, label, keep = false) => req('POST', '/api/lock', { path, mode, label, ...keepLine(keep) }),
+  lock: (path, mode, label, keep = false) => req('POST', lockUrl('/lock'), { path, mode, label, ...keepLine(keep) }),
   fit: (path, freqs, label, keep = false) => req('POST', '/api/fit', { path, freqs, label, ...keepLine(keep) }),
   fitCancel: (path = null) => req('POST', '/api/fit/cancel', { path }),
   fits: () => req('GET', '/api/fits'),
-  lockHistory: () => mw() ? Promise.resolve({ undo: [], redo: [] }) : req('GET', '/api/locks/history'),
-  lockUndo: () => req('POST', '/api/locks/undo'),
-  lockRedo: () => req('POST', '/api/locks/redo'),
+  lockHistory: () => req('GET', lockUrl('/locks/history')),
+  lockUndo: () => req('POST', lockUrl('/locks/undo')),
+  lockRedo: () => req('POST', lockUrl('/locks/redo')),
   profileLocks: (player, stats, aggressor, pot_type = null, name = null) =>
     req('POST', '/api/profile_locks', { player, stats, aggressor, pot_type, name }),
   profileLocksClear: () => req('DELETE', '/api/profile_locks'),
@@ -200,18 +239,19 @@ export const api = {
   reportsQueue: body => req('POST', '/api/reports/queue', body),
   reportsQueueRemove: id => req('POST', '/api/reports/queue/remove', { id }),
   reportsEstimate: body => req('POST', '/api/reports/estimate', body),
+  reportsCard: body => req('POST', '/api/reports/card', body),
   reportsStatus: () => req('GET', '/api/reports/status'),
-  reportsStop: () => req('POST', '/api/reports/stop'),
+  /** Stops the report of that name, and not one that has begun since. */
+  reportsStop: name => req('POST', '/api/reports/stop', { name }),
   reportsList: () => req('GET', '/api/reports'),
   reportsGet: name => req('POST', '/api/reports/get', { name }),
   reportsLines: (name, line) => req('POST', '/api/reports/lines', { name, line }),
   reportsDelete: name => req('POST', '/api/reports/delete', { name }),
-  unlock: path => req('POST', '/api/unlock', { path }),
-  // a three-player spot has no node locks yet
-  locks: () => mw() ? Promise.resolve([]) : req('GET', '/api/locks'),
-  locksList: () => mw() ? Promise.resolve({ locks: [], profile: [0, 0] }) : req('GET', '/api/locks/list'),
-  locksClear: () => req('POST', '/api/locks/clear'),
-  runouts: path => req('POST', '/api/runouts', { path }),
+  unlock: path => req('POST', lockUrl('/unlock'), { path }),
+  locks: () => req('GET', lockUrl('/locks')),
+  locksList: () => req('GET', lockUrl('/locks/list')),
+  locksClear: () => req('POST', lockUrl('/locks/clear')),
+  runouts: path => req('POST', mw() ? '/api/mw/runouts' : '/api/runouts', { path }),
   parseRange: text => req('POST', '/api/range/parse', { text }),
   presets: () => req('GET', '/api/presets'),
   save: name => req('POST', mw() ? '/api/mw/save' : '/api/save', { name }),
@@ -235,10 +275,11 @@ export const api = {
 };
 
 let toastTimer = null;
+/** A short message at the bottom, there as long as it takes to read. */
 export function toast(msg, isError = false) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.className = isError ? 'show error' : 'show';
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.className = ''; }, isError ? 5000 : 2500);
+  toastTimer = setTimeout(() => { el.className = ''; }, Math.max(isError ? 5000 : 2500, 60 * String(msg).length));
 }

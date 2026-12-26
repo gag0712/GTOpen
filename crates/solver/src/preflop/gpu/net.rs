@@ -85,23 +85,8 @@ impl NetGpu {
         feat_dim: usize,
         out_dim: usize,
         terminals: usize,
-        arch: &'static str,
     ) -> Result<Self, String> {
-        static PTX: std::sync::OnceLock<Result<cudarc::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        let ptx = PTX
-            .get_or_init(|| {
-                cudarc::nvrtc::compile_ptx_with_opts(
-                    include_str!("net.cu"),
-                    cudarc::nvrtc::CompileOptions {
-                        arch: Some(arch),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)
-            })
-            .clone()?;
-        let module = ctx.load_module(ptx).map_err(e)?;
+        let module = crate::gpu::programs::module(ctx, include_str!("net.cu"))?;
         let chunk = Self::chunk_of(terminals);
         let width = widest(members, out_dim);
         let members = members

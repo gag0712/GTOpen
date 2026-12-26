@@ -8,6 +8,7 @@ For installing and using the app, start with the [README](../README.md). For wor
 | --- | --- |
 | `crates/solver` | The Rust engine: the postflop solver, the Preflop Lab and the CUDA kernels |
 | `crates/server` | The local HTTP server and API; it also serves `web/` |
+| `crates/launcher` | Starts an installed GTOpen (the Mac app, the Windows setup). A checkout does not use it. See [the installable packages](packages.md) |
 | `web` | The browser page: plain HTML, CSS and JavaScript modules, no build step |
 | `tools` | Launchers, page tests (`test_*.mjs`), the data generator and the leaf-net training harness |
 | `research` | Reports, scripts and figures from performance and modeling studies; [where the raw records are](../research/README.md) |
@@ -17,11 +18,12 @@ For installing and using the app, start with the [README](../README.md). For wor
 
 ### Using the solver crate on its own
 
-`crates/solver` does not build from `crates/` alone. It compiles in three files from
+`crates/solver` does not build from `crates/` alone. It compiles in four files from
 other folders, so a sparse or vendored checkout needs these as well:
 
 - `tools/datagen/mixes.json`
 - `cache/contextual/ignition-nl10-reraise-v1.json`
+- `cache/preflop_tie169_exact.bin`
 - `research/preflop-evolution/behavior/pass3/evidence-metadata.json`
 
 Keep `.cargo/config.toml` too: it builds for your own processor, which makes CPU solves
@@ -30,8 +32,11 @@ the working directory.
 
 ### The whole history
 
-The README's `git clone --depth 1` brings the current files only. `git fetch --unshallow` adds
-the history (about 1 GB), which `git log` and `git blame` need. On Windows run
+The README's `git clone --filter=blob:none` brings every commit but only the current files. Git
+downloads an old version of a file when a command asks for it, so `git log` works at once, while
+`git blame` or an older commit needs a connection. `git fetch --refetch --no-filter` brings
+everything at once (more than 1 GB). `--depth 1` is no good for a copy that is kept: once a
+branch older than the copy is merged, the next `git pull` downloads the whole history. On Windows run
 `git config core.longpaths true` before checking out a commit older than 26 December 2026:
 those hold research records with very long file names.
 
@@ -47,9 +52,23 @@ cargo test --release --features gpu --test gpu --test preflop_gpu -- --test-thre
 # Three-player GPU tests (marked ignored, so the plain command skips them)
 cargo test --release --features gpu -p solver --lib multiway -- --ignored --test-threads=1
 
+# A Mac's own GPU (docs/metal.md has the rest)
+cargo test --release -p solver --features metal --test metal -- --test-threads=1
+
 # Page tests, one file each
 node tools/test_version.mjs
 ```
+
+### Using the app at random
+
+`node tools/random_use.mjs api` asks a server of its own for two minutes: spots, locks,
+solves, saves, walks through the trees, in any order and sometimes several at once. It
+checks what has to be true of every answer: a hand's shares add up to 1, the players'
+EVs to the pot, a save gives back the same play. `node tools/random_use.mjs page` clicks
+and writes on the page in Chrome and looks for errors. `--seed` and `--seconds` say which
+way and how long. What goes wrong is told with the last things done before it. Try a few
+seeds after a change of the server's sessions or of a whole tab: what several features do
+to each other is seldom in a test of one of them.
 
 ## Versions
 

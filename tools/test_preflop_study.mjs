@@ -32,8 +32,24 @@ assert.equal(guide.steps[1].text, 'Click "edit" beside UTG. On the UNOPENED tab,
 assert.equal(guide.steps[2].text, 'Press RE-SOLVE. It starts over, so it takes about as long as the first solve. When it is done, UTG\'s Limp 1 bb shows a real share in the strip above and this line is solved.');
 assert.match(guide.after, /not the game where everyone plays perfectly\. To go back, set UTG to "Solver" and press RE-SOLVE\./);
 assert.ok(guide.steps.every(s => !s.done));
-// no lock anywhere: the Preflop Lab has no control for one
-assert.doesNotMatch(JSON.stringify(guide), /\block\b/i);
+// a lock on that decision is the quick way, on a server that has locks
+assert.equal(guide.lock, null);
+assert.doesNotMatch(JSON.stringify(guide.steps) + guide.why + guide.after, /\block\b/i);
+const locks = studyGuide(limp, { state: 'solver' }, TYPES, { ...UI, locks: true });
+assert.equal(locks.lock.text, 'The quick way: lock only that decision. Click the hands in its chart that should limp. In the NODE LOCKING box press "always" beside Limp 1 bb, lock the hands and press RE-SOLVE. The solver still works out the rest of UTG\'s play.');
+assert.equal(locks.lock.or, 'The long way: make UTG a player type, who plays all of the hand that way.');
+assert.deepEqual([locks.why, locks.steps], [guide.why, guide.steps]);
+assert.match(locks.after, /To go back, take the lock off or set UTG to "Solver" and press RE-SOLVE\./);
+const typed = studyGuide(limp, { state: 'model', label: 'TAG' }, TYPES, { ...UI, locks: true }).lock;
+assert.match(typed.text, /UTG still plays the rest of the hand as "TAG"\.$/);
+assert.equal(typed.or, 'The long way: change the player type of UTG, for all of the hand.');
+assert.match(studyGuide(limp, { state: 'frozen' }, TYPES, { ...UI, locks: true }).lock.text, /The rest of UTG's play stays frozen\.$/);
+
+// with HERO on only that seat goes on learning
+const rest = (hero, seat = { state: 'solver' }) => studyGuide(limp, seat, TYPES, { ...UI, locks: true, hero }).lock.text;
+assert.match(rest('HJ'), /The rest of UTG's play stays as it was solved, since HERO is on\.$/);
+assert.match(rest('UTG'), /The solver still works out the rest of UTG's play\.$/);
+assert.match(rest('HJ', { state: 'frozen' }), /The rest of UTG's play stays frozen\.$/);
 
 // the first step follows the seat
 assert.match(studyGuide(limp, { state: 'frozen' }, TYPES, UI).steps[0].text, /change UTG from "Frozen" to/);

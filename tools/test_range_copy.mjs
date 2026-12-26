@@ -1,0 +1,71 @@
+// "copy range" above the hand grids (web/js/range_copy.js) and what Browse
+// offers there. Run: node tools/test_range_copy.mjs
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { rangeText, classEntries, initRangeCopy } from '../web/js/range_copy.js';
+import { walkByKeys } from '../web/js/line_keys.js';
+import { Browser } from '../web/js/browse.js';
+import { cardFromString, comboIndex } from '../web/js/cards.js';
+
+const combo = (a, b) => comboIndex(cardFromString(a), cardFromString(b));
+
+// ---- the text: a class where all its combos are alike, else the combos ----
+const suits = ['c', 'd', 'h', 's'];
+const aks = suits.map(s => combo('A' + s, 'K' + s));
+assert.deepEqual(rangeText(aks.map(k => [k, 1])), { text: 'AKs', combos: 4 });
+assert.deepEqual(rangeText(aks.map(k => [k, 0.25])), { text: 'AKs:0.25', combos: 1 });
+assert.equal(rangeText(aks.slice(0, 3).map(k => [k, 1])).text, 'AcKc,AdKd,AhKh', 'one is on the board');
+assert.equal(rangeText([[aks[0], 0.5], [aks[1], 0.125]]).text, 'AcKc:0.5,AdKd:0.125');
+// what would be written as 0 is left out, and nothing is more than a whole combo
+assert.deepEqual(rangeText([[aks[0], 0.0004], [aks[1], 0], [aks[2], NaN]]), { text: '', combos: 0 });
+assert.deepEqual(rangeText([[aks[0], 1.0000001]]), { text: 'AcKc', combos: 1 });
+
+// ---- a chart of classes: rows and columns as the page draws them, AA first ----
+const chart = classEntries((i, j) => (i === 0 && j === 0 ? 1 : i === 0 && j === 1 ? 0.5 : i === 1 && j === 0 ? 0.25 : 0));
+assert.equal(chart.length, 1326);
+assert.deepEqual(rangeText(chart), { text: 'AA,AKs:0.5,AKo:0.25', combos: 6 + 4 * 0.5 + 12 * 0.25 });
+
+// ---- what Browse offers ----
+const hand = (a, b, reach, strategy) => ({ c1: cardFromString(a), c2: cardFromString(b), reach, strategy });
+const browser = (over = {}) => Object.assign(Object.create(Browser.prototype), {
+  player: 0, posLabel: p => ['BB', 'BTN'][p], filtersActive: () => false, handMatches: () => true,
+  view: {
+    node_type: 'action', player: 0, actions: [{ label: 'Check' }, { label: 'Bet 45 (75%)' }],
+    players: [{ hands: [hand('Ah', 'Kh', 1, [0.25, 0.75]), hand('7d', '7c', 0.5, [1, 0])] }, { hands: [hand('Qs', 'Qd', 0.4, null)] }],
+  },
+}, over);
+const read = b => b.copyRanges().map(r => [r.name, rangeText(r.entries).text]);
+assert.deepEqual(read(browser()), [
+  ["all of BB's hands here", 'AhKh,7d7c:0.5'],
+  ['BB: Check', 'AhKh:0.25,7d7c:0.5'],
+  ['BB: Bet 45 (75%)', 'AhKh:0.75'],
+]);
+assert.deepEqual(read(browser({ player: 1 })), [["all of BTN's hands here", 'QsQd:0.4']], 'the other player takes no action here');
+assert.deepEqual(read(browser({ filtersActive: () => true, handMatches: (_, hi) => hi === 1 })), [
+  ["all of BB's filtered hands here", '7d7c:0.5'], ['BB: Check', '7d7c:0.5'], ['BB: Bet 45 (75%)', ''],
+]);
+assert.deepEqual(browser({ view: null }).copyRanges(), [], 'the first decision is still on its way');
+
+// ---- the open menu has the hands of the decision it was opened at: a key that walks on from there shuts it ----
+{
+  const { El } = await import('./mini_dom.mjs');
+  const wrap = new El();
+  wrap.innerHTML = '<button></button><div class="hidden"></div>';
+  document.body.append(wrap);
+  walkByKeys({ shown: () => true, busy: () => false, press: key => key === 'C' }); // both pages have the keys first
+  initRangeCopy(wrap, () => [{ name: "all of BB's hands here", entries: aks.map(k => [k, 1]) }]);
+  const [button, menu] = wrap.children, shut = () => menu.classList.contains('hidden');
+  await button.click();
+  assert.match(menu.textContent, /all of BB's hands here4\.0/);
+  await button.fire('keydown', { key: 'Shift' });
+  assert.equal(shut(), false, 'this key does nothing');
+  await button.fire('keydown', { key: 'c' });
+  assert.equal(shut(), true, 'a check');
+}
+
+// ---- both pages have the button with its menu behind it ----
+const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+for (const id of ['copy-range', 'pfl-copy-range']) {
+  assert.match(html, new RegExp(`id="${id}">\\s*<button[^>]*aria-expanded="false"[^>]*>[^<]*</button>\\s*<div class="view-menu copy-menu hidden"></div>`), id);
+}
+console.log('range copy: ok');

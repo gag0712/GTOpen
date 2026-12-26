@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { fmtNum, modelLabel, reportCardFacts } from '../web/js/report_labels.js';
+import { clockText, fmtNum, modelLabel, reportCardFacts } from '../web/js/report_labels.js';
 
 // A card is built from the list endpoint's summary only — no name parsing.
 const full = {
@@ -25,9 +25,17 @@ assert.equal(reportCardFacts({ size: 12.5 }).detail, '');
 assert.deepEqual(reportCardFacts({}), { context: '', detail: '' });
 assert.deepEqual(reportCardFacts(), { context: '', detail: '' });
 
+// Three players: a stack each, and one menu for all or one each.
+assert.equal(reportCardFacts({ pot: 7.5, stacks: [97.5, 97.5, 97.5], seat_sizes: [['33/r60', '75', '75']] }).detail,
+  'pot 7.5 · stack 97.5 · sizes F 33/r60 · T 75 · R 75');
+assert.match(reportCardFacts({ stacks: [60, 40, 60], seat_sizes: [['33'], ['50'], ['33']] }).detail,
+  /stacks 60\/40 · sizes F 33 \| F 50 \| F 33/);
+
 assert.equal(modelLabel(undefined), 'GTO');
 assert.equal(modelLabel('Data · TAG · station'), 'vs TAG · station');
 assert.equal(modelLabel('fish'), 'vs fish');
+
+assert.equal(clockText(new Date(2026, 0, 5, 3, 7)), '2026-01-05 03:07');
 
 assert.equal(fmtNum(100), '100');
 assert.equal(fmtNum(12.5), '12.5');

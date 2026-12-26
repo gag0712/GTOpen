@@ -320,10 +320,10 @@ impl ShareState {
             return Some(self.relay.clone());
         };
         let mut known = lock_unpoisoned(&self.address);
-        if let Some((at, address)) = known.as_ref() {
-            if Instant::now() < *at {
-                return address.clone();
-            }
+        if let Some((at, address)) = known.as_ref()
+            && Instant::now() < *at
+        {
+            return address.clone();
         }
         let read = read_small(source, 30).and_then(|text| relay_address(&text));
         let (address, again) = match read {
@@ -399,10 +399,10 @@ impl ShareState {
     fn keep(&self, s: Situation) {
         let key = s.key();
         let path = self.situation_path(key);
-        if !path.exists() {
-            if let Ok(text) = serde_json::to_string(&s) {
-                let _ = write_atomic(&path, &text);
-            }
+        if !path.exists()
+            && let Ok(text) = serde_json::to_string(&s)
+        {
+            let _ = write_atomic(&path, &text);
         }
         let mut kept = lock_unpoisoned(&self.kept);
         if kept.0.insert(key, s).is_none() {
@@ -819,7 +819,7 @@ fn pool_solve(inputs: &datagen::ExampleInputs, stop: &dyn Fn() -> bool) -> Solve
         }
     };
     #[cfg(feature = "gpu")]
-    if gpu_enabled() {
+    if gpu_answers() {
         // Other GTOpen programs on this card (a pool generator, a validator)
         // take turns, and so does this solve. The wait can be long, so look
         // again afterwards whether the user wants the solver.
@@ -877,7 +877,7 @@ fn pool_solve(inputs: &datagen::ExampleInputs, stop: &dyn Fn() -> bool) -> Solve
 
 fn engine() -> &'static str {
     #[cfg(feature = "gpu")]
-    if gpu_enabled() {
+    if gpu_answers() {
         return "gpu";
     }
     "cpu"
@@ -929,14 +929,13 @@ impl ShareState {
     }
 
     fn mark_seen(&self, w: &mut Worker, key: &str) {
-        if w.seen.insert(key.to_string()) {
-            if let Ok(mut f) = std::fs::OpenOptions::new()
+        if w.seen.insert(key.to_string())
+            && let Ok(mut f) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(self.dir.join("seen.txt"))
-            {
-                let _ = writeln!(f, "{key}");
-            }
+        {
+            let _ = writeln!(f, "{key}");
         }
     }
 
@@ -1402,11 +1401,11 @@ fn tick(app: &AppState, w: &mut Worker) -> bool {
                 table: situation.table.clone(),
             };
             // an example that would not pass the validator's cheap checks is not kept
-            if fmt::check_tags(&ex).is_none() {
-                if let Err(e) = share.store(w, &ex) {
-                    lock_unpoisoned(&share.live).error = format!("could not keep a solve: {e}");
-                    return false;
-                }
+            if fmt::check_tags(&ex).is_none()
+                && let Err(e) = share.store(w, &ex)
+            {
+                lock_unpoisoned(&share.live).error = format!("could not keep a solve: {e}");
+                return false;
             }
         }
         Solved::TooBig => share.bump_stats(|s| s.too_big += 1),

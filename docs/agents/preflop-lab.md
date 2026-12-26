@@ -83,7 +83,8 @@ game). Config shape (see `PreflopConfig` in
 - `realization`: new UI scenarios use "leafnet" with `leaf_net: "v4"`
   ("learned flop values", on by default since 2026-11): the balanced model
   plus a net's correction at heads-up flop leaves, trained on exact flop
-  solves. Since 1.56.0 a new game without tournament payouts also names
+  solves. Since 1.56.0 a new game (one with tournament payouts since 1.106.0,
+  server level 60) also names
   `leaf_net_3p: "v1"`, the three-player leaf net (`preflop/leaf3.rs`,
   `tools/leafnet3`), which corrects the check-down value of flops three
   players see; such a game saves as `GTOPREFLOPC` (v12). The page sends it
@@ -132,6 +133,15 @@ game). Config shape (see `PreflopConfig` in
   `docs/technical_reference.md`; tests in
   `crates/solver/src/preflop/splash_tests.rs` and
   `node tools/test_preflop_splash.mjs`.
+- Tournament payouts: `icm.stack_off` (0.4) is how often a flop is played for
+  the stacks, `icm.stack_off_3p` the same for a flop three or more players
+  see. A game without the second one uses the first for both, as every game
+  before it did, so keep it absent in a loaded game, and never send it
+  without `leaf_net_3p` (`createIcmControls` in `web/js/preflop_icm.js`,
+  `node tools/test_lab_prizes.mjs`).
+  Only `IcmTables::build` reads them; the card gets the finished weights.
+  Measure a change with the examples `leafnet_icm_check` and
+  `leafnet_icm_check3` and the scripts in `tools/stack_off/`.
 - Bounties: `icm.bounties` (`{seats, elsewhere, paid, start?}`, the payouts'
   unit; the form counts in starting bounties) adds the bounties taken and a
   chip share of the ones left to every ICM outcome (`icm/bounty.rs`,
@@ -152,6 +162,11 @@ game). Config shape (see `PreflopConfig` in
   claim full multiway postflop solving or exact equity. Legacy saves retain
   `legacy_product`; RE-SOLVE preserves that model. Build a fresh game to change
   models. V2 saves require model metadata and are refused by old binaries.
+- Three engines play the same rounds: the CPU's (`preflop/mod.rs`), CUDA's
+  (`preflop/kernels.cu`) and the Mac's (`metal/preflop/kernels.metal`, laid out
+  by `plan.rs` beside it; [metal.md](../metal.md#the-preflop-lab)). Change what a
+  round, an ending or the accuracy check does in all three, and run
+  `tests/preflop_gpu.rs` and `tests/preflop_metal.rs`.
 
 ## Endpoints
 
@@ -170,12 +185,14 @@ solve then ends with one last accuracy check, so `gaps` and
 "final_check"`; a build or load over a running solve skips the check; `phase:
 "waiting"` is a solve that waits for a stopped postflop solve to free the card),
 `node` `{"path":[i,j,...]}` (action indices; returns actor, actions+freqs,
-`strategy` as na×169 action-major flat array, per-class reach), `generate`
+`strategy` as na×169 action-major flat array, per-class reach), `action-evs`
+(what each action is worth to each class, see "EV on the chart"), `generate`
 `{"seat":i,"stats":{...},"name":"..."}` (stat-driven profile from the CURRENT
 solved equilibrium — solve a baseline first; returns `profile` + `implied`
 readback), `table` `{"seats":[{"frozen":bool,"profile":obj|null}...]}` (rule
 seats; a table where all non-hero seats are ruled makes a plain solve = hero
-max-exploit; 409 while running), `hero`, `lock`/`unlock`, `save`/`load`/`saves`
+max-exploit; 409 while running), `hero`, `lock`/`unlock`/`locks/clear` (see
+"Locks on one spot"), `save`/`load`/`saves`
 (named baselines — save solved baselines, reloading beats re-solving),
 `export` (send a HU flop node to the postflop solver).
 
@@ -204,6 +221,161 @@ exactly that mix. A name (FOLD / CALL / RAISE / JAM) sets a brush that only
 does that; right-click copies a hand's mix into the brush. A `BucketPolicy`
 already stores `call` / `raise` / `jam` per class, so this is page-only
 (`web/js/preflop_brush.js`, `node tools/test_preflop_brush.mjs`).
+
+A model's answer to a raise moves with what the call costs
+(`crates/solver/src/preflop/price.rs`, counted in
+[raise_sizes.md](../raise_sizes.md)). The policies in a profile are for an
+ordinary raise. `ProfileResponse.usual_prices` says what that costs, by
+situation, and `generate_profile` writes it. A situation that is not listed
+answers every size alike: that is every profile saved before 2026-12-25, so a
+saved game keeps the answers it was solved with. A band by size
+(`cont_vs_raise_bands`) has a price of its own there (`raise_3.5`) and moves
+around it. Measured `raise_tilts` and `contextual_reraise` go first. The seats
+move the folds too (`PreflopSolver::seats`), not heads-up. `fold_to_3bet` is the
+raiser's own rate; who came in otherwise has `REBET`, `CALLED` or `LIMPED`.
+The share is one of the hands the seat has left there: `range_at` plays the
+model through the line, every earlier decision at the price it had. Answers are
+kept by `PNode::past`, one number for all the model looked at on the way, so a
+new input of `profile_sigma` goes into `past` too (a test asks every node alone
+and after all others: `--lib preflop::price`).
+Hands painted in the editor are listed in `ProfileResponse.painted_hands` and
+stay as painted. Tests: `--test preflop_price`.
+
+## EV on the chart
+
+STRAT / EV above the chart colors it by what each hand makes at the decision on
+screen, with the number in the cell. A hand's tip has every action's EV beside
+how often it is taken, in both views, and how close the best two are. Words,
+colors and the kept values: `web/js/preflop_ev.js`; drawing: `drawChart` in
+`preflop_lab.js`; engine: `PreflopSolver::action_values` over
+`crates/solver/src/preflop/reply.rs`. Tests: `cargo test --release -p solver
+--lib checkpoint_tests`, `cargo test --release -p server action_values`,
+`node tools/test_preflop_ev.mjs`.
+
+- `action-evs {"path":[...],"give_way"?}` answers `evs` (na×169, action-major,
+  over the whole hand: a fold is minus what the seat has in), `zero` (169: what
+  giving the hand up here leaves) and `iteration`; 409 while a solve runs. The
+  page shows `evs - zero`, so a fold is 0 as on Browse. Where the seat can check
+  instead of folding, `zero` is losing what it has in the pot, with payouts in
+  prize money (`give_up_values`), and the legend says "0 = giving the hand up".
+  Everything is in bb; with payouts that is bb of prize money, and the legend
+  says so.
+- A cell is the hand as it plays here: its mix times the actions' EV. After the
+  action the seat is taken to play its best and the others as solved. So for a
+  seat with a player model the tip shows what its habits give up, and the EV of
+  an action the range takes less than 1 in 1,000 (`RARE_STEP`) is rough: the tip
+  marks it "~" and leaves it out of "Raise 2 bb is best, 0.07 better than Limp
+  1 bb".
+- Speed: about 95% of the time goes into pots three or more seats see (1,024
+  boards each, `multiway.rs`). `reply_values` leaves out the lines the others
+  take less than once in a million hands from the decision on, and lets their
+  other actions stand for them. Six players at 100 bb (223,096 nodes, 40 rounds)
+  on 3 threads of a busy Mac:
+
+  | Decision | Every line | Without the rare ones |
+  | --- | --- | --- |
+  | UTG, first to act | 25.6 s | 1.35 s |
+  | HJ after a fold | 4.2 s | 0.7 s |
+  | HJ facing a raise | 2.4 s | 0.7 s |
+  | CO facing a raise and a 3-bet | 0.9 s | 0.3 s |
+  | BTN after three folds | 0.05 s | 0.05 s |
+
+  The first decision took 4 s after 8 rounds and 2 s after 20: fewer lines are
+  rare before the play has settled. The largest error was 0.003 bb (aces), and
+  0.0008 bb for a hand as it plays. The largest scenario (eight players, 150 bb,
+  706,537 nodes) after only 8 rounds: 90 s before and 10 s now for the first
+  decision, 26 s and 5.5 s after a fold, 4 s and 2 s facing a raise. Aces, whose
+  EV still read 31 bb then, were up to 0.044 bb off, and a hand as it plays 0.002
+  bb. My Hands and the least EV loss lock use the same walk; the accuracy check
+  does not.
+- The page draws the chart, then asks, in both views, and keeps the last 12
+  decisions until the game changes: every `refresh()` that is not a plain move
+  drops them, and a decision that comes back from another solve or with other
+  locks does (another window's, `evGame`; `node tools/test_lab_ev.mjs`).
+  `give_way` makes the server break off and answer null as soon as
+  another request wants the game, so a click never waits: under 0.1 s while the
+  first decision of that game is worked out, 1.3 s without it. A solve that
+  starts counts as one (it takes the game through `pf_solver_lock`). The page asks
+  again if it is still there. Two that give way do not stop each other
+  (`PF_ASIDE`), or two windows of the app would never get an answer.
+- There is no switch at a flop, after the hand, on the ready-made charts and on
+  a server under level 58 (`EV_LEVEL`). While a solve runs and on a line that is
+  not solved (`lineStatus`) the chart keeps showing the play and a word beside
+  the switch says why.
+- With TRUST THE READ under 100% the values are against the reads as if they
+  were fully right (`action_values` knows no free types). The legend and the tip
+  say so, and the tip names no best action.
+- HERO off brings the table's play back, and `hero` runs the flop nets on it
+  again: with what the hero's solve left, an EV was up to 0.4 bb off. That takes
+  as long as one refresh of a solve.
+
+## Locks on one spot
+
+A lock fixes how the seat to act plays ONE decision: that exact line, and none
+of the seat's other decisions (asked for in issue 312). Engine:
+`crates/solver/src/preflop/lock.rs` around `PreflopSolver::point_locks`; page:
+NODE LOCKING beside the chart (`web/js/preflop_lock.js`). Tests: `cargo test
+--release -p solver --test preflop_locks`, `cargo test --release -p server
+preflop_lock`, `node tools/test_preflop_lock.mjs`,
+`node tools/test_preflop_lock_box.mjs` (what is typed in the box goes with the
+game: `show(null)` before another one is shown),
+`node tools/test_preflop_form.mjs` (the whole page while a box of the form is
+half filled in: `config()` throws then, so nothing that draws may call it bare).
+
+- `lock {"path":[1,0],"mode":{...}}` takes the modes of the postflop lock
+  (`LockMode`): `{"kind":"freeze"}` as solved, `{"kind":"range","freqs":[70,20,7,3]}`
+  every hand's mix scaled, `{"kind":"fit","freqs":[...]}` the hands that lose the
+  least moved, `{"kind":"hands","edits":[{"combo":"AKs","freqs":[...]}]}` single
+  hands. `policy` (hand by hand, the first way) still works; with neither, the
+  decision is locked as solved. `unlock {"path"}` takes one off, `locks/clear`
+  all of them. All answer 409 while a solve runs.
+- A lock on the whole range starts from the solved play, never from the lock
+  before it; single hands go on top of the play there is, so they add up. Where
+  scaling does not get within half a point of the numbers, the lock is made by
+  least EV loss and its `kind` says `fit`: never give other numbers than asked
+  for without saying so. For the same reason the page compares `asked` with
+  what the range plays after each solve, because the seat may get there with
+  other hands by then.
+- Which hands take an action the solve (almost) never takes is a guess: what
+  the action is worth rests on answers nobody learned. One lock, 10% all-in for
+  the button at 40 bb, set three times with a solve in between, took QTs/KTo/22,
+  then AA-66/AK-A9, then K2s-K5s/Q2s-Q6s, and the small blind called 30%, 5%
+  and 40%. The lock lists such actions in `guessed` and the box says so. To
+  study such an action, set its hands (that is what the study steps say).
+- The three calls, `node` and `session` list every lock (`locks`: `{path, seat,
+  kind, asked?, hands?, guessed?, history}`, where the last step of `history` is
+  the locked decision with its frequencies now) and say whether they changed since
+  the last solve (`locks_moved`: nobody has adjusted yet). `node` also has
+  `was` beside each `freq`: how often the action was taken before the first
+  lock (only where that was solved, by the limits of `preflop_reach.js`; gone
+  once the last lock is off and the game solved again, and when `table`
+  changes; not in saves).
+- After a change the next `solve` starts over from a short memory
+  (`restart_after_locks`): the round count goes back to 20 and the averages
+  count for that many rounds. That was as fast as solving from nothing or
+  faster (heads-up 25 bb: 250 rounds against 350, and over 1,500 when every old
+  round was kept), and the chart never goes blank. With a hero only the hero
+  starts again, from round 0. Unlocking before a solve costs nothing.
+- Unless the old answer still meets the target with the locks as they are: then
+  it goes on as it was (`pf_take_up_locks` in the server, `accept_locks`), so a
+  spot locked as solved or a small change of a few hands does not cost a whole
+  solve. That check is one more accuracy check, on the processor also where a
+  card or the Mac's GPU solves, and only after a change of the locks.
+- `gaps` leaves out what a locked seat could gain by leaving its lock
+  (`constrained_br`), which no solving can win back. A frozen seat's bleed
+  still counts it.
+- A lock wins over a player model and a frozen seat, and binds the free type of
+  the trust dial. Saves hold the locks and how they were made; a program from
+  before that plays the locks and ignores the rest.
+- What a lock shaped is not a plain solve: such a game is not shared with the
+  public pool (`share_situation`, also after unlocking until it is solved
+  again), My Hands tags it "locked play", and Practice does not deal a
+  decision that is locked.
+- The number boxes and the chips of the list are Browse's (`freqEditor`,
+  `readFreqs`, `lockChip` in `web/js/browse.js`): a change there shows on both
+  tabs. The box needs `locks` in the reply, so the ready-made charts and an
+  older server have none. Folded it is a line above the chart, open a column
+  beside it, on a phone it sits under the chart.
 
 ## Pre-solved GTO charts (Range Lab data)
 
@@ -253,11 +425,12 @@ step taken under 0.1% of the time, or below a `branch_probability` of 1e-6, the
 ranges are not solved (two solves of one game differ by tens of points there);
 below 1e-4 they are rough. The UI marks these spots (`web/js/preflop_reach.js`,
 `node tools/test_preflop_reach.mjs`). To study such a line, rule the seat with
-a profile or lock that takes the action and solve again. The UI has no control
-for point locks, so its "How to study this line" steps (beside the title of a
-spot that is not solved; `web/js/preflop_study.js`, `node tools/test_preflop_study.mjs`)
-use a player model only: they name the editor tab, brush and stat for the
-step, and the user does them.
+a profile or lock that takes the action and solve again. The UI's "How to study
+this line" steps (beside the title of a spot that is not solved;
+`web/js/preflop_study.js`, `node tools/test_preflop_study.mjs`) name both: the
+quick way locks the hands that should take the action at that one decision (a
+button goes there and opens the lock box), the long way is a player model, with
+the editor tab, brush and stat for the step. The user does them.
 
 Caveats to carry into any writeup: EVs vs frozen profiles are ceilings;
 calibrated HU realization is pessimistic on no-initiative flatting (call ranges

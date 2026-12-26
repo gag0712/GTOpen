@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 
+use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::{
@@ -26,7 +27,7 @@ use crate::{
 };
 
 /// A node's lock state: (sigma, label), or None when unlocked.
-type LockValue = Option<(Vec<f32>, String)>;
+pub(crate) type LockValue = Option<(Vec<f32>, String)>;
 
 /// Undo + redo entries kept at most.
 const MAX_EDITS: usize = 100;
@@ -35,19 +36,19 @@ const MAX_EDITS: usize = 100;
 /// the older entries are dropped (they would no longer replay in order).
 const MAX_BYTES: usize = 256 << 20;
 
-struct LockEdit {
-    label: String,
+pub(crate) struct LockEdit {
+    pub(crate) label: String,
     /// (node, before, after), sorted by node.
-    changes: Vec<(u32, LockValue, LockValue)>,
+    pub(crate) changes: Vec<(u32, LockValue, LockValue)>,
     bytes: usize,
 }
 
 #[derive(Default)]
 pub struct LockHistory {
-    undo: Vec<LockEdit>,
-    redo: Vec<LockEdit>,
+    pub(crate) undo: Vec<LockEdit>,
+    pub(crate) redo: Vec<LockEdit>,
     /// Open edit: each touched node's value before its first change.
-    journal: Option<HashMap<u32, LockValue>>,
+    pub(crate) journal: Option<HashMap<u32, LockValue>>,
 }
 
 impl LockHistory {
@@ -55,7 +56,7 @@ impl LockHistory {
         self.undo.iter().chain(&self.redo).map(|e| e.bytes).sum()
     }
 
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
     }
@@ -66,6 +67,27 @@ impl LockHistory {
             && (self.undo.len() + self.redo.len() > MAX_EDITS || self.bytes() > MAX_BYTES)
         {
             self.undo.remove(0);
+        }
+    }
+
+    /// Add a finished edit (its changes sorted by node); what was undone
+    /// before it can no longer be redone.
+    pub(crate) fn push(&mut self, label: String, changes: Vec<(u32, LockValue, LockValue)>) {
+        let bytes = label.len()
+            + changes
+                .iter()
+                .map(|(_, b, a)| value_bytes(b) + value_bytes(a))
+                .sum::<usize>();
+        self.redo.clear();
+        if bytes > MAX_BYTES {
+            self.undo.clear();
+        } else {
+            self.undo.push(LockEdit {
+                label,
+                changes,
+                bytes,
+            });
+            self.trim();
         }
     }
 }
@@ -94,7 +116,8 @@ pub struct LockView {
     pub label: String,
     /// The actions taken to get there ("Check", "Bet 4.25 (50%)", a card).
     pub line: Vec<String>,
-    /// 0 = OOP, 1 = IP: whose decision it is.
+    /// Whose decision it is, in the order the players act (0 = OOP, 1 = IP
+    /// with two).
     pub player: u8,
     pub street: u8,
     /// "manual": set by the user. "kept": frozen as solved because it leads
@@ -114,6 +137,20 @@ pub struct LocksView {
     pub locks: Vec<LockView>,
     /// Decisions locked by a player profile, for [OOP, IP].
     pub profile: [usize; 2],
+    /// Another text for any other play locked, a player profile's included.
+    pub print: String,
+}
+
+/// Another number for other locks (or for the same in another tree), in
+/// whatever order they come. `locks`: node and strategy.
+pub fn locks_print<'a>(locks: impl ParallelIterator<Item = (&'a u32, &'a Vec<f32>)>) -> u64 {
+    let one = |(node, play): (&u32, &Vec<f32>)| {
+        let start = 0xcbf2_9ce4_8422_2325 ^ *node as u64;
+        play.iter().fold(start, |h, x| {
+            (h ^ x.to_bits() as u64).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    locks.map(one).reduce(|| 0, u64::wrapping_add)
 }
 
 fn value_bytes(v: &LockValue) -> usize {
@@ -229,23 +266,7 @@ impl Solver {
             return Ok(result);
         }
         changes.sort_unstable_by_key(|c| c.0);
-        let bytes = label.len()
-            + changes
-                .iter()
-                .map(|(_, b, a)| value_bytes(b) + value_bytes(a))
-                .sum::<usize>();
-        let h = &mut self.lock_history;
-        h.redo.clear();
-        if bytes > MAX_BYTES {
-            h.undo.clear();
-        } else {
-            h.undo.push(LockEdit {
-                label,
-                changes,
-                bytes,
-            });
-            h.trim();
-        }
+        self.lock_history.push(label, changes);
         Ok(result)
     }
 
@@ -435,7 +456,11 @@ impl Solver {
                 }
             })
             .collect();
-        LocksView { locks, profile }
+        LocksView {
+            locks,
+            profile,
+            print: format!("{:x}", locks_print(self.locks.par_iter())),
+        }
     }
 
     /// Remove every lock and running fit. Returns how many locks went. Call

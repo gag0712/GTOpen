@@ -104,14 +104,7 @@ pub(super) fn module(ctx: &Arc<CudaContext>) -> Result<Arc<CudaModule>, String> 
     if let Some(module) = slot.as_ref() {
         return Ok(module.clone());
     }
-    let (major, minor) = ctx.compute_capability().map_err(e)?;
-    let arch = Box::leak(format!("compute_{major}{minor}").into_boxed_str());
-    let options = cudarc::nvrtc::CompileOptions {
-        arch: Some(arch),
-        ..Default::default()
-    };
-    let ptx = cudarc::nvrtc::compile_ptx_with_opts(include_str!("kernels_q.cu"), options);
-    let module = ctx.load_module(ptx.map_err(e)?).map_err(e)?;
+    let module = super::programs::module(ctx, include_str!("kernels_q.cu"))?;
     *slot = Some(module.clone());
     Ok(module)
 }
@@ -523,7 +516,7 @@ impl<T: Raw> Shared<T> {
     #[allow(clippy::mut_from_ref)]
     unsafe fn block(&self, off: usize, len: usize) -> &mut [T] {
         assert!(off.checked_add(len).is_some_and(|end| end <= self.1));
-        std::slice::from_raw_parts_mut(self.0.add(off), len)
+        unsafe { std::slice::from_raw_parts_mut(self.0.add(off), len) }
     }
 }
 
@@ -546,11 +539,11 @@ pub(crate) fn numbers(store: &Store) -> Result<(&[u16], &[f32]), String> {
 #[allow(clippy::mut_from_ref)]
 unsafe fn numbers_mut(store: &Store, at: usize, len: usize) -> &mut [u16] {
     match store {
-        Store::I16 { q, .. } => {
+        Store::I16 { q, .. } => unsafe {
             let q = q.slice(at as u64, len);
             std::slice::from_raw_parts_mut(q.as_mut_ptr().cast(), len)
-        }
-        Store::U16 { q, .. } => q.slice(at as u64, len),
+        },
+        Store::U16 { q, .. } => unsafe { q.slice(at as u64, len) },
         Store::F32(_) => unreachable!("small numbers come from a compressed store"),
     }
 }
@@ -559,7 +552,7 @@ unsafe fn numbers_mut(store: &Store, at: usize, len: usize) -> &mut [u16] {
 /// `node` must be in bounds and no other reference to its scale may be live.
 unsafe fn set_scale(store: &Store, node: usize, v: f32) {
     match store {
-        Store::I16 { scale, .. } | Store::U16 { scale, .. } => scale.write_at(node, v),
+        Store::I16 { scale, .. } | Store::U16 { scale, .. } => unsafe { scale.write_at(node, v) },
         Store::F32(_) => unreachable!("small numbers come from a compressed store"),
     }
 }

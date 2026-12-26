@@ -1180,16 +1180,16 @@ fn run_loop(o: &Opts, env: &EnvOpts) {
     let mut said = Said::default();
     let mut mix: Option<u32> = None;
     loop {
-        if let Some(n) = o.jobs {
-            if done >= n {
-                break;
-            }
+        if let Some(n) = o.jobs
+            && done >= n
+        {
+            break;
         }
-        if let Some(h) = o.hours {
-            if t0.elapsed().as_secs_f64() >= h * 3600.0 {
-                println!("time limit reached");
-                break;
-            }
+        if let Some(h) = o.hours
+            && t0.elapsed().as_secs_f64() >= h * 3600.0
+        {
+            println!("time limit reached");
+            break;
         }
         match sync.refresh_if_due() {
             Some(Err(e)) => said.say("read", format!("could not look for a new game mix ({e}); carrying on with the one this machine has")),
@@ -1732,11 +1732,11 @@ fn verify_real(
             if resolved.len() >= o.sample {
                 break;
             }
-            if let Some(gb) = cap {
-                if datagen::estimated_vram_bytes(&records[i].inputs) as f64 / 1e9 > gb {
-                    over_cap += 1;
-                    continue;
-                }
+            if let Some(gb) = cap
+                && datagen::estimated_vram_bytes(&records[i].inputs) as f64 / 1e9 > gb
+            {
+                over_cap += 1;
+                continue;
             }
             let before = resolved.len();
             resolve_check(i, &records[i], &ro, o, env, &mut errors, &mut resolved);
@@ -1970,11 +1970,11 @@ fn verify_user(file: &str, o: &Opts, env: &EnvOpts) -> ! {
             if resolved.len() >= o.sample {
                 break;
             }
-            if let Some(gb) = cap {
-                if size(&examples[i]) as f64 / 1e9 > gb {
-                    over_cap += 1;
-                    continue;
-                }
+            if let Some(gb) = cap
+                && size(&examples[i]) as f64 / 1e9 > gb
+            {
+                over_cap += 1;
+                continue;
             }
             let before = resolved.len();
             again(i, &mut errors, &mut resolved);
@@ -2036,15 +2036,15 @@ fn sanity(r: &ExampleRecord) -> Option<String> {
             if !reach.is_finite() || reach < 0.0 {
                 return Some(format!("bad reach for class {k}"));
             }
-            if let Some(e) = r.values.eq[p][k] {
-                if !(-1e-3..=1.001).contains(&e) {
-                    return Some(format!("equity {e} out of range"));
-                }
+            if let Some(e) = r.values.eq[p][k]
+                && !(-1e-3..=1.001).contains(&e)
+            {
+                return Some(format!("equity {e} out of range"));
             }
-            if let Some(v) = r.values.value[p][k] {
-                if !v.is_finite() || (v as f64) < -spr - 1e-3 || v as f64 > 1.0 + spr + 1e-3 {
-                    return Some(format!("value {v} out of range"));
-                }
+            if let Some(v) = r.values.value[p][k]
+                && (!v.is_finite() || (v as f64) < -spr - 1e-3 || v as f64 > 1.0 + spr + 1e-3)
+            {
+                return Some(format!("value {v} out of range"));
             }
         }
     }

@@ -61,7 +61,6 @@ fn main() {
                 Ok("i16") => Some(Storage::Compressed),
                 _ => None,
             },
-            budget_bytes: None,
             max_cards_per_group: std::env::var("SOLVER_GPU_GROUP")
                 .ok()
                 .and_then(|s| s.parse().ok()),

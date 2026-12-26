@@ -141,6 +141,26 @@ impl Spot {
         Spot::new_impl(config, max_nodes, Strictness::LenientLoad)
     }
 
+    /// The spot of a save, from its header's config. `numbers`: how many the
+    /// file holds for the first player's decisions.
+    ///
+    /// In big tournament chips a rounding error could once allow a raise over
+    /// an all-in (`TreeBuilder::eps`). A save from then belongs to the tree
+    /// with that raise, which is built where the file does not fit today's.
+    pub fn of_save(
+        config: SpotConfig,
+        max_nodes: Option<usize>,
+        numbers: Option<u64>,
+    ) -> Result<Spot, String> {
+        let spot = Spot::new_lenient_with_limit(config.clone(), max_nodes)?;
+        let fits = |s: &Spot| numbers.is_none_or(|n| n == s.tree.data_size[0]);
+        if fits(&spot) {
+            return Ok(spot);
+        }
+        let old = Spot::new_impl(config, max_nodes, Strictness::FixedLimit).ok();
+        Ok(old.filter(fits).unwrap_or(spot))
+    }
+
     fn new_impl(
         mut config: SpotConfig,
         max_nodes: Option<usize>,
@@ -216,6 +236,41 @@ impl Spot {
             }
         }
 
+        let num_hands = [hands[0].len(), hands[1].len()];
+        Spot::assemble(config, board, hands, None, |config, board| {
+            TreeBuilder::build_with_options(&config.tree, board, num_hands, max_nodes, strictness)
+        })
+    }
+
+    /// What comes after one decision of a spot, as a spot of its own (see
+    /// `resize.rs`). `hands` are those that get there, weighted by how often;
+    /// `config` is the whole spot's with the board as it lies at the decision
+    /// (its two range texts describe the root and are not read). `swaps`, if
+    /// given, are the only suit swaps to look for (`resize::Locks::swaps`).
+    pub(crate) fn from_start(
+        config: SpotConfig,
+        board: Vec<Card>,
+        hands: [Vec<HandInfo>; 2],
+        swaps: Option<&[[u8; 4]]>,
+        start: &crate::tree::Start,
+        sizes: Option<&[crate::tree::BetSize]>,
+        max_nodes: Option<usize>,
+    ) -> Result<Spot, String> {
+        let num_hands = [hands[0].len(), hands[1].len()];
+        Spot::assemble(config, board, hands, swaps, |config, board| {
+            TreeBuilder::build_from(&config.tree, start, sizes, board, num_hands, max_nodes)
+        })
+    }
+
+    /// The spot of these hands on the tree `build` makes.
+    fn assemble(
+        config: SpotConfig,
+        board: Vec<Card>,
+        hands: [Vec<HandInfo>; 2],
+        swaps: Option<&[[u8; 4]]>,
+        build: impl FnOnce(&SpotConfig, &[Card]) -> Result<Tree, String>,
+    ) -> Result<Spot, String> {
+        let board_mask = board.iter().fold(0u64, |m, &c| m | card_mask(c));
         // Ranges that pass the per-player checks can still be MUTUALLY
         // impossible: every OOP combo shares a card with every IP combo
         // (e.g. OOP=AsKs vs IP=AsQs — the As blocks the lot), so no deal
@@ -263,13 +318,7 @@ impl Spot {
             hands[1].iter().map(|h| h.weight).collect::<Vec<f32>>(),
         ];
 
-        let tree = TreeBuilder::build_with_options(
-            &config.tree,
-            &board,
-            [hands[0].len(), hands[1].len()],
-            max_nodes,
-            strictness,
-        )?;
+        let tree = build(&config, &board)?;
         let river = build_river_table(&board, board_mask, &hands);
 
         // Suit symmetry group: permutations fixing the board setwise (so paired
@@ -303,6 +352,9 @@ impl Spot {
             }
         }
         'perm: for pm in perm4 {
+            if swaps.is_some_and(|only| !only.contains(&pm)) {
+                continue;
+            }
             // board fixed setwise (each board card maps onto the board)
             for &c in &board {
                 if (board_mask & (1u64 << permute_card(c, &pm))) == 0 {
@@ -640,6 +692,39 @@ fn build_river_table(board: &[Card], board_mask: u64, hands: &[Vec<HandInfo>; 2]
 // Terminal node evaluation
 // ---------------------------------------------------------------------------
 
+/// Reach the opponent holds: in all, and with each card.
+///
+/// Cards are 0 to 51. The 64 slots only let the compiler see that a card
+/// masked with 63 is inside, so the loops below need no bounds checks.
+struct Held {
+    all: f64,
+    with: [f64; 64],
+}
+
+impl Held {
+    fn new() -> Held {
+        Held {
+            all: 0.0,
+            with: [0.0; 64],
+        }
+    }
+
+    #[inline(always)]
+    fn add(&mut self, h: &HandInfo, reach: f32) {
+        let r = reach as f64;
+        self.all += r;
+        self.with[(h.c1 & 63) as usize] += r;
+        self.with[(h.c2 & 63) as usize] += r;
+    }
+
+    /// Reach left once `h` blocks both its cards. The very same combo is taken
+    /// off twice; callers add it back where they counted it.
+    #[inline(always)]
+    fn beside(&self, h: &HandInfo) -> f64 {
+        self.all - self.with[(h.c1 & 63) as usize] - self.with[(h.c2 & 63) as usize]
+    }
+}
+
 /// Counterfactual value at a fold terminal: `amount` per unit of compatible
 /// opponent reach.
 pub fn fold_cfv(
@@ -650,24 +735,34 @@ pub fn fold_cfv(
     amount: f32,
     out: &mut [f32],
 ) {
-    let mut t = 0f64;
-    let mut s = [0f64; 52];
-    for (j, h) in hands_opp.iter().enumerate() {
-        let r = reach_opp[j] as f64;
-        t += r;
-        s[h.c1 as usize] += r;
-        s[h.c2 as usize] += r;
+    let mut held = Held::new();
+    // Hands come in runs that share their first card (combo order). Its sum
+    // stays in a register over the run: through memory, every hand would wait
+    // for the one before it.
+    let (mut first, mut sum) = (0u8, 0f64);
+    for (h, &r) in hands_opp.iter().zip(&reach_opp[..hands_opp.len()]) {
+        if h.c1 != first {
+            held.with[(first & 63) as usize] = sum;
+            first = h.c1;
+            sum = held.with[(first & 63) as usize];
+        }
+        let r = r as f64;
+        held.all += r;
+        sum += r;
+        held.with[(h.c2 & 63) as usize] += r;
     }
-    for (i, h) in hands_me.iter().enumerate() {
-        let same = same_combo_me[i];
+    held.with[(first & 63) as usize] = sum;
+    let n = hands_me.len();
+    let mine = hands_me.iter().zip(&same_combo_me[..n]);
+    for ((h, &same), out) in mine.zip(&mut out[..n]) {
         let same_r = if same != SENTINEL {
             reach_opp[same as usize]
         } else {
             0.0
         };
         // Restore the double-blocked combo before narrowing.
-        let valid = t - s[h.c1 as usize] - s[h.c2 as usize] + same_r as f64;
-        out[i] = (amount as f64 * valid) as f32;
+        let valid = held.beside(h) + same_r as f64;
+        *out = (amount as f64 * valid) as f32;
     }
 }
 
@@ -689,67 +784,44 @@ pub fn showdown_cfv(
     let mine = &eval.sorted[me];
     let opps = &eval.sorted[1 - me];
 
-    let mut t_all = 0f64;
-    let mut s_all = [0f64; 52];
-    for &(_, j) in opps {
-        let r = reach_opp[j as usize] as f64;
-        let h = &hands_opp[j as usize];
-        t_all += r;
-        s_all[h.c1 as usize] += r;
-        s_all[h.c2 as usize] += r;
-    }
-
-    // Pass 1 (ascending): strictly weaker opponent reach for each of my hands.
+    // Pass 1 (ascending): strictly weaker opponent reach for each of my hands,
+    // in the order of `mine`. Run on to the strongest hand, the same sums are
+    // the opponent's whole reach.
     // Keep both sweeps in f64 until the tie mass and payoff are complete.
-    let mut lower = [0f64; NUM_COMBOS];
-    {
-        let mut t = 0f64;
-        let mut s = [0f64; 52];
-        let mut j = 0usize;
-        for &(stren, i) in mine {
-            while j < opps.len() && opps[j].0 < stren {
-                let jj = opps[j].1 as usize;
-                let r = reach_opp[jj] as f64;
-                let h = &hands_opp[jj];
-                t += r;
-                s[h.c1 as usize] += r;
-                s[h.c2 as usize] += r;
-                j += 1;
-            }
-            let h = &hands_me[i as usize];
-            lower[i as usize] = t - s[h.c1 as usize] - s[h.c2 as usize];
+    let mut lower = [std::mem::MaybeUninit::<f64>::uninit(); NUM_COMBOS];
+    let lower = &mut lower[..mine.len()];
+    let mut all = Held::new();
+    let mut weaker = opps.iter().peekable();
+    for (&(stren, i), lower) in mine.iter().zip(&mut *lower) {
+        while let Some(&(_, j)) = weaker.next_if(|opp| opp.0 < stren) {
+            all.add(&hands_opp[j as usize], reach_opp[j as usize]);
         }
+        lower.write(all.beside(&hands_me[i as usize]));
+    }
+    for &(_, j) in weaker {
+        all.add(&hands_opp[j as usize], reach_opp[j as usize]);
     }
 
     // Pass 2 (descending): strictly stronger opponent reach, then finalize.
-    {
-        let mut t = 0f64;
-        let mut s = [0f64; 52];
-        let mut j = opps.len();
-        for k in (0..mine.len()).rev() {
-            let (stren, i) = mine[k];
-            while j > 0 && opps[j - 1].0 > stren {
-                j -= 1;
-                let jj = opps[j].1 as usize;
-                let r = reach_opp[jj] as f64;
-                let h = &hands_opp[jj];
-                t += r;
-                s[h.c1 as usize] += r;
-                s[h.c2 as usize] += r;
-            }
-            let h = &hands_me[i as usize];
-            let higher = t - s[h.c1 as usize] - s[h.c2 as usize];
-            let same = same_combo_me[i as usize];
-            let same_r = if same != SENTINEL {
-                reach_opp[same as usize]
-            } else {
-                0.0
-            };
-            let valid = t_all - s_all[h.c1 as usize] - s_all[h.c2 as usize] + same_r as f64;
-            let lo = lower[i as usize];
-            let ti = valid - lo - higher;
-            out[i as usize] = (win as f64 * lo + lose as f64 * higher + tie as f64 * ti) as f32;
+    let mut above = Held::new();
+    let mut stronger = opps.iter().rev().peekable();
+    for (&(stren, i), &lo) in mine.iter().zip(&*lower).rev() {
+        while let Some(&(_, j)) = stronger.next_if(|opp| opp.0 > stren) {
+            above.add(&hands_opp[j as usize], reach_opp[j as usize]);
         }
+        let h = &hands_me[i as usize];
+        let higher = above.beside(h);
+        let same = same_combo_me[i as usize];
+        let same_r = if same != SENTINEL {
+            reach_opp[same as usize]
+        } else {
+            0.0
+        };
+        let valid = all.beside(h) + same_r as f64;
+        // SAFETY: pass 1 wrote every value
+        let lo = unsafe { lo.assume_init() };
+        let ti = valid - lo - higher;
+        out[i as usize] = (win as f64 * lo + lose as f64 * higher + tie as f64 * ti) as f32;
     }
 }
 
@@ -826,6 +898,173 @@ pub fn sweep_buckets(
             acc_win[i] += lower[k];
             acc_tie[i] += valid - lower[k] - higher;
             acc_valid[i] += valid;
+        }
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+
+    // The terminals as they were first written, every sum on its own.
+
+    fn plain_fold(
+        hands_me: &[HandInfo],
+        hands_opp: &[HandInfo],
+        reach_opp: &[f32],
+        same_combo_me: &[u32],
+        amount: f32,
+        out: &mut [f32],
+    ) {
+        let mut t = 0f64;
+        let mut s = [0f64; 52];
+        for (j, h) in hands_opp.iter().enumerate() {
+            let r = reach_opp[j] as f64;
+            t += r;
+            s[h.c1 as usize] += r;
+            s[h.c2 as usize] += r;
+        }
+        for (i, h) in hands_me.iter().enumerate() {
+            let same = same_combo_me[i];
+            let same_r = if same != SENTINEL {
+                reach_opp[same as usize]
+            } else {
+                0.0
+            };
+            // Restore the double-blocked combo before narrowing.
+            let valid = t - s[h.c1 as usize] - s[h.c2 as usize] + same_r as f64;
+            out[i] = (amount as f64 * valid) as f32;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plain_showdown(
+        eval: &RiverBoardEval,
+        me: usize,
+        hands_me: &[HandInfo],
+        hands_opp: &[HandInfo],
+        reach_opp: &[f32],
+        same_combo_me: &[u32],
+        win: f32,
+        lose: f32,
+        tie: f32,
+        out: &mut [f32],
+    ) {
+        let mine = &eval.sorted[me];
+        let opps = &eval.sorted[1 - me];
+
+        let mut t_all = 0f64;
+        let mut s_all = [0f64; 52];
+        for &(_, j) in opps {
+            let r = reach_opp[j as usize] as f64;
+            let h = &hands_opp[j as usize];
+            t_all += r;
+            s_all[h.c1 as usize] += r;
+            s_all[h.c2 as usize] += r;
+        }
+
+        // Pass 1 (ascending): strictly weaker opponent reach for each of my hands.
+        // Keep both sweeps in f64 until the tie mass and payoff are complete.
+        let mut lower = [0f64; NUM_COMBOS];
+        {
+            let mut t = 0f64;
+            let mut s = [0f64; 52];
+            let mut j = 0usize;
+            for &(stren, i) in mine {
+                while j < opps.len() && opps[j].0 < stren {
+                    let jj = opps[j].1 as usize;
+                    let r = reach_opp[jj] as f64;
+                    let h = &hands_opp[jj];
+                    t += r;
+                    s[h.c1 as usize] += r;
+                    s[h.c2 as usize] += r;
+                    j += 1;
+                }
+                let h = &hands_me[i as usize];
+                lower[i as usize] = t - s[h.c1 as usize] - s[h.c2 as usize];
+            }
+        }
+
+        // Pass 2 (descending): strictly stronger opponent reach, then finalize.
+        {
+            let mut t = 0f64;
+            let mut s = [0f64; 52];
+            let mut j = opps.len();
+            for k in (0..mine.len()).rev() {
+                let (stren, i) = mine[k];
+                while j > 0 && opps[j - 1].0 > stren {
+                    j -= 1;
+                    let jj = opps[j].1 as usize;
+                    let r = reach_opp[jj] as f64;
+                    let h = &hands_opp[jj];
+                    t += r;
+                    s[h.c1 as usize] += r;
+                    s[h.c2 as usize] += r;
+                }
+                let h = &hands_me[i as usize];
+                let higher = t - s[h.c1 as usize] - s[h.c2 as usize];
+                let same = same_combo_me[i as usize];
+                let same_r = if same != SENTINEL {
+                    reach_opp[same as usize]
+                } else {
+                    0.0
+                };
+                let valid = t_all - s_all[h.c1 as usize] - s_all[h.c2 as usize] + same_r as f64;
+                let lo = lower[i as usize];
+                let ti = valid - lo - higher;
+                out[i as usize] = (win as f64 * lo + lose as f64 * higher + tie as f64 * ti) as f32;
+            }
+        }
+    }
+
+    /// `fold_cfv` and `showdown_cfv` take shortcuts, but every sum still adds
+    /// the same reaches in the same order.
+    #[test]
+    fn terminals_are_the_plain_sums_to_the_bit() {
+        let mut spot: SpotConfig =
+            serde_json::from_str(include_str!("../../../bench_spot.json")).unwrap();
+        let mut k = 11u32;
+        let mut next = move || {
+            k = k.wrapping_mul(1664525).wrapping_add(1013904223);
+            (k >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for (board, range_oop) in [
+            ("Ks7h2d5c", spot.range_oop.clone()),
+            ("AsKsQsJs", "22+,A2s+,A2o+,K2s+,K2o+".into()), // one royal flush for everybody
+            ("7h7d2c2s", "AA,KK,72s".into()),
+        ] {
+            spot.board = board.into();
+            spot.range_oop = range_oop;
+            let spot = Spot::new(spot.clone()).unwrap();
+            for card in (0..52u8).filter(|&c| spot.board_mask & card_mask(c) == 0) {
+                let eval = spot.river.get(&Dealt::default().push(card));
+                for (p, hole) in [(0, 0.0), (1, 0.0), (0, 0.6), (1, 0.6), (0, 1.0)] {
+                    let (me, opp) = (&spot.hands[p], &spot.hands[1 - p]);
+                    let same = &spot.same_combo[p];
+                    let reach: Vec<f32> = opp
+                        .iter()
+                        .map(|h| {
+                            if h.mask & card_mask(card) != 0 || next() < hole {
+                                0.0
+                            } else {
+                                next() * 10f32.powf(-6.0 * next())
+                            }
+                        })
+                        .collect();
+                    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                    let mut got = vec![0f32; me.len()];
+                    let mut want = got.clone();
+                    fold_cfv(me, opp, &reach, same, -31.7, &mut got);
+                    plain_fold(me, opp, &reach, same, -31.7, &mut want);
+                    assert_eq!(bits(&got), bits(&want), "fold, {board} {card} {p}");
+                    let (win, lose, tie) = (29.3, -31.7, -1.2);
+                    got.fill(0.0);
+                    want.fill(0.0);
+                    showdown_cfv(eval, p, me, opp, &reach, same, win, lose, tie, &mut got);
+                    plain_showdown(eval, p, me, opp, &reach, same, win, lose, tie, &mut want);
+                    assert_eq!(bits(&got), bits(&want), "showdown, {board} {card} {p}");
+                }
+            }
         }
     }
 }

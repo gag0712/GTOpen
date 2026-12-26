@@ -228,6 +228,56 @@ measurable from stats; it is set by type (whale 0.75, maniac 0.6, fish
 the analysis (the 1.9 GB dataset lives in `T:\Dev\poker-data\phh\`,
 outside the repo).
 
+*Correction (2026-12-25).* "fold v squeeze" in the tables above is the fold of
+a player who had already called or limped himself. The engine asks for the
+player who has put nothing in yet and faces a raise with callers in front, and
+the types were shipped with the other number, so a nit went on with 59% of all
+hands there. `report_phh.py` now gives both (`fold_vs_squeeze_cold`) and the
+types take the right one. How often each type goes on, in percent:
+
+| type | facing the raise alone | one or more callers | what the types held |
+|---|---|---|---|
+| Nit | 7 | 9 | 59 |
+| TAG | 13 | 16 | 53 |
+| Tight-passive | 13 | 17 | 57 |
+| LAG | 25 | 24 | 64 |
+| Loose-passive fish | 25 | 29 | 61 |
+| Whale | 49 | 51 | 68 |
+| Maniac | 54 | 47 | 60 |
+
+*The same for "fold to 3-bet".* The tables above count everybody who had money in
+when the 3-bet came, players who had only called or limped too, and those fold
+more: 39% of the raisers, 51% of the callers and 83% of the limpers in this pool.
+A tracker's number and the engine's are for the raiser. `analyze_phh.py` now tells
+them apart (`pre_came`), and the types hold the raiser's number, with every 3-bet
+their players faced added up. Folds in percent:
+
+| type | folds as the raiser | what the types held |
+|---|---|---|
+| Nit | 45 | 46 |
+| TAG | 55 | 56 |
+| Tight-passive | 39 | 50 |
+| LAG | 46 | 49 |
+| Loose-passive fish | 31 | 47 |
+| Whale | 19 | 40 |
+| Maniac | 36 | 38 |
+
+*Heads-up hands.* About one hand in 25 of this pool was dealt to two players. The
+files list the blinds small one first even then, though the second player is the
+button and posts the small one, so `analyze_phh.py` took the two for each other: a
+big blind who checked was a limper, and a button who limped had done nothing. That
+hardly shows in the tables above, which are by table size, but the types pool every
+size, heads-up tables too. First in, in percent:
+
+| type | raises / limps | what the types held |
+|---|---|---|
+| Maniac | 60 / 13 | 33 / 55 |
+| LAG | 35 / 2 | 29 / 6 |
+| Whale | 17 / 51 | 16 / 52 |
+
+The other types moved by a point at most, and some players changed type: 579 maniacs
+instead of 743, 2,513 whales instead of 2,284.
+
 *Caveat that matters:* this is online play from July 2009. Live $2/2 in
 2026 is looser and stickier still (more limping, fewer 3-bets, less
 folding to small raises), so treat the fish/whale rows as a floor on

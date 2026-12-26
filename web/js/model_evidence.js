@@ -20,7 +20,7 @@ const KINDS = {
 };
 const VOCABULARY = 'measured = real decisions · extrapolated = beyond the sample · fallback = a default fills in · '
   + 'contextual = this situation’s model · from stats = generated from HUD numbers · saved policy = a stored range set · '
-  + 'solver = solved equilibrium · adaptive = responds to the solve · manual lock = hand-edited · '
+  + 'solver = solved equilibrium · adaptive = responds to the solve · manual lock = locked by you · '
   + 'frozen solver = pinned strategy · unavailable, pending = transient states.';
 const CAVEAT = 'This says where the play comes from, not how sure it is.';
 const kindOf = k => (k in KINDS ? k : 'saved_policy');

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     equity::{EquityTable, NUM_CLASSES},
+    lock::{LockNote, Locks},
     PreflopConfig, PreflopSolver, SeatProfile, KIND_ACTION,
 };
 
@@ -97,10 +98,76 @@ struct Header {
     /// older readers simply never read past the arenas).
     #[serde(default)]
     hero_backup: Option<(usize, u32)>,
-    /// The point locks changed since the last solve (defaulted: older saves
-    /// go on as they are).
+    /// How each point lock was made (defaulted: older saves do not say, and
+    /// older readers play the locks all the same).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lock_notes: Vec<(u32, LockNote)>,
+    /// Whether the locks changed since the last solve: of the hero or the
+    /// table on screen, and of the table behind hero mode.
+    #[serde(default, skip_serializing_if = "Moved::is_no")]
+    locks_moved: Moved,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    locks_moved_behind: bool,
+    /// Where they did, the locks that solve was made with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    locks_moved: Option<bool>,
+    learned_locks: Option<LockList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    learned_locks_behind: Option<LockList>,
+    /// The last accuracy check of the solve, when it was taken on what is
+    /// saved (older saves have none, older readers skip it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    measured: Option<Measured>,
+}
+
+/// What the last accuracy check of a solve found. A save keeps it, so a game
+/// that was stopped early still says so when it is opened again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    /// The round it was taken at.
+    pub iteration: u32,
+    /// What each seat could still gain, and what a held one loses (bb).
+    pub gaps: Vec<f64>,
+    /// The sum over the seats that still learn.
+    pub gap_total: f64,
+    pub evs: Vec<f64>,
+    pub target_gap: Option<f64>,
+    /// Why the solve ended ("target_reached", "iteration_limit", "stopped").
+    pub stop_reason: String,
+}
+
+impl Measured {
+    /// Whether it says something about this game as it is.
+    fn fits(&self, s: &PreflopSolver) -> bool {
+        self.iteration == s.iteration
+            && !s.locks_moved()
+            && self.gaps.len() == s.n
+            && (self.evs.is_empty() || self.evs.len() == s.n)
+            && (self.gaps.iter().chain(&self.evs)).all(|x| x.is_finite())
+            && self.gap_total.is_finite()
+    }
+}
+
+type LockList = Vec<(u32, Vec<f32>)>;
+
+/// `Header::locks_moved`: yes or no. The versions from 1.94 to 1.115.1 of this
+/// fork wrote both answers as a pair here.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Moved {
+    Here(bool),
+    HereAndBehind(bool, bool),
+}
+
+impl Default for Moved {
+    fn default() -> Self {
+        Moved::Here(false)
+    }
+}
+
+impl Moved {
+    fn is_no(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 fn write_slice(w: &mut BufWriter<std::fs::File>, slice: &[f32]) -> Result<(), String> {
@@ -139,30 +206,30 @@ fn validate_header(s: &PreflopSolver, header: &Header) -> Result<(), String> {
     if header.seat_frozen.len() != s.n || header.seat_profiles.len() != s.n {
         return Err("save is inconsistent (seat count mismatch)".to_string());
     }
-    if let Some(h) = header.hero {
-        if h >= s.n {
-            return Err(format!(
-                "save is inconsistent (hero seat {h}, but the game has {} seats)",
-                s.n
-            ));
-        }
+    if let Some(h) = header.hero
+        && h >= s.n
+    {
+        return Err(format!(
+            "save is inconsistent (hero seat {h}, but the game has {} seats)",
+            s.n
+        ));
     }
-    if let Some((seat, _)) = header.hero_backup {
-        if seat >= s.n || header.hero != Some(seat) {
-            return Err(format!(
-                "save is inconsistent (hero backup for seat {seat}, hero is {:?})",
-                header.hero
-            ));
-        }
+    if let Some((seat, _)) = header.hero_backup
+        && (seat >= s.n || header.hero != Some(seat))
+    {
+        return Err(format!(
+            "save is inconsistent (hero backup for seat {seat}, hero is {:?})",
+            header.hero
+        ));
     }
-    if let Some(f) = &header.pre_hero_frozen {
-        if f.len() != s.n {
-            return Err(format!(
-                "save is inconsistent (pre-hero frozen flags have {} entries for {} seats)",
-                f.len(),
-                s.n
-            ));
-        }
+    if let Some(f) = &header.pre_hero_frozen
+        && f.len() != s.n
+    {
+        return Err(format!(
+            "save is inconsistent (pre-hero frozen flags have {} entries for {} seats)",
+            f.len(),
+            s.n
+        ));
     }
     for (idx, sigma) in &header.point_locks {
         let node = s.nodes.get(*idx as usize).ok_or_else(|| {
@@ -188,18 +255,45 @@ fn validate_header(s: &PreflopSolver, header: &Header) -> Result<(), String> {
             ));
         }
     }
+    for (idx, note) in &header.lock_notes {
+        let lock = header.point_locks.iter().find(|(node, _)| node == idx);
+        let fits = lock.is_some_and(|(_, sigma)| {
+            (note.asked.is_empty() || note.asked.len() * NUM_CLASSES == sigma.len())
+                && note.hands.iter().all(|h| *h < NUM_CLASSES)
+                && note.guessed.iter().all(|a| *a < sigma.len() / NUM_CLASSES)
+        });
+        if !fits {
+            return Err(format!(
+                "point lock at node {idx}: what the save says about it does not fit it"
+            ));
+        }
+    }
     Ok(())
+}
+
+fn sorted<T>(rows: impl Iterator<Item = (u32, T)>) -> Vec<(u32, T)> {
+    let mut rows: Vec<_> = rows.collect();
+    rows.sort_by_key(|(node, _)| *node);
+    rows
 }
 
 impl PreflopSolver {
     pub fn save_game(&self, path: &str) -> Result<(), String> {
+        self.save_measured(path, None)
+    }
+
+    /// Saves the game with the last accuracy check of its solve. One that was
+    /// taken at another round is left out, as is one with the "trust the
+    /// read" dial on: that is not saved, so the loaded game is another one.
+    pub fn save_measured(&self, path: &str, measured: Option<Measured>) -> Result<(), String> {
+        let measured = measured.filter(|m| m.fits(self) && self.rnr_active().is_none());
         // Stage into `{path}.tmp`, then rename over the destination (the
         // idiom the server's report writer uses): creating the destination
         // directly truncates the previous valid save BEFORE the new bytes
         // exist, so disk-full or a kill mid-write destroyed the only copy.
         let tmp = format!("{path}.tmp");
         let res = self
-            .write_game(&tmp)
+            .write_game(&tmp, measured)
             .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| e.to_string()));
         if res.is_err() {
             std::fs::remove_file(&tmp).ok();
@@ -207,7 +301,53 @@ impl PreflopSolver {
         res
     }
 
-    fn write_game(&self, path: &str) -> Result<(), String> {
+    /// Everything a save holds beside its tables, with the lists sorted, so the
+    /// same game always gives the same text.
+    fn header(&self, measured: Option<Measured>) -> Header {
+        // of the table behind hero mode, where its locks were others
+        let behind = self
+            .hero_backup
+            .as_ref()
+            .map(|b| &b.learned)
+            .filter(|l| l.as_ref() != Some(&self.point_locks));
+        let list = |locks: &Locks| sorted(locks.iter().map(|(k, v)| (*k, v.clone())));
+        Header {
+            config: self.cfg.clone(),
+            multiway_equity_model: self.multiway_equity_model().into(),
+            iteration: self.iteration,
+            seat_frozen: self.seat_frozen.clone(),
+            seat_profiles: self.seat_profiles.clone(),
+            point_locks: list(&self.point_locks),
+            hero: self.hero,
+            pre_hero_frozen: self.pre_hero_frozen.clone(),
+            hero_backup: self.hero_backup_meta(),
+            lock_notes: sorted(self.lock_book.notes.iter().map(|(k, v)| (*k, v.clone()))),
+            locks_moved: Moved::Here(self.locks_moved()),
+            locks_moved_behind: behind.is_some(),
+            learned_locks: self
+                .locks_moved()
+                .then(|| self.learned_locks().map(list))
+                .flatten(),
+            learned_locks_behind: behind.and_then(|b| b.as_ref().map(list)),
+            measured,
+        }
+    }
+
+    /// One number for what a save of this game holds beside its tables. It
+    /// moves with every round, lock, player model and hero seat. Two equal
+    /// numbers mean that the game is still the one that was saved, as long as
+    /// no solve ran in between: that can end at the same round with other
+    /// tables. Only for comparing within one run of the program.
+    pub fn save_mark(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        serde_json::to_string(&self.header(None))
+            .unwrap_or_default()
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn write_game(&self, path: &str, measured: Option<Measured>) -> Result<(), String> {
         let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
         let mut w = BufWriter::new(file);
         let magic = if self.cfg.leaf_net_icm.is_some() {
@@ -243,23 +383,7 @@ impl PreflopSolver {
             MAGIC_COUPLED_DECK
         };
         w.write_all(magic).map_err(|e| e.to_string())?;
-        let header = Header {
-            config: self.cfg.clone(),
-            multiway_equity_model: self.multiway_equity_model().into(),
-            iteration: self.iteration,
-            seat_frozen: self.seat_frozen.clone(),
-            seat_profiles: self.seat_profiles.clone(),
-            point_locks: self
-                .point_locks
-                .iter()
-                .map(|(k, v)| (*k, v.clone()))
-                .collect(),
-            hero: self.hero,
-            pre_hero_frozen: self.pre_hero_frozen.clone(),
-            hero_backup: self.hero_backup_meta(),
-            locks_moved: self.locks_moved.then_some(true),
-        };
-        let hjson = serde_json::to_string(&header).map_err(|e| e.to_string())?;
+        let hjson = serde_json::to_string(&self.header(measured)).map_err(|e| e.to_string())?;
         w.write_all(hjson.as_bytes()).map_err(|e| e.to_string())?;
         w.write_all(b"\n").map_err(|e| e.to_string())?;
         // SAFETY: callers hold exclusive access (the server serializes solver
@@ -278,6 +402,14 @@ impl PreflopSolver {
     }
 
     pub fn load_game(path: &str, eq: Arc<EquityTable>) -> Result<PreflopSolver, String> {
+        Self::load_measured(path, eq).map(|(s, _)| s)
+    }
+
+    /// A saved game, and the accuracy check it was saved with.
+    pub fn load_measured(
+        path: &str,
+        eq: Arc<EquityTable>,
+    ) -> Result<(PreflopSolver, Option<Measured>), String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let mut r = BufReader::new(file);
         let mut magic = [0u8; 12];
@@ -414,7 +546,17 @@ impl PreflopSolver {
         s.seat_frozen = header.seat_frozen;
         s.seat_profiles = header.seat_profiles;
         s.point_locks = header.point_locks.into_iter().collect();
-        s.locks_moved = header.locks_moved.unwrap_or(false);
+        s.lock_book.notes = header.lock_notes.into_iter().collect();
+        let locks = s.point_locks.clone();
+        let learned = |moved: bool, with: Option<LockList>| match moved {
+            false => Some(locks.clone()),
+            true => with.map(|l| l.into_iter().collect()),
+        };
+        let (moved, moved_behind) = match header.locks_moved {
+            Moved::Here(moved) => (moved, header.locks_moved_behind),
+            Moved::HereAndBehind(moved, behind) => (moved, behind),
+        };
+        s.set_learned_locks(learned(moved, header.learned_locks));
         s.hero = header.hero;
         s.pre_hero_frozen = header.pre_hero_frozen;
         if let Some((seat, iteration)) = header.hero_backup {
@@ -428,6 +570,7 @@ impl PreflopSolver {
                 iteration,
                 regrets,
                 sums,
+                learned: learned(moved_behind, header.learned_locks_behind),
             }));
         }
         // The learned correction is not saved: recompute it from the loaded
@@ -438,7 +581,8 @@ impl PreflopSolver {
             s.refresh_leaf_values();
             s.refresh_leaf3_values();
         }
-        Ok(s)
+        let measured = header.measured.filter(|m| m.fits(&s));
+        Ok((s, measured))
     }
 }
 
@@ -447,6 +591,7 @@ mod tests {
     use std::sync::OnceLock;
 
     use super::*;
+    use crate::query::LockMode;
 
     fn fixture() -> PreflopSolver {
         static EQ: OnceLock<Arc<EquityTable>> = OnceLock::new();
@@ -493,6 +638,42 @@ mod tests {
         .unwrap()
     }
 
+    /// A game is the one in its file until something of it changes.
+    #[test]
+    fn a_saved_game_is_known_until_it_changes() {
+        let dir = std::env::temp_dir().join(format!("gtopen-save-mark-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("game.gtop");
+        let mut s = fixture();
+        for _ in 0..3 {
+            s.iterate();
+        }
+        let saved = s.save_mark();
+        s.save_game(file.to_str().unwrap()).unwrap();
+        assert_eq!(s.save_mark(), saved);
+        let opened = PreflopSolver::load_game(file.to_str().unwrap(), s.eq.clone()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(opened.save_mark(), saved);
+        // a hero seat and back again: his table was started over
+        s.set_hero(Some(0)).unwrap();
+        assert_ne!(s.save_mark(), saved);
+        // a lock, a round
+        let mut s = opened;
+        let jams = super::super::BucketPolicy {
+            call: vec![0.0; super::super::equity::NUM_CLASSES],
+            raise: vec![0.0; super::super::equity::NUM_CLASSES],
+            jam: vec![1.0; super::super::equity::NUM_CLASSES],
+            raise_size: "min".into(),
+            raise_sizes: vec![],
+            raise_multiples: vec![],
+        };
+        s.lock_point(&[], Some(jams)).unwrap();
+        let locked = s.save_mark();
+        assert_ne!(locked, saved);
+        s.iterate();
+        assert_ne!(s.save_mark(), locked);
+    }
+
     fn rewrite_model(path: &str, model: Option<&str>) {
         let bytes = std::fs::read(path).unwrap();
         let start = MAGIC_LEGACY.len();
@@ -510,6 +691,65 @@ mod tests {
         out.extend(serde_json::to_vec(&header).unwrap());
         out.extend_from_slice(&bytes[end..]);
         std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn a_save_keeps_the_accuracy_it_was_measured_at() {
+        let mut s = fixture();
+        (0..20).for_each(|_| s.iterate());
+        let path =
+            std::env::temp_dir().join(format!("gtopen-measured-{}.gtop", std::process::id()));
+        let path = path.to_str().unwrap();
+        let found = Measured {
+            iteration: 20,
+            gaps: vec![0.25, 0.1, 0.05],
+            gap_total: 0.4,
+            evs: vec![-0.1, 0.0, 0.1],
+            target_gap: Some(0.005),
+            stop_reason: "stopped".into(),
+        };
+        let back = |s: &PreflopSolver, m: Measured| {
+            s.save_measured(path, Some(m)).unwrap();
+            let (loaded, m) = PreflopSolver::load_measured(path, s.eq.clone()).unwrap();
+            assert_eq!(loaded.iteration, s.iteration);
+            m
+        };
+        assert_eq!(back(&s, found.clone()), Some(found.clone()));
+        // what was measured before the last rounds, or cannot be, is left out
+        for wrong in [
+            Measured {
+                iteration: 10,
+                ..found.clone()
+            },
+            Measured {
+                gaps: vec![0.4],
+                ..found.clone()
+            },
+            Measured {
+                evs: vec![f64::NAN; 3],
+                ..found.clone()
+            },
+        ] {
+            assert_eq!(back(&s, wrong), None);
+        }
+        // a save made without one says nothing
+        s.save_game(path).unwrap();
+        assert_eq!(
+            PreflopSolver::load_measured(path, s.eq.clone()).unwrap().1,
+            None
+        );
+        // nor one with a lock the table has not adjusted to
+        let freqs = vec![1.0; s.nodes[0].actions.len()];
+        s.lock_spot(&[], &LockMode::Range { freqs }).unwrap();
+        assert_eq!(back(&s, found.clone()), None);
+        s.restart_after_locks();
+        s.iterate();
+        let found = Measured {
+            iteration: s.iteration,
+            ..found
+        };
+        assert_eq!(back(&s, found.clone()), Some(found));
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

@@ -193,7 +193,7 @@ lines — measures realization in the pots Matthew actually plays).
 
 ---
 
-## 2. Preflop player profiles — SHIPPED, point-lock UI open (updated 2026-12-25)
+## 2. Preflop player profiles — DONE (updated 2026-12-25)
 
 P1–P4 are live and battle-tested (full design + phase history: git log
 2026-07-04..05 and the commit messages on `preflop/mod.rs`). In brief:
@@ -231,13 +231,10 @@ equivalence). E2E on the 8-max 843k-node calibrated game: whale-in-BB
 table solve on GPU 16 s/50 it (bleed 1.9 bb), hero-BTN re-solve 6 s/50 it.
 The calibrated realization model also runs on the GPU since 2026-09-06.
 
-**Remaining:**
-- Point-lock UI for spot-specific reads (issue 312, mock-ups in pull request
-  314). The engine and the API (`/api/preflop/lock|unlock`, precedence
-  point-lock > profile > solver) exist and are tested: a lock holds call,
-  raise and jam shares per hand class. Two things are missing in the server:
-  shares per raise size for each hand (a lock has one size mix for all
-  hands), and a list of the locks, which the page needs after loading a save.
+**Locks on one spot — DONE 2026-12-25 (issue 312).** NODE LOCKING beside the
+chart: the whole range, single hands (each raise size on its own) or the
+decision as solved, with a list of the locks. Precedence point-lock > profile >
+solver. See "Locks on one spot" in docs/agents/preflop-lab.md.
 
 ## 2b. Postflop player profiles — DONE (2026-07-05)
 
@@ -296,11 +293,12 @@ reports is in docs/technical_reference.md.
 Shipped as the `leafnet` realization, which every new Preflop Lab game uses:
 nets trained on exact flop solves price two-player flops from both ranges,
 the pot, the stack behind and the rake (`preflop/leafnet.rs`), a second net
-prices three-player flops in games without payouts (`preflop/leaf3.rs`) and
-a third corrects games with payouts (`preflop/leaf_icm.rs`). Shipped nets,
-checks and limits are in docs/technical_reference.md. Still open: three-player
-flops in games with payouts, and flops four or more players see, are priced
-as a check-down.
+prices three-player flops (`preflop/leaf3.rs`) and
+a third corrects two-player flops in games with payouts
+(`preflop/leaf_icm.rs`). Shipped nets, checks and limits are in
+docs/technical_reference.md. Still open: flops four or more players see are
+priced as a check-down, and no net has learned how payouts change the play of
+a three-player flop.
 
 ## 7. Flop reports — DONE 2026-07-09 (phases 1-3 shipped); AGGREGATED (any-node) REPORTS DONE 2026-09-06
 
@@ -346,23 +344,11 @@ solver: warn before a CPU fallback") and the memory file (SOLVER_THREADS).
 
 ## 8. Smaller items
 
-- **Blind-seat generation wart**: in buckets where checking is free (BB
-  unopened / BB vs limps), "continue" = 1.0 for every class because there
-  is no fold action, which inflates the baseline continue% used for
-  tightening ratios when GENERATING a profile from a blind seat (fine
-  from UTG, the common case). Fix idea: treat free-check nodes as
-  no-signal (exclude from bucket summaries) rather than 100%-continue.
-- **EV heatmap mode for the lab grid**: per-class EVs fall out of
-  `PreflopSolver::traverse(mode=1)`; wire into `paintGrid` like Browse's EV
-  mode.
 - **Side pots in the GPU throughput variants**: side-pot trees run on the
   normal GPU plan; retained cohorts and static CDFs decline them
   (docs/technical_reference.md, "Per-seat stacks and side pots").
 - **3-way table as the default?** `three_way_table_v1` is opt-in; decide
   after comparing it with `coupled_deck_v1` on standard 3-handed spots.
-- **External range import**: paste-parse the copy formats of popular
-  solvers/trainers into the range editor (mostly compatible with the
-  existing text syntax already).
 - **Safe re-solve gadget for SEND TO POSTFLOP**: exporting a subgame and
   solving it in isolation is "unsafe" subgame solving (fine for study);
   add an optional maxmargin/reach-style resolve (Libratus lineage) that
@@ -374,28 +360,20 @@ solver: warn before a CPU fallback") and the memory file (SOLVER_THREADS).
 - **MCCFR sampling option for huge multiway preflop trees**: external-
   sampling blueprint pass (Pluribus-style) if 9-max configs ever outgrow
   the vectorized full traversal + RAM caps.
-- **Regret-based pruning for the POSTFLOP engine**: the preflop-style
-  whole-branch skip (2026-07-05) rarely fires on 1326-hand vectors (some
-  hand always keeps mass on an action); needs per-hand masking or sampled
-  traversal to pay off. Measure before building.
-- **Report solver: warn before a CPU fallback**: a flop the card cannot
-  solve is logged with the reason and solved on the CPU, and each board
-  records its engine. Still open: tell the user on the page before the run
-  starts, so a report does not crawl on the CPU unnoticed.
-- **Size-sensitive fold-vs-bet**: postflop profiles use ONE fold-vs-bet
-  number per street regardless of the size faced, but real players fold
-  more to pot-sized bets than to 33% stabs. Add per-size anchors (e.g.
-  fold-vs-33% / fold-vs-100%, interpolated by the actual size at each
-  node) in `lock_profile`'s target construction. Same family as the
-  preflop fold-to-4bet split — build either when a real opponent's reads
-  demand it. PREFLOP HAS THE SAME BLINDNESS: the VS_3BET bucket target
-  is a flat `1 − fold-to-3bet%` continue mass (mod.rs `targets[VS_3BET]`)
-  regardless of re-raise SIZE (min-3-bet vs pot-sized) or DEPTH (3-bet /
-  4-bet / 5-bet / jam all share it; fold-vs-jam is really much higher for
-  most players), and unlike VS_RAISE/SQUEEZE it skips `gated_cont`'s
-  equilibrium/naiveté blending entirely. Known artifact: hero mode with
-  multiple re-raise sizes will spam the SMALLEST size since fold equity
-  is size-invariant. Fix = same per-size/per-depth anchor scheme.
+- **Regret-based pruning for the POSTFLOP engine**: measured on 2026-12-25 and
+  not worth building. The work that lies behind an action no hand takes (a
+  whole branch, looked at again every few rounds) is 0.5 to 1.3% of a round on
+  flops, 1 to 10% on most turns and up to 25% on a few: some hand nearly always
+  keeps an action. Skipping single hands would break the vector code.
+- **What the folds before the flop still leave out**: a player model folds more
+  to a bigger raise (`preflop/price.rs`,
+  [docs/raise_sizes.md](docs/raise_sizes.md)). Still one rule for everyone:
+  all-ins, which are folded to less than another raise of their price (it only
+  shows with "Trust reads up to" above a quarter of the stack), and players
+  with no money in who face a 3-bet (94% fold). What the seats add is the same
+  for a whale and for a regular. A profile with its own numbers by size ("fold
+  vs big raise") still jumps from one to the other at the border.
+  The re-raise number also skips `gated_cont`'s equilibrium/naiveté blending.
 
 ## 9. Player-pool archetypes -> live read training -> per-type counters (Matthew's roadmap, 2026-09-06)
 
@@ -406,9 +384,12 @@ first step. Next, in order:
    live-poker hand-history corpora, tracked-HUD population exports, any limp-heavy low-stakes data.
    Re-run tools/phh/analyze_phh.py -> report_phh.py -> tools/derive_archetypes.py on each and ship
    the clusters as their own "Data - <type> (<pool>)" archetypes.
-2. **Live player-categorisation training**: a drill mode that shows observable behaviour (limp/raise
-   habits, fold-to-raise after limping, c-bet / fold-to-bet, showdown hands) and asks which bucket
-   the player is; score + explain which cue decided it.
+2. **Live player-categorisation training** — DONE 2026-12-25: READ THE PLAYER in PRACTICE
+   (`web/js/reads_deck.js`, `web/js/reads.js`, docs/agents/practice.md) shows observable behaviour
+   (limp/raise habits, fold-to-raise after limping, c-bet / fold-to-bet, showdown hands), asks which
+   of the seven types the player is, prices a wrong read and names the cues that decided it. Left:
+   the `station` / `folder` modifiers as a second question; a whole table at once (who of the seven
+   is the fish); bet sizes as a cue, once a dataset has them by type.
 3. **Per-type counter-strategy study**: hero vs a table of one archetype and vs mixed tables; report
    the max-exploit deltas vs GTO per type (what to open, how to size, when to iso-raise limpers).
 
@@ -422,9 +403,8 @@ Archetypes are the seven-type scheme (Nit / Tight-passive / TAG / Loose-passive 
 Whale / Maniac) with `station` / `folder` postflop modifiers (docs/player_types.md). The
 cross-exploit study (tools/phh/xev_study.py; `keep_learned` table swaps + /api/preflop/evaluate)
 says: nits and maniacs are must-identify (80-460 bb/100 for a wrong read), the middle five
-collapse to the fish counter-strategy within ~12 bb/100. Still open: fold to 4-bet as its own
-stat (a 3-bettor facing a 4-bet reuses the VS 3-BET policy); postflop cross-exploit for the
-station/folder modifiers via the report engine; mixed-table studies; the live read-training drill.
+collapse to the fish counter-strategy within ~12 bb/100. Still open: postflop cross-exploit for the
+station/folder modifiers via the report engine; mixed-table studies.
 
 ## 10. Things to add or improve (notes, 2026-12-18)
 
@@ -436,26 +416,20 @@ method from the machine), and nothing ships that makes a solve slower.
 
 ### Getting it running
 
-- **An installer.** Today a player installs Rust, Git and (on Windows) the
-  Visual Studio build tools, then waits for a build. Wanted: one setup file
-  for Windows and one app for Apple silicon that hold the built server and
-  the page, need nothing else, and offer the next version when the app
-  opens. First steps: build a release in CI from every green master; move
-  `saves/` and `cache/` out of the program folder into the user's own data
-  folder (an update must never touch them); check whether the CUDA runtime
-  compiler may be shipped inside the setup or must be fetched on first
-  run; decide what replaces `git pull` + restart and the header's "restart
-  GTOpen" note. Running from a checkout stays as it is, for contributors
-  and the compute pool. An unsigned setup file gets a Windows warning, so
-  say so in the README or buy a certificate.
+- **An installer: what is left.** `.github/workflows/package.yml` builds an
+  app for Apple silicon and a Windows setup, and [docs/packages.md](docs/packages.md)
+  says how they work. Still open: publish the first release (the workflow
+  only makes drafts); trying the Windows setup on a computer with an NVIDIA
+  card; offering the next version when the app opens (it would have
+  to ask GitHub, so it is a choice about the network); and certificates
+  against the warnings of macOS and Windows. Running from a checkout stays
+  as it is, for contributors and the compute pool.
 
 ### Hardware
 
-- **Graphics cards that are not NVIDIA.** GPU solving is CUDA only, so
-  Apple silicon and AMD / Intel cards solve on the CPU. The kernels
-  (`crates/solver/src/gpu/`, `preflop/kernels.cu`) are close to plain C:
-  see how much of one kernel source can serve CUDA and OpenCL, and what a
-  Metal port costs. Start with the heads-up postflop engine and keep the
+- **Graphics cards that are not NVIDIA.** The GPU of a Mac with Apple silicon
+  solves flops and turns with two or three players and the Preflop Lab
+  (`docs/metal.md`). AMD / Intel cards have no GPU solving at all. Keep the
   CPU-against-GPU equivalence tests as the gate.
 - **CPU and GPU on one solve.** A flop tree that does not fit the card is
   solved on the card a part at a time, or on the CPU. The turn subtrees
@@ -473,29 +447,23 @@ method from the machine), and nothing ships that makes a solve slower.
 Measure each on the bench flop and on small turn and river trees, to the
 same exploitability, before keeping any of them.
 
-- **Discount schedule.** Gamma went from the published 2 to 4 in 1.66.1
-  (`Discounts::for_iteration` in `cfr.rs`): about a tenth fewer rounds,
-  the full flop included. Solves that start on the river keep 2: polar
-  ranges against bluff catchers there took up to four times the rounds with
-  4 (`Discounts::for_solve`). Alpha (1.5) and beta (0) are still the
-  published values. Try alpha 1.3, and beta 0 for the first 50 rounds
-  then 0.5.
-  `WARM_CLOCK` (20, `warm.rs`) was chosen with gamma 2 and stays right:
-  with gamma 4, 16 warm starts on four turns took 1,310 rounds with 20,
-  1,400 with 10 and 1,380 with 40 (`warm_bench`; 2,440 from nothing).
-- **Pruning on the CPU.** Skip an action whose current strategy is zero
-  for every hand that can still hold it at the node, freeze its regrets,
-  and look again every eighth round. Item 8 has the reason whole-branch
-  skips rarely fire on 1,326-hand vectors; this rule is narrower and may
-  fire more. Results are then close to, not identical with, an unpruned
-  solve, which needs a yes before it ships.
-- **No rows for a decision with one action** (a forced check, a street
-  that is checked down), and a check-down to showdown built as one
-  showdown node. Check what `tree.rs` does today first.
+- **Discount schedule.** Done for postflop (`Discounts` in `cfr.rs`): gamma
+  went from the published 2 to 4 in 1.66.1, and alpha now grows from 1.1 to 1.6
+  over the first 80 rounds instead of standing at 1.5: 14% fewer rounds to 0.3%
+  of the pot on 13 flops, 20% fewer on 20 turns, as many as before with the
+  narrow ranges of a 4-bet pot. Solves that start on the river
+  keep the published 1.5 and 2 (`Discounts::for_solve`). Tried and no better on
+  the same spots: a constant 1.3 (10% fewer, but up to a third more on some),
+  gamma 6 and up, beta below 0 (as many rounds as with 0) and beta 0.5 (18%
+  more). A warm start counts from round 20
+  (`WARM_CLOCK`) as before: 19 locks on five turns took 1,030 rounds with it,
+  1,010 to 1,165 from 10, 30, 40 or 60, and 1,295 by going on.
+  The Preflop Lab keeps 1.5 and 2. Other schedules were tried there
+  (`research/autoresearch/passes/07-large-refinement-20260912/`) and left lines
+  hardly anybody takes unfinished, and its card code has the schedule in three
+  places.
 - **When averaging starts.** Start the strategy average late, or restart
   it once, and see whether a target is reached in fewer rounds.
-- **Browse before the solve is done.** Open Browse once a solve is within
-  about 1.5% of the pot and let it run on to its target underneath.
 
 ### Study features
 
@@ -508,40 +476,36 @@ same exploitability, before keeping any of them.
   at the flop against the turn; and add a check that locks a solved
   preflop strategy into a larger game and reports what it gives up in
   bb/100.
-- **Practice from a Browse node.** The drill itself shipped in 1.60.0 as the
-  PRACTICE tab (your leaks, the open solve, preflop). Still open: a "Drill
-  here" button that starts it at the node Browse shows.
-- **Other bet sizes at a node, in place.** At any decision, re-solve the
-  subtree with other sizes for the player to act and show the result on
-  the same page, with one step back to the original. The ranges that
-  reach the node stay fixed, so it is for comparing sizes and not an
-  exploitability claim. On turns and rivers this can run by itself and
-  show the best size, which is "Find best size" without the wait.
-- **Solve further from a node.** Carry on solving only below the node on
-  screen, to a tighter target, without touching the play above it.
-- **One hand on every runout.** For a hand picked in the grid, a map of
-  turn card by river card that shows its most common line on each
-  runout, and a second view of how much it puts in.
+- **Solving on from a node: the card, and a lock on the decision itself.**
+  "Closer from here" and "Other bet sizes" work with two and three players
+  (`docs/agents/browse-and-page.md`). The GPU of a Mac solves them. Everywhere
+  else it is the processor, where a closer solve of a flop decision takes
+  minutes, and with all three players in it can take many. Other sizes are
+  refused with a lock on the decision or
+  behind a bet they leave out: somebody has to say how the locked play goes
+  over to another size. With three players every size starts from nothing,
+  because only a two-player solve can start from another tree's answer
+  (`warm.rs`).
 - **A lock described in words.** "Folds 60% to this bet, weakest hands
   first" becomes a proposed lock the user can edit before locking. The
   model only writes a small description of the lock; the server checks
   it and does the arithmetic. Needs a model key, so it is optional.
-- **Smaller saves.** Save a solve without its rivers (or flop only) and
-  solve the missing streets again when they are browsed.
 - **Limit hold'em trees.** Bets in big blinds with a raise cap per
   street. Low priority.
 
 ### Working with other tools
 
-- **Read PioSOLVER's files.** Tree configuration files (the `#Key#Value`
-  header) into Setup, and a folder of ranges with one file per action,
-  named by its line, into the Preflop Lab as a range set. Item 8's
-  "External range import" is the small version of this.
-- **Report export.** CSV of a report per flop, per hand class and per
-  combo, in the layout other tools already read.
+- **Read PioSOLVER's files, the rest.** Setup reads ranges copied as text
+  (1.78.0) and tree files (1.90.0). Missing: a folder of ranges with one
+  file per action, named by its line, into the Preflop Lab as a range set.
+- **Report export, the rest.** A report downloads as CSV per flop and per
+  hand class (1.76.0). Missing: per combo (a report does not keep combos),
+  and the layout other tools already read.
 - **A text interface for scripts.** A solver that can be driven line by
   line over stdin and stdout with the commands study scripts already
   use. `solve-cli` covers batch work; this is for people with scripts.
 - **A same-machine benchmark against PioSOLVER**, speed and equilibrium
   EVs on a few standard trees, published in `docs/`. Professional players
-  ask for exactly this before they trust a new solver.
+  ask for exactly this before they trust a new solver. The EVs of nine
+  spots are checked against postflop-solver
+  (`docs/checked_against.md`); the speed is not compared with anybody.

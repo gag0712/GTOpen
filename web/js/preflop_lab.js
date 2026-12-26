@@ -6,19 +6,25 @@
 import { api } from './api.js';
 import { createPositionSizing, usesSituationalSizes } from './preflop_sizing.js';
 import { positionsFor, seatNameAt, straddleLabel } from './seat_names.js';
+import { writtenOver } from './file_name.js';
 import { unsupportedPreflopFeatures } from './version.js';
 import { createSeatStacks } from './preflop_stacks.js';
 import { createIcmControls } from './preflop_icm.js';
 import { RARE_STEP, HOW_LABEL, frequencyText, frequencyDetail, lineStatus, lineNote, lineNoteText, segmentLevels } from './preflop_reach.js';
 import { studyTarget, studyGuide, studyEditorHint } from './preflop_study.js';
+import { createPreflopLock, lockAt, lockDoes, pathOf, wasText } from './preflop_lock.js';
 import { publishedIteration, publicationKey, publicationLabel, showsPublicationBanner, supportsEarlyPreview, earlyPreviewRequest } from './preflop_preview.js';
+import { labSegments } from './lab_context.js';
 import { cellInfo } from './cards.js';
+import { initRangeCopy, classEntries } from './range_copy.js';
 import { paintGridText } from './cell_text.js';
+import { onColors } from './palette.js';
+import { AT_READS, EV_WAIT, bestText, createEvStore, evColor, evLegend, evSigned, evState, evText, handEv, isRough, ROUGH } from './preflop_ev.js';
 import { actionText, formatPreflopView } from './preflop_actions.js';
 import { blindSizes, blindPosts, smallBlindBb, unraisedWinner } from './preflop_blinds.js';
 import { createStraddle, preflopOrder, straddleConfig, straddleSeats } from './preflop_straddle.js';
 import { renderModelEvidence, renderEvidenceLink } from './model_evidence.js';
-import { editPostflopBoxes, hasContextualBetting, postflopBoxes } from './postflop_context.js';
+import { editPostflopBoxes, hasContextualBetting, postflopBoxes, usualFoldToPot } from './postflop_context.js';
 import { defaultGame } from './rangelab_ref.js';
 import { initPreflopTrust } from './preflop_trust.js';
 import { createLeafNet, NEW_GAME_MODEL, valueTip } from './preflop_leafnet.js';
@@ -27,18 +33,18 @@ import { anteBy, anteConfig, anteOf, sameAnte, usesBbAnte } from './preflop_ante
 import { createSplashBox, sameSplash, usesSplash } from './preflop_splash.js';
 import { JAM_PCT_DEFAULT, jamConfig, jamPct, jamPctOf, sameJam, scenarioJamPct } from './preflop_jam.js';
 import { BRUSH_ACTIONS, DRAW_ORDER, pureBrush, setShare, brushParts, handBrush, brushText, rangeTotals, copyChart, pasteChart,
-  wheelActions, nudgeHand, rememberMix, mixBrush, sameMix } from './preflop_brush.js';
+  wheelActions, nudgeHand, rememberMix, mixBrush, sameMix, holdHands, setHeldHands } from './preflop_brush.js';
 import { RAKE_TYPE_TIPS, effectiveRakeType, rakeTypeConfig, rakeTypeOf, scenarioRakeType, sameRakeType, usesThreeBetRake } from './preflop_rake.js';
 import { estimateView } from './preflop_memory.js';
 import { SITE_SCENARIOS } from './preflop_sites.js';
 import { adaptiveFrom } from './model_defaults.js';
-import { statusChips as chipsFor, isStopping, runningLabel, endedLabel } from './preflop_status.js';
+import { statusChips as chipsFor, isStopping, runningLabel, endedLabel, noChart } from './preflop_status.js';
+import { actionKeys, pressed, walkByKeys } from './line_keys.js';
 
-// Same key as the Browse matrix (browse.js): fold blue, check/call green,
-// raises in the postflop bet reds — small / medium / large by size rank,
-// jams in the overbet shade.
-const COLORS = { fold: '#4a78c8', check: '#5ca75f', call: '#5ca75f' };
-const RAISE_SHADES = ['#e8484c', '#c24345', '#a23a3c', '#7c3134'];
+// Same key as the Browse matrix (app.css): raises in the postflop bet colors —
+// small / medium / large by size rank; a jam has a color of its own.
+const COLORS = { fold: 'var(--c-fold)', check: 'var(--c-check)', call: 'var(--c-check)' };
+const RAISE_SHADES = ['var(--c-bet1)', 'var(--c-bet2)', 'var(--c-bet3)', 'var(--lab-jam)'];
 // The balanced model alone: games built with it through the API, and
 // tournament games from before 1.44.0.
 const DEFAULT_REALIZATION = 'balanced';
@@ -123,13 +129,13 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // The splash box gives way to tournament payouts: no splash pot in a tournament.
   const splashBox = createSplashBox(els.splash);
   const syncSplash = () => splashBox.hold('icm' in icmControls.scenario());
-  const icmControls = createIcmControls(els, positionsFor, () => { syncSplash(); estSoon(); }, seatStacks);
+  const icmControls = createIcmControls(els, positionsFor, () => { syncSplash(); estSoon(); }, seatStacks, () => leafNets.three());
   syncSplash();
   const leafNets = createLeafNet();
   // a new game prices three-player flops with the three-player net only on a server that knows it
   // and has blockers in a tournament game only on one that takes the two together
   let serverLevel = 0;
-  const onServer = info => { serverLevel = info?.server_level ?? 0; leafNets.server(info); };
+  const onServer = info => { serverLevel = info?.server_level ?? 0; leafNets.server(info); icmControls.server(info); drawChart(); };
   api.version().then(onServer).catch(() => onServer(null));
   // hero mode's trust dial, fed by every status poll
   const trustDial = els.trust ? initPreflopTrust(els.trust, { toast, positions: () => S.positions || [] }) : null;
@@ -187,6 +193,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     builtCfg: null, // actual engine config, including a loaded game's original model
     gameSaved: false, // current solve persisted via SAVE GAME / load (gates discard confirms)
     savedName: null,  // on-disk name behind gameSaved (the save chip)
+    moves: 0,         // times the engine's game became another than the one on disk (gameMoved)
     cursor: [],     // action indices to the node being VIEWED
     lineP: [],      // the full line (cursor is always a prefix of it)
     lineHist: null, // /api/preflop/node history for lineP (ribbon source)
@@ -277,6 +284,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   saveChip.className = 'dim mono';
   saveChip.style.cssText = 'font-size:10px;margin-top:4px;display:flex;gap:5px;align-items:center;flex-wrap:wrap';
   els.saveGame.closest('.btn-row').after(saveChip);
+  /** The engine's game is not the one on disk (any more). */
+  function gameMoved() { S.gameSaved = false; S.moves += 1; }
+  /** A name for the built game (the form may hold another one by now). */
+  const gameName = () => `${S.positions.length}-max ${JSON.parse(S.builtCfg).stack}bb`;
   function renderSaveState() {
     saveChip.classList.toggle('hidden', canon.on);
     els.saveGame.classList.toggle('hidden', canon.on);
@@ -288,7 +299,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       saveChip.dataset.tip = 'A save stores the solved strategies.';
       return;
     }
-    const name = S.gameSaved && S.savedName ? S.savedName : `${S.positions.length}-max ${els.stack.value}bb`;
+    const name = S.gameSaved && S.savedName ? S.savedName : gameName();
     saveChip.innerHTML = `<span>${esc(name)}</span><span>·</span><span>iter ${lastIter}</span><span>·</span>` +
       `<b style="color:${S.gameSaved ? '#8fbf8a' : '#e4c377'}">${S.gameSaved ? 'saved' : 'unsaved'}</b>`;
     saveChip.dataset.tip = S.gameSaved
@@ -482,7 +493,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   const libraryPane = document.createElement('div');
   libraryPane.className = 'pfl-model-library-pane';
   [...manager.children].slice(1, -1).forEach(el => libraryPane.appendChild(el));
-  manager.querySelector('[role="status"]').before(libraryPane, els.editor);
+  // the manager's own line for messages: the editor has other status lines in it
+  const managerStatus = manager.querySelector('.pfl-model-manager-status');
+  managerStatus.before(libraryPane, els.editor);
   manager.querySelector('[data-new-model]').addEventListener('click', () => openLibraryEditor(null));
   els.modelBox.before(managerButton);
   document.body.appendChild(manager);
@@ -509,11 +522,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     const next = new Set(deletedModels);
     keys.forEach(key => remove ? next.add(key) : next.delete(key));
     try { localStorage.setItem(deletedModelsKey, JSON.stringify([...next])); }
-    catch { manager.querySelector('[role="status"]').textContent = 'Could not save model-menu preferences in this browser.'; return; }
+    catch { managerStatus.textContent = 'Could not save model-menu preferences in this browser.'; return; }
     deletedModels = next;
     renderModel();
     const message = remove ? `${keys.length === 1 ? 'Model' : `${keys.length} models`} removed.` : 'Model restored';
-    if (manager.open) manager.querySelector('[role="status"]').textContent = message;
+    if (manager.open) managerStatus.textContent = message;
     else toast(message);
   }
   let managerSignature = '';
@@ -598,10 +611,39 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     }
   })();
 
+  /** Show a decision; the line on the strip stays when it runs through it. */
+  function goTo(path) {
+    if (!path.every((a, d) => a === S.lineP[d])) S.lineP = path.slice();
+    S.cursor = path.slice();
+    refresh(true);
+  }
+  // The lock box beside the chart, the list of locks and the line for a solve older than they are.
+  const lockBox = createPreflopLock({
+    grid: els.grid, cells: S.cells, box: els.lock,
+    seatName: pos => seatShown()(pos),
+    solve: () => {
+      let drift = true;   // a box that is half filled in is not the built game either
+      try { drift = S.formCfg !== JSON.stringify(config()); } catch { /* SOLVE says what is wrong with it */ }
+      return { label: els.solve.textContent, running: S.solveRunning, drift };
+    },
+    resolve: () => els.solve.click(),
+    go: goTo,
+    changed: () => {
+      S.gameSaved = false; // the copy on disk has other locks
+      renderSaveState();
+      startPolling(); // the accuracy of the solve no longer counts
+      refresh();
+    },
+    fail: e => toast(errText(e), true),
+  });
+  els.nodeTitle.parentElement.before(lockBox.bar, lockBox.note);
+
   // ----- config -----
   // Scenarios: the built-in PRESETS plus the user's saved ones
   // (saves/scenarios/). A saved scenario with a built-in's name replaces it.
   let SCENARIOS = [];   // [{...preset, mine: bool}]
+  const PICKED_SCENARIO = 'gtopen-pfl-scenario';
+  const rememberScenario = name => { try { localStorage.setItem(PICKED_SCENARIO, name); } catch { /* storage off */ } };
   const applyPreset = (p) => {
     els.smallBlind.value = smallBlindBb(p);
     els.bigBlind.value = 1;
@@ -650,12 +692,22 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     // remembered numbers replace the zero the form is displaying
     ...icmControls.scenario(),
   });
+  // A loaded game fills the form in more fully than a scenario does: a box for
+  // every seat, most of them empty, and the 4-bet sizes written out where an
+  // empty box means the 3-bet's (situationalConfig in preflop_sizing.js).
+  const bare = v => String(v ?? '').replace(/\s/g, '');
+  const filledIn = rows => JSON.stringify(Object.entries(rows || {})
+    .flatMap(([seat, row]) => (row && typeof row === 'object' ? Object.entries(row).map(([k, v]) => [`${seat} ${k}`, v]) : [[seat, row]]))
+    .map(([k, v]) => [k, bare(v)]).filter(([, v]) => v).sort());
+  const laterSizes = s => `${bare(s.laterMult) || bare(s.mult)} ${bare(s.laterOop) || (bare(s.laterMult) ? '' : bare(s.multOop))}`;
   function syncScenarioSelection() {
     const cur = currentScenario();
-    const same = s => Object.entries(cur).every(([k, v]) =>
+    const same = s => icmControls.same(s) && Object.entries(cur).every(([k, v]) =>
+      k === 'icm' || (cur.icm && k.startsWith('rake')) ? true : // (a tournament has no rake)
       k === 'smallBlind' || k === 'bigBlind' ? Math.abs(blindSizes(s).smallBlind / blindSizes(s).bigBlind - cur.smallBlind / cur.bigBlind) < 1e-9 :
-      k === 'positionSizes' || k === 'seatStacks' || k === 'seatBounties' ? JSON.stringify(s[k] || {}) === JSON.stringify(v) :
-      k === 'laterMult' || k === 'limperExtra' || k === 'multOop' || k === 'laterOop' ? String(s[k] || '') === String(v) :
+      k === 'positionSizes' || k === 'seatStacks' || k === 'seatBounties' ? filledIn(s[k]) === filledIn(v) :
+      k === 'laterMult' || k === 'laterOop' ? laterSizes(s) === laterSizes(cur) :
+      k === 'limperExtra' || k === 'multOop' ? String(s[k] || '') === String(v) :
       k === 'callerMoney' ? !!s[k] === v :
       k === 'jamPct' ? sameJam(s, cur) :
       k === 'rakeType' ? sameRakeType(s, cur) :
@@ -663,8 +715,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       k === 'splash' ? sameSplash(s, cur) :
       k === 'straddle' ? Number(s.straddle || 0) === v :
       k === 'straddleType' || k === 'straddleSeat' || k === 'straddleFirst' || k === 'straddleAmounts' ? String(s[k] || '') === v :
-      k === 'opens' || k === 'mult' ? String(s[k]).replace(/\s/g, '') === String(v).replace(/\s/g, '') : s[k] === v);
-    const idx = SCENARIOS.findIndex(same);
+      k === 'opens' || k === 'mult' ? bare(s[k]) === bare(v) : s[k] === v);
+    // two poker sites can have a table with the same numbers: the one picked last
+    let picked = null;
+    try { picked = localStorage.getItem(PICKED_SCENARIO); } catch { /* storage off */ }
+    const fits = SCENARIOS.filter(same);
+    const idx = SCENARIOS.indexOf(fits.find(s => s.name === picked) || fits[0]);
     if (idx >= 0) {
       els.preset.value = String(idx);
     }
@@ -716,7 +772,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   }
   els.preset.addEventListener('change', () => {
     const s = SCENARIOS[+els.preset.value];
-    if (s) applyPreset(s);
+    if (s) { applyPreset(s); rememberScenario(s.name); }
     if (els.scnDel) els.scnDel.classList.toggle('hidden', !(s && s.mine));
     updateEstimate();
   });
@@ -726,6 +782,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     if (!name) return;
     try {
       await api.pfScenarioSave(name, { ...currentScenario(), realization: DEFAULT_REALIZATION });
+      rememberScenario(name);
       await loadScenarios(name);
       toast(`scenario "${name}" saved`);
     } catch (e) { toast(errText(e), true); }
@@ -751,6 +808,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // ----- live tree-size estimate -----
   let estSeq = 0;
   async function updateEstimate() {
+    syncEmptySizes();
     const seq = ++estSeq;
     let e;
     try { e = await api.pfEstimate(config()); }
@@ -761,6 +819,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       return;
     }
     if (seq !== estSeq) return; // stale response: a newer one is coming
+    lockBox.render(); // a changed setup would solve another game, without the locks
     // how big the game is, what memory it needs and where it will solve
     let view;
     try { view = estimateView(e); }
@@ -790,6 +849,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   window.addEventListener('focus', () => estSoon());
   let estT = null;
   const estSoon = () => { clearTimeout(estT); estT = setTimeout(updateEstimate, 350); };
+  // A size box left empty is a choice, so it says which one.
+  function syncEmptySizes() {
+    const allin = els.allin.checked;
+    els.opens.placeholder = allin ? 'all-in' : 'no raise';
+    els.mult.placeholder = allin && +els.maxRaises.value > 1 ? 'all-in' : 'no 3-bet';
+  }
   // Who pays matters only once there is an ante to pay.
   function syncAnteBy() {
     els.anteBy.closest('label').classList.toggle('pfl-off', !(+els.ante.value > 0));
@@ -951,14 +1016,16 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       S.multiwayModel = info.multiway_equity_model || S.multiwayModel;
       renderModelStrip();
       icmControls.showSummary(info.icm, cfg.positions);
-      if (!eqCold && expected > 0) {
-        const took = performance.now() - t0;
-        localStorage.setItem(BUILD_RATE_STORE, String(took / expected * 1e6));
-      }
-      localStorage.setItem('pfl-eq-built', '1');
+      try {
+        if (!eqCold && expected > 0) {
+          const took = performance.now() - t0;
+          localStorage.setItem(BUILD_RATE_STORE, String(took / expected * 1e6));
+        }
+        localStorage.setItem('pfl-eq-built', '1');
+      } catch { /* storage full: the game is built all the same */ }
       S.built = true;
       S.activeModel = cfg.realization;
-      S.gameSaved = false; // fresh tree: nothing of it is on disk
+      gameMoved(); // fresh tree: nothing of it is on disk
       S.savedName = null;
       S.builtCfg = JSON.stringify(cfg);
       S.formCfg = JSON.stringify(cfg);
@@ -1030,7 +1097,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       progressSet(0, 'solving');
       const request = { iterations: SOLVE_ITERS, target_gap: 0.005 };
       await api.pfSolve(earlyPreviewRequest(request, true, await previewCapability));
-      S.gameSaved = false; // strategies are moving away from any on-disk copy
+      gameMoved(); // strategies are moving away from any on-disk copy
       renderSaveState();
       startPolling();
     } catch (e) { toast(errText(e), true); progressHide(); }
@@ -1087,7 +1154,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   els.saveGame.addEventListener('click', async () => {
     if (!S.built || lastIter < 1) return toast('solve something first — a save stores the solved strategies', true);
     if (pendingChanges().length) return toast('APPLY the unapplied table changes first — SAVE stores the engine’s table', true);
-    const def = `${S.positions.length}-max ${els.stack.value}bb iter${lastIter}`;
+    const def = `${gameName()} iter${lastIter}`;
     const raw = window.prompt('save game as…', def);
     if (!raw || !raw.trim()) return;
     const name = sanitizeGameName(raw);
@@ -1097,20 +1164,23 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       // overwrite check against the on-disk list, refreshed first so a save
       // made elsewhere (other tab, earlier session) still gets a warning
       await refreshSavedGames();
-      if (savedGameNames.includes(name) &&
-          !confirm(`"${name}" already exists — overwrite it?`)) return;
+      const there = writtenOver(savedGameNames, name);
+      if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
       // tendencies edited since the last apply live only client-side; the
       // save stores the SERVER's profiles — push them first (a postflop-only
       // re-send is free: set_table strips postflop from its reset comparison)
       if (S.postflopDirty && !(await applyModel())) return;
+      els.saveGame.textContent = 'SAVING…';
+      const before = S.moves;
       const out = await api.pfSaveGame(name);
-      S.gameSaved = true; // it IS the on-disk copy now
-      S.savedName = name;
+      // it IS the on-disk copy now, unless a solve began (or another game was
+      // opened) while the file was written: what that made is not in it
+      if (S.moves === before) { S.gameSaved = true; S.savedName = name; }
       renderSaveState();
       toast(`game saved — "${name}" (iter ${out.iteration})`);
       refreshSavedGames();
     } catch (e) { toast(e.message, true); }
-    finally { els.saveGame.disabled = false; renderSaveState(); }
+    finally { els.saveGame.disabled = false; els.saveGame.textContent = 'SAVE'; renderSaveState(); }
   });
 
   els.savedSel.addEventListener('change', async () => {
@@ -1131,13 +1201,14 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       await applyLoadedGame(name, out);
       progressSet(100, 'loaded \u2713');
       setTimeout(() => { if (S.lastState !== 'running') progressHide(); }, 1500);
-    } catch (e) { progressHide(); toast(e.message, true); }
+    } catch (e) { progressHide(); toast(e.message, true); refreshSavedGames(); }
   });
 
   /** Restore the whole lab session from a loaded game: config form, built
    *  state, seat models (profiles/frozen), and the solved tree view. */
   async function applyLoadedGame(name, out, opts = {}) {
     const cfg = out.config;
+    lockBox.show(null);
     els.players.value = cfg.positions.length;
     els.stack.value = cfg.stack;
     els.smallBlind.value = cfg.posts[cfg.positions.indexOf('SB')] ?? 0.5;
@@ -1168,6 +1239,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     leafNets.load(cfg);
     S.built = true;
     syncScenarioSelection();
+    gameMoved();
     S.gameSaved = opts.onDisk !== false; // a LOADED game IS the on-disk copy; an adopted live session may not be
     S.savedName = opts.onDisk !== false ? name : null;
     S.builtCfg = JSON.stringify(cfg);
@@ -1282,8 +1354,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       S.engineFrozen = st.frozen; // engine-truth lock badges for the ribbon
     }
     trustDial?.update(st);
-    const running = st.state === 'running';
-    if (running !== S.solveRunning) {
+    S.evAtReads = st.trust != null && st.trust < 1 && st.trust_seats?.length > 0;
+    const running = st.state === 'running', turned = running !== S.solveRunning;
+    if (turned) {
       // the server refuses table/hero changes mid-solve (409) — mirror it
       S.solveRunning = running;
       els.applyBtn.disabled = running;
@@ -1316,6 +1389,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     statusWarn.classList.toggle('hidden', !warnings.length);
     statusWarn.style.color = err ? '#e8847a' : '';
     els.solve.textContent = st.state === 'done' || st.state === 'stopped' ? 'RE-SOLVE' : 'SOLVE';
+    lockBox.render(); // no locking while a solve runs, and it names the solve button
     els.solve.classList.toggle('hidden', st.state === 'running');
     els.stop.classList.toggle('hidden', st.state !== 'running');
     if (!running) S.stopRequested = false;
@@ -1362,12 +1436,17 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       }
     }
     S.lastState = st.state;
+    renderNoChart();
     const nextPublicationKey = publicationKey(st);
     if (nextPublicationKey !== lastPublicationKey && S.built) {
       lastPublicationKey = nextPublicationKey;
       lastIter = shown;
       renderSaveState();
       refresh(); // only a coherent published snapshot changed
+    } else if (turned) {
+      evs.clear();
+      evLost = null;
+      drawChart(); // a running solve has no EV to show
     }
     if (st.state !== 'running' && S.polling !== null && shown === lastIter) stopPolling(epoch);
   }
@@ -1422,6 +1501,20 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   }, { passive: false });
   new ResizeObserver(updateRibbonScroll).observe(els.ribbon);
 
+  /** What to do next, in the chart's place while there is no chart. Silent
+   *  until the server has said whether it holds a game. */
+  let sessionRead = false;
+  function renderNoChart() {
+    const say = S.view || !sessionRead ? null : noChart({
+      canonical: canon.on, charts: canon.summary?.total ?? null,
+      built: S.built, running: S.lastState === 'running',
+    });
+    els.empty.classList.toggle('hidden', !say);
+    if (!say) return;
+    els.empty.querySelector('h2').textContent = say.title;
+    els.empty.querySelector('p').textContent = say.text;
+  }
+
   function clearRightPanel() {
     previewBanner.classList.add('hidden');
     reachWarning.className = 'pfl-reach-warning hidden';
@@ -1434,13 +1527,41 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     renderEvidenceLink(nodeEvidence, null);
     els.seats.innerHTML = '';
     S.view = null;
+    lockBox.show(null);
     renderStudy();
     renderExportCard();
     hideGrid();
+    renderNoChart();
   }
 
-  let refreshSeq = 0;
-  async function refresh() {
+  let refreshSeq = 0, shownSeq = 0; // what was asked for last, and what is on screen
+
+  // the keys that walk the line, as in Browse
+  const walk = walkByKeys({
+    shown: () => !!els.ribbon.offsetParent && !!S.lineHist?.length,
+    busy: () => shownSeq !== refreshSeq,
+    press(key) {
+      const at = S.cursor.length, h = S.lineHist[at];
+      if (key === 'Backspace' || key === 'ArrowLeft') {
+        if (!at) return false;
+        S.cursor = S.lineP.slice(0, at - 1);
+      } else if (key === 'ArrowRight') {
+        if (S.lineP.length <= at) return false;
+        S.cursor = S.lineP.slice(0, at + 1);
+      } else {
+        const k = h?.kind === 'action' ? actionKeys(h.actions).indexOf(key) : -1;
+        if (k < 0) return false;
+        if (h.chosen !== k) S.lineP = [...S.lineP.slice(0, at), k];
+        S.cursor = S.lineP.slice(0, at + 1);
+      }
+      refresh(true);
+      return true;
+    },
+  });
+
+  /** Show the decision at the cursor. `moved`: only the decision changed, not the game. */
+  async function refresh(moved = false) {
+    if (!moved) evs.clear();
     if (canon.on) return refreshCanonical();
     if (!S.built) return;
     if (lastIter < 2) { clearRightPanel(); return; } // nothing meaningful before solving
@@ -1454,11 +1575,17 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         needLine ? api.pfNode(S.lineP) : Promise.resolve(null),
       ]);
       if (seq !== refreshSeq) return; // stale: superseded while in flight
+      // another window may have locked or solved on since the EVs were kept
+      const game = JSON.stringify([view.publication, view.locks, view.locks_moved]);
+      if (game !== evGame) evs.clear();
+      evGame = game;
       S.view = formatPreflopView(view, JSON.parse(S.builtCfg || '{}'));
       S.lineHist = lineView ? formatPreflopView(lineView, JSON.parse(S.builtCfg || '{}')).history : S.view.history;
-    } catch (e) { if (seq === refreshSeq) toast(e.message, true); return; }
+    } catch (e) { if (seq === refreshSeq) { toast(e.message, true); shownSeq = seq; walk.forget(); } return; }
     renderRibbon();
     renderNode();
+    shownSeq = seq;
+    walk.ready();
   }
 
   /** How the results name a seat: a straddling seat reads "UTG (str)".
@@ -1523,7 +1650,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         const adaptive = S.model?.seats[si]?.profile?.response?.adaptive_from != null && !S.engineFrozen?.[si];
         head.title = adaptive ? 'Modeled ordinary actions; adaptive large-bet responses' : '';
         // a seat the charts fold automatically says why where its pot would be
-        head.innerHTML = `<span>${adaptive ? '↔ ' : locked ? '🔒 ' : ''}${esc(shown(h.actor_pos))}</span>` +
+        // a lock on this very decision wins over the seat's model, and has a padlock of its own
+        const lock = lockAt(S.view.locks, S.lineP.slice(0, d));
+        head.innerHTML = `<span>${lock ? '' : adaptive ? '↔ ' : locked ? '🔒 ' : ''}${esc(shown(h.actor_pos))}</span>` +
+          (lock ? `<i class="hist-lock" data-tip="${esc(`You locked ${shown(h.actor_pos)}'s play at this decision: ${lockDoes(lock)}.`)}">🔒 locked</i>` : '') +
           (h.forced ? '<b class="no-chart">no chart</b>' : `<b>${h.pot.toFixed(1)}</b>`);
         const position = head.querySelector('span');
         position.dataset.modelSeat = si;
@@ -1544,9 +1674,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         seg.dataset.tip = autoFoldTip(h.actor_pos);
       }
       seg.addEventListener('click', () => {
-        if (d !== cursor) { S.cursor = S.lineP.slice(0, d); refresh(); }
+        if (d !== cursor) { S.cursor = S.lineP.slice(0, d); refresh(true); }
       });
       if (h.kind === 'action') {
+        const changed = !h.strategy_note && h.actions.some(wasText);
+        const keys = d === cursor && !h.forced ? actionKeys(h.actions) : [];
         h.actions.forEach((a, k) => {
           const chip = document.createElement('div');
           const rare = !canon.on && !h.strategy_note && !(a.freq >= RARE_STEP);
@@ -1558,6 +1690,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
           frequency.className = 'hist-frequency';
           // an automatic fold is not a chart frequency: no "100%"
           frequency.textContent = h.forced ? '' : h.strategy_note ? "—" : frequencyText(a.freq);
+          const was = changed ? wasText(a) : '';
+          if (changed) frequency.insertAdjacentHTML('beforeend', ` <small>${was && `was ${esc(was)}`}</small>`);
           chip.append(actionLabel, frequency);
           chip.dataset.tip = h.chosen === k
             ? `${shown(h.actor_pos)} takes ${a.label} ${frequencyDetail(a.freq)} of the time here. Click to view the moment just after it.`
@@ -1566,7 +1700,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
           else if (h.forced) chip.dataset.tip = autoFoldTip(h.actor_pos);
           else if (a.freq === 0) chip.dataset.tip += ' Never played here, so the spots after it may not be solved.';
           else if (rare) chip.dataset.tip += ` The solution has all but dropped this action, so the spots after it are not solved. To study them, take this action and click "${HOW_LABEL}" beside the title.`;
+          if (was) chip.dataset.tip += ` It was ${frequencyDetail(a.was)} before your locks.`;
           if (a.sizingHint) chip.dataset.tip += ` ${a.sizingHint}`;
+          if (keys[k]) chip.dataset.tip += ` Its key is ${keys[k]}.`;
           chip.addEventListener('click', (e) => {
             e.stopPropagation();
             if (h.chosen === k) {
@@ -1575,7 +1711,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
               S.lineP = [...S.lineP.slice(0, d), k]; // branch (or advance) here
               S.cursor = S.lineP.slice();
             }
-            refresh();
+            refresh(true);
           });
           seg.appendChild(chip);
         });
@@ -1602,7 +1738,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   function actionColors(actions) {
     // raises darken with size rank (the tree lists them ascending); a jam
-    // always takes the overbet shade so it reads the same at every node
+    // always takes the last shade so it reads the same at every node
     const raises = actions.filter(a => !COLORS[a.kind] && a.kind !== 'jam').length;
     let r = 0;
     return actions.map(a => {
@@ -1617,6 +1753,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   function renderNode() {
     const v = S.view;
+    renderNoChart();
     previewBanner.textContent = publicationLabel(v.publication);
     // a line the solution (almost) never plays is not solved: a warning icon by the title says so, in words
     const lineWarning = canon.on || v.strategy_note ? null : lineNote(lineStatus(v));
@@ -1631,7 +1768,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       delete reachWarning.dataset.tipHtml;
     }
     for (const el of [els.grid, els.legend]) el.classList.toggle('pfl-unsolved', lineWarning?.level === 'unsolved');
-    previewBanner.classList.toggle('hidden', !showsPublicationBanner(v.publication));
+    // (the locks' own line takes its place while nobody has adjusted to them)
+    previewBanner.classList.toggle('hidden', !!v.locks_moved || !showsPublicationBanner(v.publication));
+    lockBox.show(v, v.kind === 'action' ? actionColors(v.actions) : []);
     renderEvidenceLink(nodeEvidence, v.model_evidence);
     renderStudy();
 
@@ -1666,10 +1805,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       els.rangeSeg.innerHTML = '';
       els.grid.classList.remove('hidden');
       els.fillSeg.classList.remove('hidden');
-      paintGrid();
-      renderLegend(v, colors);
+      drawChart();
       els.gridCap.innerHTML =
-        `Showing <b>${esc(shown(v.actor_pos))}</b>. Hover a hand for exact numbers.`;
+        `Showing <b>${esc(shown(v.actor_pos))}</b>. Point at a hand, or tap it, for exact numbers.`;
       if (canon.on) {
         els.gridCap.innerHTML =
           `Grid = <b>${esc(v.actor_pos)}</b>'s pre-solved GTO chart at this point (${esc(v.game.label)} · ${esc(v.game.variant_label)} · ${v.game.depth} bb)` +
@@ -1692,9 +1830,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       els.rangeSeg.innerHTML = '';
       els.grid.classList.remove('hidden');
       els.fillSeg.classList.remove('hidden');
-      paintGrid();
+      drawChart();
       els.legend.innerHTML =
-        `<span class="key"><i style="background:#f28c26"></i>${esc(shown(v.positions[wi]))}'s range when everyone folds. Bar height = how much of each hand gets here</span>`;
+        `<span class="key"><i style="background:var(--c-range)"></i>${esc(shown(v.positions[wi]))}'s range when everyone folds. Bar height = how much of each hand gets here</span>`;
       els.gridCap.innerHTML = '';
     } else {
       const live = v.positions.filter((_, i) => v.live[i]).map(shown);
@@ -1720,9 +1858,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       });
       els.grid.classList.remove('hidden');
       els.fillSeg.classList.remove('hidden');
-      paintGrid();
+      drawChart();
       els.legend.innerHTML =
-        `<span class="key"><i style="background:#f28c26"></i>${esc(shown(v.positions[S.rangeSeat]))}'s range at the flop. Bar height = how much of each hand gets here</span>`;
+        `<span class="key"><i style="background:var(--c-range)"></i>${esc(shown(v.positions[S.rangeSeat]))}'s range at the flop. Bar height = how much of each hand gets here</span>`;
       els.gridCap.innerHTML = '';
       if (v.continuation) {
         const estimate = v.continuation;
@@ -1797,7 +1935,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       : { state: m?.mode === 'frozen' ? 'frozen' : 'solver' };
     const types = ARCHETYPES.map(a => a.name).filter(name => !deletedModels.has(`arch:${name}`));
     const guide = studyGuide(target, seat, types,
-      { modelStep: stepEls.model?.textContent.trim(), solveLabel: els.solve.textContent.trim() });
+      { modelStep: stepEls.model?.textContent.trim(), solveLabel: els.solve.textContent.trim(), locks: !!S.view.locks,
+        hero: S.positions[S.model?.hero ?? -1] });
     const sig = JSON.stringify([guide, si, m?.mode]);
     if (sig === studySig) return; // poll() comes through here every second during a solve
     studySig = sig;
@@ -1812,6 +1951,15 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     close.type = 'button';
     close.addEventListener('click', () => { studyShown = false; renderStudy(); studyOpen.focus(); });
     head.append(make('strong', '', HOW_LABEL), close);
+    const quick = [];
+    if (guide.lock) {
+      const button = make('button', 'btn ghost xs', `Go to ${target.pos}'s decision`);
+      button.type = 'button';
+      button.dataset.tip = 'Shows that decision with its lock box open.';
+      button.addEventListener('click', () => { lockBox.open(); goTo(S.lineP.slice(0, target.index)); });
+      quick.push(make('p', '', `${guide.lock.text} `), make('p', '', guide.lock.or));
+      quick[0].append(button);
+    }
     const list = make('ol');
     for (const step of guide.steps) {
       const item = make('li', step.done ? 'done' : '');
@@ -1831,7 +1979,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       item.append(' ', button);
       list.append(item);
     }
-    studyPanel.replaceChildren(head, make('p', '', guide.why), list, make('p', 'pfl-study-after', guide.after));
+    studyPanel.replaceChildren(head, make('p', '', guide.why), ...quick, list, make('p', 'pfl-study-after', guide.after));
   }
   studyOpen.addEventListener('click', () => { studyShown = !studyShown; renderStudy(); });
   /** Inside the model editor: where to click for the step the viewed line needs, when it edits that seat. */
@@ -1845,20 +1993,19 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   // ----- 4 · MODEL THE PLAYERS -----
 
-  const PCOLORS = { fold: '#4a78c8', call: '#5ca75f', raise: '#e8484c', jam: '#7d3ca3' };
+  const PCOLORS = { fold: 'var(--c-fold)', call: 'var(--c-check)', raise: 'var(--c-bet1)', jam: 'var(--c-jam)' };
   const BUCKET_NAMES = ['UNOPENED', 'VS LIMPS', 'VS RAISE', 'SQUEEZE', 'VS 3-BET+'];
   const BUCKET_TIPS = [
     'Nobody has entered yet: open-limp, open-raise, or fold.',
     'Facing limper(s), no raise: limp behind, raise, or fold.',
-    'Facing one raise and no callers. The same range is used against every open size.',
+    'Facing one raise and no callers.',
     'Facing a raise that has callers: the squeeze spot.',
     'Facing a re-raise. With money already in and with none in are two separate ranges; choose which one under Situation.',
   ];
 
   // Reuse a color for every seat using the same named model. Keep existing
   // assignments when another seat changes, and recycle unused palette entries.
-  const modelPalette = ['#7dd3fc', '#fbbf75', '#c4a1ff', '#5ee0bc', '#f59fc4',
-    '#e3dc78', '#93b2ff', '#f28f83', '#c1dba0'];
+  const modelPalette = Array.from({ length: 9 }, (_, i) => `var(--m-${i + 1})`);
   const modelColors = new Map();
   const modelKey = m => m?.mode === 'ruled' ? (m.label || m.profile?.name || 'Custom') : null;
   function syncModelColors() {
@@ -2110,7 +2257,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       heroBusy--; heroEpoch++;
     }
     if (changedSeats || heroOn) {
-      S.gameSaved = false; // the engine no longer holds the on-disk strategies
+      gameMoved(); // the engine no longer holds the on-disk strategies
       renderSaveState();
     }
     S.lastApplyWasSolve = fromSolve && !pendingChanges().length;
@@ -2139,7 +2286,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       await heroCall(h);
       S.heroPending = false;
       S.appliedHero = h;
-      S.gameSaved = false; // the hero's block was just reset: not what's on disk
+      gameMoved(); // the hero's block was just reset: not what's on disk
       S.lastApplyWasSolve = true;
       toast(`hero ${S.positions[h]} — others frozen as solved`);
       renderSaveState();
@@ -2172,9 +2319,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // `paintBase`/`paintHistory` are the session's undo snapshots.
   const resetPaint = m => { m.paintedBuckets = new Set(); m.paintBase = {}; m.paintHistory = {}; };
   const defaultModelStats = () => ({ vpip: 25, pfr: 18, threebet: 6, fold_to_3bet: 50, squeeze: 5, fourbet: null, flatten: 0.2, raise_size: 'min' });
+  // a player made of numbers alone: the editor works out the ranges
+  const draftOf = ({ label, stats, postflop = null, note = '' }) => ({ mode:'ruled', label, stats, postflop, note, painted:false, needsGeneration:true,
+    profile:{ name:label, buckets:[], response:{adaptive_from:adaptiveFrom(stats)}, stats } });
   async function openLibraryEditor(key) {
     const request = ++editorEpoch;
-    manager.querySelector('[role="status"]').textContent = 'Opening model…';
+    managerStatus.textContent = 'Opening model…';
     try {
       let draft;
       if (key?.startsWith('saved:')) {
@@ -2183,13 +2333,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       } else {
         const arch = key ? ARCHETYPES.find(a => `arch:${a.name}` === key) : null;
         const stats = arch ? structuredClone(arch.stats) : defaultModelStats();
-        const label = arch ? `${arch.name} copy` : 'New player';
-        draft = { mode:'ruled', label, stats, postflop:arch?.postflop ? structuredClone(arch.postflop) : null, note:arch?.note || '', painted:false, needsGeneration:true,
-          profile:{ name:label, buckets:[], response:{adaptive_from:adaptiveFrom(stats)}, stats } };
+        draft = draftOf({ label: arch ? `${arch.name} copy` : 'New player', stats, postflop: arch?.postflop ? structuredClone(arch.postflop) : null, note: arch?.note });
       }
       if (request !== editorEpoch) return;
       openEditor(0, draft);
-    } catch (e) { manager.querySelector('[role="status"]').textContent = e.message; }
+    } catch (e) { managerStatus.textContent = e.message; }
   }
   function closeEditor() {
     ++editorEpoch;
@@ -2201,7 +2349,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     els.editor.innerHTML = '';
     manager.classList.remove('editing');
     libraryPane.classList.remove('hidden');
-    manager.querySelector('[role="status"]').textContent = '';
+    managerStatus.textContent = '';
     renderModel();
     if (manager.open) manager.querySelector('.pfl-model-search').focus();
   }
@@ -2213,7 +2361,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     const m = draft || S.model?.seats[i];
     if (!m) return;
     if (m.mode !== 'ruled' || !m.profile) return;
-    const editorMessage = message => { manager.querySelector('[role="status"]').textContent = message; };
+    const editorMessage = message => { managerStatus.textContent = message; };
     S.editSeat = draft ? null : i;
     S.editBucket = 0;
     S.editLimpContext = 0;
@@ -2227,7 +2375,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     manager.classList.add('editing');
     libraryPane.classList.add('hidden');
     if (!manager.open) manager.showModal();
-    manager.querySelector('[role="status"]').textContent = draft ? 'Library draft — Save player makes it available in the seat menus.' : 'Editing this seat. Apply model or Re-solve to use the changes in the game.';
+    managerStatus.textContent = draft ? 'Library draft — Save player makes it available in the seat menus.' : 'Editing this seat. Apply model or Re-solve to use the changes in the game.';
     const st0 = m.stats || m.profile.response?.source_stats || { vpip: 25, pfr: 18, threebet: 6, fold_to_3bet: 50, squeeze: 5, fourbet: null, flatten: 0.2, raise_size: 'min' };
     const originalStats = structuredClone(st0);
     const measuredBands = st0.cont_vs_raise_bands?.length > 2 ? structuredClone(st0.cont_vs_raise_bands) : null;
@@ -2251,14 +2399,14 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         <label data-tip="How often they raise when everyone has folded to them. Leave empty to work it out from PFR.">open-raise % <input id="pfe-or" type="number" value="${st.open_raise != null ? st.open_raise : ''}" min="0" max="100" step="0.5"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="How often they limp when everyone has folded to them. Regulars almost never do; very loose players limp a third to half the time. Leave empty to work it out from VPIP and PFR.">open-limp % <input id="pfe-ol" type="number" value="${st.open_limp != null ? st.open_limp : ''}" min="0" max="100" step="0.5"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="How often they re-raise when facing one raise and no callers. Their strongest hands 3-bet first.">3-bet % <input id="pfe-3b" type="number" value="${st.threebet}" min="0" max="100" step="0.5"></label>
-        <label data-tip="How often they fold to a re-raise after already putting money in.">fold to 3-bet+ % <input id="pfe-f3b" type="number" value="${st.fold_to_3bet}" min="0" max="100"></label>
+        <label data-tip="How often they fold to a re-raise after raising themselves, over all seats. The number is for a usual size, such as 8 bb over a raise to 2.5. They fold more to a bigger re-raise, and more of what they opened from a late seat. Players who only called or limped fold more often than this.">fold to 3-bet+ % <input id="pfe-f3b" type="number" value="${st.fold_to_3bet}" min="0" max="100"></label>
         <label data-tip="How often they re-raise when a raise has already been called. Most players do this less often than they 3-bet.">squeeze % <input id="pfe-sq" type="number" value="${st.squeeze}" min="0" max="100" step="0.5"></label>
-        <label data-tip="How often they fold to one raise with no money in yet. Online players fold 80 to 90% of the time here.">fold vs raise % <input id="pfe-fvr" type="number" value="${st.cont_vs_raise != null ? (100 - st.cont_vs_raise).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
-        <label data-tip="How often they fold when they limped and someone raises. Limpers fold much less than players with no money in, about 30 to 55%, and it matters a lot in games with many limpers.">fold vs raise after limping % <input id="pfe-fvrl" type="number" value="${st.cont_vs_raise_limped != null ? (100 - st.cont_vs_raise_limped).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
+        <label data-tip="How often they fold to one raise with no money in yet, over all seats. Online players fold 80 to 90% of the time here. They fold more to a big raise, to one from an early seat and to one over limpers. They fold less from the big blind, where the call costs less, and to a raise from the small blind.">fold vs raise % <input id="pfe-fvr" type="number" value="${st.cont_vs_raise != null ? (100 - st.cont_vs_raise).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
+        <label data-tip="How often they fold when they limped and someone raises. Limpers fold much less than players with no money in, about 30 to 55%, and it matters a lot in games with many limpers. The number is for a usual size, about 4 bb: they fold far more to a bigger raise and hardly ever to the smallest.">fold vs raise after limping % <input id="pfe-fvrl" type="number" value="${st.cont_vs_raise_limped != null ? (100 - st.cont_vs_raise_limped).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="How often they raise when one or more players have limped in front of them.">iso-raise vs limpers % <input id="pfe-ir" type="number" value="${st.iso_raise != null ? st.iso_raise : ''}" min="0" max="100" step="0.5"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="How often they limp along after other limpers. This is what builds the big multiway pots in loose live games.">limp behind % <input id="pfe-lb" type="number" value="${st.limp_behind != null ? st.limp_behind : ''}" min="0" max="100" step="0.5"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
-        <label data-tip="How often they fold to a raise to at least the size in the second box. Most players fold more to big raises. Without it, every raise size gets the same fold rate.">fold vs big raise % <span style="display:inline-flex;align-items:center;gap:3px"><input id="pfe-fvrb" type="number" value="${(st.cont_vs_raise_bands && st.cont_vs_raise_bands.length > 1) ? (100 - st.cont_vs_raise_bands[st.cont_vs_raise_bands.length - 1][1]).toFixed(0) : ''}" min="0" max="100"><span class="dim">\u2265</span><input id="pfe-fvrthr" type="number" value="${(st.cont_vs_raise_bands && st.cont_vs_raise_bands.length > 1) ? st.cont_vs_raise_bands[0][0] : ''}" min="1" step="0.5" placeholder="bb" style="width:56px"><span class="dim">bb</span></span><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
-        <label data-tip="How often they fold to a raise that already has callers, with no money in yet.">fold vs squeeze % <input id="pfe-fsq" type="number" value="${st.cont_squeeze != null ? (100 - st.cont_squeeze).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
+        <label data-tip="How often they fold to a raise to at least the size in the second box. Leave it empty for a player who reacts to the size like most do. With it, every raise from that size on goes by this number, and every smaller one by the number for a raise.">fold vs big raise % <span style="display:inline-flex;align-items:center;gap:3px"><input id="pfe-fvrb" type="number" value="${(st.cont_vs_raise_bands && st.cont_vs_raise_bands.length > 1) ? (100 - st.cont_vs_raise_bands[st.cont_vs_raise_bands.length - 1][1]).toFixed(0) : ''}" min="0" max="100"><span class="dim">\u2265</span><input id="pfe-fvrthr" type="number" value="${(st.cont_vs_raise_bands && st.cont_vs_raise_bands.length > 1) ? st.cont_vs_raise_bands[0][0] : ''}" min="1" step="0.5" placeholder="bb" style="width:56px"><span class="dim">bb</span></span><span class="pfe-needs" id="pfe-fvrb-needs" hidden></span></label>
+        <label data-tip="How often they fold to a raise that already has callers, with no money in yet. They fold more to a big raise than to a small one.">fold vs squeeze % <input id="pfe-fsq" type="number" value="${st.cont_squeeze != null ? (100 - st.cont_squeeze).toFixed(0) : ''}" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="From 0 to 1: which hands they pick, not how many. At 0 they choose hands like a solver, by position and by how well a hand plays. At 1 they play their cards: the same hands from every seat, high cards and anything suited. A regular is about 0.2, a very loose player 0.7 or more.">naiveté <input id="pfe-flat" type="number" value="${st.flatten}" min="0" max="1" step="0.05"></label>
         <label data-tip="The raise size used when there is no measured size for this player: the smallest, the largest, or all-in.">fallback raise size <select id="pfe-size"><option value="min">min</option><option value="max">max</option><option value="jam">jam</option></select></label>
         ${measuredBands ? `<details style="grid-column:1/-1"><summary>Measured raise-size responses · ${measuredBands.length} bands</summary><div class="field-grid" style="margin-top:6px">${measuredBands.map(([bound,continuing],b) => `<label>Fold vs raise ${b===measuredBands.length-1 ? `above ${measuredBands[b-1][0]}` : b===0 ? `up to ${bound}` : `over ${measuredBands[b-1][0]}, up to ${bound}`} bb %<input id="pfe-band-${b}" type="number" min="0" max="100" step="0.1" value="${Math.round((100-continuing)*100)/100}"></label>`).join('')}</div></details>` : ''}
@@ -2271,10 +2419,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         <label data-tip="How often they bet the flop as the preflop raiser when nobody has bet yet.">c-bet flop % <input id="pfe-cb0" type="number" min="0" max="100"></label>
         <label data-tip="How often they bet the turn when they still have the initiative and nobody has bet: after their flop bet was called, or after the flop was checked through.">turn barrel % <input id="pfe-cb1" type="number" min="0" max="100"></label>
         <label data-tip="How often they bet the river when they still have the initiative and nobody has bet.">river barrel % <input id="pfe-cb2" type="number" min="0" max="100"></label>
-        <label data-tip="How often they fold to a bet or raise on the flop, whatever its size.">fold vs bet flop % <input id="pfe-fb0" type="number" min="0" max="100"></label>
-        <label data-tip="How often they fold to a bet or raise on the turn, whatever its size.">fold vs bet turn % <input id="pfe-fb1" type="number" min="0" max="100"></label>
-        <label data-tip="How often they fold to a bet or raise on the river, whatever its size.">fold vs bet river % <input id="pfe-fb2" type="number" min="0" max="100"></label>
-        <label data-tip="How often they raise when facing a bet or raise, on any street. Fold, raise and call add up to 100. Their strongest hands raise first.">raise vs bet % <input id="pfe-rvb" type="number" min="0" max="100" step="0.5"></label>
+        <label data-tip="How often they fold to a bet of the usual size on the flop, about 60% of the pot. They fold more to a bigger bet, less to a smaller one, to an all-in and to a raise of their own bet.">fold vs bet flop % <input id="pfe-fb0" type="number" min="0" max="100"></label>
+        <label data-tip="How often they fold to a bet of the usual size on the turn, about 55% of the pot. They fold more to a bigger bet, less to a smaller one, to an all-in and to a raise of their own bet.">fold vs bet turn % <input id="pfe-fb1" type="number" min="0" max="100"></label>
+        <label data-tip="How often they fold to a bet of the usual size on the river, about half the pot. They fold more to a bigger bet, less to a smaller one, to an all-in and to a raise of their own bet.">fold vs bet river % <input id="pfe-fb2" type="number" min="0" max="100"></label>
+        <label data-tip="How often they fold to a bet as big as the pot, all streets together. It says how much they mind the size: the same number as above for a player who does not look at it, a much higher one for a player who only pays off small bets. Leave empty to react like most players.">fold vs pot-size bet % <input id="pfe-fbp" type="number" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
+        <label data-tip="How often they raise a bet of the usual size, on any street. Of the hands they go on with, the same part raises against every size. Their strongest hands raise first.">raise vs bet % <input id="pfe-rvb" type="number" min="0" max="100" step="0.5"></label>
         <label data-tip="How often they bet first into the player who made the last bet or raise, before that player has checked. One number for all streets.">lead % <input id="pfe-lead" type="number" min="0" max="100"></label>
         <label data-tip="How often they bet without the initiative once the player who had it has checked, or when nobody raised. One number for all streets.">stab % <input id="pfe-stab" type="number" min="0" max="100"></label>
         <label data-tip="The bet they usually make, as a percent of the pot. They use the nearest size on the menu, for raises too.">usual bet, % of pot <input id="pfe-bpct" type="number" min="0" step="1"></label>
@@ -2349,9 +2498,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       // in the squeeze spot; shown as approximations
       'pfe-fvr': () => [100 - 0.65 * (numOf('pfe-vpip') ?? 0), true],
       'pfe-fsq': () => [100 - 0.5 * (numOf('pfe-vpip') ?? 0), true],
-      // blank = the cold number, after limping and for big raises
+      // blank = the cold number after limping; for big raises it has none:
+      // how much more they fold depends on the size
       'pfe-fvrl': () => [numOf('pfe-fvr') ?? (100 - 0.65 * (numOf('pfe-vpip') ?? 0)), true],
-      'pfe-fvrb': () => [numOf('pfe-fvr') ?? (100 - 0.65 * (numOf('pfe-vpip') ?? 0)), true],
     };
     function syncDerived() {
       for (const [id, value] of Object.entries(derivedPlaceholders)) {
@@ -2363,10 +2512,15 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         const tag = input.closest('label')?.querySelector('.pfe-derived');
         if (tag) tag.hidden = !usable;
       }
+      // a number for big raises counts with its size, and beside one for the
+      // smaller raises (collectStats)
+      const needs = document.getElementById('pfe-fvrb-needs');
+      needs.textContent = numOf('pfe-fvrb') === null ? ''
+        : !(numOf('pfe-fvrthr') > 0) ? 'not used without its size'
+        : numOf('pfe-fvr') === null ? 'not used without \u201cfold vs raise\u201d' : '';
+      needs.hidden = !needs.textContent;
     }
-    for (const id of ['pfe-vpip', 'pfe-pfr', 'pfe-fvr', 'pfe-or', 'pfe-ol']) {
-      document.getElementById(id)?.addEventListener('input', syncDerived);
-    }
+    document.getElementById('pfe-stats').addEventListener('input', syncDerived);
     syncDerived();
     for (const id of ['pfe-context-invested','pfe-context-to','pfe-context-pot']) {
       document.getElementById(id).addEventListener('input', () => {
@@ -2409,7 +2563,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     }
     [['pfe-cb0', pf.cbet[0]], ['pfe-cb1', pf.cbet[1]], ['pfe-cb2', pf.cbet[2]],
      ['pfe-fb0', pf.fold_to_bet[0]], ['pfe-fb1', pf.fold_to_bet[1]], ['pfe-fb2', pf.fold_to_bet[2]],
-     ['pfe-rvb', pf.raise_bet], ['pfe-lead', boxes.lead], ['pfe-stab', boxes.stab], ['pfe-bpct', boxes.betPct]]
+     ['pfe-fbp', boxes.foldPot], ['pfe-rvb', pf.raise_bet], ['pfe-lead', boxes.lead], ['pfe-stab', boxes.stab], ['pfe-bpct', boxes.betPct]]
       .forEach(([id, v]) => { document.getElementById(id).value = typeof v === 'number' ? Math.round(v * 10) / 10 : v; });
     const originalPfInputs = new Map([...document.querySelectorAll('#pfe-pf input')].map(e => [e.id,e.value]));
     const pfValue = (id, original) => document.getElementById(id).value === originalPfInputs.get(id) ? original : +document.getElementById(id).value;
@@ -2421,9 +2575,18 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       lead: document.getElementById('pfe-lead').value,
       stab: document.getElementById('pfe-stab').value,
       betPct: document.getElementById('pfe-bpct').value,
+      foldPot: document.getElementById('pfe-fbp').value,
     });
+    // an empty box shows what it stands for, like the numbers before the flop
+    const showFoldPot = () => {
+      const box = document.getElementById('pfe-fbp'), empty = box.value.trim() === '';
+      box.placeholder = empty ? `\u2248${Math.round(usualFoldToPot(collectPf().fold_to_bet))}` : '';
+      box.closest('label').querySelector('.pfe-derived').hidden = !empty;
+    };
+    showFoldPot();
     document.getElementById('pfe-pf').addEventListener('input', () => {
       m.postflop = collectPf();
+      showFoldPot();
       // tendencies are outside the seat signature (deliberately: no learning-reset
       // messaging) — flag them so SOLVE/SAVE re-send the table anyway
       if (!draft) S.postflopDirty = true;
@@ -2483,7 +2646,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     async function doGenerate(auto) {
       if (epoch !== editorEpoch) return false;
       if (!S.model || lastIter < 1) {
-        manager.querySelector('[role="status"]').textContent = 'Build and solve a Preflop game first to generate this model’s positional ranges.';
+        managerStatus.textContent = 'Build and solve a Preflop game first to generate this model’s positional ranges.';
         return false;
       }
       // Start from the seat's current stats so the measured overrides the
@@ -2520,7 +2683,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         // auto-runs report quietly (e.g. "solve first" right after an apply)
         const impEl = document.getElementById('pfe-implied');
         if (impEl) impEl.textContent = e.message;
-        manager.querySelector('[role="status"]').textContent = e.message;
+        managerStatus.textContent = e.message;
         return false;
       }
     }
@@ -2533,7 +2696,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       paintBucket();
       updateRangeNote();
       if (!m.painted) doGenerate(true);
-      else manager.querySelector('[role="status"]').textContent = 'Click Generate from stats to replace painted ranges for the selected position.';
+      else managerStatus.textContent = 'Click Generate from stats to replace painted ranges for the selected position.';
     });
     document.getElementById('pfe-adaptive').addEventListener('change', () => {
       const v = document.getElementById('pfe-adaptive').value;
@@ -2676,7 +2839,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         if (deletedModels.has(`saved:${name}`)) updateDeletedModels([`saved:${name}`], false);
         editorMessage(`Model "${name}" saved`);
         renderModel();
-      } catch (e) { manager.querySelector('[role="status"]').textContent = e.message; }
+      } catch (e) { managerStatus.textContent = e.message; }
       finally { button.disabled = false; }
     });
     buildPaintGrid();
@@ -2740,7 +2903,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         e.preventDefault();
         strokeStart = true;
         paintClass(+cell.dataset.idx);
-      } else if (e.key === 'c' || e.key === 'C') {
+      } else if (pressed(e) === 'C') {
+        e.preventDefault(); // it is not the C of the line above, a call
         pickUpHand(+cell.dataset.idx);
       } else if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') {
         e.preventDefault();
@@ -2828,7 +2992,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   function editorContextualConfig() {
     // Preview the built game, even if the scenario form has unbuilt edits.
-    return S.builtCfg ? JSON.parse(S.builtCfg) : config();
+    if (S.builtCfg) return JSON.parse(S.builtCfg);
+    try { return config(); } catch {
+      // a field that cannot be read: SOLVE says which, the editor opens all the same
+      const positions = positionsFor(+els.players.value);
+      return { positions, stack: 100, posts: positions.map(p => ({ SB: .5, BB: 1 })[p] || 0) };
+    }
   }
 
   function resetContextualAmounts() {
@@ -3014,6 +3183,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   const bucketKey = () => S.editBucket === 1 ? `limps:${S.editLimpContext || 0}`
     : S.editBucket === 4 ? (editorColdReraise() ? 'reraise:cold' : 'reraise:entered')
     : ['unopened', 'limps', 'raise', 'squeeze', 'reraise'][S.editBucket];
+  /** The answer to a raise the chart on show is, as the engine names it. */
+  const raiseAnswer = () => S.editBucket === 4 ? (editorColdReraise() ? null : 'reraise')
+    : { 2: 'raise', 3: 'squeeze' }[S.editBucket] || null;
   function paintSituation() {
     const m = editingModel();
     if (S.editBucket === 0) return editorWinsUnopened() ? 'UNOPENED · last blind' : 'UNOPENED · first in';
@@ -3046,10 +3218,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       ? m.profile.vs_raise_bands.map(([, b]) => [[...b.call], [...b.raise], [...b.jam]]) : null;
     // A solver-managed bucket has no policy yet: the snapshot only records
     // that undoing the first stroke must give it back to the solver.
-    if (!pol && !bands) return { bucket: S.editBucket, existed: bucketPolExists(), pol: null, bands: null };
+    const held = m?.profile?.response?.painted_hands?.[raiseAnswer()];
+    if (!pol && !bands) return { bucket: S.editBucket, existed: bucketPolExists(), pol: null, bands: null, held };
     return {
       bucket: S.editBucket,
       existed: bucketPolExists(),
+      held,
       pol,
       call: pol ? [...pol.call] : null,
       raise: pol ? [...pol.raise] : null,
@@ -3060,6 +3234,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   function restorePaint(snap) {
     if (!snap) return;
     const m = editingModel();
+    setHeldHands(m?.profile?.response, raiseAnswer(), snap.held);
     if (snap.pol && snap.call) {
       snap.pol.call = [...snap.call];
       snap.pol.raise = [...snap.raise];
@@ -3105,7 +3280,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     const clear = document.getElementById('pfe-paint-clear');
     const m = editingModel();
     if (!caption || !badge || !m) return;
-    caption.textContent = `Painting ${paintSituation()}`;
+    const moves = !!m.profile?.response?.usual_prices?.[raiseAnswer()];
+    caption.textContent = `Painting ${paintSituation()}${moves ? ' · for a usual size' : ''}`;
+    if (moves) caption.dataset.tip = 'They fold more to a bigger raise than this chart says, and less to a smaller one. Hands you paint do the same against every size.';
+    else delete caption.dataset.tip;
     renderPaintTotals();
     const key = bucketKey();
     const painted = !!m.paintedBuckets?.has(key);
@@ -3158,6 +3336,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     if (before) rememberPaint(pm, key, before);
     const chart = pasteChart(chartClip.chart, editorFreeCheck());
     for (const action of BRUSH_ACTIONS) pol[action] = [...chart[action]];
+    holdHands(pm.profile.response, raiseAnswer(), pol.call.keys());
     // A pasted cold response must reach the live size-band policies too.
     if (S.editBucket === 2 && pm.profile.vs_raise_bands) {
       for (const [, band] of pm.profile.vs_raise_bands) {
@@ -3307,6 +3486,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     strokeStart = false;
     const mix = mixOf(pol);
     for (const action of BRUSH_ACTIONS) pol[action][idx] = mix[action];
+    holdHands(pm?.profile.response, raiseAnswer(), [idx]);
     // A hand-painted cold response must reach the live size-band policies too.
     if (S.editBucket === 2 && pm?.profile.vs_raise_bands) {
       for (const [, band] of pm.profile.vs_raise_bands) {
@@ -3412,7 +3592,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         const ex = await api.pfExport3(S.cursor);
         // a game from before the seat was renamed still answers "MP"
         ex.positions = ex.positions.map(pos => seatNameAt(S.positions, pos));
-        await onExport3?.(ex);
+        const steps = takenSteps(S.cursor.length);
+        ex.segments = labSegments(steps, seatShown());
+        await onExport3?.(ex, steps.map(s => `${s.pos} ${s.label}`).join(' · ') || 'root');
       } catch (e) { toast(e.message, true); }
       return;
     }
@@ -3429,11 +3611,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       const lineText = canon.on
         ? 'Pre-solved GTO charts · ' + (steps.filter(s => s.kind !== 'fold').map(s => `${s.pos} ${s.label}`).join(' · ') || 'root')
         : steps.map(s => `${s.pos} ${s.label}`).join(' · ') || 'root';
-      // ribbon segments for Browse: continuing actions only (folds are just
-      // dead money in the pot, same convention as the study module)
-      ex.segments = steps
-        .filter(st => st.kind !== 'fold')
-        .map(st => ({ pos: shown(st.pos), label: st.label }));
+      ex.segments = labSegments(steps, shown);
       // carry each flop player's postflop profile (if the seat is modeled)
       // and who arrives with the initiative, for villain locks in Browse
       const profFor = pos => {
@@ -3447,7 +3625,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       let lastAggr = null;
       steps.forEach(st => { if (st.kind === 'raise' || st.kind === 'jam') lastAggr = st.pos; });
       ex.aggressor = lastAggr === ex.oop_pos ? 0 : lastAggr === ex.ip_pos ? 1 : null;
-      onExport(ex, lineText);
+      await onExport(ex, lineText);
     } catch (e) { toast(e.message, true); }
   });
 
@@ -3458,6 +3636,60 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     els.legend.innerHTML = '';
     els.gridCap.innerHTML = '';
   }
+
+  // ----- EV on the chart (web/js/preflop_ev.js) -----
+  // The chart is drawn first and the values are asked for afterwards. The server drops them for any
+  // other request, so a click never waits for them.
+
+  const evs = createEvStore(path => api.pfActionEvs(path, true));
+  let evGame = '';     // the game they are of, as its last solve and its locks tell it
+  let evOn = false;    // EV is chosen above the chart
+  let evLost = null;   // the view whose values did not come through
+
+  const evStateNow = () => evState(S.view, {
+    level: serverLevel, charts: canon.on, solving: S.solveRunning, failed: S.view === evLost,
+    unsolved: lineStatus(S.view).level === 'unsolved', values: evs.at(pathOf(S.view)),
+  });
+
+  /** What each hand makes here ({ acts, ev }, null for one that hardly gets here), when it is known. */
+  function evHands() {
+    if (evStateNow() !== 'ready') return null;
+    const values = evs.at(pathOf(S.view));
+    return S.view.reach.map((r, h) => (r >= 0.002 ? handEv(S.view, values, h) : null));
+  }
+
+  /** Draw the chart of the spot on screen the way it is chosen above it. Its EV is asked for in both
+   *  views: the tips have it too. */
+  function drawChart() {
+    const view = S.view;
+    if (!view || view.strategy_note) return; // no chart here
+    const state = evStateNow();
+    els.modeSeg.classList.toggle('hidden', state === 'none');
+    for (const b of els.modeSeg.children) {
+      const on = (b.dataset.v === 'ev') === evOn;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on);
+    }
+    els.evNote.textContent = (evOn && EV_WAIT[state]) || '';
+    paintGrid();
+    if (view.kind === 'action') renderLegend(view, S.colors);
+    if (state === 'waiting') askEv(view);
+  }
+  async function askEv(view) {
+    let values = null;
+    try { values = await evs.get(pathOf(view)); } catch { evLost = view; }
+    // null: the server had something else to do
+    if (!values && evLost !== view) await new Promise(done => setTimeout(done, 300));
+    if (S.view === view) drawChart();
+  }
+  els.modeSeg.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    evOn = b.dataset.v === 'ev';
+    evLost = null;
+    drawChart();
+  });
+  onColors(() => { drawChart(); renderStudy(); });
 
   /** Repaint the persistent cells from the current view (Browse STRAT style:
    *  discrete action colors at full opacity, reach shown as bottom-anchored
@@ -3477,6 +3709,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     }
     if (!reachVec) return;
     const colors = S.colors;
+    const hands = evHands(), evView = evOn && hands;
+    const most = evView && Math.max(...hands.map(x => Math.abs(x?.ev || 0)));
     // bar height = the actual fraction of the hand's combos still held here
     const fillH = r => (r <= 1e-9 ? 0 : Math.min(1, r));
     for (let i = 0; i < 13; i++) {
@@ -3486,8 +3720,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         const reach = reachVec[idx] || 0;
         const bars = cell.querySelector('.bars');
         const segs = [];
+        const hand = hands?.[idx];
         let cont = 0; // how often the hand continues (everything but fold)
-        if (v.kind === 'action') {
+        if (evView) {
+          if (hand) segs.push(`<div style="width:100%;background:${evColor(hand.ev, most)}"></div>`);
+        } else if (v.kind === 'action') {
           // biggest action on the LEFT (jam / largest raise), fold on the
           // right — the engine lists actions fold-first, so walk backwards
           for (let a = na - 1; a >= 0; a--) {
@@ -3498,7 +3735,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
             }
           }
         } else {
-          segs.push('<div style="width:100%;background:#f28c26"></div>');
+          segs.push('<div style="width:100%;background:var(--c-range)"></div>');
         }
         bars.innerHTML = segs.join('');
         bars.style.height = `${(fillH(reach) * 100).toFixed(1)}%`;
@@ -3510,17 +3747,21 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
           // two-column table in data-tip-html for tooltip.js to prefer
           const pct = k => `${(v.strategy[k * 169 + idx] * 100).toFixed(1)}%`;
           const inRange = reach < 0.995 ? `${(reach * 100).toFixed(0)}% of combos still in range` : '';
+          const worth = k => (isRough(v.actions[k]) ? '~ ' : '') + evSigned(hand.acts[k]);
+          const notes = !hand ? [] : [S.evAtReads ? `EV ${AT_READS}` : bestText(v.actions, hand.acts, actionText),
+            v.actions.some(isRough) && ROUGH].filter(Boolean);
           if (reach < 0.002) {
             cell.dataset.tip = `${lab} — ${shown(v.actor_pos)} almost never holds this here`;
             cell.dataset.tipHtml = '';
           } else {
             cell.dataset.tip = lab + (inRange ? ` — ${inRange}` : '') + '\n' +
-              v.actions.map((a, k) => `${actionText(a)}  ${pct(k)}`).join('\n');
+              v.actions.map((a, k) => `${actionText(a)}  ${pct(k)}${hand ? `  ${worth(k)} bb` : ''}`).concat(notes).join('\n');
             cell.dataset.tipHtml = `<b>${lab}</b>` +
               (inRange ? ` <span class="dim">${inRange}</span>` : '') +
-              `<div class="tip-rows">` + v.actions.map((a, k) =>
-                `<span>${esc(actionText(a))}</span><span>${pct(k)}</span>`).join('') +
-              `</div>`;
+              (hand ? `<div class="rep-tip-metrics"><span></span><b>HOW OFTEN</b><b>EV, BB</b>` : `<div class="tip-rows">`) +
+              v.actions.map((a, k) =>
+                `<span>${esc(actionText(a))}</span><span>${pct(k)}</span>${hand ? `<span>${worth(k)}</span>` : ''}`).join('') +
+              `</div>` + (notes.length ? `<div class="dim sr-tipnote">${notes.map(esc).join('<br>')}</div>` : '');
           }
         } else {
           const pos = shown(v.positions[S.rangeSeat]);
@@ -3532,14 +3773,39 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         // corner number, as in Browse: the continue frequency of a MIXED
         // hand (pure folds / pure continues stay clean)
         const mixed = v.kind === 'action' && reach >= 0.002 && cont >= 0.03 && cont <= 0.97;
-        cell.querySelector('.sub').textContent = mixed ? `${Math.round(cont * 100)}%` : '';
+        cell.querySelector('.sub').textContent = evView ? (hand ? evText(hand.ev) : '')
+          : mixed ? `${Math.round(cont * 100)}%` : '';
       }
     }
     paintGridText(els.grid);
   }
 
 
+  /** What "copy range" offers (range_copy.js): the hands on the chart and, at a
+   *  decision, those that take each action. */
+  function copyRanges() {
+    const v = S.view, acts = v?.kind === 'action';
+    if (!v) return []; // the chart is still on its way
+    const who = seatShown()(acts ? v.actor_pos : v.positions[S.rangeSeat]);
+    const reach = (acts ? v.reach : v.reaches_all?.[S.rangeSeat]) || [];
+    const part = share => classEntries((i, j) => {
+      const h = (12 - i) * 13 + (12 - j);
+      return (reach[h] || 0) * share(h);
+    });
+    return [
+      { name: `all of ${who}'s hands here`, entries: part(() => 1) },
+      ...(acts ? v.actions : []).map((a, k) => ({ name: `${who}: ${actionText(a)}`, entries: part(h => v.strategy[k * 169 + h]) })),
+    ];
+  }
+  if (els.copyRange) initRangeCopy(els.copyRange, copyRanges);
+
   function renderLegend(v, colors) {
+    const hands = evOn && evHands();
+    if (hands) {
+      els.legend.innerHTML = evLegend(v, hands, { icm: JSON.parse(S.builtCfg || '{}').icm, atReads: S.evAtReads })
+        .map(([color, words]) => (color ? `<span class="key"><i style="background:${color}"></i>${esc(words)}</span>` : `<span class="key dim">${esc(words)}</span>`)).join('');
+      return;
+    }
     els.legend.innerHTML =
       `<span class="key dim">colors = what ${esc(seatShown()(v.actor_pos))} does:</span>` +
       [...v.actions.keys()].reverse().map(k =>
@@ -3599,6 +3865,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       els.canonGame.innerHTML = '';
       els.canonNote.innerHTML = 'No chart files found on this computer. Put <code>data.js</code> and <code>cash-data.js</code> in ' +
         sm.dirs.map(d => `<code>${esc(d)}</code>`).join(' or ') + ', then pick “Pre-solved GTO charts” again.';
+      renderNoChart();
       return;
     }
     els.canonGame.innerHTML = sm.games.map(g => `<option value="${esc(g.tag)}">${esc(g.label)}</option>`).join('');
@@ -3628,9 +3895,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       const cfg = { posts: lineView.posts };
       S.view = formatPreflopView(view, cfg);
       S.lineHist = formatPreflopView(lineView, cfg).history;
-    } catch (e) { if (seq === refreshSeq) toast(e.message, true); return; }
+    } catch (e) { if (seq === refreshSeq) { toast(e.message, true); shownSeq = seq; walk.forget(); } return; }
     renderRibbon();
     renderNode();
+    shownSeq = seq;
+    walk.ready();
   }
 
   function setSource(on) {
@@ -3644,6 +3913,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       S.lineHist = null;
       S.view = null;
       canon.on = on;
+      refreshSeq++; // a decision still on its way is of the other source
     }
     els.canonBox.classList.toggle('hidden', !on);
     els.solveSetup.classList.toggle('hidden', on);
@@ -3681,10 +3951,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // progress with STOP available instead of an empty lab.
   (async () => {
     let sess;
-    try { sess = await api.pfSession(); } catch { return; } // no session (or an older server)
-    if (!sess || !sess.config) return;
+    try { sess = await api.pfSession(); } catch { /* no session (or an older server) */ }
+    sessionRead = true;
+    if (!sess || !sess.config) { renderNoChart(); return; }
     try {
-      await applyLoadedGame('current session', sess, { quiet: true, onDisk: false });
+      // `saved`: the save that holds this very game, when there is one
+      await applyLoadedGame(sess.saved || 'current session', sess, { quiet: true, onDisk: !!sess.saved });
       els.buildInfo.textContent = 'session resumed';
       if (sess.state === 'running') { progressSet(0, 'solving'); }
     } catch (e) { console.warn('could not adopt the preflop session', e); }
@@ -3696,5 +3968,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   renderApplyState();
   renderExportCard();
 
-  return { refresh };
+  return {
+    refresh,
+    /** Open a player made somewhere else (`{ label, stats, postflop, note }`,
+     *  the opponents of My Hands) in the model editor, not saved yet. */
+    newModel: player => openEditor(0, draftOf(player)),
+  };
 }
