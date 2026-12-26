@@ -30,7 +30,9 @@ tree's nearest raise, and at each decision of the user it reads the solve's
 mix for the hand class and `POST /api/preflop/action-evs {path}`
 (`PreflopSolver::action_values`: bb per action and class, the seat's best
 reply afterwards against the others' solved play; a fold is minus what the
-seat has in). AFTER THE FLOP the page builds one job per hand that two players
+seat has in). When the Lab holds another game by the time the last hand is
+walked (`sameGame`), nothing of the walk is written: some of the hands were
+answered by that one. AFTER THE FLOP the page builds one job per hand that two players
 took there (three have a section below), `flopJob`: the two ranges of
 `/api/preflop/export` at the line's end, the real pot and stacks, the report menus with every real bet size put in
 place of the nearest one, real raises as `N.NNx`; then `POST /api/hands/run

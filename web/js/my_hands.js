@@ -430,6 +430,12 @@ function gameInfo(game) {
 
 /** The session was deleted in another window: the program is not too old then. */
 const isGone = e => e?.status === 404 && /no such session/.test(e.message);
+
+/** The Lab still holds the game `was`: the same rules, player models and locks,
+ *  and not solved from the start again (it may have gone on). */
+const sameGame = (was, now) => !!now && now.iteration >= was.iteration
+  && ['config', 'seats', 'locks'].every(k => JSON.stringify(now[k]) === JSON.stringify(was[k]));
+
 /** A plain sentence for something that went wrong. */
 function plain(e) {
   if (e?.plain) return e.message;
@@ -1035,6 +1041,9 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
           S.run.done = i + 1;
           if (i % 5 === 4) renderRun();
         }
+        // another game opened there meanwhile has answered for some of the hands
+        const now = await api.pfSession().catch(e => (e?.status === 400 ? null : game));
+        if (!sameGame(game, now)) throw say('The game in the Preflop Lab changed while your hands were checked against it. Nothing was changed here. Check them again.');
         // hands that came in meanwhile, on another page, are kept
         doc.hands = (await api.handsGet(name)).doc.hands;
         Object.assign(doc, { game: info, pre, skips, jobs, ranges, noEvs });

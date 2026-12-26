@@ -29,7 +29,7 @@ function node(path) {
 }
 const db = new Map(), asked = [], failing = new Set();   // `failing`: paths whose next request does not get through
 let running = null, slow = 0, ran = null, shares = false;
-const config = { positions: SEATS, stack: 100, posts: [0, 0, 0, 0, 0.5, 1], ante: 0 };
+let config = { positions: SEATS, stack: 100, posts: [0, 0, 0, 0, 0.5, 1], ante: 0 };
 const routes = {
   '/api/version': () => ({ version: '1', server_level: 99 }),
   '/api/hands': () => ({ card: true, sessions: [...db].map(([name, s]) => ({ name, summary: s.doc.summary })) }),
@@ -125,6 +125,27 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   await wait(60);
   assert.ok(saved('A').lost > 0);
   assert.deepEqual(saved('B'), { hands: 2, checked: 2, flops: 2, solved: 2, lost: 5 });
+}
+
+// ----- another game is opened in the Preflop Lab while the hands are walked: no session of two games -----
+{
+  db.clear(); asked.length = 0;
+  startA();
+  const pc = await page(), lab = config;
+  await pc.open('A');
+  pc.check();
+  await until('some hands are walked', () => asked.filter(x => x === '/api/preflop/node').length > 6);
+  config = { ...lab, stack: 40 };
+  await until('the check has ended', () => !pc.app.busy());
+  assert.match(pc.text(), /The game in the Preflop Lab changed/);
+  assert.deepEqual(saved('A'), { hands: A.length, checked: 0, flops: 0, solved: 0, lost: undefined });
+  assert.ok(!asked.includes('/api/hands/run'));
+  pc.check();
+  await until('the flops are being solved', () => asked.includes('/api/hands/run'));
+  assert.equal(db.get('A').doc.game.stack, 40, 'the next check is against that game');
+  solveAll('A');
+  await until('the second check has ended', () => !pc.app.busy());
+  config = lab;
 }
 
 // ----- a page that had the session open before another one checked it again -----
