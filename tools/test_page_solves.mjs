@@ -54,7 +54,17 @@ const deal = () => ({
   history: [{ kind: 'action', street: 0, player: 0, chosen: 0, actions: [CHECK, bet(5)] }],
   decision: { street: 0, board: open.board.match(/../g), pot: open.starting_pot, path: [act(0)], actions: [CHECK, bet(5)], freqs: [0.5, 0.5], mine: [1, 0], held: 1, evs: [3, 2], eq: 0.5, ends: [true, false], folds: [null, 0.3] },
 });
+/** The game open in the Preflop Lab, and a decision of Practice in it. */
+let game = null;
+const table = (positions, stack) => ({ positions, stack, posts: positions.map(p => ({ SB: 0.5, BB: 1 })[p] || 0), ante: 0 });
+const first = seat => ({
+  seat, cards: 'AhKh', config: game, history: [],
+  decision: { street: 'pre', pos: game.positions[seat], pot: 1.5, path: [], actions: [{ kind: 'fold', label: 'Fold', to: 0 }, { kind: 'raise', label: 'Raise 2.5', to: 2.5 }], freqs: [0.5, 0.5], mine: [0, 1], held: 1, evs: [0, 1] },
+});
 const routes = {
+  '/api/preflop/status': () => game && { state: 'done' },
+  '/api/preflop/session': () => game && { config: game, iteration: 300, seats: [] },
+  '/api/practice/preflop': b => first(b.seat),
   '/api/version': () => ({ version: '1', server_level: 40 }),
   '/api/status': () => ({ state: 'done', iteration: 300, exploit_pct: 0.3, tree: {}, spot_request: open }),
   '/api/node': async b => { ask?.(b.path); await wait(slow); return node(b.path); },
@@ -266,6 +276,36 @@ async function report(line = [0, 0]) {
   await press('deal');
   assert.match(words(el), /CO vs SB/);
   assert.ok(el.querySelector('[data-p="act"]'));
+}
+
+// ----- DEAL on picks drawn before a phone opened another spot, and another game in the Preflop Lab -----
+{
+  const { initPractice } = await import('../web/js/practice.js');
+  const six = table(['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'], 100), eight = table(['UTG', 'UTG1', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'], 200);
+  open = SPOT; game = six;
+  localStorage.setItem('gtopen-practice-form', JSON.stringify({ pseat: 'CO' }));
+  const el = new El('div');
+  document.body.append(el);
+  const app = initPractice({ el, toast: t => assert.fail(t), openInMyHands() {}, openLine() {}, goTab() {} });
+  const press = async what => { await el.querySelector(`[data-p="${what}"]`).click(); await wait(40); };
+  await app.show();
+  await until('both are offered', () => el.querySelector('[data-p="deal"]') && el.querySelector('[data-p="predeal"]'));
+  assert.match(words(el), /BTN vs BB 7♥ 2♣ 2♦.*6 seats, 100 bb/);
+  open = ELSE; game = eight;
+  await press('deal');
+  assert.match(words(el), /^CO vs SB A♥ K♦ 5♠ You play CO/);
+  open = SPOT; game = six;
+  await press('end');
+  await until('the picks are drawn again', () => /BTN vs BB.*6 seats, 100 bb/.test(words(el)));
+  game = eight;
+  await press('predeal');
+  assert.match(words(el), /8 seats, 200 bb · you play CO/);
+  assert.match(words(el), /YOUR MOVE A♥ K♥ CO/, 'and that is the seat the hands are dealt to');
+  game = six;
+  await press('skip');
+  assert.match(words(el), /Another game was opened in the Preflop Lab since this round began/);
+  localStorage.removeItem('gtopen-practice-form');
+  game = null;
 }
 
 // ----- END while a hand is being dealt, TRY IT AGAIN before the solve answers, and a miss looked at later -----

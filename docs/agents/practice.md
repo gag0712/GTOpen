@@ -112,7 +112,10 @@ aside. A decision the user locked in the Preflop Lab is not dealt: its play
 is the user's own, not an answer to learn. The solve is only read, and a hand
 carries the name of the solve it was dealt from: `/act` and `/why` refuse it
 once another spot is open, and a round takes no hand of another solve
-(`startSolve`, `node tools/test_page_solves.mjs`). SHOW IN BROWSE opens a hand
+(`startSolve`, `node tools/test_page_solves.mjs`) nor of another game in the
+Lab (`startGame`). DEAL reads what is open again before a round begins
+(`nowOpen`): the picks can be older, when a phone opened something else
+meanwhile. SHOW IN BROWSE opens a hand
 only while its spot is open (`stillOpen`): its line means something else in
 another one. `/act` and `/why` are asked while the user reads, so CONTINUE is
 ready. The first answer counts, TRY IT AGAIN does not. DRILL
