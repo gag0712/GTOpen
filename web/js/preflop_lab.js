@@ -602,6 +602,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // Scenarios: the built-in PRESETS plus the user's saved ones
   // (saves/scenarios/). A saved scenario with a built-in's name replaces it.
   let SCENARIOS = [];   // [{...preset, mine: bool}]
+  const PICKED_SCENARIO = 'gtopen-pfl-scenario';
+  const rememberScenario = name => { try { localStorage.setItem(PICKED_SCENARIO, name); } catch { /* storage off */ } };
   const applyPreset = (p) => {
     els.smallBlind.value = smallBlindBb(p);
     els.bigBlind.value = 1;
@@ -650,12 +652,21 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     // remembered numbers replace the zero the form is displaying
     ...icmControls.scenario(),
   });
+  // A loaded game fills the form in more fully than a scenario does: a box for
+  // every seat, most of them empty, and the 4-bet sizes written out where an
+  // empty box means the 3-bet's (situationalConfig in preflop_sizing.js).
+  const bare = v => String(v ?? '').replace(/\s/g, '');
+  const filledIn = rows => JSON.stringify(Object.entries(rows || {})
+    .flatMap(([seat, row]) => (row && typeof row === 'object' ? Object.entries(row).map(([k, v]) => [`${seat} ${k}`, v]) : [[seat, row]]))
+    .map(([k, v]) => [k, bare(v)]).filter(([, v]) => v).sort());
+  const laterSizes = s => `${bare(s.laterMult) || bare(s.mult)} ${bare(s.laterOop) || (bare(s.laterMult) ? '' : bare(s.multOop))}`;
   function syncScenarioSelection() {
     const cur = currentScenario();
     const same = s => Object.entries(cur).every(([k, v]) =>
       k === 'smallBlind' || k === 'bigBlind' ? Math.abs(blindSizes(s).smallBlind / blindSizes(s).bigBlind - cur.smallBlind / cur.bigBlind) < 1e-9 :
-      k === 'positionSizes' || k === 'seatStacks' || k === 'seatBounties' ? JSON.stringify(s[k] || {}) === JSON.stringify(v) :
-      k === 'laterMult' || k === 'limperExtra' || k === 'multOop' || k === 'laterOop' ? String(s[k] || '') === String(v) :
+      k === 'positionSizes' || k === 'seatStacks' || k === 'seatBounties' ? filledIn(s[k]) === filledIn(v) :
+      k === 'laterMult' || k === 'laterOop' ? laterSizes(s) === laterSizes(cur) :
+      k === 'limperExtra' || k === 'multOop' ? String(s[k] || '') === String(v) :
       k === 'callerMoney' ? !!s[k] === v :
       k === 'jamPct' ? sameJam(s, cur) :
       k === 'rakeType' ? sameRakeType(s, cur) :
@@ -663,8 +674,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       k === 'splash' ? sameSplash(s, cur) :
       k === 'straddle' ? Number(s.straddle || 0) === v :
       k === 'straddleType' || k === 'straddleSeat' || k === 'straddleFirst' || k === 'straddleAmounts' ? String(s[k] || '') === v :
-      k === 'opens' || k === 'mult' ? String(s[k]).replace(/\s/g, '') === String(v).replace(/\s/g, '') : s[k] === v);
-    const idx = SCENARIOS.findIndex(same);
+      k === 'opens' || k === 'mult' ? bare(s[k]) === bare(v) : s[k] === v);
+    // two poker sites can have a table with the same numbers: the one picked last
+    let picked = null;
+    try { picked = localStorage.getItem(PICKED_SCENARIO); } catch { /* storage off */ }
+    const fits = SCENARIOS.filter(same);
+    const idx = SCENARIOS.indexOf(fits.find(s => s.name === picked) || fits[0]);
     if (idx >= 0) {
       els.preset.value = String(idx);
     }
@@ -716,7 +731,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   }
   els.preset.addEventListener('change', () => {
     const s = SCENARIOS[+els.preset.value];
-    if (s) applyPreset(s);
+    if (s) { applyPreset(s); rememberScenario(s.name); }
     if (els.scnDel) els.scnDel.classList.toggle('hidden', !(s && s.mine));
     updateEstimate();
   });
@@ -726,6 +741,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     if (!name) return;
     try {
       await api.pfScenarioSave(name, { ...currentScenario(), realization: DEFAULT_REALIZATION });
+      rememberScenario(name);
       await loadScenarios(name);
       toast(`scenario "${name}" saved`);
     } catch (e) { toast(errText(e), true); }
@@ -3684,7 +3700,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     try { sess = await api.pfSession(); } catch { return; } // no session (or an older server)
     if (!sess || !sess.config) return;
     try {
-      await applyLoadedGame('current session', sess, { quiet: true, onDisk: false });
+      // `saved`: the save that holds this very game, when there is one
+      await applyLoadedGame(sess.saved || 'current session', sess, { quiet: true, onDisk: !!sess.saved });
       els.buildInfo.textContent = 'session resumed';
       if (sess.state === 'running') { progressSet(0, 'solving'); }
     } catch (e) { console.warn('could not adopt the preflop session', e); }

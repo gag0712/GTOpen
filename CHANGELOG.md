@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.72.1 - 2026-12-26
+
+- Preflop Lab: a saved game still reads "saved", under its name, after a refresh of the page. It read "unsaved", as if the save had not worked. It becomes "unsaved" again when you solve on, lock something or change a player.
+- Preflop Lab: after a refresh, or after opening a saved game, the scenario list names the scenario the game was built from. It said "Current game (custom settings)".
+- Preflop Lab: an opened game says "opened" beside its iterations. It said "stopped", also when its solve had been finished.
+- Browse, WHY: the words in the hand grid ("semi-bluff", "eq. denial") are no longer cut off in windows of 1280 to 1440 pixels, and the "?" of the heading stays beside its last word.
+- "saved" and "opened" arrive the next time GTOpen is restarted (it rebuilds itself), the rest after a refresh.
+
 ## 1.72.0 - 2026-12-26
 
 - My Hands: you can put a color tag and a note on a hand. Point at a hand in the list and click the small ring in front of its number: a box opens with five colors and room to write, without opening the hand. On a phone, open the hand and tap the ring beside your seat. It saves by itself.
