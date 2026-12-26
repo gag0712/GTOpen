@@ -54,7 +54,7 @@ mod convergence_refine;
 mod convergence_refine_gpu;
 #[cfg(feature = "preflop-research")]
 pub mod convergence_research;
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 pub mod gpu;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 #[path = "../metal/preflop/plan.rs"]

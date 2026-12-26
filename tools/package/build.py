@@ -288,7 +288,7 @@ def windows(number, args):
     shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir(parents=True)
     # Processors with AVX2 get the faster program; the launcher picks.
-    card = ('--features', 'server/gpu')
+    card = ('--features', 'server/gpu,server/rocm')
     fast = cargo_build('server', WIN_TARGET, 'x86-64-v3', *card)
     shutil.copy2(fast / 'gto-server.exe', stage / 'gto-server.exe')
     any_pc = cargo_build('server', WIN_TARGET, 'x86-64', *card)

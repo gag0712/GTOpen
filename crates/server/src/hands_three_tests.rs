@@ -129,12 +129,11 @@ fn a_three_player_hand_is_solved_and_walked() {
     assert_eq!(out["ok"], true);
     assert_eq!(out["players"], 3);
     assert_eq!(out["menu"], 0);
-    let metal = cfg!(all(
-        feature = "metal",
-        target_os = "macos",
-        not(feature = "gpu")
-    ));
-    assert_eq!(out["engine"], if metal { "gpu" } else { "cpu" });
+    // (with NVIDIA's or AMD's part built in it goes by the computer)
+    if !cfg!(feature = "card") {
+        let metal = cfg!(all(feature = "metal", target_os = "macos"));
+        assert_eq!(out["engine"], if metal { "gpu" } else { "cpu" });
+    }
     let decisions = out["decisions"].as_array().unwrap();
     assert!(!decisions.is_empty(), "{out}");
     for d in decisions {

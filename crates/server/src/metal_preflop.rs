@@ -78,7 +78,7 @@ impl PfSize {
         };
         let need = self.gpu_tree_mb + self.gpu_policy_mb;
         let large = self.gpu_large_tree_mb + self.gpu_large_policy_mb;
-        let mut plan = pf_engine_plan_on(card, self.arena_mb, self.nodes, need, large);
+        let mut plan = pf_engine_plan_on(&card, self.arena_mb, self.nodes, need, large);
         plan.shared = true;
         if let Some((card, why)) = cpu {
             plan.card = card;

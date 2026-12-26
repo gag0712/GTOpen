@@ -22,7 +22,7 @@ solve on the CPU.
   three may hold any two cards when they play for chips; for prizes 65% of all
   hands each still fit and 80% do not. The solve then says so and runs on the
   CPU.
-  My Hands' "GPU only" still asks for an NVIDIA card.
+  My Hands' "GPU only" still asks for an NVIDIA or AMD card.
 - The server picks the engine by the size of the tree, `WORTHWHILE` in
   `crates/solver/src/metal/mod.rs` (nodes times the hands of both ranges) and in
   `metal/three/mod.rs` (entries a round walks). Most rivers stay on the CPU.

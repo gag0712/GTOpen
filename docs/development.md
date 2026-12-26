@@ -6,7 +6,7 @@ For installing and using the app, start with the [README](../README.md). For wor
 
 | Path | Contents |
 | --- | --- |
-| `crates/solver` | The Rust engine: the postflop solver, the Preflop Lab and the CUDA kernels |
+| `crates/solver` | The Rust engine: the postflop solver, the Preflop Lab and what runs on graphics cards |
 | `crates/server` | The local HTTP server and API; it also serves `web/` |
 | `crates/launcher` | Starts an installed GTOpen (the Mac app, the Windows setup). A checkout does not use it. See [the installable packages](packages.md) |
 | `web` | The browser page: plain HTML, CSS and JavaScript modules, no build step |
@@ -46,7 +46,7 @@ those hold research records with very long file names.
 # CPU tests
 cargo test --release -p solver
 
-# GPU integration tests (requires CUDA)
+# GPU integration tests (NVIDIA; for an AMD card write rocm instead of gpu)
 cargo test --release --features gpu --test gpu --test preflop_gpu -- --test-threads=1
 
 # Three-player GPU tests (marked ignored, so the plain command skips them)
@@ -59,6 +59,9 @@ cargo test --release -p solver --features metal --test metal -- --test-threads=1
 node tools/test_version.mjs
 ```
 
+A page test that cuts a piece out of a file by its lines reads that file with
+`.replaceAll('\r\n', '\n')`: Git for Windows checks it out with other line ends.
+
 ### Using the app at random
 
 `node tools/random_use.mjs api` asks a server of its own for two minutes: spots, locks,
@@ -69,6 +72,15 @@ and writes on the page in Chrome and looks for errors. `--seed` and `--seconds` 
 way and how long. What goes wrong is told with the last things done before it. Try a few
 seeds after a change of the server's sessions or of a whole tab: what several features do
 to each other is seldom in a test of one of them.
+
+### Using the app on a graphics card
+
+`node tools/app-check.mjs` goes through the app in one order, as a person would, on the
+card of this computer: a wide flop looked at in Browse while it is solved, STOP, a save, a
+lock, a report, three players on a flop too big for the card, the Preflop Lab. It takes
+about 20 minutes (`quick`: small spots, a few minutes), prints how long everything took,
+and counts what did not end on the card or looks wrong. The tests above show that a card
+computes the right numbers, this one that the app gets along with it.
 
 ## Versions
 

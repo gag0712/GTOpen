@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
+const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const from = app.indexOf('async function openReportSpot'), to = app.indexOf('const reports = initReports(');
 assert.ok(from > 0 && to > from);
 

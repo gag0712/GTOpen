@@ -33,7 +33,7 @@ assert.equal(startTab({ navType: 'reload', saved: 'setup', deepLink: true, hasTr
 
 assert.equal(startTab(), 'preflop');
 // Browse picked before the server's first answer: nothing is said about a solve until it is known
-const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
+const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const part = (from, to) => { const at = app.indexOf(from), end = app.indexOf(to, at) + to.length; assert.ok(at > 0 && end > at, from); return app.slice(at, end); };
 for (const tree of [null, { nodes: 9 }]) {
   const said = [];

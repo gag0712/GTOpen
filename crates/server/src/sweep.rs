@@ -283,6 +283,8 @@ fn sweep_json(
     boards: &[BoardSweep],
     complete: bool,
 ) -> serde_json::Value {
+    let points = rows.iter().filter_map(|row| row["points"].as_array());
+    let on_cpu = points.flatten().map(|point| point["engine"] == "cpu");
     serde_json::json!({
         "name": req.name,
         "kind": "sweep",
@@ -298,6 +300,7 @@ fn sweep_json(
         "complete": complete,
         "lines": false,
         "variants": variants.iter().map(|v| serde_json::json!({"size": v.size, "name": v.req.name})).collect::<Vec<_>>(),
+        "cpu_because": cpu_because(on_cpu),
         "flops": rows,
         "summary": size_sweep::summarize(grid, boards),
     })

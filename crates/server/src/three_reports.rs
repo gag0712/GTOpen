@@ -66,6 +66,7 @@ pub(crate) fn play<'a>(job: &BoardJob<'a>, ready: Ready<'a>) -> Result<Played<'a
         _room,
     } = ready;
     let t0 = Instant::now();
+    let _in_a_report = InAReport::begin();
     let (solver, exploit_pct, engine) = solve(job, solver)?;
     Ok(Played {
         iterations: solver.iteration,
@@ -79,28 +80,21 @@ pub(crate) fn play<'a>(job: &BoardJob<'a>, ready: Ready<'a>) -> Result<Played<'a
 
 /// On the card when there is one that takes it, else on the processor.
 fn solve(job: &BoardJob, solver: MwSolver) -> Result<(MwSolver, f64, &'static str), BoardErr> {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     if gpu_there() {
         match on_card(job, &solver) {
             Ok(Some((solver, pct))) => return Ok((solver, pct, "gpu")),
             Ok(None) => return Err(BoardErr::Stopped),
-            // said aloud, as for two players: a report on the processor is slow
-            Err(e) => println!(
-                "report: no GPU solve of {} ({e}); solving on CPU",
-                solver.spot.config.board
-            ),
+            Err(e) => report_on_cpu(&solver.spot.config.board, &e),
         }
     }
     let mut solver = solver;
-    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     if metal::tries_three(&solver.spot) {
         match on_metal(job, &mut solver) {
             Ok(Some(pct)) => return Ok((solver, pct, "gpu")),
             Ok(None) => return Err(BoardErr::Stopped),
-            Err(e) => println!(
-                "report: no GPU solve of {} ({e}); solving on CPU",
-                solver.spot.config.board
-            ),
+            Err(e) => report_on_cpu(&solver.spot.config.board, &e),
         }
     }
     loop {
@@ -133,7 +127,7 @@ fn checked(
 }
 
 /// `None`: stopped by the user.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn on_card(job: &BoardJob, solver: &MwSolver) -> Result<Option<(MwSolver, f64)>, String> {
     use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
     // what does not fit otherwise is solved in smaller numbers, as in Browse
@@ -156,7 +150,7 @@ fn on_card(job: &BoardJob, solver: &MwSolver) -> Result<Option<(MwSolver, f64)>,
 
 /// `on_card` on a Mac's GPU: the accuracy of what `solver` then holds. After an
 /// `Err` it is as it was.
-#[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
 fn on_metal(job: &BoardJob, solver: &mut MwSolver) -> Result<Option<f64>, String> {
     let mut gpu = solver::metal::three::MwMetalSolver::for_solve(solver)?;
     while gpu.iterate_until(&|| job.stop.load(Ordering::Relaxed))? {

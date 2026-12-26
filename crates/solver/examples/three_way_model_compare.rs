@@ -23,7 +23,7 @@ fn solve(
         s.set_multiway_equity_model(solver::preflop::three_way::MODEL)
             .unwrap();
     }
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     if let Ok(mut g) = solver::preflop::gpu::PreflopGpu::new(&s, 16_000) {
         for _ in 0..iterations {
             g.iterate(&mut s).unwrap();

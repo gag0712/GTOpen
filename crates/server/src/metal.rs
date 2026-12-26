@@ -32,6 +32,7 @@ use solver::{
 
 use crate::{
     end_sweep, finish_level, lock_unpoisoned, measure_at_stop, record_last_measurement,
+    report_on_cpu,
     resize::{Going, Of},
     restart_for_locks, AppState, HistoryPoint, SolveRequest,
 };
@@ -302,10 +303,7 @@ pub(crate) fn report_solve(
     match run() {
         Ok((rounds, pct)) => Some((rounds, pct, "gpu")),
         Err(why) => {
-            println!(
-                "report: no GPU solve of {} ({why}); solving on CPU",
-                solver.spot.config.board
-            );
+            report_on_cpu(&solver.spot.config.board, &why);
             None
         }
     }

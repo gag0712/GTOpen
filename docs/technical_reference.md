@@ -13,8 +13,8 @@ Optional environment:
 | `GTOPEN_HOST` | `127.0.0.1` | HTTP bind address: an IPv4/IPv6 literal, not a hostname. A non-loopback value exposes the unauthenticated API (solves, locks, saves, the served `docs/`/`research/` files) to the network. The Windows launcher probes and opens the selected address. Wildcards use a loopback URL in the same family: `0.0.0.0` opens `127.0.0.1`, and `::` opens `[::1]`. `::1` remains IPv6-local-only; `0.0.0.0` and `::` expose the listener to the network |
 | `SOLVER_THREADS` | physical cores | rayon worker threads (SMT hurts this workload; 12–16 is the sweet spot on a 5950X) |
 | `SOLVER_COMPRESS` | `1` (interactive), auto (reports / My Hands) | `0` = full-precision f32 arenas; `1` = 16-bit compressed; unset keeps reports, size comparisons and My Hands in full precision when the flop is solved on the GPU and RAM allows, 16-bit compressed otherwise (on the CPU f32 is slightly slower) |
-| `SOLVER_GPU` | 1 (if built with `gpu` or `metal`) | `0` forces the CPU engine even when there is a GPU |
-| `SOLVER_GPU_MEM_MB` | live free VRAM − 512 MB | manual VRAM cap for the CUDA engine (a Mac's GPU goes by the free memory of the Mac); spots over budget are solved in smaller numbers or a part at a time, and on the CPU when even that does not fit |
+| `SOLVER_GPU` | 1 (if built with `gpu`, `rocm` or `metal`) | `0` forces the CPU engine even when there is a GPU |
+| `SOLVER_GPU_MEM_MB` | live free VRAM − 512 MB | manual VRAM cap for a graphics card (a Mac's GPU goes by the free memory of the Mac); spots over budget are solved in smaller numbers or a part at a time, and on the CPU when even that does not fit |
 | `SOLVER_MEM_MB` | 80% of free RAM (≤48 GB) | solver-arena + tree RAM budget; bigger builds are refused |
 | `PREFLOP_EQ_SAMPLES` | unset | Research: price with a Monte-Carlo equity table of this many deals per hand-class pair instead of the exact one |
 | `PREFLOP_MAX_NODES` | RAM-derived | Preflop Lab tree-size limit; the lab shows a live estimate + this machine's caps before BUILD |
@@ -100,6 +100,10 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
   numbers can stay further off, so they come last. Timings:
   `crates/solver/tests/small_numbers_bench.rs`.
   See [current performance and validation](../research/autoresearch/gpu-pass.md).
+  An AMD card runs the same kernels through HIP (`--features rocm`), after the
+  flop and in the Preflop Lab; only the showdowns and folds of three players are
+  written anew for it. On Windows it plans with the memory other programs leave
+  of the card: [GTOpen on an AMD card](amd-cards.md).
 - **Metal GPU solver** (`--features metal`, what `start.sh` builds on Apple silicon):
   two-player postflop on the same plan as CUDA; three players and the Preflop
   Lab have engines of their own (`metal/three/`, `metal/preflop/`). See

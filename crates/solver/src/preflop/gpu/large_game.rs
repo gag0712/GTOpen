@@ -1111,7 +1111,6 @@ impl Steps for OnDevice<'_> {
 pub(super) struct Selected {
     pub plan: Plan,
     pub fit: Fit,
-    pub lists: Lists,
 }
 
 impl Plan {
@@ -1279,7 +1278,7 @@ impl PreflopGpu {
             None,
             false,
             false,
-            Some(Selected { plan, fit, lists }),
+            Some(Selected { plan, fit }),
         )
     }
 

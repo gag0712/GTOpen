@@ -599,6 +599,7 @@ version = "0.1.0"
 dependencies = [
  "cudarc",
  "libc",
+ "libloading",
  "mimalloc",
  "objc2",
  "objc2-foundation",

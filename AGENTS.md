@@ -23,6 +23,7 @@ to run, which choices are the owner's and what went wrong before.
 | Share solves, its relay and what may be sent | [share-solves.md](docs/agents/share-solves.md) |
 | Size comparisons, warm starts, the first pass, accuracy checks, re-solves | [solving.md](docs/agents/solving.md) |
 | Solving on a Mac's GPU: what it covers, its limits, its tests | [metal.md](docs/metal.md) |
+| Solving on an AMD card | [solving.md](docs/agents/solving.md#amd-cards), for players [amd-cards.md](docs/amd-cards.md) |
 | The Mac app and the Windows setup: a new shipped file, where files are read and written, QUIT, a release | [packages.md](docs/packages.md) |
 | Older notes on the owner's computers and research drives | [machines-and-storage.md](docs/agents/machines-and-storage.md) |
 

@@ -1,7 +1,8 @@
-// A GTOpen of its own for the tools here (readme_pictures.mjs, random_use.mjs): the server in a new folder with an
-// empty saves/, so that nobody's solves are touched, and Chrome with nothing remembered. Both end with the tool.
+// A GTOpen of its own for the tools here (readme_pictures.mjs, random_use.mjs, app-check.mjs): the server in a new
+// folder with an empty saves/, so that nobody's solves are touched, and Chrome with nothing remembered. Both end with
+// the tool.
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -41,12 +42,15 @@ function lend(name) {
   try { symlinkSync(join(REPO, name), join(home, name)); } catch { cpSync(join(REPO, name), join(home, name), { recursive: true }); }
 }
 
-/** This checkout's own server program. When there is none yet it is built, on a Mac for its GPU as in start.sh. */
+/** This checkout's own server program, the newer of cargo's and the one GTOpen.cmd builds beside it. When there is none yet it is built, on a Mac for its GPU as in start.sh. */
 function builtServer() {
-  const program = resolve(REPO, process.env.CARGO_TARGET_DIR || 'target', 'release', process.platform === 'win32' ? 'gto-server.exe' : 'gto-server');
+  const target = resolve(REPO, process.env.CARGO_TARGET_DIR || 'target'), name = process.platform === 'win32' ? 'gto-server.exe' : 'gto-server';
+  const age = program => statSync(program).mtimeMs;
+  const [built] = [target, resolve(REPO, 'target/desktop-runtime')].map(f => join(f, 'release', name)).filter(p => existsSync(p)).sort((a, b) => age(b) - age(a));
+  if (built) return built;
   const gpu = process.platform === 'darwin' && process.arch === 'arm64' ? ['--features', 'metal'] : [];
-  if (!existsSync(program)) execFileSync('cargo', ['build', '--release', '-p', 'server', ...gpu], { cwd: REPO, stdio: 'inherit' });
-  return program;
+  execFileSync('cargo', ['build', '--release', '-p', 'server', ...gpu], { cwd: REPO, stdio: 'inherit' });
+  return join(target, 'release', name);
 }
 
 /** Where the server answers, once it runs. */

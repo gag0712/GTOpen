@@ -84,7 +84,7 @@ ed.begin();
 assert.deepEqual([can(ed), ed.step('undo'), ed.weights[0]], [[false, false], false, 0.5]);
 paint(ed, 7);
 assert.deepEqual(can(ed), [true, false]);
-const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
+const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 for (const fill of ['fillThreeWayForm(held)', 'applySpotToSetup(held2)']) {
   assert.ok(app.split(`await ${fill}.catch(() => {});\n`)[1]?.trimStart().startsWith('editor.begin();'), fill);
 }

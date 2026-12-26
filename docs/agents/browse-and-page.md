@@ -247,8 +247,9 @@ Both:
   decision goes back by itself.
 - A Mac's GPU solves it, with three players too (`metal::branch_solve`; the
   tests `a_decision_is_solved_on_on_the_gpu` hold that it gets there as the CPU
-  does). Everything else is the processor's: NVIDIA's solver was never tried on
-  a tree that starts in the middle of a street or with IP to act.
+  does). Everything else is the processor's: the solver of NVIDIA and AMD cards
+  was never tried on a tree that starts in the middle of a street or with IP to
+  act.
 
 Closer from here:
 

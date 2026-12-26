@@ -1,9 +1,10 @@
 //! Which of a report's flops are too big for the graphics card, said before
 //! the report runs.
 //!
-//! A report solves a flop whole on the card. One the card cannot hold goes to
-//! the processor (`report_solve_inner`), which can take a hundred times as
-//! long, so the New report form warns first. How much memory a flop needs
+//! A report solves a flop whole on the card, on an AMD card under Windows in
+//! smaller numbers if it has to (`GpuSolver::in_batch`). One the card cannot
+//! hold goes to the processor (`report_solve_inner`), which can take a hundred
+//! times as long, so the New report form warns first. How much memory a flop needs
 //! follows from its tree and from how many suits it treats alike, not from its
 //! ranks, so one flop of each kind is built and measured; nothing is solved.
 //!
@@ -30,7 +31,7 @@ pub(crate) struct Short {
 /// How many ways of swapping suits leave a board as it is: 1 for a rainbow
 /// flop, 2 for a two-tone or a rainbow paired one, 6 for a monotone one. The
 /// solver does the same work once for cards that differ by such a swap.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 fn suit_swaps(board: &str) -> usize {
     let cards = solver::cards::parse_cards(board).unwrap_or_default();
     let set = |swap: [u8; 4]| {
@@ -50,7 +51,7 @@ fn suit_swaps(board: &str) -> usize {
 
 /// One board of each kind (its length and `suit_swaps`) and how many boards
 /// of the report are of that kind.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 fn kinds(boards: &[(String, u32)]) -> Vec<(String, usize)> {
     let mut out: Vec<((usize, usize), String, usize)> = Vec::new();
     for (board, _) in boards {
@@ -63,22 +64,38 @@ fn kinds(boards: &[(String, u32)]) -> Vec<(String, usize)> {
     out.into_iter().map(|(_, board, n)| (board, n)).collect()
 }
 
-/// `needs`: per kind, the memory one flop takes (MB) and how many there are.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
-fn short_of(needs: &[(f64, usize)], card_mb: f64, free: bool) -> Option<Short> {
-    let over: usize = needs.iter().filter(|n| n.0 > card_mb).map(|n| n.1).sum();
+/// One kind of flop: how many the report has, and what one takes on the card
+/// (MB), in the normal layout and in the smallest numbers.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
+struct Need {
+    flops: usize,
+    normal: f64,
+    least: f64,
+}
+
+/// `card_mb`: what the card has for a flop. `beside_mb`: what other programs
+/// leave of that, where its driver does not count them (all of it, if not
+/// `free`). One that does not fit there in any numbers still gets the card if
+/// its normal layout does.
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
+fn short_of(needs: &[Need], card_mb: f64, beside_mb: Option<f64>, free: bool) -> Option<Short> {
+    let has_mb = if free { beside_mb } else { None }.unwrap_or(card_mb);
+    let fits = |n: &Need| n.normal <= card_mb || beside_mb.is_some_and(|mb| n.least <= mb);
+    let over: usize = needs.iter().filter(|n| !fits(n)).map(|n| n.flops).sum();
+    let need = |n: &Need| beside_mb.map_or(n.normal, |_| n.least);
     let gb = |mb: f64| (mb / 100.0).round() / 10.0;
     (over > 0).then(|| Short {
         over,
-        flops: needs.iter().map(|n| n.1).sum(),
-        need_gb: gb(needs.iter().map(|n| n.0).fold(0.0, f64::max)),
-        card_gb: gb(card_mb),
+        flops: needs.iter().map(|n| n.flops).sum(),
+        need_gb: gb(needs.iter().map(need).fold(0.0, f64::max)),
+        card_gb: gb(has_mb),
         free,
     })
 }
 
 /// True when no solve of this program is on the card.
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 fn card_is_ours_to_measure(state: &AppState) -> bool {
     let preflop = lock_unpoisoned(&state.preflop)
         .as_ref()
@@ -91,11 +108,11 @@ fn card_is_ours_to_measure(state: &AppState) -> bool {
 }
 
 /// Memory (MB) the card needs per kind of flop, or `None` when a tree cannot
-/// be built: the report itself then says why.
-#[cfg(feature = "gpu")]
-fn needs_of(req: &ReportRequest, boards: &[(String, u32)]) -> Option<Vec<(f64, usize)>> {
+/// be built: the report itself then says why. `small`: in small numbers too.
+#[cfg(feature = "card")]
+fn needs_of(req: &ReportRequest, boards: &[(String, u32)], small: bool) -> Option<Vec<Need>> {
     /// The last spot measured: the form asks again at every change.
-    static LAST: Mutex<Option<(String, Vec<(f64, usize)>)>> = Mutex::new(None);
+    static LAST: Mutex<Option<(String, Vec<Need>)>> = Mutex::new(None);
     let mut spot = req.spot.clone();
     if let Some(spec) = &req.sweep {
         // the smallest size leaves most to bet behind it: the biggest tree
@@ -105,7 +122,7 @@ fn needs_of(req: &ReportRequest, boards: &[(String, u32)]) -> Option<Vec<(f64, u
     }
     spot.positions = None;
     let kinds = kinds(boards);
-    let key = serde_json::json!([spot, kinds]).to_string();
+    let key = serde_json::json!([spot, kinds, small]).to_string();
     // held while measuring: one at a time
     let mut last = lock_unpoisoned(&LAST);
     if let Some((_, needs)) = last.as_ref().filter(|(k, _)| *k == key) {
@@ -113,31 +130,44 @@ fn needs_of(req: &ReportRequest, boards: &[(String, u32)]) -> Option<Vec<(f64, u
     }
     let cap_mb = mem_cap_mb();
     let mut needs = Vec::new();
-    for (board, n) in kinds {
+    for (board, flops) in kinds {
         spot.board = board;
         let cfg = spot.to_spot_config().ok()?;
-        let nodes = node_budget(cap_mb, &cfg, batch_storage_policy().budget_storage());
+        let storage = batch_storage_policy().budget_storage();
+        let nodes = node_budget(cap_mb, &cfg, storage);
         let built = Spot::new_with_limit(cfg, Some(nodes)).ok()?;
-        needs.push((
-            solver::gpu::estimate_resident_bytes(&built, true) as f64 / 1e6,
-            n,
-        ));
+        let normal = solver::gpu::estimate_resident_bytes(&built, true) as f64 / 1e6;
+        let least = if small {
+            solver::gpu::estimate_whole_bytes(&built, true, storage) as f64 / 1e6
+        } else {
+            normal
+        };
+        needs.push(Need {
+            flops,
+            normal,
+            least,
+        });
     }
     *last = Some((key, needs.clone()));
     Some(needs)
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn short(state: &AppState, req: &ReportRequest, boards: &[(String, u32)]) -> Option<Short> {
     card_mb()?;
-    let needs = needs_of(req, boards)?;
+    let needs = needs_of(req, boards, solver::gpu::others_mb().is_some())?;
     // read after the measuring, which can take seconds
     let free = card_is_ours_to_measure(state);
     let (free_mb, total_mb) = card_mb()?;
-    short_of(&needs, if free { free_mb } else { total_mb } as f64, free)
+    let mb = if free { free_mb } else { total_mb } as f64;
+    let beside = solver::gpu::others_mb().map(|others| {
+        let others = if free { others } else { 0.0 };
+        (mb - others - GPU_MARGIN_MB as f64).max(0.0)
+    });
+    short_of(&needs, mb, beside, free)
 }
 
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(feature = "card"))]
 fn short(_: &AppState, _: &ReportRequest, _: &[(String, u32)]) -> Option<Short> {
     None
 }
@@ -182,20 +212,37 @@ mod tests {
 
     #[test]
     fn only_the_flops_over_the_cards_memory_are_counted() {
-        let needs = [(25_340.0, 31), (18_000.0, 58), (9_000.0, 6)];
-        assert_eq!(short_of(&needs, 25_340.0, true), None);
-        let short = short_of(&needs, 22_880.0, true).unwrap();
+        let needs = [(31, 25_340.0), (58, 18_000.0), (6, 9_000.0)].map(|(flops, normal)| Need {
+            flops,
+            normal,
+            least: normal / 2.0,
+        });
+        let short_of = |card, beside, free| short_of(&needs, card, beside, free);
+        assert_eq!(short_of(25_340.0, None, true), None);
+        let short = short_of(22_880.0, None, true).unwrap();
         assert_eq!((short.over, short.flops), (31, 95));
         assert_eq!(
             (short.need_gb, short.card_gb, short.free),
             (25.3, 22.9, true)
         );
-        assert_eq!(short_of(&needs, 8_000.0, false).unwrap().over, 95);
-        assert_eq!(short_of(&[], 8_000.0, true), None);
+        assert_eq!(short_of(8_000.0, None, false).unwrap().over, 95);
+        assert_eq!(super::short_of(&[], 8_000.0, None, true), None);
+
+        // where the driver does not count other programs: a flop goes to the
+        // card in small numbers beside them, or as it is if that fits at all
+        assert_eq!(short_of(16_000.0, Some(15_000.0), true), None);
+        let short = short_of(16_000.0, Some(10_000.0), true).unwrap();
+        assert_eq!((short.over, short.need_gb, short.card_gb), (31, 12.7, 10.0));
+        assert_eq!(short_of(16_000.0, Some(5_000.0), true).unwrap().over, 89);
+        assert_eq!(short_of(26_000.0, Some(1_000.0), true), None);
+        // another solve has the card: all of it counts, less a margin
+        assert_eq!(short_of(13_100.0, Some(12_700.0), false), None);
+        let short = short_of(12_500.0, Some(12_000.0), false).unwrap();
+        assert_eq!((short.over, short.need_gb, short.card_gb), (31, 12.7, 12.5));
     }
 
     /// Needs no card: the plan is built on the processor.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     #[test]
     fn the_flop_measured_for_a_kind_stands_for_its_kind() {
         let req = |boards: &[&str]| -> ReportRequest {
@@ -207,17 +254,22 @@ mod tests {
             }))
             .unwrap()
         };
-        let need = |board: &str| {
-            let r = req(&[board]);
-            needs_of(&r, &report_boards(&r).unwrap()).unwrap()[0].0
+        let needs = |boards: &[&str], small| {
+            let r = req(boards);
+            needs_of(&r, &report_boards(&r).unwrap(), small).unwrap()
         };
+        let need = |board: &str| needs(&[board], false)[0].normal;
         let (a, b) = (need("Qh7s2d"), need("5h4s3d"));
         assert!((a / b - 1.0).abs() < 0.15, "{a} {b}");
         // the more suits are alike, the less there is to store
         let (two, mono) = (need("Qh7h2d"), need("Qh7h2h"));
         assert!(a > two && two > mono, "{a} {two} {mono}");
-        let r = req(&["Qh7s2d", "5h4s3d", "Qh7h2h"]);
-        let needs = needs_of(&r, &report_boards(&r).unwrap()).unwrap();
-        assert_eq!(needs.iter().map(|n| n.1).collect::<Vec<_>>(), [2, 1]);
+        let boards = ["Qh7s2d", "5h4s3d", "Qh7h2h"];
+        let least = |n: &Need| n.least / n.normal;
+        for (small, share) in [(false, 1.0..=1.0), (true, 0.0..=0.999)] {
+            let needs = needs(&boards, small);
+            assert_eq!(needs.iter().map(|n| n.flops).collect::<Vec<_>>(), [2, 1]);
+            assert!(needs.iter().all(|n| share.contains(&least(n))), "{needs:?}");
+        }
     }
 }

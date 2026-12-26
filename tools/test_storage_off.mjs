@@ -34,7 +34,7 @@ assert.equal(start({ value: works }), works);
 
 // One that is full refuses to write, and only that. A tree is built all the same, so SOLVE goes on with it, and a
 // spot of the Preflop Lab still goes to SETUP (its own build: tools/test_preflop_form.mjs).
-const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
+const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const part = (from, to) => { const at = app.indexOf(from), end = app.indexOf(to, at) + to.length; assert.ok(at > 0 && end > at, from); return app.slice(at, end); };
 const sent = [], nothing = () => {};
 const page = {

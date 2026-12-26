@@ -163,8 +163,9 @@ game). Config shape (see `PreflopConfig` in
   `legacy_product`; RE-SOLVE preserves that model. Build a fresh game to change
   models. V2 saves require model metadata and are refused by old binaries.
 - Three engines play the same rounds: the CPU's (`preflop/mod.rs`), CUDA's
-  (`preflop/kernels.cu`) and the Mac's (`metal/preflop/kernels.metal`, laid out
-  by `plan.rs` beside it; [metal.md](../metal.md#the-preflop-lab)). Change what a
+  (`preflop/kernels.cu`, which AMD cards run too) and the Mac's
+  (`metal/preflop/kernels.metal`, laid out by `plan.rs` beside it;
+  [metal.md](../metal.md#the-preflop-lab)). Change what a
   round, an ending or the accuracy check does in all three, and run
   `tests/preflop_gpu.rs` and `tests/preflop_metal.rs`.
 
@@ -183,7 +184,8 @@ solve then ends with one last accuracy check, so `gaps` and
 `accuracy_iteration` belong to the strategies it leaves; until `state` leaves
 "running", `status` has `stopping: true` and, during that check, `phase:
 "final_check"`; a build or load over a running solve skips the check; `phase:
-"waiting"` is a solve that waits for a stopped postflop solve to free the card),
+"waiting"` is a solve that waits for a stopped postflop solve to free the card,
+`"starting"` one whose card loads its programs and, an AMD card, is checked),
 `node` `{"path":[i,j,...]}` (action indices; returns actor, actions+freqs,
 `strategy` as na×169 action-major flat array, per-class reach), `action-evs`
 (what each action is worth to each class, see "EV on the chart"), `generate`

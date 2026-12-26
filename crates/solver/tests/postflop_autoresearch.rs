@@ -5,7 +5,7 @@
 //! POSTFLOP_AUTORESEARCH_STORAGE=f32 selects secondary coverage (default compressed).
 //! POSTFLOP_AUTORESEARCH_PROFILE=1 adds one diagnostic iteration AFTER scoring.
 //! No saved games or historical research artifacts are read or written.
-#![cfg(feature = "gpu")]
+#![cfg(feature = "card")]
 
 use std::{
     io::{self, Write},

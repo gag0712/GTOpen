@@ -274,16 +274,20 @@ fn a_solve_the_gpu_gave_up_counts_from_the_last_copy() {
         ..Default::default()
     };
     let mut st = running();
-    leave_the_gpu(&mut st, 0, 33, "it broke");
+    back_to(&mut st, 0, 33);
     assert!(!st.gpu && st.gpu_used_mb == 0.0 && st.ends.is_none());
-    assert_eq!(st.gpu_note, "on the CPU: it broke");
     assert_eq!((st.iteration, st.exploit_pct), (33, 4.0));
     assert_eq!(st.history.len(), 2);
-    // nothing was copied: back to the solve before this one, whose accuracy
-    // is on show until the first check
+    // ... from the very start, when nothing was copied yet
+    let mut st = running();
+    back_to(&mut st, 0, 0);
+    assert_eq!((st.iteration, st.exploit_pct), (0, 0.0));
+    assert!(st.history.is_empty());
+    // nothing was measured either: back to the solve before this one, whose
+    // accuracy is on show until the first check
     let mut st = running();
     (st.exploit_pct, st.history) = (0.7, Vec::new());
-    leave_the_gpu(&mut st, 40, 40, "no room");
+    back_to(&mut st, 40, 40);
     assert_eq!((st.iteration, st.exploit_pct), (40, 0.7));
 }
 

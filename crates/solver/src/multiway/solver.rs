@@ -251,6 +251,11 @@ impl MwSolver {
     /// a round is not counted. The decisions it was done with keep what they
     /// learned and learn it again in the next round, which does no harm.
     pub fn iterate_until(&mut self, quit: Quit) -> bool {
+        self.learn(std::array::from_fn(|p| self.plays(p)), quit)
+    }
+
+    /// A round in which only the players in `who` learn.
+    pub(super) fn learn(&mut self, who: [bool; NP], quit: Quit) -> bool {
         if self.algo == Algorithm::PcfrPlus {
             self.ensure_preds();
         }
@@ -263,7 +268,7 @@ impl MwSolver {
             quit,
             cut: AtomicBool::new(false),
         };
-        for p in (0..NP).filter(|&p| self.plays(p)) {
+        for p in (0..NP).filter(|&p| who[p]) {
             let mut out = Buf::zeroed(self.spot.hands[p].len());
             let w = &self.spot.weights;
             self.cfr(
