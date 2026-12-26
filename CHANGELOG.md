@@ -5,7 +5,8 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 ## 1.114.2 - 2026-12-26
 
 - Preflop Lab: SOLVE after a lock that hardly changes anything, such as a spot locked as it was solved, takes a few rounds. It started over every time, which took about as long as solving the game again. A lock that does change the game starts over as before.
-- This arrives the next time GTOpen is restarted (it rebuilds itself).
+- The page also works in a browser that is set to keep no site data. It stopped halfway there: the scenario list and the Practice page stayed empty, and buttons did nothing. What it would remember for next time lasts until a refresh then.
+- The first arrives the next time GTOpen is restarted (it rebuilds itself), the second after a refresh.
 
 ## 1.114.1 - 2026-12-26
 
