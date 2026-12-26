@@ -967,6 +967,8 @@ mod tests {
         let mut piece = Piece::NONE;
         let sent = (1..).find(|_| piece.add(&launch(50_000))).unwrap();
         assert_eq!(sent, 5);
+        // (all of this can fit between two ticks of the clock)
+        std::thread::sleep(Duration::from_millis(2));
         piece.done();
         let longest = piece.longest;
         assert!(piece.since.is_none() && longest > Duration::ZERO);
