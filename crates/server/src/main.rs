@@ -7200,7 +7200,19 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
         .tree
         .carry_aggressor_through_checks
         .get_or_insert(true);
-    let spot = Spot::new_lenient_with_limit(config, Some(node_cap))?;
+    // how many numbers the file holds tells which tree it was solved on: a
+    // full save says it right behind the header
+    let numbers = match header.shape {
+        Some(shape) if small => Some(shape[1]),
+        _ => {
+            let at = r.stream_position().map_err(|e| e.to_string())?;
+            let mut len = [0u8; 8];
+            let there = r.read_exact(&mut len).is_ok();
+            r.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
+            there.then_some(u64::from_le_bytes(len))
+        }
+    };
+    let spot = Spot::of_save(config, Some(node_cap), numbers)?;
     // Malformed lock entries would panic at the first query once installed:
     // refuse them HERE, while the current session (and its unsaved solve)
     // still exists — load_with_storage validates too, but by then the old

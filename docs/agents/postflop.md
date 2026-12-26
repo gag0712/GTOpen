@@ -18,6 +18,12 @@ web UI at :3737 drives all of it. `/api/stop` returns when the solve has ended;
 a stopped solve measures its exploitability once more, so `exploit_pct` and the
 last `history` point belong to the iteration it stopped at.
 
+In the tree "no chips left" grows with the amounts (`eps` in `tree.rs`): what
+rounding leaves over in a spot in millions of chips is more than a fixed limit,
+and an all-in could be raised by it once more (up to 1.115.4). A save from then
+belongs to the tree with that raise. `Spot::of_save` builds it when the file
+does not fit today's tree, and other bet sizes in such a solve stay on it.
+
 ## Three players
 
 Three-player postflop (`crates/server/src/multiway_api.rs`, solver in
@@ -34,8 +40,8 @@ heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
 refused while a solve runs, its name is cleaned like a two-player save's
 (`sanitize_name`; the page asks before one is replaced and compares the names
 as the disk does, `web/js/file_name.js`), and a load is held against the memory
-before the open spot goes. In the tree "no chips left" grows with the amounts
-(`eps` in `tree.rs`): stacks of millions leave more of a rounding error than a
+before the open spot goes. In the tree "no chips left" grows with the amounts, as
+with two players: stacks of millions leave more of a rounding error than a
 fixed limit, and such a player would act for ever. Flop reports:
 [reports.md](reports.md#flop-reports-of-three-players). `/api/resize` (closer
 from here, other bet sizes) has no `mw` form: it takes the spot that is loaded
