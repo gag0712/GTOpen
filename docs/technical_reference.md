@@ -560,6 +560,9 @@ Preflop lab: `POST /api/preflop/spot {config}`, `POST /api/preflop/solve`,
 `POST /api/preflop/save|load {name}` + `GET /api/preflop/saves` (whole-session
 snapshots: config, seat models, point locks, full solver state — loading
 resumes mid-convergence).
+`GET /api/preflop/session` is the game on the server; `saved` in it names the save that
+holds this very game, or is null once it was solved on or changed. `opened` in the status
+is true for a game that came from a save and was not solved on since.
 
 **Lock history.** `/api/lock` (with optional `"lock_path": true`), `/api/unlock`
 and `/api/profile_locks` (POST and DELETE) each record one undoable edit and

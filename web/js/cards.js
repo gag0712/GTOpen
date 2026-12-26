@@ -102,7 +102,7 @@ export const cardHtml = c => `${c[0]}<span class="suit-${c[1]}">${SUIT_GLYPH[c[1
 
 /** The app's four suit colours (the `.suit-*` classes), for places that cannot
  *  take a class, like the options of a menu. */
-export const SUIT_COLOR = { s: '#d4d9e0', h: '#e05548', d: '#5b8fd6', c: '#2eaf63' };
+export const SUIT_COLOR = { s: 'var(--suit-s)', h: 'var(--suit-h)', d: 'var(--suit-d)', c: 'var(--suit-c)' };
 
 /** A name or a line of text as HTML, with the cards in it written in their
  *  suit colours: a run of three to five cards ("As7h2dQs", as in a report's

@@ -1,6 +1,6 @@
 # Browse and the page as a whole
 
-The Compare tab, the keys that walk a line, the best size box, the box that solves on from a decision (closer from here, other bet sizes), what changed since a kept solve, hover tips, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
+The Compare tab, the keys that walk a line, the best size box, the box that solves on from a decision (closer from here, other bet sizes), what changed since a kept solve, hover tips, the two sets of colors, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
 
 ## Compare tab
 
@@ -58,6 +58,32 @@ A control that should do both, such as a hand in the Preflop Lab's chart, gets
 `data-tip-tap`.
 The mouse events a browser sends after a tap are not taken for a hover.
 
+## Two sets of colors
+
+The page has the usual colors and a set for people who tell red from green
+badly (the user's wish, 2026-12-26); the switch is in the "display" menus of
+Browse and the Preflop Lab, `localStorage` keeps it (`gtopen.colors`), and a
+line in `<head>` sets `data-colors="2"` on `<html>` before the first paint.
+Every color that means something is a variable in the two blocks at the top of
+`app.css`: actions `--c-*`, the same as text `--t-*`, players `--p-*`, how good
+a play was `--ok` / `--small` / `--big`, suits `--suit-*` and `--tile-*`, WHY
+`--why-*`, the player models of the Lab `--m-*`. The usual colors must not move;
+docs and comments that say green or red mean them.
+
+- A color that only goes into a style is written `var(--c-check)`, in CSS and
+  in JS, and changes by itself. Never write an action's color by its value.
+- `web/js/palette.js` is for the rest: `real(color)` for a canvas,
+  `heat(t)` for a scale from worst to best, `either(usual, other)` for a shade
+  or a word ("green" / "blue") that differs. What uses `heat` or `either`, or
+  draws on a canvas, has to draw again: `onColors(draw)`.
+- A new color goes into both blocks, and into the list of what it can stand
+  beside in `node tools/test_palette.mjs`. The test looks at the second set as
+  eyes without the cones for green or red do and says which two are too close,
+  and which one white text reads worse on than in the usual set. A shade used in
+  one place has its second color at the end of `app.css`.
+- In the second set blue stands for green and orange for red, everywhere, and
+  colors side by side differ in brightness too. No glued alpha (`${color}55`).
+
 ## Text on the hand grids
 
 Text on the hand grids (`.cell .tag` the name, `.cell .sub` the number) is
@@ -66,9 +92,9 @@ plain black or plain white, no outline and no shadow (the user's choice,
 one that reads better on what the cell shows behind that piece of text, and
 splits the letters only where no single colour reads (half on a bright bar,
 half on the dark cell). It reads the `.bars` / `.fill` inline styles the grid
-code wrote, so a grid only calls `paintGridText(grid)` after painting (or
-`paintCellText(cell)`); a new way of filling a cell must stay readable from
-those inline sizes and colours. The EV / EQ combo tiles use `textOn(colour)`.
+code wrote (also `var(--c-check)`), so a grid only calls `paintGridText(grid)`
+after painting (or `paintCellText(cell)`); a new way of filling a cell must stay
+readable from those inline sizes and colours. The EV / EQ combo tiles use `textOn(colour)`.
 
 ## Tablets and unfolded phones
 

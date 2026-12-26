@@ -138,7 +138,8 @@ alone; WHY is asked only on cards where the range takes both actions at
 least 5% (`whyAsk`), never on the others, because the server would solve a
 private copy per card; bets are a ramp of reds by size (`actionColors`) and
 not Browse's four fixed shades, since two sizes side by side must be told
-apart. "Try sizes that are not in the solve" builds the street as a spot of
+apart (the second set of colors takes those of Browse's that are furthest
+apart). "Try sizes that are not in the solve" builds the street as a spot of
 its own (`streetSpot`: both ranges as their reach at the street's first
 decision, the pot and stack there, the same menus) and runs the ordinary
 size sweep on that one 4- or 5-card board, saved as "Best size <board>

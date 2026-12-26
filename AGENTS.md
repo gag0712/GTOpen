@@ -14,7 +14,7 @@ to run, which choices are the owner's and what went wrong before.
 | --- | --- |
 | Preflop Lab: game settings, API, saves, scenarios, ready-made charts, running a study | [preflop-lab.md](docs/agents/preflop-lab.md) |
 | Postflop API for two and three players, locks, player models, position names | [postflop.md](docs/agents/postflop.md) |
-| Browse, hand grids, hover tips, screen sizes, which tab opens | [browse-and-page.md](docs/agents/browse-and-page.md) |
+| Browse, hand grids, hover tips, colors on any page, screen sizes, which tab opens | [browse-and-page.md](docs/agents/browse-and-page.md) |
 | WHY: the split, its words, the hidden solve | [why.md](docs/agents/why.md) |
 | Reports, turn and river reports, the report queue, batches that overlap | [reports.md](docs/agents/reports.md) |
 | My Hands: reading files, the check, typed-in hands, tournaments, filters, leaks, charts | [my-hands.md](docs/agents/my-hands.md) |

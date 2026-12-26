@@ -8,6 +8,7 @@
 // only writes the words; the user does the steps.
 
 import { lineStatus } from './preflop_reach.js';
+import { either } from './palette.js';
 
 /** The model editor's tabs, in the engine's order of situations. */
 export const TABS = ['UNOPENED', 'VS LIMPS', 'VS RAISE', 'SQUEEZE', 'VS 3-BET+'];
@@ -63,7 +64,7 @@ export function studyTarget(view) {
 }
 
 const BRUSH = { fold: 'FOLD', call: 'CALL', check: 'CHECK', raise: 'RAISE', jam: 'JAM' };
-const COLOUR = { fold: 'dark', call: 'green', check: 'green', raise: 'red', jam: 'purple' };
+const colorOf = kind => ({ fold: 'dark', raise: either('red', 'orange'), jam: 'purple' }[kind] || either('green', 'blue'));
 // generated player types that take each kind of action often
 const EXAMPLES = {
   fold: ['Nit / OMC'],
@@ -181,7 +182,7 @@ export function studyGuide(target, seat = { state: 'solver' }, types = [], ui = 
   let ranges;
   if (exact) {
     const change = kind === 'fold' ? 'To add more' : 'To change them';
-    ranges = `Click "edit" beside ${pos}. On the ${tabName(target)}, the ${COLOUR[kind]} hands ${verb(target)}. ` +
+    ranges = `Click "edit" beside ${pos}. On the ${tabName(target)}, the ${colorOf(kind)} hands ${verb(target)}. ` +
       `${change}, pick the ${BRUSH[kind]} brush and click hands${stat ? `, or ${stat[0]} "${stat[1]}"` : ''}.` + sizeNote(target);
   } else {
     ranges = `Click "edit" beside ${pos} to see how that player type plays. This spot comes later in the hand, where single hands cannot be set` +

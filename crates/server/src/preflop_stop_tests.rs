@@ -192,6 +192,7 @@ async fn a_saved_game_says_how_far_its_solve_got() {
         (after.state.as_str(), after.stop_reason.as_str()),
         ("stopped", "stopped")
     );
+    assert!(after.opened && !before.opened);
     assert_eq!(after.accuracy_iteration, Some(before.iteration));
     assert_close(&after.gaps, &before.gaps);
     assert_close(&after.evs, &before.evs);
@@ -203,7 +204,7 @@ async fn a_saved_game_says_how_far_its_solve_got() {
     let after = again().await;
     std::fs::remove_file(pf_game_path(&name).unwrap()).unwrap();
     assert_eq!(after.accuracy_iteration, None);
-    assert!(after.gaps.is_empty() && after.stop_reason.is_empty());
+    assert!(after.gaps.is_empty() && after.stop_reason == "loaded");
 }
 
 #[tokio::test]

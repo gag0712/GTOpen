@@ -315,7 +315,11 @@ struct PreflopStatus {
     /// The gap belongs to this snapshot, not the live iteration counter.
     accuracy_iteration: Option<u32>,
     target_gap: Option<f64>,
+    /// Why the last solve ended. A save brings it along with its accuracy; one
+    /// without an accuracy says "loaded".
     stop_reason: String,
+    /// The game was opened from a save and not solved on since.
+    opened: bool,
     preview_note: String,
     /// Per-player best-response gaps (bb). For a frozen or fully-ruled seat
     /// the gap is its BLEED against its pinned strategy (it never converges).
@@ -2515,6 +2519,36 @@ fn pf_measured_gaps(s: &mut solver::preflop::PreflopSolver) -> (Vec<f64>, Vec<f6
     out
 }
 
+/// A preflop solve is about to go on, perhaps with locks set or taken off since
+/// the last one. The answer so far counts for a few rounds only then and the
+/// round count starts over, unless that answer still meets the target as it
+/// stands: with next to nothing to relearn a restart would only cost rounds.
+/// A STOP during the check leaves the locks to the next solve.
+fn pf_take_up_locks(
+    s: &mut solver::preflop::PreflopSolver,
+    status: &Mutex<PreflopStatus>,
+    stop: &AtomicBool,
+    target: f64,
+) {
+    if target > 0.0 && s.iteration > solver::warm::WARM_CLOCK && s.locks_moved() {
+        lock_unpoisoned(status).phase = "measuring".into();
+        s.leaf_mark_moved();
+        let (gaps, _) = pf_measured_gaps(s);
+        lock_unpoisoned(status).phase = "iterating".into();
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let live = s.live_seats();
+        let learning = gaps.iter().zip(&live).filter(|(_, live)| **live);
+        if learning.map(|(gap, _)| gap).sum::<f64>() < target {
+            s.accept_locks();
+        }
+    }
+    if s.restart_after_locks() {
+        lock_unpoisoned(status).invalidate_accuracy(s.iteration);
+    }
+}
+
 /// How a preflop solve ended.
 #[derive(Clone, Copy, PartialEq)]
 enum PfEnd {
@@ -2715,6 +2749,7 @@ async fn pf_solve(
         st.plan = st.engine_plan();
         st.state = "running".into();
         st.stop_reason.clear();
+        st.opened = false;
         st.preview_note.clear();
         st.target_gap = Some(req.target_gap);
         st.error = String::new();
@@ -2745,11 +2780,7 @@ async fn pf_solve(
             {
                 let mut s = lock_unpoisoned(&solver);
                 s.set_stop_flag(Some(stop.clone()));
-                // locks set or taken off since the last solve: the answer so far
-                // counts for a few rounds only, and the round count starts over
-                if s.restart_after_locks() {
-                    status.lock().unwrap().invalidate_accuracy(s.iteration);
-                }
+                pf_take_up_locks(&mut s, &status, &stop, req.target_gap);
             }
             // ...and cleared on every exit (normal, stopped, panic) so a later
             // browse/export/hero traversal never sees a stale "stop" and bails
@@ -3896,6 +3927,7 @@ async fn pf_load_game(
         multiway_equity_model: loaded.multiway_equity_model().into(),
         saved: Some((file, loaded.save_mark())),
         stop_reason: "loaded".into(),
+        opened: true,
         ..Default::default()
     };
     if let Some(m) = measured {

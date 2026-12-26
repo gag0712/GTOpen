@@ -142,6 +142,7 @@ Walk any line of the solved tree, including lines the solution does not take, an
 - **What changed.** Keep a solve, change a lock, a bet size or a range, and solve again: every decision shows how often each action is taken now and how often it was, and a view of the grid marks the hands that play differently. A save can be compared with the open solve the same way.
 - **Keys.** The keys of Practice walk the line: F folds, C checks or calls, 1 2 3 bet, ← and → go along it. + and − put another turn or river card under the same line, so one press shows how the play changes with the card.
 - **Tips.** Point at a hand for its combos, each with how often it takes every action and the EV. Most numbers in the app carry a tip like it.
+- **Colors.** The **display** menu has a second set of colors for the whole app, for people who tell red from green badly.
 
 ![Browse Postflop, COMPARE tab: both ranges side by side with combos, EV, equity, EQR and equity buckets. The pointer is on the 0 to 25% bucket, so the grid shows the button's hands in it](docs/screenshots/compare.png)
 
@@ -214,7 +215,7 @@ Drop a hand history file on the tab, open the game you play in the Preflop Lab, 
 
 - **Filters.** Narrow the list, the leaks, the numbers and the charts by date, kind of spot (the pot before the flop, your part in it, players on the flop), seat, the street of your costliest decision, hole cards and big blinds lost.
 - **Tags and notes.** Put a color tag and your own note on any hand from the list, and filter by them.
-- **A replay of every hand.** Click a hand and a table plays it back from the deal, with your seat marked green, yellow or red by what the play cost. Step through it with the arrow keys, or jump to the next mistake. The last step shows how the hand ended: who took the pot, the cards that were shown, and what you won or lost.
+- **A replay of every hand.** Click a hand and a table plays it back from the deal, with your seat marked in color by what the play cost. Step through it with the arrow keys, or jump to the next mistake. The last step shows how the hand ended: who took the pot, the cards that were shown, and what you won or lost.
 - **WHY, for your own cards.** At each decision after the flop the replay compares your action with every other choice the solve has there: a call with a fold, a bet with a check, a raise with a call, one bet size with another. Each comparison lists what the bigger action gains and what it costs, in big blinds, and which hands of the other player each part comes from. Where your play lost chips the solve's best action comes first, so a call that should have been a fold opens with why the fold is better. On a flop three players took it goes by what the other two do after your action, as in Browse: how often both fold, one stays in or both do, and what each action makes then.
 - **Street by street.** Under the table, every decision you made beside the solve's mix for your cards. **Open in Browse** solves that flop again with the hand's own bet sizes and the common ones beside them, and opens it at your decision with your hand picked.
 - **Big files.** The flops are solved quickest first, on the GPU only if you say so, and a check can be stopped and picked up again. Drop a newer export of the same tables and only the hands you did not have yet are read in.

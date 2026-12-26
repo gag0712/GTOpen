@@ -2,6 +2,19 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.115.0 - 2026-12-26
+
+- There is a second set of colors for people who tell red from green badly. In the usual colors a check and a bet, a good play and a mistake, or hearts and clubs can look the same to them. In the second set blue stands where green was and orange where red was, a fold is grey, and colors that stand side by side also differ in brightness. White text on them reads at least as well as before.
+- The switch is in the **display** menu above the grid in Browse, and in a new one above the Preflop Lab's chart: "Colors: usual" or "Colors: for red-green color blindness". It counts for every page: Browse with EV, EQ, WHY and CHANGES, the Preflop Lab, the reports, My Hands and Practice. This browser remembers it.
+- Nothing changes for anyone who does not switch: the usual colors are exactly as they were.
+- This is in the page: it works after a refresh.
+
+## 1.114.2 - 2026-12-26
+
+- Preflop Lab: SOLVE after a lock that hardly changes anything, such as a spot locked as it was solved, takes a few rounds. It started over every time, which took about as long as solving the game again. A lock that does change the game starts over as before.
+- The page also works in a browser that is set to keep no site data. It stopped halfway there: the scenario list and the Practice page stayed empty, and buttons did nothing. What it would remember for next time lasts until a refresh then.
+- The first arrives the next time GTOpen is restarted (it rebuilds itself), the second after a refresh.
+
 ## 1.114.1 - 2026-12-26
 
 - Preflop Lab: a saved game still reads "saved", under its name, after a refresh of the page. It read "unsaved", as if the save had not worked. It becomes "unsaved" again when you solve on, lock something or change a player.
