@@ -1628,6 +1628,12 @@ impl MwGpuSolver {
         let asked_for = opts.budget_bytes.or_else(budget_override).is_some();
         let left = crate::gpu::left_by_others(budget).filter(|_| !asked_for);
         let modest = left.and_then(|left| within(left).ok());
+        // (beside other programs in small numbers only if the card gets those right)
+        #[cfg(feature = "rocm")]
+        let modest = modest.filter(|(_, small, ..)| {
+            use crate::hip::check::{passed, Kernels};
+            small.is_none() || passed(Kernels::ThreeSmall).is_ok()
+        });
         let (storage, small, groups, bytes) = modest.map_or_else(|| within(budget), Ok)?;
         #[cfg(feature = "rocm")]
         if small.is_some() {
@@ -1837,7 +1843,8 @@ impl MwGpuSolver {
                 .ok()
                 .and_then(|v| v.parse::<u32>().ok())
                 .map(|t| (t + 31) / 32 * 32)
-                .filter(|&t| (32..=256).contains(&t)),
+                // (`amd_up_show` adds up wrong in a block of 32)
+                .filter(|&t| (if crate::device::is_amd() { 64 } else { 32 }..=256).contains(&t)),
             bufs,
             use_iso,
             twins,
@@ -2504,7 +2511,9 @@ impl MwGpuSolver {
         Ok(quit())
     }
 
-    fn round(&mut self, quit: Option<&dyn Fn() -> bool>) -> Result<bool, String> {
+    /// What a round starts with: its number and its discounts are on the card,
+    /// and so is everybody's reach.
+    fn begin_round(&mut self) -> Result<(), String> {
         self.iteration += 1;
         self.ran += 1;
         let d = Discounts::for_solve(self.algo, self.spot.board.len(), self.iteration)
@@ -2519,6 +2528,20 @@ impl MwGpuSolver {
             self.down_all(0)?;
             self.reach_current = true;
         }
+        Ok(())
+    }
+
+    /// The part of a round in which player p learns, and nobody else.
+    #[cfg(test)]
+    fn learn(&mut self, p: usize) -> Result<(), String> {
+        self.begin_round()?;
+        self.reach_current = false;
+        (0..self.parts()).try_for_each(|part| self.traversal(p, part))?;
+        self.synchronize()
+    }
+
+    fn round(&mut self, quit: Option<&dyn Fn() -> bool>) -> Result<bool, String> {
+        self.begin_round()?;
         let parts = self.parts();
         if self.graphs.is_none() && self.ran > 1 && self.prof.is_none() {
             // The first iteration ran eagerly (module JIT, lazy loading);
@@ -3347,13 +3370,14 @@ mod tests {
         );
     }
 
-    /// Every decision of a spot, with the cards that come on the way to it.
-    fn decisions(sp: &MwSpot) -> Vec<(&MwNode, u64)> {
+    /// Every decision of a spot: its place in the tree, the node, and the cards
+    /// that come on the way to it.
+    fn decisions(sp: &MwSpot) -> Vec<(u32, &MwNode, u64)> {
         let (mut found, mut open) = (Vec::new(), vec![(0u32, 0u64)]);
         while let Some((i, dealt)) = open.pop() {
             let n = &sp.tree.nodes[i as usize];
             if n.kind == KIND_ACTION {
-                found.push((n, dealt));
+                found.push((i, n, dealt));
                 open.extend((0..n.num_children as usize).map(|a| (sp.tree.child(n, a), dealt)));
             } else if n.kind == KIND_CHANCE {
                 let next = (0..52).filter(|&c| sp.tree.child(n, c) != SENTINEL);
@@ -3363,10 +3387,11 @@ mod tests {
         found
     }
 
-    /// What one round teaches: from the same regrets and strategy sums the
-    /// device ends where the CPU does. The first player to learn meets the same
-    /// play on both. What he learned may come out a hair above zero on one and a
-    /// hair below on the other, so the two after him get a little more room.
+    /// What each player learns in a round: from the same regrets and strategy
+    /// sums the device ends where the CPU does, in every way it holds them. One
+    /// player learns at a time: what he learned may come out a hair above zero
+    /// on one and a hair below on the other, and those after him would then
+    /// meet another play.
     #[test]
     #[ignore = "needs a graphics card"]
     fn gpu_rounds_match_the_cpu() {
@@ -3388,72 +3413,97 @@ mod tests {
                 }
             }
             start.iteration = 20;
-            for group in [None, Some(4)] {
+            let in_bits_16 = small_opts(RiverMode::Exact16, None);
+            for (storage, options) in [
+                (Storage::F32, opts(Storage::F32, None)),
+                (Storage::F32, opts(Storage::F32, Some(4))),
+                (Storage::Compressed, opts(Storage::Compressed, None)),
+                (Storage::Compressed, in_bits_16),
+            ] {
                 let options = MwGpuOptions {
                     no_isomorphism: true,
-                    ..opts(Storage::F32, group)
+                    ..options
                 };
-                let mut g = MwGpuSolver::from_solver_with(&start, &options).unwrap();
-                g.iterate().unwrap();
-                let there = g.to_cpu().unwrap();
-                let label = format!("case {ci} groups {}", g.num_groups());
-                drop(g);
-                let mut here = MwSolver::new(sp.clone(), Storage::F32);
-                here.use_isomorphism = false;
-                here.iteration = start.iteration;
-                for p in 0..NP {
-                    for (to, from) in [
-                        (&mut here.regrets[p], &start.regrets[p]),
-                        (&mut here.strat[p], &start.strat[p]),
-                    ] {
-                        let (Store::F32(to), Store::F32(from)) = (to, from) else {
-                            unreachable!()
-                        };
-                        to.as_mut_slice().copy_from_slice(from.as_slice());
-                    }
-                }
-                here.iterate();
+                let start = held_in(&start, storage);
                 let mut far = [[0.0f32; 2]; NP];
-                for (n, dealt) in decisions(&sp) {
-                    let p = n.player as usize;
-                    let nh = sp.hands[p].len();
-                    let from = n.data_offset as usize;
-                    let r = from..from + n.num_children as usize * nh;
-                    let stores = [
-                        (&here.regrets[p], &there.regrets[p]),
-                        (&here.strat[p], &there.strat[p]),
-                    ];
-                    for (k, stores) in stores.into_iter().enumerate() {
-                        let (Store::F32(u), Store::F32(v)) = stores else {
-                            unreachable!()
-                        };
-                        let pairs = u.as_slice()[r.clone()].iter().zip(&v.as_slice()[r.clone()]);
-                        let (mut most, mut apart) = (1e-3f32, 0.0f32);
-                        for (i, (s, t)) in pairs.enumerate() {
-                            // (what a hand with a card of the board learns is never used)
-                            if sp.hands[p][i % nh].mask & dealt == 0 {
-                                assert!(t.is_finite(), "{label}: p{p} has {t}");
-                                (most, apart) = (most.max(s.abs()), apart.max((s - t).abs()));
-                            }
-                        }
-                        far[p][k] = far[p][k].max(apart / most);
-                    }
+                let mut label = String::new();
+                for p in 0..NP {
+                    let mut g = MwGpuSolver::from_solver_with(&start, &options).unwrap();
+                    g.learn(p).unwrap();
+                    let there = g.to_cpu().unwrap();
+                    label = format!("case {ci}: {}", g.describe());
+                    drop(g);
+                    let mut here = held_in(&start, storage);
+                    here.learn(std::array::from_fn(|k| k == p), &|| false);
+                    far[p] = apart_by(&here, &there, p, &label);
                 }
                 println!("{label}: regrets and sums of each player apart by {far:?}");
-                for (p, [regrets, sums]) in far.into_iter().enumerate() {
-                    let room = if p == 0 { 1e-5 } else { 2e-2 };
-                    assert!(regrets <= room, "{label}: p{p} regrets {regrets:e}");
-                    assert!(sums <= 1e-5, "{label}: p{p} sums {sums:e}");
-                }
             }
         }
     }
 
+    /// The same solve once more, with its numbers held in `storage`.
+    fn held_in(from: &MwSolver, storage: Storage) -> MwSolver {
+        let mut to = MwSolver::new(from.spot.clone(), storage);
+        to.use_isomorphism = from.use_isomorphism;
+        to.iteration = from.iteration;
+        for (at, n, _) in decisions(&from.spot) {
+            let p = n.player as usize;
+            let mut v = vec![0.0; n.num_children as usize * from.spot.hands[p].len()];
+            let (len, off) = (v.len(), n.data_offset);
+            let regrets = (&from.regrets[p], &to.regrets[p]);
+            for (from, to) in [regrets, (&from.strat[p], &to.strat[p])] {
+                // SAFETY: nobody else has these two solvers.
+                unsafe {
+                    from.read_f32(at, off, len, &mut v);
+                    to.write_f32(at, off, len, &v);
+                }
+            }
+        }
+        to
+    }
+
+    /// How far the regrets and the sums of player p are apart in two solves,
+    /// each at most and as a share of its decision's largest. Only rounding may
+    /// part them: 16-bit numbers and small differences of large values leave
+    /// some 1e-4, and what computes something else 0.1 and more.
+    fn apart_by(x: &MwSolver, y: &MwSolver, p: usize, label: &str) -> [f32; 2] {
+        let hands = &x.spot.hands[p];
+        let mut far = [0.0f32; 2];
+        let nodes = decisions(&x.spot).into_iter();
+        for (at, n, dealt) in nodes.filter(|(_, n, _)| n.player as usize == p) {
+            let len = n.num_children as usize * hands.len();
+            let (mut u, mut v) = (vec![0.0; len], vec![0.0; len]);
+            let regrets = (&x.regrets[p], &y.regrets[p]);
+            for (far, (x, y)) in far.iter_mut().zip([regrets, (&x.strat[p], &y.strat[p])]) {
+                // SAFETY: nobody else has these two solvers.
+                unsafe {
+                    x.read_f32(at, n.data_offset, len, &mut u);
+                    y.read_f32(at, n.data_offset, len, &mut v);
+                }
+                // (what a hand with a card of the board learns is never used)
+                let used = |i: usize| hands[i % hands.len()].mask & dealt == 0;
+                let pairs = u.iter().zip(&v).enumerate().filter(|(i, _)| used(*i));
+                let most = pairs.clone().fold(1e-3f32, |m, (_, (s, _))| m.max(s.abs()));
+                for (i, (s, t)) in pairs {
+                    let apart = (s - t).abs() / most;
+                    assert!(
+                        apart <= 1e-3,
+                        "{label}: p{p} has {t} for {s} at {i} of node {at}, where {most} is the most"
+                    );
+                    *far = far.max(apart);
+                }
+            }
+        }
+        far
+    }
+
     /// AMD's own kernels give the same values as those they stand in for, and
     /// the showdowns the same in every layout: on narrow ranges and on wide ones,
-    /// with full reaches and with thinned ones. One round from the same start is
-    /// compared: after more of them two solves are apart anyway, because sums
-    /// that come in another order decide which regrets are above zero.
+    /// with full reaches and with thinned ones. Compared is what each player
+    /// learns alone from the same start: after more than that two solves are
+    /// apart anyway, because sums that come in another order decide which regrets
+    /// are above zero.
     #[test]
     #[ignore = "needs a graphics card"]
     fn gpu_kernels_that_stand_in_agree() {
@@ -3473,7 +3523,8 @@ mod tests {
             (0..3).for_each(|_| g.iterate().unwrap());
             let thinned = g.to_cpu().unwrap();
             drop(g);
-            for (start, reaches) in [(&full, "full"), (&thinned, "thinned")] {
+            let starts = [(&full, "full"), (&thinned, "thinned")];
+            for (start, reaches, p) in (0..NP).flat_map(|p| starts.map(|(s, r)| (s, r, p))) {
                 let ways = [(false, ShowLayout::Lean), (amd, ShowLayout::best())];
                 let [(usual, x), (other, y)] = ways.map(|(own, layout)| {
                     let mut g = MwGpuSolver::from_solver_with(start, &options).unwrap();
@@ -3482,7 +3533,7 @@ mod tests {
                     (g.f_up_show, g.show_layout) = (kernel.unwrap(), layout);
                     let (best, average) = g.root_values_all().unwrap();
                     let values = best.into_iter().chain(average).flatten();
-                    g.iterate().unwrap();
+                    g.learn(p).unwrap();
                     (values.collect::<Vec<f32>>(), g.to_cpu().unwrap())
                 });
                 let (mut far, mut most) = (0.0f32, 0.0f32);
@@ -3492,7 +3543,7 @@ mod tests {
                 }
                 // (a regret is the small difference of values that are rounded)
                 let (apart, at) = regrets_apart(&x, &y, 1e-6 * most);
-                let label = format!("case {ci}, {reaches}: {far:e} off, of {most:e}");
+                let label = format!("case {ci}, {reaches}, p{p}: {far:e} off, of {most:e}");
                 println!("{label}; regrets {apart:e}, {at}");
                 assert!(most > 0.0 && far <= 2e-6 * most, "{label}");
                 assert!(apart <= 1e-4, "{label}: {at}");
