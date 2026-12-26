@@ -98,8 +98,15 @@ mod imp {
         }
     }
 
+    unsafe extern "C" {
+        /// Bytes in a page as macOS counts them. A program built for Intel
+        /// processors has smaller ones on an Apple silicon Mac (`page`).
+        safe static vm_kernel_page_size: libc::vm_size_t;
+    }
+
     #[allow(deprecated)] // the libc crate points to `mach2` for one call
     fn pages() -> Option<Pages> {
+        let own = page()? / vm_kernel_page_size as f64;
         // SAFETY: plain counters are written into `stats`, `count` words at most.
         unsafe {
             let mut stats: libc::vm_statistics64 = std::mem::zeroed();
@@ -116,12 +123,12 @@ mod imp {
                     + f64::from(stats.inactive_count)
                     + f64::from(stats.purgeable_count),
                 active: f64::from(stats.active_count),
-                total: total as f64,
+                total: total as f64 * own,
             })
         }
     }
 
-    /// Bytes in a page.
+    /// Bytes in a page of this program.
     fn page() -> Option<f64> {
         // SAFETY: asks for a number.
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
@@ -129,12 +136,12 @@ mod imp {
     }
 
     pub fn avail_mem_mb() -> Option<f64> {
-        Some(pages()?.available() * page()? / (1024.0 * 1024.0))
+        Some(pages()?.available() * vm_kernel_page_size as f64 / (1024.0 * 1024.0))
     }
 
     #[cfg(feature = "metal")]
     pub fn idle_bytes() -> Option<u64> {
-        Some((pages()?.idle * page()?) as u64)
+        Some((pages()?.idle * vm_kernel_page_size as f64) as u64)
     }
 
     /// Of the `len` bytes from the address `from` on, which are somebody's.
@@ -202,6 +209,28 @@ mod tests {
         assert_eq!(left(all), 0);
         // SAFETY: nothing points there any more.
         unsafe { libc::munmap(all.as_mut_ptr().cast(), all.len()) };
+    }
+
+    /// The same as `vm_stat` says, also in a program built for Intel
+    /// processors on an Apple silicon Mac: its own pages are smaller there than
+    /// those macOS counts. (Rough, since the numbers move all the time.)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_counts_its_memory_in_pages_of_its_own() {
+        let said = std::process::Command::new("/usr/bin/vm_stat")
+            .output()
+            .unwrap();
+        let said = String::from_utf8(said.stdout).unwrap();
+        let number = |line: &str| -> f64 {
+            let digits: String = line.chars().filter(char::is_ascii_digit).collect();
+            digits.parse().unwrap()
+        };
+        let of = |kind: &str| number(said.lines().find(|l| l.starts_with(kind)).unwrap());
+        let page = number(said.lines().next().unwrap());
+        let idle = of("Pages free") + of("Pages inactive") + of("Pages purgeable");
+        let mb = |pages: f64| pages * page / (1024.0 * 1024.0);
+        let told = super::avail_mem_mb().unwrap();
+        assert!(told > 0.7 * mb(idle), "{told} MB for {} and more", mb(idle));
     }
 
     /// Macs of 8, 16 and 64 GB, in GB for pages.
