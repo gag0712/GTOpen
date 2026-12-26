@@ -297,6 +297,9 @@ colors and the kept values: `web/js/preflop_ev.js`; drawing: `drawChart` in
 - With TRUST THE READ under 100% the values are against the reads as if they
   were fully right (`action_values` knows no free types). The legend and the tip
   say so, and the tip names no best action.
+- HERO off brings the table's play back, and `hero` runs the flop nets on it
+  again: with what the hero's solve left, an EV was up to 0.4 bb off. That takes
+  as long as one refresh of a solve.
 
 ## Locks on one spot
 
