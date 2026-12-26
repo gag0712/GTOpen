@@ -12,10 +12,12 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 ## 1.115.2 - 2026-12-26
 
 - Three-player spots after the flop solve faster on an NVIDIA graphics card. Working out who wins at the end of a hand took most of the time, and that step now skips cards nobody can hold and looks up less. A round of a big flop takes about a third less time, measured on a rented NVIDIA L4 card. The answers stay the same. Thanks to Thomas-MMJ, who found and built it (pull request 321).
+- Three-player flops of middle size solve faster on an NVIDIA graphics card. The quick first pass, which plays a much smaller version of the spot first and starts the real solve from what that learned, now helps these too. Only the biggest three-player flops got it before. Measured on an RTX 5090, to 0.3% of the pot: K♠9♠4♣ with 20 bb in the pot and 90 behind went from 24.3 to 22.5 seconds, K♠9♦4♣ with 30 bb in the pot and 85 behind from 40.4 to 34.5. No accuracy shows while the first pass runs, about 6 seconds there. Thanks to Thomas-MMJ, who proposed it (pull request 322).
 - Preflop Lab: games you save here open in the original GTOpen again, also in its version 1.72.2, which refused them. A game saved there after a lock was changed opens here too. Both note in a save whether a lock was changed since the last solve, but in two forms. (A lock restarts the solve there too since that version, built by Alergenic in pull request 328.)
 - A solve that starts while another one is still stopping waits until that one has given back the graphics memory. It could find too little of it and solve on the processor instead. The Preflop Lab did wait already; now it also says so, a flop or turn waits for a stopping Preflop Lab, and Macs do the same with their own GPU.
 - Three players: STOP in the middle of an accuracy check that takes long ends it at once. It went on for up to ten seconds.
-- This arrives the next time GTOpen is restarted (it rebuilds itself).
+- On a phone, tapping a hand in Browse shows all its numbers. With five combos or more the EV was cut off, and next to a kept solve it was missing. What WHY says about a hand no longer ends below the screen, and the tiles under the grid name the bets ("Bet 33%") where they said "Be…", as do the columns of BLOCKERS.
+- The phone part is in the page and works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.115.1 - 2026-12-26
 

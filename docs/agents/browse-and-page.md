@@ -114,6 +114,14 @@ the screen: one row that does not wrap makes the whole page wide and small.
 At 760px and less (`app.css`) the text of the hand grids is sized by the grid
 (`cqw`), since a cell is under 30 px there. Check new rows at 390 and 320 px.
 
+A tapped hand opens the combo popup and fills the tiles under the grid. At
+480px and less those tiles stand two in a row and take the compact names of
+the actions (`tileAction` in `browse.js`, for the columns of BLOCKERS too), and
+the popup's go from three to two in a row when their numbers would be cut
+(`fitTiles` in `tip_place.js`).
+A new column on a tile needs a look at a hand of 12 combos at 390 and 360 px:
+the last column, the EV, is what goes first.
+
 ## Windows of a laptop
 
 Between a phone's layout and about 1,400 px nothing may stick out of the
