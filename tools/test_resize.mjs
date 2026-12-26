@@ -163,6 +163,17 @@ assert.equal(closer({ ...done, ev: 52.31 }, 'BTN', true), 'Now a player could st
   }
   on['.rz-toggle click']();
 
+  // another window asks for another decision: its rows are not shown here
+  box.update(view, next);
+  on['#rz-closer click']();
+  await rest(20);
+  job = { ...job, id: 8, running: false, rows: [{ menu: '', ev: 77.7, gap: 0.09, actions: [], freqs: [], kept: true }] };
+  await rest(450);
+  assert.doesNotMatch(el.innerHTML, /77\.70/);
+  assert.match(el.innerHTML, /Another window asked for something else, so this ended\./);
+  assert.equal(button(), 'SOLVE CLOSER');
+  box.update(view, at);
+
   // walking on ends what runs, and the server holds the newest answers only
   box.update(view, next);
   on['#rz-closer click']();

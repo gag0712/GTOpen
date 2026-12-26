@@ -218,7 +218,12 @@ export function initResize(el, ctx) {
       let st;
       try { st = await api.resizeStatus(); } catch { if (mine === S.asked) follow(mine); return; }
       if (mine !== S.asked) return;
-      if (!st.id) { S.st = null; S.error = 'The solve has changed, so this ended.'; paint(); return; }
+      if (st.id !== S.st.id) { // the rows there are now can be about another decision
+        S.st = null;
+        S.error = st.id ? 'Another window asked for something else, so this ended.' : 'The solve has changed, so this ended.';
+        paint();
+        return;
+      }
       S.st = st.running || st.rows.length ? st : null; // one that failed leaves its error
       S.error = st.error || '';
       paint();
