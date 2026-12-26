@@ -55,8 +55,10 @@ that of a `.info-dot` or a `data-tip-click` control, and that of anything
 that is not a control itself (`TAP_DOES` lists what a tap is for already:
 buttons, fields, rows that open, the range editors). The next touch closes it.
 A control that should do both, such as a hand in the Preflop Lab's chart, gets
-`data-tip-tap`.
+`data-tip-tap`. A number or a word with a tip and `tabindex="0"` is no control:
+the keyboard stops there for the tip alone.
 The mouse events a browser sends after a tap are not taken for a hover.
+`node tools/test_tap_tips.mjs`.
 
 ## Two sets of colors
 

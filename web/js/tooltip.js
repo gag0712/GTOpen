@@ -32,10 +32,18 @@ let pointer = null;
 // A control whose only job is its tip.
 const TIP_ONLY = '.info-dot, [data-tip-click]';
 // What a tap is for already, so it opens no tip there. The range editors are
-// painted on.
-const TAP_DOES = 'a[href], button, input, select, textarea, label, summary, [role="button"], [tabindex="0"], [data-act], .matrix.editor, #pfl-paint';
+// painted on. What the keyboard reaches (`tabindex="0"`) is a row that opens or
+// the chart of a report, unless it has a tip: then it is a number or a word that
+// the keyboard stops at for that tip alone. (The boxes of the line over Browse's
+// grid go to their decision, and stand in a bar with such a tip.)
+const TAP_DOES = 'a[href], button, input, select, textarea, label, summary, [role="button"], [tabindex="0"]:not([data-tip]), #rep-canvas, .hist-seg:not(.hist-preflop), [data-act], .matrix.editor, #pfl-paint';
 /** Does a tap on `n` open the tip of `t`, the element around it that has one? */
-export const tapOpens = (n, t) => !!t && (t.matches(`${TIP_ONLY}, [data-tip-tap]`) || !n.closest(TAP_DOES));
+export const tapOpens = (n, t) => {
+  if (!t) return false;
+  const does = n.closest(TAP_DOES);
+  // (a label without a field is only the word over a number)
+  return t.matches(`${TIP_ONLY}, [data-tip-tap]`) || !does || (does.localName === 'label' && !does.control);
+};
 
 export function initTooltips() {
   tipEl = document.createElement('div');
