@@ -442,6 +442,8 @@ enum Work {
 struct Piece {
     blocks: u64,
     since: Option<Instant>,
+    /// Blocks of threads after which the program waits for the card.
+    most: u64,
     /// The longest a piece took, for hip-check.
     longest: Duration,
 }
@@ -461,33 +463,46 @@ impl Piece {
     const NONE: Piece = Piece {
         blocks: 0,
         since: None,
+        most: Piece::MOST,
         longest: Duration::ZERO,
     };
 
-    /// Blocks of threads after which the program waits for the card.
+    /// `most` for a fast card, and to begin with.
     ///
     /// AMD's runtime hands Windows up to 256 launches at once. With the
     /// largest games of the Preflop Lab that is an estimated ten seconds of work
     /// and more, and Windows restarts a driver whose card does not answer for
     /// two. The runtime asks it not to, and Windows can interrupt a launch where
     /// hardware scheduling is on, but nobody has seen either hold here. This
-    /// many blocks are an estimated 0.05 to 0.2 seconds on an RX 9070 XT, going
-    /// by an RTX 3090 and a 5090. A wait costs less than a hundredth of that.
+    /// many blocks took an RX 9070 XT up to 0.31 seconds. A wait costs less than
+    /// a hundredth of that.
     const MOST: u64 = 2_000_000;
+
+    /// What a piece should take at most: pieces that take longer are halved.
+    const LONG: Duration = Duration::from_millis(250);
 
     /// A launch went out. Whether that is enough for now.
     fn add(&mut self, config: &LaunchConfig) -> bool {
         let (x, y, z) = config.grid_dim;
         self.blocks += x as u64 * y as u64 * z as u64;
         self.since.get_or_insert_with(Instant::now);
-        self.blocks >= Piece::MOST
+        self.blocks >= self.most
     }
 
     /// The card has done everything it was sent.
     fn done(&mut self) {
-        self.blocks = 0;
         if let Some(since) = self.since.take() {
-            self.longest = self.longest.max(since.elapsed());
+            self.took(since.elapsed());
+        }
+        self.blocks = 0;
+    }
+
+    fn took(&mut self, time: Duration) {
+        self.longest = self.longest.max(time);
+        if time > Piece::LONG {
+            self.most = (self.most / 2).max(Piece::MOST / 64);
+        } else if self.blocks >= self.most && time < Piece::LONG / 4 {
+            self.most = (self.most * 2).min(Piece::MOST);
         }
     }
 }
@@ -984,6 +999,29 @@ mod tests {
         std::thread::sleep(Duration::from_millis(2));
         piece.done();
         assert_eq!(piece.longest, longest);
+    }
+
+    #[test]
+    fn a_slow_card_gets_shorter_pieces() {
+        let ms = Duration::from_millis;
+        let mut piece = Piece::NONE;
+        // `each` milliseconds for a million blocks
+        let mut work = |each: u64| {
+            for _ in 0..12 {
+                piece.blocks = piece.most;
+                piece.took(ms(each * piece.most / 1_000_000));
+            }
+            let end = piece.most;
+            piece.blocks = 10;
+            piece.took(ms(1)); // a short one that somebody waited for says nothing
+            assert_eq!(piece.most, end);
+            end
+        };
+        assert_eq!(work(40), 2_000_000);
+        assert_eq!(work(150), 1_000_000);
+        assert_eq!(work(800), 250_000);
+        assert_eq!(work(100_000), 31_250);
+        assert_eq!(work(20), 2_000_000);
     }
 
     #[test]
