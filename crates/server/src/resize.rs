@@ -533,9 +533,10 @@ fn begin(
     menus: Vec<Menu>,
 ) -> Result<ResizeStatus, ApiError> {
     let read = read(solver, lock_gen, req.path, req.closer)?;
-    // a lock that a size leaves behind is said before anything starts
+    // a lock that a size leaves behind, and a size that is no bet here, are
+    // said before anything starts: the sizes after it would not be solved
     for sizes in menus.iter().filter_map(|m| m.1.as_deref()) {
-        both!(&read.branch, b => b.keeps_locks(sizes)).map_err(bad_request)?;
+        both!(&read.branch, b => b.takes(sizes)).map_err(bad_request)?;
     }
     // the first menu's tree says at once whether this can be done
     let room = room_mb(read.held);
@@ -1126,6 +1127,10 @@ mod tests {
         for menus in [&[][..], &["x"], &["0"], &["-5"], &[""], &["1 2 3 4 5 6"]] {
             assert!(ask(&state, vec![], menus).await.is_err(), "{menus:?}");
         }
+        // a size that is no bet here ends nothing in the middle: 75 would
+        // never be solved
+        let e = said(ask(&state, vec![], &["50", "3x", "75"]).await);
+        assert!(e.1.starts_with("One of these sizes is no bet"), "{}", e.1);
         assert!(ask(&state, vec![act(7)], &["50"]).await.is_err());
         assert!(see(&state, vec![act(7)]).await.is_err());
         let both = ResizeRequest {

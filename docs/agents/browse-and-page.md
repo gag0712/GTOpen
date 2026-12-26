@@ -274,7 +274,9 @@ Other bet sizes:
   lock behind it means what it meant and comes along. Refused, before anything
   starts, are a lock on the decision itself and one behind a bet that a menu
   leaves out (`Locks::check`): without it that row would be about another
-  opponent than the rest. Say so, never drop a lock.
+  opponent than the rest. Say so, never drop a lock. So is a size that is no
+  bet there (`some_bet`: `3x` with nothing to raise, `a300` where all-in is
+  more): the sizes after it would not be solved.
 - Refused too: a line behind a step that is taken under 5% (`rare_step`).
 - Accuracy is 0.15% of the pot at the decision. Two rows, or a row and the
   loaded solve, are level when their EVs are closer than the two gaps

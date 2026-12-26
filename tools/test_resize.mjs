@@ -22,6 +22,8 @@ assert.equal(menuName('50 a300'), '50% + all-in up to 300%');
 assert.equal(menuName('2.5x'), '2.5x');
 assert.deepEqual(readMenus('E 2e 33+3e150'), ['e', '2e', '33 3e150']);
 for (const bad of ['4e', 'e0', '2.5e', 'e-20']) assert.equal(readMenus(bad), null, bad);
+assert.deepEqual(readMenus('A300 50+a150%'), ['a300', '50 a150'], 'as in Setup');
+for (const bad of ['a0', 'a-5', 'a3x']) assert.equal(readMenus(bad), null, bad);
 assert.equal(menuName('e'), 'geometric');
 assert.equal(menuName('33 2e150'), '33% + geometric over 2 streets up to 150%');
 

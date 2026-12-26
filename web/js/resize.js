@@ -37,7 +37,7 @@ export function readMenus(text) {
   const out = [];
   for (const word of String(text).toLowerCase().replace(/%/g, '').replace(/\s*\+\s*/g, '+').split(/[\s,;]+/).filter(Boolean)) {
     const sizes = word.split('+');
-    if (!sizes.every(s => /^(a|all-?in|[123]?e([1-9]\d*(\.\d+)?)?|\d+(\.\d+)?x?)$/.test(s) && !/^0+(\.0*)?x?$/.test(s))) return null;
+    if (!sizes.every(s => /^(a(\d+(\.\d+)?)?|all-?in|[123]?e([1-9]\d*(\.\d+)?)?|\d+(\.\d+)?x?)$/.test(s) && !/^a?0+(\.0*)?x?$/.test(s))) return null;
     const menu = sizes.join(' ');
     if (!out.includes(menu)) out.push(menu);
   }
