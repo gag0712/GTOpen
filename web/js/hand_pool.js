@@ -222,6 +222,11 @@ export function foldsOf(faced) {
   const firm = 1 / 0.2 ** 2;
   const at = [0, 1, 2].map(k => { const p = USUAL[`fold${k}`] / 100; return Math.log(p / (1 - p)); });
   let sense = SIZE_SENSE;
+  // how well a line fits
+  const fit = (at, sense) => cells.reduce((v, [k, x, folds, n]) => {
+    const z = at[k] + sense * x;
+    return v + folds * z - n * (Math.max(z, 0) + Math.log1p(Math.exp(-Math.abs(z))));
+  }, -firm * (sense - SIZE_SENSE) ** 2 / 2);
   for (let round = 0; round < 50; round++) {
     // Newton: the streets only meet in the pace, so it is solved first
     const g = [0, 0, 0], h = [0, 0, 0], cross = [0, 0, 0];
@@ -234,8 +239,14 @@ export function foldsOf(faced) {
     let step = gs, rest = hs;
     for (const k of [0, 1, 2]) { step -= g[k] * cross[k] / h[k]; rest -= cross[k] ** 2 / h[k]; }
     step /= rest;
-    for (const k of [0, 1, 2]) at[k] += (g[k] - cross[k] * step) / h[k];
-    sense += step;
+    const move = at.map((_, k) => (g[k] - cross[k] * step) / h[k]);
+    // among bets far over the pot a whole step jumps past the best line, and further
+    // each time: a long one is cut until the line fits no worse than before it
+    const long = Math.max(...[step, ...move].map(Math.abs)), was = long > 0.01 ? fit(at, sense) : 0;
+    let part = Math.min(1, 1 / long);
+    while (long > 0.01 && part > 1e-9 && !(fit(at.map((z, k) => z + part * move[k]), sense + part * step) >= was)) part /= 2;
+    for (const k of [0, 1, 2]) at[k] += part * move[k];
+    sense += part * step;
     if (Math.abs(step) < 1e-9 && g.every((v, k) => Math.abs(v / h[k]) < 1e-9)) break;
   }
   return { folds: at.map(z => 100 / (1 + Math.exp(-z))), sense: Math.max(0, sense) };

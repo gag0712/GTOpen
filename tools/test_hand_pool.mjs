@@ -160,6 +160,11 @@ assert.ok(fit.folds[0] > USUAL.fold0 && fit.folds[0] < 60);
 // a player who never folds is no accident of the fit
 fit = foldsOf(met(1, 200).map(([k, size]) => [k, size, 0]));
 assert.ok(fit.folds.every(f => f > 0 && f < 10) && fit.sense >= 0, JSON.stringify(fit));
+// a wild table: limped pots, and all-ins of many times the pot that most of them call
+for (const [times, size, share] of [[40, 33, 1 / 3], [1000, 40, 0], [10000, 0.01, 1]]) {
+  fit = foldsOf(Array.from({ length: times }, (_, i) => [i % 3, size, (i + 0.5) / times < share ? 1 : 0]));
+  assert.ok(fit.folds.every(f => f > 5 && f < 95) && fit.sense >= 0 && fit.sense < 2, `${times} bets of ${size}: ${JSON.stringify(fit)}`);
+}
 c = emptyCounts();
 c.faced = met(1.5, 4000);
 m = modelOf(c);
