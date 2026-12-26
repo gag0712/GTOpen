@@ -289,8 +289,10 @@ colors and the kept values: `web/js/preflop_ev.js`; drawing: `drawChart` in
   bb. My Hands and the least EV loss lock use the same walk; the accuracy check
   does not.
 - The page draws the chart, then asks, in both views, and keeps the last 12
-  decisions until the game changes (every `refresh()` that is not a plain move
-  drops them). `give_way` makes the server break off and answer null as soon as
+  decisions until the game changes: every `refresh()` that is not a plain move
+  drops them, and a decision that comes back from another solve or with other
+  locks does (another window's, `evGame`; `node tools/test_lab_ev.mjs`).
+  `give_way` makes the server break off and answer null as soon as
   another request wants the game, so a click never waits: under 0.1 s while the
   first decision of that game is worked out, 1.3 s without it. A solve that
   starts counts as one (it takes the game through `pf_solver_lock`). The page asks

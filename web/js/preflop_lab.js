@@ -1574,6 +1574,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         needLine ? api.pfNode(S.lineP) : Promise.resolve(null),
       ]);
       if (seq !== refreshSeq) return; // stale: superseded while in flight
+      // another window may have locked or solved on since the EVs were kept
+      const game = JSON.stringify([view.publication, view.locks, view.locks_moved]);
+      if (game !== evGame) evs.clear();
+      evGame = game;
       S.view = formatPreflopView(view, JSON.parse(S.builtCfg || '{}'));
       S.lineHist = lineView ? formatPreflopView(lineView, JSON.parse(S.builtCfg || '{}')).history : S.view.history;
     } catch (e) { if (seq === refreshSeq) { toast(e.message, true); shownSeq = seq; walk.forget(); } return; }
@@ -3632,6 +3636,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // other request, so a click never waits for them.
 
   const evs = createEvStore(path => api.pfActionEvs(path, true));
+  let evGame = '';     // the game they are of, as its last solve and its locks tell it
   let evOn = false;    // EV is chosen above the chart
   let evLost = null;   // the view whose values did not come through
 
