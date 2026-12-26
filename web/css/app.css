@@ -2130,7 +2130,7 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
 .pfl-position-sizes th { text-align:left; padding:4px 3px; letter-spacing:0; }
 .pfl-position-sizes th:first-child { width:40px; }
 .pfl-position-sizes td { padding:2px 3px; }
-.pfl-position-sizes input { width:100%; min-width:0; box-sizing:border-box; padding:4px; font-size:11px; }
+.pfl-position-sizes input { width:100%; min-width:0; max-width:100%; box-sizing:border-box; padding:4px; font-size:11px; }
 /* Tournament payouts in the Preflop Lab (web/js/preflop_icm.js): an on/off box in the form itself,
    the stage when it is on, and the numbers behind a stage under an "Advanced" opener. */
 .pfl-icm { margin:8px 0; }
