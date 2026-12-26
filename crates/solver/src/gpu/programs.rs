@@ -265,8 +265,8 @@ mod tests {
         assert!(all.len() > 12, "{all:?}");
         for path in all {
             let name = path.file_stem().unwrap().to_str().unwrap();
-            if name == "selftest" {
-                continue; // what an AMD card has to pass (crate::hip)
+            if ["selftest", "three"].contains(&name) {
+                continue; // for AMD cards alone (crate::hip)
             }
             let text = std::fs::read_to_string(&path).unwrap();
             let listed = texts.iter().any(|(_, t)| t.contains(&text));

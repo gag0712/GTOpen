@@ -63,7 +63,7 @@ impl Case {
         first_pass: false,
         rounds: 100,
     };
-    pub const SELF_CHECK: Case = Case {
+    const SIDE_POTS: Case = Case {
         name: "turn, side pots, rake",
         board: "Kh9d5c2h",
         stacks: [60.0, 400.0, 180.0],
@@ -71,12 +71,20 @@ impl Case {
         rounds: 20,
         ..Case::PLAIN
     };
+    /// Diamonds and spades are alike, so one is solved for both: a kernel of
+    /// its own.
+    const LIKE_SUITS: Case = Case {
+        name: "turn with like suits",
+        board: "Kh9h5c2h",
+        ..Case::SIDE_POTS
+    };
+    pub const SELF_CHECK: [Case; 2] = [Case::SIDE_POTS, Case::LIKE_SUITS];
     pub const SELF_CHECK_SMALL: Case = Case {
         name: "turn with 8-bit rivers",
         small: SmallNumbers::Always(RiverMode::CompactU8Sqrt),
-        ..Case::SELF_CHECK
+        ..Case::LIKE_SUITS
     };
-    pub const ALL: [Case; 10] = [
+    pub const ALL: [Case; 11] = [
         Case::PLAIN,
         Case {
             name: "river, any two cards",
@@ -84,35 +92,36 @@ impl Case {
             rounds: 20,
             ..Case::PLAIN
         },
-        Case::SELF_CHECK,
+        Case::SIDE_POTS,
+        Case::LIKE_SUITS,
         Case {
             name: "turn, tournament prizes (ICM)",
             rake: false,
             icm: true,
             // (after 20 the CPU itself was at 0.59% one time and at 0.88% another)
             rounds: 100,
-            ..Case::SELF_CHECK
+            ..Case::SIDE_POTS
         },
         Case {
             name: "turn, every suit by itself",
             suits: false,
-            ..Case::SELF_CHECK
+            ..Case::SIDE_POTS
         },
         Case {
             name: "turn in 16 bits",
             storage: Storage::Compressed,
-            ..Case::SELF_CHECK
+            ..Case::SIDE_POTS
         },
         Case {
             name: "turn, reaches in 16 bits too",
             small: SmallNumbers::Always(RiverMode::Exact16),
-            ..Case::SELF_CHECK
+            ..Case::SIDE_POTS
         },
         Case::SELF_CHECK_SMALL,
         Case {
             name: "turn, ten river cards at a time",
             cards_per_group: Some(10),
-            ..Case::SELF_CHECK
+            ..Case::SIDE_POTS
         },
         Case {
             name: "flop after a quick first pass",

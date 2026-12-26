@@ -9,7 +9,7 @@ use std::{
     ffi::{c_char, c_int, CStr, CString},
     fmt,
     ptr::null_mut,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use super::{
@@ -36,17 +36,28 @@ pub struct CompileOptions {
     pub options: Vec<String>,
 }
 
-/// In words, with the compiler's own log.
+/// In words for the player.
 #[derive(Clone)]
-pub struct CompileError(String);
+pub struct CompileError {
+    why: String,
+    /// What the compiler said, where it was asked.
+    pub(super) log: String,
+}
 
 impl fmt::Debug for CompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // (some reasons name it themselves)
-        if self.0.starts_with("AMD") {
-            return f.write_str(&self.0);
+        if self.why.starts_with("AMD") {
+            return f.write_str(&self.why);
         }
-        write!(f, "AMD kernel compiler: {}", self.0)
+        write!(f, "AMD kernel compiler: {}", self.why)
+    }
+}
+
+impl From<String> for CompileError {
+    fn from(why: String) -> Self {
+        let log = String::new();
+        CompileError { why, log }
     }
 }
 
@@ -83,19 +94,44 @@ pub fn compile_ptx_with_opts<S: AsRef<str>>(
     source: S,
     _options: CompileOptions,
 ) -> Result<Ptx, CompileError> {
-    compile(source.as_ref()).map_err(CompileError)
-}
-
-fn compile(source: &str) -> Result<Ptx, String> {
+    let source = source.as_ref();
     let card = card::card()?;
     card::bind(card)?;
     if card.arch.is_empty() {
-        return Err(format!(
-            "AMD's driver does not say which kind of card the {} is",
-            card.name
-        ));
+        let name = &card.name;
+        return Err(format!("AMD's driver does not say which kind of card the {name} is").into());
     }
-    compile_with(card::compiler()?, &program_text(source), &card.arch)
+    let compiler = card::compiler()?;
+    let number = crate::gpu::programs::number(source);
+    let known = in_vain().iter().find(|(n, _)| *n == number).cloned();
+    if let Some((_, refused)) = known {
+        return Err(refused);
+    }
+    compile_with(compiler, &program_text(source), &card.arch).map_err(|log| {
+        let why = format!(
+            "AMD's graphics driver cannot compile GTOpen's programs for this card ({}). A newer \
+             driver may help: install it from AMD's website, then stop GTOpen and start it again",
+            card.arch
+        );
+        let refused = CompileError { why, log };
+        in_vain().push((number, refused.clone()));
+        refused
+    })
+}
+
+/// What the compiler did not take, by the text's number: asked again it says
+/// the same, after some seconds.
+fn in_vain() -> MutexGuard<'static, Vec<(u64, CompileError)>> {
+    static IN_VAIN: Mutex<Vec<(u64, CompileError)>> = Mutex::new(Vec::new());
+    IN_VAIN.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// What the compiler said, if something failed (`why`) because it does not take
+/// a text: it will fail as long as this program runs.
+pub(super) fn for_good(why: &str) -> Option<String> {
+    let in_vain = in_vain();
+    let found = in_vain.iter().find(|(_, e)| why.contains(&e.why));
+    found.map(|(_, e)| e.log.clone())
 }
 
 /// Once more with less optimization if it fails: for RX 5000 and 6000 cards
@@ -258,6 +294,21 @@ mod tests {
         assert!(text.ends_with(kernels));
         assert_eq!(text.matches("#line 1 ").count(), 1);
         assert!(!text.contains('\0'));
+    }
+
+    /// What the compiler refused is known by the words it is told with, however
+    /// they are wrapped.
+    #[test]
+    fn a_refused_text_is_remembered() {
+        let (why, log) = ("AMD's driver cannot compile this", "error: no".to_string());
+        let refused = CompileError {
+            why: why.into(),
+            log: log.clone(),
+        };
+        in_vain().push((u64::MAX, refused.clone()));
+        assert_eq!(for_good(&format!("a flop: {refused:?}")), Some(log));
+        assert_eq!(for_good("a flop: out of memory"), None);
+        in_vain().retain(|(number, _)| *number != u64::MAX);
     }
 
     /// AMD's own kernels of three players come after the others, which stay as

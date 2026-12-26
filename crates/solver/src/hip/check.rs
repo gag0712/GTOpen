@@ -18,7 +18,7 @@ use std::{
     time::Instant,
 };
 
-use super::{apart, card, driver, driver::longest_piece, library::libraries};
+use super::{apart, card, driver, driver::longest_piece, library::libraries, nvrtc};
 use crate::{
     device::{
         driver::{CudaContext, CudaModule, CudaSlice, CudaStream, LaunchConfig, PushKernelArg},
@@ -111,30 +111,42 @@ fn known(kernels: Kernels) -> MutexGuard<'static, Known> {
 }
 
 /// Whether it is known already, without asking the card, that nothing can be
-/// solved on it: no compiler for its kernels, or it failed the check. The
-/// app then plans for the CPU, as without a card.
+/// solved on it: no compiler for its kernels, it failed the check, or it was
+/// lost. The app then plans for the CPU, as without a card.
 pub fn hopeless() -> bool {
-    known_trouble(&[Kernels::Basics, Kernels::Normal]).is_some()
+    trouble().is_some()
 }
 
-/// The same for the Preflop Lab, and why.
+/// The same, and why.
+pub fn trouble() -> Option<String> {
+    known_trouble(&[])
+}
+
+/// The same for the Preflop Lab.
 pub fn lab_refused() -> Option<String> {
-    known_trouble(&[Kernels::Basics, Kernels::Normal, Kernels::Lab])
+    known_trouble(&[Kernels::Lab])
 }
 
-/// What is known against solving with `needed`: a failed check, or that there is
-/// no compiler here.
+/// What is known against solving with `needed`: a failed check, that there is no
+/// compiler here, or that the card was lost.
 fn known_trouble(needed: &[Kernels]) -> Option<String> {
     if CHECKING.get() || !crate::device::is_amd() {
         return None;
     }
+    if super::lost() {
+        return driver::answers().err();
+    }
     // (while the check runs, nothing is known)
-    let failed = |&kernels: &Kernels| {
-        let known = KNOWN[kernels as usize].try_lock().ok()?;
-        known.as_ref()?.as_ref().err().cloned()
-    };
-    let no_compiler = || card::compiler().err();
-    needed.iter().find_map(failed).or_else(no_compiler)
+    let said = |set| KNOWN[set as usize].try_lock().ok()?.clone();
+    against(needed, said).or_else(|| card::compiler().err())
+}
+
+/// What the checks `said` against solving with `needed`. A card that got two
+/// players wrong is used for nothing at all.
+fn against(needed: &[Kernels], said: impl Fn(Kernels) -> Known) -> Option<String> {
+    let always = [Kernels::Basics, Kernels::Normal];
+    let mut sets = always.iter().chain(needed);
+    sets.find_map(|&set| said(set)?.err())
 }
 
 /// Whether the card may solve with `kernels`. Checked once: a wrong result is
@@ -156,13 +168,11 @@ pub fn all_passed(needed: &[Kernels]) -> Result<(), String> {
     let mut sets = vec![Kernels::Basics];
     sets.extend(needed.iter().filter(|&&set| set != Kernels::Basics));
     if !super::lost() {
-        let mut new = Vec::new();
-        for &set in &sets {
-            match &*known(set) {
-                Some(result) => result.clone()?,
-                None => new.push(set),
-            }
+        if let Some(why) = against(needed, |set| known(set).clone()) {
+            return Err(why);
         }
+        let mut new = sets.clone();
+        new.retain(|&set| known(set).is_none());
         if let Err((set, why)) = apart::may_check(&new) {
             *known(set) = Some(Err(why.clone()));
             return Err(why);
@@ -184,7 +194,8 @@ fn here(kernels: Kernels) -> Result<(), String> {
         Kernels::Basics => SelfTest::basics(),
         Kernels::Normal => Case::SELF_CHECK.run().map(drop),
         Kernels::Small => Case::SELF_CHECK_SMALL.run().map(drop),
-        Kernels::Three => SelfTest::wide().and_then(|()| three::Case::SELF_CHECK.run().map(drop)),
+        Kernels::Three => SelfTest::wide()
+            .and_then(|()| (three::Case::SELF_CHECK.iter()).try_for_each(|s| s.run().map(drop))),
         Kernels::ThreeSmall => three::Case::SELF_CHECK_SMALL.run().map(drop),
         Kernels::Lab => (lab::Case::SELF_CHECK.iter()).try_for_each(|game| game.run().map(drop)),
         Kernels::LabBlockers => lab::Case::BLOCKERS.run().map(drop),
@@ -204,7 +215,13 @@ fn here(kernels: Kernels) -> Result<(), String> {
             *known = Some(Err(why.clone()));
             Err(why)
         }
-        Err(Trouble::Card(why)) => Err(why),
+        Err(Trouble::Card(why)) => {
+            if let Some(log) = nvrtc::for_good(&why) {
+                println!("AMD card: {why}\n{log}");
+                *known = Some(Err(why.clone()));
+            }
+            Err(why)
+        }
     }
 }
 
@@ -507,7 +524,8 @@ impl Case {
     };
     const SELF_CHECK: Case = Case {
         name: "turn, rake",
-        board: "Kh9d5c2h",
+        // (diamonds and spades are alike there, and one is solved for both)
+        board: "Kh9h5c2h",
         rake: true,
         rounds: 100,
         ..Case::PLAIN
@@ -519,7 +537,7 @@ impl Case {
         rounds: 100,
         ..Case::PLAIN
     };
-    const ALL: [Case; 13] = [
+    const ALL: [Case; 14] = [
         Case::PLAIN,
         Case {
             name: "river, rake",
@@ -536,14 +554,19 @@ impl Case {
         },
         Case {
             name: "turn, every suit by itself",
-            board: "Kh9d5c2h",
             suits: false,
-            rounds: 100,
-            ..Case::PLAIN
+            ..Case::SELF_CHECK
         },
         Case {
             name: "flop",
             board: "Ks7h2d",
+            stack: 60.0,
+            rounds: 40,
+            ..Case::PLAIN
+        },
+        Case {
+            name: "flop with like suits",
+            board: "Ks7s2d",
             stack: 60.0,
             rounds: 40,
             ..Case::PLAIN
@@ -871,9 +894,16 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
         tell(say, "putting the kernels together", Err(e));
         Vec::new()
     });
+    // the engines, and what the names of their kernel texts begin with
+    let engines = [
+        ("two-player postflop", "two players"),
+        ("three-player postflop", "three players"),
+        ("Preflop Lab", "preflop"),
+    ];
+    let mut failed = [0; 3];
     for (name, source) in &texts {
         let start = Instant::now();
-        let result = super::nvrtc::compile_ptx_with_opts(source, Default::default())
+        let result = nvrtc::compile_ptx_with_opts(source, Default::default())
             .map(|p| {
                 let log = match p.log.is_empty() {
                     true => String::new(),
@@ -882,7 +912,11 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
                 let (kb, time) = (p.code.len() / 1024, start.elapsed().as_secs_f64());
                 format!("{kb} KB in {time:.1} s{log}")
             })
-            .map_err(|e| format!("{e:?}"));
+            .map_err(|e| format!("{e:?}\n{}", e.log));
+        let of = |(_, texts): &(&str, &str)| name.starts_with(texts);
+        if let (Err(_), Some(engine)) = (&result, engines.iter().position(of)) {
+            failed[engine] += 1;
+        }
         tell(say, name, result);
     }
 
@@ -902,15 +936,16 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
         Err(e) => tell(say, "small test kernels", Err(e)),
     }
 
-    let shared = failures.get();
-    let mut before = shared;
+    // what all of them need
+    let shared = failures.get() - failed.iter().sum::<i32>();
+    let mut before = failures.get();
     // how many more failed since this was last asked
     let mut own = || failures.get() - std::mem::replace(&mut before, failures.get());
     say("two-player postflop, against the CPU:");
     for case in Case::ALL {
         tell(say, case.name, tried(|| case.run()));
     }
-    let two = own();
+    failed[0] += own();
     say("three-player postflop, against the CPU:");
     let wide = "nearly all the shared memory of a block";
     tell(say, wide, plain(SelfTest::wide()));
@@ -920,7 +955,7 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
     if timed {
         tell(say, "speed on a middle-sized flop", tried(three::speed));
     }
-    let three = own();
+    failed[1] += own();
     say("Preflop Lab, against the CPU:");
     for case in lab::Case::ALL {
         tell(say, case.name, tried(|| case.run()));
@@ -928,14 +963,10 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
     if timed {
         tell(say, "speed on a middle-sized game", tried(lab::speed));
     }
-    let lab = own();
+    failed[2] += own();
 
     say("engines:");
-    for (engine, own) in [
-        ("two-player postflop", two),
-        ("three-player postflop", three),
-        ("Preflop Lab", lab),
-    ] {
+    for ((engine, _), own) in engines.into_iter().zip(failed) {
         let verdict = if shared + own == 0 { "PASS" } else { "FAIL" };
         say(&format!("  {engine}: {verdict}"));
     }
@@ -1015,6 +1046,22 @@ mod tests {
             if let Some(folder) = &folder {
                 let file = name.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
                 std::fs::write(format!("{folder}/{file}.cu"), text).unwrap();
+            }
+        }
+    }
+
+    /// Any other check that fails keeps its own kernels off the card only.
+    #[test]
+    fn a_card_that_got_two_players_wrong_is_used_for_nothing() {
+        use Kernels::*;
+        let refused = |needed: Kernels, wrong: Kernels| {
+            let said = |set| (set == wrong).then(|| Err("wrong".into()));
+            against(&[needed], said).is_some()
+        };
+        for needed in Kernels::ALL {
+            assert!(refused(needed, Basics) && refused(needed, Normal));
+            for wrong in [Small, Three, ThreeSmall, Lab, LabNet] {
+                assert_eq!(refused(needed, wrong), needed == wrong);
             }
         }
     }

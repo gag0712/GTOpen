@@ -78,8 +78,16 @@ impl Case {
         plan: Plan::Packed,
         ..Case::PLAIN
     };
-    /// Both ways a table of equal stacks goes on the card in one piece.
-    pub const SELF_CHECK: [Case; 2] = [Case::PLAIN, Case::PACKED];
+    /// (Two, six and eight players have kernels of their own.)
+    const SIX: Case = Case {
+        name: "six players",
+        seats: 6,
+        settings: Case::ONE_RAISE,
+        ..Case::PLAIN
+    };
+    /// Both ways a table of equal stacks goes on the card in one piece, and the
+    /// table most games are for.
+    pub const SELF_CHECK: [Case; 3] = [Case::PLAIN, Case::PACKED, Case::SIX];
     pub const BLOCKERS: Case = Case {
         name: "blockers",
         settings: r#"{"card_removal": true}"#,
@@ -142,12 +150,7 @@ impl Case {
             plan: Plan::Parts,
             ..Case::PLAIN
         },
-        Case {
-            name: "six players",
-            seats: 6,
-            settings: Case::ONE_RAISE,
-            ..Case::PLAIN
-        },
+        Case::SIX,
         Case {
             name: "eight players",
             seats: 8,
