@@ -954,7 +954,7 @@ small.was { margin-left: 5px; font: 10px var(--font-data); color: var(--ink-dim)
 .htb-h.short .hand-line { font-size: 11px; line-height: 1.35; gap: 6px; }
 .hand-line.off { opacity: .6; }
 .hand-line .hl-lab { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.hl-lab .lab-short { display: none; }
+.lab-short { display: none; }
 .hand-line .hl-f { flex: none; min-width: 46px; text-align: right; font-weight: 600; }
 .hand-line .hl-ev { flex: none; min-width: 40px; text-align: right; font-weight: 400; opacity: .92; }
 .htb-h.short .hl-f { min-width: 36px; }
@@ -1333,8 +1333,8 @@ small.was { margin-left: 5px; font: 10px var(--font-data); color: var(--ink-dim)
 @media (max-width: 480px) {
   /* a phone: the tiles under the grid go two in a row, with the compact names */
   .hand-tiles.cols3 { grid-template-columns: 1fr 1fr; }
-  .hl-lab .lab-full { display: none; }
-  .hl-lab .lab-short { display: inline; }
+  .lab-full { display: none; }
+  .lab-short { display: inline; }
   #hands-content .hand-line:not(.hv-main, .hl-head) { font-size: 11px; column-gap: 6px; }
   #hands-content .hl-f { min-width: 36px; }
   #hands-content .hl-ev { min-width: 30px; }
