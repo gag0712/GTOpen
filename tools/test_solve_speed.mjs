@@ -16,7 +16,7 @@ assert.equal(averageSpeed({}), 0, 'an older server');
 
 // a new tree does not keep the speed of the solve before: REBUILD & SOLVE on a river is done before the page looks
 // again, and the status it asked for after the build is dropped when the solve has started by then
-const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
+const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const part = name => { const at = app.indexOf(name), end = app.indexOf('\n}\n', at) + 3; assert.ok(at > 0 && end > at, name); return app.slice(at, end); };
 const box = { textContent: '2400' }, other = { classList: { contains: () => false } };
 const page = {

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import './mini_dom.mjs';
 
-const web = path => readFileSync(new URL(`../web/${path}`, import.meta.url), 'utf8');
+const web = path => readFileSync(new URL(`../web/${path}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 document.body.innerHTML = web('index.html').replace(/[\s\S]*<body[^>]*>|<\/body>[\s\S]*/g, '');
 const app = web('js/app.js'), $ = id => document.getElementById(id);
 /** A piece of app.js, from its first words to its last. */

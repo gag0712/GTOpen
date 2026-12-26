@@ -256,7 +256,7 @@ assert.deepEqual([can(2, null), can(2, 40), can(3, null), can(3, 58), can(3, 59)
 // a card of a report and a hand of Practice are lines of the loaded solve: they
 // open there, whatever sizes were on the page (`openLine` in app.js)
 {
-  const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const open = [...app.matchAll(/^  openLine: ([\s\S]*?\}),\n/gm)].map(m => m[1]);
   assert.equal(open.length, 2);
   for (const text of open) {

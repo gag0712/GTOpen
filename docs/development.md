@@ -59,6 +59,9 @@ cargo test --release -p solver --features metal --test metal -- --test-threads=1
 node tools/test_version.mjs
 ```
 
+A page test that cuts a piece out of a file by its lines reads that file with
+`.replaceAll('\r\n', '\n')`: Git for Windows checks it out with other line ends.
+
 ### Using the app at random
 
 `node tools/random_use.mjs api` asks a server of its own for two minutes: spots, locks,
