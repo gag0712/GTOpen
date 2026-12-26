@@ -71,7 +71,8 @@ goes on underneath. The rules are in `web/js/live_solve.js`
   scroll in the last five seconds: it waits, and gives up when the solve ends.
 - `shown_pct` in both statuses is the accuracy of the strategies Browse READS:
   on the card that is the last check before the last copy (`CopyPace`), so it
-  can lag `exploit_pct`. It is null until a new solve has something to show.
+  can lag `exploit_pct`. It is null until a new solve has something to show;
+  SOLVE once more starts with the figure of the answer it goes on from.
   `exploit_pct` keeps the last solve's figure until the first check, so do not
   go by it. For the opening one copy may come somewhat sooner
   (`CopyPace::due_to_read` in [solving.md](solving.md)).

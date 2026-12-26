@@ -456,7 +456,9 @@ async fn solve(Json(req): Json<SolveRequest>) -> Result<Json<serde_json::Value>,
         st.gpu_note.clear();
         st.gpu = false;
         st.gpu_used_mb = 0.0;
-        st.shown_pct = None;
+        // SOLVE once more goes on from the answer that is there, and Browse
+        // reads that until there is something newer
+        st.shown_pct = (st.iteration > 0 && st.exploit_pct > 0.0).then_some(st.exploit_pct);
         st.history.clear();
     }
     let solver = sess.solver.clone();
