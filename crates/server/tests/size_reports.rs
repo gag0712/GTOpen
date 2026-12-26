@@ -72,7 +72,8 @@ fn library(s: &Server) -> Vec<(String, Option<String>)> {
 #[test]
 fn a_report_written_over_a_size_run_takes_the_place_of_its_size_reports_too() {
     let s = Server::start("size-reports-again");
-    let run = |req: Value| {
+    let run = |mut req: Value| {
+        req["boards"] = json!(["AhKs2d"]);
         s.post("/api/reports/queue", req);
         assert_eq!(wait(&s, ended)["error"], "");
     };
@@ -105,5 +106,26 @@ fn names_that_differ_in_case_only_do_not_wait_for_one_another() {
         let (code, why) = s.refused("/api/reports/queue", request(name, 90, &[]));
         assert_eq!(code, 409, "{why}");
         assert!(why.contains("already running or waiting"), "{why}");
+    }
+}
+
+#[test]
+fn stop_is_for_the_report_it_names_not_the_next_one() {
+    let s = Server::start("size-reports-stop");
+    s.post("/api/reports/queue", request("first", 20, &[]));
+    s.post("/api/reports/queue", request("second", 20, &[33, 75]));
+    wait(&s, |st| st["name"] == "second");
+    // pressed for "first", which has ended since
+    s.post("/api/reports/stop", json!({"name": "first"}));
+    let st = wait(&s, ended);
+    assert_eq!((&st["name"], &st["done"]), (&json!("second"), &json!(3)));
+    let done = |name: &str| s.post("/api/reports/get", json!({"name": name}))["complete"].clone();
+    assert_eq!((done("first"), done("second")), (json!(true), json!(true)));
+    // its own name stops it, and so does no name (a page from before)
+    for named in [json!({"name": "THIRD"}), Value::Null] {
+        s.post("/api/reports/queue", request("third", 90, &[25, 50, 125]));
+        s.post("/api/reports/stop", named);
+        assert!(wait(&s, ended)["done"].as_u64().unwrap() < 3);
+        assert_eq!(done("third"), false);
     }
 }

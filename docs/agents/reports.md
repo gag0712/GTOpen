@@ -47,7 +47,8 @@ leaves the old report of that name whole. What a run is writing cannot be delete
 error. Those go with their run, when it is deleted and when
 another report is written over it (`delete_variants`; the page says so before). `/api/reports/status` lists the
 line in `queue`, `POST /api/reports/queue/remove {id}` takes one out, and STOP
-stops only the running report. The line is in memory only. `/api/reports/run`
+stops only the running report, by its name (`{name}`), so one that has begun
+since is left alone. The line is in memory only. `/api/reports/run`
 itself still answers 409 while a report runs (Browse's best size box relies
 on it). `POST /api/reports/estimate` (same body, the name may be empty)
 answers `{flops, estimate?: {seconds, basis, from, why_unknown?}}`: the flops

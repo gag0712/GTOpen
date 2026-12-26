@@ -5745,8 +5745,17 @@ async fn report_status(State(state): State<Arc<AppState>>) -> Json<ReportStatus>
     Json(status)
 }
 
-async fn report_stop_run(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    state.report_stop.store(true, Ordering::Relaxed);
+/// STOP names the report it stands beside: when that one has just ended, the
+/// next of the queue is running and is not to be stopped for it. Without a
+/// name (an older page, a script) it is the running one.
+async fn report_stop_run(
+    State(state): State<Arc<AppState>>,
+    report: Result<Json<ReportName>, axum::extract::rejection::JsonRejection>,
+) -> Json<serde_json::Value> {
+    let run = lock_unpoisoned(&state.report);
+    if report.map_or(true, |Json(report)| same_report(&report.name, &run.name)) {
+        state.report_stop.store(true, Ordering::Relaxed);
+    }
     Json(serde_json::json!({"ok": true}))
 }
 
