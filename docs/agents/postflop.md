@@ -36,6 +36,20 @@ without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
 the kind to build (`node tools/test_three_players.mjs`).
 
+## Bet sizes
+
+A size list (`parse_sizes`, `crates/solver/src/tree.rs`) takes `33` (% of the
+pot; a raise is measured after the call), `2.5x` (raises only), `a` (all-in)
+and the geometric `e`, `2e`, `3e150` (`BetSize::Geometric`: the same share of
+the pot on this many streets, by default all that are left, the last one
+all-in; the number behind is the most, in % of the pot). It is worked out at
+each decision from the pot and the stack there, with one caller counted on
+every street, with three players too. After a street without a bet or with
+another size the shares that are left are simply new ones. The data pool does
+not know it, so a solve with one is never shared (`OwnTree::check` in
+`crates/solver/src/share.rs`). Tests: `cargo test --release -p solver --test
+geometric_sizes`.
+
 ## Player models after the flop
 
 Player models after the flop (`PostflopStats`, `crates/solver/src/query.rs`;
