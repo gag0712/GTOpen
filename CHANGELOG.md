@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.72.1 - 2026-12-26
+
+- Setup: SPEED also shows a number for a solve that is done within a second, such as a river, and after a refresh of the page. It stayed empty there.
+
 ## 1.72.0 - 2026-12-26
 
 - My Hands: you can put a color tag and a note on a hand. Point at a hand in the list and click the small ring in front of its number: a box opens with five colors and room to write, without opening the hand. On a phone, open the hand and tap the ring beside your seat. It saves by itself.

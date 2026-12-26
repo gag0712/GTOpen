@@ -21,6 +21,7 @@ import { initVersion } from './version.js';
 import { initShare, SHARE_LEVEL } from './share.js';
 import { cleanPositions, tabLabel, withPositions } from './positions.js';
 import { startTab, DEFAULT_TAB, TAB_STORE } from './start_tab.js';
+import { averageSpeed, speedText } from './solve_speed.js';
 
 const $ = id => document.getElementById(id);
 initTooltips();
@@ -1220,13 +1221,15 @@ function updateIps(st) {
     // a finished solve keeps its last speed on show; a tree that has not been
     // solved (just built or loaded) has none, so do not leave the old one up
     if (!st.iteration || !(st.elapsed_secs > 0)) el.textContent = '—';
+    // done before the page could look twice, or before it was opened
+    else if (el.textContent === '—' && averageSpeed(st)) el.textContent = speedText(averageSpeed(st));
     return;
   }
   const now = performance.now();
   if (ipsPrev && st.iteration > ipsPrev.iter) {
     const inst = (st.iteration - ipsPrev.iter) / ((now - ipsPrev.t) / 1000);
     ipsEma = ipsEma == null ? inst : 0.7 * ipsEma + 0.3 * inst;
-    el.textContent = ipsEma >= 10 ? ipsEma.toFixed(0) : ipsEma.toFixed(1);
+    el.textContent = speedText(ipsEma);
   }
   if (!ipsPrev || st.iteration !== ipsPrev.iter) ipsPrev = { iter: st.iteration, t: now };
 }
