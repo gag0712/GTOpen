@@ -2377,7 +2377,7 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
 }
 /* Grids: every grid is the same size whatever it shows. Four to a row; a
    narrower window gets fewer on a row instead of smaller grids. */
-.sr-grids { display: grid; gap: 18px; grid-template-columns: repeat(auto-fill, minmax(max(330px, (100% - 54px) / 4), 1fr)); }
+.sr-grids { display: grid; gap: 18px; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(330px, (100% - 54px) / 4)), 1fr)); }
 .sr-gcard { min-width: 0; container-type: inline-size; }
 .sr-gt { display: flex; align-items: baseline; gap: 10px; margin-bottom: 3px; white-space: nowrap; overflow: hidden; }
 .sr-gt span { font: 600 11px var(--font-disp); letter-spacing: .12em; color: #fff; }

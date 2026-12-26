@@ -43,4 +43,7 @@ assert.equal(says(360, '.pfl-position-sizes input', 'max-width'), '100%');
 // the views of a report, Chart to Compare: a phone has room for half of them in one line
 assert.equal(says(390, '.rep-display', 'flex-wrap'), 'wrap');
 
+// the grids of a turn report are at least 330 px wide, but never wider than the page
+assert.match(says(320, '.sr-grids', 'grid-template-columns'), /minmax\(min\(100%, max\(330px,/);
+
 console.log('widths: ok');
