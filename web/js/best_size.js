@@ -222,7 +222,7 @@ export function initBestSizeView(el, ctx) {
       // title is that view's h1 (CSS: #rep-sweep-viewer h1)
       `<div class="pfl-nodehead"><h1 class="bs-title" title="${esc(r.name)}">${cardsHtml(r.name)}</h1></div>` +
       `<div class="bs-context">Best size of <b>${esc(sweepDecision(r))}</b> · sizes ${grid.map(fmtSize).join(' / ')} pot · ` +
-      `${r.flops.length} flops${r.complete ? '' : ' · PARTIAL RUN'}${r.villain ? ` · vs ${esc(r.villain.name)}` : ''}</div>` +
+      `${r.flops.length} flops${r.complete ? '' : ' · PARTIAL RUN'}${r.villain ? ` · vs ${esc(r.villain.name)}` : ''}${r.error ? ` · it failed: ${esc(r.error)}` : ''}</div>` +
       `<details class="rep-settings"><summary>Sweep settings</summary><div class="mono dim bs-settings">` +
       `pot ${r.spot.starting_pot} · stack ${r.spot.effective_stack} · rake ${r.spot.rake_pct}% · ` +
       `target ${r.target_pct}% pot per solve · up to ${r.sweep.refine} refinement solves per flop · ` +

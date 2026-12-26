@@ -35,7 +35,9 @@ at a time. `POST /api/reports/queue` takes the body of `/api/reports/run`; it
 starts the report when nothing runs and otherwise keeps it in line (`{ok,
 queued, position, id}`; 409 for a name that is running or waiting, in upper or
 lower case: Windows and macOS keep both in one file). A report
-worker starts the next one as its last step. A run is claimed before its
+worker starts the next one as its last step. The status is then the next one's, so
+the page reads from a report's file how it ended (`reportEnded`: `complete`,
+and `error` where it failed). A run is claimed before its
 folder of flops is emptied (`claim_report`, `empty_dir`): one that is refused
 leaves the old report of that name whole. What a run is writing cannot be deleted
 (409), the per-size reports of a size run included: it would stop with an

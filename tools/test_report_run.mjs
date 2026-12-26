@@ -1,10 +1,10 @@
 // RUN REPORT (web/js/reports.js) on the page's own index.html against a small
 // server made up here: a double click is one report, not a second one under a
-// name nobody gave it.
+// name nobody gave it, and a report that failed is not called done.
 // node tools/test_report_run.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { El, reply, wait } from './mini_dom.mjs';
+import { El, reply, until, wait, words } from './mini_dom.mjs';
 
 const lost = [];   // rejections nobody caught
 process.on('unhandledRejection', e => lost.push(e));
@@ -14,8 +14,11 @@ document.body.innerHTML = web('index.html').replace(/^[\s\S]*<body[^>]*>|<\/body
 // what this page needs beyond the small one
 El.prototype.insertAdjacentElement = function (where, e) { if (where === 'beforebegin') this.before(e); else this.after(e); return e; };
 
-const queued = [], asked = [];
-let refuse = false, library = [];
+const queued = [], asked = [], told = [], files = {};
+let refuse = false, library = [], status = null;
+// the page looks at a running report every two seconds: twenty times as often here
+const every = globalThis.setInterval;
+globalThis.setInterval = (f, ms) => every(f, ms / 20);
 globalThis.fetch = async (url, opt = {}) => {
   const path = String(url).split('?')[0];
   if (path === '/api/reports/queue') {
@@ -24,7 +27,8 @@ globalThis.fetch = async (url, opt = {}) => {
     queued.push(name);
     return reply(200, { ok: true, queued: queued.length > 1, position: queued.length - 1 });
   }
-  if (path === '/api/reports/status') return reply(200, { running: queued.length > 0, name: queued[0], done: 0, total: 25, queue: [] });
+  if (path === '/api/reports/get') { const file = files[JSON.parse(opt.body).name]; return file ? reply(200, file) : reply(400, { error: 'not there any more' }); }
+  if (path === '/api/reports/status') return reply(200, status || { running: queued.length > 0, name: queued[0], done: 0, total: 25, queue: [] });
   if (path === '/api/reports') return reply(200, library);
   if (path === '/api/version') return reply(200, { version: '1', server_level: 99 });
   return reply(404, { error: 'none' });
@@ -37,7 +41,7 @@ const app = web('js/app.js'), from = app.indexOf('initReports({');
 const els = Object.fromEntries([...app.slice(from, app.indexOf('toast,', from)).matchAll(/(\w+): \$\('([^']+)'\)/g)].map(m => [m[1], document.getElementById(m[2])]));
 const spot = { board: '7h2c2d', starting_pot: 10, effective_stack: 95, range_oop: 'AA', range_ip: 'KK', oop: [], ip: [], positions: ['BB', 'BTN'] };
 const failed = [];
-initReports({ els, toast() {}, onError: (e, retry) => failed.push(retry), currentSpot: () => ({ ...spot }), villains: () => null, openInBrowse() {}, openLine() {} });
+initReports({ els, toast: text => told.push(text), onError: (e, retry) => { failed.push(retry); told.push(e.message || e); }, currentSpot: () => ({ ...spot }), villains: () => null, openInBrowse() {}, openLine() {} });
 await wait(30);
 
 // ----- two clicks, the second after the server has answered the first -----
@@ -89,6 +93,30 @@ for (const name of ['Sizes', 'alone']) {
   await wait(60);
 }
 assert.deepEqual(asked, ['"sizes" already exists, with 2 size reports. Overwrite all of them?', '"alone" already exists — overwrite it?']);
+
+// ----- the queue goes on behind a report that failed: it is not called done, and says why -----
+const line = (name, waiting = []) => ({ running: !!name, name, done: 1, total: 25, seconds: 1, board: 'AhKs2d', queue: waiting.map((name, id) => ({ id, name, flops: 25, kind: 'report' })) });
+const file = (name, more = {}) => { files[name] = { name, created: 1, spot, target_pct: 0.35, complete: true, lines: true, flops: [], ...more }; };
+status = line('one', ['two', 'three', 'four', 'five']);
+file('one'); file('two', { complete: false, error: 'AdAc9c: tree too large' }); file('three', { complete: false }); file('four', { complete: false, error: 'no room on the disk' }); file('five');
+await wait(250);
+told.length = 0;
+const toastEl = document.getElementById('toast'), says = () => { const text = words(toastEl); toastEl.textContent = ''; return [...told.splice(0), text].filter(Boolean); };
+status = line('two', ['three', 'four', 'five']);
+await until('the end of "one"', () => told.length > 0);
+assert.deepEqual(says(), ['report "one" done']);
+await wait(60);   // it opens, as nothing else was open
+status = line('three', ['four', 'five']);
+await until('the end of "two"', () => told.length > 0);
+assert.deepEqual(says(), ['“two” failed: AdAc9c: tree too large']);
+// "three" was stopped, and "four" came and went before the page looked again
+status = line('five');
+await until('the end of "four"', () => told.length > 0);
+await wait(60);
+assert.deepEqual(says(), ['“four” failed: no room on the disk', '“three” stopped OPEN']);
+status = { ...line(''), name: 'five', error: '' };
+await wait(300);
+assert.deepEqual(says(), ['“five” done OPEN']);
 
 assert.deepEqual(lost, []);
 console.log('report run: ok');
