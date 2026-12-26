@@ -3822,6 +3822,19 @@ fn report_path(name: &str) -> Result<std::path::PathBuf, String> {
     Ok(std::path::PathBuf::from("saves/reports").join(format!("{}.json", clean.trim())))
 }
 
+/// Whether two names are kept in one file. Windows and macOS take names that
+/// differ in upper and lower case only for the same one, so they are the same
+/// everywhere (the page's `fileKey`).
+fn same_report(a: &str, b: &str) -> bool {
+    let file = |name: &str| report_path(name).map(|p| p.to_string_lossy().to_lowercase());
+    matches!((file(a), file(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// A report's file as it was written; `None` when there is none to read.
+fn kept_report(path: &std::path::Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
 /// Per-player EV/EQ aggregates (weighted by reach x valid, the convention
 /// used everywhere else — per-hand EVs are normalized by the card-removal-
 /// adjusted opponent mass, so only the pair mass aggregates them back to a
@@ -5583,19 +5596,32 @@ async fn report_get(Json(req): Json<ReportName>) -> Result<Json<serde_json::Valu
     ))
 }
 
-async fn report_delete(Json(req): Json<ReportName>) -> Result<Json<serde_json::Value>, ApiError> {
+async fn report_delete(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ReportName>,
+) -> Result<Json<serde_json::Value>, ApiError> {
     let path = report_path(&req.name).map_err(bad_request)?;
+    // the run that writes a report needs its folder to the end, and a size
+    // sweep those of its sizes too: without one it would stop with an error
+    let kept = kept_report(&path);
+    let parent = kept.as_ref().and_then(|v| v["sweep_parent"].as_str());
+    let written = {
+        let run = lock_unpoisoned(&state.report);
+        let of_run = |name: &str| same_report(name, &run.name);
+        run.running && (of_run(&req.name) || parent.is_some_and(of_run))
+    };
+    if written {
+        return Err((
+            StatusCode::CONFLICT,
+            "this report is still running: stop it before you delete it".into(),
+        ));
+    }
     // a size sweep owns its per-size variant reports
-    if let Some(v) = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-    {
-        if v.get("kind").and_then(|k| k.as_str()) == Some("sweep") {
-            for name in sweep::variant_names(&v) {
-                if let (Ok(p), Ok(dir)) = (report_path(&name), report_lines_dir(&name)) {
-                    let _ = std::fs::remove_dir_all(dir);
-                    let _ = std::fs::remove_file(p);
-                }
+    if let Some(v) = kept.filter(|v| v["kind"] == "sweep") {
+        for name in sweep::variant_names(&v) {
+            if let (Ok(p), Ok(dir)) = (report_path(&name), report_lines_dir(&name)) {
+                let _ = std::fs::remove_dir_all(dir);
+                let _ = std::fs::remove_file(p);
             }
         }
     }
