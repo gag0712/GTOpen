@@ -28,15 +28,20 @@ function node(path) {
   };
 }
 const db = new Map(), asked = [], failing = new Set();   // `failing`: paths whose next request does not get through
-let running = null, slow = 0, ran = null, shares = false;
+let running = null, done = 0, slow = 0, ran = null, shares = false;
+let late = null;   // the results of a running check are on their way until this promise is kept
 let config = { positions: SEATS, stack: 100, posts: [0, 0, 0, 0, 0.5, 1], ante: 0 };
 const routes = {
   '/api/version': () => ({ version: '1', server_level: 99 }),
   '/api/hands': () => ({ card: true, sessions: [...db].map(([name, s]) => ({ name, summary: s.doc.summary })) }),
-  '/api/hands/get': b => (b.results_only ? { results: db.get(b.name).results } : { doc: db.get(b.name).doc, results: db.get(b.name).results }),
+  '/api/hands/get': async b => {
+    const { doc, results, notes = {} } = structuredClone(db.get(b.name));
+    if (b.results_only) await late;
+    return b.results_only ? { results, notes } : { doc, results, notes };
+  },
   '/api/hands/save': b => { db.set(b.name, { doc: b.doc, results: b.fresh ? {} : db.get(b.name)?.results || {} }); return { ok: true }; },
   '/api/hands/run': b => { running = b.name; ran = b; return { ok: true }; },
-  '/api/hands/status': () => (running ? { running: true, name: running, done: 0, total: 1, seconds: 0 } : { running: false }),
+  '/api/hands/status': () => (running ? { running: true, name: running, done, total: 9, seconds: 0 } : { running: false }),
   '/api/share': () => ({ on: true, hands: true }),
   '/api/preflop/session': () => ({ config, state: 'done', iteration: 500, seats: [] }),
   '/api/preflop/node': async b => { await wait(slow); return node(b.path || []); },
@@ -146,6 +151,29 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   solveAll('A');
   await until('the second check has ended', () => !pc.app.busy());
   config = lab;
+}
+
+// ----- another session is opened while the flops solved so far are on their way -----
+{
+  db.clear(); asked.length = 0;
+  startA(); db.set('B', { ...doneB(), notes: { [B[0].id]: { note: 'mine' } } });
+  const pc = await page();
+  await pc.open('A');
+  pc.check();
+  await until('the flops are being solved', () => asked.includes('/api/hands/run'));
+  await wait(60);
+  let arrive;
+  late = new Promise(ok => { arrive = ok; });
+  asked.length = 0; done = 4;
+  await until('the page asks for them', () => asked.includes('/api/hands/get'));
+  await pc.open('B');
+  const before = pc.els.main.innerHTML;
+  assert.match(before, /data-tip="mine"/);
+  arrive(); late = null;
+  await wait(60);
+  assert.equal(pc.els.main.innerHTML, before, 'the session that is open keeps its own flops and notes');
+  running = null; done = 0;
+  await until('the check has ended', () => !pc.app.busy());
 }
 
 // ----- a page that had the session open before another one checked it again -----

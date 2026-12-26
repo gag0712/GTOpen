@@ -1128,7 +1128,11 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         // the list fills in while the flops are solved (the worker saves every few hands)
         if (S.name === run.name && !run.sizing && st.done >= run.seen + 4) {
           run.seen = st.done;
-          try { const got = await api.handsGet(run.name, true); S.results = got.results || {}; if (canMark()) takeMarks(got.notes); rebuild(); renderList(); } catch { /* next round */ }
+          try {
+            const got = await api.handsGet(run.name, true);
+            // (the user may have gone to another session while they were on their way)
+            if (S.name === run.name) { S.results = got.results || {}; if (canMark()) takeMarks(got.notes); rebuild(); renderList(); }
+          } catch { /* next round */ }
         }
         renderRun();
         poll();
