@@ -840,6 +840,13 @@ textarea {
 .hand-line.off { opacity: .6; }
 .hand-line .hl-lab { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .lab-short { display: none; }
+/* three tiles in a row in a narrow panel (a window of 1,280 px) take the
+   compact names as a phone does: "Bet 7.92 (33%)" needs a panel of 570 px */
+#hands-content { container: hands / inline-size; }
+@container hands (max-width: 569px) {
+  .hand-tiles.cols3 .lab-full { display: none; }
+  .hand-tiles.cols3 .lab-short { display: inline; }
+}
 .hand-line .hl-f { flex: none; min-width: 46px; text-align: right; font-weight: 600; }
 .hand-line .hl-ev { flex: none; min-width: 40px; text-align: right; font-weight: 400; opacity: .92; }
 .htb-h.short .hl-f { min-width: 36px; }
