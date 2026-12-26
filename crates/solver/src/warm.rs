@@ -342,6 +342,7 @@ impl Solver {
     /// Multiply every regret by `k` (> 0). The strategy the regrets stand for
     /// does not change; how fast new rounds can move it does.
     pub fn scale_regrets(&mut self, k: f32) {
+        assert!(self.has_arenas(), "scale_regrets needs host arenas");
         for store in self.regrets.iter_mut() {
             store.scale_by(k);
         }
@@ -350,6 +351,7 @@ impl Solver {
     /// Multiply the sums behind every average strategy by `k` (> 0): the
     /// averages stay as they are, later rounds outweigh them sooner.
     pub fn scale_averages(&mut self, k: f32) {
+        assert!(self.has_arenas(), "scale_averages needs host arenas");
         let free = self.free_arenas.as_deref_mut().map(|f| &mut f.strat);
         for store in self.strat.iter_mut().chain(free) {
             store.scale_by(k);
@@ -410,6 +412,7 @@ impl Solver {
     /// Leave this solve's regrets for the next solve to start from. The
     /// solver is used up: call it once everything has been read from it.
     pub fn into_warm_source(self) -> WarmSource {
+        assert!(self.has_arenas(), "a warm source needs host arenas");
         WarmSource {
             sym_dirty: self.is_sym_dirty(),
             clock: self.iteration,
@@ -421,6 +424,7 @@ impl Solver {
     /// A copy of this solve's regrets for the next solve to start from. The
     /// solver stays as it is. Costs the memory of one more regret arena.
     pub fn warm_source(&self) -> WarmSource {
+        assert!(self.has_arenas(), "a warm source needs host arenas");
         WarmSource {
             sym_dirty: self.is_sym_dirty(),
             clock: self.iteration,
@@ -438,6 +442,7 @@ impl Solver {
         let (a, b) = (&self.spot.config.tree, &next.config.tree);
         let depth = |t: &TreeConfig| t.effective_stack / t.starting_pot;
         self.algo == Algorithm::Dcfr
+            && self.has_arenas()
             && (self.iteration >= WARM_CLOCK || self.carried)
             && self.locks.is_empty()
             && !self.has_fits()
@@ -454,6 +459,7 @@ impl Solver {
     /// and the ranges may differ (a hand the old solve did not have starts
     /// cold).
     pub fn can_warm_start(&self, from: &WarmSource) -> Result<(), String> {
+        self.require_arenas()?;
         if self.iteration != 0 {
             return Err("the solve has already started".into());
         }
