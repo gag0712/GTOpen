@@ -34,4 +34,7 @@ for (const width of [320, 390, 480]) {
 }
 assert.equal(says(481, '.why-row .t', 'grid-column'), undefined, 'beside the bar where there is room');
 
+// BLOCKERS with four sizes in a laptop's window: "Bet 2.15 (33%)" takes two lines, and the arrow is still there
+for (const width of [390, 1280, 1440]) assert.notEqual(says(width, '.bk-head', 'white-space'), 'nowrap', `at ${width} px`);
+
 console.log('widths: ok');

@@ -1496,16 +1496,16 @@ small.was { margin-left: 5px; font: 10px var(--font-data); color: var(--ink-dim)
   letter-spacing: .12em; text-transform: uppercase; color: var(--ink-dim);
   margin-bottom: 5px; align-items: center;
 }
+/* a long name takes two lines, so it stays whole and the sorted column keeps its arrow */
 .bk-head {
   cursor: pointer; display: flex; align-items: center; gap: 5px;
-  padding: 3px 6px; border-radius: 3px; white-space: nowrap; overflow: hidden;
+  padding: 3px 6px; border-radius: 3px; overflow: hidden;
 }
 .bk-head:hover { background: var(--panel2); color: var(--ink); }
 .bk-head.sorted { color: var(--accent); }
 .bk-head i { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
 @media (max-width: 480px) {
-  /* a phone: a long name takes two lines, so the sorted column keeps its arrow */
-  .bk-head { white-space: normal; padding: 3px 2px; gap: 3px; }
+  .bk-head { padding: 3px 2px; gap: 3px; }
   .cmp.three .cmp-head, .cmp.three .cmp-row { gap: 0 6px; }
 }
 .bk-card {
