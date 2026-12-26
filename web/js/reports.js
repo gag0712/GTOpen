@@ -953,7 +953,9 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       `report ${clockText()}`);
     if (!name) return toast('give the report a name (letters, digits, - _ space)', true);
     const there = writtenOver(libraryNames.map(sanitizeReportName), name);
-    if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
+    // a size run is written over with the reports of its sizes
+    const sizes = there ? libraryData.filter(r => r.sweep_parent && writtenOver([sanitizeReportName(r.sweep_parent)], there)).length : 0;
+    if (there && !confirm(sizes ? `"${there}" already exists, with ${sizes} size report${sizes === 1 ? '' : 's'}. Overwrite all of them?` : `"${there}" already exists — overwrite it?`)) return;
     // a check that takes long must not hold the report up
     checking = true;
     const warning = await Promise.race([cardCheck(body), new Promise(r => setTimeout(r, 10_000, ''))]);

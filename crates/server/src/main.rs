@@ -4174,6 +4174,24 @@ fn kept_report(path: &std::path::Path) -> Option<serde_json::Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
+/// Deletes the per-size reports of the size sweep kept at `path`, if it is
+/// one: they go with it, and when another report takes its place.
+fn delete_variants(path: &std::path::Path) {
+    let Some(v) = kept_report(path).filter(|v| v["kind"] == "sweep") else {
+        return;
+    };
+    for name in sweep::variant_names(&v) {
+        if let (Ok(p), Ok(dir)) = (report_path(&name), report_lines_dir(&name)) {
+            // (one the user has written over with a report of its own stays)
+            if kept_report(&p).is_some_and(|r| r["sweep_parent"] != v["name"]) {
+                continue;
+            }
+            let _ = std::fs::remove_dir_all(dir);
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// Per-player EV/EQ aggregates (weighted by reach x valid, the convention
 /// used everywhere else — per-hand EVs are normalized by the card-removal-
 /// adjusted opponent mass, so only the pair mass aggregates them back to a
@@ -4324,7 +4342,9 @@ fn report_launch(
     }
     // (first: a run that is refused leaves the old report whole)
     claim_report(&state, &req.name, flops.len())?;
-    // a re-run must not inherit boards from an older run of the same name
+    // a re-run must not inherit boards from an older run of the same name,
+    // nor the per-size reports of a size sweep it is written over
+    delete_variants(&path);
     empty_dir(&state, &lines_dir)?;
     let app = state.clone();
     std::thread::spawn(move || {
@@ -6068,15 +6088,7 @@ async fn report_delete(
             "this report is still running: stop it before you delete it".into(),
         ));
     }
-    // a size sweep owns its per-size variant reports
-    if let Some(v) = kept.filter(|v| v["kind"] == "sweep") {
-        for name in sweep::variant_names(&v) {
-            if let (Ok(p), Ok(dir)) = (report_path(&name), report_lines_dir(&name)) {
-                let _ = std::fs::remove_dir_all(dir);
-                let _ = std::fs::remove_file(p);
-            }
-        }
-    }
+    delete_variants(&path);
     if let Ok(dir) = report_lines_dir(&req.name) {
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -58,3 +58,40 @@ fn a_size_report_stays_while_its_run_writes_it() {
     let (_, why) = s.refused("/api/reports/get", json!({"name": "BTN vs BB size 33"}));
     assert!(why.contains("not there any more"), "{why}");
 }
+
+/// The library: a report's name, and the size run it says it belongs to.
+fn library(s: &Server) -> Vec<(String, Option<String>)> {
+    let text = |v: &Value| v.as_str().map(str::to_string);
+    let list = s.get("/api/reports");
+    let of = |r: &Value| (text(&r["name"]).unwrap(), text(&r["sweep_parent"]));
+    let mut names: Vec<_> = list.as_array().unwrap().iter().map(of).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_report_written_over_a_size_run_takes_the_place_of_its_size_reports_too() {
+    let s = Server::start("size-reports-again");
+    let run = |req: Value| {
+        s.post("/api/reports/queue", req);
+        assert_eq!(wait(&s, ended)["error"], "");
+    };
+    let of = |name: &str, run: &str| (name.to_string(), Some(run.to_string()));
+    let own = |name: &str| (name.to_string(), None);
+    run(request("spot", 20, &[25, 50, 125]));
+    // a report of the user's own under the name of a size report is no size report
+    run(request("spot size 25", 20, &[]));
+    // the same name again, for another pot and other sizes
+    run(request("spot", 90, &[33, 50]));
+    let sizes = [of("spot size 33", "spot"), of("spot size 50", "spot")];
+    let rest = [own("spot"), own("spot size 25")];
+    assert_eq!(library(&s), [&rest[..], &sizes[..]].concat());
+    let pot = |name: &str| {
+        s.post("/api/reports/get", json!({"name": name}))["spot"]["starting_pot"].clone()
+    };
+    assert_eq!(pot("spot size 50"), 90.0);
+    // and as an ordinary report
+    run(request("spot", 20, &[]));
+    assert_eq!(library(&s), rest);
+    assert_eq!(pot("spot"), 20.0);
+}

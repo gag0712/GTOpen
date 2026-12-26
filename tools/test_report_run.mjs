@@ -14,8 +14,8 @@ document.body.innerHTML = web('index.html').replace(/^[\s\S]*<body[^>]*>|<\/body
 // what this page needs beyond the small one
 El.prototype.insertAdjacentElement = function (where, e) { if (where === 'beforebegin') this.before(e); else this.after(e); return e; };
 
-const queued = [];
-let refuse = false;
+const queued = [], asked = [];
+let refuse = false, library = [];
 globalThis.fetch = async (url, opt = {}) => {
   const path = String(url).split('?')[0];
   if (path === '/api/reports/queue') {
@@ -25,11 +25,11 @@ globalThis.fetch = async (url, opt = {}) => {
     return reply(200, { ok: true, queued: queued.length > 1, position: queued.length - 1 });
   }
   if (path === '/api/reports/status') return reply(200, { running: queued.length > 0, name: queued[0], done: 0, total: 25, queue: [] });
-  if (path === '/api/reports') return reply(200, []);
+  if (path === '/api/reports') return reply(200, library);
   if (path === '/api/version') return reply(200, { version: '1', server_level: 99 });
   return reply(404, { error: 'none' });
 };
-globalThis.confirm = () => true;
+globalThis.confirm = text => { asked.push(text); return true; };
 
 const { initReports } = await import('../web/js/reports.js');
 // the same boxes as app.js gives it
@@ -68,6 +68,7 @@ assert.equal(queued.pop(), 'report 2026-12-26 0336');
 Date.now = real;
 
 // ----- a run that failed can be pressed again at once -----
+library = [{ name: 'sizes', kind: 'sweep' }, ...[33, 75].map(size => ({ name: `sizes size ${size}`, kind: 'report', sweep_parent: 'sizes' })), { name: 'alone', kind: 'report' }];
 els.name.value = 'a third';
 els.flops.value = els.flops.options.map(o => o.value).findLast(v => v !== els.flops.value);
 refuse = true;
@@ -78,6 +79,16 @@ refuse = false;
 failed[0]();
 await wait(60);
 assert.deepEqual(queued, ['my report', 'the next one', 'a third']);
+
+// ----- a size run is written over with the reports of its sizes -----
+asked.length = 0;
+for (const name of ['Sizes', 'alone']) {
+  els.name.value = name;
+  els.flops.value = els.flops.options.map(o => o.value).find(v => v !== els.flops.value);
+  els.run.click();
+  await wait(60);
+}
+assert.deepEqual(asked, ['"sizes" already exists, with 2 size reports. Overwrite all of them?', '"alone" already exists — overwrite it?']);
 
 assert.deepEqual(lost, []);
 console.log('report run: ok');
