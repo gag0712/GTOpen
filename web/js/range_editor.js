@@ -100,6 +100,7 @@ export class RangeEditor {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || !this.el.offsetParent) return;
       const key = pressed(e);
       if (key !== 'Z' && key !== 'Y') return;
+      if (document.querySelector('dialog[open]')) return; // a window lies over the grid
       // Ctrl+Z in a box with typed text belongs to that text
       const box = e.target.closest?.('textarea, select, input:not([type="range"], [type="checkbox"], [type="radio"])');
       if (box && (box !== this.textEl || box.value !== this.wrote)) return;

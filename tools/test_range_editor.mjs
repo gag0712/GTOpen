@@ -110,4 +110,14 @@ mouse('mousedown', 2, 1);
 release();
 assert.deepEqual([ed.textEl.value, ed.past[0].length], ['AA,AKs,AQs', 2]);
 
+// Ctrl+Z on a button of a window over the page (the one for a PioSOLVER tree) does nothing to the range behind it
+document.body.append(grid);
+const over = document.createElement('dialog');
+over.setAttribute('open', '');
+document.body.append(over);
+const undo = () => { over.fire('keydown', { key: 'z', ctrlKey: true }); return ed.textEl.value; };
+assert.equal(undo(), 'AA,AKs,AQs');
+over.removeAttribute('open');
+assert.equal(undo(), 'AA,AKs');
+
 console.log('range editor ok');
