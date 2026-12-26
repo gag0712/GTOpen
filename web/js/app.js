@@ -1723,7 +1723,9 @@ async function loadPicked() {
       }
     } catch (e) { reportError(e, null, 'SETUP not updated'); }
     toast('loaded — go to BROWSE');
-    pollStatus(); // also refreshes the memory line under SOLVE from the new session
+    await pollStatus(); // also refreshes the memory line under SOLVE from the new session, and names the seats
+    // gone to BROWSE before the save was open: the page still shows a decision of the solve that is gone
+    if ($('view-browse').classList.contains('active')) browser.refresh();
   } catch (e) {
     refreshSaves();   // another window may have deleted it
     reportError(e, loadSolve);
