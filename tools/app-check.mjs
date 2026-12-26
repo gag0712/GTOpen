@@ -207,7 +207,11 @@ if (!quick) {
     if (wrong) problem(wrong);
   });
   await step('three players: a flop bigger than the card, STOP in the middle of a round', async () => {
-    const tree = await api('/api/mw/spot', three('Ks7h2d', { ranges: huge, starting_pot: 80, stacks: [975, 975, 975], allin_threshold: 85, sizes: Array(3).fill({ bet: '33', raise: '100' }) }));
+    const { status, text } = await ask('/api/mw/spot', three('Ks7h2d', { ranges: huge, starting_pot: 80, stacks: [975, 975, 975], allin_threshold: 85, sizes: Array(3).fill({ bet: '33', raise: '100' }) }));
+    // (it needs about 23 GB of the computer's own memory too)
+    if (status !== 200 && /over the RAM cap/.test(text)) return say(`   left out: ${text}`);
+    if (status !== 200) throw new Error(`${status} ${text}`);
+    const tree = JSON.parse(text);
     say(`   ${tree.nodes} nodes, ${(tree.entries / 1e9).toFixed(2)} billion numbers, ${tree.vram_mb.toFixed(0)} MB on the card`);
     await solve('/api/mw', { max_iterations: 200, target_exploit_pct: 0.5 }, { stopAt: 21, limit: 240 });
   });
