@@ -39,8 +39,26 @@ const SOLVER_ENV: [&str; 8] = [
     "SOLVER_BATCH_SAVE",
 ];
 
+/// A scratch directory. It goes with the test, unless that failed.
+struct Workdir(PathBuf);
+
+impl std::ops::Deref for Workdir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Workdir {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+}
+
 /// Unique scratch directory with the tiny spot written to `spot.json`.
-fn workdir(name: &str) -> PathBuf {
+fn workdir(name: &str) -> Workdir {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -51,7 +69,7 @@ fn workdir(name: &str) -> PathBuf {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("spot.json"), CONFIG).unwrap();
-    dir
+    Workdir(dir)
 }
 
 /// Run the CLI in `dir` with only the given solver variables set.
