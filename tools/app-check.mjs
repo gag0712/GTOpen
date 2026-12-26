@@ -36,7 +36,8 @@ function looksWrong(view, whole) {
       if (strategy && (!near(sum(strategy), 1, 0.002) || strategy.some(f => !(f >= -1e-6)))) return `${combo} plays ${strategy}`;
     }
   }
-  if (!whole) return '';
+  // A big tree of three: the server leaves out the EVs of the two who wait.
+  if (!whole || view.ev_skipped) return '';
   const shares = view.players.map(({ hands }) => {
     const priced = hands.filter(h => h.ev != null && h.valid != null), weight = sum(priced.map(h => h.reach * h.valid));
     return weight > 1e-12 ? sum(priced.map(h => h.ev * h.reach * h.valid)) / weight : NaN;
@@ -202,7 +203,7 @@ if (!quick) {
     say(`   ${tree.nodes} nodes, ${(tree.entries / 1e9).toFixed(2)} billion numbers, ${tree.vram_mb.toFixed(0)} MB on the card`);
     await solve('/api/mw', { max_iterations: 200, target_exploit_pct: 0.5 }, { browse: true });
     const view = await api('/api/mw/node', { path: [] }), wrong = looksWrong(view, true);
-    say(`   ${shares(view)}`);
+    say(`   ${shares(view)}${view.ev_skipped ? `; EVs left out: ${view.ev_skipped}` : ''}`);
     if (wrong) problem(wrong);
   });
   await step('three players: a flop bigger than the card, STOP in the middle of a round', async () => {
