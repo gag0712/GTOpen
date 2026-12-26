@@ -212,7 +212,8 @@ export function initBestSizeView(el, ctx) {
     const bestFixed = sum.fixed.slice().sort((a, b) => a.lost - b.lost)[0];
     if (S.fixed == null || !grid.some(g => near(g, S.fixed))) S.fixed = bestFixed?.size ?? grid[0];
     const cpu = r.flops.filter(f => f.points.some(p => p.engine === 'cpu')).length;
-    const engine = r.flops.length ? (cpu ? ` · ⚠ ${cpu} of ${r.flops.length} flops solved on CPU` : ' · ⚡ GPU') : '';
+    const because = r.cpu_because ? ` (${esc(r.cpu_because)})` : '';
+    const engine = r.flops.length ? (cpu ? ` · ⚠ ${cpu} of ${r.flops.length} flops solved on CPU${because}` : ' · ⚡ GPU') : '';
     const solves = r.flops.reduce((n, f) => n + f.points.length, 0);
     const secs = r.flops.reduce((n, f) => n + f.points.reduce((m, p) => m + (p.seconds || 0), 0), 0);
     const variants = new Map((r.variants || []).map(v => [v.size, v.name]));

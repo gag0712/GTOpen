@@ -749,13 +749,15 @@ function memSummary(info) {
   const plan = gpuPlanText(info);
   return `${ram}${vram}${plan ? ' · ' + plan : ''}`;
 }
+/** Whether a solve is still on its way to the GPU. (One that the CPU does after all says why.) */
+const startsGpu = st => st.state === 'running' && !st.gpu && !st.gpu_note && !!st.tree?.gpu_available;
 // live compute indicator from a poll status. Only asserts GPU/CPU once a solve
 // has actually started this session; until then the estimate line carries the plan.
 function computeText(st) {
   if (!st.tree) return '';
   if (st.gpu) return st.state === 'running' ? '⚡ computing on GPU' : '⚡ solved on GPU';
   if (st.gpu_note) return `△ ${st.gpu_note}`;
-  if (st.state === 'running') return st.tree.gpu_available ? 'starting GPU…' : 'computing on CPU';
+  if (st.state === 'running') return startsGpu(st) ? 'starting GPU…' : 'computing on CPU';
   return ''; // built/loaded, not solved: the estimate line already covers it
 }
 
@@ -1037,6 +1039,7 @@ function stripStateInfo() {
   const fits = st?.fits?.length ? ` · fitting ${st.fits.length}` : '';
   if (st?.state === 'running') {
     if (state.stopping) return { text: `stopping · iter ${iter.toLocaleString()}${pct}`, tone: 'live', target: 'solve', phase: 'stopping' };
+    if (startsGpu(st)) return { text: 'starting GPU…', tone: 'live', target: 'solve', phase: 'running' };
     return { text: `${engineToken(st)}iter ${iter.toLocaleString()}${pct}${andLeft(st)}`, tone: 'live', target: 'solve', phase: 'running' };
   }
   if (iter > 0) {

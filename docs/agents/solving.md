@@ -289,7 +289,16 @@ for it to stay opt-in and out of the app.
   check and test, at the speeds in [amd-cards.md](../amd-cards.md).
   `hip::check::passed` makes a card prove itself before its first solve, once for
   every set of kernels; one that computes something else is not used and the CPU
-  solves, with the reason. Do not take that out: the other cards are untried.
+  solves, with the reason. Do not take that out: the other cards are untried. A
+  card that gets the two-player check wrong is used for nothing, one that gets
+  another wrong only not for that. The checks solve boards with like suits too:
+  a kernel of its own copies what those branches learn.
+- AMD's libraries can end the program that calls them, and what a user has not
+  saved with it. So the server first has a second run of itself
+  (`--try-amd-card`, `hip/apart.rs`) do whatever is new to this driver and this
+  build: load the libraries, compile, check. What that one does not live through
+  within five minutes is not used. `cache/amd_card_tried.txt` notes what went
+  well. `solve-cli` and the tests go without it, but for `tests/hip_apart.rs`.
 - The kernels need waves of 32 threads. A card or a build with 64 is refused in
   words, for every engine.
 - An AMD card gives a block 64 KB of shared memory, NVIDIA's newer ones more.
@@ -322,7 +331,10 @@ for it to stay opt-in and out of the app.
   The second is all that drivers from before May 2026 have, and the ones AMD
   still makes for RX 5000 and 6000 cards. That compiler has other numbers for
   what it is asked and does not know every word 3 knows, so after a change of
-  the kernels both have to take them. A new driver on Windows has both pairs:
+  the kernels both have to take them. The one in the driver of December 2026
+  calls itself 2.9 and goes by the numbers of 3: asked with the old ones it ends
+  the program. `Compiler::new_numbers` finds out which it is, not the version. A
+  new driver on Windows has both pairs, and the RX 9070 XT passes with either:
   `SOLVER_HIP=6` takes the older one, for tests. On Linux the compilers run
   without a card, in a container with the packages `comgr`, `hip-runtime-amd`
   and `rocm-device-libs` of ROCm 6.2.4 and 7.2:
@@ -395,6 +407,14 @@ for it to stay opt-in and out of the app.
   in smaller numbers, which cost much less. Only a spot that does not fit into
   the rest gets the old budget. DXGI's answer to the same question is no use: it
   promises nearly the whole card.
+- One two-player solve of many (a report's board, a hand of My Hands) goes
+  through `GpuSolver::in_batch`: smaller numbers beside other programs, but never
+  card groups, because WHY and the reports lock decisions afterwards and groups
+  take no locks. Only a 16-bit store can be solved in smaller numbers, so a board
+  that does not fit beside them gets one (`beside_others` in the server).
+- When a lock comes into a solve that runs in groups, the server goes on with it
+  in one piece (`in_one_piece`), with the rounds it has.
 - `SOLVER_GPU_LEFT_GB` says how much is left, for tests, on any card. NVIDIA's
   cards have the same blind spot on Windows and keep their rule (12% of the card
-  stay free): there was none to measure with.
+  stay free): there was none to measure with. `-p server card_lock` with
+  `SOLVER_GPU_LEFT_GB=1.2` runs the lock tests in groups.

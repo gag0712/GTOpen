@@ -9,8 +9,9 @@ computer with an NVIDIA card too, that one solves.
 **One card has been tried so far**, a Radeon RX 9070 XT (16 GB) on Windows 11
 with the driver of December 2026. What the card runs also compiles for every
 other Radeon from the RX 5000 series on, with the compiler in AMD's newest driver
-and with the older one in its drivers for the RX 5000 and 6000 series. So those
-cards may work too, and GTOpen finds out by itself (see
+and with the older one in its drivers for the RX 5000 and 6000 series. The RX
+9070 XT gets everything right with either of them. So the other cards may work
+too, and GTOpen finds out by itself (see
 [below](#how-gtopen-knows-the-card-is-right)). On Linux with AMD's ROCm it is
 untried.
 
@@ -67,6 +68,11 @@ So the first solve after every start of GTOpen begins a little later. The very
 first one ever takes longest: the driver then compiles the programs for your
 card. It keeps them.
 
+A graphics driver can also crash the program that uses it. So whatever is new, a
+card, a driver or a version of GTOpen, is first tried by a second GTOpen in the
+background that you do not see. If that one crashes, yours goes on with the
+processor, and what you have not saved yet is still there.
+
 ## If the card is not used
 
 The reason stands under SOLVE (see above). The likely ones:
@@ -76,9 +82,15 @@ The reason stands under SOLVE (see above). The likely ones:
 - **"this AMD card failed GTOpen's own check and is not used".** The card got a
   spot wrong. Please [tell us](https://github.com/MatthewPDingle/GTOpen/issues),
   with the check below.
+- **"AMD's graphics driver crashed"**, or **"did not answer when GTOpen tried the
+  card"**, or **"cannot compile GTOpen's programs for this card".** The newest
+  driver from AMD's website may do better. GTOpen tries again after every start.
 - **No word of a card, with GTOpen from the source code.** The launcher builds it
   without the AMD part when it does not find the driver (`amdhip64_7.dll`, or
   `amdhip64_6.dll` in the ones for older cards). Install the newest one.
+
+A report says above its table how many boards the processor solved, and why. My
+Hands leaves such hands out if you tick **GPU only**, and says why there too.
 
 After a new driver stop GTOpen before you start it again: **QUIT** at the top
 right in the installed app, and from the source code `gto-server.exe` in Windows'
@@ -95,8 +107,8 @@ cmd /c "cargo run --release -p solver --features rocm --bin solve-cli -- hip-che
 ```
 
 It shows the libraries and the card, compiles the programs, runs small tests on
-the card and solves small spots on both the processor and the card: thirteen
-with two players, ten with three, and eighteen Preflop Lab games. It also
+the card and solves small spots on both the processor and the card: fourteen
+with two players, eleven with three, and eighteen Preflop Lab games. It also
 measures how fast the card is. The RX 9070 XT needs under a minute. Near the
 end, `engines:` says for each of the three whether it works, and the last line
 is `RESULT: PASS` or `RESULT: FAIL` with a reason. The screen may stutter while
@@ -111,7 +123,7 @@ nothing else about you.
 The tests, for more:
 
 ```powershell
-cmd /c "cargo test --release -p solver --features rocm --test hip --test gpu --test gpu_fit --test gpu_rnr --test first_pass --test preflop_gpu --test preflop_gpu_rnr --no-fail-fast -- --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests.log
+cmd /c "cargo test --release -p solver --features rocm --test hip --test hip_apart --test gpu --test gpu_fit --test gpu_rnr --test first_pass --test preflop_gpu --test preflop_gpu_rnr --no-fail-fast -- --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests.log
 cmd /c "cargo test --release -p solver --features rocm --lib multiway -- --ignored --skip write_the_first_small_save --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests-three.log
 ```
 

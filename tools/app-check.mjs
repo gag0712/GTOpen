@@ -185,6 +185,8 @@ await step('a report of three flops', async () => {
   do { await sleep(300); s = await api('/api/reports/status'); } while (s.running && secs(t) < 600);
   say(`   ${s.done} of ${s.total} in ${secs(t).toFixed(1)} s ${s.error ? `ERROR ${s.error}` : ''}`);
   if (s.running || s.error || s.done !== s.total) problem('the report did not finish');
+  const { flops, cpu_because } = await api('/api/reports/get', { name: 'app check' });
+  if (flops.some(f => f.engine !== 'gpu')) problem(`not solved on the card: ${flops.filter(f => f.engine !== 'gpu').map(f => f.board)} (${cpu_because})`);
   await api('/api/reports/delete', { name: 'app check' }).catch(e => say(`   ${e.message.slice(0, 200)}`));
 });
 
@@ -229,7 +231,9 @@ await step('Preflop Lab: six players, 100 bb', async () => {
   say(`   ${tree.nodes ?? tree.tree?.nodes ?? '?'} spots`);
   await solve('/api/preflop', { iterations: quick ? 100 : 4000, target_gap: 0.005 });
   const view = await api('/api/preflop/node', { path: [] });
-  if (view.strategy?.some(r => r.length && !near(sum(r), 1, 0.003))) problem('a preflop hand plays no whole');
+  // (the shares of 169 hands for the first action, then for the next)
+  const plays = Array.from({ length: 169 }, (_, h) => sum(view.actions.map((_, a) => view.strategy[a * 169 + h])));
+  if (plays.some(all => !near(all, 1, 0.003))) problem(`the first player's hands play ${plays.map(all => all.toFixed(3))}`);
   await solve('/api/preflop', { iterations: 40000, target_gap: 0 }, { stopAfter: 3 });
 });
 await step('Preflop Lab: a tournament with prizes', async () => {
