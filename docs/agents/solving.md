@@ -324,9 +324,12 @@ for it to stay opt-in and out of the app.
   A new cudarc call in one of the engines needs its twin in `hip/driver.rs` and
   `device_either.rs`.
 - Tests: `tests/hip.rs` and, on the card, `tests/gpu.rs`, `gpu_fit.rs`,
-  `gpu_rnr.rs`, `first_pass.rs`, `preflop_gpu.rs`, `preflop_gpu_rnr.rs`,
-  `--lib multiway -- --ignored` and `--lib preflop::gpu` with `--features rocm`.
-  `solve-cli hip-check` is what a user runs.
+  `gpu_rnr.rs`, `first_pass.rs`, `river_games.rs`, `river_oracle.rs`,
+  `preflop_gpu.rs`, `preflop_gpu_rnr.rs`, `--lib gpu::` and
+  `--lib multiway -- --ignored`, with `--features rocm` and `--test-threads=1`;
+  and the server's with `-p server --features rocm`. All of them pass on the RX
+  9070 XT, in about half an hour. `solve-cli hip-check` is what a user runs, and
+  `node tools/app-check.mjs` uses the whole app.
 
 ### The Preflop Lab on AMD
 
