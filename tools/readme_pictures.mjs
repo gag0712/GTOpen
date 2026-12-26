@@ -261,7 +261,7 @@ const PICTURES = {
     await openSolved(threeWay, '/');
     await tab('1');
     await click('.rtab', 'BTN');
-    await pointAt('#seg-players button', '3');
+    await pointAt('#sizes-body td', 'Raise', { below: 70 });
   },
   async 'three-way-browse'() {
     await openSolved(threeWay, '/#line=a0,a0');
