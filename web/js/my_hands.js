@@ -562,7 +562,10 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
       const at = replaces ? doc.hands.findIndex(h => h.id === replaces) : -1;
       if (at >= 0) { doc.hands[at] = hand; dropChecked(doc, replaces); } else doc.hands.push(hand);
     } else {
-      const base = cleanName(title.replace(/\//g, '-')) || 'Live hands', taken = new Set(S.sessions.map(s => s.name));
+      // the names as they are now: another page (a phone) may have begun this
+      // evening's session since this one read the list, and would lose it here
+      const list = await api.handsList().catch(e => { throw say(plain(e)); });
+      const base = cleanName(title.replace(/\//g, '-')) || 'Live hands', taken = new Set((list.sessions || []).map(s => s.name));
       name = base;
       let k = 2;
       for (; taken.has(name); k++) name = cleanName(`${base} ${k}`);

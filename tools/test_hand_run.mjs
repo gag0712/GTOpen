@@ -111,5 +111,33 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   assert.deepEqual([db.get(name).results, db.size, listed()], [{ solved: 1 }, 2, 2]);
 }
 
+// ----- a phone and a PC each begin a session with a typed hand -----
+{
+  db.clear();
+  globalThis.confirm = () => true;
+  const G = { seats: 6, sb: 1, bb: 2, stack: 200 };
+  /** Folded round to the user's raise on the button, and everybody folds. */
+  const draft = cards => {
+    let d = { ...newDraft(G, 3), cards };
+    for (let i = 0; i < 12 && play(d).turn >= 0; i++) { const s = play(d); d = act(d, s.turn === 3 ? 'raise' : 'fold', 6); }
+    return d;
+  };
+  const typed = (id, cards) => toHand(draft(cards), { id, date: '2026-12-26 20:00' });
+  const live = { game: G, unit: '$' };
+  db.set('Live', { doc: { v: 1, name: 'Live', title: 'Live', bb: 2, live, hands: [typed('one', ['Ah', 'Kh']), typed('two', ['Qs', 'Qd'])], summary: { typed: true, hands: 2, last: '2026-12-26 20:00', live } }, results: {} });
+  const type = async (p, cards, session = 'Live') => {
+    await p.els.live.querySelector('[data-l="close"]')?.click(); await wait(20);
+    localStorage.setItem('gtopen-live-hand', JSON.stringify({ d: draft(cards), unit: '$', session, title: 'Live', at: Date.now() }));
+    await p.els.liveOpen.click(); await wait(20);
+    await p.els.live.querySelector('[data-l="save"]').click(); await wait(60);
+  };
+  const pc = await page(), phone = await page();
+  // each begins a session of its own, and the PC does not know yet of the phone's
+  await type(phone, ['5c', '5d'], null);
+  await type(pc, ['4c', '4d'], null);
+  assert.deepEqual([...db].slice(1).map(([name, s]) => [name, s.doc.title, s.doc.hands.map(h => h.cards.join(''))]),
+    [['Live 2', 'Live (2)', ['5c5d']], ['Live 3', 'Live (3)', ['4c4d']]], 'the PC takes a name that is free now');
+}
+
 console.log('hand run: ok');
 process.exit(0);
