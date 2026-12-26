@@ -84,7 +84,7 @@ python3 tools/package/smoke.py /path/to/GTOpen.app  # try a copy of it
 python tools\package\build.py                       # on Windows, with Inno Setup 6
 ```
 
-The result is in `target/package/`. The smoke test uses an empty home folder and a spare port, so it does not touch a GTOpen that is running. It solves, saves and loads, quits during a solve, and checks that the program's folder did not change. For tests the launcher reads `PORT`, `GTOPEN_DATA` (another data folder) and `GTOPEN_NO_BROWSER=1`.
+The result is in `target/package/`. The smoke test uses an empty home folder and a spare port, so it does not touch a GTOpen that is running. It solves, saves and loads, quits during a solve, moves the app while it runs (on a Mac), and checks that the program's folder did not change. `cargo test --release -p launcher` tries the launcher alone, with a stand-in for the server. For tests the launcher reads `PORT`, `GTOPEN_DATA` (another data folder) and `GTOPEN_NO_BROWSER=1`.
 
 A package that is given out must come from the official Rust toolchain, which holds the notices of the Rust standard library. Homebrew's does not; `build.py` says so, and stops for it on GitHub.
 
