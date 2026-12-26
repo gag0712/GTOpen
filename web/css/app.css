@@ -1185,6 +1185,19 @@ textarea {
 #hand-pop .hth .hl-head .hl-ev { min-width: 26px; }
 #hand-pop .htb.flat { height: 30px; font-size: 10px; padding: 0 7px; }
 #hand-pop .hand-line.hv-main, #hand-pop .htb-h.short .hand-line.hv-main { font-size: 11px; gap: 10px; }
+/* a phone has room for three tiles in a row only when they waste none
+   (`fitTiles` in tip_place.js puts two in a row when that is not enough) */
+@media (max-width: 480px) {
+  #hand-pop .hand-tiles.cols3 .hand-tile .hth { padding: 2px 3px; }
+  #hand-pop .hand-tiles.cols3 .hand-lines { padding: 1px 3px 2px; }
+  #hand-pop .hand-tiles.cols3 .htb-h.short .hand-line:not(.hv-main), #hand-pop .hand-tiles.cols3 .hth .hl-head { gap: 3px; }
+  #hand-pop .hand-tiles.cols3 .hth .hl-head { margin-left: 4px; }
+  #hand-pop .hand-tiles.cols3 .htb-h.short .hl-f { min-width: 30px; }
+  #hand-pop .hand-tiles.cols3 .htb-h.short .hl-ev, #hand-pop .hand-tiles.cols3 .hth .hl-head .hl-ev { min-width: 24px; }
+  /* WHY: the words of a reason under its number, not in a narrow column beside it */
+  #hand-pop .why-pop .pr { grid-template-columns: 96px 44px 1fr; row-gap: 1px; }
+  #hand-pop .why-pop .pr .w { grid-column: 1 / -1; }
+}
 
 .summary-row {
   display: flex; align-items: center; gap: 10px;

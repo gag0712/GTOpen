@@ -5,7 +5,7 @@ import { cellInfo, cellCombos, comboIndex, cardToString, cardFromString,
          rank, suit, RANKS, SUIT_GLYPH, SUITS } from './cards.js';
 import { api, toast } from './api.js';
 import { cleanPositions, positionLabel, samePositions } from './positions.js';
-import { placeGridTip } from './tip_place.js';
+import { fitTiles, placeGridTip } from './tip_place.js';
 import { paintGridText, remeasureGridText, textOn, BLACK } from './cell_text.js';
 import { GAINS, WHY_COLORS, WHY_REST, WHY_PENDING, WHY_COST, gainsKey,
          GROUPS, storyGroup, kindKey, readWhy, cellStory, handTypeRows, rangeStory, popRows,
@@ -3309,6 +3309,7 @@ export class Browser {
     const wait = this.mode === 'why' ? this.whyWaitNote() : '';
     pop.innerHTML = (wait ? `<div class="pop-note">${wait}</div>` : '') + this.handTilesHtml(d, true);
     pop.classList.remove('hidden');
+    fitTiles(pop);
     // beside the hovered cell, inside the grid's panel (never over the
     // right-hand side), where it covers the fewest hands of the range
     placeGridTip(cellEl, pop);
