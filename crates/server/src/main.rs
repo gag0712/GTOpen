@@ -42,6 +42,7 @@ mod metal;
 #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
 mod metal_preflop;
 mod multiway_api;
+mod other_sites;
 mod page_files;
 mod pipeline;
 mod practice;
@@ -7761,6 +7762,7 @@ async fn main() {
         .merge(multiway_api::routes())
         .fallback_service(serve_dir)
         .layer(axum::middleware::from_fn(page_files::keep_only_the_same))
+        .layer(axum::middleware::from_fn(other_sites::refuse))
         .with_state(state);
 
     let port: u16 = std::env::var("PORT")
