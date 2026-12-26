@@ -28,15 +28,16 @@ function node(path) {
   };
 }
 const db = new Map(), asked = [];
-let running = null, slow = 0;
+let running = null, slow = 0, ran = null, shares = false;
 const config = { positions: SEATS, stack: 100, posts: [0, 0, 0, 0, 0.5, 1], ante: 0 };
 const routes = {
   '/api/version': () => ({ version: '1', server_level: 99 }),
   '/api/hands': () => ({ card: true, sessions: [...db].map(([name, s]) => ({ name, summary: s.doc.summary })) }),
   '/api/hands/get': b => (b.results_only ? { results: db.get(b.name).results } : { doc: db.get(b.name).doc, results: db.get(b.name).results }),
   '/api/hands/save': b => { db.set(b.name, { doc: b.doc, results: b.fresh ? {} : db.get(b.name)?.results || {} }); return { ok: true }; },
-  '/api/hands/run': b => { running = b.name; return { ok: true }; },
+  '/api/hands/run': b => { running = b.name; ran = b; return { ok: true }; },
   '/api/hands/status': () => (running ? { running: true, name: running, done: 0, total: 1, seconds: 0 } : { running: false }),
+  '/api/share': () => ({ on: true, hands: true }),
   '/api/preflop/session': () => ({ config, state: 'done', iteration: 500, seats: [] }),
   '/api/preflop/node': async b => { await wait(slow); return node(b.path || []); },
   '/api/preflop/action-evs': () => ({ evs: Array.from({ length: 3 * 169 }, (_, i) => Math.floor(i / 169)) }),
@@ -53,7 +54,7 @@ const { initMyHands } = await import('../web/js/my_hands.js');
 async function page() {
   const els = Object.fromEntries(['main', 'sessions', 'drop', 'file', 'liveOpen', 'live', 'addNote', 'count'].map(k => [k, new El('div')]));
   document.body.append(...Object.values(els));
-  const app = initMyHands({ els, toast: text => assert.fail(text), openHand() {} });
+  const app = initMyHands({ els, toast: text => assert.fail(text), openHand() {}, namesLab: () => shares });
   await app.show();
   await until('the sessions are listed', () => els.sessions.querySelector('.mh-lib'));
   return {
@@ -141,6 +142,57 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   await wait(60);
   assert.equal(db.get('B').doc.game.text, 'a newer game');
   assert.deepEqual(db.get('B').doc.hands[0].mark, { note: 'mine' });
+}
+
+// ----- CHECK THE REST on a page that has the session as it was before another one changed it -----
+{
+  // one flop is left to solve. Another page has checked the hands against another game since, or added one
+  const stale = async change => {
+    db.clear();
+    const half = doneB();
+    delete half.results[B[1].id];
+    db.set('B', half);
+    const pc = await page();
+    await pc.open('B');
+    db.set('B', change(structuredClone(half)));
+    ran = null;
+    return pc;
+  };
+  const game2 = s => { s.doc.game.text = 'a newer game'; s.doc.ranges = ['KK']; s.results = {}; return s; };
+  let pc = await stale(game2);
+  pc.els.main.querySelector('[data-act="rest"]').click();
+  await until('the rest is being solved', () => ran);
+  assert.deepEqual(ran.jobs.map(j => j.spot.range_oop), ['KK', 'KK'], 'the flops of the check the session has now');
+  running = null;
+  await until('the check has ended', () => !pc.app.busy());
+  // the same for one hand whose flop is solved again (two clicks are one run)
+  pc = await stale(game2);
+  await pc.els.main.querySelector(`.mh-row[data-id="${B[0].id}"]`).click(); await wait(20);
+  const again = pc.els.main.querySelector('[data-act="why"]');
+  asked.length = 0;
+  again.click(); again.click();
+  await until('that flop is being solved', () => ran);
+  assert.deepEqual(ran.jobs.map(j => [j.id, j.spot.range_oop]), [[B[0].id, 'KK']]);
+  assert.equal(asked.filter(path => path === '/api/hands/run').length, 1);
+  running = null;
+  await until('the check has ended', () => !pc.app.busy());
+
+  // with SHARE SOLVES on the page writes the session before it solves the rest (a check from before 1.35 names no Lab export)
+  shares = true;
+  const own = { hands: A, pre: Object.fromEntries(A.map(h => [h.id, { decisions: [], cut: null, end: { kind: 'pot_share', two: true, live: [], held: [] } }])) };
+  const named = A.find(h => h.board.length >= 3 && h.flop.some(s => s.p === h.hero));
+  pc = await stale(() => ({ doc: { ...doneB().doc, ...own, game: { text: '6 seats, 100 bb', positions: SEATS }, jobs: { [named.id]: job(named) } }, results: {} }));
+  const phone = id => { const more = structuredClone(db.get('B')); more.doc.hands.push({ ...B[0], id }); db.set('B', more); };
+  phone('before');
+  asked.length = 0;
+  pc.els.main.querySelector('[data-act="rest"]').click();
+  await until('the exports are being named', () => asked.includes('/api/preflop/node'));
+  phone('meanwhile');
+  await until('the rest is being solved', () => ran);
+  assert.ok(db.get('B').doc.jobs[named.id].lab?.oop, 'the export was named');
+  assert.deepEqual(db.get('B').doc.hands.slice(-2).map(h => h.id), ['before', 'meanwhile'], 'the hands added on the phone are kept');
+  shares = false; running = null;
+  await until('the check has ended', () => !pc.app.busy());
 }
 
 // ----- a check that ended while no page was open: the list gets its numbers -----

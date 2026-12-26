@@ -268,7 +268,9 @@ killed loses the lock with its process, so there is never a stale lock to
 clear; the file itself stays and holds nothing. The page needs nothing for this: it
 follows that check like any it did not start. Whoever started it, the page
 reads the session again when it ends (`finish(name)`) and before the walk's
-save, instead of writing back its own copy, and the same before a typed hand
+save, instead of writing back its own copy, and before a check or a hand's WHY
+starts (CHECK THE REST on a page that had missed a newer check solved the older
+one's flops, with that game's ranges), and the same before a typed hand
 is added or deleted (`saveTyped`, `deleteTyped`) and before the endings a
 dropped file brings are filled in: the user may have been to another
 session and back meanwhile (`S.doc` and `S.results` are of the session SHOWN,

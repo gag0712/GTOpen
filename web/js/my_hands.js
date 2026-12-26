@@ -943,17 +943,21 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
    *  another game open now, which checks every hand against that one). */
   async function check(mode) {
     if (S.run || !S.doc) return;
-    const name = S.name, doc = S.doc;
-    let results = S.results;   // of this session: the user may open another one meanwhile
+    const name = S.name;
     stopAsked = false;
     S.note = '';
-    const fresh = doc.hands.filter(h => !doc.pre?.[h.id]);
-    S.run = { name, phase: 'pre', done: 0, total: (mode === 'new' ? fresh : doc.hands).length };
+    S.run = { name, phase: 'pre', done: 0, total: S.doc.hands.length };
     render();
     // with hands added to a checked session, the flops of those hands alone
     let only = null;
     try {
       await turns.catch(() => {});   // a change on its way is written before the check writes
+      // the session as it is now: since this page read it, another one may have
+      // added hands, or checked it against another game, whose flops are others
+      const { doc, results: solved } = await api.handsGet(name);
+      let results = solved || {};   // of this session: the user may open another one meanwhile
+      if (S.name === name) { S.doc = doc; S.results = results; rebuild(); }
+      const fresh = doc.hands.filter(h => !doc.pre?.[h.id]);
       if (mode !== 'rest' && mode !== 'big3') {
         const game = await api.pfSession().catch(e => { throw e?.status === 400 ? say('No game is open in the Preflop Lab. Open or solve the game you play there first.') : e; });
         if (game.state === 'running') throw say('The Preflop Lab is solving. Check the hands when it has stopped.');
@@ -1030,7 +1034,8 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       if (namesLab() && now.some(j => !j.lab && !isThreeJob(j))) {
         const named = await nameLab(doc, now.filter(j => !j.lab && !isThreeJob(j))).catch(() => 0);
         if (stopAsked) throw say('Stopped. Nothing was changed.');
-        if (named) await api.handsSave(name, doc).catch(() => {});
+        // (that took a while: hands that came in meanwhile are kept here too)
+        if (named) await api.handsGet(name).then(now => api.handsSave(name, Object.assign(doc, { hands: now.doc.hands }))).catch(() => {});
       }
       await api.handsRun(name, now.map(j => unpackJob(j, doc.ranges || [], namesLab())),
         canChoose() ? { order: S.opts.order, gpu_only: gpuOnly() } : {});
@@ -1049,17 +1054,20 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
    *  that fails the old one stays and the hand says so (refreshNote). It is
    *  not offered to SHARE SOLVES a second time (no Lab export named). */
   async function whyOne(id) {
-    const job = S.doc?.jobs?.[id];
-    if (S.run || !job) return;
+    if (S.run || !S.doc?.jobs?.[id]) return;
     const name = S.name;
     stopAsked = false;
     S.note = '';
+    S.run = { name, phase: 'flop', done: 0, total: 1, seconds: 0, seen: 0, since: Date.now(), one: id };
     try {
-      await api.handsRun(name, [unpackJob(job, S.doc.ranges || [], false)], canChoose() ? { order: 'file', gpu_only: gpuOnly() } : {});
-      S.run = { name, phase: 'flop', done: 0, total: 1, seconds: 0, seen: 0, since: Date.now(), one: id };
+      // (as in `check`: the flop of the check the session has now)
+      const { doc } = await api.handsGet(name), job = doc.jobs?.[id];
+      if (!job) { S.run = null; return void await finish(name); }
+      await api.handsRun(name, [unpackJob(job, doc.ranges || [], false)], canChoose() ? { order: 'file', gpu_only: gpuOnly() } : {});
       rebuild(); render(); renderSide();
       poll();
     } catch (e) {
+      S.run = null;
       S.note = plain(e);
       render();
     }
