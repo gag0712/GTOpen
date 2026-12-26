@@ -1902,6 +1902,12 @@ for (const [btn, menu] of displayMenus) {
     syncDisplayMenus();
   });
   document.addEventListener('click', e => { if (!btn.parentElement.contains(e.target)) open(false); });
+  btn.parentElement.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || menu.classList.contains('hidden')) return;
+    e.stopPropagation(); // Browse would let go of the hand that is picked
+    open(false);
+    btn.focus();
+  });
 }
 syncDisplayMenus();
 
