@@ -89,4 +89,25 @@ for (const fill of ['fillThreeWayForm(held)', 'applySpotToSetup(held2)']) {
   assert.ok(app.split(`await ${fill}.catch(() => {});\n`)[1]?.trimStart().startsWith('editor.begin();'), fill);
 }
 
+// the mouse on the grid itself: its main button paints, the one for the menu does not, and a stroke whose
+// end went to a menu stops when the mouse comes back with no button down
+const { El } = await import('./mini_dom.mjs');
+let release;
+globalThis.addEventListener = (_, listener) => { release = listener; };
+const part = tag => new El(tag), grid = part('div'), brushEl = Object.assign(part('input'), { value: '100' });
+ed = new RangeEditor(grid, { textEl: part('textarea'), countEl: part('span'), brushEl, brushValEl: part('span'), undoEl: part('button'), redoEl: part('button') });
+const mouse = (type, cell, buttons, button = 0) => grid.children[cell].fire(type, { button, buttons });
+mouse('mousedown', 0, 2, 2);
+mouse('mouseover', 1, 2);
+assert.deepEqual([ed.weights.some(w => w > 0), ed.stroke, can(ed)], [false, null, [false, false]], 'the right button paints nothing');
+mouse('mousedown', 0, 1);
+mouse('mouseover', 1, 1);
+mouse('mouseover', 2, 0);
+mouse('mouseover', 3, 1);
+assert.deepEqual([ed.textEl.value, ed.stroke, can(ed)], ['AA,AKs', null, [true, false]]);
+release();
+mouse('mousedown', 2, 1);
+release();
+assert.deepEqual([ed.textEl.value, ed.past[0].length], ['AA,AKs,AQs', 2]);
+
 console.log('range editor ok');
