@@ -725,8 +725,8 @@ export function settledTags(settled, pos) {
 
 // a spot without the players' names, which are labels only
 const spotOnly = spot => { if (!spot) return null; const { positions, seats, ...rest } = spot; void positions; void seats; return rest; };
-// a short number for a text (FNV-1a)
-const numberOf = text => {
+/** A short number for a text (FNV-1a). */
+export const numberOf = text => {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
   return (h >>> 0).toString(36);

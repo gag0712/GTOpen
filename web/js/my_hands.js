@@ -42,6 +42,7 @@ import {
   handPanel, verdictOf, lossClass, youHtml, solveWords, barHtml, decisionTip, whyLevel, ODDS_LEVEL, RULES_LEVEL,
 } from './hand_panel.js';
 import { clockText } from './report_labels.js';
+import { numberOf } from './street_report.js';
 import { initLivePage, PHONE } from './live_page.js';
 import {
   emptyFilter, keeps, anyOn, isOn, KINDS, kindText, toggle, toggleShape, SHAPES, gridClass, pickCounts, seatsOf, daysOf, dayBefore,
@@ -415,6 +416,10 @@ export function roughTag(gap, then = 'So its play before the flop is rough, and 
   return ` <span class="mh-tag warn" data-tip="This game was stopped early: its seats could still gain ${left} bb a hand between them, and a finished solve is at 0.005. ${then}">rough solve</span>`;
 }
 
+/** What makes the Lab's game the one it is: its rules, player models and locks.
+ *  A short number, because it is kept with every session. */
+const rulesOf = game => numberOf(JSON.stringify([game.config, game.seats, game.locks]));
+
 // The game a check ran against, in a few words.
 function gameInfo(game) {
   const cfg = game.config || {};
@@ -423,7 +428,7 @@ function gameInfo(game) {
   const models = (game.seats || []).some(s => s.profile || s.frozen);
   return {
     seats, positions: cfg.positions || [], stack: cfg.stack, ante: +cfg.ante || 0, bb_ante: +cfg.bb_ante || 0, iteration: game.iteration, models, locks: !!(game.locks?.length || game.locks_moved), payouts: !!cfg.icm,
-    gap: gameGap(game),
+    gap: gameGap(game), rules: rulesOf(game),
     text: `${seats} seats, ${num(cfg.stack)} bb${ante ? `, ante ${num(ante)}` : ''}${cfg.icm ? `, tournament payouts${cfg.icm.bounties ? ' and bounties' : ''}` : ''}`,
   };
 }
@@ -431,10 +436,15 @@ function gameInfo(game) {
 /** The session was deleted in another window: the program is not too old then. */
 const isGone = e => e?.status === 404 && /no such session/.test(e.message);
 
-/** The Lab still holds the game `was`: the same rules, player models and locks,
- *  and not solved from the start again (it may have gone on). */
-const sameGame = (was, now) => !!now && now.iteration >= was.iteration
-  && ['config', 'seats', 'locks'].every(k => JSON.stringify(now[k]) === JSON.stringify(was[k]));
+/** The Lab still holds the game `was`, and did not solve it from the start
+ *  again (it may have gone on). */
+const sameGame = (was, now) => !!now && now.iteration >= was.iteration && rulesOf(now) === rulesOf(was);
+
+/** The game `now` (gameInfo) is the one a session was checked against, `was`.
+ *  A session checked before `rules` was kept knows its seats and depth alone,
+ *  which a game with other raise sizes or another rake has too. */
+const isGameOf = (was, now) => !!was && was.text === now.text && String(was.positions) === String(now.positions)
+  && (was.rules === undefined || was.rules === now.rules);
 
 /** A plain sentence for something that went wrong. */
 function plain(e) {
@@ -932,8 +942,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     if (!sh?.on || !sh.hands) return 0;
     const game = await api.pfSession().catch(() => null);
     if (!game || game.state === 'running' || !(game.iteration > 0)) return 0;
-    const now = gameInfo(game), was = doc.game || {};
-    if (now.text !== was.text || (now.positions || []).join() !== (was.positions || []).join()) return 0;
+    if (!isGameOf(doc.game, gameInfo(game))) return 0;
     const cfg = game.config;
     const memo = fn => { const kept = new Map(); return path => { const k = path.join(','); if (!kept.has(k)) kept.set(k, fn(path)); return kept.get(k); }; };
     const io = {
@@ -989,7 +998,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         if (game.state === 'running') throw say('The Preflop Lab is solving. Check the hands when it has stopped.');
         if (!(game.iteration > 0)) throw say('The game in the Preflop Lab is not solved yet. Solve it there first.');
         const cfg = game.config, info = gameInfo(game);
-        const adds = mode === 'new' && !!doc.pre && doc.game?.text === info.text && String(doc.game?.positions) === String(info.positions);
+        const adds = mode === 'new' && !!doc.pre && isGameOf(doc.game, info);
         const hands = adds ? fresh : doc.hands;
         if (adds) only = new Set(fresh.map(h => h.id));
         S.run.total = hands.length;

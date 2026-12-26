@@ -185,7 +185,10 @@ only) and `live` (the table it was played at), and its summary `typed`. A
 changed hand gets a NEW id in the old one's place, so nothing kept for the
 old hand is read for it. `check('new')` checks only the hands without a
 `pre` and keeps the others' results, unless the Lab has another game open
-now: then it checks everything. `gameFit` compares straddles: a hand with
+now: then it checks everything. `rules` in the session's `game` tells the
+games apart, a number made from the config, the player models and the locks:
+as many seats and chips has a game with other raise sizes or another rake too.
+`gameFit` compares straddles: a hand with
 one needs a game with the same one, and the other way round. It takes the
 game's own config, never `gameInfo`'s summary: that one has no `posts` and
 no straddle, and up to 1.64.1 CHECK THIS HAND refused every straddle hand
