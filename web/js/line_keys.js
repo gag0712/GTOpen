@@ -1,13 +1,14 @@
 // The keys that walk a line of play, the same ones wherever there is a line: Browse, the Preflop Lab and Practice.
 
 /** The key somebody pressed, whatever the keyboard writes at the moment: with Korean, Russian or Greek letters on, the
- *  key marked F does not give an "f". Letters are capitals. */
+ *  key marked F does not give an "f". Letters are capitals. With Num Lock off the number pad has arrows, Home and End
+ *  where its digits are, and those are what was pressed. */
 export function pressed(e) {
   if (/^[a-z0-9]$/i.test(e.key)) return e.key.toUpperCase();
   if (e.key === '=') return '+'; // the same key without Shift
   if (e.key === '_') return '-';
   const by = /^(?:Key([A-Z])|(?:Digit|Numpad)(\d))$/.exec(e.code || '');
-  return by && !/^[+*/.,-]$/.test(e.key) ? by[1] || by[2] : e.key;
+  return by && !/^([+*/.,-]|Arrow.+|Page.+|Home|End|Insert|Clear)$/.test(e.key) ? by[1] || by[2] : e.key;
 }
 
 /** The key of each action of a decision: F folds, C checks or calls, A goes all in, R makes the one bet or raise there is,
