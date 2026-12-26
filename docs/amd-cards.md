@@ -103,5 +103,6 @@ cmd /c "cargo test --release -p solver --features rocm --lib multiway -- --ignor
 Windows restarts a graphics driver that does not answer for about two seconds,
 and what the card was solving is lost. GTOpen sends the card its work in short
 pieces to stay well below that: the longest on the RX 9070 XT was 0.1 seconds,
-and 0.5 while another program kept the card busy.
+and 0.5 while another program kept the card busy. It never happened there, but
+that PC allows its driver 20 seconds, so the usual two have not been tried.
 If it happens, send the log of the check as it is.
