@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.115.1 - 2026-12-26
+
+- Setup: SPEED also shows a number for a solve that is done within a second, such as a river, and after a refresh of the page. It stayed empty there.
+
 ## 1.115.0 - 2026-12-26
 
 - There is a second set of colors for people who tell red from green badly. In the usual colors a check and a bet, a good play and a mistake, or hearts and clubs can look the same to them. In the second set blue stands where green was and orange where red was, a fold is grey, and colors that stand side by side also differ in brightness. White text on them reads at least as well as before.
