@@ -1158,7 +1158,7 @@ export function initStreetReports(el, ctx) {
       }
     });
     body.querySelector('#sr-sweep')?.addEventListener('click', () => runSweep(player, body.querySelector('#sr-sizes').value));
-    body.querySelector('#sr-sweep-stop')?.addEventListener('click', () => api.reportsStop().catch(() => {}));
+    body.querySelector('#sr-sweep-stop')?.addEventListener('click', () => { if (S.sweep.name) api.reportsStop(S.sweep.name).catch(() => {}); });
     body.querySelector('#sr-sweep-open')?.addEventListener('click', () => ctx.openReport?.(S.sweep.name));
   }
 
@@ -1175,12 +1175,13 @@ export function initStreetReports(el, ctx) {
       const spot = SR.streetSpot(r.spot, view);
       const name = `Best size ${spot.board} ${pos(player)}`;
       await api.reportsRun({ name, spot, boards: [spot.board], sweep: { player, sizes, keep_variants: false } });
+      if (seq === S.seq && S.sweep) S.sweep.name = name;
       const t0 = Date.now();
       for (;;) {
         await new Promise(res => setTimeout(res, 1500));
         const st = await api.reportsStatus();
         if (!st.running || st.name !== name) {
-          if (st.error) throw new Error(st.error);
+          if (st.error && st.name === name) throw new Error(st.error);
           break;
         }
         if (seq === S.seq && S.sweep) {
@@ -1190,7 +1191,7 @@ export function initStreetReports(el, ctx) {
         }
       }
       const out = await api.reportsGet(name);
-      if (!out.flops?.length) throw new Error('Stopped before the sizes were solved.');
+      if (!out.flops?.length) throw new Error(out.error || 'Stopped before the sizes were solved.');
       if (seq === S.seq) S.sweep = { name, card, sizesText, row: out.flops[0] };
       ctx.refreshReports?.();
     } catch (e) { if (seq === S.seq) S.sweep = { sizesText, card, error: e.message || String(e) }; }

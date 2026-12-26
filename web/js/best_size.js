@@ -501,7 +501,7 @@ export function initBrowseBestSize(el, ctx) {
       (S.running ? `<button type="button" class="btn danger xs" id="bsb-stop">STOP</button>`
         : `<button type="button" class="btn xs" id="bsb-run" ${S.key == null ? 'disabled' : ''}>FIND</button>`) + `</div>` + body;
     el.querySelector('#bsb-run')?.addEventListener('click', run);
-    el.querySelector('#bsb-stop')?.addEventListener('click', () => api.reportsStop().catch(() => {}));
+    el.querySelector('#bsb-stop')?.addEventListener('click', () => api.reportsStop(S.name).catch(() => {}));
     el.querySelector('#bsb-report')?.addEventListener('click', () => openSavedReport(S.rep.name, ctx));
     el.querySelector('#bsb-use')?.addEventListener('click', () => {
       const row = S.rep.flops[0];
@@ -524,7 +524,7 @@ export function initBrowseBestSize(el, ctx) {
         sweep: { player: S.player, sizes: uniq, keep_variants: false },
       });
     } catch (e) { S.error = e.message; render(); return; }
-    S.running = true; S.rep = null; S.error = ''; S.status = 'starting…';
+    S.running = true; S.rep = null; S.error = ''; S.status = 'starting…'; S.name = name;
     // the progress bar: every solve the sweep may run, and when each began
     const grid = uniq.length, total = started?.solves_per_board || grid + 3;
     const t0 = Date.now();
@@ -535,7 +535,8 @@ export function initBrowseBestSize(el, ctx) {
     S.poll = setInterval(async () => {
       let st;
       try { st = await api.reportsStatus(); } catch { return; }
-      if (st.running) {
+      // (with a report waiting behind this run, that one is running when it has ended)
+      if (st.running && st.name === name) {
         // the server's clock only moves when a new solve starts: count here
         const now = Date.now();
         S.status = `${st.step || 'starting'} · ${(Math.max(st.seconds || 0, (now - t0) / 1000) / 60).toFixed(1)} min`;
@@ -553,9 +554,10 @@ export function initBrowseBestSize(el, ctx) {
         return;
       }
       clearInterval(S.poll); S.poll = null; S.running = false;
-      if (st.error) S.error = st.error;
+      if (st.error && st.name === name) S.error = st.error;
       try {
         const rep = await api.reportsGet(name);
+        if (rep.error) S.error = rep.error;
         if (rep.flops?.length) S.rep = rep;
         else if (!S.error) S.error = 'stopped before the sweep finished';
       } catch (e) { S.error = S.error || e.message; }

@@ -890,7 +890,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       refreshLibrary();
     }
   });
-  els.stop.addEventListener('click', () => api.reportsStop().catch(() => {}));
+  els.stop.addEventListener('click', () => { if (S.running) api.reportsStop(S.running.name).catch(() => {}); });
 
   // fromRun: the poll follows a RUN click, so a not-running status must be
   // reported even if the run died before the first tick painted progress —
