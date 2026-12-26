@@ -118,7 +118,7 @@ fn e(err: impl std::fmt::Debug) -> String {
 /// every set of kernels a game can use.
 fn allowed(s: &PreflopSolver) -> Result<(), String> {
     #[cfg(feature = "rocm")]
-    for (kernels, used) in [
+    let sets = [
         (Kernels::Lab, true),
         (Kernels::LabBlockers, s.cfg.card_removal),
         (Kernels::LabPrizes, s.icm.is_some()),
@@ -126,14 +126,18 @@ fn allowed(s: &PreflopSolver) -> Result<(), String> {
         (Kernels::LabNet, s.leaf_can_run_on_gpu()),
         (Kernels::LabThreeWayNet, s.leaf3.is_some()),
         (Kernels::LabPayoutNet, s.leaf_payout_net().is_some()),
-    ] {
-        if used {
-            crate::hip::check::passed(kernels)?;
-        }
+    ];
+    #[cfg(feature = "rocm")]
+    {
+        let used = sets.iter().filter(|(_, used)| *used);
+        let used: Vec<Kernels> = used.map(|&(kernels, _)| kernels).collect();
+        crate::hip::check::all_passed(&used)
     }
     #[cfg(not(feature = "rocm"))]
-    let _ = s;
-    Ok(())
+    {
+        let _ = s;
+        Ok(())
+    }
 }
 
 /// Every kernel text the app's engine has compiled, by name, for

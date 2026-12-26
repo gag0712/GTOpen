@@ -7481,11 +7481,26 @@ fn write_card_programs() {
     std::process::exit(0);
 }
 
+/// AMD's libraries can end the program that calls them, and with it what the
+/// user has not saved. So another run of this one, which ends in here, tries
+/// all that is new to a card or a driver first (`solver::hip::apart`).
+#[cfg(feature = "rocm")]
+fn try_amd_card_apart() {
+    const WORD: &str = "--try-amd-card";
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some(WORD) {
+        solver::hip::apart::run(args);
+    }
+    solver::hip::apart::try_first(WORD, "cache/amd_card_tried.txt".into());
+}
+
 #[tokio::main]
 async fn main() {
     #[cfg(feature = "gpu")]
     write_card_programs();
     init_rayon();
+    #[cfg(feature = "rocm")]
+    try_amd_card_apart();
     let state = Arc::new(AppState {
         session: Mutex::new(None),
         discard_solve: AtomicBool::new(false),

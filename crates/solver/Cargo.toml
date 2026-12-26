@@ -50,6 +50,12 @@ objc2-metal = { version = "0.3", optional = true, default-features = false, feat
 name = "solve-cli"
 path = "src/bin/solve_cli.rs"
 
+# (has a main of its own: it is a program and its second run)
+[[test]]
+name = "hip_apart"
+harness = false
+required-features = ["rocm"]
+
 [features]
 # solve on NVIDIA cards (CUDA)
 gpu = ["dep:cudarc", "card"]
