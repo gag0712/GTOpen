@@ -159,6 +159,27 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   await wait(60);
   assert.equal(pc.els.main.innerHTML, before, 'the session that is open keeps its own flops and notes');
 
+  // the same moment, and the user has written a note: it is sent, and not in what arrives
+  await pc.open('A');
+  const mark = () => pc.els.main.querySelector(`.mh-row[data-id="${A[0].id}"] .mh-mk`), at = El.prototype.getBoundingClientRect;
+  El.prototype.getBoundingClientRect = () => ({ top: 10, bottom: 30, left: 10, right: 30, width: 20, height: 20 });   // (the box closes when its mark is nowhere)
+  mark().click();
+  const box = document.querySelector('.mh-markbox textarea');
+  late = new Promise(ok => { arrive = ok; });
+  asked.length = 0; done = 8;
+  await until('the page asks once more', () => asked.includes('/api/hands/get'));
+  box.value = 'he always calls'; box.fire('input', { target: box });
+  await until('the note is sent', () => db.get('A').notes);
+  await wait(20);
+  arrive(); late = null;
+  await wait(60);
+  assert.equal(mark().dataset.tip, 'he always calls');
+  // what another window writes later is not hidden by it
+  db.get('A').notes = { [A[0].id]: { note: 'from the phone' } };
+  await pc.open('B'); await pc.open('A');
+  assert.equal(mark().dataset.tip, 'from the phone');
+  El.prototype.getBoundingClientRect = at;
+
   running = null; done = 0;
   await until('the check has ended', () => !pc.app.busy());
 }

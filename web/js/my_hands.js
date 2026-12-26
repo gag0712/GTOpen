@@ -448,10 +448,10 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
     renderSide(); render();
     if (!name) return;
     try {
-      const got = await api.handsGet(name);
+      const asked = performance.now(), got = await api.handsGet(name);
       if (S.name !== name) return;
       S.doc = got.doc; S.results = got.results || {};
-      takeMarks(got.notes);
+      takeMarks(got.notes, asked);
       rebuild();
     } catch (e) { S.note = plain(e); }
     render();
@@ -619,11 +619,14 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
   const canMark = () => S.level >= NOTE_LEVEL;
   const withMarks = rows => { for (const r of rows) r.mark = markOf(S.marks[r.hand.id]); return rows; };
   const unsaved = new Map();   // session and hand id -> { name, id, change, timer, told }
+  let sent = [];               // the same, gone out: `at`, when the server had it
   let writing = Promise.resolve();
-  // what the server has, under what this page has not sent yet
-  function takeMarks(notes) {
+  // What the server had, under what this page has changed. `asked`: when the
+  // request for it went out. A change sent after that may not be in the reply.
+  function takeMarks(notes, asked) {
     S.marks = { ...notes };
-    for (const u of unsaved.values()) if (u.name === S.name) S.marks[u.id] = changed(S.marks[u.id], u.change);
+    sent = sent.filter(u => !(u.at < asked));
+    for (const u of [...sent, ...unsaved.values()]) if (u.name === S.name) S.marks[u.id] = changed(S.marks[u.id], u.change);
   }
   function mark(id, change, wait = 0) {
     const key = JSON.stringify([S.name, id]), was = unsaved.get(key);
@@ -640,7 +643,10 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
     if (!u) return;
     clearTimeout(u.timer);
     unsaved.delete(key);
-    try { await api.handsNote(u.name, u.id, u.change); } catch (e) {
+    const out = { ...u, at: Infinity };
+    sent.push(out);
+    try { await api.handsNote(u.name, u.id, u.change); out.at = performance.now(); } catch (e) {
+      sent = sent.filter(x => x !== out);
       // GTOpen is not answering (it is being restarted): kept, and tried again
       const again = !e?.status, now = unsaved.get(key);
       if (again) {
@@ -973,9 +979,9 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
         if (S.name === run.name && !run.sizing && st.done >= run.seen + 4) {
           run.seen = st.done;
           try {
-            const got = await api.handsGet(run.name, true);
+            const asked = performance.now(), got = await api.handsGet(run.name, true);
             // (the user may have gone to another session while they were on their way)
-            if (S.name === run.name) { S.results = got.results || {}; if (canMark()) takeMarks(got.notes); rebuild(); renderList(); }
+            if (S.name === run.name) { S.results = got.results || {}; if (canMark()) takeMarks(got.notes, asked); rebuild(); renderList(); }
           } catch { /* next round */ }
         }
         renderRun();
@@ -1021,13 +1027,13 @@ export function initMyHands({ els, toast, openHand, namesLab = () => false }) {
   // again before anything is written back.
   async function finish(name, own = true) {
     try {
-      const here = S.name === name && own;
+      const here = S.name === name && own, asked = performance.now();
       const got = here ? { doc: S.doc, ...(await api.handsGet(name, true)) } : await api.handsGet(name);
       got.results = got.results || {};
       const rows = rowsOf(got.doc, got.results, false);
       got.doc.summary = summaryOf(got.doc, rows);
       await api.handsSave(name, got.doc, false);
-      if (S.name === name) { S.doc = got.doc; S.results = got.results; takeMarks(got.notes); S.rows = withMarks(rows); S.counts = null; }
+      if (S.name === name) { S.doc = got.doc; S.results = got.results; takeMarks(got.notes, asked); S.rows = withMarks(rows); S.counts = null; }
     } catch (e) { if (S.name === name) S.note = plain(e); }
     await loadSessions();
     render();
