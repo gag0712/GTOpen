@@ -448,9 +448,10 @@ impl PreflopSolver {
     }
 
     /// Scale the averages of the seats in `who` by `keep` (0 clears them). A
-    /// locked decision keeps its own, each hand's brought back to a sum of 1:
-    /// they are how the seat was solved there, and every solve wears them down
-    /// a little without adding to them.
+    /// locked decision keeps its own, its heaviest hand's brought back to a
+    /// sum of 1: they are how the seat was solved there, and every solve wears
+    /// them down a little without adding to them. The other hands move by the
+    /// same factor, so that `newcomers` still knows who hardly got there.
     pub(super) fn fade_averages(&mut self, who: &[bool], keep: f32) {
         // SAFETY: &mut self, no traversal is running
         let sums = unsafe { self.strat_sum.slice_mut() };
@@ -460,12 +461,10 @@ impl PreflopSolver {
             }
             let block = &mut sums[nd.data_off..nd.data_off + nd.actions.len() * NUM_CLASSES];
             if self.point_locks.contains_key(&(i as u32)) {
-                for h in 0..NUM_CLASSES {
-                    let sum: f32 = block[h..].iter().step_by(NUM_CLASSES).sum();
-                    if sum > 1e-12 {
-                        let hand = block[h..].iter_mut().step_by(NUM_CLASSES);
-                        hand.for_each(|v| *v /= sum);
-                    }
+                let weight = |h: usize| block[h..].iter().step_by(NUM_CLASSES).sum::<f32>();
+                let most = (0..NUM_CLASSES).map(weight).fold(0.0, f32::max);
+                if most > 1e-12 {
+                    block.iter_mut().for_each(|v| *v /= most);
                 }
             } else {
                 block.iter_mut().for_each(|v| *v *= keep);

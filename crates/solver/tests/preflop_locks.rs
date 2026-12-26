@@ -56,9 +56,34 @@ fn with_file<T>(f: impl FnOnce(&str) -> T) -> T {
 /// The game solved without a lock (solved once for all tests).
 fn solved() -> PreflopSolver {
     static SAVE: OnceLock<Vec<u8>> = OnceLock::new();
-    let save = SAVE.get_or_init(|| {
+    once(&SAVE, || {
         let mut s = game();
         solve(&mut s);
+        s
+    })
+}
+
+/// 3-handed 100bb after 200 rounds, solved once too: deep enough that a bad
+/// hand has no business in a 3-bet pot.
+fn deep() -> PreflopSolver {
+    static SAVE: OnceLock<Vec<u8>> = OnceLock::new();
+    once(&SAVE, || {
+        let cfg: PreflopConfig = serde_json::from_value(serde_json::json!({
+            "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 100.0,
+            "limp": false, "open_raises": [2.5], "raise_mults": [3.5], "fourbet_mults": [2.3],
+            "max_raises": 3, "add_allin": false, "rake_pct": 0.0, "realization": "balanced"
+        }))
+        .unwrap();
+        let mut s = PreflopSolver::new(cfg, table()).unwrap();
+        (0..200).for_each(|_| s.iterate());
+        s
+    })
+}
+
+/// A copy of the game that `make` makes the first time.
+fn once(save: &OnceLock<Vec<u8>>, make: impl FnOnce() -> PreflopSolver) -> PreflopSolver {
+    let save = save.get_or_init(|| {
+        let s = make();
         with_file(|path| {
             s.save_game(path).unwrap();
             std::fs::read(path).unwrap()
@@ -522,32 +547,18 @@ fn hero_mode_and_the_trust_dial_solve_around_locks() {
 /// locked as solved.
 #[test]
 fn hands_a_lock_brings_along_are_not_played_at_random() {
-    // deep enough that a bad hand has no business in a 3-bet pot
-    let cfg: PreflopConfig = serde_json::from_value(serde_json::json!({
-        "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 100.0,
-        "limp": false, "open_raises": [2.5], "raise_mults": [3.5], "fourbet_mults": [2.3],
-        "max_raises": 3, "add_allin": false, "rake_pct": 0.0, "realization": "balanced"
-    }))
-    .unwrap();
-    let mut solved = PreflopSolver::new(cfg, table()).unwrap();
-    (0..200).for_each(|_| solved.iterate());
-    let copy = |s: &PreflopSolver| {
-        with_file(|path| {
-            s.save_game(path).unwrap();
-            PreflopSolver::load_game(path, table()).unwrap()
-        })
-    };
+    let mut solved = deep();
     let before = play(&solved, &[]);
     // the button's answer to the big blind's 3-bet
     let vs3bet = [OPEN, 0, 2];
 
-    let mut hero = copy(&solved);
+    let mut hero = deep();
     hero.set_hero(Some(BB)).unwrap();
-    let mut frozen = copy(&solved);
+    let mut frozen = deep();
     frozen
         .set_table(vec![true, false, false], vec![None; 3])
         .unwrap();
-    let mut held = copy(&solved);
+    let mut held = deep();
     held.lock_spot(&vs3bet, &LockMode::Freeze).unwrap();
     for (what, mut s) in [("hero", hero), ("frozen", frozen), ("as solved", held)] {
         // the button opens 80%
@@ -586,6 +597,20 @@ fn hands_a_lock_brings_along_are_not_played_at_random() {
         let h = class_index(hi, lo, suited);
         assert!(close(&hand(&was, h), &hand(&now, h), 1e-6), "{h}");
     }
+}
+
+/// A decision locked once more after a solve is locked from the same play as
+/// the first time: which hands hardly got there is still known.
+#[test]
+fn a_lock_set_again_after_a_solve_is_the_same() {
+    let mut s = deep();
+    let vs3bet = [OPEN, 0, 2];
+    s.lock_spot(&vs3bet, &LockMode::Freeze).unwrap();
+    let first = play(&s, &vs3bet);
+    s.restart_after_locks();
+    (0..20).for_each(|_| s.iterate());
+    s.lock_spot(&vs3bet, &LockMode::Freeze).unwrap();
+    assert!(close(&play(&s, &vs3bet), &first, 1e-3));
 }
 
 /// A lock keeps the average it was made from. That is no solve of the seat.
