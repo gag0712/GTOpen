@@ -954,6 +954,7 @@ small.was { margin-left: 5px; font: 10px var(--font-data); color: var(--ink-dim)
 .htb-h.short .hand-line { font-size: 11px; line-height: 1.35; gap: 6px; }
 .hand-line.off { opacity: .6; }
 .hand-line .hl-lab { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hl-lab .lab-short { display: none; }
 .hand-line .hl-f { flex: none; min-width: 46px; text-align: right; font-weight: 600; }
 .hand-line .hl-ev { flex: none; min-width: 40px; text-align: right; font-weight: 400; opacity: .92; }
 .htb-h.short .hl-f { min-width: 36px; }
@@ -1329,6 +1330,27 @@ small.was { margin-left: 5px; font: 10px var(--font-data); color: var(--ink-dim)
 #hand-pop .hth .hl-head .hl-ev { min-width: 26px; }
 #hand-pop .htb.flat { height: 30px; font-size: 10px; padding: 0 7px; }
 #hand-pop .hand-line.hv-main, #hand-pop .htb-h.short .hand-line.hv-main { font-size: 11px; gap: 10px; }
+@media (max-width: 480px) {
+  /* a phone: the tiles under the grid go two in a row, with the compact names */
+  .hand-tiles.cols3 { grid-template-columns: 1fr 1fr; }
+  .hl-lab .lab-full { display: none; }
+  .hl-lab .lab-short { display: inline; }
+  #hands-content .hand-line:not(.hv-main, .hl-head) { font-size: 11px; column-gap: 6px; }
+  #hands-content .hl-f { min-width: 36px; }
+  #hands-content .hl-ev { min-width: 30px; }
+  /* the popup has room for three in a row when they waste none (`fitTiles` in
+     tip_place.js puts two in a row when that is not enough) */
+  #hand-pop .hand-tiles.cols3 { grid-template-columns: 1fr 1fr 1fr; }
+  #hand-pop .hand-tiles.cols3 .hand-tile .hth { padding: 2px 3px; }
+  #hand-pop .hand-tiles.cols3 .hand-lines { padding: 1px 3px 2px; }
+  #hand-pop .hand-tiles.cols3 .htb-h.short .hand-line:not(.hv-main), #hand-pop .hand-tiles.cols3 .hth .hl-head { gap: 3px; }
+  #hand-pop .hand-tiles.cols3 .hth .hl-head { margin-left: 4px; }
+  #hand-pop .hand-tiles.cols3 .htb-h.short .hl-f { min-width: 30px; }
+  #hand-pop .hand-tiles.cols3 .htb-h.short .hl-ev, #hand-pop .hand-tiles.cols3 .hth .hl-head .hl-ev { min-width: 24px; }
+  /* WHY: the words of a reason under its number, not in a narrow column beside it */
+  #hand-pop .why-pop .pr { grid-template-columns: 96px 44px 1fr; row-gap: 1px; }
+  #hand-pop .why-pop .pr .w { grid-column: 1 / -1; }
+}
 
 .summary-row {
   display: flex; align-items: center; gap: 10px;

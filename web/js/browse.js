@@ -5,7 +5,7 @@ import { cellInfo, cellCombos, comboIndex, cardToString, cardFromString,
          rank, suit, RANKS, SUIT_GLYPH, SUITS } from './cards.js';
 import { api, toast } from './api.js';
 import { cleanPositions, positionLabel, samePositions } from './positions.js';
-import { placeGridTip } from './tip_place.js';
+import { fitTiles, placeGridTip } from './tip_place.js';
 import { paintGridText, remeasureGridText, textOn, BLACK } from './cell_text.js';
 import { either, heat, onColors, real } from './palette.js';
 import { GAINS, WHY_COLORS, WHY_REST, WHY_PENDING, WHY_COST, gainsKey,
@@ -73,6 +73,24 @@ export function guessNote(labels, now, asked) {
   return rare.length
     ? `. The solve hardly ever takes ${rare.join(' or ')} here, so which hands do it now is a guess: look at the grid, and pick hands to set them yourself`
     : '';
+}
+
+/** An action's compact name: the kind plus %-of-pot only ("Bet 75%", "Check",
+ *  "All-in"). Chip amounts stay in the side panel and the tooltips. */
+export function compactAction(act) {
+  if (act.label.startsWith('All-in')) return 'All-in';
+  const m = act.label.match(/\((\d+)%\)/);
+  if (act.kind === 'bet' && m) return `Bet ${m[1]}%`;
+  // anything else with a bracket (a raise) keeps its amount: "Raise 12"
+  return shortAction(act.label);
+}
+
+/** The name on a combo tile of the side panel. A phone has room for the
+ *  compact one only (app.css): three bets that all read "Be…" are no use. */
+export function tileAction(act) {
+  const compact = compactAction(act);
+  return compact === act.label ? act.label
+    : `<span class="lab-full">${act.label}</span><span class="lab-short">${compact}</span>`;
 }
 
 /** Solves of the spot that have ended, from the server's status. The one that
@@ -3920,6 +3938,7 @@ export class Browser {
     const wait = left || (this.mode === 'why' ? this.whyWaitNote() : '');
     pop.innerHTML = (wait ? `<div class="pop-note">${wait}</div>` : '') + this.handTilesHtml(d, true);
     pop.classList.remove('hidden');
+    fitTiles(pop);
     // beside the hovered cell, inside the grid's panel (never over the
     // right-hand side), where it covers the fewest hands of the range
     placeGridTip(cellEl, pop);
@@ -3929,14 +3948,9 @@ export class Browser {
     if (this.handPop) this.handPop.classList.add('hidden');
   }
 
-  // Popup-compact action label: the kind plus %-of-pot only ("BET 75%",
-  // "CHECK", "ALL-IN") — chip amounts stay in the side panel and tooltips.
+  // Popup-compact action label: "BET 75%", "CHECK", "ALL-IN".
   miniLabel(act) {
-    if (act.label.startsWith('All-in')) return 'ALL-IN';
-    const m = act.label.match(/\((\d+)%\)/);
-    if (act.kind === 'bet' && m) return `BET ${m[1]}%`;
-    // anything else with a bracket (a raise) keeps its amount: "RAISE 12"
-    return shortAction(act.label).toUpperCase();
+    return compactAction(act).toUpperCase();
   }
 
   /** `was`: `{ hand }`, the same combo in the kept solve (null: it hardly gets
@@ -3961,7 +3975,7 @@ export class Browser {
       if (was) lines.push(`<div class="hand-line"><span class="hl-lab">was</span><span class="hl-ev">${said(isEq ? was.hand?.eq : was.hand?.ev)}</span></div>`);
       if (!isEq && isActor && h.evs) {
         for (let k = acts.length - 1; k >= 0; k--) {
-          lines.push(`<div class="hand-line"><span class="hl-lab">${mini ? this.miniLabel(acts[k]) : acts[k].label}</span>` +
+          lines.push(`<div class="hand-line"><span class="hl-lab">${mini ? this.miniLabel(acts[k]) : tileAction(acts[k])}</span>` +
             `<span class="hl-ev">${h.evs[k] != null ? fmt(h.evs[k]) : '—'}</span></div>`);
         }
       }
@@ -4004,7 +4018,7 @@ export class Browser {
         return `data-tip="${esc(text)}" data-tip-html="${esc(html)}"`;
       };
       const line = (k, f, off) =>
-        `<div class="hand-line${off ? ' off' : ''}"><span class="hl-lab">${mini ? this.miniLabel(acts[k]) : acts[k].label}</span>` +
+        `<div class="hand-line${off ? ' off' : ''}"><span class="hl-lab">${mini ? this.miniLabel(acts[k]) : tileAction(acts[k])}</span>` +
         nums(`<span class="hl-f">${freqPct(f)}</span>` +
           wasCell(was && this.was.same[k] == null ? 'new' : was?.hand ? freqPct(before(k)) : '—') +
           `<span class="hl-ev">${ev(k)}</span>`) + '</div>';
@@ -4022,7 +4036,7 @@ export class Browser {
       for (const j of was?.hand ? this.was.gone : []) {
         const act = this.was.view.actions[j], f = was.hand.strategy[j];
         if (f < 0.001) continue;
-        lines.push(`<div class="hand-line off"><span class="hl-lab">${mini ? this.miniLabel(act) : act.label}</span>` +
+        lines.push(`<div class="hand-line off"><span class="hl-lab">${mini ? this.miniLabel(act) : tileAction(act)}</span>` +
           nums(`<span class="hl-f">gone</span>${wasCell(freqPct(f))}<span class="hl-ev">—</span>`) + '</div>');
       }
       const headRow = mini ? '' : `<div class="hand-line hl-head"><span class="hl-lab"></span>${nums(heads)}</div>`;
