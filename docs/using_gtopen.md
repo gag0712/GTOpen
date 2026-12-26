@@ -5,7 +5,7 @@ The details behind the [README](../README.md)'s tour: units, preflop sizes and v
 ## Units
 
 - **Preflop:** every amount is in big blinds, the blinds too. For $2/$5, enter a small blind of `0.4` and a big blind of `1`.
-- **Postflop bet sizes** are percentages of the pot. `33 75` offers two sizes, `a` means all-in, `a300` means all-in only where that is at most 300% of the pot, and `2.5x` means a raise multiple.
+- **Postflop bet sizes** are percentages of the pot. `33 75` offers two sizes, `a` means all-in, `a300` means all-in only where that is at most 300% of the pot, and `2.5x` means a raise multiple. `e` is the geometric size: the same share of the pot on every street that is left, so that the last bet is all-in. With 100 in the pot and 1,300 behind it bets the pot on the flop, the turn and the river. `2e` does that over two streets (this one and the next), and `e150` never bets more than 150% of the pot.
 - **Preflop Lab action labels** read in bb: "Raise 4 bb", "Call 3 bb", "3-bet 11 bb (2.75x)". A raise shows the total it goes to, a call shows what you add.
 
 ## Preflop Lab
@@ -29,7 +29,7 @@ The details behind the [README](../README.md)'s tour: units, preflop sizes and v
 The Preflop Lab does not play out the flop, turn and river. It estimates what each hand is worth once the flop comes:
 
 - **Two-player flops** use **learned flop values**: a neural net (the leaf net, `cache/leaf_net_v4.bin`) trained on exact flop solves. It values hands by how they play after the flop and counts rake on the final pot.
-- **Three-player flops** use a second net (`cache/leaf_net_3p_v1.bin`) trained on solved three-player flops, except in games with tournament payouts. Without it a three-way flop was valued as if everyone checked to showdown, which gives every hand its full share of the pot and made calls into three-way pots look too good.
+- **Three-player flops** use a second net (`cache/leaf_net_3p_v1.bin`) trained on solved three-player flops. With tournament payouts its share of the pot is turned into prize money. Without it a three-way flop was valued as if everyone checked to showdown, which gives every hand its full share of the pot and made calls into three-way pots look too good.
 - **Tournament payouts and bounties** use one more net on two-player flops (`cache/leaf_net_icm_v1.bin`), trained on flops solved for prize money: it knows that players take fewer risks near the money and more when a bounty can be won.
 - **Pots with four or more players and all-in pots** use a simpler estimate.
 - **Blockers** are on for every new game, tournament payouts included: each hand accounts for the cards it takes away from the other players' ranges.
@@ -64,8 +64,13 @@ The solver works on a spot in proportion to how often hands reach it. The ranges
 
 To study such a line, give that seat a player model that takes the action, then solve again. **How to study this line**, beside the title of such a spot, lists the steps for that exact action: which player type to pick, which tab and brush of its editor to use, then RE-SOLVE. The result is how to play against that player, not the equilibrium of the original game.
 
+## Setup/Solve Postflop
+
+**A tree from PioSOLVER.** The last entry of the list beside the OOP and IP ranges opens one: copy the tree's settings on PioSOLVER's tree building page and paste them, or open the `.txt` file they were saved in. The ranges, board, pot, stacks, rake and bet sizes go into Setup, and a note under the ranges says what is not the same here.
+
 ## Browse Postflop
 
+- **Keys.** F folds, C checks or calls, A goes all-in, R makes the one bet or raise there is, 1 2 3 choose among several: each action shows its key. ← (or Backspace) goes back a decision and → forward again. + and − put the next higher or lower card on the turn or the river and stay at the decision on screen. The same keys, without + and −, walk the line in the Preflop Lab.
 - **Lock box.** Click or drag hands in the grid (none picked means the whole range), type how often they take each action, and press **LOCK**. For a whole range, **Scale**, **Least EV loss** and **Least exploitable** are three ways to choose which hands shift; hover each to read what it does.
 - **Lock by group.** Set FILTERS (top pair, flush draws, one suit) and choose "the hands your filters show".
 - **Locks list.** On the HANDS OF line above the grid, each lock is a chip that says who, where and what. Click one to go there, or remove it with its ×. Undo and redo lock edits with the buttons or Ctrl+Z / Ctrl+Shift+Z.
@@ -79,6 +84,7 @@ To study such a line, give that seat a player model that takes the action, then 
   - **Lead %** is how often the player bets first into whoever made the last bet or raise. **Stab %** is how often they bet once that player has checked, or when nobody raised.
   - **Usual bet, % of pot** puts their bets and raises on the nearest size on your menu. A player set to 75 shoves only when all-in is the nearest size.
   - A model saved before these boxes has one number for lead and stab and always uses the smallest or the largest size. It plays as it did until you edit it.
+- **Copy range.** The button on the line above the grid copies the hands that get to this decision as text, or only those that take one action, for Setup's range box or another program. It is always the solve's own play, also while EXPLOIT is on. The Preflop Lab has the same button above its chart.
 - **Find best size** (Actions panel, at OOP's first flop decision or IP's after a check) searches for the best single bet size on the current board.
 
 ## Postflop Reports
@@ -94,6 +100,7 @@ Reports use the configuration in **Setup/Solve Postflop** and solve each flop in
 - **Against a player model** (was "vs modeled villain") applies one available player model from the Preflop export. It does not copy Browse's manual locks or lock both players. The current selection prefers OOP when both players have models.
 - **Compare** reads a second report at the same point of the action line, over the flops both reports share. Each step of the line is matched by action label, or by the same kind of action at the nearest pot-relative size (within 5% of the pot), so a 50% bet in a 10bb pot matches a 50% bet in a 20bb pot. When the starting pots differ, EV is shown as a share of the pot. IP's EV change mirrors OOP's, so only OOP's is listed per flop.
 - **Find the best bet size** (a best size sweep) finds the best single size for one bet: IP's flop bet after a check, or OOP's first flop bet. Each flop is solved once per candidate size (default 25 / 33 / 50 / 75 / 125% pot, to 0.15% pot), then up to 3 more times between the best size's neighbours. The **Best size** view shows the best size per flop, the tie band (sizes whose EV gap is within the solves' combined exploitability, which the solves cannot separate), the best size mix by texture, and the EV lost by always using one size. Each candidate size is also kept as an ordinary report you can browse by node. A sweep costs about (sizes + 3) solves per flop. After the first size of a flop, each solve starts from what the solve of the nearest size learned, so it needs about half the rounds; the accuracy it stops at is the same.
+- **As CSV.** The button beside an open report's title saves the decision you are reading for a spreadsheet: a line per flop with every player's equity, EV and EQR and how often each action is taken, or in the Hand classes view a line per kind of hand on each flop. With a filter on, only the flops you see are in it.
 - **Open in Browse** rebuilds and solves the selected report spot; it does not load a stored full solve. Match the board, action line, sizes, and modeling assumptions when comparing frequencies. Different convergence targets can still produce differences.
 
 The players are named by seat (BB, BTN) when the report's spot knows the seats, otherwise OOP and IP. Sorted by board rank, the chart names each run of flops with the same high card under its bars. Use **Group by → High card** in Chart or Table, click column headings to sort, or switch to Hand classes and Textures. Hover a strategy bar for every action's frequency, including zeroes. Search and delete completed reports from the library.

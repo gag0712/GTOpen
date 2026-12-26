@@ -32,10 +32,12 @@ solve on the CPU.
 
 `crates/solver/src/metal/` reuses the CUDA engine's plan (`gpu/plan.rs`), so
 both visit the same nodes. The kernels (`kernels.metal`) are compiled when the
-program starts to use them; Xcode is not needed. Arenas are 32-bit numbers in
-memory shared by CPU and GPU, next to the CPU solver's own copy. A round is cut
-into command buffers of bounded work, so that macOS neither stops them nor
-freezes the screen. The server's side is `crates/server/src/metal.rs`.
+program starts to use them; Xcode is not needed. They are compiled as Metal 3.0,
+what macOS 13 understands, so that a newer function fails on every Mac and not
+only on an older one. Arenas are 32-bit numbers in memory shared by CPU and GPU,
+next to the CPU solver's own copy. A round is cut into command buffers of
+bounded work, so that macOS neither stops them nor freezes the screen. The
+server's side is `crates/server/src/metal.rs`.
 Whether a tree fits, in both copies, is asked before each solve: a flop with
 6 GB of GPU buffers takes about 8 GB in all. macOS counts the memory of the
 solver before it as used for up to a second and a half after it is gone, so

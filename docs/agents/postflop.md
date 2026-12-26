@@ -146,20 +146,29 @@ menus: "Flops three players take" in [my-hands.md](my-hands.md).
 ## Bet sizes and PioSOLVER trees
 
 A size list (`parse_sizes`, `crates/solver/src/tree.rs`) takes `33` (% of the
-pot; a raise is measured after the call), `2.5x` (raises only), `a` (all-in)
-and `a300` (`BetSize::AllInUpTo`: all-in where it is at most 300% of the pot,
-counted like a percentage). The data pool does not know `a300`, so a solve
-with one is never shared (`OwnTree::check` in `crates/solver/src/share.rs`).
+pot; a raise is measured after the call), `2.5x` (raises only), `a` (all-in),
+`a300` (`BetSize::AllInUpTo`: all-in where it is at most 300% of the pot,
+counted like a percentage) and the geometric `e`, `2e`, `3e150`
+(`BetSize::Geometric`: the same share of the pot on this many streets, by
+default all that are left, the last one all-in; the number behind is the most,
+in % of the pot). A geometric size is worked out at each decision from the pot
+and the stack there, with one caller counted on every street, with three
+players too. After a street without a bet or with another size the shares that
+are left are simply new ones. The data pool knows neither `a300` nor `e`, so a
+solve with one is never shared (`OwnTree::check` in
+`crates/solver/src/share.rs`). Tests: `cargo test --release -p solver --test
+geometric_sizes`.
 
 Setup reads PioSOLVER's `#Key#Value` lines (`web/js/pio_tree.js`, no DOM; the
 window is `web/js/pio_import.js`). The two build the same tree from the same
 numbers, checked bet by bet against the 408 lines PioSOLVER wrote for one of
 its own trees: a raise is a share of the pot after the call in both, and an
-all-in is added only up to `AddAllinOnlyIfLessThanThisTimesThePot`. Two things
-differ: PioSOLVER counts the all-in threshold from the whole stack (GTOpen from
-the stack a street starts with), and it rounds every bet to whole chips. The
-first is said under the ranges with everything else GTOpen has no place for
-(`notes`). There is no way back into PioSOLVER: nobody could check it here.
+all-in is added only up to `AddAllinOnlyIfLessThanThisTimesThePot`. `e` was not
+in that tree; its manual describes the same size. Two things differ: PioSOLVER
+counts the all-in threshold from the whole stack (GTOpen from the stack a
+street starts with), and it rounds every bet to whole chips. The first is said
+under the ranges with everything else GTOpen has no place for (`notes`). There
+is no way back into PioSOLVER: nobody could check it here.
 Tests: `node tools/test_pio_tree.mjs`, `cargo test -p solver --test
 build_validation`.
 

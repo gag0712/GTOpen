@@ -76,6 +76,7 @@ const browser = () => {
     els: { matrix: { style: {} }, pot: { textContent: 'pot 6' }, history: { scrollTop: 0, scrollLeft: 90 } },
     live: { text: '', pct: 1.2, shown: 3, last: 0, took: 0, timer: null },
     path: [{ type: 'action', index: 0 }], line: [{ type: 'action', index: 0 }], lineHistory: [],
+    walk: { ready() {}, forget() {} },
     view: node(0.2), _refreshGen: 0, _exploitGen: 0, lockSel: new Set(['0,0']), lockLabels: [], lockCells: new Map(),
     player: 0, mode: 'ev', actionFilter: 1, blockerSort: { col: 1, dir: 1 }, selectedCell: [0, 0],
     filterCats: new Set(['tp']), filterSuits: new Set(), handsTab: 'filters', pendingLockEdits: 0, pathLabels: ['Check'],

@@ -133,7 +133,9 @@
             <textarea id="range-text" aria-label="Range text" spellcheck="false" data-tip="Examples: AA · TT+ · A5s-A2s · 99-66 · ATs+ · KQo · AhKh (exact combo) · QQ:0.5 (50% weight) · [50]QQ,JJ[/50] (50% for all of them). Later entries overwrite earlier ones. Ranges copied from PioSOLVER, GTO+, GTO Wizard, Flopzilla or Equilab can be pasted as they are. A whole PioSOLVER tree pasted here is opened as one." placeholder="AA,AKs,KQs:0.5,A5s-A2s,JJ-88…"></textarea>
             <div class="btn-row">
               <button id="range-apply-text" class="btn" data-tip="Replaces this player's entire range with the text. If a part of it cannot be read, the range stays as it was and the part is named.">apply text</button>
-              <span id="range-combo-count" class="mono dim" tabindex="0" data-tip="Weighted combos, before board card removal.">0 combos</span>
+              <button type="button" id="range-undo" class="btn ghost" data-tip="Takes back the last change of this range: a stroke in the grid, clear, fill, applied text, or a range that came with another spot (Ctrl+Z)." disabled>↶ undo</button>
+              <button type="button" id="range-redo" class="btn ghost" data-tip="Makes the change again that undo took back (Ctrl+Shift+Z)." disabled>↷ redo</button>
+              <span id="range-combo-count" class="mono dim" tabindex="0" data-tip="Weighted combos, before board card removal, and their share of all 1,326.">0 combos</span>
             </div>
           </div>
         </div>
@@ -174,7 +176,7 @@
       </section>
 
       <section class="panel" id="panel-sizes">
-        <h2><span class="setup-step">04</span> Bet sizing <span class="dim">(% pot · “a” = all-in · “2.5x” = raise multiple)</span> <button type="button" class="info-dot" aria-label="Bet size syntax" data-tip="Per street. '33 75' = a third-pot and three-quarter-pot bet. 'a300' = all-in, but only where that is at most 300% of the pot. With two players each player has its own rows; with three, all three use one Bet row and one Raise row, or each seat has its own.">?</button></h2>
+        <h2><span class="setup-step">04</span> Bet sizing <span class="dim">(% pot · “a” = all-in · “e” = geometric · “2.5x” = raise multiple)</span> <button type="button" class="info-dot" aria-label="Bet size syntax" data-tip="Per street. '33 75' = a third-pot and three-quarter-pot bet. 'a300' = all-in, but only where that is at most 300% of the pot. 'e' = geometric: the same share of the pot on every street that is left, so that the last bet is all-in. '2e' does that over two streets, 'e150' never bets more than 150% of the pot. With two players each player has its own rows; with three, all three use one Bet row and one Raise row, or each seat has its own.">?</button></h2>
         <div class="sizes-for only-3">
           <span class="seg-cap" data-tip="All three: one Bet row and one Raise row for everyone. Each seat: every player has a Bet row and a Raise row of their own. They start as a copy of the shared ones.">SIZES FOR</span>
           <span class="seg" id="seg-sizes" role="group" aria-label="Who the bet sizes are for">

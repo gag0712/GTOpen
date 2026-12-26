@@ -12,8 +12,8 @@ use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBarrierScope, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
     MTLCommandQueue, MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineState,
-    MTLCreateSystemDefaultDevice, MTLDevice, MTLDispatchType, MTLGPUFamily, MTLLibrary,
-    MTLResource, MTLResourceOptions, MTLResourceUsage, MTLSize,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLDispatchType, MTLGPUFamily, MTLLanguageVersion,
+    MTLLibrary, MTLResource, MTLResourceOptions, MTLResourceUsage, MTLSize,
 };
 
 pub(super) struct Device {
@@ -91,6 +91,8 @@ impl Device {
                 return Err("the Metal solver needs an Apple silicon GPU and macOS 13".into());
             }
             let options = MTLCompileOptions::new();
+            // what macOS 13 understands: anything newer fails here, on every Mac
+            options.setLanguageVersion(MTLLanguageVersion::Version3_0);
             // No reordering of sums: it costs nothing here, and hands that
             // break even come out as exact ties more often, as on the CPU.
             #[allow(deprecated)] // its successor needs macOS 15

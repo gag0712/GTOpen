@@ -5,6 +5,7 @@
 
 import { cardToString } from './cards.js';
 import { cardsHtml as cards } from './hand_table.js';
+import { pressed } from './line_keys.js';
 import {
   TYPES, SAY, WATCH, WATCH_USUAL, PLAYERS_A_ROUND, typesOf, tableFor, dealPlayer, evidence, judge, verdict, costWords,
   cuesFor, against, handWords, madeWords, foldedWords, readsSum, readsRecord, mixedWords,
@@ -185,7 +186,8 @@ export function initReads({ el, list, sentence, pick, draw, go, active, keep }) 
     if (!active() || !S.R || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
     if (e.target.closest?.('input, select, textarea')) return;
     const p = now();
-    if (p && !p.j && /^[1-7]$/.test(e.key)) { e.preventDefault(); guess(+e.key - 1); }
+    const key = pressed(e);
+    if (p && !p.j && /^[1-7]$/.test(key)) { e.preventDefault(); guess(+key - 1); }
     if (p?.j && (e.key === ' ' || e.key === 'Enter') && !e.target.closest?.('button, a')) { e.preventDefault(); on(); }
   });
 

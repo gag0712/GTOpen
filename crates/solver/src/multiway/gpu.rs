@@ -179,6 +179,8 @@ struct Folded {
     /// The turn and river branches left out, and what each learns from.
     turns: Vec<Branch>,
     rivers: Vec<Branch>,
+    /// Precomputed river equity tables from `CardGroups`, reused in `hand_over`.
+    rivers_cache: Option<clusters::Rivers>,
 }
 
 /// A stretch of a player's arena that lies in one piece both on the device
@@ -217,6 +219,7 @@ impl Layout {
                 .collect(),
             turns: Vec::new(),
             rivers: Vec::new(),
+            rivers_cache: None,
         });
         let mut seg = vec![0u8; nn];
         let mut level = vec![u32::MAX; nn];
@@ -351,6 +354,9 @@ impl Layout {
             if s == 0 || l > 0 {
                 w[l] += 1;
             }
+        }
+        if let (Some(f), Some(g)) = (&mut folded, groups) {
+            f.rivers_cache = Some(g.into_rivers());
         }
         Ok(Layout {
             order,
@@ -2739,7 +2745,7 @@ impl MwGpuSolver {
         }
         s.preds = preds.map(Box::new);
         if let Some(f) = &self.folded {
-            clusters::hand_over(&s, &f.rivers, &f.turns);
+            clusters::hand_over(&s, &f.rivers, &f.turns, f.rivers_cache.as_ref());
         }
         Ok(s)
     }

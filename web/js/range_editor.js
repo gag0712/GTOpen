@@ -3,9 +3,11 @@
 import { cellInfo, cellCombos, comboIndex, weightsToText } from './cards.js';
 import { api } from './api.js';
 import { paintCellText } from './cell_text.js';
+import { pressed } from './line_keys.js';
 
 // the editor's orange (the middle of the gradient in app.css), for the text colour
 const FILL = { fillColor: '#ec8c29' };
+const STEPS = 100; // how many changes of a range can be taken back
 
 export class RangeEditor {
   constructor(matrixEl, opts) {
@@ -14,10 +16,16 @@ export class RangeEditor {
     this.countEl = opts.countEl;
     this.brushEl = opts.brushEl;
     this.brushValEl = opts.brushValEl;
+    this.undoEl = opts.undoEl;
+    this.redoEl = opts.redoEl;
+    this.onStep = opts.onStep;
     // one weights array of 1326 per range tab (two unless `slots` says more)
     this.ranges = Array.from({ length: opts.slots || 2 }, () => new Float32Array(1326));
+    // what each of them was before every change, and what was taken back
+    this.past = this.ranges.map(() => []);
+    this.future = this.ranges.map(() => []);
     this.player = 0;
-    this.painting = false;
+    this.stroke = null; // the one being painted: { slot, was }
     this.paintValue = 1.0;
     // parse failures stay under the box until the next edit
     this.errorEl = document.createElement('p');
@@ -66,17 +74,67 @@ export class RangeEditor {
       const { i, j } = cell.dataset;
       const current = this.cellWeight(+i, +j);
       this.eraseMode = Math.abs(current - this.paintValue) < 1e-4;
-      this.painting = true;
+      this.stroke = { slot: this.player, was: this.weights.slice() };
       this.paintCell(+i, +j);
     });
     this.el.addEventListener('mouseover', e => {
-      if (!this.painting) return;
+      if (!this.stroke) return;
       const cell = e.target.closest('.cell');
       if (cell) this.paintCell(+cell.dataset.i, +cell.dataset.j);
     });
     window.addEventListener('mouseup', () => {
-      if (this.painting) { this.painting = false; this.syncText(); }
+      if (!this.stroke) return;
+      const { slot, was } = this.stroke;
+      this.stroke = null;
+      this.changed(slot, was);
+      this.syncText();
     });
+
+    this.undoEl.addEventListener('click', () => this.step('undo'));
+    this.redoEl.addEventListener('click', () => this.step('redo'));
+    document.addEventListener('keydown', e => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || !this.el.offsetParent) return;
+      const key = pressed(e);
+      if (key !== 'Z' && key !== 'Y') return;
+      // Ctrl+Z in a box with typed text belongs to that text
+      const box = e.target.closest?.('textarea, select, input:not([type="range"], [type="checkbox"], [type="radio"])');
+      if (box && (box !== this.textEl || box.value !== this.wrote)) return;
+      if (this.step(key === 'Y' || e.shiftKey ? 'redo' : 'undo')) e.preventDefault();
+    });
+  }
+
+  /** Range `slot` is no longer `was`, which can be had back now. */
+  changed(slot, was) {
+    if (was.every((w, k) => w === this.ranges[slot][k])) return;
+    this.past[slot].push(was);
+    if (this.past[slot].length > STEPS) this.past[slot].shift();
+    this.future[slot] = [];
+    this.paintSteps();
+  }
+
+  /** Take the last change of the range on screen back ('undo'), or make it again ('redo'). False when there is none. */
+  step(dir) {
+    const p = this.player, [from, to] = dir === 'undo' ? [this.past[p], this.future[p]] : [this.future[p], this.past[p]];
+    if (this.stroke || !from.length) return false;
+    to.push(this.ranges[p]);
+    this.ranges[p] = from.pop();
+    this.render();
+    this.syncText();
+    this.onStep?.();
+    return true;
+  }
+
+  paintSteps() {
+    const p = this.player;
+    this.undoEl.disabled = !this.past[p].length;
+    this.redoEl.disabled = !this.future[p].length;
+  }
+
+  /** Another range for a tab. An empty one that nobody emptied is nothing to go back to. */
+  replace(slot, weights) {
+    const was = this.ranges[slot];
+    this.ranges[slot] = weights;
+    if (this.past[slot].length || was.some(w => w > 0)) this.changed(slot, was);
   }
 
   cellWeight(i, j) {
@@ -114,16 +172,17 @@ export class RangeEditor {
   render() {
     for (let i = 0; i < 13; i++) for (let j = 0; j < 13; j++) this.renderCell(i, j);
     this.updateCount();
+    this.paintSteps();
   }
 
   updateCount() {
     let n = 0;
     for (const w of this.weights) n += w;
-    this.countEl.textContent = `${n.toFixed(1)} combos`;
+    this.countEl.textContent = `${n.toFixed(1)} combos · ${(n / 13.26).toFixed(1)}%`;
   }
 
   syncText() {
-    this.textEl.value = weightsToText(Array.from(this.weights));
+    this.textEl.value = this.wrote = weightsToText(Array.from(this.weights));
     this.errorEl.hidden = true; // it was about the text before
   }
 
@@ -139,7 +198,7 @@ export class RangeEditor {
     const player = this.player;
     try {
       const res = await api.parseRange(this.textEl.value);
-      this.ranges[player] = Float32Array.from(res.weights);
+      this.replace(player, Float32Array.from(res.weights));
       this.errorEl.hidden = true;
       this.render();
     } catch (e) {
@@ -156,19 +215,19 @@ export class RangeEditor {
   /** Set one tab's range from text without showing that tab (a parse
    *  failure rejects; empty text empties the range). */
   async setRangeText(slot, text) {
-    if (!String(text || '').trim()) this.ranges[slot] = new Float32Array(1326);
-    else this.ranges[slot] = Float32Array.from((await api.parseRange(text)).weights);
+    const weights = String(text || '').trim() ? (await api.parseRange(text)).weights : new Float32Array(1326);
+    this.replace(slot, Float32Array.from(weights));
     if (this.player === slot) { this.render(); this.syncText(); }
   }
 
   clear() {
-    this.ranges[this.player].fill(0);
+    this.replace(this.player, new Float32Array(1326));
     this.render();
     this.syncText();
   }
 
   fillAll() {
-    this.ranges[this.player].fill(1);
+    this.replace(this.player, new Float32Array(1326).fill(1));
     this.render();
     this.syncText();
   }

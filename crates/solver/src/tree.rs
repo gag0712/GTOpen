@@ -21,9 +21,43 @@ pub enum BetSize {
     /// All-in, but only where it is no more than this percentage of the pot,
     /// counted like `PotPct`: 300 leaves out a shove for four times the pot.
     AllInUpTo(f64),
+    /// The same share of the pot on each of this many streets from here (0:
+    /// on every street left), so that the last of these bets is all-in. Never
+    /// more than this percentage of the pot, counted like `PotPct`.
+    Geometric(u8, Option<f64>),
 }
 
-/// Parse a size list like "33 75" / "50, a" / "2.5x, 100".
+/// Chips of a `BetSize::Geometric` bet on `street` into `pot`, with `behind`
+/// left to bet; of a raise, what it adds to the call, with the pot and the
+/// stack as they are after the call. Counts on one caller each time: the pot
+/// then grows by twice the bet, `1 + 2 * share` times on every street.
+pub(crate) fn geometric(streets: u8, most: Option<f64>, street: u8, pot: f64, behind: f64) -> f64 {
+    let streets = if streets == 0 { 3 - street } else { streets };
+    let size = if streets == 1 {
+        behind
+    } else {
+        let growth = (1.0 + 2.0 * behind / pot).powf(1.0 / streets as f64);
+        (growth - 1.0) / 2.0 * pot
+    };
+    most.map_or(size, |most| size.min(most / 100.0 * pot))
+}
+
+/// "e", "2e" (over two streets), "e150" (never over 150% of the pot): the
+/// text before and after the letter.
+fn parse_geometric(streets: &str, most: &str) -> Option<BetSize> {
+    let streets = match streets {
+        "" => 0,
+        "1" | "2" | "3" => streets.parse().ok()?,
+        _ => return None,
+    };
+    if most.is_empty() {
+        return Some(BetSize::Geometric(streets, None));
+    }
+    let most: f64 = most.parse().ok()?;
+    (most.is_finite() && most > 0.0).then_some(BetSize::Geometric(streets, Some(most)))
+}
+
+/// Parse a size list like "33 75" / "50, a" / "2.5x, 100" / "e".
 pub fn parse_sizes(s: &str) -> Result<Vec<BetSize>, String> {
     let mut out = Vec::new();
     for tok in s.split([',', ' ', ';']) {
@@ -58,6 +92,13 @@ pub fn parse_sizes(s: &str) -> Result<Vec<BetSize>, String> {
                 ));
             }
             out.push(BetSize::PrevMult(m));
+        } else if let Some((streets, most)) = tok.split_once('e') {
+            out.push(parse_geometric(streets, most).ok_or_else(|| {
+                format!(
+                    "invalid size token {tok:?}: a geometric size is e, 2e or 3e \
+                     (over two or three streets), or e150 (at most 150% of the pot)"
+                )
+            })?);
         } else {
             let p: f64 = tok
                 .parse()
@@ -493,7 +534,8 @@ impl<'a> TreeBuilder<'a> {
                         let v = match size {
                             BetSize::PotPct(p) | BetSize::AllInUpTo(p) => *p,
                             BetSize::PrevMult(m) => *m,
-                            BetSize::AllIn => continue,
+                            BetSize::Geometric(_, Some(most)) => *most,
+                            BetSize::AllIn | BetSize::Geometric(_, None) => continue,
                         };
                         if !v.is_finite() {
                             let street_name = ["flop", "turn", "river"][street];
@@ -571,6 +613,7 @@ impl<'a> TreeBuilder<'a> {
         let bad = |s: &BetSize| match s {
             BetSize::PotPct(x) | BetSize::AllInUpTo(x) => !(x.is_finite() && *x > 0.0),
             BetSize::PrevMult(x) => !(x.is_finite() && *x > 1.0),
+            BetSize::Geometric(_, most) => most.is_some_and(|x| !(x.is_finite() && x > 0.0)),
             BetSize::AllIn => false,
         };
         if sizes.is_some_and(|l| l.iter().any(bad)) {
@@ -677,6 +720,11 @@ impl<'a> TreeBuilder<'a> {
                             }
                             max_to
                         }
+                        BetSize::Geometric(n, most) => {
+                            let left = max_to - st.street_bet[opp];
+                            st.street_bet[opp]
+                                + geometric(*n, *most, st.street, pot_after_call, left)
+                        }
                     };
                     candidates.push(to);
                 }
@@ -725,6 +773,7 @@ impl<'a> TreeBuilder<'a> {
                         BetSize::AllIn => max_to,
                         BetSize::AllInUpTo(p) if max_to > p / 100.0 * pot + 1e-9 => continue,
                         BetSize::AllInUpTo(_) => max_to,
+                        BetSize::Geometric(n, most) => geometric(*n, *most, st.street, pot, max_to),
                     };
                     candidates.push(to);
                 }

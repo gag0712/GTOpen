@@ -293,8 +293,8 @@ impl OwnTree {
                             }
                             BetSize::AllIn => true,
                             // the pool's own check (tools/datagen/relay) does
-                            // not know it, so such a solve stays here
-                            BetSize::AllInUpTo(_) => false,
+                            // not know these, so such a solve stays here
+                            BetSize::AllInUpTo(_) | BetSize::Geometric(..) => false,
                         };
                         if !sane {
                             return Some(format!("{what} size {size:?} is not a size"));
@@ -772,6 +772,7 @@ mod tests {
         assert!(bad(&|t| t.ip[2].bet = vec![BetSize::PotPct(0.0)]));
         assert!(bad(&|t| t.ip[2].bet = vec![BetSize::PotPct(-20.0)]));
         assert!(bad(&|t| t.ip[2].bet = vec![BetSize::PotPct(1e9)]));
+        assert!(bad(&|t| t.ip[2].bet = vec![BetSize::Geometric(0, None)]));
         assert!(
             bad(&|t| t.ip[2].bet = vec![BetSize::PrevMult(3.0)]),
             "a multiple is a raise"

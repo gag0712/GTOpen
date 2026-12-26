@@ -25,21 +25,12 @@ use crate::{
     preflop::equity::{class_prob, NUM_CLASSES},
 };
 
-/// `text` with its lines ended by LF alone. Some programs are put together from
-/// parts of `kernels.cu` that are cut out at line ends, and Git on Windows ends
-/// lines with CR and LF unless it is told not to.
-fn lf(text: &str) -> String {
-    text.replace("\r\n", "\n")
-}
+use exact_reuse::lf;
 
 #[test]
 fn programs_go_together_whatever_ends_the_lines_of_their_parts() {
     let windows = lf(include_str!("kernels.cu")).replace('\n', "\r\n");
     for unrolled in [false, true] {
-        assert_eq!(
-            exact_reuse::source_of(&windows, unrolled),
-            exact_reuse::kernel_source(unrolled)
-        );
         assert_eq!(
             cohort_reuse::source_of(&windows, unrolled),
             cohort_reuse::kernel_source(unrolled)

@@ -24,6 +24,7 @@ import { initReads } from './reads.js';
 import { handPanel, youHtml, barHtml, solveWords, lossClass } from './hand_panel.js';
 import { sameSpot } from './street_report.js';
 import { PHONE } from './live_page.js';
+import { pressed } from './line_keys.js';
 import {
   ROUND, leadTo, answered, graded, gradeOf, worstOf, buttonsOf, question, storyOf, plainOdds, streetKey,
   solveNames, solveHand, solveTurn, preflopHand, endingOf, leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf, versus, drillTitle, roughSolve,
@@ -652,8 +653,8 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
   document.addEventListener('keydown', e => {
     if (!shown() || S.view !== 'play' || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
     if (e.target.closest?.('input, select, textarea')) return;
-    const t = turnOf(cur()), key = e.key.toUpperCase();
-    if (key === ' ' || key === 'ENTER') {
+    const t = turnOf(cur()), key = pressed(e);
+    if (key === ' ' || key === 'Enter') {
       if (e.target.closest?.('button, a')) return;   // the button itself takes it
       e.preventDefault();
       goOn();

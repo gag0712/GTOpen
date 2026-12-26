@@ -90,6 +90,23 @@ fn bad_request(msg: impl Into<String>) -> ApiError {
     (StatusCode::BAD_REQUEST, msg.into())
 }
 
+/// Before one of the user's files is read: another window may have deleted
+/// it, and the system's words for that ("os error 2") say nothing to a player.
+fn still_there(path: &std::path::Path, name: &str) -> Result<(), ApiError> {
+    match path.is_file() {
+        true => Ok(()),
+        false => Err(bad_request(format!("\"{name}\" is not there any more"))),
+    }
+}
+
+/// Deletes one of the user's files; one that is gone already is no fault.
+fn delete_file(path: &std::path::Path) -> Result<(), ApiError> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(bad_request(e.to_string())),
+        _ => Ok(()),
+    }
+}
+
 /// Human-readable panic payload (panics carry a `&str` or `String`).
 fn panic_msg(p: &(dyn std::any::Any + Send)) -> &str {
     p.downcast_ref::<&str>()
@@ -298,7 +315,11 @@ struct PreflopStatus {
     /// The gap belongs to this snapshot, not the live iteration counter.
     accuracy_iteration: Option<u32>,
     target_gap: Option<f64>,
+    /// Why the last solve ended. A save brings it along with its accuracy; one
+    /// without an accuracy says "loaded".
     stop_reason: String,
+    /// The game was opened from a save and not solved on since.
+    opened: bool,
     preview_note: String,
     /// Per-player best-response gaps (bb). For a frozen or fully-ruled seat
     /// the gap is its BLEED against its pinned strategy (it never converges).
@@ -336,6 +357,10 @@ struct PreflopStatus {
     /// What the game takes in memory, measured at build/load.
     #[serde(skip)]
     size: Option<PfSize>,
+    /// The file the game was last saved in or opened from, and what the game
+    /// was then (`PreflopSolver::save_mark`).
+    #[serde(skip)]
+    saved: Option<(std::path::PathBuf, u64)>,
     /// Where the next solve will run, from the memory free right now
     /// (filled in when the status is read).
     plan: Option<PfEnginePlan>,
@@ -2711,6 +2736,7 @@ async fn pf_solve(
         st.plan = st.engine_plan();
         st.state = "running".into();
         st.stop_reason.clear();
+        st.opened = false;
         st.preview_note.clear();
         st.target_gap = Some(req.target_gap);
         st.error = String::new();
@@ -3830,6 +3856,7 @@ async fn pf_save_game(
             st.measured()
         };
         s.save_measured(path.to_str().unwrap(), measured)?;
+        status.lock().unwrap().saved = Some((path, s.save_mark()));
         Ok::<u32, String>(s.iteration)
     })
     .await
@@ -3844,9 +3871,11 @@ async fn pf_load_game(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PfGameName>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let path = pf_game_path(&req.name).map_err(bad_request)?;
+    still_there(&path, &req.name)?;
     // stop AND join a running preflop solve before replacing the session
     pf_stop_and_join(&state).await?;
-    let path = pf_game_path(&req.name).map_err(bad_request)?;
+    let file = path.clone();
     let loaded = tokio::task::spawn_blocking(move || {
         let (loaded, measured) = solver::preflop::PreflopSolver::load_measured(
             path.to_str().unwrap(),
@@ -3887,6 +3916,9 @@ async fn pf_load_game(
         frozen: loaded.seat_frozen.clone(),
         realization_note: loaded.realization_note.clone(),
         multiway_equity_model: loaded.multiway_equity_model().into(),
+        saved: Some((file, loaded.save_mark())),
+        stop_reason: "loaded".into(),
+        opened: true,
         ..Default::default()
     };
     if let Some(m) = measured {
@@ -3910,6 +3942,7 @@ async fn pf_load_game(
 /// and solve state — in the shape `/api/preflop/load` returns, so a
 /// reloaded lab tab can adopt the running (or solved) game instead of
 /// showing an empty lab whose next BUILD/SOLVE would silently kill it.
+/// `saved` is the name of the save that holds this very game, or null.
 async fn pf_session_info(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -3942,6 +3975,9 @@ async fn pf_session_info(
             "multiway_equity_model": s.multiway_equity_model(),
             "icm": s.icm_summary(),
             "state": st.state,
+            "saved": st.saved.as_ref()
+                .filter(|(file, mark)| *mark == s.save_mark() && file.exists())
+                .and_then(|(file, _)| file.file_stem()?.to_str()),
         })
     })
     .await
@@ -5948,6 +5984,7 @@ struct ReportName {
 
 async fn report_get(Json(req): Json<ReportName>) -> Result<Json<serde_json::Value>, ApiError> {
     let path = report_path(&req.name).map_err(bad_request)?;
+    still_there(&path, &req.name)?;
     let text = std::fs::read_to_string(&path).map_err(|e| bad_request(e.to_string()))?;
     Ok(Json(
         serde_json::from_str(&text).map_err(|e| bad_request(e.to_string()))?,
@@ -5972,7 +6009,7 @@ async fn report_delete(Json(req): Json<ReportName>) -> Result<Json<serde_json::V
     if let Ok(dir) = report_lines_dir(&req.name) {
         let _ = std::fs::remove_dir_all(dir);
     }
-    std::fs::remove_file(&path).map_err(|e| bad_request(e.to_string()))?;
+    delete_file(&path)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -6199,6 +6236,7 @@ async fn pf_profile_get(
     Json(req): Json<PfProfileGet>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let path = profile_path(&req.name).map_err(bad_request)?;
+    still_there(&path, &req.name)?;
     let bytes = std::fs::read(&path).map_err(|e| bad_request(e.to_string()))?;
     let v: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| bad_request(e.to_string()))?;
@@ -6289,7 +6327,7 @@ async fn pf_scenario_delete(
     Json(req): Json<PfScenarioName>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let path = scenario_path(&req.name).map_err(bad_request)?;
-    std::fs::remove_file(&path).map_err(|e| bad_request(e.to_string()))?;
+    delete_file(&path)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -7127,6 +7165,7 @@ async fn load_solve(
 ) -> Result<Json<TreeInfo>, ApiError> {
     let name = sanitize_name(&req.name)?;
     let path = saves_dir().join(format!("{name}.gto"));
+    still_there(&path, &name)?;
     let path_str = path
         .to_str()
         .ok_or_else(|| bad_request("bad path"))?
@@ -7230,6 +7269,11 @@ fn sizes_to_string(sizes: &[solver::tree::BetSize]) -> String {
             solver::tree::BetSize::PrevMult(m) => format!("{m}x"),
             solver::tree::BetSize::AllIn => "a".to_string(),
             solver::tree::BetSize::AllInUpTo(p) => format!("a{p}"),
+            solver::tree::BetSize::Geometric(n, most) => {
+                let streets = if *n > 0 { n.to_string() } else { String::new() };
+                let most = most.map_or(String::new(), |p| p.to_string());
+                format!("{streets}e{most}")
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -7510,6 +7554,7 @@ async fn main() {
             "/api/hands/save",
             post(hands::save).layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)),
         )
+        .route("/api/hands/note", post(hands::note))
         .route("/api/hands/delete", post(hands::delete))
         .route(
             "/api/hands/run",
@@ -7849,6 +7894,15 @@ mod allin_threshold_tests {
             "message should name the unit: {err}"
         );
         assert!(err.contains("0.85"), "message should echo the value: {err}");
+    }
+
+    /// A solve that is opened shows its sizes the way they were typed.
+    #[test]
+    fn sizes_come_back_as_they_were_typed() {
+        for typed in ["33 75", "2.5x a", "e", "2e 33", "e150", "3e87.5 a"] {
+            let sizes = solver::tree::parse_sizes(typed).unwrap();
+            assert_eq!(sizes_to_string(&sizes), typed);
+        }
     }
 
     #[test]
