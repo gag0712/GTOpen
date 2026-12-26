@@ -428,10 +428,13 @@ function gameInfo(game) {
   };
 }
 
+/** The session was deleted in another window: the program is not too old then. */
+const isGone = e => e?.status === 404 && /no such session/.test(e.message);
 /** A plain sentence for something that went wrong. */
 function plain(e) {
   if (e?.plain) return e.message;
   if (e?.status === 0) return 'GTOpen is not answering. Is it still running?';
+  if (isGone(e)) return 'This session is not there any more: it was deleted in another window.';
   if (e?.status === 404 || e?.status === 405) return 'This needs the newer GTOpen program: close GTOpen, start it again, then refresh this page.';
   const text = String(e?.message || e || 'something went wrong');
   return text.replace(/^\d{3} — /, '');
@@ -515,7 +518,10 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       S.doc = got.doc; S.results = got.results || {};
       takeMarks(got.notes);
       rebuild();
-    } catch (e) { S.note = plain(e); }
+    } catch (e) {
+      S.note = plain(e);
+      if (isGone(e)) await loadSessions();
+    }
     render();
     refreshGame();
     // a check that ended while no page was open left its numbers out of the list
@@ -655,7 +661,10 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         doc.summary = summaryOf(doc, rowsOf(doc, results, false));
         await api.handsSave(name, doc, !session);
       });
-    } catch (e) { throw say(plain(e)); }
+    } catch (e) {
+      if (isGone(e)) await loadSessions();
+      throw Object.assign(say(plain(e)), { gone: isGone(e) });
+    }
     // the tag and the note are the user's own and go with a changed hand
     if (mine) {
       try { await api.handsNote(name, hand.id, mine); await api.handsNote(name, replaces, { tag: '', note: '' }); }
@@ -695,7 +704,10 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         }
         if (S.name === name) { Object.assign(S, { doc, results, open: null, step: null }); rebuild(); if (S.marks[id]) mark(id, { tag: '', note: '' }); }
       });
-    } catch (e) { toast(plain(e), true); }
+    } catch (e) {
+      if (isGone(e) && S.name === name) return void await select(name);
+      toast(plain(e), true);
+    }
     await loadSessions();
     render();
   }
@@ -1044,6 +1056,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       poll();
     } catch (e) {
       S.run = null;
+      if (isGone(e) && S.name === name) return void await select(name);
       S.note = plain(e);
       rebuild(); render(); renderSide();
     }
@@ -1068,6 +1081,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       poll();
     } catch (e) {
       S.run = null;
+      if (isGone(e) && S.name === name) return void await select(name);
       S.note = plain(e);
       render();
     }

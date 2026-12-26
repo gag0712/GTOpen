@@ -44,9 +44,10 @@ const routes = {
   '/api/preflop/export': () => ({ range_oop: 'AA,AQo,KJo', range_ip: 'AA,AQo,KJo', pot_bb: 5.5, eff_stack_bb: 97.5, positions: ['BB', 'BTN'] }),
 };
 globalThis.fetch = async (url, opt = {}) => {
-  const path = String(url).split('?')[0];
+  const path = String(url).split('?')[0], said = opt.body ? JSON.parse(opt.body) : {};
   asked.push(path);
-  return routes[path] ? reply(200, await routes[path](opt.body ? JSON.parse(opt.body) : {})) : reply(400, { error: 'none' });
+  if (path === '/api/hands/get' && !db.has(said.name)) return reply(404, 'no such session of hands');
+  return routes[path] ? reply(200, await routes[path](said)) : reply(400, { error: 'none' });
 };
 
 const { initMyHands } = await import('../web/js/my_hands.js');
@@ -271,6 +272,49 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   await type(pc, ['4c', '4d'], null);
   assert.deepEqual([...db].slice(1).map(([name, s]) => [name, s.doc.title, s.doc.hands.map(h => h.cards.join(''))]),
     [['Live 2', 'Live (2)', ['5c5d']], ['Live 3', 'Live (3)', ['4c4d']]], 'the PC takes a name that is free now');
+}
+
+// ----- a session that is deleted in another window while this one shows it -----
+{
+  const G = { seats: 6, sb: 1, bb: 2, stack: 200 }, live = { game: G, unit: '$' };
+  let d = { ...newDraft(G, 3), cards: ['Ah', 'Kh'] };
+  for (let i = 0; i < 12 && play(d).turn >= 0; i++) d = act(d, play(d).turn === 3 ? 'raise' : 'fold', 6);
+  const hands = ['one', 'two'].map(id => toHand(d, { id, date: '2026-12-26 20:00' }));
+  const show = async () => {
+    db.clear();
+    db.set('B', doneB());
+    db.set('Live', { doc: { v: 1, name: 'Live', title: 'Live', bb: 2, live, hands, summary: { typed: true, hands: 2, live } }, results: {} });
+    const pc = await page();
+    await pc.open('Live');
+    return pc;
+  };
+  const gone = (pc, how) => {
+    assert.match(pc.text(), /This session is not there any more: it was deleted in another window\./, how);
+    assert.deepEqual([...pc.els.sessions.querySelectorAll('.mh-lib')].map(e => e.dataset.name), ['B'], how);
+  };
+  let pc = await show();
+  await pc.open('B');
+  db.delete('Live');
+  await pc.open('Live'); gone(pc, 'opened from the list');
+  pc = await show();
+  db.delete('Live');
+  pc.check(); await wait(60); gone(pc, 'checked');
+  assert.ok(!pc.app.busy());
+  pc = await show();
+  await pc.els.main.querySelector('.mh-row[data-id="two"]').click(); await wait(20);
+  db.delete('Live');
+  await pc.els.main.querySelector('[data-act="tdel"]').click(); await wait(60); gone(pc, 'one of its hands deleted');
+  // a hand typed in for it is not lost: the next SAVE begins a session with it
+  pc = await show();
+  localStorage.setItem('gtopen-live-hand', JSON.stringify({ d, unit: '$', session: 'Live', title: 'Live', at: Date.now() }));
+  await pc.els.liveOpen.click(); await wait(20);
+  db.delete('Live');
+  const save = async () => { await pc.els.live.querySelector('[data-l="save"]').click(); await wait(60); };
+  await save();
+  assert.match(words(pc.els.live), /deleted in another window\. Save the hand once more and it goes into a new one\./);
+  await save();
+  const [name, made] = [...db].at(-1);
+  assert.deepEqual([db.size, /^Live 1-2/.test(name), made.doc.hands.map(h => h.cards.join(''))], [2, true, ['AhKh']]);
 }
 
 console.log('hand run: ok');

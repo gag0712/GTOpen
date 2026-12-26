@@ -277,7 +277,10 @@ session and back meanwhile (`S.doc` and `S.results` are of the session SHOWN,
 not of the one checked), or have added hands on another page
 (`node tools/test_hand_run.mjs`, the real page code on `tools/mini_dom.mjs`).
 A new typed session asks for the list again before it picks its name: a phone
-may have begun one of the same name since the page read it.
+may have begun one of the same name since the page read it. A session deleted
+in another window is a 404 like an endpoint an older server lacks: `isGone`
+tells them apart, the page drops the session from its list, and a hand typed in
+for it goes into a new one with the next SAVE.
 Dropped files are read one drop at a time (`addFiles`): the next one has to
 know the hands and the session names the one before it took.
 Reports and solves are NOT told of each other across programs. The server's
