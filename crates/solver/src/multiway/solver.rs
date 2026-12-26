@@ -244,13 +244,13 @@ impl MwSolver {
     }
 
     pub fn iterate(&mut self) {
-        self.iterate_unless(&|| false);
+        self.iterate_until(&|| false);
     }
 
     /// `iterate`, given up as soon as `quit` says so: false when it was. Such
     /// a round is not counted. The decisions it was done with keep what they
     /// learned and learn it again in the next round, which does no harm.
-    pub fn iterate_unless(&mut self, quit: Quit) -> bool {
+    pub fn iterate_until(&mut self, quit: Quit) -> bool {
         if self.algo == Algorithm::PcfrPlus {
             self.ensure_preds();
         }
@@ -872,12 +872,12 @@ impl MwSolver {
 
     /// Root EVs and best-response gaps for all three players, in chips.
     pub fn exploitability(&self) -> ([f64; NP], [f64; NP]) {
-        self.exploitability_unless(&|| false).unwrap()
+        self.exploitability_until(&|| false).unwrap()
     }
 
     /// `exploitability`, asking `quit` before each player's part of it: None
     /// when it said so.
-    fn exploitability_unless(&self, quit: Quit) -> Option<([f64; NP], [f64; NP])> {
+    fn exploitability_until(&self, quit: Quit) -> Option<([f64; NP], [f64; NP])> {
         let w = &self.spot.weights;
         let reach = [&w[0][..], &w[1][..], &w[2][..]];
         let denom = self.spot.root_triple_mass();
@@ -904,12 +904,12 @@ impl MwSolver {
     }
 
     pub fn progress(&self, elapsed: f64) -> MwProgress {
-        self.progress_unless(elapsed, &|| false).unwrap()
+        self.progress_until(elapsed, &|| false).unwrap()
     }
 
     /// `progress`, given up when `quit` says so (None then).
-    pub fn progress_unless(&self, elapsed: f64, quit: Quit) -> Option<MwProgress> {
-        let (evs, gaps) = self.exploitability_unless(quit)?;
+    pub fn progress_until(&self, elapsed: f64, quit: Quit) -> Option<MwProgress> {
+        let (evs, gaps) = self.exploitability_until(quit)?;
         let pot = self.spot.tree.config.starting_pot;
         Some(MwProgress::new(self.iteration, evs, gaps, pot, elapsed))
     }

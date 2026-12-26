@@ -1009,20 +1009,21 @@ function renderStrip() {
   }
 }
 
+/** " · 1.32%", the accuracy as it follows the round count, or nothing before
+ *  the first check. A solve that ended without a last check (STOP on a game too
+ *  slow for one) says which round the number is from. */
+function accuracyText(st) {
+  if (!(st?.exploit_pct > 0)) return '';
+  const at = st.history?.at(-1)?.iteration;
+  const earlier = st.state !== 'running' && at != null && at !== st.iteration;
+  return ` · ${st.exploit_pct.toFixed(2)}%${earlier ? ` at iter ${at.toLocaleString()}` : ''}`;
+}
+
 function engineToken(st) {
   if (!st?.tree) return '';
   if (st.gpu) return 'GPU · ';
   if (st.state === 'running' || st.gpu_note) return 'CPU · ';
   return '';
-}
-
-/** The accuracy of the solve, for a status line. One that was stopped may
- *  have gone on after its last check: the round of that check stands beside it. */
-function accuracyText(st) {
-  if (!(st?.exploit_pct > 0)) return '';
-  const at = st.history?.at(-1)?.iteration;
-  const old = st.state !== 'running' && at < st.iteration;
-  return ` · ${st.exploit_pct.toFixed(2)}%${old ? ` at iter ${at.toLocaleString()}` : ''}`;
 }
 
 /** The strip's state: what to show, its tone, where clicking it should go
@@ -1510,7 +1511,7 @@ async function pollStatus(epoch = statusPollEpoch) {
   if (st.state === 'done' || st.state === 'stopped') {
     if (!state.solved && st.iteration > 0) {
       state.solved = true;
-      const measured = st.exploit_pct > 0 ? `exploitability ${st.exploit_pct.toFixed(3)}% pot` : 'its accuracy was not measured';
+      const measured = st.exploit_pct > 0 || st.history?.length ? `exploitability ${st.exploit_pct.toFixed(3)}% pot` : 'its accuracy was not measured';
       toast(`solve ${st.state} — ${measured}${st.fit_note ? ` · ${st.fit_note}` : ''}`);
       if ($('view-browse').classList.contains('active')) browser.reread();
     }

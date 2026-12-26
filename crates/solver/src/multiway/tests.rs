@@ -507,7 +507,7 @@ fn a_round_given_up_teaches_nothing_wrong() {
         let (after, questions) = {
             let mut s = five();
             let asked = AtomicUsize::new(0);
-            assert!(s.iterate_unless(&|| {
+            assert!(s.iterate_until(&|| {
                 asked.fetch_add(1, Ordering::Relaxed);
                 false
             }));
@@ -518,7 +518,7 @@ fn a_round_given_up_teaches_nothing_wrong() {
             let mut s = five();
             let left = AtomicIsize::new((questions * part / 100) as isize);
             let quit = || left.fetch_sub(1, Ordering::Relaxed) <= 0;
-            assert!(!s.iterate_unless(&quit), "{storage:?} {part}%");
+            assert!(!s.iterate_until(&quit), "{storage:?} {part}%");
             assert_eq!(s.iteration, 5, "the round does not count");
             let mut moved = 0;
             for ((now, old), new) in learned(&s).iter().zip(&before).zip(&after) {
@@ -540,8 +540,8 @@ fn a_round_given_up_teaches_nothing_wrong() {
 fn a_check_can_be_given_up() {
     let c = cfg("Ks9d4c7h2s", [R0, R1, R2], 30.0, [90.0; 3], "66", "a");
     let (s, e) = solve(c, 10, Storage::F32, true, Algorithm::Dcfr);
-    assert!(s.progress_unless(0.0, &|| true).is_none());
-    let whole = s.progress_unless(0.0, &|| false).unwrap();
+    assert!(s.progress_until(0.0, &|| true).is_none());
+    let whole = s.progress_until(0.0, &|| false).unwrap();
     assert_eq!(whole.exploit_pct_pot, e);
 }
 

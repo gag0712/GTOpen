@@ -505,7 +505,7 @@ fn a_round_given_up_teaches_nothing_wrong() {
     let asked = AtomicIsize::new(0);
     let count = || asked.fetch_add(1, Ordering::Relaxed) < 0;
     let mut g = five();
-    assert!(g.iterate_unless(&count).unwrap());
+    assert!(g.iterate_until(&count).unwrap());
     assert_eq!(g.iteration, 6);
     let (after, asked) = (read(&mut g), asked.into_inner());
     assert!(asked > 10, "{asked}");
@@ -514,7 +514,7 @@ fn a_round_given_up_teaches_nothing_wrong() {
         let mut g = five();
         let left = AtomicIsize::new(asked * part / 100);
         let quit = || left.fetch_sub(1, Ordering::Relaxed) <= 0;
-        assert!(!g.iterate_unless(&quit).unwrap(), "{part}%");
+        assert!(!g.iterate_until(&quit).unwrap(), "{part}%");
         assert_eq!(g.iteration, 5, "the round does not count");
         let now = read(&mut g);
         let mut moved = 0;
@@ -533,7 +533,7 @@ fn a_round_given_up_teaches_nothing_wrong() {
     }
     // a check that is given up leaves the solve as it was
     let mut g = five();
-    assert!(g.progress_unless(0.0, &|| true).unwrap().is_none());
+    assert!(g.progress_until(0.0, &|| true).unwrap().is_none());
     g.iterate().unwrap();
     assert!(learned(&read(&mut g)) == learned(&after));
 }

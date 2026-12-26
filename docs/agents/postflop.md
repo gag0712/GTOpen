@@ -49,18 +49,17 @@ without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 `others` = actor only, `all` = none).
 
 STOP with three players (`Ending` in `multiway_api.rs`): a round of a big flop
-can take a minute, so it is given up in the middle (`iterate_unless`). It does
+can take a minute, so it is given up in the middle (`iterate_until`). It does
 not count; decisions that were done keep what they learned, and none learns from
-a branch that was left out (`a_round_given_up_teaches_nothing_wrong`). On the
-card the question comes between launches, and only in solves whose rounds take
-over a second (`SLOW_ROUND`). A last accuracy check, or the first round after a
-first pass, gets at most `LAST_WORDS` (10 s) and is left out when the rounds say
-it takes longer. Then the last `history` point is older than `iteration`, and
-the page says which round it belongs to (`accuracyText` in `app.js`). A solve
-that goes on starts its `history` with that point, so one stopped again before
-its first check still tells its accuracy; moving a lock drops it
-(`forget_accuracy`). The Preflop Lab waits for a postflop solve that is being
-stopped before it looks at the card's memory (`wait_for_stopped_solves`).
+a branch that was left out (`a_round_given_up_teaches_nothing_wrong`). When the
+card and a Mac's GPU ask, and who waits for a solve that is being stopped, is in
+[solving.md](solving.md#stop-on-the-card-and-the-solve-after-it). A last accuracy
+check, or the first round after a first pass, gets at most `LAST_WORDS` (10 s)
+and is left out when the rounds say it takes longer. Then the last `history`
+point is older than `iteration`, and the page says which round it belongs to
+(`accuracyText` in `app.js`). A solve that goes on starts its `history` with that
+point, so one stopped again before its first check still tells its accuracy;
+moving a lock drops it (`forget_accuracy`).
 
 On a Mac its GPU solves three players too (`on_metal`; the engine, what it
 refuses and its speed are in [metal.md](../metal.md#three-players)). `auto` sends
