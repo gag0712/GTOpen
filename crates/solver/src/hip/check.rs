@@ -121,8 +121,10 @@ pub fn passed(kernels: Kernels) -> Result<(), String> {
         // (a program for either make: nothing says it should be an AMD card)
         return Err(crate::device::NO_CARD.into());
     }
-    if kernels != Kernels::Basics {
-        passed(Kernels::Basics)?;
+    match kernels {
+        // every solve comes by here: one after the card was lost ends with that
+        Kernels::Basics => super::driver::answers()?,
+        _ => passed(Kernels::Basics)?,
     }
     let mut known = KNOWN[kernels as usize]
         .lock()

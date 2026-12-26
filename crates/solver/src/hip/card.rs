@@ -3,7 +3,7 @@
 use std::{
     ffi::{c_char, c_int, c_void},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         OnceLock,
     },
 };
@@ -47,6 +47,14 @@ pub struct Card {
 /// Bytes in all the buffers there are now. (HIP's own count goes on with what
 /// it keeps of freed ones for the next.)
 pub static HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// The card does nothing any more (`Pulse` in driver.rs). That lasts until the
+/// program ends, whatever HIP says to what it is asked.
+pub static LOST: AtomicBool = AtomicBool::new(false);
+
+/// Shown to players, after "AMD card: ".
+const NO_ANSWER: &str = "it no longer answers. Windows may have restarted its driver: stop GTOpen \
+    and start it again to use the card";
 
 /// The HIP runtime, set up. A failure is kept: a computer does not gain a
 /// card while the program runs.
@@ -187,8 +195,12 @@ pub fn card() -> Result<&'static Card, String> {
         .map_err(Clone::clone)
 }
 
-/// Make `card` the one this thread talks to: HIP keeps that per thread.
+/// Make `card` the one this thread talks to: HIP keeps that per thread. An
+/// error for one that was lost.
 pub fn bind(card: &Card) -> Result<&'static Runtime, String> {
+    if LOST.load(Ordering::Relaxed) {
+        return Err(NO_ANSWER.into());
+    }
     let runtime = runtime()?;
     // SAFETY: plain call.
     runtime.check("hipSetDevice", unsafe {

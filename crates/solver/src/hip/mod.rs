@@ -34,6 +34,12 @@ pub(crate) fn driver_installed() -> bool {
     library::libraries().runtime.is_ok() && !card::only_small()
 }
 
+/// Whether the card stopped doing anything while this program ran: there is
+/// nothing more to try on it.
+pub(crate) fn lost() -> bool {
+    card::LOST.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Bytes of the card that no program uses now, where its driver does not say:
 /// on Windows.
 pub(crate) fn left_now() -> Option<u64> {
