@@ -1658,16 +1658,17 @@ pub(crate) async fn save(
         return Err(bad_request("the session document must be an object"));
     }
     std::fs::create_dir_all(hands_dir()).map_err(|e| bad_request(e.to_string()))?;
-    if req.fresh {
-        if busy(&state).is_some_and(|st| doc_path(&st.name).ok().as_ref() == Some(&path)) {
-            return Err((
-                StatusCode::CONFLICT,
-                "These hands are being checked. Stop the check first.".into(),
-            ));
-        }
-        let _ = std::fs::remove_file(flops_path(&path));
+    if req.fresh && busy(&state).is_some_and(|st| doc_path(&st.name).ok().as_ref() == Some(&path)) {
+        return Err((
+            StatusCode::CONFLICT,
+            "These hands are being checked. Stop the check first.".into(),
+        ));
     }
     write_atomic(&path, &req.doc).map_err(bad_request)?;
+    // only now: on a full disk the session stays as it was, with its results
+    if req.fresh {
+        let _ = std::fs::remove_file(flops_path(&path));
+    }
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -1756,6 +1757,31 @@ mod tests {
         assert!(pick_action(&open, "fold", 0.0).is_err());
         let closed = [act("fold", 0.0), act("call", 9.0)];
         assert!(pick_action(&closed, "raise", 30.0).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_session_that_cannot_be_written_keeps_its_results() {
+        let path = doc_path("unit-no-room").unwrap();
+        let flops = flops_path(&path);
+        let fresh = || {
+            save(
+                State(Arc::new(AppState::default())),
+                Json(SaveRequest {
+                    name: "unit-no-room".into(),
+                    doc: serde_json::json!({"v": 1}),
+                    fresh: true,
+                }),
+            )
+        };
+        // a folder in the document's place: it cannot be written, as on a full disk
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(&flops, "{}").unwrap();
+        assert!(fresh().await.is_err());
+        assert!(flops.exists(), "the last check's results are still there");
+        std::fs::remove_dir(&path).unwrap();
+        assert!(fresh().await.is_ok());
+        assert!(!flops.exists(), "a new check does not keep the old results");
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
