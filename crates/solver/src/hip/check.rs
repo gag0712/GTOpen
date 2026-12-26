@@ -6,18 +6,19 @@
 //! threads, shared memory and arguments the way the kernels take for granted
 //! (selftest.cu), and that a small turn spot or preflop game comes out as on
 //! the CPU, once for every set of kernels. A card that fails is not used, and
-//! whoever asked for it solves on the CPU with the reason in its message.
+//! whoever asked for it solves on the CPU with the reason in its message. In a
+//! program with something to lose a second one goes first (apart.rs).
 
 mod lab;
 mod three;
 
 use std::{
     cell::Cell,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
 
-use super::{card, driver::longest_piece, library::libraries};
+use super::{apart, card, driver, driver::longest_piece, library::libraries};
 use crate::{
     device::{
         driver::{CudaContext, CudaModule, CudaSlice, CudaStream, LaunchConfig, PushKernelArg},
@@ -60,6 +61,24 @@ pub enum Kernels {
     LabPayoutNet,
 }
 
+impl Kernels {
+    /// All of them, each at its number.
+    pub(super) const ALL: [Kernels; 12] = [
+        Kernels::Basics,
+        Kernels::Normal,
+        Kernels::Small,
+        Kernels::Three,
+        Kernels::ThreeSmall,
+        Kernels::Lab,
+        Kernels::LabBlockers,
+        Kernels::LabPrizes,
+        Kernels::LabTrust,
+        Kernels::LabNet,
+        Kernels::LabThreeWayNet,
+        Kernels::LabPayoutNet,
+    ];
+}
+
 thread_local! {
     /// The check itself solves on the card.
     static CHECKING: Cell<bool> = const { Cell::new(false) };
@@ -81,7 +100,15 @@ impl Drop for Checking {
 }
 
 /// What is known of each set.
-static KNOWN: [Mutex<Option<Result<(), String>>>; 12] = [const { Mutex::new(None) }; 12];
+static KNOWN: [Mutex<Known>; Kernels::ALL.len()] = [const { Mutex::new(None) }; 12];
+
+type Known = Option<Result<(), String>>;
+
+fn known(kernels: Kernels) -> MutexGuard<'static, Known> {
+    KNOWN[kernels as usize]
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
 
 /// Whether it is known already, without asking the card, that nothing can be
 /// solved on it: no compiler for its kernels, or it failed the check. The
@@ -114,6 +141,11 @@ fn known_trouble(needed: &[Kernels]) -> Option<String> {
 /// remembered for good, a card that could not be asked (full, busy) is asked
 /// again next time. Always `Ok` on an NVIDIA card.
 pub fn passed(kernels: Kernels) -> Result<(), String> {
+    all_passed(&[kernels])
+}
+
+/// [`passed`] for a solve that needs several sets.
+pub fn all_passed(needed: &[Kernels]) -> Result<(), String> {
     if CHECKING.get() || !crate::device::is_amd() {
         return Ok(());
     }
@@ -121,14 +153,29 @@ pub fn passed(kernels: Kernels) -> Result<(), String> {
         // (a program for either make: nothing says it should be an AMD card)
         return Err(crate::device::NO_CARD.into());
     }
-    match kernels {
-        // every solve comes by here: one after the card was lost ends with that
-        Kernels::Basics => super::driver::answers()?,
-        _ => passed(Kernels::Basics)?,
+    let mut sets = vec![Kernels::Basics];
+    sets.extend(needed.iter().filter(|&&set| set != Kernels::Basics));
+    if !super::lost() {
+        let mut new = Vec::new();
+        for &set in &sets {
+            match &*known(set) {
+                Some(result) => result.clone()?,
+                None => new.push(set),
+            }
+        }
+        if let Err((set, why)) = apart::may_check(&new) {
+            *known(set) = Some(Err(why.clone()));
+            return Err(why);
+        }
     }
-    let mut known = KNOWN[kernels as usize]
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    // every solve comes by here: one after the card was lost ends with that
+    driver::answers()?;
+    sets.into_iter().try_for_each(here)
+}
+
+/// The check of one set in this program.
+fn here(kernels: Kernels) -> Result<(), String> {
+    let mut known = known(kernels);
     if let Some(result) = known.as_ref() {
         return result.clone();
     }

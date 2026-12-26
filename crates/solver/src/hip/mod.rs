@@ -10,6 +10,7 @@
 //! every process first has the card prove itself (`check`), and why
 //! `solve-cli hip-check` exists.
 
+pub mod apart;
 pub(crate) mod card;
 pub mod check;
 pub mod driver;
