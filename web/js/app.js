@@ -1264,6 +1264,7 @@ async function buildTree({ quiet = false, sure = false } = {}) {
     // solve nothing polls any more, so they kept describing the previous solve
     state.building = false;
     refreshSession();
+    updateIps({ state: 'ready' }); // not left to the status: SOLVE can start before it is back, and it is dropped then
     pollStatus();
     // an open Browse page still shows a decision of the tree that is gone
     if ($('view-browse').classList.contains('active')) browser.refresh();
