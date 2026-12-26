@@ -154,6 +154,25 @@ fn a_solve_stopped_in_its_first_round_keeps_the_accuracy_it_had() {
     );
 }
 
+/// A solve that goes on may be given any number of rounds: its target ends it.
+#[test]
+fn a_solve_that_goes_on_takes_any_number_of_rounds() {
+    let s = Server::start_with("mw-any-rounds", &[]);
+    s.post("spot", river());
+    for (rounds, target) in [(10, 0.0), (u32::MAX, 0.5)] {
+        s.post(
+            "solve",
+            json!({"max_iterations": rounds, "target_exploit_pct": target}),
+        );
+        while s.get("status")["state"] == "running" {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    let st = s.get("status");
+    assert!(st["exploit_pct"].as_f64().unwrap() <= 0.5, "{st}");
+    assert!(st["iteration"].as_u64().unwrap() > 10, "{st}");
+}
+
 #[test]
 fn a_new_spot_has_nothing_of_the_solve_that_was_stopped() {
     let s = Server::start_with("mw-stop", &[]);

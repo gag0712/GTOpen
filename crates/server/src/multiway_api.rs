@@ -1053,7 +1053,8 @@ fn run(
                 let mut check = Duration::ZERO;
                 let mut plan =
                     CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
-                while g.iteration < base + req.max_iterations {
+                let last = base.saturating_add(req.max_iterations);
+                while g.iteration < last {
                     // a warm start has no strategy to show before its first round
                     let bare = started.is_some() && g.iteration == base;
                     if ending.asked() && !bare {
@@ -1086,7 +1087,7 @@ fn run(
                         plan.measured(checked, pr.exploit_pct_pot);
                         copies.measured(pr.exploit_pct_pot);
                         record(&status, &pr, base, true);
-                        let ends = plan.ends(base.saturating_add(req.max_iterations));
+                        let ends = plan.ends(last);
                         lock_unpoisoned(&status).ends = ends;
                         done = pr.exploit_pct_pot <= req.target_exploit_pct;
                     }
@@ -1188,6 +1189,7 @@ fn run(
     let mut done = false;
     let mut checked = base;
     let mut check = Duration::ZERO;
+    let last = base.saturating_add(req.max_iterations);
     let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
     loop {
         if ending.asked() {
@@ -1195,7 +1197,7 @@ fn run(
         }
         yield_to_waiters();
         let mut s = lock_unpoisoned(&solver);
-        if s.iteration >= base + req.max_iterations {
+        if s.iteration >= last {
             break;
         }
         let round = Instant::now();
@@ -1206,8 +1208,7 @@ fn run(
             check = 2 * round.elapsed();
         }
         count(&status, s.iteration, start.elapsed(), base);
-        let k = s.iteration - base;
-        if plan.due(s.iteration) || k >= req.max_iterations {
+        if plan.due(s.iteration) || s.iteration >= last {
             let began = Instant::now();
             let elapsed = start.elapsed().as_secs_f64();
             let late = || ending.too_late(began, check);
@@ -1219,7 +1220,7 @@ fn run(
             plan.measured(checked, pr.exploit_pct_pot);
             drop(s);
             record(&status, &pr, base, false);
-            let ends = plan.ends(base.saturating_add(req.max_iterations));
+            let ends = plan.ends(last);
             lock_unpoisoned(&status).ends = ends;
             if pr.exploit_pct_pot <= req.target_exploit_pct {
                 done = true;
