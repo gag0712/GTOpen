@@ -9,6 +9,12 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Three players: with `SOLVER_GPU=0`, the switch that keeps solves off the graphics card, their solves stay on the processor too. Until now only two-player solves listened to it.
 - Nothing else changes for NVIDIA cards, or without a graphics card.
 
+## 1.115.1 - 2026-12-26
+
+- Setup: SPEED also shows a number for a solve that is done within a second, such as a river, and after a refresh of the page. It stayed empty there.
+- The page opens after you switch between two copies of GTOpen, such as the installed app and a folder of your own with an older version. The browser could mix the files of both, and the page stayed half empty until you emptied the browser's cache.
+- The first is in the page and works after a refresh, the second arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.115.0 - 2026-12-26
 
 - There is a second set of colors for people who tell red from green badly. In the usual colors a check and a bet, a good play and a mistake, or hearts and clubs can look the same to them. In the second set blue stands where green was and orange where red was, a fold is grey, and colors that stand side by side also differ in brightness. White text on them reads at least as well as before.
