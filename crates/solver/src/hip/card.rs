@@ -2,7 +2,10 @@
 
 use std::{
     ffi::{c_char, c_int, c_void},
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        OnceLock,
+    },
 };
 
 use super::library::{libraries, Compiler, Runtime};
@@ -36,7 +39,14 @@ pub struct Card {
     pub wave: i32,
     pub shared_memory: i32,
     pub threads_per_block: i32,
+    /// What Windows calls it, the high half and the low. None on Linux.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub luid: Option<(i32, u32)>,
 }
+
+/// Bytes in all the buffers there are now. (HIP's own count goes on with what
+/// it keeps of freed ones for the next.)
+pub static HELD: AtomicUsize = AtomicUsize::new(0);
 
 /// The HIP runtime, set up. A failure is kept: a computer does not gain a
 /// card while the program runs.
@@ -54,11 +64,13 @@ pub fn compiler() -> Result<&'static Compiler, String> {
     libraries().compiler.as_ref().map_err(Clone::clone)
 }
 
-/// `gcnArchName` of `hipDeviceProp_tR0600`, the only place it is given: 1160
-/// bytes into 1472 (offsets of the headers of 7.2; a layout named R0600 keeps
-/// them). Empty when it does not read like an architecture.
-fn arch(runtime: &Runtime, ordinal: i32) -> String {
-    const AT: usize = 1160;
+/// What only `hipDeviceProp_tR0600` says: the architecture, empty when that does
+/// not read like one, and [`Card::luid`].
+fn properties(runtime: &Runtime, ordinal: i32) -> (String, Option<(i32, u32)>) {
+    // where they begin in its 1472 bytes (hip_runtime_api.h of 6.0 to 7.2; a
+    // layout named R0600 keeps them)
+    const LUID: usize = 272;
+    const ARCH: usize = 1160;
     // room to spare, and aligned for the struct's 64-bit numbers
     let mut properties = [0u64; 1024];
     // SAFETY: the buffer is larger than the struct.
@@ -66,10 +78,15 @@ fn arch(runtime: &Runtime, ordinal: i32) -> String {
         (runtime.hipGetDevicePropertiesR0600)(properties.as_mut_ptr() as *mut c_void, ordinal)
     };
     if code != 0 {
-        return String::new();
+        return (String::new(), None);
     }
     let bytes: Vec<u8> = properties.iter().flat_map(|w| w.to_ne_bytes()).collect();
-    arch_name(&bytes[AT..AT + 256])
+    let half = |at: usize| u32::from_ne_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
+    let luid = (half(LUID + 4) as i32, half(LUID));
+    (
+        arch_name(&bytes[ARCH..ARCH + 256]),
+        Some(luid).filter(|&luid| luid != (0, 0)),
+    )
 }
 
 /// The architecture in a `gcnArchName` field: `gfx90a:sramecc+:xnack-` is
@@ -110,6 +127,7 @@ pub fn cards() -> Result<Vec<Card>, String> {
             let mut memory = 0usize;
             let named = unsafe { (runtime.hipDeviceGetName)(name.as_mut_ptr(), 255, ordinal) };
             unsafe { (runtime.hipDeviceTotalMem)(&mut memory, ordinal) };
+            let (arch, luid) = properties(runtime, ordinal);
             Card {
                 ordinal,
                 name: if named == 0 {
@@ -117,16 +135,30 @@ pub fn cards() -> Result<Vec<Card>, String> {
                 } else {
                     "AMD card".into()
                 },
-                arch: arch(runtime, ordinal),
+                arch,
                 memory: memory as u64,
                 integrated: of(attribute::INTEGRATED) != 0,
                 units: of(attribute::COMPUTE_UNITS),
                 wave: of(attribute::WARP_SIZE),
                 shared_memory: of(attribute::MAX_SHARED_MEMORY_PER_BLOCK),
                 threads_per_block: of(attribute::MAX_THREADS_PER_BLOCK),
+                luid,
             }
         })
         .collect())
+}
+
+impl Card {
+    /// Whether a solve is faster on it than on the processor.
+    fn worth_it(&self) -> bool {
+        !self.integrated || self.units >= LEAST_INTEGRATED_UNITS
+    }
+}
+
+/// Whether all there is are small units like that. To a player such a computer
+/// has no graphics card, although AMD's driver is there.
+pub fn only_small() -> bool {
+    cards().is_ok_and(|cards| !cards.is_empty() && !cards.iter().any(Card::worth_it))
 }
 
 /// The card to solve on: a real graphics card before an integrated one, then
@@ -136,7 +168,7 @@ fn best(cards: Vec<Card>) -> Result<Card, String> {
     let shown: Vec<String> = cards.iter().map(|c| c.name.clone()).collect();
     cards
         .into_iter()
-        .filter(|c| !c.integrated || c.units >= LEAST_INTEGRATED_UNITS)
+        .filter(Card::worth_it)
         .max_by_key(|c| (!c.integrated, c.memory, std::cmp::Reverse(c.ordinal)))
         .ok_or_else(|| match shown.is_empty() {
             true => "HIP shows no AMD card".into(),
@@ -174,6 +206,11 @@ pub fn memory(card: &Card) -> Result<(usize, usize), String> {
     runtime.check("hipMemGetInfo", unsafe {
         (runtime.hipMemGetInfo)(&mut free, &mut total)
     })?;
+    if cfg!(windows) && card.integrated {
+        // There a buffer counts twice once it lies in the memory the unit shares
+        // with the computer (`Device::globalFreeMemory` of HIP's PAL side).
+        free = total.saturating_sub(HELD.load(Ordering::Relaxed));
+    }
     Ok((free, total))
 }
 

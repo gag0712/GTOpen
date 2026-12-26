@@ -10,7 +10,7 @@
 //! every process first has the card prove itself (`check`), and why
 //! `solve-cli hip-check` exists.
 
-mod card;
+pub(crate) mod card;
 pub mod check;
 pub mod driver;
 mod library;
@@ -28,9 +28,10 @@ pub(crate) fn texts() -> Result<Vec<(&'static str, String)>, String> {
     Ok(texts)
 }
 
-/// Whether AMD's driver is installed: the library solves call comes with it.
+/// Whether AMD's driver is installed (the library solves call comes with it),
+/// and for more than a processor's small graphics unit.
 pub(crate) fn driver_installed() -> bool {
-    library::libraries().runtime.is_ok()
+    library::libraries().runtime.is_ok() && !card::only_small()
 }
 
 /// Bytes of the card that no program uses now, where its driver does not say:
@@ -40,7 +41,7 @@ pub(crate) fn left_now() -> Option<u64> {
     {
         let card = card::card().ok()?;
         let (not_ours, _) = card::memory(card).ok()?;
-        windows::others(card.memory).map(|others| (not_ours as u64).saturating_sub(others))
+        windows::others(card).map(|others| (not_ours as u64).saturating_sub(others))
     }
     #[cfg(not(windows))]
     None

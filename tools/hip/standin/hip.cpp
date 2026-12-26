@@ -4,7 +4,8 @@
 // driver: it checks GTOpen's side of the calls. See README.md.
 //
 //   STANDIN_FAIL=<call>:<code>[:<n>]   that call (* is every one) fails, always
-//                                or once n kernels have run
+//                                or once n kernels have run. Code 0: it says
+//                                it succeeded and does nothing
 //   STANDIN_WAVE=64              waves of 64
 //   STANDIN_O1=1                 a compiler that fails without -O1
 //   STANDIN_MB=<n>               memory of the card
@@ -18,17 +19,18 @@ static thread_local int current = 0;
 static bool started = false;
 static int launches = 0;
 
+enum { WORKS = -1 };
 static int fail(const char* call)
 {
     char name[64];
     int code, after = 0;
-    if (sscanf(env("STANDIN_FAIL").c_str(), "%63[^:]:%d:%d", name, &code, &after) < 2) return 0;
+    if (sscanf(env("STANDIN_FAIL").c_str(), "%63[^:]:%d:%d", name, &code, &after) < 2) return WORKS;
     bool this_one = !strcmp(name, "*") || !strcmp(name, call);
-    return this_one && launches >= after ? code : 0;
+    return this_one && launches >= after ? code : WORKS;
 }
-#define CALL(name)                          \
-    GUARD;                                  \
-    if (int code = fail(name)) return code; \
+#define CALL(name)                                         \
+    GUARD;                                                 \
+    if (int code = fail(name); code != WORKS) return code; \
     if (!started && strcmp(name, "hipInit")) return 3;
 #define ON_CARD if (current != 1) return 101; /* the wrong card */
 
@@ -96,6 +98,13 @@ API int hipMemset(void* p, int v, size_t n)
     memset(p, v, n);
     return 0;
 }
+API int hipMemsetD32(void* p, int v, size_t n)
+{
+    CALL("hipMemsetD32") ON_CARD
+    log("set " + where((uint64_t)p, n * 4) + " " + std::to_string(n) + " x 4");
+    for (size_t i = 0; i < n; i++) ((int*)p)[i] = v;
+    return 0;
+}
 API int hipDeviceSynchronize() { CALL("hipDeviceSynchronize") return 0; }
 API int hipModuleLoadData(void** m, const void* image)
 {
@@ -143,7 +152,10 @@ API int hipModuleLaunchKernel(void* f, unsigned gx, unsigned gy, unsigned gz, un
     return 0;
 }
 
-// ---- the compiler (amd_comgr)
+// ---- the compiler (amd_comgr), version 3 or the one before it
+#ifndef COMGR
+#define COMGR 3
+#endif
 struct Handle { uint64_t at; };
 struct Data { int kind; std::string bytes; };
 using Shared = std::shared_ptr<Data>;
@@ -152,9 +164,10 @@ struct Info { std::string card; std::vector<std::string> options; };
 template <class T> static int make(Handle* h, T* it) { h->at = (uint64_t)it; return 0; }
 template <class T> static T& at(Handle h) { return *(T*)h.at; }
 template <class T> static int drop(Handle h) { delete (T*)h.at; return 0; }
-enum { LOG = 5, OBJECT = 7, PROGRAM = 8, LINK = 0x7, COMPILE = 0xD };
+enum { LOG = 5, OBJECT = 7, PROGRAM = 8 };
+enum { LINK = COMGR == 2 ? 0x9 : 0x7, COMPILE = COMGR == 2 ? 0x10 : 0xD, HIP = COMGR == 2 ? 4 : 3 };
 
-API void amd_comgr_get_version(size_t* a, size_t* b) { *a = 3; *b = 0; }
+API void amd_comgr_get_version(size_t* a, size_t* b) { *a = COMGR; *b = 0; }
 API int amd_comgr_status_string(int, const char** s) { *s = "ERROR"; return 0; }
 API int amd_comgr_create_data(int kind, Handle* h) { return make(h, new Shared(new Data{kind, ""})); }
 API int amd_comgr_release_data(Handle h) { return drop<Shared>(h); }
@@ -179,7 +192,7 @@ API int amd_comgr_action_data_get_data(Handle set, int kind, size_t which, Handl
 API int amd_comgr_create_action_info(Handle* h) { return make(h, new Info); }
 API int amd_comgr_destroy_action_info(Handle h) { return drop<Info>(h); }
 API int amd_comgr_action_info_set_isa_name(Handle h, const char* name) { at<Info>(h).card = name; return 0; }
-API int amd_comgr_action_info_set_language(Handle, int language) { return language == 3 ? 0 : 2; }
+API int amd_comgr_action_info_set_language(Handle, int language) { return language == HIP ? 0 : 2; }
 API int amd_comgr_action_info_set_option_list(Handle h, const char** options, size_t n)
 {
     at<Info>(h).options.assign(options, options + n);
@@ -189,7 +202,7 @@ API int amd_comgr_action_info_set_logging(Handle, bool) { return 0; }
 API int amd_comgr_do_action(int what, Handle h, Handle from, Handle to)
 {
     GUARD;
-    if (int code = fail("amd_comgr_do_action")) return code;
+    if (int code = fail("amd_comgr_do_action"); code != WORKS) return code;
     const Info& info = at<Info>(h);
     const Set& given = at<Set>(from);
     if (info.card != "amdgcn-amd-amdhsa--gfx1201" || given.size() != 1) return 2;

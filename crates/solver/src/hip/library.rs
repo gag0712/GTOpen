@@ -2,10 +2,12 @@
 //! found and loaded while the program runs: building GTOpen needs nothing from
 //! AMD, and a computer without the libraries just has no AMD card.
 //!
-//! On Windows both come with the graphics driver and lie in System32
-//! (`amdhip64_7.dll`, `amd_comgr_3.dll`). hipRTC, which compiles for programs
-//! that follow AMD's documentation, does not: it is part of the HIP SDK. All it
-//! does is what `nvrtc` here asks comgr itself (docs/amd-cards.md).
+//! On Windows both come with the graphics driver and lie in System32:
+//! `amdhip64_7.dll` with `amd_comgr_3.dll`, or `amdhip64_6.dll` with
+//! `amd_comgr_2.dll` in drivers from before May 2026 and in the ones AMD still
+//! makes for the RX 5000 and 6000 cards. hipRTC, which compiles for programs
+//! that follow AMD's documentation, is not always there. All it does is what
+//! `nvrtc` here asks comgr itself (docs/amd-cards.md).
 
 use std::{
     ffi::{c_char, c_int, c_uint, c_void, CStr},
@@ -16,11 +18,9 @@ use std::{
 use libloading::Library;
 
 /// Major versions of the runtime whose calls are the ones declared here, the
-/// one to try first in front.
-const MAJORS: [u32; 2] = [7, 6];
-
-/// The compiler's. 2 has other numbers for what it can be asked.
-const COMPILER_MAJOR: usize = 3;
+/// one to try first in front, each with those of the compiler: the one that
+/// comes with it first. (nvrtc.rs knows how 2 and 3 differ.)
+const MAJORS: [(u32, [usize; 2]); 2] = [(7, [3, 2]), (6, [2, 3])];
 
 macro_rules! api {
     ($name:ident { $($call:ident: fn($($arg:ty),*) -> $ret:ty;)* }) => {
@@ -66,6 +66,7 @@ api!(Runtime {
     hipHostFree: fn(*mut c_void) -> c_int;
     hipMemcpy: fn(*mut c_void, *const c_void, usize, c_int) -> c_int;
     hipMemset: fn(*mut c_void, c_int, usize) -> c_int;
+    hipMemsetD32: fn(*mut c_void, c_int, usize) -> c_int;
     hipDeviceSynchronize: fn() -> c_int;
     hipModuleLoadData: fn(*mut Handle, *const c_void) -> c_int;
     hipModuleUnload: fn(Handle) -> c_int;
@@ -113,6 +114,17 @@ pub fn text(p: *const c_char) -> String {
 }
 
 impl Runtime {
+    /// How many cards it shows. None when it cannot be set up.
+    fn cards(&self) -> c_int {
+        let mut count = 0;
+        // SAFETY: a plain call, and an out-pointer to a local.
+        let asked = unsafe { [(self.hipInit)(0), (self.hipGetDeviceCount)(&mut count)] };
+        match asked {
+            [0, 0] => count,
+            _ => 0,
+        }
+    }
+
     /// `call` answered `code`: an error in words unless it is 0.
     pub fn check(&self, call: &str, code: c_int) -> Result<(), String> {
         if code == 0 {
@@ -163,10 +175,12 @@ pub fn libraries() -> &'static Libraries {
     LIBRARIES.get_or_init(|| {
         let mut tried = Vec::new();
         let sdk = sdk_folders();
-        let runtime = load_runtime(&sdk, &mut tried);
-        let compiler = match &runtime {
-            Ok(_) => load_compiler(&sdk, &mut tried),
-            Err(_) => Err("not looked for: there is no HIP runtime".into()),
+        let (runtime, compiler) = match load_runtime(&sdk, &mut tried) {
+            Ok((runtime, majors)) => (Ok(runtime), load_compiler(&sdk, majors, &mut tried)),
+            Err(e) => (
+                Err(e),
+                Err("not looked for: there is no HIP runtime".into()),
+            ),
         };
         Libraries {
             runtime,
@@ -255,56 +269,76 @@ fn runtime_name(major: u32) -> String {
 }
 
 /// Windows' own folder of libraries, where a driver puts its.
-fn system_folder() -> Option<PathBuf> {
+pub fn system_folder() -> Option<PathBuf> {
     let windows = std::env::var_os("SystemRoot").filter(|_| cfg!(windows))?;
     Some(Path::new(&windows).join("System32"))
 }
 
-/// The driver's own runtime first, since it is the one that fits the driver,
-/// then the SDK's.
-fn load_runtime(sdk: &[PathBuf], tried: &mut Vec<String>) -> Result<Runtime, String> {
-    for major in MAJORS {
-        let name = runtime_name(major);
-        let places = system_folder()
-            .map(|f| f.join(&name))
+/// Where a library of this name can be: with the driver first, since that is
+/// the one that fits it, then in an SDK. On Windows only by its whole path, or
+/// one beside the program or in the folder it was started in would do as well.
+fn places(name: &str, sdk: &[PathBuf]) -> Vec<PathBuf> {
+    let driver = match system_folder() {
+        Some(folder) => folder.join(name),
+        None => PathBuf::from(name),
+    };
+    let sdk = sdk.iter().map(|folder| folder.join(name));
+    [driver].into_iter().chain(sdk).collect()
+}
+
+/// The first runtime that shows a card, the driver's own before the SDK's. An
+/// SDK newer than the driver can come without support for an older card. When
+/// none shows one, the first that could be loaded says what is wrong.
+#[allow(clippy::type_complexity)]
+fn load_runtime(sdk: &[PathBuf], tried: &mut Vec<String>) -> Result<(Runtime, [usize; 2]), String> {
+    let named = |&(major, compilers): &(u32, [usize; 2])| {
+        places(&runtime_name(major), sdk)
             .into_iter()
-            .chain([PathBuf::from(&name)])
-            .chain(sdk.iter().map(|f| f.join(&name)));
-        for path in places {
-            match load(&path).and_then(|library| {
-                let runtime = Runtime::of(&library)?;
-                std::mem::forget(library); // see `libraries`
-                Ok(runtime)
-            }) {
-                Ok(runtime) => {
-                    tried.push(format!("{}: loaded", path.display()));
-                    return Ok(runtime);
-                }
-                Err(e) => tried.push(format!("{}: {e}", path.display())),
+            .enumerate()
+            .map(move |(place, path)| (place > 0, path, compilers))
+    };
+    let mut all: Vec<_> = MAJORS.iter().flat_map(named).collect();
+    all.sort_by_key(|&(in_sdk, ..)| in_sdk);
+    let mut without_card = None;
+    for (_, path, compilers) in all {
+        let loaded = load(&path).and_then(|library| {
+            let runtime = Runtime::of(&library)?;
+            std::mem::forget(library); // see `libraries`
+            Ok(runtime)
+        });
+        match loaded {
+            Ok(runtime) if runtime.cards() > 0 => {
+                tried.push(format!("{}: loaded", path.display()));
+                return Ok((runtime, compilers));
             }
+            Ok(runtime) => {
+                tried.push(format!("{}: loaded, shows no card", path.display()));
+                without_card.get_or_insert((runtime, compilers));
+            }
+            Err(e) => tried.push(format!("{}: {e}", path.display())),
         }
     }
-    Err(format!(
-        "AMD's HIP runtime ({}) was not found: it comes with the AMD graphics driver",
-        runtime_name(MAJORS[0])
-    ))
+    without_card.ok_or_else(|| {
+        format!(
+            "AMD's HIP runtime ({}) was not found: it comes with the AMD graphics driver",
+            runtime_name(MAJORS[0].0)
+        )
+    })
 }
 
 /// Where the compiler can be, the driver's own first. In an SDK for Windows it
 /// is named after the SDK's version.
-fn compiler_places(sdk: &[PathBuf]) -> Vec<PathBuf> {
+fn compiler_places(sdk: &[PathBuf], major: usize) -> Vec<PathBuf> {
     let name = if cfg!(windows) {
-        format!("amd_comgr_{COMPILER_MAJOR}.dll")
+        format!("amd_comgr_{major}.dll")
     } else if cfg!(target_os = "macos") {
-        format!("libamd_comgr.{COMPILER_MAJOR}.dylib") // the stand-in's
+        format!("libamd_comgr.{major}.dylib") // the stand-in's
     } else {
-        format!("libamd_comgr.so.{COMPILER_MAJOR}")
+        format!("libamd_comgr.so.{major}")
     };
-    let mut places: Vec<PathBuf> = system_folder().map(|f| f.join(&name)).into_iter().collect();
-    places.push(PathBuf::from(&name));
-    for folder in sdk {
-        places.push(folder.join(&name));
-        if cfg!(windows) {
+    let mut places = places(&name, sdk);
+    if cfg!(windows) {
+        for folder in sdk {
             let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
             places.extend(files.map(|file| file.path()).filter(|path| {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -316,30 +350,37 @@ fn compiler_places(sdk: &[PathBuf]) -> Vec<PathBuf> {
     places
 }
 
-fn load_compiler(sdk: &[PathBuf], tried: &mut Vec<String>) -> Result<Compiler, String> {
-    for path in compiler_places(sdk) {
-        let loaded = load(&path).and_then(|library| {
-            let compiler = Compiler::of(&library)?;
-            let (major, minor) = compiler.version();
-            if major != COMPILER_MAJOR {
-                return Err(format!("version {major}.{minor}, not {COMPILER_MAJOR}"));
+/// The first compiler of `majors`, in their order.
+fn load_compiler(
+    sdk: &[PathBuf],
+    majors: [usize; 2],
+    tried: &mut Vec<String>,
+) -> Result<Compiler, String> {
+    for wanted in majors {
+        for path in compiler_places(sdk, wanted) {
+            let loaded = load(&path).and_then(|library| {
+                let compiler = Compiler::of(&library)?;
+                let (major, minor) = compiler.version();
+                if major != wanted {
+                    return Err(format!("version {major}.{minor}, not {wanted}"));
+                }
+                std::mem::forget(library); // see `libraries`
+                Ok((compiler, minor))
+            });
+            match loaded {
+                Ok((compiler, minor)) => {
+                    let version = format!("version {wanted}.{minor}");
+                    tried.push(format!("{}: loaded, {version}", path.display()));
+                    return Ok(compiler);
+                }
+                Err(e) => tried.push(format!("{}: {e}", path.display())),
             }
-            std::mem::forget(library); // see `libraries`
-            Ok((compiler, minor))
-        });
-        match loaded {
-            Ok((compiler, minor)) => {
-                let version = format!("version {COMPILER_MAJOR}.{minor}");
-                tried.push(format!("{}: loaded, {version}", path.display()));
-                return Ok(compiler);
-            }
-            Err(e) => tried.push(format!("{}: {e}", path.display())),
         }
     }
     Err(NO_COMPILER.into())
 }
 
 /// Shown to players.
-const NO_COMPILER: &str = "AMD's compiler for the card's programs (amd_comgr_3) is not on this \
-    computer. It comes with AMD's graphics driver: install the newest one from AMD's website \
-    and start GTOpen again";
+const NO_COMPILER: &str = "AMD's compiler for the card's programs (amd_comgr) is not on this \
+    computer. It comes with AMD's graphics driver: install the newest one from AMD's website, \
+    then stop GTOpen and start it again";

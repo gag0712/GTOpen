@@ -5,7 +5,7 @@
 //!
 //! Two of Windows' performance counters know it (pdh.h): what is in use on the
 //! card, which is the number Task Manager shows, and this program's part of it.
-//! They go by the card's LUID, which DXGI knows (dxgi.h).
+//! They go by the card's LUID, which HIP and DXGI know (dxgi.h).
 
 use std::{
     ffi::c_void,
@@ -15,6 +15,8 @@ use std::{
 };
 
 use libloading::Library;
+
+use super::{card::Card, library};
 
 const AMD: u32 = 0x1002;
 
@@ -78,28 +80,48 @@ impl Drop for Object {
     }
 }
 
-/// What Windows calls the AMD card whose own memory is nearest to `total` bytes.
-fn luid(total: u64) -> Option<(i32, u32)> {
+/// One of Windows' own libraries.
+fn system_library(name: &str) -> Option<Library> {
+    let path = library::system_folder()?.join(name);
+    // SAFETY: nothing of ours runs when it loads.
+    unsafe { Library::new(path) }.ok()
+}
+
+/// The LUIDs of the AMD cards DXGI knows, each with its own memory in bytes.
+fn luids() -> Option<Vec<((i32, u32), u64)>> {
     type Create = unsafe extern "system" fn(*const Guid, *mut *mut c_void) -> i32;
     type Enumerate = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
     type Describe = unsafe extern "system" fn(*mut c_void, *mut Description) -> i32;
     // SAFETY: the signatures and the places in the tables are those of dxgi.h.
     // The library outlives its objects.
     unsafe {
-        let dxgi = Library::new("dxgi.dll").ok()?;
+        let dxgi = system_library("dxgi.dll")?;
         let create: Create = *dxgi.get(b"CreateDXGIFactory1\0").ok()?;
         let factory = Object::answered(|to| create(&FACTORY, to))?;
         let enumerate: Enumerate = factory.call(12);
-        (0..64)
+        let cards = (0..64)
             .map_while(|n| Object::answered(|to| enumerate(factory.0.as_ptr(), n, to)))
             .filter_map(|card| {
                 let mut about: Description = std::mem::zeroed();
                 let describe: Describe = card.call(10);
-                (describe(card.0.as_ptr(), &mut about) >= 0 && about.vendor == AMD).then_some(about)
-            })
-            .min_by_key(|about| total.abs_diff(about.dedicated as u64))
-            .map(|about| (about.luid_high, about.luid_low))
+                let amd = describe(card.0.as_ptr(), &mut about) >= 0 && about.vendor == AMD;
+                amd.then(|| {
+                    let luid = (about.luid_high, about.luid_low);
+                    (luid, about.dedicated as u64)
+                })
+            });
+        Some(cards.collect())
     }
+}
+
+/// Which of `known` is the `card`: the one it names itself, else the one whose
+/// memory is nearest.
+fn luid(card: &Card, known: &[((i32, u32), u64)]) -> Option<(i32, u32)> {
+    let nearest = known
+        .iter()
+        .min_by_key(|(_, memory)| card.memory.abs_diff(*memory));
+    let named = known.iter().find(|(luid, _)| Some(*luid) == card.luid);
+    named.or(nearest).map(|(luid, _)| *luid)
 }
 
 type Handle = isize;
@@ -122,10 +144,10 @@ struct Value {
 }
 
 impl Counters {
-    fn open(total: u64) -> Option<Counters> {
+    fn open(card: &Card) -> Option<Counters> {
         type Open = unsafe extern "system" fn(*const u16, usize, *mut Handle) -> i32;
         type Add = unsafe extern "system" fn(Handle, *const u16, usize, *mut Handle) -> i32;
-        let (high, low) = luid(total)?;
+        let (high, low) = luid(card, &luids()?)?;
         let card = format!("luid_0x{high:08X}_0x{low:08X}_phys_0");
         let own = std::process::id();
         let paths = [
@@ -134,7 +156,7 @@ impl Counters {
         ];
         // SAFETY: the signatures are those of pdh.h; the library stays loaded.
         unsafe {
-            let pdh = Library::new("pdh.dll").ok()?;
+            let pdh = system_library("pdh.dll")?;
             let open: Open = *pdh.get(b"PdhOpenQueryW\0").ok()?;
             let add: Add = *pdh.get(b"PdhAddEnglishCounterW\0").ok()?;
             let collect = *pdh.get(b"PdhCollectQueryData\0").ok()?;
@@ -179,9 +201,9 @@ impl Counters {
     }
 }
 
-/// Bytes other programs use on the AMD card with `total` bytes. None when Windows
+/// Bytes other programs use on `card`, the one solves run on. None when Windows
 /// does not say. Asked at most once a second.
-pub fn others(total: u64) -> Option<u64> {
+pub fn others(card: &Card) -> Option<u64> {
     static COUNTERS: OnceLock<Option<Counters>> = OnceLock::new();
     static LAST: Mutex<Option<(Instant, Option<u64>)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
@@ -190,7 +212,7 @@ pub fn others(total: u64) -> Option<u64> {
     {
         return others;
     }
-    let counters = COUNTERS.get_or_init(|| Counters::open(total));
+    let counters = COUNTERS.get_or_init(|| Counters::open(card));
     let others = counters.as_ref().and_then(Counters::others);
     *last = Some((Instant::now(), others));
     others
@@ -201,13 +223,41 @@ mod tests {
     use super::*;
     use crate::hip::{card, driver::CudaContext};
 
+    #[test]
+    fn a_card_goes_by_its_name_before_its_size() {
+        let known = [((0, 7), 512 << 20), ((0, 9), 16 << 30), ((1, 9), 16 << 30)];
+        let card = |luid, memory| Card {
+            luid,
+            memory,
+            ..Card::default()
+        };
+        assert_eq!(luid(&card(Some((1, 9)), 1 << 30), &known), Some((1, 9)));
+        assert_eq!(luid(&card(Some((0, 5)), 1 << 30), &known), Some((0, 7)));
+        assert_eq!(luid(&card(None, 15 << 30), &known), Some((0, 9)));
+        assert_eq!(luid(&card(None, 0), &[]), None);
+    }
+
+    /// HIP and Windows mean the same card.
+    #[test]
+    #[ignore = "needs an AMD card"]
+    fn windows_knows_the_card_by_the_name_hip_gives() {
+        let known = luids().unwrap();
+        for card in card::cards().unwrap() {
+            println!("{} ({} bytes): {:?}", card.name, card.memory, card.luid);
+        }
+        println!("DXGI: {known:?}");
+        let card = card::card().unwrap();
+        assert!(known.iter().any(|(luid, _)| Some(*luid) == card.luid));
+        assert_eq!(luid(card, &known), card.luid);
+    }
+
     /// What this program takes itself does not count as somebody else's.
     #[test]
     #[ignore = "needs an AMD card, with 3 GB free"]
     fn own_memory_is_not_others() {
         let ask = || {
             std::thread::sleep(Duration::from_millis(1500));
-            let others = others(card::card().unwrap().memory).unwrap();
+            let others = others(card::card().unwrap()).unwrap();
             let left = crate::hip::left_now().unwrap();
             println!("others use {others} bytes, {left} are left");
             others

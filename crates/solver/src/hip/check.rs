@@ -117,6 +117,10 @@ pub fn passed(kernels: Kernels) -> Result<(), String> {
     if CHECKING.get() || !crate::device::is_amd() {
         return Ok(());
     }
+    if cfg!(feature = "gpu") && !super::driver_installed() {
+        // (a program for either make: nothing says it should be an AMD card)
+        return Err(crate::device::NO_CARD.into());
+    }
     if kernels != Kernels::Basics {
         passed(Kernels::Basics)?;
     }
