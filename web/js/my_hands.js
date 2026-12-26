@@ -32,6 +32,7 @@ import { replayFrames, stepWords, frameOfMine, handNet, netText, uncalled } from
 import { tableHtml, cardHtml as card, cardsHtml as cards } from './hand_table.js';
 import { leaksOf, sortLeaks, statsOf, GROUPS, CHART_SPOTS, chartSpots, chartOf, chartWords } from './hand_leaks.js';
 import { textOn } from './cell_text.js';
+import { either, onColors } from './palette.js';
 import { lacksWhy, oldRules } from './hand_why.js';
 import { lacksOdds, bareOdds, lacksCutEq, CUT_EQ_LEVEL } from './hand_odds.js';
 import { WHO_LEVEL, lacksWho } from './hand_who.js';
@@ -1227,7 +1228,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     // the verdict sits on the line of the action it is about
     const head = v => `<div class="k">${STREET_NAME[f.street].toUpperCase()}</div><div class="wv"><span class="w">${what}</span>${v || ''}</div>`;
     const note = n => (n ? `<div class="dim sm-note">${esc(n)}</div>` : '');
-    if (!e) return { say: head() + note(f.deal && f.street === 'pre' ? 'Step through the hand with the arrows. The bigger dots are your decisions: green as the solve, yellow a small loss, red a mistake.' : ''), under: '' };
+    if (!e) return { say: head() + note(f.deal && f.street === 'pre' ? `Step through the hand with the arrows. The bigger dots are your decisions: ${either('green', 'blue')} as the solve, yellow a small loss, ${either('red', 'orange')} a mistake.` : ''), under: '' };
     if (!e.d) {
       // a bet faced has a price whether the decision was solved or not: the
       // sums that need no solve (bareOdds)
@@ -1546,7 +1547,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
 
   // ------------------------------------------------------- preflop chart --
 
-  const CHART_COLOR = { raise: '#c24345', call: '#5ca75f', check: '#5ca75f', fold: '#4a78c8' };
+  const CHART_COLOR = { raise: 'var(--c-bet2)', call: 'var(--c-check)', check: 'var(--c-check)', fold: 'var(--c-fold)' };
   const CHART_DOES = { raise: 'raises', call: 'calls', check: 'checks', fold: 'folds' };
   const CHART_TIPS = {
     solve: 'What the solve does with each hand, over the very times you were dealt it in this spot. A hand you were not dealt here is dark in both charts.',
@@ -2252,6 +2253,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   }
 
   watch(true);
+  onColors(() => { if (S.doc) render(); });
   return {
     show,
     openAt,

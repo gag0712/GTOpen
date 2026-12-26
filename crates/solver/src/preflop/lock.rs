@@ -418,6 +418,12 @@ impl PreflopSolver {
         self.lock_book.unanswered = None;
     }
 
+    /// The answer so far holds with the locks there are now: it counts as
+    /// learned with them, and the next solve goes on from it as it is.
+    pub fn accept_locks(&mut self) {
+        self.set_learned_locks(Some(self.point_locks.clone()));
+    }
+
     /// Call before solving on: gets the solve ready for the locks there are.
     /// Returns whether they changed since the last one.
     pub fn restart_after_locks(&mut self) -> bool {
