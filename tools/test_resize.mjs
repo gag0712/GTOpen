@@ -67,7 +67,7 @@ assert.equal(closer({ ...done, ev: 52.31 }, 'BTN', true), 'Now a player could st
 // solves, stops and shows, and nothing is solved without it
 {
   const sent = [];
-  let job = { id: 0, rows: [] }, rough = 16.6, measuring = 0;
+  let job = { id: 0, rows: [] }, rough = 16.6, measuring = 0, unasked = 'too much';
   globalThis.fetch = async (url, { method, body }) => {
     const ask = body ? JSON.parse(body) : null;
     if (method === 'POST') sent.push([url, ask]);
@@ -75,6 +75,7 @@ assert.equal(closer({ ...done, ev: 52.31 }, 'BTN', true), 'Now a player could st
     let reply = job;
     if (url === '/api/resize/loaded') { await rest(measuring); reply = { ...base, id: 0 }; }
     else if (url === '/api/resize/stop') { job = { id: 0, rows: [] }; reply = job; }
+    else if (ask?.by_itself && unasked === 'too much') reply = { id: 0, rows: [] };
     else if (method === 'POST') reply = job = { ...base, id: 7, running: true, closer: ask.closer, menus: ask.menus || [''], target_pct: 0.05 };
     return { ok: true, status: 200, json: async () => reply };
   };
@@ -148,6 +149,19 @@ assert.equal(closer({ ...done, ev: 52.31 }, 'BTN', true), 'Now a player could st
   box.update(view, [...slow, ...at]);
   assert.equal(button(), 'SHOW', 'pressed while it was being measured');
   measuring = 0;
+  // the open box asks for its sizes by itself where the user rests: only when
+  // that starts are the answers from before gone
+  on['.rz-toggle click']();
+  for (const [starts, left] of [['too much', 'SHOW'], ['a moment', 'SOLVE CLOSER']]) {
+    unasked = starts;
+    sent.length = 0;
+    box.update(view, next);
+    await rest(800);
+    assert.equal(sent.at(-1)[1].by_itself, true);
+    box.update(view, [...slow, ...at]);
+    assert.equal(button(), left, `${starts}: a step back to the closer answer`);
+  }
+  on['.rz-toggle click']();
 
   // walking on ends what runs, and the server holds the newest answers only
   box.update(view, next);

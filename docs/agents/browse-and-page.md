@@ -287,7 +287,9 @@ Other bet sizes:
   together.
 - On the turn and river an open box starts by itself after a short rest, when
   the first size is small enough (`BY_ITSELF`) and no report, WHY or My Hands
-  check runs. On the flop it always waits for the button.
+  check runs. On the flop it always waits for the button. The server holds the
+  newest answers only, and a request that comes by itself takes their place
+  only when it starts: a closer solve can have taken minutes.
 
 Three players:
 

@@ -246,13 +246,25 @@ fn it_can_be_stopped_and_browsed_beside() {
         (&later["running"], &later["error"]),
         (&json!(false), &json!(""))
     );
-    // unasked nothing starts that takes more than a moment
+    // unasked nothing starts that takes more than a moment, and what does not
+    // start leaves the answers there are
     let checks = line(&[0, 0, 0]);
     let card = json!({"type": "card", "card": "2s"});
-    let river = [&checks.as_array().unwrap()[..], &[card]].concat();
-    for (path, starts) in [(json!([]), false), (json!(river), true)] {
+    let river = json!([&checks.as_array().unwrap()[..], &[card]].concat());
+    let asked = s.post("/api/resize", json!({"path": river, "closer": true}));
+    while s.get("/api/resize")["running"] == true {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    for (path, starts) in [(json!([]), false), (river.clone(), true)] {
         let itself = json!({"path": path, "menus": ["33"], "by_itself": true});
         let st = s.post("/api/resize", itself);
         assert_eq!(st["id"] != 0, starts, "{st}");
+        let held = s.get("/api/resize");
+        assert_eq!(held["id"] == asked["id"], !starts, "{held}");
+        if !starts {
+            assert_eq!(held["rows"].as_array().unwrap().len(), 1);
+            let at = json!({"id": asked["id"], "row": 0, "path": river});
+            s.post("/api/resize/node", at);
+        }
     }
 }

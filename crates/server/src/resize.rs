@@ -335,8 +335,11 @@ pub(crate) async fn start(
         return Ok(Json(ResizeStatus::default()));
     }
     let id = state.resize.ids.fetch_add(1, Ordering::SeqCst) + 1;
-    // an older request ends here, and its answers make room
-    state.resize.forget();
+    // an older request ends here, and its answers make room. What the page asks
+    // by itself may come to nothing: until it starts, finished answers stay
+    if !req.by_itself || state.resize.running() {
+        state.resize.forget();
+    }
     state.resize.newest.store(id, Ordering::SeqCst);
     let app = state.clone();
     tokio::task::spawn_blocking(move || begin(&app, id, &solver, lock_gen, req, menus))
@@ -784,8 +787,8 @@ pub(crate) async fn stop(State(state): State<Arc<AppState>>) -> Json<ResizeStatu
         job.status.running = false;
         job.status.exploit_pct = None;
         job.status.ends = None;
-    } else if job.status.id == 0 {
-        // still being read out of the solve
+    } else {
+        // a newer one may still be being read out of the solve
         state.resize.newest.store(0, Ordering::SeqCst);
     }
     Json(job.status.clone())

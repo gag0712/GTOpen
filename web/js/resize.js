@@ -189,10 +189,14 @@ export function initResize(el, ctx) {
     if (S.shown != null) ctx.back(); // what is on the page goes with the next request
     const mine = ++S.asked;
     // the measuring of `look` ends with this request, so it does not reset its own mark
-    Object.assign(S, { error: '', done: null, looking: false });
-    if (!itself) { S.st = { running: true, closer: S.closer, rows: [], menus }; paint(); }
+    Object.assign(S, { error: '', looking: false });
+    if (!itself) { Object.assign(S, { done: null, st: { running: true, closer: S.closer, rows: [], menus } }); paint(); }
     try {
       const st = await (S.closer ? api.resizeCloser(S.path) : api.resize(S.path, menus, itself));
+      if (itself && st.id) { // only now are the answers from before gone, also where the user went back to them
+        if (S.st && S.st === S.done?.st) { S.st = null; paint(); }
+        S.done = null;
+      }
       if (mine !== S.asked) { if (st.id) api.resizeStop().catch(() => {}); return; }
       // too much work to start unasked: the button is there
       S.st = st.id ? st : null;
