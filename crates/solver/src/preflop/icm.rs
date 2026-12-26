@@ -462,7 +462,7 @@ impl IcmTables {
     /// The tables flattened for the GPU (see `gpu/icm.rs`): one entry per
     /// terminal in node order. `None` when a terminal has more than eight
     /// pots, which the packed winner words cannot hold.
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    #[cfg_attr(not(feature = "card"), allow(dead_code))]
     pub(crate) fn flat(&self, s: &PreflopSolver) -> Option<IcmFlat> {
         let mut f = IcmFlat::default();
         f.pot_start.push(0);
@@ -533,7 +533,7 @@ impl IcmTables {
         Some(f)
     }
 
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    #[cfg_attr(not(feature = "card"), allow(dead_code))]
     pub(crate) fn terminal_count(&self) -> usize {
         self.terms.len()
     }
@@ -548,7 +548,7 @@ impl IcmTables {
 
 /// ICM terminals flattened for the GPU, one entry per terminal.
 #[derive(Default)]
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[cfg_attr(not(feature = "card"), allow(dead_code))]
 pub(crate) struct IcmFlat {
     pub nodes: Vec<u32>,
     /// 0 = fold win, 1 = one pot, 2 = side pots.

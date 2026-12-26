@@ -93,7 +93,7 @@ impl PayoutGpu {
         &self,
         stream: &Arc<CudaStream>,
         net: &net::NetGpu,
-        room: &cudarc::driver::CudaView<'_, f32>,
+        room: &crate::device::driver::CudaView<'_, f32>,
         start: usize,
         count: usize,
         add: bool,

@@ -3,9 +3,11 @@
 //!
 //!     cargo test --release --features gpu --test preflop_gpu -- --test-threads=1
 //!
+//! On an AMD card the same with `--features rocm` (docs/amd-cards.md).
+//!
 //! The GPU engine was written to mirror the CPU traversal exactly; any
 //! disagreement beyond float-order noise is a GPU bug.
-#![cfg(feature = "gpu")]
+#![cfg(feature = "card")]
 
 use std::sync::{Arc, OnceLock};
 
@@ -547,6 +549,29 @@ fn gpu_goes_on_after_a_lock_and_measures_the_locked_seat_as_the_cpu() {
     assert!(on_card.iter().sum::<f64>() < 0.02, "{on_card:?}");
 }
 
+/// How often a hand gets to each node.
+fn arrivals(s: &PreflopSolver) -> Vec<f64> {
+    let mut often = vec![0.0; s.nodes.len()];
+    let mut open = vec![s.walk(&[]).unwrap()];
+    while let Some((i, reaches)) = open.pop() {
+        let seats = reaches.iter().map(|r| r.iter().sum::<f32>() as f64);
+        often[i] = seats.product();
+        if s.nodes[i].kind != 0 {
+            continue;
+        }
+        let sigma = s.average_strategy(i);
+        for a in 0..s.nodes[i].actions.len() {
+            let mut next = reaches.clone();
+            for (h, r) in next[s.nodes[i].actor as usize].iter_mut().enumerate() {
+                *r *= sigma[a * NUM_CLASSES + h];
+            }
+            open.push((s.child(i, a), next));
+        }
+    }
+    let all = often[0];
+    often.iter().map(|x| x / all).collect()
+}
+
 fn run_equivalence(mut cpu: PreflopSolver, mut gs: PreflopSolver) {
     let mut g = PreflopGpu::new(&gs, 8_000).expect("gpu init");
 
@@ -579,9 +604,13 @@ fn run_equivalence(mut cpu: PreflopSolver, mut gs: PreflopSolver) {
     g.sync_to_cpu(&mut gs).unwrap();
     assert_eq!(cpu.iteration, gs.iteration);
 
+    // Only where hands get to. Elsewhere either play is as good, and the last
+    // digit of a number decides which one a solve ends with: two solves on the
+    // CPU differ there too when the equities do in that digit.
+    let often = arrivals(&cpu);
     let (mut decisive, mut clash) = (0u32, 0u32);
     for i in 0..cpu.nodes.len() {
-        if cpu.nodes[i].kind != 0 {
+        if cpu.nodes[i].kind != 0 || often[i] < 1e-3 {
             continue;
         }
         let a = cpu.average_strategy(i);

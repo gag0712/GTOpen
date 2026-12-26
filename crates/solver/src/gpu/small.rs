@@ -8,7 +8,9 @@
 //! the normal solver's. [`SmallLayout`] knows what lies where.
 use std::sync::Arc;
 
-use cudarc::driver::{CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, PushKernelArg};
+use crate::device::driver::{
+    CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, PushKernelArg,
+};
 use rayon::prelude::*;
 
 use super::{
@@ -99,6 +101,8 @@ impl Small {
 /// The small-number kernels, compiled the first time a solve needs them and
 /// kept with the shared context (a failure is not kept, as there).
 pub(super) fn module(ctx: &Arc<CudaContext>) -> Result<Arc<CudaModule>, String> {
+    #[cfg(feature = "rocm")] // as in `shared_context_and_module`
+    crate::hip::check::passed(crate::hip::check::Kernels::Small)?;
     static MODULE: std::sync::Mutex<Option<Arc<CudaModule>>> = std::sync::Mutex::new(None);
     let mut slot = MODULE.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(module) = slot.as_ref() {

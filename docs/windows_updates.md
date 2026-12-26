@@ -2,8 +2,9 @@
 
 The Start menu shortcut should launch `GTOpen.cmd` in the repository root.
 It checks the GTOpen API first and reopens a running instance, keeping your
-sessions intact. It builds only when no server is running, adds the local CUDA
-runtime to PATH, and starts the release server in the background. Concurrent
+sessions intact. It builds only when no server is running (for the NVIDIA or AMD
+card it finds), adds the local CUDA runtime to PATH, and starts the release
+server in the background. Concurrent
 launches share one build/server; an unrelated service on the port is left alone.
 New server logs are under `target/launcher/`. No console needs to stay open.
 Older scenario saves hidden in Windows alternate streams are recovered
@@ -59,12 +60,12 @@ For the desktop installation at `T:\Dev\GTOpen`:
 
 Use your own repository path on another machine. Point at the launcher rather
 than directly at `target\release\gto-server.exe`, so source updates are rebuilt
-and CUDA runtime discovery runs before the server starts.
+and the graphics card is looked for before the server starts.
 
 ## Verify the running engine
 
 The compute indicator identifies GPU or CPU after a solve begins. A built or
-loaded session alone does not mean CUDA has run; `gpu: false` before solving
+loaded session alone does not mean the card has run; `gpu: false` before solving
 is normal. A fallback reason is displayed if GPU initialization fails.
 The speed readout uses live progress timings, not the published benchmark rate.
 

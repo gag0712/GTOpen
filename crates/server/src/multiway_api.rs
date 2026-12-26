@@ -146,6 +146,8 @@ pub struct MwStatus {
     /// took there (MB).
     pub gpu: bool,
     pub gpu_used_mb: f64,
+    /// True once it runs on the CPU, as in the two-player status.
+    pub cpu: bool,
     /// Why a solve that could have used the GPU is on the CPU.
     pub gpu_note: String,
     pub error: String,
@@ -380,16 +382,16 @@ pub(crate) fn board_spot(req: &MwSpotRequest, board: &str) -> Result<MwSpot, Str
 }
 
 fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     let (gpu_mb, gpu_min_mb) = {
         let (full, _, min) = solver::multiway::gpu::estimate_with_small(spot, Algorithm::Dcfr);
         (full as f64 / 1e6, min as f64 / 1e6)
     };
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     let (gpu_mb, gpu_min_mb) = (0.0, 0.0);
     let (gpu_cap_mb, gpu_available) = crate::gpu_budget();
     let arena_mb = spot.arena_bytes(Storage::Compressed) as f64 / 1e6;
-    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     let (gpu_mb, gpu_min_mb, gpu_cap_mb, gpu_available) =
         match crate::metal::plan_three_mb(spot, arena_mb) {
             Some((need, room)) => (need, need, room, true),
@@ -416,7 +418,7 @@ fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
 /// spot that was open is gone and this one has its memory.
 #[cfg_attr(not(feature = "metal"), allow(unused_variables))]
 fn gpu_cap_mb(info: &MwTreeInfo, solver: &MwSolver) -> u64 {
-    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     if info.gpu_available {
         return crate::metal::room_three_mb(solver).unwrap_or(info.gpu_cap_mb);
     }
@@ -503,7 +505,7 @@ fn stop_worker(mw: &MwState) {
 }
 
 /// Whether a three-player solve runs on the card right now.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 pub(crate) fn has_the_card() -> bool {
     let st = lock_unpoisoned(&MW.status);
     st.state == "running" && st.gpu
@@ -653,7 +655,7 @@ fn starts(st: &mut MwStatus, moved: bool) {
     st.solves += 1;
     st.error.clear();
     st.gpu_note.clear();
-    st.gpu = false;
+    (st.gpu, st.cpu) = (false, false);
     st.gpu_used_mb = 0.0;
     // the last accuracy measured stays, with its round: STOP may come before
     // the next check. It is that of the answer, or of one a few rounds older
@@ -834,12 +836,25 @@ fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter
     });
 }
 
+/// Where a solve began. When a GPU gives up on the way the CPU goes on from the
+/// last copy of it, which is in the session's solver, and it is still this one.
+#[derive(Clone, Copy)]
+struct Begun {
+    base: u32,
+    /// The locks changed before it.
+    moved: bool,
+    start: Instant,
+    /// It had a quick first pass, so there is no strategy to show before its
+    /// first round.
+    warm: bool,
+}
+
 /// Give a solve that starts from nothing its quick first pass
 /// (`solver::first_pass`) where that saves time. When it had one the solver
 /// holds a warm start, and what comes back is its start on the card. Whatever
 /// goes wrong here, the solve just starts from nothing, as it would have
 /// without.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn first_pass(
     solver: &Mutex<MwSolver>,
     ending: &Ending,
@@ -874,27 +889,27 @@ fn first_pass(
 
 /// Put what a solve on the card found in the session's place, with the undo
 /// history of the locks that was there.
-#[cfg(feature = "gpu")]
 fn replace_solver(solver: &Mutex<MwSolver>, mut new: MwSolver) {
     let mut old = lock_unpoisoned(solver);
     new.keep_lock_history(&mut old);
     *old = new;
 }
 
-/// The solve on this Mac's GPU, from round `base` on; `moved`: the locks
-/// changed before it. Returns the final state name. `Err`: why the CPU has to
-/// solve it, or the rest of it. The session's solver then holds a finished
-/// round to go on from.
-#[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+/// The solve on this Mac's GPU. Returns the final state name. `Err`: why the
+/// CPU has to solve it, or the rest of it. The session's solver then holds a
+/// finished round to go on from.
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
 fn on_metal(
     solver: &Mutex<MwSolver>,
     ending: &Ending,
     status: &Mutex<MwStatus>,
     req: &SolveRequest,
-    (base, moved): (u32, bool),
-    start: Instant,
+    begun: &Begun,
 ) -> Result<&'static str, String> {
     use solver::{check_plan::CopyPace, metal::three::MwMetalSolver};
+    let Begun {
+        base, moved, start, ..
+    } = *begun;
     let _card = crate::card::take(&ending.stop, || {});
     let mut gpu = MwMetalSolver::for_solve(&lock_unpoisoned(solver))?;
     println!(
@@ -969,19 +984,197 @@ fn on_metal(
     })
 }
 
-/// The GPU did not take a solve from round `base` on, or not the rest of it:
-/// the CPU goes on from `round`, that of the session's solver.
-#[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
-fn leave_the_gpu(st: &mut MwStatus, base: u32, round: u32, why: &str) {
-    println!("solving on the CPU from round {round}: {why}");
+/// A GPU did not take the solve, or not the rest of it: the CPU goes on from the
+/// round the session's solver holds. `Err` when nothing but a GPU was to solve.
+#[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
+fn leave_the_gpu(
+    solver: &Mutex<MwSolver>,
+    status: &Mutex<MwStatus>,
+    begun: &Begun,
+    engine: &str,
+    why: &str,
+) -> Result<(), String> {
+    // (never the solver with the status held: Browse has them the other way
+    // round, `answer_id`)
+    let round = lock_unpoisoned(solver).iteration;
+    back_to(&mut lock_unpoisoned(status), begun.base, round);
+    if engine == "gpu" {
+        if begun.warm && round == begun.base {
+            leave_it_unsolved(solver, status, begun.start);
+        }
+        return Err(format!("GPU solve unavailable: {why}"));
+    }
+    println!("three players: solving on the CPU from round {round}: {why}");
+    lock_unpoisoned(status).gpu_note = format!("on the CPU: {why}");
+    Ok(())
+}
+
+/// A GPU is done with a solve from round `base` on, and `round` is the last one
+/// that was copied from it: what was measured after that is lost with it.
+#[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
+fn back_to(st: &mut MwStatus, base: u32, round: u32) {
     (st.gpu, st.gpu_used_mb, st.ends) = (false, 0.0, None);
-    st.gpu_note = format!("on the CPU: {why}");
-    // (what was measured after the last copy is lost with it)
+    let checks = st.history.len();
     st.history.retain(|h| h.iteration <= round);
     st.iteration = round;
-    if round > base {
+    if round > base || st.history.len() < checks {
         st.exploit_pct = st.history.last().map_or(0.0, |h| h.exploit_pct);
     }
+}
+
+/// A solve with a quick first pass ended before its first round, so there is no
+/// strategy to show: the spot is as unsolved as it was.
+fn leave_it_unsolved(solver: &Mutex<MwSolver>, status: &Mutex<MwStatus>, start: Instant) {
+    let blank = {
+        let s = lock_unpoisoned(solver);
+        let mut blank = MwSolver::new(s.spot.clone(), s.storage);
+        blank.algo = s.algo;
+        blank
+    };
+    replace_solver(solver, blank);
+    count(status, 0, start.elapsed(), 0);
+}
+
+/// The solve on the graphics card. Returns the final state name. `Err`: why the
+/// CPU has to solve it, or the rest of it, from what `begun` says then and the
+/// last copy in the session's solver.
+#[cfg(feature = "card")]
+fn on_card(
+    solver: &Mutex<MwSolver>,
+    ending: &Ending,
+    status: &Mutex<MwStatus>,
+    req: &SolveRequest,
+    begun: &mut Begun,
+) -> Result<&'static str, String> {
+    use solver::{
+        check_plan::CopyPace,
+        multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers},
+    };
+    let _card = crate::card::take(&ending.stop, || {});
+    begun.start = Instant::now();
+    let headstart = first_pass(solver, ending, status, req, begun.start);
+    begun.warm = headstart.is_some();
+    if ending.discarded() || (ending.asked() && !begun.warm) {
+        return Ok("stopped");
+    }
+    let mut g = {
+        let mut s = lock_unpoisoned(solver);
+        // (the card reads none of the branches this fills)
+        if !begun.warm {
+            // the last lock was removed: the old answer counts for less
+            if s.locks_moved() {
+                s.restart_after_locks();
+                forget_accuracy(status, s.iteration);
+                begun.moved = true;
+            }
+            s.ensure_symmetric();
+        }
+        begun.base = s.iteration;
+        // what does not fit otherwise is solved in smaller numbers
+        let options = MwGpuOptions {
+            small: SmallNumbers::ToFit,
+            ..Default::default()
+        };
+        MwGpuSolver::from_solver_ready(&s, &options, headstart)
+            .map_err(|e| format!("the GPU could not take it ({e})"))?
+    };
+    println!("solving three players: {}", g.describe());
+    {
+        let mut st = lock_unpoisoned(status);
+        (st.gpu, st.gpu_used_mb) = (true, g.device_bytes() as f64 / 1e6);
+    }
+    if !begun.warm {
+        // (the time shown is the user's wait, so a first pass counts)
+        begun.start = Instant::now();
+    }
+    let Begun {
+        base,
+        moved,
+        start,
+        warm,
+    } = *begun;
+    // Keeps the browsable copy fresh.
+    let mut copies = CopyPace::new();
+    let mut synced = true;
+    let mut checked = base;
+    let mut done = false;
+    // how long a check takes, as far as that is known
+    let mut check = Duration::ZERO;
+    let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
+    let last = base.saturating_add(req.max_iterations);
+    while g.iteration < last {
+        // a warm start has no strategy to show before its first round
+        let bare = warm && g.iteration == base;
+        if ending.asked() && !bare {
+            break;
+        }
+        let round = Instant::now();
+        let enough = || {
+            if bare {
+                ending.overdue()
+            } else {
+                ending.asked()
+            }
+        };
+        if !g.iterate_until(&enough)? {
+            break;
+        }
+        synced = false;
+        count(status, g.iteration, start.elapsed(), base);
+        let k = g.iteration - base;
+        // (the first round also loads the kernels)
+        if k > 1 && checked == base {
+            let two = 2 * round.elapsed();
+            check = if k == 2 { two } else { check.min(two) };
+        }
+        if plan.due(g.iteration) || k >= req.max_iterations {
+            let began = Instant::now();
+            let elapsed = start.elapsed().as_secs_f64();
+            let late = || ending.too_late(began, check);
+            let Some(pr) = g.progress_until(elapsed, Some(&late))? else {
+                break;
+            };
+            check = began.elapsed();
+            checked = g.iteration;
+            plan.measured(checked, pr.exploit_pct_pot);
+            copies.measured(pr.exploit_pct_pot);
+            record(status, &pr, base, true);
+            let ends = plan.ends(last);
+            lock_unpoisoned(status).ends = ends;
+            done = pr.exploit_pct_pot <= req.target_exploit_pct;
+        }
+        if done || k >= req.max_iterations || copies.due_to_read() {
+            let s = copies.copied(|| g.to_cpu())?;
+            replace_solver(solver, s);
+            let mut st = lock_unpoisoned(status);
+            st.shown_pct = st.history.last().map(|h| h.exploit_pct);
+            synced = true;
+        }
+        if done {
+            break;
+        }
+    }
+    if warm && g.iteration == base {
+        leave_it_unsolved(solver, status, start);
+    } else if !ending.discarded() {
+        // a stopped solve measures its accuracy once more (see `on_cpu`), and
+        // so does one whose locks moved before it
+        if (g.iteration > checked || (moved && checked == base)) && ending.has_time_for(check) {
+            let (began, elapsed) = (Instant::now(), start.elapsed().as_secs_f64());
+            let late = || ending.too_late(began, check);
+            if let Some(pr) = g.progress_until(elapsed, Some(&late))? {
+                record(status, &pr, base, true);
+            }
+        }
+        if !synced {
+            replace_solver(solver, g.to_cpu()?);
+        }
+    }
+    Ok(if done || !ending.asked() {
+        "done"
+    } else {
+        "stopped"
+    })
 }
 
 /// Solve worker: GPU when allowed and it fits, else CPU. Returns the final
@@ -993,17 +1186,18 @@ fn run(
     req: SolveRequest,
     engine: String,
 ) -> Result<&'static str, String> {
-    #[cfg(feature = "gpu")]
+    lock_unpoisoned(&status).cpu = engine == "cpu";
+    #[cfg(feature = "card")]
     if engine == "gpu" && !crate::gpu_enabled() {
         return Err("GPU solve unavailable: it is switched off (SOLVER_GPU=0)".into());
     }
     // ("auto" on a computer without a card is the processor, with no reason to give)
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     let card = engine == "gpu" || (engine == "auto" && crate::gpu_there());
     // the card does not know locks: a locked spot is solved on the CPU
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     let locked = !lock_unpoisoned(&solver).locks.is_empty();
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     if locked && card {
         if engine == "gpu" {
             return Err(
@@ -1015,153 +1209,33 @@ fn run(
         lock_unpoisoned(&status).gpu_note =
             "on the CPU: with three players the GPU cannot solve a spot with locks yet".into();
     }
-    #[cfg(feature = "gpu")]
+    #[cfg_attr(not(feature = "card"), allow(unused_mut))]
+    let mut begun = None;
+    #[cfg(feature = "card")]
     if card && !locked {
-        use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
-        let _card = crate::card::take(&ending.stop, || {});
-        let started = Instant::now();
-        let headstart = first_pass(&solver, &ending, &status, &req, started);
-        let started = headstart.as_ref().map(|_| started);
-        if ending.discarded() || (ending.asked() && headstart.is_none()) {
-            return Ok("stopped");
-        }
-        let mut moved = false;
-        let gpu = {
-            let mut s = lock_unpoisoned(&solver);
-            // (the card reads none of the branches this fills)
-            if headstart.is_none() {
-                // the last lock was removed: the old answer counts for less
-                if s.locks_moved() {
-                    s.restart_after_locks();
-                    forget_accuracy(&status, s.iteration);
-                    moved = true;
-                }
-                s.ensure_symmetric();
-            }
-            // what does not fit otherwise is solved in smaller numbers
-            let options = MwGpuOptions {
-                small: SmallNumbers::ToFit,
-                ..Default::default()
-            };
-            MwGpuSolver::from_solver_ready(&s, &options, headstart)
-        };
-        match gpu {
-            Ok(mut g) => {
-                println!("solving three players: {}", g.describe());
-                {
-                    let mut st = lock_unpoisoned(&status);
-                    st.gpu = true;
-                    st.gpu_used_mb = g.device_bytes() as f64 / 1e6;
-                }
-                let base = g.iteration;
-                // the time shown is the user's wait, so a first pass counts
-                let start = started.unwrap_or_else(Instant::now);
-                // Keeps the browsable copy fresh.
-                let mut copies = solver::check_plan::CopyPace::new();
-                let mut synced = true;
-                let mut checked = base;
-                let mut done = false;
-                // how long a check takes, as far as that is known
-                let mut check = Duration::ZERO;
-                let mut plan =
-                    CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
-                let last = base.saturating_add(req.max_iterations);
-                while g.iteration < last {
-                    // a warm start has no strategy to show before its first round
-                    let bare = started.is_some() && g.iteration == base;
-                    if ending.asked() && !bare {
-                        break;
-                    }
-                    let round = Instant::now();
-                    if !g.iterate_until(&|| match bare {
-                        true => ending.overdue(),
-                        false => ending.asked(),
-                    })? {
-                        break;
-                    }
-                    synced = false;
-                    count(&status, g.iteration, start.elapsed(), base);
-                    let k = g.iteration - base;
-                    // (the first round also loads the kernels)
-                    if k > 1 && checked == base {
-                        let two = 2 * round.elapsed();
-                        check = if k == 2 { two } else { check.min(two) };
-                    }
-                    if plan.due(g.iteration) || k >= req.max_iterations {
-                        let began = Instant::now();
-                        let elapsed = start.elapsed().as_secs_f64();
-                        let late = || ending.too_late(began, check);
-                        let Some(pr) = g.progress_until(elapsed, Some(&late))? else {
-                            break;
-                        };
-                        check = began.elapsed();
-                        checked = g.iteration;
-                        plan.measured(checked, pr.exploit_pct_pot);
-                        copies.measured(pr.exploit_pct_pot);
-                        record(&status, &pr, base, true);
-                        let ends = plan.ends(last);
-                        lock_unpoisoned(&status).ends = ends;
-                        done = pr.exploit_pct_pot <= req.target_exploit_pct;
-                    }
-                    if done || k >= req.max_iterations || copies.due_to_read() {
-                        let s = copies.copied(|| g.to_cpu())?;
-                        replace_solver(&solver, s);
-                        let mut st = lock_unpoisoned(&status);
-                        st.shown_pct = st.history.last().map(|h| h.exploit_pct);
-                        synced = true;
-                    }
-                    if done {
-                        break;
-                    }
-                }
-                if started.is_some() && g.iteration == base {
-                    // stopped before a warm start had a strategy to show:
-                    // the spot is as unsolved as it was
-                    let blank = {
-                        let s = lock_unpoisoned(&solver);
-                        let mut blank = MwSolver::new(s.spot.clone(), s.storage);
-                        blank.algo = s.algo;
-                        blank
-                    };
-                    replace_solver(&solver, blank);
-                    count(&status, 0, start.elapsed(), 0);
-                } else if !ending.discarded() {
-                    // a stopped solve measures its accuracy once more (see
-                    // below), and so does one whose locks moved before it
-                    if (g.iteration > checked || (moved && checked == base))
-                        && ending.has_time_for(check)
-                    {
-                        let (began, elapsed) = (Instant::now(), start.elapsed().as_secs_f64());
-                        let late = || ending.too_late(began, check);
-                        if let Some(pr) = g.progress_until(elapsed, Some(&late))? {
-                            record(&status, &pr, base, true);
-                        }
-                    }
-                    if !synced {
-                        replace_solver(&solver, g.to_cpu()?);
-                    }
-                }
-                return Ok(if done {
-                    "done"
-                } else if ending.asked() {
-                    "stopped"
-                } else {
-                    "done"
-                });
-            }
-            Err(e) if engine == "gpu" => return Err(format!("GPU solve unavailable: {e}")),
-            Err(e) => {
-                lock_unpoisoned(&status).gpu_note =
-                    format!("on the CPU, the GPU could not take it ({e})")
-            }
+        let begun = begun.insert(Begun {
+            base: lock_unpoisoned(&solver).iteration,
+            moved: false,
+            start: Instant::now(),
+            warm: false,
+        });
+        match on_card(&solver, &ending, &status, &req, begun) {
+            Ok(end) => return Ok(end),
+            Err(why) => leave_the_gpu(&solver, &status, begun, &engine, &why)?,
         }
     }
-    #[cfg(not(any(feature = "gpu", all(feature = "metal", target_os = "macos"))))]
+    // (a card that was asked has answered above, and so has a Mac's GPU)
+    #[cfg(any(feature = "card", not(all(feature = "metal", target_os = "macos"))))]
     if engine == "gpu" {
-        return Err("this copy of GTOpen cannot use a GPU: set Solve on to Auto or CPU".into());
+        let why = if cfg!(feature = "card") {
+            "the GPU is switched off (SOLVER_GPU=0)"
+        } else {
+            "this copy of GTOpen cannot use a GPU"
+        };
+        return Err(format!("{why}: set Solve on to Auto or CPU"));
     }
-    let start = Instant::now();
-    let (base, moved) = {
+    let begun = begun.unwrap_or_else(|| {
+        let start = Instant::now();
         let mut s = lock_unpoisoned(&solver);
         let moved = s.locks_moved();
         if moved {
@@ -1177,49 +1251,75 @@ fn run(
             }
             forget_accuracy(&status, s.iteration);
         }
-        (s.iteration, moved)
-    };
-    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+        Begun {
+            base: s.iteration,
+            moved,
+            start,
+            warm: false,
+        }
+    });
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     if engine == "gpu"
         || (engine == "auto" && crate::metal::tries_three(&lock_unpoisoned(&solver).spot))
     {
         let end = if crate::metal::enabled() {
-            on_metal(&solver, &ending, &status, &req, (base, moved), start)
+            on_metal(&solver, &ending, &status, &req, &begun)
         } else {
             Err("it is switched off (SOLVER_GPU=0)".into())
         };
-        let why = match end {
+        match end {
             Ok(end) => return Ok(end),
-            Err(why) if engine == "gpu" => return Err(format!("GPU solve unavailable: {why}")),
-            Err(why) => why,
-        };
-        // (never the solver with the status held: Browse has them the other way
-        // round, `answer_id`)
-        let round = lock_unpoisoned(&solver).iteration;
-        leave_the_gpu(&mut lock_unpoisoned(&status), base, round, &why);
+            Err(why) => leave_the_gpu(&solver, &status, &begun, &engine, &why)?,
+        }
     }
+    Ok(on_cpu(&solver, &ending, &status, &req, &begun))
+}
+
+/// The solve on the CPU, or the rest of one a GPU gave up. Returns the final
+/// state name.
+fn on_cpu(
+    solver: &Mutex<MwSolver>,
+    ending: &Ending,
+    status: &Mutex<MwStatus>,
+    req: &SolveRequest,
+    begun: &Begun,
+) -> &'static str {
+    let Begun {
+        base, moved, start, ..
+    } = *begun;
+    lock_unpoisoned(status).cpu = true;
+    let from = lock_unpoisoned(solver).iteration;
+    let mut bare = begun.warm && from == base;
     let mut done = false;
     let mut checked = base;
     let mut check = Duration::ZERO;
     let last = base.saturating_add(req.max_iterations);
-    let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
+    let mut plan = CheckPlan::postflop(from, req.target_exploit_pct).every(from, req.check_every);
     loop {
-        if ending.asked() {
+        if ending.asked() && !bare {
             break;
         }
         yield_to_waiters();
-        let mut s = lock_unpoisoned(&solver);
+        let mut s = lock_unpoisoned(solver);
         if s.iteration >= last {
             break;
         }
         let round = Instant::now();
-        if !s.iterate_until(&|| ending.asked()) {
+        let enough = || {
+            if bare {
+                ending.overdue()
+            } else {
+                ending.asked()
+            }
+        };
+        if !s.iterate_until(&enough) {
             break;
         }
+        bare = false;
         if check.is_zero() {
             check = 2 * round.elapsed();
         }
-        count(&status, s.iteration, start.elapsed(), base);
+        count(status, s.iteration, start.elapsed(), base);
         if plan.due(s.iteration) || s.iteration >= last {
             let began = Instant::now();
             let elapsed = start.elapsed().as_secs_f64();
@@ -1231,35 +1331,39 @@ fn run(
             checked = s.iteration;
             plan.measured(checked, pr.exploit_pct_pot);
             drop(s);
-            record(&status, &pr, base, false);
+            record(status, &pr, base, false);
             let ends = plan.ends(last);
-            lock_unpoisoned(&status).ends = ends;
+            lock_unpoisoned(status).ends = ends;
             if pr.exploit_pct_pot <= req.target_exploit_pct {
                 done = true;
                 break;
             }
         }
     }
+    if bare {
+        leave_it_unsolved(solver, status, start);
+        return "stopped";
+    }
     // A stopped solve measures its accuracy once more, so the figure shown
     // belongs to the strategies it leaves (skipped when the spot is being
     // replaced, or when it would take long). The one from before the locks
     // moved is not of them either.
     if ending.has_time_for(check) {
-        let s = lock_unpoisoned(&solver);
+        let s = lock_unpoisoned(solver);
         if s.iteration > checked || (moved && checked == base) {
             let (began, elapsed) = (Instant::now(), start.elapsed().as_secs_f64());
             let pr = s.progress_until(elapsed, &|| ending.too_late(began, check));
             drop(s);
             if let Some(pr) = pr {
-                record(&status, &pr, base, false);
+                record(status, &pr, base, false);
             }
         }
     }
-    Ok(if done || !ending.asked() {
+    if done || !ending.asked() {
         "done"
     } else {
         "stopped"
-    })
+    }
 }
 
 /// Returns when the solve has ended (after its last accuracy check, if that
@@ -1654,7 +1758,7 @@ async fn list_saves() -> Json<Vec<SaveEntry>> {
     Json(out)
 }
 
-#[cfg(all(test, feature = "metal", target_os = "macos", not(feature = "gpu")))]
+#[cfg(all(test, feature = "metal", target_os = "macos", not(feature = "card")))]
 #[path = "metal_three_tests.rs"]
 mod metal_tests;
 
@@ -1755,7 +1859,7 @@ mod size_tests {
     }
 }
 
-#[cfg(all(test, feature = "gpu"))]
+#[cfg(all(test, feature = "card"))]
 mod first_pass_tests {
     use super::*;
     use solver::{first_pass::Plan, multiway::MwTreeConfig, tree::parse_sizes, warm::WARM_CLOCK};
@@ -1977,29 +2081,98 @@ mod live_tests {
         });
     }
 
-    /// A river solved on the CPU, with somebody looking at it or not.
-    fn solved(look: bool) -> (MwStatus, String, usize) {
+    fn river() -> MwSolver {
         let bets = parse_sizes("66").unwrap();
         let spot = MwSpot::new(MwSpotConfig {
             board: "Ks9s4s2cQd".into(),
             ranges: ["AA,KQs,QJs,99,44", "KK-JJ,AKs,JTs,77", "QQ-88,AQs,T9s,KQo"].map(String::from),
             tree: MwTreeConfig::uniform(30.0, 45.0, &bets, &bets),
             seats: None,
-        })
-        .unwrap();
-        let solver = Arc::new(Mutex::new(MwSolver::new(
-            Arc::new(spot),
-            Storage::Compressed,
-        )));
-        let status = Arc::new(Mutex::new(MwStatus::default()));
-        let [stop, discard] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
-        let req = SolveRequest {
-            max_iterations: 400,
+        });
+        MwSolver::new(Arc::new(spot.unwrap()), Storage::Compressed)
+    }
+
+    fn rounds(max_iterations: u32) -> SolveRequest {
+        SolveRequest {
+            max_iterations,
             target_exploit_pct: 0.0,
             check_every: None,
             engine: None,
             algorithm: None,
+        }
+    }
+
+    /// A GPU gave up on the way: the CPU goes on from the last copy and ends
+    /// where the solve was to end.
+    #[test]
+    fn the_cpu_ends_what_a_gpu_gave_up() {
+        let mut copy = river();
+        (0..17).for_each(|_| copy.iterate());
+        let solver = Mutex::new(copy);
+        let status = Mutex::new(MwStatus::default());
+        let [stop, discard] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
+        let mut ending = Ending::new(stop.clone(), discard);
+        ending.patience = Duration::from_secs(3600);
+        let begun = Begun {
+            base: 0,
+            moved: false,
+            start: Instant::now(),
+            warm: false,
         };
+        let real = || lock_unpoisoned(&solver).progress(0.0).exploit_pct_pot;
+        // STOP before it has done a round of its own
+        stop.store(true, Ordering::Relaxed);
+        let end = on_cpu(&solver, &ending, &status, &rounds(40), &begun);
+        let st = lock_unpoisoned(&status).clone();
+        assert_eq!((end, st.iteration, st.exploit_pct), ("stopped", 17, real()));
+        stop.store(false, Ordering::Relaxed);
+        let end = on_cpu(&solver, &ending, &status, &rounds(40), &begun);
+        let st = lock_unpoisoned(&status).clone();
+        assert_eq!((end, st.iteration, st.exploit_pct), ("done", 40, real()));
+        assert_eq!(lock_unpoisoned(&solver).iteration, 40);
+    }
+
+    /// ... and right after its quick first pass, when there is no strategy to
+    /// show yet: STOP waits for one round, and if that takes too long the spot
+    /// is as unsolved as before.
+    #[test]
+    fn a_warm_start_a_gpu_left_is_no_answer() {
+        use solver::warm::WARM_CLOCK;
+        for overdue in [false, true] {
+            let mut learned = river();
+            (0..5).for_each(|_| learned.iterate());
+            learned.iteration = WARM_CLOCK;
+            let solver = Mutex::new(learned);
+            let status = Mutex::new(MwStatus::default());
+            let [stop, discard] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
+            stop.store(true, Ordering::Relaxed);
+            let mut ending = Ending::new(stop, discard);
+            match overdue {
+                true => ending.since.set(Instant::now() - LAST_WORDS).unwrap(),
+                false => ending.patience = Duration::from_secs(3600),
+            }
+            let begun = Begun {
+                base: WARM_CLOCK,
+                moved: false,
+                start: Instant::now(),
+                warm: true,
+            };
+            let end = on_cpu(&solver, &ending, &status, &rounds(40), &begun);
+            assert_eq!(end, "stopped");
+            let (s, st) = (lock_unpoisoned(&solver), lock_unpoisoned(&status));
+            let round = if overdue { 0 } else { WARM_CLOCK + 1 };
+            assert_eq!((s.iteration, st.iteration), (round, round));
+            assert_eq!(st.history.is_empty(), overdue);
+            assert_eq!(s.regrets.iter().all(|r| r.is_blank()), overdue);
+        }
+    }
+
+    /// A river solved on the CPU, with somebody looking at it or not.
+    fn solved(look: bool) -> (MwStatus, String, usize) {
+        let solver = Arc::new(Mutex::new(river()));
+        let status = Arc::new(Mutex::new(MwStatus::default()));
+        let [stop, discard] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
+        let req = rounds(400);
         let view = || {
             let mut s = handler_lock(&solver);
             s.ensure_symmetric();
@@ -2020,6 +2193,8 @@ mod live_tests {
         }
         assert_eq!(solve.join().unwrap(), Ok("done"));
         let st = lock_unpoisoned(&status).clone();
+        // (the user's own choice of the CPU has no reason to give)
+        assert!(st.cpu && !st.gpu && st.gpu_note.is_empty());
         (st, view(), looks)
     }
 

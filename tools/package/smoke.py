@@ -142,7 +142,7 @@ def main():
             assert loaded['tree']['board'].startswith('Ks7h2d5c9s'), loaded['tree']
             print('river solved, saved and loaded:', loaded['iteration'], 'rounds')
 
-            # on a Mac's own GPU or an NVIDIA card where there is one
+            # on a Mac's own GPU, or an NVIDIA or AMD card where there is one
             app.ask('/api/spot', {**RIVER, 'board': 'Ks7h2d'})
             app.ask('/api/solve', {'target_exploit_pct': 1.0})
             solved = app.wait('/api/status')

@@ -90,18 +90,18 @@ fn a_round(spot: &MwSpot) -> f64 {
 /// 16-bit numbers, a part at a time; on a Mac whole). Zeros in a build without
 /// an engine for it.
 fn card_needs(spot: &MwSpot) -> (f64, f64) {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     {
         let algo = solver::cfr::Algorithm::Dcfr;
         let (full, _, least) = solver::multiway::gpu::estimate_with_small(spot, algo);
         (full as f64 / 1e6, least as f64 / 1e6)
     }
-    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     {
         let whole = solver::metal::three::estimate(spot) as f64 / 1e6;
         (whole, whole)
     }
-    #[cfg(not(any(feature = "gpu", all(feature = "metal", target_os = "macos"))))]
+    #[cfg(not(any(feature = "card", all(feature = "metal", target_os = "macos"))))]
     {
         let _ = spot;
         (0.0, 0.0)
@@ -118,7 +118,7 @@ enum Gpu {
     /// anew for every tree. That is its only limit: 532 million entries take
     /// 9.7 GB and an M1 Max a third of a second a round, so what fits a Mac is
     /// solved well within what `CPU_ENTRIES_PER_THREAD` allows.
-    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     Mac,
 }
 
@@ -127,7 +127,7 @@ enum Gpu {
 /// Windows, and a menu it then refuses would be tried in place of a leaner one
 /// that fits.
 fn gpu_for(card_mb: Option<f64>) -> Gpu {
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     let card_mb = match solver::gpu::vram_info_mb() {
         Some((_, total)) => {
             let most = solver::multiway::gpu::card_share(total * 1_000_000) as f64 / 1e6;
@@ -135,7 +135,7 @@ fn gpu_for(card_mb: Option<f64>) -> Gpu {
         }
         None => card_mb,
     };
-    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     if crate::metal::enabled() {
         return Gpu::Mac;
     }
@@ -175,7 +175,7 @@ fn choose(
                 let on_gpu = || match gpu {
                     Gpu::No => false,
                     Gpu::Card(free) => least > 0.0 && least <= free,
-                    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+                    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
                     Gpu::Mac => crate::metal::takes_three(&spot),
                 };
                 if fits && on_gpu() {
@@ -222,7 +222,7 @@ fn choose(
         });
     }
     let gb = |mb: f64| format!("{:.1} GB", mb / 1000.0);
-    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     if let (Gpu::Mac, true, Some((need, free))) = (
         gpu,
         fits,
@@ -287,6 +287,10 @@ pub(super) fn set_up<'a>(
         .batch
         .map_or_else(batch_card_mb, |(_, card)| card.budget_mb());
     let (gpu, cap) = (gpu_for(card_mb), check.cap_mb);
+    if check.gpu_only && matches!(gpu, Gpu::No) {
+        let why = card_trouble().unwrap_or_else(|| "none is answering".into());
+        return Err(card_verdict(0.0, None, &why));
+    }
     let sized = choose(spot, &job.leaner, cap, gpu, check.gpu_only, cpu_limit())?;
     let held = arena_mb(&sized.spot) + 2.0 * sized.spot.tree.bytes() as f64 / 1e6;
     let room = check.batch.map(|(room, _)| room.claim(held, cap));
@@ -343,7 +347,7 @@ fn solve_cpu(
 /// (`play_sometimes`). A graphics card's engine cannot hold a decision fixed;
 /// a Mac's can, and everything else is the processor's.
 fn solve_aside(solver: &mut MwSolver, rounds: u32, target: f64, stop: &AtomicBool) -> Ran {
-    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     if crate::metal::tries_three(&solver.spot) {
         match on_metal(solver, rounds, target, ASIDE_FIRST, stop, &|_, _| {}) {
             Ok(ran) => return ran,
@@ -354,7 +358,7 @@ fn solve_aside(solver: &mut MwSolver, rounds: u32, target: f64, stop: &AtomicBoo
 }
 
 /// The solve on the graphics card. `Err`: why the card did not do it.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn solve_card(
     solver: &mut MwSolver,
     rounds: u32,
@@ -392,7 +396,7 @@ fn solve_card(
     }
 }
 
-#[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
 fn solve_card(
     solver: &mut MwSolver,
     rounds: u32,
@@ -404,7 +408,7 @@ fn solve_card(
 }
 
 /// `solve_cpu` on a Mac's GPU. After an `Err` the solver is as it was.
-#[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
 fn on_metal(
     solver: &mut MwSolver,
     rounds: u32,
@@ -435,7 +439,7 @@ fn on_metal(
     Ok(Ran::Stopped)
 }
 
-#[cfg(not(any(feature = "gpu", all(feature = "metal", target_os = "macos"))))]
+#[cfg(not(any(feature = "card", all(feature = "metal", target_os = "macos"))))]
 fn solve_card(
     _solver: &mut MwSolver,
     _rounds: u32,
@@ -446,6 +450,18 @@ fn solve_card(
     Err("this GTOpen was built without the graphics card engine".into())
 }
 
+/// Whether the card got three players wrong, all or those that need small
+/// numbers, and two right.
+fn only_for_two() -> bool {
+    #[cfg(feature = "card")]
+    {
+        use solver::device::{refused, refused_three, small_three_refused};
+        refused().is_none() && (refused_three().is_some() || small_three_refused().is_some())
+    }
+    #[cfg(not(feature = "card"))]
+    false
+}
+
 pub(super) fn solve<'a>(check: &Check<'a>, mut flop: Flop3<'a>) -> Result<Flop3<'a>, JobErr> {
     let t0 = std::time::Instant::now();
     let (rounds, target) = (check.max_iterations, check.target);
@@ -454,6 +470,12 @@ pub(super) fn solve<'a>(check: &Check<'a>, mut flop: Flop3<'a>) -> Result<Flop3<
         .then(|| solve_card(&mut flop.solver, rounds, target, check.stop, check.seen));
     let (ran, engine) = match on_card {
         Some(Ok(ran)) => (ran, "gpu"),
+        // a card may be good for two players only: the hands of two go on
+        Some(Err(why)) if check.gpu_only && only_for_two() => {
+            return Err(JobErr::Left(format!(
+                "The graphics card is not used for three players: {why}."
+            )));
+        }
         Some(Err(why)) if check.gpu_only => {
             return Err(card_verdict(flop.least_mb, card_mb(), &why));
         }

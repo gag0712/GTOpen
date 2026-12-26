@@ -2,6 +2,18 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.116.0 - 2026-12-27
+
+- GTOpen solves on AMD graphics cards: spots after the flop with two or three players, reports, the hands of My Hands, and Preflop Lab games. All it needs is AMD's newest graphics driver. The installed app finds the card by itself once you have installed this version. With the source code, stop GTOpen and start it again: it finds the card and builds itself for it, which takes a few minutes once.
+- It was tried on a Radeon RX 9070 XT with Windows 11. A two-player flop is solved about as fast there as on an RTX 3090, and almost 8 times as fast as on the processor of that PC (a Ryzen 7 9800X3D). A three-player turn takes a few seconds. Other Radeons from the RX 5000 series on may work too, and so may Linux with AMD's ROCm, but nobody has tried them yet. [The page about AMD cards](docs/amd-cards.md) has more speeds and a check that says what works on yours.
+- Before its first solve an AMD card has to get a few small spots right, and a few small games before its first one in the Preflop Lab. If it does not, the processor solves instead and the page says why. The very first time this takes the Preflop Lab some seconds, and its progress line says "getting the graphics card ready".
+- A graphics driver can crash the program that uses it. So a second GTOpen in the background, which you do not see, tries an AMD card first, once for every driver. If it crashes, yours goes on with the processor and says why, and what you have not saved is still there.
+- A game or another program may hold part of the AMD card's memory: on Windows a solve works with what is left, in smaller parts if it has to.
+- Three players: when a graphics card fails in the middle of a solve, the processor goes on from what the card had found, as it already did with two players. Such a solve ended with an error, on an NVIDIA card too.
+- Reports: when a graphics card did not take some of the boards, the line above the report also says why, on every kind of card. It only counted them.
+- The top bar says "starting GPU…" until the graphics card has begun with a solve. It said "CPU · iter 0" for a second or two.
+- NVIDIA cards solve as before, and nothing changes without a graphics card. The Preflop Lab says "getting the graphics card ready" for an NVIDIA card too now, in the seconds before its first round.
+
 ## 1.115.5 - 2026-12-27
 
 - This version puts right what a second look at the changes since 1.72 found. What could lose your work or show a wrong number comes first.

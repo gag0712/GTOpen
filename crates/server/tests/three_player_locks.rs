@@ -200,7 +200,7 @@ fn a_card_that_is_switched_off_is_left_alone() {
     assert_eq!(st["state"], "error", "{st}");
     // (a GTOpen built without a card's engine has another reason)
     let card = cfg!(any(
-        feature = "gpu",
+        feature = "card",
         all(feature = "metal", target_os = "macos")
     ));
     let said = if card {

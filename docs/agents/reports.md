@@ -63,11 +63,17 @@ and ADD TO QUEUE while a report runs.
 `POST /api/reports/card` (`crates/server/src/report_card.rs`, server level 41;
 the run request's body) says before a run how many flops the graphics card
 cannot hold: `{short: null | {over, flops, need_gb, card_gb, free}}`. A report
-solves a flop whole on the card (`GpuSolver::new`), so what counts is
-`estimate_resident_bytes`, for one flop of each kind (`suit_swaps`: how many
+solves a flop whole on the card (`GpuSolver::in_batch`), so what counts is
+`estimate_batch_bytes`, for one flop of each kind (`suit_swaps`: how many
 suits are alike), against the free memory, or against all of it while another
-solve is on the card. The form shows it (`cardWarning`) and RUN REPORT asks.
-The trust dial's extra memory is not counted.
+solve is on the card. On an AMD card under Windows that is the need in the
+smallest numbers: a flop too big for the card is solved in those. The form shows
+it (`cardWarning`) and RUN REPORT asks. The trust dial's extra memory is not
+counted.
+
+A flop the card did not take is solved on the CPU. Why goes through
+`report_on_cpu` in the server: to its log, and into the report as `cpu_because`
+(the last reason of the run), which the line above the report shows.
 
 ## A batch's steps overlap (reports and My Hands)
 

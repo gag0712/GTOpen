@@ -91,9 +91,10 @@ it is for, and beside it how many of them were left out as too big (Pan,
 2026-12-11: "It's unclear to me how many of My Hands I can Check The Rest
 for"). Pan's overnight check once crawled on the processor for hours
 after a driver crash; that is what GPU only is for. A build without the
-card engine, or a computer without NVIDIA's driver, says so (`card` in
-`GET /api/hands`) and gets no tick box; with the driver installed the box
-stays even when no card answers, for that same reason.
+card engine, or a computer without the driver of an NVIDIA or AMD card, says so
+(`card` in `GET /api/hands`) and gets no tick box; with the driver installed the
+box stays even when no card answers, for that same reason. AMD's driver for
+nothing but the small graphics unit in a processor does not count.
 
 A preflop game that was stopped early gets the tag "rough solve" beside its
 name (`roughTag`): what its seats can still gain is over `ROUGH_GAP`, ten

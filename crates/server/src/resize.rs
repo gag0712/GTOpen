@@ -741,7 +741,7 @@ fn solve(
     going: Going,
     watch: &dyn Fn(f64, Option<Instant>) -> bool,
 ) -> bool {
-    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "gpu")))]
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     if let Some(done) = crate::metal::branch_solve(sub, pot, target, ROUNDS, going, watch) {
         return done;
     }

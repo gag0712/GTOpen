@@ -1,7 +1,7 @@
 //! Exact host mapping for GPU arenas containing only visited action nodes.
 use std::sync::Arc;
 
-use cudarc::driver::{CudaSlice, CudaStream};
+use crate::device::driver::{CudaSlice, CudaStream};
 use rayon::prelude::*;
 
 use super::{e, plan::GpuPlan, small::SmallLayout, write_arena};
@@ -213,6 +213,7 @@ impl ArenaLayout {
         self.small.as_ref()
     }
 
+    #[cfg(all(test, feature = "preflop-research"))]
     pub(super) fn upload(
         &mut self,
         stream: &Arc<CudaStream>,

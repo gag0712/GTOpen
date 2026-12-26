@@ -1,7 +1,7 @@
 //! Offline fixed-range continuation audit; never connects to the app.
 //! prepare SAVE OUTPUT or run MANIFEST [JOB_LIMIT]. GPU feature required to run.
 use std::sync::Arc;
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 use std::time::Instant;
 
 use serde_json::{json, Value};
@@ -9,7 +9,7 @@ use solver::preflop::{
     equity::{class_label, class_prob, EquityTable, NUM_CLASSES},
     PreflopSolver, RealizationFit,
 };
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 use solver::{preflop::equity::class_index, rank, suit, Solver, Spot, SpotConfig, Storage};
 
 const PROBES: [&str; 8] = ["AA", "A5s", "KQo", "QJs", "99", "88", "55", "76s"];
@@ -166,9 +166,9 @@ fn prepare(save: &str, output: &str) -> Result<(), String> {
     std::fs::write(output, serde_json::to_vec_pretty(&out).unwrap()).map_err(|e| e.to_string())
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 use solver::gpu::GpuSolver;
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn reference(manifest: &str, limit: usize) -> Result<(), String> {
     let m: Value =
         serde_json::from_str(&std::fs::read_to_string(manifest).map_err(|e| e.to_string())?)
@@ -299,7 +299,7 @@ fn main() -> Result<(), String> {
     let a: Vec<_> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
         Some("prepare") => prepare(&a[2], &a[3]),
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "card")]
         Some("run") => reference(&a[2], a.get(3).map_or(usize::MAX, |s| s.parse().unwrap())),
         _ => Err("prepare SAVE OUTPUT or run MANIFEST [LIMIT]".into()),
     }

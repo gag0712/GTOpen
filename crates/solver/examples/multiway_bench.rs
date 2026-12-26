@@ -3,10 +3,11 @@
 //!
 //! Usage: multiway_bench <config.json> [iterations] [check_every]
 //! Env: SOLVER_STORAGE=f32|i16 (default i16), SOLVER_ALGO=dcfr|cfr+|pcfr+,
-//!      SOLVER_ISO=0, SOLVER_GPU=1 (with --features gpu), SOLVER_VERIFY=1
+//!      SOLVER_ISO=0, SOLVER_GPU=1 (with --features gpu, or rocm for an AMD card), SOLVER_VERIFY=1
 //!      (re-check the GPU result's exploitability on the CPU),
 //!      SOLVER_GPU_STORAGE=f32|i16 and SOLVER_GPU_GROUP=<cards per group>
 //!      (override the GPU memory plan), SOLVER_GPU_MEM_GB (device budget),
+//!      SOLVER_GPU_SMALL=1 (small numbers if nothing else fits, like the app),
 //!      SOLVER_PROFILE=1 (per-kernel times, without CUDA graphs).
 
 use std::{sync::Arc, time::Instant};
@@ -47,7 +48,7 @@ fn main() {
         spot.arena_bytes(Storage::F32) as f64 / 1e9,
         spot.arena_bytes(Storage::Compressed) as f64 / 1e9
     );
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "card")]
     if std::env::var("SOLVER_GPU").as_deref() == Ok("1") {
         let (full, min) = solver::multiway::gpu::estimate_device_bytes(&spot, algo);
         println!(
@@ -64,6 +65,10 @@ fn main() {
             max_cards_per_group: std::env::var("SOLVER_GPU_GROUP")
                 .ok()
                 .and_then(|s| s.parse().ok()),
+            small: match std::env::var("SOLVER_GPU_SMALL").as_deref() {
+                Ok("1") => solver::multiway::gpu::SmallNumbers::ToFit,
+                _ => Default::default(),
+            },
             ..Default::default()
         };
         let ti = Instant::now();

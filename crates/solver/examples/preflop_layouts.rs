@@ -3,6 +3,8 @@
 //! are faster on this card.
 //!
 //! cargo run --release --features gpu -p solver --example preflop_layouts -- a.json b.json ...
+//! (`--features rocm` for an AMD card)
+//!
 //! Env: LAYOUTS=whole,large    what to time: auto (what the app picks), whole (the tree
 //!                             in one piece), large (in parts), large:PARTS, or
 //!                             whole:BATCH (one piece, on the least memory that gives
@@ -89,7 +91,7 @@ fn time_layout(s: &mut PreflopSolver, layout: &str) -> Result<serde_json::Value,
     let (rounds, full_rounds) = (number("LAYOUT_ROUNDS", 60), number("LAYOUT_FULL_ROUNDS", 8));
     s.iteration = 0;
     let _turn = solver::gpu_turn::take();
-    let (free, _) = solver::gpu::vram_info_mb().ok_or("no CUDA card")?;
+    let (free, _) = solver::gpu::vram_info_mb().ok_or("no card")?;
     let budget = number("LAYOUT_BUDGET_MB", free.saturating_sub(1024));
     let t = Instant::now();
     let (mut g, plan) = engine(s, layout, budget)?;
@@ -144,7 +146,14 @@ fn main() {
         std::process::exit(2);
     }
     let layouts = std::env::var("LAYOUTS").unwrap_or_else(|_| "whole,large".into());
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cache/preflop_eq169.bin");
+    // (the working folder's first: the program may run on another computer)
+    let here = "cache/preflop_eq169.bin";
+    let checkout = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cache/preflop_eq169.bin");
+    let path = if std::path::Path::new(here).exists() {
+        here
+    } else {
+        checkout
+    };
     let data = std::fs::read(path).expect("equity table");
     let eq = Arc::new(EquityTable::load_or_build(
         path,
