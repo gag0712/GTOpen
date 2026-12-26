@@ -9,7 +9,8 @@
 //! Locks are in the header of both.
 
 use std::{
-    io::{BufRead, BufReader, BufWriter, Read, Write},
+    fs::File,
+    io::{BufRead, BufReader, BufWriter, Read, Seek, Write},
     sync::Arc,
 };
 
@@ -202,9 +203,9 @@ pub fn peek(r: impl Read) -> Result<MwSaveHeader, String> {
 }
 
 /// Reads the header and sees that the locks fit the tree they are for and, in
-/// a small save, that the rest does and is whole. Gives the spot too, for a
-/// look at the memory it needs. For the moment before the loaded spot is
-/// dropped for it.
+/// a small save, that the rest does and is whole (`whole` sees to a full one).
+/// Gives the spot too, for a look at the memory it needs. For the moment before
+/// the loaded spot is dropped for it.
 pub fn check(r: impl Read, max_nodes: Option<usize>) -> Result<(MwSaveHeader, MwSpot), String> {
     let mut r = BufReader::new(r);
     let (small, hdr) = read_head(&mut r)?;
@@ -217,12 +218,34 @@ pub fn check(r: impl Read, max_nodes: Option<usize>) -> Result<(MwSaveHeader, Mw
     Ok((hdr, spot))
 }
 
+/// Whether a full save has all the numbers of `spot`, the one `check` gave for
+/// it. By the length of the file: of a flop they are gigabytes.
+pub fn whole(file: &File, spot: &MwSpot) -> Result<(), String> {
+    let io = |e: std::io::Error| e.to_string();
+    let mut r = BufReader::new(file);
+    let (small, _) = read_head(&mut r)?;
+    let end = file.metadata().map_err(io)?.len();
+    let rest = end.saturating_sub(r.stream_position().map_err(io)?);
+    // regrets and strategy sums, four bytes each
+    let numbers = 8 * spot.tree.data_size.iter().sum::<u64>();
+    if small || rest == numbers {
+        return Ok(());
+    }
+    let why = match rest < numbers {
+        true => "the save is cut short",
+        false => OTHER_TREE,
+    };
+    Err(why.into())
+}
+
+const OTHER_TREE: &str = "the save does not fit its tree (tree config changed?)";
+
 /// A small save says what each hand does decision by decision, so its tree
 /// must come out the same.
 fn fits(hdr: &MwSaveHeader, spot: &MwSpot) -> Result<(), String> {
     match hdr.shape == Some(shape(spot)) {
         true => Ok(()),
-        false => Err("the save does not fit its tree (tree config changed?)".into()),
+        false => Err(OTHER_TREE.into()),
     }
 }
 

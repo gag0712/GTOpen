@@ -5,6 +5,7 @@ mod mw_server;
 
 use mw_server::Server;
 use serde_json::{json, Value};
+use solver::{multiway::save, store::Storage};
 
 fn spot(board: &str, sizes: Value) -> Value {
     json!({
@@ -77,6 +78,35 @@ fn saves_keep_their_names_and_only_what_is_finished() {
     let left = std::fs::read_dir(&saves).unwrap().flatten();
     let left = left.filter(|e| e.path().extension().is_some_and(|x| x == "tmp"));
     assert_eq!(left.count(), 0);
+}
+
+/// A save as older versions wrote it is looked at too before the solve that is
+/// open goes for it: one that was cut off takes nobody's work along.
+#[test]
+fn an_older_save_that_was_cut_off_leaves_the_open_solve_alone() {
+    let s = Server::start_with("mw-cut-off", &[]);
+    s.post("spot", river());
+    let st = s.solve("cpu");
+    s.post("save", json!({"name": "small"}));
+    let file = |name: &str| s.dir.join("saves/3way").join(name);
+    let small = std::fs::File::open(file("small.gtomw")).unwrap();
+    let (open, _) = save::load(small, Storage::Compressed).unwrap();
+    let mut full = Vec::new();
+    save::save(&open, None, &mut full).unwrap();
+    for left in [full.len() - 1, full.len() / 2] {
+        std::fs::write(file("cut.gtomw"), &full[..left]).unwrap();
+        let (code, why) = s.refused("load", json!({"name": "cut"}));
+        let now = s.get("status");
+        assert_eq!(
+            (code, &now["state"], &now["iteration"]),
+            (400, &json!("done"), &st["iteration"]),
+            "{why}"
+        );
+        s.post("node", json!({"path": []}));
+    }
+    std::fs::write(file("full.gtomw"), &full).unwrap();
+    let back = s.post("load", json!({"name": "full"}));
+    assert_eq!(back["iteration"], st["iteration"]);
 }
 
 /// A turn whose rounds take a while.

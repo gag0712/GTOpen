@@ -1558,8 +1558,12 @@ async fn load(
     let probe = path.clone();
     let info = tokio::task::spawn_blocking(move || {
         let t0 = Instant::now();
-        let f = std::fs::File::open(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
-        let (_, spot) = solver::multiway::save::check(f, Some(MAX_NODES))?;
+        let open = || {
+            let f = std::fs::File::open(&probe);
+            f.map_err(|e| format!("{}: {e}", probe.display()))
+        };
+        let (_, spot) = solver::multiway::save::check(open()?, Some(MAX_NODES))?;
+        solver::multiway::save::whole(&open()?, &spot)?;
         Ok::<_, String>(tree_info(&spot, t0.elapsed().as_secs_f64()))
     })
     .await
