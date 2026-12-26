@@ -289,7 +289,7 @@ export class Browser {
     this.seats = null;     // seat names of a three-player spot, in the order they act
     this.positions = null; // [first, last] position names of a two-player spot, else null
     this.view = null;
-    this.live = { text: '', pct: null, shown: null, last: 0, took: 0, timer: null }; // a solve that is running (followSolve)
+    this.live = { text: '', pct: undefined, shown: null, last: 0, took: 0, reading: 0, timer: null }; // a solve that is running (followSolve)
     this.sizes = null;     // a decision solved again (other sizes, or closer) is on screen (showSizes)
     this.kept = null;      // the solve put aside to compare with (kept.js), as the server describes it
     this.keptOn = true;    // its numbers are shown (HIDE and SHOW)
@@ -1312,11 +1312,11 @@ export class Browser {
   /** Told of every status read: says over the grid how far a running solve
    *  is, and reads the node on screen again as the solve gets better. */
   followSolve(st, target) {
-    this.live.text = liveNote(st, target);
+    this.live.text = liveNote(st, target, this.view ? this.live.shown : undefined);
     this.live.pct = shownPct(st);
     this.renderLiveNote();
     if (st.state !== 'running' || !this.onScreen()) return;
-    const due = { pct: this.live.pct, shown: this.live.shown, now: Date.now(), last: this.live.last, took: this.live.took };
+    const due = { pct: this.live.pct, shown: this.live.shown, now: Date.now(), last: this.live.last, took: this.live.took, reading: this.live.reading };
     if (rereadDue(due)) this.reread();
   }
 
@@ -1359,8 +1359,15 @@ export class Browser {
     this.refresh({ still: true });
   }
 
-  /** `still`: the same node again (reread): nothing the user set is touched. */
-  async refresh({ still = false } = {}) {
+  /** `still`: the same node again (reread): nothing the user set is touched.
+   *  Reads are counted until they are answered, also those nobody waits for any
+   *  more: they keep the server busy all the same (see rereadDue). */
+  async refresh(how) {
+    this.live.reading++;
+    try { return await this.readNode(how); } finally { this.live.reading--; }
+  }
+
+  async readNode({ still = false } = {}) {
     // a step back before the decision leaves the other sizes behind
     if (this.sizes && !isPrefix(this.sizes.path, this.path)) this.leaveSizes();
     still = still && !!this.view;

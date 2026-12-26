@@ -9,6 +9,11 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Three players: with `SOLVER_GPU=0`, the switch that keeps solves off the graphics card, their solves stay on the processor too. Until now only two-player solves listened to it.
 - Nothing else changes for NVIDIA cards, or without a graphics card.
 
+## 1.115.3 - 2026-12-26
+
+- Browse follows a solve that is still running on a flop with wide ranges too. Its chart went on showing the start of the solve, such as Check 50% and Bet 50%, until a few seconds after the solve had ended. The page asked for new numbers every second without waiting for the answer, and that also slowed the solve down: on a Mac a flop that takes 50 seconds took 90. It happened when Browse was open during such a solve. The line over the grid now also says when the numbers on screen are from an earlier stage of the solve.
+- This is in the page and works after a refresh.
+
 ## 1.115.2 - 2026-12-26
 
 - Three-player spots after the flop solve faster on an NVIDIA graphics card. Working out who wins at the end of a hand took most of the time, and that step now skips cards nobody can hold and looks up less. A round of a big flop takes about a third less time, measured on a rented NVIDIA L4 card. The answers stay the same. Thanks to Thomas-MMJ, who found and built it (pull request 321).
