@@ -46,9 +46,11 @@ const SAVE_DIR: &str = "saves/3way";
 struct MwState {
     session: Mutex<Option<MwSession>>,
     status: Arc<Mutex<MwStatus>>,
-    /// `discard` of the open session, for a caller that cannot have `session`
-    /// yet: it is held until a solve that is being stopped has ended.
-    discard: Mutex<Option<Arc<AtomicBool>>>,
+    /// Held by whoever ends a solve until it has ended: a new spot waits for
+    /// that, as the solve still writes into the status they share. It can take
+    /// ten seconds, so it is not `session`, which every request needs for a
+    /// moment, on one of the few threads that answer the page.
+    ending: Mutex<()>,
 }
 
 struct MwSession {
@@ -471,33 +473,32 @@ fn fits_in_memory(
 }
 
 /// Tells a solve that nobody will read its result, so that it skips its last
-/// accuracy check, also when it is being stopped already: whoever stops one
-/// holds the session until it has ended, and this does not wait for that.
+/// accuracy check, also when it is being stopped already.
 fn discard_solve() {
-    if let Some(d) = lock_unpoisoned(&MW.discard).as_ref() {
-        d.store(true, Ordering::Relaxed);
+    if let Some(s) = lock_unpoisoned(&MW.session).as_ref() {
+        s.discard.store(true, Ordering::Relaxed);
     }
 }
 
-/// Ends the solve of a session, if one is running, and waits for it.
-/// `discard`: nobody will read its result.
-fn end_solve(session: &mut MwSession, discard: bool) {
-    if discard {
-        session.discard.store(true, Ordering::Relaxed);
-    }
+/// Ends the solve of a session that goes, if one is running, and waits for it.
+fn end_solve(session: &mut MwSession) {
+    session.discard.store(true, Ordering::Relaxed);
     session.stop.store(true, Ordering::Relaxed);
     if let Some(w) = session.worker.take() {
         let _ = w.join();
     }
 }
 
-/// Stops and joins the solve worker, if one is running. The session stays.
-/// It is locked meanwhile, as with two players (`stop_current`): a new spot
-/// waits for the end of a solve that is being stopped, which still writes
-/// into the status they share.
-fn stop_worker() {
-    if let Some(s) = lock_unpoisoned(&MW.session).as_mut() {
-        end_solve(s, false);
+/// Stops and joins the solve worker, if one is running. The session stays, and
+/// Browse can read it meanwhile.
+fn stop_worker(mw: &MwState) {
+    let _ending = lock_unpoisoned(&mw.ending);
+    let worker = lock_unpoisoned(&mw.session).as_mut().and_then(|s| {
+        s.stop.store(true, Ordering::Relaxed);
+        s.worker.take()
+    });
+    if let Some(w) = worker {
+        let _ = w.join();
     }
 }
 
@@ -514,9 +515,10 @@ pub(crate) fn has_the_card() -> bool {
 /// started in between would run on with nobody left to stop it.
 pub(crate) fn drop_session() {
     discard_solve();
+    let _ending = lock_unpoisoned(&MW.ending);
     let mut open = lock_unpoisoned(&MW.session);
     if let Some(s) = open.as_mut() {
-        end_solve(s, true);
+        end_solve(s);
     }
     *open = None;
     *lock_unpoisoned(&MW.status) = MwStatus::default();
@@ -533,16 +535,15 @@ async fn install(app: &Arc<AppState>, solver: MwSolver, status: MwStatus) -> Res
         // other bet sizes belonged to the solve that is gone
         app.resize.forget();
         discard_solve();
+        let _ending = lock_unpoisoned(&MW.ending);
         let mut open = lock_unpoisoned(&MW.session);
         if let Some(s) = open.as_mut() {
-            end_solve(s, true);
+            end_solve(s);
         }
-        let discard = Arc::new(AtomicBool::new(false));
-        *lock_unpoisoned(&MW.discard) = Some(discard.clone());
         *open = Some(MwSession {
             solver: Arc::new(Mutex::new(solver)),
             stop: Arc::new(AtomicBool::new(false)),
-            discard,
+            discard: Arc::new(AtomicBool::new(false)),
             worker: None,
             lock_gen: Arc::new(AtomicU64::new(0)),
         });
@@ -1253,7 +1254,7 @@ fn run(
 /// Returns when the solve has ended (after its last accuracy check, if that
 /// is one of `LAST_WORDS`).
 async fn stop() -> Json<serde_json::Value> {
-    tokio::task::spawn_blocking(stop_worker).await.ok();
+    tokio::task::spawn_blocking(|| stop_worker(&MW)).await.ok();
     Json(serde_json::json!({"ok": true}))
 }
 
@@ -1923,6 +1924,46 @@ mod live_tests {
         let mut st = MwStatus::default();
         starts(&mut st, false);
         assert!(st.history.is_empty() && st.shown_pct.is_none());
+    }
+
+    /// STOP waits for the solve to end. Every request takes the session for a
+    /// moment on one of the few threads that answer the page, so it has to be
+    /// free all that time.
+    #[test]
+    fn stop_leaves_the_session_to_others_while_it_waits() {
+        let bets = parse_sizes("66").unwrap();
+        let spot = MwSpot::new(MwSpotConfig {
+            board: "Ks9s4s2cQd".into(),
+            ranges: ["AA", "JJ", "88"].map(String::from),
+            tree: MwTreeConfig::uniform(30.0, 45.0, &bets, &[]),
+            seats: None,
+        })
+        .unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        // a solve at its last accuracy check, until this test lets it end
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let mw = MwState::default();
+        *lock_unpoisoned(&mw.session) = Some(MwSession {
+            solver: Arc::new(Mutex::new(MwSolver::new(Arc::new(spot), Storage::F32))),
+            stop: stop.clone(),
+            discard: Arc::new(AtomicBool::new(false)),
+            worker: Some(std::thread::spawn(move || ended.recv().unwrap())),
+            lock_gen: Arc::new(AtomicU64::new(0)),
+        });
+        std::thread::scope(|s| {
+            let stopping = s.spawn(|| stop_worker(&mw));
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let free = (0..500).any(|_| {
+                std::thread::sleep(Duration::from_millis(2));
+                mw.session.try_lock().is_ok()
+            });
+            let waits = !stopping.is_finished();
+            end.send(()).unwrap();
+            assert!(free, "the session is held until the solve has ended");
+            assert!(waits, "STOP did not wait for the end of the solve");
+        });
     }
 
     /// A river solved on the CPU, with somebody looking at it or not.
