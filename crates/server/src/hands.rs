@@ -1835,13 +1835,11 @@ pub(crate) async fn save(
         return Err(bad_request("the session document must be an object"));
     }
     std::fs::create_dir_all(hands_dir()).map_err(|e| bad_request(e.to_string()))?;
-    if req.fresh {
-        if busy(&state).is_some_and(|st| doc_path(&st.name).ok().as_ref() == Some(&path)) {
-            return Err((
-                StatusCode::CONFLICT,
-                "These hands are being checked. Stop the check first.".into(),
-            ));
-        }
+    if req.fresh && busy(&state).is_some_and(|st| doc_path(&st.name).ok().as_ref() == Some(&path)) {
+        return Err((
+            StatusCode::CONFLICT,
+            "These hands are being checked. Stop the check first.".into(),
+        ));
     }
     write_atomic(&path, &req.doc).map_err(bad_request)?;
     // only now: on a full disk the session stays as it was, with its results
