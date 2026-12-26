@@ -83,10 +83,15 @@ const routes = {
   '/api/practice/act': async b => { await wait(slow); return b.solve === open.board ? { history: [], end: { kind: 'blind' } } : null; },
   '/api/practice/why': b => { asked.push(b.chosen); return {}; },
 };
+let waiting = 0;   // requests without an answer yet
 globalThis.fetch = async (url, opt = {}) => {
+  waiting += 1;
   const got = await routes[String(url).split('?')[0]]?.(opt.body ? JSON.parse(opt.body) : {});
+  waiting -= 1;
   return got ? reply(200, got) : reply(400, { error: 'none' });
 };
+/** The page has all its answers and has drawn them, however busy this computer is. */
+const settled = async () => { do await wait(20); while (waiting); await wait(20); };
 
 const { initStreetReports } = await import('../web/js/street_report_view.js');
 /** A turn report of the flop that went `line`, on a page of its own. */
@@ -270,7 +275,7 @@ async function report(line = [0, 0]) {
   const el = new El('div');
   document.body.append(el);
   const app = initPractice({ el, toast: t => assert.fail(t), openInMyHands() {}, openLine() {}, goTab() {} });
-  const press = async what => { await el.querySelector(`[data-p="${what}"]`).click(); await wait(40); };
+  const press = async what => { await el.querySelector(`[data-p="${what}"]`).click(); await settled(); };
   await app.show();
   await until('the open solve is offered', () => el.querySelector('[data-p="deal"]'));
   await press('deal');
@@ -303,7 +308,7 @@ async function report(line = [0, 0]) {
   const el = new El('div');
   document.body.append(el);
   const app = initPractice({ el, toast: t => assert.fail(t), openInMyHands() {}, openLine() {}, goTab() {} });
-  const press = async what => { await el.querySelector(`[data-p="${what}"]`).click(); await wait(40); };
+  const press = async what => { await el.querySelector(`[data-p="${what}"]`).click(); await settled(); };
   await app.show();
   await until('both are offered', () => el.querySelector('[data-p="deal"]') && el.querySelector('[data-p="predeal"]'));
   assert.match(words(el), /BTN vs BB 7♥ 2♣ 2♦.*6 seats, 100 bb/);
@@ -331,7 +336,7 @@ async function report(line = [0, 0]) {
   const el = new El('div'), said = [], shown = [];
   document.body.append(el);
   const app = initPractice({ el, toast: t => said.push(t), openInMyHands() {}, openLine: path => shown.push(path), goTab() {} });
-  const press = async (what, ms = 40) => { await el.querySelector(`[data-p="${what}"]`).click(); await wait(ms); };
+  const press = async (what, ms = 40) => { await el.querySelector(`[data-p="${what}"]`).click(); await (slow ? wait(ms) : settled()); };
   const answer = async kind => { await el.querySelectorAll('[data-p="act"]').find(b => new RegExp(kind, 'i').test(words(b))).click(); };
   await app.show();
   await until('the open solve is offered', () => el.querySelector('[data-p="deal"]'));
