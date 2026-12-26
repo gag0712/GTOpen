@@ -19,15 +19,17 @@ done
 # NVIDIA's CUDA (nvidia-smi, or a libcuda the loader can find — WSL puts it in
 # /usr/lib/wsl/lib) or AMD's HIP. On a GPU-less machine this builds and runs
 # CPU-only.
+# (No pipe into `grep -q`: that ends at the first find, ldconfig is then cut
+# off in the middle of its list, and pipefail takes that for "not found".)
 # Cargo is incremental, so rebuilding is a fast no-op when nothing changed.
 FEATURES="--features gpu"
 if [ "$(uname -s) $(uname -m)" = "Darwin arm64" ]; then
   # the Preflop Lab, flops and turns solve on the Mac's GPU (docs/metal.md)
   FEATURES="--features metal"
 elif ! command -v nvidia-smi >/dev/null 2>&1 \
-   && ! ldconfig -p 2>/dev/null | grep -q libcuda \
+   && [[ "$(ldconfig -p 2>/dev/null)" != *libcuda* ]] \
    && [ ! -e /usr/lib/wsl/lib/libcuda.so.1 ]; then
-  if ldconfig -p 2>/dev/null | grep -q libamdhip64 || ls /opt/rocm*/lib/libamdhip64.so >/dev/null 2>&1; then
+  if [[ "$(ldconfig -p 2>/dev/null)" == *libamdhip64* ]] || ls /opt/rocm*/lib/libamdhip64.so* >/dev/null 2>&1; then
     FEATURES="--features rocm"
   else
     FEATURES=""
