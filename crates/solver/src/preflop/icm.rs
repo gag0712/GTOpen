@@ -1053,7 +1053,10 @@ impl PreflopSolver {
             if j == 0 {
                 // a folded seat: the other two's split counts range against range
                 if let Some(split) = &term.split {
-                    base += Self::icm_split_odds(self.n, &mut dists) * split[p] as f64;
+                    let extra = split[p] as f64;
+                    if extra != 0.0 {
+                        base += Self::icm_split_odds(self.n, &mut dists) * extra;
+                    }
                 }
                 for (x, prob) in out.iter_mut().zip(prob) {
                     *x = (prob * base) as f32;
@@ -1132,13 +1135,20 @@ impl PreflopSolver {
             return 0.0;
         }
         let (a, b) = (&dists.buf[seats[0]], &dists.buf[seats[1]]);
+        let nnz_a = a.iter().filter(|&&x| x != 0.0).count();
+        let nnz_b = b.iter().filter(|&&x| x != 0.0).count();
+        if nnz_a == 0 || nnz_b == 0 {
+            return 0.0;
+        }
+        // TieTable is symmetric, so iterate rows over whichever range has fewer nonzeros.
+        let (outer, inner) = if nnz_a < nnz_b { (a, b) } else { (b, a) };
         let ties = &TieTable::standard().t;
         let mut total = 0f32;
-        for (j, &db) in b.iter().enumerate() {
-            if db == 0.0 {
+        for (j, &d) in outer.iter().enumerate() {
+            if d == 0.0 {
                 continue;
             }
-            total += db * dot(&ties[j * NUM_CLASSES..(j + 1) * NUM_CLASSES], a);
+            total += d * dot(&ties[j * NUM_CLASSES..(j + 1) * NUM_CLASSES], inner);
         }
         total as f64
     }
@@ -1155,9 +1165,12 @@ impl PreflopSolver {
         out: &mut [f32],
     ) {
         let Some(split) = &term.split else { return };
+        let extra = split[p] as f64;
+        if extra == 0.0 {
+            return;
+        }
         let q = (live & !(1 << p)).trailing_zeros() as usize;
         let ties = &TieTable::standard().t; // symmetric: by hero and by opponent alike
-        let extra = split[p] as f64;
         let mut add = |h: usize, tied: f64, all: f64| {
             if all > 0.0 {
                 out[h] = (out[h] as f64 + prob[h] * extra * tied / all) as f32;
@@ -1166,12 +1179,12 @@ impl PreflopSolver {
         if self.cfg.card_removal {
             let w = removal::weights_by_opponent();
             let reach = reaches[q].weights();
-            let (all, tied, _) = super::pairwise::conditioned_shares(reach, w, ties, ties);
+            let (all, tied) = super::pairwise::conditioned_share(reach, w, ties);
             (0..NUM_CLASSES).for_each(|h| add(h, tied[h], all[h]));
         } else {
             let reach = reaches[q].weights();
             let all: f64 = reach.iter().map(|&x| x as f64).sum();
-            let (tied, _) = super::pairwise::shares(reach, ties, ties);
+            let tied = super::pairwise::share(reach, ties);
             (0..NUM_CLASSES).for_each(|h| add(h, tied[h] as f64, all));
         }
     }

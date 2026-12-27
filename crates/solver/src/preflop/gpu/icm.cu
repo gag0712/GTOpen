@@ -271,6 +271,7 @@ extern "C" __global__ void pf_icm_split(
     int lv = live[nd];
     if (!((lv >> p) & 1)) return;
     float extra = split[(size_t)t * np + p];
+    if (extra == 0.f) return;
     float prob = 1.f;
     u32 block = 0;
     for (int q = 0; q < np; q++) {
