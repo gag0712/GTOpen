@@ -28,6 +28,7 @@ use super::{
     card::{self, Card, HELD, LOST},
     library::{Handle, Runtime},
     nvrtc::Ptx,
+    pieces::{self, Block, Pieces},
 };
 
 /// A failed call, in words.
@@ -260,6 +261,8 @@ pub struct CudaSlice<T> {
     /// 0 when `len` is.
     address: u64,
     len: usize,
+    /// None when `len` is 0.
+    block: Option<Block>,
     stream: Arc<CudaStream>,
     _of: PhantomData<*const T>,
 }
@@ -270,15 +273,12 @@ unsafe impl<T> Sync for CudaSlice<T> {}
 
 impl<T> Drop for CudaSlice<T> {
     fn drop(&mut self) {
-        if self.address == 0 {
+        if self.block.is_none() {
             return;
         }
         // what still runs may use it (a newer hipFree does not wait)
         let _ = self.stream.synchronize();
-        if let Ok(runtime) = card::runtime() {
-            // SAFETY: from hipMalloc, and this is its only owner.
-            unsafe { (runtime.hipFree)(self.address as *mut c_void) };
-        }
+        self.block = None;
         HELD.fetch_sub(self.len * size_of::<T>(), Ordering::Relaxed);
     }
 }
@@ -724,43 +724,56 @@ impl CudaStream {
     /// # Safety
     /// Written before it is read.
     pub unsafe fn alloc<T: DeviceRepr>(self: &Arc<Self>, len: usize) -> Done<CudaSlice<T>> {
-        let runtime = card::bind(self.context.card)?;
+        card::bind(self.context.card)?;
         let bytes = len * size_of::<T>();
-        let mut pointer = null_mut();
-        if bytes > 0 {
-            // Windows gives system memory once the card is full, and a solve
-            // in there crawls: a full card is an error here.
-            let (free, _) = card::memory(self.context.card)?;
-            let megabytes = |bytes: usize| bytes / 1_000_000;
-            if bytes > free {
-                still_works(self.context.card)?;
-                return Err(format!(
-                    "out of memory: a buffer of {} MB, {} MB free",
-                    megabytes(bytes),
-                    megabytes(free)
-                )
-                .into());
-            }
-            let call = format!(
-                "hipMalloc of {} MB ({} MB free)",
-                megabytes(bytes),
-                megabytes(free)
-            );
-            // SAFETY: the pointer goes to a local of ours.
-            let code = unsafe { (runtime.hipMalloc)(&mut pointer, bytes) };
-            check(self.context.card, &call, code)?;
-            if pointer.is_null() {
-                still_works(self.context.card)?;
-                return Err("hipMalloc gave no memory".to_string().into());
-            }
-            HELD.fetch_add(bytes, Ordering::Relaxed);
-        }
+        let block = match bytes {
+            0 => None,
+            _ => Some(self.block(bytes)?),
+        };
+        HELD.fetch_add(bytes, Ordering::Relaxed);
         Ok(CudaSlice {
-            address: pointer as u64,
+            address: block.as_ref().map_or(0, Block::address),
             len,
+            block,
             stream: self.clone(),
             _of: PhantomData,
         })
+    }
+
+    fn block(&self, bytes: usize) -> Done<Block> {
+        let card = self.context.card;
+        let runtime = card::bind(card)?;
+        // Windows gives system memory once the card is full, and a solve in there
+        // crawls: a full card is an error here.
+        let (free, _) = card::memory(card)?;
+        let megabytes = |bytes: usize| bytes / 1_000_000;
+        if bytes > free {
+            still_works(card)?;
+            return Err(format!(
+                "out of memory: a buffer of {} MB, {} MB free",
+                megabytes(bytes),
+                megabytes(free)
+            )
+            .into());
+        }
+        if let Some(size) = pieces::always() {
+            return Ok(Block::Pieces(Pieces::new(card, bytes, size)?));
+        }
+        let call = format!(
+            "hipMalloc of {} MB ({} MB free)",
+            megabytes(bytes),
+            megabytes(free)
+        );
+        let astray = pieces::astray(card, bytes);
+        let mut pointer = null_mut();
+        // SAFETY: the pointer goes to a local of ours.
+        let code = unsafe { (runtime.hipMalloc)(&mut pointer, bytes) };
+        check(card, &call, code)?;
+        if pointer.is_null() {
+            still_works(card)?;
+            return Err("hipMalloc gave no memory".to_string().into());
+        }
+        Ok(Block::Whole(pointer).on_the_card(card, bytes, astray))
     }
 
     /// No memory at all, for a kernel that will not look at it.
@@ -768,6 +781,7 @@ impl CudaStream {
         Ok(CudaSlice {
             address: 0,
             len: 0,
+            block: None,
             stream: self.clone(),
             _of: PhantomData,
         })
@@ -983,6 +997,7 @@ mod tests {
         CudaSlice {
             address,
             len,
+            block: None,
             stream: stream.clone(),
             _of: PhantomData,
         }
@@ -1115,6 +1130,116 @@ mod tests {
         assert_eq!(work(800), 250_000);
         assert_eq!(work(100_000), 31_250);
         assert_eq!(work(20), 2_000_000);
+    }
+
+    /// `len` numbers in pieces of `size` bytes.
+    fn in_pieces(stream: &Arc<CudaStream>, len: usize, size: usize) -> CudaSlice<u32> {
+        let bytes = len * size_of::<u32>();
+        let pieces = Pieces::new(stream.context.card, bytes, size).unwrap();
+        HELD.fetch_add(bytes, Ordering::Relaxed);
+        let block = Block::Pieces(pieces);
+        CudaSlice {
+            address: block.address(),
+            len,
+            block: Some(block),
+            stream: stream.clone(),
+            _of: PhantomData,
+        }
+    }
+
+    const MB: usize = 1 << 20;
+
+    /// What crosses from one piece into the next is where it should be, whoever
+    /// wrote it, and the memory is there again afterwards.
+    #[test]
+    #[ignore = "needs an AMD card"]
+    fn a_buffer_in_pieces_holds_what_is_put_into_it() {
+        let stream = CudaContext::new(0).unwrap().new_stream().unwrap();
+        let free = || stream.context.mem_get_info().unwrap().0;
+        let before = free();
+        for (len, size) in [(5 * MB / 4 + 3, MB), (300 * MB / 4, 64 * MB), (9, 2 * MB)] {
+            let mut buffer = in_pieces(&stream, len, size);
+            let mine: Vec<u32> = (0..len as u32)
+                .map(|i| i.wrapping_mul(77_777_777))
+                .collect();
+            stream.memcpy_htod(&mine, &mut buffer).unwrap();
+            assert!(stream.clone_dtoh(&buffer).unwrap() == mine);
+            let from = len / 3;
+            stream
+                .memset_zeros(&mut buffer.slice_mut(from..2 * from))
+                .unwrap();
+            let mut copy = in_pieces(&stream, len, size);
+            stream.memcpy_dtod(&buffer, &mut copy).unwrap();
+            let mut should = mine;
+            should[from..2 * from].fill(0);
+            assert!(stream.clone_dtoh(&copy).unwrap() == should);
+            assert!(stream.clone_dtoh(&copy.slice(from - 1..)).unwrap() == should[from - 1..]);
+        }
+        stream.synchronize().unwrap();
+        assert!(free() + 100 * MB > before, "{} of {before} free", free());
+    }
+
+    /// A kernel starts when the one before it is done, also where the first
+    /// wrote into another piece than the one the second is given.
+    #[test]
+    #[ignore = "needs an AMD card"]
+    fn a_kernel_waits_for_what_the_last_one_wrote_into_a_later_piece() {
+        const KERNELS: &str = r#"
+            extern "C" __global__ void slow_fill(
+                unsigned int* to, unsigned long long skip, int n, unsigned int value, int rounds)
+            {
+                int i = blockIdx.x * blockDim.x + threadIdx.x;
+                unsigned int v = value;
+                for (int r = 0; r < rounds; r++) v = v * 1664525u + (unsigned int)i;
+                if (i < n) to[skip + i] = v;
+            }
+            extern "C" __global__ void take(const unsigned int* from, unsigned int* to, int n)
+            {
+                int i = blockIdx.x * blockDim.x + threadIdx.x;
+                if (i < n) to[i] = from[i];
+            }"#;
+        let program =
+            super::super::nvrtc::compile_ptx_with_opts(KERNELS, Default::default()).unwrap();
+        let context = CudaContext::new(0).unwrap();
+        let module = context.load_module(program).unwrap();
+        let [fill, take] = ["slow_fill", "take"].map(|name| module.load_function(name).unwrap());
+        let stream = context.new_stream().unwrap();
+        let (n, rounds) = (1i32 << 14, 20_000i32);
+        let config = || LaunchConfig {
+            grid_dim: (n as u32 / 256, 1, 1),
+            block_dim: (256, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        let mut buffer = in_pieces(&stream, 16 * MB / 4, 2 * MB);
+        let mut out = stream.alloc_zeros::<u32>(n as usize).unwrap();
+        for turn in 0..40u32 {
+            let skip = (1 + turn as usize % 7) * 2 * MB / 4 + 100;
+            // SAFETY: the kernels' own arguments, inside the buffers.
+            unsafe {
+                stream
+                    .launch_builder(&fill)
+                    .arg(&mut buffer)
+                    .arg(&(skip as u64))
+                    .arg(&n)
+                    .arg(&turn)
+                    .arg(&rounds)
+                    .launch(config())
+                    .unwrap();
+                stream
+                    .launch_builder(&take)
+                    .arg(&buffer.slice(skip..))
+                    .arg(&mut out)
+                    .arg(&n)
+                    .launch(config())
+                    .unwrap();
+            }
+            let came = stream.clone_dtoh(&out).unwrap();
+            for i in [0, 1, 255, 256, n as u32 - 1] {
+                let should =
+                    (0..rounds).fold(turn, |v, _| v.wrapping_mul(1_664_525).wrapping_add(i));
+                assert_eq!(came[i as usize], should, "turn {turn}, number {i}");
+            }
+        }
     }
 
     #[test]

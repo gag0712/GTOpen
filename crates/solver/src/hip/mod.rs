@@ -16,6 +16,7 @@ pub mod check;
 pub mod driver;
 mod library;
 pub mod nvrtc;
+mod pieces;
 #[cfg(windows)]
 mod windows;
 
@@ -57,11 +58,14 @@ pub(crate) fn others_now() -> Option<u64> {
     None
 }
 
-/// Bytes of the card that no program uses now, where its driver does not say.
+/// Bytes of the card that a solve can have now, where its driver does not say:
+/// what no program uses, less a sixteenth for the gaps that are too small for a
+/// piece (pieces.rs).
 pub(crate) fn left_now() -> Option<u64> {
     let others = others_now()?;
     let (not_ours, _) = card::memory(card::card().ok()?).ok()?;
-    Some((not_ours as u64).saturating_sub(others))
+    let left = (not_ours as u64).saturating_sub(others);
+    Some(left - left / 16)
 }
 
 pub(crate) fn card_name() -> Option<&'static str> {
