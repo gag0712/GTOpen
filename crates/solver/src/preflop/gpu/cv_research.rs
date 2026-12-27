@@ -110,6 +110,9 @@ impl PreflopGpu {
             || self.research_history_units.is_some()
             || !self.use_mw_prepared
             || self.use_multiway == 0
+            // (with prizes the money of a pot follows the ranges, and is not
+            // set where somebody has no hand left)
+            || self.icm.is_some()
         {
             return Err("control variate requires a fresh prepared research GPU engine".into());
         }

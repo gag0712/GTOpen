@@ -158,6 +158,8 @@ impl PreflopGpu {
             || self.research_root_ranges.is_some()
             || !self.use_mw_prepared
             || self.use_multiway == 0
+            || self.icm.is_some()
+        // as in enable_research_control_variate
         {
             return Err("fresh configured native-unit prepared engine required".into());
         }

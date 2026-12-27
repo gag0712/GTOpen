@@ -134,6 +134,12 @@ extern "C" __global__ void pf_icm_prepare(
         if (threadIdx.x == 0) invested[ip] = -values[(size_t)o0 * np + p];
         return;
     }
+    // Another seat never gets here: every kernel that reads the money works out
+    // this same product first, and pays nothing without looking at it.
+    float prob = 1.f;
+    for (int q = 0; q < np; q++)
+        if (q != p) prob *= reach_mass[reach_src[(size_t)nd * np + q]];
+    if (prob <= 0.f) return;
     __shared__ float dist[ICM_SEATS][NC];
     __shared__ float pr[ICM_SEATS][ICM_SEATS];
     __shared__ int has[ICM_SEATS];
