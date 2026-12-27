@@ -8,8 +8,7 @@
 //! so that both engines are timed on a solve that is under way (later rounds
 //! have more pots to price than the first). Then every pair times both for a
 //! second or more, one after the other, the order changing from pair to pair.
-//! The leaf nets are the CPU's with both engines, every 50 rounds, and have a
-//! line of their own. `cores` is how many processors the CPU engine really
+//! The leaf nets are the CPU's with both engines and have a line of their own. `cores` is how many processors the CPU engine really
 //! got: on a busy machine its times say little. `--exact` prices three players
 //! by the table that deals all hands from one deck (a rough one, made here in
 //! half a minute). Both engines learn on 64 of the 1,024 sample deals, as they

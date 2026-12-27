@@ -9,8 +9,8 @@
 //! After a seat has learned only its own reaches have moved, so a round goes
 //! down the tree once in all. The flop corrections of the leaf nets are worked
 //! out on the CPU (`PreflopSolver::refresh_leaf_values`) and handed over by
-//! `upload_leaf_corr`: they are due every 50 rounds and take less than one of
-//! the CPU's.
+//! `upload_leaf_corr`. That takes as long as some of the GPU's rounds, so the
+//! app has it done every `REFRESH_EVERY_APART` rounds only.
 
 mod size;
 

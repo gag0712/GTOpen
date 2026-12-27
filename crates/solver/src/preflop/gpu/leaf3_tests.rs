@@ -56,8 +56,8 @@ fn game(n: usize, blockers: bool, exact: bool) -> PreflopSolver {
     with_nets(s)
 }
 
-/// The three-player net, and the heads-up net too, held still: both
-/// corrections are on at once.
+/// The three-player net and the heads-up net, both corrections on at once.
+/// They stay as they are until a test refreshes them.
 fn with_nets(mut s: PreflopSolver) -> PreflopSolver {
     let heads_up: Vec<f32> = (0..2 * NUM_CLASSES)
         .map(|k| 0.03 * (((k * 5) % 7) as f32 - 3.0) / 3.0)
@@ -67,6 +67,7 @@ fn with_nets(mut s: PreflopSolver) -> PreflopSolver {
     s.set_leaf_schedule(u32::MAX, Some(1.0));
     s.install_leaf3_net(Arc::new(constant_net3(&pattern(0.04, 0.01))))
         .unwrap();
+    s.leaf_refresh_every(u32::MAX);
     s
 }
 
@@ -89,6 +90,14 @@ const GAMES: [(usize, bool, bool); 4] = [
     (3, true, true),
     (4, false, true),
     (4, true, false),
+];
+
+/// (seats, blockers, the three-player all-in chance, net) of the test with payouts.
+type PayoutGame = (usize, bool, Option<f64>, (f32, f32));
+const PAYOUT_GAMES: [PayoutGame; 3] = [
+    (3, false, Some(0.2), FIRST),
+    (4, true, Some(0.2), FIRST),
+    (3, true, None, SECOND),
 ];
 
 fn set_net(s: &mut PreflopSolver, (scale, tilt): (f32, f32)) {
@@ -127,6 +136,23 @@ fn evaluation_start(n: usize, blockers: bool, exact: bool) -> (PreflopSolver, us
     s.refresh_leaf_values().unwrap();
     let priced = s.refresh_leaf3_values().unwrap().priced;
     (s, priced)
+}
+
+/// The same with payouts.
+fn payouts_start((n, blockers, three, net): PayoutGame) -> PreflopSolver {
+    let mut cfg = game(n, blockers, false).cfg.clone();
+    (cfg.rake_pct, cfg.rake_cap) = (0.0, 0.0);
+    cfg.icm = serde_json::from_value(serde_json::json!({
+        "payouts": [70.0, 20.0, 10.0], "field": [40.0], "stack_off_3p": three,
+    }))
+    .unwrap();
+    let mut s = with_nets(PreflopSolver::new(cfg, table()).unwrap());
+    set_net(&mut s, net);
+    for _ in 0..20 {
+        s.iterate();
+    }
+    s.refresh_leaf3_values().unwrap();
+    s
 }
 
 fn engine(s: &PreflopSolver, plan: &str) -> PreflopGpu {
@@ -197,10 +223,10 @@ fn three_player_corrections_match_the_cpu() {
     }
 }
 
-/// What the test above leans on, held without a card: in each of its games
-/// both nets move a gap or a value by far more than the tolerance it compares
-/// to. The rounds here are the processor's; the device's leave the same
-/// strategies (`learning_with_the_three_player_net_mirrors_the_cpu`).
+/// What the test above and the one with payouts lean on, held without a card:
+/// in each of their games the nets move a gap or a value by far more than the
+/// tolerance they compare to. The rounds here are the processor's; the device's
+/// leave the same strategies (`learning_with_the_three_player_net_mirrors_the_cpu`).
 #[test]
 fn the_test_nets_move_the_values() {
     for (n, blockers, exact) in GAMES {
@@ -224,6 +250,14 @@ fn the_test_nets_move_the_values() {
         assert!(
             second > 2.0 * SEEN,
             "{at}: the second net moves values by only {second}"
+        );
+    }
+    for game in PAYOUT_GAMES {
+        let moved = moved_by_the_net(&mut payouts_start(game));
+        println!("payouts, {game:?}: the net moves {moved:.4}");
+        assert!(
+            moved > SEEN,
+            "payouts, {game:?}: the net moves values by only {moved}"
         );
     }
 }
@@ -279,24 +313,9 @@ fn learning_with_the_three_player_net_mirrors_the_cpu() {
 /// the device has to scale it by the swapped amount, as the processor does.
 #[test]
 fn three_player_corrections_match_the_cpu_under_icm() {
-    for (n, blockers, three, net) in [
-        (3, false, Some(0.2), FIRST),
-        (4, true, Some(0.2), FIRST),
-        (3, true, None, SECOND),
-    ] {
-        let mut s = game(n, blockers, false);
-        let mut cfg = s.cfg.clone();
-        (cfg.rake_pct, cfg.rake_cap) = (0.0, 0.0);
-        cfg.icm = serde_json::from_value(serde_json::json!({
-            "payouts": [70.0, 20.0, 10.0], "field": [40.0], "stack_off_3p": three,
-        }))
-        .unwrap();
-        s = with_nets(PreflopSolver::new(cfg, table()).unwrap());
-        set_net(&mut s, net);
-        for _ in 0..20 {
-            s.iterate();
-        }
-        s.refresh_leaf3_values().unwrap();
+    for game in PAYOUT_GAMES {
+        let n = game.0;
+        let mut s = payouts_start(game);
         let moved = moved_by_the_net(&mut s);
         assert!(moved > SEEN, "{n} seats: {moved} is too small to see");
         let mut g = PreflopGpu::new(&s, 2000).expect("test requires CUDA");
@@ -357,7 +376,7 @@ fn a_refresh_on_the_card_matches_the_host_refresh() {
         }
         let round = s.iteration;
         assert_eq!(g.large_game().is_some(), plan == "large", "{at}");
-        assert!(g.can_refresh_leaf3_gpu(&s), "{at}");
+        assert!(g.can_refresh_leaf3_gpu(&s) && g.runs_the_nets(&s), "{at}");
         let before = s.leaf3.as_ref().unwrap().corr.clone();
         assert!(g.refresh_leaf3_on_gpu(&mut s, round).unwrap(), "{at}");
         // the host's copy is one refresh behind until a snapshot is published

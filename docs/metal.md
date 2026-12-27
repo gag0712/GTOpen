@@ -197,8 +197,9 @@ How it works:
   on top: `split` adds it for the two, `prizes` for those who folded. How often
   the two split is worked out with the other matchups, for the ranges of such
   all-ins only (`tie_rows`).
-- The leaf nets run on the CPU, every 50 rounds as always. Their corrections are
-  all that goes to the GPU.
+- The leaf nets run on the CPU, every 25 rounds (`REFRESH_EVERY_APART`): they
+  take as long as some of the GPU's rounds. Where one processor does both it is
+  every 5. Their corrections are all that goes to the GPU.
 - A command buffer holds about 40 ms of an M1 Max. STOP is looked at between
   them.
 - The CPU's solver gets the strategies about every second. Browse shows those,
