@@ -64,7 +64,7 @@ pub(super) fn configs() -> Vec<PreflopConfig> {
         ),
     ];
     let mut games = vec![
-        icm(short, &[50.0, 30.0, 20.0], &[]),
+        icm(short.clone(), &[50.0, 30.0, 20.0], &[]),
         icm(four, &[40.0, 25.0, 15.0, 10.0, 10.0], &[12.0]),
         icm(
             equal,
@@ -73,6 +73,8 @@ pub(super) fn configs() -> Vec<PreflopConfig> {
         ),
     ];
     games.extend(knockouts);
+    // One prize for the winner: no split pots to count.
+    games.push(icm(short, &[100.0], &[12.0]));
     games
 }
 
@@ -101,59 +103,75 @@ fn icm_terminals_match_cpu() {
             let sources = gpu.stream.clone_dtoh(&gpu.d_reach_src).unwrap();
             let slots = gpu.stream.clone_dtoh(&gpu.d_val_slot).unwrap();
             gpu.down(1, 0).unwrap();
-            // Uneven unit-mass ranges, so seats and classes differ.
             let mut reaches = gpu.stream.clone_dtoh(&gpu.d_reach).unwrap();
-            for (block, r) in reaches.chunks_exact_mut(NUM_CLASSES).enumerate() {
-                for (h, x) in r.iter_mut().enumerate() {
-                    *x *= 1.0 + ((h * 7 + block) % 5) as f32;
-                }
-                let mass: f32 = r.iter().sum();
-                if mass > 0.0 {
-                    for x in r {
-                        *x /= mass;
+            let (mut worst, mut reached, mut empty) = (0f32, 0, 0);
+            for somebody_gone in [false, true] {
+                // Uneven unit-mass ranges, so seats and classes differ. Then
+                // some of them have no hand left, and nobody else gets there.
+                for (block, r) in reaches.chunks_exact_mut(NUM_CLASSES).enumerate() {
+                    if somebody_gone {
+                        if block >= s.n && block % 5 == 3 {
+                            r.fill(0.0);
+                        }
+                        continue;
+                    }
+                    for (h, x) in r.iter_mut().enumerate() {
+                        *x *= 1.0 + ((h * 7 + block) % 5) as f32;
+                    }
+                    let mass: f32 = r.iter().sum();
+                    if mass > 0.0 {
+                        for x in r {
+                            *x /= mass;
+                        }
                     }
                 }
-            }
-            gpu.d_reach = gpu.stream.clone_htod(&reaches).unwrap();
-            unsafe {
-                gpu.stream
-                    .launch_builder(&gpu.f_reach_mass)
-                    .arg(&gpu.d_reach)
-                    .arg(&mut gpu.d_reach_mass)
-                    .launch(LaunchConfig {
-                        block_dim: (128, 1, 1),
-                        ..PreflopGpu::cfg((reaches.len() / NUM_CLASSES) as u32)
-                    })
-                    .unwrap();
-            }
-            gpu.removal_rank_mass().unwrap();
-            // Heads-up pots read cached equities of the replaced reach.
-            gpu.refresh_eq_cache(s.n).unwrap();
-            let mut worst = 0f32;
-            // Twice through the seats: each pass must rewrite what the last left.
-            for p in (0..s.n).chain(0..s.n) {
-                gpu.terminals(p as i32).unwrap();
-                let actual = gpu.stream.clone_dtoh(&gpu.d_val).unwrap();
-                for &t in &terms {
-                    let local: Vec<Vec<f32>> = (0..s.n)
-                        .map(|q| {
-                            let base = sources[t * s.n + q] as usize * NUM_CLASSES;
-                            reaches[base..base + NUM_CLASSES].to_vec()
+                gpu.d_reach = gpu.stream.clone_htod(&reaches).unwrap();
+                unsafe {
+                    gpu.stream
+                        .launch_builder(&gpu.f_reach_mass)
+                        .arg(&gpu.d_reach)
+                        .arg(&mut gpu.d_reach_mass)
+                        .launch(LaunchConfig {
+                            block_dim: (128, 1, 1),
+                            ..PreflopGpu::cfg((reaches.len() / NUM_CLASSES) as u32)
                         })
-                        .collect();
-                    let mut expected = vec![0f32; NUM_CLASSES];
-                    s.terminal_value(t, p, &local, &mut expected);
-                    let base = slots[t] as usize * NUM_CLASSES;
-                    let tolerance = 1e-4 * (1.0 + s.nodes[t].pot as f32);
-                    for h in 0..NUM_CLASSES {
-                        let err = (actual[base + h] - expected[h]).abs();
-                        worst = worst.max(err);
-                        assert!(err <= tolerance,
-                            "{model}, blockers {}, {} seats, terminal {t} (live {:b}, {} pots), p {p}, h {h}: gpu {} vs cpu {}",
-                            s.cfg.card_removal, s.n, s.nodes[t].live, s.nodes[t].side_pots.len(), actual[base + h], expected[h]);
+                        .unwrap();
+                }
+                gpu.removal_rank_mass().unwrap();
+                // Heads-up pots read cached equities of the replaced reach.
+                gpu.refresh_eq_cache(s.n).unwrap();
+                // Twice through the seats: each pass must rewrite what the last left.
+                for p in (0..s.n).chain(0..s.n) {
+                    gpu.terminals(p as i32).unwrap();
+                    let actual = gpu.stream.clone_dtoh(&gpu.d_val).unwrap();
+                    for &t in &terms {
+                        let local: Vec<Vec<f32>> = (0..s.n)
+                            .map(|q| {
+                                let base = sources[t * s.n + q] as usize * NUM_CLASSES;
+                                reaches[base..base + NUM_CLASSES].to_vec()
+                            })
+                            .collect();
+                        let mut others = (0..s.n).filter(|&q| q != p);
+                        if others.any(|q| local[q].iter().all(|&x| x == 0.0)) {
+                            empty += 1;
+                        } else {
+                            reached += 1;
+                        }
+                        let mut expected = vec![0f32; NUM_CLASSES];
+                        s.terminal_value(t, p, &local, &mut expected);
+                        let base = slots[t] as usize * NUM_CLASSES;
+                        let tolerance = 1e-4 * (1.0 + s.nodes[t].pot as f32);
+                        for h in 0..NUM_CLASSES {
+                            let err = (actual[base + h] - expected[h]).abs();
+                            worst = worst.max(err);
+                            assert!(err <= tolerance,
+                                "{model}, blockers {}, {} seats, terminal {t} (live {:b}, {} pots), p {p}, h {h}: gpu {} vs cpu {}",
+                                s.cfg.card_removal, s.n, s.nodes[t].live, s.nodes[t].side_pots.len(), actual[base + h], expected[h]);
+                        }
                     }
                 }
             }
+            assert!(empty > 20 && reached > empty, "{empty} of {reached}");
             eprintln!(
                 "{model}, blockers {}, {} seats: worst ICM terminal error {worst:e}",
                 s.cfg.card_removal, s.n

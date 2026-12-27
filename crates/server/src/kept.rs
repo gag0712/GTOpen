@@ -692,20 +692,24 @@ fn keep_open(app: &AppState) -> Result<Kept, ApiError> {
             }
             let mut before = app.kept.locks_before(&solver, &s.locks, s.locks_moved())?;
             // the accuracy only while it is true of what is kept
-            let pct = measured
-                .filter(|m| m.0 == s.iteration && s.rnr_active().is_none())
-                .map(|m| m.1);
+            let pct = measured.filter(|m| m.0 == s.iteration).map(|m| m.1);
             let Solver {
                 locks, lock_labels, ..
             } = &mut *s;
             swap(locks, lock_labels, &mut before);
             let wrote = s.write_small(&mut bytes, pct);
             let game = game_of_two(&s, names);
+            let storage = storage_from_env();
+            // (unpacked it holds the learning villain of the trust dial too)
+            let free = match s.rnr_active() {
+                Some(r) => s.spot.free_bytes_for(storage, r.villain),
+                None => 0,
+            };
             let Solver {
                 locks, lock_labels, ..
             } = &mut *s;
             swap(locks, lock_labels, &mut before);
-            let need = s.spot.arena_bytes_for(storage_from_env()) + s.spot.tree_bytes();
+            let need = s.spot.arena_bytes_for(storage) + free + s.spot.tree_bytes();
             (wrote, game, s.iteration, pct, need, before.is_none())
         }
         Of::Three(open) => {
@@ -785,10 +789,13 @@ fn keep_save(app: &AppState, name: &str, players: usize) -> Result<Kept, ApiErro
             false => e,
         })
     })?;
-    let need = save.spot.arena_bytes_for(storage) + save.spot.tree_bytes();
+    let need = save.arena_bytes(storage) + save.spot.tree_bytes();
     let names = crate::clean_positions(save.positions);
     let locks = locks_of(&save.locks, &save.lock_labels);
-    let game = Game::two(&save.spot.config, names, locks);
+    let game = Game {
+        trust: save.trust.map(|dial| dial.level),
+        ..Game::two(&save.spot.config, names, locks)
+    };
     drop(save.spot);
     if save.small {
         let mut file = std::fs::File::open(path).map_err(io)?;

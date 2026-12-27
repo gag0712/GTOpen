@@ -75,7 +75,8 @@ struct Tables {
     device float* reach;
     device float* mass;
     device float* ranks;
-    device float* matchups; // of each reach block, by `even`; then by `ties`
+    device float* matchups; // of each reach block, by `even`; then the rows by `ties`
+    device const uint* tie_rows; // which of those a reach block has, if any
     device float* regrets;
     device float* sums;
     device float* values;
@@ -84,7 +85,6 @@ struct Tables {
     uint seats;
     uint blockers;
     uint blocks;   // reach blocks that others see
-    uint bounties; // `ties` and its matchups are there
     float trust;   // how likely a seat is the player it was read as
     uint arena;    // where the learners' arenas start, behind the game's own
 };
@@ -92,7 +92,8 @@ struct Tables {
 struct Args {
     uint first, count; // entries of a work list
     uint p;            // the traverser
-    uint mode;         // down: 1 = average strategies; up_own, discount: see there; heads_up: Realization
+    uint mode;         // down: 1 = average strategies; up_own, discount: see there; heads_up: Realization;
+                       // matchups: 1 = by `ties`
     uint add;          // pots: 1 = not the terminal's first
     float pos, neg, sums; // discounts
 };
@@ -548,28 +549,27 @@ kernel void matchups(EACH)
     device const packed_float4* r1 = (device const packed_float4*)(t.reach + b[1] * NC);
     device const packed_float4* r2 = (device const packed_float4*)(t.reach + b[2] * NC);
     device const packed_float4* r3 = (device const packed_float4*)(t.reach + b[3] * NC);
-    for (uint tied = 0; tied <= t.bounties; tied++) {
-        device const float* table = (tied ? t.ties : t.even) + h * NC;
-        device const packed_float4* row = (device const packed_float4*)table;
-        float4 s = table[NC - 1] * float4(t.reach[b[0] * NC + NC - 1], t.reach[b[1] * NC + NC - 1],
-            t.reach[b[2] * NC + NC - 1], t.reach[b[3] * NC + NC - 1]);
-        for (uint k = 0; k < NC / 4; k++) {
-            const float4 x = float4(row[k]);
-            s += float4(dot(x, float4(r0[k])), dot(x, float4(r1[k])), dot(x, float4(r2[k])), dot(x, float4(r3[k])));
-        }
-        for (uint k = 0; k < 4; k++) {
-            const float m = t.mass[b[k]];
-            t.matchups[(tied * t.blocks + b[k]) * NC + h] = m > 0.f ? s[k] / m : 0.f;
-        }
+    device const float* table = (g.mode ? t.ties : t.even) + h * NC;
+    device const packed_float4* row = (device const packed_float4*)table;
+    float4 s = table[NC - 1] * float4(t.reach[b[0] * NC + NC - 1], t.reach[b[1] * NC + NC - 1],
+        t.reach[b[2] * NC + NC - 1], t.reach[b[3] * NC + NC - 1]);
+    for (uint k = 0; k < NC / 4; k++) {
+        const float4 x = float4(row[k]);
+        s += float4(dot(x, float4(r0[k])), dot(x, float4(r1[k])), dot(x, float4(r2[k])), dot(x, float4(r3[k])));
+    }
+    for (uint k = 0; k < 4; k++) {
+        const float m = t.mass[b[k]];
+        const uint to = g.mode ? t.blocks + t.tie_rows[b[k]] : b[k];
+        t.matchups[to * NC + h] = m > 0.f ? s[k] / m : 0.f;
     }
 }
 
-// How range x does against range y, by the matchups of x. A lane adds up its
-// part of y's hands.
-inline float meet(constant Tables& t, device const float* matchups, uint x, uint y, uint lane)
+// How the range with matchups x does against range y. A lane adds up its part
+// of y's hands.
+inline float meet(constant Tables& t, uint x, uint y, uint lane)
 {
     float s = 0.f;
-    for (uint h = lane; h < NC; h += 32) s += t.reach[y * NC + h] * matchups[x * NC + h];
+    for (uint h = lane; h < NC; h += 32) s += t.reach[y * NC + h] * t.matchups[x * NC + h];
     return simd_sum(s) / t.mass[y];
 }
 
@@ -647,7 +647,7 @@ kernel void prizes(constant Tables& t [[buffer(0)]],
             const uint x = ctz(a);
             for (uint c = a & (a - 1); c; c &= c - 1) {
                 const uint y = ctz(c);
-                const float s = meet(t, t.matchups, src[x], src[y], lane);
+                const float s = meet(t, src[x], src[y], lane);
                 if (lane == 0) {
                     odds[x * SEATS + y] = s;
                     odds[y * SEATS + x] = 1.f - s;
@@ -655,7 +655,7 @@ kernel void prizes(constant Tables& t [[buffer(0)]],
             }
         }
         if (prize.split != 0.f)
-            tied = meet(t, t.matchups + t.blocks * NC, src[ctz(others)], src[ctz(others & (others - 1))], lane);
+            tied = meet(t, t.blocks + t.tie_rows[src[ctz(others)]], src[ctz(others & (others - 1))], lane);
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     // its pots, here and in the all-in: a lane for each V

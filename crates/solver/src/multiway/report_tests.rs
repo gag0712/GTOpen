@@ -19,11 +19,17 @@ fn act(index: usize) -> PathStep {
 }
 
 fn solved(isomorphism: bool, lock: Option<&[PathStep]>) -> MwSolver {
+    solved_for(None, isomorphism, lock)
+}
+
+fn solved_for(prizes: Option<&str>, isomorphism: bool, lock: Option<&[PathStep]>) -> MwSolver {
     let bets = parse_sizes("75").unwrap();
+    let mut tree = MwTreeConfig::uniform(30.0, 60.0, &bets, &[]);
+    tree.icm = prizes.map(|p| serde_json::from_str(p).unwrap());
     let spot = MwSpot::new(MwSpotConfig {
         board: "AhKhQh".into(),
         ranges: ["JJ,AKs", "JJ,AKs,TT", "AA,JJ"].map(String::from),
-        tree: MwTreeConfig::uniform(30.0, 60.0, &bets, &[]),
+        tree,
         seats: None,
     });
     let mut s = MwSolver::new(Arc::new(spot.unwrap()), Storage::F32);
@@ -98,14 +104,19 @@ fn check(s: &MwSolver, key: &str, line: &LineSummary) {
         evs += there.ev as f64;
         if let Some(eq) = there.eq {
             assert!((eq as f64 - mean(p, &|h| h.eq).0).abs() < 1e-3, "{key}");
+            // how much of its share of the pot it gets, or of what that is worth
+            let worth = views[0].worth.map_or(line.pot, |w| w[p]);
+            let eqr = there.ev as f64 / (worth * eq as f64);
+            assert!((there.eqr.unwrap() as f64 - eqr).abs() < 5e-3, "{key}");
         }
         if let Some(cats) = &there.cats {
             let made: f32 = cats.made.iter().map(|c| c.w).sum();
             assert!((made - there.w).abs() < 1e-2 * there.w.max(1.0));
         }
     }
-    // no rake: the EVs share the pot
-    assert!((evs - line.pot).abs() < 0.05, "{key} {evs}");
+    // no rake: the EVs share the pot (prizes change with who loses it, too)
+    let prizes = s.spot.icm.is_some();
+    assert!(prizes || (evs - line.pot).abs() < 0.05, "{key} {evs}");
 }
 
 /// Everybody checks the flop; a bet and one fold; and a river.
@@ -150,6 +161,18 @@ fn a_line_is_what_browse_shows_there() {
         assert_eq!(turn.turns.len(), 6);
         assert!(turn.turns.iter().any(|t| t.cards > 0 && t.w.len() == NP));
     }
+}
+
+/// With prizes too, where a player who can fold is counted from that.
+#[test]
+fn with_prizes_a_line_is_what_browse_shows_there() {
+    let prizes = r#"{"payouts":[50,30],"others":[45.0]}"#;
+    let s = solved_for(Some(prizes), true, None);
+    let lines = s.report_lines();
+    for key in &LINES[..6] {
+        check(&s, key, &lines[*key]);
+    }
+    assert!(node_view(&s, &[act(1)]).unwrap().worth.is_some());
 }
 
 #[test]

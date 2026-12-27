@@ -7,11 +7,21 @@ import { EQA_LABELS, eqaKey } from './classify.js';
 
 export const BUCKETS = Object.keys(EQA_LABELS);
 
+/** What the whole pot is worth to player `p` at a node, in the units of the
+ *  EVs: the pot, or with tournament payouts the prize money winning it brings. */
+export const potWorth = (view, p) => view.worth?.[p] ?? view.pot;
+
+/** What EQR says, for a node's `view`. */
+export const eqrTip = view => 'EQR = equity realization: EV as a fraction of ' +
+  (view.worth ? '(equity × what winning the pot is worth in prize money)' : '(equity × pot)') +
+  '. Under 100% this range under-realizes its equity.';
+
 /** One range in four numbers. `hands` are the node's hands of one player
- *  (`reach`, `ev`, `eq`, and `valid` when the server sends it). EV and equity
- *  weight a hand by reach x valid, the card-removal-adjusted mass of the
- *  other range, so the players' EVs add up to the pot; combos are reach
- *  alone. A number that cannot be worked out is null. */
+ *  (`reach`, `ev`, `eq`, and `valid` when the server sends it), `pot` what the
+ *  pot is worth to that player (`potWorth`). EV and equity weight a hand by
+ *  reach x valid, the card-removal-adjusted mass of the other range, so the
+ *  players' EVs add up to the pot; combos are reach alone. A number that
+ *  cannot be worked out is null. */
 export function rangeStats(hands, pot) {
   let combos = 0, ev = 0, evW = 0, eq = 0, eqW = 0;
   for (const h of hands || []) {
@@ -47,16 +57,17 @@ const most = xs => xs.reduce((m, x) => (x != null && x > m ? x : m), 0);
 const part = (x, of) => (x != null && of > 1e-12 ? Math.max(0, Math.min(1, x / of)) : 0);
 
 /** The rows of the tab. `players` holds each player's hands, or null for a
- *  player who is out of the hand. Every row has one value per player (`vals`,
- *  null when unknown), a bar length per player from 0 to 1 (`fill`) and the
- *  index of the player with the largest value (`top`, -1 on a tie or with
- *  fewer than two values).
+ *  player who is out of the hand; `pots` what the pot is worth to each
+ *  (`potWorth`). Every row has one value per player (`vals`, null when
+ *  unknown), a bar length per player from 0 to 1 (`fill`) and the index of the
+ *  player with the largest value (`top`, -1 on a tie or with fewer than two
+ *  values).
  *    combos and EQR: the bar is against the larger of the players' numbers;
  *    EV: against the pot; equity: against 100%;
  *    buckets: against the fullest bucket of any player, so the bars of
  *    different rows can be compared. */
-export function compareRows(players, pot) {
-  const stats = players.map(h => (h ? rangeStats(h, pot) : null));
+export function compareRows(players, pots) {
+  const stats = players.map((h, p) => (h ? rangeStats(h, pots[p]) : null));
   const shares = players.map(h => (h ? bucketShares(h) : null));
   const col = key => stats.map(s => (s ? s[key] : null));
   const row = (key, vals, of) => {
@@ -65,7 +76,7 @@ export function compareRows(players, pot) {
     const lead = vals.map((v, p) => (v === best ? p : -1)).filter(p => p >= 0);
     return {
       key, vals,
-      fill: vals.map(v => part(v, of)),
+      fill: vals.map((v, p) => part(v, Array.isArray(of) ? of[p] : of)),
       top: known.length > 1 && lead.length === 1 ? lead[0] : -1,
     };
   };
@@ -75,7 +86,7 @@ export function compareRows(players, pot) {
   return {
     top: [
       row('combos', combos, most(combos)),
-      row('ev', col('ev'), pot),
+      row('ev', col('ev'), pots),
       row('eq', col('eq'), 1),
       row('eqr', eqr, most(eqr)),
     ],
