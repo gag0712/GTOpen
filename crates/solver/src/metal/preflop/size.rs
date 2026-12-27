@@ -81,10 +81,9 @@ pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
     4 * numbers + TABLES + nets
 }
 
-/// What the models, locks and trust dial of a game add to that, and the table
-/// that prices three players exactly.
+/// What the models, locks and trust dial of a game add to that.
 pub fn policy_bytes(s: &PreflopSolver) -> u64 {
-    4 * (metal_plan::policy_numbers(s) + super::three_of(s) as u64)
+    4 * metal_plan::policy_numbers(s)
 }
 
 /// What the CPU's copy of a game will still take of the memory that is free, in
@@ -94,5 +93,6 @@ pub fn copy_to_come(s: &PreflopSolver) -> u64 {
     untouched_bytes(regrets) + untouched_bytes(sums)
 }
 
-/// The equity tables and the deck, in bytes.
-pub(super) const TABLES: u64 = 2_000_000;
+/// The equity tables, the short form of the one for three players and the deck,
+/// in bytes.
+pub(super) const TABLES: u64 = 2_300_000;

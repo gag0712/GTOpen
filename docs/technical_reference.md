@@ -284,14 +284,14 @@ A solve's accuracy checks go by weight as well (`check_accuracy`), with every sa
 
 Seconds in the app to a gap of 0.005 bb, checks included, on a Ryzen 7 9800X3D that solves without its card and has nothing else to do (2026-12-28):
 
-| Game | Nodes | 1.119.4 | By weight |
-| --- | --- | --- | --- |
-| three-handed, 20 bb | 136 | 0.1 | 0.1 |
-| four-handed, 40 bb | 1,018 | 0.6 | 0.4 |
-| six-handed, 100 bb | 20,735 | 26.2 | 12.0 |
-| the same with stacks of 40 to 150 bb | 22,902 | 51.4 | 22.0 |
-| eight-handed, 25 bb | 30,833 | 20.2 | 4.0 |
-| the same on a bubble (payouts) | 30,833 | 40.5 | 11.5 |
+| Game | Nodes | 1.119.4 | By weight | and pots of three exact (1.122.0) |
+| --- | --- | --- | --- | --- |
+| three-handed, 20 bb | 136 | 0.1 | 0.1 | 0.1 |
+| four-handed, 40 bb | 1,018 | 0.6 | 0.4 | 0.3 |
+| six-handed, 100 bb | 20,735 | 26.2 | 12.0 | 9.4 |
+| the same with stacks of 40 to 150 bb | 22,902 | 51.4 | 22.0 | 22.8 |
+| eight-handed, 25 bb | 30,833 | 20.2 | 4.0 | 3.9 |
+| the same on a bubble (payouts) | 30,833 | 40.5 | 11.5 | 12.3 |
 
 Tests: `preflop/sample_share.rs` (the rules, the runs, a solve picked up again, a check by weight), `tests/preflop_metal.rs` and `preflop/gpu/sample_rotation.rs` (a Mac's GPU and a card learn on the very samples the processor does when it treats all pots alike, `learn_on`).
 
