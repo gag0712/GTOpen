@@ -663,7 +663,7 @@ fn the_cut_shrinks_what_the_card_holds_and_budgets_decide_the_rest() {
         let nets = leafnet::LeafNetGpu::bytes(&s) + leaf3::Leaf3Gpu::net_bytes(&s);
         assert!(nets > 0, "{name}");
         // (three players: the exact table prices their pots, without batches)
-        let batches = |samples: u32| if lists.mw.is_empty() { 0 } else { samples };
+        let batches = |samples: usize| if lists.mw.is_empty() { 0 } else { samples };
         let tight = plan.fit(&s, &lists, least, None).unwrap().unwrap();
         assert_eq!((tight.nets, tight.need_bytes), (false, least), "{name}");
         let next = plan.fit(&s, &lists, least + nets, None).unwrap().unwrap();

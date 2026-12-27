@@ -1305,7 +1305,7 @@ pub fn minimum_need_of(cfg: &super::PreflopConfig, est: &super::TreeEstimate) ->
     if g.side_pot_terminals > 0 {
         // SidePots::bytes: terminals, their starts, amounts and masks, the
         // equity table and the multiway list
-        bytes += (2 * g.side_pot_terminals + 1 + 2 * g.side_pots + g.side_pot_multiway.max(1))
+        bytes += (2 * g.side_pot_terminals + 1 + 2 * g.side_pots + g.side_pot_of_four.max(1))
             as f64
             * 4.0
             + nc * nc * 4.0;

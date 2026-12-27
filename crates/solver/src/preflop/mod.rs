@@ -5424,10 +5424,11 @@ pub struct GpuCounts {
     /// the three-player leaf net prices, when the game names one).
     pub leaf3_terminals: u64,
     /// Terminals with side pots, their pots in total, and how many of the
-    /// terminals are multiway.
+    /// terminals are multiway, with three seats and with more.
     pub side_pot_terminals: u64,
     pub side_pots: u64,
     pub side_pot_multiway: u64,
+    pub side_pot_of_four: u64,
     /// Multiway (3+ seats) flop terminals, those of exactly three seats, and
     /// every pot that just three can win, side pots too.
     pub multiway_terminals: u64,
@@ -5569,6 +5570,7 @@ impl CountWalk<'_> {
             gpu.side_pot_terminals += 1;
             gpu.side_pots += pots as u64;
             gpu.side_pot_multiway += u64::from(multiway);
+            gpu.side_pot_of_four += u64::from(multiway && !three);
         }
         if multiway {
             gpu.multiway_terminals += 1;
