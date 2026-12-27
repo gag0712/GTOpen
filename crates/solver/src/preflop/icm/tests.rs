@@ -820,6 +820,55 @@ fn icm_saves_use_v6_and_round_trip() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// Without bounties split pots of all-ins have not always counted apart. A game
+/// saved before that opens with all it held, but how accurate it was then says
+/// nothing about the prices of today. Where they are the same it still does.
+#[test]
+fn a_save_from_before_split_pots_counted_keeps_no_accuracy() {
+    let base = cfg(serde_json::json!({
+        "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 10.0,
+        "open_raises": [], "raise_mults": [], "max_raises": 1, "add_allin": true,
+        "realization": "raw"
+    }));
+    let bubble = with_icm(base.clone(), &[50.0, 50.0], &[]);
+    let path = std::env::temp_dir().join(format!("gtopen-split-save-{}.gtop", std::process::id()));
+    let path = path.to_str().unwrap();
+    let mark = br#","split_pots":true"#;
+    for (c, marked, old_counts) in [
+        (bubble.clone(), true, false),
+        // (bounties always counted them)
+        (with_bounties(bubble, &[5.0; 3], 0.0, 0.5), true, true),
+        (with_icm(base.clone(), &[100.0], &[]), false, true),
+        (base, false, true),
+    ] {
+        let mut s = PreflopSolver::new(c, table()).unwrap();
+        (0..5).for_each(|_| s.iterate());
+        let found = super::super::save::Measured {
+            iteration: 5,
+            gaps: vec![0.25, 0.1, 0.05],
+            gap_total: 0.4,
+            evs: vec![-0.1, 0.0, 0.1],
+            target_gap: None,
+            stop_reason: "stopped".into(),
+        };
+        s.save_measured(path, Some(found.clone())).unwrap();
+        let (_, kept) = PreflopSolver::load_measured(path, table()).unwrap();
+        assert_eq!(kept.as_ref(), Some(&found));
+        let mut bytes = std::fs::read(path).unwrap();
+        let at = bytes.windows(mark.len()).position(|w| w == mark);
+        assert_eq!(at.is_some(), marked);
+        if let Some(at) = at {
+            bytes.drain(at..at + mark.len());
+            std::fs::write(path, bytes).unwrap();
+        }
+        let (old, kept) = PreflopSolver::load_measured(path, table()).unwrap();
+        assert_eq!(kept, old_counts.then_some(found));
+        assert_eq!(old.arena_snapshot(), s.arena_snapshot());
+        assert_eq!((old.iteration, &old.cfg.icm), (5, &s.cfg.icm));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn icm_config_is_validated() {
     let base = cfg(serde_json::json!({
