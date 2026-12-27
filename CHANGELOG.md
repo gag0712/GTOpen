@@ -5,7 +5,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 ## 1.122.0 - 2026-12-28
 
 - The Preflop Lab works out pots that three players can win exactly: all three hands and the board are dealt from one deck, over every deal there is. Until now those pots went by an estimate that was off by 1.4 to 3.3% of the pot on average, and by far more where three strong ranges meet. In a six-handed 100 bb game aces that 3-bet and then see an all-in and a call were told that calling makes 71 bb. It makes 129.
-- This is on for every new game, tournaments, antes and side games too, on the processor, on graphics cards and on a Mac's GPU, and it takes no longer. The box "exact 3-way equity" is gone. It did this until now, took minutes the first time and slowed a solve down.
+- This is on for every new game, tournaments, antes and side games too, on the processor, on graphics cards and on a Mac's GPU, and a solve takes about as long as before. The box "exact 3-way equity" is gone. It did this until now, took minutes the first time and slowed a solve down.
 - What changes in your ranges: how often a seat opens or folds hardly moves, on average by 0.03 points in a six-handed 100 bb game. The big blind calls a little more behind a raise and a call (28% instead of 24% after a button open and a small blind call). A single hand can play quite differently where a third player is in the pot, above all when it faces an all-in or a big re-raise.
 - Pots with four or more players still go by the estimate, and flops three players see by the learned values as before.
 - Games you saved keep the numbers they were solved with. RE-SOLVE goes on with those, and BUILD GAME starts a game with the new ones. The small tags under "4 · MODEL" say which a game has.
