@@ -859,6 +859,7 @@ pub(super) fn read(check: &Check, job: &HandJob, flop: Flop3) -> Result<serde_js
         "ok": true,
         "players": NP,
         "menu": menu,
+        "rules": solver.spot.tree.rules,
         "iterations": iterations,
         "exploit_pct": pct,
         "engine": engine,
