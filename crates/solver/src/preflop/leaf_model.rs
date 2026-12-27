@@ -1545,7 +1545,7 @@ mod tests {
             return out.push((node as u32, reaches));
         }
         let sigma = s.average_strategy(node);
-        for (a, sigma) in sigma.chunks_exact(NUM_CLASSES).enumerate() {
+        for (a, sigma) in sigma.as_chunks::<NUM_CLASSES>().0.iter().enumerate() {
             let mut below = reaches.clone();
             let actor = below[nd.actor as usize].iter_mut();
             actor.zip(sigma).for_each(|(r, s)| *r *= s);

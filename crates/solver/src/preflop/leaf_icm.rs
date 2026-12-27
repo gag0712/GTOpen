@@ -355,7 +355,7 @@ impl Member {
             let mut units = l1.run(NUM_CLASSES, &units);
             relu(&mut units);
             let outputs = l2.run(NUM_CLASSES, &units);
-            for (h, out) in outputs.chunks_exact(OUT).enumerate() {
+            for (h, out) in outputs.as_chunks::<OUT>().0.iter().enumerate() {
                 let at = side * NUM_CLASSES + h;
                 let gap = flop.gap[side][0] + flop.gap[side][1] * share[at];
                 let added: f32 = out.iter().zip(&flop.adds[side]).map(|(o, x)| o * x).sum();
