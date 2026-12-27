@@ -109,7 +109,7 @@ pub(crate) fn promote(
         g.d_sp_bal.len(),
         g.d_sp_prob.len(),
     ]);
-    let exact = words(&[g.d_tw_terms.len(), g.d_tw_ew.len(), g.d_tw_w.len()]);
+    let exact = g.three_way.as_ref().map_or(0, |t| t.bytes());
     let with_these = final_bytes + icm::IcmGpu::bytes(s) + side_pots + exact;
     if with_these as u128 + reserve as u128 > budget as u128 * 1_000_000 {
         return Err("C24 final allocation exceeds reserved budget".into());

@@ -3,7 +3,7 @@
 //! model, the 3-way table, and side pots; and an ICM game must solve. So
 //! must the raked cash games with a side game, which go the same way.
 use super::*;
-use crate::preflop::{equity::EquityTable, three_way::tests::small, IcmConfig, PreflopConfig};
+use crate::preflop::{equity::EquityTable, IcmConfig, PreflopConfig};
 
 fn table() -> Arc<EquityTable> {
     static T: std::sync::OnceLock<Arc<EquityTable>> = std::sync::OnceLock::new();
@@ -117,11 +117,7 @@ fn icm_terminals_match_cpu() {
                 continue; // only old saves use it, and it does not know blockers
             }
             let mut s = PreflopSolver::new(cfg.clone(), table()).unwrap();
-            if model == "three_way_table_v1" {
-                s.set_three_way_table(small()).unwrap();
-            } else {
-                s.set_multiway_equity_model(model).unwrap();
-            }
+            s.set_multiway_equity_model(model).unwrap();
             let mut gpu = PreflopGpu::new(&s, 4000).unwrap();
             if packed {
                 gpu = PreflopGpu::packed(&s, 4000, gpu, || Err("not packed".into()))
@@ -307,7 +303,7 @@ fn icm_zero_reach_blocks_match_cpu() {
             })
         });
         assert_eq!(only_split, game > 0, "game {game}");
-        s.set_three_way_table(small()).unwrap();
+        s.set_multiway_equity_model("three_way_table_v1").unwrap();
         let mut gpu = PreflopGpu::new(&s, 4000).unwrap();
         let terms: Vec<usize> = (0..s.nodes.len())
             .filter(|&i| s.nodes[i].kind != KIND_ACTION)
