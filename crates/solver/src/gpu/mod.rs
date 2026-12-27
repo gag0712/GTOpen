@@ -3529,8 +3529,7 @@ impl GpuSolver {
         drop(self);
         if restarted {
             // (the averages that came back are those from before)
-            solver.free_arenas = None;
-            solver.restart_averages();
+            solver.restart_averages_again();
         }
         Self::new_auto(solver, budget_bytes).map_err(|why| {
             format!(

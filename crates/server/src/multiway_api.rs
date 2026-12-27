@@ -964,11 +964,13 @@ fn on_metal(
     let mut copies = CopyPace::new();
     // the rounds of the last check, and of what Browse reads
     let (mut checked, mut copied) = (base, base);
+    let mut part = false; // (see `on_cpu`)
     let mut check = Duration::ZERO;
     let mut done = false;
     while !done && gpu.iteration < last {
         let round = Instant::now();
         if !gpu.iterate_until(&|| ending.asked())? {
+            part = gpu.iteration > 0;
             break;
         }
         if check.is_zero() {
@@ -1005,14 +1007,15 @@ fn on_metal(
     if !ending.discarded() {
         // a stopped solve measures its accuracy once more, and so does one
         // whose locks moved before it (as on the CPU, below)
-        if (gpu.iteration > checked || (moved && checked == base)) && ending.has_time_for(check) {
+        let unseen = gpu.iteration > checked || part || (moved && checked == base);
+        if unseen && ending.has_time_for(check) {
             let (began, elapsed) = (Instant::now(), start.elapsed().as_secs_f64());
             let late = || ending.too_late(began, check);
             if let Some(pr) = gpu.progress_until(elapsed, &late)? {
                 record(status, &pr, base, true);
             }
         }
-        if gpu.iteration > copied {
+        if gpu.iteration > copied || part {
             gpu.sync_to_cpu(&mut lock_unpoisoned(solver))?;
         }
     }
@@ -1152,6 +1155,7 @@ fn on_card(
     let mut copies = CopyPace::new();
     let mut synced = true;
     let mut checked = base;
+    let mut part = false; // (see `on_cpu`)
     let mut done = false;
     // how long a check takes, as far as that is known
     let mut check = Duration::ZERO;
@@ -1172,6 +1176,7 @@ fn on_card(
             }
         };
         if !g.iterate_until(&enough)? {
+            part = g.iteration > 0;
             break;
         }
         synced = false;
@@ -1214,14 +1219,15 @@ fn on_card(
     } else if !ending.discarded() {
         // a stopped solve measures its accuracy once more (see `on_cpu`), and
         // so does one whose locks moved before it
-        if (g.iteration > checked || (moved && checked == base)) && ending.has_time_for(check) {
+        let unseen = g.iteration > checked || part || (moved && checked == base);
+        if unseen && ending.has_time_for(check) {
             let (began, elapsed) = (Instant::now(), start.elapsed().as_secs_f64());
             let late = || ending.too_late(began, check);
             if let Some(pr) = g.progress_until(elapsed, Some(&late))? {
                 record(status, &pr, base, true);
             }
         }
-        if !synced {
+        if !synced || part {
             replace_solver(solver, g.to_cpu()?);
         }
     }
@@ -1322,6 +1328,9 @@ fn on_cpu(
     let mut bare = begun.warm && from == base;
     let mut done = false;
     let mut checked = base;
+    // STOP ended a round partway: what it changed by then counts too (a part of
+    // the very first is no answer)
+    let mut part = false;
     let mut check = Duration::ZERO;
     let last = base.saturating_add(req.max_iterations);
     let mut plan = CheckPlan::postflop(from, req.target_exploit_pct).every(from, req.check_every);
@@ -1343,6 +1352,7 @@ fn on_cpu(
             }
         };
         if !s.iterate_until(&enough) {
+            part = s.iteration > 0;
             break;
         }
         bare = false;
@@ -1380,7 +1390,7 @@ fn on_cpu(
     // moved is not of them either.
     if ending.has_time_for(check) {
         let s = lock_unpoisoned(solver);
-        if s.iteration > checked || (moved && checked == base) {
+        if s.iteration > checked || part || (moved && checked == base) {
             let (began, elapsed) = (Instant::now(), start.elapsed().as_secs_f64());
             let pr = s.progress_until(elapsed, &|| ending.too_late(began, check));
             drop(s);
@@ -2194,11 +2204,17 @@ mod live_tests {
         });
     }
 
+    const RANGES: [&str; 3] = ["AA,KQs,QJs,99,44", "KK-JJ,AKs,JTs,77", "QQ-88,AQs,T9s,KQo"];
+
     fn river() -> MwSolver {
+        solver_on("Ks9s4s2cQd", RANGES)
+    }
+
+    fn solver_on(board: &str, ranges: [&str; 3]) -> MwSolver {
         let bets = parse_sizes("66").unwrap();
         let spot = MwSpot::new(MwSpotConfig {
-            board: "Ks9s4s2cQd".into(),
-            ranges: ["AA,KQs,QJs,99,44", "KK-JJ,AKs,JTs,77", "QQ-88,AQs,T9s,KQo"].map(String::from),
+            board: board.into(),
+            ranges: ranges.map(String::from),
             tree: MwTreeConfig::uniform(30.0, 45.0, &bets, &bets),
             seats: None,
         });
@@ -2243,6 +2259,48 @@ mod live_tests {
         let st = lock_unpoisoned(&status).clone();
         assert_eq!((end, st.iteration, st.exploit_pct), ("done", 40, real()));
         assert_eq!(lock_unpoisoned(&solver).iteration, 40);
+    }
+
+    /// STOP in the round after a check: that round does not count, but what it
+    /// had changed by then is in the strategies, and so in their accuracy.
+    #[test]
+    fn stop_in_the_round_after_a_check_counts_what_it_changed() {
+        let solver = Mutex::new(solver_on("Ks9d4c7h", ["22+,ATs+,KTs+,AJo+"; 3]));
+        let status = Mutex::new(MwStatus::default());
+        let [stop, discard] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
+        let mut ending = Ending::new(stop.clone(), discard);
+        ending.patience = Duration::from_secs(3600);
+        let begun = Begun {
+            base: 0,
+            moved: false,
+            start: Instant::now(),
+            warm: false,
+        };
+        let every_round = SolveRequest {
+            check_every: Some(1),
+            ..rounds(1000)
+        };
+        let end = std::thread::scope(|s| {
+            let solve = s.spawn(|| on_cpu(&solver, &ending, &status, &every_round, &begun));
+            // the next round has the solver, and is not counted yet
+            let under_way = || {
+                let st = lock_unpoisoned(&status);
+                let checked = st.history.last().map(|h| h.iteration);
+                checked == Some(st.iteration) && solver.try_lock().is_err()
+            };
+            while !under_way() {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            // half of it (a check takes as long as two rounds)
+            let checked = lock_unpoisoned(&status).history[0].elapsed_secs;
+            std::thread::sleep(Duration::from_secs_f64(checked / 6.0));
+            stop.store(true, Ordering::Relaxed);
+            solve.join().unwrap()
+        });
+        let (s, st) = (lock_unpoisoned(&solver), lock_unpoisoned(&status));
+        assert_eq!((end, st.iteration), ("stopped", s.iteration));
+        let (shown, real) = (st.exploit_pct, s.progress(0.0).exploit_pct_pot);
+        assert!((shown - real).abs() < 1e-6, "{shown} shown, really {real}");
     }
 
     /// ... and right after its quick first pass, when there is no strategy to

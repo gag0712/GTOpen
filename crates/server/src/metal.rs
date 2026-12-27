@@ -26,7 +26,7 @@ use solver::{
 };
 
 use crate::{
-    end_sweep, finish_level, lock_unpoisoned, measure_at_stop, record_last_measurement,
+    end_sweep, finish_level, is_bare, lock_unpoisoned, measure_at_stop, record_last_measurement,
     report_on_cpu, restart_for_locks, AppState, HistoryPoint, SolveRequest,
 };
 
@@ -124,13 +124,15 @@ fn solve_loop(
         let mut gpu = MetalSolver::for_solve(&s)?;
         if s.iteration > solver::warm::WARM_CLOCK && s.locks_moved() {
             let pct = gpu.exploitability(&s)? / pot * 100.0;
-            if restart_for_locks(&mut s, pct, req.target_exploit_pct) {
+            if restart_for_locks(&mut s, pct, req.target_exploit_pct, stop) {
                 base = s.iteration;
                 drop(gpu);
                 gpu = MetalSolver::for_solve(&s)?;
             }
+        } else {
+            // (too young for a restart)
+            s.accept_locks();
         }
-        s.accept_locks();
         (gpu, pot)
     };
     let mut epoch = lock_unpoisoned(solver).average_epoch;
@@ -146,18 +148,24 @@ fn solve_loop(
     loop {
         // locks that changed come before STOP: the accuracy on show for a
         // stopped solve is that of the spot with them
+        let stopping = stop.load(Ordering::Relaxed);
         let now_gen = lock_gen.load(Ordering::Relaxed);
         if now_gen != seen_gen {
             seen_gen = now_gen;
             let mut s = lock_unpoisoned(solver);
-            // a new trust level restarted the CPU's copy already
-            if s.average_epoch == epoch {
-                gpu.sync_to_cpu(&mut s)?;
+            let restarted = s.average_epoch != epoch;
+            gpu.sync_to_cpu(&mut s)?;
+            if restarted {
+                // a new trust level emptied the CPU's copy (the averages that
+                // came back are those from before)
+                s.restart_averages_again();
             }
             if let Some(why) = MetalSolver::unsupported(&s) {
                 return Err(why.into());
             }
-            if s.locks_moved() {
+            // (a solve that stops here keeps what it has learned: the next
+            // SOLVE restarts it, as on the processor)
+            if s.locks_moved() && !stopping {
                 let rounds = s.iteration;
                 s.restart_after_locks(rounds);
             }
@@ -173,11 +181,13 @@ fn solve_loop(
                 st.history.clear();
                 st.shown_pct = None;
                 st.ends = None;
+            } else if stopping {
+                // an accuracy measured in this very round is without the locks
+                let mut st = app.status.lock().unwrap();
+                st.history.pop_if(|h| h.iteration == gpu.iteration);
             }
         }
-        // a warm start has no strategy to show before its first round
-        let bare = base == solver::warm::WARM_CLOCK && gpu.iteration == base;
-        if stop.load(Ordering::Relaxed) && !bare {
+        if stopping && !is_bare(solver, base, gpu.iteration) {
             let mut s = lock_unpoisoned(solver);
             // the number shown for a stopped solve belongs to what it leaves
             let last = if measure_at_stop(app, gpu.iteration) {

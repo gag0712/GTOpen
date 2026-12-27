@@ -229,6 +229,34 @@ async fn trust_dial_endpoint_sets_validates_and_resolves() {
     assert!(lock_unpoisoned(&state.status).trust_readout.is_none());
 }
 
+/// STOP before the first round with a new trust level, which has emptied the
+/// averages: one round is played, so that the solve ends with an answer.
+#[tokio::test]
+async fn stop_right_after_a_trust_level_keeps_the_solve() {
+    let state = locked_session().await;
+    let (solver, _) = session_solver(&state).unwrap();
+    let base = {
+        let mut s = lock_unpoisoned(&solver);
+        s.set_trust(Some(0.5)).unwrap();
+        s.iteration
+    };
+    let req: SolveRequest = serde_json::from_value(serde_json::json!({})).unwrap();
+    cpu_solve_loop(&solver, &AtomicBool::new(true), &state, &req, base);
+    let st = lock_unpoisoned(&state.status).clone();
+    assert_eq!((st.state.as_str(), st.iteration), ("stopped", 1));
+    let s = lock_unpoisoned(&solver);
+    let real = s.exploitability();
+    assert_eq!((s.iteration, st.exploit_chips), (1, real));
+    // what every action as often would give away
+    let mut nothing = Solver::new(s.spot.clone());
+    nothing.iteration = 1;
+    let blank = nothing.exploitability();
+    assert!(
+        real < blank / 4.0,
+        "{real} of the pot's 60, {blank} at random"
+    );
+}
+
 #[tokio::test]
 async fn trust_sweep_needs_a_profile_and_valid_levels() {
     let state = Arc::new(AppState::default());

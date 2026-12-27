@@ -1826,6 +1826,15 @@ fn end_sweep(app: &AppState) {
     }
 }
 
+/// Whether a solve on a GPU that began with round `base` has nothing to show
+/// yet: a warm start before its first round, and one whose averages a new trust
+/// level has just emptied. STOP waits for that round.
+#[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
+fn is_bare(solver: &Mutex<Solver>, base: u32, iteration: u32) -> bool {
+    iteration == base
+        && (base == solver::warm::WARM_CLOCK || lock_unpoisoned(solver).averages_are_empty())
+}
+
 /// Whether a stopping postflop solve at `iteration` should measure its
 /// exploitability one last time: not when the session is being replaced,
 /// nothing was solved, or the number on show was measured at this iteration.
@@ -1867,8 +1876,12 @@ fn record_last_measurement(
 /// restart it from its last answer, unless that still meets the target as it
 /// stands (`pct`, % pot) and there is next to nothing to relearn. True when it
 /// restarted. A running least-exploitable fit always changes the game, which
-/// the measurement does not see.
-fn restart_for_locks(s: &mut Solver, pct: f64, target: f64) -> bool {
+/// the measurement does not see. STOP by now leaves the restart to the next
+/// solve, and this one keeps what it has learned.
+fn restart_for_locks(s: &mut Solver, pct: f64, target: f64, stop: &AtomicBool) -> bool {
+    if stop.load(Ordering::Relaxed) {
+        return false;
+    }
     if pct <= target && !s.has_fits() {
         s.accept_locks();
         return false;
@@ -1895,9 +1908,10 @@ fn cpu_solve_loop(
     let (pot, mut seen_epoch) = {
         let mut s = lock_unpoisoned(solver);
         let pot = s.spot.tree.config.starting_pot;
-        if s.iteration > solver::warm::WARM_CLOCK && s.locks_moved() {
+        let stopping = stop.load(Ordering::Relaxed);
+        if !stopping && s.iteration > solver::warm::WARM_CLOCK && s.locks_moved() {
             let pct = s.exploitability() / pot * 100.0;
-            if restart_for_locks(&mut s, pct, req.target_exploit_pct) {
+            if restart_for_locks(&mut s, pct, req.target_exploit_pct, stop) {
                 base = s.iteration;
             }
         }
@@ -1905,9 +1919,15 @@ fn cpu_solve_loop(
     };
     let mut plan = CheckPlan::postflop(base, req.target_exploit_pct).every(base, req.check_every);
     loop {
-        if stop.load(Ordering::Relaxed) {
+        // (averages that a new trust level has just emptied get one round first)
+        if stop.load(Ordering::Relaxed) && !lock_unpoisoned(solver).averages_are_empty() {
             let (note, last) = {
                 let mut s = lock_unpoisoned(solver);
+                if s.locks_moved() {
+                    // an accuracy measured in this very round is without the locks
+                    let mut st = app.status.lock().unwrap();
+                    st.history.pop_if(|h| h.iteration == s.iteration);
+                }
                 let note = finish_fits(&mut s);
                 s.ensure_symmetric();
                 // the number shown for a stopped solve belongs to what it leaves
@@ -2056,7 +2076,7 @@ fn gpu_solve_loop(
         let mut base = base;
         if s.iteration > solver::warm::WARM_CLOCK && s.locks_moved() {
             let pct = gpu.exploitability(&s)? / pot * 100.0;
-            if restart_for_locks(&mut s, pct, req.target_exploit_pct) {
+            if restart_for_locks(&mut s, pct, req.target_exploit_pct, stop) {
                 base = s.iteration;
                 if gpu.groups().is_empty() {
                     gpu.update_locks(&s)?;
@@ -2067,6 +2087,9 @@ fn gpu_solve_loop(
                     gpu = GpuSolver::new_auto(&s, budget)?;
                 }
             }
+        } else {
+            // (too young for a restart)
+            s.accept_locks();
         }
         (gpu, pot, base)
     };
@@ -2164,6 +2187,7 @@ fn gpu_solve_inner(
     loop {
         // locks that changed come before STOP: the accuracy on show for a
         // stopped solve is that of the spot with them
+        let stopping = stop.load(Ordering::Relaxed);
         let g = lock_gen.load(Ordering::Relaxed);
         if g != seen_gen {
             seen_gen = g;
@@ -2176,8 +2200,14 @@ fn gpu_solve_inner(
             // keep the device's dual progress for fits that stay, then a fit
             // added mid-solve restarts its node's average on both sides
             gpu.download_fits(&mut s)?;
-            let fresh = s.prepare_fits();
-            let moved = s.locks_moved();
+            // (a solve that stops here keeps what it has learned: the next
+            // SOLVE restarts it, as on the processor)
+            let fresh = if stopping {
+                Vec::new()
+            } else {
+                s.prepare_fits()
+            };
+            let moved = s.locks_moved() && !stopping;
             let grouped = !gpu.groups().is_empty();
             if moved && !grouped {
                 // counted on the card: the copy here is of the last sync
@@ -2207,12 +2237,14 @@ fn gpu_solve_inner(
                 st.history.clear();
                 st.shown_pct = None;
                 st.ends = None;
+            } else if stopping {
+                // an accuracy measured in this very round is without the locks
+                let mut st = app.status.lock().unwrap();
+                st.history.pop_if(|h| h.iteration == gpu.iteration);
             }
         }
         let gpu = engine.as_mut().ok_or(NOT_THERE)?;
-        // a warm start has no strategy to show before its first round
-        let bare = base == solver::warm::WARM_CLOCK && gpu.iteration == base;
-        if stop.load(Ordering::Relaxed) && !bare {
+        if stopping && !is_bare(solver, base, gpu.iteration) {
             let mut s = lock_unpoisoned(&solver);
             // the number shown for a stopped solve belongs to what it leaves
             // (best response on the device, as at every check)
