@@ -4,7 +4,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 ## 1.118.3 - 2026-12-27
 
-- This version brings what the original GTOpen has repaired in its versions 1.73.8 and 1.73.9. Thanks to Atatapupu, who found and repaired most of it (pull request 354).
+- This version brings what the original GTOpen has repaired in its versions 1.73.8 and 1.73.9; what its 1.73.10 repairs was here already. Thanks to Atatapupu, who found and repaired most of it (pull request 354).
 - After the flop, STOP right after you set a lock, a player model or the "trust the read" dial keeps the solve. When a graphics card or a Mac's GPU was solving, the strategy could be gone, or no accuracy was shown. With three players the accuracy shown after STOP now counts what the last round changed.
 - Reports: a report you ask for while My Hands checks your hands waits in the queue and starts when the check ends. It was refused.
 - Preflop Lab: a setup with a mistake in it no longer stops the solve that is running.
