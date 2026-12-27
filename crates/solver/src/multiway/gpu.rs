@@ -4540,8 +4540,9 @@ mod tests {
         }
     }
 
-    /// Asked for what was learned alone, a card gives no number of the average,
-    /// also where the river's numbers come from an arena of their own.
+    /// Asked for all, a card gives what it plays. Asked for what was learned
+    /// alone, it gives no number of the average, also where the river's numbers
+    /// come from an arena of their own.
     #[test]
     #[ignore = "needs a graphics card"]
     fn gpu_regrets_alone_leave_the_average_empty() {
@@ -4556,9 +4557,11 @@ mod tests {
             for _ in 0..3 {
                 g.iterate().unwrap();
             }
+            let plan = g.describe();
+            assert_eval_matches(&mut g, &plan);
             let (mut all, mut learned) = (g.to_cpu().unwrap(), g.to_cpu_regrets().unwrap());
             for p in 0..NP {
-                let label = format!("player {p}, {}", g.describe());
+                let label = format!("player {p}, {plan}");
                 let [a, b] = [&mut all, &mut learned].map(|s| small::numbers_of(&mut s.regrets[p]));
                 assert!(a == b && b.iter().any(|&x| x != 0), "{label}");
                 let [a, b] = [&mut all, &mut learned].map(|s| small::numbers_of(&mut s.strat[p]));
