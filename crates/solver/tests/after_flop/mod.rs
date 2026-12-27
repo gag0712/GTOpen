@@ -98,7 +98,8 @@ pub struct Decision {
 struct Row {
     /// Zero for a hand that holds a card dealt before: nobody has it then.
     numbers: Vec<f32>,
-    /// The largest of all hands, of those too: steps are a share of it.
+    /// The largest of all hands, of those too, and the card has other numbers
+    /// for them than the CPU: steps are a share of it.
     largest: f32,
 }
 
@@ -200,7 +201,7 @@ fn apart(
     let rows: Vec<_> = a
         .zip(b)
         .map(|(x, y)| {
-            let off = dice::apart(&x.numbers, &y.numbers) - step * x.largest;
+            let off = dice::apart(&x.numbers, &y.numbers) - step * x.largest.max(y.largest);
             (off.max(0.0), largest(&x.numbers))
         })
         .collect();
