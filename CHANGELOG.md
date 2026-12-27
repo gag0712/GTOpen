@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.119.1 - 2026-12-27
+
+- Preflop Lab on an NVIDIA or AMD card: a round of a tournament game takes 10 to 18% less time, and one of a cash game in which the players have different stacks 10 to 11% less. The answers stay the same. Thanks to Atatapupu, who found where the time went (issue 353 of the original).
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.119.0 - 2026-12-27
 
 - Preflop Lab: a solve with three or more players is done two to seven times as soon, at the same accuracy. A six-handed 100 bb game takes 7 seconds instead of 22 on a Radeon RX 9070 XT, and 31 instead of 221 on a computer without a card (Ryzen 7 9800X3D).
