@@ -148,7 +148,7 @@ impl Won {
         self.rows[hero.class].push((weight, row));
 
         let sharing = &mut self.sharing[hero.class * 13 * PLACES..][..13 * PLACES];
-        for (r, sharing) in sharing.chunks_exact_mut(PLACES).enumerate() {
+        for (r, sharing) in sharing.as_chunks_mut::<PLACES>().0.iter_mut().enumerate() {
             let held: [[u32; ROOM]; 4] = from_fn(|s| {
                 let c = make_card(r as u8, s as u8);
                 if hero.cards.contains(&c) {
@@ -212,7 +212,11 @@ impl Won {
 
     /// The products of `rows`.
     fn settle(&mut self) {
-        for (rows, all) in self.rows.iter_mut().zip(self.all.chunks_exact_mut(N * N)) {
+        for (rows, all) in self
+            .rows
+            .iter_mut()
+            .zip(self.all.as_chunks_mut::<{ N * N }>().0)
+        {
             rows.resize(rows.len().next_multiple_of(4), (0, [0; N]));
             for (a, sums) in all.as_chunks_mut::<N>().0.iter_mut().enumerate() {
                 for four in rows.as_chunks::<4>().0 {
