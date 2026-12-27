@@ -1,35 +1,52 @@
-//! Three-way showdown equity by class triple, with the three hands dealt
-//! jointly from one deck.
+//! What three hands dealt from one deck win of a pot, by class.
 //!
 //! For hero class h against opponent classes a and b, the table holds the
 //! hero's expected pot share (ties split) over every card-compatible triple
-//! of combos and a random board, and the fraction of combo triples that are
+//! of combos and every board, times the fraction of combo triples that are
 //! compatible at all. Against independent opponent class distributions dA,
 //! dB the hero's share is then
 //!
 //!   sum_ab dA[a] dB[b] w[h,a,b] e[h,a,b] / sum_ab dA[a] dB[b] w[h,a,b],
 //!
-//! so card removal between all three hands is exact at the class level. Shares
-//! are Monte-Carlo estimates (`samples` boards per class triple); 4+ way pots
-//! keep the coupled-deck model.
-use std::sync::{Arc, OnceLock};
+//! so card removal between all three hands is exact at the class level. The
+//! table that ships is counted over every deal and board ([`count`]), and
+//! rounded to 65535ths of the pot. Pots of four and more keep the
+//! coupled-deck model.
+use std::{
+    array::from_fn,
+    sync::{Arc, OnceLock},
+};
 
 use rayon::prelude::*;
 
-use super::equity::{class_index, NUM_CLASSES};
+pub use super::equity::EXACT;
+use super::equity::{class_combos, class_index, NUM_CLASSES};
 use crate::evaluator::evaluate7;
 
+mod count;
+
 pub const MODEL: &str = "three_way_table_v1";
-pub const CACHE_PATH: &str = "cache/preflop_eq169x3.bin";
-pub const DEFAULT_SAMPLES: u32 = 20_000;
+/// The exact table, relative to the GTOpen folder.
+pub const EXACT_PATH: &str = "cache/preflop_eq169x3_exact.bin";
 const N: usize = NUM_CLASSES;
-const MAGIC: &[u8; 8] = b"GTO3WAY1";
+const MAGIC: &[u8; 8] = b"GTO3WAY2";
+/// A whole pot in the table's numbers.
+const WHOLE: f64 = 65535.0;
+/// A number for every class, in whole vectors.
+const LANES: usize = 176;
 
 pub struct ThreeWayTable {
-    /// ew[(h * N + a) * N + b] = w x hero share; w[...] = compatible fraction.
-    ew: Vec<f32>,
-    w: Vec<f32>,
+    /// By the opponents' classes, a <= b ([`pair`]): each hero class's share
+    /// of the pot times the compatible fraction, in 65535ths.
+    rows: Vec<[u16; LANES]>,
+    /// Monte-Carlo boards per class triple; `EXACT` for the exact table.
     pub samples: u32,
+}
+
+/// The row of two opponents' classes.
+fn pair(a: usize, b: usize) -> usize {
+    let (a, b) = (a.min(b), a.max(b));
+    a * (2 * N + 1 - a) / 2 + b - a
 }
 
 struct Rng(u64);
@@ -56,17 +73,9 @@ fn combos() -> Vec<Vec<u64>> {
     out
 }
 
-/// Every class multiset x <= y <= z, in the order the cache file stores them.
-fn triples() -> Vec<[usize; 3]> {
-    let mut out = Vec::with_capacity(N * (N + 1) * (N + 2) / 6);
-    for x in 0..N {
-        for y in x..N {
-            for z in y..N {
-                out.push([x, y, z]);
-            }
-        }
-    }
-    out
+/// Every class multiset x <= y <= z, in the order the file holds them.
+fn triples() -> impl Iterator<Item = [usize; 3]> {
+    (0..N).flat_map(|x| (x..N).flat_map(move |y| (y..N).map(move |z| [x, y, z])))
 }
 
 fn cards(mask: u64) -> [u8; 2] {
@@ -137,106 +146,105 @@ fn simulate(t: [usize; 3], combos: &[Vec<u64>], samples: u32) -> ([f32; 3], f32)
 }
 
 impl ThreeWayTable {
-    /// The production table: loaded from the cache, built (minutes) and
-    /// cached when missing. PREFLOP_EQ3_SAMPLES overrides the board count.
+    /// The table every game with this model is priced with: the exact one
+    /// that ships, or counted and stored when the file is missing.
     pub fn shared() -> Arc<Self> {
         static TABLE: OnceLock<Arc<ThreeWayTable>> = OnceLock::new();
         TABLE
-            .get_or_init(|| {
-                let samples = std::env::var("PREFLOP_EQ3_SAMPLES")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(DEFAULT_SAMPLES);
-                Arc::new(Self::load_or_build(CACHE_PATH, samples))
-            })
+            .get_or_init(|| Arc::new(Self::load_or_count(EXACT_PATH)))
             .clone()
     }
 
-    pub fn load_or_build(path: &str, samples: u32) -> Self {
-        if let Some(t) = Self::load(path, samples) {
-            return t;
-        }
-        eprintln!("building the 3-way equity table ({samples} boards per class triple); this takes a few minutes once");
-        let t = Self::build(samples);
-        if let Err(e) = t.save(path) {
-            eprintln!("3-way equity table not cached: {e}");
-        }
-        t
+    pub fn load_or_count(path: &str) -> Self {
+        let read = |path: &std::path::Path| Self::from_file(&std::fs::read(path).ok()?);
+        read(&crate::assets::shipped(path))
+            .or_else(|| read(path.as_ref()))
+            .unwrap_or_else(|| {
+                eprintln!(
+                    "{path} is missing: counting the exact 3-way table takes a minute or two"
+                );
+                let table = Self::counted();
+                if let Err(e) = table.save(path) {
+                    eprintln!("the 3-way table could not be saved: {e}");
+                }
+                table
+            })
     }
 
+    /// Every deal of every three classes on every board.
+    pub fn counted() -> Self {
+        let combos = combos();
+        let parts = triples().zip(count::won()).map(|(t, won)| {
+            let boards = count::POT * count::RUNOUTS;
+            let whole = t.iter().map(|&c| combos[c].len() as u64).product::<u64>() * boards;
+            won.map(|won| won as f64 / whole as f64)
+        });
+        Self::from_parts(parts, EXACT)
+    }
+
+    /// An estimate from this many random deals and boards per class triple
+    /// (for tests).
     pub fn build(samples: u32) -> Self {
         let combos = combos();
-        let rows: Vec<([f32; 3], f32)> = triples()
+        let parts: Vec<[f64; 3]> = triples()
+            .collect::<Vec<_>>()
             .par_iter()
-            .map(|&t| simulate(t, &combos, samples))
+            .map(|&t| {
+                let (shares, fraction) = simulate(t, &combos, samples);
+                // seats of equal class are the same hero: average their shares
+                from_fn(|seat| {
+                    let same = (0..3).filter(|&other| t[other] == t[seat]);
+                    let sum: f64 = same.clone().map(|other| shares[other] as f64).sum();
+                    fraction as f64 * sum / same.count() as f64
+                })
+            })
             .collect();
-        Self::from_rows(&rows, samples)
+        Self::from_parts(parts, samples)
     }
 
-    fn from_rows(rows: &[([f32; 3], f32)], samples: u32) -> Self {
-        let mut ew = vec![0f32; N * N * N];
-        let mut w = vec![0f32; N * N * N];
-        for (t, &(shares, fraction)) in triples().into_iter().zip(rows) {
-            // Seats of equal class are the same hero: average their shares.
-            for hero in 0..3 {
-                let c = t[hero];
-                let (mut sum, mut count) = (0f32, 0f32);
-                for seat in 0..3 {
-                    if t[seat] == c {
-                        sum += shares[seat];
-                        count += 1.0;
-                    }
-                }
-                let share = sum / count;
-                let others: Vec<usize> = (0..3).filter(|&s| s != hero).map(|s| t[s]).collect();
-                for (a, b) in [(others[0], others[1]), (others[1], others[0])] {
-                    let at = (c * N + a) * N + b;
-                    ew[at] = share * fraction;
-                    w[at] = fraction;
-                }
-            }
+    /// From what each seat of every class triple wins, times the compatible fraction.
+    fn from_parts(parts: impl IntoIterator<Item = [f64; 3]>, samples: u32) -> Self {
+        let parts = parts.into_iter();
+        Self::from_whole(
+            parts.map(|part| part.map(|x| (x * WHOLE).round() as u16)),
+            samples,
+        )
+    }
+
+    fn from_whole(parts: impl Iterator<Item = [u16; 3]>, samples: u32) -> Self {
+        let mut rows = vec![[0; LANES]; N * (N + 1) / 2];
+        for ([x, y, z], part) in triples().zip(parts) {
+            rows[pair(y, z)][x] = part[0];
+            rows[pair(x, z)][y] = part[1];
+            rows[pair(x, y)][z] = part[2];
         }
-        Self { ew, w, samples }
+        Self { rows, samples }
     }
 
-    fn load(path: &str, samples: u32) -> Option<Self> {
-        let bytes = std::fs::read(path).ok()?;
-        let count = N * (N + 1) * (N + 2) / 6;
-        if bytes.len() != 12 + count * 16 || &bytes[..8] != MAGIC {
+    fn from_file(bytes: &[u8]) -> Option<Self> {
+        let (head, parts) = bytes.split_at_checked(MAGIC.len())?;
+        let (parts, rest) = parts.as_chunks::<6>();
+        if head != MAGIC || !rest.is_empty() || parts.len() != N * (N + 1) * (N + 2) / 6 {
             return None;
         }
-        if u32::from_le_bytes(bytes[8..12].try_into().ok()?) != samples {
-            return None;
-        }
-        let f = |k: usize| f32::from_le_bytes(bytes[12 + 4 * k..16 + 4 * k].try_into().unwrap());
-        let rows: Vec<([f32; 3], f32)> = (0..count)
-            .map(|i| ([f(4 * i), f(4 * i + 1), f(4 * i + 2)], f(4 * i + 3)))
-            .collect();
-        Some(Self::from_rows(&rows, samples))
+        let part = |p: &[u8; 6]| from_fn(|seat| u16::from_le_bytes([p[2 * seat], p[2 * seat + 1]]));
+        Some(Self::from_whole(parts.iter().map(part), EXACT))
     }
 
-    fn save(&self, path: &str) -> Result<(), String> {
+    /// The table as it is stored.
+    pub fn file(&self) -> Vec<u8> {
+        let parts = triples().flat_map(|[x, y, z]| [(x, y, z), (y, x, z), (z, x, y)]);
+        let numbers = parts.flat_map(|(hero, a, b)| self.rows[pair(a, b)][hero].to_le_bytes());
+        MAGIC.iter().copied().chain(numbers).collect()
+    }
+
+    pub fn save(&self, path: &str) -> Result<(), String> {
         if let Some(dir) = std::path::Path::new(path).parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let mut bytes = MAGIC.to_vec();
-        bytes.extend_from_slice(&self.samples.to_le_bytes());
-        for [x, y, z] in triples() {
-            let fraction = self.w[(x * N + y) * N + z];
-            for (hero, a, b) in [(x, y, z), (y, x, z), (z, x, y)] {
-                let at = (hero * N + a) * N + b;
-                let share = if fraction > 0.0 {
-                    self.ew[at] / fraction
-                } else {
-                    0.0
-                };
-                bytes.extend_from_slice(&share.to_le_bytes());
-            }
-            bytes.extend_from_slice(&fraction.to_le_bytes());
-        }
         // Write then rename, so a reader never sees half a table.
         let tmp = format!("{path}.tmp");
-        std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, self.file()).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())
     }
 
@@ -244,49 +252,174 @@ impl ThreeWayTable {
     /// normalized opponent class distributions. A hero class that cannot be
     /// dealt alongside any opponent mass gets an even third.
     pub fn shares(&self, a: &[f32], b: &[f32]) -> [f64; N] {
-        let mut out = [0f64; N];
-        for (h, share) in out.iter_mut().enumerate() {
-            let (mut num, mut den) = (0f64, 0f64);
-            for (i, &da) in a.iter().enumerate() {
-                if da == 0.0 {
-                    continue;
-                }
-                let row = (h * N + i) * N;
-                let (ew, w) = (&self.ew[row..row + N], &self.w[row..row + N]);
-                let (mut n, mut d) = (0f32, 0f32);
-                for j in 0..N {
-                    n += ew[j] * b[j];
-                    d += w[j] * b[j];
-                }
-                num += da as f64 * n as f64;
-                den += da as f64 * d as f64;
-            }
-            *share = if den > 0.0 { num / den } else { 1.0 / 3.0 };
+        let (a, b) = (
+            a.as_array().expect("every class"),
+            b.as_array().expect("every class"),
+        );
+        let mut won = [0.0; LANES];
+        add_rows(&self.rows, a, b, &mut won);
+        let mut shares = compatible(a, b);
+        for (share, won) in shares.iter_mut().zip(won) {
+            *share = if *share > 0.0 {
+                won / WHOLE / *share
+            } else {
+                1.0 / 3.0
+            };
         }
-        out
+        shares
     }
 
-    /// The full (share x compatible fraction, compatible fraction) arrays,
-    /// indexed (h * 169 + a) * 169 + b, for the GPU kernels.
-    #[cfg_attr(not(feature = "card"), allow(dead_code))]
-    pub(crate) fn arrays(&self) -> (&[f32], &[f32]) {
-        (&self.ew, &self.w)
+    /// For every pair of opponents' classes a <= b, by hero class: the share
+    /// of the pot times the compatible fraction, and that fraction. What a
+    /// card or a Mac's GPU prices with.
+    #[cfg_attr(not(any(feature = "card", feature = "metal")), allow(dead_code))]
+    pub(crate) fn pairs(&self) -> impl Iterator<Item = ([usize; 2], [f32; N], [f32; N])> {
+        let only = |c: usize| from_fn(|k| if k == c { 1.0 } else { 0.0 });
+        let pairs = (0..N).flat_map(|a| (a..N).map(move |b| [a, b]));
+        pairs.zip(&self.rows).map(move |([a, b], row)| {
+            let fraction = compatible(&only(a), &only(b)).map(|x| x as f32);
+            (
+                [a, b],
+                from_fn(|h| (row[h] as f64 / WHOLE) as f32),
+                fraction,
+            )
+        })
+    }
+}
+
+/// `won[h]` grows by hero class h's numbers in every row, times how likely the
+/// opponents hold the row's two classes.
+fn add_rows(rows: &[[u16; LANES]], a: &[f32; N], b: &[f32; N], won: &mut [f64; LANES]) {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has AVX2
+        unsafe { add_rows_avx2(rows, a, b, won) };
+        return;
+    }
+    add_rows_portable(rows, a, b, won);
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn add_rows_avx2(rows: &[[u16; LANES]], a: &[f32; N], b: &[f32; N], won: &mut [f64; LANES]) {
+    add_rows_portable(rows, a, b, won);
+}
+
+#[inline(always)]
+fn add_rows_portable(rows: &[[u16; LANES]], a: &[f32; N], b: &[f32; N], won: &mut [f64; LANES]) {
+    // four rows at a time, so that the sums are read and written less often
+    let add = |four: &[(usize, f32); 4], sums: &mut [f32; LANES]| {
+        let [r0, r1, r2, r3] = four.map(|(row, _)| &rows[row]);
+        let k = four.map(|(_, often)| often);
+        for h in 0..LANES {
+            sums[h] += k[0] * r0[h] as f32
+                + k[1] * r1[h] as f32
+                + k[2] * r2[h] as f32
+                + k[3] * r3[h] as f32;
+        }
+    };
+    let mut four = [(0, 0.0); 4];
+    let mut full = 0;
+    for i in 0..N {
+        if a[i] == 0.0 && b[i] == 0.0 {
+            continue;
+        }
+        let mut sums = [0f32; LANES];
+        for j in i..N {
+            // for either opponent to hold either class
+            let other = if i == j { 0.0 } else { a[j] * b[i] };
+            four[full] = (pair(i, j), a[i] * b[j] + other);
+            full += (four[full].1 != 0.0) as usize;
+            if full == 4 {
+                add(&four, &mut sums);
+                full = 0;
+            }
+        }
+        won.iter_mut()
+            .zip(sums)
+            .for_each(|(w, sum)| *w += sum as f64);
+    }
+    let mut sums = [0f32; LANES];
+    four[full..].fill((0, 0.0));
+    add(&four, &mut sums);
+    won.iter_mut()
+        .zip(sums)
+        .for_each(|(w, sum)| *w += sum as f64);
+}
+
+/// How often a range has any hand, one with a given card (by its rank), and
+/// one given hand.
+struct Held {
+    any: f64,
+    card: [f64; 13],
+    /// By class.
+    hand: [f64; N],
+    /// By the ranks of its two cards, of different suits and of one suit.
+    ranks: [[[f64; 13]; 13]; 2],
+}
+
+impl Held {
+    fn new(hand: [f64; N]) -> Self {
+        let (mut any, mut card) = (0.0, [0.0; 13]);
+        for (class, &often) in hand.iter().enumerate() {
+            let often = often * class_combos(class) as f64;
+            any += often;
+            // each card is in a quarter of a class's hands, or in half of the pairs
+            card[class / 13] += 0.25 * often;
+            card[class % 13] += 0.25 * often;
+        }
+        let of = |r: usize, q: usize, suited| match (r == q, suited) {
+            (true, true) => 0.0, // one card
+            _ => hand[class_index(r as u8, q as u8, suited)],
+        };
+        let ranks = [false, true].map(|suited| from_fn(|r| from_fn(|q| of(r, q, suited))));
+        Held {
+            any,
+            card,
+            hand,
+            ranks,
+        }
     }
 
-    /// The compatible fraction of class triple (h, a, b).
-    pub fn compatible(&self, h: usize, a: usize, b: usize) -> f32 {
-        self.w[(h * N + a) * N + b]
+    /// How often it has a hand without either of hero's cards.
+    fn beside(&self, hero: usize) -> f64 {
+        self.any - self.card[hero / 13] - self.card[hero % 13] + self.hand[hero]
     }
+}
 
-    /// Hero h's share of class triple (h, a, b), when it can be dealt.
-    pub fn share(&self, h: usize, a: usize, b: usize) -> f32 {
-        let at = (h * N + a) * N + b;
-        if self.w[at] > 0.0 {
-            self.ew[at] / self.w[at]
+/// For every hero class, how likely the two opponents' hands can be dealt
+/// beside it and each other: over all pairs of hands without a card of
+/// hero's, less those that share a card, card by card. (The same hand twice
+/// shares two and comes off once too often.)
+fn compatible(a: &[f32; N], b: &[f32; N]) -> [f64; N] {
+    let hand = |range: &[f32; N]| from_fn(|c| range[c] as f64 / class_combos(c) as f64);
+    let (a, b) = (Held::new(hand(a)), Held::new(hand(b)));
+    let twice = Held::new(from_fn(|c| a.hand[c] * b.hand[c]));
+    from_fn(|hero| {
+        let (r1, r2) = (hero / 13, hero % 13);
+        // both opponents have the same card of rank r, which is or is not of
+        // the suits of hero's two cards
+        let shared = |suits: [bool; 2]| {
+            let [s1, s2] = suits.map(usize::from);
+            let (a1, a2) = (&a.ranks[s1][r1], &a.ranks[s2][r2]);
+            let (b1, b2) = (&b.ranks[s1][r1], &b.ranks[s2][r2]);
+            let of = |r: usize| (a.card[r] - a1[r] - a2[r]) * (b.card[r] - b1[r] - b2[r]);
+            let hero: f64 = (suits[0] as u8 as f64) * of(r1) + (suits[1] as u8 as f64) * of(r2);
+            (0..13).map(of).sum::<f64>() - hero
+        };
+        let suited = r1 > r2;
+        let shared = if suited {
+            shared([true, true]) + 3.0 * shared([false, false])
+        } else {
+            shared([true, false]) + shared([false, true]) + 2.0 * shared([false, false])
+        };
+        let left = a.beside(hero) * b.beside(hero) - shared + twice.beside(hero);
+        if left > 1e-12 {
+            left
         } else {
             0.0
         }
-    }
+    })
 }
 
 #[cfg(test)]

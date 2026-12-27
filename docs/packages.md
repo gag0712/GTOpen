@@ -14,7 +14,7 @@ A checkout keeps everything in one folder and the server runs in it. An installe
 - `crates/launcher` is the program the icon starts. It starts the server with the data folder as its working directory and `GTOPEN_ASSETS` set to the program's read-only files, waits until it answers, opens the browser and ends.
 - `GTOPEN_ASSETS` is the only signal for "installed" (`crates/solver/src/assets.rs`). Nothing is guessed from where the program is. Without it every path is what it always was.
 - **A file that ships with GTOpen** is read through `solver::assets::shipped("cache/...")`. **A file GTOpen writes** keeps its plain relative path (`saves/...`, `cache/...`), which is the data folder. A new shipped file needs both `shipped()` where it is read and a line in `ASSETS` in `tools/package/build.py`.
-- The data folder also holds `logs/server.log` (this run) and `logs/server-before.log` (the run before), and tables GTOpen works out itself, such as the exact 3-way equity table, in `cache/`. A user's own charts go in `cache/rangelab/` there.
+- The data folder also holds `logs/server.log` (this run) and `logs/server-before.log` (the run before), and what GTOpen works out itself, such as programs for a graphics card, in `cache/`. A user's own charts go in `cache/rangelab/` there.
 - The server listens on 127.0.0.1 only; the launcher drops `GTOPEN_HOST`.
 
 When the port is taken, the launcher asks `/api/status` whether it is GTOpen, as `tools/server-status.ps1` does. If it is, also one started from a checkout, only the page opens. If it is something else, the launcher says so and stops nothing.

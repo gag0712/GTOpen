@@ -1136,27 +1136,19 @@ impl ThreeTables {
     pub const LEN: usize = PAIRS * (1 + 2 * NUM_CLASSES);
 
     pub fn new(table: &ThreeWayTable) -> ThreeTables {
-        const NC: usize = NUM_CLASSES;
-        let mut pairs: Vec<u32> = (0..NC as u32)
-            .flat_map(|a| (a..NC as u32).map(move |b| a | b << 8))
-            .collect();
-        let lay_out = |from: &[f32]| {
-            let mut out = vec![0.0; NC * PAIRS];
-            for (row, from) in out.chunks_mut(PAIRS).zip(from.chunks(NC * NC)) {
-                for (x, pair) in row.iter_mut().zip(&pairs) {
-                    let (a, b) = ((pair & 0xff) as usize, (pair >> 8) as usize);
-                    *x = from[a * NC + b] * if a == b { 0.5 } else { 1.0 };
-                }
-            }
-            out
+        let mut to = ThreeTables {
+            pairs: vec![0; PAIRS],
+            jointly: vec![0.0; NUM_CLASSES * PAIRS],
+            dealt: vec![0.0; NUM_CLASSES * PAIRS],
         };
-        let (jointly, dealt) = table.arrays();
-        let (jointly, dealt) = (lay_out(jointly), lay_out(dealt));
-        pairs.resize(PAIRS, 0);
-        ThreeTables {
-            pairs,
-            jointly,
-            dealt,
+        for (at, ([a, b], jointly, dealt)) in table.pairs().enumerate() {
+            to.pairs[at] = (a | b << 8) as u32;
+            let part = if a == b { 0.5 } else { 1.0 };
+            for class in 0..NUM_CLASSES {
+                to.jointly[class * PAIRS + at] = jointly[class] * part;
+                to.dealt[class * PAIRS + at] = dealt[class] * part;
+            }
         }
+        to
     }
 }

@@ -38,6 +38,7 @@ ASSETS = [
     ':(glob)cache/leaf_net_*.bin',
     'cache/archetypes.json',
     'cache/preflop_eq169_exact.bin',
+    'cache/preflop_eq169x3_exact.bin',
     'cache/realization_fit.json',
 ]
 # Checked again on the finished package.

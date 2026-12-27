@@ -1233,7 +1233,7 @@ pub fn tree_need_mb(s: &PreflopSolver) -> f64 {
     if sp.count > 0 {
         bytes += sp.bytes();
     }
-    if let Some(t) = s.three_way.as_ref() {
+    if s.three_way.is_some() {
         let tw_terms = s
             .nodes
             .iter()
@@ -1242,7 +1242,7 @@ pub fn tree_need_mb(s: &PreflopSolver) -> f64 {
             })
             .count();
         if tw_terms > 0 || sp.count > 0 {
-            bytes += 2 * t.arrays().0.len() * 4 + tw_terms * 4;
+            bytes += 2 * NUM_CLASSES.pow(3) * 4 + tw_terms * 4;
         }
     }
     if mw_terms > 0 {
@@ -1952,8 +1952,8 @@ impl PreflopGpu {
             .filter(|_| !tw_terms.is_empty() || sp.count > 0);
         let icm_gpu =
             icm::IcmGpu::new(&ctx, &stream, s, &reach_src, &sp.terms, &sp.start, sp.count)?;
-        if let Some(t) = tw_table {
-            need += (2 * t.arrays().0.len() * 4 + tw_terms.len() * 4) as f64 / 1e6;
+        if tw_table.is_some() {
+            need += (2 * NUM_CLASSES.pow(3) * 4 + tw_terms.len() * 4) as f64 / 1e6;
         }
         if sp.count > 0 {
             need += sp.bytes() as f64 / 1e6;
@@ -2141,25 +2141,18 @@ impl PreflopGpu {
         }
         let (tw_ew, tw_w) = match tw_table {
             Some(t) => {
-                // Transpose (h*169 + a)*169 + b -> (a*169 + b)*169 + h so
-                // consecutive warp threads evaluating hero classes read
-                // coalesced memory, matching d_eq above.
-                let transpose_tw = |src: &[f32]| -> Vec<f32> {
-                    let n = NUM_CLASSES;
-                    let mut dst = vec![0f32; n * n * n];
-                    for a in 0..n {
-                        let dst_a = a * n * n;
-                        for h in 0..n {
-                            let src_row = &src[(h * n + a) * n..(h * n + a + 1) * n];
-                            for (b, &v) in src_row.iter().enumerate() {
-                                dst[dst_a + b * n + h] = v;
-                            }
-                        }
+                // (a*169 + b)*169 + h, so that consecutive warp threads
+                // evaluating hero classes read coalesced memory, matching
+                // d_eq above.
+                let n = NUM_CLASSES;
+                let mut tables = (vec![0f32; n * n * n], vec![0f32; n * n * n]);
+                for ([a, b], ew, w) in t.pairs() {
+                    for at in [(a * n + b) * n, (b * n + a) * n] {
+                        tables.0[at..at + n].copy_from_slice(&ew);
+                        tables.1[at..at + n].copy_from_slice(&w);
                     }
-                    dst
-                };
-                let (ew, w) = t.arrays();
-                (transpose_tw(ew), transpose_tw(w))
+                }
+                tables
             }
             None => (vec![0f32], vec![0f32]),
         };
