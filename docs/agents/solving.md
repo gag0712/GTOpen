@@ -469,6 +469,25 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
   programs gets one (`beside_others` in the server).
 - When a lock comes into a solve that runs in groups, the server goes on with it
   in one piece (`in_one_piece`), with the rounds it has.
+- What is free need not be in one stretch, and `hipMalloc` on Windows wants each
+  block in one: with 14.5 GB free there was room for 16 blocks of 512 MB, or for
+  three of 2 GB. A block without a stretch lies in the computer's memory, and no
+  call says so. The only sign is Windows' "Shared Usage" of this program, which
+  grows by it. `hip/pieces.rs` looks there before and after each block of 16 MB
+  or more, and makes one that went astray again: memory by the 16 MB
+  (`hipMemCreate`), put behind one range of addresses (`hipMemMap`). Of those
+  12.6 GB went into the same 14.5, and a solve of 12.1 GB takes 99 ms a round
+  there instead of 434. Every piece is written and read once before it is used.
+- `SOLVER_PIECES=<KB>` makes every buffer of pieces of that size and
+  `SOLVER_PIECES=0` none, for tests. Run the engines' tests with 2048 after a
+  change of it: a copy, a fill or a kernel that takes a buffer for one block of
+  the driver shows then.
+- AMD's runtime gets two settings before it loads (`settle_runtime` in
+  `hip/library.rs`), unless the computer has them already.
+  `GPU_NUM_MEM_DEPENDENCY=0`: it lets a kernel start before the last one is done
+  when the two name different blocks, and two pieces of one buffer are different
+  blocks to it. `GPU_RESOURCE_CACHE_SIZE=64`: it keeps freed blocks for later, up
+  to an eighth of the card.
 - NVIDIA's driver has the same blind spot on Windows. There `gpu/wddm.rs` asks
   NVIDIA's own library (NVML) what is really free, and that is what
   `device::memory` gives; three players leave 12% of the card alone as well,

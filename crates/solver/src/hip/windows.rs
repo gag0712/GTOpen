@@ -126,11 +126,13 @@ fn luid(card: &Card, known: &[((i32, u32), u64)]) -> Option<(i32, u32)> {
 
 type Handle = isize;
 
-/// The two counters, open.
+/// The counters, open.
 struct Counters {
     query: Handle,
     everyone: Handle,
     own: Handle,
+    /// This program's part of the computer's memory that cards may use.
+    astray: Handle,
     collect: unsafe extern "system" fn(Handle) -> i32,
     value: unsafe extern "system" fn(Handle, u32, *mut u32, *mut Value) -> i32,
 }
@@ -153,6 +155,7 @@ impl Counters {
         let paths = [
             format!("\\GPU Adapter Memory({card})\\Dedicated Usage"),
             format!("\\GPU Process Memory(pid_{own}_{card})\\Dedicated Usage"),
+            format!("\\GPU Process Memory(pid_{own}_{card})\\Shared Usage"),
         ];
         // SAFETY: the signatures are those of pdh.h; the library stays loaded.
         unsafe {
@@ -166,7 +169,7 @@ impl Counters {
             if open(null(), 0, &mut query) != 0 {
                 return None;
             }
-            let [everyone, own] = paths.map(|path| {
+            let [everyone, own, astray] = paths.map(|path| {
                 let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
                 let mut counter = 0;
                 (add(query, path.as_ptr(), 0, &mut counter) == 0).then_some(counter)
@@ -175,21 +178,29 @@ impl Counters {
                 query,
                 everyone: everyone?,
                 own: own?,
+                astray: astray?,
                 collect,
                 value,
             })
         }
     }
 
+    /// The numbers of now, one thread at a time.
+    fn look<T>(&self, read: impl FnOnce(&Self) -> T) -> Option<T> {
+        static LOOKING: Mutex<()> = Mutex::new(());
+        let _alone = LOOKING.lock().unwrap_or_else(|p| p.into_inner());
+        // SAFETY: an open query.
+        let fresh = unsafe { (self.collect)(self.query) } == 0;
+        fresh.then(|| read(self))
+    }
+
     /// Bytes other programs use now.
     fn others(&self) -> Option<u64> {
-        // SAFETY: an open query.
-        if unsafe { (self.collect)(self.query) } != 0 {
-            return None;
-        }
-        // (Windows has no counter for a program that has not taken any memory yet)
-        let own = self.read(self.own).unwrap_or(0);
-        Some(self.read(self.everyone)?.saturating_sub(own))
+        self.look(|c| {
+            // (Windows has no counter for a program that has not taken any memory yet)
+            let own = c.read(c.own).unwrap_or(0);
+            Some(c.read(c.everyone)?.saturating_sub(own))
+        })?
     }
 
     fn read(&self, counter: Handle) -> Option<u64> {
@@ -201,10 +212,21 @@ impl Counters {
     }
 }
 
-/// Bytes other programs use on `card`, the one solves run on. None when Windows
-/// does not say. Asked at most once a second.
-pub fn others(card: &Card) -> Option<u64> {
+/// Those of `card`, the one solves run on. None when Windows has none.
+fn counters(card: &Card) -> Option<&'static Counters> {
     static COUNTERS: OnceLock<Option<Counters>> = OnceLock::new();
+    COUNTERS.get_or_init(|| Counters::open(card)).as_ref()
+}
+
+/// Bytes of this program that lie in the computer's memory and not on `card`,
+/// now.
+pub fn astray(card: &Card) -> Option<u64> {
+    counters(card)?.look(|c| c.read(c.astray).unwrap_or(0))
+}
+
+/// Bytes other programs use on `card`. None when Windows does not say. Asked at
+/// most once a second.
+pub fn others(card: &Card) -> Option<u64> {
     static LAST: Mutex<Option<(Instant, Option<u64>)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
     if let Some((when, others)) = *last
@@ -212,8 +234,7 @@ pub fn others(card: &Card) -> Option<u64> {
     {
         return others;
     }
-    let counters = COUNTERS.get_or_init(|| Counters::open(card));
-    let others = counters.as_ref().and_then(Counters::others);
+    let others = counters(card).and_then(Counters::others);
     *last = Some((Instant::now(), others));
     others
 }
