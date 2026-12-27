@@ -523,6 +523,65 @@ fn gpu_matches_cpu_frozen_hero() {
     run_equivalence(cpu, gs);
 }
 
+/// A seat that is held does not learn. Where a lock covers one of its spots,
+/// its own play there is kept for when the lock goes, however long the others
+/// are solved against it.
+#[test]
+fn gpu_keeps_the_play_of_a_held_seat_under_a_lock() {
+    for (held, trust) in [
+        ("by the table", None),
+        ("for a hero", None),
+        ("in part", Some(0.6)),
+    ] {
+        let mut s = legacy_solver(hu25(), table()).unwrap();
+        if trust.is_some() {
+            // the dial is for seats with a player model
+            let mut buckets: Vec<Option<BucketPolicy>> = vec![None; NUM_BUCKETS];
+            buckets[BUCKET_VS_RAISE as usize] = Some(flat_policy(0.5, 0.1));
+            let station = SeatProfile {
+                name: "station".into(),
+                buckets,
+                vs_raise_bands: None,
+                postflop: None,
+                limp_defense: None,
+                response: None,
+            };
+            s.set_table(vec![false; 2], vec![None, Some(station)])
+                .unwrap();
+        }
+        for _ in 0..40 {
+            s.iterate();
+        }
+        if held == "by the table" {
+            s.set_table(vec![false, true], vec![None, None]).unwrap();
+        } else {
+            s.set_hero(Some(0)).unwrap();
+            s.set_trust(trust).unwrap();
+        }
+        assert!(s.seat_frozen[1], "{held}");
+        // the big blind after a limp
+        let limp = s.nodes[0].actions.iter().position(|a| a.kind == "call");
+        let path = [limp.unwrap()];
+        s.lock_point(&path, Some(flat_policy(0.5, 0.2))).unwrap();
+        let spot = &s.nodes[s.walk(&path).unwrap().0];
+        let block = spot.data_off..spot.data_off + spot.actions.len() * NUM_CLASSES;
+        let own = |s: &PreflopSolver| s.arena_snapshot().1[block.clone()].to_vec();
+        let before = own(&s);
+        assert!(before.iter().any(|v| *v > 0.0), "{held}");
+        let mut g = PreflopGpu::new(&s, 8_000).expect("gpu init");
+        for _ in 0..10 {
+            g.iterate(&mut s).unwrap();
+        }
+        g.sync_to_cpu(&mut s).unwrap();
+        assert!(
+            own(&s) == before,
+            "held {held}: after ten rounds on the card"
+        );
+        s.iterate();
+        assert!(own(&s) == before, "held {held}: after one more on the CPU");
+    }
+}
+
 /// After a point lock the host restarts its averages and the card goes on from
 /// them. It measures the locked seat as the host does.
 #[test]

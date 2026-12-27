@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.116.1 - 2026-12-27
+
+- Preflop Lab: a frozen seat, and one that stays as it is while HERO learns, keeps its own play at a spot you have locked, also when a graphics card solves. Under the lock the card slowly forgot it: after a few solves and UNLOCK the seat could play that spot at random. The processor and a Mac's GPU always kept it.
+
 ## 1.116.0 - 2026-12-27
 
 - GTOpen solves on AMD graphics cards: spots after the flop with two or three players, reports, the hands of My Hands, and Preflop Lab games. All it needs is AMD's newest graphics driver. The installed app finds the card by itself once you have installed this version. With the source code, stop GTOpen and start it again: it finds the card and builds itself for it, which takes a few minutes once.
