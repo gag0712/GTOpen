@@ -447,14 +447,18 @@ fn saves_keep_locks_and_older_saves_load() {
     };
     let mut s = mirrored();
     rounds(&mut s, 5);
-    // without locks: the file older versions wrote, and one they still read
+    // without locks: the file older versions wrote and the rules of the tree,
+    // which they pass over, so they still read it
     let plain = bytes(&mut s);
     let (magic, json) = header(&plain);
     assert_eq!(magic, "GTOMW1");
     let keys: serde_json::Value = serde_json::from_str(&json).unwrap();
     let mut keys: Vec<_> = keys.as_object().unwrap().keys().cloned().collect();
     keys.sort();
-    assert_eq!(keys, ["algo", "config", "exploit_pct_pot", "iteration"]);
+    assert_eq!(
+        keys,
+        ["algo", "config", "exploit_pct_pot", "iteration", "rules"]
+    );
     let (t, _) = load(Cursor::new(&plain[..]), Storage::F32).unwrap();
     assert!(t.locks.is_empty() && !t.locks_moved() && t.use_isomorphism);
 

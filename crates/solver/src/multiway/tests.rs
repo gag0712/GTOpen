@@ -1447,8 +1447,9 @@ fn a_full_save_in_chips_opens_on_the_tree_it_was_solved_on() {
     ))
     .unwrap();
     let (_, spot) = super::save::check(Cursor::new(&file[..]), None).unwrap();
+    assert_eq!(spot.tree.rules, MwRules::OLDEST);
     let now = MwSpot::new(spot.config.clone()).unwrap();
-    assert_eq!((spot.tree.nodes.len(), now.tree.nodes.len()), (348, 166));
+    assert_eq!((spot.tree.nodes.len(), now.tree.nodes.len()), (348, 157));
 
     let (s, hdr) = super::save::load(Cursor::new(&file[..]), Storage::Compressed).unwrap();
     let pot = s.spot.config.tree.starting_pot;
