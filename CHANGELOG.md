@@ -4,7 +4,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 ## 1.118.1 - 2026-12-27
 
-- This version brings what the original GTOpen has repaired up to its version 1.73.8. Thanks to Atatapupu, who found and repaired nearly all of it (pull requests 342, 343, 344 and 349 to 352), and to Thomas-MMJ for the smaller three-player spots (338).
+- This version brings what the original GTOpen has repaired up to its version 1.73.7, and what its pull request 352 repairs. Thanks to Atatapupu, who found and repaired nearly all of it (pull requests 342, 343, 344 and 349 to 352), and to Thomas-MMJ for the smaller three-player spots (338).
 - After the flop, playing against a player model: the model keeps its strong hands. A type that folds a lot could fold even top set on the river, because the app reached the fold percentage by giving hands that never fold in the solve the same mix as all the others. That made such players look easier to beat than they are. Lock such a player again and solve to get the new answer. The price: where a player's hands all have one clear play, the model can miss its percentage by some points. The line that appears when you put the model on names the worst miss, as before.
 - "Scale" in Node locking after the flop works the same way: hands the solve always plays one way stay as they are. On deep stacks, a player model now also covers river spots that are rarely reached. Those used to be left to the solver.
 - Preflop Lab: in games where both blinds post the same (such as $2/$2), the generated player types gave up their blinds far too often against a raise. They now defend like a player with a full blind in the pot. In games with limping, how often a type folds to a 3-bet is closer to the percentage you set.
