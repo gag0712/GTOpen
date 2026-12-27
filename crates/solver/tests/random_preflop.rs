@@ -384,12 +384,16 @@ fn play(number: u64) -> Result<String, String> {
             break game;
         }
     };
-    let many = d.pick(&[
+    let mut many = d.pick(&[
         "coupled_deck_v1",
         "coupled_deck_v1",
         "three_way",
         "legacy_product",
     ]);
+    // (an old save's product with blockers is left to the CPU)
+    if cfg!(feature = "card") && game["card_removal"] == true && many == "legacy_product" {
+        many = "coupled_deck_v1";
+    }
     let table = d.clone();
     let build = || -> Result<(PreflopSolver, String), String> {
         let config = serde_json::from_value(game.clone()).map_err(|e| e.to_string())?;
@@ -423,7 +427,9 @@ fn play(number: u64) -> Result<String, String> {
         let ((g0, e0), (g1, e1)) = (s.gaps_and_evs(), card.measure()?);
         let most = far(&g0, &g1).max(far(&e0, &e1));
         measured = measured.max(most);
-        match most < 1e-4 * deep {
+        // (prizes are many times the chips behind them)
+        let largest = e0.iter().fold(0f64, |most, ev| most.max(ev.abs()));
+        match most < (1e-4 * deep).max(1e-5 * largest) {
             true => Ok(()),
             false => Err(format!(
                 "{when}: gaps {g0:.5?} and EVs {e0:.5?} on the CPU, {g1:.5?} and {e1:.5?} on the card"

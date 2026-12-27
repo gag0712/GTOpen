@@ -208,6 +208,13 @@ impl Solver {
         self.trust
     }
 
+    /// Who the free villain is while the dial is on, his regrets and the sums
+    /// behind his average strategy.
+    pub fn free_villain(&self) -> Option<(usize, &Store, &Store)> {
+        let free = self.free_arenas.as_deref()?;
+        Some((free.villain, &free.regrets, &free.strat))
+    }
+
     /// Whether the lock at `idx` is part of the read (a profile lock).
     #[inline]
     pub(crate) fn is_read_lock(&self, idx: u32) -> bool {
