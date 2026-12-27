@@ -41,7 +41,7 @@ pub fn most() -> Option<u64> {
 pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
     const NC: u64 = NUM_CLASSES as u64;
     let (seats, g) = (cfg.positions.len() as u64, &est.gpu);
-    let (payouts, bounties) = (cfg.icm.is_some() as u64, cfg.has_bounties() as u64);
+    let payouts = cfg.icm.is_some() as u64;
     let edges = est.nodes.saturating_sub(1);
     let ends = est.nodes - est.action_nodes;
     let reaches = seats + edges;
@@ -51,8 +51,15 @@ pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
         ("leafnet", None) => 2 * g.leaf_terminals,
         _ => 0,
     };
+    // Two players all in, and others who folded: a row each for how often they
+    // split, or fewer, unless prizes go by chips.
+    let all_ins =
+        g.heads_up_terminals - g.leaf_terminals + g.side_pot_terminals - g.side_pot_multiway;
+    let icm = cfg.icm.as_ref();
+    let splits = icm.is_some_and(|icm| seats > 2 && !icm.by_chips(seats as usize));
+    let ties = if splits { all_ins } else { 0 };
     // all in numbers of four bytes
-    let blocks = NC * (reaches * (1 + payouts + bounties) + values + corrections);
+    let blocks = NC * (reaches * (1 + payouts) + ties + values + corrections);
     let weights = reaches * (1 + 13 * cfg.card_removal as u64);
     let tree = est.nodes * (8 + seats) + edges * (2 + payouts) + est.action_nodes * (1 + seats);
     // terminals as each seat sees them: a pot of several has half of the

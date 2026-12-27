@@ -131,6 +131,12 @@ struct Header {
     /// saved (older saves have none, older readers skip it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     measured: Option<Measured>,
+    /// Split pots of all-ins count apart in this game, also without bounties.
+    /// Versions before that priced them as half a win and half a loss: a save
+    /// that does not say so keeps its strategies, but what was measured on
+    /// them says nothing about the prices of today.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    split_pots: bool,
     /// The "trust the read" dial while it shapes the solve: hero mode with a
     /// read to trust. Set where it does nothing it is not kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -383,6 +389,7 @@ impl PreflopSolver {
                 level,
                 free: self.free_types().is_some(),
             }),
+            split_pots: self.split_pots_count(),
         }
     }
 
@@ -673,7 +680,9 @@ impl PreflopSolver {
             s.refresh_leaf_values();
             s.refresh_leaf3_values();
         }
-        let measured = header.measured.filter(|m| m.fits(&s));
+        // (with bounties they always counted)
+        let priced_alike = header.split_pots || s.cfg.has_bounties() || !s.split_pots_count();
+        let measured = header.measured.filter(|m| priced_alike && m.fits(&s));
         Ok((s, measured))
     }
 }
