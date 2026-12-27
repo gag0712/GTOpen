@@ -4,7 +4,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 ## 1.119.1 - 2026-12-27
 
-- Preflop Lab on an NVIDIA or AMD card: a round of a tournament game takes 10 to 18% less time, and one of a cash game in which the players have different stacks 10 to 11% less. The answers stay the same. Thanks to Atatapupu, who found where the time went (issue 353 of the original).
+- Preflop Lab on an NVIDIA or AMD card: a round of a tournament game takes 13 to 21% less time, and one of a cash game in which the players have different stacks 10 to 12% less. The answers stay the same. Thanks to Atatapupu, who found where the time went (issue 353 of the original).
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.119.0 - 2026-12-27
