@@ -278,11 +278,20 @@ Seconds to a gap of 0.005 bb, by the rule up to 1.118.6 and by this one, 2026-12
 
 The accuracy checks, which are the same by both rules, are not in these times.
 
-**By weight on the processor** (since VERSION). Most pots of three or more players come up less than once in a million hands, and each of them took as long as the big ones. After 100 rounds of a six-handed 100 bb game the pots with nine tenths of all weight (how often the others' play leads to a pot, times its size in bb; with payouts or a side game, times what winning it is worth) took 4% of that time, and 57% of it went to pots with 0.002% of the weight between them. So on the processor a pot reads as many samples as its weight asks for. From 0.02 bb on (`FULL`) that is the whole share, below it 8, 16, 32 and so on, the first run with (run / share)³ ≥ (weight / 0.02)² (`run_of`). For a given number of samples in all, that is where the noise is least. Runs begin at every eighth sample here, so that the short ones come by all of them. The few pots that do read the whole share can then have more of them sooner, and it is their noise that holds a solve up: 64 down to a gap of 0.02 bb and not to 0.003, then 256 down to 0.001 bb as elsewhere (`STEPS_BY_WEIGHT`). When the gap has all but stopped falling, the big pots get every sample at once, and only if that does not help either all the others do too.
+**By weight on the processor** (since 1.121.2). Most pots of three or more players come up less than once in a million hands, and each of them took as long as the big ones. After 100 rounds of a six-handed 100 bb game the pots with nine tenths of all weight (how often the others' play leads to a pot, times its size in bb; with payouts or a side game, times what winning it is worth) took 4% of that time, and 57% of it went to pots with 0.002% of the weight between them. So on the processor a pot reads as many samples as its weight asks for. From 0.02 bb on (`FULL`) that is the whole share, below it 8, 16, 32 and so on, the first run with (run / share)³ ≥ (weight / 0.02)² (`run_of`). For a given number of samples in all, that is where the noise is least. Runs begin at every eighth sample here, so that the short ones come by all of them. The few pots that do read the whole share can then have more of them sooner, and it is their noise that holds a solve up: 64 down to a gap of 0.02 bb and not to 0.003, then 256 down to 0.001 bb as elsewhere (`STEPS_BY_WEIGHT`). When the gap has all but stopped falling, the big pots get every sample at once, and only if that does not help either all the others do too.
 
-A solve's accuracy checks go by weight as well (`check_accuracy`), with every sample from a weight of 0.0001 bb on (`FULL_IN_CHECKS`) and another run for every pot. In CHECKED they found the gap to 0.000001 bb, on a fifth of the samples. The gap and each seat's EV that the page shows come from these checks. What it shows of a hand, the EV of each action, is priced on every sample of every pot. `GTOPEN_FULL_SAMPLES=1` does that in every round and check too.
+A solve's accuracy checks go by weight as well (`check_accuracy`), with every sample from a weight of 0.0001 bb on (`FULL_IN_CHECKS`) and another run for every pot. In ten games of three to eight players, 20 to 250 bb, with four to six checks each, they found the gap of a check on every sample to 0.000006 bb (to 0.0000015 in all but an eight-handed one of 150 bb) and each seat's EV to 0.0000002. With six and eight players they took a twentieth to a third of the time. The gap and each seat's EV that the page shows come from these checks. What it shows of a hand, the EV of each action, is priced on every sample of every pot. `GTOPEN_FULL_SAMPLES=1` does that in every round and check too.
 
-TABLE
+Seconds in the app to a gap of 0.005 bb, checks included, on a Ryzen 7 9800X3D that solves without its card and has nothing else to do (2026-12-28):
+
+| Game | Nodes | 1.119.4 | By weight |
+| --- | --- | --- | --- |
+| three-handed, 20 bb | 136 | 0.1 | 0.1 |
+| four-handed, 40 bb | 1,018 | 0.6 | 0.4 |
+| six-handed, 100 bb | 20,735 | 26.2 | 12.0 |
+| the same with stacks of 40 to 150 bb | 22,902 | 51.4 | 22.0 |
+| eight-handed, 25 bb | 30,833 | 20.2 | 4.0 |
+| the same on a bubble (payouts) | 30,833 | 40.5 | 11.5 |
 
 Tests: `preflop/sample_share.rs` (the rules, the runs, a solve picked up again, a check by weight), `tests/preflop_metal.rs` and `preflop/gpu/sample_rotation.rs` (a Mac's GPU and a card learn on the very samples the processor does when it treats all pots alike, `learn_on`).
 
