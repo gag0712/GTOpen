@@ -61,9 +61,9 @@ into another they stand at the wrong ones, and nothing says so.
   Stacks of millions leave more of a rounding error than the fixed limit of
   1.72.4 and before, and such a player would act for ever.
 - `threshold_of_stake`: the all-in threshold is a share of the most the player
-  can win or lose, as with two players and in the Preflop Lab. Until 1.118.1 it
-  was one of their own stack: with 100, 20 and 20 behind the big stack's bet of
-  19.5 was no all-in.
+  can win or lose, as with two players and in the Preflop Lab. It used to be one
+  of their own stack: with 100, 20 and 20 behind the big stack's bet of 19.5 was
+  no all-in.
 - `full_raise_reopens`: after an all-in for less than a raise, a player who has
   acted may only call or fold, unless the raises since then add up to a full
   one. As in the Lab the tree keeps the bet each player last acted on
@@ -74,9 +74,9 @@ into another they stand at the wrong ones, and nothing says so.
 - A tree keeps its rules, a save names them (`rules` in the header), and
   `MwStart` takes them along to what is solved on from a decision (closer from
   here, other bet sizes). Never build a part of a tree or a save's by
-  `MwRules::NOW`. A header without `rules` is from 1.118.1 or before and gets
-  the old ones, even where today's tree has as many nodes and numbers; the fixed
-  limit only where the file does not fit (`MwSpot::of_save`).
+  `MwRules::NOW`. A header without `rules` is from before the two about all-ins
+  and gets the old ones, even where today's tree has as many nodes and numbers;
+  the fixed limit only where the file does not fit (`MwSpot::of_save`).
 - With the same stacks for all, the two all-in rules change nothing. With
   others a save starts with `GTOMW8` (a full one `GTOMW7`), whatever else it
   holds: an older GTOpen would build the old tree, so it must refuse it. It then

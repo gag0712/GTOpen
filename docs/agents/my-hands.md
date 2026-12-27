@@ -163,9 +163,9 @@ whole run for one job it cannot read.
   With the rule on, the tree would end there and the later decisions would be
   missing without a word. What can be won or lost is the bettor's stack or the
   largest of the others still in, whichever is less; a bet of more than that is
-  an all-in in the tree either way. A job kept with a session from 1.118.1 or
-  before went by the bettor's own stack, so it is measured again when it is used
-  (`jobNow`).
+  an all-in in the tree either way. The rule used to go by the bettor's own
+  stack, and so does a job kept with a session from then: it is measured again
+  when it is used (`jobNow`).
 - AFTER A SHORT ALL-IN the tree has no raise for a player who has acted, as in
   poker ([rules](postflop.md#three-players)). If a file or a typed-in hand has
   one all the same, the check of the hand ends there: "The hand leaves the

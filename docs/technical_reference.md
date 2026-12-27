@@ -61,9 +61,9 @@ street began, or the largest of the others still in where that is less. A bet
 or raise whose total for the street reaches that share of it is offered as
 all-in instead. With 76 behind on the flop and a threshold of 67, any bet of
 50.92 or more is all-in. With three players and 100, 20 and 20 behind the first
-can win or lose 20 at most, so any bet of 13.4 or more is all-in. (Until 1.118.1
-a three-player tree went by the player's own stack alone, and a save from then
-still does.)
+can win or lose 20 at most, so any bet of 13.4 or more is all-in. (A
+three-player tree used to go by the player's own stack alone, and a save from
+then still does.)
 
 ## Engine
 

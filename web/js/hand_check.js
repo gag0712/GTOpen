@@ -714,10 +714,10 @@ function threeJob(hand, exp, { held, offset, game }) {
   };
 }
 
-/** A hand's job as it would be made now. Until 1.118.1 a three-player tree
- *  took a big stack's bet for an all-in only when it was most of that stack,
- *  so a job kept from then may leave the rule on for a bet that is most of what
- *  the others have: the tree would end there, and the hand went on. */
+/** A hand's job as it would be made now. A three-player tree used to take a big
+ *  stack's bet for an all-in only when it was most of that stack, so a job kept
+ *  from then may leave the rule on for a bet that is most of what the others
+ *  have: the tree would end there, and the hand went on. */
 export const jobNow = (job, hand) => {
   const allin = isThreeJob(job) && hand ? threeTree(hand).allin : null;
   return allin ? { ...job, spot: { ...job.spot, allin_threshold: allin } } : job;

@@ -352,4 +352,4 @@ tree that was built (an action by kind, a bet or raise by the nearest amount,
 as `pick_action` does). The check itself keeps its small menus: it solves a
 session's worth of flops. A flop three players took opens on the check's own
 menu, and there the `path` is used, but only of a result that names its `rules`:
-one from 1.118.1 or before had another tree where the stacks differ.
+an older one had another tree where the stacks differ.
