@@ -4,7 +4,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 ## 1.120.0 - 2026-12-27
 
-- Side games. The Preflop Lab's form has a new list, "Side game", for cash tables that play one on top of the pots. It comes from the original GTOpen, which has it since its version 1.74.0 (pull request 370):
+- Side games, from version 1.74.0 of the original GTOpen (pull request 370). The Preflop Lab's form has a new list, "Side game", for cash tables that play one on top of the pots:
   - Stand-up (also called the nit game): win a pot and sit down, and the last player standing pays everyone. Type what the loser pays and click who is still standing.
   - Squid: every pot wins a squid, and whoever ends the round without one pays the others. Type what a squid pays and how many each player holds. Rounds of a fixed length and a higher price for several squids are under "More squid rules".
   - Prize for one seat: money only that seat can win, by winning the pot, such as a prize for the small blind.
@@ -13,7 +13,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - The rest of GTOpen counts it too: WHY, reports, SOLVE CLOSER, OTHER BET SIZES, KEEP TO COMPARE, Practice, and My Hands when you check your hands against such a game. ODDS and the pot odds in Practice take it as part of the pot. With 15 in the pot, 6 to call and 4.5 to win in the side game, a call needs 24% and not 29%.
 - A save with a side game does not open in an older GTOpen, which would have dropped the side game without a word. What version 1.74.0 of the original saved opens here, side game included.
 - With a big side game the weakest hands of a range are close to break-even, and GTOpen's flop values are a little too kind to them. Read the bottom of those ranges as somewhat too loose.
-- Two simplifications: every player is taken to win the later pots of the round equally often. And a hand history does not say who was still standing, so My Hands checks every hand with the round as it stands in the Preflop Lab's game.
+- Two simplifications. Every player is taken to win the later pots of the round equally often. And a hand history does not say who was still standing, so My Hands checks every hand with the round as it stands in the Preflop Lab's game.
 - Not for tournaments, and the seven-deuce game is not in it yet. Share Solves leaves out flops with a side game.
 - Reports with tournament payouts: EQR in turn and river reports, and at the first decision of a flop report, now goes by the prize money that winning the pot brings, as everywhere else. It went by the chips in the pot. Make such a report again to get it.
 - Games without a side game give the same results as before.
