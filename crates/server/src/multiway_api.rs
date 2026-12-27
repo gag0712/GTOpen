@@ -110,8 +110,6 @@ pub struct MwTreeInfo {
     /// GPU memory free for a solve (MB) and whether a GPU can be used.
     pub gpu_cap_mb: u64,
     pub gpu_available: bool,
-    /// Whether that GPU solves a spot with locks too.
-    pub gpu_locks: bool,
     pub build_secs: f64,
 }
 
@@ -409,7 +407,6 @@ fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
         gpu_min_mb,
         gpu_cap_mb,
         gpu_available,
-        gpu_locks: cfg!(all(feature = "metal", target_os = "macos")) && gpu_available,
         build_secs,
     }
 }
@@ -836,6 +833,29 @@ fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter
     });
 }
 
+/// Whether the locks changed before this solve. An answer that still meets the
+/// target with the locks as they are (`measure`: None if that takes too long)
+/// goes on as it was; any other restarts from there.
+fn settle_locks(
+    s: &mut MwSolver,
+    status: &Mutex<MwStatus>,
+    req: &SolveRequest,
+    measure: impl FnOnce(&MwSolver) -> Option<solver::multiway::MwProgress>,
+) -> bool {
+    if !s.locks_moved() {
+        return false;
+    }
+    let still_meets_it = s.iteration > solver::warm::WARM_CLOCK
+        && measure(s).is_some_and(|pr| pr.exploit_pct_pot <= req.target_exploit_pct);
+    if still_meets_it {
+        s.accept_locks();
+    } else {
+        s.restart_after_locks();
+    }
+    forget_accuracy(status, s.iteration);
+    true
+}
+
 /// Where a solve began. When a GPU gives up on the way the CPU goes on from the
 /// last copy of it, which is in the session's solver, and it is still this one.
 #[derive(Clone, Copy)]
@@ -1067,12 +1087,6 @@ fn on_card(
         let mut s = lock_unpoisoned(solver);
         // (the card reads none of the branches this fills)
         if !begun.warm {
-            // the last lock was removed: the old answer counts for less
-            if s.locks_moved() {
-                s.restart_after_locks();
-                forget_accuracy(status, s.iteration);
-                begun.moved = true;
-            }
             s.ensure_symmetric();
         }
         begun.base = s.iteration;
@@ -1084,7 +1098,21 @@ fn on_card(
             small: SmallNumbers::ToFit,
             ..Default::default()
         };
-        MwGpuSolver::from_solver_ready(&s, &options, headstart).map_err(not_taken)?
+        let make = |s: &MwSolver, ready| {
+            MwGpuSolver::from_solver_ready(s, &options, ready).map_err(not_taken)
+        };
+        let mut g = make(&s, headstart)?;
+        begun.moved = settle_locks(&mut s, status, req, |_| {
+            let late = || ending.overdue();
+            g.progress_until(0.0, Some(&late)).ok()?
+        });
+        if begun.moved && s.iteration != g.iteration {
+            // it starts over from fewer rounds of the old answer
+            begun.base = s.iteration;
+            drop(g);
+            g = make(&s, None)?;
+        }
+        g
     };
     println!("solving three players: {}", g.describe());
     {
@@ -1199,37 +1227,24 @@ fn run(
     if engine == "gpu" && !crate::gpu_enabled() {
         return Err("GPU solve unavailable: it is switched off (SOLVER_GPU=0)".into());
     }
-    // ("auto" on a computer without a card is the processor, with no reason to give)
-    #[cfg(feature = "card")]
-    let card = engine == "gpu" || (engine == "auto" && crate::gpu_there());
-    // the card does not know locks: a locked spot is solved on the CPU
-    #[cfg(feature = "card")]
-    let locked = !lock_unpoisoned(&solver).locks.is_empty();
-    #[cfg(feature = "card")]
-    if locked && card {
-        if engine == "gpu" {
-            return Err(
-                "with three players a spot with locks cannot be solved on the GPU yet: \
-                 set Solve on to Auto or CPU, or remove the locks"
-                    .into(),
-            );
-        }
-        lock_unpoisoned(&status).gpu_note =
-            "on the CPU: with three players the GPU cannot solve a spot with locks yet".into();
-    }
     #[cfg_attr(not(feature = "card"), allow(unused_mut))]
     let mut begun = None;
+    // ("auto" on a computer without a card is the processor, with no reason to give)
     #[cfg(feature = "card")]
-    if card && !locked {
-        let begun = begun.insert(Begun {
+    if engine == "gpu" || (engine == "auto" && crate::gpu_there()) {
+        let on_it = begun.insert(Begun {
             base: lock_unpoisoned(&solver).iteration,
             moved: false,
             start: Instant::now(),
             warm: false,
         });
-        match on_card(&solver, &ending, &status, &req, begun) {
+        match on_card(&solver, &ending, &status, &req, on_it) {
             Ok(end) => return Ok(end),
-            Err(why) => leave_the_gpu(&solver, &status, begun, &engine, &why)?,
+            Err(why) => leave_the_gpu(&solver, &status, on_it, &engine, &why)?,
+        }
+        if lock_unpoisoned(&solver).locks_moved() {
+            // (it did not even get to the locks)
+            begun = None;
         }
     }
     // (a card that was asked has answered above, and so has a Mac's GPU)
@@ -1245,20 +1260,8 @@ fn run(
     let begun = begun.unwrap_or_else(|| {
         let start = Instant::now();
         let mut s = lock_unpoisoned(&solver);
-        let moved = s.locks_moved();
-        if moved {
-            // An answer that still meets the target with the locks as they
-            // are goes on as it was; any other restarts from there.
-            let still_meets_it = s.iteration > solver::warm::WARM_CLOCK
-                && s.progress_until(0.0, &|| ending.overdue())
-                    .is_some_and(|pr| pr.exploit_pct_pot <= req.target_exploit_pct);
-            if still_meets_it {
-                s.accept_locks();
-            } else {
-                s.restart_after_locks();
-            }
-            forget_accuracy(&status, s.iteration);
-        }
+        let measure = |s: &MwSolver| s.progress_until(0.0, &|| ending.overdue());
+        let moved = settle_locks(&mut s, &status, &req, measure);
         Begun {
             base: s.iteration,
             moved,

@@ -1789,8 +1789,6 @@ browser.solveInfo = () => ({
   drift: !!state.drift,
   running: !!state.running,
   solved: !!state.solved,
-  gpu: !!state.status?.tree?.gpu_available,
-  gpuLocks: !!state.status?.tree?.gpu_locks,
 });
 state.onSessionRefresh = () => { browser.renderLocksBar(); browseSizes.sync(); };
 // Trust the read: the exploit dial under a villain profile lock

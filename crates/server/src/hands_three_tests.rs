@@ -227,6 +227,11 @@ fn a_decision_reads_as_browse_does() {
     }
 }
 
+/// Where a play the solve hardly makes may be priced on the processor too.
+fn solve_on(solver: &mut MwSolver, rounds: u32, target: f64) -> Option<Ran> {
+    solve_aside(solver, rounds, target, &AtomicBool::new(false), true)
+}
+
 /// Everybody folding to a bet: the product of the folds for a range of one
 /// hand each, whatever the solve plays.
 #[test]
@@ -281,7 +286,8 @@ fn a_play_of_the_users_own_that_is_not_solved() {
     let job = job_on("Ks7d2c5h", faces("call"), 1, "QhJh", ranges);
     let (mut solver, ran, pct) = solved(&job, 150, 0.3);
     let stop = AtomicBool::new(false);
-    let out = walk_three(&mut solver, &job, (ran, pct), &stop, false)
+    let nowhere = |_: &mut MwSolver, _, _| None;
+    let out = walk_three(&mut solver, &job, (ran, pct), &stop, &nowhere)
         .unwrap()
         .unwrap();
     if out.cut["who"] == "you" {
@@ -289,7 +295,7 @@ fn a_play_of_the_users_own_that_is_not_solved() {
         assert!(out.cut["freq"].as_f64().unwrap() < PLAYED as f64);
         assert_eq!(out.aside_rounds, 0);
         let (mut solver, ran, pct) = solved(&job, 150, 0.3);
-        let out = walk_three(&mut solver, &job, (ran, pct), &stop, true)
+        let out = walk_three(&mut solver, &job, (ran, pct), &stop, &solve_on)
             .unwrap()
             .unwrap();
         let last = out.decisions.last().unwrap();
@@ -305,7 +311,7 @@ fn a_play_of_the_users_own_that_is_not_solved() {
     // and folding it is as the solve, with nothing solved on
     let job = job_on("Ks7d2c5h", faces("fold"), 1, "QhJh", ranges);
     let (mut solver, ran, pct) = solved(&job, 150, 0.3);
-    let out = walk_three(&mut solver, &job, (ran, pct), &stop, true)
+    let out = walk_three(&mut solver, &job, (ran, pct), &stop, &solve_on)
         .unwrap()
         .unwrap();
     let last = out.decisions.last().unwrap();
@@ -354,7 +360,7 @@ fn a_cut_by_another_player_says_who_and_keeps_the_equity() {
     let job = job_on("Ks7d2c5h", steps, 0, "AhKh", ["AKs,QJs", "KK", "JTs,99"]);
     let (mut solver, ran, pct) = solved(&job, 150, 0.5);
     let stop = AtomicBool::new(false);
-    let out = walk_three(&mut solver, &job, (ran, pct), &stop, true)
+    let out = walk_three(&mut solver, &job, (ran, pct), &stop, &solve_on)
         .unwrap()
         .unwrap();
     assert_eq!(out.cut["who"], "other", "{}", out.cut);

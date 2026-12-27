@@ -14,7 +14,9 @@
 // Compiled a second time with SMALL_NUMBERS for spots that do not fit the card
 // otherwise (see RiverMode in gpu/plan.rs): reaches are then 16-bit, and the
 // river's regrets and strategy sums 8-bit or 16-bit in arenas of their own.
-// Without it, nothing below that mentions it exists.
+// And with LOCKS for solves in 16 bits that hold some decisions fixed; the
+// kernels for f32 arenas always ask for a lock. Without either, nothing below
+// that mentions it exists.
 
 typedef unsigned int u32;
 typedef unsigned long long u64;
@@ -734,6 +736,27 @@ __device__ __forceinline__ int round_sqrt(float x, int top, float u) {
 }
 #endif
 
+#ifdef LOCKS
+// A locked node as in the kernels for f32 arenas: lock_off[n] is where its
+// fixed strategy lies in lock_sigma, or -1. It learns nothing, and nobody does
+// better there than what it is held to.
+__device__ void locked_down(int na, const u32* ch, const float* sigma, const u32* rs, u32 n, reach_t* reach, int nh)
+{
+    for (int i = threadIdx.x; i < nh; i += blockDim.x) {
+        float r = reach[(u64)rs[n] * nh + i];
+        for (int a = 0; a < na; a++) reach[(u64)rs[ch[a]] * nh + i] = r * sigma[(u64)a * nh + i];
+    }
+}
+__device__ void locked_up(int na, const u32* ch, const float* sigma, const u32* cs, u32 n, float* cfv, int nh, int nh_max)
+{
+    for (int i = threadIdx.x; i < nh; i += blockDim.x) {
+        float v = 0.f;
+        for (int a = 0; a < na; a++) v += sigma[(u64)a * nh + i] * cfv[(u64)cs[ch[a]] * nh_max + i];
+        cfv[(u64)cs[n] * nh_max + i] = v;
+    }
+}
+#endif
+
 extern "C" __global__ void mw_down_action_q(
     const u32* __restrict__ nodes, int start, int count, int mode, int only,
     const int* __restrict__ node_player, const int* __restrict__ node_na,
@@ -747,6 +770,9 @@ extern "C" __global__ void mw_down_action_q(
     const float* psc0, const float* psc1, const float* psc2,
     reach_t* reach0, reach_t* reach1, reach_t* reach2,
     int nh0, int nh1, int nh2
+#ifdef LOCKS
+    , const float* __restrict__ lock_sigma, const long long* __restrict__ lock_off
+#endif
 #ifdef SMALL_NUMBERS
     , u64 river_mode, const i8* rrq0, const i8* rrq1, const i8* rrq2, const u8* rsq0, const u8* rsq1, const u8* rsq2
 #endif
@@ -761,6 +787,12 @@ extern "C" __global__ void mw_down_action_q(
     int nh = k == 0 ? nh0 : (k == 1 ? nh1 : nh2);
     const u32* rs = picku(rs0, rs1, rs2, k);
     reach_t* reach = pick(reach0, reach1, reach2, k);
+#ifdef LOCKS
+    if (lock_off[n] >= 0) {
+        locked_down(na, children + node_cs[n], lock_sigma + lock_off[n], rs, n, reach, nh);
+        return;
+    }
+#endif
 #ifdef SMALL_NUMBERS
     if (node_off[n] & RIVER_BIT) {
         u64 at = node_off[n] & ~RIVER_BIT;
@@ -891,6 +923,9 @@ extern "C" __global__ void mw_up_action_q(
     const u32* __restrict__ rsp, const reach_t* __restrict__ reach_p,
     const float* __restrict__ disc,
     const u32* __restrict__ cs, float* cfv, int nh_p, int nh_max
+#ifdef LOCKS
+    , const float* __restrict__ lock_sigma, const long long* __restrict__ lock_off
+#endif
 #ifdef SMALL_NUMBERS
     , u64 river_mode, i8* rrq, u8* rsq
 #endif
@@ -913,6 +948,12 @@ extern "C" __global__ void mw_up_action_q(
         return;
     }
     u64 off = node_off[n];
+#ifdef LOCKS
+    if (lock_off[n] >= 0) {
+        locked_up(na, ch, lock_sigma + lock_off[n], cs, n, cfv, nh_p, nh_max);
+        return;
+    }
+#endif
 #ifdef SMALL_NUMBERS
     if (off & RIVER_BIT) {
         river_up(n, na, ch, mode, off & ~RIVER_BIT, rrq, rsq, (int)river_mode, rsc, ssc,

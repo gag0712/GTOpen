@@ -96,7 +96,7 @@ fn assert_shown_is_real(solver: &Mutex<MwSolver>, st: &MwStatus) {
 fn a_turn_and_its_lock_solve_on_the_gpu() {
     let solver = solver_on(TURN);
     let info = tree_info(&lock_unpoisoned(&solver).spot, 0.0);
-    assert!(info.gpu_available && info.gpu_locks);
+    assert!(info.gpu_available);
     let (end, st) = Solve::start(&solver, "auto", 0.3, 2000).end();
     assert_eq!(end, Ok("done"));
     assert!(st.gpu && st.gpu_note.is_empty(), "{}", st.gpu_note);
@@ -141,7 +141,7 @@ fn a_final_table_solves_on_the_gpu() {
         })),
     );
     let info = tree_info(&lock_unpoisoned(&solver).spot, 0.0);
-    assert!(info.gpu_available && info.gpu_locks);
+    assert!(info.gpu_available);
     let (end, st) = Solve::start(&solver, "auto", 0.2, 2000).end();
     assert_eq!(end, Ok("done"));
     assert!(st.gpu && st.gpu_note.is_empty(), "{}", st.gpu_note);
@@ -156,7 +156,7 @@ fn a_final_table_solves_on_the_gpu() {
 fn the_engine_asked_for_solves() {
     let river = solver_on(RIVER);
     let info = tree_info(&lock_unpoisoned(&river).spot, 0.0);
-    assert!(!info.gpu_available && !info.gpu_locks && info.vram_mb == 0.0);
+    assert!(!info.gpu_available && info.vram_mb == 0.0);
     for (solver, engine, gpu) in [
         (&river, "auto", false),
         (&river, "gpu", true),

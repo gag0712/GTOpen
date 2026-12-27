@@ -44,6 +44,10 @@ pub enum Kernels {
     Three,
     /// the same in small numbers
     ThreeSmall,
+    /// Three players with some decisions held fixed
+    ThreeLocks,
+    /// the same in 16 bits or less
+    ThreeSmallLocks,
     /// The Preflop Lab's `preflop/kernels.cu` and what is made of it, for every
     /// game. Each set below is for games with what it is named after
     Lab,
@@ -63,12 +67,14 @@ pub enum Kernels {
 
 impl Kernels {
     /// All of them, each at its number.
-    pub(super) const ALL: [Kernels; 12] = [
+    pub(super) const ALL: [Kernels; 14] = [
         Kernels::Basics,
         Kernels::Normal,
         Kernels::Small,
         Kernels::Three,
         Kernels::ThreeSmall,
+        Kernels::ThreeLocks,
+        Kernels::ThreeSmallLocks,
         Kernels::Lab,
         Kernels::LabBlockers,
         Kernels::LabPrizes,
@@ -100,7 +106,7 @@ impl Drop for Checking {
 }
 
 /// What is known of each set.
-static KNOWN: [Mutex<Known>; Kernels::ALL.len()] = [const { Mutex::new(None) }; 12];
+static KNOWN: [Mutex<Known>; Kernels::ALL.len()] = [const { Mutex::new(None) }; Kernels::ALL.len()];
 
 type Known = Option<Result<(), String>>;
 
@@ -205,6 +211,8 @@ fn here(kernels: Kernels) -> Result<(), String> {
         Kernels::Three => SelfTest::wide()
             .and_then(|()| (three::Case::SELF_CHECK.iter()).try_for_each(|s| s.run().map(drop))),
         Kernels::ThreeSmall => three::Case::SELF_CHECK_SMALL.run().map(drop),
+        Kernels::ThreeLocks => three::Case::LOCKS.run().map(drop),
+        Kernels::ThreeSmallLocks => three::Case::SMALL_LOCKS.run().map(drop),
         Kernels::Lab => (lab::Case::SELF_CHECK.iter()).try_for_each(|game| game.run().map(drop)),
         Kernels::LabBlockers => lab::Case::BLOCKERS.run().map(drop),
         Kernels::LabPrizes => lab::Case::PRIZES.run().map(drop),
