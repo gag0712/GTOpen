@@ -195,8 +195,11 @@ solved equilibrium — solve a baseline first; returns `profile` + `implied`
 readback), `table` `{"seats":[{"frozen":bool,"profile":obj|null}...]}` (rule
 seats; a table where all non-hero seats are ruled makes a plain solve = hero
 max-exploit; 409 while running), `hero`, `lock`/`unlock`/`locks/clear` (see
-"Locks on one spot"), `save`/`load`/`saves`
-(named baselines — save solved baselines, reloading beats re-solving),
+"Locks on one spot"), `trust` `{"trust":p|null}` (HERO's "trust the read"
+dial, see the [technical reference](../technical_reference.md#trust-the-read-preflop-hero-mode)),
+`save`/`load`/`saves` (named baselines — save solved baselines, reloading beats
+re-solving; with the dial on a game saves as `GTOPREFLOPT`, with what the
+free types learned, and LOAD goes on from there),
 `export` (send a HU flop node to the postflop solver).
 
 `HudStats` for `generate`: `vpip, pfr, threebet, fold_to_3bet, squeeze,
