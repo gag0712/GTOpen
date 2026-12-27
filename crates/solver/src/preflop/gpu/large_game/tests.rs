@@ -966,7 +966,8 @@ mod on_the_card {
     #[test]
     fn large_game_mode_matches_on_a_rotating_share_of_the_samples() {
         for (name, s) in fixtures().into_iter().chain(net3_fixtures()) {
-            if s.n > 2 {
+            // (the exact table's pots read no samples)
+            if s.nodes.iter().any(|nd| coupled_terminal(&s, nd)) {
                 steps_match(name, s, true, |_| {});
             }
         }
