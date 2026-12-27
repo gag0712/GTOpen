@@ -10,7 +10,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 ## 1.119.3 - 2026-12-27
 
-- Preflop Lab with learned flop values: a solve takes about half the time again, at the same accuracy. A six-handed 100 bb game is done in 4 seconds instead of 7 on a Radeon RX 9070 XT, and in 19 instead of 30 on a computer without a card (Ryzen 7 9800X3D). An eight-handed game at 25 bb takes 2.3 instead of 5.1 seconds on that card, and 13 instead of 32 without one.
+- Preflop Lab with learned flop values: a solve takes about half the time again, at the same accuracy. A six-handed 100 bb game is done in 4 seconds instead of 7 on a Radeon RX 9070 XT, and in 19 instead of 30 on a computer without a card (Ryzen 7 9800X3D). An eight-handed game at 25 bb takes 2.3 instead of 5.1 seconds on that card, and 13 instead of 32 without one. The accuracy checks come on top, about half a second on the card.
 - How: what a flop is worth depends on the ranges that see it, and those change while the game solves. The value of every flop is worked out again every 5 rounds now, it was every 50.
 - With a Mac's graphics it is every 25 rounds, because the processor works out the flops there. An eight-handed game gains about a quarter, a six-handed one hardly anything.
 - Solving a game again gives slightly other numbers than before, just as close to the answer.
