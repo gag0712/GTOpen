@@ -19,7 +19,6 @@ use solver::{
         equity::{EquityTable, NUM_CLASSES},
         estimate_tree,
         rnr::PfTrustReadout,
-        three_way::ThreeWayTable,
         BucketPolicy, PreflopSolver, SeatProfile, BUCKET_VS_RAISE, NUM_BUCKETS,
     },
 };
@@ -596,12 +595,11 @@ fn three_players_exactly() {
         seats(4, payouts),
         seats(4, side_game),
     ];
-    let exact = Arc::new(ThreeWayTable::build(64));
     for kind in games {
         println!("{kind}");
         let build = || {
             let mut s = game(kind.clone());
-            s.set_three_way_table(exact.clone()).unwrap();
+            s.set_multiway_equity_model("three_way_table_v1").unwrap();
             s
         };
         same_solve(build, 60);
@@ -610,6 +608,38 @@ fn three_players_exactly() {
         let said = preflop::need_of(&s.cfg, &estimate_tree(&s.cfg).unwrap());
         let taken = MetalPreflop::new(&s).unwrap().bytes();
         close(said + preflop::policy_bytes(&s), taken);
+    }
+}
+
+/// Against two players who call with one kind of hand each: many of the seat's
+/// cannot be dealt beside theirs (none with an ace beside aces twice).
+#[test]
+fn three_players_of_whom_two_have_one_hand() {
+    const ACES: usize = NUM_CLASSES - 1;
+    const KINGS: usize = ACES - 14;
+    const ACE_KING: [usize; 2] = [12 * 13 + 11, 11 * 13 + 12]; // suited, offsuit
+    let kind = json!({"stack": 20.0, "add_allin": true});
+    for hands in [
+        [ACES, ACES],
+        [KINGS, ACES],
+        [ACE_KING[0], ACES],
+        [ACE_KING[1], ACE_KING[0]],
+        [0, KINGS],
+    ] {
+        println!("{hands:?}");
+        let only = |hand: usize| {
+            let mut calls = policy(0.0, 0.0);
+            calls.call[hand] = 1.0;
+            Some(model(vec![Some(calls); NUM_BUCKETS]))
+        };
+        let build = || {
+            let mut s = game(seats(3, kind.clone()));
+            s.set_multiway_equity_model("three_way_table_v1").unwrap();
+            s.set_table(vec![false; 3], vec![None, only(hands[0]), only(hands[1])])
+                .unwrap();
+            s
+        };
+        same_solve(build, 20);
     }
 }
 

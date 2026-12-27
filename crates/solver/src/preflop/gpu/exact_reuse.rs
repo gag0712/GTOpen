@@ -52,7 +52,7 @@ pub(super) fn rewritten(kernels: &str, reuse: &str, unrolled: bool) -> Result<St
 impl PreflopGpu {
     /// Shared evaluation: one value for all seats that look at the same ranges.
     pub(super) fn exact_reuse_compatible(&self) -> bool {
-        self.compact_rows() && self.sp_nterms == 0 && self.use_tw == 0
+        self.compact_rows() && self.sp_nterms == 0
     }
 
     /// Tables of the sample deals that hold what is read, a row for each range:

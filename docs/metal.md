@@ -162,9 +162,9 @@ and the same accuracy check. The server's side is
 
 Covered is every game the page builds, with two to nine seats: side pots, antes,
 straddles, splash pots, rake, blockers, the learned flop values, payouts and
-bounties, side games, "3 players · exact equity", and the older ways to value a
-flop that saved games still name. So are frozen seats, player models, locks,
-HERO and "trust the read" at any percentage.
+bounties, side games, and the older ways to value a flop or a pot of three that
+saved games still name. So are frozen seats, player models, locks, HERO and
+"trust the read" at any percentage.
 
 The CPU solves, and the page says so before the solve:
 
@@ -187,7 +187,13 @@ How it works:
 - A seat's pass prices its pots, carries the values up the tree, updates the
   seat's strategy and sends its new ranges down. Nobody else's ranges have moved
   then, so a round goes down the tree once in all.
-- Pots of three and more players take most of the time. In each of the coupled
+- A pot of three is priced with all three hands dealt from one deck, by the short
+  form of the exact table (`preflop/three_way.rs`): a range becomes 48 numbers,
+  those of both opponents 48 of the seat's, and these every class's part of the
+  pot. `exact` does it, 16 pots at a time, because the GPU multiplies fastest in
+  squares of 8 x 8 numbers. A round and a check do the same.
+- Pots of four and more players, and pots of three in games saved with the older
+  way to price them, take most of the time. In each of the coupled
   deck's 1,024 samples the classes that tie share one integral, worked out by a
   Gauss rule with as many points as the number of opponents needs. A round reads
   64 of the samples until the solve is nearly done, a check all of them
@@ -249,9 +255,22 @@ last ones of a solve; the others are several times as fast on both engines.
 | 6 players, 100 bb | 97,588 | 1,310 to 1,450 | 200 to 215 | 6.5 | 1,800 | 270 | 273 MB |
 | 8 players, live, 150 bb | 405,831 | 11,400 to 13,000 | 1,760 to 2,000 | 6.5 | 12,600 to 14,200 | 2,100 to 2,600 | 1,113 MB |
 
-"3 players · exact equity" costs the GPU about 6 µs a pot against 2 µs for the
-coupled deck: 16 ms a round with 4 players, 450 to 510 with 6. The small games
-around the threshold take 0.4 to 1.2 ms a round. To measure again:
+The coupled deck priced the pots of three in these games too. The exact table
+costs the GPU 0.06 µs a pot, in a list of 500 about twice that, against the
+deck's 2 µs on all its samples. What that is in whole games: the same M1 Max,
+2026-12-28, with other programs on its processor and its GPU, so only the two
+numbers of a pair compare. Milliseconds, pots of three by the deck and by the
+table, the least of nine turns each in alternating order.
+
+| Game | Nodes | Round on 64 samples | Round on all 1,024 | Accuracy check |
+| --- | ---: | ---: | ---: | ---: |
+| 4 players, 40 bb | 1,018 | 1.2 and 1.1 | 3.3 and 2.1 | 3.1 and 2.2 |
+| 4 players, 100 bb | 3,242 | 1.8 and 1.6 | 8.5 and 3.4 | 7.8 and 4.2 |
+| 6 players, 20 bb, payouts | 12,832 | 6.3 and 6.0 | 34 and 16 | 63 and 36 |
+| 6 players, 100 bb, no limps | 20,735 | 9.3 and 9.0 | 73 and 49 | 77 and 51 |
+
+The small games around the threshold take 0.4 to 1.2 ms a round. To measure
+again, with `--deck` for pots of three by the coupled deck as in the first table:
 
 ```sh
 cargo run --release -p solver --features metal --example preflop_metal_bench -- 2 4 6icm 6 8 --pairs 4 --samples 1024

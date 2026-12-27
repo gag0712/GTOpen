@@ -347,8 +347,6 @@ solver: warn before a CPU fallback") and the memory file (SOLVER_THREADS).
 - **Side pots in the GPU throughput variants**: side-pot trees run on the
   normal GPU plan; retained cohorts and static CDFs decline them
   (docs/technical_reference.md, "Per-seat stacks and side pots").
-- **3-way table as the default?** `three_way_table_v1` is opt-in; decide
-  after comparing it with `coupled_deck_v1` on standard 3-handed spots.
 - **Safe re-solve gadget for SEND TO POSTFLOP**: exporting a subgame and
   solving it in isolation is "unsafe" subgame solving (fine for study);
   add an optional maxmargin/reach-style resolve (Libratus lineage) that

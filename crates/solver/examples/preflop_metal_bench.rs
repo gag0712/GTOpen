@@ -1,7 +1,7 @@
 //! Rounds of the Preflop Lab on an Apple silicon GPU against the CPU engine.
 //!
 //!   cargo run --release -p solver --features metal --example preflop_metal_bench -- \
-//!       [2|4|6|8|6icm|settings.json]... [--pairs N] [--reversed] [--metal-only] [--exact] \
+//!       [2|4|6|8|6icm|settings.json]... [--pairs N] [--reversed] [--metal-only] [--deck] \
 //!       [--samples 64|256|1024]
 //!
 //! To be run in the repo root. A game first goes through 52 rounds on the GPU,
@@ -9,10 +9,11 @@
 //! have more pots to price than the first). Then every pair times both for a
 //! second or more, one after the other, the order changing from pair to pair.
 //! `cores` is how many processors the CPU engine really got: on a busy machine
-//! its times say little. `--exact` prices three players by the table that deals
-//! all hands from one deck (a rough one, made here in half a minute). Both
-//! engines learn on 64 of the 1,024 sample deals, as they do for nearly all of
-//! a solve, or on what `--samples` says.
+//! its times say little. Pots of three go by the exact table as in the app's new
+//! games, with `--deck` by the sample deals as in older ones. Both engines learn
+//! on 64 of the 1,024 sample deals, as a Mac's GPU does for nearly all of a
+//! solve, or on what `--samples` says. (In the app the CPU reads fewer of them
+//! for pots that hardly come up, which this does not show.)
 //!
 //! The leaf nets are not in the time of a round. A line of its own says what they
 //! cost a solve on the GPU, asked there and asked by the CPU: at a refresh, with
@@ -27,7 +28,7 @@ fn main() {
 fn main() {
     use solver::{
         metal::preflop::MetalPreflop,
-        preflop::{equity::EquityTable, three_way::ThreeWayTable, PreflopSolver},
+        preflop::{equity::EquityTable, multiway, three_way, PreflopSolver},
     };
     use std::{
         sync::Arc,
@@ -69,15 +70,15 @@ fn main() {
         rayon::current_num_threads()
     );
     let equity = Arc::new(EquityTable::standard());
-    let exact = args.iter().any(|a| a == "--exact");
-    let exact = exact.then(|| Arc::new(ThreeWayTable::build(100)));
+    let model = match args.iter().any(|a| a == "--deck") {
+        true => multiway::MODEL,
+        false => three_way::MODEL,
+    };
     for name in names {
         let config = serde_json::from_value(game(name)).expect("a game's settings");
         let mut s = PreflopSolver::new(config, equity.clone()).unwrap();
         assert!(s.realization_note.is_empty(), "{}", s.realization_note);
-        if let Some(table) = &exact {
-            s.set_three_way_table(table.clone()).unwrap();
-        }
+        s.set_multiway_equity_model(model).unwrap();
         s.learn_on(samples).unwrap();
         let mut gpu = MetalPreflop::new(&s).unwrap();
         gpu.learn_on(samples).unwrap();

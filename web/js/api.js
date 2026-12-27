@@ -161,7 +161,7 @@ export const api = {
   keptDrop: () => req('POST', '/api/kept/drop'),
   /** A decision of the open solve in the kept one: `view` in the shape of `node`. */
   keptNode: path => req('POST', '/api/kept/node', { path }),
-  pfBuild: (cfg, model) => req('POST', '/api/preflop/spot' + (model ? `?multiway_model=${encodeURIComponent(model)}` : ''), cfg),
+  pfBuild: (cfg) => req('POST', '/api/preflop/spot', cfg),
   pfEstimate: cfg => req('POST', '/api/preflop/estimate', cfg),
   pfSolve: opts => req('POST', '/api/preflop/solve', opts || {}),
   pfStop: () => req('POST', '/api/preflop/stop'),

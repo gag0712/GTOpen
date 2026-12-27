@@ -67,10 +67,12 @@ const GROUP: usize = 256;
 const DECK_GROUP: usize = 192;
 const PRIZE_GROUP: usize = 32;
 
-/// The pots the exact table prices at a time, and the threads that share them:
-/// one for each class and four of the pots.
+/// The pots of three a threadgroup prices, its threads (eight simdgroups), and
+/// the bytes they share: working space for each simdgroup, then what every
+/// class wins.
 const EXACT_POTS: usize = 16;
-const EXACT_GROUP: usize = (NUM_CLASSES * EXACT_POTS / 4).next_multiple_of(LANES);
+const EXACT_GROUP: usize = 8 * LANES;
+const EXACT_SHARED: usize = 4 * (8 * 560 + EXACT_POTS * 192);
 
 /// Work in one command buffer, in nanoseconds of an M1 Max (`Which::cost`).
 /// The smallest Apple GPU takes four to five times as long.
@@ -110,9 +112,9 @@ struct Tables {
     base: u64,
     order: u64,
     places: u64,
-    pairs: u64,
-    jointly: u64,
-    dealt: u64,
+    others: u64,
+    core: u64,
+    hero: u64,
     corrections: u64,
     reads: u64,
     reach: u64,
@@ -290,7 +292,7 @@ impl Which {
                 let every = [2000, 3500, 4500, 7500, 9000, 12000, 15000][n as usize - 2];
                 every * (runs + 1) / (EVERY_RUN.1 as u64 + 1)
             }
-            Which::Exact => 6500,
+            Which::Exact => 70,
             Which::HeadsUp | Which::Product | Which::Split | Which::Matchups => 300,
             Which::Leaves | Which::Own => 60,
             Which::Flops | Which::Blocked => 1000,
@@ -308,10 +310,7 @@ impl Which {
             Which::Deck(_) => 32,
             // how often each of nine seats beats each, and the seat's values
             Which::Prizes => return vec![81 * 4, 12 * 4],
-            Which::Exact => {
-                let range = NUM_CLASSES * EXACT_POTS * 4;
-                return vec![range, range, 128 * EXACT_POTS * 4];
-            }
+            Which::Exact => return vec![EXACT_SHARED],
             _ => return Vec::new(),
         };
         let parts = DECK_GROUP * each;
@@ -475,8 +474,7 @@ impl MetalPreflop {
             Some(deck) => DeckTables::new(deck),
             None => DeckTables::default(),
         };
-        let three = s.three_way.as_deref().map(ThreeTables::new);
-        let three = three.unwrap_or_default();
+        let three = s.three_way.map(ThreeTables::new).unwrap_or_default();
         // what the kernels that share their work take for granted, where the
         // game has any for them
         let shares = |w: &&Which| match w {
@@ -567,9 +565,9 @@ impl MetalPreflop {
             base: put(device.upload(&eq.base))?,
             order: put(device.upload(&deck.order))?,
             places: put(device.upload(&deck.places))?,
-            pairs: put(device.upload(&three.pairs))?,
-            jointly: put(device.upload(&three.jointly))?,
-            dealt: put(device.upload(&three.dealt))?,
+            others: put(device.upload(&three.others))?,
+            core: put(device.upload(&three.core))?,
+            hero: put(device.upload(&three.hero))?,
             corrections: corrections.address(),
             reads: put(device.upload(trust.map_or(&[][..], |t| &t.reads)))?,
             reach: reach.address(),
@@ -1091,10 +1089,6 @@ fn ranks_of(s: &PreflopSolver, plan: &Plan) -> usize {
     }
 }
 
-fn three_of(s: &PreflopSolver) -> usize {
-    s.three_way.as_ref().map_or(0, |_| ThreeTables::LEN)
-}
-
 /// With payouts or a side game: a row for each reach block, then the rows for
 /// splits.
 fn matchups_of(s: &PreflopSolver, plan: &Plan) -> usize {
@@ -1111,7 +1105,6 @@ fn bytes_of(s: &PreflopSolver, plan: &Plan) -> u64 {
         + learners
         + blocks * NUM_CLASSES
         + plan.reach_blocks
-        + three_of(s)
         + ranks_of(s, plan)
         + matchups_of(s, plan)
         + plan.forced.len()

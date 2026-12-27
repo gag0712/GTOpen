@@ -24,7 +24,7 @@ use super::{
     icm::IcmFlat,
     leaf3::{MAX_CORRECTION, META},
     multiway::{CoupledDeck, SAMPLES},
-    three_way::ThreeWayTable,
+    three_way::{ThreeWay, DIRECTIONS},
     PNode, PreflopSolver, KIND_ACTION, KIND_POT_SHARE,
 };
 
@@ -145,9 +145,14 @@ pub(crate) struct Prize {
     pub share_of: f32,
 }
 
-/// How a pot is priced.
+/// How a pot is priced. The GPU starts on them in this order and works on as
+/// many side by side as it has room for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Price {
+    /// Two opponents, by the short form of the table that deals all three hands
+    /// from one deck. First, because a few of these pots take as long as
+    /// hundreds: at the end the rest of the GPU would wait for them.
+    Exact,
     /// The only pot of two players.
     HeadsUp(Realization),
     /// The chances against each opponent multiplied: side pots of one or two
@@ -155,8 +160,6 @@ pub(crate) enum Price {
     Product,
     /// The coupled deck, by the number of opponents (2 to 8).
     Deck(u8),
-    /// Two opponents, by the table that deals all three hands from one deck.
-    Exact,
     /// Not a pot: what it is worth beyond half a win and half a loss that two
     /// players who are all in split.
     Split,
@@ -1114,49 +1117,42 @@ impl DeckTables {
     }
 }
 
-/// Pairs of classes of two opponents, in as many parts as `exact` in
-/// kernels.metal takes them in.
-const PAIRS: usize = (NUM_CLASSES * (NUM_CLASSES + 1) / 2).next_multiple_of(128);
-
-/// The table for three players (three_way.rs) laid out for `exact`. It does not
-/// tell the opponents apart, so half of it is enough.
+/// The short form of the table for three players (three_way.rs) laid out for
+/// `exact` in kernels.metal: whole squares of 8 x 8 numbers, 0 where it has none.
 #[derive(Default)]
 pub(crate) struct ThreeTables {
-    /// The classes of each pair, the lower one first (in the low byte).
-    pub pairs: Vec<u32>,
-    /// `[class][pair]`: the chance that the three hands can be dealt times the
-    /// class's share of the pot, and that chance. Half of both where the
-    /// opponents have the same class: a pair counts for both ways to have it.
-    pub jointly: Vec<f32>,
-    pub dealt: Vec<f32>,
+    /// `[class][direction]`: what an opponent's hand adds to its range's numbers.
+    pub others: Vec<f32>,
+    /// `[r / 8][s from there on][r % 8][direction]`: what the product of the
+    /// opponents' numbers r and s adds to the seat's, once for each r <= s.
+    pub core: Vec<f32>,
+    /// `[direction][class]`: what one of those adds to a class's part of the pot.
+    pub hero: Vec<f32>,
 }
 
 impl ThreeTables {
-    /// Numbers in the tables of a game that has them.
-    pub const LEN: usize = PAIRS * (1 + 2 * NUM_CLASSES);
+    /// Classes in the rows of `hero`: whole blocks of 24 (`WIDE` in the kernel).
+    const WIDE: usize = NUM_CLASSES.next_multiple_of(24);
 
-    pub fn new(table: &ThreeWayTable) -> ThreeTables {
-        const NC: usize = NUM_CLASSES;
-        let mut pairs: Vec<u32> = (0..NC as u32)
-            .flat_map(|a| (a..NC as u32).map(move |b| a | b << 8))
-            .collect();
-        let lay_out = |from: &[f32]| {
-            let mut out = vec![0.0; NC * PAIRS];
-            for (row, from) in out.chunks_mut(PAIRS).zip(from.chunks(NC * NC)) {
-                for (x, pair) in row.iter_mut().zip(&pairs) {
-                    let (a, b) = ((pair & 0xff) as usize, (pair >> 8) as usize);
-                    *x = from[a * NC + b] * if a == b { 0.5 } else { 1.0 };
+    pub fn new(table: &ThreeWay) -> ThreeTables {
+        const SIDE: usize = 8;
+        let mut others = table.others.concat();
+        others.resize(NUM_CLASSES.next_multiple_of(SIDE) * DIRECTIONS, 0.0);
+        let mut core = Vec::new();
+        for first in (0..DIRECTIONS).step_by(SIDE) {
+            for s in first..DIRECTIONS {
+                for r in first..first + SIDE {
+                    // (three_way.rs has the pairs of s behind those of all before it)
+                    let pair = (r <= s).then(|| table.core[s * (s + 1) / 2 + r]);
+                    core.extend(pair.unwrap_or([0.0; DIRECTIONS]));
                 }
             }
-            out
-        };
-        let (jointly, dealt) = table.arrays();
-        let (jointly, dealt) = (lay_out(jointly), lay_out(dealt));
-        pairs.resize(PAIRS, 0);
-        ThreeTables {
-            pairs,
-            jointly,
-            dealt,
         }
+        let mut hero = Vec::new();
+        for row in table.hero() {
+            hero.extend(row);
+            hero.resize(hero.len().next_multiple_of(ThreeTables::WIDE), 0.0);
+        }
+        ThreeTables { others, core, hero }
     }
 }

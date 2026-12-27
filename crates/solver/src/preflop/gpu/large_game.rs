@@ -55,6 +55,7 @@ pub(super) struct Chunk {
     pub hu: (u32, u32),
     pub leaf: (u32, u32),
     pub leaf3: (u32, u32),
+    pub three: (u32, u32),
     pub mw_terms: (u32, u32),
     /// Reach blocks this part writes, from `Plan::chunk_base`.
     pub blocks: u32,
@@ -74,6 +75,8 @@ pub(super) struct Lists {
     pub leaf: Vec<u32>,
     /// Flops three players see, when the three-player net prices them.
     pub leaf3: Vec<u32>,
+    /// Pots of three that the exact table prices.
+    pub three: Vec<u32>,
     /// Coupled multiway terminals.
     pub mw: Vec<u32>,
     /// Floats of one packed CDF row by samples per batch (static_cdf.rs);
@@ -110,6 +113,7 @@ impl Lists {
             }),
             leaf,
             leaf3,
+            three: three_way::only_pots(s).collect(),
             mw,
             mw_rows,
         })
@@ -304,6 +308,7 @@ impl Plan {
                 hu: range_in(&lists.hu, lo, hi),
                 leaf: range_in(&lists.leaf, lo, hi),
                 leaf3: range_in(&lists.leaf3, lo, hi),
+                three: range_in(&lists.three, lo, hi),
                 mw_terms: range_in(&lists.mw, lo, hi),
                 frontier: (frontier_at as u32, (gb - ga) as u32),
                 ..Default::default()
@@ -424,7 +429,7 @@ impl Plan {
                 let mut any = false;
                 for &i in terms {
                     let node = &s.nodes[i as usize];
-                    if node.kind != KIND_POT_SHARE || coupled_terminal(s, node) != multiway {
+                    if !planned(s, node, multiway) {
                         continue;
                     }
                     for p in 0..np {
@@ -558,6 +563,7 @@ impl Plan {
             words += lists.leaf.len() * (1 + 2 + 2 * nc);
         }
         words += lists.leaf3.len() * (1 + 3 + 3 * nc); // nodes, seats, corrections
+        words += three_way::bytes_of(lists.three.len()) / 4;
         if !lists.mw.is_empty() {
             words += 3 * super::super::multiway::SAMPLES * nc; // order, lower, upper
             words += self.mw_slots.len()
@@ -819,14 +825,16 @@ pub fn large_need_of(cfg: &super::super::PreflopConfig, est: &super::super::Tree
             words += g.leaf3_terminals as f64 * (4.0 + 3.0 * nc);
         }
     }
-    if g.multiway_terminals > 0 {
+    words += (three_way::bytes_of(g.three_way_pots as usize) / 4) as f64;
+    let coupled = g.multiway_terminals - g.three_way_terminals;
+    if coupled > 0 {
         let (union, seats) = (
             1.01 * g.multiway_tables as f64,
             1.01 * g.multiway_seat_tables as f64,
         );
         words += 3.0 * super::super::multiway::SAMPLES as f64 * nc;
         words += 1.01 * n + union + (union + seats) + union * np; // slots, blocks, work, compact maps
-        words += g.multiway_terminals as f64 + 2.0 * part; // terminal list, flags and probabilities
+        words += coupled as f64 + 2.0 * part; // terminal list, flags and probabilities
         words += part * nc + part * (nc + 1.0); // normalized reaches, one sample of CDFs
         words += static_cdf::TABLE_WORDS as f64 + 5.0 * part; // packed row tables, equal reaches
     }
@@ -846,9 +854,6 @@ pub(super) fn supported(s: &PreflopSolver) -> Result<(), String> {
 fn supported_tree(s: &PreflopSolver) -> Result<(), String> {
     if s.icm.is_some() {
         return Err("large-game mode does not cover tournament payouts (ICM) or side games".into());
-    }
-    if s.three_way.is_some() {
-        return Err("large-game mode does not cover the exact 3-way table".into());
     }
     if s.nodes.iter().any(|nd| !nd.side_pots.is_empty()) {
         return Err("large-game mode does not cover side pots (unequal stacks)".into());
@@ -1560,7 +1565,9 @@ impl PreflopGpu {
             .d_eq_slots
             .slice(chunk.eq.slots_at..chunk.eq.slots_at + chunk.eq.nblocks);
         let stride = (chunk.eq.union * nc) as u64;
-        let term_flags = self.use_multiway | if self.removal.is_some() { 2 } else { 0 };
+        let term_flags = self.use_multiway
+            | if self.removal.is_some() { 2 } else { 0 }
+            | if self.three_way.is_some() { 4 } else { 0 };
         unsafe {
             self.stream
                 .launch_builder(&self.f_terminal)
@@ -1660,6 +1667,7 @@ impl PreflopGpu {
             }
         }
         self.lg_multiway(chunk, p, gate)?;
+        self.three_way_terminals_in(p, chunk.three.0 as usize, chunk.three.1 as usize)?;
         self.leaf3_terminals_in(p, chunk.leaf3.0 as usize, chunk.leaf3.1 as usize)?;
         if let Some(r) = &self.removal {
             let terms = self.d_terms.slice(t0..t0 + tn);

@@ -109,8 +109,7 @@ fn tree_mb(cfg: &PreflopConfig, est: &TreeEstimate) -> f64 {
     need_of(cfg, est) as f64 / 1e6
 }
 
-/// And for the models, locks and trust dial of it, and the exact table for
-/// three players.
+/// And for the models, locks and trust dial of it.
 pub(crate) fn policy_mb(s: &PreflopSolver) -> f64 {
     policy_bytes(s) as f64 / 1e6
 }
