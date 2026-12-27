@@ -42,13 +42,16 @@ extern "C" __global__ void pf_icm_rows(
 {
     u32 row = first + blockIdx.x, block = blocks[row];
     float m = reach_mass[block];
+    // Nobody reads this row: where a seat has no hand left everybody else's
+    // terminal is left before its odds (pf_icm_prepare).
+    if (!(m > 0.f)) return;
     __shared__ float range[NC];
     for (int h = threadIdx.x; h < NC; h += blockDim.x) range[h] = reach[(size_t)block * NC + h];
     __syncthreads();
     for (int j = threadIdx.x; j < NC; j += blockDim.x) {
         float s = 0.f;
         for (int h = 0; h < NC; h++) s += table[h * NC + j] * range[h];
-        rows[(size_t)row * NC + j] = m > 0.f ? s / m : 0.f;
+        rows[(size_t)row * NC + j] = s / m;
     }
 }
 

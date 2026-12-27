@@ -98,7 +98,9 @@ pub(crate) fn promote(
         .and_then(|x| x.checked_add(metadata))
         .ok_or("C24 budget overflow")?;
     let reserve = 256 * 1024 * 1024;
-    if final_bytes as u128 + reserve as u128 > budget as u128 * 1_000_000 {
+    // (the payouts' tables are not among the buffers counted above)
+    let with_prizes = final_bytes + icm::IcmGpu::bytes(s);
+    if with_prizes as u128 + reserve as u128 > budget as u128 * 1_000_000 {
         return Err("C24 final allocation exceeds reserved budget".into());
     }
     let (free, _) =

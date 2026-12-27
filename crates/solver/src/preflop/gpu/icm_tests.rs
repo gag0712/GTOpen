@@ -85,7 +85,12 @@ fn icm_terminals_match_cpu() {
         c
     });
     for cfg in configs().into_iter().chain(blockers) {
-        for model in ["coupled_deck_v1", "legacy_product", "three_way_table_v1"] {
+        for (model, packed) in [
+            ("coupled_deck_v1", true),
+            ("coupled_deck_v1", false),
+            ("legacy_product", false),
+            ("three_way_table_v1", true),
+        ] {
             if cfg.card_removal && model == "legacy_product" {
                 continue; // only old saves use it, and it does not know blockers
             }
@@ -96,6 +101,16 @@ fn icm_terminals_match_cpu() {
                 s.set_multiway_equity_model(model).unwrap();
             }
             let mut gpu = PreflopGpu::new(&s, 4000).unwrap();
+            if packed {
+                gpu = PreflopGpu::packed(&s, 4000, gpu, || Err("not packed".into()))
+                    .unwrap()
+                    .0;
+            }
+            // (not a game with side pots, nor one whose pots are in the exact table)
+            if model == "coupled_deck_v1" {
+                let side_pots = s.nodes.iter().any(|n| !n.side_pots.is_empty());
+                assert_eq!(gpu.static_cdf.is_some(), packed && !side_pots);
+            }
             assert!(gpu.icm.is_some());
             let terms: Vec<usize> = (0..s.nodes.len())
                 .filter(|&i| s.nodes[i].kind != KIND_ACTION)
@@ -173,8 +188,10 @@ fn icm_terminals_match_cpu() {
             }
             assert!(empty > 20 && reached > empty, "{empty} of {reached}");
             eprintln!(
-                "{model}, blockers {}, {} seats: worst ICM terminal error {worst:e}",
-                s.cfg.card_removal, s.n
+                "{model}, packed {}, blockers {}, {} seats: worst ICM terminal error {worst:e}",
+                gpu.static_cdf.is_some(),
+                s.cfg.card_removal,
+                s.n
             );
         }
     }
@@ -188,8 +205,18 @@ fn icm_games_take_the_normal_plan_and_solve() {
         "raise_mults": [], "max_raises": 2, "add_allin": true, "realization": "raw"
     }))
     .unwrap();
-    let mut cfg = icm(cfg, &[50.0, 30.0, 20.0], &[]);
-    for (blockers, bounties) in [(false, false), (true, false), (true, true)] {
+    let side_pots = icm(cfg, &[50.0, 30.0, 20.0], &[]);
+    let mut equal_stacks = side_pots.clone();
+    equal_stacks.stacks = None;
+    for (cfg, blockers, bounties) in [
+        (&side_pots, false, false),
+        (&equal_stacks, false, false),
+        (&side_pots, true, false),
+        (&equal_stacks, true, true),
+        (&side_pots, true, true),
+    ] {
+        let packs = cfg.stacks.is_none();
+        let mut cfg = cfg.clone();
         cfg.card_removal = blockers;
         if bounties {
             cfg.icm.as_mut().unwrap().bounties = Some(crate::preflop::Bounties {
@@ -208,7 +235,7 @@ fn icm_games_take_the_normal_plan_and_solve() {
         );
         let (mut gpu, selection) = PreflopGpu::new_throughput(&on_gpu, 2000).unwrap();
         assert_eq!(selection.mode, "normal_gpu");
-        assert!(!selection.static_cdf);
+        assert_eq!(selection.static_cdf, packs, "{selection:?}");
         let mut on_cpu = PreflopSolver::new(cfg.clone(), table()).unwrap();
         for _ in 0..200 {
             gpu.iterate(&mut on_gpu).unwrap();
@@ -218,7 +245,7 @@ fn icm_games_take_the_normal_plan_and_solve() {
         // The CPU's own ICM best responses grade both strategies.
         let (g, c): (f64, f64) = (on_gpu.br_gaps().iter().sum(), on_cpu.br_gaps().iter().sum());
         eprintln!(
-            "blockers {blockers}, bounties {bounties}: ICM gap sums after 200 iterations: gpu {g:.5} bb, cpu {c:.5} bb"
+            "equal stacks {packs}, blockers {blockers}, bounties {bounties}: ICM gap sums after 200 iterations: gpu {g:.5} bb, cpu {c:.5} bb"
         );
         assert!(g.is_finite() && g <= 1.5 * c + 0.02, "gpu {g} vs cpu {c}");
     }
