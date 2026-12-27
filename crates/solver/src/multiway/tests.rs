@@ -1437,7 +1437,7 @@ fn a_small_save_of_the_first_version_opens() {
 
 /// A full save of a river in tournament chips, 7.9 million in the pot, as
 /// 1.72.4 wrote it. A rounding error could be raised over an all-in then
-/// (`MwTreeBuilder::eps`), so the file is for a larger tree than the spot has
+/// (`MwRules::growing_limit`), so the file is for a larger tree than the spot has
 /// today. Read into that one it was other play, and nothing said so.
 #[test]
 fn a_full_save_in_chips_opens_on_the_tree_it_was_solved_on() {
@@ -1500,7 +1500,8 @@ fn a_full_save_that_is_cut_is_refused_at_the_first_look() {
 fn a_save_that_fits_no_tree_is_refused() {
     let stacks = [16.0, 23.0, 28.0].map(|s| s * 1e6);
     let c = cfg("Ks9d4c7h", [R0, R1, R2], 9.5e6, stacks, "33 66", "a");
-    assert!(MwSpot::of_save(c, None, |_| false).unwrap().is_none());
+    let none = MwSpot::of_save(c, None, None, |_| false).unwrap();
+    assert!(none.is_none());
 }
 
 #[test]

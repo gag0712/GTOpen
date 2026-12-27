@@ -57,9 +57,13 @@ their tree configuration are unchanged: a CLI spot file or save without the
 field still gets the fraction `0.85`, so it builds the tree it always did.
 
 What the threshold is measured against: the stack the player had when the
-street began. A bet or raise whose total for the street reaches that share of
-it is offered as all-in instead. With 76 behind on the flop and a threshold of
-67, any bet of 50.92 or more is all-in.
+street began, or the largest of the others still in where that is less. A bet
+or raise whose total for the street reaches that share of it is offered as
+all-in instead. With 76 behind on the flop and a threshold of 67, any bet of
+50.92 or more is all-in. With three players and 100, 20 and 20 behind the first
+can win or lose 20 at most, so any bet of 13.4 or more is all-in. (Until 1.118.1
+a three-player tree went by the player's own stack alone, and a save from then
+still does.)
 
 ## Engine
 
@@ -366,7 +370,7 @@ Heads-up and 3-way postflop spots take the same payouts: `TreeConfig.icm` / `MwT
 - **Heads-up.** Each player gets its own win, lose and tie value per terminal (`icm::postflop::HuIcmPayoffs`); the CPU evaluators and the GPU kernels read the traverser's values instead of the shared chip amounts.
 - **3-way.** The evaluator writes each terminal as a 3×3 table over how each opponent's hand compares with the traverser's, which fixes every player's chips but, under ICM, not every player's prize: when both opponents beat the traverser (or both lose to it while contesting a side pot it is not in), and when the traverser has folded and the other two show down, the prize also depends on which opponent wins. `multiway::icm` stores the table for one order and corrections for the other order and for a tie; the evaluators weight these with the exact reach of opponent hand pairs in each order (pairs above the traverser's hand, below it, or anywhere when it has folded). On the CPU `eval::side_in_order` and `all_in_order` count them in one more walk over the hands in strength order: the hands of the opponent who has to be ahead wait, and each hand of the other is paired with those that wait when it comes (`multiway/pairs.rs`). On the GPU `mw_icm_order` (multiway/kernels.cu) runs after each showdown level and works them out hand by hand, by inclusion-exclusion over the four cards of the hands involved with strength-sorted running sums. A Mac's GPU has kernels of its own for it ([metal.md](metal.md#three-players)). Tests check the CPU and the CUDA kernel against brute-force three-hand ICM, and the Metal ones against the CPU.
 - **Bounties.** `icm.bounties` works as in the Preflop Lab ([Bounties](#bounties)), with `seats` for the players in the hand, first to act first. A two-player terminal gains the bounty in its win value (a split pays nothing, so ties are exact here). In a three-player one the taker is whoever wins the last pot the busted player was in, and because that depends on the order of the hands alone, the same tables hold it and the evaluators and kernels are unchanged. Who is out is all or nothing, for a bounty and for the order of two players who bust in the same hand (the one who started it with more chips finishes higher). Three-player pots add up in single precision, so there a player left with under a millionth of their own stack is out, with bounties or without. A fold never pays a bounty.
-- **Saves** in full of ICM spots use `GTOSOLVE3` and `GTOMW2`, so older binaries refuse them rather than continue them as chip-EV games. Three-player saves in full with node locks use `GTOMW3`, and those whose seats have different bet sizes `GTOMW4` (with or without locks and payouts), for the same reason. Small saves ([below](#small-saves)) have one magic with and without payouts.
+- **Saves** in full of ICM spots use `GTOSOLVE3` and `GTOMW2`, so older binaries refuse them rather than continue them as chip-EV games. Three-player saves in full with node locks use `GTOMW3`, and those whose seats have different bet sizes `GTOMW4` (with or without locks and payouts), for the same reason. Those with different stacks use `GTOMW7` (with or without all of that), because an older binary builds another tree for them ([rules](agents/postflop.md#three-players)). Small saves ([below](#small-saves)) have one magic with and without payouts.
 - **Limits.** Postflop ICM needs rake 0. The 3-way order kernel runs after every showdown level and does more work per hand than the showdown itself, so 3-way ICM iterations run slower than chip EV on the GPU. On the CPU they take about 1.3 times as long.
 
 ## Performance
@@ -488,7 +492,8 @@ the algorithm inherited from a save.
 
 <a id="small-saves"></a>
 **Small saves.** The app's SAVE writes another kind, `GTOSOLVE4` (three
-players: `GTOMW5`, or `GTOMW6` with locks or different menus), 20 to 45 times
+players: `GTOMW5`, or `GTOMW6` with locks or different menus, or `GTOMW8` with
+different stacks), 20 to 45 times
 smaller, and `resume` and LOAD open both kinds. It holds how often each hand
 takes each action, in steps of 1/960 (coarser for hands that hardly get to the
 decision), packed with an arithmetic coder, and only for the branches the
