@@ -32,10 +32,14 @@ pub(crate) const WINDOWS: usize = SAMPLES / WINDOW_STEP;
 /// Down to which gap (bb, of all seats that learn) a solve's rounds read how
 /// many samples; under the last one they read all of them.
 const STEPS: [(f64, u32); 2] = [(0.003, 64), (0.001, 256)];
+/// The same on the processor, where only the pots that count read so many (`FULL`). They are few,
+/// so that more samples cost little, and it is their noise that holds up a solve.
+const STEPS_BY_WEIGHT: [(f64, u32); 2] = [(0.02, 64), (0.001, 256)];
 /// What a solve begins with.
 pub const LEARN_SAMPLES: u32 = STEPS[0].1;
 
-/// The gaps at which a solve changes its ways, for the plan of its checks.
+/// The gaps at which a solve changes its ways, for the plan of its checks. (The first change comes
+/// earlier on the processor, where the checks are close together anyway.)
 pub(crate) fn marks() -> impl Iterator<Item = f64> {
     STEPS.iter().map(|step| step.0)
 }
@@ -81,6 +85,8 @@ fn run_of(samples: u32, part: f64) -> usize {
 #[derive(Debug, Clone)]
 pub struct SharePlan {
     samples: u32,
+    /// The same for a pot of full weight on the processor.
+    by_weight: u32,
     /// Never a share (`GTOPEN_FULL_SAMPLES`, to compare against).
     never: bool,
     /// The checks so far: (round, gap).
@@ -100,6 +106,7 @@ impl SharePlan {
     fn but(never: bool) -> SharePlan {
         SharePlan {
             samples: if never { ALL_SAMPLES } else { LEARN_SAMPLES },
+            by_weight: STEPS_BY_WEIGHT[0].1,
             never,
             seen: Vec::new(),
             stuck: None,
@@ -132,10 +139,11 @@ impl SharePlan {
             self.seen.clear();
         }
         self.seen.push((round, gap));
-        self.samples = match STEPS.iter().find(|step| gap >= step.0) {
+        let of = |steps: &[(f64, u32)]| match steps.iter().find(|step| gap >= step.0) {
             Some(step) if !self.never && self.stuck.is_none() => step.1,
             _ => ALL_SAMPLES,
         };
+        (self.samples, self.by_weight) = (of(&STEPS), of(&STEPS_BY_WEIGHT));
     }
 
     /// Whether the gap has all but stopped falling. It usually halves at least
@@ -271,7 +279,11 @@ impl PreflopSolver {
     /// processor: pots that hardly ever come up read fewer samples than it
     /// says, big ones more.
     pub fn learn_by(&mut self, plan: &SharePlan) {
-        (self.share.samples, self.share.by_weight) = (plan.samples(), !plan.in_full());
+        self.share.by_weight = !plan.in_full();
+        self.share.samples = match self.share.by_weight {
+            true => plan.by_weight,
+            false => ALL_SAMPLES,
+        };
     }
 
     /// `gaps_and_evs` for the solve that goes on: one that learns by weight leaves out samples of
@@ -411,7 +423,7 @@ mod tests {
         let mut plan = SharePlan::but(false);
         assert_eq!(reads(&plan), [Some(8), Some(64)]);
         plan.measured(500, 0.004);
-        assert_eq!(reads(&plan), [Some(8), Some(64)]);
+        assert_eq!(reads(&plan), [Some(8), Some(256)]);
         for (round, reading) in [
             (1000, [Some(8), None]), // stuck: every sample of the big pots
             (1500, [Some(8), None]), // which takes its time to show
@@ -455,6 +467,27 @@ mod tests {
         // a target that is never met, a gap that is no number
         assert_eq!(planned(&[50, 100], |_| 0.0), [1024, 1024]);
         assert_eq!(planned(&[50, 400], |_| f64::NAN), [1024, 1024]);
+    }
+
+    /// The pots that count read more of them earlier on the processor.
+    #[test]
+    fn on_the_processor_it_grows_sooner() {
+        let mut plan = SharePlan::but(false);
+        let seen = [
+            (100, 0.05),
+            (200, 0.02),
+            (300, 0.019),
+            (900, 0.002),
+            (1400, 0.0009),
+        ]
+        .map(|(round, gap)| {
+            plan.measured(round, gap);
+            (plan.samples(), plan.by_weight)
+        });
+        assert_eq!(
+            seen,
+            [(64, 64), (64, 64), (64, 256), (256, 256), (1024, 1024)]
+        );
     }
 
     #[test]
@@ -528,7 +561,7 @@ mod tests {
         in_one_go_or_in_parts(|s, samples| s.learn_on(samples).unwrap());
         in_one_go_or_in_parts(|s, samples| {
             let mut plan = SharePlan::but(samples == ALL_SAMPLES);
-            plan.samples = samples;
+            plan.by_weight = samples;
             s.learn_by(&plan);
         });
     }

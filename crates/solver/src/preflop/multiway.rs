@@ -335,7 +335,7 @@ fn sweep<const N: usize, const T: usize>(
             let group = u64::from_le_bytes(*group);
             // Fetched one by one: left to itself the compiler takes x86-64's instruction for
             // eight at once (gather), which is slower than that on AMD's processors and, since
-            // their update of 2023, on most of Intel's.
+            // an update of 2023, on Intel's of 2015 to 2021.
             let v = |l: usize| {
                 let share = &shares[l][(group >> (8 * l)) as usize & 255];
                 // SAFETY: a reference is good to read from
