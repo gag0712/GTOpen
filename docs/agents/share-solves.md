@@ -26,8 +26,8 @@ What is shared is the user's OWN SOLVE as it finished, with its bet sizes
 everything if they select to share their solves", and a pool with varying
 bet sizes is worth having beside the pool's one menu). `offer_solved` takes
 a finished solver from three hooks: a postflop solve that ends "done" on a
-flop, each flop a plain report solved (`solve_board`, never a sweep or one
-with a villain), and each flop My Hands solved (`run_job`, before the walk).
+flop, each flop a plain report solved (`board_read`, never a sweep or one
+with a villain), and each flop My Hands solved (`read_two`, before the walk).
 `own_example` keeps it only when it is a plain solve (no locks, profile
 locks, trust dial, fits, ICM or side game), accurate to 1% of the pot
 (`OWN_MAX_EXPLOIT`), and its ranges are a kept Lab situation's: the server
@@ -58,8 +58,9 @@ to `busy`, and calls it as the first line of its own thread, with NO lock held
 that `busy` takes (status, report, preflop, hands, the bet sizes tried in
 Browse): the pool's solve asks `busy` before it lets go, so each would wait for
 the other, and the page for both. What the page solves by itself in Browse
-(`by_itself`, a moment) leaves it alone. With a GPU build it uses the GPU only (takes `gpu_turn`), without
-one only small trees. Unticked, whatever waited is forgotten (`drop_queue`).
+(`by_itself`, a moment) leaves it alone. With an NVIDIA or AMD card
+that answers it uses the card only (takes `gpu_turn`); anywhere else, on a Mac too,
+only small trees on the processor. Unticked, whatever waited is forgotten (`drop_queue`).
 Hooks write small files into `saves/share/inbox/` (`.ex` a finished example,
 `.json` flops for the pool solve); the one program holding `worker.lock`
 takes them in (each solve once, `seen.txt`), seals files of up to 200

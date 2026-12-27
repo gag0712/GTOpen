@@ -179,8 +179,8 @@ game). Config shape (see `PreflopConfig` in
   chip share of the ones left to every ICM outcome (`icm/bounty.rs`,
   `Endings` in `preflop/icm.rs`). Saves as `GTOPREFLOPD` (v13). After the
   flop `PostflopIcm.bounties` does the same in `IcmPricer` for two and three
-  players (`takers` says who won the busted player's last chips). Not in My
-  Hands yet.
+  players (`takers` says who won the busted player's last chips), and My
+  Hands checks knockout hands with them ([my-hands.md](my-hands.md)).
   See "Bounties" in `docs/technical_reference.md`; tests in
   `crates/solver/src/preflop/icm/tests.rs` and
   `node tools/test_preflop_bounties.mjs`.
@@ -221,8 +221,9 @@ game). Config shape (see `PreflopConfig` in
   round, an ending or the accuracy check does in all three, and run
   `tests/preflop_gpu.rs`, `tests/preflop_metal.rs` and some hundred
   [random games](solving.md#random-games-for-the-graphics-cards).
-- Nearly all of a preflop solve on the processor is spent in
-  `CoupledDeck::equities`. It goes through eight particles at a time and works
+- Nearly all of a preflop solve on the processor goes into pots of three
+  (`ThreeWay::shares_by`) and of four and more (`CoupledDeck::equities_on`). The
+  second goes through eight particles at a time and works
   out each group of equal hands once, without branches. In the plain loops the
   original still has, groups with branches for ties and zeros gave the same
   strategies and were slower: a round of a six-max game 0.72 to 1.13 s,
@@ -330,10 +331,10 @@ colors and the kept values: `web/js/preflop_ev.js`; drawing: `drawChart` in
   an action the range takes less than 1 in 1,000 (`RARE_STEP`) is rough: the tip
   marks it "~" and leaves it out of "Raise 2 bb is best, 0.07 better than Limp
   1 bb".
-- Speed: about 95% of the time goes into pots three or more seats see (1,024
-  boards each, `multiway.rs`). `reply_values` leaves out the lines the others
+- Speed: about 95% of the time goes into pots three or more seats see (three: the
+  exact table; four and more: 1,024 sample deals each, `multiway.rs`). `reply_values` leaves out the lines the others
   take less than once in a million hands from the decision on, and lets their
-  other actions stand for them. Six players at 100 bb (223,096 nodes, 40 rounds)
+  other actions stand for them. Before the exact table, six players at 100 bb (223,096 nodes, 40 rounds)
   on 3 threads of a busy Mac:
 
   | Decision | Every line | Without the rare ones |
@@ -500,7 +501,8 @@ the editor tab, brush and stat for the step. The user does them.
 
 Caveats to carry into any writeup: EVs vs frozen profiles are ceilings;
 calibrated HU realization is pessimistic on no-initiative flatting (call ranges
-are the soft numbers; folds and value-raises are robust); ordinary villain fold-vs-raise remains fixed per bucket/band. New app-generated
+are the soft numbers; folds and value-raises are robust); a villain's folds to a raise move
+with what the call costs, but in profiles saved before 2026-12-25 they are fixed. New app-generated
 profiles learn responses from 25% of stack, so keep HERO off for joint solves.
 Adaptive-seat gaps respect their fixed actions, and the gap of a seat with a
 point lock its lock (`constrained_br`: what the lock costs it is no gap, or the

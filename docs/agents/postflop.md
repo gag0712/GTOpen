@@ -93,8 +93,8 @@ into another they stand at the wrong ones, and nothing says so.
   and gets the old ones, even where today's tree has as many nodes and numbers;
   the fixed limit only where the file does not fit (`MwSpot::of_save`).
 - With the same stacks for all, the two all-in rules change nothing. With
-  others a save starts with `GTOMW8` (a full one `GTOMW7`), whatever else it
-  holds: an older GTOpen would build the old tree, so it must refuse it. It then
+  others a save starts with `GTOMW8` (a full one `GTOMW7`), or with a side game
+  `GTOMWS` (`GTOMWG`), whatever else it holds: an older GTOpen would build the old tree, so it must refuse it. It then
   says "not a three-player save" and leaves it out of its list.
 - The next change needs a field of its own, `false` where a save does not name
   it (`serde(default)`; a GTOpen that does not know the field refuses the

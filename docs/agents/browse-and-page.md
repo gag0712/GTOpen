@@ -245,8 +245,9 @@ Both:
   same paths. Everything that reads the loaded solve (locks, WHY, EXPLOIT,
   best size, street report) is off until BACK TO THE SOLVE. A step above the
   decision goes back by itself.
-- A graphics card or a Mac's GPU solves it (`crates/server/src/branch_gpu.rs`)
-  from about a million entries on; what is smaller, and what the GPU does not
+- A graphics card solves it (`crates/server/src/branch_gpu.rs`) from about a
+  million entries on, a Mac's GPU from the size at which it takes any solve
+  ([metal.md](../metal.md)); what is smaller, and what the GPU does not
   take, is the processor's. The tests `a_decision_of_two_players_is_solved_on`
   and `a_decision_of_three_players_is_solved_on` hold that it gets there as the
   CPU does. They need the GPU they are built for.

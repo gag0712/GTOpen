@@ -197,10 +197,10 @@ impl CoupledDeck {
     /// Integrating product(less + t*equal) splits any tied pot exactly.
     /// Use the smallest Gauss rule exact for the number of opponents.
     ///
-    /// Nearly all of a preflop solve on the CPU is spent here, so this goes
-    /// through eight particles at a time in f32, within 1e-6 of the plain f64
-    /// pass the tests keep. No fused multiply-add: every processor gets the
-    /// same bits.
+    /// Much of a preflop solve on the CPU is spent here (pots of four and more
+    /// players, in older games pots of three too), so this goes through eight
+    /// particles at a time in f32, within 1e-6 of the plain f64 pass the tests
+    /// keep. No fused multiply-add: every processor gets the same bits.
     pub fn equities(&self, opponents: &[Vec<f32>]) -> [f64; NUM_CLASSES] {
         self.equities_on(opponents, None)
     }
