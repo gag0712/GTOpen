@@ -11,56 +11,65 @@ use crate::preflop::icm::IcmTables;
 
 /// The ranges that others meet, by reach block: a row of 169 numbers for each.
 struct Rows {
-    /// The blocks that have a row, those for wins first, then those for splits.
+    /// The block of each row.
     blocks: Vec<u32>,
-    wins: usize,
-    /// The row of a block, for wins and for splits (none: 0, which nobody reads).
-    of: Vec<u32>,
-    ties_of: Vec<u32>,
+    /// The row of a block, for wins and for splits (`NONE`: nobody reads it).
+    of: [Vec<u32>; 2],
+    /// The rows each seat reads, and where its own start: (first, how many) for
+    /// wins and for splits.
+    read: Vec<u32>,
+    spans: Vec<[(u32, u32); 2]>,
 }
+
+const NONE: u32 = u32::MAX;
 
 impl Rows {
     fn new(s: &PreflopSolver, tables: &IcmTables, reach_src: &[u32]) -> Rows {
         let reach_blocks = s.nodes.len() + s.n - 1;
+        let split_blocks = if tables.has_splits() { reach_blocks } else { 0 };
         let mut rows = Rows {
             blocks: Vec::new(),
-            wins: 0,
-            of: vec![0; reach_blocks],
-            ties_of: Vec::new(),
+            of: [vec![NONE; reach_blocks], vec![NONE; split_blocks]],
+            read: Vec::new(),
+            spans: Vec::new(),
         };
-        // Of two seats that somebody else looks at the first has the row.
-        let first_of = |splits: bool| {
-            let mut has = vec![false; reach_blocks];
-            for (node, nd) in s.nodes.iter().enumerate() {
-                let pot = nd.kind == KIND_POT_SHARE && s.n > 2;
-                if !pot || splits && !tables.splits(node) {
-                    continue;
+        for p in 0..s.n {
+            let mut read = |splits: bool| {
+                let first = rows.read.len();
+                let mut has = vec![false; reach_blocks];
+                for (node, nd) in s.nodes.iter().enumerate() {
+                    let others = nd.live & !(1 << p);
+                    let looks = nd.kind == KIND_POT_SHARE
+                        && others.count_ones() >= 2
+                        && (!splits || others == nd.live && tables.splits(node));
+                    if !looks {
+                        continue;
+                    }
+                    // Of two seats that it looks at the first has the row.
+                    for q in (0..s.n).filter(|q| others >> q & 1 == 1 && others >> q != 1) {
+                        let block = reach_src[node * s.n + q] as usize;
+                        if std::mem::replace(&mut has[block], true) {
+                            continue;
+                        }
+                        let row = &mut rows.of[splits as usize][block];
+                        if *row == NONE {
+                            *row = rows.blocks.len() as u32;
+                            rows.blocks.push(block as u32);
+                        }
+                        rows.read.push(*row);
+                    }
                 }
-                let last = 31 - nd.live.leading_zeros() as usize;
-                for q in (0..last).filter(|q| nd.live >> q & 1 == 1) {
-                    has[reach_src[node * s.n + q] as usize] = true;
-                }
-            }
-            has
-        };
-        let mut add = |has: Vec<bool>, of: &mut [u32]| {
-            for block in (0..reach_blocks).filter(|&b| has[b]) {
-                of[block] = rows.blocks.len() as u32;
-                rows.blocks.push(block as u32);
-            }
-            rows.blocks.len()
-        };
-        rows.wins = add(first_of(false), &mut rows.of);
-        if tables.has_splits() {
-            rows.ties_of = vec![0; reach_blocks];
-            add(first_of(true), &mut rows.ties_of);
+                (first as u32, (rows.read.len() - first) as u32)
+            };
+            let spans = [read(false), read(true)];
+            rows.spans.push(spans);
         }
         rows
     }
 
     fn bytes(&self) -> usize {
-        let words = self.blocks.len() * (NUM_CLASSES + 1) + self.of.len() + self.ties_of.len();
-        words * 4
+        let lists = self.of[0].len() + self.of[1].len() + self.read.len();
+        (self.blocks.len() * (NUM_CLASSES + 1) + lists) * 4
     }
 }
 
@@ -77,8 +86,9 @@ pub(super) struct IcmGpu {
     d_out_start: CudaSlice<u32>,
     d_winners: CudaSlice<u32>,
     d_values: CudaSlice<f32>,
-    /// The two parts of `Rows::blocks`: how many of each.
-    rows: [u32; 2],
+    /// `Rows::spans`, by seat.
+    row_spans: Vec<[(u32, u32); 2]>,
+    d_row_read: CudaSlice<u32>,
     d_row_blocks: CudaSlice<u32>,
     d_row_of: CudaSlice<u32>,
     d_tie_row_of: CudaSlice<u32>,
@@ -174,13 +184,14 @@ impl IcmGpu {
             .collect();
         Ok(Some(Self {
             f_rows: module.load_function("pf_icm_rows").map_err(e)?,
-            rows: [rows.wins, rows.blocks.len() - rows.wins].map(|n| n as u32),
+            d_row_read: stream.clone_htod(&nonempty(&rows.read)).map_err(e)?,
             d_row_blocks: stream.clone_htod(&nonempty(&rows.blocks)).map_err(e)?,
-            d_row_of: stream.clone_htod(&rows.of).map_err(e)?,
-            d_tie_row_of: stream.clone_htod(&nonempty(&rows.ties_of)).map_err(e)?,
+            d_row_of: stream.clone_htod(&rows.of[0]).map_err(e)?,
+            d_tie_row_of: stream.clone_htod(&nonempty(&rows.of[1])).map_err(e)?,
             d_rows: stream
                 .alloc_zeros::<f32>(rows.blocks.len().max(1) * NUM_CLASSES)
                 .map_err(e)?,
+            row_spans: rows.spans,
             f_split: module.load_function("pf_icm_split").map_err(e)?,
             split_count: flat.split_terms.len() as u32,
             d_split_terms: stream.clone_htod(&nonempty(&flat.split_terms)).map_err(e)?,
@@ -233,14 +244,16 @@ impl PreflopGpu {
         if icm.count == 0 {
             return Ok(());
         }
-        let mut first = 0u32;
-        for (count, table) in icm.rows.into_iter().zip([&icm.d_bal, &icm.d_ties]) {
+        for ((first, count), table) in
+            (icm.row_spans[p as usize].into_iter()).zip([&icm.d_bal, &icm.d_ties])
+        {
             if count > 0 {
                 unsafe {
                     self.stream
                         .launch_builder(&icm.f_rows)
-                        .arg(&icm.d_row_blocks)
+                        .arg(&icm.d_row_read)
                         .arg(&first)
+                        .arg(&icm.d_row_blocks)
                         .arg(table)
                         .arg(&self.d_reach)
                         .arg(&self.d_reach_mass)
@@ -249,7 +262,6 @@ impl PreflopGpu {
                         .map_err(e)?;
                 }
             }
-            first += count;
         }
         let has_split = (icm.split_count > 0) as i32;
         unsafe {
