@@ -127,7 +127,7 @@ impl Card {
     /// strategies of `s` is from what the CPU's say, in pots, and how far that
     /// moves the gaps and values, as a share of the largest.
     fn nets(&mut self, s: &mut PreflopSolver) -> Result<Option<f64>, String> {
-        if !self.0.asks_nets_of(s) {
+        if !self.0.runs_the_nets(s) {
             return Ok(None);
         }
         let priced = |s: &PreflopSolver| {

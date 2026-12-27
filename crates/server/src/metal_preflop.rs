@@ -187,7 +187,11 @@ fn solve_loop(
             MetalPreflop::with_budget(&s, 1_000_000)?;
         }
         let gpu = MetalPreflop::for_solve(&s)?;
-        s.leaf_refresh_every(REFRESH_EVERY_APART);
+        let every = match gpu.runs_the_nets(&s) {
+            true => REFRESH_EVERY,
+            false => REFRESH_EVERY_APART,
+        };
+        s.leaf_refresh_every(every);
         (gpu, s.iteration)
     };
     lock_unpoisoned(status).gpu = true;

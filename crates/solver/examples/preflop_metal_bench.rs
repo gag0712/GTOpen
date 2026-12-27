@@ -29,7 +29,10 @@ fn main() {
         metal::preflop::MetalPreflop,
         preflop::{equity::EquityTable, three_way::ThreeWayTable, PreflopSolver},
     };
-    use std::{sync::Arc, time::Instant};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let pairs = args
@@ -84,13 +87,14 @@ fn main() {
             s.arena_mb(),
             gpu.bytes() as f64 / 1e6
         );
-        const START: u32 = 52; // no refresh is due before round 100
+        const START: u32 = 52;
         while s.iteration < START {
             gpu.iterate(&mut s, None).unwrap();
         }
         gpu.sync_to_cpu(&mut s).unwrap();
         drop(gpu);
         let has_nets = s.leaf_terminals().is_some();
+        s.leaf_refresh_every(u32::MAX);
 
         // milliseconds a round, over a second at least
         let time = |round: &mut dyn FnMut(u32)| {
@@ -124,6 +128,9 @@ fn main() {
                     println!(" {ms:10.3} ms/round  check {check:9.2} ms  cores {cores:.2}");
                     ms
                 } else {
+                    // (a GPU that has rested is up to half as fast again for some
+                    // seconds, so every engine gets the same rest)
+                    std::thread::sleep(Duration::from_secs(2));
                     let t = Instant::now();
                     let mut gpu = MetalPreflop::new(&s).unwrap();
                     gpu.learn_on(samples).unwrap();
@@ -168,11 +175,12 @@ fn nets(gpu: &mut solver::metal::preflop::MetalPreflop, s: &mut solver::preflop:
         if asks == "on the CPU" {
             gpu.leave_nets_to_cpu();
         }
-        assert_eq!(gpu.asks_nets_of(s), asks == "on the GPU");
+        assert_eq!(gpu.runs_the_nets(s), asks == "on the GPU");
         // (a round that is stopped before it starts leaves the current
         // strategies' reaches, as a refresh in a solve finds and leaves them)
         let mut at = DUE;
         gpu.try_iterate(&mut at, Some(&stop)).unwrap();
+        s.leaf_refresh_every(DUE);
         let t = Instant::now();
         gpu.refresh_leaves(s, DUE).unwrap();
         gpu.try_iterate(&mut at, Some(&stop)).unwrap();
@@ -185,6 +193,7 @@ fn nets(gpu: &mut solver::metal::preflop::MetalPreflop, s: &mut solver::preflop:
         s.leaf_measure_end();
         gpu.upload_leaf_corr(s).unwrap();
         let check = t.elapsed().as_secs_f64() * 1e3;
+        s.leaf_refresh_every(u32::MAX);
         print!(" {asks} {refresh:.2} ms a refresh, {check:.2} ms a check;");
     }
     println!();

@@ -196,6 +196,33 @@ async fn browsed(state: Arc<AppState>) {
 }
 
 /// HERO against two players who are what their models say half of the time.
+fn set_the_dial(s: &mut PreflopSolver) {
+    let stats = solver::preflop::archetypes()[0].1.clone();
+    let model = |seat| s.generate_profile(seat, &stats, "x").unwrap().0;
+    let models = vec![None, Some(model(1)), Some(model(2))];
+    s.set_table(vec![false; 3], models).unwrap();
+    s.set_hero(Some(0)).unwrap();
+    s.set_trust(Some(0.5)).unwrap();
+}
+
+/// Where the GPU runs the leaf nets they run every few rounds. Under the dial
+/// the CPU does, and less often.
+#[tokio::test]
+async fn the_nets_run_as_often_as_it_pays() {
+    let state = build(serde_json::json!({}));
+    let (solver, ..) = pf_session(&state).unwrap();
+    for every in [REFRESH_EVERY, solver::preflop::REFRESH_EVERY_APART] {
+        let before = lock_unpoisoned(&solver).leaf_refreshes();
+        let rounds = serde_json::json!({"target_gap": 0.0, "iterations": 100});
+        start(&state, rounds).await;
+        let st = end(&state).await;
+        assert!(st.gpu && st.iteration == 100, "{}", st.gpu_note);
+        let mut s = lock_unpoisoned(&solver);
+        assert_eq!(s.leaf_refreshes() - before, 100 / every);
+        set_the_dial(&mut s);
+    }
+}
+
 #[tokio::test]
 async fn the_trust_dial_is_read_on_the_gpu() {
     // (a net prices the finished game a little differently than the solve did)
@@ -203,15 +230,7 @@ async fn the_trust_dial_is_read_on_the_gpu() {
     start(&state, serde_json::json!({"target_gap": 0.1})).await;
     end(&state).await;
     let (solver, ..) = pf_session(&state).unwrap();
-    {
-        let mut s = lock_unpoisoned(&solver);
-        let stats = solver::preflop::archetypes()[0].1.clone();
-        let model = |s: &PreflopSolver, seat| s.generate_profile(seat, &stats, "x").unwrap().0;
-        let models = vec![None, Some(model(&s, 1)), Some(model(&s, 2))];
-        s.set_table(vec![false; 3], models).unwrap();
-        s.set_hero(Some(0)).unwrap();
-        s.set_trust(Some(0.5)).unwrap();
-    }
+    set_the_dial(&mut lock_unpoisoned(&solver));
     start(
         &state,
         serde_json::json!({"target_gap": 0.0, "iterations": 60}),

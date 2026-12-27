@@ -660,8 +660,9 @@ impl MetalPreflop {
         self.learning
     }
 
-    /// Whether the leaf nets of `s` are asked here.
-    pub fn asks_nets_of(&self, s: &PreflopSolver) -> bool {
+    /// Whether the leaf nets of `s` run here, so that a refresh costs less than
+    /// a round (`REFRESH_EVERY`; else `REFRESH_EVERY_APART`).
+    pub fn runs_the_nets(&self, s: &PreflopSolver) -> bool {
         let asked = self.nets.as_ref();
         asked.is_some_and(|asked| asked.nets.are_those_of(s))
     }
@@ -694,7 +695,7 @@ impl MetalPreflop {
         if !two && !three {
             return Ok(false);
         }
-        if self.asks_nets_of(s) {
+        if self.runs_the_nets(s) {
             let said = self.ask_nets([two, three])?;
             if two {
                 s.leaf_take_refresh(said.two, iteration, &said.reached);
@@ -738,7 +739,7 @@ impl MetalPreflop {
     fn bring_latest(&mut self, s: &mut PreflopSolver, which: [bool; 2]) -> Result<(), String> {
         let two = which[0] && s.leaf_values_stale();
         let three = which[1] && s.leaf3_values_stale();
-        if !(two || three) || !self.asks_nets_of(s) {
+        if !(two || three) || !self.runs_the_nets(s) {
             return Ok(());
         }
         let said = self.ask_nets([two, three])?;

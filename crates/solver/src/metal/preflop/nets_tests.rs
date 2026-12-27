@@ -41,9 +41,7 @@ fn game(n: usize, changes: Value) -> PreflopSolver {
 
 fn every(s: &mut PreflopSolver, rounds: u32, weight: Option<f32>) {
     s.set_leaf_schedule(rounds, weight);
-    if let Some(leaf) = s.leaf3.as_mut() {
-        leaf.interval = rounds;
-    }
+    s.leaf_refresh_every(rounds);
 }
 
 fn worst(a: &[f32], b: &[f32]) -> f32 {
@@ -80,7 +78,7 @@ fn apart(s: &PreflopSolver, twin: &PreflopSolver) -> [f32; 2] {
 fn same_answers(name: &str, build: impl Fn() -> PreflopSolver) {
     let (mut s, mut twin) = (build(), build());
     let mut gpu = MetalPreflop::new(&s).unwrap();
-    assert!(gpu.asks_nets_of(&s));
+    assert!(gpu.runs_the_nets(&s));
     let mut most = [0f32; 2];
     let mut same = |s: &PreflopSolver, twin: &PreflopSolver, when: &str| {
         let off = apart(s, twin);
@@ -267,7 +265,7 @@ fn the_cpu_asks_them_where_the_gpu_cannot() {
     let (mut a, mut b) = (build(), build());
     let mut all = MetalPreflop::new(&a).unwrap();
     let mut few = MetalPreflop::with_budget(&b, all.bytes() - 1).unwrap();
-    assert!(all.asks_nets_of(&a) && !few.asks_nets_of(&b));
+    assert!(all.runs_the_nets(&a) && !few.runs_the_nets(&b));
     assert!(few.bytes() < all.bytes());
     for _ in 0..12 {
         all.iterate(&mut a, None).unwrap();
@@ -283,7 +281,7 @@ fn the_cpu_asks_them_where_the_gpu_cannot() {
     // another net from here on, which the GPU has never seen
     let net = LeafNet::load_named(Some("v1")).unwrap();
     a.install_leaf_net(Arc::new(net)).unwrap();
-    assert!(!all.asks_nets_of(&a));
+    assert!(!all.runs_the_nets(&a));
     every(&mut a, 5, Some(1.0));
     let mut round = 15;
     assert!(all.refresh_leaves(&mut a, round).unwrap());
