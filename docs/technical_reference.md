@@ -118,7 +118,10 @@ then still does.)
   [metal.md](metal.md).
 - **Terminal evaluation**: O(n) sorted showdown sweep with exact card-removal
   (blocker) accounting via per-card prefix sums; precomputed 7-card strengths
-  for every river runout.
+  for every river runout. On the CPU every traversal of two players that comes
+  to a river first takes the opponent through all of it and then prices the
+  endings four at a time, one sweep for four (`river.rs`): the same values to
+  the last bit.
 - **Exploitability**: true best-response traversal both ways, reported as % of
   pot — a best-response measure for the configured game; locks change the game being evaluated.
 - **Parallelism**: rayon across chance branches; arenas use disjoint unsafe
