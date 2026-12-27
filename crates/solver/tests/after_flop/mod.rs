@@ -178,7 +178,8 @@ impl Learned<'_> {
 }
 
 /// How far two players' numbers are apart: as a share of the largest of all,
-/// and of the largest of the same decision.
+/// and of the largest of the same decision, beyond what any number is off that
+/// is the difference of two large ones.
 fn apart(
     a: impl Iterator<Item = Vec<f32>>,
     b: impl Iterator<Item = Vec<f32>>,
@@ -193,8 +194,26 @@ fn apart(
     let own = rows.iter().filter(|row| row.1 > 1e-4 * top);
     (
         rows.iter().fold(0f32, |most, row| most.max(row.0)) / top,
-        own.fold(0f32, |most, row| most.max(row.0 / row.1)),
+        own.fold(0f32, |most, row| most.max((row.0 - 1e-5 * top) / row.1)),
     )
+}
+
+/// Hold the numbers a card has to those it was given, where it keeps them in
+/// steps.
+pub fn well_kept(given: &[Learned], card: &[Learned], step: f32) -> Result<(), String> {
+    for (p, (x, y)) in given.iter().zip(card).enumerate() {
+        let regrets = apart(x.rows(x.regrets), y.rows(y.regrets));
+        let sums = apart(x.rows(x.sums), y.rows(y.sums));
+        // (not all of these games are kept in 32 bits before)
+        if regrets.1.max(sums.1) > step + 1e-4 {
+            return Err(format!(
+                "player {p}'s regrets are {:.0e}, the sums {:.0e} of a decision off what the card \
+                 was given",
+                regrets.1, sums.1
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Hold what the players learned in one round on the card to the CPU's.
