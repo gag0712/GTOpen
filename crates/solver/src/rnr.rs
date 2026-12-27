@@ -220,6 +220,12 @@ impl Solver {
         Some((free.villain, &free.regrets, &free.strat))
     }
 
+    /// `free_villain`, to put other numbers there.
+    pub fn free_villain_mut(&mut self) -> Option<(usize, &mut Store, &mut Store)> {
+        let free = self.free_arenas.as_deref_mut()?;
+        Some((free.villain, &mut free.regrets, &mut free.strat))
+    }
+
     /// Whether the lock at `idx` is part of the read (a profile lock).
     #[inline]
     pub(crate) fn is_read_lock(&self, idx: u32) -> bool {
