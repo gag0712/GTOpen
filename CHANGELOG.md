@@ -14,7 +14,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Names Windows keeps for itself, such as CON or NUL, are refused for everything you save, and new names have 100 characters at most. What you saved under a longer name opens as before.
 - Three players: a spot or a save that is too big for this computer's memory is refused before anything is loaded, now also where only its betting tree makes it too big.
 - After an error inside one part of GTOpen the other parts still answer. Until now some of them could fail until a restart.
-- A two-player flop that does not fit your graphics card's memory takes about 4% less time (measured on an NVIDIA Tesla T4). Spots that fit take as long as before. On the processor, two-player spots without rake take 2 to 3% less. The answers are the same to the last digit.
+- A two-player flop that does not fit your graphics card's memory takes about 4% less time (measured on an NVIDIA Tesla T4). Spots that fit take as long as before. On the processor and on a Mac's GPU, two-player spots without rake take 2 to 3% less. The answers are the same to the last digit.
 - What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.118.1 - 2026-12-27
