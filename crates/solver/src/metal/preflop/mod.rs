@@ -397,7 +397,7 @@ impl MetalPreflop {
         let shares = |w: &&Which| match w {
             Which::Deck(_) => s.multiway.is_some(),
             Which::Exact => s.three_way.is_some(),
-            Which::Prizes => s.cfg.icm.is_some(),
+            Which::Prizes => s.icm.is_some(),
             _ => false,
         };
         let fits = |w: &Which| {
@@ -897,7 +897,8 @@ fn three_of(s: &PreflopSolver) -> usize {
     s.three_way.as_ref().map_or(0, |_| ThreeTables::LEN)
 }
 
-/// With payouts: a row for each reach block, then the rows for splits.
+/// With payouts or a side game: a row for each reach block, then the rows for
+/// splits.
 fn matchups_of(s: &PreflopSolver, plan: &Plan) -> usize {
     let rows = s.icm.as_ref().map_or(0, |_| plan.reach_blocks + plan.ties);
     rows * NUM_CLASSES

@@ -413,6 +413,96 @@ fn payouts_and_bounties() {
     }
 }
 
+/// Cash games with a side game on top, with rake: what winning a pot is worth
+/// depends on who wins it, for a seat that folded too, and a split pays nobody.
+/// The nets' corrections and the calibrated shares are of the pot before rake.
+#[test]
+fn side_games() {
+    let stand_up = json!({"kind": "stand_up", "amount": 3.0, "standing": [true, false, true]});
+    let squid = json!({"kind": "squid", "amount": 1.5, "held": [0, 2, 0, 1],
+        "raised_from": 3, "raised_amount": 2.5, "pots_left": 5});
+    let last_two = json!({"kind": "squid", "amount": 6.0, "held": [0, 0]});
+    let prize = json!({"kind": "seat_prize", "amount": 8.0, "seat": 3});
+    let raked = json!({"stack": 25.0, "rake_pct": 5.0, "rake_cap": 2.0, "no_flop_no_drop": false,
+        "add_allin": true});
+    let with = |changes: Value, side_game: &Value| {
+        let mut game = raked.clone();
+        for (key, value) in changes.as_object().unwrap() {
+            game[key] = value.clone();
+        }
+        game["side_game"] = side_game.clone();
+        game
+    };
+    let nets = json!({"stack": 40.0, "realization": "leafnet", "leaf_net": "v4",
+        "leaf_net_3p": "v1"});
+    let games = [
+        with(json!({}), &last_two),
+        with(json!({"realization": "calibrated"}), &last_two),
+        with(
+            json!({"realization": "leafnet", "leaf_net": "v4"}),
+            &last_two,
+        ),
+        seats(3, with(json!({"max_raises": 3}), &stand_up)),
+        seats(3, with(json!({"realization": "calibrated"}), &stand_up)),
+        seats(
+            3,
+            with(
+                json!({"stacks": [25.0, 4.0, 18.0], "ante": 0.125}),
+                &stand_up,
+            ),
+        ),
+        seats(3, with(nets.clone(), &stand_up)),
+        seats(
+            4,
+            with(
+                json!({"stack": 30.0, "stacks": [30.0, 8.0, 15.0, 22.0], "max_raises": 1}),
+                &squid,
+            ),
+        ),
+        seats(4, with(nets, &squid)),
+        seats(
+            5,
+            with(
+                json!({"realization": "balanced", "bb_ante": 1.0, "max_raises": 1}),
+                &prize,
+            ),
+        ),
+    ];
+    for kind in games {
+        for (blockers, model) in [
+            (true, "coupled_deck_v1"),
+            (false, "coupled_deck_v1"),
+            (false, "legacy_product"),
+        ] {
+            let mut kind = kind.clone();
+            kind["card_removal"] = json!(blockers);
+            if kind.get("leaf_net_3p").is_some() && model == "legacy_product" {
+                continue; // (the three-player net has no such games)
+            }
+            println!("{kind}, {model}");
+            let build = || {
+                let mut s = game(kind.clone());
+                assert!(s.realization_note.is_empty(), "{}", s.realization_note);
+                s.set_multiway_equity_model(model).unwrap();
+                match kind["realization"] == "leafnet" {
+                    true => with_nets(s),
+                    false => s,
+                }
+            };
+            same_solve(build, 25);
+            // (and it counts for something)
+            let mut without = kind.clone();
+            without.as_object_mut().unwrap().remove("side_game");
+            let evs = |kind: &Value| {
+                let mut s = game(kind.clone());
+                (0..6).for_each(|_| s.iterate());
+                MetalPreflop::new(&s).unwrap().gaps_and_evs().unwrap().1
+            };
+            assert!(far(&evs(&kind), &evs(&without)) > 0.01);
+        }
+    }
+}
+
 /// What the Lab turns on for a new tournament, and what it had before 1.106.0,
 /// which a saved game keeps.
 #[test]
@@ -492,6 +582,9 @@ fn three_players_exactly() {
     let mut payouts = all_in.clone();
     payouts["rake_pct"] = json!(0.0);
     payouts["icm"] = json!({"payouts": [50.0, 30.0, 20.0]});
+    let mut side_game = all_in.clone();
+    side_game["no_flop_no_drop"] = json!(false);
+    side_game["side_game"] = json!({"kind": "squid", "amount": 2.0, "held": [0, 1, 0, 0]});
     let games = [
         seats(3, json!({"stack": 20.0})),
         seats(
@@ -501,6 +594,7 @@ fn three_players_exactly() {
         seats(4, all_in),
         seats(4, nets),
         seats(4, payouts),
+        seats(4, side_game),
     ];
     let exact = Arc::new(ThreeWayTable::build(64));
     for kind in games {
@@ -607,8 +701,11 @@ fn a_dial_for_trust_in_the_models() {
         json!({"stack": 40.0, "realization": "leafnet", "leaf_net": "v4", "leaf_net_3p": "v1"}),
         json!({"stack": 25.0, "stacks": [25.0, 6.0, 14.0], "add_allin": true, "rake_pct": 0.0,
             "icm": {"payouts": [50.0, 30.0, 20.0]}}),
+        json!({"stack": 25.0, "stacks": [25.0, 6.0, 14.0], "add_allin": true,
+            "no_flop_no_drop": false,
+            "side_game": {"kind": "stand_up", "amount": 4.0, "standing": [true, true, false]}}),
     ];
-    for (kind, trust) in games.into_iter().zip([0.6, 0.3, 0.8, 0.5]) {
+    for (kind, trust) in games.into_iter().zip([0.6, 0.3, 0.8, 0.5, 0.5]) {
         println!("{kind}, {trust}");
         let build = || dialed(&kind, trust);
         assert!(learners(&build()).is_empty());
@@ -794,6 +891,7 @@ fn the_memory_is_known_before_the_game_is_built() {
     let winner = json!({"payouts": [50.0], "field": [12.0]});
     let bounties = json!({"payouts": [50.0, 30.0, 20.0],
         "bounties": {"seats": [9.0, 7.0, 25.0, 3.0], "elsewhere": 0.0, "paid": 0.5}});
+    let stand_up = json!({"kind": "stand_up", "amount": 3.0, "standing": [true, true, true, true]});
     let games = [
         json!({}),
         seats(3, json!({"max_raises": 3, "card_removal": true})),
@@ -821,6 +919,12 @@ fn the_memory_is_known_before_the_game_is_built() {
             json!({"icm": bounties, "rake_pct": 0.0, "stacks": [30.0, 8.0, 15.0, 22.0],
             "stack": 30.0, "add_allin": true, "card_removal": true}),
         ),
+        seats(
+            4,
+            json!({"side_game": stand_up, "stacks": [30.0, 8.0, 15.0, 22.0], "stack": 30.0,
+                "add_allin": true, "max_raises": 3}),
+        ),
+        json!({"side_game": {"kind": "seat_prize", "amount": 5.0, "seat": 0}}),
     ];
     let taken = |s: &PreflopSolver| MetalPreflop::new(s).unwrap().bytes();
     let said = |s: &PreflopSolver| preflop::need_of(&s.cfg, &estimate_tree(&s.cfg).unwrap());
