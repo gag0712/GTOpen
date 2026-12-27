@@ -82,6 +82,12 @@ impl Rules<'_> {
                     (gain - want).abs() < 1e-9 * (1.0 + want.abs()),
                     "{game:?}: {p} when {winner} wins: {gain}, counted {want}"
                 );
+                // (the Lab counts on it that a pot is worth winning)
+                let own = game.gains(self.seats)[p][p];
+                assert!(
+                    own > gain - 1e-9,
+                    "{game:?}: {p} would rather see {winner} win"
+                );
             }
         }
     }
@@ -140,8 +146,9 @@ fn stand_up_rounds() {
 #[test]
 fn squid_rounds() {
     let mut rounds = 0;
-    // one price for every squid; more for each from two or three on; or less
-    for (raised_from, raised_amount) in [(0, 0.0), (2, 3.0), (3, 5.5), (3, 0.25)] {
+    // one price for every squid; more for each from two or three on; or as
+    // little as there can be, where the third squid adds nothing
+    for (raised_from, raised_amount) in [(0, 0.0), (2, 3.0), (3, 5.5), (3, 1.0)] {
         let price = |squids: u32| {
             let raised = raised_from > 0 && squids >= raised_from;
             squids as f64 * if raised { raised_amount } else { 1.5 }

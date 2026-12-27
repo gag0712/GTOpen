@@ -284,7 +284,18 @@ impl SideGame {
                             "the squid game's higher price must start at {MAX_SQUIDS} squids or fewer"
                         ));
                     }
-                    _ => amount_ok("higher price", *raised_amount)?,
+                    k => {
+                        amount_ok("higher price", *raised_amount)?;
+                        // (a pot that costs its winner money has no price in the Lab)
+                        let least = amount * (k - 1) as f64 / *k as f64;
+                        if *raised_amount < least {
+                            return Err(format!(
+                                "with the squid game's higher price {k} squids would be worth less than {}: it must be at least {} bb",
+                                k - 1,
+                                (100.0 * least).ceil() / 100.0
+                            ));
+                        }
+                    }
                 }
                 let without = held.iter().filter(|&&c| c == 0).count();
                 match pots_left {
@@ -645,5 +656,16 @@ mod tests {
         ] {
             assert!(bad.validate(3).is_err(), "{bad:?}");
         }
+    }
+
+    /// A pot whose squid costs its winner money: 3 squids at 0.66 bb are worth
+    /// less than 2 at 1 bb.
+    #[test]
+    fn a_higher_price_may_not_make_a_squid_cost_money() {
+        let round = |price| squid(1.0, &[0, 2, 0], (3, price), None).validate(3);
+        assert!(round(0.67).is_ok() && round(2.0).is_ok());
+        let why = round(0.66).unwrap_err();
+        assert!(why.contains("3 squids would be worth less than 2"), "{why}");
+        assert!(why.ends_with("at least 0.67 bb"), "{why}");
     }
 }
