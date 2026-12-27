@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.122.1 - 2026-12-28
+
+- Saved solves of two players have another mark at the start of the file. The original GTOpen uses the old one for solves with a side game, so it took a solve saved here for one of those and stopped with an error that did not say why. It says now that it does not know the file.
+- Everything you saved opens as before, and so do solves saved with the original. A GTOpen from before this version cannot open what you save from now on, so update every computer you share saves with.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.122.0 - 2026-12-28
 
 - The Preflop Lab works out pots that three players can win exactly: all three hands and the board are dealt from one deck, over every deal there is. Until now those pots went by an estimate that was off by 1.4 to 3.3% of the pot on average, and by far more where three strong ranges meet. In a six-handed 100 bb game aces that 3-bet and then see an all-in and a call were told that calling makes 71 bb. It makes 129.

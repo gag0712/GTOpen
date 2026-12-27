@@ -188,18 +188,29 @@ fn two_players_keep_the_side_game_and_the_dial() {
         assert!(file.bytes() == on, "solving on went elsewhere");
 
         // no line that an older GTOpen opens
+        let with_line = |bytes: &[u8], line: &[u8; 10]| [line, &bytes[10..]].concat();
+        let (line, another) = match trust {
+            None => (b"GTOSOLVE5\n", b"GTOSOLVE4\n"),
+            Some(_) => (b"GTOSOLVES\n", b"GTOSOLVE5\n"),
+        };
         for (bytes, line, others) in [
-            (&small, b"GTOSOLVES\n", [b"GTOSOLVE4\n", b"GTOSOLVET\n"]),
-            (&full, b"GTOSOLVEG\n", [b"GTOSOLVE2\n", b"GTOSOLVEU\n"]),
+            (&small, line, [another, b"GTOSOLVE4\n", b"GTOSOLVET\n"]),
+            (
+                &full,
+                b"GTOSOLVEG\n",
+                [b"GTOSOLVE2\n", b"GTOSOLVE3\n", b"GTOSOLVEU\n"],
+            ),
         ] {
             assert!(bytes.starts_with(line));
             for other in others {
-                let mut wrong = bytes.clone();
-                wrong[..10].copy_from_slice(other);
-                let why = file.refused(&wrong);
+                let why = file.refused(&with_line(bytes, other));
                 assert!(why.contains("bad header"), "{other:?}: {why}");
             }
         }
+        // (1.119.2 to 1.122.0 had this one with the dial and without)
+        std::fs::write(file.path(), with_line(&small, b"GTOSOLVES\n")).unwrap();
+        let t = Solver::load(file.path()).unwrap();
+        assert_eq!((t.trust(), &t.spot.config.tree.side_gains), (trust, &gains));
     }
     // nor does a game without a side game open as one
     let mut plain = two(None);
@@ -216,10 +227,10 @@ fn two_players_keep_the_side_game_and_the_dial() {
     }
 }
 
-/// The original's line for a full save with a side game is this program's line
+/// The original's line for a full save with a side game was this program's line
 /// for a small one: what is in the header tells them apart, whichever comes.
 #[test]
-fn the_line_both_programs_have_is_read_by_its_header() {
+fn the_line_both_programs_had_is_read_by_its_header() {
     let line = Kind::of(b"GTOSOLVE4\n").unwrap();
     let kind = |shape, side| line.with(shape, side, false).unwrap();
     assert!(kind(true, false).small && !kind(true, false).side_game);
