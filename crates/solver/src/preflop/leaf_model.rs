@@ -117,9 +117,9 @@ pub(crate) struct LeafFixAt {
 /// Rounds between two refreshes of the learned values. The oftener, the fewer
 /// rounds a solve needs: to 0.005 bb a six-handed game takes 700 at 5 and 1,500
 /// at 50, an eight-handed one 250 and 550. At 2 it takes no fewer. A refresh
-/// lasts about half a round of such a game on a card and one to two on the
-/// processor. Checks (`check_plan`) fall on these rounds too: a check where the
-/// nets just ran does not need them again.
+/// lasts about half a round of such a game on a card or a Mac's GPU and one to
+/// two on the processor. Checks (`check_plan`) fall on these rounds too: a check
+/// where the nets just ran does not need them again.
 pub const REFRESH_EVERY: u32 = 5;
 /// The same where a card or a Mac's GPU plays the rounds and the processor runs
 /// the nets, which takes as long as ten rounds and more.
