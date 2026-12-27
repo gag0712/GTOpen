@@ -53,11 +53,7 @@ impl Card {
             }
             _ if small => {
                 let river = d.pick(&RiverMode::ALL);
-                kept.plan = format!("{river:?}");
-                kept.step = match river {
-                    RiverMode::Exact16 => 1.0 / 32767.0,
-                    _ => 0.016,
-                };
+                kept = Kept::small(river);
                 options.small = Some(river);
                 if d.chance(0.5) {
                     let cards = 1 + d.below(12);
@@ -151,6 +147,7 @@ fn learned(s: &Solver) -> Vec<Learned<'_>> {
                     at: n.data_offset,
                     actions: n.num_children as usize,
                     dealt: *dealt,
+                    river: n.street == 2,
                 })
                 .collect(),
             regrets,
@@ -400,6 +397,15 @@ fn play(number: u64) -> Result<String, String> {
         cpu.ensure_symmetric();
         host.ensure_symmetric();
         well_kept(&learned(&host), &learned(&cpu), kept.step).map_err(named)?;
+        if kept.squares[0].is_some() {
+            let of = learned(&cpu);
+            let full: Vec<_> = of.iter().map(|of| of.in_full(kept.squares)).collect();
+            drop(of);
+            for (p, [regrets, sums]) in full.into_iter().enumerate() {
+                (cpu.regrets[p], cpu.strat[p]) = (regrets, sums);
+            }
+            cpu.storage = Storage::F32;
+        }
     }
     same_measure(&mut card, &cpu, "at the start").map_err(named)?;
     let small = storage == Storage::Compressed;
