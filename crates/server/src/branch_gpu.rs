@@ -98,16 +98,19 @@ mod card {
     };
 
     /// The least strategy entries (a hand and an action, over all decisions)
-    /// that go to the card.
-    const WORTHWHILE: u64 = 4_000_000;
-    /// The same with three players, where the processor takes longer for each.
-    const WORTHWHILE_THREE: u64 = 1_000_000;
+    /// that go to the card. From half a million on it is ahead: an RX 9070 XT
+    /// beside a Ryzen 7 9800X3D needs 0.2 s for 1.4 million with two players
+    /// where that takes 0.6 (`how_long_a_decision_takes`).
+    const WORTHWHILE: u64 = 1_000_000;
+
+    fn worthwhile(entries: &[u64]) -> bool {
+        entries.iter().sum::<u64>() >= WORTHWHILE && gpu_there()
+    }
 
     impl Engine for Two {
         type Cpu = Resized;
         fn tries(cpu: &Resized) -> bool {
-            let entries = cpu.solver.spot.tree.data_size.iter().sum::<u64>();
-            entries >= WORTHWHILE && gpu_there()
+            worthwhile(&cpu.solver.spot.tree.data_size)
         }
         fn start(cpu: &Resized) -> Result<Self, String> {
             match device::refused() {
@@ -143,8 +146,7 @@ mod card {
         type Cpu = MwResized;
         fn tries(cpu: &MwResized) -> bool {
             // (with three players the card knows no locks)
-            let entries = cpu.solver.spot.tree.data_size.iter().sum::<u64>();
-            entries >= WORTHWHILE_THREE && cpu.solver.locks.is_empty() && gpu_there()
+            cpu.solver.locks.is_empty() && worthwhile(&cpu.solver.spot.tree.data_size)
         }
         fn start(cpu: &MwResized) -> Result<Self, String> {
             if let Some(why) = device::refused_three() {
@@ -411,15 +413,15 @@ mod tests {
     /// The same with three players, with one folded too.
     #[test]
     fn a_decision_of_three_players_is_solved_on() {
-        const TURN: &str = "Ks9d4c7h";
-        const FLOP: &str = "Ks9d4c";
-        let loaded = |board: &str| {
+        const TURN: (&str, &str) = ("Ks9d4c7h", "33, 75");
+        const FLOP: (&str, &str) = ("Ks9d4c", "66");
+        let loaded = |(board, bets): (&str, &str)| {
             let ranges = [
                 "AA,KK,QQ,JJ,99,AKs,KQs,QJs,JTs,T9s,98s,A5s",
                 "QQ,JJ,TT,99,88,77,AQs,KJs,QJs,JTs,98s,A4s",
                 "AA,QQ,TT,99,88,AKs,AQs,KQs,KJs,JTs,65s",
             ];
-            let [bets, raises] = ["66", "a"].map(|t| parse_sizes(t).unwrap());
+            let [bets, raises] = [bets, "a"].map(|t| parse_sizes(t).unwrap());
             let spot = MwSpot::new(MwSpotConfig {
                 board: board.into(),
                 ranges: ranges.map(String::from),
@@ -434,27 +436,25 @@ mod tests {
         };
         let bet = [BetSize::PotPct(120.0)];
         // after a check, with other sizes too, and where the third has folded to a bet
-        for (board, path, sizes) in [
+        for (spot, path, sizes) in [
             (TURN, vec![act(0)], None),
             (TURN, vec![act(0)], Some(&bet[..])),
             (FLOP, vec![act(0), act(1), act(0)], None),
         ] {
-            let branch = Arc::new(loaded(board).branch_at(&path).unwrap());
+            let branch = Arc::new(loaded(spot).branch_at(&path).unwrap());
             let make = || branch.solver(branch.spot(sizes, None).unwrap(), Storage::Compressed);
-            println!(
-                "{board}: {} entries",
-                make().solver.spot.tree.data_size.iter().sum::<u64>()
-            );
+            let entries = make().solver.spot.tree.data_size.iter().sum::<u64>();
+            assert!(entries > 1_000_000, "too small for a card: {entries}");
 
             let mut gpu = Of::Three(make());
             let (done, told) = solved(&mut gpu, branch.pot, true);
-            assert_eq!(done, Some(true), "{board} {sizes:?}");
+            assert_eq!(done, Some(true), "{spot:?} {sizes:?}");
             let Of::Three(gpu) = gpu else { unreachable!() };
             let (shown, real) = (*told.last().unwrap(), gpu.gap() / branch.pot * 100.0);
             assert!(told.len() > 1 && shown <= 0.1, "{told:?}");
             assert!((real - shown).abs() < 0.02, "{shown} shown, really {real}");
 
-            if board == TURN {
+            if spot == TURN {
                 let mut cpu = make();
                 while cpu.solver.iteration < gpu.solver.iteration {
                     cpu.solver.iterate();

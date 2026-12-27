@@ -245,11 +245,16 @@ Both:
   same paths. Everything that reads the loaded solve (locks, WHY, EXPLOIT,
   best size, street report) is off until BACK TO THE SOLVE. A step above the
   decision goes back by itself.
-- A Mac's GPU solves it, with three players too (`metal::branch_solve`; the
-  tests `a_decision_is_solved_on_on_the_gpu` hold that it gets there as the CPU
-  does). Everything else is the processor's: the solver of NVIDIA and AMD cards
-  was never tried on a tree that starts in the middle of a street or with IP to
-  act.
+- A graphics card or a Mac's GPU solves it (`crates/server/src/branch_gpu.rs`)
+  from about a million entries on; what is smaller, and what the GPU does not
+  take, is the processor's. The tests `a_decision_of_two_players_is_solved_on`
+  and `a_decision_of_three_players_is_solved_on` hold that it gets there as the
+  CPU does. They need the GPU they are built for.
+- On an RX 9070 XT beside a Ryzen 7 9800X3D (`how_long_a_decision_takes`, to
+  0.15%, millions of entries): two players 1.4 in 0.20 s against 0.63 s, 45 in
+  0.66 against 3.75; three players 10 in 2.3 against 7.7, 67 in 12.8 against 51.
+- It holds the card as a solve does (`card::take`). What ends the work also
+  sets `Job::stop`, so a solve that starts waits only until it has left.
 
 Closer from here:
 
