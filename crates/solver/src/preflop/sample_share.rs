@@ -55,7 +55,8 @@ pub(crate) fn marks() -> impl Iterator<Item = f64> {
 /// From this weight on it reads them all.
 const FULL: f64 = 0.02;
 /// The same for a solve's accuracy checks, which read every sample of the pots that count. Checks
-/// that read every sample of every pot found the same gap to 0.000001 bb, in five times the time.
+/// that read every sample of every pot found the same gap to 0.000006 bb, with six and more players
+/// in 3 to 18 times the time.
 const FULL_IN_CHECKS: f64 = 1e-4;
 
 /// How many samples a pot reads when one of full weight reads `samples` and this one has `part` of
