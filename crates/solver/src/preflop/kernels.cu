@@ -887,22 +887,25 @@ extern "C" __global__ void pf_side_pot_terminal(
 }
 
 // One coupled-model pot: sum over this batch's particles of the Gauss-Legendre
-// tie-sharing integral, the same formula as pf_multiway_sum.
+// tie-sharing integral, the same formula as pf_multiway_sum. In packed tables
+// (`offsets`, see static_cdf.rs) a particle has a place for each group of
+// classes that tie and no more: `lower` is the group, the next place its end.
 template<int Q, int O>
 __device__ __forceinline__ float pf_side_pot_sum(
-    u32 h, const size_t* pot_bases, const float* cdf,
-    const u32* lower, const u32* upper, u32 sample_start, u32 sample_count)
+    u32 h, const size_t* pot_bases, const float* cdf, const u32* lower, const u32* upper,
+    const u32* offsets, u32 sample_start, u32 sample_count)
 {
     float total = 0.f;
     for (u32 i = 0; i < sample_count; i++) {
         size_t hand = (size_t)(sample_start + i) * NC + h;
-        u32 lo = lower[hand], hi = upper[hand];
+        u32 lo = lower[hand], hi = offsets ? lo + 1 : upper[hand];
+        size_t local = offsets ? offsets[sample_start + i] - offsets[sample_start] : (size_t)i * (NC + 1);
         float product[Q];
         #pragma unroll
         for (int t = 0; t < Q; t++) product[t] = 1.f;
         #pragma unroll
         for (int q = 0; q < O; q++) {
-            size_t row = pot_bases[q] + (size_t)i * (NC + 1);
+            size_t row = pot_bases[q] + local;
             float less = cdf[row + lo];
             float equal = fmaxf(0.f, cdf[row + hi] - less);
             #pragma unroll
@@ -931,7 +934,8 @@ extern "C" __global__ void pf_side_pot_multiway(
     const u32* __restrict__ slots, const u32* __restrict__ compact_slots,
     u32 union_slots, int compact, const float* __restrict__ cdf,
     const u32* __restrict__ lower, const u32* __restrict__ upper,
-    u32 sample_start, u32 sample_count, u32 batch_capacity, u32 samples,
+    const u32* __restrict__ offsets, u32 row_stride,
+    u32 sample_start, u32 sample_count, u32 samples,
     int table, const u32* __restrict__ val_slot, float* val)
 {
     u32 nd = terms[blockIdx.x];
@@ -958,7 +962,7 @@ extern "C" __global__ void pf_side_pot_multiway(
                 u32 global_slot = slots[reach_src[(size_t)nd * np + q]];
                 u32 cdf_slot = compact
                     ? compact_slots[(size_t)p * union_slots + global_slot] : global_slot;
-                pot_bases[c++] = (size_t)cdf_slot * batch_capacity * (NC + 1);
+                pot_bases[c++] = (size_t)cdf_slot * row_stride;
             }
             pot_opponents = c;
         }
@@ -967,13 +971,13 @@ extern "C" __global__ void pf_side_pot_multiway(
         for (u32 h = threadIdx.x; h < NC; h += blockDim.x) {
             float sum;
             switch (pot_opponents) {
-                case 2: sum = pf_side_pot_sum<2, 2>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
-                case 3: sum = pf_side_pot_sum<2, 3>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
-                case 4: sum = pf_side_pot_sum<3, 4>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
-                case 5: sum = pf_side_pot_sum<3, 5>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
-                case 6: sum = pf_side_pot_sum<4, 6>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
-                case 7: sum = pf_side_pot_sum<4, 7>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
-                default: sum = pf_side_pot_sum<5, 8>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
+                case 2: sum = pf_side_pot_sum<2, 2>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
+                case 3: sum = pf_side_pot_sum<2, 3>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
+                case 4: sum = pf_side_pot_sum<3, 4>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
+                case 5: sum = pf_side_pot_sum<3, 5>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
+                case 6: sum = pf_side_pot_sum<4, 6>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
+                case 7: sum = pf_side_pot_sum<4, 7>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
+                default: sum = pf_side_pot_sum<5, 8>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
             }
             val[(size_t)val_slot[nd] * NC + h] += scale * sum / (float)samples;
         }

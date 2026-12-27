@@ -106,11 +106,8 @@ fn icm_terminals_match_cpu() {
                     .unwrap()
                     .0;
             }
-            // (not a game with side pots, nor one whose pots are in the exact table)
-            if model == "coupled_deck_v1" {
-                let side_pots = s.nodes.iter().any(|n| !n.side_pots.is_empty());
-                assert_eq!(gpu.static_cdf.is_some(), packed && !side_pots);
-            }
+            // (a game all of whose pots are in the exact table has none to pack)
+            assert_eq!(gpu.static_cdf.is_some(), packed && gpu.use_multiway != 0);
             assert!(gpu.icm.is_some());
             let terms: Vec<usize> = (0..s.nodes.len())
                 .filter(|&i| s.nodes[i].kind != KIND_ACTION)
@@ -198,7 +195,7 @@ fn icm_terminals_match_cpu() {
 }
 
 #[test]
-fn icm_games_take_the_normal_plan_and_solve() {
+fn icm_games_take_the_normal_plan_with_packed_tables_and_solve() {
     let cfg: PreflopConfig = serde_json::from_value(serde_json::json!({
         "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0],
         "stack": 10.0, "stacks": [10.0, 4.0, 7.0], "ante": 0.125, "open_raises": [2.0],
@@ -215,7 +212,7 @@ fn icm_games_take_the_normal_plan_and_solve() {
         (&equal_stacks, true, true),
         (&side_pots, true, true),
     ] {
-        let packs = cfg.stacks.is_none();
+        let equal = cfg.stacks.is_none();
         let mut cfg = cfg.clone();
         cfg.card_removal = blockers;
         if bounties {
@@ -235,7 +232,7 @@ fn icm_games_take_the_normal_plan_and_solve() {
         );
         let (mut gpu, selection) = PreflopGpu::new_throughput(&on_gpu, 2000).unwrap();
         assert_eq!(selection.mode, "normal_gpu");
-        assert_eq!(selection.static_cdf, packs, "{selection:?}");
+        assert!(selection.static_cdf, "{selection:?}");
         let mut on_cpu = PreflopSolver::new(cfg.clone(), table()).unwrap();
         for _ in 0..200 {
             gpu.iterate(&mut on_gpu).unwrap();
@@ -245,7 +242,7 @@ fn icm_games_take_the_normal_plan_and_solve() {
         // The CPU's own ICM best responses grade both strategies.
         let (g, c): (f64, f64) = (on_gpu.br_gaps().iter().sum(), on_cpu.br_gaps().iter().sum());
         eprintln!(
-            "equal stacks {packs}, blockers {blockers}, bounties {bounties}: ICM gap sums after 200 iterations: gpu {g:.5} bb, cpu {c:.5} bb"
+            "equal stacks {equal}, blockers {blockers}, bounties {bounties}: ICM gap sums after 200 iterations: gpu {g:.5} bb, cpu {c:.5} bb"
         );
         assert!(g.is_finite() && g <= 1.5 * c + 0.02, "gpu {g} vs cpu {c}");
     }

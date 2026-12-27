@@ -50,7 +50,14 @@ pub(super) fn rewritten(kernels: &str, reuse: &str, unrolled: bool) -> Result<St
     Ok([base.as_str(), &cdf, &terminal, &lf(reuse)].join("\n"))
 }
 impl PreflopGpu {
+    /// Shared evaluation: one value for all seats that look at the same ranges.
     pub(super) fn exact_reuse_compatible(&self) -> bool {
+        self.compact_rows() && self.sp_nterms == 0 && self.use_tw == 0
+    }
+
+    /// Tables of the sample deals that hold what is read, a row for each range:
+    /// what `static_cdf::ordinary` can pack.
+    pub(super) fn compact_rows(&self) -> bool {
         #[cfg(feature = "preflop-research")]
         if self.research.is_some()
             || self.research_cv.is_some()
@@ -71,8 +78,6 @@ impl PreflopGpu {
             && self.use_mw_normalized
             && self.use_mw_prepared
             && self.use_mw_compact != 0
-            && self.sp_nterms == 0
-            && self.use_tw == 0
     }
     #[cfg(feature = "preflop-research")]
     pub fn enable_research_exact_cdf_reuse(&mut self) -> Result<(), String> {
