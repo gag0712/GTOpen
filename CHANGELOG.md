@@ -2,7 +2,7 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
-## 1.118.6 - 2026-12-27
+## 1.118.7 - 2026-12-27
 
 - This version brings what the original GTOpen has repaired in its versions 1.73.8 and 1.73.9 and made faster in 1.73.11 and 1.73.12; what its 1.73.10 repairs was here already. Thanks to Atatapupu, who did most of it (pull requests 354, 360 and 366).
 - Preflop Lab: tournament games solve faster on a graphics card. The original measured it on an NVIDIA Tesla T4: a round of an eight-player final table with bounties at 20 bb takes half the time, of a mystery bounty game a quarter. A part of that gain was in this version already. On a Mac's GPU a round takes 7 to 10% less time (measured on an M1 Max). The answers stay the same.
@@ -17,6 +17,17 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Three players: a spot or a save that is too big for this computer's memory is refused before anything is loaded, now also where only its betting tree makes it too big.
 - After an error inside one part of GTOpen the other parts still answer. Until now some of them could fail until a restart.
 - A two-player flop that does not fit your graphics card's memory takes about 4% less time (measured on an NVIDIA Tesla T4). Spots that fit take as long as before. On the processor and on a Mac's GPU, two-player spots without rake take 2 to 3% less. The answers stay the same.
+- What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.118.6 - 2026-12-27
+
+- Three players after the flop with different stacks: a bet of most of what a player can win or lose is an all-in now, as it is with two players. It went by the bettor's own stack only. With 100 bb against two stacks of 20, a bet of 19.5 was no all-in and left half a blind to play for.
+- Three players: after an all-in that is less than a full raise, a player who has already acted can only call or fold, as at the table. The solve let that player raise again.
+- Nothing changes where all three stacks are the same. With different stacks, build and solve the spot again to get the new answer. Many such spots also need less memory: with 25, 14 and 40 bb, 15 to 23% less.
+- Three-player solves you saved before open as they were, and what you solve on from them keeps its old rules. An older GTOpen cannot open a new three-player save with different stacks.
+- My Hands: the check of a hand three players took to the flop goes on where a big stack bet most of what the others had left and the hand went on. Where a player raised although a short all-in did not allow it, the check ends and says so.
+- A three-player report with different stacks from before this version keeps its numbers, and OPEN IN BROWSE shows its flop from the start. Run it again before you compare it with a new one.
+- Thanks to Atatapupu, who found this (issue 347 of the original).
 - What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.118.5 - 2026-12-27

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     game::{MwSpot, MwSpotConfig},
     solver::MwSolver,
-    tree::{KIND_ACTION, KIND_CHANCE, NP},
+    tree::{MwRules, MwTree, KIND_ACTION, KIND_CHANCE, NP},
 };
 use crate::{
     cfr::Algorithm,
@@ -43,6 +43,10 @@ const MAGIC_SMALL: &str = "GTOMW5";
 /// Small saves with locks or with different menus, for binaries that know
 /// small saves and not those.
 const MAGIC_SMALL_MORE: &str = "GTOMW6";
+/// Saves whose tree a binary that knows no `MwRules` would build by the old
+/// ones, and get another: a full one, and a small one.
+const MAGIC_RULES: &str = "GTOMW7";
+const MAGIC_SMALL_RULES: &str = "GTOMW8";
 
 #[derive(Serialize, Deserialize)]
 pub struct MwSaveHeader {
@@ -70,6 +74,18 @@ pub struct MwSaveHeader {
     /// Nodes of the tree and numbers held for each player (small saves).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<[u64; 4]>,
+    /// The rules of the tree; `None` in a save from before they were named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<MwRules>,
+}
+
+/// Whether a binary that knows no `MwRules` builds this very tree. The two
+/// about all-ins are for stacks that differ: where all are the same nobody
+/// covers another, and nobody has chips to raise over an all-in.
+fn older_builds(tree: &MwTree) -> bool {
+    let [a, b, c] = tree.config.stacks;
+    let rules = tree.rules;
+    (a == b && b == c) || !(rules.threshold_of_stake || rules.full_raise_reopens)
 }
 
 fn shape(spot: &MwSpot) -> [u64; 4] {
@@ -118,6 +134,7 @@ fn header(s: &MwSolver, exploit_pct_pot: Option<f64>) -> MwSaveHeader {
         locks_moved: s.locks_moved().then_some(true),
         use_isomorphism: (!s.use_isomorphism).then_some(false),
         shape: None,
+        rules: Some(s.spot.tree.rules),
     }
 }
 
@@ -133,7 +150,9 @@ pub fn save_small(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> 
         shape: Some(shape(&s.spot)),
         ..header(s, exploit_pct_pot)
     };
-    let magic = if s.spot.config.tree.shared_sizing().is_none() || !s.locks.is_empty() {
+    let magic = if !older_builds(&s.spot.tree) {
+        MAGIC_SMALL_RULES
+    } else if s.spot.config.tree.shared_sizing().is_none() || !s.locks.is_empty() {
         MAGIC_SMALL_MORE
     } else {
         MAGIC_SMALL
@@ -147,7 +166,9 @@ pub fn save_small(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> 
 pub fn save(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> Result<(), String> {
     let mut w = BufWriter::new(w);
     let io = |e: std::io::Error| e.to_string();
-    let magic = if s.spot.config.tree.shared_sizing().is_none() {
+    let magic = if !older_builds(&s.spot.tree) {
+        MAGIC_RULES
+    } else if s.spot.config.tree.shared_sizing().is_none() {
         MAGIC_SIZES
     } else if !s.locks.is_empty() {
         MAGIC_LOCKS
@@ -186,8 +207,8 @@ fn read_head(r: &mut impl BufRead) -> Result<(bool, MwSaveHeader), String> {
         .read_until(b'\n', &mut line)
         .map_err(|e| e.to_string())?;
     let small = match std::str::from_utf8(&line).unwrap_or("").trim_end() {
-        MAGIC | MAGIC_ICM | MAGIC_LOCKS | MAGIC_SIZES => false,
-        MAGIC_SMALL | MAGIC_SMALL_MORE => true,
+        MAGIC | MAGIC_ICM | MAGIC_LOCKS | MAGIC_SIZES | MAGIC_RULES => false,
+        MAGIC_SMALL | MAGIC_SMALL_MORE | MAGIC_SMALL_RULES => true,
         _ => return Err("not a three-player save".into()),
     };
     let mut line = String::new();
@@ -243,7 +264,7 @@ fn spot_of(
         // (a regret and a strategy sum, four bytes each)
         false => rest == 8 * spot.tree.data_size.iter().sum::<u64>(),
     };
-    let spot = MwSpot::of_save(hdr.config.clone(), max_nodes, fits)?;
+    let spot = MwSpot::of_save(hdr.config.clone(), hdr.rules, max_nodes, fits)?;
     spot.ok_or_else(|| match small {
         true => "the save does not fit its tree (tree config changed?)".into(),
         false => "the save is cut short or does not fit its tree".into(),

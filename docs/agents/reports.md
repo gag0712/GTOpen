@@ -210,6 +210,11 @@ both share (`LineAcc<N>`).
 - The file has `kind: "three"`, `lines: 3` and the three-player request as
   `spot`. A GTOpen from before level 52 wants `lines: true` and answers that it
   cannot read the report by node, instead of showing two of the three players.
+- A line is a list of action numbers, so the file names the `rules` of its trees
+  ([postflop.md](postflop.md#three-players)). One without them had others for
+  all-ins, which matters where the stacks differ: OPEN IN BROWSE builds today's
+  tree and opens it at the start of the flop, and COMPARE says "all-in rules old
+  vs new" (`oldAllins` in `reports.js`).
 - A player who folded is `out` in a line's `players` (no EV, no equity) and in
   the ribbon's `history`. A line nobody plays is kept at zero, so it opens.
 - The file is written after every flop (two players: every eighth), since one
