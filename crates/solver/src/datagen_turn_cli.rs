@@ -79,7 +79,7 @@ fn reach_turns(
     let gpu = use_gpu();
     let spot = Spot::new(flop.spot_config())?;
     let mut solver = Solver::with_storage(Arc::new(spot), env.storage_for(gpu));
-    solver.algo = env.algo;
+    solver.algo = datagen_turn::flop_algorithm(env.algo);
     solver.use_isomorphism = env.iso;
     // no accuracy to reach: it stops after its rounds
     solve_quiet(&mut solver, rounds, -1.0, gpu, WhenFull::UseCpu);
