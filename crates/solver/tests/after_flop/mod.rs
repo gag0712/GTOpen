@@ -7,6 +7,7 @@ use solver::{
     cards::card_to_string,
     icm::{bounty::Bounties, postflop::PostflopIcm},
     preflop::{equity::class_label, FieldGroup},
+    side_game::Gains,
     store::Store,
     tree::SENTINEL,
 };
@@ -105,6 +106,23 @@ pub fn prizes(d: &mut Dice, players: usize, behind: Option<Vec<f64>>) -> Postflo
             paid: d.pick(&[0.0, 0.5, 1.0]),
         }),
     }
+}
+
+/// What the side game of game `number` gives each of the `players` in the hand
+/// when one of them wins the pot, if there is a side game: they sit at a table
+/// of up to nine. One in five is any table of amounts at all.
+pub fn side_gains(number: u64, players: usize) -> Option<Gains> {
+    let mut d = Dice::new(!number ^ 0xf10b);
+    let seats = players + d.below(10 - players);
+    let game = dice::side_game(number, seats)?;
+    if d.chance(0.2) {
+        let mut row = || (0..players).map(|_| d.tenth(-12.0, 12.0)).collect();
+        return Some((0..players).map(|_| row()).collect());
+    }
+    let first = d.below(seats - players + 1);
+    let all = game.gains(seats);
+    let of = |row: &Vec<f64>| row[first..][..players].to_vec();
+    Some(all[first..][..players].iter().map(of).collect())
 }
 
 /// A decision: its node, where its numbers begin, how many actions it has,

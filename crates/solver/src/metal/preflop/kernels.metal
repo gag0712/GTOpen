@@ -3,7 +3,8 @@
 // keep the two in step. The layout is plan.rs beside this file.
 //
 // One pass of a seat: its pots are priced (heads_up, product, deck_N, exact;
-// before them prizes and after them split in a game with payouts), leaves turns the
+// before them prizes and after them split in a game with payouts or a side
+// game), leaves turns the
 // prices into values, up_sum and up_own carry them to the root and update the
 // seat's strategy, down and masses give the seat its new reaches.
 //
@@ -42,6 +43,7 @@ struct Prize {
     uint term, leaf, items;
     float commit, pot, split;
     uint odds;
+    float gross, share_of;
 };
 
 // Field for field `Tables` in metal/preflop/mod.rs.
@@ -71,7 +73,7 @@ struct Tables {
     device const uint* pairs;     // the table for three players (ThreeTables in plan.rs)
     device const float4* jointly;
     device const float4* dealt;
-    device const float* corrections;
+    device float* corrections; // (nets.metal writes them)
     device const float* reads; // their reaches, laid out like the learners' arenas
     device float* reach;
     device float* mass;
@@ -82,6 +84,14 @@ struct Tables {
     device float* sums;
     device float* values;
     device float* roots;
+    // The leaf nets' (nets.metal): the flops they price, all weights, what the
+    // payouts make of each flop, the payout net's inputs for the cards of each
+    // class, and working space.
+    device const struct Flop* flops;
+    device const float* weights;
+    device const float* stakes;
+    device const float4* cards;
+    device float* rows;
     float low, high; // limits of the calibrated realization
     uint seats;
     uint blockers;
@@ -98,6 +108,9 @@ struct Args {
     uint add;          // pots: 1 = not the terminal's first
     float pos, neg, sums; // discounts
     uint batch, batches;  // deck: the first run of 32 particles and how many of them, round the end
+    // The leaf nets': the first flop of the batch, where the rows a step reads
+    // and writes start and how long they are, and where its weights start.
+    uint start, from, to, weights, inputs, outputs;
 };
 
 #define EACH                                                          \
@@ -195,12 +208,19 @@ kernel void ranks(EACH)
     t.ranks[b * 13 + rank] = 0.25f * sum;
 }
 
+// How many hands a class has.
+inline float combos(uint h)
+{
+    const uint hi = h / 13, lo = h % 13;
+    return hi == lo ? 6.f : hi > lo ? 4.f : 12.f;
+}
+
 // The chance that the other seats hold hands that come this far, for class h
 // of seat p: with blockers each range less the hands p's own cards rule out.
 inline float chance(constant Tables& t, device const uint* src, uint p, uint h)
 {
     const uint hi = h / 13, lo = h % 13;
-    const float combos = hi == lo ? 6.f : hi > lo ? 4.f : 12.f;
+    const float hands = combos(h);
     float c = 1.f;
     for (uint q = 0; q < t.seats; q++) {
         if (q == p) continue;
@@ -208,7 +228,7 @@ inline float chance(constant Tables& t, device const uint* src, uint p, uint h)
         float m = t.mass[b];
         if (t.blockers) {
             device const float* r = t.ranks + b * 13;
-            m = m - r[hi] - r[lo] + t.reach[b * NC + h] / combos;
+            m = m - r[hi] - r[lo] + t.reach[b * NC + h] / hands;
             m = max(0.f, (1326.f / 1225.f) * m);
         }
         c *= m;
@@ -532,13 +552,17 @@ kernel void exact(constant Tables& t [[buffer(0)]],
 
 // ---- Prizes ----
 //
-// With payouts a seat's value is linear in its chances of the pots (icm.rs).
+// With payouts, or a side game on top of the chips, a seat's value is linear
+// in its chances of the pots (icm.rs).
 // Let V[t] be its mean prize change when pot t is the first it wins, and V[j]
 // when it wins none of its j pots: the value is V[j] + the sum over t < j of
 // chance[t] (V[t] - V[t+1]). Before a seat's pots are priced this kernel puts
 // those differences where the amounts are and -V[j] where the cost is. How the
 // other pots fall goes by the other seats' ranges against each other. In a
-// flop that may turn into an all-in the all-in's values are blended in.
+// flop that may turn into an all-in the all-in's values are blended in. The
+// difference of the only pot stands for the pot after rake; what is a share of
+// the pot before rake is worth `gross` times that (1 with payouts, where there
+// is no rake).
 
 #define SEATS 9
 
@@ -685,8 +709,9 @@ kernel void prizes(constant Tables& t [[buffer(0)]],
         leaf.cost = -(base + tied * prize.split);
     } else if (term.single) {
         leaf.cost = -base;
-        leaf.chips = max(slope, 0.f);
-        t.items[t.prize_items[prize.items]].amount = max(slope, 0.f);
+        slope = max(slope, 0.f);
+        leaf.chips = slope * prize.gross;
+        t.items[t.prize_items[prize.items]].amount = slope * prize.share_of;
     } else {
         leaf.cost = -worth[j];
         for (uint n = 0; n < j; n++) t.items[t.prize_items[prize.items + n]].amount = worth[n] - worth[n + 1];

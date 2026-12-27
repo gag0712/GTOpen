@@ -913,6 +913,10 @@ struct SpotRequest {
     /// Tournament payouts: terminals pay ICM prize-equity changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     icm: Option<solver::icm::postflop::PostflopIcm>,
+    /// A side game of the table: what each player gains when a given one wins
+    /// the pot, in bb (rows: the winner, first to act first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    side_gains: Option<solver::side_game::Gains>,
     /// The two players' position names, first to act first (e.g. BB, BTN).
     /// Labels only: the page shows them in place of OOP / IP. Kept in saves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1067,6 +1071,7 @@ impl SpotRequest {
                 max_raises: self.max_raises,
                 carry_aggressor_through_checks: None, // new build: Spot records Some(false)
                 icm: self.icm.clone(),
+                side_gains: self.side_gains.clone(),
             },
         })
     }
@@ -2771,12 +2776,17 @@ async fn pf_estimate(
     let est = tokio::task::spawn_blocking(move || {
         let est = solver::preflop::estimate_tree(&cfg)?;
         let plan = PfSize::before(&cfg, &est).plan(false);
-        Ok::<_, String>((est, plan))
+        // what a pot is worth in the side game, for the form to say
+        let side_gains = cfg
+            .side_game
+            .as_ref()
+            .map(|game| game.gains(cfg.positions.len()));
+        Ok::<_, String>((est, plan, side_gains))
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    let (est, plan) = est;
+    let (est, plan, side_gains) = est;
     let arena_mb = est.arena_len as f64 * 8.0 / 1e6;
     let (limit_nodes, limit_mb) = (
         solver::preflop::limit_nodes(),
@@ -2792,6 +2802,7 @@ async fn pf_estimate(
         "limit_nodes": limit_nodes,
         "limit_arena_mb": limit_mb,
         "plan": plan,
+        "side_gains": side_gains,
     })))
 }
 
@@ -4465,6 +4476,7 @@ fn no_spot() -> SpotRequest {
         oop: Vec::new(),
         ip: Vec::new(),
         icm: None,
+        side_gains: None,
         positions: None,
     }
 }
@@ -4537,7 +4549,7 @@ fn report_node_stats(
     pot: f64,
 ) -> (Vec<serde_json::Value>, Option<serde_json::Value>) {
     let mut players = Vec::new();
-    for player in &view.players {
+    for (p, player) in view.players.iter().enumerate() {
         let (mut wev, mut weq, mut wt) = (0f64, 0f64, 0f64);
         for h in &player.hands {
             if let (Some(eq), Some(ev)) = (h.eq, h.ev) {
@@ -4552,7 +4564,10 @@ fn report_node_stats(
         } else {
             (0.0, 0.0)
         };
-        let eqr = if eq > 0.02 { ev / (pot * eq) } else { 0.0 };
+        // (with prizes or a side game winning the pot is worth something else,
+        // as in the line summaries)
+        let worth = view.worth.map_or(pot, |w| w[p]);
+        let eqr = if eq > 0.02 { ev / (worth * eq) } else { 0.0 };
         players.push(serde_json::json!({"ev": ev, "eq": eq, "eqr": eqr}));
     }
     let strat = view.player.map(|actor| {
@@ -4637,6 +4652,8 @@ fn report_check_spot(req: &ReportRequest) -> Result<(), ApiError> {
             "pot and stacks must be positive finite numbers",
         ));
     }
+    solver::side_game::check_gains(req.spot.side_gains.as_ref(), req.spot.icm.is_some(), 2)
+        .map_err(bad_request)?;
     if let Some(v) = &req.villain {
         if v.player > 1 {
             return Err(bad_request("villain must be 0 (OOP) or 1 (IP)"));
@@ -6172,6 +6189,9 @@ struct ReportSummary {
     rake_pct: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rake_cap: Option<f64>,
+    /// The flops were solved with a side game.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    side_game: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_raises: Option<u64>,
     /// Convergence target, % pot.
@@ -6335,6 +6355,7 @@ fn report_summary(v: &serde_json::Value, size: Option<f64>) -> ReportSummary {
         stack: num("effective_stack"),
         rake_pct: num("rake_pct"),
         rake_cap: num("rake_cap"),
+        side_game: !list("side_gains").is_empty(),
         max_raises: spot
             .and_then(|s| s.get("max_raises"))
             .and_then(|x| x.as_u64()),
@@ -7604,8 +7625,7 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     let mut r = std::io::BufReader::new(file);
     let mut magic = [0u8; 10];
     r.read_exact(&mut magic).map_err(|e| e.to_string())?;
-    let kind = solver::save::Kind::of(&magic)?;
-    let small = kind.small;
+    let line = solver::save::Kind::of(&magic)?;
     let mut header_line = Vec::new();
     loop {
         let mut b = [0u8; 1];
@@ -7618,6 +7638,12 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     }
     let header: SaveHeaderPeek =
         serde_json::from_slice(&header_line).map_err(|e| format!("bad header: {e}"))?;
+    let kind = line.with(
+        header.shape.is_some(),
+        header.config.tree.side_gains.is_some(),
+        header.trust.is_some(),
+    )?;
+    let small = kind.small;
     // The real loader refuses an unknown engine tag; do it here, while the
     // current session still exists.
     if let Some(tag) = &header.algo {
@@ -7851,6 +7877,7 @@ fn spot_request_from_config(config: &SpotConfig) -> Option<SpotRequest> {
         oop: conv(&t.oop),
         ip: conv(&t.ip),
         icm: t.icm.clone(),
+        side_gains: t.side_gains.clone(),
         positions: None, // names are not part of the config; the caller adds them
     })
 }

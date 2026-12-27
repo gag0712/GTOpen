@@ -83,7 +83,8 @@ pub struct TrustReadout {
     /// much exploitability the read costs.
     pub villain_best_response_ev: f64,
     /// Hero EV against that best response. Zero-sum games only (no rake, no
-    /// ICM); `None` otherwise, where the two EVs need not add up to the pot.
+    /// payouts, no side game); `None` otherwise, where the two EVs need not
+    /// add up to the pot.
     pub hero_worst_case_ev: Option<f64>,
     /// Convergence of the trust game in chips (what `Solver::run` targets).
     pub exploitability: f64,

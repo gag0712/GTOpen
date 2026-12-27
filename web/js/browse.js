@@ -4425,7 +4425,7 @@ export class Browser {
     const names = { combos: 'Combos', ev: 'EV', eq: 'Equity', eqr: 'EQR' };
     const tips = {
       combos: 'How many combos each range holds here.',
-      ev: this.view.worth ? 'The prize money each range makes here on average, counted in chips: giving up is 0. The bar is its share of what winning the pot is worth.'
+      ev: this.view.worth ? `${this.view.side_game ? 'What each range makes here on average, the side game’s money included' : 'The prize money each range makes here on average, counted in chips'}: giving up is 0. The bar is its share of what winning the pot is worth.`
         : 'What each range is worth here on average, in the same units as the pot. The bar is its share of the pot.',
       eq: 'How often each range wins at showdown if all betting stopped here.',
       eqr: eqrTip(this.view),

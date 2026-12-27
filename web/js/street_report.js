@@ -4,7 +4,8 @@
 // the arithmetic and the words. No DOM here; tools/test_street_report.mjs.
 //
 // A LEVEL is one decision of the new street on every card:
-//   { actor, actions: [{label, kind, amount}], pot, (three players: next, able,)
+//   { actor, actions: [{label, kind, amount}], pot, (payouts or a side game: worth, side_game,)
+//     (three players: next, able,)
 //     cards: { 'Kc': { p: [{w, ev, eq} per player], h: [[c1, c2, w, reach, ev, eq, s0, s1, ...]] } } }
 // `h` holds the acting player's hands. `w` = reach x valid (the weight every
 // range number of the app uses), `reach` alone sets how full a grid cell is.
@@ -12,6 +13,8 @@
 import { rank, suit, cardFromString, comboIndex, weightsToText, RANKS } from './cards.js';
 import { classify } from './classify.js';
 import { icmFingerprint } from './postflop_icm.js';
+import { sideFingerprint } from './postflop_side_game.js';
+import { potWorth } from './range_compare.js';
 import { allinThresholdPercent } from './threshold.js';
 import { GAINS, PLAYED } from './why.js';
 import { either } from './palette.js';
@@ -280,6 +283,11 @@ export function poolPlayers(level, cards) {
 
 /** Equity realization: EV over (pot x equity). */
 export const eqr = (ev, eq, pot) => eq > 1e-9 && pot > 0 ? ev / (eq * pot) : null;
+
+/** The same of player `p`, `x` its numbers, at a decision of the report: with
+ *  tournament payouts or a side game by what winning the pot is worth there
+ *  (`worth`; a report kept from before 1.120.0 has none and goes by the pot). */
+export const eqrOf = (level, x, p) => eqr(x.ev, x.eq, potWorth(level, p));
 
 /** With three players: who can still put money in at a node, that is who has
  *  neither folded nor gone all-in. */
@@ -685,10 +693,10 @@ export function streetSpot(spot, view) {
 }
 
 /** What two spots have to share to be the same one: the money, both ranges,
- *  the sizes and the payouts. The players' names are labels only. */
+ *  the sizes, the payouts and the side game. The players' names are labels only. */
 const spotText = s => JSON.stringify([[s.starting_pot, s.effective_stack, s.rake_pct, s.rake_cap, s.max_raises, allinThresholdPercent(s.allin_threshold)].map(x => +(+x || 0).toFixed(3)),
   !!s.add_allin, s.range_oop, s.range_ip,
-  [s.oop, s.ip].map(side => (side || []).map(x => [x?.bet || '', x?.raise || '', x?.donk || ''])), icmFingerprint(s.icm)]);
+  [s.oop, s.ip].map(side => (side || []).map(x => [x?.bet || '', x?.raise || '', x?.donk || ''])), icmFingerprint(s.icm), sideFingerprint(s.side_gains)]);
 
 /** The name `spot` is kept under in the library: `name`, which a report of the
  *  same spot is replaced under, or the next number after it ("(2)") where a

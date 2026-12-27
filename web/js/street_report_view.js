@@ -17,6 +17,7 @@ import { GAINS, WHY_COLORS, WHY_REST, gainsKey, partLabel, storyGroup } from './
 import * as SR from './street_report.js';
 import { reportTimestamp } from './report_labels.js';
 import { either, heat, onColors } from './palette.js';
+import { eqrTip, potWorth } from './range_compare.js';
 
 const STREET_UP = ['FLOP', 'TURN', 'RIVER'];
 const TABS = [['chart', 'Chart'], ['grids', 'Grids'], ['paths', 'Barrel paths'], ['sizes', 'Best size'], ['table', 'Table'], ['compare', 'Compare']];
@@ -133,7 +134,8 @@ export function initStreetReports(el, ctx) {
 
   const metaOf = r => ({ name: r.name, kind: 'street', street: r.street, board: r.board, cards: r.cards.length,
     positions: r.positions, created: r.created, title: titleOf(r), pot: r.spot?.starting_pot, tags: tagsOf(r) });
-  const tagsOf = r => SR.settledTags(r.settled, p => positionLabel(r.positions, p));
+  const tagsOf = r => [...SR.settledTags(r.settled, p => positionLabel(r.positions, p)),
+    ...(r.spot?.side_gains ? [{ word: 'side game', tip: 'The solve this report was read from has a side game, so every EV in it has that money in it too.' }] : [])];
   const titleOf = r => `${r.board.join(' ')} · ${r.street} cards`;
   const saveTimers = new Map();   // report name -> its next save
   function save(r = S.rep) {
@@ -250,7 +252,7 @@ export function initStreetReports(el, ctx) {
       if (S.rep !== r) throw new Error('Another report was opened.');   // `pathOf` is that one's now
       const v = await readNode(pathOf(card, line));
       if (v.node_type !== 'action') throw new Error('The hand has no decision there.');
-      meta = meta || { actor: v.player, actions: v.actions, pot: v.pot, ...(three() ? { next: v.next, able: SR.ableOf(v, r.spot) } : {}) };
+      meta = meta || { actor: v.player, actions: v.actions, pot: v.pot, ...(v.worth ? { worth: v.worth, side_game: v.side_game } : {}), ...(three() ? { next: v.next, able: SR.ableOf(v, r.spot) } : {}) };
       out[card] = SR.packNode(v);
       done += 1;
       if (seq === S.seq) setBusy(`${what} ${done} of ${r.cards.length}`, done / r.cards.length);   // else the user went on
@@ -569,8 +571,8 @@ export function initStreetReports(el, ctx) {
   /** The attributes of a formatted tooltip that opens at the pointer. */
   const tipAttrs = tip => `data-tip="${esc(tip.text)}" data-tip-html="${esc(tip.html)}" data-tip-follow-pointer`;
   /** EV, equity and EQR of every seat as rows of a tooltip's table. */
-  const seatRows = (pp, pot) => [['EV', ...pp.map(x => x.out ? 'folded' : x.ev.toFixed(2))], ['Equity', ...pp.map(x => x.out ? '—' : pc(x.eq))],
-    ['EQR', ...pp.map(p => { const x = SR.eqr(p.ev, p.eq, pot); return x == null ? '—' : pc(x); })]];
+  const seatRows = (pp, lvl) => [['EV', ...pp.map(x => x.out ? 'folded' : x.ev.toFixed(2))], ['Equity', ...pp.map(x => x.out ? '—' : pc(x.eq))],
+    ['EQR', ...pp.map((n, p) => { const x = SR.eqrOf(lvl, n, p); return x == null ? '—' : pc(x); })]];
   const groupOptions = () => [
     { group: 'Kinds of card', options: groupsBy('kind').map(g => [g.key, `${g.label} (${g.sub})`]) },
     { group: 'One rank', options: groupsBy('rank').map(g => [g.key, g.label]) },
@@ -695,7 +697,7 @@ export function initStreetReports(el, ctx) {
     const r = S.rep, colors = colorsOf(lvl), lead = SR.leadOf(lvl.actions), a = lvl.actor;
     const value = card => {
       const p = lvl.cards[card].p[a];
-      return S.show === 'ev' ? p.ev : S.show === 'eq' ? p.eq : SR.eqr(p.ev, p.eq, lvl.pot) ?? 0;
+      return S.show === 'ev' ? p.ev : S.show === 'eq' ? p.eq : SR.eqrOf(lvl, p, a) ?? 0;
     };
     const max = S.show === 'strategy' ? 1 : Math.max(1e-9, ...r.cards.map(value));
     // EV, EQUITY and EQR bars are shaded as in Browse's EV view: from the
@@ -714,7 +716,7 @@ export function initStreetReports(el, ctx) {
     const what = S.show === 'strategy' ? lead.verb : S.show === 'ev' ? 'EV' : S.show === 'eq' ? 'equity' : 'EQR';
     const ctl = `<div class="sr-ctl"><span>Group by</span>` + seg('sr-by', BY_OPTIONS, S.by) +
       seg('sr-cols', [['card', 'EVERY CARD', 'One column per card, side by side in its group.'], ['group', 'TOTALS', 'One bar per group: all its cards added up.']], S.chartCols) + `<span>Show</span>` +
-      seg('sr-show', [['strategy', 'STRATEGY'], ['ev', 'EV'], ['eq', 'EQUITY'], ['eqr', 'EQR', 'Equity realization: EV over (pot × equity).']], S.show);
+      seg('sr-show', [['strategy', 'STRATEGY'], ['ev', 'EV'], ['eq', 'EQUITY'], ['eqr', 'EQR', eqrTip(lvl)]], S.show);
     const bindCtl = () => {
       bind('sr-by', k => { S.by = k; render(); });
       bind('sr-cols', k => { S.chartCols = k; render(); });
@@ -722,13 +724,13 @@ export function initStreetReports(el, ctx) {
     };
     const actRows = f => lvl.actions.map((x, k) => [x.label, pc(f[k]), colors[k]]);
     const groupTip = (g, all, note = '') => richTip({ title: g.label, sub: `${g.sub ? subText(g) + ' · ' : ''}${g.cards.length} ${r.street} card${g.cards.length === 1 ? '' : 's'} added up`,
-      rows: actRows(all.f), seats: seatRows(SR.poolPlayers(lvl, g.cards), lvl.pot), note });
+      rows: actRows(all.f), seats: seatRows(SR.poolPlayers(lvl, g.cards), lvl), note });
     const kinds = S.by === 'kind' ? groups : groupsBy('kind');
     if (S.chartCols === 'group') {
       // totals: one bar per group, its cards added up
       const rows = groups.map(g => {
         const all = SR.pool(lvl, g.cards), pp = SR.poolPlayers(lvl, g.cards)[a];
-        const v = S.show === 'strategy' ? SR.leadShare(all.f, lead) : S.show === 'ev' ? pp.ev : S.show === 'eq' ? pp.eq : SR.eqr(pp.ev, pp.eq, lvl.pot) ?? 0;
+        const v = S.show === 'strategy' ? SR.leadShare(all.f, lead) : S.show === 'ev' ? pp.ev : S.show === 'eq' ? pp.eq : SR.eqrOf(lvl, pp, a) ?? 0;
         return { g, all, pp, v };
       });
       const gmax = S.show === 'strategy' ? 1 : Math.max(1e-9, ...rows.map(x => x.v));
@@ -757,14 +759,14 @@ export function initStreetReports(el, ctx) {
       tracks.push(`repeat(${g.cards.length}, minmax(14px, 34px))`);
       const all = SR.pool(lvl, g.cards), pp = SR.poolPlayers(lvl, g.cards)[a];
       const number = S.show === 'strategy' ? pc(SR.leadShare(all.f, lead)) : S.show === 'ev' ? bb(pp.ev)
-        : S.show === 'eq' ? pc(pp.eq) : pc(SR.eqr(pp.ev, pp.eq, lvl.pot) ?? 0);
+        : S.show === 'eq' ? pc(pp.eq) : pc(SR.eqrOf(lvl, pp, a) ?? 0);
       const label = S.by === 'rank' ? g.label : g.label.toUpperCase();
       heads += `<div class="sr-gl" style="grid-column:${at} / span ${g.cards.length}" ${tipAttrs(groupTip(g, all))}><span>${esc(label)}</span>` +
         `<small>${tight ? '' : esc(what) + ' '}${number}</small></div>`;
       for (const card of g.cards) {
         const f = SR.pool(lvl, [card]).f, p = lvl.cards[card].p;
         const ctip = richTip({ title: card[0] + SUIT_GLYPH[card[1]], titleHtml: cardHtml(card), sub: kinds.find(k => k.cards.includes(card))?.label || '',
-          rows: actRows(f), seats: seatRows(p, lvl.pot), note: 'Click to open this card in Browse.' });
+          rows: actRows(f), seats: seatRows(p, lvl), note: 'Click to open this card in Browse.' });
         const stack = S.show === 'strategy'
           ? f.map((x, k) => `<i style="height:${(100 * x).toFixed(1)}%;background:${colors[k]}"></i>`).join('')
           : `<i style="height:${(100 * (1 - value(card) / max)).toFixed(1)}%;background:none"></i><i style="height:${(100 * value(card) / max).toFixed(1)}%;background:${shade(value(card))}"></i>`;
@@ -883,9 +885,10 @@ export function initStreetReports(el, ctx) {
             cells += `<div class="sr-cell" ${lazy(tip, rich)}><div class="sr-fill" style="height:100%;background:${bg}"></div><span>${name}</span>` +
               (Math.abs(d) >= 0.15 ? `<em>${d > 0 ? '+' : '−'}${Math.round(100 * Math.abs(d))}</em>` : '') + `</div>`;
           } else {
-            const t = Math.max(0, Math.min(1, o.ev / (lvl.pot || 1)));
-            const rich = () => richTip({ title: full, sub: on, facts: [['EV', `${o.ev.toFixed(2)} bb`], ['Share of the pot', pc(o.ev / (lvl.pot || 1))]] });
-            cells += `<div class="sr-cell" ${lazy(`${full} · EV ${o.ev.toFixed(2)} bb (${pc(o.ev / (lvl.pot || 1))} of the pot)`, rich)}>` +
+            const share = o.ev / (potWorth(lvl, lvl.actor) || 1), of = lvl.worth ? 'what winning is worth' : 'the pot';
+            const t = Math.max(0, Math.min(1, share));
+            const rich = () => richTip({ title: full, sub: on, facts: [['EV', `${o.ev.toFixed(2)} bb`], [`Share of ${of}`, pc(share)]] });
+            cells += `<div class="sr-cell" ${lazy(`${full} · EV ${o.ev.toFixed(2)} bb (${pc(share)} of ${of})`, rich)}>` +
               `<div class="sr-fill" style="height:100%;background:${heat(t, 60, 34)}"></div><span>${name}</span><em>${o.ev.toFixed(o.ev >= 10 ? 0 : 1)}</em></div>`;
           }
         }
@@ -1304,7 +1307,7 @@ export function initStreetReports(el, ctx) {
     const r = S.rep, a = lvl.actor;
     const rows = r.cards.map(card => {
       const f = SR.pool(lvl, [card]).f, p = lvl.cards[card].p;
-      return { card, kind: SR.cardKind(r.board, card), f, p, eqr: p.map(x => SR.eqr(x.ev, x.eq, lvl.pot)) };
+      return { card, kind: SR.cardKind(r.board, card), f, p, eqr: p.map((x, i) => SR.eqrOf(lvl, x, i)) };
     });
     const keyFn = {
       card: x => -(RANKS.indexOf(x.card[0]) * 4 + 'cdhs'.indexOf(x.card[1])), kind: x => SR.CARD_KINDS.findIndex(k => k[0] === x.kind),
@@ -1318,7 +1321,7 @@ export function initStreetReports(el, ctx) {
     const colors = colorsOf(lvl);
     body.innerHTML = `<div class="sr-tablewrap"><table class="sr-table"><tr>${th('card', 'CARD', '', 'l')}${th('kind', 'KIND', '', 'l')}<th class="l">${esc(pos(a))}'S PLAY</th>` +
       lvl.actions.map((x, k) => th('a' + k, x.label.toUpperCase())).join('') +
-      everyone().map(i => th('ev' + i, `${pos(i)} EV`) + th('eq' + i, 'EQUITY') + th('eqr' + i, 'EQR', 'Equity realization: EV over (pot × equity).')).join('') + `</tr>` +
+      everyone().map(i => th('ev' + i, `${pos(i)} EV`) + th('eq' + i, 'EQUITY') + th('eqr' + i, 'EQR', eqrTip(lvl))).join('') + `</tr>` +
       rows.map(x => `<tr data-card="${x.card}"><td class="card">${cardHtml(x.card)}</td><td class="l dim">${esc(SR.kindTitle(x.kind))}</td><td class="bar">${barHtml(x.f, colors, { h: 10 })}</td>` +
         x.f.map(v => `<td>${pc(v)}</td>`).join('') +
         everyone().map(i => x.p[i].out ? `<td class="dim" colspan="3" style="text-align:center">folded</td>` : `<td class="${i === a ? '' : 'dim'}">${x.p[i].ev.toFixed(2)}</td><td class="${i === a ? '' : 'dim'}">${pc(x.p[i].eq)}</td><td class="${i === a ? '' : 'dim'}">${x.eqr[i] == null ? '—' : pc(x.eqr[i])}</td>`).join('') + `</tr>`).join('') +

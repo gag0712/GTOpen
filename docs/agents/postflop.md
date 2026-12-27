@@ -31,7 +31,7 @@ Three-player postflop (`crates/server/src/multiway_api.rs`, solver in
 `crates/solver/src/multiway/`): `/api/mw/spot` takes `{board, ranges[3],
 starting_pot, stacks[3], sizes[3 streets]{bet, raise} or seat_sizes[3 seats][3
 streets]{bet, raise}, rake_pct, rake_cap, max_raises, allin_threshold (a
-percent), add_allin, seats[3]?, icm?}`;
+percent), add_allin, seats[3]?, icm?, side_gains?}`;
 `/api/mw/solve` (adds `engine`: `auto|gpu|cpu`, `algorithm`), `stop`, `status`
 (echoes `spot_request`), `node {path}`, `runouts {path}` and `exploit {path, exploiter}` in the
 heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
@@ -56,8 +56,18 @@ both other ranges; EVs are pot-share, so the three range EVs sum to the pot
 without rake. With payouts EVs are prize money in chips and a fold is still 0
 (`query::zeros`: what a fold is worth goes by who wins the pot then, so where
 the player can fold, that fold's own value is the 0); `worth` in a node's reply
-is what winning the pot brings each player, for EQR. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
-`others` = actor only, `all` = none).
+is what winning the pot brings each player, for EQR, with a side game too (below;
+`side_game: true` beside it). On big trees EVs at root-street nodes are cut back
+(`ev_skipped`: `others` = actor only, `all` = none).
+
+Side games, two and three players: `side_gains` in `/api/spot` and `/api/mw/spot`,
+`gains[winner][player]` in bb and in the order they act, as a Lab export carries
+it. It pays money with the pot, on top of the chips. A table of another size,
+with an entry that is no number, or beside `icm` is refused, in reports too
+(`side_game::check_gains`). It is part of the spot, so whatever solves on from a
+spot has it (locks, SOLVE CLOSER, OTHER BET SIZES, WHY's hidden solve). What
+copies a spot by hand has to take it along with `icm`. Saves, EVs and tests:
+[Side games](../technical_reference.md#side-games).
 
 The rules of a three-player tree (`MwRules` in `multiway/tree.rs`) have changed,
 and a save holds numbers for the decisions of the tree it was solved on: read

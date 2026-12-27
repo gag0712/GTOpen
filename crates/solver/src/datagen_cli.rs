@@ -763,6 +763,14 @@ fn solve_money(
     })
 }
 
+pub fn no_side_game(game: &str, s: &solver::preflop::PreflopSolver) {
+    if s.cfg.side_game.is_some() {
+        fail(format!(
+            "{game}: the game has a side game, and its flops are not ordinary ones"
+        ));
+    }
+}
+
 /// Export a solved preflop game's heads-up flop leaves (the ones the learned
 /// model corrects) as datagen examples, so exact flop solves can score the
 /// realization models on the ranges a real preflop solution produces
@@ -785,11 +793,15 @@ fn solve_money(
 /// net, say) and its leaves can then be compared flop for flop with the
 /// earlier solve's: without this most of the difference between two exports
 /// is which flops each leaf happened to draw.
+///
+/// A game with a side game is refused: an example has no word for it, and its
+/// flops would pass for ordinary ones.
 fn leaves(o: &Opts) {
     use solver::preflop::{equity::EquityTable, leafnet::POT_TYPES, PreflopSolver};
     let game = o.positional.first().unwrap_or_else(|| fail(USAGE.into()));
     let eq = Arc::new(EquityTable::standard());
     let s = PreflopSolver::load_game(game, eq).unwrap_or_else(|e| fail(format!("{game}: {e}")));
+    no_side_game(game, &s);
     let mut all = s.hu_flop_leaves();
     let total: f64 = all.iter().map(|l| l.reach * l.pot_bb).sum();
     all.sort_by(|a, b| {

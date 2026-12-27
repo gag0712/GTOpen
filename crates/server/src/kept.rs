@@ -35,6 +35,7 @@ use solver::{
     icm::postflop::PostflopIcm,
     multiway::{self, query::MwNodeView, tree::MwRules, MwSolver, MwSpotConfig},
     query::{HistoryStep, PathStep, PROFILE_LABEL},
+    side_game::Gains,
     store::Storage,
     tree::StreetSizing,
     NodeView, Range, Solver, SpotConfig,
@@ -314,6 +315,7 @@ struct Game {
     /// Share of the pot and the most it takes.
     rake: (f64, f64),
     icm: Option<PostflopIcm>,
+    side_gains: Option<Gains>,
     locks: Locks,
     /// "Trust the read", where a player model is on.
     trust: Option<f32>,
@@ -357,6 +359,7 @@ impl Game {
             max_raises: t.max_raises,
             rake: (t.rake_pct, t.rake_cap),
             icm: t.icm.clone(),
+            side_gains: t.side_gains.clone(),
             locks,
             trust: None,
         }
@@ -376,6 +379,7 @@ impl Game {
             max_raises: t.max_raises,
             rake: (t.rake_pct, t.rake_cap),
             icm: t.icm.clone(),
+            side_gains: t.side_gains.clone(),
             locks,
             trust: None,
         }
@@ -593,6 +597,12 @@ fn differences(now: &Game, kept: &Game) -> Vec<String> {
         (Some(_), None) => say("with tournament payouts, was without".into(), None),
         (None, Some(_)) => say("without tournament payouts, was with".into(), None),
         (a, b) if a != b => say("other tournament payouts".into(), None),
+        _ => {}
+    }
+    match (&now.side_gains, &kept.side_gains) {
+        (Some(_), None) => say("with a side game, was without".into(), None),
+        (None, Some(_)) => say("without a side game, was with".into(), None),
+        (a, b) if a != b => say("other side game amounts".into(), None),
         _ => {}
     }
     let all: Vec<String> = every.map(|p| now.name(p)).collect();
@@ -1421,6 +1431,19 @@ mod tests {
             differences(&with(locks(2), 30.0), &kept),
             ["maybe other locks", "pot 30, was 20"]
         );
+    }
+
+    #[test]
+    fn a_side_game_is_told_apart() {
+        let with = |gain: Option<f64>| Game {
+            side_gains: gain.map(|g| vec![vec![g, -g], vec![-g, g]]),
+            ..game("Ks8s4d2c7h")
+        };
+        let said = |now, kept| differences(&with(now), &with(kept));
+        assert_eq!(said(Some(6.0), None), ["with a side game, was without"]);
+        assert_eq!(said(None, Some(6.0)), ["without a side game, was with"]);
+        assert_eq!(said(Some(6.0), Some(3.0)), ["other side game amounts"]);
+        assert!(said(Some(6.0), Some(6.0)).is_empty() && said(None, None).is_empty());
     }
 
     #[test]

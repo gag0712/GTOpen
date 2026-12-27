@@ -13,7 +13,7 @@ mod dice;
 
 use std::sync::{Arc, OnceLock};
 
-use dice::{apart, far, play_all, Dice};
+use dice::{apart, far, play_all, side_game, Dice};
 use serde_json::{json, Value};
 #[cfg(not(feature = "card"))]
 use solver::metal::preflop::MetalPreflop;
@@ -89,6 +89,11 @@ impl Card {
     fn fetch(&mut self, s: &mut PreflopSolver) -> Result<(), String> {
         self.0.sync_to_cpu(s)
     }
+
+    /// (leaf_tests.rs and leaf3_tests.rs try the nets on a card)
+    fn nets(&mut self, _: &mut PreflopSolver) -> Result<Option<f64>, String> {
+        Ok(None)
+    }
 }
 
 /// The Lab's engine on a Mac's GPU.
@@ -116,6 +121,30 @@ impl Card {
 
     fn fetch(&mut self, s: &mut PreflopSolver) -> Result<(), String> {
         self.0.sync_to_cpu(s)
+    }
+
+    /// Where the leaf nets are asked here: how far what they say of the
+    /// strategies of `s` is from what the CPU's say, in pots, and how far that
+    /// moves the gaps and values, as a share of the largest.
+    fn nets(&mut self, s: &mut PreflopSolver) -> Result<Option<f64>, String> {
+        if !self.0.runs_the_nets(s) {
+            return Ok(None);
+        }
+        let priced = |s: &PreflopSolver| {
+            let (gaps, evs) = s.gaps_and_evs();
+            let (_, _, corrections) = s.leaf_terminals().unwrap();
+            ([gaps, evs].concat(), corrections.to_vec())
+        };
+        s.leaf_mark_moved();
+        self.0.leaf_settle(s);
+        // (after an error the CPU's would have been asked)
+        self.0.synchronize()?;
+        let (values, corrections) = priced(s);
+        s.leaf_settle(true);
+        let (right, theirs) = priced(s);
+        let largest = right.iter().fold(1f64, |most, v| most.max(v.abs()));
+        let off = apart(&corrections, &theirs) as f64;
+        Ok(Some(off.max(far(&values, &right) / largest)))
     }
 }
 
@@ -386,11 +415,15 @@ fn play(number: u64) -> Result<String, String> {
     let mut d = Dice::new(number);
     // one that the CPU does a round of in a moment
     let game = loop {
-        let game = settings(&mut d);
+        let mut game = settings(&mut d);
+        let seats = game["posts"].as_array().unwrap().len();
+        if let (None, Some(side)) = (game.get("icm"), side_game(number, seats)) {
+            game["side_game"] = json!(side);
+        }
         let Ok(tree) = estimate_tree(&serde_json::from_value(game.clone()).unwrap()) else {
             continue;
         };
-        let most = [0, 0, 2_000, 700, 500][game["posts"].as_array().unwrap().len().min(4)];
+        let most = [0, 0, 2_000, 700, 500][seats.min(4)];
         if !tree.truncated && (3..=most).contains(&tree.nodes) {
             break game;
         }
@@ -479,9 +512,18 @@ fn play(number: u64) -> Result<String, String> {
     }
     card.fetch(&mut host).map_err(named)?;
     same_measure(&mut card, &host, "after four rounds").map_err(named)?;
+    let side_game = match cpu.cfg.side_game {
+        Some(_) => "a side game, ",
+        None => "",
+    };
+    let nets = match card.nets(&mut host).map_err(named)? {
+        Some(off) if off > 2e-4 => return Err(named(format!("the leaf nets are {off:.1e} apart"))),
+        Some(off) => format!(", nets {off:.1e}"),
+        None => String::new(),
+    };
     Ok(format!(
-        "{} seats, {} spots, {many}, {plan}: one round {regrets:.1e} and {sums:.1e} apart, measured \
-         {measured:.1e}; {done}",
+        "{side_game}{} seats, {} spots, {many}, {plan}: one round {regrets:.1e} and {sums:.1e} \
+         apart, measured {measured:.1e}{nets}; {done}",
         cpu.cfg.positions.len(),
         cpu.nodes.len()
     ))

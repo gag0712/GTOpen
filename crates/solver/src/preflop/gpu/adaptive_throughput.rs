@@ -94,12 +94,12 @@ impl PreflopGpu {
         budget_mb: u64,
     ) -> Result<(Self, ThroughputSelection), String> {
         // Shared evaluation has one value for every seat that looks at the same
-        // ranges. With payouts each seat has money of its own there, and the
-        // passes of the trust dial swap the seat modes: those two keep the
-        // normal plan. Packed tables are about the ranges alone, so a game with
-        // payouts has them too.
+        // ranges. With payouts or a side game each seat has money of its own
+        // there, and the passes of the trust dial swap the seat modes: those
+        // keep the normal plan. Packed tables are about the ranges alone, so
+        // they have them too.
         let normal = if s.icm.is_some() {
-            Some("ICM games use the normal GPU plan")
+            Some("ICM games and side games use the normal GPU plan")
         } else if s.rnr_active().is_some() {
             Some("the trust dial uses the normal GPU plan")
         } else {

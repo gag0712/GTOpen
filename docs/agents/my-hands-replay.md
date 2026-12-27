@@ -161,6 +161,17 @@ Colours: the bars are grey-blue on purpose; green, yellow and red mean a
 decision against the solve in this panel. Not before the flop (no equity is
 kept there) and two players only.
 
+IN A SIDE GAME (stand-up, squid, a prize for one seat) taking the pot brings more
+than its chips, and the solve's values count that. So every sum has it as a part
+of the pot, or the rows would not close: pot odds, EQR, "call − fold" and the
+folds a bluff needs with what the pot is worth on top to the USER (`side` in
+`moneyAt`), MDF with what it is worth to the player who BET (`theirs`). The sum
+names it ("+ 1.2 side game") and the tooltip says why. The amounts are the gains
+the flop was solved with, by the hand's seats (`hand.sideGains`, set by
+`withSideGame` in `hand_check.js` from the job, by Practice from its spot);
+`sideExtra` in `preflop_side_game.js` makes one number of them. With three in the
+pot it is winning against the average of the two others winning.
+
 ODDS ON A DECISION THAT WAS NOT CHECKED (Matt, 2026-12-24, of a fold to an
 all-in the solve makes 0% of the time: "I still would have liked to see my
 odds here to make this all-in call"; `bareOdds` in `hand_odds.js`, server

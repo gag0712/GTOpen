@@ -127,7 +127,7 @@ impl Case {
     /// Every raise at most once: few spots for many seats.
     const ONE_RAISE: &str =
         r#"{"stack": 6, "open_raises": [2], "max_raises": 1, "add_allin": false, "limp": false}"#;
-    pub const ALL: [Case; 18] = [
+    pub const ALL: [Case; 19] = [
         Case {
             name: "two players",
             seats: 2,
@@ -180,6 +180,14 @@ impl Case {
         },
         Case::BLOCKERS,
         Case::PRIZES,
+        Case {
+            name: "a side game with side pots, rake and learned flop values",
+            settings: learned!(
+                r#""leaf_net_3p": "v1", "stacks": [20, 6, 14], "no_flop_no_drop": false,
+                "side_game": {"kind": "squid", "amount": 2, "held": [0, 1, 0]}"#
+            ),
+            ..Case::PLAIN
+        },
         Case::TRUST,
         Case::NET,
         Case::THREE_WAY_NET,

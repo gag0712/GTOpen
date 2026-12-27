@@ -21,6 +21,7 @@ export function reportCardFacts(summary = {}) {
     summary.bb ? `${fmtNum(summary.bb)}bb` : '',
     summary.players ? `${summary.players}-max` : '',
     summary.rake_pct != null ? `${fmtNum(summary.rake_pct)}% rake` : '',
+    summary.side_game ? 'side game' : '',
   ].filter(Boolean).join(' · ');
   const menu = side => (summary[`${side}_sizes`] || [])
     .map((s, i) => `${STREET[i] || i + 1} ${s}`).join(' · ');

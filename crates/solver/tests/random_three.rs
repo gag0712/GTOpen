@@ -13,7 +13,9 @@ mod dice;
 
 use std::sync::Arc;
 
-use after_flop::{board, dealt, prizes, range, same_round, well_kept, Decision, Kept, Learned};
+use after_flop::{
+    board, dealt, prizes, range, same_round, side_gains, well_kept, Decision, Kept, Learned,
+};
 use dice::{far, play_all, Dice};
 #[cfg(not(feature = "card"))]
 use solver::metal::three::MwMetalSolver;
@@ -132,7 +134,7 @@ fn learned(s: &MwSolver) -> [Learned<'_>; NP] {
     })
 }
 
-fn spot(d: &mut Dice) -> Result<MwSpot, String> {
+fn spot(number: u64, d: &mut Dice) -> Result<MwSpot, String> {
     let cards = d.pick(&[3, 4, 4, 5, 5]);
     let pot = d.pick(&[3.0, 9.0, 30.0]);
     let depth = |d: &mut Dice| pot * d.pick(&[0.2, 0.5, 1.0, 1.7, 3.0, 8.0]);
@@ -164,12 +166,16 @@ fn spot(d: &mut Dice) -> Result<MwSpot, String> {
         add_allin: d.chance(0.2),
         max_raises: 1 + d.below(3) as u8,
         icm: None,
+        side_gains: None,
     };
     if d.chance(0.3) {
         tree.icm = Some(prizes(d, NP, None));
     } else if d.chance(0.5) {
         tree.rake_pct = d.pick(&[0.025, 0.05, 0.1]);
         tree.rake_cap = d.pick(&[0.0, 0.5, 3.0]);
+    }
+    if tree.icm.is_none() {
+        tree.side_gains = side_gains(number, NP);
     }
     let most = [6, 20, 100][cards - 3];
     let config = MwSpotConfig {
@@ -269,7 +275,9 @@ fn play(number: u64) -> Result<String, String> {
     let mut d = Dice::new(number);
     // one that the CPU does a round of in a moment
     let spot = loop {
-        let Ok(spot) = spot(&mut d) else { continue };
+        let Ok(spot) = spot(number, &mut d) else {
+            continue;
+        };
         let numbers: u64 = spot.tree.data_size.iter().sum();
         if (1..=8_000_000).contains(&numbers) && spot.hands.iter().all(|h| !h.is_empty()) {
             break Arc::new(spot);
@@ -353,9 +361,13 @@ fn play(number: u64) -> Result<String, String> {
     }
     card.fetch(&mut host).map_err(named)?;
     same_measure(&mut card, &host, "after four rounds").map_err(named)?;
+    let side_game = match spot.config.tree.side_gains {
+        Some(_) => "a side game, ",
+        None => "",
+    };
     Ok(format!(
-        "{} cards, {} x {} x {} hands, {} spots, {storage:?} {algo:?}, {}: {told}, measured \
-         {most:.1e}% apart; {done}",
+        "{side_game}{} cards, {} x {} x {} hands, {} spots, {storage:?} {algo:?}, {}: {told}, \
+         measured {most:.1e}% apart; {done}",
         host.spot.board.len(),
         host.spot.hands[0].len(),
         host.spot.hands[1].len(),

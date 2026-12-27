@@ -22,6 +22,12 @@
 // half a loss. pf_icm_split adds it to the showdown values of the two players;
 // for a folded seat it is part of the constant this kernel sets.
 //
+// A cash game with a side game comes through here as well (IcmTables::
+// build_side): V is then chips net of rake plus the side game's money. The
+// coefficient V[win] - V[lose] stands for the pot after rake; `gross` is the
+// pot before rake over that, for the learned corrections, which are shares
+// of the pot before rake (1 in games with payouts, which are not raked).
+//
 // V[t] weighs how the other pots fall by the other seats' range-against-range
 // chances: the product of their heads-up chances, normalized, exactly as
 // icm_range_odds() on the CPU. A range meets others in many pots, and those who
@@ -146,6 +152,7 @@ extern "C" __global__ void pf_icm_prepare(
     const float* __restrict__ flop_pot, const float* __restrict__ commit,
     const float* __restrict__ wins,
     int has_split, const float* __restrict__ split, const u32* __restrict__ tie_row_of,
+    const float* __restrict__ gross,
     const u32* __restrict__ needs_odds,
     float* pots, float* potg, float* invested, float* sp_amount)
 {
@@ -237,7 +244,7 @@ extern "C" __global__ void pf_icm_prepare(
     } else if (kind == 1) {
         c = fmaxf(c, 0.f);
         pots[nd] = c;
-        potg[nd] = c;
+        potg[nd] = c * gross[t];
         invested[ip] = -base;
     } else {
         u32 base_at = sp_base[t];
