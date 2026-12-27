@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.118.5 - 2026-12-27
+
+- Preflop Lab with tournament payouts: when two players are all-in and split the pot, the split now has its real price. It counted as half a win and half a loss. That is right for chips and wrong for prizes, because in a split nobody goes out and nobody moves up a place. Only games with bounties had it right. Ranges move a little: on a bubble with 10 bb the small blind now shoves 71.9% of the hands instead of 75.4%, and the big blind calls slightly more. Thanks to Atatapupu, who found it (issue 345 of the original).
+- A tournament game without bounties that you saved before opens with the ranges you saved, but without its accuracy. Press RE-SOLVE to bring it up to the new prices.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.118.4 - 2026-12-27
 
 - "Trust the read" is saved now, after the flop and in the Preflop Lab. Load a solve you made with the dial under 100%, also after a restart, and the level, the play and the line about what the read wins and risks are back, and SOLVE goes on from there. Until now such a save opened as if you trusted the read fully, and solving on mixed two games. If you stopped a solve after the flop, that line comes back with the next one. Thanks to Atatapupu, who found it (issue 348 of the original).

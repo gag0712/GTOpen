@@ -17,11 +17,10 @@
 // (preflop/icm.rs StackOff): its value blends in the all-in's win-all and
 // lose-all values, still linear in the flop pot share.
 //
-// In a game with bounties an all-in between two players also counts split
-// pots apart (preflop/icm.rs icm_add_split): `split` holds what a split is
-// worth beyond half a win and half a loss. pf_icm_split adds it to the
-// showdown values of the two players; for a folded seat it is part of the
-// constant this kernel sets.
+// An all-in between two players also counts split pots apart (preflop/icm.rs
+// icm_add_split): `split` holds what a split is worth beyond half a win and
+// half a loss. pf_icm_split adds it to the showdown values of the two players;
+// for a folded seat it is part of the constant this kernel sets.
 //
 // V[t] weighs how the other pots fall by the other seats' range-against-range
 // chances: the product of their heads-up chances, normalized, exactly as
@@ -135,6 +134,12 @@ extern "C" __global__ void pf_icm_prepare(
         if (threadIdx.x == 0) invested[ip] = -values[(size_t)o0 * np + p];
         return;
     }
+    // Another seat never gets here: every kernel that reads the money works out
+    // this same product first, and pays nothing without looking at it.
+    float prob = 1.f;
+    for (int q = 0; q < np; q++)
+        if (q != p) prob *= reach_mass[reach_src[(size_t)nd * np + q]];
+    if (prob <= 0.f) return;
     __shared__ float dist[ICM_SEATS][NC];
     __shared__ float pr[ICM_SEATS][ICM_SEATS];
     __shared__ int has[ICM_SEATS];
@@ -243,9 +248,9 @@ extern "C" __global__ void pf_icm_prepare(
     }
 }
 
-// Split pots of an all-in between traverser p and one other player, in games
-// with bounties. One block per such terminal, after its showdown value is
-// written and before blockers rescale it (removal.cu). deals[j*NC+h] is the
+// Split pots of an all-in between traverser p and one other player. One block
+// per terminal where they count apart, after its showdown value is written and
+// before blockers rescale it (removal.cu). deals[j*NC+h] is the
 // blockers' weight of opponent class j against hero class h (1 without
 // blockers), tied[j*NC+h] that times the chance the two split.
 extern "C" __global__ void pf_icm_split(

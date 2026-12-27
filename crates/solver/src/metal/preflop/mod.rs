@@ -97,6 +97,7 @@ struct Tables {
     mass: u64,
     ranks: u64,
     matchups: u64,
+    tie_rows: u64,
     regrets: u64,
     sums: u64,
     values: u64,
@@ -106,7 +107,6 @@ struct Tables {
     seats: u32,
     blockers: u32,
     blocks: u32,
-    bounties: u32,
     trust: f32,
     arena: u32,
 }
@@ -466,6 +466,7 @@ impl MetalPreflop {
             mass: mass.address(),
             ranks: ranks.address(),
             matchups: matchups.address(),
+            tie_rows: put(device.upload(&plan.tie_rows))?,
             regrets: regrets.address(),
             sums: sums.address(),
             values: values.address(),
@@ -475,7 +476,6 @@ impl MetalPreflop {
             seats: plan.seats as u32,
             blockers: s.cfg.card_removal as u32,
             blocks: plan.reach_blocks as u32,
-            bounties: s.cfg.has_bounties() as u32,
             trust: trust.map_or(1.0, |t| t.trust),
             arena: arena_len as u32,
         };
@@ -859,14 +859,10 @@ fn three_of(s: &PreflopSolver) -> usize {
     s.three_way.as_ref().map_or(0, |_| ThreeTables::LEN)
 }
 
-/// One table for payouts, two with bounties.
+/// With payouts: a row for each reach block, then the rows for splits.
 fn matchups_of(s: &PreflopSolver, plan: &Plan) -> usize {
-    let tables = match (&s.cfg.icm, s.cfg.has_bounties()) {
-        (None, _) => 0,
-        (_, false) => 1,
-        (_, true) => 2,
-    };
-    tables * plan.reach_blocks * NUM_CLASSES
+    let rows = s.icm.as_ref().map_or(0, |_| plan.reach_blocks + plan.ties);
+    rows * NUM_CLASSES
 }
 
 /// Bytes of GPU buffers for a planned game.
@@ -885,6 +881,7 @@ fn bytes_of(s: &PreflopSolver, plan: &Plan) -> u64 {
         + plan.sources.len()
         + plan.kid_slots.len()
         + plan.lists.len()
+        + plan.tie_rows.len()
         + plan.prize_items.len()
         + plan.masks.len()
         + plan.winners.len()
@@ -964,6 +961,7 @@ impl Schedule<'_> {
         end(ops);
         for b in blocks {
             push(ops, op(Which::Matchups, b.fours, 0, 0));
+            push(ops, op(Which::Matchups, b.ties, 0, 1));
         }
         end(ops);
     }
