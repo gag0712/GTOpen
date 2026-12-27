@@ -229,7 +229,8 @@ pub struct HandView {
     pub eq: Option<f32>,
     /// EV in pot-share convention (chips owned of final pot, incl. future bets):
     /// counted from giving up here, so a fold is 0. With prizes it is the
-    /// prize money won over that, in chips (`Spot::given_up`).
+    /// prize money won over that, in chips (`Spot::given_up`); with a side
+    /// game its money is in it, over what giving up brings there.
     pub ev: Option<f32>,
     /// Acting player only: average strategy per action.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -250,10 +251,13 @@ pub struct NodeView {
     pub street: u8,
     pub board: Vec<String>,
     pub pot: f64,
-    /// With prizes at stake: what the whole pot is worth to each player, in
-    /// the units of the EVs.
+    /// With prizes or a side game: what the whole pot is worth to each
+    /// player, in the units of the EVs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worth: Option<[f64; 2]>,
+    /// It is a side game's money that makes it so, not prizes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub side_game: bool,
     pub put: [f64; 2],
     pub player: Option<u8>,
     pub actions: Vec<ActionView>,
@@ -681,6 +685,7 @@ impl Solver {
             board,
             pot,
             worth: spot.pot_worth(node),
+            side_game: spot.tree.config.side_gains.is_some(),
             put: node.put,
             player: if node.kind == KIND_ACTION {
                 Some(node.player)

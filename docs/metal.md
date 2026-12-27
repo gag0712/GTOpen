@@ -8,11 +8,12 @@ solve on the CPU.
 
 - Two-player postflop: Solve Postflop, SOLVE CLOSER and OTHER BET SIZES in
   Browse, reports, size comparisons, My Hands.
-  Node locks, player models, rake, ICM, bounties, suit symmetry, DCFR and CFR+.
+  Node locks, player models, rake, ICM, bounties, side games, suit symmetry, DCFR
+  and CFR+.
 - Three-player postflop: Solve Postflop, SOLVE CLOSER and OTHER BET SIZES in
   Browse, reports, My Hands. Unequal stacks and side pots, rake, ICM, bounties,
-  a menu per seat, node locks, a flop solved on after a lock, suit symmetry,
-  DCFR and CFR+.
+  side games, a menu per seat, node locks, a flop solved on after a lock, suit
+  symmetry, DCFR and CFR+.
 - The Preflop Lab, which has an engine and [a section](#the-preflop-lab) of its
   own.
 - Not covered, and solved on the CPU: PCFR+, least-exploitable locks and "trust
@@ -159,9 +160,9 @@ and the same accuracy check. The server's side is
 
 Covered is every game the page builds, with two to nine seats: side pots, antes,
 straddles, splash pots, rake, blockers, the learned flop values, payouts and
-bounties, "3 players · exact equity", and the older ways to value a flop that
-saved games still name. So are frozen seats, player models, locks, HERO and
-"trust the read" at any percentage.
+bounties, side games, "3 players · exact equity", and the older ways to value a
+flop that saved games still name. So are frozen seats, player models, locks,
+HERO and "trust the read" at any percentage.
 
 The CPU solves, and the page says so before the solve:
 
@@ -197,6 +198,9 @@ How it works:
   on top: `split` adds it for the two, `prizes` for those who folded. How often
   the two split is worked out with the other matchups, for the ranges of such
   all-ins only (`tie_rows`).
+- A side game goes the same way: a pot is worth its chips net of rake and the side
+  game's money. The nets' corrections are shares of the pot before rake, so for
+  them `gross` puts the rake back (1 with payouts, which have none).
 - The leaf nets run on the GPU as well (`nets.rs`, `nets.metal`), every 5 rounds
   (`REFRESH_EVERY`) and at a check. Everybody's ranges go down the tree under the
   average strategies, the flops go through a net 256 at a time, and the CPU's

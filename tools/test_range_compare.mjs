@@ -62,6 +62,9 @@ for (const [eq, key] of [[1, 'eqa_90'], [0.9, 'eqa_90'], [0.8999, 'eqa_80'], [0.
   const view = { pot: 25, worth: [20, 15.5] };
   assert.deepEqual([potWorth(view, 0), potWorth(view, 1), potWorth({ pot: 25 }, 1)], [20, 15.5, 25]);
   assert.ok(eqrTip(view).includes('prize money') && !eqrTip({ pot: 25 }).includes('prize'));
+  // a side game's money is no prize money: its own words
+  assert.ok(eqrTip({ ...view, side_game: true }).includes('what winning the pot is worth, the side game included'));
+  assert.ok(!eqrTip({ ...view, side_game: true }).includes('prize'));
   const hands = [[hand(1, 5, 0.5, 1)], [hand(1, 7.75, 0.5, 1)]];
   const [, ev, , eqr] = compareRows(hands, [0, 1].map(p => potWorth(view, p))).top;
   near(eqr.vals[0], 0.5, 'EQR of the first');

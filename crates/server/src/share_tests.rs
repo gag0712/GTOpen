@@ -846,6 +846,12 @@ fn a_finished_solve_is_shared_as_it_is() {
         .lock_node(&[], solver::LockMode::Freeze, "kept".into())
         .unwrap();
     offer_solved(&share, finished(&locked, it4, pct4, "postflop", None));
+    // the same spot with a side game on top: an example has no word for it
+    let mut played = sized_spot(&s, "9h8h2c");
+    played.side_gains = Some(vec![vec![2.0, -2.0], vec![-2.0, 2.0]]);
+    let (side_game, it5, pct5) = solved(&played);
+    assert!(pct5 <= fmt::OWN_MAX_EXPLOIT, "solved to {pct5}%");
+    offer_solved(&share, finished(&side_game, it5, pct5, "postflop", None));
     assert!(inbox_solved(&share).is_empty(), "none of these is shared");
     let _ = std::fs::remove_dir_all(&share.dir);
 }

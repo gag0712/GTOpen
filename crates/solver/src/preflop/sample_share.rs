@@ -373,16 +373,70 @@ mod tests {
         assert!(parts.arena_snapshot() == through.arena_snapshot());
     }
 
+    /// The amounts of a side game do not go by the samples: a pass on a
+    /// window counts them in full, and over all windows a pot of three or four
+    /// is worth what it is on every sample.
+    #[test]
+    fn a_window_prices_a_side_game_in_full() {
+        let short = serde_json::json!([5.0, 12.0, 7.0, 9.0]);
+        let squid = serde_json::json!({"kind": "squid", "amount": 3.0, "held": [0, 1, 0, 0]});
+        let mut s = four_seats(serde_json::json!({"stacks": short, "add_allin": true,
+            "side_game": squid}));
+        let plain = four_seats(serde_json::json!({"stacks": short, "add_allin": true}));
+        let reaches = ranges(4);
+        let value = |s: &PreflopSolver, node: usize, seat: usize| {
+            let mut v = [0f32; NUM_CLASSES];
+            s.terminal_value(node, seat, &reaches, &mut v);
+            v.map(|x| x as f64)
+        };
+        let far = |a: &[f64], b: &[f64]| {
+            let apart = a.iter().zip(b).map(|(x, y)| (x - y).abs());
+            apart.fold(0f64, f64::max)
+        };
+        let (mut pots, mut sides) = (0, 0);
+        for node in 0..s.nodes.len() {
+            let nd = &s.nodes[node];
+            if nd.kind != crate::preflop::KIND_POT_SHARE || nd.live.count_ones() < 3 {
+                continue;
+            }
+            (pots, sides) = (pots + 1, sides + usize::from(!nd.side_pots.is_empty()));
+            for seat in 0..4 {
+                s.share.close();
+                let every = value(&s, node, seat);
+                assert!(
+                    far(&every, &value(&plain, node, seat)) > 0.3,
+                    "{node} {seat}"
+                );
+                let mut mean = [0f64; NUM_CLASSES];
+                for w in 0..WINDOWS {
+                    s.share.window = Some((w * WINDOW_STEP, 64));
+                    let some = value(&s, node, seat);
+                    let each = mean.iter_mut().zip(some);
+                    each.for_each(|(mean, x)| *mean += x / WINDOWS as f64);
+                }
+                let off = far(&mean, &every);
+                assert!(off < 2e-5, "terminal {node}, seat {seat}: {off} bb apart");
+            }
+        }
+        assert!(
+            pots > 10 && sides > 3,
+            "{pots} pots, {sides} with side pots"
+        );
+    }
+
     /// The gap falls as with every sample, for each kind of pot the samples
-    /// price: plain ones, side pots, tournament payouts.
+    /// price: plain ones, side pots, tournament payouts, side games.
     #[test]
     fn a_share_gets_a_game_as_close() {
         let short = serde_json::json!([5.0, 12.0, 7.0, 9.0]);
+        let stand_up = serde_json::json!({"kind": "stand_up", "amount": 4.0,
+            "standing": [true, false, true, true]});
         let games = [
             serde_json::json!({}),
             serde_json::json!({"stacks": short, "add_allin": true, "card_removal": true}),
             serde_json::json!({"stacks": short, "add_allin": true, "rake_pct": 0.0,
                 "icm": {"payouts": [50.0, 30.0, 20.0]}}),
+            serde_json::json!({"stacks": short, "add_allin": true, "side_game": stand_up}),
         ];
         for game in games {
             let (mut some, mut every) = (four_seats(game.clone()), four_seats(game.clone()));

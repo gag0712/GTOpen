@@ -10,6 +10,9 @@
 //!   writes this kind. It answers everything the full one does; solving on
 //!   from it takes more rounds (docs/technical_reference.md, "Small saves").
 //!
+//! The magic line also says what an older GTOpen would drop without a word:
+//! tournament prizes, a side game, a dial below 100%. It refuses the file then.
+//!
 //! A solve that trusts a player model less than fully (`rnr.rs`) has a second
 //! villain, who learns against the hero. Either kind then holds his numbers
 //! too, behind those of the two players, and the level of the dial.
@@ -35,7 +38,9 @@ const MAGIC: &[u8] = b"GTOSOLVE2\n";
 /// Tournament (ICM) saves: older binaries refuse them instead of continuing
 /// the arenas as a chip-EV game.
 const MAGIC_ICM: &[u8] = b"GTOSOLVE3\n";
-/// Small saves, with or without payouts.
+/// Small saves, with or without payouts. The original GTOpen has the same line
+/// over its full saves of a game with a side game: `Kind::with` tells the two
+/// apart by their headers.
 const MAGIC_SMALL: &[u8] = b"GTOSOLVE4\n";
 /// Small and full saves of a solve that trusts a player model less than fully,
 /// with or without payouts: older binaries refuse them instead of going on
@@ -44,26 +49,65 @@ const MAGIC_SMALL: &[u8] = b"GTOSOLVE4\n";
 /// other for another kind.
 const MAGIC_TRUST_SMALL: &[u8] = b"GTOSOLVET\n";
 const MAGIC_TRUST: &[u8] = b"GTOSOLVEU\n";
+/// Small and full saves of a cash game with a side game, with the dial below
+/// 100% or not: older binaries would drop the side game and go on with the
+/// numbers as if only the chips counted.
+const MAGIC_SIDE_GAME_SMALL: &[u8] = b"GTOSOLVES\n";
+const MAGIC_SIDE_GAME: &[u8] = b"GTOSOLVEG\n";
 
 /// What the magic line of a save says about it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Kind {
     /// The small kind, not the full one.
     pub small: bool,
-    /// Solved with the "trust the read" dial below 100%.
+    /// Solved with the "trust the read" dial below 100%. The lines for a side
+    /// game leave this to the header.
     pub trust: bool,
+    /// A cash game with a side game.
+    pub side_game: bool,
 }
 
 impl Kind {
     pub fn of(magic: &[u8]) -> Result<Kind, String> {
-        let (small, trust) = match magic {
-            MAGIC | MAGIC_ICM => (false, false),
-            MAGIC_SMALL => (true, false),
-            MAGIC_TRUST => (false, true),
-            MAGIC_TRUST_SMALL => (true, true),
+        let (small, trust, side_game) = match magic {
+            MAGIC | MAGIC_ICM => (false, false, false),
+            MAGIC_SMALL => (true, false, false),
+            MAGIC_TRUST => (false, true, false),
+            MAGIC_TRUST_SMALL => (true, true, false),
+            MAGIC_SIDE_GAME => (false, false, true),
+            MAGIC_SIDE_GAME_SMALL => (true, false, true),
             _ => return Err("not a solver save file".to_string()),
         };
-        Ok(Kind { small, trust })
+        Ok(Kind {
+            small,
+            trust,
+            side_game,
+        })
+    }
+
+    /// The kind once the header has been read: whether it has a `shape`, which
+    /// only small saves do, a side game, and a dial.
+    pub fn with(self, shape: bool, side_game: bool, dial: bool) -> Result<Kind, String> {
+        let plain_small = self.small && !self.trust && !self.side_game;
+        let kind = if plain_small && side_game && !shape {
+            // a full save from the original GTOpen (1.74.0 and later)
+            Kind {
+                small: false,
+                trust: false,
+                side_game: true,
+            }
+        } else if self.side_game {
+            Kind {
+                trust: dial,
+                ..self
+            }
+        } else {
+            self
+        };
+        if kind.side_game != side_game {
+            return Err("bad header: its side game does not fit this kind of save".into());
+        }
+        Ok(kind)
     }
 }
 
@@ -329,6 +373,7 @@ impl Solver {
         self.require_arenas()?;
         let dial = self.rnr_active();
         let magic = match dial {
+            _ if self.spot.config.tree.side_gains.is_some() => MAGIC_SIDE_GAME_SMALL,
             None => MAGIC_SMALL,
             Some(_) => MAGIC_TRUST_SMALL,
         };
@@ -400,7 +445,9 @@ impl Solver {
     }
 
     fn write_full(&self, w: &mut BufWriter<std::fs::File>) -> Result<(), String> {
-        let magic = if self.rnr_active().is_some() {
+        let magic = if self.spot.config.tree.side_gains.is_some() {
+            MAGIC_SIDE_GAME
+        } else if self.rnr_active().is_some() {
             MAGIC_TRUST
         } else if self.spot.config.tree.icm.is_some() {
             MAGIC_ICM
@@ -441,13 +488,18 @@ impl Solver {
     pub fn read_from(mut r: impl BufRead, storage: Storage) -> Result<Solver, String> {
         let mut magic = [0u8; 10];
         r.read_exact(&mut magic).map_err(|e| e.to_string())?;
-        let kind = Kind::of(&magic)?;
-        let small = kind.small;
+        let line = Kind::of(&magic)?;
         let mut header_line = Vec::new();
         r.read_until(b'\n', &mut header_line)
             .map_err(|e| e.to_string())?;
         let header: Header =
             serde_json::from_slice(&header_line).map_err(|e| format!("bad header: {e}"))?;
+        let kind = line.with(
+            header.shape.is_some(),
+            header.config.tree.side_gains.is_some(),
+            header.trust.is_some(),
+        )?;
+        let small = kind.small;
         // Lenient: a saved config may carry sizing quirks the pre-validation
         // builder silently dropped; the arenas match that dropped-size tree,
         // so the rebuild must reproduce it rather than reject the config.

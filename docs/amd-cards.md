@@ -111,8 +111,8 @@ cmd /c "cargo run --release -p solver --features rocm --bin solve-cli -- hip-che
 ```
 
 It shows the libraries and the card, compiles the programs, runs small tests on
-the card and solves small spots on both the processor and the card: fourteen
-with two players, thirteen with three, and eighteen Preflop Lab games. It also
+the card and solves small spots on both the processor and the card: fifteen
+with two players, fourteen with three, and nineteen Preflop Lab games. It also
 measures how fast the card is. The RX 9070 XT needs under a minute. Near the
 end, `engines:` says for each of the three whether it works, and the last line
 is `RESULT: PASS` or `RESULT: FAIL` with a reason. The screen may stutter while

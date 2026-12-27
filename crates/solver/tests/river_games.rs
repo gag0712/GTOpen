@@ -3,7 +3,8 @@
 //! `river_oracle.rs` checks one two-hand game against a matrix LP. These games
 //! add whole ranges with card removal, a polarized player in either seat, two
 //! bet sizes, a board where every hand ties, and an ordinary wide-range spot
-//! with raises.
+//! with raises. The polarized game and the wide spot are also played with a
+//! side game: money that changes hands with the pot, not the same for the two.
 //!
 //! The wide spot has no closed form, so a referee replays the solved strategy
 //! combo against combo. It ranks the hands and counts the chips itself and
@@ -11,7 +12,7 @@
 //! compares its own EVs and exploitability with the ones the solver reports.
 
 use solver::cards::parse_cards;
-use solver::query::NodeView;
+use solver::query::{NodeView, PostflopStats};
 use solver::tree::{parse_sizes, StreetSizing, TreeConfig};
 use solver::{Algorithm, PathStep, RunOptions, Solver, Spot, SpotConfig, Storage};
 use std::sync::atomic::AtomicBool;
@@ -45,6 +46,16 @@ fn river(bet: &str, raise: &str) -> [StreetSizing; 3] {
 }
 
 fn solve(config: SpotConfig, algo: Algorithm, backend: Backend) -> (Solver, f64) {
+    solve_to(config, algo, backend, MAX_ITERATIONS, REQUIRED_PCT)
+}
+
+fn solve_to(
+    config: SpotConfig,
+    algo: Algorithm,
+    backend: Backend,
+    max_iterations: u32,
+    required_pct: f64,
+) -> (Solver, f64) {
     let pot = config.tree.starting_pot;
     let spot = Arc::new(Spot::new(config).unwrap());
     let (solver, exploitability) = match backend {
@@ -52,7 +63,7 @@ fn solve(config: SpotConfig, algo: Algorithm, backend: Backend) -> (Solver, f64)
             let mut solver = Solver::with_storage(spot, storage);
             solver.algo = algo;
             let options = RunOptions {
-                max_iterations: MAX_ITERATIONS,
+                max_iterations,
                 target_exploit_pct: TARGET_PCT,
                 check_every: CHECK_EVERY,
             };
@@ -65,7 +76,7 @@ fn solve(config: SpotConfig, algo: Algorithm, backend: Backend) -> (Solver, f64)
             host.algo = algo;
             let mut gpu = GpuSolver::new(&host).unwrap();
             let mut exploitability = f64::INFINITY;
-            while gpu.iteration < MAX_ITERATIONS && exploitability > pot * TARGET_PCT / 100.0 {
+            while gpu.iteration < max_iterations && exploitability > pot * TARGET_PCT / 100.0 {
                 for _ in 0..CHECK_EVERY {
                     gpu.iterate().unwrap();
                 }
@@ -77,7 +88,7 @@ fn solve(config: SpotConfig, algo: Algorithm, backend: Backend) -> (Solver, f64)
     };
     let pct = exploitability / pot * 100.0;
     assert!(
-        pct < REQUIRED_PCT,
+        pct < required_pct,
         "{algo:?} {backend:?}: still {pct:.5}% of the pot exploitable"
     );
     (solver, exploitability)
@@ -111,7 +122,12 @@ fn after(solver: &Solver, line: &[&str]) -> NodeView {
 /// always bet, the sixes bet bet/(pot+bet) of the time, which leaves the jacks
 /// indifferent, and the jacks call pot/(pot+bet), which leaves the sixes
 /// indifferent.
-fn polarized(polar: usize, bet: f64, algo: Algorithm, backend: Backend) {
+///
+/// `side`: with a side game. Taking the pot is then worth another amount on
+/// top of it to each of the two. What it is worth to the jacks decides how
+/// often the sixes bluff, what it is worth to the bettor how often the jacks
+/// call.
+fn polarized(polar: usize, bet: f64, side: bool, algo: Algorithm, backend: Backend) {
     const POT: f64 = 10.0;
     const FREQ: f64 = 0.01;
     const EV: f64 = 0.005 * POT;
@@ -122,6 +138,24 @@ fn polarized(polar: usize, bet: f64, algo: Algorithm, backend: Backend) {
     let (oop, ip) = match polar {
         0 => (bettor, Default::default()),
         _ => (Default::default(), bettor),
+    };
+    // the bettor wins 3 with the pot and pays 1 without it, the other one wins
+    // half a chip and pays 2.5
+    let gains = |winner: usize, player: usize| match (winner == player, player == polar) {
+        (true, true) => 3.0,
+        (false, true) => -1.0,
+        (true, false) => 0.5,
+        (false, false) => -2.5,
+    };
+    let side_gains = side.then(|| {
+        let row = |w: usize| [0, 1].map(|p| gains(w, p)).to_vec();
+        vec![row(0), row(1)]
+    });
+    // what the pot is worth to the bettor and to the other one
+    let (to_polar, to_other) = if side {
+        (POT + 4.0, POT + 3.0)
+    } else {
+        (POT, POT)
     };
     let (solver, _) = solve(
         SpotConfig {
@@ -134,6 +168,7 @@ fn polarized(polar: usize, bet: f64, algo: Algorithm, backend: Backend) {
                 oop,
                 ip,
                 allin_threshold: 1.0,
+                side_gains,
                 ..Default::default()
             },
         },
@@ -141,13 +176,13 @@ fn polarized(polar: usize, bet: f64, algo: Algorithm, backend: Backend) {
         backend,
     );
 
-    let name = format!("{algo:?} {backend:?} polar={polar} bet={bet}");
-    let bluffs = bet / (POT + bet);
-    let calls = POT / (POT + bet);
-    let to_polar: &[&str] = if polar == 0 { &[] } else { &["check"] };
-    let to_catcher = [to_polar, &["bet"]].concat();
+    let name = format!("{algo:?} {backend:?} polar={polar} bet={bet} side={side}");
+    let bluffs = bet / (to_other + bet);
+    let calls = to_polar / (to_polar + bet);
+    let polar_acts: &[&str] = if polar == 0 { &[] } else { &["check"] };
+    let to_catcher = [polar_acts, &["bet"]].concat();
 
-    let view = after(&solver, to_polar);
+    let view = after(&solver, polar_acts);
     let (check, bets) = (action(&view, "check"), action(&view, "bet"));
     assert_eq!(view.actions.len(), 2);
     assert_eq!(view.players[polar].hands.len(), 12);
@@ -159,7 +194,7 @@ fn polarized(polar: usize, bet: f64, algo: Algorithm, backend: Backend) {
         let (want_check, want_bet) = if aces {
             let freq = hand.strategy.as_ref().unwrap()[bets] as f64;
             assert_close(&format!("{name} {} bets", hand.combo), freq, 1.0, FREQ);
-            (POT, POT + calls * bet)
+            (to_polar, to_polar + calls * bet)
         } else {
             (0.0, 0.0)
         };
@@ -199,15 +234,15 @@ fn polarized(polar: usize, bet: f64, algo: Algorithm, backend: Backend) {
     // The jacks win the pot when the sixes give up, and nothing otherwise.
     for hand in &after(&solver, &[]).players[1 - polar].hands {
         let got = hand.ev.unwrap() as f64;
-        let want = POT * (1.0 - bluffs) / 2.0;
+        let want = to_other * (1.0 - bluffs) / 2.0;
         assert_close(&format!("{name} {} EV", hand.combo), got, want, EV);
     }
 }
 
-fn polarized_games(algo: Algorithm, backend: Backend) {
+fn polarized_games(side: bool, algo: Algorithm, backend: Backend) {
     for polar in [0, 1] {
         for bet in [5.0, 10.0] {
-            polarized(polar, bet, algo, backend);
+            polarized(polar, bet, side, algo, backend);
         }
     }
 }
@@ -239,6 +274,11 @@ struct Referee {
     hands: [Vec<Combo>; 2],
     root: Line,
     pot: f64,
+    /// A side game: `gains[w][p]` is what player `p` gets when `w` takes the
+    /// pot alone.
+    gains: [[f64; 2]; 2],
+    /// A share of the pot, and the most that is.
+    rake: [f64; 2],
 }
 
 /// Rank of the best five of seven cards, flushes left out: the boards here
@@ -305,6 +345,11 @@ impl Referee {
             hands,
             root: Self::line(solver, &mut vec![], [half; 2], half),
             pot: config.starting_pot,
+            gains: match &config.side_gains {
+                None => [[0.0; 2]; 2],
+                Some(g) => [[g[0][0], g[0][1]], [g[1][0], g[1][1]]],
+            },
+            rake: [config.rake_pct, config.rake_cap],
         }
     }
 
@@ -352,9 +397,9 @@ impl Referee {
         }))
     }
 
-    /// Chips hand `i` of player `p` wins from here on average, times the
-    /// weight of the hands it can meet. With `best`, `p` plays the best reply
-    /// instead of the solved strategy.
+    /// Chips hand `i` of player `p` wins from here on average, a side game's
+    /// with them, times the weight of the hands it can meet. With `best`, `p`
+    /// plays the best reply instead of the solved strategy.
     fn value(&self, line: &Line, p: usize, i: usize, reach: &[f64], best: bool) -> f64 {
         let mine = &self.hands[p][i];
         let against = |pay: &dyn Fn(&Combo) -> f64| -> f64 {
@@ -364,12 +409,23 @@ impl Referee {
                 .map(|(o, r)| r * pay(o))
                 .sum()
         };
+        let rake = |each: f64| (2.0 * each * self.rake[0]).min(self.rake[1]);
+        // what `p` gets when `winner` takes a pot both have `each` in: nothing
+        // of the side game is raked
+        let taken = |winner: usize, each: f64| {
+            let chips = if winner == p {
+                each - rake(each)
+            } else {
+                -each
+            };
+            chips + self.gains[winner][p]
+        };
         match line {
-            Line::Fold { winner, lost } => against(&|_| if *winner == p { *lost } else { -lost }),
+            Line::Fold { winner, lost } => against(&|_| taken(*winner, *lost)),
             Line::Showdown { each } => against(&|o| match mine.rank.cmp(&o.rank) {
-                std::cmp::Ordering::Greater => *each,
-                std::cmp::Ordering::Equal => 0.0,
-                std::cmp::Ordering::Less => -each,
+                std::cmp::Ordering::Greater => taken(p, *each),
+                std::cmp::Ordering::Equal => -rake(*each) / 2.0,
+                std::cmp::Ordering::Less => taken(1 - p, *each),
             }),
             Line::Decision(d) if d.player == p => {
                 let values = d.next.iter().map(|n| self.value(n, p, i, reach, best));
@@ -408,19 +464,24 @@ impl Referee {
         self.hands[p].iter().map(|h| h.weight).collect()
     }
 
-    /// Average of the two players' best replies, in chips.
-    fn exploitability(&self) -> f64 {
-        let mut total = 0.0;
-        for p in [0, 1] {
-            let theirs = self.weights(1 - p);
-            let (mut won, mut pairs) = (0.0, 0.0);
-            for (i, hand) in self.hands[p].iter().enumerate() {
-                won += hand.weight * self.value(&self.root, p, i, &theirs, true);
-                pairs += hand.weight * self.meets(p, i, &theirs);
-            }
-            total += won / pairs / 2.0;
+    /// What player `p` makes on average, over the start of the hand, by the
+    /// solved strategy or by the best reply to the other player's.
+    fn root_value(&self, p: usize, best: bool) -> f64 {
+        let theirs = self.weights(1 - p);
+        let (mut won, mut pairs) = (0.0, 0.0);
+        for (i, hand) in self.hands[p].iter().enumerate() {
+            won += hand.weight * self.value(&self.root, p, i, &theirs, best);
+            pairs += hand.weight * self.meets(p, i, &theirs);
         }
-        total
+        won / pairs
+    }
+
+    /// What the two players' best replies would win them on top of what they
+    /// make now, on average, in chips. (Without a side game what they make now
+    /// is nothing together.)
+    fn exploitability(&self) -> f64 {
+        let gain = |p| self.root_value(p, true) - self.root_value(p, false);
+        (gain(0) + gain(1)) / 2.0
     }
 
     /// Compare every action EV at and below `line`; returns how many.
@@ -444,7 +505,10 @@ impl Referee {
                 continue;
             }
             for (a, next) in d.next.iter().enumerate() {
-                let want = self.value(next, p, i, &reach[1 - p], false) / meets + d.put;
+                // (an EV counts from giving up here, which leaves the pot and
+                // the side game to the other player)
+                let given_up = self.gains[1 - p][p] - d.put;
+                let want = self.value(next, p, i, &reach[1 - p], false) / meets - given_up;
                 let got = hand.evs.as_ref().unwrap()[a].unwrap() as f64;
                 let label = format!("{name} {} {}", hand.combo, d.view.actions[a].label);
                 assert_close(&label, got, want, tolerance);
@@ -526,6 +590,75 @@ fn wide_ranges(algo: Algorithm, backend: Backend) {
     assert_close(&format!("{name} sum"), owned.sum(), 20.0, 2e-3);
 }
 
+/// Rake, and a side game that is worth more to one of the two: every EV of
+/// every hand at every decision, and how far the play is from the best reply,
+/// by the referee's own count.
+fn wide_ranges_with_a_side_game(algo: Algorithm, backend: Backend) {
+    let mut config = full_tree(
+        "Kh7d2c9s3h",
+        "AA,KK,AK,KQ,K9s,77,98s,QJs,T8s,65s,A3s,33",
+        "JJ,TT,AQ,K7s,KJs,T8s,65s,54s,99,A2s",
+    );
+    (config.tree.rake_pct, config.tree.rake_cap) = (0.05, 2.0);
+    config.tree.side_gains = Some(vec![vec![9.0, -2.0], vec![-5.0, 1.0]]);
+    let (solver, exploitability) = solve_to(config, algo, backend, 1_000, 0.5);
+    let name = format!("{algo:?} {backend:?} wide ranges with a side game");
+    assert_replays(&name, &solver, exploitability);
+}
+
+/// "Trust the read" in a game with a side game: the trust game settles, and
+/// what the read wins and what a player who sees through it could make are the
+/// referee's numbers too.
+#[test]
+fn a_read_trusted_in_part_with_a_side_game() {
+    let mut config = full_tree(
+        "Kh7d2c9s3h",
+        "AA,KK,AK,KQ,K9s,77,98s,QJs,T8s,65s,A3s,33",
+        "JJ,TT,AQ,K7s,KJs,T8s,65s,54s,99,A2s",
+    );
+    (config.tree.rake_pct, config.tree.rake_cap) = (0.05, 2.0);
+    let gains = vec![vec![9.0, -2.0], vec![-5.0, 1.0]];
+    config.tree.side_gains = Some(gains.clone());
+    let folds: PostflopStats = serde_json::from_value(serde_json::json!({
+        "cbet": [60.0, 55.0, 50.0], "fold_to_bet": [70.0, 70.0, 75.0], "raise_bet": 0.0, "donk": 30.0,
+    }))
+    .unwrap();
+    for storage in [Storage::F32, Storage::Compressed] {
+        let spot = Arc::new(Spot::new(config.clone()).unwrap());
+        let mut solver = Solver::with_storage(spot, storage);
+        (0..60).for_each(|_| solver.iterate());
+        assert!(solver.lock_profile(1, &folds, None).unwrap().locked > 0);
+        solver.set_trust(Some(0.6)).unwrap();
+        (0..600).for_each(|_| solver.iterate());
+        let read = solver.trust_readout().unwrap();
+        assert_eq!((read.hero, read.villain), (0, 1));
+        assert!(read.exploitability < 0.02, "{storage:?}: {read:?}");
+        // (the other player's EV need not be what is left of the pot)
+        assert_eq!(read.hero_worst_case_ev, None);
+
+        // (the read is what a decision of the villain shows)
+        let referee = Referee::new(&solver);
+        let from_giving_up = |p: usize, x: f64| x + 10.0 - gains[1 - p][p];
+        let hero = from_giving_up(0, referee.root_value(0, false));
+        let villain = from_giving_up(1, referee.root_value(1, true));
+        assert_close("EV against the read", read.hero_ev_vs_read, hero, 2e-3);
+        let best = read.villain_best_response_ev;
+        assert_close("the villain's best reply", best, villain, 2e-3);
+        // and believing it less risks less: at 0 the villain has nothing on it
+        solver.set_trust(Some(0.0)).unwrap();
+        (0..600).for_each(|_| solver.iterate());
+        let none = solver.trust_readout().unwrap();
+        assert!(
+            none.villain_best_response_ev < best - 0.05,
+            "{none:?} {read:?}"
+        );
+        assert!(
+            none.hero_ev_vs_read < read.hero_ev_vs_read - 0.05,
+            "{none:?} {read:?}"
+        );
+    }
+}
+
 macro_rules! river_games {
     ($($module:ident: $algo:expr, $backend:expr;)*) => {$(
         mod $module {
@@ -533,7 +666,12 @@ macro_rules! river_games {
 
             #[test]
             fn polarized_range_against_bluff_catcher() {
-                polarized_games($algo, $backend);
+                polarized_games(false, $algo, $backend);
+            }
+
+            #[test]
+            fn polarized_range_with_a_side_game() {
+                polarized_games(true, $algo, $backend);
             }
 
             #[test]
@@ -544,6 +682,11 @@ macro_rules! river_games {
             #[test]
             fn wide_ranges() {
                 super::wide_ranges($algo, $backend);
+            }
+
+            #[test]
+            fn wide_ranges_with_a_side_game() {
+                super::wide_ranges_with_a_side_game($algo, $backend);
             }
         }
     )*};

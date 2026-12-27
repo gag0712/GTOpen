@@ -39,6 +39,8 @@ pub(super) struct Case {
     rake: bool,
     /// Tournament prizes.
     icm: bool,
+    /// Money that changes hands with the pot, another amount for each player.
+    side_game: bool,
     suits: bool,
     storage: Storage,
     small: SmallNumbers,
@@ -58,6 +60,7 @@ impl Case {
         stacks: [200.0; NP],
         rake: false,
         icm: false,
+        side_game: false,
         suits: true,
         storage: Storage::F32,
         small: SmallNumbers::Never,
@@ -97,7 +100,7 @@ impl Case {
         locks: true,
         ..Case::SELF_CHECK_SMALL
     };
-    pub const ALL: [Case; 13] = [
+    pub const ALL: [Case; 14] = [
         Case::PLAIN,
         Case {
             name: "river, any two cards",
@@ -112,6 +115,12 @@ impl Case {
             rake: false,
             icm: true,
             // (after 20 the CPU itself was at 0.59% one time and at 0.88% another)
+            rounds: 100,
+            ..Case::SIDE_POTS
+        },
+        Case {
+            name: "turn, side pots, rake and a side game",
+            side_game: true,
             rounds: 100,
             ..Case::SIDE_POTS
         },
@@ -162,6 +171,13 @@ impl Case {
             others: vec![120.0, 250.0],
             field_groups: vec![],
             bounties: None,
+        });
+        tree.side_gains = self.side_game.then(|| {
+            vec![
+                vec![60.0, -40.0, -20.0],
+                vec![-10.0, 10.0, 0.0],
+                vec![-50.0, -50.0, 100.0],
+            ]
         });
         let spot = MwSpot::new(MwSpotConfig {
             board: self.board.into(),

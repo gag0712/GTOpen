@@ -3,7 +3,10 @@
 
 use std::sync::{Arc, OnceLock};
 
-use solver::preflop::{archetypes, equity::EquityTable, Measured, PreflopConfig, PreflopSolver};
+use solver::{
+    preflop::{archetypes, equity::EquityTable, Measured, PreflopConfig, PreflopSolver},
+    side_game::SideGame,
+};
 
 fn table() -> Arc<EquityTable> {
     static T: OnceLock<Arc<EquityTable>> = OnceLock::new();
@@ -15,6 +18,7 @@ fn config() -> PreflopConfig {
     PreflopConfig {
         bb_ante: 0.0,
         splash: 0.0,
+        side_game: None,
         leaf_net: None,
         leaf_net_3p: None,
         leaf_net_icm: None,
@@ -203,7 +207,16 @@ fn trust_needs_hero_mode_and_a_profile_and_leaves_plain_play_alone() {
     assert!(s.trust_seats().is_empty());
 }
 
-/// Side pots (a short SB) and ICM payouts: the trust game still converges.
+/// The button sits already; who else wins a pot sits down too.
+fn stand_up() -> SideGame {
+    SideGame::StandUp {
+        amount: 3.0,
+        standing: vec![false, true, true],
+    }
+}
+
+/// Side pots (a short SB), ICM payouts and side games: the trust game still
+/// converges.
 #[test]
 fn side_pot_and_icm_games_still_solve_with_the_dial() {
     let mut short = config();
@@ -217,7 +230,13 @@ fn side_pot_and_icm_games_still_solve_with_the_dial() {
         stack_off_3p: None,
         bounties: None,
     });
-    for (label, cfg) in [("side pots", short), ("ICM", icm)] {
+    let side = PreflopConfig {
+        side_game: Some(stand_up()),
+        rake_pct: 5.0,
+        rake_cap: 1.0,
+        ..short.clone()
+    };
+    for (label, cfg) in [("side pots", short), ("ICM", icm), ("a side game", side)] {
         let mut s = PreflopSolver::new(cfg, table()).unwrap();
         s.prune = false;
         assert!(s.nodes.iter().any(|n| !n.side_pots.is_empty()));
@@ -307,7 +326,15 @@ fn edited(file: &[u8], magic: &[u8], edit: impl FnOnce(&mut serde_json::Value)) 
 
 /// `hero_vs` as the app solves it: with pruning, which a loaded game has too.
 fn game_vs(ruled: &[(usize, &str)]) -> PreflopSolver {
-    with_hero(PreflopSolver::new(config(), table()).unwrap(), ruled, 100)
+    game_with(None, ruled)
+}
+
+fn game_with(side_game: Option<SideGame>, ruled: &[(usize, &str)]) -> PreflopSolver {
+    let config = PreflopConfig {
+        side_game,
+        ..config()
+    };
+    with_hero(PreflopSolver::new(config, table()).unwrap(), ruled, 100)
 }
 
 /// What the check at the end of a solve finds.
@@ -326,26 +353,38 @@ fn measured(s: &PreflopSolver) -> Measured {
 
 /// A save has the dial and what the free types learned: what is loaded says
 /// and plays the same, and goes on to the last bit as if it had never been
-/// saved. At 100% they learn too, for the "if they adapt" number.
+/// saved. At 100% they learn too, for the "if they adapt" number. With a side
+/// game the file has a line of its own: a GTOpen that knows the dial and no side
+/// games would drop it.
 #[test]
 fn a_saved_game_keeps_the_dial_and_goes_on_from_there() {
-    for (level, seats) in [
-        (0.5f32, &[(1, "Maniac"), (2, "Calling station")][..]),
-        (1.0, &[(2, "Calling station")]),
-        (0.0, &[(1, "Maniac")]),
+    for (level, seats, side, line) in [
+        (
+            0.5f32,
+            &[(1, "Maniac"), (2, "Calling station")][..],
+            None,
+            b"GTOPREFLOPT\n",
+        ),
+        (1.0, &[(2, "Calling station")], None, b"GTOPREFLOPT\n"),
+        (0.0, &[(1, "Maniac")], None, b"GTOPREFLOPT\n"),
+        (
+            0.75,
+            &[(1, "Maniac"), (2, "Calling station")],
+            Some(stand_up()),
+            b"GTOPREFLOPU\n",
+        ),
     ] {
         let file = File::new(&format!("on{level}"));
-        let mut s = game_vs(seats);
+        let mut s = game_with(side.clone(), seats);
         s.set_trust(Some(level)).unwrap();
         solve(&mut s, 120);
         let measured = measured(&s);
         let readout = measured.trust.clone().unwrap();
         s.save_measured(file.path(), Some(measured.clone()))
             .unwrap();
-        assert!(std::fs::read(&file.0)
-            .unwrap()
-            .starts_with(b"GTOPREFLOPT\n"));
+        assert!(std::fs::read(&file.0).unwrap().starts_with(line));
         let (mut t, found) = file.open();
+        assert_eq!(t.cfg.side_game, side);
         // (a number read from text may be off in its last digit)
         let found = found.unwrap();
         assert_eq!(
@@ -538,4 +577,16 @@ fn a_damaged_game_with_the_dial_is_refused() {
     file.refused(&edited(&whole, magic, |h| {
         h["seat_profiles"] = serde_json::json!([null, null, null])
     }));
+
+    // a side game under a line that says nothing of it, and the other way round
+    let err = file.refused(&edited(&whole, b"GTOPREFLOPU\n", |_| ()));
+    assert!(err.contains("side game"), "{err}");
+    let mut s = game_with(Some(stand_up()), &[(2, "Calling station")]);
+    s.set_trust(Some(0.5)).unwrap();
+    solve(&mut s, 5);
+    let whole = file.save(&s);
+    let err = file.refused(&edited(&whole, b"GTOPREFLOPT\n", |_| ()));
+    assert!(err.contains("side game"), "{err}");
+    let err = file.refused(&edited(&whole, b"GTOPREFLOPF\n", |_| ()));
+    assert!(err.contains("trust dial"), "{err}");
 }

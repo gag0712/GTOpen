@@ -236,6 +236,37 @@ fn a_game_solved_again_keeps_its_flops_line_by_line() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The examples have no word for a side game, so neither the flops of two
+/// players nor those of three leave a game that has one.
+#[test]
+fn a_game_with_a_side_game_exports_nothing() {
+    let dir = std::env::temp_dir().join(format!("gtopen_leaves_side_{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(dir.join("cache")).unwrap();
+    let table = dir.join("cache").join("preflop_eq169.bin");
+    let eq = Arc::new(EquityTable::load_or_build(table.to_str().unwrap(), SAMPLES));
+    let mut cfg = serde_json::to_value(config(30.0)).unwrap();
+    cfg["side_game"] = serde_json::json!({"kind": "seat_prize", "amount": 4.0, "seat": 1});
+    let cfg = serde_json::from_value(cfg).unwrap();
+    let game = solved_game(&dir, &eq, "side.gtop", cfg, 3);
+    for kind in ["leaves", "leaves3"] {
+        let run = Command::new(env!("CARGO_BIN_EXE_solve-cli"))
+            .current_dir(&dir)
+            .env("PREFLOP_EQ_SAMPLES", SAMPLES.to_string())
+            .args(["datagen", kind, game.to_str().unwrap(), "--out", kind])
+            .output()
+            .expect("solve-cli runs");
+        let said = String::from_utf8_lossy(&run.stderr).to_string();
+        assert!(
+            !run.status.success() && said.contains("side game"),
+            "{said}"
+        );
+        assert!(!dir.join(kind).join("inputs.jsonl").exists());
+        assert!(!dir.join(kind).join("inputs3.jsonl").exists());
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A flop of a tournament game goes out with its payouts and bounties, and a
 /// stack that is all in on it stays exactly that after the rounding: a chip
 /// left behind would mean that nobody is ever knocked out.

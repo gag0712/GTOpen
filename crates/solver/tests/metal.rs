@@ -281,6 +281,19 @@ fn icm_matches_the_cpu() {
     }
 }
 
+/// A side game that is worth more to one player than to the other, on top of
+/// raked chips.
+#[test]
+fn a_side_game_matches_the_cpu() {
+    let mut cfg = config("Th9h2c", OOP, IP, 20.0);
+    cfg.tree.starting_pot = 6.0;
+    cfg.tree.add_allin = true;
+    (cfg.tree.rake_pct, cfg.tree.rake_cap) = (0.05, 1.0);
+    cfg.tree.side_gains = Some(vec![vec![4.0, -1.0], vec![-2.0, 0.5]]);
+    let [_, e] = compare("side game, flop", cfg, false, Algorithm::Dcfr, 300);
+    assert!(e < 1.0);
+}
+
 /// The app keeps its solves in 16-bit numbers on the host.
 #[test]
 fn compressed_host_store() {

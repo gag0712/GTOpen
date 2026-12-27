@@ -158,7 +158,7 @@ pub struct MwSpot {
     pub suit_perms: Vec<[u8; 4]>,
     pub hand_perm: [Vec<Vec<u16>>; NP],
     mirrors: Mirrors,
-    /// Tournament payoff tables when the spot pays ICM.
+    /// Payoff tables when the spot pays tournament prizes or has a side game.
     pub icm: Option<super::icm::MwIcm>,
 }
 
@@ -217,7 +217,8 @@ impl MwSpot {
     }
 
     /// What the whole pot at `node` is worth to each player, in the units of
-    /// the EVs, where that is not the pot itself: with prizes at stake.
+    /// the EVs, where that is not the pot itself: with prizes at stake, or a
+    /// side game.
     pub fn pot_worth(&self, node: &MwNode) -> Option<[f64; NP]> {
         let stakes = self.icm.as_ref()?.stakes(node);
         Some(stakes.map(|s| s.won - s.given_up))
@@ -363,8 +364,13 @@ impl MwSpot {
         let weights: [Vec<f32>; NP] =
             std::array::from_fn(|p| hands[p].iter().map(|h| h.weight).collect());
         let tree = build(&config.tree, board_mask, hands.each_ref().map(Vec::len))?;
-        let icm = match &config.tree.icm {
-            Some(icm) => {
+        let icm = match (&config.tree.icm, &config.tree.side_gains) {
+            (Some(_), Some(_)) => return Err(crate::side_game::NOT_WITH_ICM.into()),
+            (None, Some(gains)) => {
+                crate::side_game::validate_gains(gains, NP)?;
+                Some(super::icm::MwIcm::build_side(&tree, gains))
+            }
+            (Some(icm), None) => {
                 if icm.behind.is_some() {
                     return Err(
                         "3-way ICM takes each player's stack from the tree: leave behind unset"
@@ -380,7 +386,7 @@ impl MwSpot {
                 icm.validate(NP, min, config.tree.rake_pct)?;
                 Some(super::icm::MwIcm::build(&tree, icm))
             }
-            None => None,
+            (None, None) => None,
         };
         let river = build_river_table(&board, board_mask, &hands);
         let (suit_perms, hand_perm) = suit_symmetries(&board, &hands, &combo_hand, swaps);
@@ -403,8 +409,9 @@ impl MwSpot {
         })
     }
 
-    /// Player p's payoff table at a terminal: chips, or ICM values in bb
-    /// equivalents (see `tree::payoff_table` for the layout).
+    /// Player p's payoff table at a terminal: chips (with what a side game
+    /// adds), or ICM values in bb equivalents (see `tree::payoff_table` for
+    /// the layout).
     pub fn payoff_table(&self, node: &super::tree::MwNode, p: usize) -> [[f64; 3]; 3] {
         match &self.icm {
             Some(icm) => icm.table(node, p),

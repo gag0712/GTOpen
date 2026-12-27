@@ -63,6 +63,14 @@ that says why); the user's own unsolved action after the flop is priced by
 priced roughly and ends the check; the user's cards are added to their flop
 range at weight 0.05 when the solve never brings them there (`ADDED_WEIGHT`).
 
+A SIDE GAME IN THE LAB'S GAME (stand-up, squid, a prize for one seat): the hands
+are checked in it, before the flop and after it (`flopJob` and `threeJob` take the
+export's `side_gains`), so losses count its money. A hand history does not say who
+was still standing, so every hand is checked with the round as the game has it;
+the tag in the game's line tells the user. A hand with fewer players than the game
+gets a note (the side game counts all the seats), and a tournament hand is not
+checked in such a game.
+
 ## The list, and how flops are solved
 
 Keep the page in Pan's taste: one slim sortable line per hand, numbers in a
@@ -140,8 +148,8 @@ whole run for one job it cannot read.
   on any computer: ten minutes on an M1 Max, some twenty on slower cores. Only
   the leanest menu may go that far, the richer ones half of it
   (`RICHER_SHARE`), because a check has many flops.
-  With tournament prizes a round counts 1.3 times (`PRIZES`), as much longer as
-  it takes.
+  With tournament prizes or a side game a round counts 1.3 times (`PRIZES`), as
+  much longer as it takes.
   Timed there on ten threads (2026-12-25): 617 million entries took 90 rounds
   and 2 min 46 s to 0.3% of the pot, accuracy checks included, 0.03 processor
   microseconds an entry and round. Short stacks get there in 20 rounds. (The

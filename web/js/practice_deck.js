@@ -16,10 +16,11 @@
 import { inTheMix, lossOf, counted, NOISE_BB } from './hand_check.js';
 import { factsOf, contexts, leakKey } from './hand_leaks.js';
 import { replayFrames, rankWords } from './hand_replay.js';
-import { moneyAt } from './hand_odds.js';
+import { moneyAt, mdfAt } from './hand_odds.js';
 import { told, num, timeline } from './hand_words.js';
 import { RARE_STEP } from './preflop_reach.js';
 import { seatNames } from './seat_names.js';
+import { gainsBySeat } from './preflop_side_game.js';
 
 /** Hands in a round. */
 export const ROUND = 20;
@@ -252,21 +253,21 @@ export function plainOdds(lead, d) {
   const call = Math.min(top, cap) - f.put[me];
   const pot = f.pot + f.put.reduce((a, b) => a + Math.min(b, cap), 0);
   const pct = x => `${Math.round(x * 100)}%`;
-  const m = moneyNow(lead);
+  const m = moneyNow(lead), side = m?.side || 0;   // (in a side game the pot is worth more than its chips)
+  const plus = Math.abs(side) > 0.005;
   if (call > 0.005) {
-    const out = [`Pot odds ${pct(call / (pot + call))}: ${num(call)} to call ÷ ${num(pot + call)}, the pot after your call.`];
-    if (d.street !== 'pre' && f.live.filter(Boolean).length === 2 && m.against < 2) {
-      const { bet, before } = m;   // a raise: all of it, against the pot before it
-      if (before > 0) out.push(`MDF ${pct(before / (before + bet))}: how much of your range has to go on.`);
-    }
+    const total = pot + side + call;
+    const out = [`Pot odds ${pct(call / total)}: ${num(call)} to call ÷ ${num(total)}, the pot after your call${plus ? ` and ${num(side)} for the side game` : ''}.`];
+    // a raise: all of it, against the pot before it
+    if (d.street !== 'pre' && f.live.filter(Boolean).length === 2 && m.against < 2 && m.before > 0) out.push(`MDF ${pct(mdfAt(m))}: how much of your range has to go on.`);
     return out;
   }
   if (d.street === 'pre' || m.stuck) return [];
   const folds = f.live.filter(Boolean).length > 2 ? 'needs both players to fold' : 'has to get a fold';
   return buttonsOf(lead, d).filter(b => b.kind === 'raise' || b.kind === 'jam').map(b => {
     const risk = Math.min(b.kind === 'jam' ? cap : d.actions[b.i].amount, cap);
-    return `${b.kind === 'jam' ? 'All-in' : 'Bet'} ${num(risk)}: a bluff ${folds} ${pct(risk / (risk + pot))} of the time.`;
-  });
+    return `${b.kind === 'jam' ? 'All-in' : 'Bet'} ${num(risk)}: a bluff ${folds} ${pct(risk / (risk + pot + side))} of the time.`;
+  }).concat(plus ? [`Winning this pot is worth ${num(side)} more to you than its chips: the side game is counted in.`] : []);
 }
 
 // ------------------------------------------------- hands from the solves --
@@ -284,7 +285,8 @@ export const solveNames = (positions, n) => {
  * what it added): two or three seats, the pot of the spot paid in equal parts.
  * The seat that acts last after the flop is seat 0, then the others as they
  * act: round the table, and as in a hand between two players.
- * `deal`: `{ hero, cards, positions, stack (three players: stacks), start }`;
+ * `deal`: `{ hero, cards, positions, stack (three players: stacks), start,
+ * side_gains (the spot's, of a side game) }`;
  * `steps`: the solver's history of the line; `board`: all the cards on the table.
  */
 export function solveHand(deal, steps, board) {
@@ -297,6 +299,7 @@ export function solveHand(deal, steps, board) {
     seats: order.map(p => ({ pos: names[p], stack: stacks[p] + part })),
     button: btn < 0 ? -1 : seat(btn),
     ante: part, posts: names.map(() => 0), board: [...board], pre: [], flop: [], turn: [], river: [], end: null,
+    ...(deal.side_gains ? { sideGains: gainsBySeat(deal.side_gains, names.map((_, p) => seat(p)), n) } : {}),
   };
   const left = [...stacks], put = names.map(() => 0);
   let street = null;
@@ -343,6 +346,7 @@ export function preflopHand(deal) {
     id: '', n, hero: deal.seat, cards: CARDS(deal.cards), bb: 1,
     seats: names.map((pos, i) => ({ pos, stack: stack(i) + dead })),
     ante: dead, posts: cfg.posts.map(Number), board: [], pre: [], flop: [], turn: [], river: [], end: null,
+    ...(deal.side_gains ? { sideGains: deal.side_gains } : {}),
   };
   const put = [...hand.posts];
   for (const h of deal.history) {

@@ -7,6 +7,9 @@ assert.equal(spotLine({ positions: ['BB', 'BTN'], starting_pot: 20.5, effective_
   'BB vs BTN · pot 20.5 · stack 89.75 · 5% rake');
 assert.equal(spotLine({ starting_pot: 60, effective_stack: 970, rake_pct: 0 }), 'OOP vs IP · pot 60 · stack 970');
 assert.equal(spotLine(null), '');
+// a side game is part of the spot: every EV of the report will count it
+assert.equal(spotLine({ positions: ['BB', 'BTN'], starting_pot: 5.5, effective_stack: 97.5, rake_pct: 5, side_gains: [[1, -1], [-1, 1]] }),
+  'BB vs BTN · pot 5.5 · stack 97.5 · 5% rake · side game');
 
 // times read like a person says them
 assert.equal(durationWords(20), 'under a minute');
@@ -34,6 +37,7 @@ assert.equal(estimateLine(null), null);
 const spot3 = { ranges: ['AA', 'KK', 'QQ'], starting_pot: 7.5, stacks: [97.5, 97.5, 97.5], rake_pct: 0, seats: ['BB', 'CO', 'BTN'] };
 assert.equal(spotLine(spot3), 'BB · CO · BTN · pot 7.5 · stack 97.5');
 assert.equal(spotLine({ ...spot3, stacks: [97.5, 40, 97.5], rake_pct: 5 }), 'BB · CO · BTN · pot 7.5 · stacks 97.5 / 40 · 5% rake');
+assert.equal(spotLine({ ...spot3, side_gains: [[1, -1, 0], [-1, 1, 0], [0, 0, 0]] }), 'BB · CO · BTN · pot 7.5 · stack 97.5 · side game');
 assert.match(estimateLine({ flops: 47, estimate: null }, { three: true }).text, /No earlier three-player report/);
 assert.equal(estimateLine({ flops: 47, estimate: { seconds: 1500, basis: 'same' } }, { three: true }).text, 'Takes about 25 min');
 assert.equal(estimateLine(null, { three: true }), null);

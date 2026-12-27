@@ -74,14 +74,22 @@ pub(super) const MAGIC_BOUNTIES: &[u8] = b"GTOPREFLOPD\n";
 // game on the formula alone, so it must refuse. Version 14, written "E". A
 // superset of v13 (each earlier feature may be present or not).
 pub(super) const MAGIC_LEAF_ICM: &[u8] = b"GTOPREFLOPE\n";
+// A side game (stand-up, squid) changes every payoff but not the tree's
+// shape: an older binary would drop `side_game` and continue the arenas as a
+// game without it, so it must refuse. Version 15, written "F", as in the
+// original GTOpen: each opens the other's. A superset of v14 (each earlier
+// feature may be present or not).
+pub(super) const MAGIC_SIDE_GAME: &[u8] = b"GTOPREFLOPF\n";
 // The format for the trust dial. With "trust the read" on, the hero solves
 // against his reads mixed with free types that learn, and their tables end the
 // file: an older binary would drop both and go on with his numbers against the
 // reads alone, so it must refuse. Not the next letter, because the original
-// GTOpen goes on counting with "F": neither program may take a save of the
-// other for another kind. A superset of v14 (each earlier feature may be
-// present or not).
+// GTOpen goes on counting: neither program may take a save of the other for
+// another kind. A superset of v14 (each earlier feature may be present or not).
 pub(super) const MAGIC_TRUST: &[u8] = b"GTOPREFLOPT\n";
+// The same for a game with a side game: a binary that knows the dial and no
+// side games would open the format above and drop the side game.
+pub(super) const MAGIC_TRUST_SIDE_GAME: &[u8] = b"GTOPREFLOPU\n";
 
 fn legacy_multiway_equity_model() -> String {
     "legacy_product".into()
@@ -410,7 +418,12 @@ impl PreflopSolver {
     fn write_game(&self, path: &str, measured: Option<Measured>) -> Result<(), String> {
         let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
         let mut w = BufWriter::new(file);
-        let magic = if self.rnr_active().is_some() {
+        let magic = if self.cfg.side_game.is_some() {
+            match self.rnr_active() {
+                Some(_) => MAGIC_TRUST_SIDE_GAME,
+                None => MAGIC_SIDE_GAME,
+            }
+        } else if self.rnr_active().is_some() {
             MAGIC_TRUST
         } else if self.cfg.leaf_net_icm.is_some() {
             MAGIC_LEAF_ICM
@@ -497,13 +510,17 @@ impl PreflopSolver {
             && magic != MAGIC_LEAF3
             && magic != MAGIC_BOUNTIES
             && magic != MAGIC_LEAF_ICM
+            && magic != MAGIC_SIDE_GAME
             && magic != MAGIC_TRUST
+            && magic != MAGIC_TRUST_SIDE_GAME
         {
             return Err("not a preflop game save".to_string());
         }
-        let trust = magic == MAGIC_TRUST;
-        // with the trust dial the payout net is present or not, like the rest
-        let leaf_icm = magic == MAGIC_LEAF_ICM || trust;
+        let side_game = magic == MAGIC_SIDE_GAME || magic == MAGIC_TRUST_SIDE_GAME;
+        let trust = magic == MAGIC_TRUST || magic == MAGIC_TRUST_SIDE_GAME;
+        // with a side game or the trust dial the payout net is present or not,
+        // like the rest
+        let leaf_icm = magic == MAGIC_LEAF_ICM || trust || side_game;
         // from v14 on bounties are present or not, like the rest
         let bounties = magic == MAGIC_BOUNTIES || leaf_icm;
         // from v13 on the three-player net is present or not, like the rest
@@ -555,7 +572,13 @@ impl PreflopSolver {
                     .into(),
             );
         }
-        if !trust && leaf_icm != header.config.leaf_net_icm.is_some() {
+        if side_game != header.config.side_game.is_some() {
+            return Err(
+                "saves of a game with a side game require preflop v15 format and its settings"
+                    .into(),
+            );
+        }
+        if !trust && !side_game && leaf_icm != header.config.leaf_net_icm.is_some() {
             return Err(
                 "saves of a game with the payout net require preflop v14 format and the net's name"
                     .into(),
@@ -699,6 +722,7 @@ mod tests {
         let cfg = PreflopConfig {
             bb_ante: 0.0,
             splash: 0.0,
+            side_game: None,
             leaf_net: None,
             leaf_net_3p: None,
             leaf_net_icm: None,

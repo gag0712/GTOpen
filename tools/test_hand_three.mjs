@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { readHistory } from '../web/js/hand_history.js';
-import { flopJob, isThreeJob, jobNow, threeSpot, threeNote, handScore, browseMenus, THREE_MENUS, THREE_LEVEL, ADDED_WEIGHT } from '../web/js/hand_check.js';
+import { flopJob, flopSeats, isThreeJob, jobNow, threeSpot, threeNote, handScore, browseMenus, withSideGame, THREE_MENUS, THREE_LEVEL, ADDED_WEIGHT } from '../web/js/hand_check.js';
 import { timeline, sizedDecision } from '../web/js/hand_words.js';
 import { oddsOf, bareOdds, moneyAt, lacksOdds, lacksCutEq } from '../web/js/hand_odds.js';
 import { lacksWhy, oldRules, whyNote, leftOutNote, decisionWhys } from '../web/js/hand_why.js';
@@ -102,6 +102,19 @@ assert.deepEqual(flopJob(raiser, exp, { held }), { skip: '3 players saw the flop
   const spot = flopJob(raiser, { ...exp, icm: sent }, { held, three: true, game: { stack: 100 } }).spot;
   assert.equal('behind' in spot.icm, false);
   assert.deepEqual(spot.icm.others, [100, 100, 100]);
+}
+// a side game: the three on the flop, in the order they act. ODDS gets it by the hand's seats
+{
+  const gains = [[2, -1, -0.5], [-1, 3, -0.5], [-1, -2, 1.5]];
+  const withIt = flopJob(raiser, { ...exp, side_gains: gains }, { held, three: true });
+  assert.deepEqual(withIt, { ...job, spot: { ...job.spot, side_gains: gains } });
+  const played = withSideGame(raiser, withIt), at = flopSeats(raiser);
+  assert.deepEqual(at.map(i => raiser.seats[i].pos), ['SB', 'BB', 'BTN']);
+  at.forEach((w, i) => at.forEach((p, j) => assert.equal(played.sideGains[w][p], gains[i][j])));
+  // BTN bet and SB folded: against BTN alone the big blind has 3 − (−2) on top of the pot; before that, with both in, 3 − (−1 − 2) ÷ 2
+  const [flop, turn] = timeline(played).flatMap((e, k) => (e.street === 'pre' ? [] : [moneyAt(played, k)]));
+  assert.deepEqual([flop.players, flop.side, turn.players, turn.side], [3, 4.5, 2, 5]);
+  assert.equal(rowsOf({ hands: [raiser], pre: { 9301: { decisions: [], cut: null } }, skips: {}, jobs: { 9301: withIt } }, {})[0].hand.sideGains[at[1]][at[1]], 3);
 }
 assert.deepEqual(browseMenus(raiser), []);         // opens on the check's own sizes
 
