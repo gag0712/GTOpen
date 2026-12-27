@@ -30,7 +30,9 @@ pub mod leafnet;
 pub mod leafnet_catalog;
 mod lock;
 pub mod reference;
-pub use leaf_model::{FlopLeaf, FlopLeaf3, LeafRefresh, LeafTerminalSums};
+pub use leaf_model::{
+    FlopLeaf, FlopLeaf3, LeafRefresh, LeafTerminalSums, REFRESH_EVERY, REFRESH_EVERY_APART,
+};
 pub use lock::{PointLockKind, PointLockView};
 mod continuation;
 mod pairwise;

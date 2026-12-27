@@ -84,6 +84,8 @@ fn run_equivalence(cfg: PreflopConfig, label: &str, samples: u32) {
     let mut cpu = hero_vs(cfg.clone(), 0.6);
     let mut gs = hero_vs(cfg, 0.6);
     let mut g = PreflopGpu::new(&gs, 8_000).expect("gpu init");
+    // the free play has flops of its own: the processor runs the nets for it
+    assert!(!g.runs_the_nets(&gs), "{label}");
     if samples < 1024 {
         cpu.learn_on(samples).unwrap();
         g.learn_on_samples(&gs, samples, LEARN_SEED).unwrap();

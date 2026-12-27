@@ -128,7 +128,7 @@ When a solve checks its accuracy (`crates/solver/src/check_plan.rs`): a check
 changes nothing in the solve but costs as much as a few rounds, so
 `CheckPlan` leaves out those that cannot be the last one. Checks stay on the
 old grid (every 10 rounds after the flop, two or three players; every 50 in the
-Preflop Lab, where Leafnet refreshes). From the last checks it works out when
+Preflop Lab, where Leafnet has just refreshed). From the last checks it works out when
 the gap will reach the target (a straight line in log round / log gap), goes 85%
 of the way there, and never further than half the rounds done or four grid
 steps. So a solve ends at the round where a check at every grid point would end
