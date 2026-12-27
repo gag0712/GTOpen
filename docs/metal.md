@@ -162,9 +162,9 @@ and the same accuracy check. The server's side is
 
 Covered is every game the page builds, with two to nine seats: side pots, antes,
 straddles, splash pots, rake, blockers, the learned flop values, payouts and
-bounties, side games, "3 players · exact equity", and the older ways to value a
-flop that saved games still name. So are frozen seats, player models, locks,
-HERO and "trust the read" at any percentage.
+bounties, side games, and the older ways to value a flop or a pot of three that
+saved games still name. So are frozen seats, player models, locks, HERO and
+"trust the read" at any percentage.
 
 The CPU solves, and the page says so before the solve:
 
@@ -187,7 +187,13 @@ How it works:
 - A seat's pass prices its pots, carries the values up the tree, updates the
   seat's strategy and sends its new ranges down. Nobody else's ranges have moved
   then, so a round goes down the tree once in all.
-- Pots of three and more players take most of the time. In each of the coupled
+- A pot of three is priced with all three hands dealt from one deck, by the short
+  form of the exact table (`preflop/three_way.rs`): a range becomes 48 numbers,
+  those of both opponents 48 of the seat's, and these every class's part of the
+  pot. `exact` does it, 16 pots at a time, because the GPU multiplies fastest in
+  squares of 8 x 8 numbers. A round and a check do the same.
+- Pots of four and more players, and pots of three in games saved with the older
+  way to price them, take most of the time. In each of the coupled
   deck's 1,024 samples the classes that tie share one integral, worked out by a
   Gauss rule with as many points as the number of opponents needs. A round reads
   64 of the samples until the solve is nearly done, a check all of them
