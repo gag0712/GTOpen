@@ -451,7 +451,8 @@ impl Tree {
 ///
 /// `FixedLimit` is `LenientLoad` for a save from before `TreeBuilder::eps`
 /// grew with the amounts: a raise over an all-in that only a rounding error
-/// allowed is part of its tree (see `Spot::of_save`).
+/// allowed is part of its tree, and so are the streets after a bet that left
+/// next to nothing behind (see `Spot::of_save`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strictness {
     Strict,
@@ -459,7 +460,13 @@ pub enum Strictness {
     FixedLimit,
 }
 
-const EPS: f64 = 1e-9;
+/// `TreeBuilder::eps` as it was for every spot (`Strictness::FixedLimit`).
+pub(crate) const FIXED_LIMIT: f64 = 1e-9;
+
+/// Amounts less than this apart are one (`dedupe_amounts`). So a bet that
+/// leaves less behind is an all-in: it could take the all-in's place on the
+/// list, with streets after it and nothing left to bet there.
+pub(crate) const SAME_AMOUNT: f64 = 1e-6;
 
 pub struct TreeBuilder<'a> {
     config: &'a TreeConfig,
@@ -477,7 +484,7 @@ pub struct TreeBuilder<'a> {
     first_sizes: Option<Vec<BetSize>>,
     /// Chips under this are none. It grows with the amounts, as with three
     /// players: what rounding leaves over in a spot in millions of chips is
-    /// more than `EPS`, and would be raised over an all-in.
+    /// more than `SAME_AMOUNT`, and would be raised over an all-in.
     eps: f64,
     /// Number of hands per player; used to compute data offsets.
     num_hands: [u64; 2],
@@ -559,15 +566,51 @@ impl<'a> TreeBuilder<'a> {
                 }
             }
         }
-        // Reject raise-multiple sizes ("2.5x") in bet/donk lists up front:
-        // with no prior bet to multiply they are meaningless there, and they
-        // used to be dropped silently, solving a tree missing a size the
-        // user configured. Only lists the build can consume are checked
-        // (nothing below the root street is read, and IP never donks).
-        // LenientLoad skips the check: saves written before it existed carry
-        // such configs, and their arenas match the tree with the size
-        // dropped, which `legal_actions` still reproduces.
+        // Strict-only checks: LenientLoad stays permissive so legacy .gto saves
+        // continue rebuilding byte-identical trees against their stored arenas.
         if strictness == Strictness::Strict {
+            if !config.allin_threshold.is_finite()
+                || config.allin_threshold <= 0.0
+                || config.allin_threshold > 1.0
+            {
+                return Err(format!(
+                    "allin_threshold must be a finite fraction in (0, 1], got {}",
+                    config.allin_threshold
+                ));
+            }
+            for (player, streets) in [("OOP", &config.oop), ("IP", &config.ip)] {
+                for (street, sizing) in streets.iter().enumerate() {
+                    for (field, list) in [
+                        ("bet", &sizing.bet),
+                        ("raise", &sizing.raise),
+                        ("donk", &sizing.donk),
+                    ] {
+                        for size in list {
+                            let bad = match size {
+                                BetSize::PotPct(p) if *p <= 0.0 => {
+                                    Some(format!("size {p} must be a positive finite number"))
+                                }
+                                BetSize::PrevMult(m) if *m <= 1.0 => {
+                                    Some(format!("raise multiple '{m}x' must be > 1"))
+                                }
+                                _ => None,
+                            };
+                            if let Some(msg) = bad {
+                                let street_name = ["flop", "turn", "river"][street];
+                                return Err(format!("{street_name} {player} {field}: {msg}"));
+                            }
+                        }
+                    }
+                }
+            }
+            // Reject raise-multiple sizes ("2.5x") in bet/donk lists up front:
+            // with no prior bet to multiply they are meaningless there, and they
+            // used to be dropped silently, solving a tree missing a size the
+            // user configured. Only lists the build can consume are checked
+            // (nothing below the root street is read, and IP never donks).
+            // LenientLoad skips the check: saves written before it existed carry
+            // such configs, and their arenas match the tree with the size
+            // dropped, which `legal_actions` still reproduces.
             for (player, streets) in [("OOP", &config.oop), ("IP", &config.ip)] {
                 for street in root_street as usize..3 {
                     let sizing = &streets[street];
@@ -601,7 +644,7 @@ impl<'a> TreeBuilder<'a> {
             max_nodes,
         );
         if strictness == Strictness::FixedLimit {
-            builder.eps = EPS;
+            builder.eps = FIXED_LIMIT;
         }
         builder.action_node(BuildState::first(config, root_street))?;
         Ok(builder.finish())
@@ -656,7 +699,7 @@ impl<'a> TreeBuilder<'a> {
             max_nodes,
             first_street,
             first_sizes: None,
-            eps: EPS.max(1e-12 * config.starting_pot + 2e-12 * config.effective_stack),
+            eps: SAME_AMOUNT.max(1e-12 * config.starting_pot + 2e-12 * config.effective_stack),
             nodes: Vec::new(),
             children: Vec::new(),
             actions: Vec::new(),
@@ -1048,5 +1091,5 @@ fn dedupe_amounts(v: &mut Vec<f64>) {
     // ever slipped through must not panic the sort (defense in depth — this
     // used to be partial_cmp().unwrap(), which panicked on NaN sizes).
     v.sort_by(f64::total_cmp);
-    v.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    v.dedup_by(|a, b| (*a - *b).abs() < SAME_AMOUNT);
 }

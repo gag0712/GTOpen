@@ -7482,6 +7482,8 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     // session is already gone.
     solver::save::validate_locks(&spot, &header.locks)
         .map_err(|e| format!("bad lock section: {e}"))?;
+    solver::save::validate_lock_labels(&spot, &header.locks, &header.lock_labels)
+        .map_err(|e| format!("bad lock_labels section: {e}"))?;
     let save = PeekedSave {
         spot,
         small,

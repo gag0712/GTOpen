@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::tree::{geometric, Action, BetSize, StreetSizing, SENTINEL};
+use crate::tree::{geometric, Action, BetSize, StreetSizing, FIXED_LIMIT, SAME_AMOUNT, SENTINEL};
 
 pub const NP: usize = 3;
 
@@ -72,6 +72,28 @@ impl MwTreeConfig {
             max_raises: default_max_raises(),
             icm: None,
         }
+    }
+
+    /// Refuse what no new spot should have. A save may: its tree is built as
+    /// it was (`MwSpot::of_save`).
+    pub(super) fn check_new(&self) -> Result<(), String> {
+        if !(self.allin_threshold > 0.0 && self.allin_threshold <= 1.0) {
+            return Err(format!(
+                "allin_threshold must be a finite fraction in (0, 1], got {}",
+                self.allin_threshold
+            ));
+        }
+        for (p, streets) in self.sizing.iter().enumerate() {
+            for (st, s) in streets.iter().enumerate() {
+                let small = |size: &&BetSize| matches!(size, BetSize::PrevMult(m) if *m <= 1.0);
+                if let Some(BetSize::PrevMult(m)) = s.raise.iter().find(small) {
+                    return Err(format!(
+                        "player {p} street {st} raise: a multiple must be more than 1x, not {m}x"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The menus (flop, turn, river) when all three players have the same
@@ -232,14 +254,12 @@ pub struct MwTreeBuilder<'a> {
     /// The sizes of the first decision, in place of the config's.
     first_sizes: Option<&'a [BetSize]>,
     /// Chips under this are none. It grows with the amounts: what rounding
-    /// leaves of a stack of millions is more than `EPS`, and a player who has
-    /// chips left would act for ever.
+    /// leaves of a stack of millions is more than `SAME_AMOUNT`, and a player
+    /// who has chips left would act for ever.
     eps: f64,
     num_hands: [u64; NP],
     data_size: [u64; NP],
 }
-
-const EPS: f64 = 1e-9;
 
 fn validate_sizes(list: &[BetSize], what: &str) -> Result<(), String> {
     for s in list {
@@ -277,7 +297,7 @@ impl<'a> MwTreeBuilder<'a> {
         max_nodes: Option<usize>,
     ) -> Result<MwTree, String> {
         let builder = MwTreeBuilder::new(cfg, board_mask, num_hands, max_nodes);
-        builder.with(EPS).whole(root_street)
+        builder.with(FIXED_LIMIT).whole(root_street)
     }
 
     /// The tree from the first decision on.
@@ -293,8 +313,14 @@ impl<'a> MwTreeBuilder<'a> {
                 ));
             }
         }
-        if !(0.0..1.0).contains(&cfg.rake_pct) || cfg.rake_cap < 0.0 {
-            return Err("rake_pct must be a fraction in [0, 1) and rake_cap >= 0".into());
+        if !cfg.rake_pct.is_finite()
+            || !(0.0..1.0).contains(&cfg.rake_pct)
+            || !cfg.rake_cap.is_finite()
+            || cfg.rake_cap < 0.0
+        {
+            return Err(
+                "rake_pct must be a finite fraction in [0, 1) and rake_cap finite and >= 0".into(),
+            );
         }
         for (p, streets) in cfg.sizing.iter().enumerate() {
             for (st, s) in streets.iter().enumerate() {
@@ -341,7 +367,7 @@ impl<'a> MwTreeBuilder<'a> {
             children: Vec::new(),
             actions: Vec::new(),
             first_sizes: None,
-            eps: EPS.max(1e-12 * (cfg.starting_pot + cfg.stacks.iter().sum::<f64>())),
+            eps: SAME_AMOUNT.max(1e-12 * (cfg.starting_pot + cfg.stacks.iter().sum::<f64>())),
             num_hands: num_hands.map(|n| n as u64),
             data_size: [0; NP],
         }
@@ -688,7 +714,7 @@ impl<'a> MwTreeBuilder<'a> {
 
 fn dedupe(v: &mut Vec<f64>) {
     v.sort_by(f64::total_cmp);
-    v.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    v.dedup_by(|a, b| (*a - *b).abs() < SAME_AMOUNT);
 }
 
 /// Payoff table for player `p` at a terminal: `pay[cq][cr]` is p's net chip
