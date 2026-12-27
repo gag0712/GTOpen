@@ -185,6 +185,7 @@ impl PreflopSolver {
         node: usize,
         p: usize,
         reaches: &[impl Reach],
+        at_stake: f64,
         out: &mut [f32],
     ) {
         let nd = &self.nodes[node];
@@ -206,7 +207,7 @@ impl PreflopSolver {
             self.removal_heads_up(node, p, reaches[q].weights(), &prob, out);
             return;
         }
-        self.plain_terminal_value(node, p, reaches, out);
+        self.plain_terminal_value(node, p, reaches, at_stake, out);
         for h in 0..NUM_CLASSES {
             out[h] = (out[h] as f64 / plain * prob[h]) as f32;
         }

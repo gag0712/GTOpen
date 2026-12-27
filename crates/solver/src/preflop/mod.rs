@@ -2820,7 +2820,7 @@ impl PreflopSolver {
             self.icm_terminal_value(tables, node, p, reaches, &prob, out);
             return;
         }
-        self.chip_terminal_value(node, p, reaches, out);
+        self.chip_terminal_value(node, p, reaches, 1.0, out);
     }
 
     /// True where seat `p` has folded and its result is known without looking
@@ -2835,16 +2835,33 @@ impl PreflopSolver {
     /// the other players' reach mass (with card removal: the mass left once
     /// the traverser's class holds its two cards, see removal.rs). For a seat
     /// that has folded, any node will do (`settled`).
-    fn chip_terminal_value(&self, node: usize, p: usize, reaches: &[impl Reach], out: &mut [f32]) {
+    /// `at_stake`: what a bb of the pot is worth here, 1 unless prizes or a
+    /// side game count. The value does not go by it, only how closely it is
+    /// worked out while a game is solved (`sample_share`).
+    fn chip_terminal_value(
+        &self,
+        node: usize,
+        p: usize,
+        reaches: &[impl Reach],
+        at_stake: f64,
+        out: &mut [f32],
+    ) {
         if self.cfg.card_removal {
-            self.removal_terminal_value(node, p, reaches, out);
+            self.removal_terminal_value(node, p, reaches, at_stake, out);
             return;
         }
-        self.plain_terminal_value(node, p, reaches, out);
+        self.plain_terminal_value(node, p, reaches, at_stake, out);
     }
 
     /// The independent-class terminal value (no card removal).
-    fn plain_terminal_value(&self, node: usize, p: usize, reaches: &[impl Reach], out: &mut [f32]) {
+    fn plain_terminal_value(
+        &self,
+        node: usize,
+        p: usize,
+        reaches: &[impl Reach],
+        at_stake: f64,
+        out: &mut [f32],
+    ) {
         let nd = &self.nodes[node];
         let mut prob = 1f64;
         for (q, reach_q) in reaches.iter().enumerate() {
@@ -2884,7 +2901,8 @@ impl PreflopSolver {
                     .map(|q| reaches[q].dist())
                     .collect();
                 if let (Some(model), true) = (&self.multiway, nd.live.count_ones() >= 3) {
-                    let equities = self.multiway_shares(model, &dists, prob * nd.pot, node);
+                    let weight = prob * nd.pot * at_stake;
+                    let equities = self.multiway_shares(model, &dists, weight, node);
                     // a flop three players see: the three-player net's correction, when it is on
                     let corr = self.leaf3_correction(node, p);
                     for h in 0..NUM_CLASSES {

@@ -1180,7 +1180,7 @@ impl PreflopSolver {
         seats.map(|q| {
             let seat = q as usize;
             let mut v = [0f32; NUM_CLASSES];
-            self.plain_terminal_value(node, seat, norm, &mut v);
+            self.plain_terminal_value(node, seat, norm, 1.0, &mut v);
             let inv = nd.invested[seat];
             v.iter()
                 .map(|&x| ((x as f64 + inv) / nd.pot) as f32)
@@ -1218,7 +1218,7 @@ impl PreflopSolver {
             // the blocker pricing in chips: chance x (pot x conditioned share - invested).
             // With tournament payouts too: they turn the share into prize money afterwards.
             let mut v = [0f32; NUM_CLASSES];
-            self.chip_terminal_value(node, seat, norm, &mut v);
+            self.chip_terminal_value(node, seat, norm, 1.0, &mut v);
             // every other seat's reach has a mass of 1, so the chance is the opponent's conditioned mass
             let mut chance = [0f64; NUM_CLASSES];
             super::removal::conditioned_mass(&norm[seats[1 - side] as usize], &mut chance);

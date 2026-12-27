@@ -54,7 +54,8 @@ fn worst(a: &[f32], b: &[f32]) -> f32 {
 }
 
 /// How near the two come, in pots: a net's sums are thousands of `f32`, added
-/// up in another order.
+/// up in another order. The three-player net also hears ranges in thousandths,
+/// and a number that falls to the other side of such a step moves its answer.
 const NEAR: f32 = 2e-4;
 
 /// How far the corrections of `s` are from those of its `twin`, for two players

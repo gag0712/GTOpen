@@ -198,7 +198,8 @@ game). Config shape (see `PreflopConfig` in
   same for every pot, and all in every check. The processor (`learn_by`): 64
   down to 0.02, 256 down to 0.001, then all, but pots that hardly ever come up
   read fewer, in a solve's checks too (`check_accuracy`). All as soon as the gap
-  stops falling. What is shown is priced on all of them (`gaps_and_evs`).
+  stops falling; on the processor first for the pots that count, then for every
+  one. Whatever else is asked for, a hand's EVs for one, is priced on all.
   `learn_on` lets the processor learn as the cards do: that is for the tests
   that compare the engines. `GTOPEN_FULL_SAMPLES=1` learns on all of them from
   the start, to compare. Measurements and tests in "Learning on a share of the

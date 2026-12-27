@@ -1071,9 +1071,9 @@ impl PreflopSolver {
                 let kept = nd.pot - self.rake_of(nd.pot);
                 if kept > 0.0 {
                     let mut chip = [0f32; NUM_CLASSES];
-                    self.chip_terminal_value(node, p, reaches, &mut chip);
-                    let inv = nd.invested[p];
                     let c = c.max(0.0);
+                    self.chip_terminal_value(node, p, reaches, c / kept, &mut chip);
+                    let inv = nd.invested[p];
                     for h in 0..NUM_CLASSES {
                         out[h] =
                             (prob[h] * base + (chip[h] as f64 + prob[h] * inv) * c / kept) as f32;
@@ -1088,7 +1088,7 @@ impl PreflopSolver {
             }
             let mut value = [v_t[j]; NUM_CLASSES];
             let chance = prob.iter().copied().fold(0.0, f64::max);
-            for (t, &(amount, mask)) in pots[..j].iter().enumerate() {
+            for (t, &(_, mask)) in pots[..j].iter().enumerate() {
                 let mut opp_seats = [0usize; 9];
                 let mut n_opp = 0usize;
                 for q in 0..self.n {
@@ -1101,8 +1101,8 @@ impl PreflopSolver {
                 for (dst, &q) in opponents[..n_opp].iter_mut().zip(&opp_seats[..n_opp]) {
                     *dst = &dists.buf[q];
                 }
-                let b = self.showdown_shares(&opponents[..n_opp], chance * amount, node);
                 let c = v_t[t] - v_t[t + 1];
+                let b = self.showdown_shares(&opponents[..n_opp], chance * c.abs(), node);
                 for h in 0..NUM_CLASSES {
                     value[h] += b[h] * c;
                 }

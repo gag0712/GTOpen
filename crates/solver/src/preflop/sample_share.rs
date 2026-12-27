@@ -12,9 +12,9 @@
 //! Mac's GPU treat all pots alike and check on all 1,024. What somebody reads
 //! off a chart is priced on all of them too, whoever solved it.
 //!
-//! The window goes by the seed, the round and the seat: a solve gives the same
-//! digits in one go or stopped and picked up again. They are not the digits of
-//! a solve that learned on every sample.
+//! The window goes by the seed, the round and the seat, not by what was before:
+//! rounds that were stopped and picked up again give the same digits as in one
+//! go. They are not the digits of rounds on every sample.
 use super::{
     multiway::{LANES, SAMPLES},
     PreflopSolver,
@@ -24,8 +24,8 @@ use super::{
 pub const ALL_SAMPLES: u32 = SAMPLES as u32;
 /// The app's seed: results must not depend on the day or the machine.
 pub const LEARN_SEED: u64 = 90211;
-/// Windows start at every `WINDOW_STEP`th sample, whatever the engine: a solve
-/// takes the same deals on each of them.
+/// Windows start at every `WINDOW_STEP`th sample, whatever the engine: one that
+/// treats all pots alike (`learn_on`) takes the same deals as the others.
 pub(crate) const WINDOW_STEP: usize = 32;
 pub(crate) const WINDOWS: usize = SAMPLES / WINDOW_STEP;
 
@@ -45,7 +45,8 @@ pub(crate) fn marks() -> impl Iterator<Item = f64> {
 }
 
 /// On the processor a pot that hardly ever comes up reads fewer samples than the plan says. What
-/// counts is its weight: how often the other players' play leads to it, times its size in bb.
+/// counts is its weight: how often the other players' play leads to it, times what is at stake there
+/// in bb: its size, or what winning it is worth where prizes or a side game count.
 /// From this weight on it reads them all.
 const FULL: f64 = 0.02;
 /// The same for a solve's accuracy checks, which read every sample of the pots that count. Checks
@@ -133,7 +134,8 @@ impl SharePlan {
             self.seen.clear();
         }
         if self.flat(round, gap) {
-            self.full = self.stuck.is_some();
+            // (near the end the big pots read every sample as it is)
+            self.full = self.stuck.is_some() || self.by_weight == ALL_SAMPLES;
             // (what comes now has to show in the checks from here on)
             self.stuck.get_or_insert(gap);
             self.seen.clear();
@@ -236,7 +238,7 @@ impl Share {
         }
     }
 
-    /// It is over: everything else reads every sample.
+    /// It is over: whatever else is asked for reads every sample.
     pub(super) fn close(&mut self) {
         self.walk = Walk::Shown;
     }
@@ -295,6 +297,12 @@ impl PreflopSolver {
         found
     }
 
+    /// What is asked for from here on is priced on every sample, also when a
+    /// round or a check broke off in the middle.
+    pub fn read_every_sample(&mut self) {
+        self.share.close();
+    }
+
     /// Samples a learning pass on the processor reads.
     pub fn learning_samples(&self) -> u32 {
         self.share.samples
@@ -304,7 +312,7 @@ impl PreflopSolver {
 #[cfg(test)]
 mod tests {
     use super::{super::equity::NUM_CLASSES, super::multiway::CoupledDeck, *};
-    use crate::preflop::{equity::EquityTable, PreflopConfig};
+    use crate::preflop::{archetypes, equity::EquityTable, PreflopConfig};
     use std::sync::{Arc, OnceLock};
 
     /// Rough equities do here.
@@ -436,6 +444,11 @@ mod tests {
         }
         plan.measured(4050, 0.04);
         assert_eq!(reads(&plan), [Some(8), Some(64)], "far off again");
+        // near the end big pots read all of them already, so what is left are the rare ones
+        plan.measured(6000, 0.0009);
+        assert_eq!(reads(&plan), [Some(8), None]);
+        plan.measured(12000, 0.0008);
+        assert_eq!(reads(&plan), [None, None]);
         assert_eq!(reads(&SharePlan::but(true)), [None, None]);
     }
 
@@ -642,49 +655,89 @@ mod tests {
         );
     }
 
-    /// Kinds of pots the samples price: plain ones, side pots, tournament payouts, side games.
-    fn games() -> [serde_json::Value; 4] {
+    /// Kinds of pots the samples price, a game for each: plain ones, side pots
+    /// with blockers, payouts, bounties, a side game, five seats, and a hero
+    /// who trusts a read by half.
+    fn game(kind: usize) -> Option<(&'static str, PreflopSolver)> {
         let short = serde_json::json!([5.0, 12.0, 7.0, 9.0]);
-        let stand_up = serde_json::json!({"kind": "stand_up", "amount": 4.0,
-            "standing": [true, false, true, true]});
-        [
-            serde_json::json!({}),
-            serde_json::json!({"stacks": short, "add_allin": true, "card_removal": true}),
-            serde_json::json!({"stacks": short, "add_allin": true, "rake_pct": 0.0,
-                "icm": {"payouts": [50.0, 30.0, 20.0]}}),
-            serde_json::json!({"stacks": short, "add_allin": true, "side_game": stand_up}),
-        ]
+        let payouts = [50.0, 30.0, 20.0];
+        let (name, changes) = match kind {
+            0 | 1 => (["plain", "a read"][kind], serde_json::json!({})),
+            2 => (
+                "side pots and blockers",
+                serde_json::json!({"stacks": short, "add_allin": true, "card_removal": true}),
+            ),
+            3 => (
+                "payouts",
+                serde_json::json!({"stacks": short, "add_allin": true, "rake_pct": 0.0,
+                    "icm": {"payouts": payouts}}),
+            ),
+            4 => (
+                "bounties",
+                serde_json::json!({"stacks": short, "add_allin": true, "rake_pct": 0.0,
+                    "icm": {"payouts": payouts, "bounties": {"start": 5.0,
+                        "seats": [5.0, 20.0, 5.0, 10.0], "elsewhere": 0.0, "paid": 0.5}}}),
+            ),
+            5 => (
+                "a side game",
+                serde_json::json!({"stacks": short, "add_allin": true, "side_game": {
+                    "kind": "stand_up", "amount": 4.0, "standing": [true, false, true, true]}}),
+            ),
+            6 => (
+                "five seats",
+                serde_json::json!({"positions": ["HJ", "CO", "BTN", "SB", "BB"],
+                    "posts": [0.0, 0.0, 0.0, 0.5, 1.0]}),
+            ),
+            _ => return None,
+        };
+        let mut s = four_seats(changes);
+        if name == "a read" {
+            (0..60).for_each(|_| s.iterate());
+            let maniac = archetypes().into_iter().find(|(name, _)| *name == "Maniac");
+            let profile = s.generate_profile(3, &maniac.unwrap().1, "Maniac");
+            let profiles = vec![None, None, None, Some(profile.unwrap().0)];
+            s.set_table(vec![false; 4], profiles).unwrap();
+            (0..60).for_each(|_| s.iterate());
+            s.set_hero(Some(1)).unwrap();
+            s.set_trust(Some(0.5)).unwrap();
+        }
+        Some((name, s))
     }
 
     /// The gap falls as with every sample, for each kind of pot the samples
     /// price.
     #[test]
     fn a_share_gets_a_game_as_close() {
-        for game in games() {
-            let [mut some, mut fewer, mut every] = [(); 3].map(|_| four_seats(game.clone()));
+        for kind in 0.. {
+            let Some((name, mut some)) = game(kind) else {
+                break;
+            };
+            let [mut fewer, mut every] = [(); 2].map(|_| game(kind).unwrap().1);
             some.learn_on(64).unwrap();
             fewer.learn_by(&SharePlan::but(false));
-            let mut last = [f64::INFINITY; 2];
-            for _ in 0..3 {
-                for s in [&mut some, &mut fewer, &mut every] {
-                    (0..60).for_each(|_| s.iterate());
-                }
-                let shares = [total(&some), total(&fewer)];
-                let b = total(&every);
-                println!("{game}: {shares:.5?} on 64 samples and by weight, {b:.5} on every one");
-                for (a, last) in shares.into_iter().zip(&mut last) {
-                    assert!(a < 1.3 * b + 0.01 || a < *last, "{game}: {a} and {b}");
-                    *last = a;
-                }
+            let mut after = |rounds: usize| {
+                [&mut some, &mut fewer, &mut every].map(|s| {
+                    (0..rounds).for_each(|_| s.iterate());
+                    total(s)
+                })
+            };
+            let (before, [some, fewer, every]) = (after(60), after(120));
+            println!("{name}: {some:.5} on 64 samples, {fewer:.5} by weight, {every:.5} on all");
+            for (gap, before) in [some, fewer].into_iter().zip(before) {
+                assert!(gap < before, "{name}: {gap} after {before}");
+                assert!(gap < 1.3 * every + 0.01, "{name}: {gap} and {every}");
             }
         }
     }
+
     /// A check of a solve that learns by weight finds what one on every sample
     /// does, and what is read afterwards is on every sample again.
     #[test]
     fn a_check_by_weight_finds_the_same_gap() {
-        for game in games() {
-            let mut s = four_seats(game.clone());
+        for kind in 0.. {
+            let Some((name, mut s)) = game(kind) else {
+                break;
+            };
             s.learn_by(&SharePlan::but(false));
             (0..150).for_each(|_| s.iterate());
             let every = s.gaps_and_evs();
@@ -695,8 +748,8 @@ mod tests {
                 off.fold(0.0, f64::max)
             };
             let off = [apart(&some.0, &every.0), apart(&some.1, &every.1)];
-            println!("{game}: {:.1e} and {:.1e} bb off", off[0], off[1]);
-            assert!(off.iter().all(|&off| off > 0.0 && off < 1e-5), "{off:?}");
+            println!("{name}: {:.1e} and {:.1e} bb off", off[0], off[1]);
+            assert!(off.iter().all(|&off| off > 0.0 && off < 1e-6), "{off:?}");
             for plan in [None, Some(SharePlan::but(true))] {
                 match plan {
                     Some(plan) => s.learn_by(&plan),
@@ -704,6 +757,75 @@ mod tests {
                 }
                 assert_eq!(s.check_accuracy(), every);
             }
+            // a round that broke off
+            s.learn_by(&SharePlan::but(false));
+            s.share.open(150, 2);
+            assert_ne!(s.gaps_and_evs(), every);
+            s.read_every_sample();
+            assert_eq!(s.gaps_and_evs(), every);
+        }
+    }
+
+    /// Which samples a pot reads does not go by the threads that work on it.
+    #[test]
+    fn a_solve_by_weight_is_the_same_on_any_number_of_threads() {
+        let on = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+            pool.build().unwrap().install(|| {
+                let mut s = game(6).unwrap().1;
+                s.learn_by(&SharePlan::but(false));
+                (0..10).for_each(|_| s.iterate());
+                (s.check_accuracy(), s.arena_snapshot())
+            })
+        };
+        assert!(on(1) == on(4));
+    }
+
+    /// A pot counts for what can be won there: one of few chips reads its
+    /// whole share when much hangs on it.
+    #[test]
+    fn a_pot_counts_for_what_is_at_stake() {
+        let mut reaches = ranges(4);
+        for reach in reaches.iter_mut().flatten() {
+            *reach *= 0.05;
+        }
+        // how far one seat's values are from those on the whole share, at worst
+        let off = |stacks: [f64; 4], prize: f64| {
+            let mut game = serde_json::json!({"stacks": stacks, "add_allin": true});
+            if prize > 0.0 {
+                game["side_game"] =
+                    serde_json::json!({"kind": "seat_prize", "amount": prize, "seat": 2});
+            }
+            let mut s = four_seats(game);
+            let mut off = 0f32;
+            for node in 0..s.nodes.len() {
+                let nd = &s.nodes[node];
+                let many = nd.live.count_ones() >= 3 && nd.live & 1 << 2 != 0;
+                if nd.kind != crate::preflop::KIND_POT_SHARE || !many {
+                    continue;
+                }
+                let [some, whole] = [true, false].map(|by_weight| {
+                    s.share = Share {
+                        samples: 64,
+                        by_weight,
+                        walk: Walk::Learning(LANES * node % SAMPLES),
+                    };
+                    let mut v = [0f32; NUM_CLASSES];
+                    s.terminal_value(node, 2, &reaches, &mut v);
+                    v
+                });
+                for (a, b) in some.iter().zip(whole) {
+                    off = off.max((a - b).abs());
+                }
+            }
+            off
+        };
+        let [one_pot, side_pots] = [[9.0; 4], [5.0, 12.0, 7.0, 9.0]];
+        assert_eq!(off(one_pot, 400.0), 0.0);
+        // (side pots have no part in the prize)
+        assert!(off(side_pots, 400.0) < 1e-3);
+        for stacks in [one_pot, side_pots] {
+            assert!(off(stacks, 0.0) > 1e-4 && off(stacks, 1.0) > 1e-4);
         }
     }
 }
