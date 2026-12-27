@@ -31,6 +31,7 @@ use self::{
     plan::{GpuPlan, PlanOptions},
 };
 use crate::{
+    best_response::left_to_gain,
     cfr::{Algorithm, Discounts, Solver},
     game::Spot,
     store::Store,
@@ -629,11 +630,11 @@ impl MetalSolver {
                 .sum::<f64>()
                 / denom
         };
-        Ok(if self.general_sum {
+        Ok(left_to_gain(if self.general_sum {
             ((value(0, 0) - value(0, 1)) + (value(1, 0) - value(1, 1))) / 2.0
         } else {
             (value(0, 0) + value(1, 0)) / 2.0
-        })
+        }))
     }
 
     /// Copy regrets and averages into the CPU solver.

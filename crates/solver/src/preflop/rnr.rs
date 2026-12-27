@@ -26,7 +26,7 @@
 //! readout its "if the reads are wrong" number at every level.
 
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     equity::{class_prob, NUM_CLASSES},
@@ -50,7 +50,7 @@ pub(crate) struct PfFree {
 }
 
 /// What a trust level buys and costs for the hero, in bb.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PfTrustReadout {
     pub trust: f64,
     pub hero: usize,
@@ -110,6 +110,14 @@ impl PreflopSolver {
         (!self.trust_seats().is_empty()).then_some((t, h))
     }
 
+    /// The free types of the game as it is, once they have tables of their
+    /// own (from the first round with the dial on).
+    pub(super) fn free_types(&self) -> Option<&PfFree> {
+        let (_, hero) = self.rnr_active()?;
+        let free = self.pf_free.as_deref()?;
+        (free.hero == hero && free.seats == self.trust_seats()).then_some(free)
+    }
+
     /// Clear the hero's average and the free types' averages, keep the
     /// regrets, and start the discount schedule again.
     pub(super) fn restart_hero_average(&mut self) {
@@ -132,14 +140,10 @@ impl PreflopSolver {
             self.pf_free = None;
             return;
         };
-        let seats = self.trust_seats();
-        if self
-            .pf_free
-            .as_ref()
-            .is_some_and(|f| f.hero == hero && f.seats == seats)
-        {
+        if self.free_types().is_some() {
             return;
         }
+        let seats = self.trust_seats();
         let mut slot_of = vec![None; self.n];
         for (j, &q) in seats.iter().enumerate() {
             slot_of[q] = Some(j);

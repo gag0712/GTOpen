@@ -286,7 +286,8 @@ fn side_pots_and_old_saves() {
 }
 
 /// Tournaments: side pots, players at other tables, seats that watch two others
-/// all in, bounties that a split pot does not split, and the payout net.
+/// all in, split pots, which send nobody out and pay no bounty (one prize for
+/// the winner has nothing to count there), and the payout net.
 #[test]
 fn payouts_and_bounties() {
     let money = |mut game: Value, icm: Value| {
@@ -302,7 +303,11 @@ fn payouts_and_bounties() {
         "max_raises": 1, "realization": "balanced"});
     let prizes = [40.0, 25.0, 15.0, 10.0, 10.0];
     let games = [
-        (3, money(three, json!({"payouts": [50.0, 30.0, 20.0]}))),
+        (
+            3,
+            money(three.clone(), json!({"payouts": [50.0, 30.0, 20.0]})),
+        ),
+        (3, money(three, json!({"payouts": [100.0]}))),
         (
             4,
             money(four.clone(), json!({"payouts": prizes, "field": [12.0]})),
@@ -554,6 +559,34 @@ fn a_dial_for_trust_in_the_models() {
     }
 }
 
+/// A game with the dial on that was solved here is saved with what the
+/// learners know, and goes on here from the file as from the game itself.
+#[test]
+fn a_dialed_game_goes_on_from_its_save() {
+    let kind = json!({"stack": 25.0, "stacks": [25.0, 6.0, 14.0], "add_allin": true});
+    let mut s = dialed(&kind, 0.5);
+    let on = |s: &mut PreflopSolver, rounds: u32| {
+        let mut gpu = MetalPreflop::new(s).unwrap();
+        for _ in 0..rounds {
+            assert!(gpu.iterate(s, None).unwrap());
+        }
+        gpu.sync_to_cpu(s).unwrap();
+        readout(gpu.trust_readout().unwrap().unwrap())
+    };
+    let shown = on(&mut s, 40);
+    let file = std::env::temp_dir().join(format!("gtopen-metal-{}.gtop", std::process::id()));
+    let path = file.to_str().unwrap();
+    s.save_game(path).unwrap();
+    let mut t = PreflopSolver::load_game(path, table()).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!((t.trust(), t.iteration), (Some(0.5), 40));
+    assert!(s.arena_snapshot() == t.arena_snapshot());
+    assert!(!learners(&s).is_empty() && learners(&s) == learners(&t));
+    assert!(far(&shown, &readout(t.trust_readout().unwrap())) < 1e-4);
+    assert!(far(&on(&mut s, 20), &on(&mut t, 20)) < 1e-6);
+    assert!(worst(&learners(&s), &learners(&t)) < 1e-6);
+}
+
 /// From a solve that is under way on the CPU to the GPU and back.
 #[test]
 fn a_solve_moves_between_the_engines() {
@@ -693,6 +726,7 @@ fn close(said: u64, taken: u64) {
 #[test]
 fn the_memory_is_known_before_the_game_is_built() {
     let icm = json!({"payouts": [50.0, 30.0, 20.0], "field": [12.0]});
+    let winner = json!({"payouts": [50.0], "field": [12.0]});
     let bounties = json!({"payouts": [50.0, 30.0, 20.0],
         "bounties": {"seats": [9.0, 7.0, 25.0, 3.0], "elsewhere": 0.0, "paid": 0.5}});
     let games = [
@@ -711,6 +745,11 @@ fn the_memory_is_known_before_the_game_is_built() {
             5,
             json!({"icm": icm, "rake_pct": 0.0, "add_allin": true, "max_raises": 3,
                 "realization": "leafnet", "leaf_net_3p": "v1"}),
+        ),
+        // (no split pots to count: a table less)
+        seats(
+            4,
+            json!({"icm": winner, "rake_pct": 0.0, "add_allin": true, "max_raises": 3}),
         ),
         seats(
             4,

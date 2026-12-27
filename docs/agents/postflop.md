@@ -58,7 +58,10 @@ and so does `/api/kept`
 ONE postflop spot is loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot`
 and `/api/mw/load` each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot
-without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
+without rake. With payouts EVs are prize money in chips and a fold is still 0
+(`query::zeros`: what a fold is worth goes by who wins the pot then, so where
+the player can fold, that fold's own value is the 0); `worth` in a node's reply
+is what winning the pot brings each player, for EQR. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 `others` = actor only, `all` = none).
 
 STOP with three players (`Ending` in `multiway_api.rs`): a round of a big flop
@@ -205,13 +208,23 @@ on to the last bit.
 - Writing and reading are one walk (`Street::decision`, `Coder`). A change to
   what is packed, to the order of the walk or to the odds makes every older
   file unreadable: give it a new magic and keep the old walk for old files.
+- With the trust dial below 100% there are two villains (`rnr.rs`), and both are
+  in the file, small (`GTOSOLVET`) or full (`GTOSOLVEU`): the play or the numbers
+  of the one who learns come last, the level and the last readout are in the
+  header (`SavedTrust`). A dial that changes nothing is not kept, and such a save
+  is byte for byte what it was before the dial was saved. The readout goes in only
+  while it is about what is saved: not after STOP, whose line is that of the solve
+  before. The two are letters and not the next numbers because the original
+  GTOpen goes on counting: a save of one program must not pass for another kind in
+  the other. The Lab's format for the dial (`GTOPREFLOPT`) is a letter for the
+  same reason.
 - `peek_save` and `multiway::save::check` read the whole file before the loaded
   spot is dropped: every block has a checksum.
 - Saving a loaded solve again must give the same bytes, or a solve would wear
   out by being opened and saved.
-- Tests: `cargo test --release -p solver --test save_small --test save_compat`,
-  `cargo test --release -p solver --lib pack::`, the same with
-  `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
+- Tests: `cargo test --release -p solver --test save_small --test save_trust
+  --test save_compat`, `cargo test --release -p solver --lib pack::`, the same
+  with `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
 
 Setup shows the spot that is open, whoever built it (`spot_request` of the
 status), and compares it with its own form to say "SETUP changed"

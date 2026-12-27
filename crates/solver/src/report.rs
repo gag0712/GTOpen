@@ -422,6 +422,8 @@ pub(crate) struct PAcc {
     wev: f64,
     weq: f64,
     has_eq: bool,
+    /// What the whole pot is worth to the player: the pot itself, or prizes.
+    worth: f64,
     cats: Option<[Vec<Acc1>; 3]>,
 }
 
@@ -439,7 +441,7 @@ struct TurnAcc<const N: usize> {
 pub(crate) struct LineAcc<const N: usize> {
     kind: &'static str,
     street: u8,
-    pot: f64,
+    pub(crate) pot: f64,
     actor: Option<u8>,
     actions: Vec<String>,
     kinds: Vec<String>,
@@ -456,7 +458,13 @@ pub(crate) struct Seat<'a> {
     /// Per hand, the opponents' mass it can meet.
     pub(crate) valid: &'a [f64],
     pub(crate) cfv: &'a [f32],
-    pub(crate) put: f64,
+    /// What the player ends with by giving up here (`Spot::given_up`).
+    pub(crate) given_up: f64,
+    /// `cfv` of a fold, where that is counted from instead: with prizes and
+    /// others who play on (`multiway::query::zeros`).
+    pub(crate) fold: Option<&'a [f32]>,
+    /// What the whole pot is worth to the player, in the units of the EVs.
+    pub(crate) worth: f64,
     pub(crate) eq: Option<&'a [f32]>,
     /// (made, draw) per hand, where the node keeps hand classes.
     pub(crate) cats: Option<&'a [(u8, u8)]>,
@@ -494,6 +502,7 @@ impl<const N: usize> LineAcc<N> {
         let freq = |a: usize, i: usize| play.map_or(0.0, |(sigma, _)| sigma[a * nh + i] as f64);
         let pa = &mut self.players[p];
         pa.has_eq = seat.eq.is_some();
+        pa.worth = seat.worth;
         if seat.cats.is_some() {
             let blank = |n: usize| -> Vec<Acc1> {
                 (0..n)
@@ -510,7 +519,8 @@ impl<const N: usize> LineAcc<N> {
                 continue;
             }
             let w = seat.reach[i] as f64 * seat.valid[i];
-            let ev = seat.cfv[i] as f64 / seat.valid[i] + seat.put;
+            let fold = seat.fold.map(|f| f[i] as f64 / seat.valid[i]);
+            let ev = seat.cfv[i] as f64 / seat.valid[i] - fold.unwrap_or(seat.given_up);
             let e = seat.eq.map(|v| v[i]).filter(|x| !x.is_nan());
             pa.w += w;
             pa.wev += w * ev;
@@ -663,7 +673,7 @@ pub(crate) fn finish<const N: usize>(acc: LineAcc<N>) -> LineSummary {
                 } else {
                     None
                 };
-                let eqr = eq.filter(|&e| e > 0.02).map(|e| ev / (acc.pot * e));
+                let eqr = eq.filter(|&e| e > 0.02).map(|e| ev / (pa.worth * e));
                 let cats = pa.cats.as_ref().map(|c| {
                     let conv = |v: &Vec<Acc1>| -> Vec<CatStat> {
                         v.iter()
@@ -958,7 +968,9 @@ impl Solver {
                                 reach: reach[p],
                                 valid: &self.valid_opp_sum(p, reach[1 - p]),
                                 cfv: &cfv[p],
-                                put: node.put[p],
+                                given_up: spot.given_up(node, p),
+                                fold: None,
+                                worth: spot.pot_worth(node).map_or(pot, |w| w[p]),
                                 eq: None,
                                 cats: None,
                             },
@@ -1020,7 +1032,9 @@ impl Solver {
                                 reach: reach[p],
                                 valid: &self.valid_opp_sum(p, reach[1 - p]),
                                 cfv: &cfv[p],
-                                put: node.put[p],
+                                given_up: spot.given_up(node, p),
+                                fold: None,
+                                worth: spot.pot_worth(node).map_or(pot, |w| w[p]),
                                 eq: eq.as_deref(),
                                 cats: full.then_some(&cats.cats[p][..]),
                             },

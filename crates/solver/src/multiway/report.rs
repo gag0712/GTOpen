@@ -10,7 +10,7 @@ use rayon::prelude::*;
 
 use super::{
     eval::{compatible_mass, showdown_equity, terminal_cfv},
-    query::action_views,
+    query::{action_views, folds_for_prizes},
     solver::{Dealt, MwSolver},
     tree::{MwNode, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, NP},
 };
@@ -173,13 +173,15 @@ impl MwSolver {
                 if record {
                     // EV going INTO the street, for the ribbon
                     let mut acc = LineAcc::new("chance", node.street, pot);
-                    self.note_seats(&mut acc, node, at, &cfv, dead, None, None);
+                    self.note_seats(&mut acc, node, at, &cfv, dead, None, None, None);
                     merge_into(out, at.key, acc);
                 }
             }
             KIND_ACTION => {
                 let q = node.player as usize;
                 let (na, nh) = (node.num_children as usize, spot.hands[q].len());
+                let folds = folds_for_prizes(spot, node, q);
+                let mut fold = None;
                 let sigma = self.average_strategy(at.node);
                 let mut mine = vec![0f32; nh];
                 for (a, play) in sigma.chunks_exact(nh).enumerate() {
@@ -201,6 +203,9 @@ impl MwSolver {
                             *x += if p == q { play[i] * y } else { *y };
                         }
                     }
+                    if folds == Some(a) {
+                        fold = v.into_iter().nth(q);
+                    }
                 }
                 if record {
                     let views = action_views(self, at.node);
@@ -211,7 +216,8 @@ impl MwSolver {
                     );
                     let full = at.depth <= FULL_DEPTH[street.min(2)];
                     let cats = full.then(|| self.line_cats(cache, at.dealt));
-                    self.note_seats(&mut acc, node, at, &cfv, dead, cats, Some((&sigma, na)));
+                    let play = Some((&sigma[..], na));
+                    self.note_seats(&mut acc, node, at, &cfv, dead, cats, play, fold.as_deref());
                     // a flop board's turn decision: the same numbers again
                     // under each thing this turn card did to the flop
                     if let ([card], 3, true) = (at.dealt.as_slice(), spot.board.len(), full) {
@@ -226,7 +232,8 @@ impl MwSolver {
     }
 
     /// Notes the seats still in the hand; equities and hand classes where
-    /// there are `cats`, the strategy where somebody acts (`play`).
+    /// there are `cats`, the strategy where somebody acts (`play`), whose EVs
+    /// are counted from its `fold` where that is given.
     #[allow(clippy::too_many_arguments)]
     fn note_seats(
         &self,
@@ -237,8 +244,10 @@ impl MwSolver {
         dead: bool,
         cats: Option<&Cats>,
         play: Option<(&[f32], usize)>,
+        fold: Option<&[f32]>,
     ) {
         let spot = &*self.spot;
+        let worth = spot.pot_worth(node).unwrap_or([acc.pot; NP]);
         for p in 0..NP {
             if node.live & (1 << p) == 0 {
                 acc.players[p].out = true;
@@ -261,7 +270,9 @@ impl MwSolver {
                     reach: at.reach[p],
                     valid: &mass.iter().map(|&m| m as f64).collect::<Vec<_>>(),
                     cfv: &cfv[p],
-                    put: node.put[p] as f64,
+                    given_up: spot.given_up(node, p),
+                    fold: fold.filter(|_| p == node.player as usize),
+                    worth: worth[p],
                     eq: eq.as_deref(),
                     cats: cats.map(|c| &c[p][..]),
                 },

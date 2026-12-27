@@ -9,6 +9,8 @@
 //! `PostflopIcm.bounties` a terminal also pays the bounties taken in it and
 //! a share, by chips, of the ones left (`icm::bounty`).
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::{bounty::Bounties, icm_after_hand, malmuth_harville_groups, state_count, Group};
@@ -313,6 +315,9 @@ pub struct HuIcmPayoffs {
     pub tie: [Vec<f32>; 2],
     pub scale: f64,
     pub start_equity: Vec<f64>,
+    /// What both players end with when one gives up, by who does and by the
+    /// chips it has put in (their bits).
+    given_up: [HashMap<u64, [f64; 2]>; 2],
 }
 
 impl HuIcmPayoffs {
@@ -326,8 +331,8 @@ impl HuIcmPayoffs {
         let mut win = [vec![0f32; n], vec![0f32; n]];
         let mut lose = [vec![0f32; n], vec![0f32; n]];
         let tie = [vec![0f32; n], vec![0f32; n]];
-        let mut cache: std::collections::HashMap<([u64; 2], bool), [f32; 2]> =
-            std::collections::HashMap::new();
+        let mut given_up: [HashMap<u64, [f64; 2]>; 2] = Default::default();
+        let mut cache: HashMap<([u64; 2], bool), [f32; 2]> = HashMap::new();
         let mut price = |s: [f64; 2], can_knockout: bool| -> [f32; 2] {
             *cache
                 .entry(([s[0].to_bits(), s[1].to_bits()], can_knockout))
@@ -349,6 +354,14 @@ impl HuIcmPayoffs {
                 s[w] += put[0] + put[1];
                 s
             };
+            for p in 0..2 {
+                given_up[p].entry(put[p].to_bits()).or_insert_with(|| {
+                    let mut s = [reference[0], reference[1]];
+                    s[p] -= put[p];
+                    s[1 - p] += put[p];
+                    price(s, true).map(f64::from)
+                });
+            }
             match node.kind {
                 KIND_TERM_FOLD => {
                     let f = node.player as usize;
@@ -373,7 +386,21 @@ impl HuIcmPayoffs {
             tie,
             scale: pricer.scale,
             start_equity: pricer.start_equity().to_vec(),
+            given_up,
         }
+    }
+
+    /// What player `p` ends with when it gives up what it has put in at a node
+    /// of the tree with `put` from each, as at a fold.
+    pub fn given_up(&self, p: usize, put: [f64; 2]) -> f64 {
+        self.given_up[p][&put[p].to_bits()][p]
+    }
+
+    /// What the pot of that node is worth to player `p`: winning it as it
+    /// lies there, less giving it up.
+    pub fn pot_worth(&self, p: usize, put: [f64; 2]) -> f64 {
+        let o = 1 - p;
+        self.given_up[o][&put[o].to_bits()][p] - self.given_up(p, put)
     }
 }
 

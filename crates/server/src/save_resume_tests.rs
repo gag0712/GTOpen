@@ -191,19 +191,20 @@ fn peek_rejects_out_of_range_and_unlocked_lock_labels() {
     });
 }
 
-/// SAVE and LOAD as the page asks for them, in a folder of their own (the
-/// saves folder is found from the working directory).
+/// SAVE and LOAD as the page asks for them.
 #[test]
 fn save_and_load_over_the_api() {
-    let dir = std::env::temp_dir().join(format!("gtopen-saves-{}", std::process::id()));
+    in_its_own_folder("save_resume_tests::save_and_load_child");
+}
+
+/// Run an ignored test in a folder of its own: the saves folder is found from
+/// the working directory.
+pub(crate) fn in_its_own_folder(child: &str) {
+    let name = child.rsplit("::").next().unwrap();
+    let dir = std::env::temp_dir().join(format!("gtopen-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "save_resume_tests::save_and_load_child",
-            "--ignored",
-            "--nocapture",
-        ])
+        .args(["--exact", child, "--ignored", "--nocapture"])
         .current_dir(&dir)
         .env("GTO_SAVES_CHILD", "1")
         .env("SOLVER_GPU", "0")
@@ -286,7 +287,7 @@ async fn save_and_load_child() {
 
     save("mine").await;
     let small = std::fs::read("saves/mine.gto").unwrap();
-    assert!(small.starts_with(SAVE_MAGIC_SMALL));
+    assert!(solver::save::Kind::of(&small[..10]).unwrap().small);
     lock_unpoisoned(&solver).save("saves/full.gto").unwrap();
     let full = std::fs::metadata("saves/full.gto").unwrap().len();
     assert!(small.len() as u64 * 10 < full, "{} of {full}", small.len());

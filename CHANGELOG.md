@@ -2,7 +2,7 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
-## 1.118.3 - 2026-12-27
+## 1.118.6 - 2026-12-27
 
 - This version brings what the original GTOpen has repaired in its versions 1.73.8 and 1.73.9 and made faster in 1.73.11; what its 1.73.10 repairs was here already. Thanks to Atatapupu, who did most of it (pull requests 354 and 360).
 - After the flop, STOP right after you set a lock, a player model or the "trust the read" dial keeps the solve. When a graphics card or a Mac's GPU was solving, the strategy could be gone, or no accuracy was shown. With three players the accuracy shown after STOP now counts what the last round changed.
@@ -15,6 +15,33 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Three players: a spot or a save that is too big for this computer's memory is refused before anything is loaded, now also where only its betting tree makes it too big.
 - After an error inside one part of GTOpen the other parts still answer. Until now some of them could fail until a restart.
 - A two-player flop that does not fit your graphics card's memory takes about 4% less time (measured on an NVIDIA Tesla T4). Spots that fit take as long as before. On the processor and on a Mac's GPU, two-player spots without rake take 2 to 3% less. The answers are the same to the last digit.
+- What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.118.5 - 2026-12-27
+
+- Preflop Lab with tournament payouts: when two players are all-in and split the pot, the split now has its real price. It counted as half a win and half a loss. That is right for chips and wrong for prizes, because in a split nobody goes out and nobody moves up a place. Only games with bounties had it right. Ranges move a little: on a bubble with 10 bb the small blind now shoves 71.9% of the hands instead of 75.4%, and the big blind calls slightly more. Thanks to Atatapupu, who found it (issue 345 of the original).
+- A tournament game without bounties that you saved before opens with the ranges you saved, but without its accuracy. Press RE-SOLVE to bring it up to the new prices.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.118.4 - 2026-12-27
+
+- "Trust the read" is saved now, after the flop and in the Preflop Lab. Load a solve you made with the dial under 100%, also after a restart, and the level, the play and the line about what the read wins and risks are back, and SOLVE goes on from there. Until now such a save opened as if you trusted the read fully, and solving on mixed two games. If you stopped a solve after the flop, that line comes back with the next one. Thanks to Atatapupu, who found it (issue 348 of the original).
+- Solves you saved with the dial before this version do not have the level in them. Set it again and press RE-SOLVE.
+- An older GTOpen cannot open a save made with the dial under 100%. All other saves stay as they were.
+- Browse: the trust level is on the player model's button as soon as you open or refresh the page. It was missing until you went to another decision.
+- KEEP TO COMPARE keeps the trust level too.
+- What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.118.3 - 2026-12-27
+
+- A solve that comes out exact is no longer taken for one you stopped. That happens only in a very small spot, for example with nearly every decision locked: rounding measured what was left to gain a hair under zero, and the app reads that as "stopped". My Hands ended its check of all hands there, and a report left the board out.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.118.2 - 2026-12-27
+
+- After the flop with tournament payouts, a fold shows an EV of 0, as it does without payouts. The EVs there mixed prize money with chips: a fold could show +1.32 or -2.67, and a call that loses money could look like one that wins. How the solve plays was right and stays the same, only the numbers you read change. It holds for two and three players: in Browse, EXPLOIT, WHY, Practice, My Hands, the reports and the box that tries other bet sizes. Thanks to Atatapupu, who found it (issue 346 of the original).
+- EQR with tournament payouts compares a range's EV with the prize money that winning the pot brings. It used the chips in the pot.
+- A report with tournament payouts that you ran before this version keeps its old EVs. Run it again before you compare it with a new one.
 - What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.118.1 - 2026-12-27

@@ -1,5 +1,7 @@
 //! End-to-end solver correctness tests against known game-theory results.
 
+mod all_locked;
+
 use std::sync::Arc;
 
 use solver::{
@@ -1452,4 +1454,9 @@ fn check_through_street_clears_the_initiative() {
         !kinds.iter().any(|k| k == "bet"),
         "legacy trees keep the old shape so pre-fix saves still load, got {kinds:?}"
     );
+}
+
+#[test]
+fn nothing_is_left_to_gain_where_every_decision_is_locked() {
+    all_locked::leave_nothing_to_gain(Solver::exploitability);
 }

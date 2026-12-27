@@ -44,6 +44,7 @@ use rayon::prelude::*;
 use small::Small;
 
 use crate::{
+    best_response::left_to_gain,
     cfr::{Algorithm, Discounts, Solver},
     clusters::{self, Branch, Clusters},
     store::Store,
@@ -2094,9 +2095,9 @@ impl GpuSolver {
         }
         if solver.spot.tree.config.general_sum() {
             // With rake the game is not zero-sum: compare against actual EVs.
-            Ok(((br[0] - v[0]) + (br[1] - v[1])) / 2.0)
+            Ok(left_to_gain(((br[0] - v[0]) + (br[1] - v[1])) / 2.0))
         } else {
-            Ok((br[0] + br[1]) / 2.0)
+            Ok(left_to_gain((br[0] + br[1]) / 2.0))
         }
     }
 
