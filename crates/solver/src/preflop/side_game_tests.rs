@@ -314,6 +314,21 @@ fn with_everyone_standing_it_is_a_splash_pot() {
     }
 }
 
+/// The public pool has no word for a side game: no flop of such a game goes
+/// there, or to somebody's training, as an ordinary one.
+#[test]
+fn no_flop_of_it_is_shared() {
+    let solved = |c: PreflopConfig| {
+        let mut s = PreflopSolver::new(c, table()).unwrap();
+        (0..crate::share::MIN_ROUNDS).for_each(|_| s.iterate());
+        let path = walk(&s, &["Fold", "Raise 2.5", "Fold", "Call"]).1;
+        s.share_situation(&path)
+    };
+    assert!(solved(four("balanced")).is_ok());
+    let why = solved(with(four("balanced"), stand_up(3.0, &[true; 4])));
+    assert!(why.unwrap_err().contains("side game"));
+}
+
 /// A flop goes on with what it is worth to its players, in their order.
 #[test]
 fn a_flop_sent_postflop_takes_the_side_game_along() {
