@@ -184,14 +184,24 @@ game). Config shape (see `PreflopConfig` in
   See "Bounties" in `docs/technical_reference.md`; tests in
   `crates/solver/src/preflop/icm/tests.rs` and
   `node tools/test_preflop_bounties.mjs`.
-- New games use `coupled_deck_v1` for 3+ live-player leaves: 1,024 deterministic
+- New games price a pot that three players can win with all three hands dealt
+  from one deck (`three_way_table_v1`, `preflop/three_way.rs`, since 1.122.0),
+  and pots of four and more by `coupled_deck_v1`: 1,024 deterministic
   latent-strength samples (seed 90210), whole-pot shares net configured rake,
-  no positional realization multiplier. This is not a shared physical deal;
-  overlapping premium ranges still expose large card-removal errors. Do not
-  claim full multiway postflop solving or exact equity. Legacy saves retain
-  `legacy_product`; RE-SOLVE preserves that model. Build a fresh game to change
-  models. V2 saves require model metadata and are refused by old binaries.
-- A round learns on a share of those samples, 64 at first, another run of them
+  no positional realization multiplier. The samples are not a shared physical
+  deal; overlapping premium ranges still expose large card-removal errors there.
+  Do not claim full multiway postflop solving, or exact equity for four and
+  more. A save keeps the model it was solved with (`legacy_product`,
+  `coupled_deck_v1`), and so does RE-SOLVE. Build a fresh game to change models.
+  V2 saves require model metadata and are refused by old binaries.
+- The exact table itself (`cache/preflop_eq169x3_exact.bin`) is read by tests and
+  by `build_three_way_table`, which makes `preflop/three_way/short.bin` from it:
+  what a solve prices with, compiled into the program. Run it from the
+  repository's root after a change of `three_way/squeeze.rs`. All three engines
+  read the short form, so change its layout in all of them (`gpu/three_way.cu`,
+  `metal/preflop/kernels.metal`). Tests: `cargo test --release -p solver --lib
+  three_way`, on a card `--lib three_way_tests`.
+- A round learns on a share of the samples, 64 at first, another run of them
   for every seat's update (`preflop/sample_share.rs`). The rule for how many is
   `SharePlan`, and both loops of the server ask it at each check. Cards and a
   Mac's GPU: 64 down to a gap of 0.003 bb, 256 down to 0.001, then all, the
