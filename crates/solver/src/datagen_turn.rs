@@ -49,7 +49,7 @@ use crate::{
     evaluator::evaluate7,
     preflop::equity::class_index,
     tree::{Action, Tree, TreeBuilder, TreeConfig, KIND_ACTION, KIND_CHANCE},
-    PathStep, Solver, SpotConfig,
+    Algorithm, PathStep, Solver, SpotConfig,
 };
 
 /// Format name written in the header of a turn job file.
@@ -730,6 +730,17 @@ fn flop_betting(config: &TreeConfig, board: &[Card]) -> Result<Tree, String> {
         c.ip[street] = Default::default();
     }
     TreeBuilder::build(&c, board, [1, 1])
+}
+
+/// What solves the flop of a reached deal, where `algo` solves the turns. The
+/// pool's check solves the flop again with the original GTOpen and compares
+/// the ranges after as many rounds. Our own DCFR forgets its first rounds
+/// sooner than the original's, so stopped halfway it plays other ranges.
+pub fn flop_algorithm(algo: Algorithm) -> Algorithm {
+    match algo {
+        Algorithm::Dcfr => Algorithm::DcfrPublished,
+        other => other,
+    }
 }
 
 /// Read a reached spot's ranges off the flop solve `solver`, after the

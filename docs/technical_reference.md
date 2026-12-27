@@ -65,7 +65,9 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
 
 - **Algorithm**: Discounted CFR (α from 1.1 to 1.6 over the first 80 rounds,
   β=0, γ=4; α=1.5 and γ=2 for solves that start on the river) with alternating
-  updates, vectorized over hands. CFR+ and
+  updates, vectorized over hands. The data generator solves the flops it reads
+  turn ranges off with α=1.5 throughout: the pool's check solves them again with
+  the original GTOpen and compares the ranges after as many rounds. CFR+ and
   Predictive CFR+ (PCFR+) are selectable per solve (`POST /api/solve {"algorithm": "pcfr+"}` or `SOLVER_ALGO` in the CLI).
 - **Compressed arenas (16-bit)**: regrets stored as i16 and strategy
   sums as u16, quantized per node against the node's max magnitude — half the
