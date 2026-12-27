@@ -270,7 +270,7 @@ Seconds to a gap of 0.005 bb, by the rule up to 1.118.6 and by this one, 2026-12
 | four-handed, 40 bb | 1,018 | 1.6 and 0.8 | 7.3 and 1.2 |
 | three-handed, 20 bb | 136 | 0.66 and 0.40 | 0.41 and 0.10 |
 
-What the checks cost is in these times. Tests: `preflop/sample_share.rs` (the rule, the windows, a solve picked up again), `tests/preflop_metal.rs` and `preflop/gpu/sample_rotation.rs` (a Mac's GPU and a card learn on the very samples the processor does).
+The accuracy checks, which are the same by both rules, are not in these times. Tests: `preflop/sample_share.rs` (the rule, the windows, a solve picked up again), `tests/preflop_metal.rs` and `preflop/gpu/sample_rotation.rs` (a Mac's GPU and a card learn on the very samples the processor does).
 
 **Two-player equities.** All-ins between two players, the balanced model's flop shares and two-player side pots read a 169 x 169 table of class against class, `cache/preflop_eq169_exact.bin`: win plus half a tie over every deal the two classes can have. `EquityTable::build_exact` counts it from the 134,459 boards that differ by more than a renaming of the suits (about 5 s on four cloud cores) and rebuilds the file when it is missing. Before 1.65.1 the table was a Monte-Carlo estimate of 20,000 deals per pair, 0.0026 off on average and 0.0122 at worst. That file, `cache/preflop_eq169.bin`, stays for finished research, which checks its hash, and for programs built before the change.
 
