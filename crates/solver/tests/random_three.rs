@@ -311,7 +311,6 @@ fn play(number: u64) -> Result<String, String> {
         most = most.max(apart);
         // (the CPU's copy of a card's numbers may be in 16 bits)
         let limit = match (storage, kept.step) {
-            (_, step) if step > 0.001 => 0.2,
             (Storage::F32, 0.0) => 0.005,
             _ => 0.02,
         };
@@ -320,7 +319,6 @@ fn play(number: u64) -> Result<String, String> {
             false => Err(format!("{when}: {x:?} chips on the CPU, {y:?} on the card")),
         }
     };
-    same_measure(&mut card, &host, "at the start").map_err(named)?;
     if kept.step > 0.0 {
         // What is too little for its steps is gone, and such a hand plays
         // another way. So the CPU starts from what the card has.
@@ -329,6 +327,7 @@ fn play(number: u64) -> Result<String, String> {
         host.ensure_symmetric();
         well_kept(&learned(&host), &learned(&cpu), kept.step).map_err(named)?;
     }
+    same_measure(&mut card, &cpu, "at the start").map_err(named)?;
     let small = storage == Storage::Compressed || kept.step > 0.0;
     let plain = learned(&cpu).map(|of| !small || of.plain());
     cpu.iterate();
