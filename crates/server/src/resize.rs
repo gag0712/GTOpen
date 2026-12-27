@@ -1105,11 +1105,15 @@ mod tests {
     async fn it_ends_when_told_and_when_the_solve_moves() {
         let (state, solver) = session(100);
         let before = picture(&solver);
+        // what makes the work leave the graphics card
+        let flag = || lock_unpoisoned(&state.resize.job).stop.clone();
         ask(&state, vec![], &["20", "30", "45", "65", "95", "140"])
             .await
             .unwrap();
+        let leaves = flag();
+        assert!(!leaves.load(Ordering::Relaxed));
         let st = stop(State(state.clone())).await.0;
-        assert!(!st.running);
+        assert!(!st.running && leaves.load(Ordering::Relaxed));
         let done = st.rows.len();
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let later = status(State(state.clone())).await.0;
@@ -1119,8 +1123,10 @@ mod tests {
 
         // a newer request takes over
         let a = ask(&state, vec![], &["33", "75"]).await.unwrap();
+        let leaves = flag();
         let b = ask(&state, vec![act(0)], &["50"]).await.unwrap();
-        assert!(b.id > a.id);
+        assert!(b.id > a.id && leaves.load(Ordering::Relaxed));
+        assert!(!flag().load(Ordering::Relaxed));
         let st = ended(&state).await;
         assert_eq!((st.id, st.rows.len(), st.player), (b.id, 1, 1));
 
@@ -1145,7 +1151,9 @@ mod tests {
 
         // a solve starts
         ask(&state, vec![act(0)], &["33", "75"]).await.unwrap();
+        let leaves = flag();
         state.resize.forget();
+        assert!(leaves.load(Ordering::Relaxed));
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(status(State(state.clone())).await.0.id, 0);
     }

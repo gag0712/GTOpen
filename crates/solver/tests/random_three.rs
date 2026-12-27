@@ -13,7 +13,7 @@ mod dice;
 
 use std::sync::Arc;
 
-use after_flop::{board, dealt, prizes, range, same_round, Decision, Kept, Learned};
+use after_flop::{board, dealt, prizes, range, same_round, well_kept, Decision, Kept, Learned};
 use dice::{far, play_all, Dice};
 #[cfg(not(feature = "card"))]
 use solver::metal::three::MwMetalSolver;
@@ -41,12 +41,13 @@ impl Card {
         let mut kept = Kept::exactly("whole");
         match d.below(6) {
             0 | 1 => {}
-            2 => {
+            // (those alike by suit have no predictions to go on from)
+            2 if s.algo != Algorithm::PcfrPlus => {
                 kept.plan = "every branch".into();
                 options.no_isomorphism = true;
                 s.ensure_symmetric(); // those alike by suit need numbers too
             }
-            3 => {
+            2 | 3 => {
                 kept.plan = "in 16 bits".into();
                 kept.step = 1.0 / 32767.0;
                 options.storage = Some(Storage::Compressed);
@@ -109,26 +110,29 @@ impl Card {
     }
 }
 
-fn learned(s: &MwSolver, p: usize) -> Learned<'_> {
+/// What each player has learned.
+fn learned(s: &MwSolver) -> [Learned<'_>; NP] {
     let tree = &s.spot.tree;
     let nodes = tree.nodes.iter();
     let ways = nodes.map(|n| (n.kind == KIND_CHANCE, n.children_start, n.num_children));
     let dealt = dealt(ways, &tree.children);
-    let own = tree.nodes.iter().zip(dealt).enumerate();
-    let own = own.filter(|(_, (n, _))| n.kind == KIND_ACTION && n.player as usize == p);
-    Learned {
-        hands: s.spot.hands[p].iter().map(|h| h.mask).collect(),
-        decisions: own
-            .map(|(node, (n, dealt))| Decision {
-                node: node as u32,
-                at: n.data_offset,
-                actions: n.num_children as usize,
-                dealt,
-            })
-            .collect(),
-        regrets: &s.regrets[p],
-        sums: &s.strat[p],
-    }
+    std::array::from_fn(|p| {
+        let own = tree.nodes.iter().zip(&dealt).enumerate();
+        let own = own.filter(|(_, (n, _))| n.kind == KIND_ACTION && n.player as usize == p);
+        Learned {
+            hands: s.spot.hands[p].iter().map(|h| h.mask).collect(),
+            decisions: own
+                .map(|(node, (n, dealt))| Decision {
+                    node: node as u32,
+                    at: n.data_offset,
+                    actions: n.num_children as usize,
+                    dealt: *dealt,
+                })
+                .collect(),
+            regrets: &s.regrets[p],
+            sums: &s.strat[p],
+        }
+    })
 }
 
 fn spot(d: &mut Dice) -> Result<MwSpot, String> {
@@ -317,9 +321,16 @@ fn play(number: u64) -> Result<String, String> {
         }
     };
     same_measure(&mut card, &host, "at the start").map_err(&named)?;
-    let of = |s: &MwSolver| [0, 1, 2].map(|p| learned(s, p).plain());
+    if kept.step > 0.0 {
+        // What is too little for its steps is gone, and such a hand plays
+        // another way. So the CPU starts from what the card has.
+        card.fetch(&mut cpu).map_err(&named)?;
+        cpu.ensure_symmetric();
+        host.ensure_symmetric();
+        well_kept(&learned(&host), &learned(&cpu), kept.step).map_err(&named)?;
+    }
     let small = storage == Storage::Compressed || kept.step > 0.0;
-    let plain = if small { of(&cpu) } else { [true; NP] };
+    let plain = learned(&cpu).map(|of| !small || of.plain());
     cpu.iterate();
     card.round().map_err(&named)?;
     card.fetch(&mut host).map_err(&named)?;
@@ -330,17 +341,8 @@ fn play(number: u64) -> Result<String, String> {
     // (then every branch has numbers, those alike by suit the same)
     cpu.ensure_symmetric();
     host.ensure_symmetric();
-    let told = same_round(
-        &[0, 1, 2].map(|p| learned(&cpu, p)),
-        &[0, 1, 2].map(|p| learned(&host, p)),
-        &plain,
-        storage == Storage::F32,
-        match small {
-            true => 1e-4 + 2.0 * kept.step,
-            false => 0.0,
-        },
-    )
-    .map_err(&named)?;
+    let step = if small { 1e-4 + kept.step } else { 0.0 };
+    let told = same_round(&learned(&cpu), &learned(&host), &plain, !small, step).map_err(&named)?;
     for _ in 0..3 {
         card.round().map_err(&named)?;
     }
