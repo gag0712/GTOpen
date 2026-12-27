@@ -369,8 +369,9 @@ half filled in: `config()` throws then, so nothing that draws may call it bare).
   still counts it.
 - A lock wins over a player model and a frozen seat, and binds the free type of
   the trust dial. What a held seat has learned at that spot stays as it was, for
-  when the lock goes (`d_held` in `preflop/gpu.rs`). Saves hold the locks and how they were made; a program from
-  before that plays the locks and ignores the rest.
+  when the lock goes (`d_held` in `preflop/gpu.rs`). Saves hold the locks and how
+  they were made; a program from before that plays the locks and ignores the
+  rest.
 - What a lock shaped is not a plain solve: such a game is not shared with the
   public pool (`share_situation`, also after unlocking until it is solved
   again), My Hands tags it "locked play", and Practice does not deal a

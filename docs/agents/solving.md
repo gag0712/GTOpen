@@ -299,6 +299,8 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
   and so plays another way; whoever learns after it is not compared
   (`same_round`). And a hand that holds a card of the board has numbers that
   nothing reads.
+- Where a card keeps its numbers in steps, the CPU starts from what the card has
+  of them: what is too little for a step is gone, and such a hand plays evenly.
 
 ## AMD cards
 
