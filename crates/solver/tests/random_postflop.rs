@@ -401,8 +401,13 @@ fn play(number: u64) -> Result<String, String> {
             let of = learned(&cpu);
             let full: Vec<_> = of.iter().map(|of| of.in_full(kept.squares)).collect();
             drop(of);
-            for (p, [regrets, sums]) in full.into_iter().enumerate() {
-                (cpu.regrets[p], cpu.strat[p]) = (regrets, sums);
+            let mut full = full.into_iter();
+            for p in 0..2 {
+                [cpu.regrets[p], cpu.strat[p]] = full.next().unwrap();
+                if let Some((_, regrets, sums)) = cpu.free_villain_mut().filter(|free| free.0 == p)
+                {
+                    [*regrets, *sums] = full.next().unwrap();
+                }
             }
             cpu.storage = Storage::F32;
         }
