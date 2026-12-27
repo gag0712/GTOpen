@@ -1,0 +1,234 @@
+//! What random_postflop.rs and random_three.rs share: boards, ranges and
+//! prizes, and how what two solvers learned is compared.
+
+use solver::{
+    cards::card_to_string,
+    icm::{bounty::Bounties, postflop::PostflopIcm},
+    preflop::{equity::class_label, FieldGroup},
+    store::Store,
+    tree::SENTINEL,
+};
+
+use crate::dice::{self, Dice};
+
+/// How the card solves a game, and how exactly that keeps its numbers: the
+/// largest step between two of them, as a share of the largest of a decision.
+pub struct Kept {
+    pub plan: String,
+    pub step: f32,
+}
+
+impl Kept {
+    pub fn exactly(plan: impl Into<String>) -> Kept {
+        Kept {
+            plan: plan.into(),
+            step: 0.0,
+        }
+    }
+}
+
+pub fn board(d: &mut Dice, cards: usize) -> String {
+    let mut deck: Vec<String> = (0..52).map(card_to_string).collect();
+    // (boards of few suits and few ranks are rare otherwise)
+    match d.below(5) {
+        0 => deck.retain(|card| !card.ends_with(['c', 'd'])),
+        1 => deck.retain(|card| card.starts_with(['7', '8', '9'])),
+        _ => {}
+    }
+    (0..cards)
+        .map(|_| deck.remove(d.below(deck.len())))
+        .collect()
+}
+
+/// Up to `most` kinds of hands.
+pub fn range(d: &mut Dice, most: usize) -> String {
+    let weighted = d.chance(0.6);
+    // (one hand by its suits leaves fewer suits alike)
+    let by_suit = d.chance(0.2);
+    let hands: Vec<String> = (0..1 + d.below(most))
+        .map(|_| {
+            let mut hands = class_label(d.below(169));
+            if by_suit && d.chance(0.3) {
+                let first = d.below(52);
+                let other = (first + 1 + d.below(51)) % 52;
+                hands = [first, other].map(|c| card_to_string(c as u8)).concat();
+            }
+            match weighted {
+                true => format!("{hands}:{:.3}", 0.001 + 0.999 * d.share()),
+                false => hands,
+            }
+        })
+        .collect();
+    hands.join(",")
+}
+
+/// Prizes, and at times bounties, for `players` in the hand.
+pub fn prizes(d: &mut Dice, players: usize, behind: Option<Vec<f64>>) -> PostflopIcm {
+    let payouts = d.pick(&[
+        vec![50.0, 30.0, 20.0],
+        vec![100.0],
+        vec![6.0, 4.0, 2.0, 1.0],
+        vec![40.0, 25.0, 15.0, 10.0, 10.0],
+    ]);
+    let field = [(40.0, 7), (15.0, 20)].map(|(stack, count)| FieldGroup { stack, count });
+    PostflopIcm {
+        payouts,
+        behind,
+        others: d.pick(&[vec![], vec![12.0], vec![12.0, 25.0, 80.0]]),
+        field_groups: d.pick(&[vec![], vec![], field.to_vec()]),
+        bounties: d.chance(0.4).then(|| Bounties {
+            start: 0.0,
+            seats: (0..players).map(|_| d.tenth(0.0, 20.0)).collect(),
+            elsewhere: d.pick(&[0.0, 12.0]),
+            paid: d.pick(&[0.0, 0.5, 1.0]),
+        }),
+    }
+}
+
+/// A decision: its node, where its numbers begin, how many actions it has and
+/// which cards were dealt on the way.
+pub struct Decision {
+    pub node: u32,
+    pub at: u64,
+    pub actions: usize,
+    pub dealt: u64,
+}
+
+/// What one player has learned in a solver, decision by decision.
+pub struct Learned<'a> {
+    /// The cards of each hand.
+    pub hands: Vec<u64>,
+    pub decisions: Vec<Decision>,
+    pub regrets: &'a Store,
+    pub sums: &'a Store,
+}
+
+/// The cards dealt on the way to each node of a tree. `nodes`: whether it is
+/// one where a card is dealt, its first place in `children` and how many.
+pub fn dealt(nodes: impl Iterator<Item = (bool, u32, u8)>, children: &[u32]) -> Vec<u64> {
+    let mut out = vec![0; children.len() + 1];
+    for (node, (card, first, count)) in nodes.enumerate() {
+        let count = if card { 52 } else { count as usize };
+        for (slot, &child) in children[first as usize..][..count].iter().enumerate() {
+            if child != SENTINEL {
+                out[child as usize] = out[node] | if card { 1 << slot } else { 0 };
+            }
+        }
+    }
+    out
+}
+
+impl Learned<'_> {
+    fn rows<'a>(&'a self, of: &'a Store) -> impl Iterator<Item = Vec<f32>> + 'a {
+        self.decisions.iter().map(|d| {
+            let mut out = vec![0f32; d.actions * self.hands.len()];
+            // SAFETY: nothing else uses the solver
+            unsafe { of.read_f32(d.node, d.at, out.len(), &mut out) };
+            // (nobody holds a card that lies on the board)
+            for (number, hand) in out.iter_mut().zip(self.hands.iter().cycle()) {
+                if hand & d.dealt != 0 {
+                    *number = 0.0;
+                }
+            }
+            out
+        })
+    }
+
+    /// What each hand's regrets add up to that speak for an action.
+    fn for_an_action(&self, regrets: &[f32]) -> Vec<f32> {
+        let of = |h: usize| {
+            let own = regrets[h..].iter().step_by(self.hands.len());
+            own.map(|r| r.max(0.0)).sum()
+        };
+        (0..self.hands.len()).map(of).collect()
+    }
+
+    /// Whether every solver plays the same by these regrets. By next to
+    /// nothing a hand plays evenly, but in 16 bits it goes by its regrets
+    /// however small they are.
+    pub fn plain(&self) -> bool {
+        let small = |sum: &f32| *sum > 0.0 && *sum <= 1e-12;
+        !(self.rows(self.regrets)).any(|r| self.for_an_action(&r).iter().any(small))
+    }
+
+    /// What the player goes on to play at a decision with these regrets.
+    fn plays(&self, regrets: &[f32]) -> Vec<f32> {
+        let sums = self.for_an_action(regrets);
+        let least = match self.regrets {
+            Store::F32(_) => 1e-12,
+            _ => 0.0,
+        };
+        let evenly = self.hands.len() as f32 / regrets.len() as f32;
+        let each = regrets.iter().enumerate();
+        each.map(|(i, r)| match sums[i % self.hands.len()] {
+            sum if sum > least => r.max(0.0) / sum,
+            _ => evenly,
+        })
+        .collect()
+    }
+
+    /// Whether the player goes on to play the same in both. A hand with
+    /// nothing to choose between has regrets of exactly zero in one and of
+    /// next to nothing in the other, and plays evenly there and not here.
+    fn plays_like(&self, other: &Learned) -> bool {
+        let both = self.rows(self.regrets).zip(other.rows(other.regrets));
+        both.into_iter()
+            .all(|(x, y)| dice::apart(&self.plays(&x), &other.plays(&y)) < 1e-2)
+    }
+}
+
+/// How far two players' numbers are apart: as a share of the largest of all,
+/// and of the largest of the same decision.
+fn apart(
+    a: impl Iterator<Item = Vec<f32>>,
+    b: impl Iterator<Item = Vec<f32>>,
+) -> (/* of all */ f32, /* of the decision */ f32) {
+    let largest = |of: &[f32]| of.iter().fold(0f32, |most, v| most.max(v.abs()));
+    let rows: Vec<_> = a
+        .zip(b)
+        .map(|(x, y)| (dice::apart(&x, &y), largest(&x)))
+        .collect();
+    let top = rows.iter().fold(1e-12f32, |most, row| most.max(row.1));
+    // where hands (almost) never get to, a number is all noise
+    let own = rows.iter().filter(|row| row.1 > 1e-4 * top);
+    (
+        rows.iter().fold(0f32, |most, row| most.max(row.0)) / top,
+        own.fold(0f32, |most, row| most.max(row.0 / row.1)),
+    )
+}
+
+/// Hold what the players learned in one round on the card to the CPU's.
+///
+/// They learn one after another, each against what those before have just
+/// learned and what those after them played until now. So a player is compared
+/// only while all of these play the same in both: `plain` says it of the start
+/// of the round, `exact` that nothing was rounded within it that the card did
+/// not round. `step`: how exactly the numbers are kept.
+pub fn same_round(
+    cpu: &[Learned],
+    card: &[Learned],
+    plain: &[bool],
+    exact: bool,
+    step: f32,
+) -> Result<String, String> {
+    let mut told = Vec::new();
+    for (p, (x, y)) in cpu.iter().zip(card).enumerate() {
+        if plain[p + 1..].iter().all(|plain| *plain) {
+            let regrets = apart(x.rows(x.regrets), y.rows(y.regrets));
+            let sums = apart(x.rows(x.sums), y.rows(y.sums));
+            let line = format!(
+                "player {p}: regrets {:.0e} ({:.0e}), sums {:.0e} ({:.0e})",
+                regrets.0, regrets.1, sums.0, sums.1
+            );
+            let good = |of: (f32, f32)| of.0 <= 1e-4 + step && of.1 <= 1e-2 + step;
+            if !good(regrets) || !good(sums) {
+                return Err(format!("one round of {line} apart"));
+            }
+            told.push(line);
+        }
+        if !exact || !x.plays_like(y) {
+            break;
+        }
+    }
+    Ok(format!("one round of {}", told.join(", ")))
+}
