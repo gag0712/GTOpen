@@ -250,6 +250,26 @@ around the threshold take 0.4 to 1.2 ms a round. To measure again:
 cargo run --release -p solver --features metal --example preflop_metal_bench -- 2 4 6icm 6 8 --pairs 4 --samples 1024
 ```
 
+What it brings that the GPU runs the leaf nets: the same M1 Max, 2026-12-27, with
+other programs on most of its cores. Milliseconds of a round on 64 samples and of
+a refresh with all that comes with it, the least of five runs, then whole solves
+in the app to 0.005 bb, the least and the most of three to six.
+
+| Game | Round | Refresh by the CPU | by the GPU | Solve, the CPU's nets every 25 rounds | the GPU's every 5 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 players, 40 bb | 0.9 | 7 | 1.6 | 1.1 to 1.9 s, 700 rounds | 0.5 to 0.6 s, 350 rounds |
+| 6 players, 100 bb, no limps | 6.6 | 31 | 4.8 | 12.1 to 13.3 s, 1,150 | 9.7 to 9.9 s, 1,000 |
+| 8 players, 25 bb, no limps | 12.8 | 21 | 2.9 | 8.3 to 8.4 s, 400 | 4.8 to 4.9 s, 250 |
+| the same on a bubble (payouts) | 15.9 | 43 | 6.8 | 10.5 to 11.0 s, 450 | 9.4 to 9.5 s, 400 |
+| 6 players, 100 bb, limps and two sizes to open | 33 | 165 | 26 | 45 to 48 s, 1,050 | 35 to 36 s, 750 |
+
+A round by itself takes as long as before. When you compare two engines, let the
+GPU rest as long before each, as the bench does: for some seconds after a rest it
+is up to half as fast again.
+
+macOS compiles the kernels when a Mac sees them for the first time, in 0.7 s, or
+0.85 with the nets and 0.95 with the payout net too. After that it has them in 3 ms.
+
 ## Tests
 
 ```sh

@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.119.6 - 2026-12-27
+
+- Preflop Lab on a Mac: games with learned flop values solve faster, at the same accuracy. On an M1 Max an eight-handed game at 25 bb takes 4.8 seconds instead of 8.3, a six-handed 100 bb game 9.8 instead of 12.7, and a larger one with limps and two sizes to open 36 instead of 46. Four players at 40 bb take half a second instead of one and a half. A tournament on the bubble gains the least, about a tenth.
+- How: the Mac's graphics now work out what the flops are worth themselves, in a few thousandths of a second, or a few hundredths in a big game. So that is done every 5 rounds, as on a graphics card. Until now the processor did it, every 25 rounds.
+- With "trust the read" below 100% the processor still does it, and a solve takes as long as before.
+- Solving a game again gives slightly other numbers than before, just as close to the answer.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.119.5 - 2026-12-27
 
 - Preflop Lab on a computer without a graphics card: working out what the flops are worth, which happens every 5 rounds, takes about half the time. On a Ryzen 7 9800X3D that is 7 thousandths of a second instead of 15 in a six-handed 100 bb game, and 2 instead of 10 in an eight-handed one at 25 bb. A whole solve gets 2 to 5% shorter. The answers stay the same.
