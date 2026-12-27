@@ -38,7 +38,6 @@ use crate::{
     cfr::{Discounts, Solver},
     game::{fold_cfv, showdown_cfv, Dealt, Spot},
     query::PROFILE_LABEL,
-    river::RIVER,
     scratch::Buf,
     store::Store,
     tree::{Node, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN},
@@ -378,7 +377,7 @@ impl Solver {
                     |s, c, rp, ro, d, o| s.cfr_mix(c, p, rp, ro, d, disc, trust, o),
                 );
             }
-            KIND_ACTION if node.street == RIVER => {
+            KIND_ACTION if self.river_at_once(node_idx) => {
                 let way = self.way(node_idx, p, reach_o2, true, |at, node, sigma| {
                     self.both_villains(node, sigma, |sigma, free| {
                         self.current_strategy(at, node, sigma, free)
@@ -502,7 +501,7 @@ impl Solver {
                     |s, c, _rp, ro, d, o| s.eval_mix_into(c, p, ro, d, best, trust, o),
                 );
             }
-            KIND_ACTION if node.street == RIVER => {
+            KIND_ACTION if self.river_at_once(node_idx) => {
                 let way = self.way(node_idx, p, reach_o2, false, |at, node, sigma| {
                     self.both_villains(node, sigma, |sigma, free| {
                         self.average_strategy_view(at, node, sigma, free)

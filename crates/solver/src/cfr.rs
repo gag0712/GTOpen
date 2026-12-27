@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     game::{fold_cfv, showdown_cfv, Dealt, Spot},
-    river::{River, RIVER},
+    river::{self, River},
     scratch::Buf,
     store::{Storage, Store},
     tree::{Node, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, SENTINEL},
@@ -202,6 +202,8 @@ pub struct Solver {
     pub(crate) regrets_ahead: u32,
     /// Exploit suit symmetries by traversing one chance branch per orbit.
     pub use_isomorphism: bool,
+    /// How many nodes of a river go at once (`river::MOST`; tests try others).
+    pub(crate) river_most: u32,
     /// Non-representative branches hold stale data until symmetrize() runs.
     sym_dirty: bool,
     /// Built by `without_arenas`: the arenas live elsewhere (a GPU solve with
@@ -326,6 +328,7 @@ impl Solver {
             carried: false,
             regrets_ahead: 0,
             use_isomorphism: true,
+            river_most: river::MOST,
             sym_dirty: false,
             external_arenas: false,
             compact: None,
@@ -407,6 +410,7 @@ impl Solver {
             carried: self.carried,
             regrets_ahead: self.regrets_ahead,
             use_isomorphism: self.use_isomorphism,
+            river_most: self.river_most,
             sym_dirty: self.sym_dirty,
             external_arenas: false,
             compact: None,
@@ -910,7 +914,7 @@ impl Solver {
                     |s, c, rp, ro, d, o| s.cfr(c, p, rp, ro, d, disc, free, o),
                 );
             }
-            KIND_ACTION if node.street == RIVER => {
+            KIND_ACTION if self.river_at_once(node_idx) => {
                 let way = self.way(node_idx, p, reach_o, true, |at, node, sigma| {
                     self.current_strategy(at, node, sigma, free)
                 });
