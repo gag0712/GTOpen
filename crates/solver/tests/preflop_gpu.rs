@@ -1133,24 +1133,18 @@ fn gpu_frozen_seat_with_point_lock_preserves_strat_sum() {
     );
     assert_eq!(block(&gs, bb_plain), orig_plain);
 
-    // 2. Restarting averages via `scale_averages`: host and card scale
-    //    bit-identically and leave the frozen locked node's sums untouched.
+    // 2. The restart after one more lock leaves the frozen seat's sums alone,
+    //    and so does the card that goes on from it.
     let mut a = gs;
     a.lock_point(&[], Some(flat_policy(0.2, 0.4))).unwrap();
+    assert!(a.restart_after_locks(), "lock changed");
     let mut ga = PreflopGpu::new(&a, 8_000).expect("gpu init");
-    let keep = a.restart_after_locks().expect("lock changed");
-    ga.scale_averages(keep).unwrap();
-    let host = a.arena_snapshot();
-    ga.sync_to_cpu(&mut a).unwrap();
-    assert_eq!(
-        host,
-        a.arena_snapshot(),
-        "scale_averages must match CPU bit-for-bit"
-    );
-    assert_eq!(
-        block(&a, bb_locked),
-        orig_locked,
-        "GPU scale_averages must not scale frozen seat's point-locked strat_sum"
-    );
-    assert_eq!(block(&a, bb_plain), orig_plain);
+    for rounds in [0, 3] {
+        for _ in 0..rounds {
+            ga.iterate(&mut a).unwrap();
+        }
+        ga.sync_to_cpu(&mut a).unwrap();
+        assert_eq!(block(&a, bb_locked), orig_locked, "{rounds} rounds later");
+        assert_eq!(block(&a, bb_plain), orig_plain, "{rounds} rounds later");
+    }
 }

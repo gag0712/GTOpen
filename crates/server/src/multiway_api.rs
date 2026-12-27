@@ -898,13 +898,14 @@ fn first_pass(
     ending: &Ending,
     status: &Mutex<MwStatus>,
     req: &SolveRequest,
+    budget_bytes: Option<u64>,
     started: Instant,
 ) -> Option<solver::multiway::gpu::MwGpuReady> {
     use solver::first_pass::{MwFirstPass, Plan};
     let (plan, mut pass) = {
         let s = lock_unpoisoned(solver);
         let plan = Plan::of_three(&s, req.target_exploit_pct)?;
-        (plan, MwFirstPass::new(&s, plan).ok()?)
+        (plan, MwFirstPass::new(&s, plan, budget_bytes).ok()?)
     };
     lock_unpoisoned(status).gpu = true;
     let mut rounds = 0;
@@ -1084,17 +1085,22 @@ fn on_card(
     req: &SolveRequest,
     begun: &mut Begun,
 ) -> Result<&'static str, String> {
-    use solver::{
-        check_plan::CopyPace,
-        multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers},
-    };
+    use solver::{check_plan::CopyPace, multiway::gpu::MwGpuSolver};
     let _card = crate::card::take(&ending.stop, || {});
+    let options = crate::three_on_card();
     begun.start = Instant::now();
     let not_taken = |why: String| format!("the GPU could not take it ({why})");
     // (asked first: no first pass is planned for a card that is not used)
     let refused = solver::device::refused_three();
     let headstart = match refused {
-        None => first_pass(solver, ending, status, req, begun.start),
+        None => first_pass(
+            solver,
+            ending,
+            status,
+            req,
+            options.budget_bytes,
+            begun.start,
+        ),
         Some(_) => None,
     };
     begun.warm = headstart.is_some();
@@ -1111,11 +1117,6 @@ fn on_card(
         if let Some(why) = refused {
             return Err(not_taken(why));
         }
-        // what does not fit otherwise is solved in smaller numbers
-        let options = MwGpuOptions {
-            small: SmallNumbers::ToFit,
-            ..Default::default()
-        };
         let make = |s: &MwSolver, ready| {
             MwGpuSolver::from_solver_ready(s, &options, ready).map_err(not_taken)
         };

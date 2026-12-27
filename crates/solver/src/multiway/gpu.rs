@@ -1180,10 +1180,11 @@ fn budget_override() -> Option<u64> {
 }
 
 /// How much of a card with `total` bytes a three-player solve may need by
-/// `estimate_with_small`, however much of it is free. On Windows (WDDM) the
-/// driver's free-memory figure ignores what the desktop holds and allocations
-/// past physical VRAM succeed but page to system RAM, so 12% of the card stay
-/// free there.
+/// `estimate_with_small`, however much of it is free. On Windows (WDDM)
+/// allocations past physical VRAM succeed but page to system RAM, where a solve
+/// runs ten times slower. What other programs hold now is counted
+/// (`device::memory`, `device::left_now`), but they may want more while a long
+/// solve runs, so 12% of the card stay free there.
 pub fn card_share(total: u64) -> u64 {
     match budget_override() {
         Some(bytes) => bytes + HEADROOM,
@@ -1664,8 +1665,9 @@ impl MwGpuSolver {
         let budget = match opts.budget_bytes {
             Some(b) => b,
             None => {
-                let (free, total) = ctx.mem_get_info().map_err(e)?;
-                device_budget(free as u64, total as u64)
+                let (free, total) = crate::device::memory(&ctx)
+                    .ok_or("the graphics card's memory could not be read")?;
+                device_budget(free, total)
             }
         };
         let mut opts = opts.clone();

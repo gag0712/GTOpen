@@ -85,6 +85,23 @@ pub(crate) fn number(text: &str) -> u64 {
         })
 }
 
+/// Whether the card can have its programs. An NVIDIA card gets them from
+/// files that came with this copy of GTOpen ([`FOLDER`]) or from NVIDIA's
+/// compiler (nvrtc), which a user of a checkout installs. The error says how.
+pub fn ensure_nvrtc() -> Result<(), String> {
+    #[cfg(feature = "gpu")]
+    if !crate::device::is_amd() && !nvidia::has_programs() {
+        return Err(nvidia::NVRTC_MISSING.into());
+    }
+    Ok(())
+}
+
+/// Whether the card cannot be used only because nvrtc is not installed: NVIDIA's
+/// driver is there. The app then tells the user to install it.
+pub fn only_nvrtc_missing() -> bool {
+    ensure_nvrtc().is_err() && super::driver_installed()
+}
+
 /// Every program GTOpen can need, by name.
 pub fn texts() -> Result<Vec<(&'static str, String)>, String> {
     let mut texts: Vec<(&'static str, String)> = [
@@ -133,11 +150,37 @@ pub fn write(folder: &Path, families: &[u32]) -> Result<usize, String> {
 /// What only NVIDIA's cards need.
 #[cfg(feature = "gpu")]
 mod nvidia {
-    use std::path::Path;
+    use std::{
+        path::Path,
+        sync::atomic::{AtomicBool, Ordering},
+    };
 
     use cudarc::nvrtc::{CompileOptions, Ptx};
 
     use super::{e, number, FOLDER};
+
+    #[cfg(windows)]
+    pub(super) const NVRTC_MISSING: &str = "CUDA NVRTC library (nvrtc64_120_0.dll) not found; \
+                                            install nvidia-cuda-nvrtc-cu12 into .cuda-nvrtc";
+    #[cfg(not(windows))]
+    pub(super) const NVRTC_MISSING: &str = "CUDA NVRTC library (libnvrtc.so.12) not found; \
+                                            install nvidia-cuda-nvrtc-cu12 into ~/.local/cuda-nvrtc";
+
+    /// Whether nvrtc can be opened, or files are there in its place. "Yes" is
+    /// kept; "no" is asked again, for it can be installed while GTOpen runs.
+    pub(super) fn has_programs() -> bool {
+        static SEEN: AtomicBool = AtomicBool::new(false);
+        let seen = SEEN.load(Ordering::Relaxed)
+            || crate::assets::shipped(FOLDER).is_dir()
+            || has_compiler();
+        SEEN.store(seen, Ordering::Relaxed);
+        seen
+    }
+
+    fn has_compiler() -> bool {
+        // SAFETY: it only opens the library by its name and closes it again.
+        unsafe { cudarc::nvrtc::sys::is_culib_present() }
+    }
 
     /// `source` for a card of `family` (86 for compute_86): the file that
     /// came with GTOpen, or else compiled here.
@@ -157,12 +200,11 @@ mod nvidia {
             return Err("no compiled program for this card (SOLVER_NVRTC=0)".into());
         }
         // cudarc panics without the library.
-        // SAFETY: it only opens the library by its name and closes it again.
-        if !unsafe { cudarc::nvrtc::sys::is_culib_present() } {
+        if !has_compiler() {
             return Err(match crate::assets::package_dir() {
                 // a package has a file for every newer card
                 Some(_) => "GTOpen solves on NVIDIA cards from the GTX 10 series on".into(),
-                None => "NVIDIA's runtime compiler (nvrtc) is not installed".into(),
+                None => NVRTC_MISSING.into(),
             });
         }
         // (cudarc wants the name for ever; one small leak per program)

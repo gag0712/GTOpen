@@ -101,8 +101,9 @@ pub(crate) fn promote(
     if final_bytes as u128 + reserve as u128 > budget as u128 * 1_000_000 {
         return Err("C24 final allocation exceeds reserved budget".into());
     }
-    let (free, _) = g._ctx.mem_get_info().map_err(e)?;
-    if metadata + reserve > free {
+    let (free, _) =
+        crate::device::memory(&g._ctx).ok_or("the graphics card's memory could not be read")?;
+    if (metadata + reserve) as u64 > free {
         return Err("C24 metadata construction lacks free-memory reserve".into());
     }
     let prefix = g.stream.clone_htod(&maps.prefix).map_err(e)?;

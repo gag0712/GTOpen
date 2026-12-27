@@ -67,6 +67,13 @@ fn choose<T>(
     ))
 }
 
+/// What the card has free now.
+fn free_bytes(ctx: &CudaContext) -> Result<usize, String> {
+    let (free, _) =
+        crate::device::memory(ctx).ok_or("the graphics card's memory could not be read")?;
+    Ok(usize::try_from(free).unwrap_or(usize::MAX))
+}
+
 impl PreflopGpu {
     /// The fastest plan this card has room for: shared evaluation of the
     /// whole tree, else the normal plan, else the tree in parts (large-game
@@ -119,7 +126,7 @@ impl PreflopGpu {
             return Err(why.clone());
         }
         let free = match &probe {
-            Ok(ctx) => ctx.mem_get_info().map(|(free, _)| free).map_err(e),
+            Ok(ctx) => free_bytes(ctx),
             Err(error) => Err(error.clone()),
         };
         let result = Self::in_one_piece_or_parts(s, budget_mb, free, probe.is_ok());
@@ -135,7 +142,7 @@ impl PreflopGpu {
         budget_mb: u64,
     ) -> Result<(Self, ThroughputSelection), String> {
         let probe = crate::gpu::context()?;
-        let free = probe.mem_get_info().map(|(free, _)| free).map_err(e);
+        let free = free_bytes(&probe);
         Self::adaptive_with_offsets(s, budget_mb, free, true, false)
     }
 

@@ -379,15 +379,10 @@ fn solve_card(
     stop: &AtomicBool,
     seen: &dyn Fn(u32, f64),
 ) -> Result<Ran, String> {
-    use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
     if !gpu_enabled() {
         return Err("the graphics card is switched off (SOLVER_GPU=0)".into());
     }
-    let options = MwGpuOptions {
-        small: SmallNumbers::ToFit,
-        ..Default::default()
-    };
-    let mut gpu = MwGpuSolver::from_solver_with(solver, &options)?;
+    let mut gpu = solver::multiway::gpu::MwGpuSolver::from_solver_with(solver, &three_on_card())?;
     let base = gpu.iteration;
     let mut plan = solver::check_plan::CheckPlan::postflop(base, target);
     let quit = || stop.load(Ordering::Relaxed);
