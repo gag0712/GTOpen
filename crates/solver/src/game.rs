@@ -453,6 +453,23 @@ impl Spot {
         }
     }
 
+    /// What player `p` ends with when it gives up at `node`, on the scale of the
+    /// terminals' payoffs: it loses what it has put in. EVs are counted from
+    /// here, so a fold is 0.
+    pub fn given_up(&self, node: &crate::tree::Node, p: usize) -> f64 {
+        match &self.icm {
+            Some(t) => t.given_up(p, node.put),
+            None => -node.put[p],
+        }
+    }
+
+    /// What the whole pot at `node` is worth to each player, in the units of
+    /// the EVs, where that is not the pot itself: with prizes at stake.
+    pub fn pot_worth(&self, node: &crate::tree::Node) -> Option<[f64; 2]> {
+        let t = self.icm.as_ref()?;
+        Some([0, 1].map(|p| t.pot_worth(p, node.put)))
+    }
+
     /// Indices into suit_perms that fix every dealt card (the stabilizer of
     /// the cards revealed so far).
     pub fn perms_fixing(&self, dealt: &Dealt) -> Vec<usize> {

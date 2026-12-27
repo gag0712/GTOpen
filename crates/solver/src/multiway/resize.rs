@@ -16,7 +16,9 @@ use std::{collections::HashMap, sync::Arc};
 
 use super::{
     eval::compatible_mass,
-    query::{action_views, build_history, ev_budget, node_view, walk, MwNodeView},
+    query::{
+        action_views, build_history, ev_budget, folds_for_prizes, node_view, walk, MwNodeView,
+    },
     solver::{Dealt, MwSolver},
     tree::{others, MwStart, KIND_ACTION, NP},
     MwSpot, MwSpotConfig,
@@ -46,14 +48,13 @@ impl MwWorth {
     /// From what the node is worth to each player as played and by the best
     /// play against the others' (`MwSolver::values_at`).
     fn of(
-        put: [f64; NP],
         live: u8,
         mut value: impl FnMut(usize) -> Result<[f64; 2], String>,
     ) -> Result<MwWorth, String> {
         let (mut ev, mut gap) = ([0f64; NP], 0f64);
         for p in (0..NP).filter(|p| live & (1 << p) != 0) {
             let [plays, best] = value(p)?;
-            ev[p] = plays + put[p];
+            ev[p] = plays;
             gap += (best - plays).max(0.0);
         }
         let gap = gap / live.count_ones() as f64;
@@ -82,8 +83,6 @@ pub struct MwBranch {
     history: Vec<HistoryStep>,
     locks: Locks,
     at: At,
-    /// What is in the pot there, and from whom.
-    put: [f64; NP],
     /// Who has not folded, a bit each.
     live: u8,
     /// Who acts there, and the pot.
@@ -161,7 +160,6 @@ impl MwSolver {
             swaps: swaps.iter().map(|&k| spot.suit_perms[k]).collect(),
             list: self.locks_from(path, &hands)?,
         };
-        let put = node.put.map(f64::from);
         // What the decision is worth is asked where the locks sit: a best
         // reply on a twin of that card would find none and beat them.
         let (at, reach, dealt) = walk(self, &self.canonical_path_with_perm(path).0)?;
@@ -179,10 +177,9 @@ impl MwSolver {
                 hands.iter().map(weight).collect()
             }),
             history,
-            put,
             live: node.live,
             player: node.player,
-            pot: put.iter().sum(),
+            pot: node.put.iter().map(|&x| x as f64).sum(),
             street: node.street,
             quick: ev_budget(self, node).1,
             at: At {
@@ -259,8 +256,9 @@ impl MwSolver {
         Ok(out)
     }
 
-    /// What the node is worth to `p`'s range on average, beyond what `p` has
-    /// put in: as played, and by the best play against the others'.
+    /// What the node is worth to `p`'s range on average, counted from giving
+    /// up there (`query::zeros`): as played, and by the best play against the
+    /// others'.
     fn values_at(&self, at: &At, p: usize) -> Result<[f64; 2], String> {
         let reach = at.reach.each_ref().map(Vec::as_slice);
         let mut mass = vec![0f32; reach[p].len()];
@@ -274,7 +272,15 @@ impl MwSolver {
             return Err("The hands that get here cannot be held together.".into());
         }
         let (best, plays) = self.best_and_played(at.node, p, reach, at.dealt);
-        Ok([sum(&plays) / deals, sum(&best) / deals])
+        let node = &self.spot.tree.nodes[at.node as usize];
+        let zero = match folds_for_prizes(&self.spot, node, p) {
+            Some(a) => {
+                let child = self.spot.tree.child(node, a);
+                sum(&self.node_values(child, p, reach, at.dealt, false)) / deals
+            }
+            None => self.spot.given_up(node, p),
+        };
+        Ok([sum(&plays) / deals - zero, sum(&best) / deals - zero])
     }
 }
 
@@ -292,7 +298,7 @@ impl MwBranch {
         &self,
         value: impl FnMut(usize) -> Result<[f64; 2], String>,
     ) -> Result<MwWorth, String> {
-        MwWorth::of(self.put, self.live, value)
+        MwWorth::of(self.live, value)
     }
 
     /// Memory the solve's locks take up in the branch.

@@ -15,7 +15,7 @@ use crate::{
     evaluator::evaluate7,
     query::{LockMode, PathStep},
     store::Storage,
-    tree::{parse_sizes, SENTINEL},
+    tree::{parse_sizes, Action, SENTINEL},
 };
 
 const POT: f64 = 30.0;
@@ -239,8 +239,11 @@ fn check_hand(s: &MwSolver, plan: &MwReasonsPlan, view: &MwReasonsView, at: &Che
         rows.map(|row| row[i]).collect()
     };
     let n = view.groups.len();
-    // often, raised, bet, base, ahead, ties, folds better
-    let mut sums = vec![[0f64; 7]; n];
+    // what giving up makes: with prizes, what a fold does against the others'
+    let folds = |a: &Action| matches!(a, Action::Fold) && spot.icm.is_some();
+    let fold = spot.tree.node_actions(node).iter().position(folds);
+    // often, raised, bet, base, ahead, ties, folds better, giving up
+    let mut sums = vec![[0f64; 8]; n];
     let mut kinds = vec![std::collections::HashMap::<(u8, u16), f64>::new(); n];
     let mut all = 0f64;
     let h = &spot.hands[p][i];
@@ -261,6 +264,10 @@ fn check_hand(s: &MwSolver, plan: &MwReasonsPlan, view: &MwReasonsView, at: &Che
             };
             all += w;
             let base = deal.worth(spot.tree.child(node, plan.base), at.dealt);
+            let given_up = match fold {
+                Some(a) => deal.worth(spot.tree.child(node, a), at.dealt),
+                None => spot.given_up(node, p),
+            };
             for (f, live, raised, end) in ways(s, spot.tree.child(node, plan.target), p, hands) {
                 if f == 0.0 {
                     continue;
@@ -288,6 +295,7 @@ fn check_hand(s: &MwSolver, plan: &MwReasonsPlan, view: &MwReasonsView, at: &Che
                     (best == 0) as u8 as f64,
                     (best == 1) as u8 as f64,
                     (of(&group.folds) == 2) as u8 as f64,
+                    given_up,
                 ];
                 sums[g].iter_mut().zip(row).for_each(|(s, v)| *s += x * v);
                 for (o, j) in [(q, jq), (r, jr)] {
@@ -313,7 +321,7 @@ fn check_hand(s: &MwSolver, plan: &MwReasonsPlan, view: &MwReasonsView, at: &Che
     let mut gain = 0.0;
     for (g, sum) in sums.iter().enumerate() {
         let got = &hand.groups[g];
-        let [often, raised, bet, base, ahead, ties, better] = *sum;
+        let [often, raised, bet, base, ahead, ties, better, given_up] = *sum;
         near(got.often, often / all, 1e-5, "often");
         near(got.gain, (bet - base) / all, 2e-3, "gain");
         gain += (bet - base) / all;
@@ -321,18 +329,9 @@ fn check_hand(s: &MwSolver, plan: &MwReasonsPlan, view: &MwReasonsView, at: &Che
             continue;
         }
         near(got.raised, raised / often, 1e-4, "raised");
-        near(
-            got.ev.unwrap(),
-            bet / often + node.put[p] as f64,
-            2e-2,
-            "ev",
-        );
-        near(
-            got.base_ev.unwrap(),
-            base / often + node.put[p] as f64,
-            2e-2,
-            "base ev",
-        );
+        near(got.ev.unwrap(), (bet - given_up) / often, 2e-2, "ev");
+        let base = (base - given_up) / often;
+        near(got.base_ev.unwrap(), base, 2e-2, "base ev");
         near(got.ahead, ahead / often, 1e-4, "ahead");
         near(got.ties, ties / often, 1e-4, "ties");
         near(got.folds_better, better / often, 1e-4, "folds better");
@@ -520,19 +519,30 @@ fn rake_and_prize_money_are_in_it() {
     (raked.tree.rake_pct, raked.tree.rake_cap) = (0.05, 4.0);
     check(&solved(raked, 60), &[], 0, 1, 6);
     // with prizes a player who folded still cares who wins
-    let mut paid = spot("Ks9d4c7h2s", RIVER, [25.0, 60.0, 40.0], ["60", ""]);
-    paid.tree.icm = Some(crate::icm::postflop::PostflopIcm {
-        payouts: vec![50.0, 30.0, 20.0],
-        behind: None,
-        others: vec![],
-        field_groups: vec![],
-        bounties: None,
-    });
-    let s = solved(paid, 60);
+    let for_prizes = |mut spot: MwSpotConfig| {
+        spot.tree.icm = Some(crate::icm::postflop::PostflopIcm {
+            payouts: vec![50.0, 30.0, 20.0],
+            behind: None,
+            others: vec![],
+            field_groups: vec![],
+            bounties: None,
+        });
+        spot
+    };
+    let paid = spot("Ks9d4c7h2s", RIVER, [25.0, 60.0, 40.0], ["60", ""]);
+    let s = solved(for_prizes(paid), 60);
     check(&s, &[], 0, 1, 4);
     check(&s, &[act(0)], 0, 1, 4);
     // (and what a fold is worth then goes by it too)
-    check(&s, &[act(1)], 0, 1, 4);
+    let view = check(&s, &[act(1)], 0, 1, 4);
+    let ways = view.hands.iter().flat_map(|h| &h.groups);
+    let folds: Vec<f32> = ways.filter_map(|g| g.base_ev).collect();
+    assert!(!folds.is_empty() && folds.iter().all(|&x| x == 0.0));
+    // a raise against a call: both are counted from the fold beside them
+    let paid = spot("Ks9d4c7h2s", RIVER, [25.0, 60.0, 40.0], ["60", "a"]);
+    check(&solved(for_prizes(paid), 60), &[act(1)], 1, 2, 4);
+    let paid = spot("Ks9d4c7h", SMALL, [25.0, 40.0, 40.0], ["60", "a"]);
+    check(&solved(for_prizes(paid), 40), &[act(1)], 1, 2, 3);
 }
 
 #[test]
