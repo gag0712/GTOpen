@@ -63,6 +63,14 @@ that says why); the user's own unsolved action after the flop is priced by
 priced roughly and ends the check; the user's cards are added to their flop
 range at weight 0.05 when the solve never brings them there (`ADDED_WEIGHT`).
 
+A SIDE GAME IN THE LAB'S GAME (stand-up, squid, a prize for one seat): the hands
+are checked in it, before the flop and after it (`flopJob` and `threeJob` take the
+export's `side_gains`), so losses count its money. A hand history does not say who
+was still standing, so every hand is checked with the round as the game has it;
+the tag in the game's line tells the user. A hand with fewer players than the game
+gets a note (the side game counts all the seats), and a tournament hand is not
+checked in such a game.
+
 ## The list, and how flops are solved
 
 Keep the page in Pan's taste: one slim sortable line per hand, numbers in a

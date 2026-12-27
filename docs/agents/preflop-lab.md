@@ -161,11 +161,15 @@ game). Config shape (see `PreflopConfig` in
   leaf nets see `felt_pot`, the pot plus what winning it is worth. Never on
   the shared-CDF or large-game GPU plans. A flop export carries `side_gains`,
   and every page path that copies an export's `icm` to a spot copies that too.
+  Never hand a flop of such a game on as an ordinary one: the pool
+  (`share_situation`) and `datagen leaves` / `leaves3` refuse the game.
   Saves as `GTOPREFLOPF` (v15), with the trust dial below 100% as
   `GTOPREFLOPU`. See "Side games" in
   `docs/technical_reference.md`; tests in `crates/solver/src/side_game.rs`,
   `crates/solver/src/preflop/side_game_tests.rs`,
-  `crates/solver/tests/side_game.rs` and `node tools/test_preflop_side_game.mjs`.
+  `crates/solver/tests/side_game.rs`, `side_game_rounds.rs` and
+  `side_game_saves.rs`, `crates/server/tests/side_games.rs` and
+  `node tools/test_preflop_side_game.mjs`.
 - Bounties: `icm.bounties` (`{seats, elsewhere, paid, start?}`, the payouts'
   unit; the form counts in starting bounties) adds the bounties taken and a
   chip share of the ones left to every ICM outcome (`icm/bounty.rs`,
