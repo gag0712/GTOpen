@@ -24,6 +24,7 @@ mod contextual_postflop;
 pub mod datagen;
 pub mod datagen3;
 pub mod datagen_mix;
+pub mod datagen_turn;
 pub mod deal;
 #[cfg(feature = "card")]
 pub mod device;

@@ -19,6 +19,7 @@ use solver::{
     evaluator::category_name,
     multiway::{
         deal::{ActionEvs, MwDealt, MwDecision, MwSettled, MwStand, HELD},
+        query::walk,
         MwSolver, NP,
     },
     reasons::PLAYED,
@@ -26,7 +27,7 @@ use solver::{
 
 use super::*;
 use crate::{
-    practice::{fresh_rng, two_cards, SolveNames, WhyRequest},
+    practice::{fresh_rng, no_card_twice, two_cards, SolveNames, WhyRequest},
     why_three,
 };
 
@@ -267,6 +268,7 @@ pub(crate) async fn act(Json(req): Json<ActRequest>) -> Result<Json<serde_json::
         let cards = [two_cards(a)?, two_cards(b)?, two_cards(c)?];
         let hero = req.hero;
         let mut path = req.path;
+        no_card_twice(&cards, &s.spot.board, walk(s, &path)?.2.as_slice())?;
         let (player, freqs, actions) = s.range_play(&path)?;
         if hero != player {
             return Err("it is not that seat's turn".into());

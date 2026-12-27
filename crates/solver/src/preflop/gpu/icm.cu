@@ -86,7 +86,7 @@ __device__ __forceinline__ float icm_odds(const float (*pr)[ICM_SEATS], u32 cand
 // pots at `masks` (tt = j: wins nothing), as icm_v() on the CPU.
 __device__ float icm_v(int tt, int j, int p, int np, const u32* __restrict__ masks, int m,
     const u32* __restrict__ winners, const float* __restrict__ values, u32 o0, u32 o1,
-    const float (*pr)[ICM_SEATS])
+    const float (*pr)[ICM_SEATS], int use_odds)
 {
     u32 me = 1u << p;
     float num = 0.f, den = 0.f;
@@ -116,9 +116,10 @@ __device__ float icm_v(int tt, int j, int p, int np, const u32* __restrict__ mas
                 cand = mask;
             }
             if (!((cand >> wk) & 1)) { q = 0.f; break; }
-            if (__popc(cand) > 1) q *= icm_odds(pr, cand, wk, np);
+            if (use_odds && __popc(cand) > 1) q *= icm_odds(pr, cand, wk, np);
         }
         if (q > 0.f) {
+            if (!use_odds) return values[(size_t)o * np + p];
             num += q * values[(size_t)o * np + p];
             den += q;
         }
@@ -145,6 +146,7 @@ extern "C" __global__ void pf_icm_prepare(
     const float* __restrict__ flop_pot, const float* __restrict__ commit,
     const float* __restrict__ wins,
     int has_split, const float* __restrict__ split, const u32* __restrict__ tie_row_of,
+    const u32* __restrict__ needs_odds,
     float* pots, float* potg, float* invested, float* sp_amount)
 {
     u32 t = blockIdx.x;
@@ -169,9 +171,9 @@ extern "C" __global__ void pf_icm_prepare(
     __shared__ float vt[ICM_SEATS];
     __shared__ float va[2];
     u32 others = (u32)live[nd] & ~(1u << p);
+    int need_pr = (int)((needs_odds[t] >> p) & 1u) && __popc(others) >= 2;
     int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-    float tied = 0.f; // valid in thread 0 only
-    if (__popc(others) >= 2) {
+    if (need_pr) {
         // P(w beats x) = sum_j d_x[j] row_w[j], the pairs shared out to the warps.
         int pair = 0;
         for (int w = 0; w < np; w++) {
@@ -183,14 +185,15 @@ extern "C" __global__ void pf_icm_prepare(
                 if (lane == 0) { pr[w][x] = won; pr[x][w] = 1.f - won; }
             }
         }
-        // A folded seat while the other two are all in: how often they split.
-        if (warp == 0 && has_split && __popc(others) == 2 && !(((u32)live[nd] >> p) & 1)
-            && split[(size_t)t * np + p] != 0.f) {
-            u32 a = src[__ffs((int)others) - 1], b = src[31 - __clz((int)others)];
-            tied = icm_meet(rows + (size_t)tie_row_of[a] * NC, reach + (size_t)b * NC, reach_mass[b]);
-        }
     }
-    __syncthreads();
+    // A folded seat while the other two are all in: how often they split.
+    float tied = 0.f; // valid in thread 0 only
+    if (warp == 0 && has_split && __popc(others) == 2 && !(((u32)live[nd] >> p) & 1)
+        && split[(size_t)t * np + p] != 0.f) {
+        u32 a = src[__ffs((int)others) - 1], b = src[31 - __clz((int)others)];
+        tied = icm_meet(rows + (size_t)tie_row_of[a] * NC, reach + (size_t)b * NC, reach_mass[b]);
+    }
+    if (need_pr) __syncthreads();
 
     u32 first = pot_start[t];
     int m = (int)(pot_start[t + 1] - first);
@@ -206,11 +209,11 @@ extern "C" __global__ void pf_icm_prepare(
     // win-all and lose-all values on threads 32 and 33.
     int tt = threadIdx.x;
     if (tt <= j) {
-        vt[tt] = icm_v(tt, j, p, np, masks + first, m, winners, values, out_start[t], out_start[t + 1], pr);
+        vt[tt] = icm_v(tt, j, p, np, masks + first, m, winners, values, out_start[t], out_start[t + 1], pr, need_pr);
     } else if (am > 0 && (tt == 32 || tt == 33)) {
         int at = tt == 32 ? 0 : ja;
         va[tt - 32] = icm_v(at, ja, p, np, a_masks + afirst, am, a_winners, a_values,
-            a_out_start[t], a_out_start[t + 1], pr);
+            a_out_start[t], a_out_start[t + 1], pr, need_pr);
     }
     __syncthreads();
     if (threadIdx.x != 0) return;

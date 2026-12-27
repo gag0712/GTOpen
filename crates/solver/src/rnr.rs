@@ -159,6 +159,19 @@ impl Solver {
         self.restart(0, Kept::default());
     }
 
+    /// `restart_averages` once more, after what a GPU learned came in with the
+    /// averages from before: the free villain starts from those regrets too.
+    pub fn restart_averages_again(&mut self) {
+        self.free_arenas = None;
+        self.restart_averages();
+    }
+
+    /// Whether the averages were started again from nothing and no round has
+    /// been played since: every action would show as often as the others.
+    pub fn averages_are_empty(&self) -> bool {
+        self.iteration == 0 && self.average_epoch > 0 && self.kept == Kept::default()
+    }
+
     /// Go on from the current regrets with the discount clock at `clock` and
     /// what `kept` says of the rest.
     pub(crate) fn restart(&mut self, clock: u32, kept: Kept) {
@@ -250,6 +263,12 @@ impl Solver {
     pub fn free_villain_mut(&mut self) -> Option<(usize, &mut Store, &mut Store)> {
         let free = self.free_arenas.as_deref_mut()?;
         Some((free.villain, &mut free.regrets, &mut free.strat))
+    }
+
+    /// The player whose regrets the latest restart cleared (the hero, once a
+    /// villain's play is locked), if any.
+    pub fn forgot_regrets(&self) -> Option<usize> {
+        self.kept.forgot
     }
 
     /// Whether the lock at `idx` is part of the read (a profile lock).
