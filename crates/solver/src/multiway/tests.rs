@@ -714,6 +714,39 @@ fn save_load_round_trip_and_browse() {
     assert!((total - 30.0).abs() < 0.02, "river EVs sum to {total}");
 }
 
+/// What cannot be opened is found out by `check`, with the open spot still
+/// there: a tree over the limit, a file that is not that of its tree and an
+/// algorithm nobody knows.
+#[test]
+fn a_look_at_a_save_finds_what_opening_it_would() {
+    let c = cfg("Ks9d4c7h2s", [R0, R1, R2], 30.0, [90.0; 3], "66", "a");
+    let (mut s, e) = solve(c, 5, Storage::Compressed, true, Algorithm::Dcfr);
+    s.ensure_symmetric();
+    let [mut full, mut small] = [Vec::new(), Vec::new()];
+    super::save::save(&s, Some(e), &mut full).unwrap();
+    super::save::save_small(&s, Some(e), &mut small).unwrap();
+    let nodes = s.spot.tree.nodes.len();
+    let look = |file: &[u8], max| super::save::check(Cursor::new(file), max).map(|_| ());
+    let open = |file: &[u8]| super::save::load(Cursor::new(file), Storage::Compressed).map(|_| ());
+    for file in [&full, &small] {
+        assert_eq!(look(file, Some(nodes)), Ok(()));
+        assert_eq!(open(file), Ok(()));
+        let err = look(file, Some(nodes / 2)).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+
+        let cut = &file[..file.len() - 1];
+        assert!(look(cut, None).is_err() && open(cut).is_err());
+
+        let at = file.windows(6).position(|w| w == b"\"dcfr\"").unwrap();
+        let mut unknown = file.clone();
+        unknown[at + 1..at + 5].copy_from_slice(b"none");
+        assert!(look(&unknown, None).is_err() && open(&unknown).is_err());
+    }
+    // (a small save says itself where it ends)
+    full.push(0);
+    assert!(look(&full, None).is_err() && open(&full).is_err());
+}
+
 /// Equity by brute force: every opponent hand pair, every runout.
 fn equity_brute(spot: &MwSpot, live: u8, dealt: &[u8], p: usize, reach: [&[f32]; NP]) -> Vec<f64> {
     use crate::cards::combo_index;

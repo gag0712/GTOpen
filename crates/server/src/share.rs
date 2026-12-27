@@ -273,16 +273,12 @@ impl Default for ShareState {
     }
 }
 
+/// `hands::write_whole`, in a folder that is made first when it is not there.
 fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
-    })
+    hands::write_whole(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
@@ -504,15 +500,17 @@ impl ShareState {
     }
 
     /// The user wants the solver: end a shared solve now and wait until it
-    /// has let go of the card (it checks every round, so this is quick).
+    /// has let go of the card (it checks every round, so this is quick). Not to
+    /// be called with a lock held that `busy` takes: the shared solve asks that
+    /// too before it ends.
     pub(crate) fn stand_down(&self) {
         *lock_unpoisoned(&self.last_busy) = Instant::now();
-        if !self.on_solver.load(Ordering::Relaxed) {
+        self.stop.store(true, Ordering::SeqCst);
+        if !self.on_solver.load(Ordering::SeqCst) {
             return;
         }
-        self.stop.store(true, Ordering::Relaxed);
         let t0 = Instant::now();
-        while self.on_solver.load(Ordering::Relaxed) && t0.elapsed() < Duration::from_secs(20) {
+        while self.on_solver.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(5));
         }
         *lock_unpoisoned(&self.last_busy) = Instant::now();
@@ -781,7 +779,11 @@ fn busy(app: &AppState) -> bool {
     if lab.is_some_and(|st| lock_unpoisoned(&st).state == "running") {
         return true;
     }
-    hands::checking(app) || app.why.running() || multiway_api::running()
+    hands::checking(app)
+        || multiway_api::running()
+        || app.why.running()
+        || why_three::running()
+        || app.resize.wanted()
 }
 
 enum Solved {
@@ -1046,7 +1048,17 @@ impl ShareState {
             return;
         }
         let take = lines.len().min(fmt::MAX_EXAMPLES);
-        let batch = format!("b{}-{:04x}", now_ms() / 1000, now_ms() % 0x10000);
+        let ms = now_ms();
+        let secs = ms / 1000;
+        let mut tag = (ms % 0x10000) as u16;
+        let outbox = self.dir.join("outbox");
+        let Some(batch) = (0..=u16::MAX).find_map(|_| {
+            let candidate = format!("b{secs}-{tag:04x}");
+            tag = tag.wrapping_add(1);
+            (!outbox.join(format!("{candidate}.jsonl")).exists()).then_some(candidate)
+        }) else {
+            return;
+        };
         let header = UserHeader::new(&settings.sender(), &batch, take as u32, engine());
         let mut out = serde_json::to_string(&header).unwrap_or_default();
         for l in &lines[..take] {
@@ -1054,12 +1066,7 @@ impl ShareState {
             out.push_str(&named_menu(l));
         }
         out.push_str(&format!("\n{{\"type\":\"done\",\"examples\":{take}}}\n"));
-        if write_atomic(
-            &self.dir.join("outbox").join(format!("{batch}.jsonl")),
-            &out,
-        )
-        .is_err()
-        {
+        if write_atomic(&outbox.join(format!("{batch}.jsonl")), &out).is_err() {
             return;
         }
         // what did not fit stays open
@@ -1088,9 +1095,13 @@ impl ShareState {
             else {
                 continue;
             };
-            let examples = std::fs::read_to_string(&path)
-                .map_or(0, |t| t.lines().count().saturating_sub(2))
-                as u64;
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let examples = text.lines().count().saturating_sub(2) as u64;
+            if let Some(text) = under_name(&text, &settings.sender())
+                && write_atomic(&path, &text).is_err()
+            {
+                return; // a full disk: it is tried again
+            }
             let Some(relay) = self.relay_now() else {
                 lock_unpoisoned(&self.live).error =
                     "sharing is paused for now; your solves are kept and sent later".to_string();
@@ -1247,6 +1258,20 @@ fn read_small(source: &str, seconds: u32) -> Result<String, String> {
     String::from_utf8(data).map_err(|_| "the address file is not text".to_string())
 }
 
+/// A sealed file's text with `sender` in its first line, or `None` when it
+/// names that sender already. The name can change while a file waits: the relay
+/// refuses a file for good that names another sender than the one it comes
+/// from, and a name the user took back must not be published after that.
+fn under_name(text: &str, sender: &str) -> Option<String> {
+    let (first, rest) = text.split_once('\n')?;
+    let mut header: UserHeader = serde_json::from_str(first).ok()?;
+    if header.contributor == sender {
+        return None;
+    }
+    header.contributor = sender.into();
+    Some(format!("{}\n{rest}", serde_json::to_string(&header).ok()?))
+}
+
 /// POST one sealed file to the relay with the system's `curl` (Windows 10
 /// and later ship it). The relay answers JSON; a file is taken only when it
 /// says `"ok": true` with a 2xx.
@@ -1363,11 +1388,12 @@ fn tick(app: &AppState, w: &mut Worker) -> bool {
         share.save_queue(w);
         return true;
     };
-    share.stop.store(false, Ordering::Relaxed);
-    share.on_solver.store(true, Ordering::Relaxed);
+    share.stop.store(false, Ordering::SeqCst);
+    share.on_solver.store(true, Ordering::SeqCst);
     lock_unpoisoned(&share.live).solving = item.board.clone();
-    // the user may have started something between the look above and here
-    let result = if busy(app) {
+    // the user may have started something or turned sharing off between the look above and here
+    let now = share.settings();
+    let result = if share.stop.load(Ordering::SeqCst) || busy(app) || !now.on || !now.pool {
         Solved::Stopped
     } else {
         // ends on a stand-down at once, and within a second of anything
@@ -1375,7 +1401,7 @@ fn tick(app: &AppState, w: &mut Worker) -> bool {
         let rounds = std::cell::Cell::new(0u32);
         let stop = || {
             rounds.set(rounds.get() + 1);
-            share.stop.load(Ordering::Relaxed)
+            share.stop.load(Ordering::SeqCst)
                 || (rounds.get().is_multiple_of(25) && {
                     let now = share.settings();
                     busy(app) || !now.on || !now.pool
@@ -1384,7 +1410,7 @@ fn tick(app: &AppState, w: &mut Worker) -> bool {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool_solve(&inputs, &stop)))
             .unwrap_or_else(|p| Solved::Failed(panic_msg(p.as_ref()).to_string()))
     };
-    share.on_solver.store(false, Ordering::Relaxed);
+    share.on_solver.store(false, Ordering::SeqCst);
     lock_unpoisoned(&share.live).solving.clear();
     match result {
         Solved::Stopped => {
@@ -1477,7 +1503,8 @@ pub(crate) async fn set(
     share.save_settings(&s).map_err(bad_request)?;
     if !s.on || !s.pool {
         // switched off: a shared solve on the card ends now
-        share.stand_down();
+        let app = state.clone();
+        let _ = tokio::task::spawn_blocking(move || app.share.stand_down()).await;
     }
     Ok(Json(share.status()))
 }
@@ -1511,7 +1538,7 @@ pub(crate) async fn sent_file(
     State(state): State<Arc<AppState>>,
     Query(q): Query<SentQuery>,
 ) -> Result<String, ApiError> {
-    if !datagen::plain_name(&q.name) {
+    if !datagen::plain_name(&q.name) || is_windows_reserved(&q.name) {
         return Err(bad_request("not a file name"));
     }
     std::fs::read_to_string(

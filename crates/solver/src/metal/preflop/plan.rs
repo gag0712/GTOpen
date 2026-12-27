@@ -133,6 +133,8 @@ pub(crate) struct Prize {
     /// For a seat that has folded: what it is worth to it that the two who are
     /// all in split.
     pub split: f32,
+    /// 1 where it matters to the seat which of the others win.
+    pub odds: u32,
 }
 
 /// How a pot is priced.
@@ -180,9 +182,9 @@ pub(crate) struct Level {
     pub sum: Span,
 }
 
-/// Reach blocks: a list of them and, with payouts, the same in fours
-/// (`lists[4 * k..4 * k + 4]`), and of those the ones with a row in the table
-/// of splits (`Plan::tie_rows`).
+/// Reach blocks: a list of them and, with payouts, the ones a prize depends on
+/// (`Plan::asked`) in fours (`lists[4 * k..4 * k + 4]`), and the ones with a
+/// row in the table of splits (`Plan::tie_rows`).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Blocks {
     pub list: Span,
@@ -258,6 +260,9 @@ pub(crate) struct Plan {
     pub trust: Option<Trust>,
     /// Blocks of flop corrections: the heads-up net's, then the other's.
     pub corrections: usize,
+    /// With payouts, of each reach block: whether a prize depends on how it
+    /// does against another range.
+    pub asked: Vec<bool>,
     /// Where split pots count: the row of each reach block among those whose
     /// chances to split a folded seat asks for (NONE for the others), and how
     /// many there are. A small part of all blocks.
@@ -347,6 +352,7 @@ impl Plan {
             .collect();
         plan.add_down(s, &mut acting, &turn);
         if let Some(flat) = &flat {
+            plan.add_asked(s, flat);
             plan.add_ties(s, flat);
         }
         plan.roots = plan.blocks(0..seats as u32, chips);
@@ -375,13 +381,16 @@ impl Plan {
                 ..Blocks::default()
             };
         }
+        let asked: Vec<u32> = (blocks.iter().copied())
+            .filter(|&b| self.asked[b as usize])
+            .collect();
         let row = |b: &u32| self.tie_rows.get(*b as usize).copied().unwrap_or(NONE);
         let ties: Vec<u32> = (blocks.iter().copied())
             .filter(|b| row(b) != NONE)
             .collect();
         Blocks {
             list,
-            fours: self.fours(&blocks),
+            fours: self.fours(&asked),
             ties: self.fours(&ties),
         }
     }
@@ -514,6 +523,23 @@ impl Plan {
                 weight: flat.weight[t],
                 single: (flat.kinds[t] == 1) as u32,
             });
+        }
+    }
+
+    /// The ranges whose chances against others `prizes` (kernels.metal) asks
+    /// for: of each two that a seat's prize depends on, the lower seat's.
+    fn add_asked(&mut self, s: &PreflopSolver, flat: &IcmFlat) {
+        self.asked = vec![false; self.reach_blocks];
+        for (&node, &needs) in flat.nodes.iter().zip(&flat.needs_odds) {
+            let node = node as usize;
+            for p in (0..self.seats).filter(|p| needs >> p & 1 != 0) {
+                let mut others = s.nodes[node].live & !(1 << p);
+                while others.count_ones() > 1 {
+                    let first = others.trailing_zeros() as usize;
+                    self.asked[self.sources[node * self.seats + first] as usize] = true;
+                    others &= others - 1;
+                }
+            }
         }
     }
 
@@ -663,6 +689,7 @@ impl Plan {
                     leaf: self.leaves.len() as u32,
                     commit: f.commit[at] / f.wins[at],
                     pot: f.pot[t - 1] / f.wins[at],
+                    odds: f.needs_odds[t - 1] >> p & 1,
                     ..Prize::default()
                 };
                 let split = f.split.get(at).copied().unwrap_or(0.0);
@@ -678,7 +705,7 @@ impl Plan {
                     prize.split = split;
                 }
                 leaf.chips = 0.0;
-                let ranges = (nd.live & !me).count_ones() > 1;
+                let ranges = prize.odds == 1 || prize.split != 0.0;
                 prizes[ranges as usize].push((prize, mine));
             }
             self.leaves.push(leaf);

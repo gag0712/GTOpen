@@ -178,13 +178,20 @@ impl CoupledDeck {
         self.equities_on(opponents, None)
     }
 
-    /// The same on a run of the samples: `count` from sample `first` on, both in
-    /// whole eights, past the last one from the first again.
-    pub(super) fn equities_on(
+    /// The same for weights that lie elsewhere, and on a run of the samples:
+    /// `count` from sample `first` on, both in whole eights, past the last one
+    /// from the first again.
+    pub(super) fn equities_on<D: AsRef<[f32]>>(
         &self,
-        opponents: &[Vec<f32>],
+        opponents: &[D],
         window: Option<(usize, usize)>,
     ) -> [f64; NUM_CLASSES] {
+        let mut dists: [&[f32]; 8] = [&[]; 8];
+        for (to, from) in dists.iter_mut().zip(opponents) {
+            *to = from.as_ref();
+        }
+        let n = opponents.len();
+        let opponents = &dists[..n.min(8)];
         let blocks = self.blocks();
         let (first, count) = window.map_or((0, blocks.len()), |(first, count)| {
             debug_assert!(first % LANES == 0 && count % LANES == 0 && count <= SAMPLES);
@@ -192,7 +199,7 @@ impl CoupledDeck {
         });
         let to_end = count.min(blocks.len() - first);
         let run = [&blocks[first..first + to_end], &blocks[..count - to_end]];
-        match opponents.len() {
+        match n {
             0 => [1.0; NUM_CLASSES],
             1 => sweep::<1, 1>(run, opponents, rule(QUAD_T1, QUAD_W1)),
             2 => sweep::<2, 1>(run, opponents, two_opponents),
@@ -202,7 +209,7 @@ impl CoupledDeck {
             6 => sweep::<6, 2>(run, opponents, rule(QUAD_T4, QUAD_W4)),
             7 => sweep::<7, 2>(run, opponents, rule(QUAD_T4, QUAD_W4)),
             8 => sweep::<8, 2>(run, opponents, rule(QUAD_T, QUAD_W)),
-            n => panic!("{n} opponents in one pot"),
+            _ => panic!("{n} opponents in one pot"),
         }
     }
 
@@ -243,7 +250,7 @@ impl CoupledDeck {
 #[inline(always)]
 fn sweep<const N: usize, const T: usize>(
     run: [&[Block]; 2],
-    opponents: &[Vec<f32>],
+    opponents: &[&[f32]],
     share: impl Fn([f32; N], [f32; N]) -> f32,
 ) -> [f64; NUM_CLASSES] {
     // a class's weight for four opponents side by side: one load for all

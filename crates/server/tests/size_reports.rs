@@ -129,3 +129,29 @@ fn stop_is_for_the_report_it_names_not_the_next_one() {
         assert_eq!(done("third"), false);
     }
 }
+
+/// A report asked for while My Hands checks waits for the check to end, and
+/// then starts by itself.
+#[test]
+fn a_report_waits_for_a_check_of_hands() {
+    let s = Server::start("size-reports-hands");
+    // (one that goes on until it is stopped)
+    let hand = json!({
+        "id": "1", "hero": 0, "combo": "AsAd", "steps": [], "spot": request("", 20, &[])["spot"],
+    });
+    let check =
+        json!({"name": "hands", "jobs": [hand], "max_iterations": 100000000, "target": 1e-9});
+    s.post("/api/hands/run", check);
+    let reply = s.post("/api/reports/queue", request("after it", 20, &[]));
+    let yes = &json!(true);
+    assert_eq!((&reply["queued"], &reply["behind_hands"]), (yes, yes));
+    let st = s.get("/api/reports/status");
+    assert_eq!(st["running"], false, "{st}");
+    assert_eq!(st["queue"][0]["name"], "after it", "{st}");
+    // Browse's best size box shows what it asked for at once, or why not
+    let (code, why) = s.refused("/api/reports/run", request("best size", 20, &[33]));
+    assert!(code == 409 && why.contains("hands"), "{code} {why}");
+    s.post("/api/hands/stop", json!({}));
+    let st = wait(&s, |st| ended(st) && st["name"] == "after it");
+    assert_eq!((&st["done"], &st["error"]), (&json!(3), &json!("")));
+}

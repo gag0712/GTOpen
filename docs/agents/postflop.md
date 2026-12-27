@@ -40,7 +40,9 @@ heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
 ([why.md](why.md#three-players)) and the locks below. A save is
 refused while a solve runs, its name is cleaned like a two-player save's
 (`sanitize_name`; the page asks before one is replaced and compares the names
-as the disk does, `web/js/file_name.js`), and a load is held against the memory
+as the disk does, `web/js/file_name.js`; `named_file` in `main.rs` then makes
+the path of everything a user names: no name Windows keeps for itself, 100
+characters at most for a new one), and a load is held against the memory
 and seen to be whole before the open spot goes.
 Flop reports: [reports.md](reports.md#flop-reports-of-three-players).
 `/api/resize` (closer
@@ -305,6 +307,8 @@ Position names of a two-player spot (BB, BTN; `web/js/positions.js`,
 the tree or the page's spot fingerprint. The server keeps them on the
 session's `spot_request` (echoed by `/api/status`), `POST /api/spot/positions
 {positions}` renames the loaded spot without a rebuild, and `/api/save` writes
-them to the save header (`Solver::positions`; older saves load without). The
+them to the save header (`Solver::positions`; older saves load without). WHY,
+Practice and the sizes tried in Browse read them from the open solver, so
+whatever changes them changes both. The
 page fills them from a Preflop Lab export or the two SETUP boxes, and Browse
 (`posLabel`) falls back to OOP / IP for a player with no name.

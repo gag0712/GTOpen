@@ -190,10 +190,13 @@ How it works:
   64 of the samples until the solve is nearly done, the very ones the CPU engine
   reads (`preflop/sample_share.rs`), a check all of them.
 - With payouts a seat's value is linear in its chances of the pots. `prizes`
-  works out what each pot is worth before the pots are priced. What a split pot
-  of two all-in players is worth beyond that comes on top: `split` adds it for
-  the two, `prizes` for those who folded. How often the two split is worked out
-  with the other matchups, for the ranges of such all-ins only (`tie_rows`).
+  works out what each pot is worth before the pots are priced. Where it changes
+  nothing for a seat which of the others win, that is done once for the whole
+  solve; for the rest `matchups` weighs the ranges asked for against each other
+  every round. What a split pot of two all-in players is worth beyond that comes
+  on top: `split` adds it for the two, `prizes` for those who folded. How often
+  the two split is worked out with the other matchups, for the ranges of such
+  all-ins only (`tie_rows`).
 - The leaf nets run on the CPU, every 50 rounds as always. Their corrections are
   all that goes to the GPU.
 - A command buffer holds about 40 ms of an M1 Max. STOP is looked at between

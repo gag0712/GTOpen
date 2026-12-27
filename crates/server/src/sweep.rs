@@ -416,12 +416,10 @@ pub(crate) fn start(
             });
         }
     }
-    if state.report.lock().unwrap().running {
-        return Err((StatusCode::CONFLICT, "a report is already running".into()));
-    }
     let own_lines = report_lines_dir(&req.name).map_err(bad_request)?;
+    let names = variants.iter().map(|v| v.req.name.clone()).collect();
     // (first: a run that is refused leaves the old reports whole)
-    claim_report(&state, &req.name, flops.len())?;
+    claim_report_with_variants(&state, &req.name, flops.len(), names)?;
     // a sweep's own name holds no line summaries; a re-run must not inherit
     // boards from an older run of any of its variants, nor the variants of
     // sizes (and maybe a spot) that only the older run had
@@ -441,6 +439,7 @@ pub(crate) fn start(
         }));
         let mut r = lock_unpoisoned(&app.report);
         r.running = false;
+        r.variants.clear();
         r.step.clear();
         r.seconds = t0.elapsed().as_secs_f64();
         match outcome {
@@ -501,7 +500,7 @@ fn run(
     let mut carry = Carry::default();
     let stop = &app.report_stop;
     let status = |i: usize, board: &str, step: String| {
-        let mut r = app.report.lock().unwrap();
+        let mut r = lock_unpoisoned(&app.report);
         r.done = i;
         r.board = board.to_string();
         r.step = step;
@@ -599,7 +598,7 @@ fn run(
         for (v, row) in variants.iter_mut().zip(vrows) {
             v.rows.push(row);
         }
-        app.report_cache.lock().unwrap().clear();
+        lock_unpoisoned(&app.report_cache).clear();
         let _ = write_all(&rows, &boards, variants, false);
     }
     let done = rows.len();

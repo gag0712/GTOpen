@@ -91,7 +91,11 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
   is back to unsolved (see STOP below).
 - `iteration` in the status runs from 0 to 20 during the pass and goes on from
   there; the time includes the pass. If anything about the pass fails, the
-  solve starts from nothing.
+  solve starts from nothing. When the pass is over and the card then does not
+  take the real game, the processor goes on from the pass (`base` in
+  `gpu_solve_loop`, `Begun` with three players). For want of memory that happens
+  with three players only: with two, a card that has room for the pass has room
+  for the leanest way to solve the real game too.
 - `SOLVER_FIRST_PASS=0` leaves it out and `1` gives one to every flop, however
   small: a test switch, not a setting. Tests:
   `tests/first_pass.rs` (card), those in `clusters.rs`; manual bench
@@ -114,6 +118,20 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
   round so far, is not even begun. What part of a round had changed stays
   changed and does not count as a round. Without a last check, `exploit_pct` is
   still the one of the last check in `history`.
+- WHAT THE NUMBER AFTER STOP IS OF. A solve on a graphics card or a Mac's GPU
+  shows copies of itself. A round that STOP ended partway does not count, but it
+  has changed strategies, so with three players it is copied and measured too
+  (`part` in `multiway_api.rs`; not for a part of the very first round, which
+  leaves the spot unsolved). Browse and the accuracy were of the round before
+  when that one had just been copied or checked.
+- A LOCK, A PLAYER MODEL OR A TRUST LEVEL RIGHT BEFORE STOP starts nothing over.
+  The loops read STOP before they look at the locks (`stopping`), leave the
+  restart to the next SOLVE (`restart_for_locks`; the mark `locks_moved` stays,
+  in a save as well) and take back an accuracy measured without them. They used
+  to restart first and end there, and every decision showed each action as often
+  as the others. Averages that a new trust level has already emptied get one
+  round first (`is_bare`). Tests: `card_lock_tests.rs` (a card or a Mac's GPU),
+  `stop_tests.rs`, `trust_tests.rs`.
 - A SOLVE THAT STARTS WHILE ANOTHER IS STOPPING waits until that one has given
   back its graphics memory (`crates/server/src/card.rs`; the Preflop Lab says
   so, `phase: "waiting"`). Before, it could find the card full and stay on the

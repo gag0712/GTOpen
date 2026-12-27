@@ -216,6 +216,78 @@ fn stop_ends_a_flop_at_once() {
     assert_shown_is_real(&solver, &st);
 }
 
+/// STOP that comes before a solve that goes on has begun a round: the answer is
+/// the one from before then, and nothing is measured again.
+#[test]
+fn stop_before_a_round_leaves_the_accuracy_alone() {
+    let solver = solver_on(TURN);
+    let (end, had) = Solve::start(&solver, "auto", 0.0, 10).end();
+    assert_eq!((end, had.gpu, had.iteration), (Ok("done"), true, 10));
+    let status = Arc::new(Mutex::new(had.clone()));
+    let [stop, discard] = [true, false].map(|asked| Arc::new(AtomicBool::new(asked)));
+    let req = SolveRequest {
+        max_iterations: 100,
+        target_exploit_pct: 0.0,
+        check_every: None,
+        engine: None,
+        algorithm: None,
+    };
+    let ending = Ending::new(stop, discard);
+    let end = run(solver.clone(), ending, status.clone(), req, "auto".into());
+    assert_eq!(end, Ok("stopped"));
+    let st = lock_unpoisoned(&status);
+    let checks = |st: &MwStatus| -> Vec<(u32, f64, f64)> {
+        let check = |h: &MwHistoryPoint| (h.iteration, h.exploit_pct, h.elapsed_secs);
+        st.history.iter().map(check).collect()
+    };
+    assert_eq!(checks(&st), checks(&had));
+    assert_shown_is_real(&solver, &st);
+}
+
+/// STOP right after a round was copied for Browse, as every one is that takes a
+/// second and more: the accuracy is measured once more all the same.
+#[test]
+fn stop_right_after_a_copy_still_measures_the_accuracy() {
+    let solver = solver_on(TURN);
+    let solve = Solve::start(&solver, "auto", 0.0, 100_000_000);
+    solve.wait_for(|st| st.iteration > 0);
+    // The copy waits for whoever browses. Once the solve stands still there,
+    // STOP is pressed before it can go on.
+    let browsing = lock_unpoisoned(&solver);
+    let mut last = (solve.status().iteration, Instant::now());
+    while last.1.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(5));
+        let round = solve.status().iteration;
+        if round != last.0 {
+            last = (round, Instant::now());
+        }
+    }
+    solve.stop.store(true, Ordering::Relaxed);
+    drop(browsing);
+    let (end, st) = solve.end();
+    assert_eq!(end, Ok("stopped"));
+    assert!(st.gpu && st.iteration == last.0);
+    assert_eq!(st.history.last().map(|h| h.iteration), Some(st.iteration));
+    assert_shown_is_real(&solver, &st);
+}
+
+/// ... and in the round after that copy, made between two checks: what is left
+/// has what that round changed by then, and so has the accuracy.
+#[test]
+fn stop_in_the_round_after_a_copy_counts_what_it_changed() {
+    let solver = solver_on(FLOP);
+    let copied = || lock_unpoisoned(&solver).iteration;
+    let solve = Solve::start(&solver, "auto", 0.0, 1_000_000);
+    solve.wait_for(|_| copied() % 10 != 0);
+    let pace = solve.status().iters_per_sec;
+    std::thread::sleep(Duration::from_secs_f64(0.7 / pace));
+    solve.stop.store(true, Ordering::Relaxed);
+    let (end, st) = solve.end();
+    assert_eq!(end, Ok("stopped"));
+    assert_eq!(st.history.last().map(|h| h.iteration), Some(st.iteration));
+    assert_shown_is_real(&solver, &st);
+}
+
 /// Another spot takes its place: nothing is measured or copied any more.
 #[test]
 fn a_new_spot_ends_it_without_last_words() {

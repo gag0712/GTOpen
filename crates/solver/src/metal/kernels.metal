@@ -7,7 +7,9 @@
 //  - a level's action nodes are listed player 0's first, so a dispatch only
 //    holds nodes of one actor;
 //  - the river tables are padded to one fixed stride per river, with the hands
-//    the board blocks after the sorted ones, so each value is written once.
+//    the board blocks after the sorted ones, so each value is written once;
+//  - where a node's children are is looked up for every hand anew. Kept in an
+//    array, as the CUDA kernels do it, a round of a flop took 7% longer.
 //
 // One threadgroup works on one node; its threads stride over the hands.
 
@@ -243,13 +245,16 @@ kernel void up_show(NODE_ARGS,
         const float low2 = l2 > 0 ? card_sum[o2 + l2 - 1] : 0.f;
         const float high1 = tot1 - (u1 > 0 ? card_sum[o1 + u1 - 1] : 0.f);
         const float high2 = tot2 - (u2 > 0 ? card_sum[o2 + u2 - 1] : 0.f);
-        const uint sc = t.same[p][i];
-        const float same = sc != SENTINEL ? ro[sc] : 0.f;
-        const float valid = total - (tot1 + tot2) + same;
         lower -= low1 + low2;
         higher -= high1 + high2;
-        const float tied = valid - lower - higher;
-        cfv[i] = win * lower + lose * higher + tie * tied;
+        float value = win * lower + lose * higher;
+        if (tie != 0.f) { // without rake or prizes a split pot pays 0
+            const uint sc = t.same[p][i];
+            const float same = sc != SENTINEL ? ro[sc] : 0.f;
+            const float valid = total - (tot1 + tot2) + same;
+            value += tie * (valid - lower - higher);
+        }
+        cfv[i] = value;
     }
 }
 
