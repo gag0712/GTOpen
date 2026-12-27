@@ -95,7 +95,7 @@ pub(crate) fn solve(
         Err(why) => {
             let round = lock_unpoisoned(solver).iteration;
             println!("solving on the CPU from round {round}: {why}");
-            let mut st = app.status.lock().unwrap();
+            let mut st = lock_unpoisoned(&app.status);
             st.gpu = false;
             st.gpu_note = format!("Solving on the CPU: {why}");
             st.iteration = round;
@@ -136,7 +136,7 @@ fn solve_loop(
         (gpu, pot)
     };
     let mut epoch = lock_unpoisoned(solver).average_epoch;
-    app.status.lock().unwrap().gpu = true;
+    lock_unpoisoned(&app.status).gpu = true;
     println!(
         "solving on the GPU (Metal), {:.1} GB",
         gpu.bytes() as f64 / 1e9
@@ -177,13 +177,13 @@ fn solve_loop(
                 plan.restart(base);
                 copies = CopyPace::new();
                 level_start = Instant::now();
-                let mut st = app.status.lock().unwrap();
+                let mut st = lock_unpoisoned(&app.status);
                 st.history.clear();
                 st.shown_pct = None;
                 st.ends = None;
             } else if stopping {
                 // an accuracy measured in this very round is without the locks
-                let mut st = app.status.lock().unwrap();
+                let mut st = lock_unpoisoned(&app.status);
                 st.history.pop_if(|h| h.iteration == gpu.iteration);
             }
         }
@@ -199,7 +199,7 @@ fn solve_loop(
             s.ensure_symmetric();
             drop(s);
             end_sweep(app);
-            let mut st = app.status.lock().unwrap();
+            let mut st = lock_unpoisoned(&app.status);
             if let Some((it, e)) = last {
                 record_last_measurement(&mut st, it, e, pot, start.elapsed().as_secs_f64());
             }
@@ -232,7 +232,7 @@ fn solve_loop(
                 s.ensure_symmetric();
             }
             drop(s);
-            let mut st = app.status.lock().unwrap();
+            let mut st = lock_unpoisoned(&app.status);
             st.ends = ends;
             st.iteration = it;
             st.exploit_chips = e;
@@ -258,7 +258,7 @@ fn solve_loop(
                     copied = true;
                 }
             }
-            let mut st = app.status.lock().unwrap();
+            let mut st = lock_unpoisoned(&app.status);
             if copied {
                 st.shown_pct = st.history.last().map(|h| h.exploit_pct);
             }

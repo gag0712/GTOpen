@@ -239,6 +239,12 @@ impl Solver {
         Some((free.villain, &mut free.regrets, &mut free.strat))
     }
 
+    /// The player whose regrets the latest restart cleared (the hero, once a
+    /// villain's play is locked), if any.
+    pub fn forgot_regrets(&self) -> Option<usize> {
+        self.kept.forgot
+    }
+
     /// Whether the lock at `idx` is part of the read (a profile lock).
     #[inline]
     pub(crate) fn is_read_lock(&self, idx: u32) -> bool {

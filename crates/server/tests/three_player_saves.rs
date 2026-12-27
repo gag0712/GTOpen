@@ -37,6 +37,9 @@ fn saves_keep_their_names_and_only_what_is_finished() {
     s.post("spot", river());
     let st = s.solve("cpu");
     assert_eq!(st["state"], "done", "{st}");
+    // a SOLVE that cannot be changes nothing (seen in the first save)
+    let wrong = json!({"algorithm": "cfr+", "engine": "none"});
+    assert_eq!(s.refused("solve", wrong).0, 400);
     // names of another alphabet are names too: neither takes the other's place
     for name in ["\u{ac00}\u{b098}\u{b2e4}", "\u{b77c}\u{b9c8}\u{bc14}"] {
         s.post("save", json!({"name": name}));
@@ -45,6 +48,9 @@ fn saves_keep_their_names_and_only_what_is_finished() {
         names(&s),
         ["\u{ac00}\u{b098}\u{b2e4}", "\u{b77c}\u{b9c8}\u{bc14}"]
     );
+    let file = s.dir.join("saves/3way/\u{ac00}\u{b098}\u{b2e4}.gtomw");
+    let head = save::peek(std::fs::File::open(file).unwrap()).unwrap();
+    assert_eq!(head.algo.as_deref(), Some("dcfr"));
     let back = s.post("load", json!({"name": "\u{ac00}\u{b098}\u{b2e4}"}));
     assert_eq!(
         (&back["iteration"], &back["exploit_pct"]),

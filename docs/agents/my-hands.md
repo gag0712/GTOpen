@@ -43,8 +43,10 @@ of the user with the best-reply values of `exploit_view`. Progress is GET
 beside the session (`<name>.flops.json`) every few hands, and at once after a
 flop three players took, which can be a quarter of an hour's work; so a stopped
 check, or a GTOpen that was closed, is picked up by CHECK THE REST. Reports and a hands run both want the solver,
-so each refuses to start while the other runs (`claim_report`,
-`hands::run`), and the worker starts the report queue when it ends. Rules:
+so one runs at a time: `hands::run` refuses to start while a report runs; a
+report asked for during a check waits in the queue, which the worker starts when
+it ends, and only `/api/reports/run` (the best size boxes) is refused then
+(`claim_report`). Rules:
 a decision's loss is the best SOLVED action's value less the chosen one's
 (solved: the range takes it 5% of the time after the flop, `PLAYED`, 1 in
 1,000 before it, `RARE_STEP`, or it is the one chosen, or it is a fold, which

@@ -2,6 +2,20 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.118.3 - 2026-12-27
+
+- This version brings what the original GTOpen has repaired in its versions 1.73.8 and 1.73.9. Thanks to Atatapupu, who found and repaired most of it (pull request 354).
+- After the flop, STOP right after you set a lock, a player model or the "trust the read" dial keeps the solve. When a graphics card or a Mac's GPU was solving, the strategy could be gone, or no accuracy was shown. With three players the accuracy shown after STOP now counts what the last round changed.
+- Reports: a report you ask for while My Hands checks your hands waits in the queue and starts when the check ends. It was refused.
+- Preflop Lab: a setup with a mistake in it no longer stops the solve that is running.
+- WHY and Practice know the position names of a spot you have just built, or whose names you have just changed. They had them only after the spot was saved and opened again.
+- Share Solves: solves that wait to be sent go out under the name you have now. After a change of name they still carried the one before, and the pool refused them for good.
+- With the extra pool solve of Share Solves switched on, starting a preflop solve or a My Hands check could leave the page without an answer for up to 20 seconds. The pool's solve now also makes room at once for WHY, SOLVE CLOSER and OTHER BET SIZES.
+- Names Windows keeps for itself, such as CON or NUL, are refused for everything you save, and new names have 100 characters at most. What you saved under a longer name opens as before.
+- Three players: a spot or a save that is too big for this computer's memory is refused before anything is loaded, now also where only its betting tree makes it too big.
+- After an error inside one part of GTOpen the other parts still answer. Until now some of them could fail until a restart.
+- What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.118.1 - 2026-12-27
 
 - This version brings what the original GTOpen has repaired up to its version 1.73.8. Thanks to Atatapupu, who found and repaired nearly all of it (pull requests 342, 343, 344 and 349 to 352), and to Thomas-MMJ for the smaller three-player spots (338).

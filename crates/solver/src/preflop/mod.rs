@@ -4728,6 +4728,11 @@ impl PreflopSolver {
     }
 }
 
+/// What is wrong with a setup, found without building its game.
+pub fn validate_config(cfg: &PreflopConfig) -> Result<(), String> {
+    validate(cfg).map(|_| ())
+}
+
 /// Structural checks plus the hard ECONOMIC invariants: every number finite,
 /// no chip-minting rake, no over-stack sizes, a sane jam threshold.
 ///

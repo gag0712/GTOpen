@@ -201,6 +201,12 @@ pub fn peek(r: impl Read) -> Result<MwSaveHeader, String> {
     read_head(&mut BufReader::new(r)).map(|(_, hdr)| hdr)
 }
 
+/// How a save was solved; the first ones do not say.
+fn algo_of(hdr: &MwSaveHeader) -> Result<Algorithm, String> {
+    let named = hdr.algo.as_deref().map(Algorithm::parse);
+    named.unwrap_or(Ok(Algorithm::Dcfr))
+}
+
 /// Reads the header and sees that the locks and the rest fit the tree they
 /// are for and that the file is whole. Gives the spot too, for a look at the
 /// memory it needs. For the moment before the loaded spot is dropped for it.
@@ -210,6 +216,7 @@ pub fn check(
 ) -> Result<(MwSaveHeader, MwSpot), String> {
     let mut r = BufReader::new(r);
     let (small, hdr) = read_head(&mut r)?;
+    algo_of(&hdr)?;
     let spot = spot_of(&mut r, small, &hdr, max_nodes)?;
     validate_locks(&spot, &hdr.locks)?;
     if small {
@@ -246,6 +253,7 @@ fn spot_of(
 pub fn load(r: impl Read + Seek, storage: Storage) -> Result<(MwSolver, MwSaveHeader), String> {
     let mut r = BufReader::new(r);
     let (small, mut hdr) = read_head(&mut r)?;
+    let algo = algo_of(&hdr)?;
     let spot = Arc::new(spot_of(&mut r, small, &hdr, None)?);
     validate_locks(&spot, &hdr.locks)?;
     let mut s = MwSolver::new(spot.clone(), storage);
@@ -254,9 +262,7 @@ pub fn load(r: impl Read + Seek, storage: Storage) -> Result<(MwSolver, MwSaveHe
     s.lock_labels = std::mem::take(&mut hdr.lock_labels).into_iter().collect();
     s.locks_moved = hdr.locks_moved.unwrap_or(false);
     s.use_isomorphism = hdr.use_isomorphism.unwrap_or(true);
-    if let Some(a) = &hdr.algo {
-        s.algo = Algorithm::parse(a)?;
-    }
+    s.algo = algo;
     if small {
         pack::read(&s, s.algo, s.iteration, &mut r)?;
         s.mark_sym_dirty();

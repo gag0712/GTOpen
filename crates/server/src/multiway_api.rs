@@ -470,21 +470,23 @@ pub(crate) fn loaded_mb() -> f64 {
     st.tree.as_ref().map_or(0.0, |t| t.arena_mb)
 }
 
+/// Memory (MB) for a spot that takes the place of the one that is open. To be
+/// asked before the new tree is there: that is part of what the spot needs.
+fn room_for_spot_mb(app: &AppState) -> f64 {
+    ram_cap_mb() + arena_credit_mb() + crate::old_arena_credit_mb(app)
+}
+
 /// Refuse a spot this computer has no memory for, while the one that is open
 /// is still there.
-fn fits_in_memory(
-    app: &AppState,
-    info: &MwTreeInfo,
-    what: &str,
-    instead: &str,
-) -> Result<(), ApiError> {
-    let cap = ram_cap_mb() + arena_credit_mb() + crate::old_arena_credit_mb(app);
-    if info.arena_mb <= cap {
+fn fits_in_memory(spot: &MwSpot, room_mb: f64, what: &str, instead: &str) -> Result<(), ApiError> {
+    let solver_mb = spot.arena_bytes(Storage::Compressed) as f64 / 1e6;
+    let tree_mb = spot.tree.bytes() as f64 / 1e6;
+    if solver_mb + tree_mb <= room_mb {
         return Ok(());
     }
     Err(bad_request(format!(
-        "{what} needs {:.0} MB of solver memory, over the RAM cap of {cap:.0} MB{instead}",
-        info.arena_mb
+        "{what} needs {solver_mb:.0} MB of solver memory and {tree_mb:.0} MB for its tree, \
+         over the RAM cap of {room_mb:.0} MB{instead}"
     )))
 }
 
@@ -588,6 +590,7 @@ async fn build(
 ) -> Result<Json<MwTreeInfo>, ApiError> {
     let cfg = spot_config(&req).map_err(bad_request)?;
     let _room = crate::kept::make_room(&app).await;
+    let room_mb = room_for_spot_mb(&app);
     req.seats = cfg.seats.clone();
     // Validate, then swap: the new spot is built and sized before the loaded
     // one is touched, so a refused build leaves an unsaved solve intact.
@@ -601,7 +604,7 @@ async fn build(
     .map_err(bad_request)?;
     let mut info = tree_info(&spot, secs);
     let instead = "; use fewer bet sizes or a later street";
-    fits_in_memory(&app, &info, "this tree", instead)?;
+    fits_in_memory(&spot, room_mb, "this spot", instead)?;
     drop_all(&app).await?;
     let solver =
         tokio::task::spawn_blocking(move || MwSolver::new(Arc::new(spot), Storage::Compressed))
@@ -688,6 +691,13 @@ async fn solve(
     State(app): State<Arc<AppState>>,
     Json(req): Json<SolveRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    // (what cannot be is said before anything has changed)
+    let engine = req.engine.clone().unwrap_or_else(|| "auto".into());
+    if !matches!(engine.as_str(), "auto" | "gpu" | "cpu") {
+        return Err(bad_request("engine must be auto, gpu or cpu"));
+    }
+    let algo = req.algorithm.as_deref().map(Algorithm::parse);
+    let algo = algo.transpose().map_err(bad_request)?;
     if !running() {
         // SAVE has the solver until its file is written. That is waited for
         // here and not with the session in hand (`MwState::ending`).
@@ -705,12 +715,8 @@ async fn solve(
     if let Some(w) = sess.worker.take() {
         let _ = w.join();
     }
-    if let Some(a) = &req.algorithm {
-        lock_unpoisoned(&sess.solver).algo = Algorithm::parse(a).map_err(bad_request)?;
-    }
-    let engine = req.engine.clone().unwrap_or_else(|| "auto".into());
-    if !matches!(engine.as_str(), "auto" | "gpu" | "cpu") {
-        return Err(bad_request("engine must be auto, gpu or cpu"));
+    if let Some(algo) = algo {
+        lock_unpoisoned(&sess.solver).algo = algo;
     }
     sess.stop.store(false, Ordering::Relaxed);
     app.resize.forget();
@@ -724,6 +730,7 @@ async fn solve(
     sess.worker = Some(std::thread::spawn(move || {
         let st2 = status.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.share.stand_down(); // (as in `start_solve`)
             run(solver, ending, status, req, engine)
         }));
         if let Ok(Ok(_)) = r {
@@ -911,17 +918,21 @@ fn first_pass(
     let mut rounds = 0;
     // STOP: go on with what it knows by now (`run` then plays one round of
     // the real game, if there is time for it, and measures that)
-    while !ending.asked() {
-        match pass.round() {
-            Ok(true) => rounds += 1,
-            Ok(false) => break,
-            Err(_) => return None,
-        }
+    let mut done = Ok(true);
+    while !ending.asked() && done == Ok(true) {
+        done = pass.round();
+        rounds += (done == Ok(true)) as u32;
         // (rounds of a smaller game: they tell nothing about the speed)
         let round = plan.counts_as(rounds);
         count(status, round, started.elapsed(), round);
     }
-    let (warm, ready) = pass.hand_over().ok()?;
+    let of_use = done.is_ok() && rounds > 0 && !ending.discarded();
+    let Some((warm, ready)) = of_use.then(|| pass.hand_over().ok()).flatten() else {
+        // nothing came of it: no round is played yet
+        lock_unpoisoned(status).gpu = false;
+        count(status, 0, started.elapsed(), 0);
+        return None;
+    };
     replace_solver(solver, warm);
     Some(ready)
 }
@@ -1648,7 +1659,7 @@ async fn list_locks_detail() -> Result<Json<solver::LocksView>, ApiError> {
 /// what the page goes by when it asks before a save is written over.
 pub(crate) fn save_path(name: &str) -> Result<std::path::PathBuf, ApiError> {
     let name = crate::sanitize_name(name)?;
-    Ok(std::path::Path::new(SAVE_DIR).join(format!("{name}.gtomw")))
+    crate::named_file(SAVE_DIR, &name, "gtomw").map_err(bad_request)
 }
 
 /// The last accuracy the loaded spot was measured at (percent of the pot), and
@@ -1672,15 +1683,19 @@ async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, A
     let path = save_path(&req.name)?;
     let measured = measured();
     let out = path.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
-        std::fs::create_dir_all(SAVE_DIR).map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+        std::fs::create_dir_all(SAVE_DIR).map_err(|e| bad_request(e.to_string()))?;
         let s = handler_lock(&solver);
+        if running() {
+            // (SOLVE came first after all)
+            return Err((StatusCode::CONFLICT, crate::SAVE_WHILE_SOLVING.into()));
+        }
         // the accuracy only while it is true of what is saved
         let exploit = measured
             .filter(|m| m.0 == s.iteration && !s.locks_moved())
             .map(|m| m.1);
         let tmp = path.with_extension("tmp");
-        let write = || {
+        let write = || -> Result<(), String> {
             let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
             solver::multiway::save::save_small(&s, exploit, &f)?;
             // on the disk before the save it replaces goes
@@ -1691,11 +1706,10 @@ async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, A
         if done.is_err() {
             std::fs::remove_file(&tmp).ok();
         }
-        done
+        done.map_err(bad_request)
     })
     .await
-    .map_err(|e| bad_request(e.to_string()))?
-    .map_err(bad_request)?;
+    .map_err(|e| bad_request(e.to_string()))??;
     Ok(Json(
         serde_json::json!({"ok": true, "path": out.to_string_lossy()}),
     ))
@@ -1710,17 +1724,16 @@ async fn load(
     let _room = crate::kept::make_room(&app).await;
     // Vet the file, and the memory it needs, before the loaded spot is
     // dropped for it.
+    let room_mb = room_for_spot_mb(&app);
     let probe = path.clone();
-    let info = tokio::task::spawn_blocking(move || {
-        let t0 = Instant::now();
-        let f = std::fs::File::open(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
-        let (_, spot) = solver::multiway::save::check(f, Some(MAX_NODES))?;
-        Ok::<_, String>(tree_info(&spot, t0.elapsed().as_secs_f64()))
+    tokio::task::spawn_blocking(move || {
+        let f = std::fs::File::open(&probe)
+            .map_err(|e| bad_request(format!("{}: {e}", probe.display())))?;
+        let (_, spot) = solver::multiway::save::check(f, Some(MAX_NODES)).map_err(bad_request)?;
+        fits_in_memory(&spot, room_mb, "this save", "")
     })
     .await
-    .map_err(|e| bad_request(e.to_string()))?
-    .map_err(bad_request)?;
-    fits_in_memory(&app, &info, "this save", "")?;
+    .map_err(|e| bad_request(e.to_string()))??;
     drop_all(&app).await?;
     let (s, hdr, secs) = tokio::task::spawn_blocking(move || {
         let t0 = Instant::now();
@@ -2006,11 +2019,7 @@ mod first_pass_tests {
         }
     }
 
-    /// A small flop, solved until the first pass has gone a few rounds and is
-    /// then stopped (`discard`: because another spot takes its place; `late`:
-    /// so long ago that nothing more is waited for).
-    fn stopped_early(discard: bool, late: bool) -> (MwSolver, MwStatus) {
-        let _every = EveryFlop::new();
+    fn small_flop() -> MwSolver {
         let bets = parse_sizes("66").unwrap();
         let spot = MwSpot::new(MwSpotConfig {
             board: "Ks9d4c".into(),
@@ -2019,18 +2028,30 @@ mod first_pass_tests {
             seats: None,
         })
         .unwrap();
-        let solver = MwSolver::new(Arc::new(spot), Storage::Compressed);
-        assert!(Plan::of_three(&solver, 0.1).is_some());
-        let solver = Arc::new(Mutex::new(solver));
-        let status = Arc::new(Mutex::new(MwStatus::default()));
-        let [stop, thrown_away] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
-        let req = SolveRequest {
-            max_iterations: 1000,
+        MwSolver::new(Arc::new(spot), Storage::Compressed)
+    }
+
+    fn rounds(max_iterations: u32) -> SolveRequest {
+        SolveRequest {
+            max_iterations,
             target_exploit_pct: 0.1,
             check_every: None,
             engine: None,
             algorithm: None,
-        };
+        }
+    }
+
+    /// A small flop, solved until the first pass has gone a few rounds and is
+    /// then stopped (`discard`: because another spot takes its place; `late`:
+    /// so long ago that nothing more is waited for).
+    fn stopped_early(discard: bool, late: bool) -> (MwSolver, MwStatus) {
+        let _every = EveryFlop::new();
+        let solver = small_flop();
+        assert!(Plan::of_three(&solver, 0.1).is_some());
+        let solver = Arc::new(Mutex::new(solver));
+        let status = Arc::new(Mutex::new(MwStatus::default()));
+        let [stop, thrown_away] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
+        let req = rounds(1000);
         let solve = {
             let (solver, status) = (solver.clone(), status.clone());
             let mut ending = Ending::new(stop.clone(), thrown_away.clone());
@@ -2063,6 +2084,40 @@ mod first_pass_tests {
         let real = solver.progress(0.0).exploit_pct_pot;
         let shown = st.exploit_pct;
         assert!((shown - real).abs() < 0.05, "{shown} shown, really {real}");
+    }
+
+    /// The card has room for the first pass and not for the real game: the
+    /// processor goes on from what was learned, not from nothing.
+    #[test]
+    fn the_processor_goes_on_from_the_first_pass() {
+        let _every = EveryFlop::new();
+        let mut room_gb = 1.0;
+        let (round, st) = loop {
+            // SAFETY: as in `EveryFlop::new`.
+            unsafe { std::env::set_var("SOLVER_GPU_MEM_GB", format!("{room_gb}")) };
+            let solver = Arc::new(Mutex::new(small_flop()));
+            let status = Arc::new(Mutex::new(MwStatus::default()));
+            let [stop, discard] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
+            let ending = Ending::new(stop, discard);
+            let end = run(
+                solver.clone(),
+                ending,
+                status.clone(),
+                rounds(1),
+                "auto".into(),
+            );
+            assert_eq!(end, Ok("done"));
+            let st = lock_unpoisoned(&status).clone();
+            if !st.gpu {
+                break (lock_unpoisoned(&solver).iteration, st);
+            }
+            room_gb *= 0.93;
+        };
+        // SAFETY: as in `EveryFlop::new`.
+        unsafe { std::env::remove_var("SOLVER_GPU_MEM_GB") };
+        let after_it = WARM_CLOCK + 1;
+        assert!(st.gpu_note.contains("could not take it"), "{}", st.gpu_note);
+        assert_eq!((round, st.iteration), (after_it, after_it));
     }
 
     #[test]

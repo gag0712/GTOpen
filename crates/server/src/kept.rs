@@ -759,7 +759,7 @@ fn keep_save(app: &AppState, name: &str, players: usize) -> Result<Kept, ApiErro
         let (rounds, pct) = (hdr.iteration, hdr.exploit_pct_pot);
         return Ok(Kept::new(game, name, bytes, rounds, pct, need));
     }
-    let path = crate::saves_dir().join(format!("{name}.gto"));
+    let path = crate::solve_path(&name)?;
     crate::still_there(&path, &name)?;
     let path = path.to_str().ok_or_else(|| bad_request("bad path"))?;
     let storage = storage_from_env();

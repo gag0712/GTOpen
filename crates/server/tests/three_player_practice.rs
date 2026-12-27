@@ -211,6 +211,20 @@ fn practice_over_http() {
         body[k] = v;
         assert_eq!(s.refused("practice/act", body).0, 400, "{k}");
     }
+    // a card is in one place: not in two hands, nor in one and on the board
+    let checked = line(&[0, 0, 0]);
+    let mut river = checked.as_array().unwrap().clone();
+    river.push(json!({"type": "card", "card": "Ad"}));
+    for (cards, wrong) in [
+        (["AdAh", "QdQh", "TdTh"], "on the river card"),
+        (["AsKh", "AsKc", "TdTh"], "held twice"),
+        (["KsKh", "QdQh", "TdTh"], "on the board"),
+    ] {
+        let body =
+            json!({"solve": deal["solve"], "path": river, "hero": 0, "cards": cards, "chosen": 0});
+        let (code, why) = s.refused("practice/act", body);
+        assert!(code == 400 && why.contains("share"), "{wrong}: {why}");
+    }
     for (k, v) in [
         ("cards", json!("2c2d")),
         ("chosen", json!(9)),

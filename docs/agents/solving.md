@@ -91,7 +91,11 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
   is back to unsolved (see STOP below).
 - `iteration` in the status runs from 0 to 20 during the pass and goes on from
   there; the time includes the pass. If anything about the pass fails, the
-  solve starts from nothing.
+  solve starts from nothing. When the pass is over and the card then does not
+  take the real game, the processor goes on from the pass (`base` in
+  `gpu_solve_loop`, `Begun` with three players). For want of memory that happens
+  with three players only: with two, a card that has room for the pass has room
+  for the leanest way to solve the real game too.
 - `SOLVER_FIRST_PASS=0` leaves it out and `1` gives one to every flop, however
   small: a test switch, not a setting. Tests:
   `tests/first_pass.rs` (card), those in `clusters.rs`; manual bench

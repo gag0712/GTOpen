@@ -21,7 +21,7 @@
 use std::sync::{LazyLock, Weak};
 
 use solver::{
-    cards::{cards_to_string, combo_to_string, parse_cards},
+    cards::{card_mask, cards_to_string, combo_to_string, parse_cards},
     datagen::Rng,
     deal::{Dealt, Stand},
     evaluator::{category_name, evaluate7},
@@ -80,6 +80,22 @@ pub(crate) fn two_cards(text: &str) -> Result<Cards, String> {
         [a, b] if a != b => Ok((*a, *b)),
         _ => Err(format!("{text} is not two cards")),
     }
+}
+
+/// A card is in one place only: in one hand, or on the board.
+pub(crate) fn no_card_twice(hands: &[Cards], board: &[u8], dealt: &[u8]) -> Result<(), String> {
+    let mut held = 0;
+    for card in hands.iter().flat_map(|h| [h.0, h.1]) {
+        if held & card_mask(card) != 0 {
+            return Err("two hands share a card".into());
+        }
+        held |= card_mask(card);
+    }
+    let mut out = board.iter().chain(dealt);
+    if out.any(|&card| held & card_mask(card) != 0) {
+        return Err("a hand shares a card with the board".into());
+    }
+    Ok(())
 }
 
 /// The open postflop solve, if it can be practiced against now.
@@ -271,6 +287,9 @@ pub(crate) async fn act(
         if req.hero > 1 {
             return Err("no such seat".into());
         }
+        let dealt = s.walk_path(&req.path)?.dealt;
+        let dealt = &dealt.cards[..dealt.len as usize];
+        no_card_twice(&cards, &s.spot.board, dealt)?;
         let (actions, shares) = s.action_shares(&req.path, &[])?;
         if req.chosen >= actions.len() {
             return Err("no such action".into());
@@ -385,14 +404,18 @@ pub(crate) async fn preflop(
     Json(req): Json<PfRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (solver, _, status) = pf_session(&state)?;
+    let stopped = move || match lock_unpoisoned(&status).state.as_str() {
+        "running" => Err((
+            StatusCode::CONFLICT,
+            "The Preflop Lab is solving. Practice can deal from it when it has stopped.".into(),
+        )),
+        _ => Ok(()),
+    };
+    // (a solve on the processor has the game for a whole round)
+    stopped()?;
     tokio::task::spawn_blocking(move || {
         let s = pf_solver_lock(&solver);
-        if status.lock().unwrap().state == "running" {
-            return Err((
-                StatusCode::CONFLICT,
-                "The Preflop Lab is solving. Practice can deal from it when it has stopped.".into(),
-            ));
-        }
+        stopped()?;
         if s.iteration == 0 {
             return Err(bad_request(
                 "The game in the Preflop Lab is not solved yet.",
@@ -528,5 +551,148 @@ mod tests {
         assert!(two_cards("AhKd").is_ok());
         assert!(two_cards("AhAh").is_err());
         assert!(two_cards("Ah").is_err());
+    }
+
+    #[tokio::test]
+    async fn act_rejects_overlapping_hole_and_board_cards() {
+        let config: SpotConfig = serde_json::from_str(
+            r#"{
+                "board": "Ks8s4d2c",
+                "range_oop": "AA,KK,QQ,JJ",
+                "range_ip": "AA,KK,QQ,JJ",
+                "tree": {
+                    "starting_pot": 20.0,
+                    "effective_stack": 40.0,
+                    "oop": [{}, {"bet": [{"PotPct": 50.0}]}, {"bet": [{"PotPct": 50.0}]}],
+                    "ip": [{}, {"bet": [{"PotPct": 50.0}]}, {"bet": [{"PotPct": 50.0}]}]
+                }
+            }"#,
+        )
+        .unwrap();
+        let mut s = Solver::new(Arc::new(Spot::new(config).unwrap()));
+        for _ in 0..5 {
+            s.iterate();
+        }
+        let solver = Arc::new(Mutex::new(s));
+        let state = Arc::new(AppState::default());
+        install_session(
+            &state,
+            Session {
+                solver,
+                stop: Arc::new(AtomicBool::new(false)),
+                worker: None,
+                lock_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            },
+            StatusInfo {
+                state: "done".into(),
+                ..Default::default()
+            },
+        );
+
+        let any = serde_json::from_value(serde_json::json!({})).unwrap();
+        let Json(dealt) = deal(State(state.clone()), Json(any)).await.unwrap();
+        let solve_id = dealt["solve"].as_str().unwrap().to_string();
+
+        // Two players share a hole card (As).
+        let err = act(
+            State(state.clone()),
+            Json(ActRequest {
+                solve: solve_id.clone(),
+                path: vec![],
+                hero: 0,
+                cards: ["AhAs".into(), "AsAd".into()],
+                chosen: 0,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        assert!(err.1.contains("share a card"), "{}", err.1);
+
+        // Hole card overlaps the root board (Ks).
+        let err = act(
+            State(state.clone()),
+            Json(ActRequest {
+                solve: solve_id.clone(),
+                path: vec![],
+                hero: 0,
+                cards: ["KsKh".into(), "QhQd".into()],
+                chosen: 0,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        assert!(err.1.contains("board"), "{}", err.1);
+
+        // Hole card overlaps a dealt river card along `path` (7c).
+        let err = act(
+            State(state),
+            Json(ActRequest {
+                solve: solve_id,
+                path: vec![
+                    PathStep::Action { index: 0 },
+                    PathStep::Action { index: 0 },
+                    PathStep::Card { card: "7c".into() },
+                ],
+                hero: 0,
+                cards: ["Ah7c".into(), "QhQd".into()],
+                chosen: 0,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        assert!(err.1.contains("board"), "{}", err.1);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn preflop_returns_conflict_without_blocking_on_locked_solver() {
+        let cfg: solver::preflop::PreflopConfig = serde_json::from_value(serde_json::json!({
+            "positions": ["SB", "BB"],
+            "posts": [0.5, 1.0],
+            "stack": 10.0,
+            "open_raises": [2.5],
+            "raise_mults": [],
+            "max_raises": 1,
+            "realization": "raw"
+        }))
+        .unwrap();
+        let solver = Arc::new(Mutex::new(
+            solver::preflop::PreflopSolver::new(cfg, preflop_equity()).unwrap(),
+        ));
+        let status = Arc::new(Mutex::new(PreflopStatus {
+            state: "running".into(),
+            ..Default::default()
+        }));
+        let state = Arc::new(AppState::default());
+        pf_install_session(
+            &state,
+            PreflopSession {
+                solver: solver.clone(),
+                stop: Arc::new(AtomicBool::new(false)),
+                abandon: Arc::new(AtomicBool::new(false)),
+                status,
+                worker: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Hold the solver lock across the call: preflop() must reject 409
+        // before attempting to lock the solver.
+        let _held = lock_unpoisoned(&solver);
+        let err = preflop(
+            State(state),
+            Json(PfRequest {
+                seat: None,
+                spot: PfSpot::Any,
+                close: false,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
     }
 }
