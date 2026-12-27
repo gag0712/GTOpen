@@ -169,6 +169,12 @@ game). Config shape (see `PreflopConfig` in
   round, an ending or the accuracy check does in all three, and run
   `tests/preflop_gpu.rs`, `tests/preflop_metal.rs` and some hundred
   [random games](solving.md#random-games-for-the-graphics-cards).
+- Nearly all of a preflop solve on the processor is spent in
+  `CoupledDeck::equities`. It goes through eight particles at a time and works
+  out each group of equal hands once, without branches. In the plain loops the
+  original still has, groups with branches for ties and zeros gave the same
+  strategies and were slower: a round of a six-max game 0.72 to 1.13 s,
+  2026-12-27 (its #360). Time a six-max game before and after any change to it.
 
 ## Endpoints
 
