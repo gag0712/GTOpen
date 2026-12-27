@@ -18,12 +18,13 @@ use serde_json::{json, Value};
 #[cfg(not(feature = "card"))]
 use solver::metal::preflop::MetalPreflop;
 #[cfg(feature = "card")]
-use solver::preflop::gpu::{minimum_need_mb, PreflopGpu};
+use solver::preflop::gpu::{minimum_need_mb, PreflopGpu, LEARN_SAMPLES, LEARN_SEED};
 use solver::{
     preflop::{
         archetypes, contextual,
         equity::{class_label, EquityTable, NUM_CLASSES},
         estimate_tree,
+        sample_share::ALL_SAMPLES,
         three_way::ThreeWayTable,
         BucketPolicy, PreflopSolver, ProfileResponse, SeatProfile, NUM_BUCKETS,
     },
@@ -71,6 +72,12 @@ impl Card {
         Ok((Card(gpu), plan))
     }
 
+    /// An error where the plan has no share of the samples.
+    fn learn_on(&mut self, s: &PreflopSolver, samples: u32) -> Result<(), String> {
+        self.0.learn_on_samples(s, LEARN_SAMPLES, LEARN_SEED)?;
+        self.0.learn_on(samples)
+    }
+
     fn round(&mut self, s: &mut PreflopSolver) -> Result<(), String> {
         self.0.iterate(s)
     }
@@ -92,6 +99,10 @@ struct Card(MetalPreflop);
 impl Card {
     fn new(s: &PreflopSolver, _: &mut Dice) -> Result<(Card, &'static str), String> {
         Ok((Card(MetalPreflop::new(s)?), "Metal"))
+    }
+
+    fn learn_on(&mut self, _: &PreflopSolver, samples: u32) -> Result<(), String> {
+        self.0.learn_on(samples)
     }
 
     fn round(&mut self, s: &mut PreflopSolver) -> Result<(), String> {
@@ -419,6 +430,13 @@ fn play(number: u64) -> Result<String, String> {
         return Err(named("the CPU does not repeat itself".into()));
     }
     let (mut card, plan) = Card::new(&host, &mut d).map_err(named)?;
+    // both learn on the same share of the sample deals
+    let mut samples = d.pick(&[64, 64, 256, ALL_SAMPLES]);
+    if card.learn_on(&host, samples).is_err() {
+        samples = ALL_SAMPLES;
+    }
+    cpu.learn_on(samples).map_err(named)?;
+    let plan = format!("{plan}, {samples} samples");
     let named = |what: String| named(format!("{what}\n  {plan}; {done}"));
     // Float noise grows with the chips.
     let deep = cpu.cfg.stack.max(25.0) / 25.0;

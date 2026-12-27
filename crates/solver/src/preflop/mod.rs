@@ -39,6 +39,7 @@ pub use price::Prices;
 pub mod removal;
 mod reply;
 pub mod rnr;
+pub mod sample_share;
 pub mod shape;
 pub use continuation::{ContinuationEstimate, ContinuationPlayerValue};
 mod compare;
@@ -1135,6 +1136,8 @@ pub struct PreflopSolver {
     /// surfaced through /api/preflop/status so the downgrade is never silent.
     pub realization_note: String,
     pub(crate) multiway: Option<Arc<multiway::CoupledDeck>>,
+    /// How many of its samples a round on the processor learns on.
+    share: sample_share::Share,
     /// Jointly dealt 3-way showdown table (three_way_table_v1): replaces the
     /// coupled model in pots with exactly three seats.
     pub(crate) three_way: Option<Arc<three_way::ThreeWayTable>>,
@@ -1383,6 +1386,7 @@ impl PreflopSolver {
             lock_book: Default::default(),
             realization_note,
             multiway: Some(multiway::CoupledDeck::shared()),
+            share: Default::default(),
             three_way: None,
             icm: None,
             stop_flag: None,
@@ -1479,7 +1483,7 @@ impl PreflopSolver {
     ) -> [f64; NUM_CLASSES] {
         match (&self.three_way, opponents) {
             (Some(table), [a, b]) => table.shares(a, b),
-            _ => model.equities(opponents),
+            _ => model.equities_on(opponents, self.share.window()),
         }
     }
 
@@ -3203,7 +3207,9 @@ impl PreflopSolver {
                 return false;
             }
             let mut reaches = self.root_reaches();
+            self.share.open(self.iteration, p);
             self.traverse(0, p, &mut reaches, 0, self.first_depth());
+            self.share.close();
         }
         if self.stop_requested() {
             return false;

@@ -11,6 +11,7 @@ use crate::preflop::{
     archetypes,
     equity::EquityTable,
     gpu::{PreflopGpu, LEARN_SAMPLES, LEARN_SEED},
+    sample_share::ALL_SAMPLES,
     three_way::ThreeWayTable,
     PreflopConfig, PreflopSolver,
 };
@@ -238,7 +239,7 @@ impl Case {
             Plan::Parts => PreflopGpu::new_large_pinned(s, ROOM, Some(4), None)?,
             Plan::Unpacked => PreflopGpu::new_unpacked(s, ROOM)?,
         };
-        // (refused where it changes nothing: no pots of three, or the trust dial)
+        // (refused where it changes nothing: no pots of three)
         let _ = gpu.learn_on_samples(s, LEARN_SAMPLES, LEARN_SEED);
         Ok(gpu)
     }
@@ -252,7 +253,7 @@ impl Case {
         let mut on_card = || -> Result<_, String> {
             for round in 1..=ROUNDS {
                 if round == ROUNDS / 2 + 1 {
-                    gpu.set_rotating(false)?;
+                    gpu.learn_on(ALL_SAMPLES)?;
                 }
                 gpu.iterate(&mut host)?;
                 if round % REFRESH == 0 {
@@ -298,6 +299,10 @@ impl Case {
             }
         }
         for round in 1..=ROUNDS {
+            // on the same share of the samples as the card
+            let few = round <= ROUNDS / 2;
+            cpu.learn_on(if few { LEARN_SAMPLES } else { ALL_SAMPLES })
+                .map_err(Trouble::Card)?;
             cpu.iterate();
             if round % REFRESH == 0 {
                 cpu.refresh_leaf_values();
@@ -312,8 +317,7 @@ impl Case {
                 .sum()
         };
         let (of_cards, of_cpu) = (left(&gaps), left(&cpu.br_gaps()));
-        // The share of the samples makes the card's more, up to 2.5 times as
-        // much where little is left. The games start 1.0 to 5.9 bb away.
+        // The games start 1.0 to 5.9 bb away.
         if of_cards.is_nan() || of_cards >= 2.0 * of_cpu + 0.05 {
             return Err(Trouble::Wrong(format!(
                 "{}: after {ROUNDS} rounds the card is {of_cards:.3} bb from equilibrium, the CPU \
