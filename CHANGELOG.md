@@ -15,7 +15,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - With a big side game the weakest hands of a range are close to break-even, and GTOpen's flop values are a little too kind to them. Read the bottom of those ranges as somewhat too loose.
 - Two simplifications: every player is taken to win the later pots of the round equally often. And a hand history does not say who was still standing, so My Hands checks every hand with the round as it stands in the Preflop Lab's game.
 - Not for tournaments, and the seven-deuce game is not in it yet. Share Solves leaves out flops with a side game.
-- Reports with tournament payouts: the EQR at a report's first decision goes by the prize money that winning the pot brings, as at all the other decisions. It went by the chips in the pot. Run such a report again to get it.
+- Reports with tournament payouts: EQR in turn and river reports, and at the first decision of a flop report, now goes by the prize money that winning the pot brings, as everywhere else. It went by the chips in the pot. Make such a report again to get it.
 - Games without a side game give the same results as before.
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
 

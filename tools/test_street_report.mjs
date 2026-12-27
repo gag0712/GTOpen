@@ -118,6 +118,10 @@ assert.equal(SR.leadOf([{ kind: 'fold' }, { kind: 'call' }, { kind: 'raise' }]).
 const pp = SR.poolPlayers(level, ['Kc', '9c']);
 near(pp[0].ev, (10 * 4 + 30 * 5) / 40); near(pp[1].eq, (10 * 0.6 + 30 * 0.5) / 40);
 near(SR.eqr(6, 0.6, 10), 1); assert.equal(SR.eqr(1, 0, 10), null);
+// with a side game or payouts EQR goes by what winning is worth to that player, not by the chips
+near(SR.eqrOf({ pot: 10 }, { ev: 6, eq: 0.6 }, 1), 1);
+near(SR.eqrOf({ pot: 10, worth: [13, 15], side_game: true }, { ev: 7.5, eq: 0.5 }, 1), 1);
+near(SR.eqrOf({ pot: 10, worth: [13, 15], side_game: true }, { ev: 7.5, eq: 0.5 }, 0), 7.5 / 6.5);
 
 // the grid: where a hand sits, how full the cell is, a filter keeps its own numbers
 assert.deepEqual(SR.cellOf(cs('6c'), cs('6d')), [8, 8]);
