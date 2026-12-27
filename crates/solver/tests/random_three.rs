@@ -307,8 +307,12 @@ fn play(number: u64) -> Result<String, String> {
         let size = x.iter().fold(pot, |size, v| size.max(v.abs()));
         let apart = far(&x, &y) / size * 100.0;
         most = most.max(apart);
-        // (in small numbers the reaches have 16 bits)
-        let limit = if kept.step > 0.0 { 0.01 } else { 0.001 };
+        // (in small numbers the reaches have 16 bits, and the CPU's copy of a
+        // card's numbers may have 16 too)
+        let limit = match (storage, kept.step) {
+            (Storage::F32, 0.0) => 0.001,
+            _ => 0.01,
+        };
         match apart < limit {
             true => Ok(()),
             false => Err(format!("{when}: {x:?} chips on the CPU, {y:?} on the card")),
