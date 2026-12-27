@@ -518,6 +518,8 @@ struct Case {
     rake: bool,
     /// Tournament prizes.
     icm: bool,
+    /// Money that changes hands with the pot, another amount for each player.
+    side_game: bool,
     suits: bool,
     extra: Extra,
     small: Option<RiverMode>,
@@ -532,6 +534,7 @@ impl Case {
         stack: 200.0,
         rake: false,
         icm: false,
+        side_game: false,
         suits: true,
         extra: Extra::None,
         small: None,
@@ -553,7 +556,7 @@ impl Case {
         rounds: 100,
         ..Case::PLAIN
     };
-    const ALL: [Case; 14] = [
+    const ALL: [Case; 15] = [
         Case::PLAIN,
         Case {
             name: "river, rake",
@@ -567,6 +570,11 @@ impl Case {
             icm: true,
             rounds: 100,
             ..Case::PLAIN
+        },
+        Case {
+            name: "turn, rake and a side game",
+            side_game: true,
+            ..Case::SELF_CHECK
         },
         Case {
             name: "turn, every suit by itself",
@@ -667,6 +675,7 @@ impl Case {
                     field_groups: vec![],
                     bounties: None,
                 }),
+                side_gains: (self.side_game).then(|| vec![vec![60.0, -60.0], vec![-20.0, 40.0]]),
                 ..Default::default()
             },
         })?;

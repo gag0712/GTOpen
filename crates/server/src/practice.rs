@@ -351,7 +351,7 @@ pub(crate) async fn act(
             "put": node.put,
             // what the house takes: the winner's gain is that much short of
             // what the other player put in
-            "rake": if s.spot.icm.is_some() { 0.0 } else { (node.put[0].min(node.put[1]) - node.t_win).max(0.0) },
+            "rake": if s.spot.config.tree.icm.is_some() { 0.0 } else { (node.put[0].min(node.put[1]) - node.t_win).max(0.0) },
             "end": end,
         }))
     })
@@ -436,6 +436,8 @@ pub(crate) async fn preflop(
             "seat": d.seat,
             "cards": combo_to_string(d.cards.0, d.cards.1),
             "config": s.cfg,
+            // what taking a pot is worth in the side game, by seat
+            "side_gains": s.cfg.side_game.as_ref().map(|g| g.gains(s.cfg.positions.len())),
             "history": view.history,
             "decision": {
                 "street": "pre",

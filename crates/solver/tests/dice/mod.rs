@@ -3,8 +3,12 @@
 //!
 //! Every game has a number, and the number says all of it. SOLVER_RANDOM is
 //! how many are played (20 without it), SOLVER_RANDOM_FROM the first one.
+//! Some of those without prizes have a side game; with
+//! SOLVER_RANDOM_SIDE_GAMES=1 every one of them has.
 
 use std::fmt::Display;
+
+use solver::side_game::SideGame;
 
 /// Chance from a number: the same number throws the same.
 #[derive(Clone)]
@@ -68,6 +72,41 @@ pub fn play_all<E: Display>(play: impl Fn(u64) -> Result<String, E>) {
     }
     println!("{games} games, {} wrong", wrong.len());
     assert!(wrong.is_empty(), "games {wrong:?} went wrong");
+}
+
+/// The side game of game `number` at a table of `seats`, if it has one. It is
+/// thrown apart from the rest, which stays what the number said before there
+/// were side games.
+pub fn side_game(number: u64, seats: usize) -> Option<SideGame> {
+    let mut d = Dice::new(!number);
+    if !d.chance(0.4) && setting("SOLVER_RANDOM_SIDE_GAMES") != Some(1) {
+        return None;
+    }
+    loop {
+        let amount = d.pick(&[0.5, 2.0, 3.0, 20.0]);
+        let raised = d.chance(0.3);
+        let game = match d.below(3) {
+            0 => SideGame::StandUp {
+                amount,
+                standing: (0..seats).map(|_| d.chance(0.7)).collect(),
+            },
+            1 => SideGame::Squid {
+                amount,
+                held: (0..seats).map(|_| d.pick(&[0, 0, 0, 1, 2, 5])).collect(),
+                raised_from: if raised { d.pick(&[2, 4]) } else { 0 },
+                raised_amount: if raised { amount * 1.5 } else { 0.0 },
+                pots_left: d.chance(0.4).then(|| 1 + d.below(8) as u32),
+            },
+            _ => SideGame::SeatPrize {
+                amount,
+                seat: d.below(seats),
+            },
+        };
+        // (a round has to have some way to go)
+        if game.validate(seats).is_ok() {
+            return Some(game);
+        }
+    }
 }
 
 /// The largest difference between two lists. A number that is none is one.

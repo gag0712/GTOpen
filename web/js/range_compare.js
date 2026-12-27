@@ -8,12 +8,14 @@ import { EQA_LABELS, eqaKey } from './classify.js';
 export const BUCKETS = Object.keys(EQA_LABELS);
 
 /** What the whole pot is worth to player `p` at a node, in the units of the
- *  EVs: the pot, or with tournament payouts the prize money winning it brings. */
+ *  EVs: the pot, with tournament payouts the prize money winning it brings, with
+ *  a side game the pot and what taking it brings there. */
 export const potWorth = (view, p) => view.worth?.[p] ?? view.pot;
 
 /** What EQR says, for a node's `view`. */
 export const eqrTip = view => 'EQR = equity realization: EV as a fraction of ' +
-  (view.worth ? '(equity × what winning the pot is worth in prize money)' : '(equity × pot)') +
+  (!view.worth ? '(equity × pot)' : view.side_game ? '(equity × what winning the pot is worth, the side game included)'
+    : '(equity × what winning the pot is worth in prize money)') +
   '. Under 100% this range under-realizes its equity.';
 
 /** One range in four numbers. `hands` are the node's hands of one player

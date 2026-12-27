@@ -42,7 +42,8 @@ pub fn most() -> Option<u64> {
 pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
     const NC: u64 = NUM_CLASSES as u64;
     let (seats, g) = (cfg.positions.len() as u64, &est.gpu);
-    let payouts = cfg.icm.is_some() as u64;
+    // (a side game is priced as payouts are)
+    let payouts = (cfg.icm.is_some() || cfg.side_game.is_some()) as u64;
     let edges = est.nodes.saturating_sub(1);
     let ends = est.nodes - est.action_nodes;
     let reaches = seats + edges;
@@ -61,9 +62,11 @@ pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
     // split, or fewer, unless prizes go by chips.
     let all_ins =
         g.heads_up_terminals - g.leaf_terminals + g.side_pot_terminals - g.side_pot_multiway;
-    let icm = cfg.icm.as_ref();
-    let splits = icm.is_some_and(|icm| seats > 2 && !icm.by_chips(seats as usize));
-    let ties = if splits { all_ins } else { 0 };
+    let splits = match &cfg.icm {
+        Some(icm) => !icm.by_chips(seats as usize),
+        None => cfg.side_game.is_some(),
+    };
+    let ties = if splits && seats > 2 { all_ins } else { 0 };
     // all in numbers of four bytes
     let blocks = NC * (reaches * (1 + payouts) + ties + values + corrections);
     let weights = reaches * (1 + 13 * cfg.card_removal as u64);

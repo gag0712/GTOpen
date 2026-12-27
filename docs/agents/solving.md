@@ -311,8 +311,8 @@ for it to stay opt-in and out of the app.
 card. From the same strategies one round has to do the same sums on both, and
 both have to measure the same accuracy; on a Mac's GPU the leaf nets have to say
 the same too. The games mix what the other tests try one by one: locks, player
-models, held seats, the trust dial, prizes, side pots, rake, like suits, both
-storages and every way a card has to save memory.
+models, held seats, the trust dial, prizes, side games, side pots, rake, like
+suits, both storages and every way a card has to save memory.
 
 ```sh
 SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random_three -- --ignored --nocapture
@@ -323,6 +323,9 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
   a game belongs into its `spot` or `settings`, or nobody throws it.
 - A game that goes wrong is printed with its number and its settings, and
   `SOLVER_RANDOM_FROM=number SOLVER_RANDOM=1` plays it alone.
+- Side games are thrown with dice of their own (`dice::side_game`), so a number is
+  still the game it was before there were any. `SOLVER_RANDOM_SIDE_GAMES=1` gives
+  one to every game without prizes.
 - Two numbers may differ without a fault. A hand with nothing to choose between
   has regrets of exactly zero in one engine and of next to nothing in the other,
   and so plays another way; whoever learns after it is not compared

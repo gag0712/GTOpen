@@ -2,6 +2,22 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.120.0 - 2026-12-27
+
+- Side games, from version 1.74.0 of the original GTOpen (pull request 370). The Preflop Lab's form has a new list, "Side game", for cash tables that play one on top of the pots:
+  - Stand-up (also called the nit game): win a pot and sit down, and the last player standing pays everyone. Type what the loser pays and click who is still standing.
+  - Squid: every pot wins a squid, and whoever ends the round without one pays the others. Type what a squid pays and how many each player holds. Rounds of a fixed length and a higher price for several squids are under "More squid rules".
+  - Prize for one seat: money only that seat can win, by winning the pot, such as a prize for the small blind.
+- GTOpen works out what winning the pot is worth to each player as the round stands, shows it on the form, and counts it in every pot of the solve. It works with rake, antes, straddles, different stacks and "trust the read", on the processor, on a graphics card and on a Mac's GPU.
+- A flop you send to Setup/Solve Postflop takes the side game along, for two and three players. A box there solves the flop without it. The EVs have the side game's money in them, and a fold is still 0.
+- The rest of GTOpen counts it too: WHY, reports, SOLVE CLOSER, OTHER BET SIZES, KEEP TO COMPARE, Practice, and My Hands when you check your hands against such a game. ODDS and the pot odds in Practice take it as part of the pot. With 15 in the pot, 6 to call and 4.5 to win in the side game, a call needs 24% and not 29%.
+- A save with a side game does not open in an older GTOpen, which would have dropped the side game without a word. What version 1.74.0 of the original saved opens here, side game included.
+- With a big side game the weakest hands of a range are close to break-even, and GTOpen's flop values are a little too kind to them. Read the bottom of those ranges as somewhat too loose.
+- Two simplifications. Every player is taken to win the later pots of the round equally often. And a hand history does not say who was still standing, so My Hands checks every hand with the round as it stands in the Preflop Lab's game.
+- Not for tournaments, and the seven-deuce game is not in it yet. Share Solves leaves out flops with a side game.
+- Reports with tournament payouts: EQR in turn and river reports, and at the first decision of a flop report, now goes by the prize money that winning the pot brings, as everywhere else. It went by the chips in the pot. Make such a report again to get it.
+- Games without a side game give the same results as before.
+
 ## 1.119.6 - 2026-12-27
 
 - Preflop Lab on a Mac: games with learned flop values solve faster, at the same accuracy. On an M1 Max an eight-handed game at 25 bb takes 4.8 seconds instead of 8.3, a six-handed 100 bb game 9.8 instead of 12.7, and a larger one with limps and two sizes to open 36 instead of 46. Four players at 40 bb take half a second instead of one and a half. A tournament on the bubble gains the least, about a tenth.

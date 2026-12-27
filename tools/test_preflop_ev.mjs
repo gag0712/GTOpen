@@ -62,6 +62,7 @@ const words = (v, hands, more) => evLegend(v, hands, more).map(([, text]) => tex
 assert.match(words(view, [hand, null]), /from here on, in bb: 0 = folding now a little the most · bar height/);
 assert.match(words({ actions: [{ kind: 'check' }, actions[2]] }, [hand]), /0 = giving the hand up/);
 assert.match(words(view, [hand], { icm: { payouts: [1] } }), /in bb of prize money:/);
+assert.match(words(view, [hand], { side: { kind: 'squid' } }), /in bb, the side game included:/);
 assert.match(words(view, [hand, { acts: [], ev: -0.2 }]), /the most loses/);
 assert.match(words(view, [hand], { atReads: true }), /against your reads, as if they were fully right/);
 

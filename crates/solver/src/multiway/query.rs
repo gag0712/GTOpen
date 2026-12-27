@@ -25,10 +25,13 @@ pub struct MwNodeView {
     pub street: u8,
     pub board: Vec<String>,
     pub pot: f64,
-    /// With prizes at stake: what the whole pot is worth to each player, in
-    /// the units of the EVs.
+    /// With prizes or a side game: what the whole pot is worth to each
+    /// player, in the units of the EVs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worth: Option<[f64; NP]>,
+    /// It is a side game's money that makes it so, not prizes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub side_game: bool,
     pub put: [f64; NP],
     /// Players who have not folded.
     pub live: [bool; NP],
@@ -502,6 +505,7 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
         board,
         pot: put.iter().sum(),
         worth: spot.pot_worth(node),
+        side_game: spot.tree.config.side_gains.is_some(),
         put,
         live: std::array::from_fn(|k| node.live & (1 << k) != 0),
         player: actor.map(|k| k as u8),

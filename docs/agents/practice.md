@@ -131,6 +131,13 @@ runs or while a decision solved with other sizes is on screen (`this.sizes`):
 a drill deals from the loaded solve. Rounds are kept in
 `saves/practice.json` (the last 200), saved after every answer.
 
+In a side game the odds under a question count it as a part of the pot, as ODDS
+does ([my-hands-replay.md](my-hands-replay.md#odds)): the spot's `side_gains`
+come with the open solve, the Lab's with each hand (`side_gains` in the reply of
+`/api/practice/preflop`, the whole table of the game). The start page names the
+side game beside the spot and beside the game. Grades need nothing: they come
+from the solve's values.
+
 A game or a solve that was stopped early gets the tag "rough solve" where it
 is picked: `roughTag` for the Lab's game, as in My Hands, and `roughSolve` for
 the open solve, over `ROUGH_PCT` (1% of the pot).
