@@ -142,16 +142,23 @@ game). Config shape (see `PreflopConfig` in
   Only `IcmTables::build` reads them; the card gets the finished weights.
   Measure a change with the examples `leafnet_icm_check` and
   `leafnet_icm_check3` and the scripts in `tools/stack_off/`.
+- Split pots with prizes: `EquityTable` counts a tie as half a win, but nobody
+  goes out in a split and no bounty is paid. Two-player all-ins of every game
+  with prizes take the split apart with `TieTable`: on the CPU in
+  `icm_add_split`, on cards in `pf_icm_split`, on a Mac's GPU as
+  `Price::Split`. Any new kernel that prices an all-in must do the same. Ask
+  `IcmTables::has_splits` whether a game has any (none where prizes go by
+  chips), or `IcmConfig::by_chips` before it is built, never `has_bounties`.
+  Games without bounties have it since 27 December 2026: a save from before
+  has no `split_pots` in its header and opens without its accuracy
+  (`load_measured`).
 - Bounties: `icm.bounties` (`{seats, elsewhere, paid, start?}`, the payouts'
   unit; the form counts in starting bounties) adds the bounties taken and a
   chip share of the ones left to every ICM outcome (`icm/bounty.rs`,
-  `Endings` in `preflop/icm.rs`). `EquityTable` counts a tie as half a win,
-  which pays half a bounty that nobody won: two-player all-ins take the split
-  apart with `TieTable`, on the CPU in `icm_add_split`, on the GPU in
-  `pf_icm_split`. Any new kernel that prices an all-in must do the same.
-  Saves as `GTOPREFLOPD` (v13). After the flop `PostflopIcm.bounties` does
-  the same in `IcmPricer` for two and three players (`takers` says who won
-  the busted player's last chips). Not in My Hands yet.
+  `Endings` in `preflop/icm.rs`). Saves as `GTOPREFLOPD` (v13). After the
+  flop `PostflopIcm.bounties` does the same in `IcmPricer` for two and three
+  players (`takers` says who won the busted player's last chips). Not in My
+  Hands yet.
   See "Bounties" in `docs/technical_reference.md`; tests in
   `crates/solver/src/preflop/icm/tests.rs` and
   `node tools/test_preflop_bounties.mjs`.

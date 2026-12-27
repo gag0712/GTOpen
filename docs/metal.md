@@ -188,7 +188,10 @@ How it works:
   deck's 1,024 samples the classes that tie share one integral, worked out by a
   Gauss rule with as many points as the number of opponents needs.
 - With payouts a seat's value is linear in its chances of the pots. `prizes`
-  works out what each pot is worth before the pots are priced.
+  works out what each pot is worth before the pots are priced. What a split pot
+  of two all-in players is worth beyond that comes on top: `split` adds it for
+  the two, `prizes` for those who folded. How often the two split is worked out
+  with the other matchups, for the ranges of such all-ins only (`tie_rows`).
 - The leaf nets run on the CPU, every 50 rounds as always. Their corrections are
   all that goes to the GPU.
 - A command buffer holds about 40 ms of an M1 Max. STOP is looked at between
