@@ -1,6 +1,8 @@
 //! What random_postflop.rs and random_three.rs share: boards, ranges and
 //! prizes, and how what two solvers learned is compared.
 
+#[cfg(feature = "card")]
+use solver::gpu::plan::RiverMode;
 use solver::{
     cards::card_to_string,
     icm::{bounty::Bounties, postflop::PostflopIcm},
@@ -11,11 +13,15 @@ use solver::{
 
 use crate::dice::{self, Dice};
 
-/// How the card solves a game, and how exactly that keeps its numbers: the
-/// largest step between two of them, as a share of the largest of a decision.
+/// How the card solves a game, and how exactly that keeps its numbers.
 pub struct Kept {
     pub plan: String,
+    /// The largest step between two of them, as a share of the largest of a
+    /// decision.
     pub step: f32,
+    /// How many steps the regrets and the sums of a river decision have, where
+    /// it keeps them as squares.
+    pub squares: [Option<f32>; 2],
 }
 
 impl Kept {
@@ -23,6 +29,22 @@ impl Kept {
         Kept {
             plan: plan.into(),
             step: 0.0,
+            squares: [None; 2],
+        }
+    }
+
+    /// In 16 bits, with the river as `river` says.
+    #[cfg(feature = "card")]
+    pub fn small(river: RiverMode) -> Kept {
+        let (step, squares) = match river {
+            RiverMode::Exact16 => (1.0 / 32767.0, [None; 2]),
+            RiverMode::I8RegretU16Strat => (0.016, [Some(127.0), None]),
+            RiverMode::CompactU8Sqrt => (0.016, [Some(127.0), Some(255.0)]),
+        };
+        Kept {
+            plan: format!("{river:?}"),
+            step,
+            squares,
         }
     }
 }
@@ -85,20 +107,22 @@ pub fn prizes(d: &mut Dice, players: usize, behind: Option<Vec<f64>>) -> Postflo
     }
 }
 
-/// A decision: its node, where its numbers begin, how many actions it has and
-/// which cards were dealt on the way.
+/// A decision: its node, where its numbers begin, how many actions it has,
+/// which cards were dealt on the way and whether the last of them was the river.
 pub struct Decision {
     pub node: u32,
     pub at: u64,
     pub actions: usize,
     pub dealt: u64,
+    pub river: bool,
 }
 
 /// The numbers of one decision.
 struct Row {
     /// Zero for a hand that holds a card dealt before: nobody has it then.
     numbers: Vec<f32>,
-    /// The largest of all hands, of those too: steps are a share of it.
+    /// The largest of all hands, of those too, and the card has other numbers
+    /// for them than the CPU: steps are a share of it.
     largest: f32,
 }
 
@@ -143,6 +167,31 @@ impl Learned<'_> {
                 }
             }
             Row { numbers, largest }
+        })
+    }
+
+    /// The regrets and the sums in 32 bits, out of a copy in 16. Those are too
+    /// few for what a card keeps in 8 bits as `squares`: the smallest of these
+    /// come out up to 2% off, and with them how a hand plays that has no others.
+    pub fn in_full(&self, squares: [Option<f32>; 2]) -> [Store; 2] {
+        let len = |d: &Decision| d.actions * self.hands.len();
+        let end = self.decisions.iter().map(|d| d.at + len(d) as u64).max();
+        [(self.regrets, squares[0]), (self.sums, squares[1])].map(|(of, steps)| {
+            let full = Store::f32(end.unwrap_or(0));
+            for d in &self.decisions {
+                let mut numbers = vec![0f32; len(d)];
+                // SAFETY: nothing else uses the solver, or this copy
+                unsafe { of.read_f32(d.node, d.at, numbers.len(), &mut numbers) };
+                let top = largest(&numbers);
+                if let Some(steps) = steps.filter(|_| d.river && top > 0.0) {
+                    for v in &mut numbers {
+                        let step = ((v.abs() / top).sqrt() * steps).round() / steps;
+                        *v = (step * step * top).copysign(*v);
+                    }
+                }
+                unsafe { full.write_f32(d.node, d.at, numbers.len(), &numbers) };
+            }
+            full
         })
     }
 
@@ -200,7 +249,7 @@ fn apart(
     let rows: Vec<_> = a
         .zip(b)
         .map(|(x, y)| {
-            let off = dice::apart(&x.numbers, &y.numbers) - step * x.largest;
+            let off = dice::apart(&x.numbers, &y.numbers) - step * x.largest.max(y.largest);
             (off.max(0.0), largest(&x.numbers))
         })
         .collect();

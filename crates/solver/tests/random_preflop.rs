@@ -413,12 +413,12 @@ fn play(number: u64) -> Result<String, String> {
         Ok((s, done.join(", ")))
     };
     let named = |what: String| format!("{what}\n  {game}\n  {many}");
-    let (mut cpu, done) = build().map_err(&named)?;
-    let (mut host, _) = build().map_err(&named)?;
+    let (mut cpu, done) = build().map_err(named)?;
+    let (mut host, _) = build().map_err(named)?;
     if cpu.arena_snapshot() != host.arena_snapshot() {
         return Err(named("the CPU does not repeat itself".into()));
     }
-    let (mut card, plan) = Card::new(&host, &mut d).map_err(&named)?;
+    let (mut card, plan) = Card::new(&host, &mut d).map_err(named)?;
     let named = |what: String| named(format!("{what}\n  {plan}; {done}"));
     // Float noise grows with the chips.
     let deep = cpu.cfg.stack.max(25.0) / 25.0;
@@ -436,11 +436,11 @@ fn play(number: u64) -> Result<String, String> {
             )),
         }
     };
-    same_measure(&mut card, &host, "at the start").map_err(&named)?;
+    same_measure(&mut card, &host, "at the start").map_err(named)?;
     cpu.iterate();
-    card.round(&mut host).map_err(&named)?;
-    card.fetch(&mut host).map_err(&named)?;
-    same_measure(&mut card, &host, "after a round").map_err(&named)?;
+    card.round(&mut host).map_err(named)?;
+    card.fetch(&mut host).map_err(named)?;
+    same_measure(&mut card, &host, "after a round").map_err(named)?;
     let ((r0, s0), (r1, s1)) = (cpu.arena_snapshot(), host.arena_snapshot());
     // float noise is a share of the numbers it is in
     let share = |a: &[f32], b: &[f32]| {
@@ -457,10 +457,10 @@ fn play(number: u64) -> Result<String, String> {
         )));
     }
     for _ in 0..3 {
-        card.round(&mut host).map_err(&named)?;
+        card.round(&mut host).map_err(named)?;
     }
-    card.fetch(&mut host).map_err(&named)?;
-    same_measure(&mut card, &host, "after four rounds").map_err(&named)?;
+    card.fetch(&mut host).map_err(named)?;
+    same_measure(&mut card, &host, "after four rounds").map_err(named)?;
     Ok(format!(
         "{} seats, {} spots, {many}, {plan}: one round {regrets:.1e} and {sums:.1e} apart, measured \
          {measured:.1e}; {done}",

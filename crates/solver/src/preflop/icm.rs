@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     equity::{TieTable, NUM_CLASSES},
-    removal, PNode, PreflopConfig, PreflopSolver, KIND_FOLD_WIN, KIND_POT_SHARE,
+    reach_mass, removal, PNode, PreflopConfig, PreflopSolver, KIND_FOLD_WIN, KIND_POT_SHARE,
 };
 pub use crate::icm::bounty::Bounties;
 use crate::icm::{icm_after_hand, malmuth_harville_groups, state_count, Group};
@@ -750,7 +750,7 @@ impl PreflopSolver {
                 if nd.live & (1 << q) == 0 {
                     return None;
                 }
-                let s: f32 = reaches[q].iter().sum();
+                let s = reach_mass(&reaches[q]);
                 (s > 0.0).then(|| reaches[q].iter().map(|&x| x / s).collect())
             })
             .collect();

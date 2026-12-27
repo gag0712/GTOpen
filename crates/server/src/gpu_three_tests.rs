@@ -93,6 +93,17 @@ fn assert_shown_is_real(solver: &Mutex<MwSolver>, st: &MwStatus) {
     );
 }
 
+/// The memory told before a solve is what it took. A card's number has a
+/// reserve in it.
+fn assert_told_before(st: &MwStatus, told: f64) {
+    let took = st.gpu_used_mb;
+    let right = match cfg!(feature = "card") {
+        true => took > 0.0 && took < told,
+        false => (took / told - 1.0).abs() < 0.05,
+    };
+    assert!(right, "{told} MB told, {took} MB taken");
+}
+
 #[test]
 fn a_turn_and_its_lock_solve_on_the_gpu() {
     let solver = solver_on(TURN);
@@ -103,8 +114,7 @@ fn a_turn_and_its_lock_solve_on_the_gpu() {
     assert!(st.gpu && st.gpu_note.is_empty(), "{}", st.gpu_note);
     assert!(st.exploit_pct <= 0.3);
     assert_eq!(st.shown_pct, Some(st.exploit_pct));
-    // what was told before is what it took
-    assert!((st.gpu_used_mb / info.vram_mb - 1.0).abs() < 0.05);
+    assert_told_before(&st, info.vram_mb);
     assert_shown_is_real(&solver, &st);
 
     // a lock: from the last answer, on the GPU again
@@ -159,7 +169,7 @@ fn a_final_table_solves_on_the_gpu() {
     assert_eq!(end, Ok("done"));
     assert!(st.gpu && st.gpu_note.is_empty(), "{}", st.gpu_note);
     assert!(st.exploit_pct <= 0.2);
-    assert!((st.gpu_used_mb / info.vram_mb - 1.0).abs() < 0.05);
+    assert_told_before(&st, info.vram_mb);
     assert_shown_is_real(&solver, &st);
 }
 
