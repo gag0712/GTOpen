@@ -657,3 +657,56 @@ fn multiway_validation_rejects_bad_rake_cap_and_allin_threshold() {
         assert!(MwSpot::new(c).is_err(), "mw raise {bad:?} must be rejected");
     }
 }
+
+/// A save from before these checks still opens as the tree it was solved on.
+#[test]
+fn a_three_player_save_keeps_what_a_new_spot_may_not_have() {
+    use solver::multiway::{MwSpot, MwSpotConfig, MwTreeConfig};
+
+    let bets = parse_sizes("50").unwrap();
+    let mut tree = MwTreeConfig::uniform(30.0, 100.0, &bets, &[BetSize::PrevMult(1.0)]);
+    tree.allin_threshold = 0.0;
+    let config = MwSpotConfig {
+        board: "Ks9d4c7h2s".into(),
+        ranges: ["AA,KK".into(), "QQ,JJ".into(), "TT,99".into()],
+        tree,
+        seats: None,
+    };
+    assert!(MwSpot::new(config.clone()).is_err());
+    let saved = MwSpot::of_save(config, None, |_| true).unwrap();
+    assert!(saved.is_some());
+}
+
+/// `near_allin_bet_snaps_instead_of_building_phantom_streets` with three
+/// players. A save from before has the streets after such a bet.
+#[test]
+fn a_near_all_in_of_three_players_is_an_all_in() {
+    use solver::{
+        multiway::{MwSpot, MwSpotConfig, MwTreeConfig},
+        tree::Action,
+    };
+
+    let mut tree = MwTreeConfig::uniform(100.0, 100.0, &[BetSize::PotPct(99.9999995)], &[]);
+    (tree.allin_threshold, tree.add_allin) = (1.0, true);
+    let config = MwSpotConfig {
+        board: "Ks9d4c".into(),
+        ranges: ["AA,KK".into(), "QQ,JJ".into(), "TT,99".into()],
+        tree,
+        seats: None,
+    };
+    let spot = MwSpot::new(config.clone()).unwrap();
+    let bets = |spot: &MwSpot| -> Vec<f64> {
+        let root = spot.tree.node_actions(&spot.tree.nodes[0]);
+        let bets = root.iter().filter_map(|a| match *a {
+            Action::Bet(to) => Some(to),
+            _ => None,
+        });
+        bets.collect()
+    };
+    assert_eq!(bets(&spot), [100.0]);
+
+    let new = spot.tree.nodes.len();
+    let saved = MwSpot::of_save(config, None, |s| s.tree.nodes.len() > new);
+    let saved = saved.unwrap().expect("the tree it was solved on");
+    assert!(bets(&saved)[0] < 100.0);
+}
