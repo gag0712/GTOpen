@@ -197,8 +197,8 @@ How it works:
   on top: `split` adds it for the two, `prizes` for those who folded. How often
   the two split is worked out with the other matchups, for the ranges of such
   all-ins only (`tie_rows`).
-- The leaf nets run on the GPU as well (`nets.rs`, `nets.metal`), every 50 rounds
-  and at a check, as always. Everybody's ranges go down the tree under the
+- The leaf nets run on the GPU as well (`nets.rs`, `nets.metal`), every 5 rounds
+  (`REFRESH_EVERY`) and at a check. Everybody's ranges go down the tree under the
   average strategies, the flops go through a net 256 at a time, and the CPU's
   solver gets what it says of each. It keeps that as it keeps what its own nets
   say (`preflop/leaf_model.rs`, `leaf3.rs`): when they are due, what a check is
@@ -207,8 +207,9 @@ How it works:
   STOP, in a save, and for the CPU should the GPU fail.
 - The CPU asks the nets itself with "trust the read" below 100%, where they hear
   about the player that was read and the GPU has the ranges of the mixture, with
-  the settings of the research examples, and where a game only fits without them.
-  They take 15 to 21 MB.
+  the settings of the research examples, and where a game only fits without them
+  (they take 15 to 21 MB). That takes as long as some of the GPU's rounds, so it
+  is every 25 then (`REFRESH_EVERY_APART`).
 - A command buffer holds about 40 ms of an M1 Max. STOP is looked at between
   them.
 - The CPU's solver gets the strategies about every second. Browse shows those,

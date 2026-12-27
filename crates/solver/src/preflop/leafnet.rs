@@ -35,7 +35,11 @@
 use std::cmp::Ordering;
 use std::path::Path;
 
-use super::{equity::NUM_CLASSES, leaf_total::TotalRule};
+use super::{
+    equity::NUM_CLASSES,
+    layer::{relu, Layer},
+    leaf_total::TotalRule,
+};
 
 const MAGIC: &[u8; 8] = b"GTOLEAF1";
 /// Pot types in the one-hot order the net was trained with.
@@ -48,14 +52,6 @@ pub(crate) const INPUTS_NEAR_ZERO: usize = INPUTS + 2 * NUM_CLASSES;
 /// Scale of the "near zero" inputs, `exp(-weight / NEAR_ZERO_TAU)`, on range
 /// weights whose largest is 1. The same constant as `leafnet_io.NEAR_ZERO_TAU`.
 pub const NEAR_ZERO_TAU: f32 = 0.02;
-
-struct Layer {
-    rows: usize,
-    cols: usize,
-    /// Row-major, input-major: `w[i * cols + j]` links input i to output j.
-    w: Vec<f32>,
-    b: Vec<f32>,
-}
 
 /// Read-only view of one tidied MLP layer (for GPU upload).
 #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
@@ -183,12 +179,7 @@ impl LeafNet {
             let mut layers = Vec::new();
             for win in sizes.windows(2) {
                 let (rows, cols) = (win[0], win[1]);
-                layers.push(Layer {
-                    rows,
-                    cols,
-                    w: take(rows * cols)?,
-                    b: take(cols)?,
-                });
+                layers.push(Layer::new(rows, cols, take(rows * cols)?, take(cols)?));
             }
             if sd
                 .iter()
@@ -358,15 +349,25 @@ impl LeafNet {
 
     /// Raw net output for one input vector: solved minus balanced, oop then ip.
     pub fn residual(&self, x: &[f32]) -> Vec<f32> {
-        mean_of(self.members.iter().map(|m| m.residual(x)))
+        assert_eq!(x.len(), INPUTS);
+        self.residual_batch(x)
     }
 
-    /// `residual` for many inputs at once (`xs` holds them back to back).
-    /// Each weight row is read once per batch instead of once per input,
-    /// which is several times faster for the thousands of leaves of a big
-    /// preflop tree. Same numbers as calling `residual` on each input.
+    /// `residual` for many inputs at once (`xs` holds them back to back),
+    /// which takes a fraction of the time (layer.rs). Same numbers as calling
+    /// `residual` on each input.
     pub fn residual_batch(&self, xs: &[f32]) -> Vec<f32> {
-        mean_of(self.members.iter().map(|m| m.residual_batch(xs)))
+        let (xs, _) = xs.as_chunks::<INPUTS>();
+        let asked = |m: &Member| m.mu.len() == INPUTS_NEAR_ZERO;
+        let near_zero: Vec<f32> = match self.members.iter().any(asked) {
+            true => xs.iter().flat_map(near_zero).collect(),
+            false => Vec::new(),
+        };
+        mean_of(
+            self.members
+                .iter()
+                .map(|m| m.residual_batch(xs, &near_zero)),
+        )
     }
 
     /// Predicted per-class values (fraction of the pot), out of position first.
@@ -477,84 +478,37 @@ impl Member {
         }
     }
 
-    /// One input vector of [`LeafNet::features`], normalized, with the
-    /// "near zero" inputs after it when this net was trained with them.
-    fn normalized<'a>(&'a self, x: &'a [f32]) -> impl Iterator<Item = f32> + 'a {
-        debug_assert_eq!(x.len(), INPUTS);
-        let extra = if self.mu.len() == INPUTS_NEAR_ZERO {
-            2 * NUM_CLASSES
-        } else {
-            0
-        };
-        let near_zero = x[..extra]
-            .iter()
-            .map(|w| (-w.clamp(0.0, 1.0) / NEAR_ZERO_TAU).exp());
-        x.iter()
-            .cloned()
-            .chain(near_zero)
-            .zip(&self.mu)
-            .zip(&self.sd)
-            .map(|((v, m), s)| (v - m) / s)
-    }
-
-    fn residual(&self, x: &[f32]) -> Vec<f32> {
-        let mut h: Vec<f32> = self.normalized(x).collect();
-        for (k, layer) in self.layers.iter().enumerate() {
-            let mut out = layer.b.clone();
-            for i in 0..layer.rows {
-                let xi = h[i];
-                if xi == 0.0 {
-                    continue;
-                }
-                let row = &layer.w[i * layer.cols..(i + 1) * layer.cols];
-                for (o, w) in out.iter_mut().zip(row) {
-                    *o += xi * w;
-                }
+    /// The output for each of `xs`, whose "near zero" inputs are `near_zero` if
+    /// a net was trained with them.
+    fn residual_batch(&self, xs: &[[f32; INPUTS]], near_zero: &[f32]) -> Vec<f32> {
+        let (mu, more_mu) = self.mu.split_at(INPUTS);
+        let (sd, more_sd) = self.sd.split_at(INPUTS);
+        let mut units = Vec::with_capacity(xs.len() * self.mu.len());
+        for (s, x) in xs.iter().enumerate() {
+            let mut take = |x: &[f32], mu: &[f32], sd: &[f32]| {
+                units.extend(x.iter().zip(mu).zip(sd).map(|((v, m), s)| (v - m) / s));
+            };
+            take(x, mu, sd);
+            if !more_mu.is_empty() {
+                take(&near_zero[s * more_mu.len()..], more_mu, more_sd);
             }
-            if k + 1 < self.layers.len() {
-                for o in &mut out {
-                    *o = o.max(0.0);
-                }
-            }
-            h = out;
         }
-        h
-    }
-
-    fn residual_batch(&self, xs: &[f32]) -> Vec<f32> {
-        let n = xs.len() / INPUTS;
-        let mut h: Vec<f32> = xs
-            .as_chunks::<INPUTS>()
-            .0
-            .iter()
-            .flat_map(|x| self.normalized(x))
-            .collect();
         for (k, layer) in self.layers.iter().enumerate() {
-            let mut out: Vec<f32> = (0..n).flat_map(|_| layer.b.iter().cloned()).collect();
-            for i in 0..layer.rows {
-                let row = &layer.w[i * layer.cols..(i + 1) * layer.cols];
-                for s in 0..n {
-                    let xi = h[s * layer.rows + i];
-                    if xi == 0.0 {
-                        continue;
-                    }
-                    for (o, w) in out[s * layer.cols..(s + 1) * layer.cols]
-                        .iter_mut()
-                        .zip(row)
-                    {
-                        *o += xi * w;
-                    }
-                }
-            }
+            units = layer.run(xs.len(), &units);
             if k + 1 < self.layers.len() {
-                for o in &mut out {
-                    *o = o.max(0.0);
-                }
+                relu(&mut units);
             }
-            h = out;
         }
-        h
+        units
     }
+}
+
+/// The inputs a "near zero" net takes after those of [`LeafNet::features`].
+fn near_zero(x: &[f32; INPUTS]) -> impl Iterator<Item = f32> + '_ {
+    let weights = &x[..INPUTS_NEAR_ZERO - INPUTS];
+    weights
+        .iter()
+        .map(|w| (-w.clamp(0.0, 1.0) / NEAR_ZERO_TAU).exp())
 }
 
 /// A net whose output ignores its input: `bias[k]` for output k (oop 169
@@ -570,18 +524,8 @@ pub(crate) fn constant_net(bias: &[f32]) -> LeafNet {
             mu: vec![0.0; inputs],
             sd: vec![1.0; inputs],
             layers: vec![
-                Layer {
-                    rows: inputs,
-                    cols: 1,
-                    w: vec![0.0; inputs],
-                    b: vec![0.0],
-                },
-                Layer {
-                    rows: 1,
-                    cols: 2 * NUM_CLASSES,
-                    w: vec![0.0; 2 * NUM_CLASSES],
-                    b: bias.to_vec(),
-                },
+                Layer::new(inputs, 1, vec![0.0; inputs], vec![0.0]),
+                Layer::new(1, bias.len(), vec![0.0; bias.len()], bias.to_vec()),
             ],
         }],
     }
@@ -741,12 +685,12 @@ mod tests {
             members: vec![Member {
                 mu: vec![0.0; INPUTS_NEAR_ZERO],
                 sd: vec![1.0; INPUTS_NEAR_ZERO],
-                layers: vec![Layer {
-                    rows: INPUTS_NEAR_ZERO,
-                    cols: 2 * NUM_CLASSES,
-                    w: first,
-                    b: vec![0.0; 2 * NUM_CLASSES],
-                }],
+                layers: vec![Layer::new(
+                    INPUTS_NEAR_ZERO,
+                    2 * NUM_CLASSES,
+                    first,
+                    vec![0.0; 2 * NUM_CLASSES],
+                )],
             }],
         };
         let net = LeafNet::from_bytes(&net.to_bytes()).unwrap();

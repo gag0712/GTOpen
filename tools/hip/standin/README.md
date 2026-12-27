@@ -38,6 +38,9 @@ For the NVIDIA side set `DYLD_LIBRARY_PATH=/some/folder/cuda` instead of
 - `STANDIN_WAVE=64` makes a card with wide waves, `STANDIN_MB=<n>` one of
   another size, `STANDIN_SHARED=<KB>` one with more or less shared memory for a
   block (64 on the AMD side, 96 on the NVIDIA side).
+- Memory by the piece (`hipMemCreate`, `hipMemMap`) is there too. The program's
+  own `SOLVER_PIECES=2048` makes every buffer of it. A buffer with a piece
+  missing is an error.
 - `STANDIN_DRY=1` starts no kernel. With the log it shows how much work a large
   game sends to a card (`--example preflop_layouts`), and a card like this must
   fail every engine in `hip-check`.

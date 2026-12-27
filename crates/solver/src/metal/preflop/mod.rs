@@ -9,11 +9,12 @@
 //! After a seat has learned only its own reaches have moved, so a round goes
 //! down the tree once in all.
 //!
-//! The leaf nets, which are due every 50 rounds and at each check, are asked
-//! here as well (`nets.rs`), but the CPU's solver keeps what they say, as it
-//! does without a GPU: `ask_nets` hands it over and `upload_leaf_corr` brings
-//! back what the pots are priced with. Where the nets have no room, or a trust
-//! dial is on, the solver asks them itself.
+//! The leaf nets are asked here as well (`nets.rs`), but the CPU's solver keeps
+//! what they say, as it does without a GPU: `ask_nets` hands it over and
+//! `upload_leaf_corr` brings back what the pots are priced with. Where the nets
+//! have no room, or a trust dial is on, the solver asks them itself. That takes
+//! as long as some of the GPU's rounds, so the app has it done every
+//! `REFRESH_EVERY_APART` rounds only, and not every `REFRESH_EVERY`.
 
 mod nets;
 #[cfg(test)]

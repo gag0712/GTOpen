@@ -21,6 +21,7 @@ pub mod contextual;
 pub mod dataset;
 pub mod deal;
 pub mod evidence;
+mod layer;
 pub mod leaf3;
 pub mod leaf_fix;
 pub mod leaf_icm;
@@ -30,7 +31,9 @@ pub mod leafnet;
 pub mod leafnet_catalog;
 mod lock;
 pub mod reference;
-pub use leaf_model::{FlopLeaf, FlopLeaf3, LeafRefresh, LeafTerminalSums};
+pub use leaf_model::{
+    FlopLeaf, FlopLeaf3, LeafRefresh, LeafTerminalSums, REFRESH_EVERY, REFRESH_EVERY_APART,
+};
 pub use lock::{PointLockKind, PointLockView};
 mod continuation;
 mod pairwise;

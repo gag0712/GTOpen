@@ -699,9 +699,11 @@ mod tests {
     }
 
     /// Needs a card. Rotated rounds get a game close, and the app's rule (more
-    /// samples once a check is close, then every one) solves it as far as a
-    /// full-sample solve of the same length. Rotation alone would not: this
-    /// small game stood at 0.005 bb after 60 rotated rounds, 0.0001 after 60 full.
+    /// samples once a check is close, then every one) solves it as far as
+    /// rounds on every sample do. Rotation alone would not: this small game
+    /// stood at 0.005 bb after 60 rotated rounds, 0.0001 after 60 full. It is
+    /// on every sample after some 350 rounds, by the rule after 400 at the
+    /// latest or soon after, and has the rest to get as far.
     #[test]
     fn rotated_rounds_then_every_sample_converge_like_full_ones() {
         let total = |g: &mut PreflopGpu| g.gaps_and_evs().unwrap().0.iter().sum::<f64>();
@@ -717,7 +719,7 @@ mod tests {
         let mut g = rotating(&s);
         let mut share = SharePlan::new();
         let mut read = Vec::new();
-        for round in 1..=300 {
+        for round in 1..=600 {
             g.iterate(&mut s).unwrap();
             read.push(g.learning_samples());
             if round % 20 == 0 {

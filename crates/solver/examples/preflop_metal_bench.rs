@@ -14,9 +14,9 @@
 //! engines learn on 64 of the 1,024 sample deals, as they do for nearly all of
 //! a solve, or on what `--samples` says.
 //!
-//! The leaf nets are due every 50 rounds and are not in the time of a round. A
-//! line of its own says what they cost a solve on the GPU, asked there and asked
-//! by the CPU: at a refresh, with all that comes with it, and at a check.
+//! The leaf nets are not in the time of a round. A line of its own says what they
+//! cost a solve on the GPU, asked there and asked by the CPU: at a refresh, with
+//! all that comes with it, and at a check.
 
 #[cfg(not(all(feature = "metal", target_os = "macos")))]
 fn main() {

@@ -17,6 +17,8 @@ use std::{
 
 use libloading::Library;
 
+use super::pieces::{Access, Kind};
+
 /// Major versions of the runtime whose calls are the ones declared here, the
 /// one to try first in front, each with those of the compiler: the one that
 /// comes with it first. (nvrtc.rs knows how 2 and 3 differ.)
@@ -76,6 +78,17 @@ api!(Runtime {
         Handle, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint,
         Handle, *mut *mut c_void, *mut *mut c_void
     ) -> c_int;
+});
+
+// Memory by the piece (pieces.rs).
+api!(Pages {
+    hipMemAddressReserve: fn(*mut *mut c_void, usize, usize, *mut c_void, u64) -> c_int;
+    hipMemAddressFree: fn(*mut c_void, usize) -> c_int;
+    hipMemCreate: fn(*mut Handle, usize, *const Kind, u64) -> c_int;
+    hipMemRelease: fn(Handle) -> c_int;
+    hipMemMap: fn(*mut c_void, usize, usize, Handle, u64) -> c_int;
+    hipMemUnmap: fn(*mut c_void, usize) -> c_int;
+    hipMemSetAccess: fn(*mut c_void, usize, *const Access, usize) -> c_int;
 });
 
 /// Something of the compiler's own: data, a set of data, what to do with them.
@@ -187,6 +200,8 @@ impl Compiler {
 /// The libraries as they were found.
 pub struct Libraries {
     pub runtime: Result<Runtime, String>,
+    /// Of the same library. A solve does without.
+    pub pages: Result<Pages, String>,
     pub compiler: Result<Compiler, String>,
     /// Why they were left alone: a second program did not live through them.
     pub crashed: Option<String>,
@@ -203,26 +218,53 @@ pub fn libraries() -> &'static Libraries {
         if let Err(why) = super::apart::may_look() {
             return Libraries {
                 runtime: Err(why.clone()),
+                pages: Err(why.clone()),
                 compiler: Err(why.clone()),
                 crashed: Some(why),
                 tried,
             };
         }
+        settle_runtime();
         let sdk = sdk_folders();
-        let (runtime, compiler) = match load_runtime(&sdk, &mut tried) {
-            Ok((runtime, majors)) => (Ok(runtime), load_compiler(&sdk, majors, &mut tried)),
-            Err(e) => (
-                Err(e),
-                Err("not looked for: there is no HIP runtime".into()),
-            ),
+        let (runtime, pages, compiler) = match load_runtime(&sdk, &mut tried) {
+            Ok((runtime, pages, majors)) => {
+                (Ok(runtime), pages, load_compiler(&sdk, majors, &mut tried))
+            }
+            Err(e) => {
+                let none = "not looked for: there is no HIP runtime".to_string();
+                (Err(e), Err(none.clone()), Err(none))
+            }
         };
         Libraries {
             runtime,
+            pages,
             compiler,
             crashed: None,
             tried,
         }
     })
+}
+
+/// What AMD's runtime under Windows reads when it loads. Whoever set one of
+/// these for the computer keeps it.
+fn settle_runtime() {
+    const SETTINGS: [(&str, &str); 2] = [
+        // It has a kernel wait for the one before when both name the same block,
+        // and takes two pieces of one buffer for two blocks. 0: every kernel
+        // waits.
+        ("GPU_NUM_MEM_DEPENDENCY", "0"),
+        // MB it keeps of what is given back, for whoever asks for as much. An
+        // eighth of the card without this, or as much of the computer's memory.
+        ("GPU_RESOURCE_CACHE_SIZE", "64"),
+    ];
+    if cfg!(windows) {
+        for (name, value) in SETTINGS {
+            if std::env::var_os(name).is_none() {
+                // SAFETY: Windows allows it from any thread.
+                unsafe { std::env::set_var(name, value) };
+            }
+        }
+    }
 }
 
 fn load(path: &Path) -> Result<Library, String> {
@@ -338,7 +380,10 @@ pub(super) fn files() -> Vec<PathBuf> {
 /// none shows one, the first that could be loaded says what is wrong. In tests
 /// `SOLVER_HIP=6` leaves out all but that version: a new driver has both.
 #[allow(clippy::type_complexity)]
-fn load_runtime(sdk: &[PathBuf], tried: &mut Vec<String>) -> Result<(Runtime, [usize; 2]), String> {
+fn load_runtime(
+    sdk: &[PathBuf],
+    tried: &mut Vec<String>,
+) -> Result<(Runtime, Result<Pages, String>, [usize; 2]), String> {
     let named = |&(major, compilers): &(u32, [usize; 2])| {
         places(&runtime_name(major), sdk)
             .into_iter()
@@ -355,17 +400,18 @@ fn load_runtime(sdk: &[PathBuf], tried: &mut Vec<String>) -> Result<(Runtime, [u
     for (_, path, compilers) in all {
         let loaded = load(&path).and_then(|library| {
             let runtime = Runtime::of(&library)?;
+            let pages = Pages::of(&library);
             std::mem::forget(library); // see `libraries`
-            Ok(runtime)
+            Ok((runtime, pages))
         });
         match loaded {
-            Ok(runtime) if runtime.cards() > 0 => {
+            Ok((runtime, pages)) if runtime.cards() > 0 => {
                 tried.push(format!("{}: loaded", path.display()));
-                return Ok((runtime, compilers));
+                return Ok((runtime, pages, compilers));
             }
-            Ok(runtime) => {
+            Ok((runtime, pages)) => {
                 tried.push(format!("{}: loaded, shows no card", path.display()));
-                without_card.get_or_insert((runtime, compilers));
+                without_card.get_or_insert((runtime, pages, compilers));
             }
             Err(e) => tried.push(format!("{}: {e}", path.display())),
         }
