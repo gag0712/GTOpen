@@ -6,6 +6,7 @@ use super::*;
 use crate::{
     cfr::Solver,
     game::{Spot, SpotConfig},
+    icm::{icm_after_hand, malmuth_harville_groups},
     query::{HandView, PathStep},
     tree::{BetSize, StreetSizing, TreeConfig, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN},
 };

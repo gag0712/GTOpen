@@ -881,8 +881,8 @@ fn icm_config_is_validated() {
     raked.rake_pct = 5.0;
     assert!(err(raked).contains("rake"));
     assert!(err(with_icm(base.clone(), &[], &[])).contains("payout"));
-    let distinct: Vec<f64> = (1..=20).map(|k| k as f64).collect();
-    assert!(err(with_icm(base.clone(), &[1.0; 20], &distinct)).contains("too large"));
+    let distinct: Vec<f64> = (1..=60_000).map(|k| k as f64).collect();
+    assert!(err(with_icm(base.clone(), &[1.0; 9_000], &distinct)).contains("too large"));
     assert!(err(with_icm(base.clone(), &[1.0], &[0.0])).contains("field"));
     assert!(err(with_icm(base.clone(), &[-1.0], &[])).contains("negative"));
     let mut huge_count = with_icm(base.clone(), &[50.0, 30.0], &[]);
