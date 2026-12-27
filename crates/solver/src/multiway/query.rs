@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use super::{
     eval::{compatible_mass, showdown_equity},
+    game::MwSpot,
     solver::{Dealt, MwSolver},
     tree::{MwNode, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, NP},
 };
@@ -24,6 +25,10 @@ pub struct MwNodeView {
     pub street: u8,
     pub board: Vec<String>,
     pub pot: f64,
+    /// With prizes at stake: what the whole pot is worth to each player, in
+    /// the units of the EVs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worth: Option<[f64; NP]>,
     pub put: [f64; NP],
     /// Players who have not folded.
     pub live: [bool; NP],
@@ -333,6 +338,38 @@ pub fn build_history(s: &MwSolver, path: &[PathStep]) -> Result<Vec<HistoryStep>
     Ok(history)
 }
 
+/// Which of player `p`'s actions at `node` is a fold, in a game with prizes.
+pub(super) fn folds_for_prizes(spot: &MwSpot, node: &MwNode, p: usize) -> Option<usize> {
+    if spot.icm.is_none() || node.kind != KIND_ACTION || node.player as usize != p {
+        return None;
+    }
+    let mut actions = spot.tree.node_actions(node).iter();
+    actions.position(|a| matches!(a, Action::Fold))
+}
+
+/// What the EVs of player `p`'s hands at `node` are counted from: giving up
+/// there, so a fold is 0. In chips that is what the player has put in. With
+/// prizes it also counts who gets those chips, and after a fold the others'
+/// play decides it. So where the player can fold, the fold's own value is
+/// taken: `values` has those of all actions, not yet divided by `mass`.
+pub fn zeros(
+    spot: &MwSpot,
+    node: &MwNode,
+    p: usize,
+    mass: &[f32],
+    values: &[Vec<f32>],
+) -> Vec<f64> {
+    let given_up = spot.given_up(node, p);
+    let fold = folds_for_prizes(spot, node, p).and_then(|a| values.get(a));
+    let mut zero = vec![given_up; mass.len()];
+    if let Some(fold) = fold {
+        for (i, zero) in zero.iter_mut().enumerate().filter(|(i, _)| mass[*i] > 0.0) {
+            *zero = fold[i] as f64 / mass[i] as f64;
+        }
+    }
+    zero
+}
+
 /// Which EVs a node view may work out: (the player to act, the others).
 /// Below the root street a pass is cheap; on it, one pass per player is a
 /// third of an iteration's work each.
@@ -398,9 +435,6 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
         } else {
             vec![f32::NAN; nh]
         };
-        let ev_of = |cfv: f32, i: usize| {
-            (mass[i] > 0.0).then(|| (cfv as f64 / mass[i] as f64 + put[p]) as f32)
-        };
         let mut ev: Vec<Option<f32>> = vec![None; nh];
         let mut evs: Option<Vec<Vec<Option<f32>>>> = None;
         let mut sigma: Option<Vec<f32>> = None;
@@ -409,13 +443,15 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
             if ev_actor {
                 let mut per = vec![vec![None; na]; nh];
                 let mut total = vec![0f64; nh];
-                for a in 0..na {
-                    let cfv = s.node_values(spot.tree.child(node, a), p, rr, dealt, false);
-                    for i in 0..nh {
-                        if let Some(e) = ev_of(cfv[i], i) {
-                            per[i][a] = Some(e);
-                            total[i] += sg[a * nh + i] as f64 * e as f64;
-                        }
+                let cfv: Vec<Vec<f32>> = (0..na)
+                    .map(|a| s.node_values(spot.tree.child(node, a), p, rr, dealt, false))
+                    .collect();
+                let zero = zeros(spot, node, p, &mass, &cfv);
+                for i in (0..nh).filter(|&i| mass[i] > 0.0) {
+                    for a in 0..na {
+                        let e = (cfv[a][i] as f64 / mass[i] as f64 - zero[i]) as f32;
+                        per[i][a] = Some(e);
+                        total[i] += sg[a * nh + i] as f64 * e as f64;
                     }
                 }
                 for i in 0..nh {
@@ -430,8 +466,9 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
             let over = matches!(node.kind, KIND_TERM_FOLD | KIND_TERM_SHOWDOWN);
             if ev_others || (values && over) {
                 let cfv = s.node_values(idx, p, rr, dealt, false);
-                for i in 0..nh {
-                    ev[i] = ev_of(cfv[i], i);
+                let zero = spot.given_up(node, p);
+                for i in (0..nh).filter(|&i| mass[i] > 0.0) {
+                    ev[i] = Some((cfv[i] as f64 / mass[i] as f64 - zero) as f32);
                 }
             } else {
                 skipped_others = true;
@@ -464,6 +501,7 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
         street: node.street,
         board,
         pot: put.iter().sum(),
+        worth: spot.pot_worth(node),
         put,
         live: std::array::from_fn(|k| node.live & (1 << k) != 0),
         player: actor.map(|k| k as u8),
@@ -544,9 +582,10 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
         s.node_values(idx, p, rr, dealt, true)
     };
     let cur_cfv = s.node_values(idx, p, rr, dealt, false);
-    let put = node.put[p] as f64;
-    let ev_of =
-        |cfv: f32, i: usize| (mass[i] > 0.0).then(|| (cfv as f64 / mass[i] as f64 + put) as f32);
+    let zero = zeros(spot, node, p, &mass, &acfv);
+    let ev_of = |cfv: f32, i: usize| {
+        (mass[i] > 0.0).then(|| (cfv as f64 / mass[i] as f64 - zero[i]) as f32)
+    };
 
     let hands: Vec<ExploitHandView> = (0..nh)
         .map(|i| {

@@ -43,8 +43,10 @@ of the user with the best-reply values of `exploit_view`. Progress is GET
 beside the session (`<name>.flops.json`) every few hands, and at once after a
 flop three players took, which can be a quarter of an hour's work; so a stopped
 check, or a GTOpen that was closed, is picked up by CHECK THE REST. Reports and a hands run both want the solver,
-so each refuses to start while the other runs (`claim_report`,
-`hands::run`), and the worker starts the report queue when it ends. Rules:
+so one runs at a time: `hands::run` refuses to start while a report runs; a
+report asked for during a check waits in the queue, which the worker starts when
+it ends, and only `/api/reports/run` (the best size boxes) is refused then
+(`claim_report`). Rules:
 a decision's loss is the best SOLVED action's value less the chosen one's
 (solved: the range takes it 5% of the time after the flop, `PLAYED`, 1 in
 1,000 before it, `RARE_STEP`, or it is the one chosen, or it is a fold, which
@@ -103,8 +105,8 @@ name (`roughTag`): what its seats can still gain is over `ROUGH_GAP`, ten
 times the Lab's target. A game with a player model or a frozen seat never
 does, because that seat's own losses are in the sum. A saved game keeps its
 last accuracy check (`Measured` in `preflop/save.rs`), so the tag is there
-after LOAD too; it is left out where the game changed since, or was solved
-with the "trust the read" dial, which is not saved.
+after LOAD too; it is left out where the game changed since, the "trust the
+read" dial included.
 
 ## Flops three players take
 
@@ -157,6 +159,22 @@ whole run for one job it cannot read.
   Four cores allow 800 M, so a wide single-raised pot is checked on nearly any
   computer, on the leanest menu. Raises on its flop want 18 cores or a card, its
   richest menu a card.
+- DIFFERENT STACKS. In the tree a bet of 67% of what can be won or lost is an
+  all-in. Where the hand has a bet of that size that was not all-in, the job
+  turns the rule off for the whole tree (`threeTree`: `allin_threshold` 100).
+  With the rule on, the tree would end there and the later decisions would be
+  missing without a word. What can be won or lost is the bettor's stack or the
+  largest of the others still in, whichever is less; a bet of more than that is
+  an all-in in the tree either way. The rule used to go by the bettor's own
+  stack, and so does a job kept with a session from then: it is measured again
+  when it is used (`jobNow`).
+- AFTER A SHORT ALL-IN the tree has no raise for a player who has acted, as in
+  poker ([rules](postflop.md#three-players)). If a file or a typed-in hand has
+  one all the same, the check of the hand ends there: "The hand leaves the
+  solved tree on the flop: a bet or raise the tree has no room for" (`cut.who:
+  "tree"`). The same can happen after an all-in that is a full raise to the
+  cent, because the tree rounds the bet before it to a whole percentage of the
+  pot.
 - A PLAY OF THE USER'S OWN THAT THE SOLVE HARDLY MAKES is priced as for two
   players: the range takes it half the time and the flop is solved on
   (`MwSolver::play_sometimes`, `multiway/aside.rs`), on the GPU that solved it

@@ -92,6 +92,9 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
   /** A three-player report (`kind` in its file): a number per seat, and no
    *  number for a seat that has folded (`out`). */
   const isThree = rep => rep?.kind === 'three';
+  /** One whose file does not name the `rules` of its trees: it had others for
+   *  all-ins, and with different stacks that made another tree. */
+  const oldAllins = rep => isThree(rep) && !rep.rules && new Set(rep.spot.stacks).size > 1;
   const three = () => isThree(S.report);
   const seats = () => three() ? [0, 1, 2] : [0, 1];
   const evText = (pl, digits = 2) => pl.out ? '—' : pl.ev.toFixed(digits);
@@ -983,14 +986,17 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       }
       const what = `${body.sweep ? 'best size run' : 'report'} "${name}"`;
       if (reply?.queued) {
-        toast(`${what} added to the queue, place ${reply.position}`);
+        toast(`${what} added to the queue, place ${reply.position}` +
+          `${reply.behind_hands ? '; it starts when the My Hands check ends' : ''}`);
       } else {
         els.progress.textContent = 'starting…';
         toast(`${what} running — ${body.flops} flops` +
           `${body.sweep ? ` × ${body.sweep.sizes.length + body.sweep.refine} solves` : ''}${body.villain ? ' vs ' + body.villain.name : ''}`);
       }
       els.name.value = '';   // the next report needs a name of its own
-      pollStatus(true);
+      // a report that waits for a My Hands check: "nothing runs" is not its end,
+      // nor that of the report before it
+      pollStatus(!reply?.queued);
     } catch (e) {
       lastRun = { of: '', at: 0 };
       if (!S.running) els.progress.textContent = '';
@@ -1044,7 +1050,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       remove.setAttribute('aria-label', `Take ${entry.name} out of the queue`);
       remove.addEventListener('click', async () => {
         try { await api.reportsQueueRemove(entry.id); awaited = awaited.filter(name => name !== entry.name); } catch (e) { fail(e); }
-        pollStatus(true);
+        pollStatus(!!S.running);   // it may wait for a My Hands check
       });
       row.append(text, remove);
       queueEl.append(row);
@@ -1645,9 +1651,11 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
   }
 
   /** Action indices of the current line up to the first card step: the part
-   *  of it Browse can open on a specific flop. */
+   *  of it Browse can open on a specific flop. (In the tree Browse builds they
+   *  can be other actions than in one by old rules: that flop opens at its
+   *  start.) */
   function browseSteps() {
-    if (S.mode !== 'lines' || !S.line) return [];
+    if (S.mode !== 'lines' || !S.line || oldAllins(S.report)) return [];
     const out = [];
     for (const s of S.line.split(',')) {
       if (s[0] !== 'a') break;
@@ -1781,6 +1789,8 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     if (!!sa.add_allin !== !!sb.add_allin) out.push(`all-in added ${sa.add_allin ? 'yes' : 'no'} vs ${sb.add_allin ? 'yes' : 'no'}`);
     const jamA = allinThresholdPercent(sa.allin_threshold), jamB = allinThresholdPercent(sb.allin_threshold);
     if (jamA !== jamB) out.push(`all-in threshold ${valueText(jamA, '%')} vs ${valueText(jamB, '%')}`);
+    const [byA, byB] = [a, b].map(rep => (oldAllins(rep) ? 'old' : 'new'));
+    if (byA !== byB) out.push(`all-in rules ${byA} vs ${byB}`);
     if (icmFingerprint(sa.icm) !== icmFingerprint(sb.icm))
       out.push(sa.icm && sb.icm ? 'tournament payouts' : `${sa.icm ? 'tournament payouts' : 'cash'} vs ${sb.icm ? 'tournament payouts' : 'cash'}`);
     if ((sa.range_oop ?? '') !== (sb.range_oop ?? '')) out.push(`${posName(0)} range`);

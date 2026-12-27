@@ -144,6 +144,13 @@ impl ResizeState {
         lock_unpoisoned(&self.job).status.running
     }
 
+    /// The same for one the user asked for. What the page solves by itself
+    /// takes a moment, and the pool's solve need not end for it.
+    pub(crate) fn wanted(&self) -> bool {
+        let job = lock_unpoisoned(&self.job);
+        job.status.running && job.wanted
+    }
+
     fn is_newest(&self, id: u64) -> bool {
         self.newest.load(Ordering::SeqCst) == id
     }
@@ -162,6 +169,8 @@ impl ResizeState {
 #[derive(Default)]
 struct Job {
     status: ResizeStatus,
+    /// The user asked for it (`by_itself`).
+    wanted: bool,
     kept: Vec<Option<Arc<Again>>>,
     from: Option<From>,
     /// Set when the work has to end: until it has, a solve that starts on the
@@ -579,6 +588,7 @@ fn begin(
         branch, from, held, ..
     } = read;
     let stop = Arc::new(AtomicBool::new(false));
+    let wanted = !req.by_itself;
     {
         let mut job = lock_unpoisoned(&app.resize.job);
         if !app.resize.is_newest(id) {
@@ -586,6 +596,7 @@ fn begin(
         }
         *job = Job {
             status: status.clone(),
+            wanted,
             kept: Vec::new(),
             from: Some(from.clone()),
             stop: stop.clone(),
@@ -599,7 +610,12 @@ fn begin(
             target,
             stop,
         };
-        let work = std::panic::AssertUnwindSafe(|| run(&app, &begun, &branch, &menus, held));
+        let work = std::panic::AssertUnwindSafe(|| {
+            if wanted {
+                app.share.stand_down();
+            }
+            run(&app, &begun, &branch, &menus, held)
+        });
         let end = std::panic::catch_unwind(work)
             .unwrap_or_else(|p| Err(format!("this went wrong: {}", crate::panic_msg(p.as_ref()))));
         app.resize.update(id, |job| {

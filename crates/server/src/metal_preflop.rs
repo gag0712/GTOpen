@@ -15,7 +15,10 @@ use solver::{
         budget,
         preflop::{copy_to_come, most, need_of, policy_bytes, refused, worthwhile, MetalPreflop},
     },
-    preflop::{rnr::PfTrustReadout, PreflopConfig, PreflopSolver, TreeEstimate},
+    preflop::{
+        rnr::PfTrustReadout, sample_share::SharePlan, PreflopConfig, PreflopSolver, TreeEstimate,
+        REFRESH_EVERY, REFRESH_EVERY_APART,
+    },
 };
 
 use crate::{
@@ -115,6 +118,7 @@ pub(crate) fn policy_mb(s: &PreflopSolver) -> f64 {
 /// Run a solve that began at round `start` on the GPU. False when the CPU has
 /// to run it, or the rest of it: the solver then holds a finished round to go
 /// on from.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn solve(
     solver: &Mutex<PreflopSolver>,
     status: &Mutex<PreflopStatus>,
@@ -123,6 +127,7 @@ pub(crate) fn solve(
     req: &PfSolveRequest,
     start: u32,
     plan: &mut CheckPlan,
+    learning: &mut SharePlan,
 ) -> bool {
     {
         let s = lock_unpoisoned(solver);
@@ -135,11 +140,15 @@ pub(crate) fn solve(
         }
     }
     let card = pf_take_card(stop, status);
-    let Err(why) = solve_loop(solver, status, stop, abandon, req, start, plan) else {
+    let Err(why) = solve_loop(solver, status, stop, abandon, req, start, plan, learning) else {
         return true;
     };
     drop(card);
-    let round = lock_unpoisoned(solver).iteration;
+    let round = {
+        let mut s = lock_unpoisoned(solver);
+        s.leaf_refresh_every(REFRESH_EVERY);
+        s.iteration
+    };
     println!("preflop: solving on the CPU from round {round} ({why})");
     let mut st = lock_unpoisoned(status);
     st.gpu_note = if st.gpu {
@@ -160,6 +169,7 @@ pub(crate) fn solve(
 /// The worker's loop in main.rs for this engine. The solver keeps the last
 /// strategies copied into it, for whoever browses, and to go on from should
 /// the GPU fail: they are never much older than a second.
+#[allow(clippy::too_many_arguments)]
 fn solve_loop(
     solver: &Mutex<PreflopSolver>,
     status: &Mutex<PreflopStatus>,
@@ -168,16 +178,20 @@ fn solve_loop(
     req: &PfSolveRequest,
     start: u32,
     plan: &mut CheckPlan,
+    learning: &mut SharePlan,
 ) -> Result<(), String> {
     let (mut gpu, mut round) = {
-        let s = lock_unpoisoned(solver);
+        let mut s = lock_unpoisoned(solver);
         #[cfg(test)]
         if crate::metal_preflop_tests::full(status) {
             MetalPreflop::with_budget(&s, 1_000_000)?;
         }
-        (MetalPreflop::for_solve(&s)?, s.iteration)
+        let gpu = MetalPreflop::for_solve(&s)?;
+        s.leaf_refresh_every(REFRESH_EVERY_APART);
+        (gpu, s.iteration)
     };
     lock_unpoisoned(status).gpu = true;
+    gpu.learn_on(learning.samples())?;
     println!(
         "preflop: solving on the GPU (Metal), {:.2} GB",
         gpu.bytes() as f64 / 1e9
@@ -259,9 +273,13 @@ fn solve_loop(
         let mut s = lock_unpoisoned(solver);
         // only the seats that learn count (see the loop in main.rs)
         let live = s.live_seats();
-        let learning = gaps.iter().zip(&live).filter(|(_, live)| **live);
-        let total: f64 = learning.map(|(gap, _)| gap).sum();
+        let counted = gaps.iter().zip(&live).filter(|(_, live)| **live);
+        let total: f64 = counted.map(|(gap, _)| gap).sum();
         plan.measured(round, total);
+        learning.measured(round, total);
+        gpu.learn_on(learning.samples())?;
+        // (the CPU goes on from here should the GPU fail)
+        s.learn_on(learning.samples())?;
         {
             let mut st = lock_unpoisoned(status);
             st.ends = plan.ends(start.saturating_add(max));

@@ -43,6 +43,15 @@ fn config(board: &str, stacks: [f64; NP], bets: &str, raises: &str) -> MwSpotCon
     }
 }
 
+/// Stacks that differ, where the rules for all-ins count: the first player's
+/// bet of 90 is most of what they can win, so it is all-in for 120, and over a
+/// bet of 30 the second one's 36 is no raise that the first may raise again.
+fn short_all_ins(board: &str) -> MwSpotConfig {
+    let mut config = config(board, [300.0, 36.0, 120.0], "100 300", "60");
+    config.tree.max_raises = 3;
+    config
+}
+
 fn raked(mut config: MwSpotConfig) -> MwSpotConfig {
     config.tree.rake_pct = 0.05;
     config.tree.rake_cap = 3.0;
@@ -203,6 +212,8 @@ fn first_rounds_are_the_cpus() {
     for (config, rounds) in [
         (config("Ks9d4c7h2s", [100.0; NP], "50 100", "100"), 2),
         (config("Ks9d4c7h2s", [20.0, 60.0, 45.0], "50 a", "a"), 2),
+        (short_all_ins("Ks9d4c7h2s"), 2),
+        (short_all_ins("Ks9d4c7h"), 1),
         (raked(config("Ks9d4c7h", [60.0; NP], "75", "a")), 1),
         (config("Ks9d4c7h", [25.0, 70.0, 40.0], "75", "a"), 1),
         (config("QsQd3c3h", [60.0; NP], "75", "a"), 1),
@@ -232,6 +243,8 @@ fn rounds_come_as_far_as_the_cpus() {
     let side_pots = raked(config("Ks9d4c7h", [20.0, 120.0, 60.0], "50 a", "a"));
     compare("raked side pots", side_pots.clone(), false, Dcfr, 30);
     assert!(compare("raked side pots", side_pots, true, Dcfr, 200) < 0.5);
+    let short = short_all_ins("Ks9d4c7h2s");
+    assert!(compare("short all-ins", short, true, Dcfr, 300) < 0.1);
     for iso in [false, true] {
         let paired = config("QsQd3c3h", [100.0; NP], "33 a", "a");
         compare("paired turn", paired, iso, Dcfr, 30);

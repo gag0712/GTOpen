@@ -133,6 +133,8 @@ pub(crate) struct Prize {
     /// For a seat that has folded: what it is worth to it that the two who are
     /// all in split.
     pub split: f32,
+    /// 1 where it matters to the seat which of the others win.
+    pub odds: u32,
 }
 
 /// How a pot is priced.
@@ -147,8 +149,8 @@ pub(crate) enum Price {
     Deck(u8),
     /// Two opponents, by the table that deals all three hands from one deck.
     Exact,
-    /// Not a pot: what it is worth beyond half of it that two players who are
-    /// all in split, where a bounty is not split with it.
+    /// Not a pot: what it is worth beyond half a win and half a loss that two
+    /// players who are all in split.
     Split,
 }
 
@@ -180,12 +182,14 @@ pub(crate) struct Level {
     pub sum: Span,
 }
 
-/// Reach blocks: a list of them and, with payouts, the same in fours
-/// (`lists[4 * k..4 * k + 4]`).
+/// Reach blocks: a list of them and, with payouts, the ones a prize depends on
+/// (`Plan::asked`) in fours (`lists[4 * k..4 * k + 4]`), and the ones with a
+/// row in the table of splits (`Plan::tie_rows`).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Blocks {
     pub list: Span,
     pub fours: Span,
+    pub ties: Span,
 }
 
 #[derive(Default)]
@@ -256,6 +260,14 @@ pub(crate) struct Plan {
     pub trust: Option<Trust>,
     /// Blocks of flop corrections: the heads-up net's, then the other's.
     pub corrections: usize,
+    /// With payouts, of each reach block: whether a prize depends on how it
+    /// does against another range.
+    pub asked: Vec<bool>,
+    /// Where split pots count: the row of each reach block among those whose
+    /// chances to split a folded seat asks for (NONE for the others), and how
+    /// many there are. A small part of all blocks.
+    pub tie_rows: Vec<u32>,
+    pub ties: usize,
 }
 
 impl Plan {
@@ -339,6 +351,10 @@ impl Plan {
             .filter(|&i| s.nodes[i as usize].kind == KIND_ACTION)
             .collect();
         plan.add_down(s, &mut acting, &turn);
+        if let Some(flat) = &flat {
+            plan.add_asked(s, flat);
+            plan.add_ties(s, flat);
+        }
         plan.roots = plan.blocks(0..seats as u32, chips);
         plan.add_seats(s, &mut acting, &depth, deepest, chips);
         if let Some(flat) = &flat {
@@ -356,24 +372,40 @@ impl Plan {
         (from as u32, (self.lists.len() - from) as u32)
     }
 
-    /// The last four are filled up with the last block.
     fn blocks(&mut self, blocks: impl IntoIterator<Item = u32>, chips: bool) -> Blocks {
-        let list = self.list(blocks);
-        if chips || list.1 == 0 {
+        let blocks: Vec<u32> = blocks.into_iter().collect();
+        let list = self.list(blocks.iter().copied());
+        if chips {
             return Blocks {
                 list,
                 ..Blocks::default()
             };
         }
+        let asked: Vec<u32> = (blocks.iter().copied())
+            .filter(|&b| self.asked[b as usize])
+            .collect();
+        let row = |b: &u32| self.tie_rows.get(*b as usize).copied().unwrap_or(NONE);
+        let ties: Vec<u32> = (blocks.iter().copied())
+            .filter(|b| row(b) != NONE)
+            .collect();
+        Blocks {
+            list,
+            fours: self.fours(&asked),
+            ties: self.fours(&ties),
+        }
+    }
+
+    /// The last four are filled up with the last block.
+    fn fours(&mut self, blocks: &[u32]) -> Span {
+        let Some(&last) = blocks.last() else {
+            return Span::default();
+        };
         self.lists.resize(self.lists.len().next_multiple_of(4), 0);
         let from = self.lists.len();
-        let entries = list.0 as usize..(list.0 + list.1) as usize;
-        let last = self.lists[entries.end - 1];
-        self.lists.extend_from_within(entries);
+        self.lists.extend_from_slice(blocks);
         self.lists
             .resize(self.lists.len().next_multiple_of(4), last);
-        let fours = (from as u32 / 4, (self.lists.len() - from) as u32 / 4);
-        Blocks { list, fours }
+        (from as u32 / 4, (self.lists.len() - from) as u32 / 4)
     }
 
     fn add_nodes(&mut self, s: &PreflopSolver, slots: &[u32], chips: bool) {
@@ -491,6 +523,47 @@ impl Plan {
                 weight: flat.weight[t],
                 single: (flat.kinds[t] == 1) as u32,
             });
+        }
+    }
+
+    /// The ranges whose chances against others `prizes` (kernels.metal) asks
+    /// for: of each two that a seat's prize depends on, the lower seat's.
+    fn add_asked(&mut self, s: &PreflopSolver, flat: &IcmFlat) {
+        self.asked = vec![false; self.reach_blocks];
+        for (&node, &needs) in flat.nodes.iter().zip(&flat.needs_odds) {
+            let node = node as usize;
+            for p in (0..self.seats).filter(|p| needs >> p & 1 != 0) {
+                let mut others = s.nodes[node].live & !(1 << p);
+                while others.count_ones() > 1 {
+                    let first = others.trailing_zeros() as usize;
+                    self.asked[self.sources[node * self.seats + first] as usize] = true;
+                    others &= others - 1;
+                }
+            }
+        }
+    }
+
+    /// A row for every range whose chances to split `prizes` (kernels.metal)
+    /// asks for: the first player's of two all in, where a folded seat has
+    /// something to gain or lose by it.
+    fn add_ties(&mut self, s: &PreflopSolver, flat: &IcmFlat) {
+        if flat.split_terms.is_empty() {
+            return;
+        }
+        self.tie_rows = vec![NONE; self.reach_blocks];
+        for &t in &flat.split_terms {
+            let (t, node) = (t as usize, flat.nodes[t as usize] as usize);
+            let live = s.nodes[node].live;
+            let split = &flat.split[t * self.seats..(t + 1) * self.seats];
+            let asks = |(q, &x): (usize, &f32)| live & (1 << q) == 0 && x != 0.0;
+            if split.iter().enumerate().any(asks) {
+                let first = live.trailing_zeros() as usize;
+                let row = &mut self.tie_rows[self.sources[node * self.seats + first] as usize];
+                if *row == NONE {
+                    *row = self.ties as u32;
+                    self.ties += 1;
+                }
+            }
         }
     }
 
@@ -616,6 +689,7 @@ impl Plan {
                     leaf: self.leaves.len() as u32,
                     commit: f.commit[at] / f.wins[at],
                     pot: f.pot[t - 1] / f.wins[at],
+                    odds: f.needs_odds[t - 1] >> p & 1,
                     ..Prize::default()
                 };
                 let split = f.split.get(at).copied().unwrap_or(0.0);
@@ -631,7 +705,7 @@ impl Plan {
                     prize.split = split;
                 }
                 leaf.chips = 0.0;
-                let ranges = (nd.live & !me).count_ones() > 1;
+                let ranges = prize.odds == 1 || prize.split != 0.0;
                 prizes[ranges as usize].push((prize, mine));
             }
             self.leaves.push(leaf);
@@ -808,7 +882,7 @@ pub(crate) struct Equities {
     pub plain: Vec<f32>,
     /// The mean of both ways to read it, for side pots of two.
     pub even: Vec<f32>,
-    /// How often the two classes split the pot; empty without bounties.
+    /// How often the two classes split the pot; empty where nobody asks.
     pub ties: Vec<f32>,
     /// With blockers: how likely class j still is once the seat holds h.
     pub deals: Vec<f32>,
@@ -835,7 +909,7 @@ impl Equities {
             Some(fit) => (fit.class_base().to_vec(), fit.clip()),
             None => (vec![1.0; NC], (0.0, f32::MAX)),
         };
-        let ties = if s.cfg.has_bounties() {
+        let ties = if s.split_pots_count() {
             TieTable::standard().t.clone()
         } else {
             Vec::new()
@@ -865,9 +939,9 @@ const PARTS: usize = NUM_CLASSES.div_ceil(LANES);
 /// The coupled deck (multiway.rs) laid out for `deck` in kernels.metal.
 ///
 /// The classes that tie in a particle are one group, and `share` is worked
-/// out once per group. A batch keeps the groups of its 32 particles in one
-/// table of `rooms` places; the particles are dealt out so that every batch
-/// needs about as many.
+/// out once per group. A batch is 32 particles in their order, which is what
+/// the windows of a learning pass are made of (sample_share.rs), and keeps
+/// their groups in one table of `rooms` places.
 #[derive(Default)]
 pub(crate) struct DeckTables {
     /// `[batch][four][lane][4]`: the class at each place from the weakest up,
@@ -888,18 +962,9 @@ impl DeckTables {
         let groups: Vec<usize> = (0..SAMPLES)
             .map(|s| (0..NC).filter(|&i| ends(s, i)).count())
             .collect();
-        let mut by_size: Vec<usize> = (0..SAMPLES).collect();
-        by_size.sort_by_key(|&s| groups[s]);
-        // dealt out like cards, back and forth
-        let mut batches = vec![Vec::new(); BATCHES];
-        for (i, &s) in by_size.iter().enumerate() {
-            let (round, at) = (i / BATCHES, i % BATCHES);
-            let batch = if round % 2 == 0 { at } else { BATCHES - 1 - at };
-            batches[batch].push(s);
-        }
-        let most = batches
-            .iter()
-            .map(|b| b.iter().map(|&s| groups[s]).sum::<usize>());
+        let most = groups
+            .chunks(LANES)
+            .map(|batch| batch.iter().sum::<usize>());
         // A particle's groups run down a column, so that neighbouring lanes
         // write to neighbouring places.
         let rows = most.max().unwrap_or(0).div_ceil(LANES);
@@ -908,10 +973,11 @@ impl DeckTables {
         let empty = NC as u32; // a class without weight
         let mut order = vec![empty; BATCHES * FOURS * LANES * 4];
         let mut places = vec![0u16; BATCHES * PARTS * (LANES / 4) * LANES * 4];
-        for (b, batch) in batches.iter().enumerate() {
+        for b in 0..BATCHES {
             let mut start = 0;
             let mut group_of = vec![0u16; LANES * NC];
-            for (lane, &s) in batch.iter().enumerate() {
+            for lane in 0..LANES {
+                let s = b * LANES + lane;
                 // backwards, from the group that comes after the particle's last
                 let mut g = start + groups[s];
                 start = g;

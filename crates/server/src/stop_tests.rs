@@ -82,6 +82,43 @@ async fn stop_measures_what_the_solve_leaves() {
     assert!((last.exploit_pct - st.exploit_pct).abs() < 1e-12);
 }
 
+/// A lock that comes between the last accuracy check and STOP, before any round
+/// with it: the number on show is that of the spot with the lock, and the
+/// restart is left to the next SOLVE.
+#[test]
+fn a_lock_right_before_stop_counts() {
+    let (state, solver) = session();
+    let (rounds, without) = {
+        let mut s = lock_unpoisoned(&solver);
+        (0..60).for_each(|_| s.iterate());
+        let without = s.exploitability();
+        let freqs = vec![0.1, 0.8, 0.1];
+        s.lock_node(&[], solver::LockMode::Range { freqs }, "x".into())
+            .unwrap();
+        (s.iteration, without)
+    };
+    lock_unpoisoned(&state.status).history.push(HistoryPoint {
+        iteration: rounds,
+        exploit_pct: without,
+    });
+    let req: SolveRequest = serde_json::from_value(serde_json::json!({})).unwrap();
+    cpu_solve_loop(&solver, &AtomicBool::new(true), &state, &req, rounds);
+    let st = lock_unpoisoned(&state.status).clone();
+    let s = lock_unpoisoned(&solver);
+    assert_eq!((st.state.as_str(), st.iteration), ("stopped", rounds));
+    assert_eq!(
+        (s.iteration, st.exploit_chips),
+        (rounds, s.exploitability())
+    );
+    assert!(
+        st.exploit_chips > without + 1.0,
+        "{} with the lock, {without} without",
+        st.exploit_chips
+    );
+    assert_eq!(st.history.len(), 1);
+    assert!(s.locks_moved(), "the next solve restarts");
+}
+
 #[test]
 fn no_last_measurement_when_it_would_be_wasted() {
     let (state, _) = session();

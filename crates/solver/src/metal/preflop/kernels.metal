@@ -41,6 +41,7 @@ struct Term {
 struct Prize {
     uint term, leaf, items;
     float commit, pot, split;
+    uint odds;
 };
 
 // Field for field `Tables` in metal/preflop/mod.rs.
@@ -75,7 +76,8 @@ struct Tables {
     device float* reach;
     device float* mass;
     device float* ranks;
-    device float* matchups; // of each reach block, by `even`; then by `ties`
+    device float* matchups; // of each reach block, by `even`; then the rows by `ties`
+    device const uint* tie_rows; // which of those a reach block has, if any
     device float* regrets;
     device float* sums;
     device float* values;
@@ -84,7 +86,6 @@ struct Tables {
     uint seats;
     uint blockers;
     uint blocks;   // reach blocks that others see
-    uint bounties; // `ties` and its matchups are there
     float trust;   // how likely a seat is the player it was read as
     uint arena;    // where the learners' arenas start, behind the game's own
 };
@@ -92,9 +93,11 @@ struct Tables {
 struct Args {
     uint first, count; // entries of a work list
     uint p;            // the traverser
-    uint mode;         // down: 1 = average strategies; up_own, discount: see there; heads_up: Realization
+    uint mode;         // down: 1 = average strategies; up_own, discount: see there; heads_up: Realization;
+                       // matchups: 1 = by `ties`
     uint add;          // pots: 1 = not the terminal's first
     float pos, neg, sums; // discounts
+    uint batch, batches;  // deck: the first run of 32 particles and how many of them, round the end
 };
 
 #define EACH                                                          \
@@ -397,7 +400,8 @@ inline void deck(constant Tables& t, constant Args& g, uint b, uint tid, uint pa
     const V none = w[NC];
     const uint from = part * 7, to = part + 1 == PARTS ? 43 : from + 7;
     float won = 0.f;
-    for (uint batch = 0; batch < 32; batch++) {
+    for (uint n = 0; n < g.batches; n++) {
+        const uint batch = (g.batch + n) % 32;
         device const uint4* order = t.order + batch * 43 * 32 + lane;
         // this part's weight, and that up to where its last group ends
         V run = none, closed;
@@ -443,7 +447,7 @@ inline void deck(constant Tables& t, constant Args& g, uint b, uint tid, uint pa
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     const uint h = part * 32 + lane;
-    if (h < NC) pay(t, g, item.node, h, item.amount * (won / 1024.f));
+    if (h < NC) pay(t, g, item.node, h, item.amount * (won / float(32 * g.batches)));
 }
 
 #define DECK(name, V, O)                                                         \
@@ -548,28 +552,27 @@ kernel void matchups(EACH)
     device const packed_float4* r1 = (device const packed_float4*)(t.reach + b[1] * NC);
     device const packed_float4* r2 = (device const packed_float4*)(t.reach + b[2] * NC);
     device const packed_float4* r3 = (device const packed_float4*)(t.reach + b[3] * NC);
-    for (uint tied = 0; tied <= t.bounties; tied++) {
-        device const float* table = (tied ? t.ties : t.even) + h * NC;
-        device const packed_float4* row = (device const packed_float4*)table;
-        float4 s = table[NC - 1] * float4(t.reach[b[0] * NC + NC - 1], t.reach[b[1] * NC + NC - 1],
-            t.reach[b[2] * NC + NC - 1], t.reach[b[3] * NC + NC - 1]);
-        for (uint k = 0; k < NC / 4; k++) {
-            const float4 x = float4(row[k]);
-            s += float4(dot(x, float4(r0[k])), dot(x, float4(r1[k])), dot(x, float4(r2[k])), dot(x, float4(r3[k])));
-        }
-        for (uint k = 0; k < 4; k++) {
-            const float m = t.mass[b[k]];
-            t.matchups[(tied * t.blocks + b[k]) * NC + h] = m > 0.f ? s[k] / m : 0.f;
-        }
+    device const float* table = (g.mode ? t.ties : t.even) + h * NC;
+    device const packed_float4* row = (device const packed_float4*)table;
+    float4 s = table[NC - 1] * float4(t.reach[b[0] * NC + NC - 1], t.reach[b[1] * NC + NC - 1],
+        t.reach[b[2] * NC + NC - 1], t.reach[b[3] * NC + NC - 1]);
+    for (uint k = 0; k < NC / 4; k++) {
+        const float4 x = float4(row[k]);
+        s += float4(dot(x, float4(r0[k])), dot(x, float4(r1[k])), dot(x, float4(r2[k])), dot(x, float4(r3[k])));
+    }
+    for (uint k = 0; k < 4; k++) {
+        const float m = t.mass[b[k]];
+        const uint to = g.mode ? t.blocks + t.tie_rows[b[k]] : b[k];
+        t.matchups[to * NC + h] = m > 0.f ? s[k] / m : 0.f;
     }
 }
 
-// How range x does against range y, by the matchups of x. A lane adds up its
-// part of y's hands.
-inline float meet(constant Tables& t, device const float* matchups, uint x, uint y, uint lane)
+// How the range with matchups x does against range y. A lane adds up its part
+// of y's hands.
+inline float meet(constant Tables& t, uint x, uint y, uint lane)
 {
     float s = 0.f;
-    for (uint h = lane; h < NC; h += 32) s += t.reach[y * NC + h] * matchups[x * NC + h];
+    for (uint h = lane; h < NC; h += 32) s += t.reach[y * NC + h] * t.matchups[x * NC + h];
     return simd_sum(s) / t.mass[y];
 }
 
@@ -641,13 +644,15 @@ kernel void prizes(constant Tables& t [[buffer(0)]],
     const uint me = 1u << g.p, others = term.live & ~me;
     float tied = 0.f;
     if (popcount(others) > 1) {
-        if (dead(t, src, g.p)) return;
-        // how often each of them beats each
+        const bool asks = prize.odds;
+        if ((asks || prize.split != 0.f) && dead(t, src, g.p)) return;
+        // how often each of them beats each; where that changes nothing for the
+        // seat, any chances do
         for (uint a = others; a; a &= a - 1) {
             const uint x = ctz(a);
             for (uint c = a & (a - 1); c; c &= c - 1) {
                 const uint y = ctz(c);
-                const float s = meet(t, t.matchups, src[x], src[y], lane);
+                const float s = asks ? meet(t, src[x], src[y], lane) : 0.5f;
                 if (lane == 0) {
                     odds[x * SEATS + y] = s;
                     odds[y * SEATS + x] = 1.f - s;
@@ -655,7 +660,7 @@ kernel void prizes(constant Tables& t [[buffer(0)]],
             }
         }
         if (prize.split != 0.f)
-            tied = meet(t, t.matchups + t.blocks * NC, src[ctz(others)], src[ctz(others & (others - 1))], lane);
+            tied = meet(t, t.blocks + t.tie_rows[src[ctz(others)]], src[ctz(others & (others - 1))], lane);
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     // its pots, here and in the all-in: a lane for each V

@@ -453,6 +453,23 @@ impl Spot {
         }
     }
 
+    /// What player `p` ends with when it gives up at `node`, on the scale of the
+    /// terminals' payoffs: it loses what it has put in. EVs are counted from
+    /// here, so a fold is 0.
+    pub fn given_up(&self, node: &crate::tree::Node, p: usize) -> f64 {
+        match &self.icm {
+            Some(t) => t.given_up(p, node.put),
+            None => -node.put[p],
+        }
+    }
+
+    /// What the whole pot at `node` is worth to each player, in the units of
+    /// the EVs, where that is not the pot itself: with prizes at stake.
+    pub fn pot_worth(&self, node: &crate::tree::Node) -> Option<[f64; 2]> {
+        let t = self.icm.as_ref()?;
+        Some([0, 1].map(|p| t.pot_worth(p, node.put)))
+    }
+
     /// Indices into suit_perms that fix every dealt card (the stabilizer of
     /// the cards revealed so far).
     pub fn perms_fixing(&self, dealt: &Dealt) -> Vec<usize> {
@@ -552,6 +569,16 @@ impl Spot {
             Storage::F32 => entries * 2 * 4,
             // 2 bytes per entry plus four per-node f32 scale arrays
             Storage::Compressed => entries * 2 * 2 + self.tree.nodes.len() as u64 * 16,
+        }
+    }
+
+    /// Bytes the free villain of "trust the read" (`rnr.rs`) adds to that when
+    /// he is player `p`: regrets and strategy sums of his own.
+    pub fn free_bytes_for(&self, storage: Storage, p: usize) -> u64 {
+        let entries = self.tree.data_size[p];
+        match storage {
+            Storage::F32 => entries * 2 * 4,
+            Storage::Compressed => entries * 2 * 2 + self.tree.nodes.len() as u64 * 8,
         }
     }
 
@@ -797,6 +824,38 @@ pub fn showdown_cfv(
     tie: f32,
     out: &mut [f32],
 ) {
+    // Without rake or prizes a split pot pays 0: no need to know who ties.
+    let price = if tie == 0.0 {
+        showdown::<false>
+    } else {
+        showdown::<true>
+    };
+    let pays = [win, lose, tie].map(f64::from);
+    price(
+        eval,
+        me,
+        hands_me,
+        hands_opp,
+        reach_opp,
+        same_combo_me,
+        pays,
+        out,
+    )
+}
+
+/// `showdown_cfv`. `TIES`: whether split pots are counted, or left out because
+/// they pay 0.
+#[allow(clippy::too_many_arguments)]
+fn showdown<const TIES: bool>(
+    eval: &RiverBoardEval,
+    me: usize,
+    hands_me: &[HandInfo],
+    hands_opp: &[HandInfo],
+    reach_opp: &[f32],
+    same_combo_me: &[u32],
+    [win, lose, tie]: [f64; 3],
+    out: &mut [f32],
+) {
     let mine = &eval.sorted[me];
     let opps = &eval.sorted[1 - me];
 
@@ -814,8 +873,10 @@ pub fn showdown_cfv(
         }
         lower.write(all.beside(&hands_me[i as usize]));
     }
-    for &(_, j) in weaker {
-        all.add(&hands_opp[j as usize], reach_opp[j as usize]);
+    if TIES {
+        for &(_, j) in weaker {
+            all.add(&hands_opp[j as usize], reach_opp[j as usize]);
+        }
     }
 
     // Pass 2 (descending): strictly stronger opponent reach, then finalize.
@@ -827,17 +888,20 @@ pub fn showdown_cfv(
         }
         let h = &hands_me[i as usize];
         let higher = above.beside(h);
-        let same = same_combo_me[i as usize];
-        let same_r = if same != SENTINEL {
-            reach_opp[same as usize]
-        } else {
-            0.0
-        };
-        let valid = all.beside(h) + same_r as f64;
         // SAFETY: pass 1 wrote every value
         let lo = unsafe { lo.assume_init() };
-        let ti = valid - lo - higher;
-        out[i as usize] = (win as f64 * lo + lose as f64 * higher + tie as f64 * ti) as f32;
+        let mut value = win * lo + lose * higher;
+        if TIES {
+            let same = same_combo_me[i as usize];
+            let same_r = if same != SENTINEL {
+                reach_opp[same as usize]
+            } else {
+                0.0
+            };
+            let valid = all.beside(h) + same_r as f64;
+            value += tie * (valid - lo - higher);
+        }
+        out[i as usize] = value as f32;
     }
 }
 
@@ -1073,12 +1137,14 @@ mod terminal_tests {
                     fold_cfv(me, opp, &reach, same, -31.7, &mut got);
                     plain_fold(me, opp, &reach, same, -31.7, &mut want);
                     assert_eq!(bits(&got), bits(&want), "fold, {board} {card} {p}");
-                    let (win, lose, tie) = (29.3, -31.7, -1.2);
-                    got.fill(0.0);
-                    want.fill(0.0);
-                    showdown_cfv(eval, p, me, opp, &reach, same, win, lose, tie, &mut got);
-                    plain_showdown(eval, p, me, opp, &reach, same, win, lose, tie, &mut want);
-                    assert_eq!(bits(&got), bits(&want), "showdown, {board} {card} {p}");
+                    for (win, lose, tie) in [(29.3, -31.7, -1.2), (31.7, -31.7, 0.0)] {
+                        got.fill(0.0);
+                        want.fill(0.0);
+                        showdown_cfv(eval, p, me, opp, &reach, same, win, lose, tie, &mut got);
+                        plain_showdown(eval, p, me, opp, &reach, same, win, lose, tie, &mut want);
+                        let which = format!("showdown, {board} {card} {p} {tie}");
+                        assert_eq!(bits(&got), bits(&want), "{which}");
+                    }
                 }
             }
         }

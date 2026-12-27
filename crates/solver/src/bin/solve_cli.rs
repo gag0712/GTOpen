@@ -6,7 +6,8 @@
 //!
 //! `--save` writes a GTOpen save after the run (magic `GTOSOLVE2`, or
 //! `GTOSOLVE3` for an ICM tree, which older binaries refuse rather than
-//! continue as a chip-EV game); `resume` continues one. On resume the
+//! continue as a chip-EV game, or `GTOSOLVEU` for a solve with the "trust the
+//! read" dial below 100%, see `save.rs`); `resume` continues one. On resume the
 //! iteration positional is a DELTA added to the save's iteration count
 //! (default 300, zero rejected). The save header carries the algorithm and the
 //! isomorphism switch, which a resume adopts; SOLVER_ALGO/SOLVER_ISO override
@@ -992,6 +993,8 @@ enum WhenFull {
 }
 
 /// Solve to target/max without per-check prints; returns (iterations, exploit%).
+/// A `target` below 0 asks for all `max_iterations` rounds: the accuracy is
+/// then worked out once, at the end.
 fn solve_quiet(
     solver: &mut Solver,
     max_iterations: u32,
@@ -1030,7 +1033,8 @@ fn solve_quiet(
         };
         loop {
             gpu_ok(gpu.iterate(), "gpu iterate failed");
-            let check = gpu.iteration % 20 == 0 || gpu.iteration >= max_iterations;
+            let check =
+                (target >= 0.0 && gpu.iteration % 20 == 0) || gpu.iteration >= max_iterations;
             if check {
                 let e = gpu_ok(gpu.exploitability(solver), "gpu exploitability failed");
                 let pct = e / pot * 100.0;
@@ -1045,7 +1049,7 @@ fn solve_quiet(
     let opts = RunOptions {
         max_iterations,
         target_exploit_pct: target,
-        check_every: 20,
+        check_every: if target >= 0.0 { 20 } else { max_iterations },
     };
     let stop = AtomicBool::new(false);
     let p = solver.run(&opts, &stop, |_| {});

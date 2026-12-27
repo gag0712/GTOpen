@@ -350,4 +350,6 @@ is then not the check's, so a decision's stored `path` (action indices in the
 check's tree) is not used: `browsePath` walks the job's own steps down the
 tree that was built (an action by kind, a bet or raise by the nearest amount,
 as `pick_action` does). The check itself keeps its small menus: it solves a
-session's worth of flops.
+session's worth of flops. A flop three players took opens on the check's own
+menu, and there the `path` is used, but only of a result that names its `rules`:
+an older one had another tree where the stacks differ.

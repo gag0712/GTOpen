@@ -186,11 +186,20 @@ How it works:
   then, so a round goes down the tree once in all.
 - Pots of three and more players take most of the time. In each of the coupled
   deck's 1,024 samples the classes that tie share one integral, worked out by a
-  Gauss rule with as many points as the number of opponents needs.
+  Gauss rule with as many points as the number of opponents needs. A round reads
+  64 of the samples until the solve is nearly done, the very ones the CPU engine
+  reads (`preflop/sample_share.rs`), a check all of them.
 - With payouts a seat's value is linear in its chances of the pots. `prizes`
-  works out what each pot is worth before the pots are priced.
-- The leaf nets run on the CPU, every 50 rounds as always. Their corrections are
-  all that goes to the GPU.
+  works out what each pot is worth before the pots are priced. Where it changes
+  nothing for a seat which of the others win, that is done once for the whole
+  solve; for the rest `matchups` weighs the ranges asked for against each other
+  every round. What a split pot of two all-in players is worth beyond that comes
+  on top: `split` adds it for the two, `prizes` for those who folded. How often
+  the two split is worked out with the other matchups, for the ranges of such
+  all-ins only (`tie_rows`).
+- The leaf nets run on the CPU, every 25 rounds (`REFRESH_EVERY_APART`): they
+  take as long as some of the GPU's rounds. Where one processor does both it is
+  every 5. Their corrections are all that goes to the GPU.
 - A command buffer holds about 40 ms of an M1 Max. STOP is looked at between
   them.
 - The CPU's solver gets the strategies about every second. Browse shows those,
@@ -207,7 +216,8 @@ and to 0.056 on the CPU when only the first round was played on the GPU.
 Speed: M1 Max, 2026-12-26, macOS 27, `examples/preflop_metal_bench.rs` with the
 games the page builds and nothing else running, milliseconds a round once 52
 rounds are played, the least and the most of four pairs in alternating order.
-The CPU engine used all 10 cores.
+The CPU engine used all 10 cores. These are rounds on all 1,024 samples, the
+last ones of a solve; the others are several times as fast on both engines.
 
 | Game | Nodes | CPU | Metal | Metal against the CPU | Accuracy check, CPU | Metal | GPU buffers |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -222,7 +232,7 @@ coupled deck: 16 ms a round with 4 players, 450 to 510 with 6. The small games
 around the threshold take 0.4 to 1.2 ms a round. To measure again:
 
 ```sh
-cargo run --release -p solver --features metal --example preflop_metal_bench -- 2 4 6icm 6 8 --pairs 4
+cargo run --release -p solver --features metal --example preflop_metal_bench -- 2 4 6icm 6 8 --pairs 4 --samples 1024
 ```
 
 ## Tests

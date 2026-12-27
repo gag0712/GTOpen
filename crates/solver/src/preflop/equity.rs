@@ -266,7 +266,7 @@ fn counted_over_boards(weigh: [u16; 2]) -> Vec<u32> {
 
 /// How often two hands split the pot, for every pair of classes: exact, and
 /// symmetric. A split counts as half a win in `EquityTable`, which is right
-/// for chips; a bounty is not paid in one, so those games need it apart.
+/// for chips; nobody goes out in one, so games with prizes need it apart.
 pub struct TieTable {
     /// t[i * 169 + j]
     pub t: Vec<f32>,

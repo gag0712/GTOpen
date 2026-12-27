@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { readHistory } from '../web/js/hand_history.js';
-import { flopJob, isThreeJob, threeSpot, threeNote, handScore, browseMenus, THREE_MENUS, THREE_LEVEL, ADDED_WEIGHT } from '../web/js/hand_check.js';
+import { flopJob, isThreeJob, jobNow, threeSpot, threeNote, handScore, browseMenus, THREE_MENUS, THREE_LEVEL, ADDED_WEIGHT } from '../web/js/hand_check.js';
 import { timeline, sizedDecision } from '../web/js/hand_words.js';
 import { oddsOf, bareOdds, moneyAt, lacksOdds, lacksCutEq } from '../web/js/hand_odds.js';
 import { lacksWhy, oldRules, whyNote, leftOutNote, decisionWhys } from '../web/js/hand_why.js';
@@ -65,6 +65,29 @@ assert.deepEqual(flopJob(raiser, exp, { held }), { skip: '3 players saw the flop
 {
   const big = { ...raiser, river: raiser.river.map(s => (s.a === 'bet' ? { ...s, to: 26 } : s)) };
   assert.equal(flopJob(big, exp, { held, three: true }).spot.allin_threshold, 100);
+}
+// most of what can be won or lost: on the river BB has 32.5 left and BTN 28.5
+{
+  const bets = (to, more = {}) => ({ ...raiser, river: raiser.river.map(s => (s.a === 'bet' ? { ...s, to, ...more } : s)) });
+  const rule = (...x) => flopJob(bets(...x), exp, { held, three: true }).spot.allin_threshold;
+  assert.equal(rule(19), 67);
+  assert.equal(rule(20), 100);     // 62% of what BB has, and 70% of what BTN has
+  assert.equal(rule(28), 100);
+  // all BTN has or more is all-in in the tree with the rule and without
+  assert.deepEqual([rule(28.5), rule(30), rule(32.5, { allin: true })], [67, 67, 67]);
+  // SB has more than both, and has folded
+  const deep = { ...bets(20), seats: raiser.seats.map((s, i) => (i === 4 ? { ...s, stack: 100 } : s)) };
+  assert.equal(flopJob(deep, exp, { held, three: true }).spot.allin_threshold, 100);
+
+  // a job kept with the session from before that: the rule as it is now, the rest as it was
+  const now = flopJob(bets(20), exp, { held, three: true }), kept = { ...now, spot: { ...now.spot, allin_threshold: 67 } };
+  assert.deepEqual(jobNow(kept, bets(20)), now);
+  assert.equal(kept.spot.allin_threshold, 67);
+  const doc = { hands: [bets(20)], pre: { 9301: { decisions: [], cut: null } }, skips: {}, jobs: { 9301: kept } };
+  assert.equal(rowsOf(doc, {})[0].job.spot.allin_threshold, 100);
+  // (nothing to change it by, or another kind of job)
+  const two = { id: '1', spot: { range_oop: 'AA', allin_threshold: 67 } };
+  for (const x of [[kept, undefined], [two, bets(20)], [null, bets(20)]]) assert.equal(jobNow(...x), x[0]);
 }
 // the user's cards are not in the range that reaches the flop
 {

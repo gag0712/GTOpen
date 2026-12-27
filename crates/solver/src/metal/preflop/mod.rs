@@ -9,8 +9,8 @@
 //! After a seat has learned only its own reaches have moved, so a round goes
 //! down the tree once in all. The flop corrections of the leaf nets are worked
 //! out on the CPU (`PreflopSolver::refresh_leaf_values`) and handed over by
-//! `upload_leaf_corr`: they are due every 50 rounds and take less than one of
-//! the CPU's.
+//! `upload_leaf_corr`. That takes as long as some of the GPU's rounds, so the
+//! app has it done every `REFRESH_EVERY_APART` rounds only.
 
 mod size;
 
@@ -29,6 +29,7 @@ use crate::preflop::{
     equity::{class_prob, NUM_CLASSES},
     metal_plan::{self, Blocks, DeckTables, Equities, Plan, Price, Span, ThreeTables, LANES},
     rnr::PfTrustReadout,
+    sample_share::{self, ALL_SAMPLES, LEARN_SEED},
     PreflopSolver,
 };
 
@@ -57,6 +58,10 @@ const EXACT_GROUP: usize = (NUM_CLASSES * EXACT_POTS / 4).next_multiple_of(LANES
 /// Work in one command buffer, in nanoseconds of an M1 Max (`Which::cost`).
 /// The smallest Apple GPU takes four to five times as long.
 const BUFFER_WORK: u64 = 40_000_000;
+
+/// Every sample, in runs of `LANES`; the windows start at each of those.
+const EVERY_RUN: (u32, u32) = (0, ALL_SAMPLES / LANES as u32);
+const _: () = assert!(sample_share::WINDOW_STEP == LANES);
 
 /// Command buffers in flight before the caller waits for the oldest: enough
 /// to keep the GPU busy, few enough for STOP to act at once.
@@ -97,6 +102,7 @@ struct Tables {
     mass: u64,
     ranks: u64,
     matchups: u64,
+    tie_rows: u64,
     regrets: u64,
     sums: u64,
     values: u64,
@@ -106,7 +112,6 @@ struct Tables {
     seats: u32,
     blockers: u32,
     blocks: u32,
-    bounties: u32,
     trust: f32,
     arena: u32,
 }
@@ -123,6 +128,8 @@ struct Args {
     pos: f32,
     neg: f32,
     sums: f32,
+    batch: u32,
+    batches: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,10 +224,14 @@ impl Which {
         }
     }
 
-    /// Nanoseconds an entry takes on an M1 Max, to cut command buffers.
-    fn cost(self) -> u64 {
+    /// Nanoseconds an entry takes on an M1 Max, to cut command buffers; a pot
+    /// of the coupled deck on `runs` runs of its samples.
+    fn cost(self, runs: u64) -> u64 {
         match self {
-            Which::Deck(n) => [2000, 3500, 4500, 7500, 9000, 12000, 15000][n as usize - 2],
+            Which::Deck(n) => {
+                let every = [2000, 3500, 4500, 7500, 9000, 12000, 15000][n as usize - 2];
+                every * (runs + 1) / (EVERY_RUN.1 as u64 + 1)
+            }
             Which::Exact => 6500,
             Which::HeadsUp | Which::Product | Which::Split | Which::Matchups => 300,
             Which::Leaves | Which::Own => 60,
@@ -258,6 +269,7 @@ struct Op {
 
 /// A seat's pass, in the order of its phases.
 struct Pass {
+    seat: usize,
     /// Pots and leaves: they read reaches and write the leaves' values, and
     /// nothing else that lasts.
     price: Vec<Op>,
@@ -311,6 +323,11 @@ pub struct MetalPreflop {
     evaluation: Vec<Op>,
     reaches: Reaches,
     corrections_version: (u32, u32),
+    /// Samples a learning pass prices the sampled pots on (sample_share.rs).
+    learning: u32,
+    /// The runs of `LANES` samples that what is queued now reads: the first and
+    /// how many.
+    window: (u32, u32),
     /// The command buffer being filled and the work it still has room for.
     open: Option<(Encoder, u64)>,
     pending: Vec<Pending>,
@@ -466,6 +483,7 @@ impl MetalPreflop {
             mass: mass.address(),
             ranks: ranks.address(),
             matchups: matchups.address(),
+            tie_rows: put(device.upload(&plan.tie_rows))?,
             regrets: regrets.address(),
             sums: sums.address(),
             values: values.address(),
@@ -475,7 +493,6 @@ impl MetalPreflop {
             seats: plan.seats as u32,
             blockers: s.cfg.card_removal as u32,
             blocks: plan.reach_blocks as u32,
-            bounties: s.cfg.has_bounties() as u32,
             trust: trust.map_or(1.0, |t| t.trust),
             arena: arena_len as u32,
         };
@@ -512,6 +529,8 @@ impl MetalPreflop {
             evaluation: schedule.evaluation(s),
             reaches: Reaches::None,
             corrections_version: (u32::MAX, u32::MAX),
+            learning: ALL_SAMPLES,
+            window: EVERY_RUN,
             open: None,
             pending: Vec::new(),
             failed: None,
@@ -526,6 +545,19 @@ impl MetalPreflop {
     /// Bytes of GPU buffers the solve holds.
     pub fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    /// Learn on `samples` of the 1,024 a pass from the next round on
+    /// (sample_share.rs). Every check reads all of them.
+    pub fn learn_on(&mut self, samples: u32) -> Result<(), String> {
+        sample_share::fits(samples)?;
+        self.learning = samples;
+        Ok(())
+    }
+
+    /// Samples a learning pass reads.
+    pub fn learning_samples(&self) -> u32 {
+        self.learning
     }
 
     /// One round on `s`'s count, with what `PreflopSolver::try_iterate` does
@@ -591,7 +623,12 @@ impl MetalPreflop {
                 whole = Ok(false);
                 break;
             }
+            if self.learning < ALL_SAMPLES {
+                let first = sample_share::window(LEARN_SEED, *iteration, pass.seat);
+                self.window = (first as u32, self.learning / LANES as u32);
+            }
             whole = self.run(&pass.price, stop);
+            self.window = EVERY_RUN;
             if !matches!(whole, Ok(true)) {
                 break;
             }
@@ -776,8 +813,9 @@ impl MetalPreflop {
         for op in ops {
             let kernel = op.which.index();
             let shared = op.which.shared(self.rooms);
-            let each = op.which.cost();
+            let each = op.which.cost(self.window.1 as u64);
             let mut args = op.args;
+            (args.batch, args.batches) = self.window;
             let mut left = op.args.count;
             while left > 0 {
                 let (mut enc, room) = match self.open.take() {
@@ -859,14 +897,10 @@ fn three_of(s: &PreflopSolver) -> usize {
     s.three_way.as_ref().map_or(0, |_| ThreeTables::LEN)
 }
 
-/// One table for payouts, two with bounties.
+/// With payouts: a row for each reach block, then the rows for splits.
 fn matchups_of(s: &PreflopSolver, plan: &Plan) -> usize {
-    let tables = match (&s.cfg.icm, s.cfg.has_bounties()) {
-        (None, _) => 0,
-        (_, false) => 1,
-        (_, true) => 2,
-    };
-    tables * plan.reach_blocks * NUM_CLASSES
+    let rows = s.icm.as_ref().map_or(0, |_| plan.reach_blocks + plan.ties);
+    rows * NUM_CLASSES
 }
 
 /// Bytes of GPU buffers for a planned game.
@@ -885,6 +919,7 @@ fn bytes_of(s: &PreflopSolver, plan: &Plan) -> u64 {
         + plan.sources.len()
         + plan.kid_slots.len()
         + plan.lists.len()
+        + plan.tie_rows.len()
         + plan.prize_items.len()
         + plan.masks.len()
         + plan.winners.len()
@@ -936,7 +971,12 @@ impl Schedule<'_> {
             end(&mut down);
         }
         self.weigh(&[self.plan.by_seat[p].blocks], &mut down);
-        Pass { price, learn, down }
+        Pass {
+            seat: p,
+            price,
+            learn,
+            down,
+        }
     }
 
     /// Everybody's reaches; `mode` 1 for the average strategies.
@@ -964,6 +1004,7 @@ impl Schedule<'_> {
         end(ops);
         for b in blocks {
             push(ops, op(Which::Matchups, b.fours, 0, 0));
+            push(ops, op(Which::Matchups, b.ties, 0, 1));
         }
         end(ops);
     }

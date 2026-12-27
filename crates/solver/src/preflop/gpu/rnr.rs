@@ -468,9 +468,11 @@ impl PreflopGpu {
         let trust = r.trust;
         for (p, role) in passes {
             if stopped() {
+                self.rotate_samples(None)?;
                 self.stream.synchronize().map_err(e)?;
                 return Ok(false);
             }
+            self.rotate_samples(Some((*iteration, p)))?;
             let pass = |g: &mut Self, r: &mut GpuRnr| -> Result<(), String> {
                 g.rnr_mix(r, 0, trust)?;
                 g.rnr_with_role(r, role, |g| g.sweep(p, 0))
@@ -589,6 +591,7 @@ impl PreflopGpu {
 
     /// Gaps and EVs of the trust game, as `PreflopSolver::rnr_gaps_and_evs`.
     pub(super) fn rnr_gaps_and_evs(&mut self) -> Result<(Vec<f64>, Vec<f64>), String> {
+        self.rotate_samples(None)?;
         let mut r = self.rnr.take().expect("trust dial engine");
         let result = (|| {
             let np = self.np as usize;
@@ -613,7 +616,7 @@ impl PreflopGpu {
             }
             for j in 0..k {
                 let q = r.seats[j];
-                let read = self.rnr_eval_role(&mut r, 1 + k + j, &[(q as i32, br_mode(q))])?[0];
+                let read = self.rnr_eval_role(&mut r, 1 + k + j, &[(q as i32, 0)])?[0];
                 let free = self.rnr_eval_role(&mut r, 1 + j, &[(q as i32, 3)])?[0];
                 gaps[q] = free.0 - free.1;
                 evs[q] = t as f64 * read.1 + (1.0 - t as f64) * free.1;
@@ -626,6 +629,7 @@ impl PreflopGpu {
 
     /// The trust readout from the device arenas.
     pub(super) fn rnr_readout(&mut self) -> Result<PfTrustReadout, String> {
+        self.rotate_samples(None)?;
         let mut r = self.rnr.take().expect("trust dial engine");
         let result = (|| {
             let hero = r.hero as i32;

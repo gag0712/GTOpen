@@ -21,9 +21,10 @@ const size = { bet: '33,75', raise: '60' }, menu = [size, size, size];
 const two = { board: 'AhKd2c', starting_pot: 6, effective_stack: 97, rake_pct: 0, rake_cap: 0, max_raises: 3, range_oop: 'AA', range_ip: 'KK', oop: menu, ip: menu, positions: ['BB', 'BTN'] };
 const three = { board: 'AhKd2c', starting_pot: 9, stacks: [97, 97, 97], ranges: ['AA', 'KK', 'QQ'], seats: ['BB', 'CO', 'BTN'], rake_pct: 0, rake_cap: 0, max_raises: 3, sizes: menu };
 const icm = { payouts: [50, 30, 20], field: [97] };
-const spots = { A: two, B: { ...two, effective_stack: 60 }, T: three, U: { ...three, starting_pot: 12 }, raked: { ...two, rake_pct: 5, rake_cap: 3 }, prizes: { ...three, icm } };
+const uneven = { ...three, stacks: [97, 20, 20] };
+const spots = { A: two, B: { ...two, effective_stack: 60 }, T: three, U: { ...three, starting_pot: 12 }, raked: { ...two, rake_pct: 5, rake_cap: 3 }, prizes: { ...three, icm }, older: uneven, newer: uneven };
 const players = name => (spots[name].ranges ? 3 : 2);
-const kind = name => (players(name) === 3 ? { kind: 'three' } : {});
+const kind = name => (players(name) === 3 ? { kind: 'three', ...(name === 'newer' ? { rules: { growing_limit: true } } : {}) } : {});
 const bets = { kind: 'action', actor: 0, street: 0, pot: 6, actions: ['Check', 'Bet 2 (33%)'], kinds: ['check', 'bet'] };
 // at the first decision a report has each player's equity, at a later one of the turn or river it has not
 const equity = line => (line ? {} : { eq: 0.4, eqr: 1 });
@@ -46,8 +47,8 @@ const { initReports } = await import('../web/js/reports.js');
 // the same boxes as app.js gives it
 const app = web('js/app.js'), from = app.indexOf('initReports({');
 const els = Object.fromEntries([...app.slice(from, app.indexOf('toast,', from)).matchAll(/(\w+): \$\('([^']+)'\)/g)].map(m => [m[1], $(m[2])]));
-const failed = [];
-initReports({ els, toast() {}, onError: e => failed.push(e), currentSpot: () => two, villains: () => null, openInBrowse() {}, openLine() {} });
+const failed = [], opened = [];
+initReports({ els, toast() {}, onError: e => failed.push(e), currentSpot: () => two, villains: () => null, openInBrowse: (...to) => opened.push(to), openLine() {} });
 await until('the library is there', () => els.library.querySelector('.report-item'));
 const open = async name => { await els.library.querySelectorAll('.report-item').find(r => r.dataset.name === name).click(); await wait(40); };
 const compare = async name => {
@@ -121,6 +122,31 @@ assert.deepEqual(failed, []);
   await open('T');
   await compare('U');
   assert.equal(picked(), 'adbet', 'three players have no such column');
+}
+
+// OPEN IN BROWSE at a later decision. With different stacks a report that names no rules had other
+// trees than Browse builds, so its action numbers are not used, and Compare says what differs
+{
+  const check = () => els.ribbon.querySelectorAll('.hist-chip').find(c => /Check/.test(c.textContent));
+  for (const [name, steps] of [['T', [0]], ['newer', [0]], ['older', []]]) {
+    await open(name);
+    await document.querySelectorAll('#rep-display button').find(b => b.dataset.display === 'table').click(); await wait(40);
+    await check().click(); await wait(40);
+    await els.table.querySelectorAll('.combo-row').find(r => /7♠ 6♠ 5♥/.test(words(r))).click(); await wait(40);
+    const button = els.detail.querySelector('#rep-open');
+    assert.equal(/at this point of the hand/.test(button.dataset.tip), steps.length > 0, name);
+    opened.length = 0;
+    await button.click();
+    assert.deepEqual(opened, [[spots[name], BOARDS[1], steps]], name);
+  }
+  const differs = () => words(els.compare.querySelector('.rep-compare-diff'));
+  await compare('newer');
+  assert.equal(differs(), 'Differs: all-in rules old vs new');
+  await compare('');
+  await open('T');
+  await compare('newer');
+  assert.equal(differs(), 'Differs: stacks 97/97/97 vs 97/20/20');
+  await compare('');
 }
 
 // what the EVs of the players add up to: rake and prizes take from the pot

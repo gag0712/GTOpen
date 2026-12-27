@@ -64,7 +64,7 @@ pub(super) fn configs() -> Vec<PreflopConfig> {
         ),
     ];
     let mut games = vec![
-        icm(short, &[50.0, 30.0, 20.0], &[]),
+        icm(short.clone(), &[50.0, 30.0, 20.0], &[]),
         icm(four, &[40.0, 25.0, 15.0, 10.0, 10.0], &[12.0]),
         icm(
             equal,
@@ -73,6 +73,8 @@ pub(super) fn configs() -> Vec<PreflopConfig> {
         ),
     ];
     games.extend(knockouts);
+    // One prize for the winner: no split pots to count.
+    games.push(icm(short, &[100.0], &[12.0]));
     games
 }
 
@@ -83,7 +85,12 @@ fn icm_terminals_match_cpu() {
         c
     });
     for cfg in configs().into_iter().chain(blockers) {
-        for model in ["coupled_deck_v1", "legacy_product", "three_way_table_v1"] {
+        for (model, packed) in [
+            ("coupled_deck_v1", true),
+            ("coupled_deck_v1", false),
+            ("legacy_product", false),
+            ("three_way_table_v1", true),
+        ] {
             if cfg.card_removal && model == "legacy_product" {
                 continue; // only old saves use it, and it does not know blockers
             }
@@ -94,6 +101,13 @@ fn icm_terminals_match_cpu() {
                 s.set_multiway_equity_model(model).unwrap();
             }
             let mut gpu = PreflopGpu::new(&s, 4000).unwrap();
+            if packed {
+                gpu = PreflopGpu::packed(&s, 4000, gpu, || Err("not packed".into()))
+                    .unwrap()
+                    .0;
+            }
+            // (a game all of whose pots are in the exact table has none to pack)
+            assert_eq!(gpu.static_cdf.is_some(), packed && gpu.use_multiway != 0);
             assert!(gpu.icm.is_some());
             let terms: Vec<usize> = (0..s.nodes.len())
                 .filter(|&i| s.nodes[i].kind != KIND_ACTION)
@@ -101,77 +115,105 @@ fn icm_terminals_match_cpu() {
             let sources = gpu.stream.clone_dtoh(&gpu.d_reach_src).unwrap();
             let slots = gpu.stream.clone_dtoh(&gpu.d_val_slot).unwrap();
             gpu.down(1, 0).unwrap();
-            // Uneven unit-mass ranges, so seats and classes differ.
             let mut reaches = gpu.stream.clone_dtoh(&gpu.d_reach).unwrap();
-            for (block, r) in reaches.chunks_exact_mut(NUM_CLASSES).enumerate() {
-                for (h, x) in r.iter_mut().enumerate() {
-                    *x *= 1.0 + ((h * 7 + block) % 5) as f32;
-                }
-                let mass: f32 = r.iter().sum();
-                if mass > 0.0 {
-                    for x in r {
-                        *x /= mass;
+            let (mut worst, mut reached, mut empty) = (0f32, 0, 0);
+            for somebody_gone in [false, true] {
+                // Uneven unit-mass ranges, so seats and classes differ. Then
+                // some of them have no hand left, and nobody else gets there.
+                for (block, r) in reaches.chunks_exact_mut(NUM_CLASSES).enumerate() {
+                    if somebody_gone {
+                        if block >= s.n && block % 5 == 3 {
+                            r.fill(0.0);
+                        }
+                        continue;
+                    }
+                    for (h, x) in r.iter_mut().enumerate() {
+                        *x *= 1.0 + ((h * 7 + block) % 5) as f32;
+                    }
+                    let mass: f32 = r.iter().sum();
+                    if mass > 0.0 {
+                        for x in r {
+                            *x /= mass;
+                        }
                     }
                 }
-            }
-            gpu.d_reach = gpu.stream.clone_htod(&reaches).unwrap();
-            unsafe {
-                gpu.stream
-                    .launch_builder(&gpu.f_reach_mass)
-                    .arg(&gpu.d_reach)
-                    .arg(&mut gpu.d_reach_mass)
-                    .launch(LaunchConfig {
-                        block_dim: (128, 1, 1),
-                        ..PreflopGpu::cfg((reaches.len() / NUM_CLASSES) as u32)
-                    })
-                    .unwrap();
-            }
-            gpu.removal_rank_mass().unwrap();
-            // Heads-up pots read cached equities of the replaced reach.
-            gpu.refresh_eq_cache(s.n).unwrap();
-            let mut worst = 0f32;
-            // Twice through the seats: each pass must rewrite what the last left.
-            for p in (0..s.n).chain(0..s.n) {
-                gpu.terminals(p as i32).unwrap();
-                let actual = gpu.stream.clone_dtoh(&gpu.d_val).unwrap();
-                for &t in &terms {
-                    let local: Vec<Vec<f32>> = (0..s.n)
-                        .map(|q| {
-                            let base = sources[t * s.n + q] as usize * NUM_CLASSES;
-                            reaches[base..base + NUM_CLASSES].to_vec()
+                gpu.d_reach = gpu.stream.clone_htod(&reaches).unwrap();
+                unsafe {
+                    gpu.stream
+                        .launch_builder(&gpu.f_reach_mass)
+                        .arg(&gpu.d_reach)
+                        .arg(&mut gpu.d_reach_mass)
+                        .launch(LaunchConfig {
+                            block_dim: (128, 1, 1),
+                            ..PreflopGpu::cfg((reaches.len() / NUM_CLASSES) as u32)
                         })
-                        .collect();
-                    let mut expected = vec![0f32; NUM_CLASSES];
-                    s.terminal_value(t, p, &local, &mut expected);
-                    let base = slots[t] as usize * NUM_CLASSES;
-                    let tolerance = 1e-4 * (1.0 + s.nodes[t].pot as f32);
-                    for h in 0..NUM_CLASSES {
-                        let err = (actual[base + h] - expected[h]).abs();
-                        worst = worst.max(err);
-                        assert!(err <= tolerance,
-                            "{model}, blockers {}, {} seats, terminal {t} (live {:b}, {} pots), p {p}, h {h}: gpu {} vs cpu {}",
-                            s.cfg.card_removal, s.n, s.nodes[t].live, s.nodes[t].side_pots.len(), actual[base + h], expected[h]);
+                        .unwrap();
+                }
+                gpu.removal_rank_mass().unwrap();
+                // Heads-up pots read cached equities of the replaced reach.
+                gpu.refresh_eq_cache(s.n).unwrap();
+                // Twice through the seats: each pass must rewrite what the last left.
+                for p in (0..s.n).chain(0..s.n) {
+                    gpu.terminals(p as i32).unwrap();
+                    let actual = gpu.stream.clone_dtoh(&gpu.d_val).unwrap();
+                    for &t in &terms {
+                        let local: Vec<Vec<f32>> = (0..s.n)
+                            .map(|q| {
+                                let base = sources[t * s.n + q] as usize * NUM_CLASSES;
+                                reaches[base..base + NUM_CLASSES].to_vec()
+                            })
+                            .collect();
+                        let mut others = (0..s.n).filter(|&q| q != p);
+                        if others.any(|q| local[q].iter().all(|&x| x == 0.0)) {
+                            empty += 1;
+                        } else {
+                            reached += 1;
+                        }
+                        let mut expected = vec![0f32; NUM_CLASSES];
+                        s.terminal_value(t, p, &local, &mut expected);
+                        let base = slots[t] as usize * NUM_CLASSES;
+                        let tolerance = 1e-4 * (1.0 + s.nodes[t].pot as f32);
+                        for h in 0..NUM_CLASSES {
+                            let err = (actual[base + h] - expected[h]).abs();
+                            worst = worst.max(err);
+                            assert!(err <= tolerance,
+                                "{model}, blockers {}, {} seats, terminal {t} (live {:b}, {} pots), p {p}, h {h}: gpu {} vs cpu {}",
+                                s.cfg.card_removal, s.n, s.nodes[t].live, s.nodes[t].side_pots.len(), actual[base + h], expected[h]);
+                        }
                     }
                 }
             }
+            assert!(empty > 20 && reached > empty, "{empty} of {reached}");
             eprintln!(
-                "{model}, blockers {}, {} seats: worst ICM terminal error {worst:e}",
-                s.cfg.card_removal, s.n
+                "{model}, packed {}, blockers {}, {} seats: worst ICM terminal error {worst:e}",
+                gpu.static_cdf.is_some(),
+                s.cfg.card_removal,
+                s.n
             );
         }
     }
 }
 
 #[test]
-fn icm_games_take_the_normal_plan_and_solve() {
+fn icm_games_take_the_normal_plan_with_packed_tables_and_solve() {
     let cfg: PreflopConfig = serde_json::from_value(serde_json::json!({
         "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0],
         "stack": 10.0, "stacks": [10.0, 4.0, 7.0], "ante": 0.125, "open_raises": [2.0],
         "raise_mults": [], "max_raises": 2, "add_allin": true, "realization": "raw"
     }))
     .unwrap();
-    let mut cfg = icm(cfg, &[50.0, 30.0, 20.0], &[]);
-    for (blockers, bounties) in [(false, false), (true, false), (true, true)] {
+    let side_pots = icm(cfg, &[50.0, 30.0, 20.0], &[]);
+    let mut equal_stacks = side_pots.clone();
+    equal_stacks.stacks = None;
+    for (cfg, blockers, bounties) in [
+        (&side_pots, false, false),
+        (&equal_stacks, false, false),
+        (&side_pots, true, false),
+        (&equal_stacks, true, true),
+        (&side_pots, true, true),
+    ] {
+        let equal = cfg.stacks.is_none();
+        let mut cfg = cfg.clone();
         cfg.card_removal = blockers;
         if bounties {
             cfg.icm.as_mut().unwrap().bounties = Some(crate::preflop::Bounties {
@@ -190,7 +232,7 @@ fn icm_games_take_the_normal_plan_and_solve() {
         );
         let (mut gpu, selection) = PreflopGpu::new_throughput(&on_gpu, 2000).unwrap();
         assert_eq!(selection.mode, "normal_gpu");
-        assert!(!selection.static_cdf);
+        assert!(selection.static_cdf, "{selection:?}");
         let mut on_cpu = PreflopSolver::new(cfg.clone(), table()).unwrap();
         for _ in 0..200 {
             gpu.iterate(&mut on_gpu).unwrap();
@@ -200,8 +242,118 @@ fn icm_games_take_the_normal_plan_and_solve() {
         // The CPU's own ICM best responses grade both strategies.
         let (g, c): (f64, f64) = (on_gpu.br_gaps().iter().sum(), on_cpu.br_gaps().iter().sum());
         eprintln!(
-            "blockers {blockers}, bounties {bounties}: ICM gap sums after 200 iterations: gpu {g:.5} bb, cpu {c:.5} bb"
+            "equal stacks {equal}, blockers {blockers}, bounties {bounties}: ICM gap sums after 200 iterations: gpu {g:.5} bb, cpu {c:.5} bb"
         );
         assert!(g.is_finite() && g <= 1.5 * c + 0.02, "gpu {g} vs cpu {c}");
+    }
+}
+
+/// Zero-reach blocks (`prob == 0` for some traversers and `> 0` for others)
+/// must leave downstream terminal values identical to the CPU across passes,
+/// exercising both the `prob <= 0` early-out and `needs_odds == 0` fast path
+/// (including equal-stack splits, with bounties and without).
+#[test]
+fn icm_zero_reach_blocks_match_cpu() {
+    let equal: PreflopConfig = serde_json::from_value(serde_json::json!({
+        "positions": ["HJ", "CO", "BTN", "SB", "BB"], "posts": [0, 0, 0, 0.5, 1],
+        "stack": 20.0, "ante": 0.125, "open_raises": [2.0], "raise_mults": [2.5],
+        "max_raises": 2, "add_allin": true, "limp": true, "realization": "balanced",
+        "card_removal": true
+    }))
+    .unwrap();
+    let equal = icm(equal, &[30.0, 20.0, 14.0, 10.0, 8.0], &[]);
+    let mut equal_bounty = equal.clone();
+    equal_bounty.icm.as_mut().unwrap().bounties = Some(crate::preflop::Bounties {
+        start: 0.0,
+        seats: vec![10.0; 5],
+        elsewhere: 0.0,
+        paid: 0.5,
+    });
+    for (game, cfg) in [configs().remove(1), equal, equal_bounty]
+        .into_iter()
+        .enumerate()
+    {
+        let mut s = PreflopSolver::new(cfg, table()).unwrap();
+        // Two equal stacks all in: for a folded seat it is the same who of
+        // them wins, but not whether they split.
+        let flat = s.icm.as_ref().unwrap().flat(&s).unwrap();
+        let only_split = flat.split_terms.iter().any(|&t| {
+            let (t, live) = (t as usize, s.nodes[flat.nodes[t as usize] as usize].live);
+            (0..s.n).any(|q| {
+                let bit = 1 << q;
+                live & bit == 0 && flat.needs_odds[t] & bit == 0 && flat.split[t * s.n + q] != 0.0
+            })
+        });
+        assert_eq!(only_split, game > 0, "game {game}");
+        s.set_three_way_table(small()).unwrap();
+        let mut gpu = PreflopGpu::new(&s, 4000).unwrap();
+        let terms: Vec<usize> = (0..s.nodes.len())
+            .filter(|&i| s.nodes[i].kind != KIND_ACTION)
+            .collect();
+        let sources = gpu.stream.clone_dtoh(&gpu.d_reach_src).unwrap();
+        let slots = gpu.stream.clone_dtoh(&gpu.d_val_slot).unwrap();
+        gpu.down(1, 0).unwrap();
+        let mut reaches = gpu.stream.clone_dtoh(&gpu.d_reach).unwrap();
+        for (block, r) in reaches.chunks_exact_mut(NUM_CLASSES).enumerate() {
+            if block % 3 == 1 {
+                r.fill(0.0);
+                continue;
+            }
+            for (h, x) in r.iter_mut().enumerate() {
+                *x *= if (h + block) % 4 == 0 {
+                    0.0
+                } else {
+                    1.0 + ((h * 7 + block) % 5) as f32
+                };
+            }
+            let mass: f32 = r.iter().sum();
+            if mass > 0.0 {
+                for x in r {
+                    *x /= mass;
+                }
+            }
+        }
+        gpu.d_reach = gpu.stream.clone_htod(&reaches).unwrap();
+        unsafe {
+            gpu.stream
+                .launch_builder(&gpu.f_reach_mass)
+                .arg(&gpu.d_reach)
+                .arg(&mut gpu.d_reach_mass)
+                .launch(LaunchConfig {
+                    block_dim: (128, 1, 1),
+                    ..PreflopGpu::cfg((reaches.len() / NUM_CLASSES) as u32)
+                })
+                .unwrap();
+        }
+        gpu.removal_rank_mass().unwrap();
+        gpu.refresh_eq_cache(s.n).unwrap();
+        for p in (0..s.n).chain(0..s.n) {
+            gpu.terminals(p as i32).unwrap();
+            let actual = gpu.stream.clone_dtoh(&gpu.d_val).unwrap();
+            for &t in &terms {
+                let local: Vec<Vec<f32>> = (0..s.n)
+                    .map(|q| {
+                        let base = sources[t * s.n + q] as usize * NUM_CLASSES;
+                        reaches[base..base + NUM_CLASSES].to_vec()
+                    })
+                    .collect();
+                let mut expected = vec![0f32; NUM_CLASSES];
+                s.terminal_value(t, p, &local, &mut expected);
+                let base = slots[t] as usize * NUM_CLASSES;
+                let tolerance = 1e-4 * (1.0 + s.nodes[t].pot as f32);
+                for h in 0..NUM_CLASSES {
+                    let err = (actual[base + h] - expected[h]).abs();
+                    assert!(
+                        err <= tolerance,
+                        "zero-reach {} seats, terminal {t} (live {:b}, {} pots), p {p}, h {h}: gpu {} vs cpu {}",
+                        s.n,
+                        s.nodes[t].live,
+                        s.nodes[t].side_pots.len(),
+                        actual[base + h],
+                        expected[h]
+                    );
+                }
+            }
+        }
     }
 }

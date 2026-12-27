@@ -44,6 +44,7 @@ use rayon::prelude::*;
 use small::Small;
 
 use crate::{
+    best_response::left_to_gain,
     cfr::{Algorithm, Discounts, Solver},
     clusters::{self, Branch, Clusters},
     store::Store,
@@ -1658,12 +1659,15 @@ impl GpuSolver {
             + (0..2)
                 .map(|p| (plan.arena_words(p, 0) + plan.arena_words(p, 1)) as u64 * 4)
                 .sum::<u64>();
-        println!(
-            "gpu: {} nodes, {} levels, staging+arenas {:.1} MB",
-            n,
-            plan.num_levels,
-            staging as f64 / 1e6
-        );
+        // not worth a line for a small tree: a job of turn spots solves hundreds of them
+        if n >= 20_000 {
+            println!(
+                "gpu: {} nodes, {} levels, staging+arenas {:.1} MB",
+                n,
+                plan.num_levels,
+                staging as f64 / 1e6
+            );
+        }
 
         let mut fold_card_off = [Vec::with_capacity(53), Vec::with_capacity(53)];
         let mut fold_card_idx = [Vec::new(), Vec::new()];
@@ -2094,9 +2098,9 @@ impl GpuSolver {
         }
         if solver.spot.tree.config.general_sum() {
             // With rake the game is not zero-sum: compare against actual EVs.
-            Ok(((br[0] - v[0]) + (br[1] - v[1])) / 2.0)
+            Ok(left_to_gain(((br[0] - v[0]) + (br[1] - v[1])) / 2.0))
         } else {
-            Ok((br[0] + br[1]) / 2.0)
+            Ok(left_to_gain((br[0] + br[1]) / 2.0))
         }
     }
 
@@ -3529,8 +3533,7 @@ impl GpuSolver {
         drop(self);
         if restarted {
             // (the averages that came back are those from before)
-            solver.free_arenas = None;
-            solver.restart_averages();
+            solver.restart_averages_again();
         }
         Self::new_auto(solver, budget_bytes).map_err(|why| {
             format!(

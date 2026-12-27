@@ -357,7 +357,7 @@ fn a_refresh_on_the_card_matches_the_host_refresh() {
         }
         let round = s.iteration;
         assert_eq!(g.large_game().is_some(), plan == "large", "{at}");
-        assert!(g.can_refresh_leaf3_gpu(&s), "{at}");
+        assert!(g.can_refresh_leaf3_gpu(&s) && g.runs_the_nets(&s), "{at}");
         let before = s.leaf3.as_ref().unwrap().corr.clone();
         assert!(g.refresh_leaf3_on_gpu(&mut s, round).unwrap(), "{at}");
         // the host's copy is one refresh behind until a snapshot is published

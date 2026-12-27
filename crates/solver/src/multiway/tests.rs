@@ -3,6 +3,7 @@ use std::{io::Cursor, sync::Arc};
 use super::{
     eval::{compatible_mass, terminal_cfv, terminal_cfv_brute},
     game::{MwSpot, MwSpotConfig},
+    query,
     solver::{Dealt, MwSolver},
     tree::*,
 };
@@ -713,6 +714,39 @@ fn save_load_round_trip_and_browse() {
     assert!((total - 30.0).abs() < 0.02, "river EVs sum to {total}");
 }
 
+/// What cannot be opened is found out by `check`, with the open spot still
+/// there: a tree over the limit, a file that is not that of its tree and an
+/// algorithm nobody knows.
+#[test]
+fn a_look_at_a_save_finds_what_opening_it_would() {
+    let c = cfg("Ks9d4c7h2s", [R0, R1, R2], 30.0, [90.0; 3], "66", "a");
+    let (mut s, e) = solve(c, 5, Storage::Compressed, true, Algorithm::Dcfr);
+    s.ensure_symmetric();
+    let [mut full, mut small] = [Vec::new(), Vec::new()];
+    super::save::save(&s, Some(e), &mut full).unwrap();
+    super::save::save_small(&s, Some(e), &mut small).unwrap();
+    let nodes = s.spot.tree.nodes.len();
+    let look = |file: &[u8], max| super::save::check(Cursor::new(file), max).map(|_| ());
+    let open = |file: &[u8]| super::save::load(Cursor::new(file), Storage::Compressed).map(|_| ());
+    for file in [&full, &small] {
+        assert_eq!(look(file, Some(nodes)), Ok(()));
+        assert_eq!(open(file), Ok(()));
+        let err = look(file, Some(nodes / 2)).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+
+        let cut = &file[..file.len() - 1];
+        assert!(look(cut, None).is_err() && open(cut).is_err());
+
+        let at = file.windows(6).position(|w| w == b"\"dcfr\"").unwrap();
+        let mut unknown = file.clone();
+        unknown[at + 1..at + 5].copy_from_slice(b"none");
+        assert!(look(&unknown, None).is_err() && open(&unknown).is_err());
+    }
+    // (a small save says itself where it ends)
+    full.push(0);
+    assert!(look(&full, None).is_err() && open(&full).is_err());
+}
+
 /// Equity by brute force: every opponent hand pair, every runout.
 fn equity_brute(spot: &MwSpot, live: u8, dealt: &[u8], p: usize, reach: [&[f32]; NP]) -> Vec<f64> {
     use crate::cards::combo_index;
@@ -949,6 +983,113 @@ fn a_fold_is_worth_the_same_with_and_without_the_rest_of_the_hand() {
         assert!((evs[p] - evs_w[p]).abs() < 1e-3, "{evs:?} {evs_w:?}");
         assert!((gaps[p] - gaps_w[p]).abs() < 1e-3, "{gaps:?} {gaps_w:?}");
     }
+}
+
+/// Every number of two views of the same play, one for chips and one for a
+/// tournament with a single prize.
+fn same_view(a: &query::MwNodeView, b: &query::MwNodeView) {
+    assert!(a.worth.is_none());
+    let near = |x: Option<f32>, y: Option<f32>| {
+        assert_eq!(x.is_some(), y.is_some());
+        let far = (x.unwrap_or(0.0) - y.unwrap_or(0.0)).abs();
+        assert!(far < 2e-3, "{:?}: {x:?} {y:?}", a.actions);
+    };
+    for p in (0..NP).filter(|&p| a.live[p]) {
+        assert!((b.worth.unwrap()[p] - a.pot).abs() < 1e-4, "{:?}", b.worth);
+        for (x, y) in a.players[p].hands.iter().zip(&b.players[p].hands) {
+            near(x.ev, y.ev);
+            assert_eq!(x.evs.is_some(), y.evs.is_some());
+            let evs = |h: &crate::query::HandView| h.evs.clone().unwrap_or_default();
+            evs(x).iter().zip(evs(y)).for_each(|(x, y)| near(*x, y));
+        }
+    }
+}
+
+/// With one prize the prizes are chips, and so is what Browse, the best reply
+/// and the reports say. With more of them a fold is still 0.
+#[test]
+fn evs_are_counted_from_a_fold_with_prizes_too() {
+    let act = |index: usize| crate::query::PathStep::Action { index };
+    let c = cfg(
+        "AhKhQh2h",
+        [R0, R1, R2],
+        20.0,
+        [40.0, 70.0, 55.0],
+        "75",
+        "a",
+    );
+    // before a bet, after it, with one of the others out, or in
+    let paths: Vec<Vec<_>> = [&[][..], &[0], &[1], &[1, 0], &[1, 1], &[0, 0, 1, 0]]
+        .map(|p| p.iter().map(|&a| act(a)).collect())
+        .into();
+    let (chips, _) = solve(c.clone(), 4, Storage::F32, true, Algorithm::Dcfr);
+    let paid = |payouts: &[f64], others: &[f64]| {
+        let mut c = c.clone();
+        c.tree.icm = Some(icm_cfg(payouts, others));
+        c
+    };
+    let mut one = MwSolver::new(
+        Arc::new(MwSpot::new(paid(&[1.0], &[33.0])).unwrap()),
+        Storage::F32,
+    );
+    let shown = |s: &MwSolver| {
+        let view = |p: &Vec<_>| query::node_view(s, p).unwrap();
+        let views: Vec<_> = paths.iter().map(view).collect();
+        let best: Vec<_> = (paths.iter().zip(&views))
+            .map(|(p, v)| query::exploit_view(s, p, v.player.unwrap() as usize).unwrap())
+            .flat_map(|x| x.hands)
+            .collect();
+        (views, best, s.report_lines())
+    };
+    let (views, best, lines) = shown(&chips);
+    // (the same play in both)
+    (one.regrets, one.strat) = (chips.regrets, chips.strat);
+    let (views_one, best_one, lines_one) = shown(&one);
+    for (a, b) in views.iter().zip(&views_one) {
+        same_view(a, b);
+    }
+    for (x, y) in best.iter().zip(&best_one) {
+        for (x, y) in [(x.cur_ev, y.cur_ev), (x.br_ev, y.br_ev)] {
+            assert!(
+                (x.unwrap_or(0.0) - y.unwrap_or(0.0)).abs() < 2e-3,
+                "{x:?} {y:?}"
+            );
+        }
+    }
+    assert_eq!(lines.len(), lines_one.len());
+    for (a, b) in lines.values().zip(lines_one.values()) {
+        for (x, y) in a.players.iter().zip(&b.players) {
+            assert!((x.ev - y.ev).abs() < 2e-3 && x.eqr.is_some() == y.eqr.is_some());
+            assert!((x.eqr.unwrap_or(0.0) - y.eqr.unwrap_or(0.0)).abs() < 2e-3);
+        }
+    }
+
+    let (s, _) = solve(
+        paid(&[50.0, 30.0], &[33.0]),
+        20,
+        Storage::F32,
+        true,
+        Algorithm::Dcfr,
+    );
+    let mut folds = 0;
+    for path in &paths {
+        let view = query::node_view(&s, path).unwrap();
+        let who = view.player.unwrap() as usize;
+        let Some(fold) = view.actions.iter().position(|a| a.kind == "fold") else {
+            continue;
+        };
+        let best = query::exploit_view(&s, path, who).unwrap();
+        let hands = view.players[who]
+            .hands
+            .iter()
+            .filter_map(|h| h.evs.as_ref());
+        let best = best.hands.iter().filter_map(|h| h.evs.as_ref());
+        for evs in hands.chain(best) {
+            assert!(evs[fold].is_none_or(|ev| ev == 0.0), "{path:?} {evs:?}");
+            folds += evs[fold].is_some() as usize;
+        }
+    }
+    assert!(folds > 500, "{folds}");
 }
 
 /// The accuracy check prices the best response and the average strategy in
@@ -1437,7 +1578,7 @@ fn a_small_save_of_the_first_version_opens() {
 
 /// A full save of a river in tournament chips, 7.9 million in the pot, as
 /// 1.72.4 wrote it. A rounding error could be raised over an all-in then
-/// (`MwTreeBuilder::eps`), so the file is for a larger tree than the spot has
+/// (`MwRules::growing_limit`), so the file is for a larger tree than the spot has
 /// today. Read into that one it was other play, and nothing said so.
 #[test]
 fn a_full_save_in_chips_opens_on_the_tree_it_was_solved_on() {
@@ -1447,8 +1588,9 @@ fn a_full_save_in_chips_opens_on_the_tree_it_was_solved_on() {
     ))
     .unwrap();
     let (_, spot) = super::save::check(Cursor::new(&file[..]), None).unwrap();
+    assert_eq!(spot.tree.rules, MwRules::OLDEST);
     let now = MwSpot::new(spot.config.clone()).unwrap();
-    assert_eq!((spot.tree.nodes.len(), now.tree.nodes.len()), (348, 166));
+    assert_eq!((spot.tree.nodes.len(), now.tree.nodes.len()), (348, 157));
 
     let (s, hdr) = super::save::load(Cursor::new(&file[..]), Storage::Compressed).unwrap();
     let pot = s.spot.config.tree.starting_pot;
@@ -1500,7 +1642,8 @@ fn a_full_save_that_is_cut_is_refused_at_the_first_look() {
 fn a_save_that_fits_no_tree_is_refused() {
     let stacks = [16.0, 23.0, 28.0].map(|s| s * 1e6);
     let c = cfg("Ks9d4c7h", [R0, R1, R2], 9.5e6, stacks, "33 66", "a");
-    assert!(MwSpot::of_save(c, None, |_| false).unwrap().is_none());
+    let none = MwSpot::of_save(c, None, None, |_| false).unwrap();
+    assert!(none.is_none());
 }
 
 #[test]

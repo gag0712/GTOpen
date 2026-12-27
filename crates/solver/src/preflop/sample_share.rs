@@ -1,0 +1,401 @@
+//! Learning on a share of the multiway samples.
+//!
+//! Pots three or more players see are priced on 1,024 fixed sample deals
+//! (multiway.rs), and that is most of the work of a round. While a game is far
+//! from solved a round does not need all of them: it takes a window of them,
+//! another one for every seat's update, and what one round prices too high the
+//! next one prices too low. A window is a run of the samples in their order, so
+//! each deal is used equally often and nothing is added on average. Every check
+//! reads all 1,024.
+//!
+//! The window goes by the seed, the round and the seat: a solve gives the same
+//! digits in one go or stopped and picked up again. They are not the digits of
+//! a solve that learned on every sample.
+use super::{multiway::SAMPLES, PreflopSolver};
+
+/// Every sample.
+pub const ALL_SAMPLES: u32 = SAMPLES as u32;
+/// The app's seed: results must not depend on the day or the machine.
+pub const LEARN_SEED: u64 = 90211;
+/// Windows start at every `WINDOW_STEP`th sample, whatever the engine: a solve
+/// takes the same deals on each of them.
+pub(crate) const WINDOW_STEP: usize = 32;
+pub(crate) const WINDOWS: usize = SAMPLES / WINDOW_STEP;
+
+/// Down to which gap (bb, of all seats that learn) a solve's rounds read how
+/// many samples; under the last one they read all of them.
+const STEPS: [(f64, u32); 2] = [(0.003, 64), (0.001, 256)];
+/// What a solve begins with.
+pub const LEARN_SAMPLES: u32 = STEPS[0].1;
+
+/// The gaps at which a solve changes its ways, for the plan of its checks.
+pub(crate) fn marks() -> impl Iterator<Item = f64> {
+    STEPS.iter().map(|step| step.0)
+}
+
+/// How many samples the rounds of a solve in the app learn on.
+///
+/// What a share leaves out comes back as noise. Far from the end it does not
+/// show: in the games tried (three to eight seats, 20 to 250 bb, tournaments)
+/// the gap fell round for round as on every sample, in a third of the time. In
+/// the end it stays at the noise: on 64 samples at 0.0005 bb in the easiest of
+/// them, at 0.003 in others. So the share grows as a solve gets close, and one
+/// that gets no closer goes on with every sample, whatever its gap.
+#[derive(Debug, Clone)]
+pub struct SharePlan {
+    samples: u32,
+    /// Never a share (`GTOPEN_FULL_SAMPLES`, to compare against).
+    never: bool,
+    /// The checks so far: (round, gap).
+    seen: Vec<(u32, f64)>,
+    /// The gap at which a share got no closer.
+    stuck: Option<f64>,
+}
+
+impl SharePlan {
+    /// Before the first check.
+    pub fn new() -> SharePlan {
+        SharePlan::but(std::env::var_os("GTOPEN_FULL_SAMPLES").is_some())
+    }
+
+    fn but(never: bool) -> SharePlan {
+        SharePlan {
+            samples: if never { ALL_SAMPLES } else { LEARN_SAMPLES },
+            never,
+            seen: Vec::new(),
+            stuck: None,
+        }
+    }
+
+    /// What the next rounds learn on.
+    pub fn samples(&self) -> u32 {
+        self.samples
+    }
+
+    /// A check after round `round` found this gap. The gap can go up again: a
+    /// game with learned flop values may read low at first and jump when they
+    /// are refreshed. It is far from solved then, and learns on few samples.
+    pub fn measured(&mut self, round: u32, gap: f64) {
+        if self.stuck.is_some_and(|at| gap > 2.0 * at) {
+            self.stuck = None;
+            self.seen.clear();
+        }
+        if self.stuck.is_none() && self.flat(round, gap) {
+            self.stuck = Some(gap);
+        }
+        self.seen.push((round, gap));
+        let step = STEPS.iter().find(|step| gap >= step.0);
+        self.samples = match step {
+            Some(step) if !self.never && self.stuck.is_none() => step.1,
+            _ => ALL_SAMPLES,
+        };
+    }
+
+    /// Whether the gap has all but stopped falling. It usually halves at least
+    /// while the rounds double; in the first few hundred it goes up and down.
+    fn flat(&self, round: u32, gap: f64) -> bool {
+        let before = self.seen.iter().rev().find(|(n, _)| 2 * n <= round);
+        round >= 400
+            && before.is_some_and(|&(n, g)| {
+                let (fell, rounds) = (g / gap, round as f64 / n as f64);
+                fell.ln() < 0.7 * rounds.ln()
+            })
+    }
+}
+
+impl Default for SharePlan {
+    fn default() -> Self {
+        SharePlan::new()
+    }
+}
+
+/// The window of seat `seat`'s update in round `round` (SplitMix64 of the three).
+pub(crate) fn window(seed: u64, round: u32, seat: usize) -> usize {
+    let mut z = seed
+        .wrapping_add(((round as u64) << 8 | (seat as u64 & 0xff)).wrapping_mul(0x9e3779b97f4a7c15))
+        .wrapping_add(0x9e3779b97f4a7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+    ((z ^ (z >> 31)) % WINDOWS as u64) as usize
+}
+
+/// Whether a round can learn on `samples`: in whole steps, or on every one.
+pub(crate) fn fits(samples: u32) -> Result<(), String> {
+    let count = samples as usize;
+    if count == 0 || count > SAMPLES || !count.is_multiple_of(WINDOW_STEP) {
+        return Err(format!(
+            "a round learns on whole steps of {WINDOW_STEP} samples up to {SAMPLES}, not on {samples}"
+        ));
+    }
+    Ok(())
+}
+
+/// What the processor reads of the samples.
+pub(super) struct Share {
+    /// A learning pass, in samples.
+    samples: u32,
+    /// The run the pass that goes on reads: the first and how many. None: all.
+    window: Option<(usize, usize)>,
+}
+
+impl Default for Share {
+    fn default() -> Self {
+        Share {
+            samples: ALL_SAMPLES,
+            window: None,
+        }
+    }
+}
+
+impl Share {
+    /// The learning pass of `seat` in round `round` begins.
+    pub(super) fn open(&mut self, round: u32, seat: usize) {
+        self.window = (self.samples < ALL_SAMPLES).then(|| {
+            let first = window(LEARN_SEED, round, seat) * WINDOW_STEP;
+            (first, self.samples as usize)
+        });
+    }
+
+    /// It is over: everything else reads every sample.
+    pub(super) fn close(&mut self) {
+        self.window = None;
+    }
+
+    pub(super) fn window(&self) -> Option<(usize, usize)> {
+        self.window
+    }
+}
+
+impl PreflopSolver {
+    /// Learn on `samples` of the 1,024 a pass from the next round on. This is
+    /// for rounds on the processor; the graphics card engines have their own.
+    pub fn learn_on(&mut self, samples: u32) -> Result<(), String> {
+        fits(samples)?;
+        self.share.samples = samples;
+        Ok(())
+    }
+
+    /// Samples a learning pass on the processor reads.
+    pub fn learning_samples(&self) -> u32 {
+        self.share.samples
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::equity::NUM_CLASSES, super::multiway::CoupledDeck, *};
+    use crate::preflop::{equity::EquityTable, PreflopConfig};
+    use std::sync::{Arc, OnceLock};
+
+    /// Rough equities do here.
+    fn equities() -> Arc<EquityTable> {
+        static TABLE: OnceLock<Arc<EquityTable>> = OnceLock::new();
+        let build = || Arc::new(EquityTable::build(300));
+        TABLE.get_or_init(build).clone()
+    }
+
+    /// Ranges of `n` opponents that have little in common.
+    fn ranges(n: usize) -> Vec<Vec<f32>> {
+        (0..n)
+            .map(|q| {
+                let weight = |h: usize| ((h * (7 + 4 * q) + 13 * q) % 23) as f32 + 0.1;
+                let all: f32 = (0..NUM_CLASSES).map(weight).sum();
+                (0..NUM_CLASSES).map(|h| weight(h) / all).collect()
+            })
+            .collect()
+    }
+
+    /// The mean over every window is the value on every sample, however long
+    /// the windows are: no sample counts more than another.
+    #[test]
+    fn the_windows_together_are_every_sample() {
+        let deck = CoupledDeck::shared();
+        for (opponents, samples) in [(2, 64), (3, 256), (5, 96), (8, 32), (4, 992)] {
+            let ranges = ranges(opponents);
+            let every = deck.equities(&ranges);
+            let mut mean = [0f64; NUM_CLASSES];
+            let mut moved = 0f64;
+            for w in 0..WINDOWS {
+                let some = deck.equities_on(&ranges, Some((w * WINDOW_STEP, samples)));
+                for ((mean, some), every) in mean.iter_mut().zip(some).zip(every) {
+                    *mean += some / WINDOWS as f64;
+                    moved = moved.max((some - every).abs());
+                }
+            }
+            assert!(moved > 0.001, "{opponents}: a window changed nothing");
+            for (h, (mean, every)) in mean.iter().zip(every).enumerate() {
+                let off = (mean - every).abs();
+                assert!(off < 1e-9, "{opponents} on {samples}, class {h}: {off}");
+            }
+        }
+        let ranges = ranges(3);
+        let every = deck.equities_on(&ranges, Some((0, SAMPLES)));
+        assert_eq!(every, deck.equities(&ranges));
+    }
+
+    #[test]
+    fn every_window_start_is_drawn() {
+        let mut seen = [0u32; WINDOWS];
+        for round in 0..534 {
+            for seat in 0..6 {
+                seen[window(1, round, seat)] += 1;
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 50 && n < 150), "{seen:?}");
+        // a seat must not be tied to a few windows, nor a round to one
+        for seat in 0..6 {
+            let mut own = [false; WINDOWS];
+            (0..534).for_each(|round| own[window(1, round, seat)] = true);
+            assert!(own.iter().all(|&x| x));
+        }
+        assert!((0..6).any(|seat| window(1, 9, seat) != window(1, 9, 0)));
+        assert_eq!(window(1, 40, 3), window(1, 40, 3));
+    }
+
+    /// What a solve whose gap is `gap(round)` learns on after a check at each
+    /// of `rounds`.
+    fn planned(rounds: &[u32], gap: impl Fn(u32) -> f64) -> Vec<u32> {
+        let mut plan = SharePlan::but(false);
+        assert_eq!(plan.samples(), LEARN_SAMPLES);
+        let after = |&round: &u32| {
+            plan.measured(round, gap(round));
+            plan.samples()
+        };
+        rounds.iter().map(after).collect()
+    }
+
+    #[test]
+    fn the_share_grows_as_a_solve_gets_close() {
+        // as gaps usually fall, and as slowly as in the slowest games
+        let usual = |n: u32| 0.003 * (600.0 / n as f64).powf(1.9);
+        let rounds = [50, 100, 200, 400, 550, 600, 650, 1000, 1100, 1500];
+        let seen = planned(&rounds, usual);
+        assert_eq!(seen, [64, 64, 64, 64, 64, 64, 256, 256, 1024, 1024]);
+        let slow = |n: u32| 0.02 * (700.0 / n as f64);
+        let rounds: Vec<u32> = (1..=60).map(|i| 50 * i).collect();
+        assert!(planned(&rounds, slow).iter().all(|&n| n == 64));
+        // and back to few when the gap jumps
+        let jump = |n: u32| if n == 100 { 0.0008 } else { 0.4 };
+        assert_eq!(planned(&[100, 200], jump), [1024, 64]);
+        // a target that is never met, a gap that is no number
+        assert_eq!(planned(&[50, 100], |_| 0.0), [1024, 1024]);
+        assert_eq!(planned(&[50, 400], |_| f64::NAN), [1024, 1024]);
+    }
+
+    #[test]
+    fn a_solve_that_gets_no_closer_reads_every_sample() {
+        // 64 samples keep this game at 0.007 bb
+        let floor = |n: u32| 0.007 + 0.3 * (50.0 / n as f64).powi(2);
+        let rounds: Vec<u32> = (1..=30).map(|i| 50 * i).collect();
+        let seen = planned(&rounds, floor);
+        let at = seen.iter().position(|&n| n == ALL_SAMPLES).unwrap();
+        assert!((400..=800).contains(&rounds[at]), "{}", rounds[at]);
+        assert!(seen[at..].iter().all(|&n| n == ALL_SAMPLES), "{seen:?}");
+        // the first rounds go up and down, which says nothing
+        let early = |n: u32| [0.35, 0.25, 0.3, 0.3, 0.12, 0.08, 0.05, 0.04][n as usize / 50 - 1];
+        let rounds: Vec<u32> = (1..=8).map(|i| 50 * i).collect();
+        assert!(planned(&rounds, early).iter().all(|&n| n == 64));
+        // stuck, then far off again: a new start
+        let mut plan = SharePlan::but(false);
+        for (round, gap, samples) in [
+            (250, 0.008, 64),
+            (500, 0.007, ALL_SAMPLES),
+            (550, 0.0065, ALL_SAMPLES),
+            (600, 0.05, 64),
+            (650, 0.045, 64),
+        ] {
+            plan.measured(round, gap);
+            assert_eq!(plan.samples(), samples, "after round {round}");
+        }
+    }
+
+    #[test]
+    fn nothing_but_every_sample_where_that_is_asked_for() {
+        let mut plan = SharePlan::but(true);
+        for round in [50, 100, 500] {
+            assert_eq!(plan.samples(), ALL_SAMPLES);
+            plan.measured(round, 1.0 / round as f64);
+        }
+        assert_eq!(plan.samples(), ALL_SAMPLES);
+    }
+
+    #[test]
+    fn a_share_is_whole_steps() {
+        for samples in [32, 64, 96, 256, 992, 1024] {
+            fits(samples).unwrap();
+        }
+        for samples in [0, 1, 31, 48, 1025, 1056, u32::MAX] {
+            fits(samples).unwrap_err();
+        }
+    }
+
+    fn four_seats(changes: serde_json::Value) -> PreflopSolver {
+        let mut cfg = serde_json::json!({
+            "positions": ["CO", "BTN", "SB", "BB"], "stack": 5.0, "posts": [0.0, 0.0, 0.5, 1.0],
+            "limp": true, "open_raises": [2.0], "raise_mults": [3.0], "max_raises": 1,
+            "add_allin": false, "rake_pct": 5.0, "rake_cap": 1.0, "realization": "raw"
+        });
+        for (key, value) in changes.as_object().unwrap() {
+            cfg[key] = value.clone();
+        }
+        let cfg: PreflopConfig = serde_json::from_value(cfg).unwrap();
+        PreflopSolver::new(cfg, equities()).unwrap()
+    }
+
+    fn total(s: &PreflopSolver) -> f64 {
+        s.gaps_and_evs().0.iter().sum()
+    }
+
+    /// Stopped and picked up from its save, a solve ends on the digits of one
+    /// that ran through; they are not those of rounds on every sample.
+    #[test]
+    fn a_solve_is_the_same_in_one_go_or_in_parts() {
+        let on = |s: &mut PreflopSolver, samples: u32, rounds: u32| {
+            s.learn_on(samples).unwrap();
+            (0..rounds).for_each(|_| s.iterate());
+        };
+        let plain = || four_seats(serde_json::json!({}));
+        let (mut through, mut parts, mut every) = (plain(), plain(), plain());
+        on(&mut through, 64, 9);
+        on(&mut parts, 64, 4);
+        let file = std::env::temp_dir().join(format!("gtopen-share-{}.gtop", std::process::id()));
+        parts.save_game(file.to_str().unwrap()).unwrap();
+        let mut parts = PreflopSolver::load_game(file.to_str().unwrap(), equities()).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(parts.learning_samples(), ALL_SAMPLES, "a save has no share");
+        on(&mut parts, 64, 5);
+        assert!(parts.arena_snapshot() == through.arena_snapshot());
+        on(&mut every, ALL_SAMPLES, 9);
+        assert!(every.arena_snapshot() != through.arena_snapshot());
+        // and from here on every sample, whatever it learned on before
+        on(&mut through, ALL_SAMPLES, 3);
+        on(&mut parts, ALL_SAMPLES, 3);
+        assert!(parts.arena_snapshot() == through.arena_snapshot());
+    }
+
+    /// The gap falls as with every sample, for each kind of pot the samples
+    /// price: plain ones, side pots, tournament payouts.
+    #[test]
+    fn a_share_gets_a_game_as_close() {
+        let short = serde_json::json!([5.0, 12.0, 7.0, 9.0]);
+        let games = [
+            serde_json::json!({}),
+            serde_json::json!({"stacks": short, "add_allin": true, "card_removal": true}),
+            serde_json::json!({"stacks": short, "add_allin": true, "rake_pct": 0.0,
+                "icm": {"payouts": [50.0, 30.0, 20.0]}}),
+        ];
+        for game in games {
+            let (mut some, mut every) = (four_seats(game.clone()), four_seats(game.clone()));
+            some.learn_on(64).unwrap();
+            let mut last = f64::INFINITY;
+            for _ in 0..3 {
+                (0..60).for_each(|_| some.iterate());
+                (0..60).for_each(|_| every.iterate());
+                let (a, b) = (total(&some), total(&every));
+                println!("{game}: {a:.5} on 64 samples, {b:.5} on every one");
+                assert!(a < 1.3 * b + 0.01 || a < last, "{game}: {a} and {b}");
+                last = a;
+            }
+        }
+    }
+}

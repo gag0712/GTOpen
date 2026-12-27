@@ -16,7 +16,7 @@ import { WAY_COLORS, amount, readSplit, splitStory, splitRows, splitCombos, spli
          lastLine, oftenText, unsolvedNote } from './why_three.js';
 import { hasContextualBetting, rootBettingEvidence } from './postflop_context.js';
 import { PHONE } from './live_page.js';
-import { rangeStats, compareRows } from './range_compare.js';
+import { rangeStats, compareRows, eqrTip, potWorth } from './range_compare.js';
 import { liveNote, rereadDue, shownPct } from './live_solve.js';
 import { KEPT_LEVEL, readKept, mix, busiest, comesHere, cellChange, keptLine, keptTip } from './kept.js';
 import { actionKeys, nextCard, otherCard, pressed, walkByKeys } from './line_keys.js';
@@ -286,6 +286,8 @@ export class Browser {
     this.line = [];        // the full navigated line (cursor can sit anywhere on it)
     this.lineHistory = null; // cached node history for the whole line (ribbon source)
     this.preflop = null;   // {oop, ip, potBb, effStackBb, segments} from preflop study setup, else null
+    this.villainLocked = null; // the player a model is on for, once the server has said so (syncVillainLocked)
+    this.villainLockEvidence = null;
     this.seats = null;     // seat names of a three-player spot, in the order they act
     this.positions = null; // [first, last] position names of a two-player spot, else null
     this.view = null;
@@ -742,8 +744,9 @@ export class Browser {
     // the line stays in view while the page scrolls, as long as it carries locks
     this.browseTop?.classList.toggle('has-locks', shown);
     // a model that is on is the chip here, not a second button beside it
-    const modelChip = shown && lv && this.villainLocked !== null && profile[this.villainLocked] &&
-      this.preflop?.villains?.[this.villainLocked === 0 ? 'oop' : 'ip'] ? this.villainLocked : null;
+    const modelChip = shown && lv && this.villainLocked !== null && profile[this.villainLocked] ? this.villainLocked : null;
+    // its name comes from the Preflop Lab: after LOAD or a restart nobody may know it
+    const model = p => this.preflop?.villains?.[p === 0 ? 'oop' : 'ip'];
     if (modelChip !== this._modelChipFor) {
       this._modelChipFor = modelChip;
       this.renderVillainLocks();
@@ -758,7 +761,7 @@ export class Browser {
     // repaint only on a real change: this runs on every status poll, and a
     // rebuilt bar would drop the tooltip or the focus the user has on it
     const key = JSON.stringify([lv, lv ? null : labels, pending, solve, this.path, this.player,
-      this.villainLocked, dial?.label, [...this.lockCells].map(([at, cells]) => [at, cells.size])]);
+      this.villainLocked, modelChip !== null && model(modelChip)?.name, dial?.label, [...this.lockCells].map(([at, cells]) => [at, cells.size])]);
     // open or closed is set on the chip as it stands: a chip rebuilt under
     // the pointer would leave its tooltip behind
     const syncModelChip = () => {
@@ -783,20 +786,19 @@ export class Browser {
       profile.forEach((n, p) => {
         if (!n) return;
         const who = this.posLabel(p);
-        const v = this.preflop?.villains?.[p === 0 ? 'oop' : 'ip'];
+        const v = model(p);
         const remove = () => (v && this.villainLocked === p ? this.toggleVillainLock(p, v) : this.clearProfileLocks());
         const removeTip = `Remove the player model from ${who}. Your own locks stay.`;
-        if (modelChip === p) {
-          // the model this page turned on: its chip also opens trust the read
-          chip(`\u{1F512} ${who} = ${v.name}${dial ? ` \u00b7 ${dial.label} \u25be` : ''}`,
-            `Every ${who} decision after the flop is locked to ${v.name}: ${n} decisions, at the model's bet, fold and raise rates.` +
-            (dial ? ' Click for trust the read and SWEEP.' : ''), {
-              model: true, go: dial ? () => this.onModelChip?.() : null, remove, removeTip,
-            });
-          return;
-        }
-        chip(`${who} · every decision · plays like a player model`,
-          `${n} of ${who}'s decisions are locked to the model's bet, fold and raise rates.`, { remove, removeTip });
+        // its chip also opens trust the read
+        const on = modelChip === p, opens = on ? dial : null;
+        const text = on && v ? `\u{1F512} ${who} = ${v.name}` : `${who} · every decision · plays like a player model`;
+        const tip = on && v
+          ? `Every ${who} decision after the flop is locked to ${v.name}: ${n} decisions, at the model's bet, fold and raise rates.`
+          : `${n} of ${who}'s decisions are locked to the model's bet, fold and raise rates.`;
+        chip(text + (opens ? ` \u00b7 ${opens.label} \u25be` : ''),
+          tip + (opens ? ' Click for trust the read and SWEEP.' : ''), {
+            model: on, go: opens ? () => this.onModelChip?.() : null, remove, removeTip,
+          });
       });
       for (const l of lv.locks) {
         const who = this.posLabel(l.player);
@@ -4250,18 +4252,18 @@ export class Browser {
   renderEqStats() {
     const el = this.els.eqStats;
     if (!el) return;
-    const pot = this.view.pot;
     const np = this.np;
     el.classList.toggle('three', np === 3);
     el.innerHTML = this.everyPlayer().map(p => {
       // the COMPARE tab shows the same four numbers (range_compare.js)
+      const pot = potWorth(this.view, p);
       const { combos: r, ev: avgEv, eq: avgEq, eqr } = rangeStats(this.view.players[p].hands, pot);
       const old = this.was?.view ? rangeStats(this.was.view.players[p].hands, pot).ev : null;
       const was = old != null ? `<small class="was">was ${fmt(old)}</small>` : '';
       // three players: one row of numbers each, so the three cards fit
       if (np === 3) {
         const out = !this.isLive(p);
-        return `<div class="eqstat" data-tip="${out ? 'This player has folded.' : 'EQR = equity realization: EV as a fraction of (equity × pot). Under 100% this range under-realizes its equity.'}">
+        return `<div class="eqstat" data-tip="${out ? 'This player has folded.' : eqrTip(this.view)}">
         <div class="eqstat-head"><i style="background:${playerColor(p, np)}"></i>${esc(this.posLabel(p))}<small>${out ? 'folded' : r.toFixed(1) + ' combos'}</small></div>
         <div class="eqstat-grid">
           <span><label>EV</label><div>${avgEv != null ? fmt(avgEv) : '—'}${was}</div></span>
@@ -4269,7 +4271,7 @@ export class Browser {
           <span><label>EQR</label><div>${eqr != null ? `${Math.round(eqr * 100)}%` : '—'}</div></span>
         </div></div>`;
       }
-      return `<div class="eqstat" data-tip="EQR = equity realization: EV as a fraction of (equity × pot). Under 100% this range under-realizes its equity.">
+      return `<div class="eqstat" data-tip="${eqrTip(this.view)}">
         <div class="eqstat-head"><i style="background:${EQ_COLORS[p]}"></i>${esc(this.posLabel(p))}</div>
         <div class="eqstat-grid">
           <span><label>EV</label><div>${avgEv != null ? fmt(avgEv) : '—'}${was}</div></span>
@@ -4415,7 +4417,7 @@ export class Browser {
     const np = this.np;
     const every = this.everyPlayer();
     const { top, buckets } = compareRows(
-      every.map(p => (this.isLive(p) ? this.view.players[p].hands : null)), this.view.pot);
+      every.map(p => (this.isLive(p) ? this.view.players[p].hands : null)), every.map(p => potWorth(this.view, p)));
     const pct = (v, d = 1) => `${(v * 100).toFixed(d)}%`;
     const text = {
       combos: v => v.toFixed(1), ev: v => fmt(v), eq: v => pct(v), eqr: v => `${Math.round(v * 100)}%`,
@@ -4423,9 +4425,10 @@ export class Browser {
     const names = { combos: 'Combos', ev: 'EV', eq: 'Equity', eqr: 'EQR' };
     const tips = {
       combos: 'How many combos each range holds here.',
-      ev: 'What each range is worth here on average, in the same units as the pot. The bar is its share of the pot.',
+      ev: this.view.worth ? 'The prize money each range makes here on average, counted in chips: giving up is 0. The bar is its share of what winning the pot is worth.'
+        : 'What each range is worth here on average, in the same units as the pot. The bar is its share of the pot.',
       eq: 'How often each range wins at showdown if all betting stopped here.',
-      eqr: 'EQR = equity realization: EV as a fraction of (equity × pot). Under 100% a range under-realizes its equity.',
+      eqr: eqrTip(this.view),
     };
     const who = esc(this.posLabel(this.player)); // it goes into an attribute
     const bucketTip = `How much of each range has this much equity. Point at the row and the grid shows ${who}'s hands in it. Click to keep the filter on.`;

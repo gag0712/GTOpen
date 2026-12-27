@@ -143,6 +143,16 @@ impl HandsState {
     pub(crate) fn running(&self) -> bool {
         lock_unpoisoned(&self.status).running
     }
+
+    pub(crate) fn with_running<R>(&self, f: impl FnOnce(bool) -> R) -> R {
+        let st = lock_unpoisoned(&self.status);
+        f(st.running)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_running_for_test(&self, running: bool) {
+        lock_unpoisoned(&self.status).running = running;
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -282,7 +292,7 @@ fn doc_path(name: &str) -> Result<std::path::PathBuf, String> {
     if clean.chars().count() > 80 {
         return Err("the session name is too long (80 characters at most)".into());
     }
-    Ok(hands_dir().join(format!("{clean}.json")))
+    named_file(hands_dir(), clean, "json")
 }
 
 fn flops_path(doc: &std::path::Path) -> std::path::PathBuf {
@@ -1600,7 +1610,6 @@ pub(crate) async fn run(
         }
         lock = held;
         state.hands.stop.store(false, Ordering::Relaxed);
-        state.share.stand_down();
         *st = HandsStatus {
             running: true,
             name: req.name.clone(),
@@ -1621,6 +1630,7 @@ pub(crate) async fn run(
         let marking = Arc::new(AtomicBool::new(true));
         let mark = keep_mark(app.clone(), marking.clone());
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.share.stand_down();
             let out = flops_path(&doc);
             let mut results = read_results(&doc);
             let cap_mb = mem_cap_mb();
@@ -2043,7 +2053,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("AhKs2d.json"), "{}").unwrap();
             let req = serde_json::from_value(body.clone()).unwrap();
-            let refused = crate::report_queue::add(State(state.clone()), Json(req)).await;
+            let refused = crate::report_run(State(state.clone()), Json(req)).await;
             assert_eq!(refused.unwrap_err().0, StatusCode::CONFLICT);
             assert!(dir.join("AhKs2d.json").exists(), "{kept}");
             std::fs::remove_dir_all(dir).unwrap();
@@ -2289,6 +2299,13 @@ mod tests {
             hands_dir().join("etcpasswd.json")
         );
         assert!(doc_path("  ..  ").is_err());
+        for bad in [
+            "CON", "con", "PRN", "AUX", "NUL", "COM1", "COM9", "LPT1", "LPT9",
+        ] {
+            assert!(doc_path(bad).is_err(), "{bad}");
+        }
+        assert!(doc_path(&"a".repeat(81)).is_err());
+        assert!(doc_path(&"a".repeat(80)).is_ok());
         assert_eq!(
             flops_path(&doc_path("a").unwrap()),
             hands_dir().join("a.flops.json")

@@ -24,7 +24,7 @@ import { readHistory, sessionLabel, usualBb } from './hand_history.js';
 import { siteNumber, textOf } from './hand_sites.js';
 import {
   walkPreflop, flopJob, handScore, regraded, sessionSummary, counted,
-  gameNotes, gameFit, STREET_NAME, bbText, NOISE_BB, browseMenus, browseCell, ADDED_WEIGHT, THREE_LEVEL, isThreeJob, threeSpot, threeNote,
+  gameNotes, gameFit, STREET_NAME, bbText, NOISE_BB, browseMenus, browseCell, ADDED_WEIGHT, THREE_LEVEL, isThreeJob, jobNow, threeSpot, threeNote,
 } from './hand_check.js';
 import { writtenOver } from './file_name.js';
 import { preWords, timeline, num } from './hand_words.js';
@@ -347,7 +347,7 @@ export function rowsOf(doc, results, running = false) {
   const now = part => (part?.decisions ? { ...part, decisions: part.decisions.map(regraded) } : part);
   return (doc.hands || []).map((hand, n) => {
     const pre = now(doc.pre?.[hand.id] || null);
-    const job = doc.jobs?.[hand.id] || null;
+    const job = jobNow(doc.jobs?.[hand.id] || null, hand);
     // a flop left out as too big for the graphics card is not solved yet:
     // the row says why, and CHECK THE REST tries it again
     const got = job ? results?.[hand.id] || null : null;
@@ -1082,7 +1082,8 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         // (that took a while: hands that came in meanwhile are kept here too)
         if (named) await api.handsGet(name).then(now => api.handsSave(name, Object.assign(doc, { hands: now.doc.hands }))).catch(() => {});
       }
-      await api.handsRun(name, now.map(j => unpackJob(j, doc.ranges || [], namesLab())),
+      const hands = new Map(doc.hands.map(h => [h.id, h]));
+      await api.handsRun(name, now.map(j => unpackJob(jobNow(j, hands.get(j.id)), doc.ranges || [], namesLab())),
         canChoose() ? { order: S.opts.order, gpu_only: gpuOnly() } : {});
       S.run = { name, phase: 'flop', done: 0, total: now.length, seconds: 0, seen: 0, since: Date.now() };
       rebuild(); render(); renderSide();
@@ -1107,7 +1108,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     S.run = { name, phase: 'flop', done: 0, total: 1, seconds: 0, seen: 0, since: Date.now(), one: id };
     try {
       // (as in `check`: the flop of the check the session has now)
-      const { doc } = await api.handsGet(name), job = doc.jobs?.[id];
+      const { doc } = await api.handsGet(name), job = jobNow(doc.jobs?.[id], doc.hands.find(h => h.id === id));
       if (!job) { S.run = null; return void await finish(name); }
       await api.handsRun(name, [unpackJob(job, doc.ranges || [], false)], canChoose() ? { order: 'file', gpu_only: gpuOnly() } : {});
       rebuild(); render(); renderSide();
@@ -2150,11 +2151,11 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     // wide as the machine has room for; the tree is then another one than the
     // check's, so the decision is found again by the hand's own steps
     // (three players: the check's own tree, there is no room for a wider one,
-    // so the decision is where the check found it; each look at such a tree
-    // takes the processor seconds)
+    // so the decision is where the check found it. A check that names no rules
+    // had a tree of older ones: that place may be another one in today's)
     const three = isThreeJob(job);
     openHand({
-      ...(three ? { path: at.d.path || [] } : {}),
+      ...(three && r.flop.rules ? { path: at.d.path || [] } : {}),
       spot: three ? threeSpot(job, r.flop) : job.spot, board: job.spot.board, menus: browseMenus(r.hand),
       steps: job.steps.slice(0, (at.d.path || []).length), player: job.hero, cell: browseCell(r.hand.cards),
     });

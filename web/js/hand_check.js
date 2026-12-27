@@ -643,7 +643,7 @@ function threeTree(hand) {
   const stacks = seat.map(i => flop.behind[i]);
   if (stacks.some(x => !(x > 0.01))) return { skip: '3 players saw the flop, one of them all-in before it' };
   const hero = seat.indexOf(hand.hero);
-  const steps = [], bets = ['', '', ''], raises = [[], [], []], spent = [0, 0, 0];
+  const steps = [], bets = ['', '', ''], raises = [[], [], []], spent = [0, 0, 0], folded = [false, false, false];
   let pot = flop.pot, allin = DEFAULT_ALLIN, lastMine = -1, most = 1;
   const streets = [hand.flop, hand.turn, hand.river];
   for (let st = 0; st < 3 && hand.board.length >= 3 + st; st++) {
@@ -659,10 +659,14 @@ function threeTree(hand) {
         const facing = Math.max(...put);
         if (facing > 0) { raises[st].push(`${Math.max(1.01, s.to / facing).toFixed(2)}x`); times++; }
         else bets[st] = String(Math.max(1, Math.round(s.to / pot * 100)));
-        // as for two players: a real bet of most of a stack that was not
-        // all-in turns off the rule that would make it one
-        if (!s.allin && s.to / (stacks[w] - spent[w]) >= DEFAULT_ALLIN / 100) allin = 100;
+        // as for two players: a real bet of most of what can be won or lost
+        // that was not all-in turns off the rule that would make it one (more
+        // than anybody can call is an all-in with the rule and without)
+        const left = i => (folded[i] ? 0 : stacks[i] - spent[i]);
+        const stake = Math.min(left(w), Math.max(...[0, 1, 2].filter(i => i !== w).map(left)));
+        if (!s.allin && s.to < stake - 1e-6 && s.to >= stake * DEFAULT_ALLIN / 100) allin = 100;
       }
+      if (s.a === 'fold') folded[w] = true;
       if (s.to != null) put[w] = s.to;
       if (w === hero) lastMine = steps.length;
       steps.push(step);
@@ -709,6 +713,15 @@ function threeJob(hand, exp, { held, offset, game }) {
     leaner: menus.slice(1),
   };
 }
+
+/** A hand's job as it would be made now. A three-player tree used to take a big
+ *  stack's bet for an all-in only when it was most of that stack, so a job kept
+ *  from then may leave the rule on for a bet that is most of what the others
+ *  have: the tree would end there, and the hand went on. */
+export const jobNow = (job, hand) => {
+  const allin = isThreeJob(job) && hand ? threeTree(hand).allin : null;
+  return allin ? { ...job, spot: { ...job.spot, allin_threshold: allin } } : job;
+};
 
 /** The spot a three-player flop was solved on: the job's, with the bet menu
  *  the server had room for (`menu` of the result). */

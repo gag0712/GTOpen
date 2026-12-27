@@ -36,8 +36,11 @@ The report queue and time estimate (`crates/server/src/report_queue.rs`,
 `web/js/report_form.js`, `node tools/test_report_form.mjs`): one report runs
 at a time. `POST /api/reports/queue` takes the body of `/api/reports/run`; it
 starts the report when nothing runs and otherwise keeps it in line (`{ok,
-queued, position, id}`; 409 for a name that is running or waiting, in upper or
-lower case: Windows and macOS keep both in one file). A report
+queued, position, id, behind_hands}`; 409 for a name that is running or
+waiting, in upper or lower case: Windows and macOS keep both in one file). A
+My Hands check holds the line up in the same way (`behind_hands`, and
+`hands::run` starts the next one when it ends): the status then says that
+nothing runs, which ends no report. A report
 worker starts the next one as its last step. The status is then the next one's, so
 the page reads from a report's file how it ended (`reportEnded`: `complete`,
 and `error` where it failed). A run is claimed before its
@@ -49,8 +52,8 @@ another report is written over it (`delete_variants`; the page says so before). 
 line in `queue`, `POST /api/reports/queue/remove {id}` takes one out, and STOP
 stops only the running report, by its name (`{name}`), so one that has begun
 since is left alone. The line is in memory only. `/api/reports/run`
-itself still answers 409 while a report runs (Browse's best size box relies
-on it). `POST /api/reports/estimate` (same body, the name may be empty)
+itself still answers 409 while a report or a My Hands check runs (Browse's
+best size box relies on it). `POST /api/reports/estimate` (same body, the name may be empty)
 answers `{flops, estimate?: {seconds, basis, from, why_unknown?}}`: the flops
 times the mean seconds per flop of the newest report of the same spot
 (`basis: "same"`; the spot without board and seat names), else of the newest
@@ -207,6 +210,11 @@ both share (`LineAcc<N>`).
 - The file has `kind: "three"`, `lines: 3` and the three-player request as
   `spot`. A GTOpen from before level 52 wants `lines: true` and answers that it
   cannot read the report by node, instead of showing two of the three players.
+- A line is a list of action numbers, so the file names the `rules` of its trees
+  ([postflop.md](postflop.md#three-players)). One without them had others for
+  all-ins, which matters where the stacks differ: OPEN IN BROWSE builds today's
+  tree and opens it at the start of the flop, and COMPARE says "all-in rules old
+  vs new" (`oldAllins` in `reports.js`).
 - A player who folded is `out` in a line's `players` (no EV, no equity) and in
   the ribbon's `history`. A line nobody plays is kept at zero, so it opens.
 - The file is written after every flop (two players: every eighth), since one

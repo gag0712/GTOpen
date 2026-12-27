@@ -770,9 +770,9 @@ impl Solver {
                     .sum::<f64>()
                     / denom;
             }
-            ((br[0] - v[0]) + (br[1] - v[1])) / 2.0
+            left_to_gain(((br[0] - v[0]) + (br[1] - v[1])) / 2.0)
         } else {
-            (br[0] + br[1]) / 2.0
+            left_to_gain((br[0] + br[1]) / 2.0)
         }
     }
 
@@ -781,6 +781,18 @@ impl Solver {
     /// Returns NaN for hands with no compatible opponent holdings/runouts.
     pub fn equity(&self, p: usize, reach_o: &[f32], dealt: Dealt) -> Vec<f32> {
         equity_for_spot(&self.spot, p, reach_o, dealt)
+    }
+}
+
+/// What a best response gains, without what rounding makes of nothing: a play
+/// nobody can improve on, as where every decision is locked, measured a
+/// millionth under zero. The server says "stopped" with a number under zero.
+pub(crate) fn left_to_gain(gain: f64) -> f64 {
+    // (`max` would make a zero of NaN, a spot without two hands that fit)
+    if gain < 0.0 {
+        0.0
+    } else {
+        gain
     }
 }
 

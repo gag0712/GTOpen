@@ -93,9 +93,11 @@ impl PreflopGpu {
         s: &PreflopSolver,
         budget_mb: u64,
     ) -> Result<(Self, ThroughputSelection), String> {
-        // ICM games keep the normal plan, whose terminal kernels read the
-        // per-traverser ICM coefficients; so does the trust dial, whose
-        // passes swap the seat modes those kernels read.
+        // Shared evaluation has one value for every seat that looks at the same
+        // ranges. With payouts each seat has money of its own there, and the
+        // passes of the trust dial swap the seat modes: those two keep the
+        // normal plan. Packed tables are about the ranges alone, so a game with
+        // payouts has them too.
         let normal = if s.icm.is_some() {
             Some("ICM games use the normal GPU plan")
         } else if s.rnr_active().is_some() {
@@ -104,7 +106,12 @@ impl PreflopGpu {
             None
         };
         if let Some(reason) = normal {
-            let g = Self::new(s, budget_mb)?;
+            let normal = || Self::new(s, budget_mb);
+            let (g, not_packed) = match s.rnr_active() {
+                None => Self::packed(s, budget_mb, normal()?, normal)?,
+                Some(_) => (normal()?, None),
+            };
+            let static_cdf = g.static_cdf.is_some();
             return Ok((
                 g,
                 ThroughputSelection {
@@ -113,8 +120,8 @@ impl PreflopGpu {
                     cohort_limit_mb: None,
                     fallback_reason: Some(reason.into()),
                     narrow_offsets: false,
-                    static_cdf: false,
-                    static_cdf_fallback_reason: None,
+                    static_cdf,
+                    static_cdf_fallback_reason: not_packed,
                 },
             ));
         }
@@ -220,6 +227,27 @@ impl PreflopGpu {
         Self::new_with_kernel_offsets(s, budget_mb, true, false, true, true, limit, true)
     }
 
+    /// The normal plan `g` with packed tables where they fit, else as it is
+    /// (`again` builds it once more) and why. Packed rows cannot rotate the
+    /// samples unless the batches divide the rotation's steps, and the rotation
+    /// is worth more than the packing.
+    pub(super) fn packed(
+        s: &PreflopSolver,
+        budget_mb: u64,
+        g: Self,
+        again: impl FnOnce() -> Result<Self, String>,
+    ) -> Result<(Self, Option<String>), String> {
+        if !sample_rotation::whole_batches(g.mw_batch as usize)
+            || !static_cdf::ordinary::compatible(&g)
+        {
+            return Ok((g, None));
+        }
+        match static_cdf::ordinary::promote(g, s, budget_mb) {
+            Ok(g) => Ok((g, None)),
+            Err(why) => Ok((again()?, Some(why))),
+        }
+    }
+
     /// The whole tree at once: shared evaluation, else the normal plan (with
     /// `or_parts`, `new_or_parts`).
     fn adaptive_with_offsets(
@@ -269,20 +297,10 @@ impl PreflopGpu {
             },
             normal,
         )?;
-        // Packed rows cannot rotate the samples unless the batches divide the
-        // rotation's steps, and the rotation is worth more than the packing.
-        if narrow
-            && report.mode == "normal_gpu"
-            && sample_rotation::whole_batches(g.mw_batch as usize)
-            && static_cdf::ordinary::compatible(&g)
-        {
-            g = match static_cdf::ordinary::promote(g, s, budget_mb) {
-                Ok(g) => g,
-                Err(error) => {
-                    static_error = Some(error);
-                    normal()?
-                }
-            };
+        if narrow && report.mode == "normal_gpu" {
+            let (packed, why) = Self::packed(s, budget_mb, g, normal)?;
+            g = packed;
+            static_error = why.or(static_error);
         }
         report.narrow_offsets = g.throughput_narrow;
         report.static_cdf = g.static_cdf.is_some();

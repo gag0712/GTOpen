@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use solver::{
     alike::{self, Missing},
     icm::postflop::PostflopIcm,
-    multiway::{self, query::MwNodeView, MwSolver, MwSpotConfig},
+    multiway::{self, query::MwNodeView, tree::MwRules, MwSolver, MwSpotConfig},
     query::{HistoryStep, PathStep, PROFILE_LABEL},
     store::Storage,
     tree::StreetSizing,
@@ -308,6 +308,8 @@ struct Game {
     /// The share of the stack from which a bet is all-in, and whether all-in
     /// is offered everywhere.
     allin: (f64, bool),
+    /// Those of a three-player tree.
+    rules: Option<MwRules>,
     max_raises: u8,
     /// Share of the pot and the most it takes.
     rake: (f64, f64),
@@ -351,6 +353,7 @@ impl Game {
             ranges: vec![config.range_oop.clone(), config.range_ip.clone()],
             menus: vec![t.oop.clone(), t.ip.clone()],
             allin: (t.allin_threshold, t.add_allin),
+            rules: None,
             max_raises: t.max_raises,
             rake: (t.rake_pct, t.rake_cap),
             icm: t.icm.clone(),
@@ -359,7 +362,7 @@ impl Game {
         }
     }
 
-    fn three(config: &MwSpotConfig, locks: Locks) -> Game {
+    fn three(config: &MwSpotConfig, rules: MwRules, locks: Locks) -> Game {
         let t = &config.tree;
         Game {
             names: (config.seats.clone()).map_or(vec![String::new(); 3], Vec::from),
@@ -369,6 +372,7 @@ impl Game {
             ranges: config.ranges.to_vec(),
             menus: t.sizing.to_vec(),
             allin: (t.allin_threshold, t.add_allin),
+            rules: Some(rules),
             max_raises: t.max_raises,
             rake: (t.rake_pct, t.rake_cap),
             icm: t.icm.clone(),
@@ -570,6 +574,16 @@ fn differences(now: &Game, kept: &Game) -> Vec<String> {
     fact("all-in threshold", None, from(now), from(kept));
     let on = |g: &Game| if g.allin.1 { "on" } else { "off" }.to_string();
     fact("add all-in", None, on(now), on(kept));
+    // (the same stacks for all have the same tree by both)
+    let uneven = |g: &Game| g.stacks.iter().any(|&s| s != g.stacks[0]);
+    if let (Some(a), Some(b)) = (now.rules, kept.rules)
+        && (a.threshold_of_stake, a.full_raise_reopens)
+            != (b.threshold_of_stake, b.full_raise_reopens)
+        && (uneven(now) || uneven(kept))
+    {
+        let by = |r: MwRules| if r == MwRules::NOW { "new" } else { "old" };
+        fact("all-in rules", None, by(a).into(), by(b).into());
+    }
     let who = |g: &Game| list(&(0..g.players()).map(|p| g.name(p)).collect::<Vec<_>>());
     let named = |g: &Game| g.names.iter().any(|n| !n.trim().is_empty());
     if named(now) && named(kept) {
@@ -678,20 +692,24 @@ fn keep_open(app: &AppState) -> Result<Kept, ApiError> {
             }
             let mut before = app.kept.locks_before(&solver, &s.locks, s.locks_moved())?;
             // the accuracy only while it is true of what is kept
-            let pct = measured
-                .filter(|m| m.0 == s.iteration && s.rnr_active().is_none())
-                .map(|m| m.1);
+            let pct = measured.filter(|m| m.0 == s.iteration).map(|m| m.1);
             let Solver {
                 locks, lock_labels, ..
             } = &mut *s;
             swap(locks, lock_labels, &mut before);
             let wrote = s.write_small(&mut bytes, pct);
             let game = game_of_two(&s, names);
+            let storage = storage_from_env();
+            // (unpacked it holds the learning villain of the trust dial too)
+            let free = match s.rnr_active() {
+                Some(r) => s.spot.free_bytes_for(storage, r.villain),
+                None => 0,
+            };
             let Solver {
                 locks, lock_labels, ..
             } = &mut *s;
             swap(locks, lock_labels, &mut before);
-            let need = s.spot.arena_bytes_for(storage_from_env()) + s.spot.tree_bytes();
+            let need = s.spot.arena_bytes_for(storage) + free + s.spot.tree_bytes();
             (wrote, game, s.iteration, pct, need, before.is_none())
         }
         Of::Three(open) => {
@@ -747,6 +765,7 @@ fn keep_save(app: &AppState, name: &str, players: usize) -> Result<Kept, ApiErro
         let nodes = Some(multiway_api::MAX_NODES);
         let (hdr, spot) = multiway::save::check(open()?, nodes).map_err(bad_request)?;
         let need = spot.arena_bytes(Storage::Compressed) + spot.tree.bytes();
+        let rules = spot.tree.rules;
         drop(spot);
         if hdr.shape.is_some() {
             io::copy(&mut open()?, &mut bytes).map_err(io)?;
@@ -755,11 +774,12 @@ fn keep_save(app: &AppState, name: &str, players: usize) -> Result<Kept, ApiErro
             let (s, _) = multiway::save::load(open()?, Storage::Compressed).map_err(bad_request)?;
             multiway::save::save_small(&s, hdr.exploit_pct_pot, &mut bytes).map_err(bad_request)?;
         }
-        let game = Game::three(&hdr.config, locks_of(&hdr.locks, &hdr.lock_labels));
+        let locks = locks_of(&hdr.locks, &hdr.lock_labels);
+        let game = Game::three(&hdr.config, rules, locks);
         let (rounds, pct) = (hdr.iteration, hdr.exploit_pct_pot);
         return Ok(Kept::new(game, name, bytes, rounds, pct, need));
     }
-    let path = crate::saves_dir().join(format!("{name}.gto"));
+    let path = crate::solve_path(&name)?;
     crate::still_there(&path, &name)?;
     let path = path.to_str().ok_or_else(|| bad_request("bad path"))?;
     let storage = storage_from_env();
@@ -769,10 +789,13 @@ fn keep_save(app: &AppState, name: &str, players: usize) -> Result<Kept, ApiErro
             false => e,
         })
     })?;
-    let need = save.spot.arena_bytes_for(storage) + save.spot.tree_bytes();
+    let need = save.arena_bytes(storage) + save.spot.tree_bytes();
     let names = crate::clean_positions(save.positions);
     let locks = locks_of(&save.locks, &save.lock_labels);
-    let game = Game::two(&save.spot.config, names, locks);
+    let game = Game {
+        trust: save.trust.map(|dial| dial.level),
+        ..Game::two(&save.spot.config, names, locks)
+    };
     drop(save.spot);
     if save.small {
         let mut file = std::fs::File::open(path).map_err(io)?;
@@ -840,7 +863,7 @@ fn game_of_two(s: &Solver, names: Option<[String; 2]>) -> Game {
 
 fn game_of_three(s: &MwSolver) -> Game {
     let locks = Locks::of(s.locks.par_iter(), s.lock_labels.values(), s.locks.len());
-    Game::three(&s.spot.config, locks)
+    Game::three(&s.spot.config, s.spot.tree.rules, locks)
 }
 
 /// What is kept, null when nothing is.
