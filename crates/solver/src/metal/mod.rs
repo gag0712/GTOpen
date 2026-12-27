@@ -60,8 +60,8 @@ const MAX_PENDING: usize = 16;
 const MARGIN: u64 = 2_000_000_000;
 
 /// The least `tree_work` that goes to the GPU. On a quiet M1 Max a river of
-/// 210,000 has nothing to gain (0.44 ms a round against 0.62, and 20 ms to
-/// start), a turn of 850,000 takes less than half the time.
+/// 210,000 has nothing to gain (0.44 ms a round against 0.34 on the processor,
+/// and 20 ms to start), a turn of 850,000 has (0.64 against 1.1).
 /// `tools/metal_bench.sh` measures it.
 const WORTHWHILE: u64 = 500_000;
 

@@ -195,8 +195,9 @@ With three players (server level 51) the same report comes from the same code;
 `three()` in the view tells. Its `positions` are the three seats, its `v` is 2 (a
 page from before that refuses it instead of showing two of the three), and a
 player who folded is `out` in a card's `p`.
-- WHY (KIND OF BET, Compare's reasons) and trying other sizes need the
-  two-player solver: they are greyed with one tooltip (`twoOnly`).
+- WHY (KIND OF BET, Compare's reasons) and trying other sizes are for two players
+  only so far, though Browse has both for three: they are greyed with one tooltip
+  (`twoOnly`).
 - Which action leads to another decision of the street comes from the node's
   `next`; two players keep their rule (`goesOn`).
 - Barrel paths: a bet can be called by either of the others or by both

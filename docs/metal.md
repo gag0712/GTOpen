@@ -107,33 +107,33 @@ rake after 200 rounds 0.029% (CPU) and 0.031%, a paired turn after 240 rounds
 
 ## Speed
 
-M1 Max (8 fast and 2 slow cores, 32 GPU cores), 2026-12-26, macOS 27, nothing
-else running, `tools/metal_bench.sh 4`: four pairs in alternating order, every
-CPU core, milliseconds a round, the least and the most of the four.
+M1 Max (8 fast and 2 slow cores, 32 GPU cores), macOS 27, `tools/metal_bench.sh 4`:
+four pairs in alternating order, every CPU core, milliseconds a round, the least
+and the most of the four. The GPU's are of 2026-12-26 with nothing else running,
+the CPU's of 2026-12-28, after its rounds had become faster in 1.121.1 (another
+program had the GPU that day).
 
 | Spot | Nodes | Work | CPU, 16-bit | CPU, f32 | Metal | Metal against the faster CPU |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| river | 33 | 17,688 | 0.06 to 0.07 | 0.05 | 0.34 | 0.15 times |
-| river, all hands | 33 | 71,346 | 0.31 | 0.28 to 0.29 | 0.76 to 0.84 | 0.34 to 0.38 |
-| river, many sizes | 393 | 210,648 | 0.71 | 0.62 | 0.43 to 0.44 | 1.4 |
-| small turn, few hands | 1,551 | 136,488 | 0.47 to 0.48 | 0.46 to 0.48 | 0.45 to 0.46 | 1.0 to 1.1 |
-| small turn | 1,551 | 848,397 | 1.5 to 1.7 | 1.4 to 1.5 | 0.64 | 2.3 |
-| turn | 5,889 | 3,221,283 | 3.4 | 3.2 | 1.2 | 2.7 |
-| flop, 150 chips | 291,234 | 167,750,784 | 133 to 138 | 127 to 128 | 25 | 5.1 |
-| bench flop | 1,346,813 | 775,764,288 | 434 to 465 | 410 to 435 | 112 to 113 | 3.6 to 3.9 |
+| river | 33 | 17,688 | 0.04 | 0.03 | 0.34 | 0.1 times |
+| river, all hands | 33 | 71,346 | 0.15 | 0.13 | 0.76 to 0.84 | 0.2 |
+| river, many sizes | 393 | 210,648 | 0.43 | 0.34 | 0.43 to 0.44 | 0.8 |
+| small turn, few hands | 1,551 | 136,488 | 0.42 to 0.43 | 0.40 to 0.48 | 0.45 to 0.46 | 0.9 |
+| small turn | 1,551 | 848,397 | 1.1 to 1.2 | 1.1 to 1.2 | 0.64 | 1.7 |
+| turn | 5,889 | 3,221,283 | 2.5 | 2.3 | 1.2 | 1.9 |
+| flop, 150 chips | 291,234 | 167,750,784 | 92 to 109 | 91 to 101 | 25 | 3.6 |
+| bench flop | 1,346,813 | 775,764,288 | 326 to 340 | 311 to 346 | 112 to 113 | 2.8 |
 
 A solve on the GPU takes 0.02 s more to start on a turn, 0.2 s on the flop of
 150 chips and 0.7 s on the bench flop, which holds 5.9 GB of GPU buffers beside
-the CPU solver's copy. The CPU's rounds are those of the fastest build there
-was that day. Since 1.121.1 they take about a third less of the processor's time
-(cycles on the turn and on the flop of 150 chips, 2026-12-28), which still
-leaves turns and flops to the GPU.
+the CPU solver's copy.
 
 An M1 with 8 GPU cores has a quarter of these and a little more than half of
-the processor, so it should still gain on turns and flops, but less. That has
-not been measured. `SOLVER_GPU=0` is there for comparing.
+the processor. Flops should still gain there, but less, and small turns with two
+players hardly at all. That has not been measured. `SOLVER_GPU=0` is there for
+comparing.
 
-Three players, the same Mac and day with nothing else running, three pairs in
+Three players, the same Mac, 2026-12-26 with nothing else running, three pairs in
 alternating order, milliseconds a round and for an accuracy check. The app's
 solves on the CPU are the 16-bit ones.
 
@@ -241,26 +241,29 @@ net is told in thousandths how often a hand is played. Now and then such a numbe
 falls on the other side of a step: in a game with 2,226 flops of three players
 one correction was 0.00012 apart.
 
-Speed: M1 Max, 2026-12-26, macOS 27, `examples/preflop_metal_bench.rs` with the
-games the page builds and nothing else running, milliseconds a round once 52
-rounds are played, the least and the most of four pairs in alternating order.
-The CPU engine used all 10 cores. These are rounds on all 1,024 samples, the
-last ones of a solve; the others are several times as fast on both engines.
+Speed: whole solves in the app to a gap of 0.005 bb, version 1.122.0 on an M1
+Max, 2026-12-28, macOS 27, the least and the most of three in alternating order.
+The processor had nothing else to do. Another program used the GPU for most of
+that time, so with the GPU to itself the third column should be lower.
 
-| Game | Nodes | CPU | Metal | Metal against the CPU | Accuracy check, CPU | Metal | GPU buffers |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| heads-up, 100 bb | 40 | 0.14 | 0.39 to 0.40 | 0.4 times | 0.2 to 0.4 | 0.7 | 2 MB |
-| 4 players, 100 bb | 3,242 | 13 to 27 | 3.6 to 5.2 | 3.8 | 31 | 7 | 11 MB |
-| 6 players, 20 bb, payouts | 12,832 | 103 to 144 | 20 to 22 | 5.1 | 300 to 350 | 47 | 48 MB |
-| 6 players, 100 bb | 97,588 | 1,310 to 1,450 | 200 to 215 | 6.5 | 1,800 | 270 | 273 MB |
-| 8 players, live, 150 bb | 405,831 | 11,400 to 13,000 | 1,760 to 2,000 | 6.5 | 12,600 to 14,200 | 2,100 to 2,600 | 1,113 MB |
+| Game | Nodes | CPU (`SOLVER_GPU=0`) | Metal | Metal against the CPU |
+| --- | ---: | ---: | ---: | ---: |
+| 4 players, 40 bb | 1,018 | 0.6 to 0.7 s, 300 rounds | 0.7 to 0.9 s, 300 rounds | 0.9 times |
+| 6 players, 100 bb, no limps | 20,735 | 16.8 to 18.2 s, 800 | 7.3 to 8.2 s, 800 | 2.3 |
+| the same with stacks of 40 to 150 bb | 22,902 | 41.3 to 44.0 s, 700 | 8.1 to 10.3 s, 650 | 5.1 |
+| 8 players, 25 bb, no limps | 30,833 | 6.6 to 6.9 s, 200 | 3.6 to 4.0 s, 200 | 1.8 |
+| the same on a bubble (payouts) | 30,833 | 21.2 to 21.4 s, 400 | 10.5 to 13.0 s, 450 | 2.0 |
 
-The coupled deck priced the pots of three in these games too. The exact table
-costs the GPU 0.06 µs a pot, in a list of 500 about twice that, against the
-deck's 2 µs on all its samples. What that is in whole games: the same M1 Max,
-2026-12-28, with other programs on its processor and its GPU, so only the two
-numbers of a pair compare. Milliseconds, pots of three by the deck and by the
-table, the least of nine turns each in alternating order.
+Up to 1.121.1 the GPU was four to six times as fast. Since then the processor
+reads few samples for pots that hardly come up (`preflop/sample_share.rs`), the
+GPU as many for each.
+
+The exact table costs the GPU 0.06 µs a pot of three, in a list of 500 about
+twice that, against 2 µs for the coupled deck on all its samples. What that is in
+whole games: the same M1 Max, 2026-12-28, with other programs on its processor
+and its GPU, so only the two numbers of a pair compare. Milliseconds, pots of
+three by the deck and by the table, the least of nine turns each in alternating
+order.
 
 | Game | Nodes | Round on 64 samples | Round on all 1,024 | Accuracy check |
 | --- | ---: | ---: | ---: | ---: |
@@ -269,8 +272,10 @@ table, the least of nine turns each in alternating order.
 | 6 players, 20 bb, payouts | 12,832 | 6.3 and 6.0 | 34 and 16 | 63 and 36 |
 | 6 players, 100 bb, no limps | 20,735 | 9.3 and 9.0 | 73 and 49 | 77 and 51 |
 
-The small games around the threshold take 0.4 to 1.2 ms a round. To measure
-again, with `--deck` for pots of three by the coupled deck as in the first table:
+The GPU's buffers took 2 MB for a heads-up game, 11 for 4 players at 100 bb
+(3,242 nodes), 48 for 6 at 20 bb with payouts (12,832), 273 for 6 at 100 bb with
+limps and two sizes to open (97,588) and 1,113 for 8 at 150 bb (405,831). To
+measure rounds again, with `--deck` for pots of three by the coupled deck:
 
 ```sh
 cargo run --release -p solver --features metal --example preflop_metal_bench -- 2 4 6icm 6 8 --pairs 4 --samples 1024

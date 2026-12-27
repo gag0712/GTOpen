@@ -92,9 +92,10 @@ tools/check-windows.sh                           # on a Mac or Linux: does it st
   `tools/check-windows.sh`: 1.99.2 to 1.102.1 did not build on Windows, and
   nobody saw it.
 
-- Every build is for the processor of the machine that builds
-  (`.cargo/config.toml`: `-C target-cpu=native`). GTOpen is compiled where it
-  runs, so nothing is shipped that an older processor could not start. Results
+- A build from a checkout is for the processor of the machine that builds
+  (`.cargo/config.toml`: `-C target-cpu=native`): it is compiled where it runs, and
+  may not start on an older processor. The Mac app and the Windows setup are built
+  for fixed ones ([packages.md](docs/packages.md)). Results
   are the same to the last bit (the saved solve of a turn spot has the same
   SHA-256 with and without it, in the cloud and on the 5950X); the processor
   parts of a solve are faster (5950X: bench flop, 60 rounds on the CPU, 37.0 s

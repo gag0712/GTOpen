@@ -18,7 +18,7 @@ gitignored: a user's hands never go into the repo). A drop makes a NEW
 session of only the hands no other session holds (Pan, 2026-12-17, picked
 this over one growing session: his export is one growing file, and a second
 drop used to solve every flop again): `addFiles` reads each session's
-document for its hand ids (`knownHands`; the ids are nowhere else, and this
+document for its hand ids (`knownFrom`; the ids are nowhere else, and this
 keeps it page only), `newHands` keeps the rest and `repeatsText` says under
 the drop area how many were skipped and where they are; with nothing new no
 session is made. A hand an older session could not read (`odd`) and this
@@ -134,8 +134,8 @@ whole run for one job it cannot read.
   a ladder of lean menus (`THREE_MENUS`: one bet size a street, 50 / 75 / 75,
   and one raise of 60% on every street, on the flop only, or nowhere), each
   with the hand's real sizes on it, and the worker takes the first one there is
-  room for (`choose`; `menu` in the result). The three share one menu, as on
-  Setup, so OPEN IN BROWSE can build the very tree that was checked
+  room for (`choose`; `menu` in the result). The three share one menu (ALL
+  THREE on Setup), so OPEN IN BROWSE can build the very tree that was checked
   (`threeSpot`). The line under the hand says which sizes it was solved with
   and that three players have more than one equilibrium (`threeNote`).
 - THE LIMIT. With a graphics card: what fits it. On a Mac's GPU (`Gpu::Mac`):

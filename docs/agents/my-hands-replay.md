@@ -159,7 +159,8 @@ that need neither show at once, and the button under the hand (it reads ODDS
 when the hand has its WHY already) runs the one job again as WHY's does.
 Colours: the bars are grey-blue on purpose; green, yellow and red mean a
 decision against the solve in this panel. Not before the flop (no equity is
-kept there) and two players only.
+kept there). With three players still in, the equity is against both others, a
+bluff needs both to fold, and MDF and EQR are left out.
 
 IN A SIDE GAME (stand-up, squid, a prize for one seat) taking the pot brings more
 than its chips, and the solve's values count that. So every sum has it as a part

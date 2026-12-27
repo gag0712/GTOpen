@@ -29,9 +29,9 @@ vs 2.5x with textbook composition (vs static's junk-loving 94%).
   open rates. Initiative/range-equity are equilibrium correlates, not
   levers; they remain in the fit output for analysis, not in the engine.
   (Applies to M6 too.)
-- Remaining refinement (round 2 in the original plan): fixed-point refit
-  under calibrated exports, and per-context tables once multi-context
-  class coverage improves. Original design below for reference.
+- Remaining refinement: per-context tables once multi-context class coverage
+  improves. (Round 2, the refit under calibrated exports, was done on
+  2026-07-11, below.) Original design below for reference.
 
 ### (original M5 design — for reference)
 
@@ -185,9 +185,6 @@ lines — measures realization in the pots Matthew actually plays).
   vector. Phase B's batch solves can be sliced to measure posture vectors
   at no extra compute — fold this in if the calibrated-R validation shows
   posture exploits.
-- Optional round 2: re-export lab spots under calibrated R and refit once
-  (fixed-point loop; expected to settle immediately — R shifts thresholds
-  by ~1–2 equity points).
 
 **Effort.** ~2–3 sessions of engineering + overnight desktop compute.
 
@@ -318,7 +315,7 @@ for a wide 100bb SRP — bigger menus make the GPU refuse the tree and the
 report crawl on CPU; the report now logs the refusal and each board
 records its engine). Deliberately NOT stored: per-hand strategies at
 report nodes (open the flop in Browse) and per-turn-card rows across
-flops (the single-flop RUNOUTS REPORT covers a specific runout).
+flops (Browse's TURN REPORT and RIVER REPORT cover every card on one flop).
 Side-by-side comparison of two reports shipped 2026-10-30 (REPORTS →
 Compare: the second report's line is matched step by step by label or
 pot-relative size). Follow-ups if wanted: profile-locked villain reports at the new node depth (the summaries already carry the
@@ -337,15 +334,14 @@ vs-villain reports via per-flop `lock_profile` + hero re-adapt — the
 Starter library generated on cloud A40s 2026-07-09 (saves/reports/,
 gitignored): "2-5 150bb BB defends vs UTG 3x" (95 flops), "NL10 BB
 defends vs CO 2.5x" (95), "NL10 BB is a WHALE vs CO 2.5x" (47 flops —
-the locked-villain hero re-adapt is CPU-bound; regenerate at 95 on the
-desktop or a high-vCPU pod when wanted). M5's realization extraction
-shares this pipeline as designed. Ops gotchas live in item 8 ("Report
-solver: warn before a CPU fallback") and the memory file (SOLVER_THREADS).
+run it again at 95 when wanted, a card solves the hero's answer too). M5's realization extraction
+shares this pipeline as designed. The form warns before a report
+the card cannot hold (1.79.0); SOLVER_THREADS is in the memory file.
 
 ## 8. Smaller items
 
-- **Side pots in the GPU throughput variants**: side-pot trees run on the
-  normal GPU plan; retained cohorts and static CDFs decline them
+- **Side pots in shared evaluation**: side-pot trees run on the normal GPU
+  plan, since 1.119.1 with packed tables; retained cohorts still decline them
   (docs/technical_reference.md, "Per-seat stacks and side pots").
 - **Safe re-solve gadget for SEND TO POSTFLOP**: exporting a subgame and
   solving it in isolation is "unsafe" subgame solving (fine for study);
@@ -353,8 +349,9 @@ solver: warn before a CPU fallback") and the memory file (SOLVER_THREADS).
   constrains the flop solution so villain can't beat his preflop EV —
   a correctness toggle for the purists.
 - **Action translation (pseudo-harmonic)**: Ganzfried & Sandholm's mapping
-  for off-tree bet sizes — the enabler for a future "paste a real hand
-  and analyze it" flow. Naive nearest-size rounding is exploitable.
+  for off-tree bet sizes. My Hands could use it before the flop, where a real
+  raise takes the game's nearest one (`pickPre` in `web/js/hand_check.js`):
+  naive nearest-size rounding is exploitable.
 - **MCCFR sampling option for huge multiway preflop trees**: external-
   sampling blueprint pass (Pluribus-style) if 9-max configs ever outgrow
   the vectorized full traversal + RAM caps.
@@ -479,13 +476,10 @@ same exploitability, before keeping any of them.
   at the flop against the turn; and add a check that locks a solved
   preflop strategy into a larger game and reports what it gives up in
   bb/100.
-- **Solving on from a node: the card, and a lock on the decision itself.**
+- **Solving on from a node: a lock on the decision itself.**
   "Closer from here" and "Other bet sizes" work with two and three players
-  (`docs/agents/browse-and-page.md`). The GPU of a Mac solves them. Everywhere
-  else it is the processor, where a closer solve of a flop decision takes
-  minutes, and with all three players in it can take many. Other sizes are
-  refused with a lock on the decision or
-  behind a bet they leave out: somebody has to say how the locked play goes
+  (`docs/agents/browse-and-page.md`). Other sizes are refused with a lock on the
+  decision or behind a bet they leave out: somebody has to say how the locked play goes
   over to another size. With three players every size starts from nothing,
   because only a two-player solve can start from another tree's answer
   (`warm.rs`).

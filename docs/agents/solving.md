@@ -156,8 +156,9 @@ which its rounds learn on more samples (`SharePlan`, see
 Rounds and gaps are all it looks at, never the clock, so a solve ends at the
 same round on every machine; keep it that way. `check_every` in `/api/solve`,
 `/api/preflop/solve` and `/api/mw/solve` is a test switch: a number brings back
-fixed spacing. Reports, My Hands and size comparisons still check every 20
-rounds (the plan would save them 0.4%).
+fixed spacing. Reports, size comparisons and My Hands' flops of two
+players still check every 20 rounds (the plan would save them 0.4%); its flops of
+three go by the plan.
 
 The same plan says about how long a running solve still takes (`ends`;
 `left_secs` in all three status replies, `web/js/time_left.js` on the page):
@@ -363,7 +364,7 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
   Three players with very wide ranges run in the slower "lean" showdown layout,
   and with tournament prizes on top such a spot can need more than there is:
   the CPU solves it and the note says why. A 20-series card does the same. The
-  Preflop Lab needs at most 9 KB.
+  Preflop Lab needs at most 10 KB.
 - Three players have kernels of their own on AMD, `hip/three.cu`. They come
   after `multiway/kernels.cu` in the text the compiler gets (`program_text` in
   `hip/nvrtc.rs`), take the same arguments and give the same numbers, which
