@@ -5,7 +5,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 ## 1.118.6 - 2026-12-27
 
 - This version brings what the original GTOpen has repaired in its versions 1.73.8 and 1.73.9 and made faster in 1.73.11 and 1.73.12; what its 1.73.10 repairs was here already. Thanks to Atatapupu, who did most of it (pull requests 354, 360 and 366).
-- Preflop Lab: tournament games solve faster on a graphics card. The original measured it on an NVIDIA Tesla T4: a round of an eight-player final table with bounties at 20 bb takes half the time, of a mystery bounty game a quarter. A part of that gain was in this version already. The answers stay the same.
+- Preflop Lab: tournament games solve faster on a graphics card. The original measured it on an NVIDIA Tesla T4: a round of an eight-player final table with bounties at 20 bb takes half the time, of a mystery bounty game a quarter. A part of that gain was in this version already. On a Mac's GPU a round takes 7 to 10% less time (measured on an M1 Max). The answers stay the same.
 - Preflop Lab: games with "exact 3-way equity" switched on solve four to thirteen times faster on a graphics card (measured by the original on the same T4), with the same answers.
 - After the flop, STOP right after you set a lock, a player model or the "trust the read" dial keeps the solve. When a graphics card or a Mac's GPU was solving, the strategy could be gone, or no accuracy was shown. With three players the accuracy shown after STOP now counts what the last round changed.
 - Reports: a report you ask for while My Hands checks your hands waits in the queue and starts when the check ends. It was refused.

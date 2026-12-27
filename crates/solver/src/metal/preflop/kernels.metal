@@ -41,6 +41,7 @@ struct Term {
 struct Prize {
     uint term, leaf, items;
     float commit, pot, split;
+    uint odds;
 };
 
 // Field for field `Tables` in metal/preflop/mod.rs.
@@ -641,13 +642,15 @@ kernel void prizes(constant Tables& t [[buffer(0)]],
     const uint me = 1u << g.p, others = term.live & ~me;
     float tied = 0.f;
     if (popcount(others) > 1) {
-        if (dead(t, src, g.p)) return;
-        // how often each of them beats each
+        const bool asks = prize.odds;
+        if ((asks || prize.split != 0.f) && dead(t, src, g.p)) return;
+        // how often each of them beats each; where that changes nothing for the
+        // seat, any chances do
         for (uint a = others; a; a &= a - 1) {
             const uint x = ctz(a);
             for (uint c = a & (a - 1); c; c &= c - 1) {
                 const uint y = ctz(c);
-                const float s = meet(t, src[x], src[y], lane);
+                const float s = asks ? meet(t, src[x], src[y], lane) : 0.5f;
                 if (lane == 0) {
                     odds[x * SEATS + y] = s;
                     odds[y * SEATS + x] = 1.f - s;

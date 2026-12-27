@@ -67,7 +67,7 @@ pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
     let two = ends - g.multiway_terminals;
     let plays = 2 * two + g.multiway_terminals * (3 + seats) / 2;
     let sees = if payouts > 0 { ends * seats } else { plays };
-    let prizes = payouts * (sees * 7 + ends * 15 + plays * (4 + 2 * seats));
+    let prizes = payouts * (sees * 8 + ends * 15 + plays * (4 + 2 * seats));
     let numbers = 2 * est.arena_len + blocks + weights + tree + 5 * sees + 4 * plays + prizes;
     4 * numbers + TABLES
 }
