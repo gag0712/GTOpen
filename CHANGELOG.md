@@ -2,9 +2,15 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.119.4 - 2026-12-27
+
+- AMD cards on Windows: a solve that needs much of the card's memory no longer crawls because other programs hold some of it. With nothing but the desktop open, a two-player flop of 12 GB took 434 ms a round on a Radeon RX 9070 XT. It takes 99 now, with the same answers.
+- Why: what the desktop, a browser or a game holds lies all over the card's memory. A solve needed large gaps between, and whatever found none went to the computer's own memory without a word, where the card works about ten times slower. GTOpen now fills the small gaps too.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.119.3 - 2026-12-27
 
-- Preflop Lab with learned flop values: a solve takes about half the time again, at the same accuracy. A six-handed 100 bb game is done in 4 seconds instead of 7 on a Radeon RX 9070 XT, and in 19 instead of 30 on a computer without a card (Ryzen 7 9800X3D). An eight-handed game at 25 bb takes 2.3 instead of 5.1 seconds on that card, and 13 instead of 32 without one.
+- Preflop Lab with learned flop values: a solve takes about half the time again, at the same accuracy. A six-handed 100 bb game is done in 4 seconds instead of 7 on a Radeon RX 9070 XT, and in 19 instead of 30 on a computer without a card (Ryzen 7 9800X3D). An eight-handed game at 25 bb takes 2.3 instead of 5.1 seconds on that card, and 13 instead of 32 without one. The accuracy checks come on top, about half a second on the card.
 - How: what a flop is worth depends on the ranges that see it, and those change while the game solves. The value of every flop is worked out again every 5 rounds now, it was every 50.
 - With a Mac's graphics it is every 25 rounds, because the processor works out the flops there. An eight-handed game gains about a quarter, a six-handed one hardly anything.
 - Solving a game again gives slightly other numbers than before, just as close to the answer.

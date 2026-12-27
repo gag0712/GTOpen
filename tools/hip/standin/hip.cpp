@@ -12,6 +12,8 @@
 //   STANDIN_SHARED=<n>           KB of shared memory a block can have (64)
 //   STANDIN_LOG=<file>           every call, one a line
 #include "engine.h"
+#include <sys/mman.h>
+
 #include <memory>
 using namespace standin;
 
@@ -79,6 +81,85 @@ API int hipMalloc(void** p, size_t n)
     return *p ? 0 : 2;
 }
 API int hipFree(void* p) { CALL("hipFree") log("free " + where((uint64_t)p)); return give((uint64_t)p) ? 0 : 1; }
+// Memory by the piece: addresses without memory, and pieces of it put behind
+// them. All of a range that may be used is one buffer.
+struct Place { int kind, card; };
+struct Kind { int kind, handles; Place place; void* metadata; unsigned char flags[4]; };
+struct Access { Place place; int flags; };
+enum { LEAST = 65536 };
+static std::map<uint64_t, size_t> reserved, mapped;
+static std::map<void*, size_t> pieces;
+API int hipMemAddressReserve(void** p, size_t n, size_t, void*, unsigned long long flags)
+{
+    CALL("hipMemAddressReserve") ON_CARD
+    if (!n || n % LEAST || flags) return 1;
+    *p = mmap(nullptr, n, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (*p == MAP_FAILED) return 2;
+    reserved[(uint64_t)*p] = n;
+    return 0;
+}
+API int hipMemAddressFree(void* p, size_t n)
+{
+    CALL("hipMemAddressFree")
+    auto it = reserved.find((uint64_t)p);
+    auto inside = mapped.lower_bound((uint64_t)p);
+    if (it == reserved.end() || it->second != n || (inside != mapped.end() && inside->first < it->first + n)) return 1;
+    reserved.erase(it);
+    munmap(p, n);
+    return 0;
+}
+API int hipMemCreate(void** handle, size_t n, const Kind* kind, unsigned long long flags)
+{
+    CALL("hipMemCreate") ON_CARD
+    if (!n || n % LEAST || flags || kind->kind != 1 || kind->handles || kind->place.kind != 1 || kind->place.card != 1) return 1;
+    if (used + n > capacity()) return 2;
+    *handle = malloc(1);
+    pieces[*handle] = n;
+    used += n;
+    return 0;
+}
+API int hipMemRelease(void* handle)
+{
+    CALL("hipMemRelease")
+    auto it = pieces.find(handle);
+    if (it == pieces.end()) return 1;
+    used -= it->second;
+    pieces.erase(it);
+    free(handle);
+    return 0;
+}
+API int hipMemMap(void* p, size_t n, size_t offset, void* handle, unsigned long long flags)
+{
+    CALL("hipMemMap") ON_CARD
+    auto range = reserved.upper_bound((uint64_t)p);
+    auto piece = pieces.find(handle);
+    if (offset || flags || range == reserved.begin() || piece == pieces.end() || piece->second != n) return 1;
+    --range;
+    if ((uint64_t)p + n > range->first + range->second || mapped.count((uint64_t)p)) return 1;
+    mapped[(uint64_t)p] = n;
+    return mprotect(p, n, PROT_READ | PROT_WRITE) ? 2 : 0;
+}
+API int hipMemSetAccess(void* p, size_t n, const Access* access, size_t count)
+{
+    CALL("hipMemSetAccess") ON_CARD
+    if (count != 1 || access->flags != 3 || access->place.kind != 1 || access->place.card != 1) return 1;
+    size_t whole = 0;
+    for (auto it = mapped.find((uint64_t)p); it != mapped.end() && whole < n && it->first == (uint64_t)p + whole; ++it) whole += it->second;
+    if (whole != n) return 1;
+    memory[(uint64_t)p] = {n, ++made};
+    log("pieces " + std::to_string(n) + " = " + where((uint64_t)p));
+    return 0;
+}
+API int hipMemUnmap(void* p, size_t n)
+{
+    CALL("hipMemUnmap")
+    auto it = mapped.find((uint64_t)p);
+    if (it == mapped.end() || it->second != n) return 1;
+    mapped.erase(it);
+    memory.erase((uint64_t)p);
+    mmap(p, n, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+    return 0;
+}
 API int hipHostMalloc(void** p, size_t n, unsigned) { CALL("hipHostMalloc") return posix_memalign(p, 4096, n) ? 2 : 0; }
 API int hipHostFree(void* p) { free(p); return 0; }
 API int hipMemcpy(void* to, const void* from, size_t n, int kind)
