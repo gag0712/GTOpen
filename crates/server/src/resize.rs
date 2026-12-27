@@ -11,13 +11,12 @@
 //! request is worked on. It ends early, and its answers go, when the user
 //! stops it, a solve starts, a lock changes or the spot is replaced.
 //!
-//! The solves run on the processor, or on a Mac's GPU (`metal::branch_solve`).
-//! A graphics card stays out of it: a branch starts in the middle of a street
-//! with either player to act, which its solver was never tried on.
+//! The solves run on the graphics card or a Mac's GPU where that is faster
+//! (`branch_gpu`), else on the processor.
 
 use std::{
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, Weak,
     },
     time::{Duration, Instant},
@@ -136,7 +135,8 @@ impl ResizeState {
     /// starts and wants the machine).
     pub(crate) fn forget(&self) {
         self.newest.store(0, Ordering::SeqCst);
-        *lock_unpoisoned(&self.job) = Job::default();
+        let gone = std::mem::take(&mut *lock_unpoisoned(&self.job));
+        gone.stop.store(true, Ordering::Relaxed);
     }
 
     /// True while a decision is being solved.
@@ -164,6 +164,9 @@ struct Job {
     status: ResizeStatus,
     kept: Vec<Option<Arc<Again>>>,
     from: Option<From>,
+    /// Set when the work has to end: until it has, a solve that starts on the
+    /// graphics card waits for it (`card::take`).
+    stop: Arc<AtomicBool>,
 }
 
 /// The state of the session's solve a job was read from.
@@ -575,6 +578,7 @@ fn begin(
     let Read {
         branch, from, held, ..
     } = read;
+    let stop = Arc::new(AtomicBool::new(false));
     {
         let mut job = lock_unpoisoned(&app.resize.job);
         if !app.resize.is_newest(id) {
@@ -584,12 +588,18 @@ fn begin(
             status: status.clone(),
             kept: Vec::new(),
             from: Some(from.clone()),
+            stop: stop.clone(),
         };
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let work =
-            std::panic::AssertUnwindSafe(|| run(&app, id, &from, &branch, &menus, target, held));
+        let begun = Begun {
+            id,
+            from,
+            target,
+            stop,
+        };
+        let work = std::panic::AssertUnwindSafe(|| run(&app, &begun, &branch, &menus, held));
         let end = std::panic::catch_unwind(work)
             .unwrap_or_else(|p| Err(format!("this went wrong: {}", crate::panic_msg(p.as_ref()))));
         app.resize.update(id, |job| {
@@ -604,16 +614,24 @@ fn begin(
     Ok(status)
 }
 
+/// A job that runs.
+struct Begun {
+    id: u64,
+    from: From,
+    target: f64,
+    /// `Job::stop`.
+    stop: Arc<AtomicBool>,
+}
+
 /// Solve the menus one after the other. `Ok` also when it was told to end.
 fn run(
     app: &AppState,
-    id: u64,
-    from: &From,
+    begun: &Begun,
     branch: &Decision,
     menus: &[Menu],
-    target: f64,
     held: f64,
 ) -> Result<(), String> {
+    let id = begun.id;
     let began = Instant::now();
     let pot = both!(branch, b => b.pot);
     let mut last: Option<(f64, Arc<Again>)> = None;
@@ -661,8 +679,8 @@ fn run(
                 job.status.seconds = began.elapsed().as_secs_f64();
             })
         };
-        let going = || app.resize.is_newest(id) && from.holds(app);
-        if !solve(&mut sub, pot, target, &going, &watch) {
+        let going = || app.resize.is_newest(id) && begun.from.holds(app);
+        if !solve(&mut sub, pot, begun.target, &begun.stop, &going, &watch) {
             if app.resize.is_newest(id) {
                 app.resize.forget(); // a lock changed or a solve started
             }
@@ -738,13 +756,27 @@ fn solve(
     sub: &mut Again,
     pot: f64,
     target: f64,
+    stop: &Arc<AtomicBool>,
     going: Going,
     watch: &dyn Fn(f64, Option<Instant>) -> bool,
 ) -> bool {
-    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
-    if let Some(done) = crate::metal::branch_solve(sub, pot, target, ROUNDS, going, watch) {
+    #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
+    if let Some(done) = crate::branch_gpu::solve(sub, pot, target, ROUNDS, stop, going, watch) {
         return done;
     }
+    #[cfg(not(any(feature = "card", all(feature = "metal", target_os = "macos"))))]
+    let _ = stop;
+    on_cpu(sub, pot, target, going, watch)
+}
+
+/// `solve` on the processor.
+pub(crate) fn on_cpu(
+    sub: &mut Again,
+    pot: f64,
+    target: f64,
+    going: Going,
+    watch: &dyn Fn(f64, Option<Instant>) -> bool,
+) -> bool {
     let base = both!(sub, s => s.solver.iteration);
     let mut plan = CheckPlan::postflop(base, target);
     loop {
@@ -783,6 +815,7 @@ pub(crate) async fn stop(State(state): State<Arc<AppState>>) -> Json<ResizeStatu
         // place under a new id
         let id = state.resize.ids.fetch_add(1, Ordering::SeqCst) + 1;
         state.resize.newest.store(id, Ordering::SeqCst);
+        job.stop.store(true, Ordering::Relaxed);
         job.status.id = id;
         job.status.running = false;
         job.status.exploit_pct = None;
