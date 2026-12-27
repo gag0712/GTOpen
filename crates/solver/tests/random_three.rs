@@ -300,7 +300,7 @@ fn play(number: u64) -> Result<String, String> {
     let named = |what: String| {
         format!("{what}\n  {config}\n  {storage:?}, {algo:?}, suits folded: {alike}; {done}")
     };
-    let (mut card, kept) = Card::new(&mut host, &mut d).map_err(&named)?;
+    let (mut card, kept) = Card::new(&mut host, &mut d).map_err(named)?;
     let named = |what: String| named(format!("{what} ({})", kept.plan));
     let pot = spot.tree.config.starting_pot;
     let mut most = 0f64;
@@ -320,20 +320,20 @@ fn play(number: u64) -> Result<String, String> {
             false => Err(format!("{when}: {x:?} chips on the CPU, {y:?} on the card")),
         }
     };
-    same_measure(&mut card, &host, "at the start").map_err(&named)?;
+    same_measure(&mut card, &host, "at the start").map_err(named)?;
     if kept.step > 0.0 {
         // What is too little for its steps is gone, and such a hand plays
         // another way. So the CPU starts from what the card has.
-        card.fetch(&mut cpu).map_err(&named)?;
+        card.fetch(&mut cpu).map_err(named)?;
         cpu.ensure_symmetric();
         host.ensure_symmetric();
-        well_kept(&learned(&host), &learned(&cpu), kept.step).map_err(&named)?;
+        well_kept(&learned(&host), &learned(&cpu), kept.step).map_err(named)?;
     }
     let small = storage == Storage::Compressed || kept.step > 0.0;
     let plain = learned(&cpu).map(|of| !small || of.plain());
     cpu.iterate();
-    card.round().map_err(&named)?;
-    card.fetch(&mut host).map_err(&named)?;
+    card.round().map_err(named)?;
+    card.fetch(&mut host).map_err(named)?;
     if cpu.iteration != host.iteration {
         let rounds = format!("round {} and {}", cpu.iteration, host.iteration);
         return Err(named(rounds));
@@ -342,12 +342,12 @@ fn play(number: u64) -> Result<String, String> {
     cpu.ensure_symmetric();
     host.ensure_symmetric();
     let step = if small { 1e-4 + kept.step } else { 0.0 };
-    let told = same_round(&learned(&cpu), &learned(&host), &plain, !small, step).map_err(&named)?;
+    let told = same_round(&learned(&cpu), &learned(&host), &plain, !small, step).map_err(named)?;
     for _ in 0..3 {
-        card.round().map_err(&named)?;
+        card.round().map_err(named)?;
     }
-    card.fetch(&mut host).map_err(&named)?;
-    same_measure(&mut card, &host, "after four rounds").map_err(&named)?;
+    card.fetch(&mut host).map_err(named)?;
+    same_measure(&mut card, &host, "after four rounds").map_err(named)?;
     Ok(format!(
         "{} cards, {} x {} x {} hands, {} spots, {storage:?} {algo:?}, {}: {told}, measured \
          {most:.1e}% apart; {done}",
