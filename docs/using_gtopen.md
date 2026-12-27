@@ -137,7 +137,7 @@ Saved solves use GTOpen's own format. They keep your locks, the player models an
 ## What the results mean
 
 - **Postflop** solves the configured tree to the target you set. Results depend on the ranges, sizes, rake, locks, and convergence target you choose.
-- **Preflop** uses an approximate continuation model (see [How hands are valued](#how-hands-are-valued)). It does not solve the full multiway game through the river, and overlapping tight ranges in pots of three or more can still expose card-removal errors. [Model details](technical_reference.md#preflop-continuation-model).
+- **Preflop** uses an approximate continuation model (see [How hands are valued](#how-hands-are-valued)). It does not solve the full multiway game through the river, and what a hand is worth in a pot of four or more players is an estimate that is roughest when several tight ranges meet. [Model details](technical_reference.md#preflop-continuation-model).
 - **Rare preflop lines are not solved**; see [Lines the solution never plays](#lines-the-solution-never-plays).
 - **Player models** combine observations and inference. Sparse or unsupported situations need estimates; a dataset label is not proof that every displayed hand frequency was observed.
 - **3-way postflop** is in beta. Set **Players** to 3 on the Setup/Solve Postflop page. A spot with locks is solved on the CPU, not on an NVIDIA or AMD card; a Mac's GPU takes it. The turn and river reports and the flop reports work with three, without WHY and without trying other sizes. A flop report with three players uses the bet sizes from SETUP and takes much longer than one with two. Find best size in Browse is for two players only for now.
