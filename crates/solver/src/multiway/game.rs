@@ -4,7 +4,7 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::tree::{MwNode, MwStart, MwTree, MwTreeBuilder, MwTreeConfig, NP};
+use super::tree::{MwNode, MwRules, MwStart, MwTree, MwTreeBuilder, MwTreeConfig, NP};
 use crate::{cards::*, evaluator::evaluate7, game::HandInfo, range::Range, tree::BetSize};
 
 pub const NO_HAND: u16 = u16::MAX;
@@ -236,32 +236,38 @@ impl MwSpot {
         max_nodes: Option<usize>,
     ) -> Result<MwSpot, String> {
         config.tree.check_new()?;
-        MwSpot::new_impl(config, max_nodes, false)
+        MwSpot::new_impl(config, max_nodes, MwRules::NOW)
     }
 
-    /// The spot of a save, from its header's config, or `None` where `fits`
-    /// says that the file holds another one.
+    /// The spot of a save, from its header's config and rules, or `None` where
+    /// `fits` says that the file holds another one.
     ///
-    /// In big tournament chips a rounding error could once allow a raise over
-    /// an all-in (`MwTreeBuilder::eps`). A save from then belongs to the tree
-    /// with that raise, which is built where the file does not fit today's.
+    /// A save that names no rules is an old one, never one of today's: its
+    /// tree and today's can be of one size and differ in what the bets are.
+    /// Before those, in big tournament chips, a rounding error could allow a
+    /// raise over an all-in (`MwRules::growing_limit`). A save from then
+    /// belongs to the tree with that raise, which is larger.
     pub fn of_save(
         config: MwSpotConfig,
+        rules: Option<MwRules>,
         max_nodes: Option<usize>,
         fits: impl Fn(&MwSpot) -> bool,
     ) -> Result<Option<MwSpot>, String> {
-        let spot = MwSpot::new_impl(config.clone(), max_nodes, false)?;
+        let spot = MwSpot::new_impl(config.clone(), max_nodes, rules.unwrap_or(MwRules::OLD))?;
         if fits(&spot) {
             return Ok(Some(spot));
         }
-        let old = MwSpot::new_impl(config, max_nodes, true);
-        Ok(old.ok().filter(fits))
+        if rules.is_some() {
+            return Ok(None);
+        }
+        let oldest = MwSpot::new_impl(config, max_nodes, MwRules::OLDEST);
+        Ok(oldest.ok().filter(fits))
     }
 
     fn new_impl(
         config: MwSpotConfig,
         max_nodes: Option<usize>,
-        fixed_limit: bool,
+        rules: MwRules,
     ) -> Result<MwSpot, String> {
         let board = parse_cards(&config.board)?;
         if !(3..=5).contains(&board.len()) {
@@ -299,17 +305,7 @@ impl MwSpot {
         }
         let root_street = (board.len() - 3) as u8;
         MwSpot::assemble(config, board, hands, None, |cfg, board_mask, num_hands| {
-            if fixed_limit {
-                MwTreeBuilder::build_with_fixed_limit(
-                    cfg,
-                    board_mask,
-                    root_street,
-                    num_hands,
-                    max_nodes,
-                )
-            } else {
-                MwTreeBuilder::build(cfg, board_mask, root_street, num_hands, max_nodes)
-            }
+            MwTreeBuilder::build_by(rules, cfg, board_mask, root_street, num_hands, max_nodes)
         })
     }
 

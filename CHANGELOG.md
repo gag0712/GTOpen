@@ -2,6 +2,17 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.118.6 - 2026-12-27
+
+- Three players after the flop with different stacks: a bet of most of what a player can win or lose is an all-in now, as it is with two players. It went by the bettor's own stack only. With 100 bb against two stacks of 20, a bet of 19.5 was no all-in and left half a blind to play for.
+- Three players: after an all-in that is less than a full raise, a player who has already acted can only call or fold, as at the table. The solve let that player raise again.
+- Nothing changes where all three stacks are the same. With different stacks, build and solve the spot again to get the new answer. Many such spots also need less memory: with 25, 14 and 40 bb, 15 to 23% less.
+- Three-player solves you saved before open as they were, and what you solve on from them keeps its old rules. An older GTOpen cannot open a new three-player save with different stacks.
+- My Hands: the check of a hand three players took to the flop goes on where a big stack bet most of what the others had left and the hand went on. Where a player raised although a short all-in did not allow it, the check ends and says so.
+- A three-player report with different stacks from before this version keeps its numbers, and OPEN IN BROWSE shows its flop from the start. Run it again before you compare it with a new one.
+- Thanks to Atatapupu, who found this (issue 347 of the original).
+- What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.118.5 - 2026-12-27
 
 - Preflop Lab with tournament payouts: when two players are all-in and split the pot, the split now has its real price. It counted as half a win and half a loss. That is right for chips and wrong for prizes, because in a split nobody goes out and nobody moves up a place. Only games with bounties had it right. Ranges move a little: on a bubble with 10 bb the small blind now shoves 71.9% of the hands instead of 75.4%, and the big blind calls slightly more. Thanks to Atatapupu, who found it (issue 345 of the original).

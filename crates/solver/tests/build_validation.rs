@@ -673,7 +673,7 @@ fn a_three_player_save_keeps_what_a_new_spot_may_not_have() {
         seats: None,
     };
     assert!(MwSpot::new(config.clone()).is_err());
-    let saved = MwSpot::of_save(config, None, |_| true).unwrap();
+    let saved = MwSpot::of_save(config, None, None, |_| true).unwrap();
     assert!(saved.is_some());
 }
 
@@ -706,7 +706,7 @@ fn a_near_all_in_of_three_players_is_an_all_in() {
     assert_eq!(bets(&spot), [100.0]);
 
     let new = spot.tree.nodes.len();
-    let saved = MwSpot::of_save(config, None, |s| s.tree.nodes.len() > new);
+    let saved = MwSpot::of_save(config, None, None, |s| s.tree.nodes.len() > new);
     let saved = saved.unwrap().expect("the tree it was solved on");
     assert!(bets(&saved)[0] < 100.0);
 }

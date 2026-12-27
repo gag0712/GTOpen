@@ -5,7 +5,7 @@ use std::{io::Cursor, sync::Arc};
 use super::{
     query::node_view,
     save::{check, load, peek, save, save_small},
-    tree::{MwTree, KIND_ACTION},
+    tree::{MwRules, MwTree, KIND_ACTION},
     MwSolver, MwSpot, MwSpotConfig, MwTreeConfig, NP,
 };
 use crate::{
@@ -94,13 +94,21 @@ fn an_older_save_loads_into_the_tree_it_was_written_for() {
     let shared = std::array::from_fn(|_| menu("50 100", "a"));
     let mut s = solver(config("Ks9d4c7h2s", shared), Storage::F32, 12);
     let new = bytes(&mut s);
-    // a shared menu is still written byte for byte as it was
-    assert_eq!(String::from_utf8_lossy(&new[..body(&new)]), OLD_SAVE);
+    // a shared menu is still written byte for byte as it was, and then the rules
+    let rules = serde_json::to_string(&MwRules::NOW).unwrap();
+    let rules = format!(",\"rules\":{rules}}}\n");
+    let head = String::from_utf8_lossy(&new[..body(&new)]);
+    assert_eq!(head.replace(&rules, "}\n"), OLD_SAVE);
+    assert_ne!(head, OLD_SAVE);
     let old = [OLD_SAVE.as_bytes(), &new[body(&new)..]].concat();
     let (t, hdr) = load(Cursor::new(&old[..]), Storage::F32).unwrap();
     assert!(hdr.config.tree.shared_sizing().is_some());
     assert_eq!(t.iteration, 12);
-    assert_eq!(text(&t.spot.tree), text(&s.spot.tree));
+    // (by the old rules, which have the same tree for the same stacks)
+    let mut tree = t.spot.tree.clone();
+    assert_eq!(tree.rules, MwRules::OLD);
+    tree.rules = MwRules::NOW;
+    assert_eq!(text(&tree), text(&s.spot.tree));
     same_play(&s, &t);
 }
 

@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { El, reply, until, wait, words } from './mini_dom.mjs';
 import { readHistory } from '../web/js/hand_history.js';
 import { act, newDraft, play, toHand } from '../web/js/live_hand.js';
+import { flopJob } from '../web/js/hand_check.js';
 
 // ----- the server: two sessions, a preflop game, and a worker that is told when it is done -----
 const read = f => readHistory(readFileSync(new URL(`./fixtures/${f}.txt`, import.meta.url), 'utf8')).hands;
@@ -28,6 +29,7 @@ function node(path) {
   };
 }
 const db = new Map(), asked = [], failing = new Set();   // `failing`: paths whose next request does not get through
+const opened = [];   // what OPEN IN BROWSE gave to Setup and Browse
 let running = null, done = 0, slow = 0, ran = null, shares = false;
 let late = null;   // the results of a running check are on their way until this promise is kept
 let config = { positions: SEATS, stack: 100, posts: [0, 0, 0, 0, 0.5, 1], ante: 0 };
@@ -62,7 +64,7 @@ const { initMyHands } = await import('../web/js/my_hands.js');
 async function page() {
   const els = Object.fromEntries(['main', 'sessions', 'drop', 'file', 'liveOpen', 'live', 'addNote', 'count'].map(k => [k, new El('div')]));
   document.body.append(...Object.values(els));
-  const app = initMyHands({ els, toast: text => assert.fail(text), openHand() {}, namesLab: () => shares });
+  const app = initMyHands({ els, toast: text => assert.fail(text), openHand: h => opened.push(h), namesLab: () => shares });
   await app.show();
   await until('the sessions are listed', () => els.sessions.querySelector('.mh-lib'));
   return {
@@ -266,6 +268,53 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   assert.ok(db.get('B').doc.jobs[named.id].lab?.oop, 'the export was named');
   assert.deepEqual(db.get('B').doc.hands.slice(-2).map(h => h.id), ['before', 'meanwhile'], 'the hands added on the phone are kept');
   shares = false; running = null;
+  await until('the check has ended', () => !pc.app.busy());
+}
+
+// ----- a flop three players took, kept by a GTOpen whose tree took a big stack's bet for all-in later -----
+{
+  db.clear();
+  const [was] = read('hands_three'), hand = { ...was, river: was.river.map(s => (s.a === 'bet' ? { ...s, to: 20 } : s)) };
+  const exp = { ranges: ['99', 'KQs', 'AA'], rake_pct: 5, rake_cap: 3 };
+  const now = flopJob(hand, exp, { held: Array(6).fill(1), three: true });
+  assert.equal(now.spot.allin_threshold, 100);
+  const doc = {
+    v: 1, name: 'Three', bb: 1, hands: [hand], skips: {}, ranges: ['99', 'KQs', 'AA'], game: { text: 'a game', positions: [] }, summary: { checked: true, hands: 1, lost: 0 },
+    pre: { [hand.id]: { decisions: [], cut: null, end: { kind: 'pot_share', two: false, live: [], held: [] } } },
+    jobs: { [hand.id]: { ...now, spot: { ...now.spot, ranges: ['#0', '#1', '#2'], allin_threshold: 67 } } },
+  };
+  // the flop is solved with the rule as it is now, in the rest of a check and alone
+  db.set('Three', { doc, results: {} });
+  let pc = await page();
+  await pc.open('Three');
+  ran = null;
+  pc.els.main.querySelector('[data-act="rest"]').click();
+  await until('the flop is being solved', () => ran);
+  assert.deepEqual([ran.jobs[0].spot.allin_threshold, ran.jobs[0].spot.ranges], [100, exp.ranges]);
+  running = null;
+  await until('the check has ended', () => !pc.app.busy());
+
+  // BROWSE builds today's tree. A result that names the rules of its tree says where in it the decision is; for an older one the hand's steps do
+  const path = [...'001012'].map(i => ({ type: 'action', index: +i }));
+  const result = { ok: true, players: 3, menu: 0, exploit_pct: 0.3, cut: null, decisions: [{ ...LOST, players: 2, path: path.slice(0, 4) }] };
+  for (const rules of [undefined, { growing_limit: true }]) {
+    db.set('Three', { doc, results: { [hand.id]: { ...result, rules } } });
+    pc = await page();
+    await pc.open('Three');
+    await pc.els.main.querySelector(`.mh-row[data-id="${hand.id}"]`).click(); await wait(20);
+    opened.length = 0;
+    pc.els.main.querySelector('[data-act="browse"]').click();
+    const [to] = opened;
+    assert.equal(to.spot.allin_threshold, 100);
+    assert.deepEqual(to.steps, now.steps.slice(0, 4));
+    assert.deepEqual(to.path, rules && path.slice(0, 4));
+  }
+  // (and WHY, which solves that one flop again)
+  ran = null;
+  pc.els.main.querySelector('[data-act="why"]').click();
+  await until('that flop is being solved', () => ran);
+  assert.equal(ran.jobs[0].spot.allin_threshold, 100);
+  running = null;
   await until('the check has ended', () => !pc.app.busy());
 }
 

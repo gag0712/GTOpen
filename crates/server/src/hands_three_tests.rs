@@ -93,14 +93,102 @@ fn why_adds_up(d: &serde_json::Value, combo: &str) {
     }
 }
 
+/// The job with other facts of its spot.
+fn with(mut job: HandJob, facts: serde_json::Value) -> HandJob {
+    if let JobSpot::Three(spot) = &mut job.spot {
+        let mut v = serde_json::to_value(&**spot).unwrap();
+        for (name, fact) in facts.as_object().unwrap() {
+            v[name] = fact.clone();
+        }
+        **spot = serde_json::from_value(v).unwrap();
+    }
+    job
+}
+
+/// The hand on a tree nobody has solved: everything is played as often there.
+fn walked(job: &HandJob) -> Walked {
+    let spot = MwSpot::new(multiway_api::spot_config(spot_of(job)).unwrap()).unwrap();
+    let mut solver = MwSolver::new(Arc::new(spot), Storage::Compressed);
+    let (stop, nowhere) = (AtomicBool::new(false), |_: &mut MwSolver, _, _| None);
+    let out = walk_three(&mut solver, job, (0, 0.0), &stop, &nowhere);
+    out.unwrap().unwrap()
+}
+
 fn act(who: usize, action: &str) -> serde_json::Value {
     serde_json::json!({"kind": "action", "who": who, "action": action})
 }
 fn bet(who: usize, to: f64) -> serde_json::Value {
     serde_json::json!({"kind": "action", "who": who, "action": "bet", "to": to})
 }
+fn raise(who: usize, to: f64) -> serde_json::Value {
+    serde_json::json!({"kind": "action", "who": who, "action": "raise", "to": to})
+}
 fn card(c: &str) -> serde_json::Value {
     serde_json::json!({"kind": "card", "card": c})
+}
+
+/// The small blind has 40 behind and the others 10. Its bet of 7 is most of
+/// what it can win: all-in in the tree, which then has no river, unless the
+/// job says that the hand went on (`threeTree` in hand_check.js).
+#[test]
+fn a_hand_goes_on_after_a_bet_of_most_of_the_others_stacks() {
+    let steps = serde_json::json!([
+        bet(0, 7.0),
+        act(1, "fold"),
+        act(2, "call"),
+        card("9s"),
+        act(0, "check"),
+        act(2, "check"),
+    ]);
+    let job = job_on("Ks7d2c5h", steps, 2, "AsAh", RANGES);
+    for (from, decisions) in [(67.0, 1), (100.0, 2)] {
+        let facts = serde_json::json!({
+            "stacks": [40.0, 10.0, 10.0], "allin_threshold": from,
+            "sizes": [{"bet": "", "raise": ""}, {"bet": "78", "raise": ""}, {"bet": "50", "raise": ""}],
+        });
+        let out = walked(&with(job.clone(), facts));
+        assert_eq!(out.decisions.len(), decisions, "{:?}", out.decisions);
+        assert!(out.cut.is_null(), "{}", out.cut);
+    }
+}
+
+/// A file can hold a raise that poker does not allow: the small blind bets 9,
+/// the big blind is all-in for 12, and after a call the small blind raises. The
+/// check of the hand ends there, and what was decided before it counts.
+#[test]
+fn a_raise_after_a_short_all_in_ends_the_check_of_a_hand() {
+    let hand = |all_in: f64, last: serde_json::Value| {
+        let steps = serde_json::json!([
+            bet(0, 9.0),
+            raise(1, all_in),
+            act(2, "call"),
+            last,
+            act(2, "fold"),
+        ]);
+        let none = serde_json::json!({"bet": "", "raise": ""});
+        let facts = serde_json::json!({
+            "stacks": [90.0, all_in, 90.0], "max_raises": 3,
+            "sizes": [none, none, {"bet": "100", "raise": "60"}],
+        });
+        let out = walked(&with(job_on("Ks7d2c5h9s", steps, 2, "AsAh", RANGES), facts));
+        let did = out.decisions.iter().map(|d| {
+            let kind = &d["actions"][d["chosen"].as_u64().unwrap() as usize]["kind"];
+            kind.as_str().unwrap().to_string()
+        });
+        (did.collect::<Vec<_>>().join(" "), out.cut)
+    };
+    let no_room = "a bet or raise the tree has no room for";
+    assert_eq!(
+        hand(12.0, raise(0, 40.0)),
+        (
+            "call".into(),
+            serde_json::json!({"street": 2, "who": "tree", "why": no_room})
+        )
+    );
+    // a call is in the tree, and so is a raise over an all-in of a full raise
+    let whole = serde_json::Value::Null;
+    assert_eq!(hand(12.0, act(0, "call")), ("call".into(), whole.clone()));
+    assert_eq!(hand(18.0, raise(0, 60.0)), ("call fold".into(), whole));
 }
 
 /// A whole job through the check's own steps: the button bets, the big blind

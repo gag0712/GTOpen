@@ -2052,7 +2052,7 @@ async function handSpot({ spot, board, menus = [], steps = [], path: known = nul
     built = ok && (last || roomFor(state.treeInfo));
   }
   // the hand's line in this tree, read before the solve takes the machine
-  const path = known || await browsePath(steps, p => api.node(p));
+  const path = known || await browsePath(steps, p => api.node(p, true));
   startSolve();
   browser.path = path;
   browser.player = player;

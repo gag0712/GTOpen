@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use mw_server::{strategy, Server};
 use serde_json::{json, Value};
+use solver::multiway::tree::MwRules;
 
 fn spot() -> Value {
     let row = |bet: &str| json!({"bet": bet, "raise": ""});
@@ -93,6 +94,7 @@ fn a_flop_report_of_three_players() {
     assert_eq!(file["lines"], 3);
     assert_eq!(file["complete"], true);
     assert_eq!(file["spot"]["seats"], json!(["SB", "BB", "BTN"]));
+    assert_eq!(file["rules"], json!(MwRules::NOW), "what its lines go by");
     let flops = file["flops"].as_array().unwrap();
     assert_eq!(flops.len(), 2);
     assert_eq!(flops[0]["players"].as_array().unwrap().len(), 3);
