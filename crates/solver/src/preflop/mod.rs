@@ -2757,7 +2757,9 @@ impl PreflopSolver {
             } else {
                 let mut plain = 1f64;
                 for (_, reach) in reaches.iter().enumerate().filter(|&(q, _)| q != p) {
-                    plain *= reach.iter().sum::<f32>() as f64;
+                    // (the very sum of `chip_terminal_value`: what the seat has
+                    // put in is taken out of that value again)
+                    plain *= reach_mass(reach) as f64;
                 }
                 prob.fill(plain);
                 plain
@@ -6112,7 +6114,7 @@ impl PreflopSolver {
         } else {
             let mut plain = 1f64;
             for q in (0..self.n).filter(|&q| q != p) {
-                plain *= reaches[q].iter().sum::<f32>() as f64;
+                plain *= reach_mass(&reaches[q]) as f64;
             }
             mass = [plain; NUM_CLASSES];
         }
