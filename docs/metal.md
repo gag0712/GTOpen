@@ -125,7 +125,9 @@ CPU core, milliseconds a round, the least and the most of the four.
 A solve on the GPU takes 0.02 s more to start on a turn, 0.2 s on the flop of
 150 chips and 0.7 s on the bench flop, which holds 5.9 GB of GPU buffers beside
 the CPU solver's copy. The CPU's rounds are those of the fastest build there
-is; they were a third slower when the engine was written.
+was that day. Since 1.121.1 they take about a third less of the processor's time
+(cycles on the turn and on the flop of 150 chips, 2026-12-28), which still
+leaves turns and flops to the GPU.
 
 An M1 with 8 GPU cores has a quarter of these and a little more than half of
 the processor, so it should still gain on turns and flops, but less. That has
