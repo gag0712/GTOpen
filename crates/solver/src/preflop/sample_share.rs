@@ -5,8 +5,12 @@
 //! from solved a round does not need all of them: it takes a window of them,
 //! another one for every seat's update, and what one round prices too high the
 //! next one prices too low. A window is a run of the samples in their order, so
-//! each deal is used equally often and nothing is added on average. Every check
-//! reads all 1,024.
+//! each deal is used equally often and nothing is added on average.
+//!
+//! On the processor a pot that hardly ever comes up reads fewer still
+//! (`run_of`), in a round and in the accuracy checks of a solve. Cards and a
+//! Mac's GPU treat all pots alike and check on all 1,024. What somebody reads
+//! off a chart is priced on all of them too, whoever solved it.
 //!
 //! The window goes by the seed, the round and the seat: a solve gives the same
 //! digits in one go or stopped and picked up again. They are not the digits of
@@ -71,7 +75,9 @@ fn run_of(samples: u32, part: f64) -> usize {
 /// the gap fell round for round as on every sample, in a third of the time. In
 /// the end it stays at the noise: on 64 samples at 0.0005 bb in the easiest of
 /// them, at 0.003 in others. So the share grows as a solve gets close, and one
-/// that gets no closer goes on with every sample, whatever its gap.
+/// that gets no closer goes on with every sample, whatever its gap. (On the
+/// processor that is every sample of the pots that count, and of the others
+/// only if it still gets no closer.)
 #[derive(Debug, Clone)]
 pub struct SharePlan {
     samples: u32,

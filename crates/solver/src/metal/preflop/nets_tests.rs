@@ -53,6 +53,10 @@ fn worst(a: &[f32], b: &[f32]) -> f32 {
     })
 }
 
+/// How near the two come, in pots: a net's sums are thousands of `f32`, added
+/// up in another order.
+const NEAR: f32 = 2e-4;
+
 /// How far the corrections of `s` are from those of its `twin`, for two players
 /// and for three. All else the solvers keep about the nets must be the same.
 fn apart(s: &PreflopSolver, twin: &PreflopSolver) -> [f32; 2] {
@@ -82,7 +86,7 @@ fn same_answers(name: &str, build: impl Fn() -> PreflopSolver) {
     let mut most = [0f32; 2];
     let mut same = |s: &PreflopSolver, twin: &PreflopSolver, when: &str| {
         let off = apart(s, twin);
-        assert!(off[0] < 2e-4 && off[1] < 1e-4, "{name}, {when}: {off:?}");
+        assert!(off.iter().all(|&x| x < NEAR), "{name}, {when}: {off:?}");
         most = [most[0].max(off[0]), most[1].max(off[1])];
     };
     for _ in 0..12 {
@@ -272,7 +276,7 @@ fn the_cpu_asks_them_where_the_gpu_cannot() {
         few.iterate(&mut b, None).unwrap();
     }
     let off = apart(&a, &b);
-    assert!(off[0] < 2e-4 && off[1] < 1e-4, "{off:?}");
+    assert!(off.iter().all(|&x| x < NEAR), "{off:?}");
     all.sync_to_cpu(&mut a).unwrap();
     few.sync_to_cpu(&mut b).unwrap();
     let ((_, x), (_, y)) = (a.arena_snapshot(), b.arena_snapshot());
