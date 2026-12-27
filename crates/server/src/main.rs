@@ -2844,6 +2844,7 @@ impl PreflopStatus {
             evs: self.evs.clone(),
             target_gap: self.target_gap,
             stop_reason: self.stop_reason.clone(),
+            trust: self.trust_readout.clone(),
         })
     }
 
@@ -2855,6 +2856,7 @@ impl PreflopStatus {
         self.evs = m.evs;
         self.target_gap = m.target_gap;
         self.stop_reason = m.stop_reason;
+        self.trust_readout = m.trust;
     }
 
     fn invalidate_accuracy(&mut self, iteration: u32) {

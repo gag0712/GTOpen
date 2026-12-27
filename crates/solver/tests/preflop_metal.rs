@@ -554,6 +554,34 @@ fn a_dial_for_trust_in_the_models() {
     }
 }
 
+/// A game with the dial on that was solved here is saved with what the
+/// learners know, and goes on here from the file as from the game itself.
+#[test]
+fn a_dialed_game_goes_on_from_its_save() {
+    let kind = json!({"stack": 25.0, "stacks": [25.0, 6.0, 14.0], "add_allin": true});
+    let mut s = dialed(&kind, 0.5);
+    let on = |s: &mut PreflopSolver, rounds: u32| {
+        let mut gpu = MetalPreflop::new(s).unwrap();
+        for _ in 0..rounds {
+            assert!(gpu.iterate(s, None).unwrap());
+        }
+        gpu.sync_to_cpu(s).unwrap();
+        readout(gpu.trust_readout().unwrap().unwrap())
+    };
+    let shown = on(&mut s, 40);
+    let file = std::env::temp_dir().join(format!("gtopen-metal-{}.gtop", std::process::id()));
+    let path = file.to_str().unwrap();
+    s.save_game(path).unwrap();
+    let mut t = PreflopSolver::load_game(path, table()).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!((t.trust(), t.iteration), (Some(0.5), 40));
+    assert!(s.arena_snapshot() == t.arena_snapshot());
+    assert!(!learners(&s).is_empty() && learners(&s) == learners(&t));
+    assert!(far(&shown, &readout(t.trust_readout().unwrap())) < 1e-4);
+    assert!(far(&on(&mut s, 20), &on(&mut t, 20)) < 1e-6);
+    assert!(worst(&learners(&s), &learners(&t)) < 1e-6);
+}
+
 /// From a solve that is under way on the CPU to the GPU and back.
 #[test]
 fn a_solve_moves_between_the_engines() {

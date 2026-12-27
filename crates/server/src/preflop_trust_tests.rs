@@ -46,13 +46,17 @@ async fn post_json(
     )
 }
 
-/// 3-handed 20bb table, solved, SB a maniac and BB a calling station, BTN hero.
 fn hero_session() -> Arc<AppState> {
     static EQ: std::sync::OnceLock<Arc<solver::preflop::equity::EquityTable>> =
         std::sync::OnceLock::new();
     let eq = EQ
         .get_or_init(|| Arc::new(solver::preflop::equity::EquityTable::build(1000)))
         .clone();
+    hero_session_on(eq)
+}
+
+/// 3-handed 20bb table, solved, SB a maniac and BB a calling station, BTN hero.
+fn hero_session_on(eq: Arc<solver::preflop::equity::EquityTable>) -> Arc<AppState> {
     let cfg = serde_json::from_value(serde_json::json!({
         "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 20.0,
         "open_raises": [2.5], "raise_mults": [3.0], "max_raises": 2, "add_allin": true,
@@ -248,4 +252,90 @@ async fn pf_load_game_restores_trust_seats_for_hero_mode_save() {
         vec![1, 2],
         "loaded hero-mode game with profiled opponents must populate trust_seats"
     );
+}
+
+/// SAVE and LOAD of a game with the dial at 50%, also after a restart.
+#[test]
+fn a_saved_game_keeps_the_dial() {
+    crate::save_resume_tests::in_its_own_folder(
+        "preflop_trust_tests::a_saved_game_keeps_the_dial_child",
+    );
+}
+
+#[tokio::test]
+#[ignore = "invoked by a_saved_game_keeps_the_dial"]
+async fn a_saved_game_keeps_the_dial_child() {
+    if std::env::var("GTO_SAVES_CHILD").as_deref() != Ok("1") {
+        return;
+    }
+    // (with the equities a loaded game gets, not the rough ones of the others)
+    let state = hero_session_on(preflop_equity());
+    let ask = |state: &Arc<AppState>, path: &'static str, body: serde_json::Value| {
+        let state = state.clone();
+        async move {
+            let (code, out) = post_json(&state, path, body).await;
+            assert_eq!(code, StatusCode::OK, "{path}: {out}");
+            out
+        }
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} and {b}");
+    ask(
+        &state,
+        "/api/preflop/trust",
+        serde_json::json!({"trust": 0.5}),
+    )
+    .await;
+    let st = solve(&state).await;
+    let readout = st.trust_readout.clone().unwrap();
+    let name = serde_json::json!({"name": "half"});
+    ask(&state, "/api/preflop/save", name.clone()).await;
+
+    let fresh = Arc::new(AppState::default());
+    ask(&fresh, "/api/preflop/load", name.clone()).await;
+    let back = status(&fresh);
+    assert_eq!((back.trust, &back.trust_seats), (Some(0.5), &vec![1, 2]));
+    assert_eq!(back.accuracy_iteration, Some(st.iteration));
+    near(back.gap_total, st.gap_total);
+    let r = back.trust_readout.unwrap();
+    assert_eq!((r.trust, r.hero, &r.seats), (0.5, 0, &readout.seats));
+    near(r.hero_ev_vs_read, readout.hero_ev_vs_read);
+    near(r.hero_ev_vs_mixture, readout.hero_ev_vs_mixture);
+    near(r.hero_ev_vs_adapting, readout.hero_ev_vs_adapting);
+    // it is known as the save it came from, until the dial moves
+    let saved_as = |state: &Arc<AppState>| {
+        let state = state.clone();
+        async move { pf_session_info(State(state)).await.unwrap().0["saved"].clone() }
+    };
+    assert_eq!(saved_as(&fresh).await, "half");
+
+    // cut in the tables of the seats that adapt: refused, what is open stays
+    let file = std::fs::read("saves/preflop/half.gtop").unwrap();
+    std::fs::write("saves/preflop/cut.gtop", &file[..file.len() - 9]).unwrap();
+    let open = pf_session(&fresh).unwrap().0;
+    let (code, _) = post_json(
+        &fresh,
+        "/api/preflop/load",
+        serde_json::json!({"name": "cut"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(Arc::ptr_eq(&pf_session(&fresh).unwrap().0, &open));
+
+    // both go on alike, to the last bit
+    let (a, b) = (solve(&state).await, solve(&fresh).await);
+    assert_eq!(a.iteration, st.iteration + 300);
+    assert_eq!(
+        (a.iteration, &a.gaps, &a.evs),
+        (b.iteration, &b.gaps, &b.evs)
+    );
+    let (x, y) = (a.trust_readout.unwrap(), b.trust_readout.unwrap());
+    assert_eq!(x, y);
+    ask(&fresh, "/api/preflop/load", name).await;
+    ask(
+        &fresh,
+        "/api/preflop/trust",
+        serde_json::json!({"trust": 0.7}),
+    )
+    .await;
+    assert_eq!(saved_as(&fresh).await, serde_json::Value::Null);
 }

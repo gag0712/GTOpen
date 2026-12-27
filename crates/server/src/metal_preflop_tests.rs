@@ -197,8 +197,20 @@ async fn the_trust_dial_is_read_on_the_gpu() {
         ]
     };
     let shown = of(st.trust_readout.as_ref().unwrap());
-    let real = of(&lock_unpoisoned(&solver).trust_readout().unwrap());
+    let s = lock_unpoisoned(&solver);
+    let real = of(&s.trust_readout().unwrap());
     assert!(far(&shown, &real) < 1e-4, "{real:?}, shown {shown:?}");
+    // saved as it ended there, it says and plays the same once it is opened
+    let file = std::env::temp_dir().join(format!("gtopen-dial-{}.gtop", std::process::id()));
+    let path = file.to_str().unwrap();
+    s.save_measured(path, st.measured()).unwrap();
+    let (back, found) = PreflopSolver::load_measured(path, s.eq.clone()).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!((back.trust(), back.iteration), (Some(0.5), st.iteration));
+    let found = found.unwrap();
+    assert!(far(&found.gaps, &st.gaps) < 1e-12);
+    assert!(far(&of(&found.trust.unwrap()), &shown) < 1e-12);
+    assert_eq!(of(&back.trust_readout().unwrap()), real);
 }
 
 /// Too small to gain: solved on the CPU, and the page can say so beforehand.
