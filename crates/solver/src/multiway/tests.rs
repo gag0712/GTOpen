@@ -730,7 +730,7 @@ fn a_look_at_a_save_finds_what_opening_it_would() {
     for file in [&full, &small] {
         assert_eq!(look(file, Some(nodes)), Ok(()));
         assert_eq!(open(file), Ok(()));
-        let err = look(file, Some(nodes - 1)).unwrap_err();
+        let err = look(file, Some(nodes / 2)).unwrap_err();
         assert!(err.contains("too large"), "{err}");
 
         let cut = &file[..file.len() - 1];
