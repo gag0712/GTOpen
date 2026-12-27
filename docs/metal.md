@@ -197,8 +197,18 @@ How it works:
   on top: `split` adds it for the two, `prizes` for those who folded. How often
   the two split is worked out with the other matchups, for the ranges of such
   all-ins only (`tie_rows`).
-- The leaf nets run on the CPU, every 50 rounds as always. Their corrections are
-  all that goes to the GPU.
+- The leaf nets run on the GPU as well (`nets.rs`, `nets.metal`), every 50 rounds
+  and at a check, as always. Everybody's ranges go down the tree under the
+  average strategies, the flops go through a net 256 at a time, and the CPU's
+  solver gets what it says of each. It keeps that as it keeps what its own nets
+  say (`preflop/leaf_model.rs`, `leaf3.rs`): when they are due, what a check is
+  priced with and what a finished solve is left with is decided there, for both
+  engines. So the prices are right for whoever browses during a solve, after
+  STOP, in a save, and for the CPU should the GPU fail.
+- The CPU asks the nets itself with "trust the read" below 100%, where they hear
+  about the player that was read and the GPU has the ranges of the mixture, with
+  the settings of the research examples, and where a game only fits without them.
+  They take 15 to 21 MB.
 - A command buffer holds about 40 ms of an M1 Max. STOP is looked at between
   them.
 - The CPU's solver gets the strategies about every second. Browse shows those,
@@ -211,6 +221,11 @@ adding up; after 66 rounds gaps and values differ by 0.002 at most. The accuracy
 check of the same strategies agrees to 0.0001. After 400 rounds of a cash game
 with four players the gaps added up to 0.062 bb on the CPU and 0.045 on the GPU,
 and to 0.056 on the CPU when only the first round was played on the GPU.
+What the leaf nets say of a flop is within 0.00002 of the pot of what they say on
+the CPU (`metal/preflop/nets_tests.rs`, and the random games). The three-player
+net is told in thousandths how often a hand is played. Now and then such a number
+falls on the other side of a step: in a game with 2,226 flops of three players
+one correction was 0.00012 apart.
 
 Speed: M1 Max, 2026-12-26, macOS 27, `examples/preflop_metal_bench.rs` with the
 games the page builds and nothing else running, milliseconds a round once 52
@@ -241,6 +256,7 @@ cargo test --release -p solver --features metal --test metal -- --test-threads=1
 cargo test --release -p solver --features metal --test metal_three -- --test-threads=1
 cargo test --release -p solver --features metal --lib metal::three
 cargo test --release -p solver --features metal --test preflop_metal -- --test-threads=1
+cargo test --release -p solver --features metal --lib metal::preflop
 cargo test --release -p server --features metal --bin gto-server -- --test-threads=1 metal_ gpu_tests branch_gpu
 ```
 

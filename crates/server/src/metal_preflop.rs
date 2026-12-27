@@ -206,7 +206,7 @@ fn solve_loop(
             if !copied {
                 pf_publish_gpu_snapshot(&mut s, status, round, |s| gpu.sync_to_cpu(s))?;
             }
-            s.leaf_settle(false);
+            gpu.leaf_settle(&mut s);
             pf_finish_preflop(&mut s, status, "stopped", PfEnd::Interrupted, None);
             return Ok(());
         }
@@ -294,7 +294,7 @@ fn solve_loop(
             continue;
         };
         // priced as it was just measured, and as a reload will price it
-        s.leaf_settle(false);
+        gpu.leaf_settle(&mut s);
         pf_finish_preflop(&mut s, status, reason, end, None);
         return Ok(());
     }
@@ -310,11 +310,7 @@ fn check(
     solver: &Mutex<PreflopSolver>,
     abandon: &AtomicBool,
 ) -> Result<Option<Checked>, String> {
-    let ready = {
-        let mut s = lock_unpoisoned(solver);
-        s.leaf_measure_begin();
-        gpu.upload_leaf_corr(&s)
-    };
+    let ready = gpu.leaf_measure_begin(&mut lock_unpoisoned(solver));
     // (the solver can be browsed while the GPU measures)
     let measured = ready.and_then(|_| gpu.check(Some(abandon)));
     {

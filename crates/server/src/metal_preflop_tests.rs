@@ -86,6 +86,17 @@ fn far(a: &[f64], b: &[f64]) -> f64 {
     apart.fold(0.0, f64::max)
 }
 
+/// The solve left what the CPU's own nets say of its strategies.
+fn assert_priced_by_the_nets(s: &mut PreflopSolver) {
+    let corrections = |s: &PreflopSolver| s.leaf_terminals().map(|(.., corr)| corr.to_vec());
+    let left = corrections(s);
+    s.leaf_settle(true);
+    let pairs = left.into_iter().zip(corrections(s));
+    for (left, own) in pairs.flat_map(|(left, own)| left.into_iter().zip(own)) {
+        assert!((left - own).abs() < 2e-4, "{left}, the CPU says {own}");
+    }
+}
+
 /// The numbers on show are those of the strategies the solve left, by the CPU.
 fn assert_shown_is_real(state: &Arc<AppState>, st: &PreflopStatus) {
     let (solver, ..) = pf_session(state).unwrap();
@@ -93,6 +104,7 @@ fn assert_shown_is_real(state: &Arc<AppState>, st: &PreflopStatus) {
     let rounds = (st.iteration, st.published_iteration, st.accuracy_iteration);
     assert_eq!(rounds, (s.iteration, s.iteration, Some(s.iteration)));
     let (gaps, evs) = pf_measured_gaps(&mut s);
+    assert_priced_by_the_nets(&mut s);
     assert!(far(&gaps, &st.gaps) < 1e-4, "{gaps:?}, shown {:?}", st.gaps);
     assert!(far(&evs, &st.evs) < 1e-4, "{evs:?}, shown {:?}", st.evs);
 }
@@ -145,7 +157,15 @@ async fn a_solve_waits_for_one_that_is_stopping() {
 /// Whoever browses a running solve sees it move, asked for or not.
 #[tokio::test]
 async fn a_running_solve_can_be_browsed() {
-    let state = build(serde_json::json!({"realization": "raw", "leaf_net_3p": null}));
+    for changes in [
+        serde_json::json!({"realization": "raw", "leaf_net_3p": null}),
+        serde_json::json!({}),
+    ] {
+        browsed(build(changes)).await;
+    }
+}
+
+async fn browsed(state: Arc<AppState>) {
     let endless = serde_json::json!({"target_gap": 0.0, "check_every": 1_000_000,
         "iterations": 1_000_000, "early_preview": true});
     start(&state, endless).await;
@@ -157,11 +177,22 @@ async fn a_running_solve_can_be_browsed() {
     assert!(later.gpu && later.accuracy_iteration.is_none());
     let (solver, ..) = pf_session(&state).unwrap();
     assert!(lock_unpoisoned(&solver).iteration >= later.published_iteration);
+    // the nets have priced it, for whoever looks as well
+    when(&state, |st| st.iteration >= 60).await;
+    {
+        let s = lock_unpoisoned(&solver);
+        let nets = s
+            .leaf_terminals()
+            .map(|(.., corr)| corr.iter().any(|c| *c != 0.0));
+        assert!(nets != Some(false) && nets.is_some() == (s.leaf_refreshes() > 0));
+    }
     // the session goes away: no last check
     lock_unpoisoned(&state.preflop).as_ref().unwrap().halt();
     let st = end(&state).await;
     assert_eq!((&*st.state, st.accuracy_iteration), ("stopped", None));
-    assert_eq!(lock_unpoisoned(&solver).iteration, st.iteration);
+    let mut s = lock_unpoisoned(&solver);
+    assert_eq!(s.iteration, st.iteration);
+    assert_priced_by_the_nets(&mut s);
 }
 
 /// HERO against two players who are what their models say half of the time.
@@ -281,21 +312,25 @@ async fn a_game_that_does_not_fit_solves_on_the_cpu() {
     assert_shown_is_real(&state, &st);
 }
 
-/// The CPU goes on from the last strategies it was given, and says so.
+/// The CPU goes on from the last strategies it was given, and says so. The
+/// second game has asked its nets by then.
 #[tokio::test]
 async fn a_gpu_that_fails_leaves_the_rest_to_the_cpu() {
-    let state = build(serde_json::json!({"realization": "raw", "leaf_net_3p": null}));
-    *lock_unpoisoned(&BREAKS) = Some((pf_session(&state).unwrap().2, 40));
-    let request = serde_json::json!({"target_gap": 0.0, "iterations": 100, "check_every": 30});
-    start(&state, request).await;
-    let st = end(&state).await;
-    assert!(!st.gpu);
-    let from = st.gpu_note.split_once("from round ").expect(&st.gpu_note).1;
-    let from: u32 = from.split(' ').next().unwrap().parse().unwrap();
-    assert!((30..40).contains(&from), "{}", st.gpu_note);
-    // as many rounds as were asked for, and no more
-    assert_eq!((&*st.stop_reason, st.iteration), ("iteration_limit", 100));
-    assert_shown_is_real(&state, &st);
+    let raw = serde_json::json!({"realization": "raw", "leaf_net_3p": null});
+    for (changes, fails) in [(raw, 40), (serde_json::json!({}), 70)] {
+        let state = build(changes);
+        *lock_unpoisoned(&BREAKS) = Some((pf_session(&state).unwrap().2, fails));
+        let request = serde_json::json!({"target_gap": 0.0, "iterations": 100, "check_every": 30});
+        start(&state, request).await;
+        let st = end(&state).await;
+        assert!(!st.gpu);
+        let from = st.gpu_note.split_once("from round ").expect(&st.gpu_note).1;
+        let from: u32 = from.split(' ').next().unwrap().parse().unwrap();
+        assert!((fails - 10..fails).contains(&from), "{}", st.gpu_note);
+        // as many rounds as were asked for, and no more
+        assert_eq!((&*st.stop_reason, st.iteration), ("iteration_limit", 100));
+        assert_shown_is_real(&state, &st);
+    }
 }
 
 /// One memory for both engines: the page's figure for the RAM has it all.

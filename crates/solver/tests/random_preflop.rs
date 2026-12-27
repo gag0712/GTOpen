@@ -89,6 +89,11 @@ impl Card {
     fn fetch(&mut self, s: &mut PreflopSolver) -> Result<(), String> {
         self.0.sync_to_cpu(s)
     }
+
+    /// (leaf_tests.rs and leaf3_tests.rs try the nets on a card)
+    fn nets(&mut self, _: &mut PreflopSolver) -> Result<Option<f64>, String> {
+        Ok(None)
+    }
 }
 
 /// The Lab's engine on a Mac's GPU.
@@ -116,6 +121,30 @@ impl Card {
 
     fn fetch(&mut self, s: &mut PreflopSolver) -> Result<(), String> {
         self.0.sync_to_cpu(s)
+    }
+
+    /// Where the leaf nets are asked here: how far what they say of the
+    /// strategies of `s` is from what the CPU's say, in pots, and how far that
+    /// moves the gaps and values, as a share of the largest.
+    fn nets(&mut self, s: &mut PreflopSolver) -> Result<Option<f64>, String> {
+        if !self.0.asks_nets_of(s) {
+            return Ok(None);
+        }
+        let priced = |s: &PreflopSolver| {
+            let (gaps, evs) = s.gaps_and_evs();
+            let (_, _, corrections) = s.leaf_terminals().unwrap();
+            ([gaps, evs].concat(), corrections.to_vec())
+        };
+        s.leaf_mark_moved();
+        self.0.leaf_settle(s);
+        // (after an error the CPU's would have been asked)
+        self.0.synchronize()?;
+        let (values, corrections) = priced(s);
+        s.leaf_settle(true);
+        let (right, theirs) = priced(s);
+        let largest = right.iter().fold(1f64, |most, v| most.max(v.abs()));
+        let off = apart(&corrections, &theirs) as f64;
+        Ok(Some(off.max(far(&values, &right) / largest)))
     }
 }
 
@@ -479,9 +508,14 @@ fn play(number: u64) -> Result<String, String> {
     }
     card.fetch(&mut host).map_err(named)?;
     same_measure(&mut card, &host, "after four rounds").map_err(named)?;
+    let nets = match card.nets(&mut host).map_err(named)? {
+        Some(off) if off > 2e-4 => return Err(named(format!("the leaf nets are {off:.1e} apart"))),
+        Some(off) => format!(", nets {off:.1e}"),
+        None => String::new(),
+    };
     Ok(format!(
         "{} seats, {} spots, {many}, {plan}: one round {regrets:.1e} and {sums:.1e} apart, measured \
-         {measured:.1e}; {done}",
+         {measured:.1e}{nets}; {done}",
         cpu.cfg.positions.len(),
         cpu.nodes.len()
     ))

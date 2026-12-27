@@ -309,9 +309,10 @@ for it to stay opt-in and out of the app.
 `tests/random_preflop.rs`, `random_postflop.rs` (two players) and
 `random_three.rs` make up games by number and give each to the CPU and to the
 card. From the same strategies one round has to do the same sums on both, and
-both have to measure the same accuracy. The games mix what the other tests try
-one by one: locks, player models, held seats, the trust dial, prizes, side pots,
-rake, like suits, both storages and every way a card has to save memory.
+both have to measure the same accuracy; on a Mac's GPU the leaf nets have to say
+the same too. The games mix what the other tests try one by one: locks, player
+models, held seats, the trust dial, prizes, side pots, rake, like suits, both
+storages and every way a card has to save memory.
 
 ```sh
 SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random_three -- --ignored --nocapture

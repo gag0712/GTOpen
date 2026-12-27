@@ -96,8 +96,7 @@ game). Config shape (see `PreflopConfig` in
   (`preflop/leaf_icm.rs`, `gpu/leaf_icm.cu`, trained by
   `tools/leafnet/money.py`), which corrects two-player flops for what prizes
   and bounties change and is exactly zero for chips; such a game saves as
-  `GTOPREFLOPE` (v14) and needs a server of level 38. The card test is
-  `leaf_tests`; change the processor and the card code together.
+  `GTOPREFLOPE` (v14) and needs a server of level 38.
   Through the API a game can also use "balanced"
   (relative class priors, pot-conserving HU shares, explicit configured
   rake, charged once on the pot at the flop). Neither is a newly trained
@@ -107,6 +106,11 @@ game). Config shape (see `PreflopConfig` in
   `fourbet_mults_by_seat` split later raises from the 3-bet menu; omission
   retains the original all-round multiplier inheritance. These features
   save as v4, which older binaries refuse.
+- Three engines run these nets: the CPU's (`leaf_model.rs`, `leaf3.rs`,
+  `leaf_icm.rs`), the card's (`gpu/leafnet.cu`, `net.cu`, `leaf3.cu`,
+  `leaf_icm.cu`) and the Mac's (`metal/preflop/nets.metal`). Change what a net
+  is told, or what is made of its answer, in all three together. The tests are
+  `leaf_tests` and `leaf3_tests` for a card, `nets_tests` for a Mac.
 - Sizes that follow the action (all off unless set; the UI's built-in
   scenarios turn them on): `limper_extra` (bb added to every open per limper
   already in), `caller_extra` (1 = a re-raise adds what the callers of the
