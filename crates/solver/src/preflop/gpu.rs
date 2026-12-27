@@ -1949,7 +1949,15 @@ impl PreflopGpu {
             .three_way
             .as_ref()
             .filter(|_| !tw_terms.is_empty() || sp.count > 0);
-        let icm_gpu = icm::IcmGpu::new(&ctx, &stream, s, &sp.terms, &sp.start, sp.count)?;
+        let icm_gpu = icm::IcmGpu::new(
+            &ctx,
+            &stream,
+            s,
+            &reach_src,
+            &sp.terms,
+            &sp.start,
+            sp.count,
+        )?;
         if let Some(t) = tw_table {
             need += (2 * t.arrays().0.len() * 4 + tw_terms.len() * 4) as f64 / 1e6;
         }
