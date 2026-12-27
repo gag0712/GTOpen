@@ -4,7 +4,9 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 ## 1.118.6 - 2026-12-27
 
-- This version brings what the original GTOpen has repaired in its versions 1.73.8 and 1.73.9 and made faster in 1.73.11; what its 1.73.10 repairs was here already. Thanks to Atatapupu, who did most of it (pull requests 354 and 360).
+- This version brings what the original GTOpen has repaired in its versions 1.73.8 and 1.73.9 and made faster in 1.73.11 and 1.73.12; what its 1.73.10 repairs was here already. Thanks to Atatapupu, who did most of it (pull requests 354, 360 and 366).
+- Preflop Lab: tournament games solve faster on a graphics card. The original measured it on an NVIDIA Tesla T4: a round of an eight-player final table with bounties at 20 bb takes half the time, of a mystery bounty game a quarter. A part of that gain was in this version already. The answers stay the same.
+- Preflop Lab: games with "exact 3-way equity" switched on solve four to thirteen times faster on a graphics card (measured by the original on the same T4), with the same answers.
 - After the flop, STOP right after you set a lock, a player model or the "trust the read" dial keeps the solve. When a graphics card or a Mac's GPU was solving, the strategy could be gone, or no accuracy was shown. With three players the accuracy shown after STOP now counts what the last round changed.
 - Reports: a report you ask for while My Hands checks your hands waits in the queue and starts when the check ends. It was refused.
 - Preflop Lab: a setup with a mistake in it no longer stops the solve that is running.
@@ -14,7 +16,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Names Windows keeps for itself, such as CON or NUL, are refused for everything you save, and new names have 100 characters at most. What you saved under a longer name opens as before.
 - Three players: a spot or a save that is too big for this computer's memory is refused before anything is loaded, now also where only its betting tree makes it too big.
 - After an error inside one part of GTOpen the other parts still answer. Until now some of them could fail until a restart.
-- A two-player flop that does not fit your graphics card's memory takes about 4% less time (measured on an NVIDIA Tesla T4). Spots that fit take as long as before. On the processor and on a Mac's GPU, two-player spots without rake take 2 to 3% less. The answers are the same to the last digit.
+- A two-player flop that does not fit your graphics card's memory takes about 4% less time (measured on an NVIDIA Tesla T4). Spots that fit take as long as before. On the processor and on a Mac's GPU, two-player spots without rake take 2 to 3% less. The answers stay the same.
 - What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.118.5 - 2026-12-27
