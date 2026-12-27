@@ -17,7 +17,7 @@
 //! Bounties fit the same tables: who takes one depends on the order of the
 //! hands and nothing else.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Mutex};
 
 use super::tree::{others, MwNode, MwTree, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, NP};
 use crate::icm::postflop::{IcmPricer, PostflopIcm};
@@ -80,9 +80,25 @@ fn settle(node: &MwNode, strength: [i32; NP]) -> ([f64; NP], [u32; NP]) {
 pub struct MwIcm {
     pricer: IcmPricer,
     reference: [f64; NP],
-    /// (live, put bits) -> per-player 3x3 table, as `payoff_table`, and
-    /// order corrections (see `MwIcm::order`).
-    tables: HashMap<(u8, [u32; NP]), IcmTable>,
+    /// Per-player 3x3 table, as `payoff_table`, and order corrections (see
+    /// `MwIcm::order`).
+    tables: HashMap<Pot, IcmTable>,
+    /// `MwIcm::stakes` that have been asked for.
+    stakes: Mutex<HashMap<Pot, [Stake; NP]>>,
+}
+
+/// Who can win a pot (a bit each) and what each has put in (its bits).
+type Pot = (u8, [u32; NP]);
+
+/// What the pot at a node means to one player, on the scale of the terminals'
+/// payoffs.
+#[derive(Clone, Copy, Debug)]
+pub struct Stake {
+    /// What the player ends with by giving up what it has put in. Which of the
+    /// others then takes the pot is open: each as often as the other.
+    pub given_up: f64,
+    /// The same for winning the pot as it lies there.
+    pub won: f64,
 }
 
 /// One terminal's ICM prices per player: the 3x3 payoff table and the four
@@ -102,6 +118,7 @@ impl MwIcm {
             pricer,
             reference,
             tables: HashMap::new(),
+            stakes: Mutex::default(),
         };
         let mut cache = Priced::new();
         for node in &tree.nodes {
@@ -126,6 +143,33 @@ impl MwIcm {
 
     pub fn start_equity(&self) -> &[f64] {
         self.pricer.start_equity()
+    }
+
+    /// What the pot at `node` means to each player.
+    pub fn stakes(&self, node: &MwNode) -> [Stake; NP] {
+        let key = (node.live, node.put.map(f32::to_bits));
+        let mut known = self.stakes.lock().unwrap_or_else(|e| e.into_inner());
+        *known.entry(key).or_insert_with(|| {
+            let put = node.put.map(|x| x as f64);
+            // everybody's prizes when player w takes the pot
+            let taken: [Vec<f64>; NP] = std::array::from_fn(|w| {
+                let mut after: [f64; NP] = std::array::from_fn(|i| self.reference[i] - put[i]);
+                after[w] += put.iter().sum::<f64>();
+                self.pricer.value(&after, |_| 1 << w)
+            });
+            std::array::from_fn(|p| {
+                let (q, r) = others(p);
+                let left = |o: &usize| node.live & (1 << o) != 0;
+                let mut to: Vec<usize> = [q, r].into_iter().filter(left).collect();
+                if to.is_empty() {
+                    to = vec![q, r];
+                }
+                Stake {
+                    given_up: to.iter().map(|&w| taken[w][p]).sum::<f64>() / to.len() as f64,
+                    won: taken[p][p],
+                }
+            })
+        })
     }
 
     /// Every player's ICM value for given hand strengths (higher wins).

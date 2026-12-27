@@ -647,13 +647,14 @@ impl Solver {
         }
         let (v, h) = (r.villain, 1 - r.villain);
         let root = &self.spot.tree.nodes[0];
-        let villain_br = self.root_value(v, &c.br_villain, denom) + root.put[v];
+        let given_up = [0, 1].map(|p| self.spot.given_up(root, p));
+        let villain_br = self.root_value(v, &c.br_villain, denom) - given_up[v];
         Ok(TrustReadout {
             trust: r.trust as f64,
             hero: h,
             villain: v,
-            hero_ev_vs_read: self.root_value(h, &c.ev_hero_vs_read, denom) + root.put[h],
-            hero_ev_vs_mixture: self.root_value(h, &c.ev_hero, denom) + root.put[h],
+            hero_ev_vs_read: self.root_value(h, &c.ev_hero_vs_read, denom) - given_up[h],
+            hero_ev_vs_mixture: self.root_value(h, &c.ev_hero, denom) - given_up[h],
             villain_best_response_ev: villain_br,
             hero_worst_case_ev: if self.spot.tree.config.general_sum() {
                 None

@@ -48,7 +48,7 @@ use serde::Serialize;
 use super::{
     eval::{compatible_mass, folded_cfv, standing_mass, terminal_cfv},
     game::MwRiverEval,
-    query::{action_views, ev_budget, walk},
+    query::{action_views, ev_budget, folds_for_prizes, walk},
     solver::{opponents_dead, possible_cards, Dealt, MwSolver, Reaches},
     tree::{others, MwNode, KIND_ACTION, KIND_CHANCE, NP},
 };
@@ -113,8 +113,12 @@ pub struct MwReasonsPlan {
     products: Vec<(u8, Reach)>,
     /// The group that is what the others leave of the whole.
     rest: u8,
-    /// The line behind the base action, then the ends of `lines`.
+    /// The line behind the base action, then the ends of `lines`, and last,
+    /// with `folds`, the line behind a fold.
     places: Vec<Place>,
+    /// With prizes at stake a fold is priced too, unless it is the base: that
+    /// is what EVs are counted from (`query::zeros`).
+    folds: bool,
     /// The chance nodes this street's betting ends in, and the cards to value
     /// there.
     deals: Vec<Place>,
@@ -449,14 +453,18 @@ impl MwSolver {
 
         let mut whole = vec![reach.clone()];
         whole.extend(products.iter().filter(|x| x.0 != rest).map(|x| x.1.clone()));
-        let mut places = vec![Place {
-            node: spot.tree.child(node, base),
-            reach: whole,
-        }];
+        let below = |a: usize| Place {
+            node: spot.tree.child(node, a),
+            reach: whole.clone(),
+        };
+        let fold = folds_for_prizes(spot, node, p);
+        let mut places = vec![below(base)];
         places.extend(lines.iter().map(|l| Place {
             node: l.node,
             reach: vec![l.reach.clone()],
         }));
+        let folds = fold.is_some_and(|a| a != base);
+        places.extend(fold.filter(|_| folds).map(below));
         let mut deals = Vec::new();
         for at in &places {
             self.deals_below(at.node, p, at.reach.clone(), &mut deals);
@@ -487,6 +495,7 @@ impl MwSolver {
             products,
             rest,
             places,
+            folds,
             deals,
             steps,
         })
@@ -651,18 +660,29 @@ impl MwSolver {
                 .for_each(|(t, &x)| *t += sign * x as f64);
         };
         let mut made = vec![vec![0f64; nh]; plan.groups.len()];
-        let mut base_made = made.clone();
         let group = |live: u8| plan.groups.iter().position(|&g| g == live).unwrap();
         for (line, values) in plan.lines.iter().zip(ends) {
             add(&mut made[group(line.live)], values, 1.0);
         }
-        let rest = group(plan.rest);
-        add(&mut base_made[rest], &base[..nh], 1.0);
-        let walked = plan.products.iter().filter(|x| x.0 != plan.rest);
-        for ((live, _), values) in walked.zip(base[nh..].chunks_exact(nh)) {
-            add(&mut base_made[group(*live)], values, 1.0);
-            add(&mut base_made[rest], values, -1.0);
-        }
+        // a line that takes no notice of the groups, split into them
+        let split = |of: &[f32]| {
+            let mut out = vec![vec![0f64; nh]; plan.groups.len()];
+            let rest = group(plan.rest);
+            add(&mut out[rest], &of[..nh], 1.0);
+            let walked = plan.products.iter().filter(|x| x.0 != plan.rest);
+            for ((live, _), values) in walked.zip(of[nh..].chunks_exact(nh)) {
+                add(&mut out[group(*live)], values, 1.0);
+                add(&mut out[rest], values, -1.0);
+            }
+            out
+        };
+        let base_made = split(base);
+        // what giving up makes, where that is not the same against everybody
+        let fold_made = match folds_for_prizes(spot, node, p) {
+            Some(_) if plan.folds => Some(split(ends.last().unwrap())),
+            Some(_) => Some(base_made.clone()),
+            None => None,
+        };
 
         let mass = |r: &Reach| {
             let mut out = vec![0f32; nh];
@@ -741,7 +761,7 @@ impl MwSolver {
             .collect();
 
         let sigma = self.average_strategy(plan.node);
-        let put = node.put[p] as f64;
+        let given_up = spot.given_up(node, p);
         let hands = (0..nh)
             .filter(|&shown| plan.only.is_none_or(|h| h == shown))
             .map(|shown| {
@@ -758,8 +778,9 @@ impl MwSolver {
                             0.0
                         }
                     };
+                    let zero = fold_made.as_ref().map_or(given_up, |f| f[g][i] / often);
                     let ev = |v: f64| {
-                        (often > TINY_GROUP as f64 * m).then_some((v / often + put) as f32)
+                        (often > TINY_GROUP as f64 * m).then_some((v / often - zero) as f32)
                     };
                     MwHandGroup {
                         often: (often / m) as f32,

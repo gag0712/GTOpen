@@ -2,7 +2,7 @@
 // Its four top numbers are the ones of the cards beside the equity graph, and
 // its equity buckets are the FILTERS tab's, so the test holds them to both.
 import assert from 'node:assert/strict';
-import { rangeStats, bucketShares, compareRows, BUCKETS } from '../web/js/range_compare.js';
+import { rangeStats, bucketShares, compareRows, potWorth, eqrTip, BUCKETS } from '../web/js/range_compare.js';
 import { classify, EQA_LABELS, eqaKey } from '../web/js/classify.js';
 import { Browser } from '../web/js/browse.js';
 import { cardFromString } from '../web/js/cards.js';
@@ -54,6 +54,20 @@ for (const [eq, key] of [[1, 'eqa_90'], [0.9, 'eqa_90'], [0.8999, 'eqa_80'], [0.
   assert.ok(el.innerHTML.includes(`${(s.eq * 100).toFixed(1)}%`), 'the card shows the equity');
   assert.ok(el.innerHTML.includes(`${Math.round(s.eqr * 100)}%`), 'and the EQR');
   assert.ok(el.innerHTML.includes(`>${s.combos.toFixed(1)}<`), 'and the combos');
+  assert.ok(el.innerHTML.includes('(equity × pot)'));
+}
+{
+  // with tournament payouts the EVs are prize money: EQR and the EV's bar go by
+  // what the pot is worth to each player, not by its chips
+  const view = { pot: 25, worth: [20, 15.5] };
+  assert.deepEqual([potWorth(view, 0), potWorth(view, 1), potWorth({ pot: 25 }, 1)], [20, 15.5, 25]);
+  assert.ok(eqrTip(view).includes('prize money') && !eqrTip({ pot: 25 }).includes('prize'));
+  const hands = [[hand(1, 5, 0.5, 1)], [hand(1, 7.75, 0.5, 1)]];
+  const [, ev, , eqr] = compareRows(hands, [0, 1].map(p => potWorth(view, p))).top;
+  near(eqr.vals[0], 0.5, 'EQR of the first');
+  near(eqr.vals[1], 1, 'the second gets all of its share');
+  near(ev.fill[0], 0.25, 'the bar, of what the pot is worth');
+  near(ev.fill[1], 0.5, 'to each of them');
 }
 
 // ---- the share of a range in each bucket ----
@@ -77,7 +91,7 @@ for (const [eq, key] of [[1, 'eqa_90'], [0.9, 'eqa_90'], [0.8999, 'eqa_80'], [0.
 {
   const a = [hand(3, 2, 0.4, 1), hand(1, 8, 0.95, 1)];
   const b = [hand(2, 6.5, 0.55, 1)];
-  const { top, buckets } = compareRows([a, b], 10);
+  const { top, buckets } = compareRows([a, b], [10, 10]);
   assert.deepEqual(top.map(r => r.key), ['combos', 'ev', 'eq', 'eqr']);
   const [combos, ev, eq, eqr] = top;
   assert.deepEqual(combos.vals, [4, 2]);
@@ -105,7 +119,7 @@ for (const [eq, key] of [[1, 'eqa_90'], [0.9, 'eqa_90'], [0.8999, 'eqa_80'], [0.
 {
   // three players, one of them folded: its column is empty, nothing crashes
   const live = [hand(1, 3, 0.5, 1)];
-  const { top, buckets } = compareRows([live, null, [hand(2, 6, 0.7, 1)]], 9);
+  const { top, buckets } = compareRows([live, null, [hand(2, 6, 0.7, 1)]], [9, 9, 9]);
   assert.deepEqual(top[0].vals, [1, null, 2]);
   assert.deepEqual(top[0].fill, [0.5, 0, 1]);
   assert.equal(top[2].top, 2);
@@ -113,7 +127,7 @@ for (const [eq, key] of [[1, 'eqa_90'], [0.9, 'eqa_90'], [0.8999, 'eqa_80'], [0.
 }
 {
   // no equities at all (a reply without them): the four rows, no buckets
-  const { top, buckets } = compareRows([[hand(1, 2, null)], [hand(1, 3, null)]], 5);
+  const { top, buckets } = compareRows([[hand(1, 2, null)], [hand(1, 3, null)]], [5, 5]);
   assert.deepEqual(top[2].vals, [null, null]);
   assert.equal(top[2].top, -1);
   assert.deepEqual(buckets, []);
