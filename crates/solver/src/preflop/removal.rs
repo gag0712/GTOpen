@@ -32,7 +32,8 @@ use std::sync::OnceLock;
 use super::{
     balanced_family,
     equity::{class_combos, class_parts, NUM_CLASSES},
-    reach_mass, PreflopSolver, KIND_POT_SHARE,
+    reach::Reach,
+    PreflopSolver, KIND_POT_SHARE,
 };
 
 /// 1326 two-card holdings in a full deck over the 1225 left after two cards
@@ -84,18 +85,14 @@ pub fn conditioned_mass(reach: &[f32], out: &mut [f64; NUM_CLASSES]) {
 /// masses, the one number that takes its place without blockers.
 pub(super) fn reach_chances(
     p: usize,
-    reaches: &[Vec<f32>],
+    reaches: &[impl Reach],
     chance: &mut [f64; NUM_CLASSES],
 ) -> f64 {
     chance.fill(1.0);
-    let mut mass = [0f64; NUM_CLASSES];
     let mut plain = 1f64;
     for (_, reach) in reaches.iter().enumerate().filter(|&(q, _)| q != p) {
-        conditioned_mass(reach, &mut mass);
-        for (c, m) in chance.iter_mut().zip(&mass) {
-            *c *= m;
-        }
-        plain *= reach_mass(reach) as f64;
+        reach.thin(chance);
+        plain *= reach.mass() as f64;
     }
     plain
 }
@@ -167,7 +164,7 @@ impl PreflopSolver {
         &self,
         node: usize,
         p: usize,
-        reaches: &[Vec<f32>],
+        reaches: &[impl Reach],
         out: &mut [f32],
     ) {
         let nd = &self.nodes[node];
@@ -186,7 +183,7 @@ impl PreflopSolver {
             let q = (0..self.n)
                 .find(|&q| q != p && nd.live & (1 << q) != 0)
                 .expect("a second live seat");
-            self.removal_heads_up(node, p, &reaches[q], &prob, out);
+            self.removal_heads_up(node, p, reaches[q].weights(), &prob, out);
             return;
         }
         self.plain_terminal_value(node, p, reaches, out);

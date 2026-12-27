@@ -50,7 +50,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     equity::{TieTable, NUM_CLASSES},
-    reach_mass, removal, PNode, PreflopConfig, PreflopSolver, KIND_FOLD_WIN, KIND_POT_SHARE,
+    reach::Reach,
+    removal, PNode, PreflopConfig, PreflopSolver, KIND_FOLD_WIN, KIND_POT_SHARE,
 };
 pub use crate::icm::bounty::Bounties;
 use crate::icm::{icm_after_hand, malmuth_harville_groups, state_count, Group};
@@ -725,16 +726,16 @@ thread_local! {
 
 /// Lazy normalized reach distributions per seat (at most 9 seats), backed by
 /// thread-local scratch so unused seats pay zero memset cost.
-struct LazyDists<'a> {
+struct LazyDists<'a, R> {
     live: u32,
-    reaches: &'a [Vec<f32>],
+    reaches: &'a [R],
     buf: &'a mut [[f32; NUM_CLASSES]; 9],
     done: u16,
     valid: u16,
 }
 
-impl<'a> LazyDists<'a> {
-    fn new(live: u32, reaches: &'a [Vec<f32>], buf: &'a mut [[f32; NUM_CLASSES]; 9]) -> Self {
+impl<'a, R: Reach> LazyDists<'a, R> {
+    fn new(live: u32, reaches: &'a [R], buf: &'a mut [[f32; NUM_CLASSES]; 9]) -> Self {
         Self {
             live,
             reaches,
@@ -749,9 +750,9 @@ impl<'a> LazyDists<'a> {
         if self.done & bit == 0 {
             self.done |= bit;
             if self.live & (1u32 << q) != 0 {
-                let s = reach_mass(&self.reaches[q]);
+                let s = self.reaches[q].mass();
                 if s > 0.0 {
-                    for (d, &r) in self.buf[q].iter_mut().zip(&self.reaches[q]) {
+                    for (d, &r) in self.buf[q].iter_mut().zip(self.reaches[q].weights()) {
                         *d = r / s;
                     }
                     self.valid |= bit;
@@ -815,7 +816,7 @@ impl PreflopSolver {
     fn icm_range_odds(
         &self,
         tables: &IcmTables,
-        dists: &mut LazyDists<'_>,
+        dists: &mut LazyDists<'_, impl Reach>,
         set: u32,
         pairs: &mut [f64; 81],
         pairs_valid: &mut u128,
@@ -878,7 +879,7 @@ impl PreflopSolver {
         tables: &IcmTables,
         node: usize,
         p: usize,
-        reaches: &[Vec<f32>],
+        reaches: &[impl Reach],
         prob: &[f64; NUM_CLASSES],
         out: &mut [f32],
     ) {
@@ -1012,7 +1013,7 @@ impl PreflopSolver {
 
     /// Chance that the two players still in split the pot, range against
     /// range (0 when either has no hand left).
-    fn icm_split_odds(n: usize, dists: &mut LazyDists<'_>) -> f64 {
+    fn icm_split_odds(n: usize, dists: &mut LazyDists<'_, impl Reach>) -> f64 {
         let mut seats = [0usize; 2];
         let mut count = 0usize;
         for q in 0..n {
@@ -1046,7 +1047,7 @@ impl PreflopSolver {
         term: &Term,
         p: usize,
         live: u32,
-        reaches: &[Vec<f32>],
+        reaches: &[impl Reach],
         prob: &[f64; NUM_CLASSES],
         out: &mut [f32],
     ) {
@@ -1061,11 +1062,13 @@ impl PreflopSolver {
         };
         if self.cfg.card_removal {
             let w = removal::weights_by_opponent();
-            let (all, tied, _) = super::pairwise::conditioned_shares(&reaches[q], w, ties, ties);
+            let reach = reaches[q].weights();
+            let (all, tied, _) = super::pairwise::conditioned_shares(reach, w, ties, ties);
             (0..NUM_CLASSES).for_each(|h| add(h, tied[h], all[h]));
         } else {
-            let all: f64 = reaches[q].iter().map(|&x| x as f64).sum();
-            let (tied, _) = super::pairwise::shares(&reaches[q], ties, ties);
+            let reach = reaches[q].weights();
+            let all: f64 = reach.iter().map(|&x| x as f64).sum();
+            let (tied, _) = super::pairwise::shares(reach, ties, ties);
             (0..NUM_CLASSES).for_each(|h| add(h, tied[h] as f64, all));
         }
     }
