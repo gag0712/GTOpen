@@ -864,8 +864,6 @@ impl Solver {
                         showdown_cfv(
                             spot.river.get(&dealt),
                             p,
-                            &spot.hands[p],
-                            &spot.hands[1 - p],
                             reach[1 - p],
                             &spot.same_combo[p],
                             t_win,

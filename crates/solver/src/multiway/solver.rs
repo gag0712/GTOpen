@@ -352,6 +352,8 @@ impl MwSolver {
         let na = node.num_children as usize;
         let n = na * nh;
         let off = node.data_offset;
+        // Copied out of `disc` for speed: see `Solver::update_node`.
+        let (pos, neg, fade) = (disc.pos, disc.neg, disc.strat);
         let preds = if self.algo == Algorithm::PcfrPlus {
             self.preds.as_deref()
         } else {
@@ -371,10 +373,9 @@ impl MwSolver {
                     let base = a * nh;
                     for i in 0..nh {
                         let r = regrets[base + i];
-                        let d = if r > 0.0 { disc.pos } else { disc.neg };
+                        let d = if r > 0.0 { pos } else { neg };
                         regrets[base + i] = r * d + (vals[base + i] - out[i]);
-                        strat[base + i] =
-                            strat[base + i] * disc.strat + reach_p[i] * sigma[base + i];
+                        strat[base + i] = strat[base + i] * fade + reach_p[i] * sigma[base + i];
                     }
                 }
                 if let Some(pr) = preds {
@@ -407,7 +408,7 @@ impl MwSolver {
                 let rq = unsafe { rq.slice(off, n) };
                 let sq = unsafe { sq.slice(off, n) };
                 let kr = unsafe { rscale.read_at(node_idx as usize) } / 32767.0;
-                let kss = unsafe { sscale.read_at(node_idx as usize) } / 65535.0 * disc.strat;
+                let kss = unsafe { sscale.read_at(node_idx as usize) } / 65535.0 * fade;
                 let mut rbuf = Buf::for_overwrite(n);
                 let mut sbuf = Buf::for_overwrite(n);
                 let (mut rmax, mut smax) = (0f32, 0f32);
@@ -415,7 +416,7 @@ impl MwSolver {
                     let base = a * nh;
                     for i in 0..nh {
                         let qv = rq[base + i];
-                        let d = if qv > 0 { disc.pos } else { disc.neg };
+                        let d = if qv > 0 { pos } else { neg };
                         let nr = qv as f32 * kr * d + (vals[base + i] - out[i]);
                         rbuf[base + i] = nr;
                         rmax = rmax.max(nr.abs());
