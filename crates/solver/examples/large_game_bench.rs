@@ -10,7 +10,8 @@
 //!      BENCH_LEARN_SAMPLES=64 (learn on a rotating share of the 1,024 multiway samples;
 //!      checks keep all of them), BENCH_LEARN_SEED (default 1),
 //!      BENCH_CHECK_EVERY=N (a full accuracy check every N rounds, timed apart),
-//!      BENCH_SWITCH_GAP=0.01 (as the app: every sample while a check is under this),
+//!      BENCH_SWITCH_GAP=0.003 (every sample while a check is under this; the app's
+//!      own rule is `SharePlan`),
 //!      BENCH_CPU_CHECK=1 (also check the result on the processor),
 //!      BENCH_LEAF_GPU=1 (refresh the learned nets on the card, as the app
 //!      does when it can; otherwise on the processor),

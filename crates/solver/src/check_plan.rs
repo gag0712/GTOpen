@@ -20,6 +20,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::preflop::sample_share;
+
 /// How far of the way to the expected round the next check goes.
 const REACH: f64 = 0.85;
 /// The slope is read between the last check and one at this share of its round.
@@ -52,9 +54,6 @@ pub const POSTFLOP_EVERY: u32 = 10;
 /// The same in the Preflop Lab. Leafnet refreshes on these rounds too, and a
 /// check where it just ran does not need it again.
 pub const PREFLOP_EVERY: u32 = 50;
-/// Below this gap (bb) a preflop solve on the graphics card learns on every
-/// sample (`ROTATE_ABOVE_GAP`), so it wants to know when it gets there.
-pub const SWITCH_GAP: f64 = 0.01;
 
 /// When one solve checks its accuracy next.
 #[derive(Debug, Clone)]
@@ -100,15 +99,14 @@ impl CheckPlan {
 
     /// The Preflop Lab; `target` is the summed gap in bb. `slow`: every seat
     /// still learns and Leafnet prices the flops. Its first refresh comes with
-    /// the first step and moves everything, so nothing can end there.
+    /// the first step and moves everything, so nothing can end there. On the
+    /// way to a low target it also looks for the gaps at which its rounds learn
+    /// on more samples (`SharePlan`).
     pub fn preflop(base: u32, target: f64, slow: bool) -> CheckPlan {
         let first = if base == 0 && slow { 2 } else { 1 };
-        CheckPlan::new(
-            base,
-            &[target.max(SWITCH_GAP), target],
-            PREFLOP_EVERY,
-            first,
-        )
+        let mut marks: Vec<f64> = sample_share::marks().filter(|&m| m > target).collect();
+        marks.push(target);
+        CheckPlan::new(base, &marks, PREFLOP_EVERY, first)
     }
 
     /// Check every `rounds` rounds from `base` on instead (a caller that asks
@@ -381,11 +379,17 @@ mod tests {
     }
 
     #[test]
-    fn preflop_looks_for_the_switch_and_then_for_the_target() {
+    fn preflop_looks_for_its_target_and_the_gaps_that_change_its_rounds() {
         let gap = |n: u32| 0.01 * (690.0 / n as f64).powi(2);
         let seen = checks(CheckPlan::preflop(0, 0.005, true), 0.005, gap);
-        assert_eq!(seen, [100, 150, 250, 400, 600, 700, 900, 950, 1000]);
-        assert_eq!(gap(700).max(0.0095), gap(700), "just under the switch");
+        assert_eq!(seen, [100, 150, 250, 400, 600, 800, 950, 1000]);
+        // far below, a check falls right behind every gap at which its rounds
+        // learn on more samples
+        let seen = checks(CheckPlan::preflop(0, 0.0005, true), 0.0005, gap);
+        for mark in sample_share::marks() {
+            let first = (50..).step_by(50).find(|&n| gap(n) <= mark).unwrap();
+            assert!(seen.contains(&first), "{mark}: {first} not in {seen:?}");
+        }
         // a game that may be done in a moment: from the first step on
         assert!(CheckPlan::preflop(0, 0.005, false).due(50));
         // gone on after STOP at an odd round: back on the refresh rounds

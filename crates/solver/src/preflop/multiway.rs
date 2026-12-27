@@ -175,16 +175,33 @@ impl CoupledDeck {
     /// pass the tests keep. No fused multiply-add: every processor gets the
     /// same bits.
     pub fn equities(&self, opponents: &[Vec<f32>]) -> [f64; NUM_CLASSES] {
+        self.equities_on(opponents, None)
+    }
+
+    /// The same on a run of the samples: `count` from sample `first` on, both in
+    /// whole eights, past the last one from the first again.
+    pub(super) fn equities_on(
+        &self,
+        opponents: &[Vec<f32>],
+        window: Option<(usize, usize)>,
+    ) -> [f64; NUM_CLASSES] {
+        let blocks = self.blocks();
+        let (first, count) = window.map_or((0, blocks.len()), |(first, count)| {
+            debug_assert!(first % LANES == 0 && count % LANES == 0 && count <= SAMPLES);
+            (first / LANES, count / LANES)
+        });
+        let to_end = count.min(blocks.len() - first);
+        let run = [&blocks[first..first + to_end], &blocks[..count - to_end]];
         match opponents.len() {
             0 => [1.0; NUM_CLASSES],
-            1 => self.sweep::<1, 1>(opponents, rule(QUAD_T1, QUAD_W1)),
-            2 => self.sweep::<2, 1>(opponents, two_opponents),
-            3 => self.sweep::<3, 1>(opponents, rule(QUAD_T2, QUAD_W2)),
-            4 => self.sweep::<4, 1>(opponents, rule(QUAD_T3, QUAD_W3)),
-            5 => self.sweep::<5, 2>(opponents, rule(QUAD_T3, QUAD_W3)),
-            6 => self.sweep::<6, 2>(opponents, rule(QUAD_T4, QUAD_W4)),
-            7 => self.sweep::<7, 2>(opponents, rule(QUAD_T4, QUAD_W4)),
-            8 => self.sweep::<8, 2>(opponents, rule(QUAD_T, QUAD_W)),
+            1 => sweep::<1, 1>(run, opponents, rule(QUAD_T1, QUAD_W1)),
+            2 => sweep::<2, 1>(run, opponents, two_opponents),
+            3 => sweep::<3, 1>(run, opponents, rule(QUAD_T2, QUAD_W2)),
+            4 => sweep::<4, 1>(run, opponents, rule(QUAD_T3, QUAD_W3)),
+            5 => sweep::<5, 2>(run, opponents, rule(QUAD_T3, QUAD_W3)),
+            6 => sweep::<6, 2>(run, opponents, rule(QUAD_T4, QUAD_W4)),
+            7 => sweep::<7, 2>(run, opponents, rule(QUAD_T4, QUAD_W4)),
+            8 => sweep::<8, 2>(run, opponents, rule(QUAD_T, QUAD_W)),
             n => panic!("{n} opponents in one pot"),
         }
     }
@@ -218,68 +235,69 @@ impl CoupledDeck {
                 .collect()
         })
     }
+}
 
-    /// `equities` for `N` opponents. `share` is a class's share of the pot in
-    /// one particle, from each opponent's weight below it (`less`) and up to
-    /// it with its ties (`upto`). `T` is the tables of four that `N` fills.
-    #[inline(always)]
-    fn sweep<const N: usize, const T: usize>(
-        &self,
-        opponents: &[Vec<f32>],
-        share: impl Fn([f32; N], [f32; N]) -> f32,
-    ) -> [f64; NUM_CLASSES] {
-        // a class's weight for four opponents side by side: one load for all
-        let mut weights = [[Four([0.0; 4]); 256]; T];
-        for (q, dist) in opponents.iter().enumerate() {
-            for (row, &x) in weights[q / 4].iter_mut().zip(&dist[..NUM_CLASSES]) {
-                row.0[q % 4] = x;
-            }
+/// `equities` for `N` opponents on the samples of `run`. `share` is a class's share of the pot in
+/// one particle, from each opponent's weight below it (`less`) and up to
+/// it with its ties (`upto`). `T` is the tables of four that `N` fills.
+#[inline(always)]
+fn sweep<const N: usize, const T: usize>(
+    run: [&[Block]; 2],
+    opponents: &[Vec<f32>],
+    share: impl Fn([f32; N], [f32; N]) -> f32,
+) -> [f64; NUM_CLASSES] {
+    // a class's weight for four opponents side by side: one load for all
+    let mut weights = [[Four([0.0; 4]); 256]; T];
+    for (q, dist) in opponents.iter().enumerate() {
+        for (row, &x) in weights[q / 4].iter_mut().zip(&dist[..NUM_CLASSES]) {
+            row.0[q % 4] = x;
         }
-        let mut sums = [0f64; NUM_CLASSES];
-        let mut below = [[[Four([0.0; 4]); LANES]; 256]; T];
-        let mut cdf = [[0f32; GROUPS + 1]; N];
-        let mut shares = [[0f32; 256]; LANES];
-        for block in self.blocks() {
-            // the weight up to each place, all particles at once
-            for (table, below) in weights.iter().zip(&mut below) {
-                let mut sum = [Four([0.0; 4]); LANES];
-                for (order, below) in block.order.iter().zip(below.iter_mut()) {
-                    let order = u64::from_le_bytes(*order);
-                    for l in 0..LANES {
-                        let row = &table[(order >> (8 * l)) as usize & 255];
-                        sum[l] = Four(std::array::from_fn(|q| sum[l].0[q] + row.0[q]));
-                        below[l] = sum[l];
-                    }
-                }
-            }
-            for l in 0..LANES {
-                // up to each group, opponent by opponent; group g has cdf[g] below it
-                let groups = block.groups[l];
-                assert!(groups <= GROUPS);
-                let ends = block.ends[l][..groups].as_chunks::<4>().0;
-                for (four, ends) in ends.iter().enumerate() {
-                    let turned: [_; T] =
-                        std::array::from_fn(|t| turn(ends.map(|end| &below[t][end as usize][l])));
-                    for q in 0..N {
-                        cdf[q][4 * four + 1..][..4].copy_from_slice(&turned[q / 4][q % 4]);
-                    }
-                }
-                for g in 0..groups {
-                    shares[l][g] = share(
-                        std::array::from_fn(|q| cdf[q][g]),
-                        std::array::from_fn(|q| cdf[q][g + 1]),
-                    );
-                }
-            }
-            for (sum, group) in sums.iter_mut().zip(&block.group) {
-                let group = u64::from_le_bytes(*group);
-                let v = |l: usize| shares[l][(group >> (8 * l)) as usize & 255];
-                let (a, b) = ((v(0) + v(1)) + (v(2) + v(3)), (v(4) + v(5)) + (v(6) + v(7)));
-                *sum += (a + b) as f64;
-            }
-        }
-        sums.map(|x| x / SAMPLES as f64)
     }
+    let mut sums = [0f64; NUM_CLASSES];
+    let mut below = [[[Four([0.0; 4]); LANES]; 256]; T];
+    let mut cdf = [[0f32; GROUPS + 1]; N];
+    let mut shares = [[0f32; 256]; LANES];
+    for block in run.into_iter().flatten() {
+        // the weight up to each place, all particles at once
+        for (table, below) in weights.iter().zip(&mut below) {
+            let mut sum = [Four([0.0; 4]); LANES];
+            for (order, below) in block.order.iter().zip(below.iter_mut()) {
+                let order = u64::from_le_bytes(*order);
+                for l in 0..LANES {
+                    let row = &table[(order >> (8 * l)) as usize & 255];
+                    sum[l] = Four(std::array::from_fn(|q| sum[l].0[q] + row.0[q]));
+                    below[l] = sum[l];
+                }
+            }
+        }
+        for l in 0..LANES {
+            // up to each group, opponent by opponent; group g has cdf[g] below it
+            let groups = block.groups[l];
+            assert!(groups <= GROUPS);
+            let ends = block.ends[l][..groups].as_chunks::<4>().0;
+            for (four, ends) in ends.iter().enumerate() {
+                let turned: [_; T] =
+                    std::array::from_fn(|t| turn(ends.map(|end| &below[t][end as usize][l])));
+                for q in 0..N {
+                    cdf[q][4 * four + 1..][..4].copy_from_slice(&turned[q / 4][q % 4]);
+                }
+            }
+            for g in 0..groups {
+                shares[l][g] = share(
+                    std::array::from_fn(|q| cdf[q][g]),
+                    std::array::from_fn(|q| cdf[q][g + 1]),
+                );
+            }
+        }
+        for (sum, group) in sums.iter_mut().zip(&block.group) {
+            let group = u64::from_le_bytes(*group);
+            let v = |l: usize| shares[l][(group >> (8 * l)) as usize & 255];
+            let (a, b) = ((v(0) + v(1)) + (v(2) + v(3)), (v(4) + v(5)) + (v(6) + v(7)));
+            *sum += (a + b) as f64;
+        }
+    }
+    let samples = (run[0].len() + run[1].len()) * LANES;
+    sums.map(|x| x / samples as f64)
 }
 
 /// Four rows of four, turned into columns.

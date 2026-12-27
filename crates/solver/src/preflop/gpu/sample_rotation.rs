@@ -1,10 +1,9 @@
-//! Learning on a rotating share of the multiway samples (hidden test switch).
+//! Learning on a share of the multiway samples (sample_share.rs) on a card.
 //!
 //! Pots with three or more players are priced on 1,024 fixed sample deals.
 //! With a rotation set, a learning pass prices them on `samples` of those
 //! deals, a different window for every seat's update, and every check still
-//! reads all 1,024. A window is a run of the original order, so each deal is
-//! used equally often and the estimate of the full mean is unbiased.
+//! reads all 1,024.
 //!
 //! It works the same in every plan: the kernels take the sample count and
 //! read the sample tables from the front, whether they price the whole tree at
@@ -22,7 +21,13 @@
 //! The window is a function of the seed, the round and the seat, so a solve
 //! gives the same digits whether it runs in one go or is stopped and picked up
 //! by a new engine. They are not the digits of a full-sample solve.
-use super::{super::multiway::SAMPLES, *};
+use super::{
+    super::{
+        multiway::SAMPLES,
+        sample_share::{fits, window, WINDOWS, WINDOW_STEP},
+    },
+    *,
+};
 
 struct OrigPacked {
     prefix: CudaSlice<u32>,
@@ -30,28 +35,11 @@ struct OrigPacked {
     /// Packed per-window prefix offsets: window `w` occupies
     /// `[w * (samples + 1) .. (w + 1) * (samples + 1)]`.
     window_offsets: CudaSlice<u32>,
+    /// What they are made from: the offsets of the original order.
+    offsets: Vec<u32>,
 }
 
-/// What the app learns on where the rotation applies (measured 2026-12-17 on
-/// a six-max 100 bb game: rounds 3.7 times cheaper, same closeness to a long
-/// reference solve round for round).
-pub const LEARN_SAMPLES: u32 = 64;
-/// The app's seed: results must not depend on the day or the machine.
-pub const LEARN_SEED: u64 = 90211;
-/// The app rotates while the last check's total gap (bb) is at or above this
-/// and learns on every sample while it is under (`set_rotating`). A share of
-/// the samples is noise that a nearly solved game cannot average away: on a
-/// six-max 100 bb game without Leafnet, 64 samples stood at 0.0023 bb after
-/// 400 rounds where every sample stood at 0.0005, and in time the two crossed
-/// near 0.003. Above this level the rotating rounds were ahead in every test.
-/// The rule goes both ways: a Leafnet game can read low at its first check and
-/// jump at the first refresh of the flop values, and it then rotates again.
-pub const ROTATE_ABOVE_GAP: f64 = crate::check_plan::SWITCH_GAP;
-
-/// Windows start at every `WINDOW_STEP`th sample, whatever the batch: a solve
-/// rotates over the same deals in every plan.
-const WINDOW_STEP: usize = 32;
-const WINDOWS: usize = SAMPLES / WINDOW_STEP;
+pub use super::super::sample_share::{LEARN_SAMPLES, LEARN_SEED};
 
 /// Whether windows are made of whole batches of `batch` samples, which the
 /// packed CDF rows need.
@@ -73,22 +61,6 @@ pub(super) struct Rotation {
     current: usize,
     /// Off: learning passes use every sample until it is switched on again.
     on: bool,
-}
-
-fn window_index(seed: u64, windows: usize, round: u32, seat: i32) -> usize {
-    let mut z = seed
-        .wrapping_add(((round as u64) << 8 | (seat as u64 & 0xff)).wrapping_mul(0x9e3779b97f4a7c15))
-        .wrapping_add(0x9e3779b97f4a7c15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
-    ((z ^ (z >> 31)) % windows as u64) as usize
-}
-
-impl Rotation {
-    /// The window of seat `seat`'s update in round `round` (SplitMix64 of the three).
-    fn window(&self, round: u32, seat: i32) -> usize {
-        window_index(self.seed, WINDOWS, round, seat)
-    }
 }
 
 /// Build the per-window packed CDF offsets (`windows * (samples + 1)` u32s)
@@ -159,9 +131,6 @@ impl PreflopGpu {
         if self.use_multiway == 0 || self.mw_nterms + self.sp_ncoupled == 0 {
             return Err("this game has no sampled multi-player pots".into());
         }
-        if self.rnr.is_some() {
-            return Err("sample rotation does not cover the trust dial".into());
-        }
         if self.warmed || self.learning_graphs.iter().any(|g| g.is_some()) {
             return Err("set sample rotation before the first round".into());
         }
@@ -203,6 +172,7 @@ impl PreflopGpu {
                     prefix: dup_dtod(&self.stream, &k.prefix)?,
                     hand: dup_dtod(&self.stream, &k.hand)?,
                     window_offsets: self.stream.clone_htod(&window_offsets).map_err(e)?,
+                    offsets: orig_offsets,
                 })
             }
             None => None,
@@ -238,6 +208,37 @@ impl PreflopGpu {
         Ok(())
     }
 
+    /// Learn on `samples` a pass from the next round on; 1,024 are every one.
+    /// Nothing happens without a rotation or when it is already so.
+    pub fn learn_on(&mut self, samples: u32) -> Result<(), String> {
+        if self.rotation.is_none() || samples == self.learning_samples() {
+            return Ok(());
+        }
+        fits(samples)?;
+        let count = samples as usize;
+        if count == SAMPLES {
+            return self.set_rotating(false);
+        }
+        let batch = self.mw_batch as usize;
+        self.rotate_samples(None)?;
+        let r = self.rotation.as_mut().expect("asked above");
+        if r.samples != samples {
+            if let (Some(orig), Some(k)) = (r.orig_packed.as_mut(), self.static_cdf.as_ref()) {
+                let (offsets, needed) = build_window_offsets(&orig.offsets, batch, count);
+                if needed > k.stride {
+                    return Err("sample rotation: a rotated batch outgrows the CDF rows".into());
+                }
+                orig.window_offsets = self.stream.clone_htod(&offsets).map_err(e)?;
+            }
+            r.samples = samples;
+        }
+        r.on = true;
+        for graph in &mut self.learning_graphs {
+            *graph = None;
+        }
+        Ok(())
+    }
+
     /// Whether a rotation is set up (`learn_on_samples` accepted the game).
     pub fn can_rotate(&self) -> bool {
         self.rotation.is_some()
@@ -266,7 +267,7 @@ impl PreflopGpu {
         };
         let window = learning
             .filter(|_| r.on)
-            .map(|(round, seat)| r.window(round, seat));
+            .map(|(round, seat)| window(r.seed, round, seat as usize));
         self.put_window(window)
     }
 
@@ -343,7 +344,7 @@ impl PreflopGpu {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::multiway::CoupledDeck;
+    use super::super::super::{multiway::CoupledDeck, sample_share::SharePlan};
     use super::*;
 
     fn rotated(d: &CoupledDeck, shift: usize) -> CoupledDeck {
@@ -511,6 +512,39 @@ mod tests {
         }
     }
 
+    /// Needs a card. The processor's rounds on a share of the samples take the
+    /// same deals: both learn the same, however many samples a round reads.
+    #[test]
+    fn the_processor_learns_on_the_same_windows() {
+        let games = || {
+            let plain = [("one pot", four_seats())].into_iter();
+            plain.chain(other_games())
+        };
+        for ((name, mut cpu), (_, mut s)) in games().zip(games()) {
+            cpu.prune = false; // (the card goes through the whole tree)
+            let mut g = rotating(&s);
+            for (samples, rounds) in [(64, 3), (256, 2), (SAMPLES as u32, 2), (96, 2)] {
+                cpu.learn_on(samples).unwrap();
+                g.learn_on(samples).unwrap();
+                assert_eq!(g.learning_samples(), samples);
+                for _ in 0..rounds {
+                    cpu.iterate();
+                    g.iterate(&mut s).unwrap();
+                }
+                g.sync_to_cpu(&mut s).unwrap();
+                let ((r0, s0), (r1, s1)) = (cpu.arena_snapshot(), s.arena_snapshot());
+                let far = |a: &[f32], b: &[f32]| {
+                    let off = a.iter().zip(b).map(|(x, y)| (x - y).abs());
+                    off.fold(0f32, f32::max)
+                };
+                let (r, s) = (far(&r0, &r1), far(&s0, &s1));
+                println!("{name}, {samples} samples: regrets differ by {r:.1e}, sums by {s:.1e}");
+                assert!(r < 1e-3 && s < 1e-3, "{name}, {samples}: {r} and {s}");
+            }
+            assert!(g.learn_on(48).is_err());
+        }
+    }
+
     /// Needs a card. Side pots and tournament payouts: a rotated solve reads
     /// every sample in its checks, agrees with the processor, comes out the
     /// same in one go or in parts, and gets as close as a full-sample one.
@@ -664,9 +698,9 @@ mod tests {
         assert_ne!(full.arena_snapshot(), through.arena_snapshot());
     }
 
-    /// Needs a card. Rotated rounds get a game close, and the app's rule (every
-    /// sample once a check is under ROTATE_ABOVE_GAP) then solves it as far as
-    /// a full-sample solve of the same length. Rotation alone would not: this
+    /// Needs a card. Rotated rounds get a game close, and the app's rule (more
+    /// samples once a check is close, then every one) solves it as far as a
+    /// full-sample solve of the same length. Rotation alone would not: this
     /// small game stood at 0.005 bb after 60 rotated rounds, 0.0001 after 60 full.
     #[test]
     fn rotated_rounds_then_every_sample_converge_like_full_ones() {
@@ -681,25 +715,26 @@ mod tests {
 
         let mut s = four_seats();
         let mut g = rotating(&s);
-        let mut switched_at = None;
-        for round in 1..=120 {
+        let mut share = SharePlan::new();
+        let mut read = Vec::new();
+        for round in 1..=300 {
             g.iterate(&mut s).unwrap();
-            if round % 20 == 0 && switched_at.is_none() {
+            read.push(g.learning_samples());
+            if round % 20 == 0 {
                 let gap = total(&mut g);
                 assert!(gap < 0.5, "round {round}: {gap}");
-                if gap < ROTATE_ABOVE_GAP {
-                    g.set_rotating(false).unwrap();
-                    assert!(!g.rotating() && g.can_rotate());
-                    switched_at = Some(round);
-                }
+                share.measured(round, gap);
+                g.learn_on(share.samples()).unwrap();
             }
         }
-        let switched_at = switched_at.expect("the rotated rounds never got under the switch level");
-        assert!(switched_at <= 80, "switched at {switched_at}");
+        read.dedup();
+        assert_eq!(read.first(), Some(&LEARN_SAMPLES));
+        assert_eq!(read.last(), Some(&(SAMPLES as u32)), "{read:?}");
+        assert!(!g.rotating() && g.can_rotate());
         let gap = total(&mut g);
         assert!(
             gap < 4.0 * full_gap + 0.0005,
-            "full {full_gap} rotated-then-full {gap}"
+            "full {full_gap} rotated-then-full {gap} by {read:?}"
         );
     }
 
@@ -752,25 +787,5 @@ mod tests {
         assert_eq!(g.gaps_and_evs().unwrap(), on);
         g.sync_to_cpu(&mut fresh).unwrap();
         assert_eq!(fresh.arena_snapshot(), kept.arena_snapshot());
-    }
-
-    #[test]
-    fn every_window_start_is_drawn() {
-        let win = |round: u32, seat: i32| window_index(1, 32, round, seat);
-        let mut seen = [0u32; 32];
-        for round in 0..534 {
-            for seat in 0..6 {
-                seen[win(round, seat)] += 1;
-            }
-        }
-        assert!(seen.iter().all(|&n| n > 50 && n < 150), "{seen:?}");
-        // a seat must not be tied to a few windows, nor a round to one
-        for seat in 0..6 {
-            let mut own = [false; 32];
-            (0..534).for_each(|round| own[win(round, seat)] = true);
-            assert!(own.iter().all(|&x| x));
-        }
-        assert!((0..6).any(|seat| win(9, seat) != win(9, 0)));
-        assert_eq!(win(40, 3), win(40, 3));
     }
 }
