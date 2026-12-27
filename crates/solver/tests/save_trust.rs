@@ -338,7 +338,7 @@ fn without_the_dial_a_save_is_what_it_was() {
             (0..10).for_each(|_| s.iterate());
         }
         let (small, full) = (file.small(&s), file.full(&mut s));
-        assert!(small.starts_with(b"GTOSOLVE4\n") && full.starts_with(b"GTOSOLVE2\n"));
+        assert!(small.starts_with(b"GTOSOLVE5\n") && full.starts_with(b"GTOSOLVE2\n"));
         for idle in [None, Some(1.0), Some(0.5)] {
             if with_model && idle == Some(0.5) {
                 continue; // that one is for the model
@@ -417,6 +417,7 @@ fn a_damaged_file_with_the_dial_is_refused() {
     // a header that does not say what its magic does
     let level = |x: serde_json::Value| move |h: &mut serde_json::Value| h["trust"]["level"] = x;
     for (whole, magic, plain) in [
+        (&small, b"GTOSOLVET\n", b"GTOSOLVE5\n"),
         (&small, b"GTOSOLVET\n", b"GTOSOLVE4\n"),
         (&full, b"GTOSOLVEU\n", b"GTOSOLVE2\n"),
     ] {

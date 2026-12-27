@@ -38,10 +38,12 @@ const MAGIC: &[u8] = b"GTOSOLVE2\n";
 /// Tournament (ICM) saves: older binaries refuse them instead of continuing
 /// the arenas as a chip-EV game.
 const MAGIC_ICM: &[u8] = b"GTOSOLVE3\n";
-/// Small saves, with or without payouts. The original GTOpen has the same line
-/// over its full saves of a game with a side game: `Kind::with` tells the two
+/// Small saves, with or without payouts or a side game.
+const MAGIC_SMALL: &[u8] = b"GTOSOLVE5\n";
+/// Small saves up to 1.122.0, none of a side game. The original GTOpen has the
+/// same line over its full saves of a game with one: `Kind::with` tells the two
 /// apart by their headers.
-const MAGIC_SMALL: &[u8] = b"GTOSOLVE4\n";
+const MAGIC_SMALL_BEFORE: &[u8] = b"GTOSOLVE4\n";
 /// Small and full saves of a solve that trusts a player model less than fully,
 /// with or without payouts: older binaries refuse them instead of going on
 /// with the hero's numbers against the model alone. Letters, because the
@@ -51,7 +53,8 @@ const MAGIC_TRUST_SMALL: &[u8] = b"GTOSOLVET\n";
 const MAGIC_TRUST: &[u8] = b"GTOSOLVEU\n";
 /// Small and full saves of a cash game with a side game, with the dial below
 /// 100% or not: older binaries would drop the side game and go on with the
-/// numbers as if only the chips counted.
+/// numbers as if only the chips counted. (A small one without the dial has
+/// `MAGIC_SMALL` since 1.122.1.)
 const MAGIC_SIDE_GAME_SMALL: &[u8] = b"GTOSOLVES\n";
 const MAGIC_SIDE_GAME: &[u8] = b"GTOSOLVEG\n";
 
@@ -63,15 +66,17 @@ pub struct Kind {
     /// Solved with the "trust the read" dial below 100%. The lines for a side
     /// game leave this to the header.
     pub trust: bool,
-    /// A cash game with a side game.
+    /// A cash game with a side game. `MAGIC_SMALL` leaves this to the header.
     pub side_game: bool,
+    /// The line is `MAGIC_SMALL_BEFORE`.
+    before: bool,
 }
 
 impl Kind {
     pub fn of(magic: &[u8]) -> Result<Kind, String> {
         let (small, trust, side_game) = match magic {
             MAGIC | MAGIC_ICM => (false, false, false),
-            MAGIC_SMALL => (true, false, false),
+            MAGIC_SMALL | MAGIC_SMALL_BEFORE => (true, false, false),
             MAGIC_TRUST => (false, true, false),
             MAGIC_TRUST_SMALL => (true, true, false),
             MAGIC_SIDE_GAME => (false, false, true),
@@ -82,6 +87,7 @@ impl Kind {
             small,
             trust,
             side_game,
+            before: magic == MAGIC_SMALL_BEFORE,
         })
     }
 
@@ -89,13 +95,15 @@ impl Kind {
     /// only small saves do, a side game, and a dial.
     pub fn with(self, shape: bool, side_game: bool, dial: bool) -> Result<Kind, String> {
         let plain_small = self.small && !self.trust && !self.side_game;
-        let kind = if plain_small && side_game && !shape {
+        let kind = if self.before && side_game && !shape {
             // a full save from the original GTOpen (1.74.0 and later)
             Kind {
                 small: false,
-                trust: false,
-                side_game: true,
+                side_game,
+                ..self
             }
+        } else if plain_small && !self.before {
+            Kind { side_game, ..self }
         } else if self.side_game {
             Kind {
                 trust: dial,
@@ -373,8 +381,8 @@ impl Solver {
         self.require_arenas()?;
         let dial = self.rnr_active();
         let magic = match dial {
-            _ if self.spot.config.tree.side_gains.is_some() => MAGIC_SIDE_GAME_SMALL,
             None => MAGIC_SMALL,
+            Some(_) if self.spot.config.tree.side_gains.is_some() => MAGIC_SIDE_GAME_SMALL,
             Some(_) => MAGIC_TRUST_SMALL,
         };
         w.write_all(magic).map_err(|e| e.to_string())?;
