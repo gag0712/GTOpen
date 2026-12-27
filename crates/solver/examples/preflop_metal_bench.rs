@@ -10,9 +10,8 @@
 //! second or more, one after the other, the order changing from pair to pair.
 //! `cores` is how many processors the CPU engine really got: on a busy machine
 //! its times say little. `--exact` prices three players by the table that deals
-//! all hands from one deck (a rough one, made here in half a minute). Both
-//! engines learn on 64 of the 1,024 sample deals, as they do for nearly all of
-//! a solve, or on what `--samples` says.
+//! all hands from one deck. Both engines learn on 64 of the 1,024 sample deals,
+//! as they do for nearly all of a solve, or on what `--samples` says.
 //!
 //! The leaf nets are not in the time of a round. A line of its own says what they
 //! cost a solve on the GPU, asked there and asked by the CPU: at a refresh, with
@@ -70,7 +69,7 @@ fn main() {
     );
     let equity = Arc::new(EquityTable::standard());
     let exact = args.iter().any(|a| a == "--exact");
-    let exact = exact.then(|| Arc::new(ThreeWayTable::build(100)));
+    let exact = exact.then(ThreeWayTable::shared);
     for name in names {
         let config = serde_json::from_value(game(name)).expect("a game's settings");
         let mut s = PreflopSolver::new(config, equity.clone()).unwrap();
