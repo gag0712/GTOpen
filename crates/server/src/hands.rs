@@ -1526,10 +1526,10 @@ fn check_cards(job: &HandJob, board: &[solver::cards::Card]) -> Result<(), Strin
         return Err("your cards overlap the board".into());
     }
     for step in &job.steps {
-        if let Step::Card { card } = step {
-            if !new(solver::cards::card_from_str(card)?) {
-                return Err("a dealt card overlaps the board or your cards".into());
-            }
+        if let Step::Card { card } = step
+            && !new(solver::cards::card_from_str(card)?)
+        {
+            return Err("a dealt card overlaps the board or your cards".into());
         }
     }
     Ok(())
