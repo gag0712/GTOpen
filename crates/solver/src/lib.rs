@@ -53,6 +53,7 @@ pub mod range;
 pub mod reasons;
 pub mod report;
 pub mod resize;
+mod river;
 pub mod rnr;
 pub mod save;
 pub mod scratch;

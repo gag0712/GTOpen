@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     game::{fold_cfv, showdown_cfv, Dealt, Spot},
+    river::{River, RIVER},
     scratch::Buf,
     store::{Storage, Store},
     tree::{Node, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, SENTINEL},
@@ -729,6 +730,9 @@ impl Solver {
         let na = node.num_children as usize;
         let n = na * nh;
         let off = node.data_offset;
+        // Copied out of `disc`: read through the reference in the loops below, each
+        // hand's discount became a fetch from memory of its own.
+        let (pos, neg, fade) = (disc.pos, disc.neg, disc.strat);
         let (regret_store, strat_store, preds) = self.arenas(p, free);
         let preds = if self.algo == Algorithm::PcfrPlus {
             preds
@@ -749,10 +753,9 @@ impl Solver {
                     let base = a * nh;
                     for i in 0..nh {
                         let r = regrets[base + i];
-                        let d = if r > 0.0 { disc.pos } else { disc.neg };
+                        let d = if r > 0.0 { pos } else { neg };
                         regrets[base + i] = r * d + (vals[base + i] - out[i]);
-                        strat[base + i] =
-                            strat[base + i] * disc.strat + reach_p[i] * sigma[base + i];
+                        strat[base + i] = strat[base + i] * fade + reach_p[i] * sigma[base + i];
                     }
                 }
                 if let Some(preds) = preds {
@@ -780,7 +783,7 @@ impl Solver {
                 };
                 let kr = unsafe { rscale.read_at(node_idx as usize) } / 32767.0;
                 // Fold the strategy discount into the decode constant.
-                let kss = unsafe { sscale.read_at(node_idx as usize) } / 65535.0 * disc.strat;
+                let kss = unsafe { sscale.read_at(node_idx as usize) } / 65535.0 * fade;
                 let mut rbuf = Buf::for_overwrite(n);
                 let mut sbuf = Buf::for_overwrite(n);
                 let mut rmax = 0f32;
@@ -789,7 +792,7 @@ impl Solver {
                     let base = a * nh;
                     for i in 0..nh {
                         let qv = rq[base + i];
-                        let d = if qv > 0 { disc.pos } else { disc.neg };
+                        let d = if qv > 0 { pos } else { neg };
                         let nr = qv as f32 * kr * d + (vals[base + i] - out[i]);
                         rbuf[base + i] = nr;
                         rmax = rmax.max(nr.abs());
@@ -888,8 +891,6 @@ impl Solver {
                 showdown_cfv(
                     eval,
                     p,
-                    &spot.hands[p],
-                    &spot.hands[1 - p],
                     reach_o,
                     &spot.same_combo[p],
                     t_win,
@@ -909,48 +910,28 @@ impl Solver {
                     |s, c, rp, ro, d, o| s.cfr(c, p, rp, ro, d, disc, free, o),
                 );
             }
+            KIND_ACTION if node.street == RIVER => {
+                let way = self.way(node_idx, p, reach_o, true, |at, node, sigma| {
+                    self.current_strategy(at, node, sigma, free)
+                });
+                let river = way.pays(spot, p, &dealt);
+                self.river_cfr(node_idx, p, reach_p, &river, disc, free, out);
+            }
             KIND_ACTION => {
                 let na = node.num_children as usize;
                 if node.player as usize == p {
-                    let nh = spot.hands[p].len();
-                    let locked = self.lock_view(node_idx, free).is_some();
-                    let mut sigma = Buf::for_overwrite(na * nh);
-                    self.current_strategy(node_idx, node, &mut sigma, free);
-                    let mut vals = Buf::zeroed(na * nh);
-                    let mut reach_buf = Buf::for_overwrite(nh);
-                    for a in 0..na {
-                        let sig = &sigma[a * nh..(a + 1) * nh];
-                        for i in 0..nh {
-                            reach_buf[i] = reach_p[i] * sig[i];
-                        }
-                        self.cfr(
-                            self.child_of(node, a),
-                            p,
-                            &reach_buf,
-                            reach_o,
-                            dealt,
-                            disc,
-                            free,
-                            &mut vals[a * nh..(a + 1) * nh],
-                        );
-                    }
-                    if !self.fits.is_empty()
-                        && let Some(fit) = self.fits.get(&node_idx)
-                    {
-                        fit.apply(&sigma, reach_p, &mut vals, na, nh);
-                    }
-                    for a in 0..na {
-                        let sig = &sigma[a * nh..(a + 1) * nh];
-                        let val = &vals[a * nh..(a + 1) * nh];
-                        for i in 0..nh {
-                            out[i] += sig[i] * val[i];
-                        }
-                    }
-                    if !locked {
-                        self.update_node(
-                            node_idx, node, p, &sigma, &vals, out, reach_p, disc, free,
-                        );
-                    }
+                    self.learn_at(
+                        node_idx,
+                        p,
+                        reach_p,
+                        disc,
+                        free,
+                        out,
+                        |child, reach_p, vals| {
+                            vals.fill(0.0);
+                            self.cfr(child, p, reach_p, reach_o, dealt, disc, free, vals)
+                        },
+                    );
                 } else {
                     let o = 1 - p;
                     let nh_o = spot.hands[o].len();
@@ -982,6 +963,87 @@ impl Solver {
                 }
             }
             _ => unreachable!(),
+        }
+    }
+
+    /// `cfr` below a decision on the river, whose endings are worked out. `out`
+    /// is written over.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn river_cfr(
+        &self,
+        node_idx: u32,
+        p: usize,
+        reach_p: &[f32],
+        river: &River,
+        disc: &Discounts,
+        free: bool,
+        out: &mut [f32],
+    ) {
+        let node = self.node(node_idx);
+        if node.kind != KIND_ACTION {
+            river.ending(out);
+        } else if node.player as usize == p {
+            self.learn_at(
+                node_idx,
+                p,
+                reach_p,
+                disc,
+                free,
+                out,
+                |child, reach_p, vals| self.river_cfr(child, p, reach_p, river, disc, free, vals),
+            );
+        } else {
+            river.theirs(self.spot.tree.children_of(node), out, |child, out| {
+                self.river_cfr(child, p, reach_p, river, disc, free, out)
+            });
+        }
+    }
+
+    /// A decision of the traverser `p`: his hands go on as his regrets say,
+    /// `below` writes down what each action is worth to them, and the regrets
+    /// learn from it. `out` is written over with the values of the hands.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn learn_at(
+        &self,
+        node_idx: u32,
+        p: usize,
+        reach_p: &[f32],
+        disc: &Discounts,
+        free: bool,
+        out: &mut [f32],
+        mut below: impl FnMut(u32, &[f32], &mut [f32]),
+    ) {
+        let node = self.node(node_idx);
+        let na = node.num_children as usize;
+        let nh = self.spot.hands[p].len();
+        let locked = self.lock_view(node_idx, free).is_some();
+        let mut sigma = Buf::for_overwrite(na * nh);
+        self.current_strategy(node_idx, node, &mut sigma, free);
+        let mut vals = Buf::for_overwrite(na * nh);
+        let mut reach_buf = Buf::for_overwrite(nh);
+        for a in 0..na {
+            let sig = &sigma[a * nh..(a + 1) * nh];
+            for i in 0..nh {
+                reach_buf[i] = reach_p[i] * sig[i];
+            }
+            let vals = &mut vals[a * nh..(a + 1) * nh];
+            below(self.child_of(node, a), &reach_buf, vals);
+        }
+        if !self.fits.is_empty()
+            && let Some(fit) = self.fits.get(&node_idx)
+        {
+            fit.apply(&sigma, reach_p, &mut vals, na, nh);
+        }
+        out.fill(0.0);
+        for a in 0..na {
+            let sig = &sigma[a * nh..(a + 1) * nh];
+            let val = &vals[a * nh..(a + 1) * nh];
+            for i in 0..nh {
+                out[i] += sig[i] * val[i];
+            }
+        }
+        if !locked {
+            self.update_node(node_idx, node, p, &sigma, &vals, out, reach_p, disc, free);
         }
     }
 
@@ -1096,23 +1158,19 @@ impl Solver {
 
         let run_child = |c: u8| -> (u8, Buf) {
             let child = self.spot.tree.children[node.children_start as usize + c as usize];
-            let cm = 1u64 << c;
             let mut rp = Buf::for_overwrite(nh);
-            for (i, h) in spot.hands[p].iter().enumerate() {
-                rp[i] = if h.mask & cm != 0 { 0.0 } else { reach_p[i] };
-            }
+            rp.copy_from_slice(reach_p);
+            spot.without(p, c, &mut rp);
             // `reach_o` may hold several stacked opponent reach blocks
             // (the read and free villains under "trust the read").
             let mut ro = Buf::for_overwrite(reach_o.len());
-            if nh_o > 0 {
-                for (dst, src) in ro.chunks_mut(nh_o).zip(reach_o.chunks(nh_o)) {
-                    for (j, h) in spot.hands[1 - p].iter().enumerate() {
-                        dst[j] = if h.mask & cm != 0 { 0.0 } else { src[j] };
-                    }
-                }
+            ro.copy_from_slice(reach_o);
+            for ro in ro.chunks_mut(nh_o.max(1)) {
+                spot.without(1 - p, c, ro);
             }
             let mut child_out = Buf::zeroed(nh);
             recurse(self, child, &rp, &ro, dealt.push(c), &mut child_out);
+            spot.without(p, c, &mut child_out);
             (c, child_out)
         };
 
@@ -1129,19 +1187,15 @@ impl Solver {
         for &c in cards {
             let rep = rep_of[c as usize];
             let child_out = by_card[rep as usize].expect("orbit rep traversed");
-            let cm = 1u64 << c;
+            // (the hands that hold the card get 0 from it)
             if c == rep {
-                for (i, h) in spot.hands[p].iter().enumerate() {
-                    if h.mask & cm == 0 {
-                        out[i] += child_out[i];
-                    }
+                for (out, x) in out.iter_mut().zip(child_out) {
+                    *out += x;
                 }
             } else {
                 let tbl = &spot.hand_perm[p][perm_of[c as usize]];
-                for (i, h) in spot.hands[p].iter().enumerate() {
-                    if h.mask & cm == 0 {
-                        out[i] += child_out[tbl[i] as usize];
-                    }
+                for (out, &i) in out.iter_mut().zip(tbl) {
+                    *out += child_out[i as usize];
                 }
             }
         }

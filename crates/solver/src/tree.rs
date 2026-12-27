@@ -290,6 +290,13 @@ pub struct Node {
 }
 
 impl Tree {
+    /// The children of an action node.
+    #[inline]
+    pub(crate) fn children_of(&self, node: &Node) -> &[u32] {
+        let start = node.children_start as usize;
+        &self.children[start..start + node.num_children as usize]
+    }
+
     /// Heap bytes of the tree arrays (nodes, child slots, actions).
     pub fn bytes(&self) -> u64 {
         (self.nodes.len() * std::mem::size_of::<Node>()
