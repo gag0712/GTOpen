@@ -709,12 +709,7 @@ fn build_river_table(board: &[Card], board_mask: u64, hands: &[Vec<HandInfo>; 2]
                 cards7[6] = h.c2;
                 v.push((evaluate7(&cards7), i as u16));
             }
-            // hands of one strength in an order in which neighbours share no card
-            v.sort_unstable_by_key(|&(strength, i)| {
-                let h = &hands[p][i as usize];
-                let (r1, s1, r2, s2) = (h.c1 >> 2, h.c1 & 3, h.c2 >> 2, h.c2 & 3);
-                (strength, s1.wrapping_sub(s2) & 3, r1, r2, s1)
-            });
+            v.sort_unstable();
             sorted[p] = v;
         }
         let cards = [0, 1].map(|p| {
