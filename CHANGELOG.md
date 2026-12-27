@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.119.5 - 2026-12-27
+
+- Preflop Lab on a computer without a graphics card: working out what the flops are worth, which happens every 5 rounds, takes about half the time. On a Ryzen 7 9800X3D that is 7 thousandths of a second instead of 15 in a six-handed 100 bb game, and 2 instead of 10 in an eight-handed one at 25 bb. A whole solve gets 2 to 5% shorter. The answers stay the same.
+- With a Mac's graphics it helps more, because the processor works out the flops there too.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.119.4 - 2026-12-27
 
 - AMD cards on Windows: a solve that needs much of the card's memory no longer crawls because other programs hold some of it. With nothing but the desktop open, a two-player flop of 12 GB took 434 ms a round on a Radeon RX 9070 XT. It takes 99 now, with the same answers.
