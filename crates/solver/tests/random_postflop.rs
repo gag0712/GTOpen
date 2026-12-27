@@ -133,13 +133,14 @@ fn measured(s: &Solver) -> Result<Vec<f64>, String> {
     ])
 }
 
-/// What each player has learned.
-fn learned(s: &Solver) -> [Learned<'_>; 2] {
+/// What each player has learned, in the order they do. With the trust dial a
+/// player with a model is two: the one who plays by it, and the free one.
+fn learned(s: &Solver) -> Vec<Learned<'_>> {
     let tree = &s.spot.tree;
     let nodes = tree.nodes.iter();
     let ways = nodes.map(|n| (n.kind == KIND_CHANCE, n.children_start, n.num_children));
     let dealt = dealt(ways, &tree.children);
-    std::array::from_fn(|p| {
+    let of = |p: usize, regrets, sums| {
         let own = tree.nodes.iter().zip(&dealt).enumerate();
         let own = own.filter(|(_, (n, _))| n.kind == KIND_ACTION && n.player as usize == p);
         Learned {
@@ -152,10 +153,18 @@ fn learned(s: &Solver) -> [Learned<'_>; 2] {
                     dealt: *dealt,
                 })
                 .collect(),
-            regrets: &s.regrets[p],
-            sums: &s.strat[p],
+            regrets,
+            sums,
         }
-    })
+    };
+    let mut out = Vec::new();
+    for p in 0..2 {
+        out.push(of(p, &s.regrets[p], &s.strat[p]));
+        if let Some((_, regrets, sums)) = s.free_villain().filter(|free| free.0 == p) {
+            out.push(of(p, regrets, sums));
+        }
+    }
+    out
 }
 
 fn spot(d: &mut Dice) -> Result<Spot, String> {
@@ -395,7 +404,10 @@ fn play(number: u64) -> Result<String, String> {
         well_kept(&learned(&host), &learned(&cpu), kept.step).map_err(&named)?;
     }
     let small = storage == Storage::Compressed;
-    let plain = learned(&cpu).map(|of| !small || of.plain());
+    let plain: Vec<bool> = learned(&cpu)
+        .iter()
+        .map(|of| !small || of.plain())
+        .collect();
     cpu.iterate();
     card.round().map_err(&named)?;
     card.fetch(&mut host).map_err(&named)?;

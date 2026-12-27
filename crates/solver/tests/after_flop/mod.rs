@@ -94,6 +94,18 @@ pub struct Decision {
     pub dealt: u64,
 }
 
+/// The numbers of one decision.
+struct Row {
+    /// Zero for a hand that holds a card dealt before: nobody has it then.
+    numbers: Vec<f32>,
+    /// The largest of all hands, of those too: steps are a share of it.
+    largest: f32,
+}
+
+fn largest(of: &[f32]) -> f32 {
+    of.iter().fold(0.0, |most, v| most.max(v.abs()))
+}
+
 /// What one player has learned in a solver, decision by decision.
 pub struct Learned<'a> {
     /// The cards of each hand.
@@ -119,18 +131,18 @@ pub fn dealt(nodes: impl Iterator<Item = (bool, u32, u8)>, children: &[u32]) -> 
 }
 
 impl Learned<'_> {
-    fn rows<'a>(&'a self, of: &'a Store) -> impl Iterator<Item = Vec<f32>> + 'a {
+    fn rows<'a>(&'a self, of: &'a Store) -> impl Iterator<Item = Row> + 'a {
         self.decisions.iter().map(|d| {
-            let mut out = vec![0f32; d.actions * self.hands.len()];
+            let mut numbers = vec![0f32; d.actions * self.hands.len()];
             // SAFETY: nothing else uses the solver
-            unsafe { of.read_f32(d.node, d.at, out.len(), &mut out) };
-            // (nobody holds a card that lies on the board)
-            for (number, hand) in out.iter_mut().zip(self.hands.iter().cycle()) {
+            unsafe { of.read_f32(d.node, d.at, numbers.len(), &mut numbers) };
+            let largest = largest(&numbers);
+            for (number, hand) in numbers.iter_mut().zip(self.hands.iter().cycle()) {
                 if hand & d.dealt != 0 {
                     *number = 0.0;
                 }
             }
-            out
+            Row { numbers, largest }
         })
     }
 
@@ -148,7 +160,7 @@ impl Learned<'_> {
     /// however small they are.
     pub fn plain(&self) -> bool {
         let small = |sum: &f32| *sum > 0.0 && *sum <= 1e-12;
-        !(self.rows(self.regrets)).any(|r| self.for_an_action(&r).iter().any(small))
+        !(self.rows(self.regrets)).any(|r| self.for_an_action(&r.numbers).iter().any(small))
     }
 
     /// What the player goes on to play at a decision with these regrets.
@@ -173,21 +185,24 @@ impl Learned<'_> {
     fn plays_like(&self, other: &Learned) -> bool {
         let both = self.rows(self.regrets).zip(other.rows(other.regrets));
         both.into_iter()
-            .all(|(x, y)| dice::apart(&self.plays(&x), &other.plays(&y)) < 1e-2)
+            .all(|(x, y)| dice::apart(&self.plays(&x.numbers), &other.plays(&y.numbers)) < 1e-2)
     }
 }
 
-/// How far two players' numbers are apart: as a share of the largest of all,
-/// and of the largest of the same decision, beyond what any number is off that
-/// is the difference of two large ones.
+/// How far two players' numbers are apart beyond one `step`: as a share of the
+/// largest of all, and of the largest of the same decision, there also beyond
+/// what any number is off that is the difference of two large ones.
 fn apart(
-    a: impl Iterator<Item = Vec<f32>>,
-    b: impl Iterator<Item = Vec<f32>>,
+    a: impl Iterator<Item = Row>,
+    b: impl Iterator<Item = Row>,
+    step: f32,
 ) -> (/* of all */ f32, /* of the decision */ f32) {
-    let largest = |of: &[f32]| of.iter().fold(0f32, |most, v| most.max(v.abs()));
     let rows: Vec<_> = a
         .zip(b)
-        .map(|(x, y)| (dice::apart(&x, &y), largest(&x)))
+        .map(|(x, y)| {
+            let off = dice::apart(&x.numbers, &y.numbers) - step * x.largest;
+            (off.max(0.0), largest(&x.numbers))
+        })
         .collect();
     let top = rows.iter().fold(1e-12f32, |most, row| most.max(row.1));
     // where hands (almost) never get to, a number is all noise
@@ -202,14 +217,14 @@ fn apart(
 /// steps.
 pub fn well_kept(given: &[Learned], card: &[Learned], step: f32) -> Result<(), String> {
     for (p, (x, y)) in given.iter().zip(card).enumerate() {
-        let regrets = apart(x.rows(x.regrets), y.rows(y.regrets));
-        let sums = apart(x.rows(x.sums), y.rows(y.sums));
         // (not all of these games are kept in 32 bits before)
-        if regrets.1.max(sums.1) > step + 1e-4 {
+        let step = step + 1e-4;
+        let regrets = apart(x.rows(x.regrets), y.rows(y.regrets), step).1;
+        let sums = apart(x.rows(x.sums), y.rows(y.sums), step).1;
+        if regrets.max(sums) > 0.0 {
             return Err(format!(
-                "player {p}'s regrets are {:.0e}, the sums {:.0e} of a decision off what the card \
-                 was given",
-                regrets.1, sums.1
+                "the regrets of learner {p} are {regrets:.0e}, the sums {sums:.0e} of a decision \
+                 further off what the card was given than its steps"
             ));
         }
     }
@@ -219,7 +234,7 @@ pub fn well_kept(given: &[Learned], card: &[Learned], step: f32) -> Result<(), S
 /// Hold what the players learned in one round on the card to the CPU's.
 ///
 /// They learn one after another, each against what those before have just
-/// learned and what those after them played until now. So a player is compared
+/// learned and what those after them played until now. So a learner is compared
 /// only while all of these play the same in both: `plain` says it of the start
 /// of the round, `exact` that nothing was rounded within it that the card did
 /// not round. `step`: how exactly the numbers are kept.
@@ -233,13 +248,13 @@ pub fn same_round(
     let mut told = Vec::new();
     for (p, (x, y)) in cpu.iter().zip(card).enumerate() {
         if plain[p + 1..].iter().all(|plain| *plain) {
-            let regrets = apart(x.rows(x.regrets), y.rows(y.regrets));
-            let sums = apart(x.rows(x.sums), y.rows(y.sums));
+            let regrets = apart(x.rows(x.regrets), y.rows(y.regrets), step);
+            let sums = apart(x.rows(x.sums), y.rows(y.sums), step);
             let line = format!(
-                "player {p}: regrets {:.0e} ({:.0e}), sums {:.0e} ({:.0e})",
+                "learner {p}: regrets {:.0e} ({:.0e}), sums {:.0e} ({:.0e})",
                 regrets.0, regrets.1, sums.0, sums.1
             );
-            let good = |of: (f32, f32)| of.0 <= 1e-4 + step && of.1 <= 1e-2 + step;
+            let good = |of: (f32, f32)| of.0 <= 1e-4 && of.1 <= 1e-2;
             if !good(regrets) || !good(sums) {
                 return Err(format!("one round of {line} apart"));
             }
