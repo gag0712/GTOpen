@@ -795,8 +795,7 @@ pub(crate) fn corrections(s: &PreflopSolver, out: &mut [f32]) {
 
 /// Changes whenever the corrections do.
 pub(crate) fn corrections_version(s: &PreflopSolver) -> (u32, u32) {
-    let three = s.leaf3.as_ref().map_or(0, |l| l.refreshes);
-    (s.leaf_version(), three)
+    (s.leaf_version(), s.leaf3_version())
 }
 
 /// The chances of one class against another, by the opponent's class

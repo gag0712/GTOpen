@@ -121,6 +121,7 @@ impl PreflopSolver {
             free.iter_mut().for_each(|v| *v = 0.0);
         }
         self.iteration = 0;
+        self.leaf_mark_moved();
         self.trust_epoch = self.trust_epoch.wrapping_add(1);
     }
 
@@ -587,6 +588,7 @@ impl PreflopSolver {
             return false;
         }
         self.iteration += 1;
+        self.locks_answered();
         let t = self.iteration as f64;
         let pos = (t.powf(DCFR_ALPHA) / (t.powf(DCFR_ALPHA) + 1.0)) as f32;
         let neg = 0.5f32;

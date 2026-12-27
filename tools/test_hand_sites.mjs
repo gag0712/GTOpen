@@ -63,7 +63,7 @@ const WANT = {
   },
 };
 // the same with a dead small blind beside it: 0.70 less 0.04
-WANT.dead = { ...WANT.posted, posts: [1.4, 0, 0.4, 1], end: { won: { 3: 2.64 } } };
+WANT.dead = { ...WANT.posted, ante: 0.4, antes: [0.4, 0, 0, 0], posts: [1, 0, 0.4, 1], end: { won: { 3: 2.64 } } };
 // 200/400, ante 50, a knockout whose bounties start at 2.50: 3.50 and 4 are on two heads
 WANT.bounty = {
   ...PLAIN, bb: 400, n: 6, seats: seats('UTG HJ CO BTN SB BB', 29.85, 20.8375, 46.625, 23.55, 53.45, 38.1875), hero: 4, cards: ['Kc', 'Ks'],
@@ -242,7 +242,7 @@ assert.ok(changed > 700 && cut > 300, `${changed} amounts changed, ${cut} moves 
   const short = swap(swap(shove.replace('#4700010001', '#4700010010'), 'Big Blind ($25.35 in chips)', 'Big Blind ($0.15 in chips)'), 'Big Blind : Big blind $0.25', 'Big Blind : All-in $0.15').replace('Big Blind : Folds\n', '');
   assert.deepEqual(readHistory(`${short}\n\n${limped}`).hands.map(h => [h.bb, h.odd]), [[0.25, 'the big blind was short'], [0.25, null]]);
   assert.deepEqual([readHistory(short).hands.length, readHistory(short).skipped], [0, 1]);
-  assert.equal(one(swap(posted, 'UTG : Posts chip $0.25', 'UTG : Posts dead chip $0.10\nUTG : Posts chip $0.25')).posts[0], 1.4);
+  assert.equal(one(swap(posted, 'UTG : Posts chip $0.25', 'UTG : Posts dead chip $0.10\nUTG : Posts chip $0.25')).posts[0], 1);
   assert.equal(readHistory(shove.replace('HOLDEM No Limit', 'OMAHA Pot Limit')).left.other, 1);
   assert.equal(readHistory(shove.replace('HOLDEM No Limit', 'HOLDEM  Fixed Limit')).left.other, 1);
 }
@@ -425,7 +425,7 @@ Quiet wins 1st side pot of 20`);
   const come = (text, ...posts) => one(swap(swap(text, '*** PRE-FLOP ***', ['*** PRE-FLOP ***', ...posts.map(p => `20:31:40 - paperboat: Posts ${p}`)].join('\n')), 'paperboat: Calls €0.25', 'paperboat: Checks'));
   const back = come(limped, 'BB €0.25'), dead = come(limped.replace('€12.60', '€12.70').replace('€12.18', '€12.28'), 'SB €0.10', 'BB €0.25');
   assert.deepEqual([back.odd, back.posts, back.end], ['an extra blind was posted', [0, 1, 0, 0, 0.4, 1], WANT.limped.end]);
-  assert.deepEqual([dead.odd, dead.posts, dead.end], ['an extra blind was posted', [0, 1.4, 0, 0, 0.4, 1], { won: { 5: 32.32 } }]);
+  assert.deepEqual([dead.odd, dead.posts, dead.end], ['an extra blind was posted', [0, 1, 0, 0, 0.4, 1], { won: { 5: 32.32 } }]);
   assert.equal(come(limped, 'Straddle €0.50').odd, 'an unusual blind');
   assert.equal(one(swap(shove, '*** TURN ***', '*** SECOND TURN ***')).odd, 'a part of the hand cannot be read');
   assert.equal(one(limped.replace(/^Seat 6: .*\n/m, '')).odd, 'a player has no seat in the file');

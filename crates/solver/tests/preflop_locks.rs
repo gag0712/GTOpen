@@ -227,7 +227,10 @@ fn a_range_lock_scales_the_solved_mixes() {
         }
     }
     let lock = &s.point_lock_list()[0];
-    assert_eq!((lock.path.as_slice(), lock.seat), (&FACING_OPEN[..], BB));
+    assert_eq!(
+        (lock.spot.path.as_slice(), lock.seat),
+        (&FACING_OPEN[..], BB)
+    );
     assert_eq!((lock.kind, &lock.asked), (PointLockKind::Range, &asked));
 
     // with the other numbers a second lock starts from the solve again
@@ -428,7 +431,7 @@ fn a_saved_game_keeps_its_locks() {
             let made = |s: &PreflopSolver| {
                 let locks = s.point_lock_list().into_iter();
                 locks
-                    .map(|k| (k.path, k.kind, k.asked, k.hands, k.guessed))
+                    .map(|k| (k.spot.path, k.kind, k.asked, k.hands, k.guessed))
                     .collect::<Vec<_>>()
             };
             assert_eq!(made(&l), made(&s));

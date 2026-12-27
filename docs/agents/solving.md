@@ -228,6 +228,10 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   big lock 580 rounds in place of 2,550; a spot locked as solved 50 rounds, and
   about 500 if it restarted too, hence the check before. 50 rounds in place of
   20 do about as well, 100 and 200 worse.
+- LEARNED FLOP VALUES belong to the play they were computed for. What changes
+  that play without a round (a lock, hero mode, the trust dial, `keep_learned`)
+  calls `leaf_mark_moved`, so the next accuracy check runs the nets again; a
+  changed table starts them from nothing (`leaf_reset`), like a new game.
 - AGAINST A PLAYER MODEL (`read_villain`) only the hero learns. His regrets
   start from nothing at clock 0 and the averages keep a thousandth, so a line
   nobody plays still shows how it was played. On flops that takes 15 to 20

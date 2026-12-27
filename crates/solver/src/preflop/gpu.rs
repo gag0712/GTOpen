@@ -329,14 +329,14 @@ pub struct PreflopGpu {
     // its strategy sums, never updated or discounted), 2 = forced sigma
     // (point lock or profile bucket) at d_forced[d_foff[node]..]
     d_src: CudaSlice<i32>,
-    /// `d_src` for the discount, where a held seat's own play is under a lock
-    /// or a model: 1 at every spot of a held seat, whatever is played there.
-    d_held: Option<CudaSlice<i32>>,
     d_foff: CudaSlice<u32>,
     d_forced: CudaSlice<f32>,
     /// Seats whose own update pass writes nothing (frozen / fully ruled):
     /// skipped outright, like the CPU's seat_static.
     static_seats: Vec<bool>,
+    /// Bitmask of seats with `seat_frozen[seat] == true`: their strategy sums
+    /// never decay, even at nodes forced by a point lock or profile (`src == 2`).
+    frozen_mask: u32,
     constrained_br: Vec<bool>,
     n_act: u32,
     // mutable state
@@ -1842,27 +1842,18 @@ impl PreflopGpu {
         let mut src = vec![0i32; n];
         let mut foff = vec![0u32; n];
         let mut forced: Vec<f32> = Vec::new();
-        let mut covered = false;
         for (i, nd) in s.nodes.iter().enumerate() {
             if nd.kind != KIND_ACTION {
                 continue;
             }
-            let held = s.seat_frozen[nd.actor as usize];
             if let Some(f) = s.forced_sigma(i) {
                 src[i] = 2;
                 foff[i] = forced.len() as u32;
                 forced.extend_from_slice(&f);
-                covered |= held && s.has_sums(i);
-            } else if held {
+            } else if s.seat_frozen[nd.actor as usize] {
                 src[i] = 1;
             }
         }
-        let held: Option<Vec<i32>> = covered.then(|| {
-            let spots = s.nodes.iter();
-            spots
-                .map(|nd| (nd.kind == KIND_ACTION && s.seat_frozen[nd.actor as usize]) as i32)
-                .collect()
-        });
         if forced.len() > u32::MAX as usize {
             return Err("forced-strategy table beyond 32-bit indexing; solving on CPU".into());
         }
@@ -1873,6 +1864,11 @@ impl PreflopGpu {
             need = reserve_forced_vram_mb(need, forced.len(), budget_mb)?;
         }
         let static_seats: Vec<bool> = (0..np).map(|p| s.seat_static(p)).collect();
+        let frozen_mask: u32 =
+            s.seat_frozen
+                .iter()
+                .enumerate()
+                .fold(0u32, |m, (i, &f)| if f { m | (1u32 << i) } else { m });
         let n_forced = src.iter().filter(|&&x| x == 2).count();
         let n_frozen = src.iter().filter(|&&x| x == 1).count();
 
@@ -2550,10 +2546,6 @@ impl PreflopGpu {
             d_act_nodes: stream.clone_htod(act_nodes).map_err(e)?,
             d_terms: stream.clone_htod(&terms).map_err(e)?,
             d_src: stream.clone_htod(&src).map_err(e)?,
-            d_held: match &held {
-                Some(held) => Some(stream.clone_htod(held).map_err(e)?),
-                None => None,
-            },
             d_foff: stream.clone_htod(&foff).map_err(e)?,
             d_forced: if forced.is_empty() {
                 stream.alloc_zeros::<f32>(1).map_err(e)?
@@ -2561,6 +2553,7 @@ impl PreflopGpu {
                 stream.clone_htod(&forced).map_err(e)?
             },
             static_seats,
+            frozen_mask,
             constrained_br: (0..np).map(|p| s.constrained_br(p)).collect(),
             d_regrets: stream.clone_htod(regs_dev).map_err(e)?,
             d_strat: stream.clone_htod(strat_dev).map_err(e)?,
@@ -3383,7 +3376,11 @@ impl PreflopGpu {
         s: &mut PreflopSolver,
         stop: Option<&AtomicBool>,
     ) -> Result<bool, String> {
-        self.try_iterate_counter(&mut s.iteration, stop)
+        let done = self.try_iterate_counter(&mut s.iteration, stop)?;
+        if done {
+            s.accept_locks();
+        }
+        Ok(done)
     }
 
     /// Device-owned learning without borrowing the published CPU solver.
@@ -3479,9 +3476,11 @@ impl PreflopGpu {
                 .launch_builder(&self.f_discount)
                 .arg(discount_nodes)
                 .arg(&n_act)
+                .arg(&self.d_actor)
                 .arg(&self.d_na)
                 .arg(&self.d_off)
-                .arg(self.d_held.as_ref().unwrap_or(&self.d_src))
+                .arg(&self.d_src)
+                .arg(&self.frozen_mask)
                 .arg(&mut self.d_regrets)
                 .arg(&mut self.d_strat)
                 .arg(&pos)

@@ -821,7 +821,7 @@ fn walk_three(
             "held": held,
             "chosen": chosen,
             "evs": evs,
-            "loss": loss_of(&evs, &at.freqs, chosen),
+            "loss": loss_of(&evs, &at.freqs, &at.actions, chosen),
             "aside": rare,
             "why": null,
             "whys": whys,
@@ -893,10 +893,11 @@ pub(super) fn check_job(job: &HandJob, spot: &MwSpotRequest) -> Result<(), Strin
             return Err(format!("range {} is empty", i + 1));
         }
     }
-    if solver::cards::parse_cards(&cfg.board)?.len() != 3 {
+    let board = solver::cards::parse_cards(&cfg.board)?;
+    if board.len() != 3 {
         return Err("the spot starts on the flop: three board cards".into());
     }
-    Ok(())
+    super::check_cards(job, &board)
 }
 
 #[cfg(test)]

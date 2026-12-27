@@ -673,10 +673,15 @@ export function streetSpot(spot, view) {
   const here = (view.history || []).filter(s => s.kind === 'action').pop();
   const paid = Math.max(...(view.put || [0, 0])) - (spot.starting_pot || 0) / 2;
   const stack = here && here.stack > 0 ? here.stack : (spot.effective_stack || 0) - paid;
+  const eff = +(+stack).toFixed(4);
+  const out = { ...spot, board: view.board.join(''), range_oop: ranges[0], range_ip: ranges[1],
+    starting_pot: +(+view.pot).toFixed(4), effective_stack: eff };
   // the payouts count what the two have left here, not what they had on the flop
-  const spent = (spot.effective_stack || 0) - stack, behind = spot.icm?.behind?.map(x => +(x - spent).toFixed(4));
-  return { ...spot, ...(behind ? { icm: { ...spot.icm, behind } } : {}), board: view.board.join(''), range_oop: ranges[0], range_ip: ranges[1],
-    starting_pot: +(+view.pot).toFixed(4), effective_stack: +(+stack).toFixed(4) };
+  if (Array.isArray(spot.icm?.behind)) {
+    const spent = Math.max(0, (spot.effective_stack || 0) - eff);
+    out.icm = { ...spot.icm, behind: spot.icm.behind.map(b => Math.max(eff, +(b - spent).toFixed(4))) };
+  }
+  return out;
 }
 
 /** What two spots have to share to be the same one: the money, both ranges,

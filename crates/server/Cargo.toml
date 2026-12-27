@@ -30,4 +30,5 @@ card = []
 metal = ["solver/metal"]
 
 [dev-dependencies]
+tokio = { version = "1", features = ["sync"] }
 tower = { version = "0.5", features = ["util"] }

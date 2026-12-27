@@ -47,7 +47,9 @@ so each refuses to start while the other runs (`claim_report`,
 `hands::run`), and the worker starts the report queue when it ends. Rules:
 a decision's loss is the best SOLVED action's value less the chosen one's
 (solved: the range takes it 5% of the time after the flop, `PLAYED`, 1 in
-1,000 before it, `RARE_STEP`, or it is the one chosen), under 0.05 bb counts
+1,000 before it, `RARE_STEP`, or it is the one chosen, or it is a fold, which
+has no line after it; a check kept by 1.72.4 or older did not count such a fold
+and is graded again when it is read, `regraded`), under 0.05 bb counts
 as nothing (`NOISE_BB`), and so does an action the solve itself takes with
 the user's very cards 5% of the time or more (`MIXED`, `inTheMix`: a solve of
 finite accuracy does not price the two sides of its own mix alike, and
@@ -215,7 +217,9 @@ against those still in when the user first acts (10 bb beside 100 and 12 needs
 the same solves: it refused nearly every hand and told good grades from bad
 ones less well. A cash hand keeps its note instead: there the odd stack is the
 exception, in a tournament it is every level. An ante the big blind
-alone paid is `odd`: a hand has no place for it yet. In a
+alone paid is `odd`: a check has no place for it yet. The replay has: where not
+everybody paid the same (a dead blind counts here too), the hand has `antes`, one
+per seat, beside `ante`, the biggest. In a
 game with payouts `handIcm` gives the flop the hand's OWN stacks, for every
 hand and not only a tournament's: the export's are the game's, and the
 server refuses a flop played deeper than `behind`. How many players are left
@@ -235,8 +239,9 @@ game with them. With bounties `prizeMisfit` also takes the other player's side
 (a big bounty on the user's head changes who calls them, not their own price).
 In a stage preset a bounty of up to about 2.3 times the average stays within
 `FAR_NEED`. `handIcm` sends the hand's own bounties; the shorter stack's
-`behind` must be `effective_stack` exactly, or an all-in leaves crumbs and no
-bounty is paid.
+`behind` must be `effective_stack`, or an all-in leaves crumbs and no bounty
+is paid: the server takes a difference in the sixth decimal as rounding and
+refuses anything more.
 
 ## The phone
 

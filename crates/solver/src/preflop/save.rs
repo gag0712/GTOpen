@@ -103,11 +103,16 @@ struct Header {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lock_notes: Vec<(u32, LockNote)>,
     /// Whether the locks changed since the last solve: of the hero or the
-    /// table on screen, and of the table behind hero mode.
+    /// table on screen, and of the table behind hero mode (`locks_moved_behind`
+    /// in the versions from 1.115.2 to 1.118.0 of this fork).
     #[serde(default, skip_serializing_if = "Moved::is_no")]
     locks_moved: Moved,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    locks_moved_behind: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        alias = "locks_moved_behind"
+    )]
+    table_locks_moved: bool,
     /// Where they did, the locks that solve was made with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     learned_locks: Option<LockList>,
@@ -254,6 +259,15 @@ fn validate_header(s: &PreflopSolver, header: &Header) -> Result<(), String> {
                 "point lock at node {idx}: invalid frequency {v} (must be finite and >= 0)"
             ));
         }
+        for h in 0..NUM_CLASSES {
+            let sum: f64 = (0..na).map(|a| sigma[a * NUM_CLASSES + h] as f64).sum();
+            if (sum - 1.0).abs() > 1e-2 {
+                return Err(format!(
+                    "point lock at node {idx}: class {} frequencies sum to {sum} (expected 1.0)",
+                    super::equity::class_label(h)
+                ));
+            }
+        }
     }
     for (idx, note) in &header.lock_notes {
         let lock = header.point_locks.iter().find(|(node, _)| node == idx);
@@ -323,7 +337,7 @@ impl PreflopSolver {
             hero_backup: self.hero_backup_meta(),
             lock_notes: sorted(self.lock_book.notes.iter().map(|(k, v)| (*k, v.clone()))),
             locks_moved: Moved::Here(self.locks_moved()),
-            locks_moved_behind: behind.is_some(),
+            table_locks_moved: behind.is_some(),
             learned_locks: self
                 .locks_moved()
                 .then(|| self.learned_locks().map(list))
@@ -553,7 +567,7 @@ impl PreflopSolver {
             true => with.map(|l| l.into_iter().collect()),
         };
         let (moved, moved_behind) = match header.locks_moved {
-            Moved::Here(moved) => (moved, header.locks_moved_behind),
+            Moved::Here(moved) => (moved, header.table_locks_moved),
             Moved::HereAndBehind(moved, behind) => (moved, behind),
         };
         s.set_learned_locks(learned(moved, header.learned_locks));
