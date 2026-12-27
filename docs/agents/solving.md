@@ -78,6 +78,11 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
   to 22.5 and 24.2 to 22.2 s, Ks9d4c 30:85 (630 million) 40.4 to 34.5 s.
   Smaller ones are not timed. A pass of 200 rounds or with 30:24 groups is no
   better.
+- An RX 9070 XT, 2026-12-27, two runs each: three players Ks7h2d (851 million
+  entries) 111 to 68 and 83 s, Td9d6h (825, half of them suit twins) 30 and 36
+  to 22 s, Ts9s4c (832, half twins) 22 and 24 to 27 s; two players Ks7h2d 6.1 to
+  3.9 s (231 million) and 7.9 to 6.5 s (341), but 3.8 to 4.0 s (182). Below the
+  limit it went either way too, so an AMD card has the same limits.
 - The small game's own accuracy means little (it called itself 0.3% where the
   real game stood at 2.2 and 2.9%): never show it. So the server shows no
   accuracy before the real game is measured, and STOP during the pass still
