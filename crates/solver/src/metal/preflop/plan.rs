@@ -517,8 +517,9 @@ impl Plan {
         }
     }
 
-    /// Of the two players of an all-in that others have folded to, the first
-    /// one's range (as `prizes` in kernels.metal takes them).
+    /// A row for every range whose chances to split `prizes` (kernels.metal)
+    /// asks for: the first player's of two all in, where a folded seat has
+    /// something to gain or lose by it.
     fn add_ties(&mut self, s: &PreflopSolver, flat: &IcmFlat) {
         if flat.split_terms.is_empty() {
             return;
