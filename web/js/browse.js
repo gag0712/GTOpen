@@ -4,7 +4,7 @@
 import { cellInfo, cellCombos, comboIndex, cardToString, cardFromString,
          rank, suit, RANKS, SUIT_GLYPH, SUITS } from './cards.js';
 import { api, toast } from './api.js';
-import { cleanPositions, positionLabel, samePositions } from './positions.js';
+import { cleanName, cleanPositions, positionLabel, samePositions } from './positions.js';
 import { fitTiles, placeGridTip } from './tip_place.js';
 import { paintGridText, remeasureGridText, textOn, BLACK } from './cell_text.js';
 import { either, heat, onColors, real } from './palette.js';
@@ -90,8 +90,8 @@ export function compactAction(act) {
  *  "Be…" are no use. */
 export function tileAction(act) {
   const compact = compactAction(act);
-  return compact === act.label ? act.label
-    : `<span class="lab-full">${act.label}</span><span class="lab-short">${compact}</span>`;
+  return compact === act.label ? esc(act.label)
+    : `<span class="lab-full">${esc(act.label)}</span><span class="lab-short">${esc(compact)}</span>`;
 }
 
 /** Solves of the spot that have ended, from the server's status. The one that
@@ -172,7 +172,7 @@ export function freqEditor({ acts, colors, init, draft, onDraft }) {
   acts.forEach((a, k) => {
     const row = document.createElement('label');
     row.className = 'lk-act';
-    row.innerHTML = `<i class="lk-sw" style="background:${colors[k]}"></i><span class="lk-lab">${a.label}</span>`;
+    row.innerHTML = `<i class="lk-sw" style="background:${colors[k]}"></i><span class="lk-lab">${esc(a.label)}</span>`;
     const always = document.createElement('button');
     always.type = 'button'; always.className = 'btn ghost xs lk-always'; always.textContent = 'always';
     always.dataset.tip = `Set ${shortAction(a.label)} to 100% and the rest to 0.`;
@@ -1587,7 +1587,7 @@ export class Browser {
    *  (from the Preflop Lab or typed in SETUP), else the generic OOP/IP. Used
    *  everywhere the two players are named. */
   posLabel(p) {
-    if (this.np === 3) return this.seats?.[p] || `P${p + 1}`;
+    if (this.np === 3) return cleanName(this.seats?.[p]) || `P${p + 1}`;
     return positionLabel(this.positions, p);
   }
 
@@ -1680,7 +1680,7 @@ export class Browser {
         s.dataset.tip = 'Preflop action that produced this spot — not part of the solved postflop tree.';
         const h = document.createElement('div');
         h.className = 'hist-head';
-        h.innerHTML = `<span>${sg.pos}</span>`;
+        h.innerHTML = `<span>${esc(sg.pos)}</span>`;
         s.appendChild(h);
         const chip = document.createElement('div');
         chip.className = 'hist-chip taken';
@@ -1717,7 +1717,7 @@ export class Browser {
     const head = (parent, left, right, unit) => {
       const h = document.createElement('div');
       h.className = 'hist-head';
-      h.innerHTML = `<span>${left}</span>${right != null ? `<b>${unit ? unit + ' ' : ''}${right}</b>` : ''}`;
+      h.innerHTML = `<span>${esc(left)}</span>${right != null ? `<b>${unit ? esc(unit) + ' ' : ''}${esc(right)}</b>` : ''}`;
       parent.appendChild(h);
       return h;
     };
@@ -1883,7 +1883,7 @@ export class Browser {
           (whyOn ? (explains ? 'Click to have WHY explain this one. ' : '')
             : 'Click to show only the hands that take it. ') + `The arrow, or the key ${keys[k]}, goes to what happens after it.`;
         tile.innerHTML = `
-          <div class="at-label">${sel ? `<span class="at-badge" aria-hidden="true">${whyOn ? 'why' : 'filter'}</span>` : ''}${a.label}</div>
+          <div class="at-label">${sel ? `<span class="at-badge" aria-hidden="true">${whyOn ? 'why' : 'filter'}</span>` : ''}${esc(a.label)}</div>
           <div class="at-foot">
             <span class="at-pct">${(freq * 100).toFixed(1)}%</span>
             <span class="at-combos">${freqs[k].toFixed(1)}<small>combos</small></span>
@@ -2110,7 +2110,7 @@ export class Browser {
       : `${nPicked} hand${nPicked === 1 ? '' : 's'} picked`;
     wrap.className = 'lock-panel' + (this.lockOpen ? '' : ' collapsed');
     wrap.innerHTML = `
-      <div class="lock-head"><button type="button" class="lock-toggle" aria-expanded="${this.lockOpen}" data-tip="Show or hide the lock box."><span class="lock-caret" aria-hidden="true">▸</span>NODE LOCKING</button> <button type="button" class="info-dot" aria-label="How node locking works" data-tip="A lock fixes how ${who} plays at this decision until you remove it. Then EXPLOIT shows ${this.threeWay ? "another player's best reply at once, and RE-SOLVE lets all three" : "the other player's best reply at once, and RE-SOLVE lets both"} players adjust. On a turn or river, a lock also covers the runouts that differ only by suit.">?</button>${summary ? ` <span class="lock-badge" data-lock-summary data-tip="What is locked at this decision now.">${summary}</span>` : ''}${this.view.fit ? ' <span class="lock-badge">FITTING</span>' : ''}${nPicked ? ` <span class="lock-badge lock-picked" data-tip="Picked in the grid for the lock box. Click to open it.">${pickedText}</span>` : ''}<span class="lock-history"></span>${locked ? '<button type="button" class="btn ghost xs lock-unlock" data-tip="Remove the lock at this decision. Locks elsewhere stay.">unlock this decision</button>' : ''}</div>
+      <div class="lock-head"><button type="button" class="lock-toggle" aria-expanded="${this.lockOpen}" data-tip="Show or hide the lock box."><span class="lock-caret" aria-hidden="true">▸</span>NODE LOCKING</button> <button type="button" class="info-dot" aria-label="How node locking works" data-tip="A lock fixes how ${esc(who)} plays at this decision until you remove it. Then EXPLOIT shows ${this.threeWay ? "another player's best reply at once, and RE-SOLVE lets all three" : "the other player's best reply at once, and RE-SOLVE lets both"} players adjust. On a turn or river, a lock also covers the runouts that differ only by suit.">?</button>${summary ? ` <span class="lock-badge" data-lock-summary data-tip="What is locked at this decision now.">${esc(summary)}</span>` : ''}${this.view.fit ? ' <span class="lock-badge">FITTING</span>' : ''}${nPicked ? ` <span class="lock-badge lock-picked" data-tip="Picked in the grid for the lock box. Click to open it.">${esc(pickedText)}</span>` : ''}<span class="lock-history"></span>${locked ? '<button type="button" class="btn ghost xs lock-unlock" data-tip="Remove the lock at this decision. Locks elsewhere stay.">unlock this decision</button>' : ''}</div>
       <div class="lk-for"></div>
       <div class="lock-body"></div>`;
     const body = wrap.querySelector('.lock-body');
@@ -2146,7 +2146,7 @@ export class Browser {
       return b;
     };
     if (target?.kind === 'picked') {
-      say(`How <b>${who}</b> plays <b>${handList(target.names) || 'the picked hands'}</b> here` +
+      say(`How <b>${esc(who)}</b> plays <b>${esc(handList(target.names) || 'the picked hands')}</b> here` +
         (target.filtered ? ' <span class="dim">(only the combos your filters show)</span>' : ''));
       link('whole range instead', 'Drop the picked hands. The numbers then apply to the whole range.', () => {
         this.lockSel.clear();
@@ -2155,7 +2155,7 @@ export class Browser {
         this.renderActions();
       });
     } else if (filtersOn) {
-      say(`How <b>${who}</b> plays here, for`);
+      say(`How <b>${esc(who)}</b> plays here, for`);
       const seg = document.createElement('div');
       seg.className = 'seg lk-method';
       for (const [key, name, tip] of [
@@ -2170,9 +2170,9 @@ export class Browser {
       }
       forEl.appendChild(seg);
     } else if (this.canPickHands()) {
-      say(`How <b>${who}</b> plays here, as a <b>whole range</b>. <span class="dim">Click hands in the grid to lock only those.</span>`);
+      say(`How <b>${esc(who)}</b> plays here, as a <b>whole range</b>. <span class="dim">Click hands in the grid to lock only those.</span>`);
     } else {
-      say(`How <b>${who}</b> plays here, as a <b>whole range</b>. <span class="dim">The grid is showing ${this.posLabel(this.player)}'s hands.</span>`);
+      say(`How <b>${esc(who)}</b> plays here, as a <b>whole range</b>. <span class="dim">The grid is showing ${esc(this.posLabel(this.player))}'s hands.</span>`);
       link(`show ${who}'s hands`, `Show ${who}'s hands in the grid, so you can pick the ones to lock.`, () => {
         this.player = p;
         this.syncSegs(); this.renderActions(); this.renderMatrix(); this.renderLegend();
@@ -2237,7 +2237,7 @@ export class Browser {
         st.className = 'lk-help lk-fit';
         const pct = v => Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : '—';
         st.innerHTML = '<b>Working towards your numbers.</b> ' + acts.map((a, k) =>
-          `${a.label} ${pct(fit.achieved[k])} → ${pct(fit.target[k])}`).join(' · ') +
+          `${esc(a.label)} ${pct(fit.achieved[k])} → ${pct(fit.target[k])}`).join(' · ') +
           '. Locked when the solve ends; one Undo removes it.';
         body.appendChild(st);
       }
@@ -2517,6 +2517,12 @@ export class Browser {
       && this.exploit._path === JSON.stringify(this.path));
   }
 
+  /** True when EXPLOIT cannot be computed for the viewed player (a folded
+   *  player in a three-player spot has no continuation to best-respond on). */
+  exploitUnavailable() {
+    return this.threeWay && !this.isLive(this.player);
+  }
+
   /** Effective render mode: in EXPLOIT, strategy-style cells when the
    *  exploiter acts here, else each hand's gain from the best reply (grey
    *  for none, green for some: never the red-to-green EV scale, where the
@@ -2578,7 +2584,7 @@ export class Browser {
   }
 
   async loadExploit() {
-    if (this._exploitLoading) return;
+    if (this._exploitLoading || this.exploitUnavailable()) return;
     this._exploitLoading = true;
     const forPath = JSON.stringify(this.path), forPlayer = this.player;
     // Generation guard: path/player alone can't tell a stale response apart
@@ -2614,7 +2620,7 @@ export class Browser {
     // renderMatrix call early-returned on _exploitLoading), so re-issue for the
     // CURRENT path/player — otherwise the view wedges on the 'computing…'
     // banner with the previous node's dimmed grid until some other interaction.
-    if (stale && this.mode === 'exploit' && !this.exploitReady()) this.loadExploit();
+    if (stale && this.mode === 'exploit' && !this.exploitReady() && !this.exploitUnavailable()) this.loadExploit();
   }
 
   // ----- WHY: the reasons behind a bet -----
@@ -2828,7 +2834,7 @@ export class Browser {
     const who = this.posLabel(this.view.player);
     const verbs = verbsOf(this.view.actions[this.whyTarget()], null);
     if (ask?.error) {
-      return `<span class="why-wait">${ask.error}${ask.final ? '' : ' <button type="button" class="btn sm why-retry">TRY AGAIN</button>'}</span>`;
+      return `<span class="why-wait">${esc(ask.error)}${ask.final ? '' : ' <button type="button" class="btn sm why-retry">TRY AGAIN</button>'}</span>`;
     }
     // first the play after a hardly made action, on the side (see sideNote);
     // known from the grid before the server says so
@@ -2837,12 +2843,12 @@ export class Browser {
       sideNote(this.whyRare(), base, who, verbsOf(acts[this.whyTarget()], acts[base]));
     if (side) {
       return `<span class="why-wait"><span class="why-prog busy"><i></i></span>` +
-        `<span>${side.text}… <b class="why-rounds">${ask.rounds ? `${ask.rounds} rounds` : ''}</b></span>` +
-        `<button type="button" class="info-dot" data-tip-click data-tip="${side.tip}">?</button></span>`;
+        `<span>${esc(side.text)}… <b class="why-rounds">${ask.rounds ? `${ask.rounds} rounds` : ''}</b></span>` +
+        `<button type="button" class="info-dot" data-tip-click data-tip="${esc(side.tip)}">?</button></span>`;
     }
     const f = ask?.total ? ask.done / ask.total : 0;
     return `<span class="why-wait"><span class="why-prog"><i style="width:${(f * 100).toFixed(1)}%"></i></span>` +
-      `<span>Working out why ${who} ${verbs.head}… <b class="why-pct">${ask?.total ? `${Math.round(f * 100)}%` : ''}</b></span>` +
+      `<span>Working out why ${esc(who)} ${esc(verbs.head)}… <b class="why-pct">${ask?.total ? `${Math.round(f * 100)}%` : ''}</b></span>` +
       `<button type="button" class="info-dot" data-tip-click data-tip="${this.threeWay
         ? 'Every card that can come is played out on its own. A big flop takes some seconds; turns and rivers take less.'
         : 'Each hand the other player can hold is priced on its own. A flop takes a few seconds; turns and rivers take less.'} ` +
@@ -2932,7 +2938,7 @@ export class Browser {
       }
     };
     const block = this.whyBlock();
-    if (block) { set(`<div class="why-wrap"><div class="dim why-msg">${block}</div></div>`); return; }
+    if (block) { set(`<div class="why-wrap"><div class="dim why-msg">${esc(block)}</div></div>`); return; }
     this.ensureWhy();
     if (!this.whyReady()) { set(`<div class="why-wrap"><div class="why-msg">${this.whyProgressHtml()}</div></div>`); return; }
     const why = this.why, v = why.verbs;
@@ -2974,21 +2980,22 @@ export class Browser {
     const allLabel = n => why.label(n);
     // the range hardly ever checks: said once on top, for the range as a whole
     const range = rangeBet(why.hands, why.baseShare, v, why.eps);
+    const whoEsc = esc(who);
     const all = a.any
       ? `<div class="why-all">${why.parts.filter(n => a.shares[n] > 0.005).map(n =>
           `<div style="width:${(a.shares[n] * 100).toFixed(1)}%;background:${WHY_FILL[n]}">` +
           `${a.shares[n] > (allLabel(n).length > 8 ? 0.24 : 0.14) ? `${allLabel(n)} ` : ''}${a.shares[n] > 0.04 ? pct(a.shares[n]) : ''}</div>`).join('')}</div>` +
-        `<div class="why-sub">All of ${who}'s ${v.count.toLowerCase()} together: where the gain comes from.${this.threeWay ? ` ${oftenText(a, why, v.act)}` : ''}</div>` +
-        (range ? `<div class="why-sub why-range"><b>Range ${v.act}.</b> ${rangeBetText(range, who, v)}</div>` : '')
-      : `<div class="why-sub">${who} hardly ever ${v.does} this size here.</div>`;
-    set(`<div class="why-wrap${this.threeWay ? ' three' : ''}"><div class="why-head"><b>WHY ${who} ${v.head} HERE</b>` +
+        `<div class="why-sub">All of ${whoEsc}'s ${v.count.toLowerCase()} together: where the gain comes from.${this.threeWay ? ` ${esc(oftenText(a, why, v.act))}` : ''}</div>` +
+        (range ? `<div class="why-sub why-range"><b>Range ${v.act}.</b> ${esc(rangeBetText(range, who, v))}</div>` : '')
+      : `<div class="why-sub">${whoEsc} hardly ever ${v.does} this size here.</div>`;
+    set(`<div class="why-wrap${this.threeWay ? ' three' : ''}"><div class="why-head"><b>WHY ${whoEsc} ${v.head} HERE</b>` +
       // the "?" stays on the line of the last word
       `<span>what each kind of hand gains by ${v.doing} instead of <span class="why-end">${v.basing} ` +
       `<button type="button" class="info-dot" data-tip-click data-tip="` + (this.threeWay ? splitTip(v)
         : `The split is exact: for every hand the gains and costs add up to what ${v.doing} earns it more than ${v.basing}, with the hand playing its best after either.`) +
       ` A hand that does both earns the same either way: balance sets how often it ${v.does}. ` +
       `A kind of hand with fewer than two combos here gets no line.` +
-      (why.aside ? ` ${who} hardly ever ${why.baseSolved && why.baseShare < 0.05 ? `${v.base}s` : `${v.does} this size`} here, so the solve never learned the play after it. ` +
+      (why.aside ? ` ${whoEsc} hardly ever ${why.baseSolved && why.baseShare < 0.05 ? `${v.base}s` : `${v.does} this size`} here, so the solve never learned the play after it. ` +
         `WHY worked that play out on the side to get these numbers. Your solve is as it was.` : '') +
       `">?</button></span></span></div>` +
       all + rows + `</div>`);
@@ -3111,14 +3118,14 @@ export class Browser {
   renderExploitBanner(el) {
     const b = document.createElement('div');
     b.className = 'exploit-banner';
-    if (this.threeWay && !this.isLive(this.player)) {
-      b.innerHTML = `<b>EXPLOIT</b> ${this.posLabel(this.player)} has folded on this line, so there is no reply to work out.`;
+    if (this.exploitUnavailable()) {
+      b.innerHTML = `<b>EXPLOIT</b> ${esc(this.posLabel(this.player))} has folded on this line, so there is no reply to work out.`;
     } else if (!this.exploitReady()) {
-      b.innerHTML = `<b>EXPLOIT</b> working out ${this.posLabel(this.player)}'s best reply…`;
+      b.innerHTML = `<b>EXPLOIT</b> working out ${esc(this.posLabel(this.player))}'s best reply…`;
     } else {
       const e = this.exploit;
-      const nm = this.posLabel(e.exploiter);
-      const other = this.oppLabel(e.exploiter);
+      const nm = esc(this.posLabel(e.exploiter));
+      const other = esc(this.oppLabel(e.exploiter));
       const plays = this.oppCount(e.exploiter) > 1 ? 'they play' : `${other} plays`;
       const mine = e.locked && e.player === e.exploiter;
       b.innerHTML = e.avg_gain != null
@@ -3208,7 +3215,7 @@ export class Browser {
     if (!this.view) { this.renderEmptyState(); return; } // no spot yet: the tab says so
     const p = this.player;
     const colors = this.actionColors();
-    if (this.mode === 'exploit' && !this.exploitReady()) {
+    if (this.mode === 'exploit' && !this.exploitReady() && !this.exploitUnavailable()) {
       // Don't paint a misleading frame of non-exploit colors while the BR
       // data loads — keep the previous grid, dimmed; loadExploit re-renders.
       this.loadExploit();
@@ -3556,14 +3563,21 @@ export class Browser {
     if (this.mode === 'exploit') {
       const key = document.createElement('span');
       key.className = 'key';
-      const me = this.posLabel(this.player), them = this.oppLabel(this.player);
+      const me = this.posLabel(this.player);
+      if (this.exploitUnavailable()) {
+        key.textContent = `EXPLOIT: ${me} has folded on this line, so there is no reply to work out.`;
+        el.appendChild(key);
+        return;
+      }
+      const them = this.oppLabel(this.player);
       const plays = this.oppCount(this.player) > 1 ? 'they play' : `${them} plays`;
       if (this.effMode() === 'strategy') {
         key.textContent = `EXPLOIT: ${me}'s best play with each hand against ${them} as ${plays} now, locks included. ` +
           'The number is what it gains over the solve\'s play.';
       } else if (this.view.node_type === 'action') {
-        key.innerHTML = `EXPLOIT: <b style="color:var(--ink)">${this.posLabel(this.view.player)} acts here</b>, so there is no ${me} play to show. ` +
-          `Click one of ${me}'s boxes in the line above. The number is what ${me}'s best reply gains with that hand from here on ` +
+        const meEsc = esc(me);
+        key.innerHTML = `EXPLOIT: <b style="color:var(--ink)">${esc(this.posLabel(this.view.player))} acts here</b>, so there is no ${meEsc} play to show. ` +
+          `Click one of ${meEsc}'s boxes in the line above. The number is what ${meEsc}'s best reply gains with that hand from here on ` +
           '(grey = nothing).';
       } else {
         key.textContent = `EXPLOIT: what ${me}'s best reply gains with each hand from here on (grey = nothing).`;
@@ -3582,7 +3596,7 @@ export class Browser {
         const k = this.actionFilter;
         const key = document.createElement('span');
         key.className = 'key';
-        key.innerHTML = `<i style="background:${colors[k]}"></i>${this.view.actions[k].label} frequency (bar height = how often each hand takes it)`;
+        key.innerHTML = `<i style="background:${colors[k]}"></i>${esc(this.view.actions[k].label)} frequency (bar height = how often each hand takes it)`;
         el.appendChild(key);
       } else {
         // legend reads left-to-right like the cell bars: biggest action first
@@ -3590,7 +3604,7 @@ export class Browser {
           const a = this.view.actions[k];
           const key = document.createElement('span');
           key.className = 'key';
-          key.innerHTML = `<i style="background:${colors[k]}"></i>${a.label}`;
+          key.innerHTML = `<i style="background:${colors[k]}"></i>${esc(a.label)}`;
           el.appendChild(key);
         });
       }
@@ -3941,7 +3955,7 @@ export class Browser {
     if (!d.cand.length && !left) return this.hideHandPop();
     // WHY with nothing to show yet: say so, over the hand's strategy
     const wait = left || (this.mode === 'why' ? this.whyWaitNote() : '');
-    pop.innerHTML = (wait ? `<div class="pop-note">${wait}</div>` : '') + this.handTilesHtml(d, true);
+    pop.innerHTML = (wait ? `<div class="pop-note">${esc(wait)}</div>` : '') + this.handTilesHtml(d, true);
     pop.classList.remove('hidden');
     fitTiles(pop);
     // beside the hovered cell, inside the grid's panel (never over the
@@ -4248,7 +4262,7 @@ export class Browser {
       if (np === 3) {
         const out = !this.isLive(p);
         return `<div class="eqstat" data-tip="${out ? 'This player has folded.' : 'EQR = equity realization: EV as a fraction of (equity × pot). Under 100% this range under-realizes its equity.'}">
-        <div class="eqstat-head"><i style="background:${playerColor(p, np)}"></i>${this.posLabel(p)}<small>${out ? 'folded' : r.toFixed(1) + ' combos'}</small></div>
+        <div class="eqstat-head"><i style="background:${playerColor(p, np)}"></i>${esc(this.posLabel(p))}<small>${out ? 'folded' : r.toFixed(1) + ' combos'}</small></div>
         <div class="eqstat-grid">
           <span><label>EV</label><div>${avgEv != null ? fmt(avgEv) : '—'}${was}</div></span>
           <span><label>Equity</label><div>${avgEq != null ? (avgEq * 100).toFixed(1) + '%' : '—'}</div></span>
@@ -4256,7 +4270,7 @@ export class Browser {
         </div></div>`;
       }
       return `<div class="eqstat" data-tip="EQR = equity realization: EV as a fraction of (equity × pot). Under 100% this range under-realizes its equity.">
-        <div class="eqstat-head"><i style="background:${EQ_COLORS[p]}"></i>${this.posLabel(p)}</div>
+        <div class="eqstat-head"><i style="background:${EQ_COLORS[p]}"></i>${esc(this.posLabel(p))}</div>
         <div class="eqstat-grid">
           <span><label>EV</label><div>${avgEv != null ? fmt(avgEv) : '—'}${was}</div></span>
           <span><label>Equity</label><div>${avgEq != null ? (avgEq * 100).toFixed(1) + '%' : '—'}</div></span>
@@ -4413,7 +4427,7 @@ export class Browser {
       eq: 'How often each range wins at showdown if all betting stopped here.',
       eqr: 'EQR = equity realization: EV as a fraction of (equity × pot). Under 100% a range under-realizes its equity.',
     };
-    const who = this.posLabel(this.player).replace(/["<>&]/g, ''); // it goes into an attribute
+    const who = esc(this.posLabel(this.player)); // it goes into an attribute
     const bucketTip = `How much of each range has this much equity. Point at the row and the grid shows ${who}'s hands in it. Click to keep the filter on.`;
     const val = (r, p, show) =>
       `<span class="cv${r.top === p ? ' hi' : ''}">${r.vals[p] != null ? show(r.vals[p]) : '—'}</span>`;
@@ -4428,7 +4442,7 @@ export class Browser {
         `${np === 3 ? `<span class="cn">${name}</span>` : ''}${cells}</div>`;
     };
     const head = p =>
-      `<span class="cw"><i style="background:${playerColor(p, np)}"></i>${this.posLabel(p)}` +
+      `<span class="cw"><i style="background:${playerColor(p, np)}"></i>${esc(this.posLabel(p))}` +
       `${this.isLive(p) ? '' : '<small>folded</small>'}</span>`;
     content.innerHTML = `<div class="cmp${np === 3 ? ' three' : ''}">
       <div class="cmp-head">${np === 3 ? '<span></span>' : ''}${every.map(head).join('')}</div>
@@ -4546,7 +4560,7 @@ export class Browser {
 
     content.innerHTML =
       `<div class="dim" style="font-size:11px;margin-bottom:8px">How holding each card shifts ` +
-      `${this.posLabel(p)}'s strategy vs the range average.</div>` + key +
+      `${esc(this.posLabel(p))}'s strategy vs the range average.</div>` + key +
       header + `<div class="blocker-body">${body}</div>`;
 
     content.querySelectorAll('.bk-head').forEach(h =>
@@ -4597,7 +4611,7 @@ export class Browser {
       const f = reach > 1e-9 ? freqs[k] / reach : 0;
       const e = aev[k].d > 1e-9 ? fmt(aev[k].n / aev[k].d) : '—';
       return `<div class="summary-row"><span class="swatch" style="background:${colors[k]}"></span>` +
-        `<span class="lab">${a.label}</span><span class="num${at ? ' was' : ''}"><b>${(f * 100).toFixed(1)}%</b>` +
+        `<span class="lab">${esc(a.label)}</span><span class="num${at ? ' was' : ''}"><b>${(f * 100).toFixed(1)}%</b>` +
         // (a row too narrow for all of it breaks after the dot)
         `${!at ? ' · EV ' : `${at.same[k] == null ? ' new' : was ? ` was ${freqPct(was[at.same[k]])}` : ''}\u00a0· EV\u00a0`}${e}</span></div>`;
     }).join('');

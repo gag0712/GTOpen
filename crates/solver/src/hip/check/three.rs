@@ -215,7 +215,7 @@ impl Case {
             },
             rounds: 20,
         };
-        let mut pass = MwFirstPass::new(&solver, plan)?;
+        let mut pass = MwFirstPass::new(&solver, plan, None)?;
         while pass.round()? {}
         let (warm, ready) = pass.hand_over()?;
         MwGpuSolver::from_solver_ready(&warm, &options, Some(ready))

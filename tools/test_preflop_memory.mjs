@@ -28,6 +28,7 @@ assert.equal(cardText({ ...noCard('none'), reason: 'no AMD GPU found' }), 'GPU: 
 assert.equal(cardText({ ...noCard('refused'), reason: 'this AMD card failed the check' }), 'GPU: this AMD card failed the check');
 assert.equal(cardText(noCard('off')), 'GPU: switched off for GTOpen (SOLVER_GPU=0)');
 assert.equal(cardText(noCard('unsupported')), 'GPU: this copy of GTOpen cannot use one');
+assert.equal(cardText(noCard('no_library')), 'GPU: one NVIDIA library is still missing — see Quick start in the README');
 // a server from before `card` and `gpu_limit_mb`: the same lines, read from the rest of its plan
 assert.equal(cardState(gpu), 'fits');
 assert.equal(cardState(cpu), 'too_big');

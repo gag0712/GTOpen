@@ -115,11 +115,16 @@ async fn loaded_pcfr_cap_child() {
         .await
         .unwrap_err();
     assert!(err.1.contains("trust must be between"), "{}", err.1);
-    assert_eq!(lock_unpoisoned(&solver).algo, Algorithm::Dcfr);
+    // a refused request changes nothing, the algorithm included
+    assert_eq!(lock_unpoisoned(&solver).algo, Algorithm::PcfrPlus);
     assert!(!lock_unpoisoned(&solver).has_preds());
 }
 
-fn assert_bad_header_rejected_before_load(tag: &str, edit: impl Fn(&mut serde_json::Value)) {
+fn assert_bad_save_rejected_before_load(
+    tag: &str,
+    prefix: &str,
+    edit: impl Fn(&mut serde_json::Value),
+) {
     let config: SpotConfig = serde_json::from_str(
         r#"{
         "board":"QcJc9c3d2d", "range_oop":"AcKc,8h7h", "range_ip":"QdQh",
@@ -150,12 +155,16 @@ fn assert_bad_header_rejected_before_load(tag: &str, edit: impl Fn(&mut serde_js
         let load = Solver::load(path.to_str().unwrap());
         let peek = peek_save(path.to_str().unwrap(), 1000.0, Storage::F32);
         std::fs::remove_file(path).unwrap();
-        assert!(matches!(load, Err(ref e) if e.starts_with("bad header:")));
+        assert!(matches!(load, Err(ref e) if e.starts_with(prefix)));
         assert!(
-            matches!(peek, Err(ref e) if e.starts_with("bad header:")),
+            matches!(peek, Err(ref e) if e.starts_with(prefix)),
             "preflight must reject {tag} before the live session can be discarded"
         );
     }
+}
+
+fn assert_bad_header_rejected_before_load(tag: &str, edit: impl Fn(&mut serde_json::Value)) {
+    assert_bad_save_rejected_before_load(tag, "bad header:", edit);
 }
 
 #[test]
@@ -169,6 +178,16 @@ fn peek_rejects_missing_iteration() {
 fn peek_rejects_malformed_lock_labels() {
     assert_bad_header_rejected_before_load("bad-labels", |h| {
         h["lock_labels"] = serde_json::json!([[0, {"not": "a label string"}]]);
+    });
+}
+
+#[test]
+fn peek_rejects_out_of_range_and_unlocked_lock_labels() {
+    assert_bad_save_rejected_before_load("oob-labels", "bad lock_labels section:", |h| {
+        h["lock_labels"] = serde_json::json!([[999_999, "oob"]]);
+    });
+    assert_bad_save_rejected_before_load("unlocked-labels", "bad lock_labels section:", |h| {
+        h["lock_labels"] = serde_json::json!([[0, "profile:nit"]]);
     });
 }
 

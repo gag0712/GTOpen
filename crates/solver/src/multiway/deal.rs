@@ -429,10 +429,12 @@ impl MwSolver {
             .collect();
         let swap = spot.suit_perms.iter().position(|pm| *pm == perm);
         let put = node.put[p] as f64;
+        let board = dealt.as_slice().iter().fold(0, |m, &c| m | card_mask(c));
         let worth = |&i: &u16| {
             let i = i as usize;
-            let ev =
-                |v: &Vec<f32>| (mass[i] > 0.0).then(|| (v[i] as f64 / mass[i] as f64 + put) as f32);
+            // (nobody holds a card that lies on the board)
+            let held = spot.hands[p][i].mask & board == 0 && mass[i] > 0.0;
+            let ev = |v: &Vec<f32>| held.then(|| (v[i] as f64 / mass[i] as f64 + put) as f32);
             cfv.iter().map(ev).collect()
         };
         Ok(spot.hand_perm[p][swap.unwrap_or(0)]

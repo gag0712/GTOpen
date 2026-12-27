@@ -380,6 +380,7 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
 
     let available_cards = (node.kind == KIND_CHANCE).then(|| next_cards(s, node, dealt));
 
+    let dealt_mask = dealt.as_slice().iter().fold(0u64, |m, &c| m | (1u64 << c));
     let mut skipped_actor = false;
     let mut skipped_others = false;
     let players: [PlayerView; NP] = std::array::from_fn(|p| {
@@ -387,6 +388,11 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
         let live = node.live & (1 << p) != 0;
         let mut mass = vec![0f32; nh];
         compatible_mass(spot, p, rr, &mut mass);
+        for (m, h) in mass.iter_mut().zip(&spot.hands[p]) {
+            if h.mask & dealt_mask != 0 {
+                *m = 0.0;
+            }
+        }
         let eq = if values {
             showdown_equity(spot, node.live, dealt.as_slice(), p, rr, &mass)
         } else {
@@ -505,8 +511,14 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
     }
     let nh = spot.hands[p].len();
     let rr = [&reach[0][..], &reach[1][..], &reach[2][..]];
+    let dealt_mask = dealt.as_slice().iter().fold(0u64, |m, &c| m | (1u64 << c));
     let mut mass = vec![0f32; nh];
     compatible_mass(spot, p, rr, &mut mass);
+    for (m, h) in mass.iter_mut().zip(&spot.hands[p]) {
+        if h.mask & dealt_mask != 0 {
+            *m = 0.0;
+        }
+    }
     let is_actor = node.kind == KIND_ACTION && node.player as usize == p;
     let na = if node.kind == KIND_ACTION {
         node.num_children as usize

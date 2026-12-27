@@ -173,7 +173,14 @@ impl Spot {
             .tree
             .carry_aggressor_through_checks
             .get_or_insert(false);
-        // fraction-vs-percent confusion charges the full cap on every pot
+        // fraction-vs-percent confusion charges the full cap on every pot;
+        // NaN/inf fail finiteness before any range comparison
+        if !config.tree.rake_pct.is_finite() {
+            return Err(format!(
+                "rake_pct must be finite and in [0, 1), got {}",
+                config.tree.rake_pct
+            ));
+        }
         if config.tree.rake_pct >= 1.0 {
             return Err(format!(
                 "rake_pct is a FRACTION of the pot (0.05 = 5%), got {} — did you pass a percent?",
@@ -188,9 +195,9 @@ impl Spot {
                 config.tree.rake_pct
             ));
         }
-        if config.tree.rake_cap < 0.0 {
+        if !config.tree.rake_cap.is_finite() || config.tree.rake_cap < 0.0 {
             return Err(format!(
-                "rake_cap must be >= 0, got {}",
+                "rake_cap must be finite and >= 0, got {}",
                 config.tree.rake_cap
             ));
         }
@@ -237,7 +244,7 @@ impl Spot {
         }
 
         let num_hands = [hands[0].len(), hands[1].len()];
-        Spot::assemble(config, board, hands, None, |config, board| {
+        Spot::assemble(config, board, hands, None, strictness, |config, board| {
             TreeBuilder::build_with_options(&config.tree, board, num_hands, max_nodes, strictness)
         })
     }
@@ -257,7 +264,9 @@ impl Spot {
         max_nodes: Option<usize>,
     ) -> Result<Spot, String> {
         let num_hands = [hands[0].len(), hands[1].len()];
-        Spot::assemble(config, board, hands, swaps, |config, board| {
+        // (the whole spot was let in before)
+        let strictness = Strictness::LenientLoad;
+        Spot::assemble(config, board, hands, swaps, strictness, |config, board| {
             TreeBuilder::build_from(&config.tree, start, sizes, board, num_hands, max_nodes)
         })
     }
@@ -268,6 +277,7 @@ impl Spot {
         board: Vec<Card>,
         hands: [Vec<HandInfo>; 2],
         swaps: Option<&[[u8; 4]]>,
+        strictness: Strictness,
         build: impl FnOnce(&SpotConfig, &[Card]) -> Result<Tree, String>,
     ) -> Result<Spot, String> {
         let board_mask = board.iter().fold(0u64, |m, &c| m | card_mask(c));
@@ -386,7 +396,13 @@ impl Spot {
 
         let icm = match &config.tree.icm {
             Some(icm) => {
-                icm.validate(2, config.tree.effective_stack, config.tree.rake_pct)?;
+                let (stack, rake) = (config.tree.effective_stack, config.tree.rake_pct);
+                match strictness {
+                    Strictness::Strict => icm.validate(2, stack, rake)?,
+                    Strictness::LenientLoad | Strictness::FixedLimit => {
+                        icm.validate_lenient(2, stack, rake)?
+                    }
+                }
                 Some(std::sync::Arc::new(
                     crate::icm::postflop::HuIcmPayoffs::build(&tree, icm),
                 ))

@@ -91,11 +91,8 @@ fn run<E: Engine>(
 #[cfg(feature = "card")]
 mod card {
     use super::*;
-    use crate::{gpu_budget, gpu_there};
-    use solver::{
-        device,
-        multiway::gpu::{MwGpuOptions, SmallNumbers},
-    };
+    use crate::{gpu_budget, gpu_there, three_on_card};
+    use solver::device;
 
     /// The least strategy entries (a hand and an action, over all decisions)
     /// that go to the card. From half a million on it is ahead: an RX 9070 XT
@@ -151,12 +148,7 @@ mod card {
             if let Some(why) = device::refused_three() {
                 return Err(why);
             }
-            // what does not fit otherwise is solved in smaller numbers
-            let options = MwGpuOptions {
-                small: SmallNumbers::ToFit,
-                ..Default::default()
-            };
-            Three::from_solver_with(&cpu.solver, &options)
+            Three::from_solver_with(&cpu.solver, &three_on_card())
         }
         fn round(&self) -> u32 {
             self.iteration

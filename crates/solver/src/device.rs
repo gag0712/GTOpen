@@ -70,8 +70,25 @@ pub fn is_amd() -> bool {
     return cfg!(feature = "rocm");
 }
 
-/// Bytes of the card that no program uses now, where its driver says something
-/// else: on Windows AMD's counts everybody else's share as free. In tests
+/// Free and total bytes of the card. On Windows NVIDIA's driver calls free what
+/// other programs hold too, and `gpu/wddm.rs` takes that off; for AMD's see
+/// `left_now`.
+pub(crate) fn memory(ctx: &driver::CudaContext) -> Option<(u64, u64)> {
+    #[cfg(all(feature = "gpu", not(feature = "rocm")))]
+    return crate::gpu::wddm::vram_info_bytes_for(ctx);
+    #[cfg(feature = "rocm")]
+    {
+        #[cfg(feature = "gpu")]
+        if let driver::CudaContext::Nvidia(ctx) = ctx {
+            return crate::gpu::wddm::vram_info_bytes_for(ctx);
+        }
+        let (free, total) = ctx.mem_get_info().ok()?;
+        Some((free as u64, total as u64))
+    }
+}
+
+/// Bytes of the card that no program uses now, where `memory` says something
+/// else: on Windows AMD's driver counts everybody else's share as free. In tests
 /// `SOLVER_GPU_LEFT_GB` says it.
 pub(crate) fn left_now() -> Option<u64> {
     let told = left_as_told();
@@ -110,20 +127,29 @@ pub fn amd_card() -> Option<&'static str> {
 }
 
 /// Why the card may not be used at all, when that is known or can be found
-/// out: an AMD card that computes something else than the CPU.
+/// out: an NVIDIA card whose compiler is not installed, or an AMD card that
+/// computes something else than the CPU.
 pub fn refused() -> Option<String> {
     #[cfg(feature = "rocm")]
-    return crate::hip::check::passed(crate::hip::check::Kernels::Normal).err();
-    #[cfg(not(feature = "rocm"))]
-    None
+    if is_amd() {
+        return crate::hip::check::passed(crate::hip::check::Kernels::Normal).err();
+    }
+    compiler_missing()
 }
 
 /// The same for solves of three players.
 pub fn refused_three() -> Option<String> {
     #[cfg(feature = "rocm")]
-    return crate::hip::check::passed(crate::hip::check::Kernels::Three).err();
-    #[cfg(not(feature = "rocm"))]
-    None
+    if is_amd() {
+        return crate::hip::check::passed(crate::hip::check::Kernels::Three).err();
+    }
+    compiler_missing()
+}
+
+/// What to install where only NVIDIA's compiler is missing.
+fn compiler_missing() -> Option<String> {
+    let missing = crate::gpu::only_nvrtc_missing();
+    missing.then(crate::gpu::ensure_nvrtc)?.err()
 }
 
 /// What an AMD card says to host paging, which is written for cudarc's streams
@@ -161,14 +187,15 @@ pub(crate) fn from_cuda(context: &Arc<cudarc::driver::CudaContext>) -> Arc<drive
     Arc::new(driver::CudaContext::Nvidia(context.clone()))
 }
 
-/// Why the AMD card that is there is not used, as far as that is known without
-/// trying it: for what the page says before a solve.
+/// Why the card that is there is not used, as far as that is known without
+/// trying it: for what the page says before a solve. An NVIDIA card without its
+/// compiler, or an AMD card that did not pass its test.
 pub fn trouble() -> Option<String> {
     #[cfg(feature = "rocm")]
     if card_or_crash() {
         return crate::hip::check::trouble();
     }
-    None
+    compiler_missing()
 }
 
 /// The same for the Preflop Lab.

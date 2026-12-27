@@ -303,12 +303,15 @@ fn play(number: u64) -> Result<String, String> {
     let mut same_measure = |card: &mut Card, s: &MwSolver, when: &str| {
         let read = |p: MwProgress| [p.evs, p.gaps].concat();
         let (x, y) = (read(s.progress(0.0)), read(card.measure()?));
-        let apart = far(&x, &y) / pot * 100.0;
+        // (with bounties an EV can be many pots)
+        let size = x.iter().fold(pot, |size, v| size.max(v.abs()));
+        let apart = far(&x, &y) / size * 100.0;
         most = most.max(apart);
-        // (the CPU's copy of a card's numbers may be in 16 bits)
+        // (in small numbers the reaches have 16 bits, and the CPU's copy of a
+        // card's numbers may have 16 too)
         let limit = match (storage, kept.step) {
-            (Storage::F32, 0.0) => 0.005,
-            _ => 0.02,
+            (Storage::F32, 0.0) => 0.001,
+            _ => 0.01,
         };
         match apart < limit {
             true => Ok(()),

@@ -219,6 +219,7 @@ impl MwSpot {
         config: MwSpotConfig,
         max_nodes: Option<usize>,
     ) -> Result<MwSpot, String> {
+        config.tree.check_new()?;
         MwSpot::new_impl(config, max_nodes, false)
     }
 
@@ -233,7 +234,7 @@ impl MwSpot {
         max_nodes: Option<usize>,
         fits: impl Fn(&MwSpot) -> bool,
     ) -> Result<Option<MwSpot>, String> {
-        let spot = MwSpot::new_with_limit(config.clone(), max_nodes)?;
+        let spot = MwSpot::new_impl(config.clone(), max_nodes, false)?;
         if fits(&spot) {
             return Ok(Some(spot));
         }

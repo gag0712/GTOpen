@@ -154,7 +154,7 @@ assert.equal(percents([0.335, 0.335, 0.33]).reduce((s, n) => s + n, 0), 100);
 }
 
 // ----- Browse: asked, drawn, refused -----
-const words = html => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+const words = html => html.replace(/<[^>]*>/g, ' ').replace(/&quot;/g, '"').replace(/\s+/g, ' ');
 const clean = html => assert.ok(!/undefined|null|NaN|\[object/.test(html), html);
 {
   setSpotPlayers(3);

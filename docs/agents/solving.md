@@ -78,6 +78,11 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
   to 22.5 and 24.2 to 22.2 s, Ks9d4c 30:85 (630 million) 40.4 to 34.5 s.
   Smaller ones are not timed. A pass of 200 rounds or with 30:24 groups is no
   better.
+- An RX 9070 XT, 2026-12-27, two runs each: three players Ks7h2d (851 million
+  entries) 111 to 68 and 83 s, Td9d6h (825, half of them suit twins) 30 and 36
+  to 22 s, Ts9s4c (832, half twins) 22 and 24 to 27 s; two players Ks7h2d 6.1 to
+  3.9 s (231 million) and 7.9 to 6.5 s (341), but 3.8 to 4.0 s (182). Below the
+  limit it went either way too, so an AMD card has the same limits.
 - The small game's own accuracy means little (it called itself 0.3% where the
   real game stood at 2.2 and 2.9%): never show it. So the server shows no
   accuracy before the real game is measured, and STOP during the pass still
@@ -228,6 +233,10 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   big lock 580 rounds in place of 2,550; a spot locked as solved 50 rounds, and
   about 500 if it restarted too, hence the check before. 50 rounds in place of
   20 do about as well, 100 and 200 worse.
+- LEARNED FLOP VALUES belong to the play they were computed for. What changes
+  that play without a round (a lock, hero mode, the trust dial, `keep_learned`)
+  calls `leaf_mark_moved`, so the next accuracy check runs the nets again; a
+  changed table starts them from nothing (`leaf_reset`), like a new game.
 - AGAINST A PLAYER MODEL (`read_villain`) only the hero learns. His regrets
   start from nothing at clock 0 and the averages keep a thousandth, so a line
   nobody plays still shows how it was played. On flops that takes 15 to 20
@@ -434,13 +443,17 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
   the rest gets the old budget. DXGI's answer to the same question is no use: it
   promises nearly the whole card.
 - One two-player solve of many (a report's board, a hand of My Hands) goes
-  through `GpuSolver::in_batch`: smaller numbers beside other programs, but never
-  card groups, because WHY and the reports lock decisions afterwards and groups
-  take no locks. Only a 16-bit store can be solved in smaller numbers, so a board
-  that does not fit beside them gets one (`beside_others` in the server).
+  through `GpuSolver::in_batch`, on every card: smaller numbers where the usual
+  ones do not fit into what is free, but never card groups, because WHY and the
+  reports lock decisions afterwards and groups take no locks. Only a 16-bit store
+  can be solved in smaller numbers, so a board that does not fit beside other
+  programs gets one (`beside_others` in the server).
 - When a lock comes into a solve that runs in groups, the server goes on with it
   in one piece (`in_one_piece`), with the rounds it has.
-- `SOLVER_GPU_LEFT_GB` says how much is left, for tests, on any card. NVIDIA's
-  cards have the same blind spot on Windows and keep their rule (12% of the card
-  stay free): there was none to measure with. `-p server card_lock` with
-  `SOLVER_GPU_LEFT_GB=1.2` runs the lock tests in groups.
+- NVIDIA's driver has the same blind spot on Windows. There `gpu/wddm.rs` asks
+  NVIDIA's own library (NVML) what is really free, and that is what
+  `device::memory` gives; three players leave 12% of the card alone as well,
+  because the others may want more while a long solve runs.
+- `SOLVER_GPU_LEFT_GB` says how much is left, for tests, on any card.
+  `-p server card_lock` with `SOLVER_GPU_LEFT_GB=1.2` runs the lock tests in
+  groups.

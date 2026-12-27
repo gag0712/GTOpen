@@ -16,6 +16,8 @@ mod paging;
 pub mod plan;
 pub mod programs;
 pub(crate) mod small;
+#[cfg(feature = "gpu")]
+pub(crate) mod wddm;
 #[cfg(feature = "preflop-research")]
 pub use continuation::{StoredContinuationGpu, StoredWorkspace, SymmetricContinuationGpu};
 pub use paging::PageTiming;
@@ -37,6 +39,7 @@ pub use continuation_paging::{ContinuationWorkspace, PagedContinuationGpu};
 use paging::{PageKind, Pager};
 pub use plan::RiverMode;
 use plan::{GpuPlan, HuLayout, LevelSpan, PlanOptions, SweepSpans};
+pub use programs::{ensure_nvrtc, only_nvrtc_missing};
 use rayon::prelude::*;
 use small::Small;
 
@@ -962,6 +965,8 @@ pub struct GpuSolver {
     d_free: Option<FreeDev>,
     /// `Solver::average_epoch` this solve's averages belong to.
     average_epoch: u32,
+    /// `Solver::regret_epoch` this solve's device regrets belong to.
+    regret_epoch: [u32; 2],
     // least-exploitable fits (rebuilt via update_fits; see fit.rs)
     /// Device arena offset per node (u64::MAX = not traversed).
     h_node_data_off: Vec<u64>,
@@ -1017,6 +1022,20 @@ pub struct GpuSolver {
     pub algo: Algorithm,
     /// Board cards the solve starts with (its averaging depends on it).
     board_cards: usize,
+    /// Last field: synchronizes after every `CudaSlice` has enqueued
+    /// `cuMemFreeAsync` and before the final `Arc<CudaStream>` destroys it.
+    _sync_on_drop: SyncStreamOnDrop,
+}
+
+/// Trailing RAII guard placed last on GPU solver structs so stream-ordered
+/// `cuMemFreeAsync` calls from dropped device slices finish before stream
+/// destruction and before outer `CardUse` waiters wake.
+pub(crate) struct SyncStreamOnDrop(pub(crate) Arc<CudaStream>);
+
+impl Drop for SyncStreamOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.synchronize();
+    }
 }
 
 /// The free villain's device arenas ("trust the read").
@@ -1090,6 +1109,10 @@ impl GpuReady {
             "a solver at iteration 0 holds a solve"
         );
         plain
+    }
+
+    pub(crate) fn usable_for(&self, solver: &Solver) -> bool {
+        self.use_isomorphism == solver.use_isomorphism && (!self.blank[0] || Self::is_new(solver))
     }
 }
 
@@ -1214,37 +1237,52 @@ impl GpuSolver {
         Self::normal(solver, u64::MAX, Some(ready))
     }
 
-    /// One solve of many (a report's flops, the hands of a check):
-    /// [`GpuSolver::from_ready`], or `new` without `ready`. Where that does not
-    /// fit beside other programs (`left_by_others`) it is something smaller that
-    /// does, if `solver` holds its numbers in 16 bits ([`others_mb`]).
-    /// Always in one piece, for the caller may lock decisions later.
-    pub fn in_batch(solver: &Solver, ready: Option<GpuReady>) -> Result<GpuSolver, String> {
-        let Some(left) = left_by_others(u64::MAX) else {
-            return match ready {
-                Some(ready) => Self::from_ready(solver, ready),
-                None => Self::new(solver),
-            };
-        };
-        let ready = ready
-            .filter(|_| GpuReady::is_new(solver))
-            .unwrap_or_else(|| GpuReady::of_spot(&solver.spot, solver.use_isomorphism));
-        if let Some(gpu) = Self::beside(solver, left, &ready) {
-            return Ok(gpu);
+    /// One solve of many (a report's flops, the hands of a check), with the
+    /// host's part of the normal layout if that is done ([`GpuReady::of_new`]).
+    /// Where that layout does not fit into what is left of the card it is
+    /// something smaller that does, if `solver` holds its numbers in 16 bits.
+    /// Always in one piece, for the caller may lock decisions later. `most`: the
+    /// bytes it may take, where a user has set that by hand.
+    pub fn in_batch(
+        solver: &Solver,
+        ready: Option<GpuReady>,
+        most: Option<u64>,
+    ) -> Result<GpuSolver, String> {
+        if let Some(why) = crate::device::trouble() {
+            return Err(why);
         }
-        Self::normal(solver, u64::MAX, Some(ready))
+        let free = vram_info_mb().map_or(u64::MAX, |(free, _)| free * 1_000_000);
+        let left = left_by_others(u64::MAX).unwrap_or(free.saturating_sub(HEADROOM));
+        let most = most.unwrap_or(u64::MAX).min(free);
+        Self::in_batch_beside(solver, left.min(most), most, ready)
     }
 
-    /// What `in_batch` takes instead of the normal layout, if that needs more
-    /// than `left` and something else does not.
-    fn beside(solver: &Solver, left: u64, ready: &GpuReady) -> Option<GpuSolver> {
-        if resident_bytes(&ready.plan) <= left {
-            return None;
+    /// `in_batch` when `left` bytes of the card are left for it, and `most` if
+    /// other programs make room. What fits into neither is the CPU's.
+    fn in_batch_beside(
+        solver: &Solver,
+        left: u64,
+        most: u64,
+        ready: Option<GpuReady>,
+    ) -> Result<GpuSolver, String> {
+        let ready = ready
+            .filter(|r| r.usable_for(solver))
+            .or_else(|| GpuReady::of_new(solver))
+            .unwrap_or_else(|| GpuReady::of_spot(&solver.spot, solver.use_isomorphism));
+        let fits = resident_bytes(&ready.plan) <= left;
+        let mut ready = Some(ready);
+        if fits {
+            // (a trust dial wants more than that)
+            if let Ok(gpu) = Self::normal(solver, left, ready.take()) {
+                return Ok(gpu);
+            }
         }
-        let mut gpu = Self::smaller(solver, left, true).ok()?;
-        // (locks may take more than that, as in the normal layout)
-        gpu.budget = None;
-        Some(gpu)
+        if let Ok(mut gpu) = Self::smaller(solver, left, true) {
+            // (locks may take more than that, as in the normal layout)
+            gpu.budget = None;
+            return Ok(gpu);
+        }
+        Self::normal(solver, most, ready)
     }
 
     /// The small game of a first pass (`first_pass.rs`) for `solver`, a new one.
@@ -1307,7 +1345,7 @@ impl GpuSolver {
     }
 
     /// [`GpuSolver::new_auto`] with the host's part of the normal layout
-    /// already done ([`GpuReady::of_spot`] of the same spot).
+    /// already done ([`GpuReady::of_spot`] or [`GpuReady::of_new`] of the same spot).
     pub fn new_auto_from(
         solver: &Solver,
         budget_bytes: u64,
@@ -1318,7 +1356,7 @@ impl GpuSolver {
             return Err(why);
         }
         let ready = ready
-            .filter(|r| !r.blank[0] && r.use_isomorphism == solver.use_isomorphism)
+            .filter(|r| r.usable_for(solver))
             .or_else(|| GpuReady::of_new(solver));
         Self::auto_beside(solver, left_by_others(budget_bytes), budget_bytes, ready)
     }
@@ -1746,6 +1784,7 @@ impl GpuSolver {
             d_reach_read,
             d_free: None,
             average_epoch: solver.average_epoch,
+            regret_epoch: solver.regret_epoch,
             d_regrets,
             d_strat,
             arena_layout,
@@ -1776,6 +1815,7 @@ impl GpuSolver {
             algo: solver.algo,
             board_cards: solver.spot.board.len(),
             _ctx: ctx,
+            _sync_on_drop: SyncStreamOnDrop(stream.clone()),
             stream,
             _module: module,
         };
@@ -3036,6 +3076,12 @@ impl GpuSolver {
         self.require_host_arenas()?;
         self.stream.synchronize().map_err(e)?;
         for p in 0..2 {
+            // Regrets the host cleared since (a restart after a profile lock,
+            // before an in-place GPU update failed) stay cleared: the device
+            // still has the ones from before.
+            if solver.regret_epoch[p] != self.regret_epoch[p] {
+                continue;
+            }
             let len = self.d_regrets[p].len();
             self.stream
                 .memcpy_dtoh(
@@ -3521,6 +3567,16 @@ impl GpuSolver {
         self.d_lock_off = self.stream.clone_htod(&lock_off).map_err(e)?;
         self.d_lock_off_free = self.stream.clone_htod(&lock_off_free).map_err(e)?;
         self.d_lock_sigma = self.stream.clone_htod(&lock_sigma).map_err(e)?;
+        // Sync any host-cleared regrets BEFORE `sync_free()` so a profile
+        // switch onto `p` cannot copy stale pre-clear regrets into `d_free`.
+        for p in 0..2 {
+            if solver.regret_epoch[p] != self.regret_epoch[p] {
+                self.stream
+                    .memset_zeros(&mut self.d_regrets[p])
+                    .map_err(e)?;
+                self.regret_epoch[p] = solver.regret_epoch[p];
+            }
+        }
         // the dial can change with the locks or on its own (set_trust)
         self.rnr = solver.rnr_active();
         self.sync_free()?;
@@ -3530,11 +3586,6 @@ impl GpuSolver {
             // one: then no average is kept, which is right after any restart.
             let missed = solver.average_epoch != self.average_epoch.wrapping_add(1);
             let keep = if missed { 0.0 } else { solver.kept.averages };
-            if let Some(p) = solver.kept.forgot {
-                self.stream
-                    .memset_zeros(&mut self.d_regrets[p])
-                    .map_err(e)?;
-            }
             let count = self.d_action_nodes.len() as i32;
             for p in 0..2 {
                 if let Some(small) = &self.small {
@@ -3596,12 +3647,14 @@ pub fn driver_installed() -> bool {
     })
 }
 
-/// The card. A computer without a driver for one has none: cudarc would panic
+/// The card. A computer without a driver for one has none, and an NVIDIA card
+/// without its programs (`programs::ensure_nvrtc`) is no use: cudarc would panic
 /// there, and whoever asked is to solve on the CPU instead.
 pub(crate) fn context() -> Result<Arc<CudaContext>, String> {
     if !driver_installed() {
         return Err(crate::device::NO_CARD.into());
     }
+    ensure_nvrtc()?;
     CudaContext::new(0).map_err(e)
 }
 
@@ -3821,17 +3874,17 @@ pub(crate) fn left_by_others(budget: u64) -> Option<u64> {
     (left < budget).then_some(left)
 }
 
-/// What other programs hold of the card now (MB), where its driver calls that
-/// free: a solve that wants to fit beside them takes it off itself.
+/// What other programs hold of the card now (MB), where [`vram_info_mb`] calls
+/// that free: a solve that wants to fit beside them takes it off itself.
 pub fn others_mb() -> Option<f64> {
     crate::device::others_now().map(|bytes| bytes as f64 / 1e6)
 }
 
 /// (free, total) device VRAM in MB for GPU 0, or None if it can't be queried
-/// now (no device / driver, or a card another program has filled). Caches the
-/// primary-context handle so repeated queries don't re-init the device;
-/// `mem_get_info` always reads live free memory. Like a solve
-/// (`shared_context_and_module`) it asks again after a failure.
+/// now (no device / driver / NVRTC, or a card another program has filled). Caches
+/// the primary-context handle so repeated queries don't re-init the device;
+/// always reads live free memory. Like a solve (`shared_context_and_module`) it
+/// asks again after a failure.
 pub fn vram_info_mb() -> Option<(u64, u64)> {
     #[cfg(feature = "rocm")]
     if crate::hip::check::hopeless() {
@@ -3847,8 +3900,8 @@ pub fn vram_info_mb() -> Option<(u64, u64)> {
         }
         slot.clone()?
     };
-    let (free, total) = ctx.mem_get_info().ok()?;
-    Some((free as u64 / 1_000_000, total as u64 / 1_000_000))
+    let (free, total) = crate::device::memory(&ctx)?;
+    Some((free / 1_000_000, total / 1_000_000))
 }
 
 /// Copy engines of GPU 0 (`CU_DEVICE_ATTRIBUTE_ASYNC_ENGINE_COUNT`): 2 or
@@ -5224,22 +5277,29 @@ mod tests {
         }
     }
 
-    /// One solve of many takes less memory beside other programs, and always
-    /// stays in one piece. Where nothing fits beside them, they do not count.
+    /// One solve of many takes less memory where little is left of the card, and
+    /// always stays in one piece. Where nothing fits into that, it does not
+    /// count, up to the limit a user has set.
     #[test]
-    fn a_batch_is_solved_beside_other_programs() {
+    fn a_batch_is_solved_in_what_is_left_of_the_card() {
         let s = scratch_solver("KsQs2d", 0.0);
         let s = Solver::with_storage(s.spot.clone(), crate::store::Storage::Compressed);
         let need = resident_bytes(&GpuReady::of_new(&s).unwrap().plan);
-        let beside = |left| GpuSolver::beside(&s, left, &GpuReady::of_new(&s).unwrap());
-        assert!(beside(need).is_none() && beside(1).is_none());
-        let gpu = beside(need - 1).expect("test requires CUDA");
-        assert!(gpu.device_bytes().total() < need && gpu.groups.is_empty());
+        let solve = |left, most| {
+            let ready = (left % 2 == 0).then(|| GpuReady::of_new(&s).unwrap());
+            let gpu = GpuSolver::in_batch_beside(&s, left, most, ready)?;
+            assert!(gpu.groups.is_empty() && gpu.budget.is_none());
+            Ok::<_, String>((gpu.small_numbers(), gpu.device_bytes().total()))
+        };
+        let whole = solve(need, need).expect("test requires CUDA");
+        assert_eq!(whole.0, None);
+        assert!(solve(need - 1, need).unwrap().1 < need);
         // the New report form counts with the least it takes
         let least = estimate_whole_bytes(&s.spot, s.use_isomorphism, s.storage);
-        let gpu = beside(least).expect("test requires CUDA");
-        assert_eq!(gpu.small_numbers(), Some(RiverMode::CompactU8Sqrt));
-        assert!(beside(least - 1).is_none());
+        let small = solve(least, u64::MAX).unwrap();
+        assert_eq!(small.0, Some(RiverMode::CompactU8Sqrt));
+        assert_eq!(solve(least - 1, u64::MAX).unwrap(), whole);
+        assert!(solve(least - 1, need - 1).is_err());
     }
 
     /// A solve in card groups takes no locks. In one piece it goes on with them
@@ -6489,5 +6549,22 @@ mod tests {
         }
 
         assert_eq!(lifecycle, 12);
+    }
+
+    #[test]
+    fn gpu_ready_of_new_is_reused_only_while_solver_is_new() {
+        let mut s = scratch_solver("KsQs2d", 0.0);
+        let ready = GpuReady::of_new(&s).expect("fresh solver yields GpuReady");
+        assert!(ready.usable_for(&s));
+
+        s.use_isomorphism = !s.use_isomorphism;
+        assert!(!ready.usable_for(&s));
+        s.use_isomorphism = !s.use_isomorphism;
+
+        s.iteration = 1;
+        assert!(!ready.usable_for(&s));
+
+        let spot_ready = GpuReady::of_spot(&s.spot, s.use_isomorphism);
+        assert!(spot_ready.usable_for(&s));
     }
 }

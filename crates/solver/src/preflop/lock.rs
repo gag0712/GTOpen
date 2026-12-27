@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     equity::{class_label, NUM_CLASSES},
-    Arena, PNode, PfHistoryStep, PreflopSolver, KIND_ACTION, PAR_DEPTH,
+    Arena, PNode, PfHistoryStep, PreflopLockView, PreflopSolver, KIND_ACTION, PAR_DEPTH,
 };
 use crate::{
     fit::{fit_least_loss, QUICK_TAU_POT},
@@ -75,10 +75,12 @@ pub(crate) struct LockNote {
     pub guessed: Vec<usize>,
 }
 
-/// A lock in the list of locks.
+/// A lock in the list of locks: where it is and what is played there
+/// (`PreflopLockView`), and how it was made.
 #[derive(Debug, Clone, Serialize)]
 pub struct PointLockView {
-    pub path: Vec<usize>,
+    #[serde(flatten)]
+    pub spot: PreflopLockView,
     pub seat: usize,
     pub kind: PointLockKind,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -332,6 +334,9 @@ impl PreflopSolver {
                 freqs: self.every_action_freq(),
             });
         }
+        if self.point_locks.get(&(node as u32)) != Some(&sigma) {
+            self.leaf_mark_moved(); // the flop values belong to the play before
+        }
         self.point_locks.insert(node as u32, sigma);
         self.lock_book.notes.insert(node as u32, note);
     }
@@ -345,7 +350,11 @@ impl PreflopSolver {
             self.pin_forced_node(node);
         }
         self.lock_book.notes.remove(&(node as u32));
-        self.point_locks.remove(&(node as u32)).is_some()
+        let removed = self.point_locks.remove(&(node as u32)).is_some();
+        if removed {
+            self.leaf_mark_moved();
+        }
+        removed
     }
 
     /// Take every lock off. Returns how many there were.
@@ -359,43 +368,29 @@ impl PreflopSolver {
 
     /// Every lock, in the order of the tree.
     pub fn point_lock_list(&self) -> Vec<PointLockView> {
-        let mut nodes: Vec<u32> = self.point_locks.keys().copied().collect();
-        nodes.sort_unstable();
-        nodes
-            .into_iter()
-            .map(|node| {
-                let path = self.path_to(node as usize);
-                let note = self.lock_book.notes.get(&node).cloned().unwrap_or_default();
-                PointLockView {
-                    seat: self.nodes[node as usize].actor as usize,
-                    kind: note.kind,
-                    asked: note.asked,
-                    hands: note.hands.into_iter().map(class_label).collect(),
-                    guessed: note.guessed,
-                    history: self
-                        .line_history(&path)
-                        .expect("a path of the tree")
-                        .history,
-                    path,
-                }
-            })
-            .collect()
+        let made = |spot: PreflopLockView| {
+            let node = self.node_at(&spot.path).expect("a path of the tree") as u32;
+            let note = self.lock_book.notes.get(&node).cloned().unwrap_or_default();
+            PointLockView {
+                seat: spot.actor,
+                kind: note.kind,
+                asked: note.asked,
+                hands: note.hands.into_iter().map(class_label).collect(),
+                guessed: note.guessed,
+                history: self
+                    .line_history(&spot.path)
+                    .expect("a path of the tree")
+                    .history,
+                spot,
+            }
+        };
+        self.point_locks_view().into_iter().map(made).collect()
     }
 
-    /// The actions that lead to a node. A child's whole subtree is built
-    /// before the next child, so the branch that holds the node is the last
-    /// one that starts at or before it.
+    /// The actions that lead to a node.
     pub(super) fn path_to(&self, target: usize) -> Vec<usize> {
-        let (mut node, mut path) = (0, Vec::new());
-        while node != target {
-            let a = (0..self.nodes[node].actions.len())
-                .rev()
-                .find(|&a| self.child(node, a) <= target)
-                .expect("every node is below the root");
-            path.push(a);
-            node = self.child(node, a);
-        }
-        path
+        self.path_to_node(target)
+            .expect("every node is below the root")
     }
 
     /// Whether the averages on hand were learned with other locks than there
@@ -422,6 +417,13 @@ impl PreflopSolver {
     /// learned with them, and the next solve goes on from it as it is.
     pub fn accept_locks(&mut self) {
         self.set_learned_locks(Some(self.point_locks.clone()));
+    }
+
+    /// A round was learned with the locks there are now.
+    pub(super) fn locks_answered(&mut self) {
+        if self.locks_moved() {
+            self.accept_locks();
+        }
     }
 
     /// Call before solving on: gets the solve ready for the locks there are.

@@ -512,9 +512,11 @@ impl PreflopGpu {
                 .launch_builder(&self.f_discount)
                 .arg(&self.d_act_nodes)
                 .arg(&n_act)
+                .arg(&self.d_actor)
                 .arg(&self.d_na)
                 .arg(&self.d_off)
-                .arg(self.d_held.as_ref().unwrap_or(&self.d_src))
+                .arg(&self.d_src)
+                .arg(&self.frozen_mask)
                 .arg(&mut self.d_regrets)
                 .arg(&mut self.d_strat)
                 .arg(&pos)
@@ -524,13 +526,16 @@ impl PreflopGpu {
                 .map_err(e)?;
             // free arenas: regrets and sums
             if n_free > 0 {
+                let no_frozen = 0u32;
                 self.stream
                     .launch_builder(&self.f_discount)
                     .arg(&r.d_nodes)
                     .arg(&n_free)
+                    .arg(&self.d_actor)
                     .arg(&self.d_na)
                     .arg(&r.d_off_free)
                     .arg(&r.d_src_zero)
+                    .arg(&no_frozen)
                     .arg(&mut self.d_regrets)
                     .arg(&mut self.d_strat)
                     .arg(&pos)

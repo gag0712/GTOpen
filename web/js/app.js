@@ -24,7 +24,7 @@ import { andLeft } from './time_left.js';
 import { initVersion } from './version.js';
 import { initQuit, GOODBYE } from './quit.js';
 import { initShare, SHARE_LEVEL } from './share.js';
-import { cleanPositions, sidesText, spotSeats, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
+import { cleanName, cleanPositions, sidesText, spotSeats, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
 import { SEAT_SIZES_LEVEL, menusDiffer, seatMenus, sizeFields, threeWaySummary } from './seat_sizes.js';
 import { startTab, DEFAULT_TAB, TAB_STORE } from './start_tab.js';
 import { openBrowse, HANDS_OFF } from './live_solve.js';
@@ -179,7 +179,7 @@ const THREE_RANGES = [
   '22-JJ,A2s-AJs,K9s+,Q9s+,J9s+,T8s+,97s+,87s,76s,65s,ATo-AJo,KJo+,QJo',
   '22-QQ,A2s-AQs,K7s+,Q8s+,J8s+,T8s+,97s+,86s+,75s+,65s,54s,A9o-AQo,KTo+,QTo+,JTo',
 ];
-const seatName = i => $(`cfg-seat-${i}`).value.trim() || SEAT_DEFAULTS[i];
+const seatName = i => cleanName($(`cfg-seat-${i}`).value) || SEAT_DEFAULTS[i];
 const seatNames = () => [0, 1, 2].map(seatName);
 
 /** The three range tabs carry the seat names typed beside the stacks. */
@@ -430,7 +430,7 @@ async function applyExportedThreeWay(ex) {
   const num = x => +(+x).toFixed(2);
   $('cfg-pot').value = num(ex.pot_bb);
   ex.positions.forEach((pos, i) => {
-    $(`cfg-seat-${i}`).value = pos;
+    $(`cfg-seat-${i}`).value = cleanName(pos) || SEAT_DEFAULTS[i];
     $(`cfg-stack-${i}`).value = num(ex.stacks_bb[i]);
   });
   if (ex.rake_pct != null) $('cfg-rake').value = ex.rake_pct;
@@ -476,7 +476,7 @@ const startsOn = id => $(id).defaultValue;
 async function fillThreeWayForm(spot, { ranges = true } = {}) {
   if (spot.starting_pot != null) $('cfg-pot').value = spot.starting_pot;
   (spot.stacks || []).forEach((x, i) => { if ($(`cfg-stack-${i}`)) $(`cfg-stack-${i}`).value = x; });
-  (spot.seats || SEAT_DEFAULTS).forEach((x, i) => { if ($(`cfg-seat-${i}`)) $(`cfg-seat-${i}`).value = x; });
+  spotSeats(spot).forEach((x, i) => { if ($(`cfg-seat-${i}`)) $(`cfg-seat-${i}`).value = x; });
   if (spot.rake_pct != null) $('cfg-rake').value = spot.rake_pct;
   if (spot.rake_cap != null) $('cfg-rakecap').value = spot.rake_cap;
   $('cfg-allinthr').value = +(spot.allin_threshold ?? startsOn('cfg-allinthr'));

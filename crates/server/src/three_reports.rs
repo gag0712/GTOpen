@@ -129,13 +129,7 @@ fn checked(
 /// `None`: stopped by the user.
 #[cfg(feature = "card")]
 fn on_card(job: &BoardJob, solver: &MwSolver) -> Result<Option<(MwSolver, f64)>, String> {
-    use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
-    // what does not fit otherwise is solved in smaller numbers, as in Browse
-    let options = MwGpuOptions {
-        small: SmallNumbers::ToFit,
-        ..Default::default()
-    };
-    let mut gpu = MwGpuSolver::from_solver_with(solver, &options)?;
+    let mut gpu = solver::multiway::gpu::MwGpuSolver::from_solver_with(solver, &three_on_card())?;
     let quit = || job.stop.load(Ordering::Relaxed);
     loop {
         if quit() || !gpu.iterate_until(&quit)? {

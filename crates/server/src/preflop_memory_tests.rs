@@ -128,6 +128,7 @@ fn no_usable_card_has_a_plain_reason() {
         (PfCard::Off, "off", "switched off"),
         (PfCard::Missing, "none", &format!("no {CARDS} GPU found")),
         (refused, "refused", "this AMD card failed the check"),
+        (PfCard::NoLibrary, "no_library", "NVRTC library"),
     ] {
         let plan = pf_engine_plan_on(&card, 100.0, 50_000, 300.0, NO_LARGE);
         assert_eq!((plan.engine, plan.card), ("cpu", name));
@@ -152,6 +153,7 @@ fn reasons_use_no_engine_words() {
     for card in [
         PfCard::NoEngine,
         PfCard::Missing,
+        PfCard::NoLibrary,
         PfCard::Ready {
             budget_mb: 1_000,
             total_mb: 34_190,

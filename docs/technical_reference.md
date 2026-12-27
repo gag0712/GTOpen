@@ -86,8 +86,10 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
   value scratch is reused between tree levels, and inactive state is preserved
   for exact save/resume and CPU browsing. The server uses CUDA when available;
   `SOLVER_GPU=0` opts out. The default VRAM budget is **live free VRAM minus
-  512 MB headroom**, with `SOLVER_GPU_MEM_MB` as a manual override. The final
-  GPU plan is checked at solve time; allocation or CUDA failures fall back to
+  512 MB headroom**, with `SOLVER_GPU_MEM_MB` as a manual override. On Windows
+  "free" is what no program holds, the desktop and browser included
+  (`gpu/wddm.rs`), and a three-player solve also leaves 12% of the card alone.
+  The final GPU plan is checked at solve time; allocation or CUDA failures fall back to
   CPU. The UI's conservative full-tree estimate can exceed that final plan.
   A spot over the budget is tried in less memory before the CPU takes it, with
   nothing to configure (`GpuSolver::new_auto`; three players: `choose` in
@@ -358,12 +360,12 @@ So the cap belongs one raise above the last raise a study cares about. The form'
 
 ### Postflop ICM
 
-Heads-up and 3-way postflop spots take the same payouts: `TreeConfig.icm` / `MwTreeConfig.icm` (and `icm` in `/api/spot` and `/api/mw/spot`) is `{"payouts": [50, 30, 20], "behind": [8, 21], "others": [15, 12, 30], "field_groups": [{"stack": 20, "count": 5}]}`. `others` and `field_groups` are every player still in who is not in the hand (folded players at the table and players at other tables). `behind` is heads-up only: each player's chips behind at the root, at least the effective stack; the deeper player's extra chips are never at risk but count for ICM (default: the effective stack for both). 3-way spots take each stack from `stacks`. A Preflop Lab flop export from an ICM game fills all of it in, and the Setup/Solve Postflop page has the same tick box for both kinds of spot, with the payout fields under it.
+Heads-up and 3-way postflop spots take the same payouts: `TreeConfig.icm` / `MwTreeConfig.icm` (and `icm` in `/api/spot` and `/api/mw/spot`) is `{"payouts": [50, 30, 20], "behind": [8, 21], "others": [15, 12, 30], "field_groups": [{"stack": 20, "count": 5}]}`. `others` and `field_groups` are every player still in who is not in the hand (folded players at the table and players at other tables). `behind` is heads-up only: each player's chips behind at the root (default: the effective stack for both). The shorter one must be the effective stack, because a player who is all in has nothing left, and a spot where both are deeper is refused; a difference in the sixth decimal counts as rounding. The deeper player's extra chips are never at risk but count for ICM. A saved solve from before this rule still opens. 3-way spots take each stack from `stacks`. A Preflop Lab flop export from an ICM game fills all of it in, and the Setup/Solve Postflop page has the same tick box for both kinds of spot, with the payout fields under it.
 
 - **Payoffs.** Every terminal pays each player the change in its Malmuth–Harville prize equity in bb equivalents, measured from the root with the pot split evenly between the players in the hand (a constant per player, so strategies do not depend on the split). Final stacks are exact: a fold or showdown settles the pot (side pots in 3-way) and adds it to what each player had behind. Winner-take-all payouts reproduce chip EV exactly. The game is general-sum, so exploitability compares each player's best response with its actual value, as with rake.
 - **Heads-up.** Each player gets its own win, lose and tie value per terminal (`icm::postflop::HuIcmPayoffs`); the CPU evaluators and the GPU kernels read the traverser's values instead of the shared chip amounts.
 - **3-way.** The evaluator writes each terminal as a 3×3 table over how each opponent's hand compares with the traverser's, which fixes every player's chips but, under ICM, not every player's prize: when both opponents beat the traverser (or both lose to it while contesting a side pot it is not in), and when the traverser has folded and the other two show down, the prize also depends on which opponent wins. `multiway::icm` stores the table for one order and corrections for the other order and for a tie; the evaluators weight these with the exact reach of opponent hand pairs in each order (pairs above the traverser's hand, below it, or anywhere when it has folded). On the CPU `eval::side_in_order` and `all_in_order` count them in one more walk over the hands in strength order: the hands of the opponent who has to be ahead wait, and each hand of the other is paired with those that wait when it comes (`multiway/pairs.rs`). On the GPU `mw_icm_order` (multiway/kernels.cu) runs after each showdown level and works them out hand by hand, by inclusion-exclusion over the four cards of the hands involved with strength-sorted running sums. A Mac's GPU has kernels of its own for it ([metal.md](metal.md#three-players)). Tests check the CPU and the CUDA kernel against brute-force three-hand ICM, and the Metal ones against the CPU.
-- **Bounties.** `icm.bounties` works as in the Preflop Lab ([Bounties](#bounties)), with `seats` for the players in the hand, first to act first. A two-player terminal gains the bounty in its win value (a split pays nothing, so ties are exact here). In a three-player one the taker is whoever wins the last pot the busted player was in, and because that depends on the order of the hands alone, the same tables hold it and the evaluators and kernels are unchanged. A bounty is all or nothing, so with bounties a stack under a millionth of the chips in the hand counts as gone (three-player pots add up in single precision).
+- **Bounties.** `icm.bounties` works as in the Preflop Lab ([Bounties](#bounties)), with `seats` for the players in the hand, first to act first. A two-player terminal gains the bounty in its win value (a split pays nothing, so ties are exact here). In a three-player one the taker is whoever wins the last pot the busted player was in, and because that depends on the order of the hands alone, the same tables hold it and the evaluators and kernels are unchanged. Who is out is all or nothing, for a bounty and for the order of two players who bust in the same hand (the one who started it with more chips finishes higher). Three-player pots add up in single precision, so there a player left with under a millionth of their own stack is out, with bounties or without. A fold never pays a bounty.
 - **Saves** in full of ICM spots use `GTOSOLVE3` and `GTOMW2`, so older binaries refuse them rather than continue them as chip-EV games. Three-player saves in full with node locks use `GTOMW3`, and those whose seats have different bet sizes `GTOMW4` (with or without locks and payouts), for the same reason. Small saves ([below](#small-saves)) have one magic with and without payouts.
 - **Limits.** Postflop ICM needs rake 0. The 3-way order kernel runs after every showdown level and does more work per hand than the showdown itself, so 3-way ICM iterations run slower than chip EV on the GPU. On the CPU they take about 1.3 times as long.
 
@@ -434,7 +436,9 @@ reuse reduce device allocation by different amounts on different trees.
 `spot.json` matches the `SpotConfig` JSON schema (see `bench_spot.json`).
 Env: `SOLVER_STORAGE=f32|i16` (default i16), `SOLVER_ALGO=dcfr|cfr+|pcfr+`
 (default dcfr), `SOLVER_ISO=0`, `SOLVER_THREADS=N`, `SOLVER_GPU=1`
-(gpu-feature builds). Storage and threads apply to every mode; the algorithm
+(gpu-feature builds), `SOLVER_GPU_BUDGET_MB=N` (the most card memory a solve may
+take). Every solve on a card takes its turn there (`gpu_turn.rs`;
+`GTOPEN_GPU_TURN=0` switches that off). Storage and threads apply to every mode; the algorithm
 and isomorphism switch apply to a fresh solve and to batch, realization and
 datagen, while `resume` keeps the values the save recorded. Batch rows report
 range-average root EVs weighted by reach × valid (the app's convention, so
@@ -472,7 +476,9 @@ extends a saved solve, or a locked variant the app saved, without re-solving it
 from iteration 0. Saves written before the header carried
 `algo`/`use_isomorphism` resume as dcfr with isomorphism on;
 `SOLVER_ALGO`/`SOLVER_ISO` override the recorded values only when explicitly
-set, and warn when they do. PCFR+ prediction arenas are not part of a save,
+set, and warn when they do. A save whose locks changed after its last round is
+restarted from its last answer first, as the app does it (`restart_after_locks`),
+and says so; with 20 rounds or fewer it just goes on. PCFR+ prediction arenas are not part of a save,
 so resuming PCFR+ is a **warm start**, not an exact continuation. The CLI warns
 about this: restarting predictions can change the trajectory beyond the first
 resumed iteration. DCFR and CFR+ retain their continuation state; keep the same
@@ -510,9 +516,9 @@ writes `saves/batch_<board>.gto` per board (small saves).
 When other programs hold the card memory a board needs, `batch` and
 `realization` wait for it and say so on stderr. A board that is too big for the
 card even when it is free is solved on the CPU, and `SOLVER_GPU=0` solves every
-board there. On Windows this rarely comes into play: the driver reports most of
-the memory as free while other programs hold it, so a board usually starts at
-once and shares the card, more slowly if the other program is busy.
+board there. On Windows the free memory is read from NVIDIA's management library
+(NVML), because CUDA's own figure leaves out what other programs hold
+(`gpu/wddm.rs`).
 
 **Datagen mode** (`solve-cli datagen run|job|inputs|spot|verify|block`)
 produces the pooled value-net training data: seeded random heads-up flop
@@ -557,9 +563,13 @@ kind drops the other.
 Preflop lab: `POST /api/preflop/spot {config}`, `POST /api/preflop/solve`,
 `POST /api/preflop/stop`, `GET /api/preflop/status`,
 `POST /api/preflop/node {path}` (path = action indices),
-`POST /api/preflop/lock {path, mode}`, `POST /api/preflop/unlock {path}`,
-`POST /api/preflop/locks/clear` (`mode` as in `/api/lock`, a hand by its class:
-`AKs`),
+`POST /api/preflop/lock {path, mode | policy | strategy}` (one decision plays
+what it is told: `mode` as in `/api/lock`, with a hand by its class, `AKs`;
+`policy` holds call, raise and jam shares per hand class, `strategy` a share per
+action and hand class, action-major like the node's own; none of the three locks
+it as solved), `POST /api/preflop/unlock {path}`, `GET /api/preflop/locks`
+(every lock with the line to it; also in the answers of lock, unlock, load and
+session), `POST /api/preflop/locks/clear`,
 `POST /api/preflop/export {path}` (heads-up flop node → postflop spot inputs),
 `POST /api/preflop/save|load {name}` + `GET /api/preflop/saves` (whole-session
 snapshots: config, seat models, point locks, full solver state — loading
