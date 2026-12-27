@@ -8,11 +8,15 @@
 //! so that both engines are timed on a solve that is under way (later rounds
 //! have more pots to price than the first). Then every pair times both for a
 //! second or more, one after the other, the order changing from pair to pair.
-//! The leaf nets are the CPU's with both engines and have a line of their own. `cores` is how many processors the CPU engine really
-//! got: on a busy machine its times say little. `--exact` prices three players
-//! by the table that deals all hands from one deck (a rough one, made here in
-//! half a minute). Both engines learn on 64 of the 1,024 sample deals, as they
-//! do for nearly all of a solve, or on what `--samples` says.
+//! `cores` is how many processors the CPU engine really got: on a busy machine
+//! its times say little. `--exact` prices three players by the table that deals
+//! all hands from one deck (a rough one, made here in half a minute). Both
+//! engines learn on 64 of the 1,024 sample deals, as they do for nearly all of
+//! a solve, or on what `--samples` says.
+//!
+//! The leaf nets are not in the time of a round. A line of its own says what they
+//! cost a solve on the GPU, asked there and asked by the CPU: at a refresh, with
+//! all that comes with it, and at a check.
 
 #[cfg(not(all(feature = "metal", target_os = "macos")))]
 fn main() {
@@ -25,7 +29,10 @@ fn main() {
         metal::preflop::MetalPreflop,
         preflop::{equity::EquityTable, three_way::ThreeWayTable, PreflopSolver},
     };
-    use std::{sync::Arc, time::Instant};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let pairs = args
@@ -80,16 +87,14 @@ fn main() {
             s.arena_mb(),
             gpu.bytes() as f64 / 1e6
         );
-        const START: u32 = 52; // no refresh is due before round 100
+        const START: u32 = 52;
         while s.iteration < START {
             gpu.iterate(&mut s, None).unwrap();
         }
         gpu.sync_to_cpu(&mut s).unwrap();
         drop(gpu);
-        let t = Instant::now();
-        if s.refresh_leaf_values().is_some() | s.refresh_leaf3_values().is_some() {
-            println!("  leaf nets {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
-        }
+        let has_nets = s.leaf_terminals().is_some();
+        s.leaf_refresh_every(u32::MAX);
 
         // milliseconds a round, over a second at least
         let time = |round: &mut dyn FnMut(u32)| {
@@ -123,6 +128,9 @@ fn main() {
                     println!(" {ms:10.3} ms/round  check {check:9.2} ms  cores {cores:.2}");
                     ms
                 } else {
+                    // (a GPU that has rested is up to half as fast again for some
+                    // seconds, so every engine gets the same rest)
+                    std::thread::sleep(Duration::from_secs(2));
                     let t = Instant::now();
                     let mut gpu = MetalPreflop::new(&s).unwrap();
                     gpu.learn_on(samples).unwrap();
@@ -141,6 +149,9 @@ fn main() {
                     println!(
                         " {ms:10.3} ms/round  check {check:9.2} ms  start {start:.2} s  copy {copy:.1} ms"
                     );
+                    if has_nets {
+                        nets(&mut gpu, &mut s);
+                    }
                     ms
                 };
                 best[which] = best[which].min(ms);
@@ -150,6 +161,42 @@ fn main() {
             println!("  the best of each: {:.1} times", best[0] / best[1]);
         }
     }
+}
+
+/// What the leaf nets cost: on the GPU and on the CPU, one right after the other.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+fn nets(gpu: &mut solver::metal::preflop::MetalPreflop, s: &mut solver::preflop::PreflopSolver) {
+    use std::{sync::atomic::AtomicBool, time::Instant};
+
+    const DUE: u32 = 100;
+    let stop = AtomicBool::new(true);
+    print!("          nets:");
+    for asks in ["on the GPU", "on the CPU"] {
+        if asks == "on the CPU" {
+            gpu.leave_nets_to_cpu();
+        }
+        assert_eq!(gpu.runs_the_nets(s), asks == "on the GPU");
+        // (a round that is stopped before it starts leaves the current
+        // strategies' reaches, as a refresh in a solve finds and leaves them)
+        let mut at = DUE;
+        gpu.try_iterate(&mut at, Some(&stop)).unwrap();
+        s.leaf_refresh_every(DUE);
+        let t = Instant::now();
+        gpu.refresh_leaves(s, DUE).unwrap();
+        gpu.try_iterate(&mut at, Some(&stop)).unwrap();
+        let refresh = t.elapsed().as_secs_f64() * 1e3;
+        // off the schedule, so that the check has to ask as well
+        s.iteration = DUE + 1;
+        let t = Instant::now();
+        gpu.leaf_measure_begin(s).unwrap();
+        gpu.gaps_and_evs().unwrap();
+        s.leaf_measure_end();
+        gpu.upload_leaf_corr(s).unwrap();
+        let check = t.elapsed().as_secs_f64() * 1e3;
+        s.leaf_refresh_every(u32::MAX);
+        print!(" {asks} {refresh:.2} ms a refresh, {check:.2} ms a check;");
+    }
+    println!();
 }
 
 /// The games the Lab's page builds from its own settings, for so many seats.
