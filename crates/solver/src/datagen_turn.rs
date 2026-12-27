@@ -984,19 +984,19 @@ mod tests {
     use super::*;
     use crate::{RunOptions, Spot, Storage};
 
+    /// The classes of `flop`'s two ranges.
+    const CLASSES: [&str; 2] = [
+        "AA,QQ,TT,88,AKs,KQs,JTs,87s,65s",
+        "KK,JJ,99,77,AQs,KJs,T9s,98s,A5s",
+    ];
+
     /// A short-stacked flop with narrow ranges: a tree small enough for a test.
     fn flop() -> ExampleInputs {
         let mut range = [
             vec![0f32; crate::preflop::equity::NUM_CLASSES],
             vec![0f32; crate::preflop::equity::NUM_CLASSES],
         ];
-        for (p, text) in [
-            "AA,QQ,TT,88,AKs,KQs,JTs,87s,65s",
-            "KK,JJ,99,77,AQs,KJs,T9s,98s,A5s",
-        ]
-        .iter()
-        .enumerate()
-        {
+        for (p, text) in CLASSES.iter().enumerate() {
             for (i, &w) in crate::range::Range::parse(text)
                 .unwrap()
                 .weights
@@ -1034,6 +1034,17 @@ mod tests {
         s.run(&opts, &AtomicBool::new(false), |_| {});
         s.ensure_symmetric();
         s
+    }
+
+    /// The share of a range's weight on each of the classes, in thousandths.
+    fn shares(range: &[u16], classes: &str) -> Vec<f64> {
+        let on = |text: &str| -> f64 {
+            let class = crate::range::Range::parse(text).unwrap().weights;
+            let hands = range.iter().zip(&class).filter(|(_, w)| **w > 0.0);
+            hands.map(|(&x, _)| x as f64).sum()
+        };
+        let all: f64 = range.iter().map(|&x| x as f64).sum();
+        classes.split(',').map(|c| 1000.0 * on(c) / all).collect()
     }
 
     fn plan() -> TurnPlan {
@@ -1213,6 +1224,63 @@ mod tests {
             }
         }
         assert!(compared >= 2, "{compared} of the three lines are taken");
+    }
+
+    /// The pool's check solves the flop again with the original GTOpen and
+    /// compares the ranges, so ours must be the same after as many rounds.
+    /// These are the original's, of its 1.73.12: the share of each class in
+    /// thousandths. At our own pace they are 22 to 50 of them away.
+    #[test]
+    fn a_flop_gives_the_ranges_the_original_finds() {
+        let theirs = [
+            (
+                "Js7d2c2d",
+                "bc",
+                [
+                    [217, 152, 190, 50, 94, 124, 96, 70, 3],
+                    [94, 115, 145, 102, 124, 108, 139, 128, 43],
+                ],
+            ),
+            (
+                "Js7d2cTh",
+                "xx",
+                [
+                    [81, 143, 52, 242, 102, 74, 34, 77, 191],
+                    [21, 138, 271, 1, 81, 129, 120, 137, 97],
+                ],
+            ),
+            (
+                "Js7d2c2s",
+                "xbc",
+                [
+                    [68, 184, 293, 0, 297, 0, 47, 100, 0],
+                    [250, 45, 93, 131, 124, 50, 98, 90, 114],
+                ],
+            ),
+        ];
+        let ex = flop();
+        let mut spots = reached_spots(&mut Rng::new(3), &plan(), 0, 0, &ex, 0).unwrap();
+        let rounds = spots[0].0.flop.as_ref().unwrap().rounds;
+        assert_eq!(rounds, 43);
+        let spot = Arc::new(Spot::new(ex.spot_config()).unwrap());
+        let mut s = Solver::with_storage(spot, Storage::F32);
+        s.algo = flop_algorithm(Algorithm::Dcfr);
+        (0..rounds).for_each(|_| s.iterate());
+        s.ensure_symmetric();
+        for (board, line, theirs) in theirs {
+            let of = |x: &TurnInputs| x.board == board && x.flop.as_ref().unwrap().line == line;
+            let (spot, actions) = spots.iter_mut().find(|(x, _)| of(x)).unwrap();
+            fill_ranges(spot, actions, &s).unwrap();
+            for p in 0..2 {
+                let ours = shares(&spot.range[p], CLASSES[p]);
+                let apart = ours
+                    .iter()
+                    .zip(theirs[p])
+                    .map(|(x, y)| (x - y as f64).abs());
+                let apart = apart.sum::<f64>() / 2.0;
+                assert!(apart < 10.0, "{board} {line}, player {p}: {apart:.1}");
+            }
+        }
     }
 
     #[test]
