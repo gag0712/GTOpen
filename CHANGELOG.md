@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.119.0 - 2026-12-27
+
+- Preflop Lab: a solve with three or more players is done two to seven times as soon, at the same accuracy. A six-handed 100 bb game takes 7 seconds instead of 22 on a Radeon RX 9070 XT, and 31 instead of 221 on a computer without a card (Ryzen 7 9800X3D).
+- How: such pots are priced on 1,024 sample deals. A round now learns on 64 of them, other ones every time, until the solve is nearly done. Graphics cards did that already, but only for the first part of a solve. The processor and a Mac's graphics did not do it at all. Every check of the accuracy still uses all 1,024, so the number you see means what it always did.
+- "Trust the read" under 100% is as fast now. It always used every deal.
+- Solving a game again gives slightly other numbers than before, just as close to the answer.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.118.6 - 2026-12-27
 
 - Three players after the flop with different stacks: a bet of most of what a player can win or lose is an all-in now, as it is with two players. It went by the bettor's own stack only. With 100 bb against two stacks of 20, a bet of 19.5 was no all-in and left half a blind to play for.
