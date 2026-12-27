@@ -186,6 +186,7 @@ fn three_players_count_on_one_caller() {
         add_allin: false,
         max_raises: 10,
         icm: None,
+        side_gains: None,
     };
     let t = MwTreeBuilder::build(&config, 0b111, 0, [1, 1, 1], None).unwrap();
     let after = |line: &[usize]| {

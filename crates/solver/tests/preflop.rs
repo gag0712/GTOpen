@@ -362,6 +362,7 @@ fn hu_push_fold_config(stack: f64) -> PreflopConfig {
     PreflopConfig {
         bb_ante: 0.0,
         splash: 0.0,
+        side_game: None,
         leaf_net: None,
         leaf_net_3p: None,
         leaf_net_icm: None,
@@ -557,6 +558,7 @@ fn six_max_limp_tree_sanity() {
     let cfg = PreflopConfig {
         bb_ante: 0.0,
         splash: 0.0,
+        side_game: None,
         leaf_net: None,
         leaf_net_3p: None,
         leaf_net_icm: None,
@@ -700,6 +702,7 @@ fn hu_limp_config() -> PreflopConfig {
     PreflopConfig {
         bb_ante: 0.0,
         splash: 0.0,
+        side_game: None,
         leaf_net: None,
         leaf_net_3p: None,
         leaf_net_icm: None,
@@ -1141,6 +1144,7 @@ fn unreached_bucket_falls_back_to_card_appeal() {
     let cfg = PreflopConfig {
         bb_ante: 0.0,
         splash: 0.0,
+        side_game: None,
         leaf_net: None,
         leaf_net_3p: None,
         leaf_net_icm: None,
@@ -2051,6 +2055,7 @@ fn call_only_seat_never_raises() {
     let cfg = PreflopConfig {
         bb_ante: 0.0,
         splash: 0.0,
+        side_game: None,
         leaf_net: None,
         leaf_net_3p: None,
         leaf_net_icm: None,
@@ -2135,6 +2140,7 @@ fn per_seat_size_menus() {
     let mut cfg = PreflopConfig {
         bb_ante: 0.0,
         splash: 0.0,
+        side_game: None,
         leaf_net: None,
         leaf_net_3p: None,
         leaf_net_icm: None,
@@ -2217,6 +2223,7 @@ fn banded_vs_raise_tightens_vs_big_opens() {
     let cfg = PreflopConfig {
         bb_ante: 0.0,
         splash: 0.0,
+        side_game: None,
         leaf_net: None,
         leaf_net_3p: None,
         leaf_net_icm: None,
@@ -2888,6 +2895,7 @@ fn cold_vs_3bet_is_gated_by_the_3betting_hands() {
     let cfg = PreflopConfig {
         bb_ante: 0.0,
         splash: 0.0,
+        side_game: None,
         leaf_net: None,
         leaf_net_3p: None,
         leaf_net_icm: None,
@@ -3011,6 +3019,7 @@ fn six_max_cfg() -> PreflopConfig {
     PreflopConfig {
         bb_ante: 0.0,
         splash: 0.0,
+        side_game: None,
         leaf_net: None,
         leaf_net_3p: None,
         leaf_net_icm: None,

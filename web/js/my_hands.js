@@ -44,6 +44,7 @@ import {
 import { clockText } from './report_labels.js';
 import { numberOf } from './street_report.js';
 import { initLivePage, PHONE } from './live_page.js';
+import { sideGameName } from './preflop_side_game.js';
 import {
   emptyFilter, keeps, anyOn, isOn, KINDS, kindText, toggle, toggleShape, SHAPES, gridClass, pickCounts, seatsOf, daysOf, dayBefore,
   POTS, PARTS, FLOPS, STREETS, LOSSES, NOTES,
@@ -430,7 +431,7 @@ function gameInfo(game) {
   return {
     seats, positions: cfg.positions || [], stack: cfg.stack, ante: +cfg.ante || 0, bb_ante: +cfg.bb_ante || 0, iteration: game.iteration, models, locks: !!(game.locks?.length || game.locks_moved), payouts: !!cfg.icm,
     gap: gameGap(game), rules: rulesOf(game),
-    text: `${seats} seats, ${num(cfg.stack)} bb${ante ? `, ante ${num(ante)}` : ''}${cfg.icm ? `, tournament payouts${cfg.icm.bounties ? ' and bounties' : ''}` : ''}`,
+    text: `${seats} seats, ${num(cfg.stack)} bb${ante ? `, ante ${num(ante)}` : ''}${cfg.icm ? `, tournament payouts${cfg.icm.bounties ? ' and bounties' : ''}` : ''}${sideGameName(cfg) ? `, ${sideGameName(cfg)}` : ''}`,
   };
 }
 

@@ -18,6 +18,7 @@ import { initResize } from './resize.js';
 import { initTrust } from './trust.js';
 import { allinThresholdPercent, allinThresholdRequest } from './threshold.js';
 import { createPostflopIcm, icmFingerprint, payoutsText } from './postflop_icm.js';
+import { createPostflopSideGame, sideFingerprint } from './postflop_side_game.js';
 import { initPixelGrids } from './pixel_grid.js';
 import { writtenOver } from './file_name.js';
 import { andLeft } from './time_left.js';
@@ -138,7 +139,13 @@ const STRIP_TABS = new Set(['setup', 'browse', 'reports']);
 // ---------------------------------------------------------------------------
 
 // Tournament payouts (ICM) for the spot, under Pot & stack.
-const postflopIcm = createPostflopIcm(document.querySelector('#panel-money .field-grid'), { seats: 2, seatNames: () => seatNames() });
+const postflopIcm = createPostflopIcm(document.querySelector('#panel-money .field-grid'), { seats: 2, seatNames: () => seatNames(), onChange: () => postflopSide.refresh() });
+// The side game of a flop from the Preflop Lab, under the payouts.
+const postflopSide = createPostflopSideGame(document.querySelector('#panel-money .postflop-icm'), {
+  names: () => (setupPlayers === 3 ? seatNames() : positionNames() || ['OOP', 'IP']),
+  payouts: () => postflopIcm.on,
+  onChange: () => scheduleSessionRefresh(),
+});
 
 /** Range tabs: 0 and 1 are the two-player ranges (OOP, IP), 2 to 4 the
  *  three-player ones in the order they act. Each count keeps its own. */
@@ -196,6 +203,7 @@ function syncSeatNames() {
       input.setAttribute('aria-label', `${['Flop', 'Turn', 'River'][st]} ${label}`));
   });
   postflopIcm.showNames();
+  postflopSide.refresh();
 }
 for (let i = 0; i < 3; i++) $(`cfg-seat-${i}`).addEventListener('input', syncSeatNames);
 
@@ -211,6 +219,7 @@ function syncPositionNames() {
     const text = tabLabel(names, p);
     if (tab && tab.textContent !== text) tab.textContent = text;
   });
+  postflopSide.refresh();
 }
 
 function setPositionFields(names) {
@@ -398,6 +407,7 @@ async function applyExportedSpot(ex) {
   if (ex.rake_pct != null) $('cfg-rake').value = ex.rake_pct;
   if (ex.rake_cap != null) $('cfg-rakecap').value = ex.rake_cap;
   postflopIcm.set(ex.icm || null);
+  postflopSide.set(ex.side_gains);
   await putRanges(0, [ex.range_oop, ex.range_ip]);
   showExportNote(ex);
   state.pendingPreflop = ex;
@@ -436,6 +446,7 @@ async function applyExportedThreeWay(ex) {
   if (ex.rake_pct != null) $('cfg-rake').value = ex.rake_pct;
   if (ex.rake_cap != null) $('cfg-rakecap').value = ex.rake_cap;
   postflopIcm.set(ex.icm || null);
+  postflopSide.set(ex.side_gains);
   syncSeatNames();
   await putRanges(THREE_SLOT, ex.ranges);
   showExportNote(ex);
@@ -483,6 +494,7 @@ async function fillThreeWayForm(spot, { ranges = true } = {}) {
   if (spot.add_allin != null) $('cfg-addallin').checked = !!spot.add_allin;
   $('cfg-maxraises').value = spot.max_raises ?? startsOn('cfg-maxraises');
   postflopIcm.set(spot.icm || null);
+  postflopSide.set(spot.side_gains);
   if (spot.board) {
     state.board = spot.board.match(/.{2}/g) || state.board;
     renderBoardInput(); renderDeckPicker();
@@ -523,6 +535,7 @@ async function applySpotToSetup(spot, { ranges = true } = {}) {
   if (spot.allin_threshold != null) $('cfg-allinthr').value = allinThresholdPercent(spot.allin_threshold);
   if (spot.add_allin != null) $('cfg-addallin').checked = !!spot.add_allin;
   postflopIcm.set(spot.icm || null);
+  postflopSide.set(spot.side_gains);
   if (spot.board) {
     state.board = spot.board.match(/.{2}/g) || state.board;
     renderBoardInput(); renderDeckPicker();
@@ -780,6 +793,7 @@ function currentSpotRequest({ quiet = false } = {}) {
     if (!quiet) reportError(e);
     return null;
   }
+  const sideGains = postflopSide.request();
   if (setupPlayers === 3) {
     return {
       board: state.board.join(''),
@@ -794,6 +808,7 @@ function currentSpotRequest({ quiet = false } = {}) {
       add_allin: $('cfg-addallin').checked,
       seats: seatNames(),
       ...(icm ? { icm } : {}),
+      ...(sideGains ? { side_gains: sideGains } : {}),
     };
   }
   return {
@@ -810,6 +825,7 @@ function currentSpotRequest({ quiet = false } = {}) {
     oop: collectSizes('oop'),
     ip: collectSizes('ip'),
     ...(icm ? { icm } : {}),
+    ...(sideGains ? { side_gains: sideGains } : {}),
     // labels only (not part of the fingerprint below): BB, BTN, …
     ...(serverKeepsPositions && positionNames() ? { positions: positionNames() } : {}),
   };
@@ -834,7 +850,7 @@ function spotFingerprint(req) {
       num(req.allin_threshold ?? startsOn('cfg-allinthr')), !!req.add_allin,
       +(req.max_raises ?? startsOn('cfg-maxraises')),
       seatMenus(req).map(sizes), spotSeats(req),
-      icmFingerprint(req.icm),
+      icmFingerprint(req.icm), sideFingerprint(req.side_gains),
     ]);
   }
   return JSON.stringify([
@@ -844,7 +860,7 @@ function spotFingerprint(req) {
     num(allinThresholdPercent(req.allin_threshold)),
     !!req.add_allin, +req.max_raises,
     sizes(req.oop), sizes(req.ip),
-    icmFingerprint(req.icm),
+    icmFingerprint(req.icm), sideFingerprint(req.side_gains),
   ]);
 }
 
@@ -1932,7 +1948,8 @@ const preflopLab = initPreflopLab({
     straddleMore: $('pfl-straddle-more'), straddleNote: $('pfl-straddle-note'),
     straddleSeat: $('pfl-straddle-seat'), straddleFirst: $('pfl-straddle-first'), straddleAmounts: $('pfl-straddle-amounts'),
     opens: $('pfl-opens'), mult: $('pfl-mult'), maxRaises: $('pfl-maxraises'),
-    ante: $('pfl-ante'), anteBy: $('pfl-ante-by'), splash: $('pfl-splash'), rakeType: $('pfl-raketype'), rakePct: $('pfl-rakepct'), rakeCap: $('pfl-rakecap'),
+    ante: $('pfl-ante'), anteBy: $('pfl-ante-by'), splash: $('pfl-splash'),
+    sideGame: $('pfl-side-game'), sideGameBox: $('pfl-side-game-box'), rakeType: $('pfl-raketype'), rakePct: $('pfl-rakepct'), rakeCap: $('pfl-rakecap'),
     limp: $('pfl-limp'), allin: $('pfl-allin'), jamPct: $('pfl-jampct'), eq3: $('pfl-eq3'),
     build: $('pfl-build'), solve: $('pfl-solve'), stop: $('pfl-stopbtn'),
     prog: $('pfl-prog'),
@@ -1993,6 +2010,7 @@ async function applySpot(spot, board, { ranges = true } = {}) {
   $('cfg-addallin').checked = spot.add_allin;
   // its payouts, or none: the last spot's must not stay in the form either
   postflopIcm.set(spot.icm || null);
+  postflopSide.set(spot.side_gains);
   state.board = board.match(/.{2}/g) || [];
   renderBoardInput(); renderDeckPicker();
   for (const who of ['oop', 'ip']) {

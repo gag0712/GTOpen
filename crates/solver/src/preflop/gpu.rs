@@ -1697,10 +1697,10 @@ impl PreflopGpu {
                 "blockers (card removal) need the coupled multiway model on the GPU".into(),
             );
         }
-        // ICM rewrites the terminal money per traverser, which only the
-        // normal plan's kernels read.
+        // ICM (and a side game) rewrites the terminal money per traverser,
+        // which only the normal plan's kernels read.
         if s.icm.is_some() && (cohorts || unrolled || _narrow) {
-            return Err("ICM games use the normal GPU plan".into());
+            return Err("ICM games and side games use the normal GPU plan".into());
         }
         // Side-pot terminals (unequal stacks) and the 3-way table have their
         // own kernels in the normal plan only; the shared-CDF throughput

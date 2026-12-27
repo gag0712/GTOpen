@@ -913,6 +913,10 @@ struct SpotRequest {
     /// Tournament payouts: terminals pay ICM prize-equity changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     icm: Option<solver::icm::postflop::PostflopIcm>,
+    /// A side game of the table: what each player gains when a given one wins
+    /// the pot, in bb (rows: the winner, first to act first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    side_gains: Option<solver::side_game::Gains>,
     /// The two players' position names, first to act first (e.g. BB, BTN).
     /// Labels only: the page shows them in place of OOP / IP. Kept in saves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1067,6 +1071,7 @@ impl SpotRequest {
                 max_raises: self.max_raises,
                 carry_aggressor_through_checks: None, // new build: Spot records Some(false)
                 icm: self.icm.clone(),
+                side_gains: self.side_gains.clone(),
             },
         })
     }
@@ -2771,12 +2776,17 @@ async fn pf_estimate(
     let est = tokio::task::spawn_blocking(move || {
         let est = solver::preflop::estimate_tree(&cfg)?;
         let plan = PfSize::before(&cfg, &est).plan(false);
-        Ok::<_, String>((est, plan))
+        // what a pot is worth in the side game, for the form to say
+        let side_gains = cfg
+            .side_game
+            .as_ref()
+            .map(|game| game.gains(cfg.positions.len()));
+        Ok::<_, String>((est, plan, side_gains))
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    let (est, plan) = est;
+    let (est, plan, side_gains) = est;
     let arena_mb = est.arena_len as f64 * 8.0 / 1e6;
     let (limit_nodes, limit_mb) = (
         solver::preflop::limit_nodes(),
@@ -2792,6 +2802,7 @@ async fn pf_estimate(
         "limit_nodes": limit_nodes,
         "limit_arena_mb": limit_mb,
         "plan": plan,
+        "side_gains": side_gains,
     })))
 }
 
@@ -4459,6 +4470,7 @@ fn no_spot() -> SpotRequest {
         oop: Vec::new(),
         ip: Vec::new(),
         icm: None,
+        side_gains: None,
         positions: None,
     }
 }
@@ -7598,8 +7610,7 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     let mut r = std::io::BufReader::new(file);
     let mut magic = [0u8; 10];
     r.read_exact(&mut magic).map_err(|e| e.to_string())?;
-    let kind = solver::save::Kind::of(&magic)?;
-    let small = kind.small;
+    let line = solver::save::Kind::of(&magic)?;
     let mut header_line = Vec::new();
     loop {
         let mut b = [0u8; 1];
@@ -7612,6 +7623,12 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     }
     let header: SaveHeaderPeek =
         serde_json::from_slice(&header_line).map_err(|e| format!("bad header: {e}"))?;
+    let kind = line.with(
+        header.shape.is_some(),
+        header.config.tree.side_gains.is_some(),
+        header.trust.is_some(),
+    )?;
+    let small = kind.small;
     // The real loader refuses an unknown engine tag; do it here, while the
     // current session still exists.
     if let Some(tag) = &header.algo {
@@ -7845,6 +7862,7 @@ fn spot_request_from_config(config: &SpotConfig) -> Option<SpotRequest> {
         oop: conv(&t.oop),
         ip: conv(&t.ip),
         icm: t.icm.clone(),
+        side_gains: t.side_gains.clone(),
         positions: None, // names are not part of the config; the caller adds them
     })
 }

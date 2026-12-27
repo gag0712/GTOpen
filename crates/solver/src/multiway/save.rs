@@ -32,7 +32,10 @@ const MAGIC: &str = "GTOMW1";
 /// Tournament (ICM) saves: older binaries refuse them.
 const MAGIC_ICM: &str = "GTOMW2";
 /// Saves with locks, with or without payouts: a binary that does not know
-/// locks would show the locked decisions as solved, so it refuses them.
+/// locks would show the locked decisions as solved, so it refuses them. The
+/// original GTOpen has the same line over its saves of a game with a side game
+/// (from its 1.74.0 on), which read the same way: the header says what is in
+/// one.
 const MAGIC_LOCKS: &str = "GTOMW3";
 /// Saves where the players have different bet or raise menus, with or without
 /// locks and payouts: older binaries show and rebuild a spot with the first
@@ -47,6 +50,11 @@ const MAGIC_SMALL_MORE: &str = "GTOMW6";
 /// ones, and get another: a full one, and a small one.
 const MAGIC_RULES: &str = "GTOMW7";
 const MAGIC_SMALL_RULES: &str = "GTOMW8";
+/// Saves of a cash game with a side game, whatever else is in them, small and
+/// full: older binaries would drop the side game and go on for the chips
+/// alone. Letters, because the original GTOpen goes on counting.
+const MAGIC_SIDE_GAME_SMALL: &str = "GTOMWS";
+const MAGIC_SIDE_GAME: &str = "GTOMWG";
 
 #[derive(Serialize, Deserialize)]
 pub struct MwSaveHeader {
@@ -150,7 +158,9 @@ pub fn save_small(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> 
         shape: Some(shape(&s.spot)),
         ..header(s, exploit_pct_pot)
     };
-    let magic = if !older_builds(&s.spot.tree) {
+    let magic = if s.spot.config.tree.side_gains.is_some() {
+        MAGIC_SIDE_GAME_SMALL
+    } else if !older_builds(&s.spot.tree) {
         MAGIC_SMALL_RULES
     } else if s.spot.config.tree.shared_sizing().is_none() || !s.locks.is_empty() {
         MAGIC_SMALL_MORE
@@ -166,7 +176,9 @@ pub fn save_small(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> 
 pub fn save(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> Result<(), String> {
     let mut w = BufWriter::new(w);
     let io = |e: std::io::Error| e.to_string();
-    let magic = if !older_builds(&s.spot.tree) {
+    let magic = if s.spot.config.tree.side_gains.is_some() {
+        MAGIC_SIDE_GAME
+    } else if !older_builds(&s.spot.tree) {
         MAGIC_RULES
     } else if s.spot.config.tree.shared_sizing().is_none() {
         MAGIC_SIZES
@@ -207,8 +219,8 @@ fn read_head(r: &mut impl BufRead) -> Result<(bool, MwSaveHeader), String> {
         .read_until(b'\n', &mut line)
         .map_err(|e| e.to_string())?;
     let small = match std::str::from_utf8(&line).unwrap_or("").trim_end() {
-        MAGIC | MAGIC_ICM | MAGIC_LOCKS | MAGIC_SIZES | MAGIC_RULES => false,
-        MAGIC_SMALL | MAGIC_SMALL_MORE | MAGIC_SMALL_RULES => true,
+        MAGIC | MAGIC_ICM | MAGIC_LOCKS | MAGIC_SIZES | MAGIC_RULES | MAGIC_SIDE_GAME => false,
+        MAGIC_SMALL | MAGIC_SMALL_MORE | MAGIC_SMALL_RULES | MAGIC_SIDE_GAME_SMALL => true,
         _ => return Err("not a three-player save".into()),
     };
     let mut line = String::new();

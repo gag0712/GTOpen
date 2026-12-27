@@ -31,7 +31,7 @@ Three-player postflop (`crates/server/src/multiway_api.rs`, solver in
 `crates/solver/src/multiway/`): `/api/mw/spot` takes `{board, ranges[3],
 starting_pot, stacks[3], sizes[3 streets]{bet, raise} or seat_sizes[3 seats][3
 streets]{bet, raise}, rake_pct, rake_cap, max_raises, allin_threshold (a
-percent), add_allin, seats[3]?, icm?}`;
+percent), add_allin, seats[3]?, icm?, side_gains?}`;
 `/api/mw/solve` (adds `engine`: `auto|gpu|cpu`, `algorithm`), `stop`, `status`
 (echoes `spot_request`), `node {path}`, `runouts {path}` and `exploit {path, exploiter}` in the
 heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),

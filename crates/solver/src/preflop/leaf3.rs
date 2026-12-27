@@ -571,7 +571,7 @@ impl PreflopSolver {
         for (&node, seats) in st.nodes.iter().zip(&st.seats) {
             let nd = &self.nodes[node as usize];
             out.extend(pot_inputs(
-                nd.pot,
+                self.felt_pot(nd),
                 self.leaf3_stack(node as usize, seats),
                 self.cfg.rake_pct / 100.0,
                 self.cfg.rake_cap,
@@ -625,7 +625,7 @@ impl PreflopSolver {
                     .collect();
                 let x = LeafNet3::features(
                     [&range[0], &range[1], &range[2]],
-                    nd.pot,
+                    self.felt_pot(nd),
                     self.leaf3_stack(st.nodes[k] as usize, &st.seats[k]),
                     self.cfg.rake_pct / 100.0,
                     self.cfg.rake_cap,
