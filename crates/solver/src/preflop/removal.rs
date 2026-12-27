@@ -49,7 +49,8 @@ pub const DECK_SCALE: f64 = 1326.0 / 1225.0;
 /// 4 suited combos and in 3 of 12 offsuit ones. A pair is in both, and so in
 /// the 3 of its 6 combos it should be.
 pub fn conditioned_mass(reach: &[f32], out: &mut [f64; NUM_CLASSES]) {
-    let rows = reach[..NUM_CLASSES].as_chunks::<13>().0;
+    let reach = &reach[..NUM_CLASSES];
+    let rows = reach.as_chunks::<13>().0;
     let mut total = 0f64;
     let mut per_card = [0f64; 13];
     for (rank, row) in rows.iter().enumerate() {
@@ -61,23 +62,42 @@ pub fn conditioned_mass(reach: &[f32], out: &mut [f64; NUM_CLASSES]) {
         per_card[rank] += 0.25 * sum;
         total += sum;
     }
-    for (rank, (row, out)) in rows.iter().zip(out.as_chunks_mut::<13>().0).enumerate() {
-        for column in 0..13 {
-            // Combos touching either hero card: those with card 1, plus those
-            // with card 2, less the one combo holding both (hero's own combo).
-            let per_class = if rank == column {
-                6.0
-            } else if rank > column {
-                4.0
-            } else {
-                12.0
-            };
-            let own = row[column] as f64 / per_class;
-            let compatible = total - per_card[rank] - per_card[column] + own;
-            out[column] = (DECK_SCALE * compatible).max(0.0);
-        }
+    // Combos touching either hero card: those with card 1, plus those with card 2, less the one
+    // combo holding both (hero's own combo).
+    let mut second = [0f64; NUM_CLASSES];
+    for (rank, (out, second)) in out
+        .as_chunks_mut::<13>()
+        .0
+        .iter_mut()
+        .zip(second.as_chunks_mut::<13>().0)
+        .enumerate()
+    {
+        *out = [total - per_card[rank]; 13];
+        *second = per_card;
+    }
+    for (h, (out, second)) in out.iter_mut().zip(&second).enumerate() {
+        let own = reach[h] as f64 / COMBOS[h];
+        *out = (DECK_SCALE * (*out - second + own)).max(0.0);
     }
 }
+
+/// [`class_combos`] of each class.
+const COMBOS: [f64; NUM_CLASSES] = {
+    let mut combos = [0.0; NUM_CLASSES];
+    let mut h = 0;
+    while h < NUM_CLASSES {
+        let (row, column) = (h / 13, h % 13);
+        combos[h] = if row == column {
+            6.0
+        } else if row > column {
+            4.0
+        } else {
+            12.0
+        };
+        h += 1;
+    }
+    combos
+};
 
 /// For every class of seat `p`, the chance that all the other seats hold
 /// their reaching hands once the class has its two cards: the product of

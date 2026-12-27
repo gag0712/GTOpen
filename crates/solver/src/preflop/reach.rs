@@ -3,7 +3,10 @@
 //! On the way down the tree each action changes one seat's range, and a terminal needs the weight
 //! of all of them. Counting them there would count most ranges many times over.
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    borrow::Cow,
+    sync::{Arc, OnceLock},
+};
 
 use super::{equity::NUM_CLASSES, reach_mass, removal::conditioned_mass};
 
@@ -14,6 +17,12 @@ pub(super) trait Reach: Sync {
     /// The weight of them all.
     fn mass(&self) -> f32 {
         reach_mass(self.weights())
+    }
+
+    /// Each class's part of that weight, which must not be 0.
+    fn dist(&self) -> Cow<'_, [f32]> {
+        let all = self.mass();
+        self.weights().iter().map(|&x| x / all).collect()
     }
 
     /// Multiplies each number of `chance` by the weight that is left once another seat holds the
@@ -38,6 +47,7 @@ pub(super) struct Held(Arc<Answers>);
 struct Answers {
     weights: Vec<f32>,
     mass: OnceLock<f32>,
+    dist: OnceLock<Vec<f32>>,
     left: OnceLock<Box<[f64; NUM_CLASSES]>>,
 }
 
@@ -46,6 +56,7 @@ impl From<Vec<f32>> for Held {
         Held(Arc::new(Answers {
             weights,
             mass: OnceLock::new(),
+            dist: OnceLock::new(),
             left: OnceLock::new(),
         }))
     }
@@ -71,6 +82,14 @@ impl Reach for Held {
 
     fn mass(&self) -> f32 {
         *self.0.mass.get_or_init(|| reach_mass(&self.0.weights))
+    }
+
+    fn dist(&self) -> Cow<'_, [f32]> {
+        let dist = self.0.dist.get_or_init(|| {
+            let all = self.mass();
+            self.0.weights.iter().map(|&x| x / all).collect()
+        });
+        dist.into()
     }
 
     fn thin(&self, chance: &mut [f64; NUM_CLASSES]) {

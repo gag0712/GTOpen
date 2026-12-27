@@ -4,7 +4,10 @@
 //! cards before taking the board. This couples hand strengths without the old
 //! independent heads-up product. It is NOT exact compatible-card dealing:
 //! overlapping narrow ranges remain a material source of card-removal error.
-use std::sync::{Arc, OnceLock};
+use std::{
+    cell::RefCell,
+    sync::{Arc, OnceLock},
+};
 
 use super::equity::{class_index, NUM_CLASSES};
 use crate::evaluator::evaluate7;
@@ -59,7 +62,7 @@ pub struct CoupledDeck {
 }
 
 /// Particles `equities` takes side by side.
-const LANES: usize = 8;
+pub(super) const LANES: usize = 8;
 /// Room for a particle's groups, in whole fours.
 const GROUPS: usize = NUM_CLASSES.next_multiple_of(4);
 
@@ -82,6 +85,30 @@ struct Block {
 #[derive(Clone, Copy)]
 #[repr(align(16))]
 struct Four([f32; 4]);
+
+const ZERO: Four = Four([0.0; 4]);
+
+/// Where `equities` works a pot out. Each thread keeps one: to clear this much for every pot takes
+/// about as long as a pot on eight samples.
+struct Room {
+    /// A class's weight for four opponents side by side: one load for all.
+    weights: [[Four; 256]; 2],
+    /// The weight up to each place, for all particles of a block.
+    below: [[[Four; LANES]; 256]; 2],
+    /// By opponent, the weight below each group. Nothing is below the first.
+    cdf: [[f32; GROUPS + 1]; 8],
+    /// Each group's share of the pot.
+    shares: [[f32; 256]; LANES],
+}
+
+thread_local! {
+    static ROOM: RefCell<Box<Room>> = RefCell::new(Box::new(Room {
+        weights: [[ZERO; 256]; 2],
+        below: [[[ZERO; LANES]; 256]; 2],
+        cdf: [[0.0; GROUPS + 1]; 8],
+        shares: [[0.0; 256]; LANES],
+    }));
+}
 
 struct Rng(u64);
 impl Rng {
@@ -199,18 +226,18 @@ impl CoupledDeck {
         });
         let to_end = count.min(blocks.len() - first);
         let run = [&blocks[first..first + to_end], &blocks[..count - to_end]];
-        match n {
+        ROOM.with_borrow_mut(|room| match n {
             0 => [1.0; NUM_CLASSES],
-            1 => sweep::<1, 1>(run, opponents, rule(QUAD_T1, QUAD_W1)),
-            2 => sweep::<2, 1>(run, opponents, two_opponents),
-            3 => sweep::<3, 1>(run, opponents, rule(QUAD_T2, QUAD_W2)),
-            4 => sweep::<4, 1>(run, opponents, rule(QUAD_T3, QUAD_W3)),
-            5 => sweep::<5, 2>(run, opponents, rule(QUAD_T3, QUAD_W3)),
-            6 => sweep::<6, 2>(run, opponents, rule(QUAD_T4, QUAD_W4)),
-            7 => sweep::<7, 2>(run, opponents, rule(QUAD_T4, QUAD_W4)),
-            8 => sweep::<8, 2>(run, opponents, rule(QUAD_T, QUAD_W)),
+            1 => sweep::<1, 1>(room, run, opponents, rule(QUAD_T1, QUAD_W1)),
+            2 => sweep::<2, 1>(room, run, opponents, two_opponents),
+            3 => sweep::<3, 1>(room, run, opponents, rule(QUAD_T2, QUAD_W2)),
+            4 => sweep::<4, 1>(room, run, opponents, rule(QUAD_T3, QUAD_W3)),
+            5 => sweep::<5, 2>(room, run, opponents, rule(QUAD_T3, QUAD_W3)),
+            6 => sweep::<6, 2>(room, run, opponents, rule(QUAD_T4, QUAD_W4)),
+            7 => sweep::<7, 2>(room, run, opponents, rule(QUAD_T4, QUAD_W4)),
+            8 => sweep::<8, 2>(room, run, opponents, rule(QUAD_T, QUAD_W)),
             _ => panic!("{n} opponents in one pot"),
-        }
+        })
     }
 
     fn blocks(&self) -> &[Block] {
@@ -249,25 +276,33 @@ impl CoupledDeck {
 /// it with its ties (`upto`). `T` is the tables of four that `N` fills.
 #[inline(always)]
 fn sweep<const N: usize, const T: usize>(
+    room: &mut Room,
     run: [&[Block]; 2],
     opponents: &[&[f32]],
     share: impl Fn([f32; N], [f32; N]) -> f32,
 ) -> [f64; NUM_CLASSES] {
-    // a class's weight for four opponents side by side: one load for all
-    let mut weights = [[Four([0.0; 4]); 256]; T];
+    // (what earlier pots left in there is in columns that nothing reads)
+    let Room {
+        weights,
+        below,
+        cdf,
+        shares,
+    } = room;
+    let weights = weights
+        .first_chunk_mut::<T>()
+        .expect("a table for each four");
+    let below = below.first_chunk_mut::<T>().expect("a table for each four");
+    let cdf = cdf.first_chunk_mut::<N>().expect("a row for each opponent");
     for (q, dist) in opponents.iter().enumerate() {
         for (row, &x) in weights[q / 4].iter_mut().zip(&dist[..NUM_CLASSES]) {
             row.0[q % 4] = x;
         }
     }
     let mut sums = [0f64; NUM_CLASSES];
-    let mut below = [[[Four([0.0; 4]); LANES]; 256]; T];
-    let mut cdf = [[0f32; GROUPS + 1]; N];
-    let mut shares = [[0f32; 256]; LANES];
     for block in run.into_iter().flatten() {
         // the weight up to each place, all particles at once
-        for (table, below) in weights.iter().zip(&mut below) {
-            let mut sum = [Four([0.0; 4]); LANES];
+        for (table, below) in weights.iter().zip(&mut *below) {
+            let mut sum = [ZERO; LANES];
             for (order, below) in block.order.iter().zip(below.iter_mut()) {
                 let order = u64::from_le_bytes(*order);
                 for l in 0..LANES {
@@ -298,7 +333,14 @@ fn sweep<const N: usize, const T: usize>(
         }
         for (sum, group) in sums.iter_mut().zip(&block.group) {
             let group = u64::from_le_bytes(*group);
-            let v = |l: usize| shares[l][(group >> (8 * l)) as usize & 255];
+            // Fetched one by one: left to itself the compiler takes x86-64's instruction for
+            // eight at once (gather), which is slower than that on AMD's processors and, since
+            // their update of 2023, on most of Intel's.
+            let v = |l: usize| {
+                let share = &shares[l][(group >> (8 * l)) as usize & 255];
+                // SAFETY: a reference is good to read from
+                unsafe { std::ptr::read_volatile(share) }
+            };
             let (a, b) = ((v(0) + v(1)) + (v(2) + v(3)), (v(4) + v(5)) + (v(6) + v(7)));
             *sum += (a + b) as f64;
         }

@@ -985,7 +985,8 @@ impl PreflopSolver {
                 return;
             }
             let mut value = [v_t[j]; NUM_CLASSES];
-            for (t, &(_, mask)) in pots[..j].iter().enumerate() {
+            let chance = prob.iter().copied().fold(0.0, f64::max);
+            for (t, &(amount, mask)) in pots[..j].iter().enumerate() {
                 let mut opp_seats = [0usize; 9];
                 let mut n_opp = 0usize;
                 for q in 0..self.n {
@@ -998,7 +999,7 @@ impl PreflopSolver {
                 for (dst, &q) in opponents[..n_opp].iter_mut().zip(&opp_seats[..n_opp]) {
                     *dst = &dists.buf[q];
                 }
-                let b = self.showdown_shares(&opponents[..n_opp]);
+                let b = self.showdown_shares(&opponents[..n_opp], chance * amount, node);
                 let c = v_t[t] - v_t[t + 1];
                 for h in 0..NUM_CLASSES {
                     value[h] += b[h] * c;

@@ -1516,14 +1516,17 @@ impl PreflopSolver {
     }
 
     /// Showdown shares against normalized opponents in a pot with 3+ seats.
+    /// `weight`: how often it comes up times its size (`sample_share`).
     fn multiway_shares<D: AsRef<[f32]>>(
         &self,
         model: &multiway::CoupledDeck,
         opponents: &[D],
+        weight: f64,
+        node: usize,
     ) -> [f64; NUM_CLASSES] {
         match (&self.three_way, opponents) {
             (Some(table), [a, b]) => table.shares(a.as_ref(), b.as_ref()),
-            _ => model.equities_on(opponents, self.share.window()),
+            _ => model.equities_on(opponents, self.share.window(weight, node)),
         }
     }
 
@@ -2840,21 +2843,16 @@ impl PreflopSolver {
                 let rake = self.rake_of(nd.pot);
                 let pot_eff = nd.pot - rake;
                 if !nd.side_pots.is_empty() {
-                    self.side_pot_value(nd, p, reaches, prob, out);
+                    self.side_pot_value(node, p, reaches, prob, out);
                     return;
                 }
                 // normalized opponent class distributions
-                let mut dists: Vec<Vec<f32>> = Vec::new();
-                for (q, reach_q) in reaches.iter().enumerate() {
-                    if q != p && nd.live & (1 << q) != 0 {
-                        let s = reach_q.mass();
-                        if s > 0.0 {
-                            dists.push(reach_q.weights().iter().map(|&x| x / s).collect());
-                        }
-                    }
-                }
+                let dists: Vec<_> = (0..self.n)
+                    .filter(|&q| q != p && nd.live & (1 << q) != 0 && reaches[q].mass() > 0.0)
+                    .map(|q| reaches[q].dist())
+                    .collect();
                 if let (Some(model), true) = (&self.multiway, nd.live.count_ones() >= 3) {
-                    let equities = self.multiway_shares(model, &dists);
+                    let equities = self.multiway_shares(model, &dists, prob * nd.pot, node);
                     // a flop three players see: the three-player net's correction, when it is on
                     let corr = self.leaf3_correction(node, p);
                     for h in 0..NUM_CLASSES {
@@ -2944,12 +2942,13 @@ impl PreflopSolver {
     /// priced as showdown equity under every realization model.
     fn side_pot_value(
         &self,
-        nd: &PNode,
+        node: usize,
         p: usize,
         reaches: &[impl Reach],
         prob: f64,
         out: &mut [f32],
     ) {
+        let nd = &self.nodes[node];
         let scale = if nd.pot > 0.0 {
             (nd.pot - self.rake_of(nd.pot)) / nd.pot
         } else {
@@ -2960,14 +2959,11 @@ impl PreflopSolver {
             if mask & (1 << p) == 0 {
                 continue;
             }
-            let opponents: Vec<Vec<f32>> = (0..self.n)
+            let opponents: Vec<_> = (0..self.n)
                 .filter(|&q| q != p && mask & (1 << q) != 0)
-                .map(|q| {
-                    let s = reaches[q].mass();
-                    reaches[q].weights().iter().map(|&x| x / s).collect()
-                })
+                .map(|q| reaches[q].dist())
                 .collect();
-            let shares = self.showdown_shares(&opponents);
+            let shares = self.showdown_shares(&opponents, prob * amount, node);
             for h in 0..NUM_CLASSES {
                 won[h] += amount * scale * shares[h];
             }
@@ -2980,7 +2976,13 @@ impl PreflopSolver {
     /// Each hero class's expected share of one pot against normalized
     /// opponent class distributions: the symmetrized pairwise table heads-up, the game's
     /// multiway model (coupled deck, or the legacy pairwise product) 3+ way.
-    fn showdown_shares<D: AsRef<[f32]>>(&self, opponents: &[D]) -> [f64; NUM_CLASSES] {
+    /// `weight`: see `multiway_shares`.
+    fn showdown_shares<D: AsRef<[f32]>>(
+        &self,
+        opponents: &[D],
+        weight: f64,
+        node: usize,
+    ) -> [f64; NUM_CLASSES] {
         let mut out = [1.0f64; NUM_CLASSES];
         if opponents.is_empty() {
             return out;
@@ -2988,7 +2990,7 @@ impl PreflopSolver {
         if opponents.len() >= 2
             && let Some(model) = &self.multiway
         {
-            return self.multiway_shares(model, opponents);
+            return self.multiway_shares(model, opponents, weight, node);
         }
         if let [dist] = opponents {
             let dist = dist.as_ref();
