@@ -26,21 +26,23 @@
 // chances: the product of their heads-up chances, normalized, exactly as
 // icm_range_odds() on the CPU. A range meets others in many pots, and those who
 // have folded ask for the same as those who have not: so pf_icm_rows first works
-// out, once a range, what it does against every hand.
+// out, once a range and traverser, what it does against every hand.
 
 typedef unsigned int u32;
 #define NC 169
 #define ICM_SEATS 9
 #define ICM_WARPS 2 // of a block of pf_icm_prepare
 
-// How the ranges of `blocks` do against every hand: how often they win (`table`
-// = bal) or split (`table` = ties). A block for each range. The table is by the
-// range's hand, so that all threads read the same part of it.
+// How the ranges that one seat looks at (the rows `read` from `first` on) do
+// against every hand: how often they win (`table` = bal) or split (`table` =
+// ties). A block for each range. The table is by the range's hand, so that all
+// threads read the same part of it.
 extern "C" __global__ void pf_icm_rows(
-    const u32* __restrict__ blocks, u32 first, const float* __restrict__ table,
-    const float* __restrict__ reach, const float* __restrict__ reach_mass, float* rows)
+    const u32* __restrict__ read, u32 first, const u32* __restrict__ blocks,
+    const float* __restrict__ table, const float* __restrict__ reach,
+    const float* __restrict__ reach_mass, float* rows)
 {
-    u32 row = first + blockIdx.x, block = blocks[row];
+    u32 row = read[first + blockIdx.x], block = blocks[row];
     float m = reach_mass[block];
     // Nobody reads this row: where a seat has no hand left everybody else's
     // terminal is left before its odds (pf_icm_prepare).
