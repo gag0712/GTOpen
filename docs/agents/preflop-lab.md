@@ -192,14 +192,19 @@ game). Config shape (see `PreflopConfig` in
   `legacy_product`; RE-SOLVE preserves that model. Build a fresh game to change
   models. V2 saves require model metadata and are refused by old binaries.
 - A round learns on a share of those samples, 64 at first, another run of them
-  for every seat's update, the same on all three engines
-  (`preflop/sample_share.rs`); every accuracy check reads all of them. The rule
-  for how many is `SharePlan`: 64 down to a gap of 0.003 bb, 256 down to 0.001,
-  then all, and all as soon as the gap stops falling. Both loops of the server
-  ask it at each check. `GTOPEN_FULL_SAMPLES=1` learns on all of them from the
-  start, to compare. Measurements and tests in "Learning on a share of the
+  for every seat's update (`preflop/sample_share.rs`). The rule for how many is
+  `SharePlan`, and both loops of the server ask it at each check. Cards and a
+  Mac's GPU: 64 down to a gap of 0.003 bb, 256 down to 0.001, then all, the
+  same for every pot, and all in every check. The processor (`learn_by`): 64
+  down to 0.02, 256 down to 0.001, then all, but pots that hardly ever come up
+  read fewer, in a solve's checks too (`check_accuracy`). All as soon as the gap
+  stops falling; on the processor first for the pots that count, then for every
+  one. Whatever else is asked for, a hand's EVs for one, is priced on all.
+  `learn_on` lets the processor learn as the cards do: that is for the tests
+  that compare the engines. `GTOPEN_FULL_SAMPLES=1` learns on all of them from
+  the start, to compare. Measurements and tests in "Learning on a share of the
   samples" in `docs/technical_reference.md`.
-- Three engines play the same rounds: the CPU's (`preflop/mod.rs`), CUDA's
+- Three engines play the same rounds (but for the samples): the CPU's (`preflop/mod.rs`), CUDA's
   (`preflop/kernels.cu`, which AMD cards run too) and the Mac's
   (`metal/preflop/kernels.metal`, laid out by `plan.rs` beside it;
   [metal.md](../metal.md#the-preflop-lab)). Change what a

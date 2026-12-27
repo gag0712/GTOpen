@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.121.2 - 2026-12-28
+
+- The Preflop Lab solves games of six and more players two to five times as fast on a computer without a graphics card. On a Ryzen 7 9800X3D a six-handed 100 bb game is within 0.005 bb after 12 seconds instead of 26, an eight-handed 25 bb game after 4 instead of 20.
+- It works out roughly what hardly ever comes up, and more closely than before what matters. The accuracy you ask for means what it always did. A game that is solved again can come out a little different where two actions are worth nearly the same.
+- Solves on a graphics card and on a Mac's GPU go on as before.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.121.1 - 2026-12-28
 
 - Flops, turns and rivers with two players solve faster on a computer without a graphics card. A round takes about a sixth less time, on the river a third less, and an accuracy check about a quarter less. On a Ryzen 7 9800X3D a flop of 1.35 million spots takes 0.26 seconds a round instead of 0.31. The answers are the same to the last digit.

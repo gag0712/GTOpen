@@ -281,7 +281,7 @@ fn solve_loop(
         learning.measured(round, total);
         gpu.learn_on(learning.samples())?;
         // (the CPU goes on from here should the GPU fail)
-        s.learn_on(learning.samples())?;
+        s.learn_by(learning);
         {
             let mut st = lock_unpoisoned(status);
             st.ends = plan.ends(start.saturating_add(max));

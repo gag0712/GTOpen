@@ -258,7 +258,7 @@ fn stack_off_raises_the_price_of_flop_calls() {
         let (bb, nd) = (3, &s.nodes[t]);
         let w = weights(4);
         let (mut chip, mut value) = ([0f32; NUM_CLASSES], [0f32; NUM_CLASSES]);
-        s.chip_terminal_value(t, bb, &w, &mut chip);
+        s.chip_terminal_value(t, bb, &w, 1.0, &mut chip);
         s.terminal_value(t, bb, &w, &mut value);
         // Value is linear in the chip share b: fit it across classes.
         let prob: f64 = (0..4)

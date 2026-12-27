@@ -190,8 +190,9 @@ How it works:
 - Pots of three and more players take most of the time. In each of the coupled
   deck's 1,024 samples the classes that tie share one integral, worked out by a
   Gauss rule with as many points as the number of opponents needs. A round reads
-  64 of the samples until the solve is nearly done, the very ones the CPU engine
-  reads (`preflop/sample_share.rs`), a check all of them.
+  64 of the samples until the solve is nearly done, a check all of them
+  (`preflop/sample_share.rs`; the CPU engine reads the very same ones after
+  `learn_on`, by which the tests compare the two).
 - With payouts a seat's value is linear in its chances of the pots. `prizes`
   works out what each pot is worth before the pots are priced. Where it changes
   nothing for a seat which of the others win, that is done once for the whole

@@ -2860,7 +2860,7 @@ fn pf_publish_gpu_snapshot(
 /// strategies being measured, not the blend the solve iterates on.
 fn pf_measured_gaps(s: &mut solver::preflop::PreflopSolver) -> (Vec<f64>, Vec<f64>) {
     s.leaf_measure_begin();
-    let out = s.gaps_and_evs();
+    let out = s.check_accuracy();
     s.leaf_measure_end();
     out
 }
@@ -2919,6 +2919,7 @@ fn pf_finish_preflop(
     error: Option<String>,
 ) {
     s.set_stop_flag(None);
+    s.read_every_sample();
     let mut st = lock_unpoisoned(status);
     if end == PfEnd::Interrupted {
         st.invalidate_accuracy(s.iteration);
@@ -3168,8 +3169,9 @@ async fn pf_solve(
             let _clear_stop = ClearStop(solver.clone());
 
             // Pots with three or more players: learn on a share of the sample
-            // deals while the solve is far from its end, check on all of them.
-            // A game already measured as close to solved begins on more.
+            // deals while the solve is far from its end, check on all of them
+            // (the processor: on those of the pots that count). A game already
+            // measured as close to solved begins on more.
             let mut learning = SharePlan::new();
             {
                 let mut s = lock_unpoisoned(&solver);
@@ -3177,7 +3179,7 @@ async fn pf_solve(
                 if st.accuracy_iteration == Some(s.iteration) {
                     learning.measured(s.iteration, st.gap_total);
                 }
-                s.learn_on(learning.samples()).expect("whole steps");
+                s.learn_by(&learning);
                 s.leaf_refresh_every(REFRESH_EVERY);
             }
 
@@ -3797,7 +3799,7 @@ async fn pf_solve(
                         .map(|(g, _)| g)
                         .sum();
                     learning.measured(iteration, total);
-                    s.learn_on(learning.samples()).expect("whole steps");
+                    s.learn_by(&learning);
                     #[cfg(feature = "card")]
                     if let Some(g) = gpu.as_mut() {
                         if g.can_rotate() && g.learning_samples() != learning.samples() {

@@ -1180,7 +1180,7 @@ impl PreflopSolver {
         seats.map(|q| {
             let seat = q as usize;
             let mut v = [0f32; NUM_CLASSES];
-            self.plain_terminal_value(node, seat, norm, &mut v);
+            self.plain_terminal_value(node, seat, norm, 1.0, &mut v);
             let inv = nd.invested[seat];
             v.iter()
                 .map(|&x| ((x as f64 + inv) / nd.pot) as f32)
@@ -1218,7 +1218,7 @@ impl PreflopSolver {
             // the blocker pricing in chips: chance x (pot x conditioned share - invested).
             // With tournament payouts too: they turn the share into prize money afterwards.
             let mut v = [0f32; NUM_CLASSES];
-            self.chip_terminal_value(node, seat, norm, &mut v);
+            self.chip_terminal_value(node, seat, norm, 1.0, &mut v);
             // every other seat's reach has a mass of 1, so the chance is the opponent's conditioned mass
             let mut chance = [0f64; NUM_CLASSES];
             super::removal::conditioned_mass(&norm[seats[1 - side] as usize], &mut chance);
@@ -1555,7 +1555,7 @@ impl PreflopSolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preflop::{equity::EquityTable, leafnet::constant_net, PreflopConfig};
+    use crate::preflop::{equity::EquityTable, leafnet::constant_net, reach::held, PreflopConfig};
 
     fn table() -> Arc<EquityTable> {
         static T: std::sync::OnceLock<Arc<EquityTable>> = std::sync::OnceLock::new();
@@ -2139,8 +2139,7 @@ mod tests {
         let settled = s.leaf.as_ref().unwrap().corr.clone();
         assert!(!s.leaf_values_stale());
         // one seat's sweep of the next pass, as STOP leaves it
-        let mut reaches = s.root_reaches();
-        s.traverse(0, 0, &mut reaches, 0, 0);
+        s.traverse(0, 0, &mut held(&s.root_reaches()), 0, 0);
         assert_eq!(s.iteration, 20);
         assert!(
             !s.leaf_values_stale(),

@@ -136,7 +136,7 @@ fn preflop(args: &[String]) {
         .and_then(|v| v.parse().ok())
         .unwrap_or(50);
     if cpu {
-        s.learn_on(learning.samples()).expect("sample share");
+        s.learn_by(&learning);
         for round in 1..=max {
             let t = Instant::now();
             s.iterate();
@@ -149,13 +149,13 @@ fn preflop(args: &[String]) {
             let t = Instant::now();
             s.leaf_measure_begin();
             let leaf = t.elapsed().as_secs_f64();
-            let gap = s.gaps_and_evs().0.iter().sum::<f64>();
+            let gap = s.check_accuracy().0.iter().sum::<f64>();
             s.leaf_measure_end();
             out.line(serde_json::json!({"event": "check", "round": round, "gap": gap, "leaf_seconds": leaf,
                 "seconds": t.elapsed().as_secs_f64()}));
             if round % switch_every == 0 {
                 learning.measured(round, gap);
-                s.learn_on(learning.samples()).expect("sample share");
+                s.learn_by(&learning);
             }
             if gap < stop {
                 break;
