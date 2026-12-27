@@ -1340,14 +1340,21 @@ impl Small {
         v
     }
 
-    /// The river's part of a download.
-    fn download_river(&self, stream: &Arc<CudaStream>, s: &mut MwSolver) -> Result<(), String> {
+    /// The river's part of a download, the average only where it is asked for:
+    /// these are numbers to a scale that comes with the rest.
+    fn download_river(
+        &self,
+        stream: &Arc<CudaStream>,
+        s: &mut MwSolver,
+        include_strat: bool,
+    ) -> Result<(), String> {
         let Some(arenas) = &self.arenas else {
             return Ok(());
         };
         for p in 0..NP {
             let runs = &self.split.parts[1][p].runs;
-            for (which, store) in [&mut s.regrets[p], &mut s.strat[p]].into_iter().enumerate() {
+            let stores = [&mut s.regrets[p], &mut s.strat[p]].into_iter();
+            for (which, store) in stores.take(1 + include_strat as usize).enumerate() {
                 let host = small::numbers_of(store);
                 unpack_river(stream, self.river, &arenas[which][p], which, runs, host)?;
             }
@@ -2962,7 +2969,7 @@ impl MwGpuSolver {
                     }
                 }
                 if let Some(small) = &self.small {
-                    small.download_river(st, &mut s)?;
+                    small.download_river(st, &mut s, include_strat)?;
                 }
                 if let (Some(pr), Some(ps)) = (prd, psc) {
                     let mut host: [Store; NP] = std::array::from_fn(|p| Store::i16(ds[p], nn));
@@ -4529,6 +4536,34 @@ mod tests {
                     back.iterate().unwrap();
                     assert_eval_matches(&mut back, &format!("{label} taken up again"));
                 }
+            }
+        }
+    }
+
+    /// Asked for what was learned alone, a card gives no number of the average,
+    /// also where the river's numbers come from an arena of their own.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn gpu_regrets_alone_leave_the_average_empty() {
+        let sp = spot("Ks9d4c7h", [60.0; 3], "50", "a", 0.0);
+        let bits_16 = MwGpuOptions {
+            storage: Some(Storage::Compressed),
+            ..Default::default()
+        };
+        let small = RiverMode::ALL.map(|river| small_opts(river, None));
+        for o in small.into_iter().chain([bits_16]) {
+            let mut g = MwGpuSolver::with_options(sp.clone(), Algorithm::Dcfr, &o).unwrap();
+            for _ in 0..3 {
+                g.iterate().unwrap();
+            }
+            let (mut all, mut learned) = (g.to_cpu().unwrap(), g.to_cpu_regrets().unwrap());
+            for p in 0..NP {
+                let label = format!("player {p}, {}", g.describe());
+                let [a, b] = [&mut all, &mut learned].map(|s| small::numbers_of(&mut s.regrets[p]));
+                assert!(a == b && b.iter().any(|&x| x != 0), "{label}");
+                let [a, b] = [&mut all, &mut learned].map(|s| small::numbers_of(&mut s.strat[p]));
+                assert!(a.iter().any(|&x| x != 0), "{label}");
+                assert!(b.iter().all(|&x| x == 0), "{label}");
             }
         }
     }
