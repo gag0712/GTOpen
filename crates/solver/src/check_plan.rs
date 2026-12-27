@@ -98,10 +98,10 @@ impl CheckPlan {
     }
 
     /// The Preflop Lab; `target` is the summed gap in bb. `slow`: every seat
-    /// still learns and Leafnet prices the flops. Its first refresh comes with
-    /// the first step and moves everything, so nothing can end there. On the
-    /// way to a low target it also looks for the gaps at which its rounds learn
-    /// on more samples (`SharePlan`).
+    /// still learns and Leafnet prices the flops, whose values move with the
+    /// ranges, so nothing can end at the first step. On the way to a low target
+    /// it also looks for the gaps at which its rounds learn on more samples
+    /// (`SharePlan`).
     pub fn preflop(base: u32, target: f64, slow: bool) -> CheckPlan {
         let first = if base == 0 && slow { 2 } else { 1 };
         let mut marks: Vec<f64> = sample_share::marks().filter(|&m| m > target).collect();
