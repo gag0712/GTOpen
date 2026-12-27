@@ -3820,7 +3820,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   function renderLegend(v, colors) {
     const hands = evOn && evHands();
     if (hands) {
-      els.legend.innerHTML = evLegend(v, hands, { icm: JSON.parse(S.builtCfg || '{}').icm, atReads: S.evAtReads })
+      els.legend.innerHTML = evLegend(v, hands, { icm: JSON.parse(S.builtCfg || '{}').icm, side: JSON.parse(S.builtCfg || '{}').side_game, atReads: S.evAtReads })
         .map(([color, words]) => (color ? `<span class="key"><i style="background:${color}"></i>${esc(words)}</span>` : `<span class="key dim">${esc(words)}</span>`)).join('');
       return;
     }

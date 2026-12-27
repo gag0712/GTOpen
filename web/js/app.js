@@ -1004,6 +1004,7 @@ function renderStrip() {
     money.push(`rake ${+spot.rake_pct}%${+spot.rake_cap > 0 ? ` cap ${+spot.rake_cap}` : ''}`);
   }
   if (spot.icm) money.push(payoutsText(spot.icm));
+  if (spot.side_gains) money.push('side game');
   $('ss-money').textContent = money.join(' · ');
   $('ss-sizes').textContent = sizeSummary(spot);
 

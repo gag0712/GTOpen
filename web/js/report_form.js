@@ -10,10 +10,11 @@ import { positionLabel, spotSeats } from './positions.js';
 
 const num = x => (Number.isFinite(+x) ? String(+(+x).toFixed(2)) : '?');
 
-/** The spot a report would run, in one line: "BB vs BTN · pot 20.5 · stack 89.75 · 5% rake". */
+/** The spot a report would run, in one line: "BB vs BTN · pot 20.5 · stack 89.75 · 5% rake"
+ *  (and " · side game" for a spot with one). */
 export function spotLine(spot) {
   if (!spot) return '';
-  const rake = +spot.rake_pct > 0 ? ` · ${num(spot.rake_pct)}% rake` : '';
+  const rake = (+spot.rake_pct > 0 ? ` · ${num(spot.rake_pct)}% rake` : '') + (spot.side_gains ? ' · side game' : '');
   if (Array.isArray(spot.ranges)) {
     const stacks = [...new Set((spot.stacks || []).map(num))].join(' / ');
     return `${spotSeats(spot).join(' · ')} · pot ${num(spot.starting_pot)} · stack${stacks.includes('/') ? 's' : ''} ${stacks}${rake}`;

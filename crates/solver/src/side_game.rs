@@ -382,6 +382,16 @@ pub fn extra_pot(gains: &Gains, live: u32) -> f64 {
     seats.iter().map(|&p| swing(gains, live, p)).sum::<f64>() / seats.len() as f64
 }
 
+/// What a flop's side game has to pass before anything is built on it, as a
+/// report does: `payouts`, whether the flop has them too.
+pub fn check_gains(gains: Option<&Gains>, payouts: bool, players: usize) -> Result<(), String> {
+    match gains {
+        None => Ok(()),
+        Some(_) if payouts => Err(NOT_WITH_ICM.into()),
+        Some(gains) => validate_gains(gains, players),
+    }
+}
+
 /// Whether a table given for `players` players can be used (a flop's own
 /// `TreeConfig.side_gains`).
 pub fn validate_gains(gains: &Gains, players: usize) -> Result<(), String> {

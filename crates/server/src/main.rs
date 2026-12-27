@@ -4543,7 +4543,7 @@ fn report_node_stats(
     pot: f64,
 ) -> (Vec<serde_json::Value>, Option<serde_json::Value>) {
     let mut players = Vec::new();
-    for player in &view.players {
+    for (p, player) in view.players.iter().enumerate() {
         let (mut wev, mut weq, mut wt) = (0f64, 0f64, 0f64);
         for h in &player.hands {
             if let (Some(eq), Some(ev)) = (h.eq, h.ev) {
@@ -4558,7 +4558,10 @@ fn report_node_stats(
         } else {
             (0.0, 0.0)
         };
-        let eqr = if eq > 0.02 { ev / (pot * eq) } else { 0.0 };
+        // (with prizes or a side game winning the pot is worth something else,
+        // as in the line summaries)
+        let worth = view.worth.map_or(pot, |w| w[p]);
+        let eqr = if eq > 0.02 { ev / (worth * eq) } else { 0.0 };
         players.push(serde_json::json!({"ev": ev, "eq": eq, "eqr": eqr}));
     }
     let strat = view.player.map(|actor| {
@@ -4643,6 +4646,8 @@ fn report_check_spot(req: &ReportRequest) -> Result<(), ApiError> {
             "pot and stacks must be positive finite numbers",
         ));
     }
+    solver::side_game::check_gains(req.spot.side_gains.as_ref(), req.spot.icm.is_some(), 2)
+        .map_err(bad_request)?;
     if let Some(v) = &req.villain {
         if v.player > 1 {
             return Err(bad_request("villain must be 0 (OOP) or 1 (IP)"));
@@ -6178,6 +6183,9 @@ struct ReportSummary {
     rake_pct: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rake_cap: Option<f64>,
+    /// The flops were solved with a side game.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    side_game: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_raises: Option<u64>,
     /// Convergence target, % pot.
@@ -6341,6 +6349,7 @@ fn report_summary(v: &serde_json::Value, size: Option<f64>) -> ReportSummary {
         stack: num("effective_stack"),
         rake_pct: num("rake_pct"),
         rake_cap: num("rake_cap"),
+        side_game: !list("side_gains").is_empty(),
         max_raises: spot
             .and_then(|s| s.get("max_raises"))
             .and_then(|x| x.as_u64()),

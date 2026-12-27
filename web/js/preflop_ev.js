@@ -66,11 +66,11 @@ export function evColor(ev, most) {
 }
 
 /** The legend of the EV view, as [colour or null, words]. `hands` is what `handEv` gave for each.
- *  `icm`: the game is played for prize money. `atReads`: say so (AT_READS). */
-export function evLegend(view, hands, { icm, atReads } = {}) {
+ *  `icm`: the game is played for prize money, `side`: it has a side game. `atReads`: say so (AT_READS). */
+export function evLegend(view, hands, { icm, side, atReads } = {}) {
   const canFold = view.actions.some(a => a.kind === 'fold');
   return [
-    [null, `colors and numbers = what the hand makes from here on, in bb${icm ? ' of prize money' : ''}:`],
+    [null, `colors and numbers = what the hand makes from here on, in bb${icm ? ' of prize money' : side ? ', the side game included' : ''}:`],
     [evColor(0), `0 = ${canFold ? 'folding now' : 'giving the hand up'}`],
     [evColor(1, 100), 'a little'],
     [evColor(1, 1), 'the most'],

@@ -15,6 +15,9 @@ assert.equal(facts.context, '$2/5 · 100bb · 6-max · 5% rake');
 assert.equal(facts.detail,
   'pot 6 · stack 100 · sizes F 33 75/r60 · T 75/r60 · R 75/r60 · target 0.35%');
 
+// A side game changes every EV of the report, so its card says so.
+assert.equal(reportCardFacts({ ...full, side_game: true }).context, '$2/5 · 100bb · 6-max · 5% rake · side game');
+
 // Different OOP/IP menus name the side; a swept grid is its own label.
 const split = reportCardFacts({ ...full, ip_sizes: ['50/r60', '50/r60', '50/r60'], sweep_sizes: [25, 33.5, 50] });
 assert.match(split.detail, /sizes OOP F 33 75\/r60 · T 75\/r60 · R 75\/r60 · IP F 50\/r60/);

@@ -12,6 +12,7 @@
 import { rank, suit, cardFromString, comboIndex, weightsToText, RANKS } from './cards.js';
 import { classify } from './classify.js';
 import { icmFingerprint } from './postflop_icm.js';
+import { sideFingerprint } from './postflop_side_game.js';
 import { allinThresholdPercent } from './threshold.js';
 import { GAINS, PLAYED } from './why.js';
 import { either } from './palette.js';
@@ -685,10 +686,10 @@ export function streetSpot(spot, view) {
 }
 
 /** What two spots have to share to be the same one: the money, both ranges,
- *  the sizes and the payouts. The players' names are labels only. */
+ *  the sizes, the payouts and the side game. The players' names are labels only. */
 const spotText = s => JSON.stringify([[s.starting_pot, s.effective_stack, s.rake_pct, s.rake_cap, s.max_raises, allinThresholdPercent(s.allin_threshold)].map(x => +(+x || 0).toFixed(3)),
   !!s.add_allin, s.range_oop, s.range_ip,
-  [s.oop, s.ip].map(side => (side || []).map(x => [x?.bet || '', x?.raise || '', x?.donk || ''])), icmFingerprint(s.icm)]);
+  [s.oop, s.ip].map(side => (side || []).map(x => [x?.bet || '', x?.raise || '', x?.donk || ''])), icmFingerprint(s.icm), sideFingerprint(s.side_gains)]);
 
 /** The name `spot` is kept under in the library: `name`, which a report of the
  *  same spot is replaced under, or the next number after it ("(2)") where a

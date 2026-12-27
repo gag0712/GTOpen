@@ -133,7 +133,8 @@ export function initStreetReports(el, ctx) {
 
   const metaOf = r => ({ name: r.name, kind: 'street', street: r.street, board: r.board, cards: r.cards.length,
     positions: r.positions, created: r.created, title: titleOf(r), pot: r.spot?.starting_pot, tags: tagsOf(r) });
-  const tagsOf = r => SR.settledTags(r.settled, p => positionLabel(r.positions, p));
+  const tagsOf = r => [...SR.settledTags(r.settled, p => positionLabel(r.positions, p)),
+    ...(r.spot?.side_gains ? [{ word: 'side game', tip: 'The solve this report was read from has a side game, so every EV in it has that money in it too.' }] : [])];
   const titleOf = r => `${r.board.join(' ')} · ${r.street} cards`;
   const saveTimers = new Map();   // report name -> its next save
   function save(r = S.rep) {

@@ -392,7 +392,7 @@ pub(crate) fn check_report_spot(req: &MwSpotRequest) -> Result<(), String> {
             .fold(f64::INFINITY, f64::min);
         icm.validate(NP, least, cfg.tree.rake_pct)?;
     }
-    Ok(())
+    solver::side_game::check_gains(cfg.tree.side_gains.as_ref(), cfg.tree.icm.is_some(), NP)
 }
 
 /// One flop of a report: the spot on `board`.

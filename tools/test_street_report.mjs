@@ -203,13 +203,20 @@ assert.equal(spot.range_oop, '9c8c:0.5,9d8d'); assert.equal(spot.range_ip, 'JhTh
   assert.deepEqual(turn.icm, { ...icm, behind: [5, 18] });
   assert.deepEqual(icm.behind, [8, 21], 'the solve\'s own spot is left as it is');
 }
+// a side game is worth the same on every street
+{
+  const side_gains = [[1.5, -0.5], [-1, 2]];
+  const turn = SR.streetSpot({ board: 'As7h2d', range_oop: 'x', range_ip: 'y', starting_pot: 5, effective_stack: 8, side_gains }, {
+    board: ['As', '7h', '2d', 'Kc'], pot: 11, put: [5.5, 5.5], history: [{ kind: 'action', stack: 5 }], players: [{ hands: [] }, { hands: [] }] });
+  assert.deepEqual(turn.side_gains, side_gains);
+}
 // the name a street's spot is kept under: its own again, or the next free one
 {
   const kept = { 'Best size X': { spot: { ...spot, positions: ['BB', 'BTN'] } }, 'Best size X (2)': { spot: { ...spot, range_ip: 'QQ' } }, 'Best size old': {} };
   const read = async name => kept[name] || Promise.reject(new Error('none'));
   assert.equal(await SR.freeName('Best size X', spot, read), 'Best size X', 'the same spot; the players\' names are labels');
   assert.equal(await SR.freeName('Best size X', { ...spot, range_ip: 'QQ' }, read), 'Best size X (2)');
-  for (const other of [{ starting_pot: 20 }, { effective_stack: 40 }, { ip: [{ bet: '50' }] }, { icm: { payouts: [60, 40], others: [10] } }, { add_allin: true }, { allin_threshold: 30 }])
+  for (const other of [{ starting_pot: 20 }, { effective_stack: 40 }, { ip: [{ bet: '50' }] }, { icm: { payouts: [60, 40], others: [10] } }, { add_allin: true }, { allin_threshold: 30 }, { side_gains: [[1, -1], [-1, 1]] }])
     assert.equal(await SR.freeName('Best size X', { ...spot, ...other }, read), 'Best size X (3)', JSON.stringify(other));
   assert.equal(await SR.freeName('Best size Y', spot, read), 'Best size Y');
   assert.equal(await SR.freeName('Best size old', spot, read), 'Best size old (2)', 'a report that does not say which spot it is of is kept');
