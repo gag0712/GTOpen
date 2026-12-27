@@ -147,8 +147,8 @@ pub(crate) enum Price {
     Deck(u8),
     /// Two opponents, by the table that deals all three hands from one deck.
     Exact,
-    /// Not a pot: what it is worth beyond half of it that two players who are
-    /// all in split, where a bounty is not split with it.
+    /// Not a pot: what it is worth beyond half a win and half a loss that two
+    /// players who are all in split.
     Split,
 }
 
@@ -181,11 +181,13 @@ pub(crate) struct Level {
 }
 
 /// Reach blocks: a list of them and, with payouts, the same in fours
-/// (`lists[4 * k..4 * k + 4]`).
+/// (`lists[4 * k..4 * k + 4]`), and of those the ones with a row in the table
+/// of splits (`Plan::tie_rows`).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Blocks {
     pub list: Span,
     pub fours: Span,
+    pub ties: Span,
 }
 
 #[derive(Default)]
@@ -256,6 +258,11 @@ pub(crate) struct Plan {
     pub trust: Option<Trust>,
     /// Blocks of flop corrections: the heads-up net's, then the other's.
     pub corrections: usize,
+    /// Where split pots count: the row of each reach block among those whose
+    /// chances to split a folded seat asks for (NONE for the others), and how
+    /// many there are. A small part of all blocks.
+    pub tie_rows: Vec<u32>,
+    pub ties: usize,
 }
 
 impl Plan {
@@ -339,6 +346,9 @@ impl Plan {
             .filter(|&i| s.nodes[i as usize].kind == KIND_ACTION)
             .collect();
         plan.add_down(s, &mut acting, &turn);
+        if let Some(flat) = &flat {
+            plan.add_ties(s, flat);
+        }
         plan.roots = plan.blocks(0..seats as u32, chips);
         plan.add_seats(s, &mut acting, &depth, deepest, chips);
         if let Some(flat) = &flat {
@@ -356,24 +366,37 @@ impl Plan {
         (from as u32, (self.lists.len() - from) as u32)
     }
 
-    /// The last four are filled up with the last block.
     fn blocks(&mut self, blocks: impl IntoIterator<Item = u32>, chips: bool) -> Blocks {
-        let list = self.list(blocks);
-        if chips || list.1 == 0 {
+        let blocks: Vec<u32> = blocks.into_iter().collect();
+        let list = self.list(blocks.iter().copied());
+        if chips {
             return Blocks {
                 list,
                 ..Blocks::default()
             };
         }
+        let row = |b: &u32| self.tie_rows.get(*b as usize).copied().unwrap_or(NONE);
+        let ties: Vec<u32> = (blocks.iter().copied())
+            .filter(|b| row(b) != NONE)
+            .collect();
+        Blocks {
+            list,
+            fours: self.fours(&blocks),
+            ties: self.fours(&ties),
+        }
+    }
+
+    /// The last four are filled up with the last block.
+    fn fours(&mut self, blocks: &[u32]) -> Span {
+        let Some(&last) = blocks.last() else {
+            return Span::default();
+        };
         self.lists.resize(self.lists.len().next_multiple_of(4), 0);
         let from = self.lists.len();
-        let entries = list.0 as usize..(list.0 + list.1) as usize;
-        let last = self.lists[entries.end - 1];
-        self.lists.extend_from_within(entries);
+        self.lists.extend_from_slice(blocks);
         self.lists
             .resize(self.lists.len().next_multiple_of(4), last);
-        let fours = (from as u32 / 4, (self.lists.len() - from) as u32 / 4);
-        Blocks { list, fours }
+        (from as u32 / 4, (self.lists.len() - from) as u32 / 4)
     }
 
     fn add_nodes(&mut self, s: &PreflopSolver, slots: &[u32], chips: bool) {
@@ -491,6 +514,29 @@ impl Plan {
                 weight: flat.weight[t],
                 single: (flat.kinds[t] == 1) as u32,
             });
+        }
+    }
+
+    /// Of the two players of an all-in that others have folded to, the first
+    /// one's range (as `prizes` in kernels.metal takes them).
+    fn add_ties(&mut self, s: &PreflopSolver, flat: &IcmFlat) {
+        if flat.split_terms.is_empty() {
+            return;
+        }
+        self.tie_rows = vec![NONE; self.reach_blocks];
+        for &t in &flat.split_terms {
+            let (t, node) = (t as usize, flat.nodes[t as usize] as usize);
+            let live = s.nodes[node].live;
+            let split = &flat.split[t * self.seats..(t + 1) * self.seats];
+            let asks = |(q, &x): (usize, &f32)| live & (1 << q) == 0 && x != 0.0;
+            if split.iter().enumerate().any(asks) {
+                let first = live.trailing_zeros() as usize;
+                let row = &mut self.tie_rows[self.sources[node * self.seats + first] as usize];
+                if *row == NONE {
+                    *row = self.ties as u32;
+                    self.ties += 1;
+                }
+            }
         }
     }
 
@@ -808,7 +854,7 @@ pub(crate) struct Equities {
     pub plain: Vec<f32>,
     /// The mean of both ways to read it, for side pots of two.
     pub even: Vec<f32>,
-    /// How often the two classes split the pot; empty without bounties.
+    /// How often the two classes split the pot; empty where nobody asks.
     pub ties: Vec<f32>,
     /// With blockers: how likely class j still is once the seat holds h.
     pub deals: Vec<f32>,
@@ -835,7 +881,7 @@ impl Equities {
             Some(fit) => (fit.class_base().to_vec(), fit.clip()),
             None => (vec![1.0; NC], (0.0, f32::MAX)),
         };
-        let ties = if s.cfg.has_bounties() {
+        let ties = if s.split_pots_count() {
             TieTable::standard().t.clone()
         } else {
             Vec::new()

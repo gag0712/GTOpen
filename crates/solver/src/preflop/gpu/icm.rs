@@ -1,8 +1,9 @@
 //! ICM payoffs on the GPU. Before each traverser's terminal pass,
 //! `pf_icm_prepare` (icm.cu) rewrites that traverser's pot amounts and
 //! investments so the chip-EV terminal kernels return ICM values; see
-//! `IcmTables` in preflop/icm.rs for the model and the CPU reference. With
-//! bounties `pf_icm_split` then adds what split all-ins are worth.
+//! `IcmTables` in preflop/icm.rs for the model and the CPU reference. Then
+//! `pf_icm_split` adds what split pots of two all-in players are worth beyond
+//! half a win and half a loss; a game where that is nothing never runs it.
 use super::*;
 
 pub(super) struct IcmGpu {
@@ -27,7 +28,7 @@ pub(super) struct IcmGpu {
     d_pot: CudaSlice<f32>,
     d_commit: CudaSlice<f32>,
     d_wins: CudaSlice<f32>,
-    /// All-ins between two players in a game with bounties (none without).
+    /// All-ins between two players whose split pots count apart.
     split_count: u32,
     d_split_terms: CudaSlice<u32>,
     d_split: CudaSlice<f32>,
@@ -48,7 +49,7 @@ impl IcmGpu {
             + summary * (4 + 4 * s.n)
             + terms * 16 * 4
             + NUM_CLASSES * NUM_CLASSES * 4
-            + if s.cfg.has_bounties() {
+            + if t.has_splits() {
                 terms * 4 * (s.n + 1) + 3 * NUM_CLASSES * NUM_CLASSES * 4
             } else {
                 0
@@ -88,7 +89,7 @@ impl IcmGpu {
         let module = crate::gpu::programs::module(ctx, include_str!("icm.cu"))?;
         let nonempty = |v: &[u32]| if v.is_empty() { vec![0u32] } else { v.to_vec() };
         let nonempty_f = |v: &[f32]| if v.is_empty() { vec![0f32] } else { v.to_vec() };
-        // Tables of 169 x 169 only a game with bounties reads.
+        // Tables of 169 x 169 only a game with split pots that count reads.
         let (mut ties, mut deals, mut tied) = (vec![0f32], vec![0f32], vec![0f32]);
         if !flat.split_terms.is_empty() {
             ties = crate::preflop::equity::TieTable::standard().t.clone();
@@ -196,8 +197,8 @@ impl PreflopGpu {
         Ok(())
     }
 
-    /// Add what split all-ins are worth to traverser p, in a game with
-    /// bounties. Runs after the showdown kernels, before blockers rescale.
+    /// Add what split pots of all-ins are worth to traverser p beyond half a
+    /// win and half a loss. After the showdown kernels, before blockers rescale.
     pub(super) fn icm_split(&mut self, p: i32) -> Result<(), String> {
         let Some(icm) = &self.icm else { return Ok(()) };
         if icm.split_count == 0 {

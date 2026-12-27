@@ -64,7 +64,7 @@ pub(super) fn configs() -> Vec<PreflopConfig> {
         ),
     ];
     let mut games = vec![
-        icm(short, &[50.0, 30.0, 20.0], &[]),
+        icm(short.clone(), &[50.0, 30.0, 20.0], &[]),
         icm(four, &[40.0, 25.0, 15.0, 10.0, 10.0], &[12.0]),
         icm(
             equal,
@@ -73,6 +73,8 @@ pub(super) fn configs() -> Vec<PreflopConfig> {
         ),
     ];
     games.extend(knockouts);
+    // One prize for the winner: no split pots to count.
+    games.push(icm(short, &[100.0], &[12.0]));
     games
 }
 
