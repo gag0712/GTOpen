@@ -436,6 +436,8 @@ pub(crate) async fn preflop(
             "seat": d.seat,
             "cards": combo_to_string(d.cards.0, d.cards.1),
             "config": s.cfg,
+            // what taking a pot is worth in the side game, by seat
+            "side_gains": s.cfg.side_game.as_ref().map(|g| g.gains(s.cfg.positions.len())),
             "history": view.history,
             "decision": {
                 "street": "pre",

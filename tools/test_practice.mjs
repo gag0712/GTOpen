@@ -9,7 +9,7 @@ import { leaksOf } from '../web/js/hand_leaks.js';
 import { replayFrames } from '../web/js/hand_replay.js';
 import { timeline, sizedDecision } from '../web/js/hand_words.js';
 import { decisionNotes, decisionRows, handPanel } from '../web/js/hand_panel.js';
-import { oddsOf } from '../web/js/hand_odds.js';
+import { moneyAt, oddsOf } from '../web/js/hand_odds.js';
 
 const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-6, `${what || ''} ${a} is not ${b}`);
 const POS = ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'], CO = 2, BB = 5;
@@ -130,6 +130,30 @@ assert.equal(question(hand), 'Your move.');
 assert.deepEqual(buttonsOf(hand, { street: 0, actions: [{ kind: 'check' }, { kind: 'bet', amount: 1.815 }, { kind: 'bet', amount: 4.125 }, { kind: 'bet', amount: 97.5 }] }).map(b => [b.word, b.tag, b.key]),
   [['CHECK', '', 'C'], ['BET', '33%', '1'], ['BET', '75%', '2'], ['ALL-IN', '', 'A']]);
 
+// ----------------------------------------------- a spot with a side game --
+{
+  // the button gets 1.5 for this pot and pays 0.5 when the big blind takes it: 2 on top of the pot; the big blind 3
+  const side = { ...deal, side_gains: [[2.5, -0.5], [-0.5, 1.5]] }, FCR = { street: 1, actions: [{ kind: 'fold' }, { kind: 'call', amount: 6 }], evs: [0, 1], freqs: [0.5, 0.5] };
+  const h = solveHand(side, steps.slice(0, 5), ['Qs', 'Th', '6h', '2c']);
+  assert.deepEqual(h.sideGains, [[1.5, -0.5], [-0.5, 2.5]], 'by the seats of the hand, not by who acts first');
+  // 6 to call into 15.14: 15.14 + 6 + 2 for the side game
+  assert.deepEqual(plainOdds(h, FCR), [
+    'Pot odds 26%: 6 to call ÷ 23.1, the pot after your call and 2 for the side game.',
+    'MDF 67%: how much of your range has to go on.',   // (9.14 + 3) ÷ (12.14 + 6)
+  ]);
+  assert.deepEqual(plainOdds(solveHand(deal, steps.slice(0, 5), ['Qs', 'Th', '6h', '2c']), FCR), [
+    'Pot odds 28%: 6 to call ÷ 21.1, the pot after your call.', 'MDF 60%: how much of your range has to go on.',
+  ]);
+  // checked to: a bluff wins it too, and the note says why it needs so little
+  const lead = solveHand(side, steps.slice(0, 1), ['Qs', 'Th', '6h']);
+  assert.deepEqual(plainOdds(lead, { street: 0, actions: [{ kind: 'check' }, { kind: 'bet', amount: 5 }], evs: [0, 1], freqs: [0.5, 0.5] }), [
+    'Bet 5: a bluff has to get a fold 40% of the time.', 'Winning this pot is worth 2 more to you than its chips: the side game is counted in.',
+  ]);
+  // the panel under the answer has the same sums
+  const d = { street: 1, board: ['Qs', 'Th', '6h', '2c'], pot: 15.14, actions: [{ kind: 'fold', label: 'Fold', amount: 0 }, { kind: 'call', label: 'Call', amount: 6 }], freqs: [0.5, 0.5], mine: [0, 1], held: 1, evs: [0, 3], eq: 0.4, folds: [null, null], whys: [] };
+  assert.match(oddsOf(answered(h, d, 1), timeline(h).length, graded(d, 1)).rows[0].text, /^6 to call ÷ \(15\.1 pot \+ 2 side game \+ 6 call\)/);
+}
+
 // ------------------------------------------- a solve with three players --
 {
   const three = { hero: 2, cards: ['KsQs', 'AhJh', '7c7d'], positions: ['SB', 'BB', 'BTN'], stacks: [40, 97, 90], start: 30 };
@@ -243,6 +267,13 @@ assert.deepEqual(f.live, [true, false, true]);
 assert.equal(question(hand), 'BTN raises to 2.5. Your move.');
 assert.deepEqual(buttonsOf(hand, pf.decision).map(b => [b.word, b.amount, b.key]), [['FOLD', '', 'F'], ['CALL', '1.5', 'C'], ['RAISE TO', '9', 'R'], ['ALL-IN', '100', 'A']]);
 assert.equal(spotWords(answered(hand, pf.decision, 1)), 'BTN raises to 2.5');
+// a side game (the server sends its gains by seat): the big blind stands, so does the button
+{
+  const h = preflopHand({ ...pf, side_gains: [[1.5, -0.5, -0.5], [-1, 2, -1], [-0.5, -0.5, 1.5]] });
+  assert.equal(moneyAt(answered(h, pf.decision, 1), 0).side, 2);
+  assert.deepEqual(plainOdds(h, pf.decision), ['Pot odds 19%: 1.5 to call ÷ 8, the pot after your call and 2 for the side game.']);
+  assert.deepEqual(plainOdds(hand, pf.decision), ['Pot odds 25%: 1.5 to call ÷ 6, the pot after your call.']);
+}
 
 // -------------------------------------------------------------- a round --
 const rows = Array.from({ length: 30 }, (_, i) => {

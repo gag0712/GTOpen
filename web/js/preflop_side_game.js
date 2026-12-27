@@ -104,6 +104,22 @@ export const sideWorth = gains => gains.map((row, p) => {
   return row[p] - others.reduce((a, r) => a + r[p], 0) / Math.max(1, others.length);
 });
 
+/** The gains of the players on a flop by the seats of the whole table
+ *  (`seats[p]`: the seat of player p); a seat that is not there gains nothing. */
+export function gainsBySeat(gains, seats, n) {
+  const out = Array.from({ length: n }, () => new Array(n).fill(0));
+  gains.forEach((row, w) => row.forEach((x, p) => { out[seats[w]][seats[p]] = x; }));
+  return out;
+}
+
+/** What taking the pot brings seat `p` on top of the pot, over one of the
+ *  others still in (`live`, by seat) taking it: their average, exact with two
+ *  players left. 0 without a side game (`gains` by seat). */
+export function sideExtra(gains, live, p) {
+  const others = live.flatMap((on, i) => (on && i !== p ? [i] : []));
+  return Array.isArray(gains) && others.length ? gains[p][p] - others.reduce((a, o) => a + gains[o][p], 0) / others.length : 0;
+}
+
 const list = names => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 const bb = x => String(+x.toFixed(2));
 
