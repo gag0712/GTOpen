@@ -18,10 +18,16 @@ use crate::{
 };
 
 /// `Node::street` on the river.
-pub(crate) const RIVER: u8 = 2;
+const RIVER: u8 = 2;
 
 /// How many endings go side by side.
 const LANES: usize = 4;
+
+/// The most nodes of a river that are taken at once. What the opponent comes
+/// with to all of its endings and what they pay is in memory together, up to
+/// 5 MB in every thread for this many. Most rivers have far fewer. A bigger one
+/// goes decision by decision until few enough are left below, which is as fast.
+pub(crate) const MOST: u32 = 500;
 
 /// What the endings below a river decision pay one player, for a traversal
 /// that comes to them in the order of the tree.
@@ -32,8 +38,8 @@ pub(crate) struct River {
     /// opponent's comes, which is worth nothing.
     endings: Vec<Option<(u32, u8)>>,
     ending: Cell<usize>,
-    /// For each action at each of the opponent's decisions whether any hand of
-    /// his takes it; where none does, the endings behind it are left out.
+    /// For each action at each of the opponent's decisions whether it is
+    /// followed: always, or only if any hand of his takes it (`way`).
     taken: Vec<bool>,
     action: Cell<usize>,
 }
@@ -55,8 +61,8 @@ impl River {
     }
 
     /// The next decision of the opponent's: `out` is written over with what
-    /// the actions he takes are worth together, `below` writes one of them. His
-    /// strategy is in the values already.
+    /// the actions that are followed are worth together, `below` writes one of
+    /// them. His strategy is in the values already.
     pub fn theirs(
         &self,
         children: &[u32],
@@ -98,7 +104,23 @@ pub(crate) struct Way {
 }
 
 impl Solver {
-    /// The way through the river from its first decision `node_idx` of an
+    /// Whether a traversal takes all that follows the decision `node_idx` at
+    /// once: on the river, if there is not too much of it (`MOST`).
+    pub(crate) fn river_at_once(&self, node_idx: u32) -> bool {
+        let tree = &self.spot.tree;
+        let node = |at: u32| &tree.nodes[at as usize];
+        if node(node_idx).street != RIVER {
+            return false;
+        }
+        // (what is below a node comes right after it, the last action's last)
+        let mut last = node_idx;
+        while let Some(&child) = tree.children_of(node(last)).last() {
+            last = child;
+        }
+        last - node_idx < self.river_most
+    }
+
+    /// The way through the river from its decision `node_idx` on of an
     /// opponent of player `p` who comes there with `reach_o` and plays what
     /// `strategy` writes down. `everywhere`: also behind actions no hand of
     /// his takes. `reach_o` may be several villains' reaches one after the
@@ -244,7 +266,10 @@ impl Way {
 mod tests {
     use super::*;
     use crate::{
+        cfr::Algorithm,
         game::{fold_cfv, showdown_cfv, SpotConfig},
+        query::PostflopStats,
+        store::{Storage, Store},
         tree::{BetSize, StreetSizing, TreeConfig},
     };
 
@@ -257,6 +282,10 @@ mod tests {
     }
 
     fn solver(board: &str, rake_pct: f64) -> Solver {
+        Solver::new(spot(board, rake_pct).into())
+    }
+
+    fn spot(board: &str, rake_pct: f64) -> Spot {
         let sizes = StreetSizing {
             bet: vec![BetSize::PotPct(50.0), BetSize::PotPct(120.0)],
             raise: vec![BetSize::PotPct(70.0)],
@@ -276,7 +305,7 @@ mod tests {
                 ..Default::default()
             },
         });
-        Solver::new(spot.unwrap().into())
+        spot.unwrap()
     }
 
     /// The opponent's play in these tests: any, with an action here and there
@@ -389,5 +418,106 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Everything the two players have learned, the free one of "trust the
+    /// read" too.
+    fn learned(s: &Solver) -> Vec<f32> {
+        let mut all = Vec::new();
+        let mut add = |store: &Store| match store {
+            Store::F32(x) => all.extend(x.as_slice()),
+            Store::I16 { q, scale } => {
+                all.extend(q.as_slice().iter().map(|&x| x as f32));
+                all.extend(scale.as_slice());
+            }
+            Store::U16 { q, scale } => {
+                all.extend(q.as_slice().iter().map(|&x| x as f32));
+                all.extend(scale.as_slice());
+            }
+        };
+        s.regrets.iter().chain(&s.strat).for_each(&mut add);
+        s.preds.iter().flat_map(|p| p.iter()).for_each(&mut add);
+        if let Some((_, regrets, sums)) = s.free_villain() {
+            [regrets, sums].into_iter().for_each(&mut add);
+        }
+        all
+    }
+
+    /// How a river is taken changes no digit of a solve and of what is
+    /// measured on it: all at once, decision by decision, or its larger parts
+    /// one way and what is below them the other.
+    #[test]
+    fn a_solve_is_the_same_however_its_rivers_are_taken() {
+        let folds = PostflopStats {
+            contextual_betting: None,
+            cbet: [60.0, 55.0, 50.0],
+            fold_to_bet: [70.0, 70.0, 75.0],
+            fold_to_pot: None,
+            raise_bet: 5.0,
+            donk: 30.0,
+            bet_size: "min".into(),
+            lead: None,
+            stab: None,
+            bet_pct: None,
+        };
+        let (turn, river) = ("As7s2sAh", "Ks7h2d9c4s");
+        for (board, algo, storage) in [
+            (turn, Algorithm::Dcfr, Storage::Compressed),
+            (turn, Algorithm::PcfrPlus, Storage::F32),
+            (river, Algorithm::Dcfr, Storage::F32),
+            (river, Algorithm::PcfrPlus, Storage::Compressed),
+        ] {
+            let spot = std::sync::Arc::new(spot(board, 0.05));
+            let solved = [MOST, 0, 12].map(|most| {
+                let mut s = Solver::with_storage(spot.clone(), storage);
+                (s.river_most, s.algo) = (most, algo);
+                let mut found = Vec::new();
+                for trust in [None, Some(1.0), Some(0.4)] {
+                    if trust == Some(1.0) {
+                        s.lock_profile(1, &folds, None).unwrap();
+                    }
+                    s.set_trust(trust).unwrap();
+                    (0..3).for_each(|_| s.iterate());
+                    found.push((learned(&s), s.exploitability()));
+                }
+                let read = s.trust_readout().unwrap();
+                (
+                    found,
+                    read.hero_ev_vs_mixture,
+                    read.villain_best_response_ev,
+                )
+            });
+            assert!(solved[0] == solved[1] && solved[0] == solved[2], "{board}");
+        }
+    }
+
+    /// What follows a decision on the river is counted right, and nothing on
+    /// an earlier street is taken for a river (on this board cards are
+    /// missing below a chance node, the last one too).
+    #[test]
+    fn a_huge_river_is_not_taken_at_once() {
+        fn nodes(s: &Solver, at: u32) -> u32 {
+            let tree = &s.spot.tree;
+            let children = tree.children_of(&tree.nodes[at as usize]);
+            1 + children.iter().map(|&child| nodes(s, child)).sum::<u32>()
+        }
+        let mut s = solver("As7s2sAh", 0.0);
+        let mut rivers = 0;
+        for (at, node) in s.spot.clone().tree.nodes.iter().enumerate() {
+            let at = at as u32;
+            if node.kind != KIND_ACTION {
+                continue;
+            }
+            if node.street != RIVER {
+                assert!(!s.river_at_once(at));
+                continue;
+            }
+            s.river_most = nodes(&s, at);
+            assert!(s.river_at_once(at));
+            s.river_most -= 1;
+            assert!(!s.river_at_once(at));
+            rivers += 1;
+        }
+        assert!(rivers > 1000, "{rivers}");
     }
 }

@@ -107,7 +107,7 @@ pub struct Spot {
     /// hands[p][i] (the permuted combo is guaranteed to exist in range).
     pub hand_perm: [Vec<Vec<u16>>; 2],
     /// holding[p][card]: the hands of player p that hold the card.
-    holding: [Vec<Vec<u16>>; 2],
+    pub(crate) holding: [Vec<Vec<u16>>; 2],
     /// Per-player terminal payoffs when the spot pays tournament prizes or
     /// has a side game.
     pub icm: Option<std::sync::Arc<crate::icm::postflop::HuIcmPayoffs>>,

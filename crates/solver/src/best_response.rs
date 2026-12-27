@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Mutex};
 use crate::{
     cfr::Solver,
     game::{fold_cfv, showdown_cfv, sweep_buckets, Dealt},
-    river::{River, RIVER},
+    river::River,
     scratch::Buf,
     tree::{Node, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, SENTINEL},
 };
@@ -495,7 +495,7 @@ impl Solver {
                     |s, c, _rp, ro, d, o| s.br_into(c, p, ro, d, free, rec, o),
                 );
             }
-            KIND_ACTION if node.street == RIVER => {
+            KIND_ACTION if self.river_at_once(node_idx) => {
                 let way = self.way(node_idx, p, reach_o, false, |at, node, sigma| {
                     self.average_strategy_view(at, node, sigma, free)
                 });
@@ -722,7 +722,7 @@ impl Solver {
             }
             // (a reply leaves out actions nobody takes: its endings come in
             // another order)
-            KIND_ACTION if node.street == RIVER && policy.is_none() => {
+            KIND_ACTION if policy.is_none() && self.river_at_once(node_idx) => {
                 let way = self.way(node_idx, p, reach_o, false, |at, node, sigma| {
                     self.average_strategy_view(at, node, sigma, free)
                 });
