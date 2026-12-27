@@ -24,24 +24,47 @@
 //
 // V[t] weighs how the other pots fall by the other seats' range-against-range
 // chances: the product of their heads-up chances, normalized, exactly as
-// icm_range_odds() on the CPU.
+// icm_range_odds() on the CPU. A range meets others in many pots, and those who
+// have folded ask for the same as those who have not: so pf_icm_rows first works
+// out, once a range and traverser, what it does against every hand.
 
 typedef unsigned int u32;
 #define NC 169
 #define ICM_SEATS 9
-#define ICM_THREADS 128
+#define ICM_WARPS 2 // of a block of pf_icm_prepare
 
-__device__ __forceinline__ float icm_block_sum(float x, float* scratch)
+// How the ranges that one seat looks at (the rows `read` from `first` on) do
+// against every hand: how often they win (`table` = bal) or split (`table` =
+// ties). A block for each range. The table is by the range's hand, so that all
+// threads read the same part of it.
+extern "C" __global__ void pf_icm_rows(
+    const u32* __restrict__ read, u32 first, const u32* __restrict__ blocks,
+    const float* __restrict__ table, const float* __restrict__ reach,
+    const float* __restrict__ reach_mass, float* rows)
 {
+    u32 row = read[first + blockIdx.x], block = blocks[row];
+    float m = reach_mass[block];
+    // Nobody reads this row: where a seat has no hand left everybody else's
+    // terminal is left before its odds (pf_icm_prepare).
+    if (!(m > 0.f)) return;
+    __shared__ float range[NC];
+    for (int h = threadIdx.x; h < NC; h += blockDim.x) range[h] = reach[(size_t)block * NC + h];
+    __syncthreads();
+    for (int j = threadIdx.x; j < NC; j += blockDim.x) {
+        float s = 0.f;
+        for (int h = 0; h < NC; h++) s += table[h * NC + j] * range[h];
+        rows[(size_t)row * NC + j] = s / m;
+    }
+}
+
+// What a row says of another range. A warp adds it up; valid in lane 0 only.
+__device__ __forceinline__ float icm_meet(
+    const float* __restrict__ row, const float* __restrict__ reach, float mass)
+{
+    float x = 0.f;
+    for (int j = threadIdx.x & 31; j < NC; j += 32) x += reach[j] * row[j];
     for (int o = 16; o > 0; o >>= 1) x += __shfl_down_sync(0xffffffffu, x, o);
-    int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-    if (lane == 0) scratch[warp] = x;
-    __syncthreads();
-    float total = 0.f;
-    if (threadIdx.x == 0)
-        for (int w = 0; w < ICM_THREADS / 32; w++) total += scratch[w];
-    __syncthreads();
-    return total; // valid in thread 0 only
+    return x / mass;
 }
 
 // Chance that seat w holds the best hand among `cand`.
@@ -103,7 +126,7 @@ __device__ float icm_v(int tt, int j, int p, int np, const u32* __restrict__ mas
     return den > 0.f ? num / den : 0.f;
 }
 
-// One block of ICM_THREADS per ICM terminal, for traverser p.
+// One block of ICM_WARPS warps per ICM terminal, for traverser p.
 // kinds: 0 = fold win, 1 = one pot, 2 = side pots (sp_base[t] is where its
 // pots start in the side-pot amount list).
 extern "C" __global__ void pf_icm_prepare(
@@ -112,7 +135,8 @@ extern "C" __global__ void pf_icm_prepare(
     const u32* __restrict__ pot_start, const u32* __restrict__ masks,
     const u32* __restrict__ sp_base, const u32* __restrict__ out_start,
     const u32* __restrict__ winners, const float* __restrict__ values,
-    const float* __restrict__ bal, const int* __restrict__ live,
+    const u32* __restrict__ row_of, const float* __restrict__ rows,
+    const int* __restrict__ live,
     const u32* __restrict__ reach_src, const float* __restrict__ reach,
     const float* __restrict__ reach_mass,
     const u32* __restrict__ a_pot_start, const u32* __restrict__ a_masks,
@@ -120,7 +144,7 @@ extern "C" __global__ void pf_icm_prepare(
     const float* __restrict__ a_values, const float* __restrict__ weight,
     const float* __restrict__ flop_pot, const float* __restrict__ commit,
     const float* __restrict__ wins,
-    int has_split, const float* __restrict__ split, const float* __restrict__ ties,
+    int has_split, const float* __restrict__ split, const u32* __restrict__ tie_row_of,
     float* pots, float* potg, float* invested, float* sp_amount)
 {
     u32 t = blockIdx.x;
@@ -136,63 +160,34 @@ extern "C" __global__ void pf_icm_prepare(
     }
     // Another seat never gets here: every kernel that reads the money works out
     // this same product first, and pays nothing without looking at it.
+    const u32* src = reach_src + (size_t)nd * np;
     float prob = 1.f;
     for (int q = 0; q < np; q++)
-        if (q != p) prob *= reach_mass[reach_src[(size_t)nd * np + q]];
+        if (q != p) prob *= reach_mass[src[q]];
     if (prob <= 0.f) return;
-    __shared__ float dist[ICM_SEATS][NC];
     __shared__ float pr[ICM_SEATS][ICM_SEATS];
-    __shared__ int has[ICM_SEATS];
-    __shared__ float scratch[ICM_THREADS / 32];
     __shared__ float vt[ICM_SEATS];
     __shared__ float va[2];
     u32 others = (u32)live[nd] & ~(1u << p);
+    int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    float tied = 0.f; // valid in thread 0 only
     if (__popc(others) >= 2) {
-        for (int q = 0; q < np; q++) {
-            if (!((others >> q) & 1)) continue;
-            u32 block = reach_src[(size_t)nd * np + q];
-            float m = reach_mass[block];
-            if (threadIdx.x == 0) has[q] = m > 0.f;
-            const float* r = reach + (size_t)block * NC;
-            for (int h = threadIdx.x; h < NC; h += blockDim.x) dist[q][h] = m > 0.f ? r[h] / m : 0.f;
-        }
-        __syncthreads();
+        // P(w beats x) = sum_j d_x[j] row_w[j], the pairs shared out to the warps.
+        int pair = 0;
         for (int w = 0; w < np; w++) {
             if (!((others >> w) & 1)) continue;
+            const float* row = rows + (size_t)row_of[src[w]] * NC;
             for (int x = w + 1; x < np; x++) {
-                if (!((others >> x) & 1)) continue;
-                if (!has[w] || !has[x]) {
-                    if (threadIdx.x == 0) { pr[w][x] = 0.5f; pr[x][w] = 0.5f; }
-                    continue;
-                }
-                // P(w beats x) = sum_j d_x[j] sum_h bal[j][h] d_w[h].
-                float part = 0.f;
-                for (int j = threadIdx.x; j < NC; j += blockDim.x) {
-                    float db = dist[x][j];
-                    if (db == 0.f) continue;
-                    const float* row = bal + (size_t)j * NC;
-                    float s = 0.f;
-                    for (int h = 0; h < NC; h++) s += row[h] * dist[w][h];
-                    part += db * s;
-                }
-                float total = icm_block_sum(part, scratch);
-                if (threadIdx.x == 0) { pr[w][x] = total; pr[x][w] = 1.f - total; }
+                if (!((others >> x) & 1) || pair++ % ICM_WARPS != warp) continue;
+                float won = icm_meet(row, reach + (size_t)src[x] * NC, reach_mass[src[x]]);
+                if (lane == 0) { pr[w][x] = won; pr[x][w] = 1.f - won; }
             }
         }
-    }
-    // A folded seat while the other two are all in: how often they split.
-    float tied = 0.f; // valid in thread 0 only
-    if (has_split && __popc(others) == 2 && !(((u32)live[nd] >> p) & 1) && split[(size_t)t * np + p] != 0.f) {
-        int a = __ffs((int)others) - 1, b = 31 - __clz((int)others);
-        if (has[a] && has[b]) {
-            float part = 0.f;
-            for (int j = threadIdx.x; j < NC; j += blockDim.x) {
-                const float* row = ties + (size_t)j * NC;
-                float s = 0.f;
-                for (int h = 0; h < NC; h++) s += row[h] * dist[a][h];
-                part += dist[b][j] * s;
-            }
-            tied = icm_block_sum(part, scratch);
+        // A folded seat while the other two are all in: how often they split.
+        if (warp == 0 && has_split && __popc(others) == 2 && !(((u32)live[nd] >> p) & 1)
+            && split[(size_t)t * np + p] != 0.f) {
+            u32 a = src[__ffs((int)others) - 1], b = src[31 - __clz((int)others)];
+            tied = icm_meet(rows + (size_t)tie_row_of[a] * NC, reach + (size_t)b * NC, reach_mass[b]);
         }
     }
     __syncthreads();

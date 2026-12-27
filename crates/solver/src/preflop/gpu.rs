@@ -1949,7 +1949,8 @@ impl PreflopGpu {
             .three_way
             .as_ref()
             .filter(|_| !tw_terms.is_empty() || sp.count > 0);
-        let icm_gpu = icm::IcmGpu::new(&ctx, &stream, s, &sp.terms, &sp.start, sp.count)?;
+        let icm_gpu =
+            icm::IcmGpu::new(&ctx, &stream, s, &reach_src, &sp.terms, &sp.start, sp.count)?;
         if let Some(t) = tw_table {
             need += (2 * t.arrays().0.len() * 4 + tw_terms.len() * 4) as f64 / 1e6;
         }
@@ -3198,6 +3199,7 @@ impl PreflopGpu {
                             sample_count,
                             samples,
                         )?;
+                        self.side_pots_of_many(p, sample_start, sample_count, samples)?;
                         continue;
                     }
                     unsafe {
@@ -3264,44 +3266,70 @@ impl PreflopGpu {
                                 })
                                 .map_err(e)?;
                         }
-                        if self.sp_ncoupled > 0 {
-                            self.stream
-                                .launch_builder(&self.f_side_pot_multiway)
-                                .arg(&self.d_sp_terms)
-                                .arg(&p)
-                                .arg(&self.np)
-                                .arg(&self.d_live)
-                                .arg(&self.d_sp_start)
-                                .arg(&self.d_sp_amount)
-                                .arg(&self.d_sp_mask)
-                                .arg(&self.d_reach_src)
-                                .arg(&self.d_reach_mass)
-                                .arg(&self.d_mw_slots)
-                                .arg(&self.d_mw_compact)
-                                .arg(&self.mw_union_slots)
-                                .arg(&self.use_mw_compact)
-                                .arg(&self.d_mw_cdf)
-                                .arg(&self.d_mw_lower)
-                                .arg(&self.d_mw_upper)
-                                .arg(&sample_start)
-                                .arg(&sample_count)
-                                .arg(&self.mw_batch)
-                                .arg(&samples)
-                                .arg(&self.use_tw)
-                                .arg(&self.d_val_slot)
-                                .arg(&mut self.d_val)
-                                .launch(LaunchConfig {
-                                    grid_dim: (self.sp_ncoupled, 1, 1),
-                                    block_dim: (192, 1, 1),
-                                    shared_mem_bytes: 0,
-                                })
-                                .map_err(e)?;
-                        }
                     }
+                    self.side_pots_of_many(p, sample_start, sample_count, samples)?;
                     #[cfg(feature = "preflop-research")]
                     self.research_pair_correct(p, sample_start, sample_count, samples)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// What the side pots with three and more seats add, on one batch of the
+    /// samples: from the tables as they are, packed or not.
+    fn side_pots_of_many(
+        &mut self,
+        p: i32,
+        sample_start: u32,
+        sample_count: u32,
+        samples: u32,
+    ) -> Result<(), String> {
+        if self.sp_ncoupled == 0 {
+            return Ok(());
+        }
+        let not_packed = self.stream.null::<u32>().map_err(e)?;
+        let (lower, offsets, row_stride) = match &self.static_cdf {
+            Some(k) => (&k.hand, &k.offsets, k.stride),
+            None => (
+                &self.d_mw_lower,
+                &not_packed,
+                self.mw_batch * (NUM_CLASSES as u32 + 1),
+            ),
+        };
+        unsafe {
+            self.stream
+                .launch_builder(&self.f_side_pot_multiway)
+                .arg(&self.d_sp_terms)
+                .arg(&p)
+                .arg(&self.np)
+                .arg(&self.d_live)
+                .arg(&self.d_sp_start)
+                .arg(&self.d_sp_amount)
+                .arg(&self.d_sp_mask)
+                .arg(&self.d_reach_src)
+                .arg(&self.d_reach_mass)
+                .arg(&self.d_mw_slots)
+                .arg(&self.d_mw_compact)
+                .arg(&self.mw_union_slots)
+                .arg(&self.use_mw_compact)
+                .arg(&self.d_mw_cdf)
+                .arg(lower)
+                .arg(&self.d_mw_upper)
+                .arg(offsets)
+                .arg(&row_stride)
+                .arg(&sample_start)
+                .arg(&sample_count)
+                .arg(&samples)
+                .arg(&self.use_tw)
+                .arg(&self.d_val_slot)
+                .arg(&mut self.d_val)
+                .launch(LaunchConfig {
+                    grid_dim: (self.sp_ncoupled, 1, 1),
+                    block_dim: (192, 1, 1),
+                    shared_mem_bytes: 0,
+                })
+                .map_err(e)?;
         }
         Ok(())
     }

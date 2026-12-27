@@ -61,7 +61,7 @@ pub(crate) fn compatible(g: &PreflopGpu) -> bool {
         && g.static_cdf.is_none()
         && g.research_exact_reuse.is_none()
         && g.research_cohorts.is_none()
-        && g.exact_reuse_compatible()
+        && g.compact_rows()
         && (1..=32).contains(&g.mw_batch)
 }
 
@@ -98,7 +98,20 @@ pub(crate) fn promote(
         .and_then(|x| x.checked_add(metadata))
         .ok_or("C24 budget overflow")?;
     let reserve = 256 * 1024 * 1024;
-    if final_bytes as u128 + reserve as u128 > budget as u128 * 1_000_000 {
+    // (what the payouts, side pots and exact three-way pots take is not among
+    // the buffers counted above)
+    let words = |lens: &[usize]| 4 * lens.iter().sum::<usize>();
+    let side_pots = words(&[
+        g.d_sp_terms.len(),
+        g.d_sp_start.len(),
+        g.d_sp_amount.len(),
+        g.d_sp_mask.len(),
+        g.d_sp_bal.len(),
+        g.d_sp_prob.len(),
+    ]);
+    let exact = words(&[g.d_tw_terms.len(), g.d_tw_ew.len(), g.d_tw_w.len()]);
+    let with_these = final_bytes + icm::IcmGpu::bytes(s) + side_pots + exact;
+    if with_these as u128 + reserve as u128 > budget as u128 * 1_000_000 {
         return Err("C24 final allocation exceeds reserved budget".into());
     }
     let (free, _) =
@@ -205,6 +218,9 @@ pub(crate) fn launch(
             .map_err(e)?;
         #[cfg(test)]
         g.phase_mark("coupled_terminals", p)?;
+        if g.mw_nterms == 0 {
+            return Ok(()); // side pots only
+        }
         let k = g.static_cdf.as_ref().ok_or("C24 tables missing")?;
         g.stream
             .launch_builder(&k.terminal)

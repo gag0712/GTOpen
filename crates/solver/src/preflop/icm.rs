@@ -597,6 +597,12 @@ impl IcmTables {
         self.terms.iter().any(|t| t.split.is_some())
     }
 
+    /// Whether the hand ends at `node` in such an all-in.
+    #[cfg_attr(not(feature = "card"), allow(dead_code))]
+    pub(crate) fn splits(&self, node: usize) -> bool {
+        (self.terms.get(self.index[node] as usize)).is_some_and(|t| t.split.is_some())
+    }
+
     fn outcomes(&self) -> usize {
         self.terms
             .iter()

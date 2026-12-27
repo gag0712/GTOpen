@@ -31,7 +31,11 @@ pub(super) fn configs() -> Vec<PreflopConfig> {
 #[test]
 fn side_pot_terminals_match_cpu() {
     for cfg in configs() {
-        for model in ["coupled_deck_v1", "legacy_product"] {
+        for (model, packed) in [
+            ("coupled_deck_v1", false),
+            ("coupled_deck_v1", true),
+            ("legacy_product", false),
+        ] {
             let mut s = PreflopSolver::new(cfg.clone(), table()).unwrap();
             s.set_multiway_equity_model(model).unwrap();
             let side: Vec<usize> = (0..s.nodes.len())
@@ -53,6 +57,11 @@ fn side_pot_terminals_match_cpu() {
                     .any(|&(_, m)| m.count_ones() == 1)));
             }
             let mut gpu = PreflopGpu::new(&s, 2000).unwrap();
+            if packed {
+                let again = || Err("not packed".into());
+                (gpu, _) = PreflopGpu::packed(&s, 2000, gpu, again).unwrap();
+            }
+            assert_eq!(gpu.static_cdf.is_some(), packed);
             assert_eq!(gpu.sp_nterms as usize, side.len());
             assert_eq!(gpu.use_multiway != 0, model == "coupled_deck_v1");
             let sources = gpu.stream.clone_dtoh(&gpu.d_reach_src).unwrap();
@@ -109,7 +118,7 @@ fn side_pot_terminals_match_cpu() {
                         let tolerance = 2e-5 * (1.0 + s.nodes[t].pot as f32);
                         for h in 0..NUM_CLASSES {
                             assert!((actual[base + h] - expected[h]).abs() <= tolerance,
-                                "{model}, {} seats, batch {batch}, terminal {t}, p {p}, h {h}: gpu {} vs cpu {}",
+                                "{model}, packed {packed}, {} seats, batch {batch}, terminal {t}, p {p}, h {h}: gpu {} vs cpu {}",
                                 s.n, actual[base + h], expected[h]);
                         }
                     }
@@ -120,7 +129,7 @@ fn side_pot_terminals_match_cpu() {
 }
 
 #[test]
-fn side_pot_trees_take_the_normal_plan() {
+fn side_pot_trees_take_the_normal_plan_with_packed_tables() {
     let s = PreflopSolver::new(configs().remove(0), table()).unwrap();
     assert!(
         PreflopGpu::new_with_cohort_mode(&s, 2000, true, false, true, false)
@@ -132,7 +141,7 @@ fn side_pot_trees_take_the_normal_plan() {
     assert!(gpu.sp_nterms > 0 && !gpu.exact_reuse_compatible());
     let (_, selection) = PreflopGpu::new_throughput(&s, 2000).unwrap();
     assert_eq!(selection.mode, "normal_gpu");
-    assert!(!selection.static_cdf);
+    assert!(selection.static_cdf, "{selection:?}");
 }
 
 #[test]

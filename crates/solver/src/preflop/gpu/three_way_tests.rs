@@ -34,10 +34,17 @@ fn configs() -> Vec<PreflopConfig> {
 
 #[test]
 fn three_way_table_terminals_match_cpu() {
-    for cfg in configs() {
+    let games = configs().into_iter().map(|cfg| (cfg, false));
+    // (what is left for the sample deals in the last game, from packed tables too)
+    for (cfg, packed) in games.chain([(configs().remove(2), true)]) {
         let mut s = PreflopSolver::new(cfg, table()).unwrap();
         s.set_three_way_table(small()).unwrap();
         let mut gpu = PreflopGpu::new(&s, 4000).unwrap();
+        if packed {
+            let again = || Err("not packed".into());
+            (gpu, _) = PreflopGpu::packed(&s, 4000, gpu, again).unwrap();
+        }
+        assert_eq!(gpu.static_cdf.is_some(), packed);
         assert_eq!(gpu.use_tw, 1);
         let three: Vec<usize> = (0..s.nodes.len())
             .filter(|&i| s.nodes[i].kind == KIND_POT_SHARE && s.nodes[i].live.count_ones() >= 3)
@@ -112,7 +119,7 @@ fn three_way_table_terminals_match_cpu() {
                 let tolerance = 3e-5 * (1.0 + s.nodes[t].pot as f32);
                 for h in 0..NUM_CLASSES {
                     assert!((actual[base + h] - expected[h]).abs() <= tolerance,
-                        "{} seats, terminal {t} (live {:b}, {} pots), p {p}, h {h}: gpu {} vs cpu {}",
+                        "{} seats, packed {packed}, terminal {t} (live {:b}, {} pots), p {p}, h {h}: gpu {} vs cpu {}",
                         s.n, s.nodes[t].live, s.nodes[t].side_pots.len(), actual[base + h], expected[h]);
                 }
             }
