@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.72.5 - 2026-12-27
+
+- Preflop Lab: a frozen seat, and one that stays as it is while HERO learns, keeps its own play at a spot you have locked, also when a graphics card solves. Under the lock the card slowly forgot it: after a few solves and UNLOCK the seat could play that spot at random. The processor always kept it.
+
 ## 1.72.4 - 2026-12-26
 
 - Three-player flops of middle size solve faster on your graphics card. The quick first pass, which plays a much smaller version of the spot first and starts the real solve from what that learned, now helps these too. Until now only the biggest three-player flops got it.

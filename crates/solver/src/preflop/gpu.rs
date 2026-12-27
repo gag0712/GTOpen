@@ -247,6 +247,9 @@ pub struct PreflopGpu {
     // its strategy sums, never updated or discounted), 2 = forced sigma
     // (point lock or profile bucket) at d_forced[d_foff[node]..]
     d_src: CudaSlice<i32>,
+    /// `d_src` for the discount, where a held seat's own play is under a lock
+    /// or a model: 1 at every spot of a held seat, whatever is played there.
+    d_held: Option<CudaSlice<i32>>,
     d_foff: CudaSlice<u32>,
     d_forced: CudaSlice<f32>,
     /// Seats whose own update pass writes nothing (frozen / fully ruled):
@@ -1780,18 +1783,30 @@ impl PreflopGpu {
         let mut src = vec![0i32; n];
         let mut foff = vec![0u32; n];
         let mut forced: Vec<f32> = Vec::new();
+        let mut covered = false;
+        // SAFETY: read-only; callers hold the solver
+        let sums = unsafe { s.strat_sum.slice() };
         for (i, nd) in s.nodes.iter().enumerate() {
             if nd.kind != KIND_ACTION {
                 continue;
             }
+            let held = s.seat_frozen[nd.actor as usize];
             if let Some(f) = s.forced_sigma(i) {
                 src[i] = 2;
                 foff[i] = forced.len() as u32;
                 forced.extend_from_slice(&f);
-            } else if s.seat_frozen[nd.actor as usize] {
+                let own = &sums[nd.data_off..][..nd.actions.len() * NUM_CLASSES];
+                covered |= held && own.iter().any(|v| *v > 0.0);
+            } else if held {
                 src[i] = 1;
             }
         }
+        let held: Option<Vec<i32>> = covered.then(|| {
+            let spots = s.nodes.iter();
+            spots
+                .map(|nd| (nd.kind == KIND_ACTION && s.seat_frozen[nd.actor as usize]) as i32)
+                .collect()
+        });
         if forced.len() > u32::MAX as usize {
             return Err("forced-strategy table beyond 32-bit indexing; solving on CPU".into());
         }
@@ -2479,6 +2494,10 @@ impl PreflopGpu {
             d_act_nodes: stream.clone_htod(act_nodes).map_err(e)?,
             d_terms: stream.clone_htod(&terms).map_err(e)?,
             d_src: stream.clone_htod(&src).map_err(e)?,
+            d_held: match &held {
+                Some(held) => Some(stream.clone_htod(held).map_err(e)?),
+                None => None,
+            },
             d_foff: stream.clone_htod(&foff).map_err(e)?,
             d_forced: if forced.is_empty() {
                 stream.alloc_zeros::<f32>(1).map_err(e)?
@@ -3406,7 +3425,7 @@ impl PreflopGpu {
                 .arg(&n_act)
                 .arg(&self.d_na)
                 .arg(&self.d_off)
-                .arg(&self.d_src)
+                .arg(self.d_held.as_ref().unwrap_or(&self.d_src))
                 .arg(&mut self.d_regrets)
                 .arg(&mut self.d_strat)
                 .arg(&pos)
@@ -3433,7 +3452,7 @@ impl PreflopGpu {
                 .arg(&n_act)
                 .arg(&self.d_na)
                 .arg(&self.d_off)
-                .arg(&self.d_src)
+                .arg(self.d_held.as_ref().unwrap_or(&self.d_src))
                 .arg(&mut self.d_regrets)
                 .arg(&mut self.d_strat)
                 .arg(&pos)
