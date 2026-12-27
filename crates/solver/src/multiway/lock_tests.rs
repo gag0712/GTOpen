@@ -466,7 +466,7 @@ fn saves_keep_locks_and_older_saves_load() {
     lock(&mut s, &at, range(&[0.2, 0.8])).unwrap();
     lock(&mut s, &[], range(&[0.6, 0.4])).unwrap();
     let locked = bytes(&mut s);
-    assert_eq!(header(&locked).0, "GTOMW3", "older programs must refuse it");
+    assert_eq!(header(&locked).0, "GTOMWF", "older programs must refuse it");
     assert_eq!(peek(&locked[..]).unwrap().locks.len(), 2);
     for storage in [Storage::F32, Storage::Compressed] {
         let (mut t, _) = load(Cursor::new(&locked[..]), storage).unwrap();
@@ -486,13 +486,13 @@ fn saves_keep_locks_and_older_saves_load() {
         // unlocked after loading, a decision has its solved play back
         assert!(t.unlock_node(&[]).unwrap());
         assert_ne!(t.average_strategy(0), kept[&0]);
-        assert_eq!(header(&bytes(&mut t)).0, "GTOMW3", "one lock is left");
+        assert_eq!(header(&bytes(&mut t)).0, "GTOMWF", "one lock is left");
     }
 
     // a small save: the locks to the last digit, the solved play under them
     let mut small = Vec::new();
     save_small(&s, None, &mut small).unwrap();
-    assert_eq!(header(&small).0, "GTOMW6", "older programs must refuse it");
+    assert_eq!(header(&small).0, "GTOMWP", "older programs must refuse it");
     assert_eq!(
         check(Cursor::new(&small[..]), None).unwrap().0.locks.len(),
         2

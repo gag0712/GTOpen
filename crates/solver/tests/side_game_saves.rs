@@ -187,19 +187,22 @@ fn two_players_keep_the_side_game_and_the_dial() {
         s.save(file.path()).unwrap();
         assert!(file.bytes() == on, "solving on went elsewhere");
 
-        // no line that an older GTOpen opens
+        // no line that a GTOpen opens which would drop something
         let with_line = |bytes: &[u8], line: &[u8; 10]| [line, &bytes[10..]].concat();
-        let (line, another) = match trust {
-            None => (b"GTOSOLVE5\n", b"GTOSOLVE4\n"),
-            Some(_) => (b"GTOSOLVES\n", b"GTOSOLVE5\n"),
-        };
-        for (bytes, line, others) in [
-            (&small, line, [another, b"GTOSOLVE4\n", b"GTOSOLVET\n"]),
-            (
-                &full,
-                b"GTOSOLVEG\n",
-                [b"GTOSOLVE2\n", b"GTOSOLVE3\n", b"GTOSOLVEU\n"],
+        let (small_lines, full_lines) = match trust {
+            None => (
+                [b"GTOSOLVEP\n", b"GTOSOLVE4\n", b"GTOSOLVET\n"],
+                [b"GTOSOLVE4\n", b"GTOSOLVE5\n"],
             ),
+            Some(_) => (
+                [b"GTOSOLVES\n", b"GTOSOLVE5\n", b"GTOSOLVET\n"],
+                [b"GTOSOLVE5\n", b"GTOSOLVE4\n"],
+            ),
+        };
+        let never = [b"GTOSOLVE2\n", b"GTOSOLVE3\n", b"GTOSOLVEU\n"];
+        for (bytes, line, others) in [
+            (&small, small_lines[0], &small_lines[1..]),
+            (&full, full_lines[0], &[&full_lines[1..], &never].concat()),
         ] {
             assert!(bytes.starts_with(line));
             for other in others {
@@ -207,15 +210,21 @@ fn two_players_keep_the_side_game_and_the_dial() {
                 assert!(why.contains("bad header"), "{other:?}: {why}");
             }
         }
-        // (1.119.2 to 1.122.0 had this one with the dial and without)
-        std::fs::write(file.path(), with_line(&small, b"GTOSOLVES\n")).unwrap();
-        let t = Solver::load(file.path()).unwrap();
-        assert_eq!((t.trust(), &t.spot.config.tree.side_gains), (trust, &gains));
+        // (1.119.2 to 1.122.0 had these two with the dial and without)
+        for (bytes, line) in [(&small, b"GTOSOLVES\n"), (&full, b"GTOSOLVEG\n")] {
+            std::fs::write(file.path(), with_line(bytes, line)).unwrap();
+            let t = Solver::load(file.path()).unwrap();
+            assert_eq!((t.trust(), &t.spot.config.tree.side_gains), (trust, &gains));
+        }
     }
     // nor does a game without a side game open as one
     let mut plain = two(None);
     let file = File::new("plain");
-    for (kind, line) in [(true, b"GTOSOLVES\n"), (false, b"GTOSOLVEG\n")] {
+    for (kind, line) in [
+        (true, b"GTOSOLVES\n"),
+        (false, b"GTOSOLVEG\n"),
+        (false, b"GTOSOLVE4\n"),
+    ] {
         match kind {
             true => plain.save_small(file.path(), None).unwrap(),
             false => plain.save(file.path()).unwrap(),
@@ -227,15 +236,27 @@ fn two_players_keep_the_side_game_and_the_dial() {
     }
 }
 
-/// The original's line for a full save with a side game was this program's line
-/// for a small one: what is in the header tells them apart, whichever comes.
+/// Two lines were this program's for small saves and are the original's for full
+/// ones: what is in the header tells them apart, whichever comes.
 #[test]
-fn the_line_both_programs_had_is_read_by_its_header() {
-    let line = Kind::of(b"GTOSOLVE4\n").unwrap();
-    let kind = |shape, side| line.with(shape, side, false).unwrap();
-    assert!(kind(true, false).small && !kind(true, false).side_game);
-    assert!(!kind(false, true).small && kind(false, true).side_game);
-    assert!(line.with(true, true, false).is_err());
+fn the_lines_both_programs_had_are_read_by_their_header() {
+    let small = |line: &[u8; 10], shape, side_game, dial| {
+        let kind = Kind::of(line, shape, side_game, dial).ok()?;
+        assert_eq!((kind.side_game, kind.trust), (side_game, dial));
+        Some(kind.small)
+    };
+    let (four, five) = (b"GTOSOLVE4\n", b"GTOSOLVE5\n");
+    assert_eq!(small(four, true, false, false), Some(true));
+    assert_eq!(small(four, false, true, false), Some(false));
+    for side_game in [false, true] {
+        assert_eq!(small(five, true, side_game, false), Some(true));
+        assert_eq!(small(five, false, side_game, true), Some(false));
+        // and nothing else that would lose what the header has
+        assert_eq!(small(four, false, side_game, true), None);
+        assert_eq!(small(five, false, side_game, false), None);
+    }
+    assert_eq!(small(four, true, true, false), None);
+    assert_eq!(small(four, false, false, false), None);
 }
 
 /// Three players: with stacks that differ, a menu of each seat's own and a

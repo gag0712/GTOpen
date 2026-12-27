@@ -22,7 +22,7 @@ use solver::{
     preflop::{sample_share::SharePlan, REFRESH_EVERY},
     query::PathStep,
     range::Range,
-    save::SavedTrust,
+    save::{SavedDial, SavedTrust},
     store::Storage,
     tree::{parse_sizes, StreetSizing, TreeConfig},
 };
@@ -7584,9 +7584,12 @@ struct SaveHeaderPeek {
     exploit_pct: Option<f64>,
     #[serde(default)]
     shape: Option<[u64; 3]>,
-    /// Saves of a solve with the "trust the read" dial below 100% only.
+    /// The "trust the read" dial, and in a full save the player whose
+    /// learning villain it holds.
     #[serde(default)]
-    trust: Option<SavedTrust>,
+    trust: Option<SavedDial>,
+    #[serde(default)]
+    free_villain: Option<usize>,
 }
 
 /// What `peek_save` found out about a save.
@@ -7631,7 +7634,9 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     let mut r = std::io::BufReader::new(file);
     let mut magic = [0u8; 10];
     r.read_exact(&mut magic).map_err(|e| e.to_string())?;
-    let line = solver::save::Kind::of(&magic)?;
+    if !solver::save::known_magic(&magic) {
+        return Err("not a solver save file".to_string());
+    }
     let mut header_line = Vec::new();
     loop {
         let mut b = [0u8; 1];
@@ -7644,10 +7649,13 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     }
     let header: SaveHeaderPeek =
         serde_json::from_slice(&header_line).map_err(|e| format!("bad header: {e}"))?;
-    let kind = line.with(
+    let (dial, free_villain) = (header.trust.as_ref(), header.free_villain);
+    let trust = SavedDial::acting(dial, free_villain, &header.lock_labels);
+    let kind = solver::save::Kind::of(
+        &magic,
         header.shape.is_some(),
         header.config.tree.side_gains.is_some(),
-        header.trust.is_some(),
+        trust.is_some(),
     )?;
     let small = kind.small;
     // The real loader refuses an unknown engine tag; do it here, while the
@@ -7684,13 +7692,14 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
         .map_err(|e| format!("bad lock section: {e}"))?;
     solver::save::validate_lock_labels(&spot, &header.locks, &header.lock_labels)
         .map_err(|e| format!("bad lock_labels section: {e}"))?;
-    let free = SavedTrust::check(header.trust.as_ref(), kind, &spot, &header.lock_labels)?;
+    let labels = &header.lock_labels;
+    let free = SavedDial::check(dial, trust.as_ref(), free_villain, &spot, labels)?;
     let save = PeekedSave {
         spot,
         small,
         iteration: header.iteration,
         exploit_pct: header.exploit_pct.filter(|_| small),
-        trust: header.trust,
+        trust,
         free,
         staging_mb: 0.0, // a small one is unpacked straight into the arenas
         locks: header.locks,

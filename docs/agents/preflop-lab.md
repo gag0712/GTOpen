@@ -167,8 +167,8 @@ game). Config shape (see `PreflopConfig` in
   and every page path that copies an export's `icm` to a spot copies that too.
   Never hand a flop of such a game on as an ordinary one: the pool
   (`share_situation`) and `datagen leaves` / `leaves3` refuse the game.
-  Saves as `GTOPREFLOPF` (v15), with the trust dial below 100% as
-  `GTOPREFLOPU`. See "Side games" in
+  Saves as `GTOPREFLOPF` (v15), with the trust dial on as `GTOPREFLOPG`
+  (v16). See "Side games" in
   `docs/technical_reference.md`; tests in `crates/solver/src/side_game.rs`,
   `crates/solver/src/preflop/side_game_tests.rs`,
   `crates/solver/tests/side_game.rs`, `side_game_rounds.rs` and
@@ -257,8 +257,8 @@ max-exploit; 409 while running), `hero`, `lock`/`unlock`/`locks/clear` (see
 "Locks on one spot"), `trust` `{"trust":p|null}` (HERO's "trust the read"
 dial, see the [technical reference](../technical_reference.md#trust-the-read-preflop-hero-mode)),
 `save`/`load`/`saves` (named baselines — save solved baselines, reloading beats
-re-solving; with the dial on a game saves as `GTOPREFLOPT`, or `GTOPREFLOPU`
-with a side game, with what the free types learned, and LOAD goes on from there),
+re-solving; with the dial on a game saves as `GTOPREFLOPG`, the original's line
+too, with what the free types learned, and LOAD goes on from there),
 `export` (send a HU flop node to the postflop solver).
 
 `HudStats` for `generate`: `vpip, pfr, threebet, fold_to_3bet, squeeze,

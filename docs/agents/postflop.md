@@ -91,14 +91,16 @@ into another they stand at the wrong ones, and nothing says so.
   here, other bet sizes). Never build a part of a tree or a save's by
   `MwRules::NOW`. A header without `rules` is from before the two about all-ins
   and gets the old ones, even where today's tree has as many nodes and numbers;
-  the fixed limit only where the file does not fit (`MwSpot::of_save`).
+  the fixed limit only where the file does not fit (`MwSpot::of_save`). The
+  original GTOpen says it with `old_unequal_stacks` in the config, `false` from
+  its 1.74.2 on: `save::read_head` makes rules of that.
 - With the same stacks for all, the two all-in rules change nothing. With
-  others a save starts with `GTOMW8` (a full one `GTOMW7`), or with a side game
-  `GTOMWS` (`GTOMWG`), whatever else it holds: an older GTOpen would build the old tree, so it must refuse it. It then
-  says "not a three-player save" and leaves it out of its list.
+  others a full save starts with `GTOMWF`: a GTOpen that reads the lines before
+  it would build the old tree, so it must refuse the file. It then says "not a
+  three-player save" and leaves it out of its list.
 - The next change needs a field of its own, `false` where a save does not name
   it (`serde(default)`; a GTOpen that does not know the field refuses the
-  header), and a magic of its own.
+  header), and a [first line](../technical_reference.md#save-lines) of its own.
 - Tests: `cargo test --release -p solver --lib rules_tests` (two saves of
   1.118.1 are in `crates/solver/tests/fixtures/`),
   `cargo test --release -p server --test three_player_saves`.
@@ -159,9 +161,9 @@ the order they act (`seat_sizes`); a request with both or neither is refused.
 - `status` echoes the form that was sent. A loaded save comes back as `sizes`
   when the menus are equal, else as `seat_sizes`. The page does the same: equal
   menus go out as `sizes`, which every server takes (`web/js/seat_sizes.js`).
-- A save with different menus starts with `GTOMW6` (a full one `GTOMW4`), or a
-  later one ([rules](#three-players)): an older GTOpen would show and rebuild the
-  spot with the first seat's menu for all three, so it must refuse it.
+- A full save with different menus starts with `GTOMWF`: an older GTOpen would
+  show and rebuild the spot with the first seat's menu for all three, so it must
+  refuse it.
 - On Setup, SIZES FOR switches between ALL THREE (the default) and EACH SEAT.
   The seats' rows start as a copy of the shared ones and keep what is typed.
   Under server level 42 EACH SEAT is off, with a note to restart.
@@ -191,8 +193,8 @@ fixed strategy, learns nothing, and a best response may not leave it.
 - Not there: the least exploitable fit (`/api/fit`), player models and the
   trust dial. "Least EV loss" (`kind: "fit"`) is refused where the EVs are too
   much work (`ev_budget`).
-- A save with locks starts with `GTOMW6` (a full one `GTOMW3`), or a later one,
-  so that an older GTOpen refuses it instead of dropping the locks.
+- A full save with locks starts with `GTOMWF`, so that an older GTOpen refuses
+  it instead of dropping the locks.
 - Tests: `cargo test --release -p solver --lib multiway::lock_tests`,
   `cargo test --release -p server --test three_player_locks` (a real server on
   a free port, in a folder of its own). On a GPU `-p server gpu_tests`, and for
@@ -248,21 +250,25 @@ on to the last bit.
   what is packed, to the order of the walk or to the odds makes every older
   file unreadable: give it a new magic and keep the old walk for old files.
 - With the trust dial below 100% there are two villains (`rnr.rs`), and both are
-  in the file, small (`GTOSOLVET`) or full (`GTOSOLVEU`): the play or the numbers
-  of the one who learns come last, the level and the last readout are in the
-  header (`SavedTrust`). A dial that changes nothing is not kept, and such a save
-  is byte for byte what it was before the dial was saved. The readout goes in only
-  while it is about what is saved: not after STOP, whose line is that of the solve
-  before. The two are letters and not the next numbers because the original
-  GTOpen goes on counting: a save of one program must not pass for another kind in
-  the other. The Lab's format for the dial (`GTOPREFLOPT`) is a letter for the
-  same reason.
+  in the file, small (`GTOSOLVET`) or full (`GTOSOLVE5`): the play or the numbers
+  of the one who learns come last, the level is in the header (`SavedDial`), and
+  in a small one the last readout. A dial that changes nothing is not kept in a
+  small save, which is then byte for byte what it was before the dial was saved.
+  The readout goes in only while it is about what is saved: not after STOP, whose
+  line is that of the solve before.
+- What only this program writes has a letter in its
+  [first line](../technical_reference.md#save-lines), never the next number: the
+  original GTOpen goes on counting, and a save of one program must not pass for
+  another kind in the other. It did twice (`GTOSOLVE4` and `GTOSOLVE5`). What the
+  original writes too gets the original's line and header, so that each opens
+  the other's.
 - `peek_save` and `multiway::save::check` read the whole file before the loaded
   spot is dropped: every block has a checksum.
 - Saving a loaded solve again must give the same bytes, or a solve would wear
   out by being opened and saved.
 - Tests: `cargo test --release -p solver --test save_small --test save_trust
-  --test save_compat`, `cargo test --release -p solver --lib pack::`, the same
+  --test save_compat --test original_saves` (the last one opens files of the
+  original), `cargo test --release -p solver --lib pack::`, the same
   with `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
 
 Setup shows the spot that is open, whoever built it (`spot_request` of the

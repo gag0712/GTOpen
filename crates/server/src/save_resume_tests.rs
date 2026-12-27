@@ -287,7 +287,7 @@ async fn save_and_load_child() {
 
     save("mine").await;
     let small = std::fs::read("saves/mine.gto").unwrap();
-    assert!(solver::save::Kind::of(&small[..10]).unwrap().small);
+    assert!(small.starts_with(b"GTOSOLVEP\n"));
     lock_unpoisoned(&solver).save("saves/full.gto").unwrap();
     let full = std::fs::metadata("saves/full.gto").unwrap().len();
     assert!(small.len() as u64 * 10 < full, "{} of {full}", small.len());

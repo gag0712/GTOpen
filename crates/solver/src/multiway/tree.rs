@@ -149,11 +149,14 @@ impl MwRules {
         threshold_of_stake: false,
         full_raise_reopens: false,
     };
-    /// Those of an even older one: some saves in big chips need them.
-    pub const OLDEST: MwRules = MwRules {
-        growing_limit: false,
-        ..MwRules::OLD
-    };
+
+    /// The same with the fixed limit: some saves in big chips need it.
+    pub fn with_fixed_limit(self) -> MwRules {
+        MwRules {
+            growing_limit: false,
+            ..self
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

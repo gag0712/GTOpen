@@ -230,7 +230,7 @@ fn saves_and_what_is_refused() {
     let path = std::env::temp_dir().join(format!("gtopen-side-game-{}.gto", std::process::id()));
     let name = path.to_str().unwrap();
     s.save(name).unwrap();
-    assert!(std::fs::read(&path).unwrap().starts_with(b"GTOSOLVEG\n"));
+    assert!(std::fs::read(&path).unwrap().starts_with(b"GTOSOLVE4\n"));
     let back = Solver::load(name).unwrap();
     assert_eq!(back.spot.config.tree.side_gains, gains);
     assert_eq!(measured(&back).1, measured(&s).1);

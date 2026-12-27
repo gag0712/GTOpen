@@ -60,7 +60,7 @@ fn saves_of_the_original_open_and_go_on() {
     );
     assert_eq!(done(&s, "/api/status")["iteration"], 80);
     s.post("/api/save", json!({"name": "ours"}));
-    assert_eq!(line(&s.dir.join("saves/ours.gto")), "GTOSOLVE5");
+    assert_eq!(line(&s.dir.join("saves/ours.gto")), "GTOSOLVEP");
     s.post("/api/load", json!({"name": "ours"}));
     let st = s.get("/api/status");
     assert_eq!(st["spot_request"]["side_gains"], gains);

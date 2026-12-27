@@ -197,12 +197,9 @@ fn a_save_from_before_the_all_in_rules_changed_is_what_it_was() {
         assert_eq!(picture() == was, !differs, "{name}");
     }
     let magic = |name: &str| std::fs::read(saves.join(name)).unwrap()[..6].to_vec();
-    assert_eq!(magic("again.gtomw"), b"GTOMW5", "an older GTOpen reads it");
-    assert_eq!(
-        magic("new.gtomw"),
-        b"GTOMW8",
-        "and would read this one wrong"
-    );
+    for name in ["again", "new"] {
+        assert_eq!(magic(&format!("{name}.gtomw")), b"GTOMWP");
+    }
 }
 
 /// A turn whose rounds take a while.

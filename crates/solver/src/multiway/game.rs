@@ -240,29 +240,23 @@ impl MwSpot {
         MwSpot::new_impl(config, max_nodes, MwRules::NOW)
     }
 
-    /// The spot of a save, from its header's config and rules, or `None` where
-    /// `fits` says that the file holds another one.
-    ///
-    /// A save that names no rules is an old one, never one of today's: its
-    /// tree and today's can be of one size and differ in what the bets are.
-    /// Before those, in big tournament chips, a rounding error could allow a
-    /// raise over an all-in (`MwRules::growing_limit`). A save from then
-    /// belongs to the tree with that raise, which is larger.
+    /// The spot of a save, from its header's config, by the first of `rules`
+    /// whose tree is the one in the file (`fits`). `None` where none is.
     pub fn of_save(
-        config: MwSpotConfig,
-        rules: Option<MwRules>,
+        config: &MwSpotConfig,
+        rules: &[MwRules],
         max_nodes: Option<usize>,
         fits: impl Fn(&MwSpot) -> bool,
     ) -> Result<Option<MwSpot>, String> {
-        let spot = MwSpot::new_impl(config.clone(), max_nodes, rules.unwrap_or(MwRules::OLD))?;
-        if fits(&spot) {
-            return Ok(Some(spot));
+        for (i, rules) in rules.iter().enumerate() {
+            match MwSpot::new_impl(config.clone(), max_nodes, *rules) {
+                Ok(spot) if fits(&spot) => return Ok(Some(spot)),
+                // what is wrong with the likely ones says more
+                Err(e) if i == 0 => return Err(e),
+                _ => {}
+            }
         }
-        if rules.is_some() {
-            return Ok(None);
-        }
-        let oldest = MwSpot::new_impl(config, max_nodes, MwRules::OLDEST);
-        Ok(oldest.ok().filter(fits))
+        Ok(None)
     }
 
     fn new_impl(

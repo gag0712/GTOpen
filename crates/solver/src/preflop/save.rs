@@ -80,16 +80,16 @@ pub(super) const MAGIC_LEAF_ICM: &[u8] = b"GTOPREFLOPE\n";
 // original GTOpen: each opens the other's. A superset of v14 (each earlier
 // feature may be present or not).
 pub(super) const MAGIC_SIDE_GAME: &[u8] = b"GTOPREFLOPF\n";
-// The format for the trust dial. With "trust the read" on, the hero solves
-// against his reads mixed with free types that learn, and their tables end the
-// file: an older binary would drop both and go on with his numbers against the
-// reads alone, so it must refuse. Not the next letter, because the original
-// GTOpen goes on counting: neither program may take a save of the other for
-// another kind. A superset of v14 (each earlier feature may be present or not).
-pub(super) const MAGIC_TRUST: &[u8] = b"GTOPREFLOPT\n";
-// The same for a game with a side game: a binary that knows the dial and no
-// side games would open the format above and drop the side game.
-pub(super) const MAGIC_TRUST_SIDE_GAME: &[u8] = b"GTOPREFLOPU\n";
+// With "trust the read" on, the hero solves against his reads mixed with free
+// types that learn, and their tables end the file: an older binary would drop
+// both and go on with his numbers against the reads alone, so it must refuse.
+// Version 16, written "G", as in the original GTOpen: each opens the other's.
+// A superset of v15 (each earlier feature may be present or not).
+pub(super) const MAGIC_TRUST: &[u8] = b"GTOPREFLOPG\n";
+// The same as the versions from 1.118.4 to 1.122.1 of this fork wrote it, the
+// second one of a game with a side game.
+const MAGIC_TRUST_BEFORE: &[u8] = b"GTOPREFLOPT\n";
+const MAGIC_TRUST_SIDE_GAME_BEFORE: &[u8] = b"GTOPREFLOPU\n";
 
 fn legacy_multiway_equity_model() -> String {
     "legacy_product".into()
@@ -145,18 +145,30 @@ struct Header {
     /// them says nothing about the prices of today.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     split_pots: bool,
-    /// The "trust the read" dial while it shapes the solve: hero mode with a
-    /// read to trust. Set where it does nothing it is not kept.
+    /// The "trust the read" dial, also where it waits for a hero or a read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trust: Option<SavedTrust>,
+    /// The seats whose free types' tables end the file. Not before the first
+    /// round with the dial: they are made from the seats' tables then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    free_seats: Option<Vec<usize>>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct SavedTrust {
-    level: f32,
-    /// Whether the free types' tables end the file. Not before the first round
-    /// with the dial: they are made from the seats' tables then.
-    free: bool,
+/// The level of the dial. The versions from 1.118.4 to 1.122.1 of this fork
+/// wrote with it whether the free types' tables end the file.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(untagged)]
+enum SavedTrust {
+    Level(f32),
+    Before { level: f32, free: bool },
+}
+
+impl SavedTrust {
+    fn level(self) -> f32 {
+        match self {
+            SavedTrust::Level(level) | SavedTrust::Before { level, .. } => level,
+        }
+    }
 }
 
 /// What the last accuracy check of a solve found. A save keeps it, so a game
@@ -256,7 +268,7 @@ fn read_slice(r: &mut BufReader<std::fs::File>, into: &mut [f32]) -> Result<(), 
 /// `actions.len() x NUM_CLASSES` buffer and `average_strategy` returns it
 /// as one â€” so a malformed entry that reached a live solver would panic at
 /// the first query or solve step, under the server's session mutex.
-fn validate_header(s: &PreflopSolver, header: &Header) -> Result<(), String> {
+fn validate_header(s: &PreflopSolver, header: &Header, dial: bool) -> Result<(), String> {
     super::validate_profiles(&header.seat_profiles)?;
     if header.seat_frozen.len() != s.n || header.seat_profiles.len() != s.n {
         return Err("save is inconsistent (seat count mismatch)".to_string());
@@ -284,6 +296,28 @@ fn validate_header(s: &PreflopSolver, header: &Header) -> Result<(), String> {
             "save is inconsistent (pre-hero frozen flags have {} entries for {} seats)",
             f.len(),
             s.n
+        ));
+    }
+    let level = header.trust.map(SavedTrust::level);
+    if let Some(level) = level
+        && !(0.0..=1.0).contains(&level)
+    {
+        return Err(format!("save is inconsistent (a trust level of {level})"));
+    }
+    let ruled: Vec<usize> = (0..s.n)
+        .filter(|&i| header.hero != Some(i) && header.seat_profiles[i].is_some())
+        .collect();
+    let acts = level.is_some() && header.hero.is_some() && !ruled.is_empty();
+    if acts != dial {
+        return Err(
+            "saves of a game with the trust dial require the format for it and its level".into(),
+        );
+    }
+    if let Some(seats) = &header.free_seats
+        && (!acts || *seats != ruled)
+    {
+        return Err(format!(
+            "save is inconsistent (free types for the seats {seats:?}, and reads for {ruled:?})"
         ));
     }
     for (idx, sigma) in &header.point_locks {
@@ -393,10 +427,8 @@ impl PreflopSolver {
                 .flatten(),
             learned_locks_behind: behind.and_then(|b| b.as_ref().map(list)),
             measured,
-            trust: self.rnr_active().map(|(level, _)| SavedTrust {
-                level,
-                free: self.free_types().is_some(),
-            }),
+            trust: self.trust().map(SavedTrust::Level),
+            free_seats: self.free_types().map(|free| free.seats.clone()),
             split_pots: self.split_pots_count(),
         }
     }
@@ -418,13 +450,10 @@ impl PreflopSolver {
     fn write_game(&self, path: &str, measured: Option<Measured>) -> Result<(), String> {
         let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
         let mut w = BufWriter::new(file);
-        let magic = if self.cfg.side_game.is_some() {
-            match self.rnr_active() {
-                Some(_) => MAGIC_TRUST_SIDE_GAME,
-                None => MAGIC_SIDE_GAME,
-            }
-        } else if self.rnr_active().is_some() {
+        let magic = if self.rnr_active().is_some() {
             MAGIC_TRUST
+        } else if self.cfg.side_game.is_some() {
+            MAGIC_SIDE_GAME
         } else if self.cfg.leaf_net_icm.is_some() {
             MAGIC_LEAF_ICM
         } else if self.cfg.has_bounties() {
@@ -512,12 +541,15 @@ impl PreflopSolver {
             && magic != MAGIC_LEAF_ICM
             && magic != MAGIC_SIDE_GAME
             && magic != MAGIC_TRUST
-            && magic != MAGIC_TRUST_SIDE_GAME
+            && magic != MAGIC_TRUST_BEFORE
+            && magic != MAGIC_TRUST_SIDE_GAME_BEFORE
         {
             return Err("not a preflop game save".to_string());
         }
-        let side_game = magic == MAGIC_SIDE_GAME || magic == MAGIC_TRUST_SIDE_GAME;
-        let trust = magic == MAGIC_TRUST || magic == MAGIC_TRUST_SIDE_GAME;
+        let side_game = magic == MAGIC_SIDE_GAME || magic == MAGIC_TRUST_SIDE_GAME_BEFORE;
+        let trust = magic == MAGIC_TRUST
+            || magic == MAGIC_TRUST_BEFORE
+            || magic == MAGIC_TRUST_SIDE_GAME_BEFORE;
         // with a side game or the trust dial the payout net is present or not,
         // like the rest
         let leaf_icm = magic == MAGIC_LEAF_ICM || trust || side_game;
@@ -566,13 +598,8 @@ impl PreflopSolver {
             return Err("preflop v4 save is missing its heads-up realization model".into());
         }
         let header: Header = serde_json::from_value(raw_header).map_err(|e| e.to_string())?;
-        if trust != header.trust.is_some() {
-            return Err(
-                "saves of a game with the trust dial require the format for it and its level"
-                    .into(),
-            );
-        }
-        if side_game != header.config.side_game.is_some() {
+        // (`MAGIC_TRUST` leaves it open, like the rest)
+        if magic != MAGIC_TRUST && side_game != header.config.side_game.is_some() {
             return Err(
                 "saves of a game with a side game require preflop v15 format and its settings"
                     .into(),
@@ -637,7 +664,7 @@ impl PreflopSolver {
         s.set_multiway_equity_model(&header.multiway_equity_model)?;
         // Refuse malformed session state here, while nothing depends on it:
         // installed unchecked it would panic at the first query instead.
-        validate_header(&s, &header)?;
+        validate_header(&s, &header, trust)?;
         // SAFETY: `s` is exclusively ours; nothing else touches its arenas
         unsafe {
             read_slice(&mut r, s.regrets.slice_mut())?;
@@ -674,25 +701,19 @@ impl PreflopSolver {
                 learned: learned(moved_behind, header.learned_locks_behind),
             }));
         }
-        if let Some(dial) = header.trust {
-            s.trust = Some(dial.level);
-            if !(0.0..=1.0).contains(&dial.level) || s.rnr_active().is_none() {
-                return Err(format!(
-                    "save is inconsistent (a trust level of {}, hero {:?}, and the seats it is for {:?})",
-                    dial.level,
-                    s.hero,
-                    s.trust_seats()
-                ));
-            }
-            if dial.free {
-                // the rooms for the tables, which are read into them
-                s.sync_pf_free();
-                let free = s.pf_free.as_deref().expect("the dial is on");
-                // SAFETY: as above
-                unsafe {
-                    read_slice(&mut r, free.regrets.slice_mut())?;
-                    read_slice(&mut r, free.strat.slice_mut())?;
-                }
+        s.trust = header.trust.map(SavedTrust::level);
+        let free = match header.trust {
+            Some(SavedTrust::Before { free, .. }) => free,
+            _ => header.free_seats.is_some(),
+        };
+        if free {
+            // the rooms for the tables, which are read into them
+            s.sync_pf_free();
+            let free = s.pf_free.as_deref().expect("the dial shapes the solve");
+            // SAFETY: as above
+            unsafe {
+                read_slice(&mut r, free.regrets.slice_mut())?;
+                read_slice(&mut r, free.strat.slice_mut())?;
             }
         }
         // The learned correction is not saved: recompute it from the loaded

@@ -661,7 +661,7 @@ fn multiway_validation_rejects_bad_rake_cap_and_allin_threshold() {
 /// A save from before these checks still opens as the tree it was solved on.
 #[test]
 fn a_three_player_save_keeps_what_a_new_spot_may_not_have() {
-    use solver::multiway::{MwSpot, MwSpotConfig, MwTreeConfig};
+    use solver::multiway::{tree::MwRules, MwSpot, MwSpotConfig, MwTreeConfig};
 
     let bets = parse_sizes("50").unwrap();
     let mut tree = MwTreeConfig::uniform(30.0, 100.0, &bets, &[BetSize::PrevMult(1.0)]);
@@ -673,7 +673,7 @@ fn a_three_player_save_keeps_what_a_new_spot_may_not_have() {
         seats: None,
     };
     assert!(MwSpot::new(config.clone()).is_err());
-    let saved = MwSpot::of_save(config, None, None, |_| true).unwrap();
+    let saved = MwSpot::of_save(&config, &[MwRules::OLD], None, |_| true).unwrap();
     assert!(saved.is_some());
 }
 
@@ -682,7 +682,7 @@ fn a_three_player_save_keeps_what_a_new_spot_may_not_have() {
 #[test]
 fn a_near_all_in_of_three_players_is_an_all_in() {
     use solver::{
-        multiway::{MwSpot, MwSpotConfig, MwTreeConfig},
+        multiway::{tree::MwRules, MwSpot, MwSpotConfig, MwTreeConfig},
         tree::Action,
     };
 
@@ -706,7 +706,8 @@ fn a_near_all_in_of_three_players_is_an_all_in() {
     assert_eq!(bets(&spot), [100.0]);
 
     let new = spot.tree.nodes.len();
-    let saved = MwSpot::of_save(config, None, None, |s| s.tree.nodes.len() > new);
+    let rules = [MwRules::OLD, MwRules::OLD.with_fixed_limit()];
+    let saved = MwSpot::of_save(&config, &rules, None, |s| s.tree.nodes.len() > new);
     let saved = saved.unwrap().expect("the tree it was solved on");
     assert!(bets(&saved)[0] < 100.0);
 }
