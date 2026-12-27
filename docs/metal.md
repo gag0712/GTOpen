@@ -232,7 +232,7 @@ cargo test --release -p solver --features metal --test metal -- --test-threads=1
 cargo test --release -p solver --features metal --test metal_three -- --test-threads=1
 cargo test --release -p solver --features metal --lib metal::three
 cargo test --release -p solver --features metal --test preflop_metal -- --test-threads=1
-cargo test --release -p server --features metal metal_ -- --test-threads=1
+cargo test --release -p server --features metal --bin gto-server -- --test-threads=1 metal_ gpu_tests branch_gpu
 ```
 
 And [random games](agents/solving.md#random-games-for-the-graphics-cards), which

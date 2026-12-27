@@ -344,25 +344,38 @@ fn solve_cpu(
 }
 
 /// Up to `rounds` more rounds behind a play that was just made more common
-/// (`play_sometimes`). A graphics card's engine cannot hold a decision fixed;
-/// a Mac's can, and everything else is the processor's.
-fn solve_aside(solver: &mut MwSolver, rounds: u32, target: f64, stop: &AtomicBool) -> Ran {
+/// (`play_sometimes`): on the GPU if it takes them, else on the processor where
+/// that is allowed (`cpu`). None when neither does it.
+fn solve_aside(
+    solver: &mut MwSolver,
+    rounds: u32,
+    target: f64,
+    stop: &AtomicBool,
+    cpu: bool,
+) -> Option<Ran> {
+    #[cfg(feature = "card")]
+    let tried = crate::gpu_there();
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
-    if crate::metal::tries_three(&solver.spot) {
-        match on_metal(solver, rounds, target, ASIDE_FIRST, stop, &|_, _| {}) {
-            Ok(ran) => return ran,
-            Err(why) => println!("hands: solving on the CPU: {why}"),
+    let tried = crate::metal::tries_three(&solver.spot);
+    #[cfg(not(any(feature = "card", all(feature = "metal", target_os = "macos"))))]
+    let tried = false;
+    if tried {
+        match solve_card(solver, rounds, target, ASIDE_FIRST, stop, &|_, _| {}) {
+            Ok(ran) => return Some(ran),
+            Err(why) => println!("hands: a rare play is not priced on the GPU: {why}"),
         }
     }
-    solve_cpu(solver, rounds, target, ASIDE_FIRST, stop, &|_, _| {})
+    cpu.then(|| solve_cpu(solver, rounds, target, ASIDE_FIRST, stop, &|_, _| {}))
 }
 
-/// The solve on the graphics card. `Err`: why the card did not do it.
+/// `solve_cpu` on the graphics card. After an `Err`, which says why the card
+/// did not do it, the solver is as it was.
 #[cfg(feature = "card")]
 fn solve_card(
     solver: &mut MwSolver,
     rounds: u32,
     target: f64,
+    first: u32,
     stop: &AtomicBool,
     seen: &dyn Fn(u32, f64),
 ) -> Result<Ran, String> {
@@ -374,42 +387,31 @@ fn solve_card(
         small: SmallNumbers::ToFit,
         ..Default::default()
     };
-    let mut gpu = MwGpuSolver::from_solver_ready(solver, &options, None)?;
-    let mut plan = solver::check_plan::CheckPlan::postflop(0, target);
+    let mut gpu = MwGpuSolver::from_solver_with(solver, &options)?;
+    let base = gpu.iteration;
+    let mut plan = solver::check_plan::CheckPlan::postflop(base, target);
     let quit = || stop.load(Ordering::Relaxed);
-    loop {
-        if quit() || !gpu.iterate_until(&quit)? {
-            return Ok(Ran::Stopped);
-        }
-        if gpu.iteration >= rounds || plan.due(gpu.iteration) {
+    while !quit() && gpu.iterate_until(&quit)? {
+        let ran = gpu.iteration - base;
+        if ran >= rounds || (ran >= first && plan.due(gpu.iteration)) {
             let Some(progress) = gpu.progress_until(0.0, Some(&quit))? else {
-                return Ok(Ran::Stopped);
+                break;
             };
             let pct = progress.exploit_pct_pot;
             plan.measured(gpu.iteration, pct);
-            seen(gpu.iteration, pct);
-            if pct <= target || gpu.iteration >= rounds {
+            seen(ran, pct);
+            if pct <= target || ran >= rounds {
                 *solver = gpu.to_cpu()?;
-                return Ok(Ran::Done(gpu.iteration, pct));
+                return Ok(Ran::Done(ran, pct));
             }
         }
     }
+    Ok(Ran::Stopped)
 }
 
+/// The same on a Mac's GPU.
 #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
 fn solve_card(
-    solver: &mut MwSolver,
-    rounds: u32,
-    target: f64,
-    stop: &AtomicBool,
-    seen: &dyn Fn(u32, f64),
-) -> Result<Ran, String> {
-    on_metal(solver, rounds, target, 0, stop, seen)
-}
-
-/// `solve_cpu` on a Mac's GPU. After an `Err` the solver is as it was.
-#[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
-fn on_metal(
     solver: &mut MwSolver,
     rounds: u32,
     target: f64,
@@ -444,6 +446,7 @@ fn solve_card(
     _solver: &mut MwSolver,
     _rounds: u32,
     _target: f64,
+    _first: u32,
     _stop: &AtomicBool,
     _seen: &dyn Fn(u32, f64),
 ) -> Result<Ran, String> {
@@ -474,7 +477,7 @@ pub(super) fn solve<'a>(check: &Check<'a>, mut flop: Flop3<'a>) -> Result<Flop3<
     let (rounds, target) = (check.max_iterations, check.target);
     let on_card = flop
         .card
-        .then(|| solve_card(&mut flop.solver, rounds, target, check.stop, check.seen));
+        .then(|| solve_card(&mut flop.solver, rounds, target, 0, check.stop, check.seen));
     let (ran, engine) = match on_card {
         Some(Ok(ran)) => (ran, "gpu"),
         Some(Err(why)) if check.gpu_only => {
@@ -675,14 +678,14 @@ fn look(solver: &MwSolver, path: &[PathStep]) -> Result<Option<(usize, At)>, Str
 }
 
 /// `walk_hand` of hands.rs for three players. `Ok(None)`: STOP arrived.
-/// `aside`: whether the solve may go on on the processor to price a play of
-/// the user's own that it hardly makes.
+/// `aside`: how the solve goes on, some rounds to some accuracy, to price a play
+/// of the user's own that it hardly makes (`solve_aside`).
 fn walk_three(
     solver: &mut MwSolver,
     job: &HandJob,
     solved: (u32, f64),
     stop: &AtomicBool,
-    aside: bool,
+    aside: &dyn Fn(&mut MwSolver, u32, f64) -> Option<Ran>,
 ) -> Result<Option<Walked>, String> {
     let cards = solver::cards::parse_cards(&job.combo).map_err(|e| format!("your cards: {e}"))?;
     let &[c1, c2] = &cards[..] else {
@@ -773,13 +776,6 @@ fn walk_three(
         };
         // a fold ends the hand: what it is worth needs no solve behind it
         let rare = at.freqs[chosen] < PLAYED as f64 && at.actions[chosen].kind != "fold";
-        if rare && !aside {
-            out.cut = serde_json::json!({
-                "street": node.street, "who": "you", "players": players,
-                "action": label, "freq": at.freqs[chosen],
-            });
-            break;
-        }
         let eq = Mine {
             solver,
             at: &at,
@@ -791,9 +787,16 @@ fn walk_three(
             solver.play_sometimes(&path, chosen)?;
             let target = (solved.1 * 0.5).clamp(ASIDE_TARGET.0, ASIDE_TARGET.1);
             let rounds = (solved.0 * 2).clamp(ASIDE_ROUNDS.0, ASIDE_ROUNDS.1);
-            match solve_aside(solver, rounds, target, stop) {
-                Ran::Done(ran, _) => out.aside_rounds += ran,
-                Ran::Stopped => return Ok(None),
+            match aside(solver, rounds, target) {
+                Some(Ran::Done(ran, _)) => out.aside_rounds += ran,
+                Some(Ran::Stopped) => return Ok(None),
+                None => {
+                    out.cut = serde_json::json!({
+                        "street": node.street, "who": "you", "players": players,
+                        "action": label, "freq": at.freqs[chosen],
+                    });
+                    break;
+                }
             }
         }
         let me = Mine {
@@ -844,11 +847,17 @@ pub(super) fn read(check: &Check, job: &HandJob, flop: Flop3) -> Result<serde_js
     let (iterations, pct, engine) = solved.expect("solved before it is read");
     let t0 = std::time::Instant::now();
     solver.ensure_symmetric();
-    // A play the solve hardly makes may have to be priced on the processor
-    // (`solve_aside`): only where that is allowed, and only for a tree that is
-    // no work for hours.
-    let aside = !check.gpu_only && a_round(&solver.spot) <= cpu_limit();
-    let walked = walk_three(&mut solver, job, (iterations, pct), check.stop, aside)
+    // the processor only where it may, and for a tree that is no work for hours
+    let cpu = !check.gpu_only && a_round(&solver.spot) <= cpu_limit();
+    let aside = |solver: &mut MwSolver, rounds: u32, target: f64| {
+        let mut solve = || solve_aside(solver, rounds, target, check.stop, cpu);
+        // another hand's flop may be on the card: this one takes its turn
+        match check.batch {
+            Some((_, card)) => card.alone(solve),
+            None => solve(),
+        }
+    };
+    let walked = walk_three(&mut solver, job, (iterations, pct), check.stop, &aside)
         .map_err(JobErr::Failed)?
         .ok_or(JobErr::Stopped)?;
     Ok(serde_json::json!({

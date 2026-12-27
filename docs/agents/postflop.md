@@ -77,12 +77,11 @@ refuses and its speed are in [metal.md](../metal.md#three-players)). `auto` send
 every spot there that is big enough, covered and has room, `gpu` means that GPU
 or an error, and what it gives up goes on on the processor from the last copy,
 with a `gpu_note` (`leave_the_gpu`; so does a solve on a graphics card,
-`on_card`). It takes locks, which the card does not: `gpu_locks` in the tree info
-says so, and the page then leaves out its note about them. Whoever needs both
-locks the solver first and then the status, as `answer_id` does for Browse; the
-other way round both can wait for ever (`browse_never_blocks_a_change_of_engine`).
-In the status `gpu` and `cpu` say which one solves, with two players too; while a
-solve is on its way to the GPU neither is true.
+`on_card`). Whoever needs both locks the solver first and then the status, as
+`answer_id` does for Browse; the other way round both can wait for ever
+(`browse_never_blocks_a_change_of_engine`). In the status `gpu` and `cpu` say
+which one solves, with two players too; while a solve is on its way to the GPU
+neither is true.
 
 The page (`web/js/api.js`) routes the same calls by which kind is loaded; the
 Players switch on Setup/Solve Postflop picks the kind to build
@@ -139,10 +138,12 @@ fixed strategy, learns nothing, and a best response may not leave it.
 - The next solve goes on from the last answer (`restart_after_locks`, see
   [solving.md](solving.md)), so its iteration count restarts: `solves` in the
   status counts the solves.
-- The card does not solve locks. A locked spot runs on the CPU and
-  `gpu_note` says so; `engine: "gpu"` ends in an error. The kernels do read a
-  lock table, but no lock has been run through them: test that on a card before
-  `from_solver_ready` lets one in.
+- A graphics card solves them too, in numbers of every size (`Locks` in
+  `multiway/gpu.rs`). The 16-bit kernels read the lock table only in a build of
+  their own (`LOCKS` in `kernels.cu`), which is made when a solve has locks, so
+  one without them costs nothing more. Such a solve has to visit the cards the
+  CPU visits: neither the smaller game of a first pass nor `no_isomorphism` on a
+  board with like suits takes a lock.
 - Not there: the least exploitable fit (`/api/fit`), player models and the
   trust dial. "Least EV loss" (`kind: "fit"`) is refused where the EVs are too
   much work (`ev_budget`).
@@ -150,7 +151,9 @@ fixed strategy, learns nothing, and a best response may not leave it.
   older GTOpen refuses it instead of dropping the locks.
 - Tests: `cargo test --release -p solver --lib multiway::lock_tests`,
   `cargo test --release -p server --test three_player_locks` (a real server on
-  a free port, in a folder of its own).
+  a free port, in a folder of its own). On a GPU `-p server gpu_tests`, and for
+  a graphics card also `gpu_solves_stay_with_the_cpu` (`--lib multiway --
+  --ignored`) and the [random games](solving.md#random-games-for-the-graphics-cards).
 
 My Hands solves flops of three players with the same engine and its own lean
 menus: "Flops three players take" in [my-hands.md](my-hands.md).

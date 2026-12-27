@@ -877,10 +877,7 @@ export class Browser {
     const on = this.staleSolve();
     const solve = this.solveInfo?.() || { label: 'RE-SOLVE', drift: false, running: false };
     const lockedHere = !!this.view?.locked;
-    // three players: a graphics card cannot solve with locks, which takes
-    // longer (a Mac's GPU can)
-    const onCpu = this.threeWay && !!solve.gpu && !solve.gpuLocks && !!this.locksView?.locks.length;
-    const key = JSON.stringify([on, solve, lockedHere, onCpu]);
+    const key = JSON.stringify([on, solve, lockedHere]);
     if (key === this._staleKey) return;
     this._staleKey = key;
     note.closest('.matrix-panel')?.classList.toggle('stale', on);
@@ -899,9 +896,6 @@ export class Browser {
     } else {
       text = `This is how it was solved before your last lock change. Press <b>${solve.label}</b> to solve with the locks, ` +
         'or <b>EXPLOIT</b> to see the best reply now.';
-    }
-    if (onCpu && !solve.drift) {
-      text += ' With three players a spot with locks is solved on the CPU, not on the GPU, so it takes longer.';
     }
     note.innerHTML = `<b class="sn-tag">${solve.running ? 'SOLVING' : 'OLD SOLVE'}</b><span>${text}</span>`;
   }

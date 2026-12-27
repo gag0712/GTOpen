@@ -15,7 +15,7 @@ use crate::{
         MwSolver, MwSpot, MwSpotConfig, MwTreeConfig, NP,
     },
     tree::parse_sizes,
-    Algorithm, Storage,
+    Algorithm, LockMode, PathStep, Storage,
 };
 
 /// Not the same number of hands, and some held only in part.
@@ -44,6 +44,8 @@ pub(super) struct Case {
     small: SmallNumbers,
     cards_per_group: Option<usize>,
     first_pass: bool,
+    /// Two decisions are held fixed, one of them on the river.
+    locks: bool,
     /// An even number: the accuracy is measured after half of them too.
     rounds: u32,
 }
@@ -61,6 +63,7 @@ impl Case {
         small: SmallNumbers::Never,
         cards_per_group: None,
         first_pass: false,
+        locks: false,
         rounds: 100,
     };
     const SIDE_POTS: Case = Case {
@@ -84,7 +87,17 @@ impl Case {
         small: SmallNumbers::Always(RiverMode::CompactU8Sqrt),
         ..Case::LIKE_SUITS
     };
-    pub const ALL: [Case; 11] = [
+    pub const LOCKS: Case = Case {
+        name: "turn with locks",
+        locks: true,
+        ..Case::SIDE_POTS
+    };
+    pub const SMALL_LOCKS: Case = Case {
+        name: "turn with locks and 8-bit rivers",
+        locks: true,
+        ..Case::SELF_CHECK_SMALL
+    };
+    pub const ALL: [Case; 13] = [
         Case::PLAIN,
         Case {
             name: "river, any two cards",
@@ -118,6 +131,8 @@ impl Case {
             ..Case::SIDE_POTS
         },
         Case::SELF_CHECK_SMALL,
+        Case::LOCKS,
+        Case::SMALL_LOCKS,
         Case {
             name: "turn, ten river cards at a time",
             cards_per_group: Some(10),
@@ -157,6 +172,25 @@ impl Case {
         Ok(Arc::new(spot))
     }
 
+    /// The CPU's solver of the spot, with the locks if it has some.
+    fn solver(&self, spot: &Arc<MwSpot>, storage: Storage) -> Result<MwSolver, String> {
+        let mut solver = MwSolver::new(spot.clone(), storage);
+        solver.use_isomorphism = self.suits;
+        if self.locks {
+            // they start from a strategy
+            (0..10).for_each(|_| solver.iterate());
+            let [passive, bet] = [0, 1].map(|index| PathStep::Action { index });
+            let calls = LockMode::Range {
+                freqs: vec![0.0, 1.0, 0.0],
+            };
+            solver.lock_node(&[bet], calls, "calls".into())?;
+            let card = PathStep::Card { card: "7s".into() };
+            let river = [passive.clone(), passive.clone(), passive, card];
+            solver.lock_node(&river, LockMode::Freeze, "as it was".into())?;
+        }
+        Ok(solver)
+    }
+
     fn on_the_card(&self, spot: &Arc<MwSpot>) -> Result<MwGpuSolver, String> {
         let options = MwGpuOptions {
             storage: Some(self.storage),
@@ -165,8 +199,14 @@ impl Case {
             no_isomorphism: !self.suits,
             ..Default::default()
         };
+        // (small numbers go on from 16-bit ones)
+        let storage = match self.small {
+            SmallNumbers::Always(_) => Storage::Compressed,
+            _ => self.storage,
+        };
+        let solver = self.solver(spot, storage)?;
         if !self.first_pass {
-            return MwGpuSolver::with_options(spot.clone(), Algorithm::Dcfr, &options);
+            return MwGpuSolver::from_solver_with(&solver, &options);
         }
         let plan = Plan {
             clusters: Clusters {
@@ -175,7 +215,7 @@ impl Case {
             },
             rounds: 20,
         };
-        let mut pass = MwFirstPass::new(&MwSolver::new(spot.clone(), self.storage), plan)?;
+        let mut pass = MwFirstPass::new(&solver, plan)?;
         while pass.round()? {}
         let (warm, ready) = pass.hand_over()?;
         MwGpuSolver::from_solver_ready(&warm, &options, Some(ready))
@@ -214,7 +254,7 @@ impl Case {
             }
         }
         let of_cards = cpu_gaps.iter().sum::<f64>() / NP as f64;
-        let mut cpu = MwSolver::new(spot, Storage::F32);
+        let mut cpu = self.solver(&spot, Storage::F32).map_err(Trouble::Card)?;
         (0..self.rounds).for_each(|_| cpu.iterate());
         let of_cpu = cpu.progress(0.0).exploit_pct_pot;
         // (a quick first pass is there to be well ahead of the CPU's plain solve)
@@ -287,7 +327,8 @@ mod tests {
             let spot = case.spot().unwrap_or_else(|e| panic!("{}: {e}", case.name));
             let hands = spot.hands.each_ref().map(|h| h.len());
             assert!(hands[0] > 32 && (hands[0] != hands[1] || case.ranges[0] == ANY_TWO));
-            let mut solver = MwSolver::new(spot, Storage::F32);
+            let mut solver = case.solver(&spot, Storage::F32).unwrap();
+            assert_eq!(solver.locks.len(), 2 * case.locks as usize);
             solver.iterate();
             let accuracy = solver.progress(0.0).exploit_pct_pot;
             assert!(accuracy.is_finite(), "{}", case.name);

@@ -95,6 +95,14 @@ pub fn texts() -> Result<Vec<(&'static str, String)>, String> {
             "three players, small numbers",
             crate::multiway::gpu::SMALL_KERNELS,
         ),
+        (
+            "three players, 16 bits with locks",
+            crate::multiway::gpu::LOCKED_KERNELS,
+        ),
+        (
+            "three players, small numbers with locks",
+            crate::multiway::gpu::SMALL_LOCKED_KERNELS,
+        ),
     ]
     .map(|(name, text)| (name, text.into()))
     .into();

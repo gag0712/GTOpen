@@ -1,6 +1,6 @@
-//! Three players on an Apple silicon GPU through the solve worker (`run`):
-//! which solves go there, what they leave, and what STOP, locks and a GPU that
-//! gives up do.
+//! Three players on the GPU this is built for, a graphics card's or a Mac's,
+//! through the solve worker (`run`): which solves go there, what they leave,
+//! and what STOP, locks and a GPU that gives up do.
 use super::*;
 use solver::{warm::WARM_CLOCK, LockMode};
 
@@ -9,6 +9,7 @@ const RANGES: [&str; 3] = [
     "QQ,JJ,TT,99,88,77,AQs,KJs,QJs,JTs,98s,A4s",
     "AA,QQ,TT,99,88,AKs,AQs,KQs,KJs,JTs,65s",
 ];
+#[cfg(not(feature = "card"))]
 const RIVER: &str = "Ks9d4c7h2s";
 const TURN: &str = "Ks9d4c7h";
 const FLOP: &str = "Ks9d4c";
@@ -92,42 +93,64 @@ fn assert_shown_is_real(solver: &Mutex<MwSolver>, st: &MwStatus) {
     );
 }
 
+/// The memory told before a solve is what it took. A card's number has a
+/// reserve in it.
+fn assert_told_before(st: &MwStatus, told: f64) {
+    let took = st.gpu_used_mb;
+    let right = match cfg!(feature = "card") {
+        true => took > 0.0 && took < told,
+        false => (took / told - 1.0).abs() < 0.05,
+    };
+    assert!(right, "{told} MB told, {took} MB taken");
+}
+
 #[test]
 fn a_turn_and_its_lock_solve_on_the_gpu() {
     let solver = solver_on(TURN);
     let info = tree_info(&lock_unpoisoned(&solver).spot, 0.0);
-    assert!(info.gpu_available && info.gpu_locks);
+    assert!(info.gpu_available);
     let (end, st) = Solve::start(&solver, "auto", 0.3, 2000).end();
     assert_eq!(end, Ok("done"));
     assert!(st.gpu && st.gpu_note.is_empty(), "{}", st.gpu_note);
     assert!(st.exploit_pct <= 0.3);
     assert_eq!(st.shown_pct, Some(st.exploit_pct));
-    // what was told before is what it took
-    assert!((st.gpu_used_mb / info.vram_mb - 1.0).abs() < 0.05);
+    assert_told_before(&st, info.vram_mb);
     assert_shown_is_real(&solver, &st);
 
     // a lock: from the last answer, on the GPU again
     let rounds = st.iteration;
-    let bets = 0.1;
-    lock_unpoisoned(&solver)
-        .lock_node(
-            &[],
-            LockMode::Range {
-                freqs: vec![1.0 - bets, bets],
-            },
-            "x".into(),
-        )
-        .unwrap();
+    assert!(rounds > WARM_CLOCK, "too short for a warm start: {rounds}");
+    let lock = |path: &[PathStep], mode| {
+        let mut s = lock_unpoisoned(&solver);
+        s.lock_node(path, mode, "x".into()).unwrap()
+    };
+    let freqs = vec![0.9, 0.1];
+    lock(&[], LockMode::Range { freqs });
     let locked = lock_unpoisoned(&solver).average_strategy(0);
     let (end, st) = Solve::start(&solver, "auto", 0.2, 2000).end();
     assert_eq!(end, Ok("done"));
     assert!(st.gpu && st.gpu_note.is_empty(), "{}", st.gpu_note);
     assert!(st.exploit_pct <= 0.2 && st.iteration > WARM_CLOCK);
-    assert!(rounds > WARM_CLOCK, "too short for a warm start: {rounds}");
     assert_eq!(st.history[0].iteration % 10, 0);
     assert_shown_is_real(&solver, &st);
-    let s = lock_unpoisoned(&solver);
-    assert_eq!(s.average_strategy(0), locked);
+    assert_eq!(lock_unpoisoned(&solver).average_strategy(0), locked);
+
+    // one that keeps a decision as it is played: the answer is still good, so
+    // the solve goes on from its last round
+    let rounds = st.iteration;
+    lock(&[PathStep::Action { index: 0 }], LockMode::Freeze);
+    let (end, st) = Solve::start(&solver, "gpu", 0.25, 2000).end();
+    assert_eq!((end, st.gpu), (Ok("done"), true));
+    assert!(st.iteration > rounds, "{} after {rounds}", st.iteration);
+    assert_shown_is_real(&solver, &st);
+
+    // and without them
+    lock_unpoisoned(&solver).clear_all_locks();
+    let (end, st) = Solve::start(&solver, "auto", 0.2, 2000).end();
+    assert_eq!((end, st.gpu), (Ok("done"), true));
+    assert!(st.exploit_pct <= 0.2);
+    assert_shown_is_real(&solver, &st);
+    assert_ne!(lock_unpoisoned(&solver).average_strategy(0), locked);
 }
 
 /// Tournament prizes with bounties solve there like chips.
@@ -141,22 +164,23 @@ fn a_final_table_solves_on_the_gpu() {
         })),
     );
     let info = tree_info(&lock_unpoisoned(&solver).spot, 0.0);
-    assert!(info.gpu_available && info.gpu_locks);
+    assert!(info.gpu_available);
     let (end, st) = Solve::start(&solver, "auto", 0.2, 2000).end();
     assert_eq!(end, Ok("done"));
     assert!(st.gpu && st.gpu_note.is_empty(), "{}", st.gpu_note);
     assert!(st.exploit_pct <= 0.2);
-    assert!((st.gpu_used_mb / info.vram_mb - 1.0).abs() < 0.05);
+    assert_told_before(&st, info.vram_mb);
     assert_shown_is_real(&solver, &st);
 }
 
-/// Small trees are the CPU's unless the GPU is asked for, and so is every
+/// Small trees are the CPU's unless a Mac's GPU is asked for, and so is every
 /// spot when the CPU is.
+#[cfg(not(feature = "card"))]
 #[test]
 fn the_engine_asked_for_solves() {
     let river = solver_on(RIVER);
     let info = tree_info(&lock_unpoisoned(&river).spot, 0.0);
-    assert!(!info.gpu_available && !info.gpu_locks && info.vram_mb == 0.0);
+    assert!(!info.gpu_available && info.vram_mb == 0.0);
     for (solver, engine, gpu) in [
         (&river, "auto", false),
         (&river, "gpu", true),
@@ -209,8 +233,9 @@ fn a_new_spot_ends_it_without_last_words() {
     assert!(shown < st.iteration, "{shown} of {}", st.iteration);
 }
 
-/// What the GPU does not cover is solved on the CPU, which says why, or not
+/// What a Mac's GPU does not cover is solved on the CPU, which says why, or not
 /// at all when the GPU was asked for.
+#[cfg(not(feature = "card"))]
 #[test]
 fn what_the_gpu_leaves_goes_to_the_cpu() {
     let solver = solver_on(TURN);

@@ -25,6 +25,10 @@
 //! bits instead of 32 and the river's numbers 8 or 16 (kernels.cu compiled
 //! with `SMALL_NUMBERS`). Only the app asks for it, and it runs only when
 //! nothing above fits.
+//!
+//! Locks (`multiway/locks.rs`): a decision that is held fixed plays from a
+//! table of its own, in the kernels for f32 arenas always and in those for
+//! 16-bit ones when they are compiled with `LOCKS`.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -57,6 +61,12 @@ const MAX_ACTIONS_Q: usize = 16;
 pub(crate) const SMALL_KERNELS: &str =
     concat!("#define SMALL_NUMBERS 1\n", include_str!("kernels.cu"));
 pub(crate) const KERNELS: &str = include_str!("kernels.cu");
+/// The same two for solves in 16 bits with locks.
+pub(crate) const LOCKED_KERNELS: &str = concat!("#define LOCKS 1\n", include_str!("kernels.cu"));
+pub(crate) const SMALL_LOCKED_KERNELS: &str = concat!(
+    "#define LOCKS 1\n#define SMALL_NUMBERS 1\n",
+    include_str!("kernels.cu")
+);
 
 fn e(err: impl std::fmt::Debug) -> String {
     crate::device::said(err)
@@ -68,7 +78,8 @@ macro_rules! launch {
     ($stream:expr, $f:expr, $cfg:expr, [$($a:expr),* $(,)?]) => {
         launch!($stream, $f, $cfg, [$($a),*], &[])
     };
-    // `$more`: 64-bit arguments after those, for a solve in small numbers.
+    // `$more`: 64-bit arguments after those, for a solve with locks or in small
+    // numbers.
     ($stream:expr, $f:expr, $cfg:expr, [$($a:expr),* $(,)?], $more:expr) => {{
         let mut b = $stream.launch_builder($f);
         $( let v = $a; b.arg(&v); )*
@@ -1265,6 +1276,40 @@ impl Small {
     }
 }
 
+/// The decisions a solve holds fixed, as `MwSolver` has them.
+#[derive(Default)]
+struct Locks {
+    plays: HashMap<u32, Vec<f32>>,
+    labels: HashMap<u32, String>,
+    /// No round has played them yet.
+    moved: bool,
+}
+
+impl Locks {
+    fn of(s: &MwSolver) -> Locks {
+        Locks {
+            plays: s.locks.clone(),
+            labels: s.lock_labels.clone(),
+            moved: s.locks_moved,
+        }
+    }
+
+    fn bytes(&self) -> u64 {
+        self.plays.values().map(|play| play.len() as u64 * 4).sum()
+    }
+
+    /// The kernels' table: where each of the tree's `nodes` finds its fixed
+    /// strategy (-1: it learns), and these one after the other.
+    fn table(&self, nodes: usize) -> (Vec<i64>, Vec<f32>) {
+        let (mut at, mut all) = (vec![-1; nodes], Vec::new());
+        for (&node, play) in &self.plays {
+            at[node as usize] = all.len() as i64;
+            all.extend_from_slice(play);
+        }
+        (at, all)
+    }
+}
+
 struct Bufs {
     action: CudaSlice<u32>,
     chance: CudaSlice<u32>,
@@ -1518,6 +1563,7 @@ pub struct MwGpuSolver {
     runs: [Vec<Run>; NP],
     /// Solve in small numbers (None for every spot that fits without).
     small: Option<Small>,
+    locks: Locks,
     bytes: GpuBytes,
     /// Reach buffers hold current-strategy reaches for every player.
     reach_current: bool,
@@ -1551,8 +1597,7 @@ impl MwGpuSolver {
         Self::build(spot, algo, None, opts, None)
     }
 
-    /// Continue from a CPU solver's state (any storage). A solve with locks
-    /// is refused: it runs on the CPU.
+    /// Continue from a CPU solver's state (any storage), its locks included.
     pub fn from_solver(s: &MwSolver) -> Result<MwGpuSolver, String> {
         Self::from_solver_with(s, &MwGpuOptions::default())
     }
@@ -1568,9 +1613,6 @@ impl MwGpuSolver {
         opts: &MwGpuOptions,
         ready: Option<MwGpuReady>,
     ) -> Result<MwGpuSolver, String> {
-        if !s.locks.is_empty() {
-            return Err("the GPU solver does not support node locks yet".into());
-        }
         let mut g = Self::build(s.spot.clone(), s.algo, Some(s), opts, ready)?;
         g.iteration = s.iteration;
         g.regrets_ahead = s.regrets_ahead;
@@ -1588,6 +1630,13 @@ impl MwGpuSolver {
         #[cfg(feature = "rocm")]
         crate::hip::check::passed(crate::hip::check::Kernels::Three)?;
         let use_iso = !opts.no_isomorphism && init.is_none_or(|s| s.use_isomorphism);
+        let locks = init.map(Locks::of).unwrap_or_default();
+        let locked = !locks.plays.is_empty();
+        if locked && (opts.clusters.is_some() || init.is_some_and(|s| s.use_isomorphism != use_iso))
+        {
+            // (a lock lies on one of the cards it is meant for)
+            return Err("a solve with locks visits the cards the CPU visits".into());
+        }
         let ready = ready.filter(|r| r.use_iso == use_iso && opts.clusters.is_none());
         let MwGpuReady {
             layout,
@@ -1624,7 +1673,14 @@ impl MwGpuSolver {
             opts.small = SmallNumbers::Never; // they start from 16-bit ones
         }
         let rivers = term.river_keys.len();
-        let within = |bytes| choose(&spot, &layout, algo, bytes, &opts, rivers);
+        let within = |bytes: u64| {
+            let bytes = bytes.saturating_sub(locks.bytes());
+            let mut chosen = choose(&spot, &layout, algo, bytes, &opts, rivers);
+            if let Ok((.., need)) = &mut chosen {
+                need.tables += locks.bytes();
+            }
+            chosen
+        };
         let asked_for = opts.budget_bytes.or_else(budget_override).is_some();
         let left = crate::gpu::left_by_others(budget).filter(|_| !asked_for);
         let modest = left.and_then(|left| within(left).ok());
@@ -1636,15 +1692,25 @@ impl MwGpuSolver {
         });
         let (storage, small, groups, bytes) = modest.map_or_else(|| within(budget), Ok)?;
         #[cfg(feature = "rocm")]
-        if small.is_some() {
-            crate::hip::check::passed(crate::hip::check::Kernels::ThreeSmall)?;
+        {
+            use crate::hip::check::{passed, Kernels};
+            if small.is_some() {
+                passed(Kernels::ThreeSmall)?;
+            }
+            match storage {
+                _ if !locked => {}
+                Storage::F32 => passed(Kernels::ThreeLocks)?,
+                Storage::Compressed => passed(Kernels::ThreeSmallLocks)?,
+            }
         }
         let mut plan = Plan::build(&spot, &layout, term, &groups)?;
         let mut runs = layout.runs(&spot);
 
-        let program = match small {
-            None => KERNELS,
-            Some(_) => SMALL_KERNELS,
+        let program = match (small.is_some(), locked && storage == Storage::Compressed) {
+            (false, false) => KERNELS,
+            (true, false) => SMALL_KERNELS,
+            (false, true) => LOCKED_KERNELS,
+            (true, true) => SMALL_LOCKED_KERNELS,
         };
         let module = crate::gpu::programs::module(&ctx, program)?;
         let func = |name: &str| module.load_function(name).map_err(e);
@@ -1740,7 +1806,7 @@ impl MwGpuSolver {
             Some(f) => Some(stream.clone_htod(&f.count).map_err(e)?),
             None => None,
         };
-        let nn = spot.tree.nodes.len();
+        let (lock_off, lock_sigma) = locks.table(spot.tree.nodes.len());
         let bufs = Bufs {
             action: up32(&plan.action)?,
             chance: up32(&plan.chance)?,
@@ -1809,8 +1875,8 @@ impl MwGpuSolver {
                 up32(&plan.cpos[2])?,
             ],
             rank_pair: up32(&plan.rank_pair)?,
-            lock_off: stream.clone_htod(&vec![-1i64; nn]).map_err(e)?,
-            lock_sigma: stream.alloc_zeros::<f32>(1).map_err(e)?,
+            lock_off: stream.clone_htod(&lock_off).map_err(e)?,
+            lock_sigma: upf(&lock_sigma)?,
             disc: stream.alloc_zeros::<f32>(4).map_err(e)?,
             arenas,
         };
@@ -1850,6 +1916,7 @@ impl MwGpuSolver {
             twins,
             runs,
             small,
+            locks,
             bytes,
             reach_current: false,
             graphs: None,
@@ -1942,11 +2009,17 @@ impl MwGpuSolver {
         }
     }
 
-    /// The river arenas of `players` for the kernels of a solve in small
-    /// numbers (nothing otherwise).
-    fn small_args(&self, players: &[usize]) -> Vec<u64> {
-        let small = self.small.as_ref();
-        small.map_or_else(Vec::new, |s| s.args(&self.stream, players))
+    /// What the kernels for 16-bit arenas take besides the rest: the locks if
+    /// there are any, and in small numbers the river arenas of `players`.
+    fn more_args(&self, players: &[usize]) -> Vec<u64> {
+        let mut args = Vec::new();
+        if !self.locks.plays.is_empty() {
+            args.extend([self.p(&self.bufs.lock_sigma), self.p(&self.bufs.lock_off)]);
+        }
+        if let Some(small) = &self.small {
+            args.extend(small.args(&self.stream, players));
+        }
+        args
     }
 
     fn p<T>(&self, s: &CudaSlice<T>) -> u64 {
@@ -2080,7 +2153,7 @@ impl MwGpuSolver {
                     } => {
                         let pr = |k: usize| prd.as_ref().map(|x| self.p(&x[k])).unwrap_or(null);
                         let ps = |k: usize| psc.as_ref().map(|x| self.p(&x[k])).unwrap_or(null);
-                        let more = self.small_args(&[0, 1, 2]);
+                        let more = self.more_args(&[0, 1, 2]);
                         self.timed("down_action_q", || {
                             launch!(
                                 self.stream,
@@ -2404,7 +2477,7 @@ impl MwGpuSolver {
                     } => {
                         let prd = prd.as_ref().map(|x| self.p(&x[p])).unwrap_or(null);
                         let psc = psc.as_ref().map(|x| self.p(&x[p])).unwrap_or(null);
-                        let more = self.small_args(&[p]);
+                        let more = self.more_args(&[p]);
                         self.timed("up_action_q", || {
                             launch!(
                                 self.stream,
@@ -2732,6 +2805,9 @@ impl MwGpuSolver {
         s.iteration = self.iteration;
         s.regrets_ahead = self.regrets_ahead;
         s.use_isomorphism = self.use_iso;
+        s.locks = self.locks.plays.clone();
+        s.lock_labels = self.locks.labels.clone();
+        s.locks_moved = self.locks.moved && self.ran == 0;
         if self.twins.is_some() || self.folded.is_some() {
             s.mark_sym_dirty();
         }
@@ -3164,7 +3240,7 @@ mod tests {
     use super::*;
     use crate::{
         multiway::{tree::MwNode, MwSpotConfig, MwTreeConfig},
-        query::PathStep,
+        query::{LockMode, PathStep},
         tree::parse_sizes,
     };
 
@@ -3172,7 +3248,7 @@ mod tests {
     #[cfg(feature = "gpu")]
     #[test]
     fn kernels_compile() {
-        for source in [KERNELS, SMALL_KERNELS] {
+        for source in [KERNELS, SMALL_KERNELS, LOCKED_KERNELS, SMALL_LOCKED_KERNELS] {
             cudarc::nvrtc::compile_ptx_with_opts(
                 source,
                 cudarc::nvrtc::CompileOptions {
@@ -3453,9 +3529,32 @@ mod tests {
         }
     }
 
-    /// The same all through a solve: what a player learns on the card, in the
-    /// smallest layouts too, is what he learns on the CPU from where the card is.
-    /// `SOLVER_SOAK=N` plays N rounds instead of 12.
+    /// Hold a decision of every player fixed, and one on the river.
+    fn with_locks(mut s: MwSolver) -> MwSolver {
+        (0..5).for_each(|_| s.iterate());
+        let [passive, bet] = [0, 1].map(|index| PathStep::Action { index });
+        let river = PathStep::Card { card: "2s".into() };
+        let shares = |freqs: &[f32]| LockMode::Range {
+            freqs: freqs.to_vec(),
+        };
+        for (path, mode) in [
+            (vec![], shares(&[0.3, 0.7])),
+            (vec![bet], shares(&[0.5, 0.4, 0.1])),
+            (vec![passive.clone(); 2], LockMode::Freeze),
+            (
+                [vec![passive; 3], vec![river]].concat(),
+                shares(&[0.8, 0.2]),
+            ),
+        ] {
+            s.lock_node(&path, mode, format!("after {}", path.len()))
+                .unwrap();
+        }
+        s
+    }
+
+    /// The same all through a solve, with locks too: what a player learns on the
+    /// card, in the smallest layouts too, is what he learns on the CPU from where
+    /// the card is. `SOLVER_SOAK=N` plays N rounds instead of 12.
     #[test]
     #[ignore = "needs a graphics card"]
     fn gpu_solves_stay_with_the_cpu() {
@@ -3466,9 +3565,19 @@ mod tests {
         // of 127 for example, are up to 1% apart from what the card plays.
         let limit = |river: RiverMode| if river.is_compact() { 0.03 } else { 1e-3 };
         let small = RiverMode::ALL.map(|river| (small_opts(river, Some(5)), limit(river)));
-        let whole = (opts(Storage::F32, None), 1e-3);
-        for (options, limit) in small.into_iter().chain([whole]) {
-            let mut g = MwGpuSolver::with_options(sp.clone(), Algorithm::Dcfr, &options).unwrap();
+        let whole = [Storage::F32, Storage::Compressed].map(|s| (opts(s, None), 1e-3));
+        let ways = small.into_iter().chain(whole);
+        for (locks, (options, limit)) in ways.flat_map(|way| [(false, way.clone()), (true, way)]) {
+            let storage = options.storage.unwrap_or(Storage::Compressed);
+            let mut start = MwSolver::new(sp.clone(), storage);
+            if locks {
+                start = with_locks(start);
+            }
+            let mut g = MwGpuSolver::from_solver_with(&start, &options).unwrap();
+            let untouched = g.to_cpu().unwrap();
+            assert_eq!(untouched.locks, start.locks);
+            assert_eq!(untouched.lock_labels, start.lock_labels);
+            assert_eq!(untouched.locks_moved(), locks);
             let mut far = [0.0f32; 2];
             for turn in 0..rounds * NP {
                 let mut here = g.to_cpu().unwrap();
@@ -3479,8 +3588,11 @@ mod tests {
                 let label = format!("{}, turn {turn}", g.describe());
                 let apart = apart_by(&here, &there, p, limit, &label);
                 far = std::array::from_fn(|i| far[i].max(apart[i]));
+                assert!(!there.locks_moved() && there.locks == start.locks);
             }
-            println!("{}: regrets and sums apart by {far:?}", g.describe());
+            let label = format!("{}, {} locks", g.describe(), start.locks.len());
+            assert_eval_matches(&mut g, &label);
+            println!("{label}: regrets and sums apart by {far:?}");
         }
     }
 

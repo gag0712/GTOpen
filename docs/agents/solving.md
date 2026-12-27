@@ -219,9 +219,9 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   would cost it rounds). Scaling the regrets down is worse. So the iteration
   count RESTARTS with a re-solve: use `solves` in `/api/status`, not
   `iteration`, to tell whether a solve ran since (`solvesEnded` in
-  `web/js/browse.js`). Three players do the same (`multiway/locks.rs`); on the
-  card, which only sees such a solve once its last lock is gone, it always
-  restarts, without measuring first.
+  `web/js/browse.js`). Three players do the same (`multiway/locks.rs`,
+  `settle_locks` in `multiway_api.rs`), and a card measures the old answer
+  itself.
 - AFTER A LOCK BEFORE THE FLOP the Preflop Lab does the same
   (`pf_take_up_locks` in the server, `preflop/lock.rs`; see "Locks on one spot"
   in [preflop-lab.md](preflop-lab.md)). Three seats, Leafnet, target 0.005 bb: a
