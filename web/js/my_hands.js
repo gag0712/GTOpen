@@ -24,7 +24,7 @@ import { readHistory, sessionLabel, usualBb } from './hand_history.js';
 import { siteNumber, textOf } from './hand_sites.js';
 import {
   walkPreflop, flopJob, handScore, regraded, sessionSummary, counted,
-  gameNotes, gameFit, STREET_NAME, bbText, NOISE_BB, browseMenus, browseCell, ADDED_WEIGHT, THREE_LEVEL, isThreeJob, jobNow, threeSpot, threeNote,
+  gameNotes, gameFit, STREET_NAME, bbText, NOISE_BB, browseMenus, browseCell, ADDED_WEIGHT, THREE_LEVEL, isThreeJob, jobNow, threeSpot, threeNote, withSideGame,
 } from './hand_check.js';
 import { writtenOver } from './file_name.js';
 import { preWords, timeline, num } from './hand_words.js';
@@ -346,9 +346,9 @@ export function refreshNote(flop) {
  */
 export function rowsOf(doc, results, running = false) {
   const now = part => (part?.decisions ? { ...part, decisions: part.decisions.map(regraded) } : part);
-  return (doc.hands || []).map((hand, n) => {
-    const pre = now(doc.pre?.[hand.id] || null);
-    const job = jobNow(doc.jobs?.[hand.id] || null, hand);
+  return (doc.hands || []).map((played, n) => {
+    const pre = now(doc.pre?.[played.id] || null);
+    const job = jobNow(doc.jobs?.[played.id] || null, played), hand = withSideGame(played, job);
     // a flop left out as too big for the graphics card is not solved yet:
     // the row says why, and CHECK THE REST tries it again
     const got = job ? results?.[hand.id] || null : null;
@@ -430,6 +430,7 @@ function gameInfo(game) {
   const models = (game.seats || []).some(s => s.profile || s.frozen);
   return {
     seats, positions: cfg.positions || [], stack: cfg.stack, ante: +cfg.ante || 0, bb_ante: +cfg.bb_ante || 0, iteration: game.iteration, models, locks: !!(game.locks?.length || game.locks_moved), payouts: !!cfg.icm,
+    ...(cfg.side_game ? { sideGame: true } : {}),
     gap: gameGap(game), rules: rulesOf(game),
     text: `${seats} seats, ${num(cfg.stack)} bb${ante ? `, ante ${num(ante)}` : ''}${cfg.icm ? `, tournament payouts${cfg.icm.bounties ? ' and bounties' : ''}` : ''}${sideGameName(cfg) ? `, ${sideGameName(cfg)}` : ''}`,
   };
@@ -2071,7 +2072,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     const g = run || !doc.pre ? S.game : doc.game;
     const how = 'Before the flop every hand is walked down the game open in the Preflop Lab; a hand with fewer players is played from the later seats. A hand that two or three players take to the flop then gets its own flop solve, with the ranges that reach it and the bet sizes really used. A three-player flop is much bigger, so it gets fewer sizes, and one too big for this computer is checked before the flop only. What a decision lost is what the best solved action is worth with your cards, less what yours is worth.';
     const gameLine = g
-      ? `${doc.pre && !run ? 'Checked against' : 'Checks against'} the Preflop Lab game: <b>${esc(g.text)}</b>${g.models ? ' <span class="mh-tag" data-tip="A seat of this game plays a player model, so the check is against that table, not against GTO.">player model</span>' : ''}${g.locks ? ' <span class="mh-tag" data-tip="You locked how a seat plays a spot of this game, so the check is against that table, not against GTO.">locked play</span>' : ''}${roughTag(g.gap)}`
+      ? `${doc.pre && !run ? 'Checked against' : 'Checks against'} the Preflop Lab game: <b>${esc(g.text)}</b>${g.models ? ' <span class="mh-tag" data-tip="A seat of this game plays a player model, so the check is against that table, not against GTO.">player model</span>' : ''}${g.locks ? ' <span class="mh-tag" data-tip="You locked how a seat plays a spot of this game, so the check is against that table, not against GTO.">locked play</span>' : ''}${g.sideGame ? ' <span class="mh-tag" data-tip="Every value of the check counts the side game’s money. A hand history does not say how the round stood, so every hand is checked with the round as the Preflop Lab game has it.">side game</span>' : ''}${roughTag(g.gap)}`
       : S.game === undefined ? 'Looking at the game in the Preflop Lab…' : `<span class="warn">${esc(S.gameWhy || '')}</span>`;
     // another session's check is running: say so here too, with the way to it
     const elsewhere = other

@@ -18,6 +18,7 @@
 import { RARE_STEP, UNSOLVED_LINE } from './preflop_reach.js';
 import { straddleSeats } from './preflop_straddle.js';
 import { needToWin } from './icm.js';
+import { gainsBySeat } from './preflop_side_game.js';
 import { PLAYED } from './why.js';
 
 export const RANKS = '23456789TJQKA';
@@ -119,6 +120,7 @@ function bountyMisfit(hand, game) {
 // a say in (10 bb beside 100 and 12 is not 10 bb beside 56 and 56).
 function tourMisfit(hand, game, offset) {
   if (+game.rake_pct > 0) return 'a tournament hand, the game takes rake';
+  if (game.side_game) return 'a tournament hand, the game has a side game';
   const bb = x => `${x < 10 ? Math.round(x * 10) / 10 : Math.round(x)} bb`;
   // a site's stacks are before the ante, the Preflop Lab's after it
   const mine = i => hand.seats[i].stack - hand.ante, theirs = i => gameStack(game, i + offset);
@@ -234,6 +236,7 @@ export function gameNotes(hand, game) {
   if (hand.tour == null && stack > 0 && mine > 0 && (mine < stack * 0.7 || mine > stack * 1.5)) {
     notes.push(`you had ${Math.round(mine)} bb, the game is solved at ${Math.round(stack)} bb`);
   }
+  if (game.sideGame && hand.n < game.seats) notes.push(`the game’s side game counts ${game.seats} players, the hand had ${hand.n}`);
   if (hand.ko && !hand.heads) notes.push('the file does not say what each player’s bounty was: the game’s bounties were used');
   if (hand.tour != null && game.payouts === false) notes.push('this tournament hand was checked for chips: the game has no tournament payouts');
   return notes;
@@ -629,6 +632,11 @@ export function flopJob(hand, exp, { held = [], offset = 0, menu = DEFAULT_MENU,
 /** The server level that checks a flop three players took. */
 export const THREE_LEVEL = 46;
 
+/** The hand with the side game its flop is solved with (`sideGains`, by the
+ *  hand's seats): ODDS counts it as the solve does. */
+export const withSideGame = (hand, job) => (job?.spot?.side_gains
+  ? { ...hand, sideGains: gainsBySeat(job.spot.side_gains, flopSeats(hand), hand.n) } : hand);
+
 /** A job for a flop three players took (its spot has `ranges`). */
 export const isThreeJob = job => Array.isArray(job?.spot?.ranges);
 
@@ -709,6 +717,7 @@ function threeJob(hand, exp, { held, offset, game }) {
       allin_threshold: allin,
       add_allin: false,
       ...(exp.icm ? { icm: handIcm(exp.icm, hand, flop, seat, offset, game) } : {}),
+      ...(exp.side_gains ? { side_gains: exp.side_gains } : {}),
       seats: seat.map(i => hand.seats[i].pos),
     },
     leaner: menus.slice(1),
