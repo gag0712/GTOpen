@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.118.3 - 2026-12-27
+
+- A solve that comes out exact is no longer taken for one you stopped. That happens only in a very small spot, for example with nearly every decision locked: rounding measured what was left to gain a hair under zero, and the app reads that as "stopped". My Hands ended its check of all hands there, and a report left the board out.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.118.2 - 2026-12-27
 
 - After the flop with tournament payouts, a fold shows an EV of 0, as it does without payouts. The EVs there mixed prize money with chips: a fold could show +1.32 or -2.67, and a call that loses money could look like one that wins. How the solve plays was right and stays the same, only the numbers you read change. It holds for two and three players: in Browse, EXPLOIT, WHY, Practice, My Hands, the reports and the box that tries other bet sizes. Thanks to Atatapupu, who found it (issue 346 of the original).

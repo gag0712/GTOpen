@@ -615,7 +615,7 @@ impl Solver {
         let gap_read =
             self.root_value(v, &c.br_read, denom) - self.root_value(v, &c.ev_read, denom);
         let p = r.trust as f64;
-        (gap_h + p * gap_read + (1.0 - p) * gap_free) / 2.0
+        crate::best_response::left_to_gain((gap_h + p * gap_read + (1.0 - p) * gap_free) / 2.0)
     }
 
     pub(crate) fn rnr_exploitability(&self, r: &Trust) -> f64 {
