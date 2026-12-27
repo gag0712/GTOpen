@@ -126,7 +126,8 @@ fn slow() -> Value {
 }
 
 /// STOP can come before a solve that goes on has finished a round. The answer
-/// is the one from before then, and so is its accuracy.
+/// is the one from before then, and so is its accuracy. Where a part of the
+/// round was played, both have what that part changed.
 #[test]
 fn a_solve_stopped_in_its_first_round_keeps_the_accuracy_it_had() {
     let s = Server::start_with("mw-first-round", &[]);
@@ -146,13 +147,21 @@ fn a_solve_stopped_in_its_first_round_keeps_the_accuracy_it_had() {
     go_on(100);
     s.post("stop", Value::Null);
     let st = s.get("status");
+    s.post("save", json!({"name": "cut"}));
     if st["iteration"] == 10 {
         // (it was cut short, as it nearly always is)
-        let last = had["history"].as_array().unwrap().last();
-        assert_eq!(st["exploit_pct"], had["exploit_pct"]);
-        assert_eq!(st["history"], json!([last]));
+        let checks = st["history"].as_array().unwrap();
+        assert_eq!((checks.len(), &checks[0]["iteration"]), (1, &json!(10)));
+        assert_eq!(st["exploit_pct"], checks[0]["exploit_pct"]);
+        if checks.last() != had["history"].as_array().unwrap().last() {
+            let file = s.dir.join("saves/3way/cut.gtomw");
+            let file = std::fs::File::open(file).unwrap();
+            let (left, _) = save::load(file, Storage::Compressed).unwrap();
+            let shown = st["exploit_pct"].as_f64().unwrap();
+            let real = left.progress(0.0).exploit_pct_pot;
+            assert!((shown - real).abs() < 0.1, "{shown} shown, really {real}");
+        }
     }
-    s.post("save", json!({"name": "cut"}));
     let back = s.post("load", json!({"name": "cut"}));
     assert_eq!(
         (&back["iteration"], &back["exploit_pct"]),

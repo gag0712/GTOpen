@@ -978,7 +978,7 @@ fn on_metal(
     let mut part = false; // (see `on_cpu`)
     let mut check = Duration::ZERO;
     let mut done = false;
-    while !done && gpu.iteration < last {
+    while !done && gpu.iteration < last && !ending.asked() {
         let round = Instant::now();
         if !gpu.iterate_until(&|| ending.asked())? {
             part = gpu.iteration > 0;

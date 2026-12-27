@@ -216,6 +216,34 @@ fn stop_ends_a_flop_at_once() {
     assert_shown_is_real(&solver, &st);
 }
 
+/// STOP that comes before a solve that goes on has begun a round: the answer is
+/// the one from before then, and nothing is measured again.
+#[test]
+fn stop_before_a_round_leaves_the_accuracy_alone() {
+    let solver = solver_on(TURN);
+    let (end, had) = Solve::start(&solver, "auto", 0.0, 10).end();
+    assert_eq!((end, had.gpu, had.iteration), (Ok("done"), true, 10));
+    let status = Arc::new(Mutex::new(had.clone()));
+    let [stop, discard] = [true, false].map(|asked| Arc::new(AtomicBool::new(asked)));
+    let req = SolveRequest {
+        max_iterations: 100,
+        target_exploit_pct: 0.0,
+        check_every: None,
+        engine: None,
+        algorithm: None,
+    };
+    let ending = Ending::new(stop, discard);
+    let end = run(solver.clone(), ending, status.clone(), req, "auto".into());
+    assert_eq!(end, Ok("stopped"));
+    let st = lock_unpoisoned(&status);
+    let checks = |st: &MwStatus| -> Vec<(u32, f64, f64)> {
+        let check = |h: &MwHistoryPoint| (h.iteration, h.exploit_pct, h.elapsed_secs);
+        st.history.iter().map(check).collect()
+    };
+    assert_eq!(checks(&st), checks(&had));
+    assert_shown_is_real(&solver, &st);
+}
+
 /// STOP right after a round was copied for Browse, as every one is that takes a
 /// second and more: the accuracy is measured once more all the same.
 #[test]
