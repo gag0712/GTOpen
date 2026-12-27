@@ -220,8 +220,7 @@ fn at_the_table(mut s: MwSolver, d: &mut Dice) -> (MwSolver, Vec<String>) {
         &mut s,
         d.below(6) + if long { WARM_CLOCK as usize } else { 0 },
     );
-    // (only a Mac's GPU knows locks)
-    if s.iteration > 0 && !cfg!(feature = "card") && d.chance(0.5) {
+    if s.iteration > 0 && d.chance(0.5) {
         for _ in 0..1 + d.below(3) {
             let (path, player, actions) = decision(&s, d);
             let freqs: Vec<f32> = (0..actions).map(|_| d.share() as f32 + 1e-3).collect();

@@ -157,10 +157,11 @@ whole run for one job it cannot read.
   richest menu a card.
 - A PLAY OF THE USER'S OWN THAT THE SOLVE HARDLY MAKES is priced as for two
   players: the range takes it half the time and the flop is solved on
-  (`MwSolver::play_sometimes`, `multiway/aside.rs`). The card's three-player engine
-  holds no decision fixed, so this runs on the processor (`solve_aside`; a Mac's
-  GPU does it), and not with GPU only or over the processor's limit: the check of the hand then ends there and the tag says so
-  (`cut.who: "you"`). A fold is always priced: nothing comes after it.
+  (`MwSolver::play_sometimes`, `multiway/aside.rs`), on the GPU that solved it
+  (`solve_aside`). Where that does not take it, the processor does, but not with
+  GPU only or over the processor's limit: the check of the hand then ends there
+  and the tag says so (`cut.who: "you"`). A fold is always priced: nothing comes
+  after it.
 - WHY goes by what the two others do, as in Browse
   ([my-hands-replay.md](my-hands-replay.md#why)). ODDS reads the equity against
   both others, has no MDF and no EQR while three are in, and `folds` is how often

@@ -1769,9 +1769,12 @@ async fn list_saves() -> Json<Vec<SaveEntry>> {
     Json(out)
 }
 
-#[cfg(all(test, feature = "metal", target_os = "macos", not(feature = "card")))]
-#[path = "metal_three_tests.rs"]
-mod metal_tests;
+#[cfg(all(
+    test,
+    any(feature = "card", all(feature = "metal", target_os = "macos"))
+))]
+#[path = "gpu_three_tests.rs"]
+mod gpu_tests;
 
 #[cfg(test)]
 mod size_tests {

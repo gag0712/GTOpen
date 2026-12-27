@@ -1,6 +1,6 @@
 //! Solves on an Apple silicon GPU through the server: which go there, what
 //! they leave, and how locks, trust and STOP reach a running one. (Solve
-//! Postflop with three players: metal_three_tests.rs.)
+//! Postflop with three players: gpu_three_tests.rs.)
 use super::{card_lock_tests::*, *};
 use solver::{warm::WARM_CLOCK, Storage};
 

@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.118.0 - 2026-12-27
+
+- Three players: a spot with locks solves on your NVIDIA or AMD card now, as it does on a Mac. Until now one lock was enough to send it to the processor, where a big flop takes many times as long.
+- Three players: when an answer is still good after you changed the locks, a graphics card notices and goes on from it.
+- My Hands, a flop three players took: a play of yours that the solution hardly ever makes is priced on the graphics card too. With GPU only the check of such a hand used to end there.
+
 ## 1.117.0 - 2026-12-27
 
 - Browse: SOLVE CLOSER and OTHER BET SIZES solve on your NVIDIA or AMD card now, with two players and with three, as they do on a Mac. Small spots stay on the processor, which is as fast there. On a Radeon RX 9070 XT beside a Ryzen 7 9800X3D a larger spot takes a third to a sixth of the time.

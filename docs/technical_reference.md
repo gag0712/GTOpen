@@ -550,7 +550,7 @@ to, and `strategy_only: true` leaves out equities and EVs. `runouts {path}`
 gives a row per next card with three players' numbers. Its locks
 are `lock`, `unlock`, `locks` and `locks/list|clear|history|undo|redo`, with
 the bodies and replies of the two-player calls; a change is refused (409) while
-a solve runs, and a spot with locks is solved on the CPU.
+a solve runs.
 The server holds one postflop spot at a time, so building or loading either
 kind drops the other.
 

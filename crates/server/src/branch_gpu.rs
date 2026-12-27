@@ -145,8 +145,7 @@ mod card {
     impl Engine for Three {
         type Cpu = MwResized;
         fn tries(cpu: &MwResized) -> bool {
-            // (with three players the card knows no locks)
-            cpu.solver.locks.is_empty() && worthwhile(&cpu.solver.spot.tree.data_size)
+            worthwhile(&cpu.solver.spot.tree.data_size)
         }
         fn start(cpu: &MwResized) -> Result<Self, String> {
             if let Some(why) = device::refused_three() {
