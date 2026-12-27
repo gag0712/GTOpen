@@ -227,7 +227,9 @@ pub struct HandView {
     pub valid: f32,
     /// Equity vs opponent reach range (NaN -> null in JSON).
     pub eq: Option<f32>,
-    /// EV in pot-share convention (chips owned of final pot, incl. future bets).
+    /// EV in pot-share convention (chips owned of final pot, incl. future bets):
+    /// counted from giving up here, so a fold is 0. With prizes it is the
+    /// prize money won over that, in chips (`Spot::given_up`).
     pub ev: Option<f32>,
     /// Acting player only: average strategy per action.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -248,6 +250,10 @@ pub struct NodeView {
     pub street: u8,
     pub board: Vec<String>,
     pub pot: f64,
+    /// With prizes at stake: what the whole pot is worth to each player, in
+    /// the units of the EVs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worth: Option<[f64; 2]>,
     pub put: [f64; 2],
     pub player: Option<u8>,
     pub actions: Vec<ActionView>,
@@ -580,6 +586,7 @@ impl Solver {
             let reach_o = &walk.reach[1 - p];
             let valid = self.valid_opp_sum(p, reach_o);
             let eq = self.equity(p, reach_o, walk.dealt);
+            let given_up = spot.given_up(node, p);
 
             // EV via average-strategy traversal from this node.
             let is_actor = node.kind == KIND_ACTION && node.player as usize == p;
@@ -593,7 +600,7 @@ impl Solver {
                     let cfv = self.traverse_avg(child, p, reach_o, walk.dealt);
                     for i in 0..nh {
                         if valid[i] > 1e-9 {
-                            let ev = cfv[i] as f64 / valid[i] + node.put[p];
+                            let ev = cfv[i] as f64 / valid[i] - given_up;
                             evs[i][a] = Some(ev as f32);
                             total[i] += sigma[a * nh + i] as f64 * ev;
                         }
@@ -615,7 +622,7 @@ impl Solver {
                         .zip(valid.iter())
                         .map(|(&c, &v)| {
                             if v > 1e-9 {
-                                Some((c as f64 / v + node.put[p]) as f32)
+                                Some((c as f64 / v - given_up) as f32)
                             } else {
                                 None
                             }
@@ -631,7 +638,7 @@ impl Solver {
                         .zip(valid.iter())
                         .map(|(&c, &v)| {
                             if v > 1e-9 {
-                                Some((c as f64 / v + node.put[p]) as f32)
+                                Some((c as f64 / v - given_up) as f32)
                             } else {
                                 None
                             }
@@ -673,6 +680,7 @@ impl Solver {
             street: node.street,
             board,
             pot,
+            worth: spot.pot_worth(node),
             put: node.put,
             player: if node.kind == KIND_ACTION {
                 Some(node.player)
@@ -1049,10 +1057,10 @@ impl Solver {
         };
         let cur_cfv = self.traverse_avg(walk.node_idx, p, reach_o, walk.dealt);
 
-        let put = node.put[p];
+        let given_up = spot.given_up(node, p);
         let ev_of = |cfv: f32, i: usize| -> Option<f32> {
             if valid[i] > 1e-9 {
-                Some((cfv as f64 / valid[i] + put) as f32)
+                Some((cfv as f64 / valid[i] - given_up) as f32)
             } else {
                 None
             }
@@ -1216,7 +1224,7 @@ impl Solver {
             }
             // average equities and average-strategy EVs on this runout (EVs
             // in the node_view convention: cfv normalized by non-blocking
-            // opponent mass, plus own contribution => pot-share). Averages
+            // opponent mass, counted from giving up => pot-share). Averages
             // weight by reach x valid (pair mass): per-hand values are
             // normalized by that hand's valid mass, so only this weighting
             // keeps EV_OOP + EV_IP = pot.
@@ -1240,10 +1248,11 @@ impl Solver {
                     None
                 };
                 let cfv = self.traverse_avg(child_idx, p, &reach[1 - p], dealt2);
+                let given_up = spot.given_up(child, p);
                 let (mut n, mut d) = (0f64, 0f64);
                 for i in 0..spot.hands[p].len() {
                     if valid[i] > 1e-9 && reach[p][i] > 0.0 {
-                        let ev = cfv[i] as f64 / valid[i] + child.put[p];
+                        let ev = cfv[i] as f64 / valid[i] - given_up;
                         let w = reach[p][i] as f64 * valid[i];
                         n += w * ev;
                         d += w;

@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.118.2 - 2026-12-27
+
+- After the flop with tournament payouts, a fold shows an EV of 0, as it does without payouts. The EVs there mixed prize money with chips: a fold could show +1.32 or -2.67, and a call that loses money could look like one that wins. How the solve plays was right and stays the same, only the numbers you read change. It holds for two and three players: in Browse, EXPLOIT, WHY, Practice, My Hands, the reports and the box that tries other bet sizes. Thanks to Atatapupu, who found it (issue 346 of the original).
+- EQR with tournament payouts compares a range's EV with the prize money that winning the pot brings. It used the chips in the pot.
+- A report with tournament payouts that you ran before this version keeps its old EVs. Run it again before you compare it with a new one.
+- What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.118.1 - 2026-12-27
 
 - This version brings what the original GTOpen has repaired up to its version 1.73.7, and what its pull request 352 repairs. Thanks to Atatapupu, who found and repaired nearly all of it (pull requests 342, 343, 344 and 349 to 352), and to Thomas-MMJ for the smaller three-player spots (338).

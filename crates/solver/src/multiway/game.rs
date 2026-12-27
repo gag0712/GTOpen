@@ -4,7 +4,7 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::tree::{MwStart, MwTree, MwTreeBuilder, MwTreeConfig, NP};
+use super::tree::{MwNode, MwStart, MwTree, MwTreeBuilder, MwTreeConfig, NP};
 use crate::{cards::*, evaluator::evaluate7, game::HandInfo, range::Range, tree::BetSize};
 
 pub const NO_HAND: u16 = u16::MAX;
@@ -205,6 +205,22 @@ impl Mirrors {
 impl MwSpot {
     pub fn new(config: MwSpotConfig) -> Result<MwSpot, String> {
         MwSpot::new_with_limit(config, None)
+    }
+
+    /// What player `p` ends with when it gives up at `node`, on the scale of the
+    /// terminals' payoffs (`crate::game::Spot::given_up`).
+    pub fn given_up(&self, node: &MwNode, p: usize) -> f64 {
+        match &self.icm {
+            Some(icm) => icm.stakes(node)[p].given_up,
+            None => -(node.put[p] as f64),
+        }
+    }
+
+    /// What the whole pot at `node` is worth to each player, in the units of
+    /// the EVs, where that is not the pot itself: with prizes at stake.
+    pub fn pot_worth(&self, node: &MwNode) -> Option<[f64; NP]> {
+        let stakes = self.icm.as_ref()?.stakes(node);
+        Some(stakes.map(|s| s.won - s.given_up))
     }
 
     /// What to call player `p`: "BTN", or "player 3" in a spot without seats.
