@@ -1251,17 +1251,14 @@ impl GpuSolver {
         if let Some(why) = crate::device::trouble() {
             return Err(why);
         }
-        let most = most.unwrap_or(u64::MAX);
-        Self::in_batch_beside(
-            solver,
-            left_for_one().unwrap_or(most).min(most),
-            most,
-            ready,
-        )
+        let free = vram_info_mb().map_or(u64::MAX, |(free, _)| free * 1_000_000);
+        let left = left_by_others(u64::MAX).unwrap_or(free.saturating_sub(HEADROOM));
+        let most = most.unwrap_or(u64::MAX).min(free);
+        Self::in_batch_beside(solver, left.min(most), most, ready)
     }
 
-    /// `in_batch` when `left` bytes of the card are left for it. What does not
-    /// fit there still gets the card where its driver finds the room.
+    /// `in_batch` when `left` bytes of the card are left for it, and `most` if
+    /// other programs make room. What fits into neither is the CPU's.
     fn in_batch_beside(
         solver: &Solver,
         left: u64,
@@ -1272,17 +1269,20 @@ impl GpuSolver {
             .filter(|r| r.usable_for(solver))
             .or_else(|| GpuReady::of_new(solver))
             .unwrap_or_else(|| GpuReady::of_spot(&solver.spot, solver.use_isomorphism));
-        if resident_bytes(&ready.plan) <= left {
+        let fits = resident_bytes(&ready.plan) <= left;
+        let mut ready = Some(ready);
+        if fits {
             // (a trust dial wants more than that)
-            return Self::normal(solver, left, Some(ready))
-                .or_else(|_| Self::normal(solver, most, None));
+            if let Ok(gpu) = Self::normal(solver, left, ready.take()) {
+                return Ok(gpu);
+            }
         }
         if let Ok(mut gpu) = Self::smaller(solver, left, true) {
             // (locks may take more than that, as in the normal layout)
             gpu.budget = None;
             return Ok(gpu);
         }
-        Self::normal(solver, most, Some(ready))
+        Self::normal(solver, most, ready)
     }
 
     /// The small game of a first pass (`first_pass.rs`) for `solver`, a new one.
@@ -3872,15 +3872,6 @@ pub fn estimate_vram(spot: &crate::game::Spot) -> u64 {
 pub(crate) fn left_by_others(budget: u64) -> Option<u64> {
     let left = crate::device::left_now()?.saturating_sub(HEADROOM);
     (left < budget).then_some(left)
-}
-
-/// What is left of the card for one solve of a batch, whose caller has no budget
-/// for it (`GpuSolver::in_batch`).
-fn left_for_one() -> Option<u64> {
-    left_by_others(u64::MAX).or_else(|| {
-        let (free, _) = vram_info_mb()?;
-        Some((free * 1_000_000).saturating_sub(HEADROOM))
-    })
 }
 
 /// What other programs hold of the card now (MB), where [`vram_info_mb`] calls

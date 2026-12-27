@@ -63,13 +63,14 @@ and ADD TO QUEUE while a report runs.
 `POST /api/reports/card` (`crates/server/src/report_card.rs`, server level 41;
 the run request's body) says before a run how many flops the graphics card
 cannot hold: `{short: null | {over, flops, need_gb, card_gb, free}}`. A report
-solves a flop whole on the card (`GpuSolver::in_batch`), so what counts is
-`estimate_resident_bytes`, for one flop of each kind (`suit_swaps`: how many
-suits are alike), against the free memory, or against all of it while another
-solve is on the card. An AMD card under Windows also solves a flop that fits
-beside other programs in the smallest numbers (`estimate_whole_bytes`); the reply
-then says that need, and what they leave of the free memory. The form shows it
-(`cardWarning`) and RUN REPORT asks. The trust dial's extra memory is not counted.
+solves a flop whole on the card, in the smallest numbers if it has to
+(`GpuSolver::in_batch`), so what counts is `estimate_whole_bytes`, for one flop
+of each kind (`suit_swaps`: how many suits are alike), against the free memory,
+or against all of it while another solve is on the card. Where the driver calls
+other programs' memory free (an AMD card under Windows) that is taken off; a flop
+that does not fit beside them still gets the card if it fits it as it is. The
+form shows it (`cardWarning`) and RUN REPORT asks. The trust dial's extra memory
+is not counted.
 
 A flop the card did not take is solved on the CPU. Why goes through
 `report_on_cpu` in the server: to its log, and into the report as `cpu_because`

@@ -88,8 +88,8 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
   `SOLVER_GPU=0` opts out. The default VRAM budget is **live free VRAM minus
   512 MB headroom**, with `SOLVER_GPU_MEM_MB` as a manual override. On Windows
   "free" is what no program holds, the desktop and browser included
-  (`gpu/wddm.rs`), and a three-player solve also leaves 12% of the card alone. The final
-  GPU plan is checked at solve time; allocation or CUDA failures fall back to
+  (`gpu/wddm.rs`), and a three-player solve also leaves 12% of the card alone.
+  The final GPU plan is checked at solve time; allocation or CUDA failures fall back to
   CPU. The UI's conservative full-tree estimate can exceed that final plan.
   A spot over the budget is tried in less memory before the CPU takes it, with
   nothing to configure (`GpuSolver::new_auto`; three players: `choose` in

@@ -2,6 +2,24 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.118.1 - 2026-12-27
+
+- This version brings what the original GTOpen has repaired up to its version 1.73.6. Thanks to Atatapupu, who found and repaired nearly all of it (pull requests 342, 343, 344, 349, 350 and 351).
+- After the flop, playing against a player model: the model keeps its strong hands. A type that folds a lot could fold even top set on the river, because the app reached the fold percentage by giving hands that never fold in the solve the same mix as all the others. That made such players look easier to beat than they are. Lock such a player again and solve to get the new answer. The price: where a player's hands all have one clear play, the model can miss its percentage by some points. The line that appears when you put the model on names the worst miss, as before.
+- "Scale" in Node locking after the flop works the same way: hands the solve always plays one way stay as they are. On deep stacks, a player model now also covers river spots that are rarely reached. Those used to be left to the solver.
+- Preflop Lab: in games where both blinds post the same (such as $2/$2), the generated player types gave up their blinds far too often against a raise. They now defend like a player with a full blind in the pot. In games with limping, how often a type folds to a 3-bet is closer to the percentage you set.
+- Preflop Lab: solving again after you change a seat's model starts with fresh flop values, not with the ones from the game before, and needs fewer rounds. A game saved with HERO on shows the "trust the read" dial as soon as it is loaded. On the pre-solved charts, a line you clicked right after opening the page stays.
+- My Hands and Practice: your call or raise is now compared with folding every time. Where the solve's whole range folds less than 5% of the time, the fold was left out, so a call that was worse than folding could show as no loss at all. Hands you checked before get the corrected grade too, with nothing solved again.
+- My Hands: the replay's pot, stacks and result are right where the big blind alone pays the ante and where a player posts a dead blind, in files you drop from now on. Files with amounts such as "€1,50" are read, and so are those whose first line starts with a name such as "PokerStars.es".
+- On Windows with an NVIDIA card, GTOpen now sees how much of the card's memory is really free. The figure it used left out what your browser, the desktop and other programs hold, so a big solve could be planned too large and spill into normal memory, where it crawls. Such a solve now runs in the memory there is: in smaller numbers, or a part at a time. AMD cards had this already.
+- Reports, My Hands and size comparisons solve a flop that does not fit an NVIDIA card whole in smaller numbers there. It used to go to the processor.
+- When only NVIDIA's NVRTC library is missing, which GTOpen needs when it is built from the source code, the Preflop Lab says so.
+- Tournament prizes: a flop from the Preflop Lab could be refused when a stack had many decimals, such as 14.3333 big blinds. It solves now, and pays the bounty when that stack is all-in. With payouts on, the shorter player's chips behind and the effective stack must be the same. If you change only one of them, GTOpen now tells you, where it used to solve a game in which nobody could go out.
+- Three players: a save somebody else gave you can no longer run hidden code in the page. The code could sit in a seat's name, and ran as soon as Browse showed it. Seat names now lose the characters `< > & " '` and the backtick, as the names of two players already did. And EXPLOIT for a player who has folded no longer fills the grid with 0.00.
+- Reports: the progress of a new run shows also on a slow connection. A late reply from the moment before RUN REPORT could keep it off the page until a refresh.
+- For programs that use GTOpen's API: a locked preflop spot can have its own mix of raise sizes for every hand, there is a list of the locks, and one call removes them all.
+- What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.118.0 - 2026-12-27
 
 - Three players: a spot with locks solves on your NVIDIA or AMD card now, as it does on a Mac. Until now one lock was enough to send it to the processor, where a big flop takes many times as long.

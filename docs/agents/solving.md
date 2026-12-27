@@ -438,13 +438,17 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
   the rest gets the old budget. DXGI's answer to the same question is no use: it
   promises nearly the whole card.
 - One two-player solve of many (a report's board, a hand of My Hands) goes
-  through `GpuSolver::in_batch`: smaller numbers beside other programs, but never
-  card groups, because WHY and the reports lock decisions afterwards and groups
-  take no locks. Only a 16-bit store can be solved in smaller numbers, so a board
-  that does not fit beside them gets one (`beside_others` in the server).
+  through `GpuSolver::in_batch`, on every card: smaller numbers where the usual
+  ones do not fit into what is free, but never card groups, because WHY and the
+  reports lock decisions afterwards and groups take no locks. Only a 16-bit store
+  can be solved in smaller numbers, so a board that does not fit beside other
+  programs gets one (`beside_others` in the server).
 - When a lock comes into a solve that runs in groups, the server goes on with it
   in one piece (`in_one_piece`), with the rounds it has.
-- `SOLVER_GPU_LEFT_GB` says how much is left, for tests, on any card. NVIDIA's
-  cards have the same blind spot on Windows and keep their rule (12% of the card
-  stay free): there was none to measure with. `-p server card_lock` with
-  `SOLVER_GPU_LEFT_GB=1.2` runs the lock tests in groups.
+- NVIDIA's driver has the same blind spot on Windows. There `gpu/wddm.rs` asks
+  NVIDIA's own library (NVML) what is really free, and that is what
+  `device::memory` gives; three players leave 12% of the card alone as well,
+  because the others may want more while a long solve runs.
+- `SOLVER_GPU_LEFT_GB` says how much is left, for tests, on any card.
+  `-p server card_lock` with `SOLVER_GPU_LEFT_GB=1.2` runs the lock tests in
+  groups.
