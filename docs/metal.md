@@ -234,3 +234,6 @@ cargo test --release -p solver --features metal --lib metal::three
 cargo test --release -p solver --features metal --test preflop_metal -- --test-threads=1
 cargo test --release -p server --features metal metal_ -- --test-threads=1
 ```
+
+And [random games](agents/solving.md#random-games-for-the-graphics-cards), which
+all three engines have to play as the CPU does.

@@ -276,6 +276,32 @@ for it to stay opt-in and out of the app.
   `gpu_paged_groups_match_resident`, `gpu_paged_abandoned_sweep_recovers`,
   `compact_host_matches_full_store`.
 
+## Random games for the graphics cards
+
+`tests/random_preflop.rs`, `random_postflop.rs` (two players) and
+`random_three.rs` make up games by number and give each to the CPU and to the
+card. From the same strategies one round has to do the same sums on both, and
+both have to measure the same accuracy. The games mix what the other tests try
+one by one: locks, player models, held seats, the trust dial, prizes, side pots,
+rake, like suits, both storages and every way a card has to save memory.
+
+```sh
+SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random_three -- --ignored --nocapture
+```
+
+- `gpu` or `rocm` for the other cards. Run some hundred games of the engine you
+  changed: a kernel, a plan, a table the host sends to the card. A new option of
+  a game belongs into its `spot` or `settings`, or nobody throws it.
+- A game that goes wrong is printed with its number and its settings, and
+  `SOLVER_RANDOM_FROM=number SOLVER_RANDOM=1` plays it alone.
+- Two numbers may differ without a fault. A hand with nothing to choose between
+  has regrets of exactly zero in one engine and of next to nothing in the other,
+  and so plays another way; whoever learns after it is not compared
+  (`same_round`). And a hand that holds a card of the board has numbers that
+  nothing reads.
+- Where a card keeps its numbers in steps, the CPU starts from what the card has
+  of them: what is too little for a step is gone, and such a hand plays evenly.
+
 ## AMD cards
 
 - The card engines (`gpu/` for two players after the flop, `multiway/gpu.rs`

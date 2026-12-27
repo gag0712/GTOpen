@@ -2464,11 +2464,19 @@ impl MwGpuSolver {
         self.num_groups().max(1)
     }
 
+    /// The players who are in where this tree begins: a branch (`resize`) can
+    /// begin after a fold, and who folded decides nothing in it.
+    fn who(&self) -> impl DoubleEndedIterator<Item = usize> {
+        let live = self.spot.tree.nodes[0].live;
+        (0..NP).filter(move |p| live & (1 << p) != 0)
+    }
+
     /// Part `k` of traversal p of one iteration. The whole traversal: refresh
     /// the reach of the player updated last, then the CFR up sweep (groups
     /// first, then the root part).
     fn traversal(&self, p: usize, k: usize) -> Result<(), String> {
-        let refresh = ((p + 2) % NP) as i32;
+        let last = self.who().rfind(|&q| q < p).or(self.who().next_back());
+        let refresh = last.map_or(-1, |q| q as i32);
         if k == 0 {
             self.down(0, 0, refresh)?;
         }
@@ -2542,18 +2550,19 @@ impl MwGpuSolver {
 
     fn round(&mut self, quit: Option<&dyn Fn() -> bool>) -> Result<bool, String> {
         self.begin_round()?;
-        let parts = self.parts();
+        let each = |p| (0..self.parts()).map(move |part| (p, part));
+        let parts: Vec<(usize, usize)> = self.who().flat_map(each).collect();
         if self.graphs.is_none() && self.ran > 1 && self.prof.is_none() {
             // The first iteration ran eagerly (module JIT, lazy loading);
-            // capture the parts of the three traversals. Kernels read the
+            // capture the parts of the players' traversals. Kernels read the
             // discounts and the iteration from device memory, so the graphs
             // stay valid.
-            let mut graphs = Vec::with_capacity(NP * parts);
-            for part in 0..NP * parts {
+            let mut graphs = Vec::with_capacity(parts.len());
+            for &(p, part) in &parts {
                 self.stream
                     .begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)
                     .map_err(e)?;
-                let res = self.traversal(part / parts, part % parts);
+                let res = self.traversal(p, part);
                 let g = self
                     .stream
                     .end_capture(sys::CUgraphInstantiate_flags::CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH)
@@ -2563,7 +2572,7 @@ impl MwGpuSolver {
             }
             self.graphs = Some(graphs);
         }
-        for part in 0..NP * parts {
+        for (at, &(p, part)) in parts.iter().enumerate() {
             if self.leave(quit)? {
                 self.iteration -= 1;
                 self.ran -= 1;
@@ -2571,8 +2580,8 @@ impl MwGpuSolver {
                 return Ok(false);
             }
             match &self.graphs {
-                Some(graphs) => graphs[part].launch().map_err(e)?,
-                None => self.traversal(part / parts, part % parts)?,
+                Some(graphs) => graphs[at].launch().map_err(e)?,
+                None => self.traversal(p, part)?,
             }
         }
         Ok(true)
@@ -2645,7 +2654,8 @@ impl MwGpuSolver {
     /// Every player's counterfactual value per hand at the root under the
     /// average strategies: (when that player best responds, when it plays
     /// its own average). The same numbers as `MwSolver::node_values(0, ..)`
-    /// with the range weights as reaches, without downloading the arenas.
+    /// with the range weights as reaches, without downloading the arenas; none
+    /// for a player who has folded before this tree begins.
     pub fn root_values_all(&mut self) -> Result<RootValues, String> {
         let values = self.root_values_until(None)?;
         Ok(values.expect("nothing ends it early"))
@@ -2665,7 +2675,7 @@ impl MwGpuSolver {
         }
         let mut best: [Vec<f32>; NP] = Default::default();
         let mut avg: [Vec<f32>; NP] = Default::default();
-        for p in 0..NP {
+        for p in self.who() {
             for (values, mode) in [(&mut best, 1), (&mut avg, 2)] {
                 let Some(of_p) = self.eval_values(p, mode, quit)? else {
                     return Ok(None);
@@ -3154,6 +3164,7 @@ mod tests {
     use super::*;
     use crate::{
         multiway::{tree::MwNode, MwSpotConfig, MwTreeConfig},
+        query::PathStep,
         tree::parse_sizes,
     };
 
@@ -3667,6 +3678,21 @@ mod tests {
     #[ignore = "needs a CUDA device"]
     fn gpu_matches_cpu_menu_per_seat() {
         check(menu_per_seat(), Algorithm::Dcfr, 8);
+    }
+
+    /// Solving on from a decision after a fold: who folded still holds cards,
+    /// decides nothing and is worth nothing.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn gpu_matches_cpu_after_a_fold() {
+        let turn = spot("Ks9d4c7h", [40.0, 60.0, 50.0], "75", "a", 0.0);
+        let mut whole = MwSolver::new(turn, Storage::F32);
+        (0..20).for_each(|_| whole.iterate());
+        let act = |index| PathStep::Action { index };
+        for path in [vec![act(1), act(0)], vec![act(0), act(1), act(0)]] {
+            let after = whole.branch_at(&path).unwrap().spot(None, None).unwrap();
+            check(Arc::new(after), Algorithm::Dcfr, 30);
+        }
     }
 
     /// The memory figures follow each player's own sizes (no card needed).

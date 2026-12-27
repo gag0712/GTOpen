@@ -514,7 +514,7 @@ impl PreflopGpu {
                 .arg(&n_act)
                 .arg(&self.d_na)
                 .arg(&self.d_off)
-                .arg(&self.d_src)
+                .arg(self.d_held.as_ref().unwrap_or(&self.d_src))
                 .arg(&mut self.d_regrets)
                 .arg(&mut self.d_strat)
                 .arg(&pos)
