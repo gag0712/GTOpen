@@ -611,6 +611,38 @@ fn three_players_exactly() {
     }
 }
 
+/// Against two players who call with one kind of hand each: many of the seat's
+/// cannot be dealt beside theirs (none with an ace beside aces twice).
+#[test]
+fn three_players_of_whom_two_have_one_hand() {
+    const ACES: usize = NUM_CLASSES - 1;
+    const KINGS: usize = ACES - 14;
+    const ACE_KING: [usize; 2] = [12 * 13 + 11, 11 * 13 + 12]; // suited, offsuit
+    let kind = json!({"stack": 20.0, "add_allin": true});
+    for hands in [
+        [ACES, ACES],
+        [KINGS, ACES],
+        [ACE_KING[0], ACES],
+        [ACE_KING[1], ACE_KING[0]],
+        [0, KINGS],
+    ] {
+        println!("{hands:?}");
+        let only = |hand: usize| {
+            let mut calls = policy(0.0, 0.0);
+            calls.call[hand] = 1.0;
+            Some(model(vec![Some(calls); NUM_BUCKETS]))
+        };
+        let build = || {
+            let mut s = game(seats(3, kind.clone()));
+            s.set_multiway_equity_model("three_way_table_v1").unwrap();
+            s.set_table(vec![false; 3], vec![None, only(hands[0]), only(hands[1])])
+                .unwrap();
+            s
+        };
+        same_solve(build, 20);
+    }
+}
+
 fn policy(call: f32, raise: f32) -> BucketPolicy {
     BucketPolicy {
         raise_multiples: Vec::new(),

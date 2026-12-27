@@ -2705,7 +2705,11 @@ struct PfBuildOptions {
 }
 impl PfBuildOptions {
     fn model(&self) -> Result<&str, ApiError> {
-        match self.multiway_model.as_deref().unwrap_or("three_way_table_v1") {
+        match self
+            .multiway_model
+            .as_deref()
+            .unwrap_or("three_way_table_v1")
+        {
             model @ ("coupled_deck_v1" | "three_way_table_v1") => Ok(model),
             _ => Err(bad_request(
                 "unsupported fresh-build multiway_model; use coupled_deck_v1 or three_way_table_v1",

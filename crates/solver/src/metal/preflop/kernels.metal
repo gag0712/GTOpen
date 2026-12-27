@@ -70,9 +70,9 @@ struct Tables {
     device const float* base;
     device const uint4* order;
     device const ushort4* places;
-    device const uint* pairs;     // the table for three players (ThreeTables in plan.rs)
-    device const float4* jointly;
-    device const float4* dealt;
+    device const float* others; // the table for three players (ThreeTables in plan.rs)
+    device const float* core;
+    device const float* hero;
     device float* corrections; // (nets.metal writes them)
     device const float* reads; // their reaches, laid out like the learners' arenas
     device float* reach;
@@ -492,61 +492,262 @@ DECK(deck_6, Wide<float2>, 6)
 DECK(deck_7, Wide<float3>, 7)
 DECK(deck_8, Wide<float4>, 8)
 
-// ---- Pots of three by the table that deals all hands from one deck ----
+// ---- Pots of three, all three hands dealt from one deck ----
 //
-// A class's share is the sum over the opponents' pairs of classes of the pair's
-// weight * jointly[class][pair], as a part of the same sum of dealt. The table
-// (three_way.rs) does not tell the opponents apart, so a pair stands for both
-// ways to have it. A threadgroup prices 16 pots with every number it reads: it
-// works out the weights of 128 pairs at a time, then a thread for each class
-// and four of the pots adds them up.
+// The exact table for three players in its short form: three_way.rs has the
+// model and the processor's sums. An opponent's range becomes 48 numbers
+// (`others`), the products of both opponents' numbers become as many of the
+// seat's (`core`), and those every class's part of the pot (`hero`). That part
+// is divided by how likely the three hands can be dealt together.
+//
+// Nearly all of this is products of matrices, which these GPUs multiply fastest
+// in squares of 8 x 8 numbers, each spread over a simdgroup. So a threadgroup
+// prices 16 pots, the rows of its matrices. Its 8 simdgroups share the work by
+// the columns of a result, 24 for each, and by the numbers to add up.
 
-#define PAIRS 14464 // 169 * 170 / 2 and some empty ones
-#define PART 128
+#define DIRS 48u
+#define POTS 16u
+#define TEAMS 8u
+#define WIDE 192u     // classes, in whole blocks of 24
+#define OWN 560u      // numbers of a simdgroup's own in `divide`
+#define NOTHING 1e-6f // chances.rs: what 32-bit sums leave of nothing
 
-kernel void exact(constant Tables& t [[buffer(0)]],
+typedef simdgroup_float8x8 Square;
+
+// A loop over squares. They have to stay in registers, so none may be left.
+#define UNROLLED(i, n) _Pragma("clang loop unroll(full)") for (uint i = 0; i < n; i++)
+
+// 16 rows and 24 columns of a result. (With more than ten squares at a time the
+// GPU multiplies half as fast.)
+struct Block {
+    Square of[2][3];
+};
+
+inline void clear(thread Block& sum) { UNROLLED(m, 2) UNROLLED(n, 3) sum.of[m][n] = Square(0.f); }
+
+// Adds 16 rows of 8 numbers times 8 rows of 24.
+inline void add(thread Block& sum, threadgroup const float* left, uint left_row, device const float* right, uint right_row)
+{
+    Square a[2];
+    UNROLLED(m, 2) simdgroup_load(a[m], left + 8 * m * left_row, left_row);
+    UNROLLED(n, 3) {
+        Square b;
+        simdgroup_load(b, right + 8 * n, right_row);
+        UNROLLED(m, 2) simdgroup_multiply_accumulate(sum.of[m][n], a[m], b, sum.of[m][n]);
+    }
+}
+
+inline void store(thread const Block& sum, threadgroup float* to, uint row)
+{
+    UNROLLED(m, 2) UNROLLED(n, 3) simdgroup_store(sum.of[m][n], to + 8 * m * row + 8 * n, row);
+}
+
+// Four numbers take as long to read or write as one.
+inline float4 four(threadgroup const float* from) { return float4(*(threadgroup const packed_float4*)from); }
+inline void put(threadgroup float* to, float4 x) { *(threadgroup packed_float4*)to = packed_float4(x); }
+
+// Adds results that lie behind each other up in the first, all threads together.
+inline void add_up(threadgroup float* x, uint numbers, uint results, uint tid)
+{
+    for (uint i = 4 * tid; i < numbers; i += 4 * 32 * TEAMS) {
+        float4 sum = four(x + i);
+        for (uint k = 1; k < results; k++) sum += four(x + k * numbers + i);
+        put(x + i, sum);
+    }
+}
+
+// How often a range has the four classes from h on: 0 behind the last one.
+inline float4 classes(device const float* range, uint h)
+{
+    if (h + 3 < NC) return float4(*(device const packed_float4*)(range + h));
+    return float4(h < NC ? range[h] : 0.f, 0.f, 0.f, 0.f);
+}
+
+// The reach block of a pot's first or second opponent.
+inline uint opponent(constant Tables& t, constant Args& g, Item item, bool second)
+{
+    const uint others = item.mask & ~(1u << g.p);
+    return t.sources[item.node * t.seats + ctz(second ? others & (others - 1) : others)];
+}
+
+// What every class wins of a pot (`won`) becomes its share: divided by how
+// likely both opponents' hands can be dealt beside it and each other.
+//
+// chances.rs has the closed form, and the names. Let S and O be how likely a
+// range has two given cards of one suit and of two, by their ranks, S' and O'
+// the same for the other range. The sums over a card that both opponents have
+// all come from P = (S + 3 O) (S' + 3 O') and Q = (S - O) (S' - O'):
+//   same = S S' + 3 O O' = (P + 3 Q) / 4, other = S O' + O S' + 2 O O' = (P - Q) / 4,
+// and a rank's row and column of P add up to its `beside`. `own` is working
+// space of the simdgroup.
+inline void divide(threadgroup float* won, device const float* a, device const float* b, float2 scale,
+    threadgroup float* own, uint lane)
+{
+    threadgroup float* one = own + 512; // of the first range and the second
+    threadgroup float* of = one + 32;
+    Square p[2][2][2];
+    UNROLLED(k, 2) UNROLLED(m, 2) UNROLLED(n, 2) p[k][m][n] = Square(0.f);
+    {
+        // a lane does a rank of one range, and 0 for the ranks behind the 13th
+        const uint r = lane % 16;
+        const bool second = lane >= 16;
+        device const float* range = second ? b : a;
+        float sum = 0.f;
+        for (uint from = 0; from < 16; from += 8) {
+            for (uint q = from; q < from + 8; q += 4) {
+                const uint4 c = q + uint4(0, 1, 2, 3), at = min(c * 13 + r, NC - 1);
+                const float4 on = float4(c < 13 && r < 13) * (second ? scale.y : scale.x);
+                const float4 x = on * classes(range, r * 13 + q);
+                const float4 y = on * float4(range[at.x], range[at.y], range[at.z], range[at.w]);
+                // suited hands are under the diagonal, pairs on it
+                const float4 s = select(select(y, x, c < r) * (1.f / 4.f), float4(0.f), c == r);
+                const float4 o = select(select(x, y, c < r) * (1.f / 12.f), x * (1.f / 6.f), c == r);
+                threadgroup float* to = own + (second ? 256 : 0) + r * 8 + q - from;
+                put(to, s + 3.f * o);
+                put(to + 128, s - o);
+                sum += dot(s + 3.f * o, 1.f);
+            }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            UNROLLED(k, 2) {
+                Square x[2];
+                UNROLLED(m, 2) simdgroup_load(x[m], own + 128 * k + 64 * m, 8);
+                UNROLLED(n, 2) {
+                    Square y;
+                    simdgroup_load(y, own + 256 + 128 * k + 64 * n, 8, 0, true);
+                    UNROLLED(m, 2) simdgroup_multiply_accumulate(p[k][m][n], x[m], y, p[k][m][n]);
+                }
+            }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        one[lane] = sum;
+    }
+    UNROLLED(k, 2) UNROLLED(m, 2) UNROLLED(n, 2) simdgroup_store(p[k][m][n], own + 256 * k + 128 * m + 8 * n, 16);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    float any_a, any_b, all;
+    {
+        // the opponents' hands the other way round as well
+        const uint r = lane % 16;
+        threadgroup float* square = own + lane / 16 * 256;
+        float4 both[4];
+        UNROLLED(k, 4) {
+            threadgroup const float* turned = square + 64 * k + r;
+            both[k] = four(square + 16 * r + 4 * k) + float4(turned[0], turned[16], turned[32], turned[48]);
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        UNROLLED(k, 4) put(square + 16 * r + 4 * k, both[k]);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        const float beside = lane < 13 ? dot(both[0] + both[1] + both[2] + both[3], 1.f) : 0.f;
+        const float twice = lane < 13 ? (own[17 * r] + 3.f * own[256 + 17 * r]) / 8.f : 0.f;
+        if (lane < 16) of[r] = beside - 2.f * twice;
+        any_a = 2.f * simd_sum(lane < 16 ? one[r] : 0.f);
+        any_b = 2.f * simd_sum(lane < 16 ? one[16 + r] : 0.f);
+        all = 2.f * simd_sum(twice - beside); // (`shared` is half of all `beside`)
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (uint i = lane; i < 4 * 13; i += 32) {
+        // the seat's classes of rank r and the four ranks from q on
+        const uint r = i / 4, q = i % 4 * 4, h = r * 13 + q;
+        const uint4 c = q + uint4(0, 1, 2, 3);
+        const float4 part = select(select(float4(1.f / 12.f), float4(1.f / 4.f), c < r), float4(1.f / 6.f), c == r);
+        const float4 x = part * scale.x * classes(a, h), y = part * scale.y * classes(b, h);
+        const float a0 = one[r], b0 = one[16 + r];
+        const float4 a1 = a0 - x, a2 = four(one + q) - x, b1 = b0 - y, b2 = four(one + 16 + q) - y;
+        const float4 both = (four(own + 16 * r + q) + select(float4(-1.f), float4(3.f), c < r) * four(own + 256 + 16 * r + q)) / 4.f;
+        const float4 apart = (any_a - a0 - a2) * (any_b - b0 - b2);
+        const float4 chance = apart + all + of[r] + four(of + q) - both + a1 * b1 + a2 * b2 + x * y;
+        const float4 share = select(float4(1.f / 3.f), clamp(four(won + h) / chance, 0.f, 1.f), chance > NOTHING);
+        // (behind the 13th rank come the next one's classes)
+        if (q < 12) put(won + h, share);
+        else won[h] = share.x;
+    }
+}
+
+[[max_total_threads_per_threadgroup(32 * TEAMS)]] kernel void exact(constant Tables& t [[buffer(0)]],
     constant Args& g [[buffer(1)]],
     uint group [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]],
-    uint threads [[threads_per_threadgroup]],
-    threadgroup float4* first [[threadgroup(0)]],
-    threadgroup float4* second [[threadgroup(1)]],
-    threadgroup float4* weights [[threadgroup(2)]])
+    uint team [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    threadgroup float* x [[threadgroup(0)]])
 {
-    // the opponents' ranges, the pots side by side
-    for (uint i = tid; i < 32 * NC; i += threads) {
-        const uint k = i % 16, at = min(group * 16 + k, g.count - 1), h = i / 32;
-        const Item item = t.items[g.first + at];
-        const uint others = item.mask & ~(1u << g.p);
-        const uint b = t.sources[item.node * t.seats + ctz(i & 16 ? others & (others - 1) : others)];
-        ((threadgroup float*)(i & 16 ? second : first))[h * 16 + k] = t.reach[b * NC + h] / max(t.mass[b], 1e-30f);
+    // The left sides of this simdgroup's next products, up to four: a lane
+    // writes half a row of 8 numbers.
+    const uint LEFT = POTS * 8;
+    threadgroup float* left = x + 4 * POTS * DIRS + team * 4 * LEFT;
+    const uint row = lane / 2, from = lane % 2 * 4;
+    threadgroup float* to = left + row * 8 + from;
+    // Its columns of a result, and which of the numbers it adds up.
+    const uint column = team % 2 * 24, turn = team / 2;
+
+    // Late in a solve there are whole groups of pots that nobody gets to.
+    const Item item = t.items[g.first + min(group * POTS + row, g.count - 1)];
+    if (simd_all(dead(t, t.sources + item.node * t.seats, g.p))) return;
+
+    // The opponents' numbers, [2][POTS][DIRS]: of one of the two, by every
+    // second 16 of the classes.
+    {
+        const uint second = turn % 2, part = turn / 2, b = opponent(t, g, item, second);
+        const float scale = t.mass[b] > 0.f ? 1.f / t.mass[b] : 0.f;
+        Block sum;
+        clear(sum);
+        for (uint h = part * 16; h < NC; h += 32) {
+            UNROLLED(k, 2) put(to + k * LEFT, scale * classes(t.reach + b * NC, h + 8 * k + from));
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            UNROLLED(k, 2) add(sum, left + k * LEFT, 8, t.others + (h + 8 * k) * DIRS + column, DIRS);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        store(sum, x + (2 * part + second) * POTS * DIRS + column, DIRS);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    const uint h = min(tid / 4, NC - 1), q = tid % 4;
-    device const float4* jointly = t.jointly + h * (PAIRS / 4);
-    device const float4* dealt = t.dealt + h * (PAIRS / 4);
-    float4 won = 0.f, all = 0.f;
-    for (uint from = 0; from < PAIRS; from += PART) {
-        for (uint i = tid; i < PART * 4; i += threads) {
-            const uint pair = t.pairs[from + i / 4], a = (pair & 0xff) * 4 + i % 4, b = (pair >> 8) * 4 + i % 4;
-            weights[i] = first[a] * second[b] + first[b] * second[a];
+    add_up(x, 2 * POTS * DIRS, 2, tid);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Their products r <= s through the core, [POTS][DIRS]: eight r at a time
+    // with each s, by every fourth four of those.
+    {
+        threadgroup const float* a = x + row * DIRS;
+        threadgroup const float* b = a + POTS * DIRS;
+        device const float* core = t.core + column;
+        Block sum;
+        clear(sum);
+        uint fours = 0;
+        for (uint r = 0; r < DIRS; r += 8) {
+            const float4 ar = four(a + r + from), br = four(b + r + from);
+            for (uint s = r; s < DIRS; s += 4, core += 4 * 8 * DIRS) {
+                if (fours++ % (TEAMS / 2) != turn) continue;
+                const float4 as = four(a + s), bs = four(b + s);
+                UNROLLED(k, 4) put(to + k * LEFT, ar * bs[k] + br * as[k]);
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                UNROLLED(k, 4) add(sum, left + k * LEFT, 8, core + k * 8 * DIRS, DIRS);
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+            }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint k = 0; k < PART / 4; k++) {
-            const float4 s = jointly[from / 4 + k], d = dealt[from / 4 + k];
-            threadgroup const float4* w = weights + k * 16 + q;
-            won += w[0] * s.x + w[4] * s.y + w[8] * s.z + w[12] * s.w;
-            all += w[0] * d.x + w[4] * d.y + w[8] * d.z + w[12] * d.w;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        store(sum, x + turn * POTS * DIRS + column, DIRS);
     }
-    if (tid >= 4 * NC) return;
-    for (uint i = 0; i < 4; i++) {
-        const uint at = group * 16 + q * 4 + i;
-        if (at >= g.count) return;
-        const Item item = t.items[g.first + at];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    add_up(x, POTS * DIRS, TEAMS / 2, tid);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // What every class wins, [POTS][WIDE], behind what `divide` needs.
+    threadgroup float* won = x + TEAMS * OWN;
+    {
+        Block sum;
+        clear(sum);
+        for (uint d = 0; d < DIRS; d += 8) add(sum, x + d, DIRS, t.hero + d * WIDE + team * 24, WIDE);
+        store(sum, won + team * 24, WIDE);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // The rest pot by pot, two for each simdgroup.
+    for (uint k = team; k < POTS && group * POTS + k < g.count; k += TEAMS) {
+        const Item item = t.items[g.first + group * POTS + k];
         if (dead(t, t.sources + item.node * t.seats, g.p)) continue;
-        pay(t, g, item.node, h, item.amount * (all[i] > 0.f ? won[i] / all[i] : 1.f / 3.f));
+        const uint a = opponent(t, g, item, false), b = opponent(t, g, item, true);
+        threadgroup float* shares = won + k * WIDE;
+        divide(shares, t.reach + a * NC, t.reach + b * NC, 1.f / float2(t.mass[a], t.mass[b]), x + team * OWN, lane);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint h = lane; h < NC; h += 32) pay(t, g, item.node, h, item.amount * shares[h]);
     }
 }
 
