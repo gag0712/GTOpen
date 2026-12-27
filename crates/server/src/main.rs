@@ -5959,6 +5959,8 @@ fn write_report(
         out["kind"] = THREE_KIND.into();
         out["lines"] = 3.into();
         out["spot"] = serde_json::json!(three);
+        // (its lines count the actions of trees built by these)
+        out["rules"] = serde_json::json!(solver::multiway::tree::MwRules::NOW);
     }
     let text = serde_json::to_string(&out).map_err(|e| e.to_string())?;
     // temp file + rename: report_get/report_list read this path while the
