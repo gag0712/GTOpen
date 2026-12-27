@@ -30,6 +30,8 @@ type ApiError = (StatusCode, String);
 #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos"), test))]
 use solver::check_plan::CopyPace;
 
+#[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
+mod branch_gpu;
 #[cfg_attr(
     not(any(feature = "card", all(feature = "metal", target_os = "macos"))),
     allow(dead_code)

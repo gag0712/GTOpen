@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.117.0 - 2026-12-27
+
+- Browse: SOLVE CLOSER and OTHER BET SIZES solve on your NVIDIA or AMD card now, with two players and with three, as they do on a Mac. Small spots stay on the processor, which is as fast there. On a Radeon RX 9070 XT beside a Ryzen 7 9800X3D a larger spot takes a third to a sixth of the time.
+
 ## 1.116.1 - 2026-12-27
 
 - Preflop Lab: a frozen seat, and one that stays as it is while HERO learns, keeps its own play at a spot you have locked, also when a graphics card solves. Under the lock the card slowly forgot it: after a few solves and UNLOCK the seat could play that spot at random. The processor and a Mac's GPU always kept it.

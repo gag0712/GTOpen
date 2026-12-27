@@ -1,8 +1,8 @@
 # GTOpen on an AMD card
 
 GTOpen solves on AMD graphics cards: spots after the flop with two or three
-players, reports and the hands of My Hands among them, and Preflop Lab games. The
-card's driver is all it needs. Start GTOpen as the
+players, those of reports, My Hands and SOLVE CLOSER among them, and Preflop Lab
+games. The card's driver is all it needs. Start GTOpen as the
 [README](../README.md#get-started) says; it finds the card by itself. In a
 computer with an NVIDIA card too, that one solves.
 
