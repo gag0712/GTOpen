@@ -453,6 +453,23 @@ impl Spot {
         }
     }
 
+    /// What player `p` ends with when it gives up at `node`, on the scale of the
+    /// terminals' payoffs: it loses what it has put in. EVs are counted from
+    /// here, so a fold is 0.
+    pub fn given_up(&self, node: &crate::tree::Node, p: usize) -> f64 {
+        match &self.icm {
+            Some(t) => t.given_up(p, node.put),
+            None => -node.put[p],
+        }
+    }
+
+    /// What the whole pot at `node` is worth to each player, in the units of
+    /// the EVs, where that is not the pot itself: with prizes at stake.
+    pub fn pot_worth(&self, node: &crate::tree::Node) -> Option<[f64; 2]> {
+        let t = self.icm.as_ref()?;
+        Some([0, 1].map(|p| t.pot_worth(p, node.put)))
+    }
+
     /// Indices into suit_perms that fix every dealt card (the stabilizer of
     /// the cards revealed so far).
     pub fn perms_fixing(&self, dealt: &Dealt) -> Vec<usize> {
@@ -552,6 +569,16 @@ impl Spot {
             Storage::F32 => entries * 2 * 4,
             // 2 bytes per entry plus four per-node f32 scale arrays
             Storage::Compressed => entries * 2 * 2 + self.tree.nodes.len() as u64 * 16,
+        }
+    }
+
+    /// Bytes the free villain of "trust the read" (`rnr.rs`) adds to that when
+    /// he is player `p`: regrets and strategy sums of his own.
+    pub fn free_bytes_for(&self, storage: Storage, p: usize) -> u64 {
+        let entries = self.tree.data_size[p];
+        match storage {
+            Storage::F32 => entries * 2 * 4,
+            Storage::Compressed => entries * 2 * 2 + self.tree.nodes.len() as u64 * 8,
         }
     }
 

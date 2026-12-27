@@ -850,6 +850,7 @@ fn a_save_from_before_split_pots_counted_keeps_no_accuracy() {
             evs: vec![-0.1, 0.0, 0.1],
             target_gap: None,
             stop_reason: "stopped".into(),
+            trust: None,
         };
         s.save_measured(path, Some(found.clone())).unwrap();
         let (_, kept) = PreflopSolver::load_measured(path, table()).unwrap();

@@ -67,15 +67,11 @@ pub struct Worth {
 impl Worth {
     /// From what the node is worth to each player as played and, `true`, by
     /// the best play against the other's (`Solver::value_at`).
-    fn of(
-        put: [f64; 2],
-        mut value: impl FnMut(usize, bool) -> Result<f64, String>,
-    ) -> Result<Worth, String> {
+    fn of(mut value: impl FnMut(usize, bool) -> Result<f64, String>) -> Result<Worth, String> {
         let (mut ev, mut gap) = ([0f64; 2], 0f64);
-        for p in 0..2 {
-            let plays = value(p, false)?;
-            ev[p] = plays + put[p];
-            gap += (value(p, true)? - plays) / 2.0;
+        for (p, ev) in ev.iter_mut().enumerate() {
+            *ev = value(p, false)?;
+            gap += (value(p, true)? - *ev) / 2.0;
         }
         Ok(Worth { ev, gap })
     }
@@ -179,9 +175,8 @@ pub struct Branch {
     positions: Option<[String; 2]>,
     locks: Locks,
     /// The decision in the solve's own tree (on the card that is solved, of
-    /// like ones), and what is in the pot there.
+    /// like ones).
     at: Walk,
-    put: [f64; 2],
     /// Who acts there, and the pot.
     pub player: u8,
     pub pot: f64,
@@ -274,7 +269,6 @@ impl Solver {
             history,
             positions: self.positions.clone(),
             player: node.player,
-            put: node.put,
             pot: node.put[0] + node.put[1],
             street: node.street,
             at,
@@ -343,8 +337,8 @@ impl Solver {
         Ok(out)
     }
 
-    /// What the node is worth to `p`'s range on average, beyond what `p` has
-    /// put in: as played or, with `best`, by the best play against the
+    /// What the node is worth to `p`'s range on average, counted from giving
+    /// up there: as played or, with `best`, by the best play against the
     /// other's.
     fn value_at(&self, at: &Walk, p: usize, best: bool) -> Result<f64, String> {
         let (own, other) = (&at.reach[p], &at.reach[1 - p]);
@@ -363,7 +357,8 @@ impl Solver {
             .zip(&cfv)
             .map(|(&r, &v)| r as f64 * v as f64)
             .sum();
-        Ok(sum / pairs)
+        let node = &self.spot.tree.nodes[at.node_idx as usize];
+        Ok(sum / pairs - self.spot.given_up(node, p))
     }
 }
 
@@ -381,7 +376,7 @@ impl Branch {
         &self,
         value: impl FnMut(usize, bool) -> Result<f64, String>,
     ) -> Result<Worth, String> {
-        Worth::of(self.put, value)
+        Worth::of(value)
     }
 
     /// Memory the solve's locks take up in the branch.
@@ -448,7 +443,7 @@ impl Resized {
     pub fn worth(&self) -> Result<Worth, String> {
         let s = &self.solver;
         let at = s.walk_path(&[])?;
-        Worth::of(s.spot.tree.nodes[0].put, |p, best| s.value_at(&at, p, best))
+        Worth::of(|p, best| s.value_at(&at, p, best))
     }
 
     /// The first decision's actions and how often the range takes each.

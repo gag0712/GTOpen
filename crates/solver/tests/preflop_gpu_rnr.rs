@@ -10,7 +10,10 @@
 use std::sync::{Arc, OnceLock};
 
 use solver::preflop::{
-    archetypes, equity::EquityTable, gpu::PreflopGpu, IcmConfig, PreflopConfig, PreflopSolver,
+    archetypes,
+    equity::EquityTable,
+    gpu::{PreflopGpu, LEARN_SEED},
+    IcmConfig, PreflopConfig, PreflopSolver,
 };
 
 fn table() -> Arc<EquityTable> {
@@ -76,10 +79,16 @@ fn worst(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0f32, |w, (x, y)| w.max((x - y).abs()))
 }
 
-fn run_equivalence(cfg: PreflopConfig, label: &str) {
+/// `samples`: what the rounds under the dial learn on (sample_share.rs).
+fn run_equivalence(cfg: PreflopConfig, label: &str, samples: u32) {
     let mut cpu = hero_vs(cfg.clone(), 0.6);
     let mut gs = hero_vs(cfg, 0.6);
     let mut g = PreflopGpu::new(&gs, 8_000).expect("gpu init");
+    if samples < 1024 {
+        cpu.learn_on(samples).unwrap();
+        g.learn_on_samples(&gs, samples, LEARN_SEED).unwrap();
+        assert_eq!(g.learning_samples(), samples);
+    }
     for _ in 0..5 {
         cpu.iterate();
         g.iterate(&mut gs).unwrap();
@@ -167,19 +176,26 @@ fn run_equivalence(cfg: PreflopConfig, label: &str) {
 
 #[test]
 fn gpu_trust_dial_matches_cpu() {
-    run_equivalence(base(), "chip EV");
+    run_equivalence(base(), "chip EV", 1024);
+}
+
+/// Rounds on a share of the sample deals; the checks read all of them.
+#[test]
+fn gpu_trust_dial_matches_cpu_on_a_share_of_the_samples() {
+    run_equivalence(base(), "chip EV, 64 samples", 64);
+    run_equivalence(icm(), "ICM, 256 samples", 256);
 }
 
 #[test]
 fn gpu_trust_dial_matches_cpu_with_side_pots() {
     let s = PreflopSolver::new(side_pots(), table()).unwrap();
     assert!(s.nodes.iter().any(|n| !n.side_pots.is_empty()));
-    run_equivalence(side_pots(), "side pots");
+    run_equivalence(side_pots(), "side pots", 1024);
 }
 
 #[test]
 fn gpu_trust_dial_matches_cpu_in_icm_games() {
-    run_equivalence(icm(), "ICM");
+    run_equivalence(icm(), "ICM", 1024);
 }
 
 #[test]

@@ -108,6 +108,7 @@ fn same_solve(build: impl Fn() -> PreflopSolver, rounds: u32) {
     assert!(cpu.arena_snapshot() == gs.arena_snapshot());
     let start = cpu.iteration;
     let mut gpu = MetalPreflop::new(&gs).unwrap();
+    gpu.learn_on(cpu.learning_samples()).unwrap();
     for round in 1..=rounds {
         cpu.iterate();
         assert!(gpu.iterate(&mut gs, None).unwrap());
@@ -263,6 +264,70 @@ fn pots_of_many() {
         .iter()
         .any(|n| n.kind == 2 && n.live.count_ones() == 9));
     same_solve(|| game(seats(9, nine.clone())), 5);
+}
+
+/// Rounds that learn on a share of the sample deals take the same ones here as
+/// on the CPU, in every kind of pot they price; checks read all of them.
+#[test]
+fn a_share_of_the_samples() {
+    let stacks = json!({"stack": 25.0, "stacks": [25.0, 6.0, 14.0], "add_allin": true});
+    let mut prizes = stacks.clone();
+    prizes["rake_pct"] = json!(0.0);
+    prizes["icm"] = json!({"payouts": [50.0, 30.0, 20.0]});
+    let six = json!({"max_raises": 1, "stack": 12.0, "card_removal": true});
+    type Game<'a> = (&'a str, &'a dyn Fn() -> PreflopSolver);
+    let games: [Game; 4] = [
+        ("six seats", &|| game(seats(6, six.clone()))),
+        ("side pots", &|| game(seats(3, stacks.clone()))),
+        ("payouts", &|| game(seats(3, prizes.clone()))),
+        ("a dial", &|| dialed(&stacks, 0.4)),
+    ];
+    // (992 of 1,024: every window goes round the end)
+    for ((name, build), samples) in games.iter().zip([64, 256, 992, 64]) {
+        println!("{name}, {samples} samples");
+        let on = |samples: u32| {
+            let mut s = build();
+            s.learn_on(samples).unwrap();
+            s
+        };
+        same_solve(|| on(samples), 20);
+        // (and they do change what a round learns)
+        let (mut some, mut every) = (on(samples), on(1024));
+        some.iterate();
+        every.iterate();
+        assert!(some.arena_snapshot() != every.arena_snapshot());
+    }
+}
+
+/// Back on every sample a round is what it is without a share.
+#[test]
+fn a_share_is_taken_and_given_back() {
+    let build = || game(seats(4, json!({"stack": 20.0})));
+    let (mut cpu, mut gs) = (build(), build());
+    let mut gpu = MetalPreflop::new(&gs).unwrap();
+    assert_eq!(gpu.learning_samples(), 1024);
+    for (samples, rounds) in [(64, 3), (256, 2), (1024, 2), (32, 2)] {
+        cpu.learn_on(samples).unwrap();
+        gpu.learn_on(samples).unwrap();
+        for _ in 0..rounds {
+            cpu.iterate();
+            gpu.iterate(&mut gs, None).unwrap();
+        }
+        same_check_of(&mut gpu, &mut gs);
+        let ((r0, s0), (r1, s1)) = (cpu.arena_snapshot(), gs.arena_snapshot());
+        let (r, s) = (worst(&r0, &r1), worst(&s0, &s1));
+        println!("{samples} samples: regrets differ by {r:.1e}, sums by {s:.1e}");
+        assert!(r < 1e-3 && s < 1e-3);
+    }
+    for samples in [0, 48, 1056] {
+        gpu.learn_on(samples).unwrap_err();
+    }
+    assert_eq!(gpu.learning_samples(), 32);
+}
+
+fn same_check_of(gpu: &mut MetalPreflop, s: &mut PreflopSolver) {
+    gpu.sync_to_cpu(s).unwrap();
+    same_check(gpu, s);
 }
 
 #[test]
@@ -557,6 +622,34 @@ fn a_dial_for_trust_in_the_models() {
         same_check(&mut gpu, &gs);
         assert!(worst(&learners(&cpu), &learners(&gs)) < 1e-4);
     }
+}
+
+/// A game with the dial on that was solved here is saved with what the
+/// learners know, and goes on here from the file as from the game itself.
+#[test]
+fn a_dialed_game_goes_on_from_its_save() {
+    let kind = json!({"stack": 25.0, "stacks": [25.0, 6.0, 14.0], "add_allin": true});
+    let mut s = dialed(&kind, 0.5);
+    let on = |s: &mut PreflopSolver, rounds: u32| {
+        let mut gpu = MetalPreflop::new(s).unwrap();
+        for _ in 0..rounds {
+            assert!(gpu.iterate(s, None).unwrap());
+        }
+        gpu.sync_to_cpu(s).unwrap();
+        readout(gpu.trust_readout().unwrap().unwrap())
+    };
+    let shown = on(&mut s, 40);
+    let file = std::env::temp_dir().join(format!("gtopen-metal-{}.gtop", std::process::id()));
+    let path = file.to_str().unwrap();
+    s.save_game(path).unwrap();
+    let mut t = PreflopSolver::load_game(path, table()).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!((t.trust(), t.iteration), (Some(0.5), 40));
+    assert!(s.arena_snapshot() == t.arena_snapshot());
+    assert!(!learners(&s).is_empty() && learners(&s) == learners(&t));
+    assert!(far(&shown, &readout(t.trust_readout().unwrap())) < 1e-4);
+    assert!(far(&on(&mut s, 20), &on(&mut t, 20)) < 1e-6);
+    assert!(worst(&learners(&s), &learners(&t)) < 1e-6);
 }
 
 /// From a solve that is under way on the CPU to the GPU and back.

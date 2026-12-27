@@ -23,7 +23,7 @@
 
 use solver::multiway::{
     eval::{compatible_mass, showdown_equity},
-    query::{action_views, walk},
+    query::{action_views, walk, zeros},
     solver::Dealt,
     tree::{KIND_ACTION, NP},
     MwSolver, MwSpot,
@@ -556,15 +556,17 @@ impl Mine<'_> {
     fn values(&self) -> Vec<Option<f32>> {
         let (spot, mass) = (&*self.solver.spot, self.mass());
         let node = &spot.tree.nodes[self.at.node as usize];
-        (0..self.at.actions.len())
+        let values: Vec<Vec<f32>> = (0..self.at.actions.len())
             .map(|a| {
                 let child = spot.tree.child(node, a);
                 let (reach, dealt) = (self.at.reaches(), self.at.dealt);
                 let cfv = self.solver.node_values(child, self.who, reach, dealt, true);
-                let put = node.put[self.who] as f64;
-                (mass > 0.0).then(|| (cfv[self.hand] as f64 / mass as f64 + put) as f32)
+                vec![cfv[self.hand]]
             })
-            .collect()
+            .collect();
+        let zero = zeros(spot, node, self.who, &[mass], &values)[0];
+        let ev = |v: &Vec<f32>| (mass > 0.0).then(|| (v[0] as f64 / mass as f64 - zero) as f32);
+        values.iter().map(ev).collect()
     }
 
     /// How often everybody else folds to each bet or raise, against someone
@@ -859,6 +861,7 @@ pub(super) fn read(check: &Check, job: &HandJob, flop: Flop3) -> Result<serde_js
         "ok": true,
         "players": NP,
         "menu": menu,
+        "rules": solver.spot.tree.rules,
         "iterations": iterations,
         "exploit_pct": pct,
         "engine": engine,

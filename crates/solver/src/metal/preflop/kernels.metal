@@ -96,6 +96,7 @@ struct Args {
                        // matchups: 1 = by `ties`
     uint add;          // pots: 1 = not the terminal's first
     float pos, neg, sums; // discounts
+    uint batch, batches;  // deck: the first run of 32 particles and how many of them, round the end
 };
 
 #define EACH                                                          \
@@ -398,7 +399,8 @@ inline void deck(constant Tables& t, constant Args& g, uint b, uint tid, uint pa
     const V none = w[NC];
     const uint from = part * 7, to = part + 1 == PARTS ? 43 : from + 7;
     float won = 0.f;
-    for (uint batch = 0; batch < 32; batch++) {
+    for (uint n = 0; n < g.batches; n++) {
+        const uint batch = (g.batch + n) % 32;
         device const uint4* order = t.order + batch * 43 * 32 + lane;
         // this part's weight, and that up to where its last group ends
         V run = none, closed;
@@ -444,7 +446,7 @@ inline void deck(constant Tables& t, constant Args& g, uint b, uint tid, uint pa
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     const uint h = part * 32 + lane;
-    if (h < NC) pay(t, g, item.node, h, item.amount * (won / 1024.f));
+    if (h < NC) pay(t, g, item.node, h, item.amount * (won / float(32 * g.batches)));
 }
 
 #define DECK(name, V, O)                                                         \

@@ -41,12 +41,7 @@ heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
 refused while a solve runs, its name is cleaned like a two-player save's
 (`sanitize_name`; the page asks before one is replaced and compares the names
 as the disk does, `web/js/file_name.js`), and a load is held against the memory
-and seen to be whole before the open spot goes. In the tree "no chips left" grows
-with the amounts, as with two players: stacks of millions leave more of a
-rounding error than a fixed limit, and such a player would act for ever. A save
-from before that (1.72.4 and older) can be of a larger tree. Its numbers then
-stood at the wrong decisions without a word, so `MwSpot::of_save` builds that
-tree when the file does not fit today's; a full save is known by its length.
+and seen to be whole before the open spot goes.
 Flop reports: [reports.md](reports.md#flop-reports-of-three-players).
 `/api/resize` (closer
 from here, other bet sizes) has no `mw` form: it takes the spot that is loaded
@@ -56,8 +51,45 @@ and so does `/api/kept`
 ONE postflop spot is loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot`
 and `/api/mw/load` each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot
-without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
+without rake. With payouts EVs are prize money in chips and a fold is still 0
+(`query::zeros`: what a fold is worth goes by who wins the pot then, so where
+the player can fold, that fold's own value is the 0); `worth` in a node's reply
+is what winning the pot brings each player, for EQR. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 `others` = actor only, `all` = none).
+
+The rules of a three-player tree (`MwRules` in `multiway/tree.rs`) have changed,
+and a save holds numbers for the decisions of the tree it was solved on: read
+into another they stand at the wrong ones, and nothing says so.
+- `growing_limit`: "no chips left" grows with the amounts, as with two players.
+  Stacks of millions leave more of a rounding error than the fixed limit of
+  1.72.4 and before, and such a player would act for ever.
+- `threshold_of_stake`: the all-in threshold is a share of the most the player
+  can win or lose, as with two players and in the Preflop Lab. It used to be one
+  of their own stack: with 100, 20 and 20 behind the big stack's bet of 19.5 was
+  no all-in.
+- `full_raise_reopens`: after an all-in for less than a raise, a player who has
+  acted may only call or fold, unless the raises since then add up to a full
+  one. As in the Lab the tree keeps the bet each player last acted on
+  (`St::acted`), which also gets a full raise with a short all-in behind it
+  right. Two short all-ins in a row can add up too, but with three players
+  nobody is left to raise then. The tree does not know the big blind: an all-in
+  for less than one is a full bet to it.
+- A tree keeps its rules, a save names them (`rules` in the header), and
+  `MwStart` takes them along to what is solved on from a decision (closer from
+  here, other bet sizes). Never build a part of a tree or a save's by
+  `MwRules::NOW`. A header without `rules` is from before the two about all-ins
+  and gets the old ones, even where today's tree has as many nodes and numbers;
+  the fixed limit only where the file does not fit (`MwSpot::of_save`).
+- With the same stacks for all, the two all-in rules change nothing. With
+  others a save starts with `GTOMW8` (a full one `GTOMW7`), whatever else it
+  holds: an older GTOpen would build the old tree, so it must refuse it. It then
+  says "not a three-player save" and leaves it out of its list.
+- The next change needs a field of its own, `false` where a save does not name
+  it (`serde(default)`; a GTOpen that does not know the field refuses the
+  header), and a magic of its own.
+- Tests: `cargo test --release -p solver --lib rules_tests` (two saves of
+  1.118.1 are in `crates/solver/tests/fixtures/`),
+  `cargo test --release -p server --test three_player_saves`.
 
 STOP with three players (`Ending` in `multiway_api.rs`): a round of a big flop
 can take a minute, so it is given up in the middle (`iterate_until`). It does
@@ -115,9 +147,9 @@ the order they act (`seat_sizes`); a request with both or neither is refused.
 - `status` echoes the form that was sent. A loaded save comes back as `sizes`
   when the menus are equal, else as `seat_sizes`. The page does the same: equal
   menus go out as `sizes`, which every server takes (`web/js/seat_sizes.js`).
-- A save with different menus starts with `GTOMW6` (a full one `GTOMW4`),
-  whatever else it holds: an older GTOpen would show and rebuild the spot with
-  the first seat's menu for all three, so it must refuse it.
+- A save with different menus starts with `GTOMW6` (a full one `GTOMW4`), or a
+  later one ([rules](#three-players)): an older GTOpen would show and rebuild the
+  spot with the first seat's menu for all three, so it must refuse it.
 - On Setup, SIZES FOR switches between ALL THREE (the default) and EACH SEAT.
   The seats' rows start as a copy of the shared ones and keep what is typed.
   Under server level 42 EACH SEAT is off, with a note to restart.
@@ -147,8 +179,8 @@ fixed strategy, learns nothing, and a best response may not leave it.
 - Not there: the least exploitable fit (`/api/fit`), player models and the
   trust dial. "Least EV loss" (`kind: "fit"`) is refused where the EVs are too
   much work (`ev_budget`).
-- A save with locks starts with `GTOMW6` (a full one `GTOMW3`), so that an
-  older GTOpen refuses it instead of dropping the locks.
+- A save with locks starts with `GTOMW6` (a full one `GTOMW3`), or a later one,
+  so that an older GTOpen refuses it instead of dropping the locks.
 - Tests: `cargo test --release -p solver --lib multiway::lock_tests`,
   `cargo test --release -p server --test three_player_locks` (a real server on
   a free port, in a folder of its own). On a GPU `-p server gpu_tests`, and for
@@ -203,13 +235,23 @@ on to the last bit.
 - Writing and reading are one walk (`Street::decision`, `Coder`). A change to
   what is packed, to the order of the walk or to the odds makes every older
   file unreadable: give it a new magic and keep the old walk for old files.
+- With the trust dial below 100% there are two villains (`rnr.rs`), and both are
+  in the file, small (`GTOSOLVET`) or full (`GTOSOLVEU`): the play or the numbers
+  of the one who learns come last, the level and the last readout are in the
+  header (`SavedTrust`). A dial that changes nothing is not kept, and such a save
+  is byte for byte what it was before the dial was saved. The readout goes in only
+  while it is about what is saved: not after STOP, whose line is that of the solve
+  before. The two are letters and not the next numbers because the original
+  GTOpen goes on counting: a save of one program must not pass for another kind in
+  the other. The Lab's format for the dial (`GTOPREFLOPT`) is a letter for the
+  same reason.
 - `peek_save` and `multiway::save::check` read the whole file before the loaded
   spot is dropped: every block has a checksum.
 - Saving a loaded solve again must give the same bytes, or a solve would wear
   out by being opened and saved.
-- Tests: `cargo test --release -p solver --test save_small --test save_compat`,
-  `cargo test --release -p solver --lib pack::`, the same with
-  `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
+- Tests: `cargo test --release -p solver --test save_small --test save_trust
+  --test save_compat`, `cargo test --release -p solver --lib pack::`, the same
+  with `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
 
 Setup shows the spot that is open, whoever built it (`spot_request` of the
 status), and compares it with its own form to say "SETUP changed"

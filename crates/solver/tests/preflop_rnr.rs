@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use solver::preflop::{archetypes, equity::EquityTable, PreflopConfig, PreflopSolver};
+use solver::preflop::{archetypes, equity::EquityTable, Measured, PreflopConfig, PreflopSolver};
 
 fn table() -> Arc<EquityTable> {
     static T: OnceLock<Arc<EquityTable>> = OnceLock::new();
@@ -55,7 +55,13 @@ fn config() -> PreflopConfig {
 fn hero_vs(ruled: &[(usize, &str)]) -> PreflopSolver {
     let mut s = PreflopSolver::new(config(), table()).unwrap();
     s.prune = false;
-    solve(&mut s, 300);
+    with_hero(s, ruled, 300)
+}
+
+/// `hero_vs` in the game `s`, with `rounds` for the table before the seats get
+/// their profiles and as many after it.
+fn with_hero(mut s: PreflopSolver, ruled: &[(usize, &str)], rounds: u32) -> PreflopSolver {
+    solve(&mut s, rounds);
     let mut profiles = vec![None; 3];
     for &(seat, name) in ruled {
         let stats = archetypes()
@@ -67,7 +73,7 @@ fn hero_vs(ruled: &[(usize, &str)]) -> PreflopSolver {
     }
     s.set_table(vec![false; 3], profiles).unwrap();
     // the table adapts to the profiles before the hero is picked
-    solve(&mut s, 300);
+    solve(&mut s, rounds);
     s.set_hero(Some(0)).unwrap();
     s
 }
@@ -246,4 +252,290 @@ fn side_pot_and_icm_games_still_solve_with_the_dial() {
         );
         println!("{label}: {r:?}");
     }
+}
+
+/// A file of this test alone, deleted when it is done.
+struct File(std::path::PathBuf);
+
+impl File {
+    fn new(tag: &str) -> File {
+        let name = format!("gto_pf_trust_{}_{tag}.gtop", std::process::id());
+        File(std::env::temp_dir().join(name))
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+
+    fn save(&self, s: &PreflopSolver) -> Vec<u8> {
+        s.save_game(self.path()).unwrap();
+        std::fs::read(&self.0).unwrap()
+    }
+
+    fn open(&self) -> (PreflopSolver, Option<Measured>) {
+        PreflopSolver::load_measured(self.path(), table()).unwrap()
+    }
+
+    /// Why a file of these bytes is refused.
+    fn refused(&self, bytes: &[u8]) -> String {
+        std::fs::write(&self.0, bytes).unwrap();
+        let opened = PreflopSolver::load_game(self.path(), table());
+        opened.map(drop).expect_err("the file was opened")
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).ok();
+    }
+}
+
+const MAGIC: usize = 12;
+
+/// The file with another magic and a changed header.
+fn edited(file: &[u8], magic: &[u8], edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    let end = MAGIC + file[MAGIC..].iter().position(|&b| b == b'\n').unwrap();
+    let mut header = serde_json::from_slice(&file[MAGIC..end]).unwrap();
+    edit(&mut header);
+    [
+        magic,
+        serde_json::to_string(&header).unwrap().as_bytes(),
+        &file[end..],
+    ]
+    .concat()
+}
+
+/// `hero_vs` as the app solves it: with pruning, which a loaded game has too.
+fn game_vs(ruled: &[(usize, &str)]) -> PreflopSolver {
+    with_hero(PreflopSolver::new(config(), table()).unwrap(), ruled, 100)
+}
+
+/// What the check at the end of a solve finds.
+fn measured(s: &PreflopSolver) -> Measured {
+    let (gaps, evs) = s.gaps_and_evs();
+    Measured {
+        iteration: s.iteration,
+        gap_total: gaps.iter().sum(),
+        gaps,
+        evs,
+        target_gap: Some(0.005),
+        stop_reason: "iteration_limit".into(),
+        trust: s.trust_readout().ok(),
+    }
+}
+
+/// A save has the dial and what the free types learned: what is loaded says
+/// and plays the same, and goes on to the last bit as if it had never been
+/// saved. At 100% they learn too, for the "if they adapt" number.
+#[test]
+fn a_saved_game_keeps_the_dial_and_goes_on_from_there() {
+    for (level, seats) in [
+        (0.5f32, &[(1, "Maniac"), (2, "Calling station")][..]),
+        (1.0, &[(2, "Calling station")]),
+        (0.0, &[(1, "Maniac")]),
+    ] {
+        let file = File::new(&format!("on{level}"));
+        let mut s = game_vs(seats);
+        s.set_trust(Some(level)).unwrap();
+        solve(&mut s, 120);
+        let measured = measured(&s);
+        let readout = measured.trust.clone().unwrap();
+        s.save_measured(file.path(), Some(measured.clone()))
+            .unwrap();
+        assert!(std::fs::read(&file.0)
+            .unwrap()
+            .starts_with(b"GTOPREFLOPT\n"));
+        let (mut t, found) = file.open();
+        // (a number read from text may be off in its last digit)
+        let found = found.unwrap();
+        assert_eq!(
+            (found.iteration, found.stop_reason),
+            (120, "iteration_limit".into())
+        );
+        let shown = found.trust.unwrap();
+        assert!((shown.hero_ev_vs_read - readout.hero_ev_vs_read).abs() < 1e-12);
+        assert!((shown.hero_ev_vs_adapting - readout.hero_ev_vs_adapting).abs() < 1e-12);
+        assert_eq!((shown.trust, &shown.seats), (level as f64, &readout.seats));
+
+        assert_eq!(
+            (t.trust(), t.hero, t.iteration),
+            (Some(level), Some(0), 120)
+        );
+        assert_eq!(t.trust_seats(), s.trust_seats());
+        for node in (0..s.nodes.len()).filter(|&i| s.nodes[i].kind == 0) {
+            assert_eq!(s.average_strategy(node), t.average_strategy(node));
+            assert_eq!(s.free_strategy(node), t.free_strategy(node), "{node}");
+        }
+        assert_eq!(
+            t.gaps_and_evs(),
+            (measured.gaps.clone(), measured.evs.clone())
+        );
+        assert_eq!(t.trust_readout().unwrap(), readout);
+        assert_eq!(t.save_mark(), s.save_mark(), "it is the saved game");
+
+        solve(&mut s, 60);
+        solve(&mut t, 60);
+        assert!(
+            file.save(&s) == file.save(&t),
+            "trust {level}: solving on went elsewhere"
+        );
+
+        // another level is another game than the one on the disk
+        let mark = t.save_mark();
+        t.set_trust(Some(0.25)).unwrap();
+        assert_ne!(t.save_mark(), mark);
+        // what was measured at the old level does not go with the new one
+        let old = Measured {
+            iteration: 0,
+            ..measured
+        };
+        t.save_measured(file.path(), Some(old)).unwrap();
+        assert!(file.open().1.is_none());
+        // out of hero mode the table is as it was before the hero was picked
+        t.set_hero(None).unwrap();
+        s.set_hero(None).unwrap();
+        assert!(
+            file.save(&t) == {
+                s.set_trust(t.trust()).unwrap();
+                file.save(&s)
+            }
+        );
+    }
+}
+
+/// What the nets say about the flops is not in a file. It is worked out again
+/// from the play, and a game that was solved to its end is left with just that:
+/// it says the same as before, and goes on to the last bit too.
+#[test]
+fn a_dialed_game_with_learned_flop_values_goes_on_from_there() {
+    let config = PreflopConfig {
+        stack: 40.0,
+        realization: "leafnet".into(),
+        leaf_net: Some("v4".into()),
+        leaf_net_3p: Some("v1".into()),
+        ..config()
+    };
+    let new = PreflopSolver::new(config, table()).unwrap();
+    let mut s = with_hero(new, &[(2, "Calling station")], 60);
+    s.set_trust(Some(0.5)).unwrap();
+    solve(&mut s, 90);
+    s.leaf_settle(false); // as the app leaves it
+    let file = File::new("leafnet");
+    s.save_measured(file.path(), Some(measured(&s))).unwrap();
+    let (mut t, found) = file.open();
+    assert!(found.unwrap().trust.is_some());
+    assert_eq!(t.gaps_and_evs(), s.gaps_and_evs());
+    assert_eq!(t.trust_readout().unwrap(), s.trust_readout().unwrap());
+    for x in [&mut s, &mut t] {
+        solve(x, 70);
+        x.leaf_settle(false);
+    }
+    assert_eq!(t.trust_readout().unwrap(), s.trust_readout().unwrap());
+    assert!(file.save(&s) == file.save(&t), "solving on went elsewhere");
+}
+
+/// The dial has a level in few digits, what was measured has it in all of
+/// them, and the last one may change in a file: they still belong together.
+#[test]
+fn what_was_measured_is_kept_at_any_level() {
+    let file = File::new("level");
+    let mut s = game_vs(&[(2, "Calling station")]);
+    for level in [0.46f32, 0.91, 0.123] {
+        s.set_trust(Some(level)).unwrap();
+        solve(&mut s, 3);
+        let mut found = Some(measured(&s));
+        // also when what was read is saved again
+        for _ in 0..2 {
+            s.save_measured(file.path(), found).unwrap();
+            found = file.open().1;
+            let shown = found.as_ref().and_then(|m| m.trust.as_ref());
+            assert_eq!(shown.map(|t| t.trust as f32), Some(level));
+        }
+    }
+}
+
+/// Where the dial does nothing the save is the one it always was, which an
+/// older GTOpen can open. The free types begin as copies of the seats at the
+/// first round with the dial: saved before that, they do so when it is loaded.
+#[test]
+fn a_dial_with_nothing_to_do_is_not_saved() {
+    let file = File::new("idle");
+    let mut s = PreflopSolver::new(config(), table()).unwrap();
+    solve(&mut s, 30);
+    let table_mode = file.save(&s);
+    s.set_trust(Some(0.5)).unwrap();
+    assert!(file.save(&s) == table_mode);
+    s.set_hero(Some(0)).unwrap();
+    assert!(
+        !file.save(&s).starts_with(b"GTOPREFLOPT\n"),
+        "nobody is read"
+    );
+    assert_eq!(file.open().0.trust(), None);
+
+    let mut s = game_vs(&[(2, "Calling station")]);
+    let plain = file.save(&s);
+    s.set_trust(Some(0.5)).unwrap();
+    let early = file.save(&s);
+    assert!(early.starts_with(b"GTOPREFLOPT\n"));
+    let (mut t, _) = file.open();
+    assert_eq!(t.trust(), Some(0.5));
+    solve(&mut s, 40);
+    solve(&mut t, 40);
+    assert!(file.save(&s) == file.save(&t));
+    s.set_trust(None).unwrap();
+    assert_eq!(plain[..MAGIC], file.save(&s)[..MAGIC]);
+}
+
+/// What a GTOpen from before the dial was kept wrote of such a game: the hero
+/// against the reads alone. It opens as it did there.
+#[test]
+fn an_old_save_without_the_dial_opens_as_before() {
+    let file = File::new("old");
+    let mut s = game_vs(&[(2, "Calling station")]);
+    let old = file.save(&s)[..MAGIC].to_vec();
+    s.set_trust(Some(0.5)).unwrap();
+    solve(&mut s, 40);
+    let new = file.save(&s);
+    let free: usize = (s.nodes.iter())
+        .filter(|n| n.kind == 0 && n.actor == 2)
+        .map(|n| 2 * 4 * 169 * n.actions.len())
+        .sum();
+    let old = edited(&new[..new.len() - 2 * 8 - free], &old, |h| {
+        h.as_object_mut().unwrap().remove("trust").unwrap();
+    });
+    std::fs::write(file.path(), old).unwrap();
+    let (mut t, _) = file.open();
+    assert_eq!((t.trust(), t.hero), (None, Some(0)));
+    assert!(t.trust_readout().is_err());
+    for node in hero_nodes(&s) {
+        assert_eq!(s.average_strategy(node), t.average_strategy(node));
+    }
+    solve(&mut t, 5);
+}
+
+#[test]
+fn a_damaged_game_with_the_dial_is_refused() {
+    let file = File::new("bad");
+    let mut s = game_vs(&[(1, "Maniac"), (2, "Calling station")]);
+    s.set_trust(Some(0.5)).unwrap();
+    solve(&mut s, 20);
+    let whole = file.save(&s);
+    for cut in [whole.len() / 2, whole.len() * 9 / 10, whole.len() - 1] {
+        file.refused(&whole[..cut]);
+    }
+    let magic = &whole[..MAGIC];
+    for level in [1.5.into(), (-0.1).into(), serde_json::Value::Null] {
+        file.refused(&edited(&whole, magic, |h| h["trust"]["level"] = level));
+    }
+    // the level without its format, and the format without the level
+    let err = file.refused(&edited(&whole, b"GTOPREFLOPE\n", |_| ()));
+    assert!(err.contains("trust dial"), "{err}");
+    let err = file.refused(&edited(&whole, magic, |h| {
+        h.as_object_mut().unwrap().remove("trust").unwrap();
+    }));
+    assert!(err.contains("trust dial"), "{err}");
+    // nobody it could be about
+    file.refused(&edited(&whole, magic, |h| {
+        h["seat_profiles"] = serde_json::json!([null, null, null])
+    }));
 }

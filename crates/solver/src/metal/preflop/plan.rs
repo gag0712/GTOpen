@@ -517,8 +517,9 @@ impl Plan {
         }
     }
 
-    /// Of the two players of an all-in that others have folded to, the first
-    /// one's range (as `prizes` in kernels.metal takes them).
+    /// A row for every range whose chances to split `prizes` (kernels.metal)
+    /// asks for: the first player's of two all in, where a folded seat has
+    /// something to gain or lose by it.
     fn add_ties(&mut self, s: &PreflopSolver, flat: &IcmFlat) {
         if flat.split_terms.is_empty() {
             return;
@@ -911,9 +912,9 @@ const PARTS: usize = NUM_CLASSES.div_ceil(LANES);
 /// The coupled deck (multiway.rs) laid out for `deck` in kernels.metal.
 ///
 /// The classes that tie in a particle are one group, and `share` is worked
-/// out once per group. A batch keeps the groups of its 32 particles in one
-/// table of `rooms` places; the particles are dealt out so that every batch
-/// needs about as many.
+/// out once per group. A batch is 32 particles in their order, which is what
+/// the windows of a learning pass are made of (sample_share.rs), and keeps
+/// their groups in one table of `rooms` places.
 #[derive(Default)]
 pub(crate) struct DeckTables {
     /// `[batch][four][lane][4]`: the class at each place from the weakest up,
@@ -934,18 +935,9 @@ impl DeckTables {
         let groups: Vec<usize> = (0..SAMPLES)
             .map(|s| (0..NC).filter(|&i| ends(s, i)).count())
             .collect();
-        let mut by_size: Vec<usize> = (0..SAMPLES).collect();
-        by_size.sort_by_key(|&s| groups[s]);
-        // dealt out like cards, back and forth
-        let mut batches = vec![Vec::new(); BATCHES];
-        for (i, &s) in by_size.iter().enumerate() {
-            let (round, at) = (i / BATCHES, i % BATCHES);
-            let batch = if round % 2 == 0 { at } else { BATCHES - 1 - at };
-            batches[batch].push(s);
-        }
-        let most = batches
-            .iter()
-            .map(|b| b.iter().map(|&s| groups[s]).sum::<usize>());
+        let most = groups
+            .chunks(LANES)
+            .map(|batch| batch.iter().sum::<usize>());
         // A particle's groups run down a column, so that neighbouring lanes
         // write to neighbouring places.
         let rows = most.max().unwrap_or(0).div_ceil(LANES);
@@ -954,10 +946,11 @@ impl DeckTables {
         let empty = NC as u32; // a class without weight
         let mut order = vec![empty; BATCHES * FOURS * LANES * 4];
         let mut places = vec![0u16; BATCHES * PARTS * (LANES / 4) * LANES * 4];
-        for (b, batch) in batches.iter().enumerate() {
+        for b in 0..BATCHES {
             let mut start = 0;
             let mut group_of = vec![0u16; LANES * NC];
-            for (lane, &s) in batch.iter().enumerate() {
+            for lane in 0..LANES {
+                let s = b * LANES + lane;
                 // backwards, from the group that comes after the particle's last
                 let mut g = start + groups[s];
                 start = g;

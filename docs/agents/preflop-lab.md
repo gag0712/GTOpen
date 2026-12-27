@@ -169,6 +169,14 @@ game). Config shape (see `PreflopConfig` in
   claim full multiway postflop solving or exact equity. Legacy saves retain
   `legacy_product`; RE-SOLVE preserves that model. Build a fresh game to change
   models. V2 saves require model metadata and are refused by old binaries.
+- A round learns on a share of those samples, 64 at first, another run of them
+  for every seat's update, the same on all three engines
+  (`preflop/sample_share.rs`); every accuracy check reads all of them. The rule
+  for how many is `SharePlan`: 64 down to a gap of 0.003 bb, 256 down to 0.001,
+  then all, and all as soon as the gap stops falling. Both loops of the server
+  ask it at each check. `GTOPEN_FULL_SAMPLES=1` learns on all of them from the
+  start, to compare. Measurements and tests in "Learning on a share of the
+  samples" in `docs/technical_reference.md`.
 - Three engines play the same rounds: the CPU's (`preflop/mod.rs`), CUDA's
   (`preflop/kernels.cu`, which AMD cards run too) and the Mac's
   (`metal/preflop/kernels.metal`, laid out by `plan.rs` beside it;
@@ -202,8 +210,11 @@ solved equilibrium — solve a baseline first; returns `profile` + `implied`
 readback), `table` `{"seats":[{"frozen":bool,"profile":obj|null}...]}` (rule
 seats; a table where all non-hero seats are ruled makes a plain solve = hero
 max-exploit; 409 while running), `hero`, `lock`/`unlock`/`locks/clear` (see
-"Locks on one spot"), `save`/`load`/`saves`
-(named baselines — save solved baselines, reloading beats re-solving),
+"Locks on one spot"), `trust` `{"trust":p|null}` (HERO's "trust the read"
+dial, see the [technical reference](../technical_reference.md#trust-the-read-preflop-hero-mode)),
+`save`/`load`/`saves` (named baselines — save solved baselines, reloading beats
+re-solving; with the dial on a game saves as `GTOPREFLOPT`, with what the
+free types learned, and LOAD goes on from there),
 `export` (send a HU flop node to the postflop solver).
 
 `HudStats` for `generate`: `vpip, pfr, threebet, fold_to_3bet, squeeze,

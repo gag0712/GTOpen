@@ -109,6 +109,96 @@ fn an_older_save_that_was_cut_off_leaves_the_open_solve_alone() {
     assert_eq!(back["iteration"], st["iteration"]);
 }
 
+fn labels(node: &Value) -> Vec<String> {
+    let actions = node["actions"].as_array().unwrap().iter();
+    let label = |a: &Value| a["label"].as_str().unwrap().to_string();
+    actions.map(label).collect()
+}
+
+/// A save of 1.118.1 with stacks of 100, 12 and 40, where the rules for all-ins
+/// were others: it is what it was when it is opened, solved on from a decision,
+/// saved again and compared with the same spot of today.
+#[test]
+fn a_save_from_before_the_all_in_rules_changed_is_what_it_was() {
+    let s = Server::start_with("mw-old-rules", &[]);
+    let saves = s.dir.join("saves/3way");
+    std::fs::create_dir_all(&saves).unwrap();
+    let old = include_bytes!("../../solver/tests/fixtures/small_save_three_own_stack.bin");
+    std::fs::write(saves.join("old.gtomw"), old).unwrap();
+    // the start; two checks and a bet of 10; and a bet of 10, an all-in for 12
+    // and a call: what the first player can do there
+    let lines = [&[][..], &[0, 0, 1], &[1, 2, 1]].map(|line| {
+        let act = |index: &usize| json!({"type": "action", "index": index});
+        Value::Array(line.iter().map(act).collect())
+    });
+    let picture = || {
+        lines
+            .clone()
+            .map(|path| s.post("node", json!({ "path": path })))
+    };
+    let can = |views: &[Value; 3]| views.each_ref().map(labels);
+
+    let st = s.post("load", json!({"name": "old"}));
+    assert_eq!(
+        (&st["iteration"], &st["tree"]["nodes"]),
+        (&json!(200), &json!(112))
+    );
+    let was = picture();
+    let had = can(&was);
+    assert_eq!(had[0], ["Check", "Bet 10 (100%)", "Bet 30 (300%)"]);
+    assert_eq!(had[1], ["Fold", "Call", "Raise 28"]);
+    assert_eq!(had[2], ["Fold", "Call", "Raise 39.60"]);
+
+    // closer from the bet: the raise is the one of its tree
+    s.post("/api/resize", json!({"path": lines[1], "closer": true}));
+    let done = loop {
+        let st = s.get("/api/resize");
+        if st["running"] == false {
+            break st;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(done["error"], "", "{done}");
+    let show = json!({"id": done["id"], "row": 0, "path": lines[1]});
+    assert_eq!(labels(&s.post("/api/resize/node", show)), had[1]);
+
+    // saved again, kept, and the same spot built today
+    s.post("save", json!({"name": "again"}));
+    let kept = s.post("/api/kept", json!({}));
+    let request = s.get("status")["spot_request"].clone();
+    s.post("spot", request);
+    let has = can(&picture());
+    assert_eq!(has[0], ["Check", "Bet 10 (100%)", "Bet 40 (400%)"]);
+    assert_eq!(has[1], ["Fold", "Call", "Raise 40"]);
+    assert_eq!(has[2], ["Fold", "Call"]);
+    s.solve("cpu");
+    let at = s.post("/api/kept/node", json!({"path": []}));
+    assert_eq!(
+        (&at["id"], &at["differences"]),
+        (&kept["id"], &json!(["all-in rules new, was old"]))
+    );
+    assert_eq!(at["view"]["actions"], was[0]["actions"]);
+    // (the 30 is not the 40 that puts everybody all-in)
+    assert_eq!(at["same"], json!([0, 1, null]));
+
+    s.post("save", json!({"name": "new"}));
+    for (name, differs) in [("again", false), ("old", false), ("new", true)] {
+        s.post("load", json!({ "name": name }));
+        let now = s.post("/api/kept/node", json!({"path": []}));
+        let none = json!([]);
+        let says = if differs { &at["differences"] } else { &none };
+        assert_eq!(&now["differences"], says, "{name}");
+        assert_eq!(picture() == was, !differs, "{name}");
+    }
+    let magic = |name: &str| std::fs::read(saves.join(name)).unwrap()[..6].to_vec();
+    assert_eq!(magic("again.gtomw"), b"GTOMW5", "an older GTOpen reads it");
+    assert_eq!(
+        magic("new.gtomw"),
+        b"GTOMW8",
+        "and would read this one wrong"
+    );
+}
+
 /// A turn whose rounds take a while.
 fn slow() -> Value {
     let wide = "22+,A2s+,K7s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A9o+,KTo+,QJo";

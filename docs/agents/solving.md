@@ -132,8 +132,9 @@ Preflop Lab, where Leafnet refreshes). From the last checks it works out when
 the gap will reach the target (a straight line in log round / log gap), goes 85%
 of the way there, and never further than half the rounds done or four grid
 steps. So a solve ends at the round where a check at every grid point would end
-it. Preflop has a second mark, `SWITCH_GAP` (0.01 bb), where the card goes from
-rotating samples to all 1,024: missing that round would change the digits.
+it. A preflop solve with a target under 0.003 bb has more marks, the gaps at
+which its rounds learn on more samples (`SharePlan`, see
+[preflop-lab.md](preflop-lab.md)): it should not miss them.
 Rounds and gaps are all it looks at, never the clock, so a solve ends at the
 same round on every machine; keep it that way. `check_every` in `/api/solve`,
 `/api/preflop/solve` and `/api/mw/solve` is a test switch: a number brings back

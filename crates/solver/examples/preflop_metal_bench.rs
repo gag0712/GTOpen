@@ -1,7 +1,8 @@
 //! Rounds of the Preflop Lab on an Apple silicon GPU against the CPU engine.
 //!
 //!   cargo run --release -p solver --features metal --example preflop_metal_bench -- \
-//!       [2|4|6|8|6icm|settings.json]... [--pairs N] [--reversed] [--metal-only] [--exact]
+//!       [2|4|6|8|6icm|settings.json]... [--pairs N] [--reversed] [--metal-only] [--exact] \
+//!       [--samples 64|256|1024]
 //!
 //! To be run in the repo root. A game first goes through 52 rounds on the GPU,
 //! so that both engines are timed on a solve that is under way (later rounds
@@ -11,7 +12,8 @@
 //! line of their own. `cores` is how many processors the CPU engine really
 //! got: on a busy machine its times say little. `--exact` prices three players
 //! by the table that deals all hands from one deck (a rough one, made here in
-//! half a minute).
+//! half a minute). Both engines learn on 64 of the 1,024 sample deals, as they
+//! do for nearly all of a solve, or on what `--samples` says.
 
 #[cfg(not(all(feature = "metal", target_os = "macos")))]
 fn main() {
@@ -31,13 +33,17 @@ fn main() {
         .iter()
         .position(|a| a == "--pairs")
         .map_or(3, |i| args[i + 1].parse::<usize>().expect("--pairs N"));
+    let samples = args
+        .iter()
+        .position(|a| a == "--samples")
+        .map_or(64, |i| args[i + 1].parse::<u32>().expect("--samples N"));
     let metal_only = args.iter().any(|a| a == "--metal-only");
     let reversed = args.iter().any(|a| a == "--reversed") as usize;
     let mut names: Vec<&str> = Vec::new();
     let mut words = args.iter().map(String::as_str);
     while let Some(word) = words.next() {
         match word {
-            "--pairs" => drop(words.next()),
+            "--pairs" | "--samples" => drop(words.next()),
             _ if word.starts_with("--") => {}
             _ => names.push(word),
         }
@@ -52,7 +58,10 @@ fn main() {
         let s = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 * 1e-6;
         s(u.ru_utime) + s(u.ru_stime)
     };
-    println!("{} CPU threads", rayon::current_num_threads());
+    println!(
+        "{} CPU threads, rounds on {samples} samples",
+        rayon::current_num_threads()
+    );
     let equity = Arc::new(EquityTable::standard());
     let exact = args.iter().any(|a| a == "--exact");
     let exact = exact.then(|| Arc::new(ThreeWayTable::build(100)));
@@ -63,7 +72,9 @@ fn main() {
         if let Some(table) = &exact {
             s.set_three_way_table(table.clone()).unwrap();
         }
+        s.learn_on(samples).unwrap();
         let mut gpu = MetalPreflop::new(&s).unwrap();
+        gpu.learn_on(samples).unwrap();
         println!(
             "\n{name}: {} nodes, {:.0} MB on the CPU, {:.0} MB more on the GPU",
             s.nodes.len(),
@@ -115,6 +126,7 @@ fn main() {
                 } else {
                     let t = Instant::now();
                     let mut gpu = MetalPreflop::new(&s).unwrap();
+                    gpu.learn_on(samples).unwrap();
                     let start = t.elapsed().as_secs_f64();
                     let (t, rounds) = time(&mut |mut at| {
                         gpu.try_iterate(&mut at, None).unwrap();

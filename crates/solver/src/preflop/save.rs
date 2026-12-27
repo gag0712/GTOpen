@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     equity::{EquityTable, NUM_CLASSES},
     lock::{LockNote, Locks},
+    rnr::PfTrustReadout,
     PreflopConfig, PreflopSolver, SeatProfile, KIND_ACTION,
 };
 
@@ -73,6 +74,14 @@ pub(super) const MAGIC_BOUNTIES: &[u8] = b"GTOPREFLOPD\n";
 // game on the formula alone, so it must refuse. Version 14, written "E". A
 // superset of v13 (each earlier feature may be present or not).
 pub(super) const MAGIC_LEAF_ICM: &[u8] = b"GTOPREFLOPE\n";
+// The format for the trust dial. With "trust the read" on, the hero solves
+// against his reads mixed with free types that learn, and their tables end the
+// file: an older binary would drop both and go on with his numbers against the
+// reads alone, so it must refuse. Not the next letter, because the original
+// GTOpen goes on counting with "F": neither program may take a save of the
+// other for another kind. A superset of v14 (each earlier feature may be
+// present or not).
+pub(super) const MAGIC_TRUST: &[u8] = b"GTOPREFLOPT\n";
 
 fn legacy_multiway_equity_model() -> String {
     "legacy_product".into()
@@ -128,6 +137,18 @@ struct Header {
     /// them says nothing about the prices of today.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     split_pots: bool,
+    /// The "trust the read" dial while it shapes the solve: hero mode with a
+    /// read to trust. Set where it does nothing it is not kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trust: Option<SavedTrust>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedTrust {
+    level: f32,
+    /// Whether the free types' tables end the file. Not before the first round
+    /// with the dial: they are made from the seats' tables then.
+    free: bool,
 }
 
 /// What the last accuracy check of a solve found. A save keeps it, so a game
@@ -144,6 +165,9 @@ pub struct Measured {
     pub target_gap: Option<f64>,
     /// Why the solve ended ("target_reached", "iteration_limit", "stopped").
     pub stop_reason: String,
+    /// What the "trust the read" dial bought and cost the hero, where it is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<PfTrustReadout>,
 }
 
 impl Measured {
@@ -155,6 +179,18 @@ impl Measured {
             && (self.evs.is_empty() || self.evs.len() == s.n)
             && (self.gaps.iter().chain(&self.evs)).all(|x| x.is_finite())
             && self.gap_total.is_finite()
+            && self.trust.as_ref().is_none_or(|t| {
+                let evs = [
+                    t.hero_ev_vs_read,
+                    t.hero_ev_vs_mixture,
+                    t.hero_ev_vs_adapting,
+                ];
+                // (the level as the dial has it: a long number may come back
+                // from the file with another last digit)
+                s.rnr_active() == Some((t.trust as f32, t.hero))
+                    && s.trust_seats() == t.seats
+                    && evs.iter().all(|x| x.is_finite())
+            })
     }
 }
 
@@ -303,10 +339,9 @@ impl PreflopSolver {
     }
 
     /// Saves the game with the last accuracy check of its solve. One that was
-    /// taken at another round is left out, as is one with the "trust the
-    /// read" dial on: that is not saved, so the loaded game is another one.
+    /// taken at another round, or at another level of trust, is left out.
     pub fn save_measured(&self, path: &str, measured: Option<Measured>) -> Result<(), String> {
-        let measured = measured.filter(|m| m.fits(self) && self.rnr_active().is_none());
+        let measured = measured.filter(|m| m.fits(self));
         // Stage into `{path}.tmp`, then rename over the destination (the
         // idiom the server's report writer uses): creating the destination
         // directly truncates the previous valid save BEFORE the new bytes
@@ -350,6 +385,10 @@ impl PreflopSolver {
                 .flatten(),
             learned_locks_behind: behind.and_then(|b| b.as_ref().map(list)),
             measured,
+            trust: self.rnr_active().map(|(level, _)| SavedTrust {
+                level,
+                free: self.free_types().is_some(),
+            }),
             split_pots: self.split_pots_count(),
         }
     }
@@ -371,7 +410,9 @@ impl PreflopSolver {
     fn write_game(&self, path: &str, measured: Option<Measured>) -> Result<(), String> {
         let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
         let mut w = BufWriter::new(file);
-        let magic = if self.cfg.leaf_net_icm.is_some() {
+        let magic = if self.rnr_active().is_some() {
+            MAGIC_TRUST
+        } else if self.cfg.leaf_net_icm.is_some() {
             MAGIC_LEAF_ICM
         } else if self.cfg.has_bounties() {
             MAGIC_BOUNTIES
@@ -417,6 +458,13 @@ impl PreflopSolver {
             write_slice(&mut w, &b.regrets)?;
             write_slice(&mut w, &b.sums)?;
         }
+        if let Some(f) = self.free_types() {
+            // SAFETY: as above
+            unsafe {
+                write_slice(&mut w, f.regrets.slice())?;
+                write_slice(&mut w, f.strat.slice())?;
+            }
+        }
         w.flush().map_err(|e| e.to_string())?;
         // the data must be durable before the rename unlinks the old save
         w.get_ref().sync_all().map_err(|e| e.to_string())
@@ -449,10 +497,13 @@ impl PreflopSolver {
             && magic != MAGIC_LEAF3
             && magic != MAGIC_BOUNTIES
             && magic != MAGIC_LEAF_ICM
+            && magic != MAGIC_TRUST
         {
             return Err("not a preflop game save".to_string());
         }
-        let leaf_icm = magic == MAGIC_LEAF_ICM;
+        let trust = magic == MAGIC_TRUST;
+        // with the trust dial the payout net is present or not, like the rest
+        let leaf_icm = magic == MAGIC_LEAF_ICM || trust;
         // from v14 on bounties are present or not, like the rest
         let bounties = magic == MAGIC_BOUNTIES || leaf_icm;
         // from v13 on the three-player net is present or not, like the rest
@@ -498,7 +549,13 @@ impl PreflopSolver {
             return Err("preflop v4 save is missing its heads-up realization model".into());
         }
         let header: Header = serde_json::from_value(raw_header).map_err(|e| e.to_string())?;
-        if leaf_icm != header.config.leaf_net_icm.is_some() {
+        if trust != header.trust.is_some() {
+            return Err(
+                "saves of a game with the trust dial require the format for it and its level"
+                    .into(),
+            );
+        }
+        if !trust && leaf_icm != header.config.leaf_net_icm.is_some() {
             return Err(
                 "saves of a game with the payout net require preflop v14 format and the net's name"
                     .into(),
@@ -593,6 +650,27 @@ impl PreflopSolver {
                 sums,
                 learned: learned(moved_behind, header.learned_locks_behind),
             }));
+        }
+        if let Some(dial) = header.trust {
+            s.trust = Some(dial.level);
+            if !(0.0..=1.0).contains(&dial.level) || s.rnr_active().is_none() {
+                return Err(format!(
+                    "save is inconsistent (a trust level of {}, hero {:?}, and the seats it is for {:?})",
+                    dial.level,
+                    s.hero,
+                    s.trust_seats()
+                ));
+            }
+            if dial.free {
+                // the rooms for the tables, which are read into them
+                s.sync_pf_free();
+                let free = s.pf_free.as_deref().expect("the dial is on");
+                // SAFETY: as above
+                unsafe {
+                    read_slice(&mut r, free.regrets.slice_mut())?;
+                    read_slice(&mut r, free.strat.slice_mut())?;
+                }
+            }
         }
         // The learned correction is not saved: recompute it from the loaded
         // averages. A solve measures against exactly these values and is
@@ -730,6 +808,7 @@ mod tests {
             evs: vec![-0.1, 0.0, 0.1],
             target_gap: Some(0.005),
             stop_reason: "stopped".into(),
+            trust: None,
         };
         let back = |s: &PreflopSolver, m: Measured| {
             s.save_measured(path, Some(m)).unwrap();
