@@ -13,7 +13,9 @@ mod dice;
 
 use std::sync::Arc;
 
-use after_flop::{board, dealt, prizes, range, same_round, well_kept, Decision, Kept, Learned};
+use after_flop::{
+    board, dealt, prizes, range, same_round, side_gains, well_kept, Decision, Kept, Learned,
+};
 use dice::{far, play_all, Dice};
 #[cfg(feature = "card")]
 use solver::gpu::{plan::RiverMode, GpuSolver, HuGpuOptions};
@@ -164,7 +166,7 @@ fn learned(s: &Solver) -> Vec<Learned<'_>> {
     out
 }
 
-fn spot(d: &mut Dice) -> Result<Spot, String> {
+fn spot(number: u64, d: &mut Dice) -> Result<Spot, String> {
     let cards = d.pick(&[3, 3, 4, 4, 5]);
     let pot = d.pick(&[2.0, 6.0, 10.0, 60.0]);
     let stack = pot * d.pick(&[0.3, 1.0, 2.5, 8.0, 20.0]);
@@ -208,6 +210,9 @@ fn spot(d: &mut Dice) -> Result<Spot, String> {
     } else if d.chance(0.5) {
         tree.rake_pct = d.pick(&[0.025, 0.05, 0.1]);
         tree.rake_cap = d.pick(&[0.0, 0.5, 3.0]);
+    }
+    if tree.icm.is_none() {
+        tree.side_gains = side_gains(number, 2);
     }
     let most = [12, 40, 169][cards - 3];
     let config = SpotConfig {
@@ -347,7 +352,9 @@ fn play(number: u64) -> Result<String, String> {
     let mut d = Dice::new(number);
     // one that the CPU does a round of in a moment
     let spot = loop {
-        let Ok(spot) = spot(&mut d) else { continue };
+        let Ok(spot) = spot(number, &mut d) else {
+            continue;
+        };
         let numbers: u64 = spot.tree.data_size.iter().sum();
         if (1..=20_000_000).contains(&numbers) && spot.hands.iter().all(|h| !h.is_empty()) {
             break Arc::new(spot);
@@ -435,9 +442,13 @@ fn play(number: u64) -> Result<String, String> {
     }
     card.fetch(&mut host).map_err(named)?;
     same_measure(&mut card, &host, "after four rounds").map_err(named)?;
+    let side_game = match spot.config.tree.side_gains {
+        Some(_) => "a side game, ",
+        None => "",
+    };
     Ok(format!(
-        "{} cards, {} x {} hands, {} spots, {storage:?} {algo:?}, {}: {told}, measured {most:.1e}% \
-         apart; {done}",
+        "{side_game}{} cards, {} x {} hands, {} spots, {storage:?} {algo:?}, {}: {told}, measured \
+         {most:.1e}% apart; {done}",
         host.spot.board.len(),
         host.spot.hands[0].len(),
         host.spot.hands[1].len(),

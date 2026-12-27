@@ -13,7 +13,7 @@ mod dice;
 
 use std::sync::{Arc, OnceLock};
 
-use dice::{apart, far, play_all, Dice};
+use dice::{apart, far, play_all, side_game, Dice};
 use serde_json::{json, Value};
 #[cfg(not(feature = "card"))]
 use solver::metal::preflop::MetalPreflop;
@@ -386,11 +386,15 @@ fn play(number: u64) -> Result<String, String> {
     let mut d = Dice::new(number);
     // one that the CPU does a round of in a moment
     let game = loop {
-        let game = settings(&mut d);
+        let mut game = settings(&mut d);
+        let seats = game["posts"].as_array().unwrap().len();
+        if let (None, Some(side)) = (game.get("icm"), side_game(number, seats)) {
+            game["side_game"] = json!(side);
+        }
         let Ok(tree) = estimate_tree(&serde_json::from_value(game.clone()).unwrap()) else {
             continue;
         };
-        let most = [0, 0, 2_000, 700, 500][game["posts"].as_array().unwrap().len().min(4)];
+        let most = [0, 0, 2_000, 700, 500][seats.min(4)];
         if !tree.truncated && (3..=most).contains(&tree.nodes) {
             break game;
         }
@@ -479,9 +483,13 @@ fn play(number: u64) -> Result<String, String> {
     }
     card.fetch(&mut host).map_err(named)?;
     same_measure(&mut card, &host, "after four rounds").map_err(named)?;
+    let side_game = match cpu.cfg.side_game {
+        Some(_) => "a side game, ",
+        None => "",
+    };
     Ok(format!(
-        "{} seats, {} spots, {many}, {plan}: one round {regrets:.1e} and {sums:.1e} apart, measured \
-         {measured:.1e}; {done}",
+        "{side_game}{} seats, {} spots, {many}, {plan}: one round {regrets:.1e} and {sums:.1e} \
+         apart, measured {measured:.1e}; {done}",
         cpu.cfg.positions.len(),
         cpu.nodes.len()
     ))
