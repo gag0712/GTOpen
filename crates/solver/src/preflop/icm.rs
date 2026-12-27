@@ -53,7 +53,7 @@ use super::{
     reach_mass, removal, PNode, PreflopConfig, PreflopSolver, KIND_FOLD_WIN, KIND_POT_SHARE,
 };
 pub use crate::icm::bounty::Bounties;
-use crate::icm::{icm_after_hand, malmuth_harville_groups, state_count, Group};
+use crate::icm::{fits, malmuth_harville_groups, Group, Race};
 
 /// Tournament payout settings for an ICM game.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -177,7 +177,7 @@ impl IcmConfig {
                 "ICM payouts must pay a finite positive amount to the players still in".into(),
             );
         }
-        if state_count(n, &groups, self.payouts.len()).is_none() {
+        if !fits(n, &groups, self.payouts.len()) {
             return Err(format!(
                 "this ICM field is too large to price exactly: give the players at other tables fewer distinct stacks ({} distinct now)",
                 groups.len()
@@ -471,10 +471,13 @@ impl IcmTables {
             stack_off_refs.push(off_refs);
             split_refs.push(split);
         }
+        let left = endings.stacks.iter().flatten().filter(|&&x| x > 0.0);
+        let least = left.copied().fold(f64::INFINITY, f64::min);
+        let race = Race::new(n, start.iter().sum(), least, &groups, &icm.payouts);
         let equities: Vec<Vec<f64>> = endings
             .stacks
             .par_iter()
-            .map(|fin| icm_after_hand(&start, fin, &groups, &icm.payouts).0)
+            .map(|fin| race.after_hand(&start, fin))
             .collect();
         let change = |end: &Ending, i: usize| -> f64 {
             let bounty = end.bounty.get(i).copied().unwrap_or(0.0);
