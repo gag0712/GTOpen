@@ -21,7 +21,7 @@ The RX 9070 XT, in a PC with a Ryzen 7 9800X3D:
 
 | | On the card | For comparison |
 | --- | --- | --- |
-| Two players, a flop of 1.35 million nodes (`bench_spot.json`) | 50 ms a round, 0.3% of the pot after 8 seconds | RTX 3090 about 52 ms, the PC's processor 385 ms |
+| Two players, a flop of 1.35 million nodes (`bench_spot.json`) | 50 ms a round, 0.3% of the pot after 8 seconds | RTX 3090 about 52 ms, the PC's processor 0.26 s |
 | Three players, a turn (`bench/multiway/turn_srp.json`) | 13 ms a round | |
 | Three players, a flop that takes 8.3 GB on the card | 0.29 s a round | RTX 5090 0.35 s with GTOpen 1.60, which has become about a third faster there since |
 | Preflop Lab, six players, 145,590 spots | 28 ms a round | |

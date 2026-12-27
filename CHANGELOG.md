@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.121.1 - 2026-12-28
+
+- Flops, turns and rivers with two players solve faster on a computer without a graphics card. A round takes about a sixth less time, on the river a third less, and an accuracy check about a quarter less. On a Ryzen 7 9800X3D a flop of 1.35 million spots takes 0.26 seconds a round instead of 0.31. The answers are the same to the last digit.
+- With a graphics card it helps where the processor still does the work: SOLVE CLOSER and OTHER BET SIZES at small decisions. On a Mac that is small spots of any kind.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.121.0 - 2026-12-28
 
 - Tournaments in the Preflop Lab: you can type every stack at the other tables, not only their average. "35, 22, 3x18" is five players, three of them with 18 bb. A saved game shows its list again.
