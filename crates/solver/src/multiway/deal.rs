@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use super::{
     eval::{compatible_mass, showdown_equity},
-    query::{action_views, build_history, ev_budget, walk},
+    query::{action_views, build_history, ev_budget, walk, zeros},
     solver::{Dealt, MwSolver},
     tree::{others, payoff_table, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, NP},
 };
@@ -428,13 +428,13 @@ impl MwSolver {
             .map(|a| self.node_values(spot.tree.child(node, a), p, rr, dealt, true))
             .collect();
         let swap = spot.suit_perms.iter().position(|pm| *pm == perm);
-        let put = node.put[p] as f64;
+        let zero = zeros(spot, node, p, &mass, &cfv);
         let board = dealt.as_slice().iter().fold(0, |m, &c| m | card_mask(c));
         let worth = |&i: &u16| {
             let i = i as usize;
             // (nobody holds a card that lies on the board)
             let held = spot.hands[p][i].mask & board == 0 && mass[i] > 0.0;
-            let ev = |v: &Vec<f32>| held.then(|| (v[i] as f64 / mass[i] as f64 + put) as f32);
+            let ev = |v: &Vec<f32>| held.then(|| (v[i] as f64 / mass[i] as f64 - zero[i]) as f32);
             cfv.iter().map(ev).collect()
         };
         Ok(spot.hand_perm[p][swap.unwrap_or(0)]

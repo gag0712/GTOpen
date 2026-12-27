@@ -56,7 +56,10 @@ and so does `/api/kept`
 ONE postflop spot is loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot`
 and `/api/mw/load` each drop the other kind's session. Per-hand `eq` is showdown equity against
 both other ranges; EVs are pot-share, so the three range EVs sum to the pot
-without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
+without rake. With payouts EVs are prize money in chips and a fold is still 0
+(`query::zeros`: what a fold is worth goes by who wins the pot then, so where
+the player can fold, that fold's own value is the 0); `worth` in a node's reply
+is what winning the pot brings each player, for EQR. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 `others` = actor only, `all` = none).
 
 STOP with three players (`Ending` in `multiway_api.rs`): a round of a big flop

@@ -129,7 +129,10 @@ it is offered as all-in instead. With 76 behind on the flop and a threshold of
 - **Trees**: per-street/per-player bet, raise and (OOP) donk sizes, all-in
   threshold conversion, raise caps, NL min-raise rules, rake (% + cap),
   flop/turn/river root. EVs use the pot-share convention (EV OOP + EV IP =
-  pot).
+  pot): they are counted from giving up at the decision, so a fold is 0. With
+  tournament payouts too (`Spot::given_up`), but there they are prize money
+  counted in chips and do not add up to the pot, and EQR divides by what
+  winning the pot brings (`pot_worth`).
 - **Accuracy tests** (`cargo test -p solver --release`): hand evaluator vs an
   independent reference on 20k random deals; range parser round-trips; the
   clairvoyance game converges to its known closed-form solution (bet-ratio
