@@ -17,7 +17,10 @@ use std::{array::from_fn, sync::Mutex};
 
 use rayon::prelude::*;
 
-use super::{triples, N};
+use super::{
+    table::{combos, triples},
+    N,
+};
 use crate::{
     cards::{card_mask, make_card, rank, suit, Card},
     evaluator::evaluate7,
@@ -279,7 +282,7 @@ pub(super) fn won() -> Vec<[u64; 3]> {
             .sum();
         all[(hero * N + a) * N + b] - shared
     };
-    let hands = super::combos();
+    let hands = combos();
     triples()
         .map(|[x, y, z]| {
             let whole = POT * RUNOUTS * deals([x, y, z], &hands);

@@ -19,7 +19,6 @@ use solver::{
         equity::{EquityTable, NUM_CLASSES},
         estimate_tree,
         rnr::PfTrustReadout,
-        three_way::ThreeWayTable,
         BucketPolicy, PreflopSolver, SeatProfile, BUCKET_VS_RAISE, NUM_BUCKETS,
     },
 };
@@ -596,12 +595,11 @@ fn three_players_exactly() {
         seats(4, payouts),
         seats(4, side_game),
     ];
-    let exact = Arc::new(ThreeWayTable::build(64));
     for kind in games {
         println!("{kind}");
         let build = || {
             let mut s = game(kind.clone());
-            s.set_three_way_table(exact.clone()).unwrap();
+            s.set_multiway_equity_model("three_way_table_v1").unwrap();
             s
         };
         same_solve(build, 60);

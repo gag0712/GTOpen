@@ -1,17 +1,36 @@
-//! Count the exact 3-way equity table again and store it, or say that the
-//! stored one is right.
+//! Make the numbers that price pots of three from the exact table (`three_way/squeeze.rs`),
+//! which lies in `cache/`. With `--count` count that table first, over every deal and board: a
+//! quarter of an hour of processor time.
 //!
-//!     cargo run --release -p solver --example build_three_way_table
-use solver::preflop::three_way::{ThreeWayTable, EXACT_PATH};
+//!     cargo run --release -p solver --example build_three_way_table [-- --count]
+//!
+//! Says which of the two files it changed.
+use solver::preflop::three_way::{
+    squeeze::squeeze,
+    table::{ExactTable, EXACT_PATH},
+};
 
-fn main() {
-    let start = std::time::Instant::now();
-    let table = ThreeWayTable::counted();
-    println!("counted in {:.0} s", start.elapsed().as_secs_f64());
-    if std::fs::read(EXACT_PATH).is_ok_and(|stored| stored == table.file()) {
-        println!("{EXACT_PATH} holds the same numbers");
+const SHORT_PATH: &str = "crates/solver/src/preflop/three_way/short.bin";
+
+fn store(path: &str, bytes: Vec<u8>) {
+    if std::fs::read(path).is_ok_and(|stored| stored == bytes) {
+        println!("{path} holds the same numbers");
         return;
     }
-    table.save(EXACT_PATH).expect(EXACT_PATH);
-    println!("{EXACT_PATH} written");
+    std::fs::write(path, bytes).expect(path);
+    println!("{path} written");
+}
+
+fn main() {
+    let table = if std::env::args().any(|arg| arg == "--count") {
+        let start = std::time::Instant::now();
+        let table = ExactTable::counted();
+        println!("counted in {:.0} s", start.elapsed().as_secs_f64());
+        store(EXACT_PATH, table.file());
+        table
+    } else {
+        let stored = std::fs::read(EXACT_PATH).expect(EXACT_PATH);
+        ExactTable::from_file(&stored).expect("the exact table (--count makes it again)")
+    };
+    store(SHORT_PATH, squeeze(&table));
 }

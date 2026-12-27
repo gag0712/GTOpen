@@ -12,11 +12,16 @@
 //! Mac's GPU treat all pots alike and check on all 1,024. What somebody reads
 //! off a chart is priced on all of them too, whoever solved it.
 //!
+//! Pots of three go by the exact 3-way table (three_way.rs) in a new game and
+//! read no samples. A rare one is still priced a little less closely in a round
+//! on the processor (`Share::directions`).
+//!
 //! The window goes by the seed, the round and the seat, not by what was before:
 //! rounds that were stopped and picked up again give the same digits as in one
 //! go. They are not the digits of rounds on every sample.
 use super::{
     multiway::{LANES, SAMPLES},
+    three_way::{self, DIRECTIONS},
     PreflopSolver,
 };
 
@@ -257,6 +262,18 @@ impl Share {
         };
         (count < SAMPLES).then_some((first, count))
     }
+
+    /// By how many directions of the exact 3-way table a pot of three with this weight is priced
+    /// now. In a round the first few say enough of a rare one: they are off by less than the
+    /// sample deals are, and its part of the gap is lost in that of the others.
+    pub(super) fn directions(&self, weight: f64) -> usize {
+        let [few, more] = three_way::FIRST;
+        match self.walk {
+            Walk::Learning(_) if self.by_weight && weight < FULL_IN_CHECKS => few,
+            Walk::Learning(_) if self.by_weight && weight < FULL => more,
+            _ => DIRECTIONS,
+        }
+    }
 }
 
 /// For what is drawn once for every pot and not for a seat's update.
@@ -414,6 +431,27 @@ mod tests {
         assert_eq!(run_of(64, 1.0 / 22.0), 16);
         assert_eq!(run_of(64, 1.0 / 23.0), 8);
         assert_eq!(run_of(1024, 1.0 / 23.0), 128);
+    }
+
+    /// So is a pot of three priced by fewer directions when it is rare, in a
+    /// round that learns by weight and nowhere else.
+    #[test]
+    fn a_rare_pot_of_three_goes_by_fewer_directions() {
+        let mut s = four_seats(serde_json::json!({}));
+        let weights = [0.0, 0.99e-4, 1e-4, 0.0199, 0.02, 1e9, f64::NAN];
+        let by = |s: &PreflopSolver| weights.map(|weight| s.share.directions(weight));
+        s.learn_by(&SharePlan::but(false));
+        assert_eq!(by(&s), [48; 7], "what is shown");
+        s.share.open(7, 1);
+        assert_eq!(by(&s), [16, 16, 32, 32, 48, 48, 48]);
+        s.share.open_check();
+        assert_eq!(by(&s), [48; 7], "a check");
+        s.learn_by(&SharePlan::but(true));
+        s.share.open(7, 1);
+        assert_eq!(by(&s), [48; 7], "a plan that wants everything");
+        s.learn_on(64).unwrap();
+        s.share.open(7, 1);
+        assert_eq!(by(&s), [48; 7], "all pots alike, as on a card");
     }
 
     /// Where a share gets no closer, and where none was asked for, a rare pot

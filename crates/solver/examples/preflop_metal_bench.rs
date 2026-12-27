@@ -26,7 +26,7 @@ fn main() {
 fn main() {
     use solver::{
         metal::preflop::MetalPreflop,
-        preflop::{equity::EquityTable, three_way::ThreeWayTable, PreflopSolver},
+        preflop::{equity::EquityTable, multiway, three_way, PreflopSolver},
     };
     use std::{
         sync::Arc,
@@ -68,15 +68,15 @@ fn main() {
         rayon::current_num_threads()
     );
     let equity = Arc::new(EquityTable::standard());
-    let exact = args.iter().any(|a| a == "--exact");
-    let exact = exact.then(ThreeWayTable::shared);
+    let model = match args.iter().any(|a| a == "--exact") {
+        true => three_way::MODEL,
+        false => multiway::MODEL,
+    };
     for name in names {
         let config = serde_json::from_value(game(name)).expect("a game's settings");
         let mut s = PreflopSolver::new(config, equity.clone()).unwrap();
         assert!(s.realization_note.is_empty(), "{}", s.realization_note);
-        if let Some(table) = &exact {
-            s.set_three_way_table(table.clone()).unwrap();
-        }
+        s.set_multiway_equity_model(model).unwrap();
         s.learn_on(samples).unwrap();
         let mut gpu = MetalPreflop::new(&s).unwrap();
         gpu.learn_on(samples).unwrap();

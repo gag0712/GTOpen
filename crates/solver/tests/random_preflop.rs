@@ -25,7 +25,6 @@ use solver::{
         equity::{class_label, EquityTable, NUM_CLASSES},
         estimate_tree,
         sample_share::ALL_SAMPLES,
-        three_way::ThreeWayTable,
         BucketPolicy, PreflopSolver, ProfileResponse, SeatProfile, NUM_BUCKETS,
     },
     query::{HandEdit, LockMode},
@@ -36,13 +35,6 @@ fn equities() -> Arc<EquityTable> {
     static TABLE: OnceLock<Arc<EquityTable>> = OnceLock::new();
     TABLE
         .get_or_init(|| Arc::new(EquityTable::build(2000)))
-        .clone()
-}
-
-fn three_way() -> Arc<ThreeWayTable> {
-    static TABLE: OnceLock<Arc<ThreeWayTable>> = OnceLock::new();
-    TABLE
-        .get_or_init(|| Arc::new(ThreeWayTable::build(64)))
         .clone()
 }
 
@@ -429,14 +421,14 @@ fn play(number: u64) -> Result<String, String> {
         }
     };
     let mut many = d.pick(&[
+        "three_way_table_v1",
+        "three_way_table_v1",
         "coupled_deck_v1",
-        "coupled_deck_v1",
-        "three_way",
         "legacy_product",
     ]);
     // (an old save's product with blockers is left to the CPU)
     if cfg!(feature = "card") && game["card_removal"] == true && many == "legacy_product" {
-        many = "coupled_deck_v1";
+        many = "three_way_table_v1";
     }
     let table = d.clone();
     let build = || -> Result<(PreflopSolver, String), String> {
@@ -444,10 +436,9 @@ fn play(number: u64) -> Result<String, String> {
         let mut s = PreflopSolver::new(config, equities())?;
         // the GPU goes through the whole tree in every round
         s.prune = false;
-        let old = (many == "legacy_product").then(|| s.set_multiway_equity_model(many));
-        match old {
-            Some(Err(_)) | None if many == "three_way" => s.set_three_way_table(three_way())?,
-            _ => {}
+        // (an old save's product knows no prizes: such a game keeps a new one's)
+        if s.set_multiway_equity_model(many).is_err() {
+            s.set_multiway_equity_model("three_way_table_v1")?;
         }
         // `refresh` asks the nets, and takes what they say as it is
         s.set_leaf_schedule(u32::MAX, Some(1.0));
