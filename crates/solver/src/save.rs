@@ -8,7 +8,11 @@
 //! * The small one (`Solver::save_small`) holds how often each hand takes
 //!   each action, packed (`pack.rs`): about a thirtieth of the size. The app
 //!   writes this kind. It answers everything the full one does; solving on
-//!   from it takes about a tenth more rounds.
+//!   from it takes more rounds (docs/technical_reference.md, "Small saves").
+//!
+//! A solve that trusts a player model less than fully (`rnr.rs`) has a second
+//! villain, who learns against the hero. Either kind then holds his numbers
+//! too, behind those of the two players, and the level of the dial.
 
 use std::{
     io::{BufRead, BufReader, BufWriter, Read, Write},
@@ -22,6 +26,7 @@ use crate::{
     cfr::{Algorithm, Solver},
     game::{Dealt, HandInfo, Spot, SpotConfig},
     pack::{self, PackedSolve, Step},
+    rnr::{villain_of, Trust, TrustReadout},
     store::{Storage, Store},
     tree::{KIND_ACTION, KIND_CHANCE, SENTINEL},
 };
@@ -32,6 +37,78 @@ const MAGIC: &[u8] = b"GTOSOLVE2\n";
 const MAGIC_ICM: &[u8] = b"GTOSOLVE3\n";
 /// Small saves, with or without payouts.
 const MAGIC_SMALL: &[u8] = b"GTOSOLVE4\n";
+/// Small and full saves of a solve that trusts a player model less than fully,
+/// with or without payouts: older binaries refuse them instead of going on
+/// with the hero's numbers against the model alone. Letters, because the
+/// original GTOpen goes on counting: neither program may take a save of the
+/// other for another kind.
+const MAGIC_TRUST_SMALL: &[u8] = b"GTOSOLVET\n";
+const MAGIC_TRUST: &[u8] = b"GTOSOLVEU\n";
+
+/// What the magic line of a save says about it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Kind {
+    /// The small kind, not the full one.
+    pub small: bool,
+    /// Solved with the "trust the read" dial below 100%.
+    pub trust: bool,
+}
+
+impl Kind {
+    pub fn of(magic: &[u8]) -> Result<Kind, String> {
+        let (small, trust) = match magic {
+            MAGIC | MAGIC_ICM => (false, false),
+            MAGIC_SMALL => (true, false),
+            MAGIC_TRUST => (false, true),
+            MAGIC_TRUST_SMALL => (true, true),
+            _ => return Err("not a solver save file".to_string()),
+        };
+        Ok(Kind { small, trust })
+    }
+}
+
+/// The "trust the read" dial in the header of a save.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedTrust {
+    /// The dial, below 1.
+    pub level: f32,
+    /// Whether the numbers of the free villain are in the file. They are not
+    /// when no round ran since the model was locked: he starts as a copy of
+    /// the other villain then, in the loaded solve as in this one.
+    pub free: bool,
+    /// What the level was found to buy and cost when the solve ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readout: Option<TrustReadout>,
+}
+
+impl SavedTrust {
+    /// See that the header of a save has the dial its kind says and the model
+    /// it is about. Returns the villain whose numbers follow those of the two
+    /// players, if they do. The locks must have been checked.
+    pub fn check(
+        dial: Option<&SavedTrust>,
+        kind: Kind,
+        spot: &Spot,
+        lock_labels: &[(u32, String)],
+    ) -> Result<Option<usize>, String> {
+        match dial {
+            None if !kind.trust => Ok(None),
+            Some(dial) if kind.trust && (0.0..1.0).contains(&dial.level) => {
+                let labels = lock_labels.iter().map(|(idx, l)| (*idx, l.as_str()));
+                let villain = villain_of(spot, labels)
+                    .ok_or("bad header: a level of trust, but no player model")?;
+                Ok(dial.free.then_some(villain))
+            }
+            _ => Err("bad header: its level of trust does not fit this kind of save".into()),
+        }
+    }
+}
+
+/// The player each part of a full save belongs to: the regrets, the strategy
+/// sums, and both of the free villain where he is in it.
+pub fn parts(free: Option<usize>) -> impl Iterator<Item = usize> {
+    [0, 1, 0, 1].into_iter().chain(free).chain(free)
+}
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -74,6 +151,11 @@ struct Header {
     exploit_pct: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shape: Option<[u64; 3]>,
+    // Written while the dial changes the solve, in the two kinds of saves that
+    // are for it. A dial at 100%, or with no model to trust, is not kept: the
+    // save is then the one it always was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trust: Option<SavedTrust>,
 }
 
 /// Nodes of the tree and numbers held for each player: a small save says what
@@ -84,12 +166,22 @@ fn shape(spot: &Spot) -> [u64; 3] {
 }
 
 /// See that the rest of a small save, from behind its header line, is whole
-/// and belongs to `spot`. `saved` is the header's `shape`.
-pub fn check_small(spot: &Spot, saved: Option<[u64; 3]>, r: &mut impl Read) -> Result<(), String> {
+/// and belongs to `spot`. `saved` is the header's `shape`; `free` says that the
+/// free villain is in it (`SavedTrust::check`).
+pub fn check_small(
+    spot: &Spot,
+    saved: Option<[u64; 3]>,
+    free: bool,
+    r: &mut impl Read,
+) -> Result<(), String> {
     if saved != Some(shape(spot)) {
         return Err("the save does not fit its tree (tree config changed?)".into());
     }
-    pack::check(r)
+    pack::check(r)?;
+    if free {
+        pack::check(r)?;
+    }
+    Ok(())
 }
 
 /// Validate saved lock entries against the tree a [`Spot`] built.
@@ -200,27 +292,82 @@ impl Solver {
     }
 
     /// Write the solved spot to `path` in the small kind, with the accuracy
-    /// it was measured at (percent of the pot) if that is known. It is left
-    /// out where the solve trusts a player model less than fully: that is not
-    /// saved, so what is loaded is another game.
+    /// it was measured at (percent of the pot) if that is known.
     ///
     /// What each hand does is kept to about a tenth of a percent, so the
     /// loaded solve answers what this one does. Its regrets are a stand-in:
     /// solving on takes a little longer than from a full save.
+    ///
+    /// Where the solve trusts a player model less than fully, the level and
+    /// the free villain go with it, so that it is the same game that goes on.
     pub fn save_small(&self, path: &str, exploit_pct: Option<f64>) -> Result<(), String> {
-        replace_file(path, |w| self.write_small(w, exploit_pct))
+        self.save_small_read(path, exploit_pct, None)
+    }
+
+    /// `save_small` with what the level of trust was found to buy and cost. It
+    /// is left out when it is about another level or another player.
+    pub fn save_small_read(
+        &self,
+        path: &str,
+        exploit_pct: Option<f64>,
+        readout: Option<&TrustReadout>,
+    ) -> Result<(), String> {
+        replace_file(path, |w| self.write_small_read(w, exploit_pct, readout))
     }
 
     /// The same save into anything that takes bytes, such as memory.
     pub fn write_small(&self, w: &mut impl Write, exploit_pct: Option<f64>) -> Result<(), String> {
-        w.write_all(MAGIC_SMALL).map_err(|e| e.to_string())?;
-        let header = Header {
-            exploit_pct: exploit_pct.filter(|_| self.rnr_active().is_none()),
+        self.write_small_read(w, exploit_pct, None)
+    }
+
+    fn write_small_read(
+        &self,
+        w: &mut impl Write,
+        exploit_pct: Option<f64>,
+        readout: Option<&TrustReadout>,
+    ) -> Result<(), String> {
+        self.require_arenas()?;
+        let dial = self.rnr_active();
+        let magic = match dial {
+            None => MAGIC_SMALL,
+            Some(_) => MAGIC_TRUST_SMALL,
+        };
+        w.write_all(magic).map_err(|e| e.to_string())?;
+        let mut header = Header {
+            exploit_pct,
             shape: Some(shape(&self.spot)),
             ..self.header()
         };
+        if let (Some(trust), Some(dial)) = (&mut header.trust, dial) {
+            trust.readout = readout.filter(|r| r.is_of(&dial)).cloned();
+        }
         write_header(w, &header)?;
-        pack::write(self, self.algo, self.iteration, w)
+        pack::write(&Played::main(self), self.algo, self.iteration, w)?;
+        match Played::free(self) {
+            Some(free) => pack::write(&free, self.algo, self.iteration, w),
+            None => Ok(()),
+        }
+    }
+
+    /// The dial as a save has it: none unless it changes the solve.
+    fn saved_trust(&self) -> Option<SavedTrust> {
+        let Trust { trust, .. } = self.rnr_active()?;
+        Some(SavedTrust {
+            level: trust,
+            free: Played::free(self).is_some(),
+            readout: None,
+        })
+    }
+
+    /// The parts of a full save, in the order of `parts`.
+    fn saved_arenas(&self) -> Vec<&Store> {
+        let [a, b] = &self.regrets;
+        let [c, d] = &self.strat;
+        let mut all = vec![a, b, c, d];
+        if let Some(free) = Played::free(self).and(self.free_arenas.as_deref()) {
+            all.extend([&free.regrets, &free.strat]);
+        }
+        all
     }
 
     fn header(&self) -> Header {
@@ -248,23 +395,22 @@ impl Solver {
             locks_moved: self.locks_moved().then_some(true),
             exploit_pct: None,
             shape: None,
+            trust: self.saved_trust(),
         }
     }
 
     fn write_full(&self, w: &mut BufWriter<std::fs::File>) -> Result<(), String> {
-        let magic = if self.spot.config.tree.icm.is_some() {
+        let magic = if self.rnr_active().is_some() {
+            MAGIC_TRUST
+        } else if self.spot.config.tree.icm.is_some() {
             MAGIC_ICM
         } else {
             MAGIC
         };
         w.write_all(magic).map_err(|e| e.to_string())?;
         write_header(w, &self.header())?;
-        for (store, p) in [
-            (&self.regrets[0], 0usize),
-            (&self.regrets[1], 1),
-            (&self.strat[0], 0),
-            (&self.strat[1], 1),
-        ] {
+        let free = Played::free(self).and(self.read_villain());
+        for (store, p) in self.saved_arenas().into_iter().zip(parts(free)) {
             let write_slice = |w: &mut BufWriter<std::fs::File>, slice: &[f32]| {
                 w.write_all(&(slice.len() as u64).to_le_bytes())
                     .map_err(|e| e.to_string())?;
@@ -295,10 +441,8 @@ impl Solver {
     pub fn read_from(mut r: impl BufRead, storage: Storage) -> Result<Solver, String> {
         let mut magic = [0u8; 10];
         r.read_exact(&mut magic).map_err(|e| e.to_string())?;
-        let small = magic == MAGIC_SMALL;
-        if !small && magic != MAGIC && magic != MAGIC_ICM {
-            return Err("not a solver save file".to_string());
-        }
+        let kind = Kind::of(&magic)?;
+        let small = kind.small;
         let mut header_line = Vec::new();
         r.read_until(b'\n', &mut header_line)
             .map_err(|e| e.to_string())?;
@@ -326,6 +470,7 @@ impl Solver {
         validate_locks(&spot, &header.locks).map_err(|e| format!("bad lock section: {e}"))?;
         validate_lock_labels(&spot, &header.locks, &header.lock_labels)
             .map_err(|e| format!("bad lock_labels section: {e}"))?;
+        let free = SavedTrust::check(header.trust.as_ref(), kind, &spot, &header.lock_labels)?;
         let mut solver = Solver::with_storage(Arc::new(spot), storage);
         solver.iteration = header.iteration;
         // A save without these fields predates them and was solved with the
@@ -355,6 +500,11 @@ impl Solver {
         solver.lock_labels = header.lock_labels.into_iter().collect();
         solver.positions = header.positions;
         solver.locks_moved = header.locks_moved.unwrap_or(false);
+        solver.trust = header.trust.map(|dial| dial.level);
+        if free.is_some() {
+            // (still empty, like the arenas they are made after)
+            solver.sync_free_arenas(solver.rnr_active());
+        }
         if !solver.locks.is_empty() {
             // sibling branches must re-materialize the locked sigmas
             solver.mark_sym_dirty();
@@ -363,13 +513,16 @@ impl Solver {
             if header.shape != Some(shape(&solver.spot)) {
                 return Err("the save does not fit its tree (tree config changed?)".into());
             }
-            pack::read(&solver, solver.algo, solver.iteration, &mut r)?;
+            let (algo, rounds) = (solver.algo, solver.iteration);
+            pack::read(&Played::main(&solver), algo, rounds, &mut r)?;
+            if let Some(free) = Played::free(&solver) {
+                pack::read(&free, algo, rounds, &mut r)?;
+            }
             // it holds the branches the solver walks and no others
             solver.mark_sym_dirty();
             return Ok(solver);
         }
-        for arena in [0usize, 1, 2, 3] {
-            let p = arena % 2;
+        for (store, p) in solver.saved_arenas().into_iter().zip(parts(free)) {
             let len = match first.take() {
                 Some(len) => len,
                 None => length(&mut r)?,
@@ -380,10 +533,6 @@ impl Solver {
                     "arena size mismatch: file {len}, expected {expected} (tree config changed?)"
                 ));
             }
-            let store = match arena {
-                0 | 1 => &solver.regrets[p],
-                _ => &solver.strat[p],
-            };
             if let Store::F32(b) = store {
                 // This solver is still private to the loader. Read directly
                 // into its arena; an incomplete read drops the whole solver.
@@ -454,17 +603,46 @@ fn replace_file(
     res
 }
 
-impl PackedSolve for Solver {
+/// What a small save packs of a solve: the play of the two players, or that of
+/// the free villain while the dial is below 100%.
+struct Played<'a> {
+    solver: &'a Solver,
+    /// The free villain. The hero's play is packed with the other two.
+    free: Option<usize>,
+}
+
+impl Played<'_> {
+    fn main(solver: &Solver) -> Played<'_> {
+        Played { solver, free: None }
+    }
+
+    /// None where the dial is off, and where the free villain has nothing of
+    /// his own yet.
+    fn free(solver: &Solver) -> Option<Played<'_>> {
+        let villain = solver.rnr_active()?.villain;
+        let free = solver.free_villain()?.0;
+        (free == villain).then_some(Played {
+            solver,
+            free: Some(villain),
+        })
+    }
+}
+
+impl PackedSolve for Played<'_> {
     fn hands(&self) -> &[Vec<HandInfo>] {
-        &self.spot.hands
+        &self.solver.spot.hands
     }
 
     fn weights(&self) -> &[Vec<f32>] {
-        &self.spot.weights
+        &self.solver.spot.weights
+    }
+
+    fn packs(&self, player: usize) -> bool {
+        self.free.is_none_or(|villain| villain == player)
     }
 
     fn step(&self, node: u32) -> Step {
-        let node = &self.spot.tree.nodes[node as usize];
+        let node = &self.solver.spot.tree.nodes[node as usize];
         match node.kind {
             KIND_ACTION => Step::Decision {
                 player: node.player as usize,
@@ -476,15 +654,15 @@ impl PackedSolve for Solver {
     }
 
     fn after(&self, node: u32, a: usize) -> u32 {
-        let tree = &self.spot.tree;
+        let tree = &self.solver.spot.tree;
         tree.children[tree.nodes[node as usize].children_start as usize + a]
     }
 
     fn deals(&self, node: u32, dealt: &[u8]) -> Vec<(u8, u32)> {
-        let spot = &*self.spot;
+        let spot = &*self.solver.spot;
         let at = (dealt.iter()).fold(Dealt::default(), |d, &c| d.push(c));
         // the solver walks one card of each group that is alike by suit
-        let swaps = match self.use_isomorphism {
+        let swaps = match self.solver.use_isomorphism {
             true => spot.perms_fixing(&at),
             false => Vec::new(),
         };
@@ -499,28 +677,29 @@ impl PackedSolve for Solver {
     }
 
     fn to_come(&self) -> usize {
-        5 - self.spot.board.len()
+        5 - self.solver.spot.board.len()
     }
 
     fn read(&self, node: u32, shares: &mut [f32], regrets: &mut [f32]) {
-        let n = &self.spot.tree.nodes[node as usize];
-        self.solved_strategy_into(n, shares);
-        let store = &self.regrets[n.player as usize];
+        let n = &self.solver.spot.tree.nodes[node as usize];
+        let (store, sums, _) = self.solver.arenas(n.player as usize, self.free.is_some());
+        self.solver.strategy_from(sums, n, shares);
         // SAFETY: nothing writes the arenas while a save is made of them
         unsafe { store.read_f32(node, n.data_offset, regrets.len(), regrets) };
     }
 
     fn write(&self, node: u32, sums: &[f32], regrets: &[f32]) {
-        let n = &self.spot.tree.nodes[node as usize];
-        let p = n.player as usize;
+        let n = &self.solver.spot.tree.nodes[node as usize];
+        let (store, strat, _) = self.solver.arenas(n.player as usize, self.free.is_some());
         // SAFETY: every node is written once, and nodes share no entry
         unsafe {
-            self.strat[p].write_f32(node, n.data_offset, sums.len(), sums);
-            self.regrets[p].write_f32(node, n.data_offset, regrets.len(), regrets);
+            strat.write_f32(node, n.data_offset, sums.len(), sums);
+            store.write_f32(node, n.data_offset, regrets.len(), regrets);
         }
     }
 
     fn lock(&self, node: u32) -> Option<&[f32]> {
-        self.locks.get(&node).map(Vec::as_slice)
+        let lock = self.solver.lock_view(node, self.free.is_some());
+        lock.map(Vec::as_slice)
     }
 }

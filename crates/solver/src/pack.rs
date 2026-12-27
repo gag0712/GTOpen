@@ -85,6 +85,11 @@ pub(crate) trait PackedSolve: Sync {
     fn deals(&self, node: u32, dealt: &[u8]) -> Vec<(u8, u32)>;
     /// Cards still to come at the start of the tree.
     fn to_come(&self) -> usize;
+    /// Whether this player's decisions are packed. Those of one whose are not
+    /// are only walked through.
+    fn packs(&self, _player: usize) -> bool {
+        true
+    }
     /// The solved shares of a decision (what a lock says is not in them) and
     /// its regrets, both actions x hands.
     fn read(&self, node: u32, shares: &mut [f32], regrets: &mut [f32]);
@@ -451,6 +456,11 @@ struct Street<'a, S, C> {
 impl<S: PackedSolve, C: Coder> Street<'_, S, C> {
     fn walk(&mut self, node: u32, dealt: &[u8], arrival: &[Arc<Arrival>]) {
         match self.of.solve.step(node) {
+            Step::Decision { player, actions } if !self.of.solve.packs(player) => {
+                for a in 0..actions {
+                    self.walk(self.of.solve.after(node, a), dealt, arrival);
+                }
+            }
             Step::Decision { player, actions } => {
                 let (shares, kind) = self.decision(node, player, actions, &arrival[player]);
                 let nh = arrival[player].lost.len();

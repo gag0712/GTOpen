@@ -224,24 +224,6 @@ fn a_solve_stopped_before_its_first_round_keeps_its_play() {
     assert!(most < 0.02, "off by {most}");
 }
 
-/// How far the user trusts a model is not saved. The accuracy such a solve was
-/// measured at is another game's than the one that is loaded, so it is left out.
-#[test]
-fn the_accuracy_of_a_half_trusted_model_is_not_saved() {
-    let mut s = solved("KsQs2d7h", 20, Storage::Compressed);
-    against_a_model(&mut s);
-    let path = path("trust");
-    for (trust, kept) in [(None, true), (Some(1.0), true), (Some(0.5), false)] {
-        s.set_trust(trust).unwrap();
-        s.save_small(path.to_str().unwrap(), Some(0.25)).unwrap();
-        let file = std::fs::read(&path).unwrap();
-        let header = file.split(|b| *b == b'\n').nth(1).unwrap();
-        let header: serde_json::Value = serde_json::from_slice(header).unwrap();
-        assert_eq!(header["exploit_pct"] == 0.25, kept, "{trust:?}");
-    }
-    std::fs::remove_file(path).unwrap();
-}
-
 /// Locks are kept to the last digit, and so is the play under them: taking
 /// a lock off shows what was solved.
 #[test]
@@ -306,7 +288,7 @@ fn a_damaged_or_foreign_file_is_refused() {
     // the look before the loaded spot goes for it (`peek_save` of the server)
     let t = &s.spot.tree;
     let shape = Some([t.nodes.len() as u64, t.data_size[0], t.data_size[1]]);
-    let look = |mut rest: &[u8]| solver::save::check_small(&s.spot, shape, &mut rest);
+    let look = |mut rest: &[u8]| solver::save::check_small(&s.spot, shape, false, &mut rest);
     look(&whole[start..]).unwrap();
     // one bit anywhere in the packed play
     for at in (start..whole.len()).step_by(whole.len() / 40) {

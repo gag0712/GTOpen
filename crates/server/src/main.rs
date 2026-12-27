@@ -21,6 +21,7 @@ use solver::{
     game::{Spot, SpotConfig},
     query::PathStep,
     range::Range,
+    save::SavedTrust,
     store::Storage,
     tree::{parse_sizes, StreetSizing, TreeConfig},
 };
@@ -7345,36 +7346,30 @@ async fn save_solve(
     };
     let path = saves_dir().join(format!("{name}.gto"));
     let path_str = path.to_str().unwrap().to_string();
-    // the position names and the measured accuracy live with the session
-    let (positions, measured) = {
+    // the position names and what was measured live with the session
+    let (positions, measured, readout) = {
         let st = state.status.lock().unwrap();
         let names = (st.spot_request.as_ref()).and_then(|spot| spot.positions.clone());
         (
             names,
             st.history.last().map(|h| (h.iteration, h.exploit_pct)),
+            // (a solve that was stopped shows that of the one before it)
+            st.trust_readout.clone().filter(|_| st.state == "done"),
         )
     };
     tokio::task::spawn_blocking(move || {
         let mut s = browse_lock(&solver);
         s.positions = positions;
-        // the accuracy only while it is true of what is saved
+        // both only while they are true of what is saved
         let measured = measured.filter(|m| m.0 == s.iteration && !s.locks_moved());
-        s.save_small(&path_str, measured.map(|m| m.1))
+        let readout = readout.filter(|_| measured.is_some());
+        s.save_small_read(&path_str, measured.map(|m| m.1), readout.as_ref())
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
-
-/// Mirrors solver::save's on-disk magic so a save can be validated without
-/// loading it (the full loader stays in solver::save and remains the single
-/// authority on the format).
-const SAVE_MAGIC: &[u8] = b"GTOSOLVE2\n";
-/// Tournament (ICM) saves.
-const SAVE_MAGIC_ICM: &[u8] = b"GTOSOLVE3\n";
-/// Small saves, the kind the app writes.
-const SAVE_MAGIC_SMALL: &[u8] = b"GTOSOLVE4\n";
 
 /// Match the loader's known header fields before replacing a live session;
 /// unknown future fields are still ignored.
@@ -7402,6 +7397,9 @@ struct SaveHeaderPeek {
     exploit_pct: Option<f64>,
     #[serde(default)]
     shape: Option<[u64; 3]>,
+    /// Saves of a solve with the "trust the read" dial below 100% only.
+    #[serde(default)]
+    trust: Option<SavedTrust>,
 }
 
 /// What `peek_save` found out about a save.
@@ -7411,11 +7409,23 @@ struct PeekedSave {
     iteration: u32,
     /// The accuracy it was saved with, percent of the pot.
     exploit_pct: Option<f64>,
+    /// The "trust the read" dial, where it is below 100%.
+    trust: Option<SavedTrust>,
+    /// The player who has a learning villain's numbers of his own in it.
+    free: Option<usize>,
     /// Memory the loader takes for a moment on top of the solve, in MB.
     staging_mb: f64,
     locks: Vec<(u32, Vec<f32>)>,
     lock_labels: Vec<(u32, String)>,
     positions: Option<[String; 2]>,
+}
+
+impl PeekedSave {
+    /// Bytes its numbers take once they are loaded.
+    fn arena_bytes(&self, storage: Storage) -> u64 {
+        let free = self.free.map(|p| self.spot.free_bytes_for(storage, p));
+        self.spot.arena_bytes_for(storage) + free.unwrap_or(0)
+    }
 }
 
 /// Validate a .gto save WITHOUT allocating solver arenas: file exists, magic
@@ -7434,10 +7444,8 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     let mut r = std::io::BufReader::new(file);
     let mut magic = [0u8; 10];
     r.read_exact(&mut magic).map_err(|e| e.to_string())?;
-    let small = magic == SAVE_MAGIC_SMALL;
-    if !small && magic != SAVE_MAGIC && magic != SAVE_MAGIC_ICM {
-        return Err("not a solver save file".to_string());
-    }
+    let kind = solver::save::Kind::of(&magic)?;
+    let small = kind.small;
     let mut header_line = Vec::new();
     loop {
         let mut b = [0u8; 1];
@@ -7484,11 +7492,14 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
         .map_err(|e| format!("bad lock section: {e}"))?;
     solver::save::validate_lock_labels(&spot, &header.locks, &header.lock_labels)
         .map_err(|e| format!("bad lock_labels section: {e}"))?;
+    let free = SavedTrust::check(header.trust.as_ref(), kind, &spot, &header.lock_labels)?;
     let save = PeekedSave {
         spot,
         small,
         iteration: header.iteration,
         exploit_pct: header.exploit_pct.filter(|_| small),
+        trust: header.trust,
+        free,
         staging_mb: 0.0, // a small one is unpacked straight into the arenas
         locks: header.locks,
         lock_labels: header.lock_labels,
@@ -7496,15 +7507,15 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     };
     let spot = &save.spot;
     if small {
-        solver::save::check_small(spot, header.shape, &mut r)?;
+        solver::save::check_small(spot, header.shape, free.is_some(), &mut r)?;
         return Ok(save);
     }
-    // Four arena sections (regrets x2, strategy x2), each length-prefixed:
-    // verify the recorded lengths and the total file size, so a truncated or
-    // config-mismatched save is refused BEFORE the current session is lost.
+    // Four arena sections (regrets x2, strategy x2), and two more with a
+    // learning villain, each length-prefixed: verify the recorded lengths and
+    // the total file size, so a truncated or config-mismatched save is refused
+    // BEFORE the current session is lost.
     let mut pos = r.stream_position().map_err(|e| e.to_string())?;
-    for arena in 0..4usize {
-        let p = arena % 2;
+    for p in solver::save::parts(free) {
         let mut len_bytes = [0u8; 8];
         r.read_exact(&mut len_bytes)
             .map_err(|_| "file truncated (missing arena)".to_string())?;
@@ -7549,13 +7560,13 @@ async fn load_solve(
     let _room = kept::make_room(&state).await;
     let cap_mb = mem_cap_mb() + old_arena_credit_mb(&state) + multiway_api::arena_credit_mb();
     let probe_path = path_str.clone();
-    let probe = tokio::task::spawn_blocking(move || peek_save(&probe_path, cap_mb, storage))
+    let mut probe = tokio::task::spawn_blocking(move || peek_save(&probe_path, cap_mb, storage))
         .await
         .map_err(|e| bad_request(e.to_string()))?
         .map_err(bad_request)?;
-    let probe_arena_mb = probe.spot.arena_bytes_for(storage) as f64 / 1e6;
+    let probe_arena_mb = probe.arena_bytes(storage) as f64 / 1e6;
     // Gate on the loader's true PEAK, not the steady-state arena size:
-    // load_with_storage allocates all four arenas up front, then decodes each
+    // load_with_storage allocates all the arenas up front, then decodes each
     // section of a full save through a transient vec![0f32; data_size[p]]
     // staging buffer while the arenas are fully resident, so the peak is
     // arenas + the larger player's section as f32 (worst under Compressed,
@@ -7572,6 +7583,7 @@ async fn load_solve(
              set SOLVER_MEM_MB to override"
         )));
     }
+    let trust_readout = probe.trust.take().and_then(|dial| dial.readout);
     drop(probe); // free the probe tree before the real load rebuilds it
 
     // The save is vetted: now stop any running solve and drop the old
@@ -7594,6 +7606,7 @@ async fn load_solve(
     let info = tree_info(&solver);
     let iteration = solver.iteration;
     let unsolved_locks = solver.locks_moved();
+    let trust = solver.trust();
     let spot_pot = spot.tree.config.starting_pot;
     let mut spot_request = spot_request_from_config(&spot.config);
     if let Some(req) = spot_request.as_mut() {
@@ -7621,6 +7634,8 @@ async fn load_solve(
         .collect(),
         tree: Some(info.clone()),
         spot_request,
+        trust,
+        trust_readout,
         ..Default::default()
     };
     let st = state.clone();
