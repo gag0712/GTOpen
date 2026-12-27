@@ -25,9 +25,9 @@ const LANES: usize = 4;
 
 /// The most nodes of a river that are taken at once. What the opponent comes
 /// with to all of its endings and what they pay is in memory together, up to
-/// 20 MB in every thread for this many. Few rivers have a tenth of them. A
-/// bigger one goes decision by decision until few enough are left below.
-pub(crate) const MOST: u32 = 2000;
+/// 5 MB in every thread for this many. Most rivers have far fewer. A bigger one
+/// goes decision by decision until few enough are left below, which is as fast.
+pub(crate) const MOST: u32 = 500;
 
 /// What the endings below a river decision pay one player, for a traversal
 /// that comes to them in the order of the tree.
