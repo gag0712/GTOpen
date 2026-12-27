@@ -12,7 +12,7 @@
 //! compares its own EVs and exploitability with the ones the solver reports.
 
 use solver::cards::parse_cards;
-use solver::query::NodeView;
+use solver::query::{NodeView, PostflopStats};
 use solver::tree::{parse_sizes, StreetSizing, TreeConfig};
 use solver::{Algorithm, PathStep, RunOptions, Solver, Spot, SpotConfig, Storage};
 use std::sync::atomic::AtomicBool;
@@ -464,22 +464,24 @@ impl Referee {
         self.hands[p].iter().map(|h| h.weight).collect()
     }
 
+    /// What player `p` makes on average, over the start of the hand, by the
+    /// solved strategy or by the best reply to the other player's.
+    fn root_value(&self, p: usize, best: bool) -> f64 {
+        let theirs = self.weights(1 - p);
+        let (mut won, mut pairs) = (0.0, 0.0);
+        for (i, hand) in self.hands[p].iter().enumerate() {
+            won += hand.weight * self.value(&self.root, p, i, &theirs, best);
+            pairs += hand.weight * self.meets(p, i, &theirs);
+        }
+        won / pairs
+    }
+
     /// What the two players' best replies would win them on top of what they
     /// make now, on average, in chips. (Without a side game what they make now
     /// is nothing together.)
     fn exploitability(&self) -> f64 {
-        let mut total = 0.0;
-        for p in [0, 1] {
-            let theirs = self.weights(1 - p);
-            let (mut won, mut pairs) = (0.0, 0.0);
-            for (i, hand) in self.hands[p].iter().enumerate() {
-                let [best, now] = [true, false].map(|b| self.value(&self.root, p, i, &theirs, b));
-                won += hand.weight * (best - now);
-                pairs += hand.weight * self.meets(p, i, &theirs);
-            }
-            total += won / pairs / 2.0;
-        }
-        total
+        let gain = |p| self.root_value(p, true) - self.root_value(p, false);
+        (gain(0) + gain(1)) / 2.0
     }
 
     /// Compare every action EV at and below `line`; returns how many.
@@ -602,6 +604,59 @@ fn wide_ranges_with_a_side_game(algo: Algorithm, backend: Backend) {
     let (solver, exploitability) = solve_to(config, algo, backend, 1_000, 0.5);
     let name = format!("{algo:?} {backend:?} wide ranges with a side game");
     assert_replays(&name, &solver, exploitability);
+}
+
+/// "Trust the read" in a game with a side game: the trust game settles, and
+/// what the read wins and what a player who sees through it could make are the
+/// referee's numbers too.
+#[test]
+fn a_read_trusted_in_part_with_a_side_game() {
+    let mut config = full_tree(
+        "Kh7d2c9s3h",
+        "AA,KK,AK,KQ,K9s,77,98s,QJs,T8s,65s,A3s,33",
+        "JJ,TT,AQ,K7s,KJs,T8s,65s,54s,99,A2s",
+    );
+    (config.tree.rake_pct, config.tree.rake_cap) = (0.05, 2.0);
+    let gains = vec![vec![9.0, -2.0], vec![-5.0, 1.0]];
+    config.tree.side_gains = Some(gains.clone());
+    let folds: PostflopStats = serde_json::from_value(serde_json::json!({
+        "cbet": [60.0, 55.0, 50.0], "fold_to_bet": [70.0, 70.0, 75.0], "raise_bet": 0.0, "donk": 30.0,
+    }))
+    .unwrap();
+    for storage in [Storage::F32, Storage::Compressed] {
+        let spot = Arc::new(Spot::new(config.clone()).unwrap());
+        let mut solver = Solver::with_storage(spot, storage);
+        (0..60).for_each(|_| solver.iterate());
+        assert!(solver.lock_profile(1, &folds, None).unwrap().locked > 0);
+        solver.set_trust(Some(0.6)).unwrap();
+        (0..600).for_each(|_| solver.iterate());
+        let read = solver.trust_readout().unwrap();
+        assert_eq!((read.hero, read.villain), (0, 1));
+        assert!(read.exploitability < 0.02, "{storage:?}: {read:?}");
+        // (the other player's EV need not be what is left of the pot)
+        assert_eq!(read.hero_worst_case_ev, None);
+
+        // (the read is what a decision of the villain shows)
+        let referee = Referee::new(&solver);
+        let from_giving_up = |p: usize, x: f64| x + 10.0 - gains[1 - p][p];
+        let hero = from_giving_up(0, referee.root_value(0, false));
+        let villain = from_giving_up(1, referee.root_value(1, true));
+        assert_close("EV against the read", read.hero_ev_vs_read, hero, 2e-3);
+        let best = read.villain_best_response_ev;
+        assert_close("the villain's best reply", best, villain, 2e-3);
+        // and believing it less risks less: at 0 the villain has nothing on it
+        solver.set_trust(Some(0.0)).unwrap();
+        (0..600).for_each(|_| solver.iterate());
+        let none = solver.trust_readout().unwrap();
+        assert!(
+            none.villain_best_response_ev < best - 0.05,
+            "{none:?} {read:?}"
+        );
+        assert!(
+            none.hero_ev_vs_read < read.hero_ev_vs_read - 0.05,
+            "{none:?} {read:?}"
+        );
+    }
 }
 
 macro_rules! river_games {
