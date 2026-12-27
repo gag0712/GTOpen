@@ -131,7 +131,7 @@ Files stay in the repository's `saves/` directory:
 | `saves/reports/` | Reports and their per-node summaries |
 | `saves/3way/` | Three-player postflop solves (they show in the same saved-solves list, marked "3 players") |
 
-Saved solves use GTOpen's own format.
+Saved solves use GTOpen's own format. They keep your locks, the player models and how far you **trust the read**, and solving goes on from where it was. A GTOpen from before the trust was saved cannot open a save that has it.
 
 ## What the results mean
 

@@ -204,6 +204,7 @@ never takes tells him he faces the free villain.
   - While a sweep runs, `/api/trust` is refused.
 - **Browse.** With a villain locked, the model's chip in the LOCKS list shows the trust level. A click on it drops the TRUST THE READ box down over the grid: the slider (5% steps), the last readout and SWEEP. The sweep curve plots the hero's EV against the read (solid) and his worst case (dashed) over trust, and clicking a point sets that level.
 - **After a refresh.** The preflop line and the models of a spot are page memory (`browser.preflop`). When the page has none for the spot the server holds, `restoreLabContext` (app.js) finds the export it was built from among the ones SEND TO POSTFLOP kept in this browser (`gtopen-pfl-spots`), comparing pot, stack and both ranges as SETUP writes them (`web/js/lab_context.js`). Which seat's model is on comes from the lock history's `profile_players` on every Browse refresh.
+- **Saves.** A save keeps the level and the free villain, so LOAD brings back the same game: the level, the play, the last readout, and SOLVE goes on from there. A sweep's curve is not in it. See [saves](#trust-saves).
 - **Reports.** A vs-villain report takes `villain.trust`. The hero then re-adapts at that level, and each flop's `villain_lock.trust` holds the readout. The REPORTS form adds the level to the villain's name, so the library and Compare show it.
 
 ## Trust the read (preflop hero mode)
@@ -235,6 +236,7 @@ In Preflop Lab hero mode every other seat is frozen, and a seat with a profile p
   - `POST /api/preflop/trust {"trust": p|null}` sets the dial; it is refused while a solve runs.
   - `/api/preflop/status` mirrors `trust` and `trust_seats` (the seats it acts on), and `trust_readout` is measured at each accuracy check.
   - Table, hero or lock changes clear the readout.
+- **Saves** of a game with the dial on use the format for the trust dial, `GTOPREFLOPT` (a superset of version 14; not the next letter, because the original GTOpen goes on counting with F), so older programs refuse them rather than go on with the hero's numbers against the reads alone. The level is in the header, the readout with the last accuracy check (`measured`), and the free types' regrets and sums end the file. SOLVE goes on from there, on the CPU to the last bit. Where the dial does nothing (no hero, or nobody to read) the file is the one it always was.
 - **UI.**
   - Below HERO, the TRUST THE READ row appears in hero mode when another seat has a profile.
   - It has a 5% slider, OFF, the seats it applies to, and the last readout.
@@ -472,7 +474,9 @@ chip-EV game). The header records the spot config, the iteration count, any
 locks and labels, and the algorithm and isomorphism switch; the four arenas
 are full-precision f32 on disk whatever the in-RAM storage. `save`
 materializes the isomorphic sibling branches first, so the file is
-self-contained and reads correctly with isomorphism either on or off.
+self-contained and reads correctly with isomorphism either on or off. A solve
+with the trust dial below 100% writes `GTOSOLVEU`: the header has the level, and
+the free villain's two arenas follow the four, so it too goes on to the last bit.
 `resume` reloads a save and continues it: its iteration positional is a
 **delta added to** the save's own count (default 300; zero is rejected). This
 extends a saved solve, or a locked variant the app saved, without re-solving it
@@ -499,14 +503,24 @@ solver walks (`crates/solver/src/pack.rs`). Strategy sums are worked out again
 from the play and the number of rounds; regrets start as the shares times the
 usual size of the regrets at the decision. A loaded solve plays what was saved
 to within 0.05 points on average, its exploitability is the same to within
-0.005% of the pot, and going on from it takes about a tenth more rounds than
-going on from a full save (three players: a third to two thirds more, 20 to 35
-rounds). Saving a loaded solve again gives the same file. Locks are kept to the
-last digit. The header also has the accuracy the solve was measured at
-(`exploit_pct`) and the size of its tree (`shape`), and every block of the file
-has a checksum, so a damaged or cut file is refused before the loaded spot is
-dropped. The full kind is there for a run that must go on exactly: `--save` of
-the CLI and `Solver::save`.
+0.005% of the pot, and going on from it takes more rounds than going on from a
+full save (from 0.3% to 0.1% of the pot over three turns 435 against 235; three
+players: a third to two thirds more, 20 to 35 rounds). Saving a loaded solve
+again gives the same file. Locks are kept to the last digit. The header also has
+the accuracy the solve was measured at (`exploit_pct`) and the size of its tree
+(`shape`), and every block of the file has a checksum, so a damaged or cut file
+is refused before the loaded spot is dropped. The full kind is there for a run
+that must go on exactly: `--save` of the CLI and `Solver::save`.
+
+<a id="trust-saves"></a>
+A small save of a solve with the trust dial below 100% starts with `GTOSOLVET`.
+The play of the free villain is packed behind that of the two players, which
+makes the file 4% larger, and the header has the level and the last readout. It
+is the same game that goes on, at the price of every small save: 470 rounds
+against 230 on the same three turns, with either player as the villain. Without
+him in the file he would have to begin as the model again and the averages at
+nothing (565 rounds). With the dial at 100%, or no model to trust, a save is the
+one it always was, byte for byte.
 
 **Batch mode** solves the same ranges/tree across many boards (file with one
 board per line, or an inline `b1,b2,..` list), prints one row per board
@@ -575,8 +589,8 @@ it as solved), `POST /api/preflop/unlock {path}`, `GET /api/preflop/locks`
 session), `POST /api/preflop/locks/clear`,
 `POST /api/preflop/export {path}` (heads-up flop node → postflop spot inputs),
 `POST /api/preflop/save|load {name}` + `GET /api/preflop/saves` (whole-session
-snapshots: config, seat models, point locks, full solver state — loading
-resumes mid-convergence).
+snapshots: config, seat models, point locks, the trust dial, full solver state —
+loading resumes mid-convergence).
 `GET /api/preflop/session` is the game on the server; `saved` in it names the save that
 holds this very game, or is null once it was solved on or changed. `opened` in the status
 is true for a game that came from a save and was not solved on since.

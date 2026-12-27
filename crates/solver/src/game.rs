@@ -572,6 +572,16 @@ impl Spot {
         }
     }
 
+    /// Bytes the free villain of "trust the read" (`rnr.rs`) adds to that when
+    /// he is player `p`: regrets and strategy sums of his own.
+    pub fn free_bytes_for(&self, storage: Storage, p: usize) -> u64 {
+        let entries = self.tree.data_size[p];
+        match storage {
+            Storage::F32 => entries * 2 * 4,
+            Storage::Compressed => entries * 2 * 2 + self.tree.nodes.len() as u64 * 8,
+        }
+    }
+
     /// Extra bytes the PCFR+ prediction arenas add on top of
     /// `arena_bytes_for` (a third, regret-sized pair, allocated lazily on
     /// the first PCFR+ iteration); 0 for the other algorithms.

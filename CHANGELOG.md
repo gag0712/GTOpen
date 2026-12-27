@@ -2,6 +2,15 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.118.4 - 2026-12-27
+
+- "Trust the read" is saved now, after the flop and in the Preflop Lab. Load a solve you made with the dial under 100%, also after a restart, and the level, the play and the line about what the read wins and risks are back, and SOLVE goes on from there. Until now such a save opened as if you trusted the read fully, and solving on mixed two games. If you stopped a solve after the flop, that line comes back with the next one. Thanks to Atatapupu, who found it (issue 348 of the original).
+- Solves you saved with the dial before this version do not have the level in them. Set it again and press RE-SOLVE.
+- An older GTOpen cannot open a save made with the dial under 100%. All other saves stay as they were.
+- Browse: the trust level is on the player model's button as soon as you open or refresh the page. It was missing until you went to another decision.
+- KEEP TO COMPARE keeps the trust level too.
+- What is in the page works after a refresh, the rest arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.118.3 - 2026-12-27
 
 - A solve that comes out exact is no longer taken for one you stopped. That happens only in a very small spot, for example with nearly every decision locked: rounding measured what was left to gain a hair under zero, and the app reads that as "stopped". My Hands ended its check of all hands there, and a report left the board out.

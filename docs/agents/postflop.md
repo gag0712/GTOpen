@@ -206,13 +206,23 @@ on to the last bit.
 - Writing and reading are one walk (`Street::decision`, `Coder`). A change to
   what is packed, to the order of the walk or to the odds makes every older
   file unreadable: give it a new magic and keep the old walk for old files.
+- With the trust dial below 100% there are two villains (`rnr.rs`), and both are
+  in the file, small (`GTOSOLVET`) or full (`GTOSOLVEU`): the play or the numbers
+  of the one who learns come last, the level and the last readout are in the
+  header (`SavedTrust`). A dial that changes nothing is not kept, and such a save
+  is byte for byte what it was before the dial was saved. The readout goes in only
+  while it is about what is saved: not after STOP, whose line is that of the solve
+  before. The two are letters and not the next numbers because the original
+  GTOpen goes on counting: a save of one program must not pass for another kind in
+  the other. The Lab's format for the dial (`GTOPREFLOPT`) is a letter for the
+  same reason.
 - `peek_save` and `multiway::save::check` read the whole file before the loaded
   spot is dropped: every block has a checksum.
 - Saving a loaded solve again must give the same bytes, or a solve would wear
   out by being opened and saved.
-- Tests: `cargo test --release -p solver --test save_small --test save_compat`,
-  `cargo test --release -p solver --lib pack::`, the same with
-  `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
+- Tests: `cargo test --release -p solver --test save_small --test save_trust
+  --test save_compat`, `cargo test --release -p solver --lib pack::`, the same
+  with `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
 
 Setup shows the spot that is open, whoever built it (`spot_request` of the
 status), and compares it with its own form to say "SETUP changed"

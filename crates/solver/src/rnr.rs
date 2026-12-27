@@ -32,11 +32,11 @@
 //! - p = 1 is today's solve (the dial is inactive); p = 0 is the unlocked
 //!   solve, bit for bit. One iteration costs an extra villain pass.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     cfr::{Discounts, Solver},
-    game::{fold_cfv, showdown_cfv, Dealt},
+    game::{fold_cfv, showdown_cfv, Dealt, Spot},
     query::PROFILE_LABEL,
     scratch::Buf,
     store::Store,
@@ -68,7 +68,7 @@ pub struct Trust {
 
 /// What a trust level buys and costs, in chips (pot-share EVs at the root,
 /// the Browse convention: EV_OOP + EV_IP = pot without rake).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrustReadout {
     pub trust: f64,
     pub hero: usize,
@@ -87,6 +87,32 @@ pub struct TrustReadout {
     pub hero_worst_case_ev: Option<f64>,
     /// Convergence of the trust game in chips (what `Solver::run` targets).
     pub exploitability: f64,
+}
+
+impl TrustReadout {
+    /// Whether it says something, and about the dial `r`.
+    pub(crate) fn is_of(&self, r: &Trust) -> bool {
+        let evs = [
+            self.hero_ev_vs_read,
+            self.hero_ev_vs_mixture,
+            self.villain_best_response_ev,
+            self.exploitability,
+        ];
+        // (as the dial has it: a long number read from a file may be off in its last digit)
+        self.trust as f32 == r.trust
+            && self.villain == r.villain
+            && (evs.iter().chain(&self.hero_worst_case_ev)).all(|x| x.is_finite())
+    }
+}
+
+/// The owner of the profile locks among the locks with these labels, if any.
+pub(crate) fn villain_of<'a>(
+    spot: &Spot,
+    mut labels: impl Iterator<Item = (u32, &'a str)>,
+) -> Option<usize> {
+    labels
+        .find(|(_, l)| l.starts_with(PROFILE_LABEL))
+        .map(|(idx, _)| spot.tree.nodes[idx as usize].player as usize)
 }
 
 /// What a restart leaves of a solve (`Solver::restart`).
@@ -236,10 +262,8 @@ impl Solver {
 
     /// The profiled player: the owner of the profile locks, if any.
     pub fn read_villain(&self) -> Option<usize> {
-        self.lock_labels
-            .iter()
-            .find(|(_, l)| l.starts_with(PROFILE_LABEL))
-            .map(|(&idx, _)| self.spot.tree.nodes[idx as usize].player as usize)
+        let labels = self.lock_labels.iter();
+        villain_of(&self.spot, labels.map(|(&idx, l)| (idx, l.as_str())))
     }
 
     /// The dial when it changes the solve: trust below 1 and a profile lock

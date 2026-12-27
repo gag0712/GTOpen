@@ -286,6 +286,8 @@ export class Browser {
     this.line = [];        // the full navigated line (cursor can sit anywhere on it)
     this.lineHistory = null; // cached node history for the whole line (ribbon source)
     this.preflop = null;   // {oop, ip, potBb, effStackBb, segments} from preflop study setup, else null
+    this.villainLocked = null; // the player a model is on for, once the server has said so (syncVillainLocked)
+    this.villainLockEvidence = null;
     this.seats = null;     // seat names of a three-player spot, in the order they act
     this.positions = null; // [first, last] position names of a two-player spot, else null
     this.view = null;
@@ -742,8 +744,9 @@ export class Browser {
     // the line stays in view while the page scrolls, as long as it carries locks
     this.browseTop?.classList.toggle('has-locks', shown);
     // a model that is on is the chip here, not a second button beside it
-    const modelChip = shown && lv && this.villainLocked !== null && profile[this.villainLocked] &&
-      this.preflop?.villains?.[this.villainLocked === 0 ? 'oop' : 'ip'] ? this.villainLocked : null;
+    const modelChip = shown && lv && this.villainLocked !== null && profile[this.villainLocked] ? this.villainLocked : null;
+    // its name comes from the Preflop Lab: after LOAD or a restart nobody may know it
+    const model = p => this.preflop?.villains?.[p === 0 ? 'oop' : 'ip'];
     if (modelChip !== this._modelChipFor) {
       this._modelChipFor = modelChip;
       this.renderVillainLocks();
@@ -758,7 +761,7 @@ export class Browser {
     // repaint only on a real change: this runs on every status poll, and a
     // rebuilt bar would drop the tooltip or the focus the user has on it
     const key = JSON.stringify([lv, lv ? null : labels, pending, solve, this.path, this.player,
-      this.villainLocked, dial?.label, [...this.lockCells].map(([at, cells]) => [at, cells.size])]);
+      this.villainLocked, modelChip !== null && model(modelChip)?.name, dial?.label, [...this.lockCells].map(([at, cells]) => [at, cells.size])]);
     // open or closed is set on the chip as it stands: a chip rebuilt under
     // the pointer would leave its tooltip behind
     const syncModelChip = () => {
@@ -783,20 +786,19 @@ export class Browser {
       profile.forEach((n, p) => {
         if (!n) return;
         const who = this.posLabel(p);
-        const v = this.preflop?.villains?.[p === 0 ? 'oop' : 'ip'];
+        const v = model(p);
         const remove = () => (v && this.villainLocked === p ? this.toggleVillainLock(p, v) : this.clearProfileLocks());
         const removeTip = `Remove the player model from ${who}. Your own locks stay.`;
-        if (modelChip === p) {
-          // the model this page turned on: its chip also opens trust the read
-          chip(`\u{1F512} ${who} = ${v.name}${dial ? ` \u00b7 ${dial.label} \u25be` : ''}`,
-            `Every ${who} decision after the flop is locked to ${v.name}: ${n} decisions, at the model's bet, fold and raise rates.` +
-            (dial ? ' Click for trust the read and SWEEP.' : ''), {
-              model: true, go: dial ? () => this.onModelChip?.() : null, remove, removeTip,
-            });
-          return;
-        }
-        chip(`${who} · every decision · plays like a player model`,
-          `${n} of ${who}'s decisions are locked to the model's bet, fold and raise rates.`, { remove, removeTip });
+        // its chip also opens trust the read
+        const on = modelChip === p, opens = on ? dial : null;
+        const text = on && v ? `\u{1F512} ${who} = ${v.name}` : `${who} · every decision · plays like a player model`;
+        const tip = on && v
+          ? `Every ${who} decision after the flop is locked to ${v.name}: ${n} decisions, at the model's bet, fold and raise rates.`
+          : `${n} of ${who}'s decisions are locked to the model's bet, fold and raise rates.`;
+        chip(text + (opens ? ` \u00b7 ${opens.label} \u25be` : ''),
+          tip + (opens ? ' Click for trust the read and SWEEP.' : ''), {
+            model: on, go: opens ? () => this.onModelChip?.() : null, remove, removeTip,
+          });
       });
       for (const l of lv.locks) {
         const who = this.posLabel(l.player);
