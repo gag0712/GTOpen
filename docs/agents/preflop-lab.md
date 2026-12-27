@@ -51,7 +51,7 @@ game). Config shape (see `PreflopConfig` in
   of the splash v10), which older binaries refuse; the page asks for a restart
   before building one (`unsupportedPreflopFeatures` in `web/js/version.js`:
   GG Network rake alone needs server level 21, the new raise sizes and a big
-  blind ante need 8 and a splash pot 12), never sends `rake_threebet` with
+  blind ante need 8, a splash pot 12 and a side game 66), never sends `rake_threebet` with
   `no_flop_no_drop: false`, and with rake 0 (including ICM's forced zero)
   sends the plain No Flop, No Drop game, which needs neither the restart nor
   the `GTOPREFLOPB` format.
@@ -96,8 +96,7 @@ game). Config shape (see `PreflopConfig` in
   (`preflop/leaf_icm.rs`, `gpu/leaf_icm.cu`, trained by
   `tools/leafnet/money.py`), which corrects two-player flops for what prizes
   and bounties change and is exactly zero for chips; such a game saves as
-  `GTOPREFLOPE` (v14) and needs a server of level 38. The card test is
-  `leaf_tests`; change the processor and the card code together.
+  `GTOPREFLOPE` (v14) and needs a server of level 38.
   Through the API a game can also use "balanced"
   (relative class priors, pot-conserving HU shares, explicit configured
   rake, charged once on the pot at the flop). Neither is a newly trained
@@ -107,6 +106,11 @@ game). Config shape (see `PreflopConfig` in
   `fourbet_mults_by_seat` split later raises from the 3-bet menu; omission
   retains the original all-round multiplier inheritance. These features
   save as v4, which older binaries refuse.
+- Three engines run these nets: the CPU's (`leaf_model.rs`, `leaf3.rs`,
+  `leaf_icm.rs`), the card's (`gpu/leafnet.cu`, `net.cu`, `leaf3.cu`,
+  `leaf_icm.cu`) and the Mac's (`metal/preflop/nets.metal`). Change what a net
+  is told, or what is made of its answer, in all three together. The tests are
+  `leaf_tests` and `leaf3_tests` for a card, `nets_tests` for a Mac.
 - Sizes that follow the action (all off unless set; the UI's built-in
   scenarios turn them on): `limper_extra` (bb added to every open per limper
   already in), `caller_extra` (1 = a re-raise adds what the callers of the
@@ -152,6 +156,24 @@ game). Config shape (see `PreflopConfig` in
   Games without bounties have it since 27 December 2026: a save from before
   has no `split_pots` in its header and opens without its accuracy
   (`load_measured`).
+- Side games: `side_game` (the form's Side game list: stand-up, squid, a prize
+  for one seat) is money that depends on who wins the pot and never on the
+  cards. `SideGame::gains` turns it into `gains[winner][seat]`, and every
+  terminal goes through the ICM tables (`IcmTables::build_side`), so
+  `s.icm` is set in a cash game too: ask `cfg.icm` when you mean tournament
+  prizes. Rake and the three-player leaf net work with it, ICM does not. The
+  leaf nets see `felt_pot`, the pot plus what winning it is worth. Never on
+  the shared-CDF or large-game GPU plans. A flop export carries `side_gains`,
+  and every page path that copies an export's `icm` to a spot copies that too.
+  Never hand a flop of such a game on as an ordinary one: the pool
+  (`share_situation`) and `datagen leaves` / `leaves3` refuse the game.
+  Saves as `GTOPREFLOPF` (v15), with the trust dial below 100% as
+  `GTOPREFLOPU`. See "Side games" in
+  `docs/technical_reference.md`; tests in `crates/solver/src/side_game.rs`,
+  `crates/solver/src/preflop/side_game_tests.rs`,
+  `crates/solver/tests/side_game.rs`, `side_game_rounds.rs` and
+  `side_game_saves.rs`, `crates/server/tests/side_games.rs` and
+  `node tools/test_preflop_side_game.mjs`.
 - Bounties: `icm.bounties` (`{seats, elsewhere, paid, start?}`, the payouts'
   unit; the form counts in starting bounties) adds the bounties taken and a
   chip share of the ones left to every ICM outcome (`icm/bounty.rs`,
@@ -219,8 +241,8 @@ max-exploit; 409 while running), `hero`, `lock`/`unlock`/`locks/clear` (see
 "Locks on one spot"), `trust` `{"trust":p|null}` (HERO's "trust the read"
 dial, see the [technical reference](../technical_reference.md#trust-the-read-preflop-hero-mode)),
 `save`/`load`/`saves` (named baselines — save solved baselines, reloading beats
-re-solving; with the dial on a game saves as `GTOPREFLOPT`, with what the
-free types learned, and LOAD goes on from there),
+re-solving; with the dial on a game saves as `GTOPREFLOPT`, or `GTOPREFLOPU`
+with a side game, with what the free types learned, and LOAD goes on from there),
 `export` (send a HU flop node to the postflop solver).
 
 `HudStats` for `generate`: `vpip, pfr, threebet, fold_to_3bet, squeeze,

@@ -101,9 +101,11 @@ A game under "GTOpen's solver (Leafnet model)" that names a net in `leaf_net_3p`
 the net's value to the check-down value of every flop three players see with chips behind and one pot
 (`crates/solver/src/preflop/leaf3.rs`). With `LEAF_NET_3P=RUN/leaf_net_3p.bin` in the environment a game that
 names none uses that file. The net runs again as often as the heads-up one, on the card where a card solves
-(`preflop/gpu/leaf3.rs`, every plan, large-game mode included). The tests for a card are
+(`preflop/gpu/leaf3.rs`, every plan, large-game mode included) and on a Mac's GPU where that does
+(`metal/preflop/nets.rs`). The tests for a card are
 `cargo test --release --features gpu -p solver --lib leaf3_tests -- --test-threads=1` and, for large-game
-mode, the same with `three_player_net`.
+mode, the same with `three_player_net`. For a Mac they are
+`cargo test --release --features metal -p solver --lib nets_tests -- --test-threads=1`.
 
     cargo run --release -p solver --example multiway_shape -- GAME 600 RUN/leaf_net_3p.bin
 

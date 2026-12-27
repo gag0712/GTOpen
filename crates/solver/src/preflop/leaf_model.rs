@@ -117,12 +117,12 @@ pub(crate) struct LeafFixAt {
 /// Rounds between two refreshes of the learned values. The oftener, the fewer
 /// rounds a solve needs: to 0.005 bb a six-handed game takes 700 at 5 and 1,500
 /// at 50, an eight-handed one 250 and 550. At 2 it takes no fewer. A refresh
-/// lasts about half a round of such a game on a card and one to two on the
-/// processor. Checks (`check_plan`) fall on these rounds too: a check where the
-/// nets just ran does not need them again.
+/// lasts about half a round of such a game on a card or a Mac's GPU and less on
+/// the processor. Checks (`check_plan`) fall on these rounds too: a check where
+/// the nets just ran does not need them again.
 pub const REFRESH_EVERY: u32 = 5;
 /// The same where a card or a Mac's GPU plays the rounds and the processor runs
-/// the nets, which takes as long as ten rounds and more.
+/// the nets, which takes as long as several rounds.
 pub const REFRESH_EVERY_APART: u32 = 25;
 
 /// Flops the processor gives the nets at once: enough for `layer.rs`, few enough
@@ -751,20 +751,20 @@ impl PreflopSolver {
 
     /// True when the standard on-device Leafnet refresh path covers this game's
     /// settings (no research pin/blocking rules and no external correction file).
-    #[cfg(feature = "card")]
+    #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
     pub(crate) fn leaf_can_run_on_gpu(&self) -> bool {
         self.leaf.as_ref().is_some_and(|st| {
             !st.nodes.is_empty() && st.books == LeafBooks::default() && st.fix.is_none()
         })
     }
 
-    #[cfg(feature = "card")]
+    #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
     pub(crate) fn leaf_net_arc(&self) -> Option<&Arc<LeafNet>> {
         self.leaf.as_ref().map(|st| &st.net)
     }
 
     /// The payout net of this game and its flops (leaf_icm.rs).
-    #[cfg(feature = "card")]
+    #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
     pub(crate) fn leaf_payout_net(&self) -> Option<&LeafPayouts> {
         self.leaf.as_ref()?.payout.as_ref()
     }
@@ -814,9 +814,46 @@ impl PreflopSolver {
         }
     }
 
+    /// The net's output for the average strategies of `iteration`, which a
+    /// Mac's GPU ran it on (metal/preflop/nets.rs), as `leaf_bring_latest`
+    /// leaves it.
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub(crate) fn leaf_take_latest(&mut self, latest: Vec<f32>, iteration: u32) {
+        if let Some(st) = self.leaf.as_mut() {
+            st.latest = latest;
+            st.fresh_at = Some(iteration);
+        }
+    }
+
+    /// A scheduled refresh with that output, as `refresh_leaf_values` makes one
+    /// with its own. `reached`: the terminals that both players reach, for a
+    /// blend leaves the others as they are.
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub(crate) fn leaf_take_refresh(&mut self, latest: Vec<f32>, iteration: u32, reached: &[bool]) {
+        self.leaf_measure_end();
+        self.leaf_take_latest(latest, iteration);
+        let Some(st) = self.leaf.as_mut() else {
+            return;
+        };
+        let w = st.weight.unwrap_or(2.0 / (st.refreshes as f32 + 2.0));
+        if st.corr.is_empty() || w >= 1.0 {
+            st.corr = st.latest.clone();
+        } else {
+            const EACH: usize = 2 * NUM_CLASSES;
+            let blocks = st.corr.chunks_mut(EACH).zip(st.latest.chunks(EACH));
+            for ((block, new), _) in blocks.zip(reached).filter(|(_, reached)| **reached) {
+                for (c, n) in block.iter_mut().zip(new) {
+                    *c = (1.0 - w) * *c + w * n;
+                }
+            }
+        }
+        st.refreshes += 1;
+        st.version += 1;
+    }
+
     /// Static per-leaf metadata for GPU feature construction:
     /// `(meta_10_per_leaf, room_per_leaf, rake_scale_per_leaf)`.
-    #[cfg(feature = "card")]
+    #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
     pub(crate) fn leaf_static_metadata(&self) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
         let st = self.leaf.as_ref()?;
         let n = st.nodes.len();
@@ -832,7 +869,7 @@ impl PreflopSolver {
                 .iter()
                 .map(|&q| self.cfg.left(q as usize, nd.invested[q as usize]))
                 .fold(f64::MAX, f64::min);
-            let pot = nd.pot;
+            let pot = self.felt_pot(nd);
             let pot_type = pot_type_for_raises(nd.raises);
             meta.extend_from_slice(&[
                 pot.ln() as f32,
@@ -846,7 +883,7 @@ impl PreflopSolver {
                 meta.push(if t == pot_type { 1.0 } else { 0.0 });
             }
             room.push((stack / pot) as f32);
-            rake_scale.push(((pot - self.rake_of(pot)) / pot) as f32);
+            rake_scale.push(((nd.pot - self.rake_of(nd.pot)) / nd.pot) as f32);
         }
         Some((meta, room, rake_scale))
     }
@@ -1002,10 +1039,11 @@ impl PreflopSolver {
                     .iter()
                     .map(|&q| self.cfg.left(q as usize, nd.invested[q as usize]))
                     .fold(f64::MAX, f64::min);
+                let pot = self.felt_pot(nd);
                 let spot = LeafSpot {
                     range: [&range[0], &range[1]],
                     balanced: [&balanced[0], &balanced[1]],
-                    pot_bb: nd.pot,
+                    pot_bb: pot,
                     stack_bb: stack,
                     rake_frac: self.cfg.rake_pct / 100.0,
                     rake_cap_bb: self.cfg.rake_cap,
@@ -1021,7 +1059,7 @@ impl PreflopSolver {
                     spot.pot_type,
                 );
                 let pot_type = spot.pot_type;
-                let invested = seats.map(|q| nd.invested[q as usize] / nd.pot);
+                let invested = seats.map(|q| nd.invested[q as usize] / pot);
                 let [b0, b1] = balanced;
                 let balanced: Vec<f32> = b0.into_iter().chain(b1).collect();
                 let norm = [
@@ -1033,7 +1071,7 @@ impl PreflopSolver {
                     x,
                     balanced,
                     shift,
-                    room: (stack / nd.pot) as f32,
+                    room: (stack / pot) as f32,
                     norm,
                     joint: mass[0] as f64 * mass[1] as f64,
                     invested,
@@ -1461,9 +1499,9 @@ impl PreflopSolver {
     /// GTOpen solve produced, so a game with a player model, a frozen seat,
     /// a lock (or one taken off and not solved without since) or a seat that
     /// may not raise is refused (its ranges are partly somebody's own
-    /// input), and so are tournament payouts (their flop
-    /// values are not chips) and a game solved for too few rounds to mean
-    /// anything.
+    /// input), and so are tournament payouts and side games (their flop
+    /// values are not chips alone) and a game solved for too few rounds to
+    /// mean anything.
     pub fn share_situation(&self, path: &[usize]) -> Result<crate::share::Situation, String> {
         use crate::share::{class_weights, Situation, Table, MIN_ROUNDS};
         if self.has_overrides() || self.hero.is_some() || self.locks_moved() {
@@ -1474,6 +1512,9 @@ impl PreflopSolver {
         }
         if self.cfg.icm.is_some() {
             return Err("the game pays tournament prizes".into());
+        }
+        if self.cfg.side_game.is_some() {
+            return Err("the game has a side game".into());
         }
         if self.iteration < MIN_ROUNDS {
             return Err(format!("the game was solved for under {MIN_ROUNDS} rounds"));

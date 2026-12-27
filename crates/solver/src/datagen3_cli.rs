@@ -507,6 +507,7 @@ pub fn leaves3(o: &Opts) {
     if s.cfg.icm.is_some() {
         fail(format!("{game}: the game pays tournament prizes"));
     }
+    super::no_side_game(game, &s);
     let mut all = s.three_way_flop_leaves();
     let in_game = all.len();
     let total: f64 = all.iter().map(|l| l.reach * l.pot_bb).sum();

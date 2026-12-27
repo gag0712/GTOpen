@@ -108,7 +108,8 @@ pub struct Spot {
     pub hand_perm: [Vec<Vec<u16>>; 2],
     /// holding[p][card]: the hands of player p that hold the card.
     holding: [Vec<Vec<u16>>; 2],
-    /// Per-player terminal payoffs when the spot pays tournament prizes.
+    /// Per-player terminal payoffs when the spot pays tournament prizes or
+    /// has a side game.
     pub icm: Option<std::sync::Arc<crate::icm::postflop::HuIcmPayoffs>>,
 }
 
@@ -407,8 +408,15 @@ impl Spot {
             hand_perm[1].swap(0, id);
         }
 
-        let icm = match &config.tree.icm {
-            Some(icm) => {
+        let icm = match (&config.tree.icm, &config.tree.side_gains) {
+            (Some(_), Some(_)) => return Err(crate::side_game::NOT_WITH_ICM.into()),
+            (None, Some(gains)) => {
+                crate::side_game::validate_gains(gains, 2)?;
+                Some(std::sync::Arc::new(
+                    crate::icm::postflop::HuIcmPayoffs::build_side(&tree, gains),
+                ))
+            }
+            (Some(icm), None) => {
                 let (stack, rake) = (config.tree.effective_stack, config.tree.rake_pct);
                 match strictness {
                     Strictness::Strict => icm.validate(2, stack, rake)?,
@@ -420,7 +428,7 @@ impl Spot {
                     crate::icm::postflop::HuIcmPayoffs::build(&tree, icm),
                 ))
             }
-            None => None,
+            (None, None) => None,
         };
         Ok(Spot {
             icm,
@@ -438,8 +446,8 @@ impl Spot {
         })
     }
 
-    /// Player p's payoff at fold terminal `node_idx`: chips, or its ICM
-    /// prize change in bb equivalents.
+    /// Player p's payoff at fold terminal `node_idx`: chips (with what a side
+    /// game adds), or its ICM prize change in bb equivalents.
     #[inline]
     pub fn fold_payoff(&self, node_idx: u32, node: &crate::tree::Node, p: usize) -> f32 {
         match &self.icm {
@@ -478,7 +486,8 @@ impl Spot {
     }
 
     /// What the whole pot at `node` is worth to each player, in the units of
-    /// the EVs, where that is not the pot itself: with prizes at stake.
+    /// the EVs, where that is not the pot itself: with prizes at stake, or a
+    /// side game.
     pub fn pot_worth(&self, node: &crate::tree::Node) -> Option<[f64; 2]> {
         let t = self.icm.as_ref()?;
         Some([0, 1].map(|p| t.pot_worth(p, node.put)))

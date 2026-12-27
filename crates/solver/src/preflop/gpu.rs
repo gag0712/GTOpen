@@ -1267,9 +1267,10 @@ pub fn tree_need_mb(s: &PreflopSolver) -> f64 {
 
 /// `minimum_need_mb` for a game that is not built yet, from the counts of
 /// the size walk (`estimate_tree`): a fresh game, with no locked strategies
-/// or trust dial. It leaves out the ICM tables and the opt-in 3-way table,
-/// which the walk does not count, and the three-player net's corrections
-/// when only the research switch LEAF_NET_3P turns them on.
+/// or trust dial. It leaves out the tables of a game with payouts or a side
+/// game and the opt-in 3-way table, which the walk does not count, and the
+/// three-player net's corrections when only the research switch LEAF_NET_3P
+/// turns them on.
 pub fn minimum_need_of(cfg: &super::PreflopConfig, est: &super::TreeEstimate) -> f64 {
     let (nc, np) = (NUM_CLASSES as f64, cfg.positions.len() as f64);
     let (n, arena, g) = (est.nodes as f64, est.arena_len as f64, &est.gpu);
@@ -1697,10 +1698,10 @@ impl PreflopGpu {
                 "blockers (card removal) need the coupled multiway model on the GPU".into(),
             );
         }
-        // ICM rewrites the terminal money per traverser, which only the
-        // normal plan's kernels read.
+        // ICM (and a side game) rewrites the terminal money per traverser,
+        // which only the normal plan's kernels read.
         if s.icm.is_some() && (cohorts || unrolled || _narrow) {
-            return Err("ICM games use the normal GPU plan".into());
+            return Err("ICM games and side games use the normal GPU plan".into());
         }
         // Side-pot terminals (unequal stacks) and the 3-way table have their
         // own kernels in the normal plan only; the shared-CDF throughput

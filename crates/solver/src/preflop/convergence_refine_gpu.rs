@@ -213,6 +213,9 @@ impl PreflopSolver {
         if self.multiway_equity_model() != "coupled_deck_v1" {
             return Err("compact GPU research requires the canonical coupled model".into());
         }
+        if self.icm.is_some() {
+            return Err("compact GPU research has no prizes and no side games".into());
+        }
         let plan = self.research_refinement_plan(path)?;
         let (root, mut reaches) = self.walk(path)?;
         for range in &mut reaches {
@@ -292,8 +295,10 @@ impl PreflopSolver {
             lock_book: Default::default(),
             realization_note: self.realization_note.clone(),
             multiway: self.multiway.clone(),
+            share: Default::default(),
             three_way: self.three_way.clone(),
             icm: None,
+            side: None,
             stop_flag: self.stop_flag.clone(),
             contextual_cache: Default::default(),
             trust: None,

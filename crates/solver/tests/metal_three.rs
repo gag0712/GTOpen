@@ -58,6 +58,17 @@ fn raked(mut config: MwSpotConfig) -> MwSpotConfig {
     config
 }
 
+/// The same with a side game: another amount for each player, and to one of them
+/// it is nothing who of the others wins.
+fn with_side_game(mut config: MwSpotConfig) -> MwSpotConfig {
+    config.tree.side_gains = Some(vec![
+        vec![18.0, -12.0, -6.0],
+        vec![-3.0, 3.0, 0.0],
+        vec![-15.0, -12.0, 27.0],
+    ]);
+    config
+}
+
 /// The same for tournament prizes, five players left, with a bounty on each of
 /// the three in a progressive knockout.
 fn for_prizes(mut config: MwSpotConfig, bounties: Option<[f64; NP]>) -> MwSpotConfig {
@@ -221,6 +232,8 @@ fn first_rounds_are_the_cpus() {
         (prizes("Ks9d4c7h2s", [25.0, 140.0, 60.0], None), 2),
         (prizes("9h9d8c8s", [20.0, 60.0, 45.0], None), 1),
         (prizes("Ks9d4c7h", [60.0; NP], Some([12.0, 3.0, 6.0])), 1),
+        (side_game("Ks9d4c7h2s", [25.0, 140.0, 60.0]), 2),
+        (side_game("9h9d8c8s", [20.0, 60.0, 45.0]), 1),
     ] {
         let name = format!("{} {:?}", config.board, config.tree.stacks);
         let spot = spot(config);
@@ -267,6 +280,24 @@ fn rounds_come_as_far_as_the_cpus() {
 
 fn prizes(board: &str, stacks: [f64; NP], bounties: Option<[f64; NP]>) -> MwSpotConfig {
     for_prizes(config(board, stacks, "75", "a"), bounties)
+}
+
+fn side_game(board: &str, stacks: [f64; NP]) -> MwSpotConfig {
+    with_side_game(raked(config(board, stacks, "75", "a")))
+}
+
+/// Money of a side game on top of raked chips.
+#[test]
+fn side_games_come_as_far_as_on_the_cpu() {
+    use Algorithm::Dcfr;
+    let river = side_game("Ks9d4c7h2s", [25.0, 140.0, 60.0]);
+    assert!(compare("river", river, true, Dcfr, 300) < 0.2);
+    for iso in [false, true] {
+        let turn = side_game("9h9d8c8s", [20.0, 60.0, 45.0]);
+        assert!(compare("turn", turn, iso, Dcfr, 160) < 0.5);
+        let flop = side_game("KsQs2d", [30.0, 45.0, 60.0]);
+        compare("flop", flop, iso, Dcfr, 20);
+    }
 }
 
 /// Tournament prizes and bounties: it also counts who of the others wins.
