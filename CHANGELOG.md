@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.118.3 - 2026-12-27
+
+- A solve that comes out exact is no longer taken for one you stopped. That happens only in a very small spot, for example with nearly every decision locked: rounding measured what was left to gain a hair under zero, and the app reads that as "stopped". My Hands ended its check of all hands there, and a report left the board out.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.118.1 - 2026-12-27
 
 - This version brings what the original GTOpen has repaired up to its version 1.73.7, and what its pull request 352 repairs. Thanks to Atatapupu, who found and repaired nearly all of it (pull requests 342, 343, 344 and 349 to 352), and to Thomas-MMJ for the smaller three-player spots (338).

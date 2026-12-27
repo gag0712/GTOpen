@@ -5,6 +5,8 @@
 
 #![cfg(all(feature = "metal", target_os = "macos"))]
 
+mod all_locked;
+
 use std::sync::Arc;
 
 use solver::{
@@ -364,6 +366,11 @@ fn locks_hold() {
     let e_cpu = cpu.exploitability() / 60.0 * 100.0;
     println!("locked flop: gap cpu {e_cpu:.4}% metal {e_gpu:.4}%");
     assert!(e_gpu < e_cpu + 0.1);
+}
+
+#[test]
+fn nothing_is_left_to_gain_where_every_decision_is_locked() {
+    all_locked::leave_nothing_to_gain(|s| MetalSolver::new(s).unwrap().exploitability(s).unwrap());
 }
 
 /// What "closer from here" and "other bet sizes" solve (`solver::resize`): a
