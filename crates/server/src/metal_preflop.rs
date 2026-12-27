@@ -17,6 +17,7 @@ use solver::{
     },
     preflop::{
         rnr::PfTrustReadout, sample_share::SharePlan, PreflopConfig, PreflopSolver, TreeEstimate,
+        REFRESH_EVERY, REFRESH_EVERY_APART,
     },
 };
 
@@ -143,7 +144,11 @@ pub(crate) fn solve(
         return true;
     };
     drop(card);
-    let round = lock_unpoisoned(solver).iteration;
+    let round = {
+        let mut s = lock_unpoisoned(solver);
+        s.leaf_refresh_every(REFRESH_EVERY);
+        s.iteration
+    };
     println!("preflop: solving on the CPU from round {round} ({why})");
     let mut st = lock_unpoisoned(status);
     st.gpu_note = if st.gpu {
@@ -176,12 +181,16 @@ fn solve_loop(
     learning: &mut SharePlan,
 ) -> Result<(), String> {
     let (mut gpu, mut round) = {
-        let s = lock_unpoisoned(solver);
+        let mut s = lock_unpoisoned(solver);
         #[cfg(test)]
         if crate::metal_preflop_tests::full(status) {
             MetalPreflop::with_budget(&s, 1_000_000)?;
         }
-        (MetalPreflop::for_solve(&s)?, s.iteration)
+        let gpu = MetalPreflop::for_solve(&s)?;
+        if !gpu.runs_the_nets(&s) {
+            s.leaf_refresh_every(REFRESH_EVERY_APART);
+        }
+        (gpu, s.iteration)
     };
     lock_unpoisoned(status).gpu = true;
     gpu.learn_on(learning.samples())?;
@@ -206,7 +215,7 @@ fn solve_loop(
             if !copied {
                 pf_publish_gpu_snapshot(&mut s, status, round, |s| gpu.sync_to_cpu(s))?;
             }
-            s.leaf_settle(false);
+            gpu.leaf_settle(&mut s);
             pf_finish_preflop(&mut s, status, "stopped", PfEnd::Interrupted, None);
             return Ok(());
         }
@@ -294,7 +303,7 @@ fn solve_loop(
             continue;
         };
         // priced as it was just measured, and as a reload will price it
-        s.leaf_settle(false);
+        gpu.leaf_settle(&mut s);
         pf_finish_preflop(&mut s, status, reason, end, None);
         return Ok(());
     }
@@ -310,11 +319,7 @@ fn check(
     solver: &Mutex<PreflopSolver>,
     abandon: &AtomicBool,
 ) -> Result<Option<Checked>, String> {
-    let ready = {
-        let mut s = lock_unpoisoned(solver);
-        s.leaf_measure_begin();
-        gpu.upload_leaf_corr(&s)
-    };
+    let ready = gpu.leaf_measure_begin(&mut lock_unpoisoned(solver));
     // (the solver can be browsed while the GPU measures)
     let measured = ready.and_then(|_| gpu.check(Some(abandon)));
     {

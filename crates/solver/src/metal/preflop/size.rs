@@ -4,7 +4,7 @@
 
 use std::sync::OnceLock;
 
-use super::Device;
+use super::{nets::Sizes, Device};
 use crate::{
     preflop::{equity::NUM_CLASSES, metal_plan, PreflopConfig, PreflopSolver, TreeEstimate},
     sysmem::untouched_bytes,
@@ -37,7 +37,8 @@ pub fn most() -> Option<u64> {
 }
 
 /// Bytes of GPU buffers a new game takes beside the CPU's copy, to a few
-/// percent. (`bytes_of` counts them once the game is laid out.)
+/// percent. (`bytes_of` counts them once the game is laid out.) The leaf nets
+/// are in it, though a game may go without them where it only just fits.
 pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
     const NC: u64 = NUM_CLASSES as u64;
     let (seats, g) = (cfg.positions.len() as u64, &est.gpu);
@@ -47,10 +48,15 @@ pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
     let ends = est.nodes - est.action_nodes;
     let reaches = seats + edges;
     let values = 1 + ends + g.level_widths[0] + g.level_widths[1];
-    let corrections = match (cfg.realization.as_str(), &cfg.leaf_net_3p) {
-        ("leafnet", Some(_)) => 2 * g.leaf_terminals + 3 * g.leaf3_terminals,
-        ("leafnet", None) => 2 * g.leaf_terminals,
-        _ => 0,
+    let [two, three] = match (cfg.realization.as_str(), &cfg.leaf_net_3p) {
+        ("leafnet", Some(_)) => [g.leaf_terminals, g.leaf3_terminals],
+        ("leafnet", None) => [g.leaf_terminals, 0],
+        _ => [0, 0],
+    };
+    let corrections = 2 * two + 3 * three;
+    let nets = match two + three {
+        0 => 0,
+        _ => Sizes::named(cfg).bytes([two as usize, three as usize]),
     };
     // Two players all in, and others who folded: a row each for how often they
     // split, or fewer, unless prizes go by chips.
@@ -72,7 +78,7 @@ pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
     let sees = if payouts > 0 { ends * seats } else { plays };
     let prizes = payouts * (sees * 8 + ends * 15 + plays * (4 + 2 * seats));
     let numbers = 2 * est.arena_len + blocks + weights + tree + 5 * sees + 4 * plays + prizes;
-    4 * numbers + TABLES
+    4 * numbers + TABLES + nets
 }
 
 /// What the models, locks and trust dial of a game add to that, and the table

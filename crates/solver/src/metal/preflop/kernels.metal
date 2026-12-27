@@ -73,7 +73,7 @@ struct Tables {
     device const uint* pairs;     // the table for three players (ThreeTables in plan.rs)
     device const float4* jointly;
     device const float4* dealt;
-    device const float* corrections;
+    device float* corrections; // (nets.metal writes them)
     device const float* reads; // their reaches, laid out like the learners' arenas
     device float* reach;
     device float* mass;
@@ -84,6 +84,14 @@ struct Tables {
     device float* sums;
     device float* values;
     device float* roots;
+    // The leaf nets' (nets.metal): the flops they price, all weights, what the
+    // payouts make of each flop, the payout net's inputs for the cards of each
+    // class, and working space.
+    device const struct Flop* flops;
+    device const float* weights;
+    device const float* stakes;
+    device const float4* cards;
+    device float* rows;
     float low, high; // limits of the calibrated realization
     uint seats;
     uint blockers;
@@ -100,6 +108,9 @@ struct Args {
     uint add;          // pots: 1 = not the terminal's first
     float pos, neg, sums; // discounts
     uint batch, batches;  // deck: the first run of 32 particles and how many of them, round the end
+    // The leaf nets': the first flop of the batch, where the rows a step reads
+    // and writes start and how long they are, and where its weights start.
+    uint start, from, to, weights, inputs, outputs;
 };
 
 #define EACH                                                          \
@@ -197,12 +208,19 @@ kernel void ranks(EACH)
     t.ranks[b * 13 + rank] = 0.25f * sum;
 }
 
+// How many hands a class has.
+inline float combos(uint h)
+{
+    const uint hi = h / 13, lo = h % 13;
+    return hi == lo ? 6.f : hi > lo ? 4.f : 12.f;
+}
+
 // The chance that the other seats hold hands that come this far, for class h
 // of seat p: with blockers each range less the hands p's own cards rule out.
 inline float chance(constant Tables& t, device const uint* src, uint p, uint h)
 {
     const uint hi = h / 13, lo = h % 13;
-    const float combos = hi == lo ? 6.f : hi > lo ? 4.f : 12.f;
+    const float hands = combos(h);
     float c = 1.f;
     for (uint q = 0; q < t.seats; q++) {
         if (q == p) continue;
@@ -210,7 +228,7 @@ inline float chance(constant Tables& t, device const uint* src, uint p, uint h)
         float m = t.mass[b];
         if (t.blockers) {
             device const float* r = t.ranks + b * 13;
-            m = m - r[hi] - r[lo] + t.reach[b * NC + h] / combos;
+            m = m - r[hi] - r[lo] + t.reach[b * NC + h] / hands;
             m = max(0.f, (1326.f / 1225.f) * m);
         }
         c *= m;

@@ -49,6 +49,11 @@ GTOpen asks how much, and solves in what they leave: in smaller parts, or in
 numbers that take less room. That costs little. With half of the card taken, a
 two-player flop of the size above went on at the same speed.
 
+What they hold also lies all over the card, so there can be plenty of room but no
+large gap. Windows wants each block of memory in one gap, and puts one that finds
+none into the computer's own memory without a word, where the card works ten times
+slower. GTOpen notices and makes such a block of small pieces, one for each gap.
+
 If even the smallest form does not fit beside them, GTOpen takes the memory all
 the same. Windows then moves something into the computer's own memory, and the
 solve can take many times as long. It helps to close the other program before

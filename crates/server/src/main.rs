@@ -19,7 +19,7 @@ use solver::{
     cfr::{Algorithm, Solver},
     check_plan::CheckPlan,
     game::{Spot, SpotConfig},
-    preflop::sample_share::SharePlan,
+    preflop::{sample_share::SharePlan, REFRESH_EVERY},
     query::PathStep,
     range::Range,
     save::SavedTrust,
@@ -3178,6 +3178,7 @@ async fn pf_solve(
                     learning.measured(s.iteration, st.gap_total);
                 }
                 s.learn_on(learning.samples()).expect("whole steps");
+                s.leaf_refresh_every(REFRESH_EVERY);
             }
 
             // GPU when built with the feature, enabled, and the game fits the
@@ -3189,7 +3190,7 @@ async fn pf_solve(
             // no card (or no driver for it) is the processor's job, not an error
             let mut gpu: Option<solver::preflop::gpu::PreflopGpu> = if gpu_there() {
                 let budget = gpu_budget().0;
-                let s = lock_unpoisoned(&solver);
+                let mut s = lock_unpoisoned(&solver);
                 // The first time a card also loads its programs, and an AMD
                 // card has to show that it is right: some seconds, the page says so.
                 lock_unpoisoned(&status).phase = "starting".into();
@@ -3214,6 +3215,9 @@ async fn pf_solve(
                             Err(why) => {
                                 println!("preflop learning on every multiway sample: {why}")
                             }
+                        }
+                        if !g.runs_the_nets(&s) {
+                            s.leaf_refresh_every(solver::preflop::REFRESH_EVERY_APART);
                         }
                         let mut st = lock_unpoisoned(&status);
                         st.gpu = true;
@@ -3503,6 +3507,7 @@ async fn pf_solve(
                                 st.gpu_note =
                                     format!("GPU failed mid-solve: {err} — continuing on CPU");
                             }
+                            s.leaf_refresh_every(REFRESH_EVERY);
                             // the device's pass is lost; this one decides
                             completed = s.try_iterate();
                         }
@@ -3736,6 +3741,7 @@ async fn pf_solve(
                                     );
                                 }
                             }
+                            s.leaf_refresh_every(REFRESH_EVERY);
                             done = s.iteration.saturating_sub(start_round);
                             let mut st = lock_unpoisoned(&status);
                             st.gpu = false;

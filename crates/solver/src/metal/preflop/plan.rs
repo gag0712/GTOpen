@@ -22,6 +22,7 @@ use super::{
     balanced_family,
     equity::{class_prob, TieTable, NUM_CLASSES},
     icm::IcmFlat,
+    leaf3::{MAX_CORRECTION, META},
     multiway::{CoupledDeck, SAMPLES},
     three_way::ThreeWayTable,
     PNode, PreflopSolver, KIND_ACTION, KIND_POT_SHARE,
@@ -881,6 +882,85 @@ pub(crate) fn corrections(s: &PreflopSolver, out: &mut [f32]) {
 /// Changes whenever the corrections do.
 pub(crate) fn corrections_version(s: &PreflopSolver) -> (u32, u32) {
     (s.leaf_version(), s.leaf3_version())
+}
+
+/// A flop that a leaf net prices: `Flop` in nets.metal.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Flop {
+    /// The players' reach blocks, the first to act first.
+    pub ranges: [u32; 3],
+    /// Its first block of corrections.
+    pub corr: u32,
+    /// How much of their equity two players realize.
+    pub weight: [f32; 2],
+    /// The part of the pot that the rake leaves.
+    pub kept: f32,
+    /// The least and the most a hand of two players can win, in pots; for three
+    /// how far a correction may go.
+    pub low: f32,
+    pub high: f32,
+    /// The net's inputs about the pot.
+    pub pot: [f32; META],
+}
+
+/// The flops of the heads-up net and those of the three-player net, in the
+/// order of their corrections.
+pub(crate) fn flops(s: &PreflopSolver, plan: &Plan) -> [Vec<Flop>; 2] {
+    let block = |node: u32, seat: u8| plan.sources[node as usize * plan.seats + seat as usize];
+    let mut both = [Vec::new(), Vec::new()];
+    if let (Some(leaf), Some((pots, room, kept))) = (&s.leaf, s.leaf_static_metadata()) {
+        let flops = leaf.nodes.iter().zip(&leaf.seats).zip(pots.as_chunks().0);
+        for (k, ((&node, &[a, b]), &pot)) in flops.enumerate() {
+            let realized = &s.nodes[node as usize].r;
+            both[0].push(Flop {
+                ranges: [block(node, a), block(node, b), 0],
+                corr: 2 * k as u32,
+                weight: [a, b].map(|q| realized.get(q as usize).copied().unwrap_or(1.0)),
+                kept: kept[k],
+                low: -room[k],
+                high: 1.0 + room[k],
+                pot,
+            });
+        }
+    }
+    if let (Some(leaf), Some(pots)) = (&s.leaf3, s.leaf3_pot_inputs()) {
+        let flops = leaf.nodes.iter().zip(&leaf.seats).zip(pots.as_chunks().0);
+        for (k, ((&node, seats), &pot)) in flops.enumerate() {
+            let flop = Flop {
+                ranges: seats.map(|q| block(node, q)),
+                corr: (2 * both[0].len() + 3 * k) as u32,
+                low: -MAX_CORRECTION,
+                high: MAX_CORRECTION,
+                pot,
+                ..Flop::default()
+            };
+            both[1].push(flop);
+        }
+    }
+    both
+}
+
+/// Of each of these flops, the heads-up net's first: the reach blocks of the
+/// seats that folded, as they were when they came to it.
+pub(crate) fn folded(s: &PreflopSolver, plan: &Plan) -> Vec<Vec<u32>> {
+    let mut parents = vec![0; s.children.len()];
+    let decisions = s.nodes.iter().enumerate();
+    for (i, nd) in decisions.filter(|(_, nd)| nd.kind == KIND_ACTION) {
+        parents[nd.child_start as usize..][..nd.actions.len()].fill(i);
+    }
+    let two = s.leaf.iter().flat_map(|leaf| &leaf.nodes);
+    let three = s.leaf3.iter().flat_map(|leaf| &leaf.nodes);
+    let of_flop = |&node: &u32| {
+        let held = |node: usize, q: usize| plan.sources[node * plan.seats + q];
+        let gone = (0..plan.seats).filter(|q| s.nodes[node as usize].live >> q & 1 == 0);
+        gone.map(|q| {
+            let fold = held(node as usize, q) as usize - plan.seats;
+            held(parents[fold], q)
+        })
+        .collect()
+    };
+    two.chain(three).map(of_flop).collect()
 }
 
 /// The chances of one class against another, by the opponent's class

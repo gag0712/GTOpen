@@ -17,6 +17,33 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Not for tournaments, and the seven-deuce game is not in it yet. Share Solves leaves out flops with a side game.
 - Reports with tournament payouts: EQR in turn and river reports, and at the first decision of a flop report, now goes by the prize money that winning the pot brings, as everywhere else. It went by the chips in the pot. Make such a report again to get it.
 - Games without a side game give the same results as before.
+
+## 1.119.6 - 2026-12-27
+
+- Preflop Lab on a Mac: games with learned flop values solve faster, at the same accuracy. On an M1 Max an eight-handed game at 25 bb takes 4.8 seconds instead of 8.3, a six-handed 100 bb game 9.8 instead of 12.7, and a larger one with limps and two sizes to open 36 instead of 46. Four players at 40 bb take half a second instead of one and a half. A tournament on the bubble gains the least, about a tenth.
+- How: the Mac's graphics now work out what the flops are worth themselves, in a few thousandths of a second, or a few hundredths in a big game. So that is done every 5 rounds, as on a graphics card. Until now the processor did it, every 25 rounds.
+- With "trust the read" below 100% the processor still does it, and a solve takes as long as before.
+- Solving a game again gives slightly other numbers than before, just as close to the answer.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.119.5 - 2026-12-27
+
+- Preflop Lab on a computer without a graphics card: working out what the flops are worth, which happens every 5 rounds, takes about half the time. On a Ryzen 7 9800X3D that is 7 thousandths of a second instead of 15 in a six-handed 100 bb game, and 2 instead of 10 in an eight-handed one at 25 bb. A whole solve gets 2 to 5% shorter. The answers stay the same.
+- With a Mac's graphics it helps more, because the processor works out the flops there too.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.119.4 - 2026-12-27
+
+- AMD cards on Windows: a solve that needs much of the card's memory no longer crawls because other programs hold some of it. With nothing but the desktop open, a two-player flop of 12 GB took 434 ms a round on a Radeon RX 9070 XT. It takes 99 now, with the same answers.
+- Why: what the desktop, a browser or a game holds lies all over the card's memory. A solve needed large gaps between, and whatever found none went to the computer's own memory without a word, where the card works about ten times slower. GTOpen now fills the small gaps too.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.119.3 - 2026-12-27
+
+- Preflop Lab with learned flop values: a solve takes about half the time again, at the same accuracy. A six-handed 100 bb game is done in 4 seconds instead of 7 on a Radeon RX 9070 XT, and in 19 instead of 30 on a computer without a card (Ryzen 7 9800X3D). An eight-handed game at 25 bb takes 2.3 instead of 5.1 seconds on that card, and 13 instead of 32 without one. The accuracy checks come on top, about half a second on the card.
+- How: what a flop is worth depends on the ranges that see it, and those change while the game solves. The value of every flop is worked out again every 5 rounds now, it was every 50.
+- With a Mac's graphics it is every 25 rounds, because the processor works out the flops there. An eight-handed game gains about a quarter, a six-handed one hardly anything.
+- Solving a game again gives slightly other numbers than before, just as close to the answer.
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.119.2 - 2026-12-27

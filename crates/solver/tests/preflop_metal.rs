@@ -713,6 +713,8 @@ fn a_dial_for_trust_in_the_models() {
         // from the start: the learners begin with the table's regrets
         let (mut cpu, mut gs) = (build(), build());
         let mut gpu = MetalPreflop::new(&gs).unwrap();
+        // (the CPU asks the leaf nets then, where a game has some)
+        assert!(!gpu.runs_the_nets(&gs));
         cpu.iterate();
         gpu.iterate(&mut gs, None).unwrap();
         gpu.sync_to_cpu(&mut gs).unwrap();

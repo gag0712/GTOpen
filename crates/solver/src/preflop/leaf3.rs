@@ -32,8 +32,10 @@ use rayon::prelude::*;
 
 use super::{
     equity::{class_prob, NUM_CLASSES},
+    layer::{relu, Layer},
+    leaf_model::{refresh_interval, AT_ONCE, REFRESH_EVERY},
     leafnet::pot_type_for_raises,
-    PreflopSolver, KIND_ACTION, KIND_POT_SHARE,
+    PreflopSolver, KIND_POT_SHARE,
 };
 
 const MAGIC: &[u8; 8] = b"GTOLEAF1";
@@ -86,18 +88,10 @@ pub fn shipped3(name: &str) -> Result<&'static ShippedNet3, String> {
         })
 }
 
-struct Dense {
-    rows: usize,
-    cols: usize,
-    /// Input-major: `w[i * cols + j]` links input i to output j.
-    w: Vec<f32>,
-    b: Vec<f32>,
-}
-
 struct Member {
     mu: Vec<f32>,
     sd: Vec<f32>,
-    layers: Vec<Dense>,
+    layers: Vec<Layer>,
 }
 
 /// A loaded three-player leaf net (one net, or the mean of several).
@@ -136,7 +130,7 @@ fn pot_inputs(
 
 impl LeafNet3 {
     /// The members' weights as slices, for the GPU engine.
-    #[cfg(feature = "card")]
+    #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
     pub(crate) fn member_refs(&self) -> Vec<super::leafnet::MemberRef<'_>> {
         self.members
             .iter()
@@ -233,13 +227,7 @@ impl LeafNet3 {
             let mut layers = Vec::new();
             for win in sizes.windows(2) {
                 let w = take(win[0] * win[1])?;
-                let b = take(win[1])?;
-                layers.push(Dense {
-                    rows: win[0],
-                    cols: win[1],
-                    w,
-                    b,
-                });
+                layers.push(Layer::new(win[0], win[1], w, take(win[1])?));
             }
             members.push(Member { mu, sd, layers });
         }
@@ -299,31 +287,27 @@ impl LeafNet3 {
     /// first seat to act, then the second, then the last.
     pub fn correction(&self, x: &[f32]) -> Vec<f32> {
         assert_eq!(x.len(), INPUTS3);
-        let mut sum = vec![0f32; OUTPUTS3];
+        self.corrections(x)
+    }
+
+    /// The same for many input vectors at once, one after another, which takes
+    /// a fraction of the time (layer.rs).
+    pub fn corrections(&self, xs: &[f32]) -> Vec<f32> {
+        let (xs, _) = xs.as_chunks::<INPUTS3>();
+        let mut sum = vec![0f32; xs.len() * OUTPUTS3];
         for m in &self.members {
-            let mut h: Vec<f32> = x
-                .iter()
-                .zip(&m.mu)
-                .zip(&m.sd)
-                .map(|((v, mu), sd)| (v - mu) / sd)
-                .collect();
-            for (k, layer) in m.layers.iter().enumerate() {
-                let mut out = layer.b.clone();
-                for (i, &xi) in h.iter().enumerate().take(layer.rows) {
-                    if xi == 0.0 {
-                        continue;
-                    }
-                    let row = &layer.w[i * layer.cols..(i + 1) * layer.cols];
-                    for (o, w) in out.iter_mut().zip(row) {
-                        *o += xi * w;
-                    }
-                }
-                if k + 1 < m.layers.len() {
-                    out.iter_mut().for_each(|o| *o = o.max(0.0));
-                }
-                h = out;
+            let mut units = Vec::with_capacity(xs.len() * INPUTS3);
+            for x in xs {
+                let normal = x.iter().zip(&m.mu).zip(&m.sd);
+                units.extend(normal.map(|((v, mu), sd)| (v - mu) / sd));
             }
-            for (s, v) in sum.iter_mut().zip(&h) {
+            for (k, layer) in m.layers.iter().enumerate() {
+                units = layer.run(xs.len(), &units);
+                if k + 1 < m.layers.len() {
+                    relu(&mut units);
+                }
+            }
+            for (s, v) in sum.iter_mut().zip(&units) {
                 *s += v;
             }
         }
@@ -344,18 +328,8 @@ pub(crate) fn constant_net3(bias: &[f32]) -> LeafNet3 {
             mu: vec![0.0; INPUTS3],
             sd: vec![1.0; INPUTS3],
             layers: vec![
-                Dense {
-                    rows: INPUTS3,
-                    cols: 1,
-                    w: vec![0.0; INPUTS3],
-                    b: vec![0.0],
-                },
-                Dense {
-                    rows: 1,
-                    cols: OUTPUTS3,
-                    w: vec![0.0; OUTPUTS3],
-                    b: bias.to_vec(),
-                },
+                Layer::new(INPUTS3, 1, vec![0.0; INPUTS3], vec![0.0]),
+                Layer::new(1, OUTPUTS3, vec![0.0; OUTPUTS3], bias.to_vec()),
             ],
         }],
     }
@@ -475,7 +449,7 @@ impl PreflopSolver {
             seats,
             corr: Vec::new(),
             refreshes: 0,
-            interval: super::leaf_model::refresh_interval(),
+            interval: refresh_interval(REFRESH_EVERY),
             fresh_at: None,
             version: 0,
         }));
@@ -538,18 +512,13 @@ impl PreflopSolver {
     pub fn refresh_leaf3_values(&mut self) -> Option<Leaf3Refresh> {
         let st = self.leaf3.as_ref()?;
         // reaches of the three seats at every learned terminal, under the average strategies
-        let mut at: Vec<Option<[Vec<f32>; SEATS]>> = vec![None; st.nodes.len()];
-        let mut reaches: Vec<Vec<f32>> = self.root_reaches();
-        self.leaf3_walk(0, &mut reaches, st, &mut at);
-        let per = SEATS * NUM_CLASSES;
-        let mut flat = vec![0f32; st.nodes.len() * per];
-        for (out, trio) in flat.chunks_mut(per).zip(&at) {
-            if let Some(trio) = trio {
-                for (side, r) in trio.iter().enumerate() {
-                    out[side * NUM_CLASSES..(side + 1) * NUM_CLASSES].copy_from_slice(r);
-                }
+        let mut flat = vec![0f32; st.nodes.len() * SEATS * NUM_CLASSES];
+        let (rows, _) = flat.as_chunks_mut::<NUM_CLASSES>();
+        self.average_reaches(&st.nodes, |k, reaches| {
+            for (row, &q) in rows[k * SEATS..].iter_mut().zip(&st.seats[k]) {
+                row.copy_from_slice(&reaches[q as usize]);
             }
-        }
+        });
         self.refresh_leaf3_from(&flat)
     }
 
@@ -564,7 +533,7 @@ impl PreflopSolver {
 
     /// The pot's numbers among the net's inputs, per learned terminal: they
     /// do not change while a game solves, so the GPU engine uploads them once.
-    #[cfg(feature = "card")]
+    #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
     pub(crate) fn leaf3_pot_inputs(&self) -> Option<Vec<f32>> {
         let st = self.leaf3.as_ref()?;
         let mut out = Vec::with_capacity(st.nodes.len() * META);
@@ -583,7 +552,7 @@ impl PreflopSolver {
 
     /// Take the corrections the GPU engine worked out for the average
     /// strategies of `fresh_at` (None: they have moved since).
-    #[cfg(feature = "card")]
+    #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
     pub(crate) fn leaf3_apply_gpu_snapshot(&mut self, corr: Vec<f32>, fresh_at: Option<u32>) {
         if let Some(st) = self.leaf3.as_mut() {
             st.corr = corr;
@@ -604,57 +573,67 @@ impl PreflopSolver {
         assert_eq!(reach.len(), st.nodes.len() * per, "three-player reaches");
         let mut corr = vec![0f32; st.nodes.len() * per];
         // (priced, sum of joint reach, joint-weighted sum |c|, max |c|, joint-weighted share cut)
+        type Sums = (usize, f64, f64, f64, f64);
+        let add = |a: Sums, b: Sums| (a.0 + b.0, a.1 + b.1, a.2 + b.2, a.3.max(b.3), a.4 + b.4);
         let sums = corr
-            .par_chunks_mut(per)
-            .zip(reach.par_chunks(per))
+            .par_chunks_mut(per * AT_ONCE)
+            .zip(reach.par_chunks(per * AT_ONCE))
             .enumerate()
-            .map(|(k, (out, trio))| {
-                let trio: [&[f32]; SEATS] =
-                    std::array::from_fn(|side| &trio[side * NUM_CLASSES..(side + 1) * NUM_CLASSES]);
-                let mass: Vec<f32> = trio.iter().map(|r| r.iter().sum::<f32>()).collect();
-                if mass
-                    .iter()
-                    .any(|m| m.partial_cmp(&1e-12) != Some(Ordering::Greater))
-                {
-                    return (0, 0.0, 0.0, 0.0, 0.0);
+            .map(|(chunk, (out, reach))| {
+                // the flops all three get to, with the masses of their ranges
+                let mut reached = Vec::with_capacity(AT_ONCE);
+                let mut inputs = Vec::with_capacity(AT_ONCE * INPUTS3);
+                for (i, trio) in reach.chunks_exact(per).enumerate() {
+                    let trio: [&[f32]; SEATS] = std::array::from_fn(|side| {
+                        &trio[side * NUM_CLASSES..(side + 1) * NUM_CLASSES]
+                    });
+                    let mass = trio.map(|r| r.iter().sum::<f32>());
+                    if mass
+                        .iter()
+                        .any(|m| m.partial_cmp(&1e-12) != Some(Ordering::Greater))
+                    {
+                        continue;
+                    }
+                    let k = chunk * AT_ONCE + i;
+                    let nd = &self.nodes[st.nodes[k] as usize];
+                    let range: [Vec<f32>; SEATS] =
+                        trio.map(|r| (0..NUM_CLASSES).map(|h| r[h] / class_prob(h)).collect());
+                    inputs.extend(LeafNet3::features(
+                        [&range[0], &range[1], &range[2]],
+                        self.felt_pot(nd),
+                        self.leaf3_stack(st.nodes[k] as usize, &st.seats[k]),
+                        self.cfg.rake_pct / 100.0,
+                        self.cfg.rake_cap,
+                        pot_type_for_raises(nd.raises),
+                    ));
+                    reached.push((i, trio, mass));
                 }
-                let nd = &self.nodes[st.nodes[k] as usize];
-                let range: Vec<Vec<f32>> = trio
-                    .iter()
-                    .map(|r| (0..NUM_CLASSES).map(|h| r[h] / class_prob(h)).collect())
-                    .collect();
-                let x = LeafNet3::features(
-                    [&range[0], &range[1], &range[2]],
-                    self.felt_pot(nd),
-                    self.leaf3_stack(st.nodes[k] as usize, &st.seats[k]),
-                    self.cfg.rake_pct / 100.0,
-                    self.cfg.rake_cap,
-                    pot_type_for_raises(nd.raises),
-                );
-                let y = st.net.correction(&x);
-                let joint: f64 = mass.iter().map(|&m| m as f64).product();
-                let (mut abs, mut max, mut cut) = (0f64, 0f64, 0f64);
-                for side in 0..SEATS {
-                    for h in 0..NUM_CLASSES {
-                        let raw = y[side * NUM_CLASSES + h];
-                        let c = raw.clamp(-MAX_CORRECTION, MAX_CORRECTION);
-                        out[side * NUM_CLASSES + h] = c;
-                        let w = (trio[side][h] / mass[side]) as f64;
-                        abs += w * c.abs() as f64 / SEATS as f64;
-                        if raw.abs() > MAX_CORRECTION {
-                            cut += w / SEATS as f64;
-                        }
-                        if w > 0.0 {
-                            max = max.max(c.abs() as f64);
+                let outputs = st.net.corrections(&inputs);
+                let mut sums = (0, 0.0, 0.0, 0.0, 0.0);
+                for ((i, trio, mass), y) in reached.into_iter().zip(outputs.chunks_exact(per)) {
+                    let out = &mut out[i * per..(i + 1) * per];
+                    let joint: f64 = mass.iter().map(|&m| m as f64).product();
+                    let (mut abs, mut max, mut cut) = (0f64, 0f64, 0f64);
+                    for side in 0..SEATS {
+                        for h in 0..NUM_CLASSES {
+                            let raw = y[side * NUM_CLASSES + h];
+                            let c = raw.clamp(-MAX_CORRECTION, MAX_CORRECTION);
+                            out[side * NUM_CLASSES + h] = c;
+                            let w = (trio[side][h] / mass[side]) as f64;
+                            abs += w * c.abs() as f64 / SEATS as f64;
+                            if raw.abs() > MAX_CORRECTION {
+                                cut += w / SEATS as f64;
+                            }
+                            if w > 0.0 {
+                                max = max.max(c.abs() as f64);
+                            }
                         }
                     }
+                    sums = add(sums, (1, joint, joint * abs, max, joint * cut));
                 }
-                (1, joint, joint * abs, max, joint * cut)
+                sums
             })
-            .reduce(
-                || (0, 0.0, 0.0, 0.0, 0.0),
-                |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2, a.3.max(b.3), a.4 + b.4),
-            );
+            .reduce(|| (0, 0.0, 0.0, 0.0, 0.0), add);
         st.corr = corr;
         st.refreshes += 1;
         st.fresh_at = Some(self.iteration);
@@ -668,36 +647,6 @@ impl PreflopSolver {
         };
         self.leaf3 = Some(st);
         Some(stats)
-    }
-
-    fn leaf3_walk(
-        &self,
-        node: usize,
-        reaches: &mut [Vec<f32>],
-        st: &Leaf3State,
-        at: &mut [Option<[Vec<f32>; SEATS]>],
-    ) {
-        let nd = &self.nodes[node];
-        if nd.kind != KIND_ACTION {
-            let k = st.slot[node];
-            if k != NO_SLOT {
-                at[k as usize] = Some(st.seats[k as usize].map(|q| reaches[q as usize].clone()));
-            }
-            return;
-        }
-        let actor = nd.actor as usize;
-        if reaches[actor].iter().all(|&v| v <= 0.0) {
-            return; // nothing below is reached
-        }
-        let sigma = self.average_strategy(node);
-        let saved = reaches[actor].clone();
-        for a in 0..nd.actions.len() {
-            for h in 0..NUM_CLASSES {
-                reaches[actor][h] = saved[h] * sigma[a * NUM_CLASSES + h];
-            }
-            self.leaf3_walk(self.child(node, a), reaches, st, at);
-        }
-        reaches[actor] = saved;
     }
 }
 
@@ -881,7 +830,8 @@ mod tests {
             plain.iterate();
             with.iterate();
         }
-        assert_eq!(with.leaf3.as_ref().unwrap().refreshes, 1);
+        let refreshes = with.leaf3.as_ref().unwrap().refreshes;
+        assert_eq!(refreshes, 60 / REFRESH_EVERY);
         let (ga, ea) = plain.gaps_and_evs();
         let (gb, eb) = with.gaps_and_evs();
         assert_eq!((ga, ea), (gb, eb));
