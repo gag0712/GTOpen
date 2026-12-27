@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.121.0 - 2026-12-27
+
+- Tournaments in the Preflop Lab: you can type every stack at the other tables, not only their average. "35, 22, 3x18" is five players, three of them with 18 bb. A saved game shows its list again.
+- Any number of different stacks works now, in the Lab and after the flop. Until now a tournament with more than about 20 of them was refused.
+- Making a tournament game is four to six times faster. On a Ryzen 7 9800X3D a bubble with 144 players elsewhere and eight different stacks at the table takes 0.35 seconds instead of 1.9. The prizes are the same as before.
+- On a phone the Lab's page no longer scrolls sideways a little.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.120.0 - 2026-12-27
 
 - Side games, from version 1.74.0 of the original GTOpen (pull request 370). The Preflop Lab's form has a new list, "Side game", for cash tables that play one on top of the pots:
