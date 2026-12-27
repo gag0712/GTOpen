@@ -16,9 +16,10 @@
 //! traverser, the mixed reach p · read + (1 - p) · free. That is exact when
 //! the terminal value is multilinear in the opponents' reaches: fold wins,
 //! heads-up pots, the coupled-deck and legacy multiway models and side pots
-//! (chip EV) all are. The jointly dealt 3-way table and ICM normalize the
-//! ranges they combine, so there the mixture is priced as one range: an
-//! approximation that matters only where two ruled seats meet in one pot.
+//! (chip EV) all are. The jointly dealt 3-way table, ICM and side games
+//! normalize the ranges they combine, so there the mixture is priced as one
+//! range: an approximation that matters only where two ruled seats meet in
+//! one pot.
 //!
 //! Anchors: an unset dial is hero mode exactly. At p = 1 the hero solves
 //! today's max exploit while the free types learn a best response to it
