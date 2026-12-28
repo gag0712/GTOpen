@@ -25,8 +25,10 @@
 // values from the decision the hands worker kept (`evs`, `freqs`, `eq`,
 // `folds`; hands.rs). A hand checked before the worker kept `eq` and `folds`
 // (server level 28) shows the sums that need neither. After the flop. With
-// three players still in, the equity is against both others and there is no
-// MDF: that sum is for one player who has to defend alone.
+// three players still in, the equity is against both others, so EQR also has
+// in it how often one of them folds later and can pass 100%. A bet made into
+// two players has no MDF, not even once one of them has folded: that sum is
+// for one player who has to defend alone.
 // A decision the check did not reach still faces a bet with a price:
 // `bareOdds` gives the sums that need no solve, and where the check ended at
 // a bet the solve hardly makes, the user's equity against everything the
@@ -90,8 +92,10 @@ const signed = (x, digits = 1) => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs
  *            that goes with their cards)
  *   street   the street of the decision; `players` how many are still in,
  *            the user among them; `against` how many the bet faced was made
- *            against (0 when nothing is faced); `stuck` one of three players
- *            still in is all-in, so no bet can win the whole pot at once
+ *            against (0 when nothing is faced); `behind` another player
+ *            still has to answer it when the user has called; `stuck` one of
+ *            three players still in is all-in, so no bet can win the whole
+ *            pot at once
  * A bet bigger than the user can call counts as far as they can call it: the
  * rest goes back whatever they do (or, with a third player in who can call
  * it, is played for without the user).
@@ -126,6 +130,7 @@ export function moneyAt(hand, k) {
     pot, call, bet, before: pot - bet, mine, room, who, other, raise, to, did, share, over: who >= 0 && over > 0.005 ? over : 0,
     side: sideExtra(hand.sideGains, f.live, me) + (hand.prize || 0), theirs: other >= 0 ? sideExtra(hand.sideGains, f.live, other) : 0,
     street: f.street, players: f.live.filter(Boolean).length, against,
+    behind: call > 0 && f.live.some((on, i) => on && i !== me && f.stacks[i] > 0.005 && f.put[i] < top - 0.005),
     stuck: f.live.filter(Boolean).length > 2 && f.live.some((on, i) => on && i !== me && !(f.stacks[i] > 0.005)),
   };
 }
@@ -341,6 +346,7 @@ const TIPS = {
   eqr: 'Equity realization. The betting still to come changes what your equity is worth: you can be bet off the best hand, and you can win more when you hit. EQR is the share of your equity that calling turns into chips, by the solve’s play from here on. All-in or on the river after your call nothing is left to come, and it is 100% less rake. The money of a side game or of a 7-2 prize is in it as well, so with one it can be far from 100% even then.',
   eqrClosed: 'Equity realization: the share of your equity that calling turns into chips. No betting is left after this call, so you get all of your equity: 100%, less rake in a game that takes it.',
   eqrRake: (rake, pot) => `Equity realization: the share of your equity that calling turns into chips. No betting is left after this call, so you get all of your equity. It is under 100% here only because of rake: about ${num(rake)} bb of the ${num(pot)} bb pot goes to rake.`,
+  eqr3: 'Your equity is against both other players at once here, and one of them can still fold or call behind you, so EQR can be well under or over 100%.',
   net: 'What you get less what you need, as a share of the pot with your call in it, is what the call earns more than the fold. The same difference as in the list above.',
   needs: 'How often the call has to win to earn as much as the fold, counted in prize money: what losing these chips costs you, out of what winning the pot is worth over losing it. The line has the pot odds in chips and what the prizes add to them, which tournament players call the risk premium: chips you lose are worth more than chips you win. A bounty you can win takes it down.',
   paid: 'It is counted in prize money here, by what the chips cost when they are lost and what the pot is worth when it is won. The line has the sum in chips as well.',
@@ -407,16 +413,16 @@ export function oddsOf(hand, k, d, spot) {
       rows.push({ key: 'eq', label: 'Equity', value: pct(c.eq), fill: c.eq, mark: mode && !c.price ? null : c.odds, over: null, tip: three ? TIPS.eq3 : TIPS.eq,
         text: three ? `${held} against ${both} at once, if no more chips went in` : `${held} against what ${they} ${m.raise ? 'raises' : 'bets'} with, if no more chips went in` });
     }
-    // (with a third player in, what the call gets back also comes from how often that one folds, so it is no share of the equity)
-    if (c.eqr != null && !three) {
+    if (c.eqr != null) {
       // On the river, or when the call puts the last chips in, no betting is
       // left that could change what the equity is worth: what is missing from
       // 100% is the rake, and the row says so (Matt, 2026-12-28). Payouts, a
-      // side game and the prize for 7-2 change it too: their words stay.
-      const closed = !evMode(spot) && (m.street === 2 || m.call >= m.room - 0.005);
+      // side game and the prize for 7-2 change it too: their words stay. (With
+      // three in, one may still answer the bet, or both play on beside an all-in.)
+      const closed = !evMode(spot) && (m.street === 2 ? !m.behind : !three && m.call >= m.room - 0.005);
       const raked = closed && +spot?.rake_pct > 0 && Math.round(c.eqr * 100) < 100;
       rows.push({ key: 'eqr', label: 'EQR', value: pct(c.eqr), fill: Math.max(0, Math.min(1, c.got)), mark: c.odds, over: c.got >= c.odds,
-        tip: c.price ? TIPS.eqrPaid : raked ? TIPS.eqrRake((1 - c.eqr) * c.total, c.total) : closed ? TIPS.eqrClosed : TIPS.eqr,
+        tip: raked ? TIPS.eqrRake((1 - c.eqr) * c.total, c.total) : closed ? TIPS.eqrClosed : `${c.price ? TIPS.eqrPaid : TIPS.eqr}${three ? ` ${TIPS.eqr3}` : ''}`,
         text: `${pct(c.eq)} equity × ${pct(c.eqr)}${raked ? ' after rake' : ''} = ${pct(c.got)} of ${c.price ? 'what the pot is worth' : `the pot${plusSide(c.side) && ' and side game'}`} is what the call gets you` });
     }
     if (c.gain != null) {
@@ -447,11 +453,11 @@ export function oddsOf(hand, k, d, spot) {
 /**
  * ODDS of a decision after the flop that was NOT checked, or null when the
  * user faces no bet there: the sums that need no solve, in the same shape as
- * `oddsOf`. The pot odds always; MDF with two players in; and the equity
- * only where the check ended at the very bet faced (`e.cut`, the other
- * player's bet that the solve hardly makes): the user's cards against the
- * whole range that player had BEFORE the bet, which the row says, since no
- * solved range makes the bet. No EQR and no "call − fold": they need a solve
+ * `oddsOf`. The pot odds always; MDF of a bet made into the user alone; and
+ * the equity only where the check ended at the very bet faced (`e.cut`, the
+ * other player's bet that the solve hardly makes): the user's cards against
+ * the whole range that player had BEFORE the bet, which the row says, since
+ * no solved range makes the bet. No EQR and no "call − fold": they need a solve
  * of what comes after. With payouts the check keeps the prices in prize money
  * at that bet, too (`e.cut.prices`); elsewhere the sums are in chips.
  * `e`: the k-th entry of `timeline(hand)`; `spot` what the flop was solved as.
@@ -472,7 +478,7 @@ export function bareOdds(hand, k, e, spot) {
     rows.push({ key: 'eq', label: 'Equity', value: pct(cut.eq), fill: cut.eq, mark: mode && need == null ? null : need ?? chips, over: null, tip: TIPS.eqAll,
       text: `${held} against every hand ${m.players > 2 ? 'the two others have' : `${they} has`} here, not only those that ${m.raise ? 'raise' : 'bet'}` });
   }
-  if (m.players === 2 && m.bet > 0 && m.before > 0) {
+  if (m.against === 1 && m.bet > 0 && m.before > 0) {
     const lost = needs(cut?.prices?.faced), mdf = lost == null ? mdfAt(m) : 1 - lost;
     const row = { key: 'mdf', label: 'MDF', value: pct(mdf), fill: mdf, mark: null, over: null, tip: withSide(TIPS.mdfBare, m.theirs), text: mdfSum(m) };
     rows.push(lost != null ? { ...row, tip: `${row.tip} ${TIPS.paid}`, text: `${row.text} = ${inChips(mdfAt(m), mdf)}` } : mode ? chipsOnly(row) : row);

@@ -12,6 +12,11 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - On a flop that three players took, the river has SIZES too once one of them has folded.
 - A bet that the solve hardly ever makes can cost another amount in SIZES than in the list. A line under the block then says where the difference comes from.
 - Hands you check from now on have it. A hand you checked before gets a SIZES button that solves its flop again.
+- My Hands, flops that three players took: beside CHECK there is a tick, "include 3-player flops", as in the original GTOpen 1.81. It is on, as until now. Take it away and a check leaves these flops out, since they take longest. Each such hand then has a button of its own, CHECK THIS FLOP, that solves just that one.
+- A session you checked before GTOpen solved such flops no longer has to be checked again from the start: open the same game in the Preflop Lab and press CHECK THE REST, or CHECK THIS FLOP on one hand.
+- A check with many such flops gets going sooner. How big they are is worked out now, where each one was built first just to see.
+- ODDS with three players still in has EQR too. It can be well under or over 100% there, since one of the others can still fold or call behind you, and the tip on it says so.
+- ODDS on a decision that was not checked showed MDF for a bet made into two players when one of them had folded before you. The two share the defending, so that number was wrong, and it is gone.
 - Turn and river reports made after you locked a play or gave a seat a player model say more about it: how the locked play mixes, the name of the model, and that the solve was not run again since, when that is so.
 - Needs GTOpen restarted.
 

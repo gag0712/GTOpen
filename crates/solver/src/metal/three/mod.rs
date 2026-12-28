@@ -30,7 +30,7 @@ use super::device::{Buf, Device, Encoder, Kernel, Pending};
 use crate::{
     cfr::{Algorithm, Discounts},
     multiway::{
-        game::MwSpot,
+        game::{MwSize, MwSpot},
         solver::{MwProgress, MwSolver, Quit},
         tree::{KIND_ACTION, KIND_CHANCE, NP},
     },
@@ -267,6 +267,13 @@ pub fn worthwhile(spot: &MwSpot) -> bool {
 pub fn fits(spot: &MwSpot, copy: u64) -> bool {
     let need = estimate(spot);
     super::app_room(need, copy).is_some_and(|room| need <= room)
+}
+
+/// What can be said of `fits` before the spot is built, from its size: whether
+/// there is room for the numbers of the hands alone and the CPU's copy of them.
+pub fn may_fit(size: &MwSize) -> bool {
+    let need = 8 * size.swept;
+    super::app_room(need, 4 * size.entries).is_some_and(|room| need <= room)
 }
 
 /// About how many bytes of GPU buffers a solve of this spot takes (`bytes`),

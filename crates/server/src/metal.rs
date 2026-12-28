@@ -21,7 +21,7 @@ use std::{
 use solver::{
     check_plan::{CheckPlan, CopyPace},
     metal::{budget, copy_to_come, three, worthwhile, MetalSolver},
-    multiway::{MwSolver, MwSpot},
+    multiway::{MwSize, MwSolver, MwSpot},
     Solver, Storage,
 };
 
@@ -51,6 +51,12 @@ pub(crate) fn plan_mb(solver: &Solver) -> Option<u64> {
 /// Whether a solve of three players tries the GPU: small trees are the CPU's.
 pub(crate) fn tries_three(spot: &MwSpot) -> bool {
     enabled() && three::worthwhile(spot)
+}
+
+/// Whether the GPU may have room for a spot of three players of this size
+/// (`MwSpot::measure`): `takes_three` says it for sure, of a spot that is built.
+pub(crate) fn may_take_three(size: &MwSize) -> bool {
+    enabled() && three::may_fit(size)
 }
 
 /// Whether the GPU solves this spot of three players now: it covers it, and has

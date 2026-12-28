@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { readHistory } from '../web/js/hand_history.js';
-import { flopJob, flopSeats, isThreeJob, jobNow, threeSpot, threeNote, handScore, browseMenus, withSideGame, THREE_MENUS, THREE_LEVEL, ADDED_WEIGHT } from '../web/js/hand_check.js';
+import { flopJob, flopSeats, isThreeJob, jobNow, threeOnFlop, threeSpot, threeNote, handScore, browseMenus, withSideGame, THREE_MENUS, THREE_LEVEL, ADDED_WEIGHT } from '../web/js/hand_check.js';
 import { timeline, sizedDecision } from '../web/js/hand_words.js';
 import { oddsOf, bareOdds, moneyAt, lacksOdds, lacksCutEq } from '../web/js/hand_odds.js';
 import { lacksWhy, oldRules, whyNote, leftOutNote, decisionWhys } from '../web/js/hand_why.js';
@@ -152,6 +152,52 @@ const doc = { hands: [raiser, caller], pre: { 9301: { decisions: [], cut: null }
   assert.equal(rows[1].big3, true);
   assert.equal(summaryOf(doc, rows).waiting, 0);
 }
+// solved with the others ('on'), left to the button under each hand ('off'), or by nobody (an older program)
+{
+  const saw3 = { decisions: [], cut: null, end: { kind: 'flop', three: true, held } };
+  const all = (jobs, results = {}, skips = {}) => (running, three) => rowsOf({ ...doc, pre: { 9301: saw3, 9302: saw3 }, jobs, skips }, results, running, three);
+  const row = (of, running, three) => { const [r] = of(running, three); return [r.tag, r.waits, r.of3]; };
+  const kept = all(doc.jobs), waiting = (of, three) => summaryOf(doc, of(false, three)).waiting;
+  assert.deepEqual(row(kept, false, 'on'), ['flop not solved yet', true, true]);
+  assert.deepEqual(row(kept, true, 'on'), ['flop being solved', true, true]);
+  assert.deepEqual(row(kept, false, 'off'), ['preflop only', false, true]);
+  assert.match(kept(false, 'off')[0].why, /CHECK THIS FLOP under the hand/);
+  assert.deepEqual([waiting(kept, 'on'), waiting(kept, 'off')], [2, 0]);
+  // a check that leaves them out does not say it solves them, and does not count them as checked in full
+  assert.deepEqual(row(kept, true, 'off'), ['preflop only', false, true]);
+  assert.deepEqual(kept(false, 'off').map(r => r.score.tag), ['preflop only', 'preflop only']);
+  // one hand's flop is being solved: that row says so, whatever the choice, and no other
+  assert.deepEqual(kept(9301, 'off').map(r => r.tag), ['preflop only', 'preflop only'], 'ids are texts');
+  assert.deepEqual(kept('9301', 'off').map(r => r.tag), ['flop being solved', 'preflop only']);
+  assert.deepEqual(kept('9301', 'on').map(r => r.tag), ['flop being solved', 'flop not solved yet']);
+
+  // a session checked before such flops were solved has no job for them
+  const before = all({}, {}, { 9301: '3 players saw the flop', 9302: '3 players saw the flop' });
+  assert.deepEqual(row(before, false, 'on'), ['flop not solved yet', true, true]);
+  assert.match(before(false, 'on')[0].why, /before GTOpen solved such flops/);
+  assert.deepEqual(row(before, false, 'off'), ['preflop only', false, true]);
+  assert.match(before(false, 'off')[0].why, /CHECK THIS FLOP under the hand/);
+  assert.deepEqual(before('9302', 'off').map(r => r.tag), ['preflop only', 'flop being solved']);
+  assert.deepEqual(row(before, false, null), ['preflop only', false, true]);
+  assert.doesNotMatch(before(false, null)[0].why, /CHECK TH/, 'an older program offers nothing it cannot do');
+  assert.equal(waiting(before, null), 0);
+
+  // solved: graded whatever the choice is. Too big, or no room on the card: said, and never waited for in vain
+  for (const three of ['on', 'off', null]) assert.deepEqual(row(all(doc.jobs, { 9301: result }), false, three), ['checked to the turn', false, true]);
+  const none = all(doc.jobs, { 9301: { ok: false, left: 'three', error: 'Too much.' }, 9302: { ok: false, left: 'gpu', error: 'No room.' } });
+  for (const three of ['on', 'off']) assert.deepEqual(none(false, three).map(r => r.waits), [false, three === 'on']);
+  assert.match(none(false, 'on')[1].why, /CHECK THE REST tries it again/);
+  assert.match(none(false, 'off')[1].why, /CHECK THIS FLOP tries it again/);
+
+  // which hands have such a flop
+  assert.equal(threeOnFlop(raiser, saw3), true);
+  assert.equal(threeOnFlop(raiser, null), false);
+  assert.equal(threeOnFlop(raiser, { ...saw3, cut: { street: 'pre' } }), false);
+  assert.equal(threeOnFlop(raiser, { ...saw3, end: { two: true } }), false);
+  assert.equal(threeOnFlop({ ...raiser, board: [] }, saw3), false);
+  assert.equal(threeOnFlop({ ...raiser, seats: raiser.seats.map((s, i) => (i === 4 ? { ...s, stack: 2.5 } : s)) }, saw3), false, 'one of the three all-in before it');
+  assert.equal(threeOnFlop({ ...raiser, flop: raiser.flop.slice(0, 1), turn: [], river: [] }, saw3), false, 'nothing for the user to decide');
+}
 // what ended the check: whose play it was
 {
   const pre = { decisions: [], cut: null };
@@ -266,8 +312,11 @@ assert.equal(threeNote(job, { ok: false }), '');
   assert.equal(m.players, 3);
   const d = dec({ street: 0, players: 3, board: ['Jc', '8c', '4c'], pot: 11.5, actions: [FCR[0], { kind: 'call', label: 'Call 4.00', amount: 4 }], freqs: [0.5, 0.5], chosen: 1, evs: [0, 0.5], eq: 0.3, path: [] });
   const o = oddsOf(caller, k, d);
-  assert.deepEqual(o.rows.map(r => r.key), ['odds', 'eq', 'net']);
+  assert.deepEqual(o.rows.map(r => r.key), ['odds', 'eq', 'eqr', 'net']);
   assert.match(o.rows[1].text, /against SB and BB at once/);
+  // the call brings back 0.5 + 4 of the 15.5 the pot is then, of the 30% that is its equity
+  assert.equal(o.rows[2].text, '30% equity × 97% = 29% of the pot is what the call gets you');
+  assert.match(o.rows[2].tip, /against both other players at once/);
   // a bluff has to make both fold
   const b = dec({ street: 0, players: 3, board: ['Jc', '9c', '4c'], pot: 7.5, actions: CB, freqs: [0.5, 0.5], mine: [0, 1], chosen: 1, evs: [1, 1.2], eq: 0.2, folds: [null, 0.4], path: [] });
   const bets = { ...caller, flop: [{ p: 4, a: 'check' }, { p: 5, a: 'check' }, { p: 3, a: 'bet', to: 3 }], board: ['Jc', '9c', '4c'], turn: [], river: [] };
@@ -280,8 +329,25 @@ assert.equal(threeNote(job, { ok: false }), '');
   assert.deepEqual(bare.rows.map(r => r.key), ['odds', 'eq']);
   assert.match(bare.rows[1].text, /the two others have/);
   assert.equal(lacksCutEq(caller, k, e), false);
+  // SB can still call or raise behind BTN's call, and has folded on the turn
+  assert.deepEqual([k, k + 1].map(i => moneyAt(caller, i).behind), [true, false]);
   // a cut kept with three in says nothing of a decision with two
   assert.deepEqual(bareOdds(caller, k + 1, { ...timeline(caller)[k + 1], cut: { street: 1, who: 'other', players: 3, eq: 0.3 } }).rows.map(r => r.key), ['odds', 'mdf']);
+}
+// on the river nothing is left once the last of the three has called: all of the equity, less rake
+{
+  const quiet = { ...caller, flop: [{ p: 4, a: 'check' }, { p: 5, a: 'check' }, { p: 3, a: 'check' }], turn: [{ p: 4, a: 'check' }, { p: 5, a: 'check' }, { p: 3, a: 'check' }], board: [...caller.board, '9h'] };
+  const river = after => ({ ...quiet, river: [{ p: 4, a: 'bet', to: 5 }, ...after] });
+  const last = river([{ p: 5, a: 'call', to: 5 }, { p: 3, a: 'call', to: 5 }]), k = timeline(last).length - 1, m = moneyAt(last, k);
+  assert.deepEqual([m.street, m.players, m.against, m.behind], [2, 3, 2, false]);
+  const d = eq => dec({ street: 2, players: 3, board: last.board, pot: m.pot, actions: [FCR[0], { kind: 'call', label: 'Call 5.00', amount: 5 }], freqs: [0.5, 0.5], chosen: 1, evs: [0, eq * (m.pot + 5) * 0.95 - 5], eq, path: [] });
+  const eqr = o => o.rows.find(r => r.key === 'eqr');
+  assert.match(eqr(oddsOf(last, k, d(0.4), { rake_pct: 5 })).text, /^40% equity × 95% after rake = 38% of the pot/);
+  assert.match(eqr(oddsOf(last, k, d(0.4), { rake_pct: 5 })).tip, /No betting is left after this call/);
+  // (one behind who can still raise: the betting is not over, and the row does not say it is)
+  const first = { ...last, hero: 5, cards: ['Ah', '8h'] }, at = timeline(first).findIndex(e => e.street === 2);
+  assert.equal(moneyAt(first, at).behind, true);
+  assert.doesNotMatch(eqr(oddsOf(first, at, d(0.4), { rake_pct: 5 })).text, /after rake/);
 }
 // down to two after a fold: MDF is back for a bet made against one, and it is the one still in
 {
@@ -290,6 +356,9 @@ assert.equal(threeNote(job, { ok: false }), '');
   const o = oddsOf(raiser, k, { ...decisions[1] });
   assert.equal(o.rows.some(r => r.key === 'mdf'), moneyAt(raiser, k).against === 1);
   assert.match(o.head, /^BTN bets 3 into 7\.5/);
+  // BTN bet into both of them, so SB's fold leaves no MDF for the big blind, solved or not
+  assert.deepEqual([moneyAt(raiser, k).against, o.rows.some(r => r.key === 'mdf')], [2, false]);
+  assert.deepEqual(bareOdds(raiser, k, { ...timeline(raiser)[k], d: null }).rows.map(r => r.key), ['odds']);
 }
 
 // ----- the panel draws it: a verdict, the mix, ODDS, a WHY block each -----

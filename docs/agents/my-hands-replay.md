@@ -169,8 +169,13 @@ that need neither show at once, and the button under the hand (it reads ODDS
 when the hand has its WHY already) runs the one job again as WHY's does.
 Colours: the bars are grey-blue on purpose; green, yellow and red mean a
 decision against the solve in this panel. Not before the flop (no equity is
-kept there). With three players still in, the equity is against both others, a
-bluff needs both to fold, and MDF and EQR are left out.
+kept there). With three players still in, the equity is against both others and a
+bluff needs both to fold. EQR is there (as in the original since 1.81.0) and can
+be well under or over 100%, because one of them can still fold or call behind the
+user: its tip says so, and "after rake" is said only on the river with nobody
+left to answer (`moneyAt(...).behind`). A bet made into two players has no MDF,
+checked or not and not even once one of them has folded (`against`): the two
+share the defending.
 
 IN A SIDE GAME (stand-up, squid, a prize for one seat) taking the pot brings more
 than its chips, and the solve's values count that. So every sum has it as a part
@@ -211,8 +216,8 @@ all-in the solve makes 0% of the time: "I still would have liked to see my
 odds here to make this all-in call"; `bareOdds` in `hand_odds.js`, server
 level 40, `CUT_EQ_LEVEL`). The price of a bet needs no solve, so every
 unchecked decision after the flop that faces one gets the block: pot odds
-always, MDF with two players in (the sum alone: there is no solve to set
-beside it). The equity is shown ONLY where the walk was cut at the very bet
+always, MDF of a bet made into the user alone (the sum alone: there is no
+solve to set beside it). The equity is shown ONLY where the walk was cut at the very bet
 faced (`cut.who == "other"`; `rowsOf` puts the cut on the first unchecked
 entry of that street, `e.cut`): no solved range makes that bet, so the worker
 keeps the user's cards against the WHOLE range the other player had before

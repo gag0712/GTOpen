@@ -209,7 +209,7 @@ assert.deepEqual(buttonsOf(hand, { street: 0, actions: [{ kind: 'check' }, { kin
   // the price of the call; MDF is one player's defending against one bettor
   assert.deepEqual(plainOdds(h, D), ['Pot odds 20%: 15 to call ÷ 75, the pot after your call.']);
   let o = oddsOf(answered(h, D, 1), 0, graded(D, 1));
-  assert.deepEqual(o.rows.map(r => r.key), ['odds', 'eq', 'net'], 'no EQR and no MDF against two');
+  assert.deepEqual(o.rows.map(r => r.key), ['odds', 'eq', 'eqr', 'net'], 'no MDF against two');
   assert.match(o.rows[1].text, /against SB and BB at once/);
   // a fold after the bet leaves two players, but the bet was made against two
   h = solveHand(three, [line[0], act(0, 1, 0, ['fold', 0])], FLOP);

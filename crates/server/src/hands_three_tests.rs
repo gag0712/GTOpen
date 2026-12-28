@@ -589,7 +589,7 @@ fn the_menu_goes_by_what_the_computer_can_do() {
     let entries = full.spot.walked_entries();
     let lean = pick(8000.0, false, entries * 0.9).unwrap_or_else(|e| panic!("{}", said(e)));
     assert_eq!(lean.menu, 1);
-    assert!(lean.spot.walked_entries() < entries && lean.need_mb < full.need_mb);
+    assert!(lean.spot.walked_entries() < entries);
     let no = |r: Result<Sized, JobErr>| r.err().map(said).unwrap();
     let e = no(pick(8000.0, false, 1.0));
     assert!(
@@ -603,6 +603,30 @@ fn the_menu_goes_by_what_the_computer_can_do() {
         e.starts_with("left: ") && e.contains("graphics card"),
         "{e}"
     );
+}
+
+/// The quickest-first order takes a flop of three for as big as a flop of two
+/// that takes as long, one too big for this computer for nothing, and says so
+/// without building a tree.
+#[test]
+fn a_flop_is_sized_by_how_long_it_takes() {
+    let job = job_with(serde_json::json!([act(0, "check")]), 0, "KhKd", RANGES);
+    let size = |cap: f64, card: Option<f64>| size_of(&job, spot_of(&job), cap, card);
+    let spot = MwSpot::new(multiway_api::spot_config(spot_of(&job)).unwrap()).unwrap();
+    let mb = spot.walked_entries() * 8.0 / 1e6;
+    assert!((size(8000.0, None) / mb - 5.0).abs() < 0.01);
+    assert_eq!(size(0.0, None), 0.0);
+    #[cfg(not(all(feature = "metal", target_os = "macos")))]
+    assert!((size(8000.0, Some(8000.0)) / mb - 10.0).abs() < 0.01);
+    // what `choose` goes by is what the built tree says
+    let menus = menus(spot_of(&job), &job.leaner).map_err(said).unwrap();
+    assert_eq!(menus.len(), 1 + job.leaner.len());
+    for menu in &menus {
+        let spot = menu.build().map_err(said).unwrap();
+        assert!((menu.a_round() / a_round(&spot) - 1.0).abs() < 0.01);
+        let held = arena_mb(&spot) + spot.tree.bytes() as f64 / 1e6;
+        assert!(menu.fits(1.1 * held) && !menu.fits(0.99 * held), "{held}");
+    }
 }
 
 /// A round with prizes takes longer, so less of it is within the limit.

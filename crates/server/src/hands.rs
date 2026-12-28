@@ -1246,18 +1246,17 @@ fn card_verdict(need_mb: f64, card: Option<(u64, u64)>, why: &str) -> JobErr {
     ))
 }
 
-/// How much each flop's solve needs (the graphics card estimate, MB), on a
-/// few threads; 0 for a flop that cannot be built, which then fails first.
-/// `seen` hears how many are done. `None` when stopped.
+/// How much each flop's solve needs (the graphics card estimate, MB; a flop of
+/// three players counts what two of the same solving time would need), on a few
+/// threads; 0 for a flop that cannot be built, which then fails first. `seen`
+/// hears how many are done. `None` when stopped.
 fn size_up(
     jobs: &[HandJob],
     stop: &AtomicBool,
     cap_mb: f64,
-    gpu_only: bool,
     seen: &(dyn Fn(usize) + Sync),
 ) -> Option<Vec<f64>> {
-    // three-player trees are big: one at a time
-    let (big, card_mb) = (Mutex::new(()), batch_card_mb());
+    let card_mb = batch_card_mb();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let done = std::sync::atomic::AtomicUsize::new(0);
     let sizes: Vec<Mutex<f64>> = jobs.iter().map(|_| Mutex::new(0.0)).collect();
@@ -1279,10 +1278,7 @@ fn size_up(
                             Spot::new_with_limit(cfg, Some(cap))
                         })
                         .map_or(0.0, |spot| spot.vram_estimate_bytes() as f64 / 1e6),
-                    JobSpot::Three(spot) => {
-                        let _one = lock_unpoisoned(&big);
-                        three::size_of(&jobs[i], spot, cap_mb, card_mb, gpu_only)
-                    }
+                    JobSpot::Three(spot) => three::size_of(&jobs[i], spot, cap_mb, card_mb),
                 };
                 *lock_unpoisoned(&sizes[i]) = size;
                 seen(done.fetch_add(1, Ordering::Relaxed) + 1);
@@ -1653,7 +1649,7 @@ pub(crate) async fn run(
             // quickest first: every flop is sized up, then the smallest go first
             let sizes = if req.order == Order::Quickest {
                 lock_unpoisoned(&app.hands.status).phase = "sizing".into();
-                let sizes = size_up(&req.jobs, &app.hands.stop, cap_mb, req.gpu_only, &|k| {
+                let sizes = size_up(&req.jobs, &app.hands.stop, cap_mb, &|k| {
                     let mut st = lock_unpoisoned(&app.hands.status);
                     st.done = k;
                     st.seconds = t0.elapsed().as_secs_f64();
@@ -2944,7 +2940,7 @@ mod tests {
         broken.spot.two().board = "KsKs2c".into();
         let seen = std::sync::atomic::AtomicUsize::new(0);
         let stop = AtomicBool::new(false);
-        let sizes = size_up(&[deep, shallow, broken], &stop, 4_000.0, false, &|k| {
+        let sizes = size_up(&[deep, shallow, broken], &stop, 4_000.0, &|k| {
             seen.fetch_max(k, Ordering::Relaxed);
         })
         .expect("not stopped");
@@ -2958,7 +2954,6 @@ mod tests {
             &[job(serde_json::json!([]), 0, "AsKs")],
             &stop,
             4_000.0,
-            false,
             &|_| {}
         )
         .is_none());
