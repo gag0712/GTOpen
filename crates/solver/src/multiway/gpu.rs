@@ -2695,8 +2695,8 @@ impl MwGpuSolver {
     fn begin_round(&mut self) -> Result<(), String> {
         self.iteration += 1;
         self.ran += 1;
-        let ahead = self.regrets_ahead;
-        let d = Discounts::multiway(self.algo, self.spot.board.len(), self.iteration, ahead);
+        let d = Discounts::for_solve(self.algo, self.spot.board.len(), self.iteration)
+            .regrets_ahead(self.algo, self.iteration, self.regrets_ahead);
         self.stream
             .memcpy_htod(
                 &[d.pos, d.neg, d.strat, f32::from_bits(self.iteration)],

@@ -502,8 +502,11 @@ impl MwMetalSolver {
     /// round is not counted (`MwSolver::iterate_until`).
     pub fn iterate_until(&mut self, quit: Quit) -> Result<bool, String> {
         let round = self.iteration + 1;
-        let ahead = self.regrets_ahead;
-        let d = Discounts::multiway(self.algo, self.spot.board.len(), round, ahead);
+        let d = Discounts::for_solve(self.algo, self.spot.board.len(), round).regrets_ahead(
+            self.algo,
+            round,
+            self.regrets_ahead,
+        );
         let down = if self.current {
             self.last.clone()
         } else {

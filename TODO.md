@@ -449,17 +449,20 @@ Measure each on the bench flop and on small turn and river trees, to the
 same exploitability, before keeping any of them.
 
 - **Discount schedule.** Done for postflop (`Discounts` in `cfr.rs`): gamma
-  went from the published 2 to 4 in 1.66.1, and with two players alpha now
-  grows from 1.1 to 1.6 over the first 80 rounds instead of standing at 1.5:
-  to 0.3% of the pot 22% fewer rounds on 12 turns and 13% fewer on 3 flops of
+  went from the published 2 to 4 in 1.66.1, and alpha now grows from 1.1 to 1.6
+  over the first 80 rounds instead of standing at 1.5. Two players: to 0.3% of
+  the pot 22% fewer rounds on 12 turns and 13% fewer on 3 flops of
   single-raised pots with deep stacks, 9% fewer on 4 turns and 2% on 2 flops of
   3-bet pots, 7% fewer on 3 flops with short stacks, and as many as before with
-  the narrow ranges of a 4-bet pot. Solves that start on the river keep the
-  published 1.5 and 2 (`Discounts::for_solve`). Three and four players keep 1.5
-  too (`Discounts::multiway`): with three it saved nothing on seven turns and
-  cost a tenth more rounds after a lock. Tried with two and no better: a
-  constant 1.3 (10% fewer, but up to a third more on some), gamma 6 and up,
-  beta below 0 (as many rounds as with 0) and beta 0.5 (18% more). A warm start
+  the narrow ranges of a 4-bet pot. Three players: 6% fewer to 0.3% and 13 to
+  15% fewer to 0.1% on 7 turns and 7 flops, 14% fewer on flops after a first
+  pass. After a lock 5% fewer on flops and 4% more on turns, so there 1.5 would
+  do a little better (the original GTOpen keeps 1.5 for three players). Solves
+  that start on the river keep the published 1.5 and 2 (`Discounts::for_solve`),
+  and four players keep 1.5: the growing one took 6 to 14% more rounds on 7
+  turns. Tried with two and no better: a constant 1.3 (10% fewer, but up to a
+  third more on some), gamma 6 and up, beta below 0 (as many rounds as with 0)
+  and beta 0.5 (18% more). A warm start
   counts from round 20 (`WARM_CLOCK`) as before: 19 locks on five turns took
   1,030 rounds with it, 1,010 to 1,165 from 10, 30, 40 or 60, and 1,295 by
   going on.
