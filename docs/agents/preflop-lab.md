@@ -485,6 +485,18 @@ half filled in: `config()` throws then, so nothing that draws may call it bare).
   when the lock goes (`frozen_mask` in `preflop/gpu.rs`). Saves hold the locks and how
   they were made; a program from before that plays the locks and ignores the
   rest.
+- A lock that widens a range brings hands to later decisions that hardly ever
+  came there in the solve. Their average is the play of the first rounds, which
+  was still random. A seat that learns finds their play, but a held one (HERO on
+  another seat, frozen as solved) and a decision locked as solved play the
+  average as it is. So such hands get the play the solve would make now, from
+  their regrets (`settle_averages` when a seat becomes held, `settled_average`
+  for a lock). "Hardly ever" is under 5% of the weight of the hand that came most
+  (`NEWCOMER`). It was measured with three seats, 100 bb and 500 rounds: the
+  button is made to open to 14 bb, which the solve hardly does, and faces a 3-bet.
+  Its answer lost 2.41 bb a hand without this, 1.84 at 0.1% (the limit until
+  1.134.0), 0.51 at 1% and 0.14 at 5%. For its usual 2.5 bb open 0.1% was
+  enough. The original's pull request 452 has the same rule.
 - What a lock shaped is not a plain solve: such a game is not shared with the
   public pool (`share_situation`, also after unlocking until it is solved
   again), My Hands tags it "locked play", and Practice does not deal a

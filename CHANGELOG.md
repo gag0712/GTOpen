@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.134.1 - 2026-12-29
+
+- Preflop Lab, node locking: when you make a player play more hands, those hands no longer play at random later on if you had frozen that seat first and then turned HERO on for another one. In an example with three players they lost 2.5 bb each when they faced a 3-bet, and lose nothing now.
+- The same goes for a size that player hardly ever uses. When the button was made to open to 14 bb, the extra hands lost 1.8 bb each against a 3-bet, and now lose 0.14.
+- UNDO of a lock no longer makes a held player play every hand alike, aces like 7-2 offsuit. This happened when the decision had been locked since the solve began.
+- If you have such a game with HERO on, turn HERO off and on again and solve once more. If you froze a seat before you turned HERO on, turn HERO off, unfreeze the seat and solve first.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.134.0 - 2026-12-29
 
 - Setup: hover undo or redo under the range grid to read what it takes back, for example "Undo: clear", and how many steps are left. When you use Ctrl+Z, a short message says it, and whose range it was.
