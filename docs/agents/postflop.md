@@ -189,13 +189,33 @@ the order they act (`seat_sizes`); a request with both or neither is refused.
   `cargo test --release -p server --test three_player_sizes`,
   `node tools/test_seat_sizes.mjs`; on a card `gpu_matches_cpu_menu_per_seat`.
 
+Locks, two players or three:
+- `locks_moved` in the history (GET `/api/locks/history`, and in the reply to
+  every change) is true until a round has played the last change. The page's
+  OLD SOLVE note goes by it (`setLockHistory` in `web/js/browse.js`): after a
+  LOAD, in a second window and after a solve that was stopped at once, too.
+  Without it, from an older server, the page counts solves.
+- The lock box locks the decision on screen, `lockPath`, whose name stands on
+  it. `path` is already the next one while that is read (seconds on a big flop),
+  and a lock clicked then went there. `lockPath` is null while nothing on screen
+  is of the open solve: right after BUILD and LOAD, and at a decision solved
+  with other sizes.
+- A SOLVE or a change of the locks can wait for the solver, which SAVE has until
+  its file is written. When another spot is open by then the reply is 409
+  (`OTHER_SPOT`, `locks_changed` in `main.rs`, `still_open` in
+  `multiway_api.rs`), and that spot and its status are left alone.
+- Tests: `node tools/test_lock_box.mjs`, `cargo test --release -p server
+  a_spot_is`. What STOP does right after a lock: [solving.md](solving.md).
+
 Locks with three players (`multiway/locks.rs`): `/api/mw/lock`, `unlock`,
 `locks` and `locks/list|clear|history|undo|redo` take the bodies and give the
 replies of the two-player calls, and mean the same: a locked decision plays its
 fixed strategy, learns nothing, and a best response may not leave it.
 - A lock sits on the branch the solver visits and covers the suit twins of its
   turn and river cards. Hands that mirror each other must be locked alike; the
-  refusal names the missing one in the suits of the card on screen.
+  refusal names the missing one in the suits of the card on screen. What a card
+  or "Least EV loss" leaves a rounding apart is averaged, also in a save
+  (`play_alike`): refusing it would refuse saves people have.
 - A change is refused with 409 while a solve runs (a two-player solve takes
   it in as it goes).
 - The next solve goes on from the last answer (`restart_after_locks`, see
@@ -210,8 +230,10 @@ fixed strategy, learns nothing, and a best response may not leave it.
 - Not there: the least exploitable fit (`/api/fit`), player models and the
   trust dial. "Least EV loss" (`kind: "fit"`) is refused where the EVs are too
   much work (`ev_budget`).
-- A full save with locks starts with `GTOMWF`, so that an older GTOpen refuses
-  it instead of dropping the locks.
+- A full save with locks starts with `GTOMW4` and has the original's header, so
+  each program opens the other's (`original_locks_three.bin` in the fixtures is
+  one of theirs). `validate_locks` refuses a file whose locks do not fit its
+  tree: a wrong size, shares that do not add up, a card that another stands for.
 - Tests: `cargo test --release -p solver --lib multiway::lock_tests`,
   `cargo test --release -p server --test three_player_locks` (a real server on
   a free port, in a folder of its own). On a GPU `-p server gpu_tests`, and for

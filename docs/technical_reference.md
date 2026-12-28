@@ -641,7 +641,8 @@ is the one it always was, byte for byte.
 know. So whatever an older one would drop, and then go on with another game, has
 a line of its own. The original GTOpen counts its lines up (2, 3, 4 ...). What
 only this program writes has a letter there, so that no line means one thing
-here and another there. Each program opens the other's lines that it knows.
+here and another there. What both write has the original's line and header, and
+each program opens the other's lines that it knows.
 
 | Two players | Three players | What it is |
 | --- | --- | --- |
@@ -650,19 +651,26 @@ here and another there. Each program opens the other's lines that it knows.
 | `GTOSOLVE4` | `GTOMWG` (the original: `GTOMW3`) | full, side game |
 | `GTOSOLVE5` | | full, trust dial below 100%, with or without the two above |
 | `GTOSOLVE6` | | full, seven-deuce prize, with or without the dial |
-| | `GTOMWF` | full, with locks, menus that differ by seat, or a tree that older programs build another way (different stacks) |
+| | `GTOMW4` | full, with locks, or with every suit solved on its own; payouts or not |
+| | `GTOMWF` | full, menus that differ by seat, or a tree that older programs build another way (different stacks) |
 | `GTOSOLVEP` | `GTOMWP` | small |
 | `GTOSOLVET` | | small, trust dial below 100% |
 | `GTOSOLVES` | `GTOMWS` | small, side game (two players: and the dial) |
 | `GTOSOLVED` | | small, seven-deuce prize, with or without the dial |
 
+With three players a side game, menus by seat and such a tree keep their letter
+when there are locks too: some programs that open `GTOMW4` would drop the first
+two or build another tree.
+
 Up to 1.122.1 this program wrote others, and it still opens them: `GTOSOLVE4`
 and, in 1.122.1, `GTOSOLVE5` for small saves, `GTOSOLVEU` (dial) and `GTOSOLVEG`
 (side game) for full ones, and with three players `GTOMW3`, `4` and `7` for full
 and `5`, `6` and `8` for small ones. Two of them are the original's lines for
-something else. The header says which it is: only a small save has a `shape`
-(`save::Kind::of`, and `read_head` for three players). The Preflop Lab's lines
-are one list for both programs: `GTOPREFLOP1` to `9`, then letters
+something else (its `GTOMW3` is a side game, not locks, and its `GTOMW4` locks,
+not menus by seat). From 1.122.2 on locks were under `GTOMWF` for a while. The
+header says which it is: only a small save has a `shape` (`save::Kind::of`, and
+`read_head` for three players). The Preflop Lab's lines are one list for both
+programs: `GTOPREFLOP1` to `9`, then letters
 ([side games](#side-games), [trust the read](#trust-the-read-preflop-hero-mode)).
 
 **Batch mode** solves the same ranges/tree across many boards (file with one
@@ -718,7 +726,9 @@ to, and `strategy_only: true` leaves out equities and EVs. `runouts {path}`
 gives a row per next card with three players' numbers. Its locks
 are `lock`, `unlock`, `locks` and `locks/list|clear|history|undo|redo`, with
 the bodies and replies of the two-player calls; a change is refused (409) while
-a solve runs.
+a solve runs. With two players and with three, `locks_moved` in the history says
+that the solve is from before the last change of its locks, and a lock or a
+SOLVE is refused (409) when another spot was opened before it could be done.
 The server holds one postflop spot at a time, so building or loading either
 kind drops the other.
 

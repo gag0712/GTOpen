@@ -64,6 +64,17 @@ for (const [fn, url] of [
   assert.equal(last(), url);
 }
 
+// a server from before it could lock three players has no locks to lose, so BUILD and LOAD need not ask; any other
+// failure leaves that open
+replies = { '/api/mw/locks': new Error('gone') };
+assert.deepEqual(await api.locks(), []);
+{
+  const quick = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: false, status: 500, text: async () => 'broken' });
+  await assert.rejects(api.locks(), /500/);
+  globalThis.fetch = quick;
+}
+
 // one list of saved solves holds both kinds
 replies = { '/api/saves': ['btn-vs-bb'], '/api/mw/saves': [{ name: 'three', board: 'Ks7h2d9h', iteration: 100 }] };
 assert.deepEqual(await api.saves(), [{ name: 'btn-vs-bb', players: 2 }, { name: 'three', players: 3 }]);

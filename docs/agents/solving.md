@@ -126,12 +126,13 @@ every warm start does, with an empty average and the clock at `WARM_CLOCK`.
   when that one had just been copied or checked.
 - A LOCK, A PLAYER MODEL OR A TRUST LEVEL RIGHT BEFORE STOP starts nothing over.
   The loops read STOP before they look at the locks (`stopping`), leave the
-  restart to the next SOLVE (`restart_for_locks`; the mark `locks_moved` stays,
-  in a save as well) and take back an accuracy measured without them. They used
-  to restart first and end there, and every decision showed each action as often
-  as the others. Averages that a new trust level has already emptied get one
-  round first (`is_bare`). Tests: `card_lock_tests.rs` (a card or a Mac's GPU),
-  `stop_tests.rs`, `trust_tests.rs`.
+  restart to the next SOLVE (`restart_for_locks`, with three players
+  `settle_locks`; the mark `locks_moved` stays, in a save as well) and take back
+  an accuracy measured without them. They used to restart first and end there,
+  and every decision showed each action as often as the others. Averages that a
+  new trust level has already emptied get one round first (`is_bare`). Tests:
+  `card_lock_tests.rs` (a card or a Mac's GPU), `stop_tests.rs`,
+  `trust_tests.rs`, `live_tests` in `multiway_api.rs`.
 - A SOLVE THAT STARTS WHILE ANOTHER IS STOPPING waits until that one has given
   back its graphics memory (`crates/server/src/card.rs`; the Preflop Lab says
   so, `phase: "waiting"`). Before, it could find the card full and stay on the
@@ -244,9 +245,10 @@ Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
   would cost it rounds). Scaling the regrets down is worse. So the iteration
   count RESTARTS with a re-solve: use `solves` in `/api/status`, not
   `iteration`, to tell whether a solve ran since (`solvesEnded` in
-  `web/js/browse.js`). Three players do the same (`multiway/locks.rs`,
-  `settle_locks` in `multiway_api.rs`), and a card measures the old answer
-  itself.
+  `web/js/browse.js`), and `locks_moved` in the lock history to tell whether
+  what it shows is from before the last lock. Three players do the same
+  (`multiway/locks.rs`, `settle_locks` in `multiway_api.rs`), and a card
+  measures the old answer itself.
 - AFTER A LOCK BEFORE THE FLOP the Preflop Lab does the same
   (`pf_take_up_locks` in the server, `preflop/lock.rs`; see "Locks on one spot"
   in [preflop-lab.md](preflop-lab.md)). Three seats, Leafnet, target 0.005 bb: a

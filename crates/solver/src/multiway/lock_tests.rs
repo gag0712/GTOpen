@@ -166,9 +166,14 @@ fn unlocking_brings_the_plain_solve_back() {
     lock(&mut s, &[], range(&[0.0, 1.0])).unwrap();
     assert!(s.locks_moved());
     s.restart_after_locks();
-    assert!(!s.locks_moved());
     assert_eq!(s.iteration, WARM_CLOCK);
+    assert!(s.locks_moved(), "no round has played the lock yet");
+    let started = s.average_strategy(1);
+    s.restart_after_locks();
+    assert_eq!(s.average_strategy(1), started, "nothing to do again");
+    assert!(!s.iterate_until(&|| true) && s.locks_moved());
     rounds(&mut s, 100);
+    assert!(!s.locks_moved());
     let (locked, _) = s.exploitability();
     assert!(locked[0] < evs[0], "{evs:?} -> {locked:?}");
 
@@ -572,7 +577,8 @@ fn written(s: &mut MwSolver) -> (Vec<u8>, String, MwSaveHeader) {
 /// there. What it would drop, or build another tree for, has one of ours.
 #[test]
 fn a_full_save_with_locks_has_the_line_of_what_is_in_it() {
-    let make = |rules: MwRules, change: &dyn Fn(&mut MwTreeConfig)| {
+    type Change = fn(&mut MwTreeConfig);
+    let make = |rules: MwRules, change: Change| {
         let mut c = river(Storage::F32).spot.config.clone();
         change(&mut c.tree);
         let spot = MwSpot::of_save(&c, &[rules], None, |_| true).unwrap();
@@ -580,28 +586,28 @@ fn a_full_save_with_locks_has_the_line_of_what_is_in_it() {
         rounds(&mut s, 5);
         s
     };
-    let same = |_: &mut MwTreeConfig| {};
-    let prizes = |t: &mut MwTreeConfig| {
+    let same: Change = |_| {};
+    let prizes: Change = |t| {
         let icm = serde_json::json!({"payouts": [50.0, 30.0, 20.0], "others": [40.0]});
         t.icm = Some(serde_json::from_value(icm).unwrap());
     };
-    let side_game = |t: &mut MwTreeConfig| {
+    let side_game: Change = |t| {
         t.side_gains = Some(vec![
             vec![2.0, -1.0, -1.0],
             vec![-1.0, 2.0, -1.0],
             vec![-1.0, -1.0, 2.0],
         ]);
     };
-    let stacks = |t: &mut MwTreeConfig| t.stacks = [100.0, 12.0, 40.0];
-    let menus = |t: &mut MwTreeConfig| t.sizing[1][2].bet = parse_sizes("40").unwrap();
+    let stacks: Change = |t| t.stacks = [100.0, 12.0, 40.0];
+    let menus: Change = |t| t.sizing[1][2].bet = parse_sizes("40").unwrap();
     let (now, old) = (MwRules::NOW, MwRules::OLD);
-    let cases: [(&str, MwRules, &dyn Fn(&mut MwTreeConfig), &str, &str); 6] = [
-        ("nothing else", now, &same, "GTOMW1", "GTOMW4"),
-        ("prizes", now, &prizes, "GTOMW2", "GTOMW4"),
-        ("a side game", now, &side_game, "GTOMWG", "GTOMWG"),
-        ("other stacks", now, &stacks, "GTOMWF", "GTOMWF"),
-        ("other stacks, old rules", old, &stacks, "GTOMW1", "GTOMW4"),
-        ("menus by seat", now, &menus, "GTOMWF", "GTOMWF"),
+    let cases = [
+        ("nothing else", now, same, "GTOMW1", "GTOMW4"),
+        ("prizes", now, prizes, "GTOMW2", "GTOMW4"),
+        ("a side game", now, side_game, "GTOMWG", "GTOMWG"),
+        ("other stacks", now, stacks, "GTOMWF", "GTOMWF"),
+        ("other stacks, old rules", old, stacks, "GTOMW1", "GTOMW4"),
+        ("menus by seat", now, menus, "GTOMWF", "GTOMWF"),
     ];
     for (what, rules, change, free, locked) in cases {
         let mut s = make(rules, change);
@@ -701,6 +707,7 @@ fn mirrored_hands_are_locked_alike() {
 /// Damaged locks are refused before anything reads them.
 #[test]
 fn a_save_with_bad_locks_is_refused() {
+    type Change = Box<dyn Fn(&mut MwSaveHeader)>;
     let mut s = mirrored();
     rounds(&mut s, 3);
     let on = |c: &str| vec![act(0), act(0), act(0), card(c)];
@@ -713,7 +720,7 @@ fn a_save_with_bad_locks_is_refused() {
     };
     let nh = s.spot.hands[0].len();
     let [chance, twin] = [&on("7c")[..3], &on("7s")].map(|path| walk(&s, path).unwrap().0);
-    let cases: [(&str, Box<dyn Fn(&mut MwSaveHeader)>); 10] = [
+    let cases: [(&str, Change); 10] = [
         ("", Box::new(|_| {})),
         ("", Box::new(|h| h.lock_labels.clear())),
         ("is not a decision", Box::new(|h| h.locks[0].0 = u32::MAX)),

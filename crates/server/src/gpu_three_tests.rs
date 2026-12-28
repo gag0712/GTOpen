@@ -153,6 +153,34 @@ fn a_turn_and_its_lock_solve_on_the_gpu() {
     assert_ne!(lock_unpoisoned(&solver).average_strategy(0), locked);
 }
 
+/// STOP before the first round with a new lock: the accuracy on show is that
+/// with the lock, and the next solve still starts over for it.
+#[test]
+fn a_lock_right_before_stop_is_left_to_the_next_solve() {
+    let solver = solver_on(TURN);
+    let rounds = WARM_CLOCK + 30;
+    let _ = Solve::start(&solver, "auto", 0.0, rounds).end();
+    {
+        let mut s = lock_unpoisoned(&solver);
+        let freqs = vec![0.1, 0.9];
+        s.lock_node(&[], LockMode::Range { freqs }, "x".into())
+            .unwrap();
+    }
+    let solve = Solve::start(&solver, "auto", 0.0, 1000);
+    solve.stop.store(true, Ordering::Relaxed);
+    let (end, st) = solve.end();
+    assert_eq!((end, st.iteration), (Ok("stopped"), rounds));
+    // (a card that was stopped before it had the spot has measured nothing)
+    if !cfg!(feature = "card") || !st.history.is_empty() {
+        assert_shown_is_real(&solver, &st);
+    }
+    assert!(lock_unpoisoned(&solver).locks_moved());
+    let (end, st) = Solve::start(&solver, "auto", 0.0, 10).end();
+    assert_eq!((end, st.gpu), (Ok("done"), true));
+    assert_eq!(st.iteration, WARM_CLOCK + 10);
+    assert!(!lock_unpoisoned(&solver).locks_moved());
+}
+
 /// Tournament prizes with bounties solve there like chips.
 #[test]
 fn a_final_table_solves_on_the_gpu() {

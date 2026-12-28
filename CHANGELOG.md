@@ -17,7 +17,14 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Seven-deuce in the Preflop Lab, from version 1.77.0 of the original GTOpen. Pick "Seven-deuce" under "Side game", type what each player pays, and say whether suited 7-2 counts and who pays: everyone dealt in, or only the players who did not fold before the flop.
 - The solve pays the prize in every pot: when everyone folds, when the players are all in, and after the flop. With a prize to win, 7-2 bluffs its way to far more pots than its cards deserve, and the numbers for that come from solved flops.
 - Setup/Solve Postflop does not have it: a flop you send there is solved without the prize, and the page says so. So are the flops that Practice and My Hands solve from such a game.
-- Not for tournaments. Games without it give the same results as before.
+- It solves on the processor, on a graphics card and on a Mac's GPU. Not for tournaments. Games without it give the same results as before.
+- LOCK on Browse locks the decision you see, with two players and with three. Clicked while the next decision was still loading, it locked that one instead. After BUILD or LOAD the lock box is gone until the new solve is on the screen.
+- The OLD SOLVE note is now also there when you open a save whose last lock was never solved, when another window set the lock, and when you stop a solve before it has taken the lock up. The next SOLVE then still adjusts to the lock.
+- EXPLOIT shows the best action on lines the other players hardly ever take. Actions many chips apart were shown there as equally good.
+- The lock box no longer counts hands that hold a card of the board.
+- A SOLVE or a lock you click just before another spot opens is not done to the new spot, and the page says so.
+- Three-player solves with locks that were saved in the original GTOpen open here, locks and all. A save with damaged locks is refused, and the page says why.
+- When you pick a Preflop Lab setting that the running program does not know yet, the page asks you to restart GTOpen. It showed an error for developers.
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.123.0 - 2026-12-28
