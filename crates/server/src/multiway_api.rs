@@ -36,7 +36,7 @@ use solver::{
     tree::{parse_sizes, BetSize, StreetSizing},
 };
 
-use crate::{bad_request, lock_unpoisoned, panic_msg, ApiError, AppState};
+use crate::{bad_request, lock_unpoisoned, panic_msg, saves::Save, ApiError, AppState};
 
 /// Largest tree the builder will attempt (nodes).
 pub(crate) const MAX_NODES: usize = 150_000_000;
@@ -1700,9 +1700,11 @@ async fn save(Json(req): Json<NameRequest>) -> Result<Json<serde_json::Value>, A
     }
     let solver = session_solver()?;
     let path = save_path(&req.name)?;
+    let writing = crate::saves::writing(&path);
     let measured = measured();
     let out = path.clone();
     tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+        let _writing = writing;
         std::fs::create_dir_all(SAVE_DIR).map_err(|e| bad_request(e.to_string()))?;
         let s = handler_lock(&solver);
         if running() {
@@ -1739,6 +1741,7 @@ async fn load(
     Json(req): Json<NameRequest>,
 ) -> Result<Json<MwStatus>, ApiError> {
     let path = save_path(&req.name)?;
+    let reading = crate::saves::reading(&path);
     crate::still_there(&path, &req.name)?;
     let room = crate::kept::make_room(&app).await;
     // Vet the file, and the memory it needs, before the loaded spot is
@@ -1755,6 +1758,7 @@ async fn load(
     .map_err(|e| bad_request(e.to_string()))??;
     crate::replace_postflop(app, move |app, old| {
         let _room = room;
+        let _reading = reading;
         drop(old);
         let t0 = Instant::now();
         let f = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1789,14 +1793,16 @@ async fn load(
 
 #[derive(Serialize)]
 struct SaveEntry {
-    name: String,
+    #[serde(flatten)]
+    save: Save,
     board: String,
     iteration: u32,
     exploit_pct: Option<f64>,
 }
 
-pub(crate) fn saved_names() -> Vec<String> {
-    saved_entries().into_iter().map(|s| s.name).collect()
+/// The saves whose header can be read.
+pub(crate) fn saved_files() -> Vec<Save> {
+    saved_entries().into_iter().map(|s| s.save).collect()
 }
 
 async fn list_saves() -> Json<Vec<SaveEntry>> {
@@ -1805,30 +1811,20 @@ async fn list_saves() -> Json<Vec<SaveEntry>> {
 
 fn saved_entries() -> Vec<SaveEntry> {
     let mut out = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(SAVE_DIR) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("gtomw") {
-                continue;
-            }
-            let Ok(f) = std::fs::File::open(&p) else {
-                continue;
-            };
-            if let Ok(h) = solver::multiway::save::peek(f) {
-                out.push(SaveEntry {
-                    name: p
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    board: h.config.board,
-                    iteration: h.iteration,
-                    exploit_pct: h.exploit_pct_pot,
-                });
-            }
+    for save in crate::saves::files(SAVE_DIR, "gtomw") {
+        let path = std::path::Path::new(SAVE_DIR).join(format!("{}.gtomw", save.name));
+        let Ok(f) = std::fs::File::open(path) else {
+            continue;
+        };
+        if let Ok(h) = solver::multiway::save::peek(f) {
+            out.push(SaveEntry {
+                save,
+                board: h.config.board,
+                iteration: h.iteration,
+                exploit_pct: h.exploit_pct_pot,
+            });
         }
     }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
 

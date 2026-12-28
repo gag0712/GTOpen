@@ -118,7 +118,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The file of a save. Its name is made as with two and three players, which
 /// is also what the page goes by when it asks before a save is written over.
-fn save_path(name: &str) -> Result<PathBuf, ApiError> {
+pub(crate) fn save_path(name: &str) -> Result<PathBuf, ApiError> {
     let name = crate::sanitize_name(name)?;
     if name.trim_matches(['.', ' ']).is_empty() {
         return Err(bad_request("invalid save name"));
@@ -128,7 +128,9 @@ fn save_path(name: &str) -> Result<PathBuf, ApiError> {
 
 pub(super) async fn save(Json(req): Json<SaveRequest>) -> Result<Json<Value>, ApiError> {
     let path = save_path(&req.name)?;
+    let writing = crate::saves::writing(&path);
     with_game(true, move |game, session| {
+        let _writing = writing;
         let page = {
             let st = lock_unpoisoned(&session.status);
             Page {
@@ -352,10 +354,12 @@ pub(super) async fn load(
     Json(req): Json<SaveRequest>,
 ) -> Result<Json<super::Status>, ApiError> {
     let path = save_path(&req.name)?;
+    let reading = crate::saves::reading(&path);
     crate::still_there(&path, &req.name)?;
     let _preparing = super::PREPARING.lock().await;
     let room = kept::make_room(&app).await;
     let loaded = tokio::task::spawn_blocking(move || {
+        let _reading = reading;
         read_save(File::open(path).map_err(|e| e.to_string())?, limits)
     })
     .await
