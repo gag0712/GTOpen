@@ -878,10 +878,7 @@ fn flop_betting(config: &TreeConfig, board: &[Card]) -> Result<Tree, String> {
 /// the ranges after as many rounds. Our own DCFR forgets its first rounds
 /// sooner than the original's, so stopped halfway it plays other ranges.
 pub fn flop_algorithm(algo: Algorithm) -> Algorithm {
-    match algo {
-        Algorithm::Dcfr => Algorithm::DcfrPublished,
-        other => other,
-    }
+    algo.published()
 }
 
 /// Read a reached spot's ranges off the flop solve `solver`, after the

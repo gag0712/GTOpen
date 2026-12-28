@@ -263,8 +263,12 @@ impl MwSolver {
         let moved = std::mem::take(&mut self.locks_moved);
         self.iteration += 1;
         let round = Round {
-            disc: Discounts::for_solve(self.algo, self.spot.board.len(), self.iteration)
-                .regrets_ahead(self.algo, self.iteration, self.regrets_ahead),
+            disc: Discounts::multiway(
+                self.algo,
+                self.spot.board.len(),
+                self.iteration,
+                self.regrets_ahead,
+            ),
             quit,
             cut: AtomicBool::new(false),
         };

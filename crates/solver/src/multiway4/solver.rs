@@ -352,16 +352,7 @@ impl Mw4Solver {
             self.pred = None;
         }
         self.dirty = self.iso && self.spot.group.len() > 1;
-        // Regrets fade at the published pace here. The growing one, which
-        // saves two and three players up to a fifth of the iterations
-        // (`Discounts::for_iteration`), costs four some: 7 turns took 14, 6
-        // and 11% more of them to 0.5, 0.3 and 0.1% of the pot (2026-12-28;
-        // from 15% fewer to 44% more).
-        let pace = match self.algo {
-            Algorithm::Dcfr => Algorithm::DcfrPublished,
-            other => other,
-        };
-        let disc = Discounts::for_solve(pace, self.spot.board.len(), next);
+        let disc = Discounts::multiway(self.algo, self.spot.board.len(), next, 0);
         for p in 0..NP {
             // Average conditional on holding each hand. Its prior cancels
             // as well, leaving only this player's action probabilities.

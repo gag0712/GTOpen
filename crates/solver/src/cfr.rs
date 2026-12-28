@@ -19,12 +19,12 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Algorithm {
-    /// Discounted CFR (Brown & Sandholm): alpha=1.5, beta=0, gamma=4 (the
-    /// paper's 2 needs about a tenth more iterations here, see `Discounts`).
+    /// Discounted CFR (Brown & Sandholm) with beta=0, an alpha that grows from
+    /// 1.1 to 1.6 and gamma=4 (the paper's 1.5 and 2 need more iterations here,
+    /// see `Discounts`).
     Dcfr,
-    /// `Dcfr` with the published alpha in every iteration, as the original
-    /// GTOpen solves. Only for a solve whose play after a number of iterations
-    /// is compared with the original's (`datagen_turn::flop_algorithm`).
+    /// `Dcfr` with the published alpha of 1.5 in every iteration, see
+    /// `published`.
     DcfrPublished,
     /// CFR+ style: regrets floored at zero, quadratic strategy averaging.
     CfrPlus,
@@ -52,6 +52,16 @@ impl Algorithm {
             "cfr" | "cfrplus" => Ok(Algorithm::CfrPlus),
             "pcfr" | "pcfrplus" => Ok(Algorithm::PcfrPlus),
             _ => Err(format!("unknown algorithm {s:?} (use dcfr, cfr+ or pcfr+)")),
+        }
+    }
+
+    /// The same with the published alpha: for solves of more than two players
+    /// (`Discounts::multiway`), and for one whose play after a number of
+    /// iterations is compared between versions.
+    pub fn published(self) -> Algorithm {
+        match self {
+            Algorithm::Dcfr => Algorithm::DcfrPublished,
+            other => other,
         }
     }
 }
@@ -105,8 +115,19 @@ impl Discounts {
         self
     }
 
+    /// The two for three and four players, with the published alpha. On seven
+    /// turns of three players the growing one of `for_iteration` took as many
+    /// iterations (655 against 630 to 0.3% of the pot, 1,080 against 1,120 to
+    /// 0.1%), and after a lock it took more (1,205 against 1,090 over 16 locks
+    /// on four turns; 2026-12-28). With four players it took more too: 14, 6 and
+    /// 11% to 0.5, 0.3 and 0.1% on seven turns.
+    pub fn multiway(algo: Algorithm, board_cards: usize, t: u32, ahead: u32) -> Discounts {
+        let algo = algo.published();
+        Self::for_solve(algo, board_cards, t).regrets_ahead(algo, t, ahead)
+    }
+
     /// Iteration `t` of a solve from the flop or the turn. The engines go
-    /// through `for_solve`.
+    /// through `for_solve` and `multiway`.
     pub fn for_iteration(algo: Algorithm, t: u32) -> Discounts {
         let t = t as f64;
         match algo {
@@ -114,13 +135,13 @@ impl Discounts {
                 // A small a forgets the play of the first iterations sooner.
                 // Regrets that shrink as fast as new ones come in let the play
                 // of a line swing later on, so a grows from 1.1 to 1.6 over 80
-                // iterations. Against the published 1.5 (2026-12-25),
-                // iterations to 0.5, 0.3 and 0.1% of the pot: 17, 20 and 24%
-                // fewer on 20 turns, 9, 14 and 20% fewer on 10 flops and 3
-                // flops of three players. To 0.3% three of the 33 took more,
-                // by 15 at most, and to 0.1% one, by 5. Narrow ranges (13
-                // spots, 4-bet pots and the like) break even: 2 and 3% fewer
-                // to 0.3 and 0.1%.
+                // iterations. Against the published 1.5 (2026-12-28), to 0.3%
+                // of the pot: 22% fewer iterations on 12 turns and 13% on 3
+                // flops of single-raised pots with deep stacks, 9% on 4 turns
+                // and 2% on 2 flops of 3-bet pots, 7% on 3 flops with short
+                // stacks. To 0.1%: 25% fewer on the 12 turns, 3% more on the
+                // 4. Narrow ranges (13 spots, 4-bet pots and the like,
+                // 2026-12-25): 2 and 3% fewer to 0.3 and 0.1%.
                 let a = match algo {
                     Algorithm::DcfrPublished => 1.5,
                     _ => 1.1 + 0.5 * (t / 80.0).min(1.0),
@@ -1731,19 +1752,32 @@ mod discount_tests {
         }
     }
 
-    /// What the data pool's check compares with: t^1.5 / (t^1.5 + 1) from the
-    /// first iteration on, everything else as in our own.
+    /// What three players and the data pool's check count on: t^1.5 / (t^1.5 + 1)
+    /// from the first iteration on, everything else as in `Dcfr`.
     #[test]
     fn the_published_pace_keeps_one_alpha() {
+        let published = Algorithm::Dcfr.published();
         for (cards, t) in [(3, 1), (3, 9), (4, 25), (3, 400), (5, 9)] {
-            let d = Discounts::for_solve(Algorithm::DcfrPublished, cards, t);
+            let d = Discounts::for_solve(published, cards, t);
             let ta = (t as f64).powf(1.5);
             assert_eq!(d.pos, (ta / (ta + 1.0)) as f32);
             let ours = Discounts::for_solve(Algorithm::Dcfr, cards, t);
             assert_eq!((d.neg, d.strat), (ours.neg, ours.strat));
         }
-        let name = Algorithm::DcfrPublished.name();
-        assert_eq!(Algorithm::parse(name), Ok(Algorithm::DcfrPublished));
+        assert_eq!(Algorithm::parse(published.name()), Ok(published));
+        assert_eq!(Algorithm::CfrPlus.published(), Algorithm::CfrPlus);
+    }
+
+    #[test]
+    fn three_and_four_players_solve_at_the_published_pace() {
+        let (ours, theirs) = (Algorithm::Dcfr, Algorithm::DcfrPublished);
+        for (cards, t, ahead) in [(3, 21, 0), (3, 21, 80), (4, 5, 0), (4, 21, 25), (5, 9, 0)] {
+            let d = Discounts::multiway(ours, cards, t, ahead);
+            let same = Discounts::for_solve(theirs, cards, t).regrets_ahead(theirs, t, ahead);
+            assert_eq!((d.pos, d.neg, d.strat), (same.pos, same.neg, same.strat));
+        }
+        // (from the turn or the flop two players forget sooner)
+        assert!(Discounts::for_solve(ours, 4, 21).pos < Discounts::multiway(ours, 4, 21, 0).pos);
     }
 
     /// After a first pass the average starts young and the regrets do not.
