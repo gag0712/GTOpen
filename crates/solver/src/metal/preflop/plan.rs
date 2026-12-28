@@ -1117,8 +1117,8 @@ impl DeckTables {
     }
 }
 
-/// The short form of the table for three players (three_way.rs) laid out for
-/// `exact` in kernels.metal: whole squares of 8 x 8 numbers, 0 where it has none.
+/// What prices pots of three (three_way.rs) laid out for `exact` in kernels.metal:
+/// the short form in whole squares of 8 x 8 numbers, 0 where it has none.
 #[derive(Default)]
 pub(crate) struct ThreeTables {
     /// `[class][direction]`: what an opponent's hand adds to its range's numbers.
@@ -1128,31 +1128,38 @@ pub(crate) struct ThreeTables {
     pub core: Vec<f32>,
     /// `[direction][class]`: what one of those adds to a class's part of the pot.
     pub hero: Vec<f32>,
+    /// [`Blocked::numbers`](crate::preflop::three_way::blocked::Blocked::numbers)
+    pub told_apart: Vec<f32>,
 }
 
 impl ThreeTables {
     /// Classes in the rows of `hero`: whole blocks of 24 (`WIDE` in the kernel).
     const WIDE: usize = NUM_CLASSES.next_multiple_of(24);
 
-    pub fn new(table: &ThreeWay) -> ThreeTables {
+    pub fn new(ThreeWay { short, blocked }: &ThreeWay) -> ThreeTables {
         const SIDE: usize = 8;
-        let mut others = table.others.concat();
+        let mut others = short.others.concat();
         others.resize(NUM_CLASSES.next_multiple_of(SIDE) * DIRECTIONS, 0.0);
         let mut core = Vec::new();
         for first in (0..DIRECTIONS).step_by(SIDE) {
             for s in first..DIRECTIONS {
                 for r in first..first + SIDE {
                     // (three_way.rs has the pairs of s behind those of all before it)
-                    let pair = (r <= s).then(|| table.core[s * (s + 1) / 2 + r]);
+                    let pair = (r <= s).then(|| short.core[s * (s + 1) / 2 + r]);
                     core.extend(pair.unwrap_or([0.0; DIRECTIONS]));
                 }
             }
         }
         let mut hero = Vec::new();
-        for row in table.hero() {
+        for row in short.hero() {
             hero.extend(row);
             hero.resize(hero.len().next_multiple_of(ThreeTables::WIDE), 0.0);
         }
-        ThreeTables { others, core, hero }
+        ThreeTables {
+            others,
+            core,
+            hero,
+            told_apart: blocked.numbers(),
+        }
     }
 }

@@ -93,6 +93,5 @@ pub fn copy_to_come(s: &PreflopSolver) -> u64 {
     untouched_bytes(regrets) + untouched_bytes(sums)
 }
 
-/// The equity tables, the short form of the one for three players and the deck,
-/// in bytes.
-pub(super) const TABLES: u64 = 2_300_000;
+/// The equity tables, what prices pots of three and the deck, in bytes.
+pub(super) const TABLES: u64 = 3_000_000;
