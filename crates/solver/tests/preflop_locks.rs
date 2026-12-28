@@ -12,7 +12,7 @@ use solver::{
     preflop::{
         archetypes,
         deal::PfSpot,
-        equity::{class_index, EquityTable, NUM_CLASSES},
+        equity::{class_combos, class_index, EquityTable, NUM_CLASSES},
         PointLockKind, PreflopConfig, PreflopSolver, SeatProfile,
     },
     query::{HandEdit, LockMode},
@@ -64,13 +64,13 @@ fn solved() -> PreflopSolver {
 }
 
 /// 3-handed 100bb after 200 rounds, solved once too: deep enough that a bad
-/// hand has no business in a 3-bet pot.
+/// hand has no business in a 3-bet pot. The button hardly ever opens to 14.
 fn deep() -> PreflopSolver {
     static SAVE: OnceLock<Vec<u8>> = OnceLock::new();
     once(&SAVE, || {
         let cfg: PreflopConfig = serde_json::from_value(serde_json::json!({
             "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 100.0,
-            "limp": false, "open_raises": [2.5], "raise_mults": [3.5], "fourbet_mults": [2.3],
+            "limp": false, "open_raises": [2.5, 14.0], "raise_mults": [3.5], "fourbet_mults": [2.3],
             "max_raises": 3, "add_allin": false, "rake_pct": 0.0, "realization": "balanced"
         }))
         .unwrap();
@@ -719,59 +719,92 @@ fn hero_mode_and_the_trust_dial_solve_around_locks() {
 }
 
 /// Hands a lock brings to later decisions play there as the solve would, not
-/// at random, wherever the seat is held: hero mode, a frozen seat, a decision
-/// locked as solved.
+/// at random, wherever the seat is held: hero mode, a frozen seat, one after
+/// the other, a decision locked as solved or for some of its hands.
 #[test]
 fn hands_a_lock_brings_along_are_not_played_at_random() {
-    let mut solved = deep();
-    let before = play(&solved, &[]);
-    // the button's answer to the big blind's 3-bet
-    let vs3bet = [OPEN, 0, 2];
-
-    let mut hero = deep();
-    hero.set_hero(Some(BB)).unwrap();
-    let mut frozen = deep();
-    frozen
-        .set_table(vec![true, false, false], vec![None; 3])
-        .unwrap();
-    let mut held = deep();
-    held.lock_spot(&vs3bet, &LockMode::Freeze).unwrap();
-    for (what, mut s) in [("hero", hero), ("frozen", frozen), ("as solved", held)] {
-        // the button opens 80%
-        s.lock_spot(
-            &[],
-            &LockMode::Fit {
-                freqs: vec![0.2, 0.8],
-            },
-        )
-        .unwrap();
-        s.restart_after_locks();
-        (0..200).for_each(|_| s.iterate());
-        let (opens, answer) = (play(&s, &[]), play(&s, &vs3bet));
-        let (mut all, mut folded) = (0.0, 0.0);
-        for h in 0..NUM_CLASSES {
-            let was = hand(&before, h)[OPEN];
-            let new = hand(&opens, h)[OPEN] - was;
-            if was < 0.001 && new > 0.0 {
-                all += new;
-                folded += new * hand(&answer, h)[0];
+    let solved = deep();
+    let opens = play(&solved, &[]);
+    for size in [OPEN, OPEN + 1] {
+        // the button's answer to the big blind's 3-bet, and what its actions
+        // are worth against the others as solved
+        let vs3bet = [size, 0, 2];
+        let answer = play(&solved, &vs3bet);
+        let values = solved.action_values(&vs3bet).unwrap();
+        let freeze = |s: &mut PreflopSolver| {
+            s.set_table(vec![true, false, false], vec![None; 3])
+                .unwrap()
+        };
+        type Hold<'a> = &'a dyn Fn(&mut PreflopSolver);
+        let hold: [(&str, Hold); 5] = [
+            ("hero", &|s| s.set_hero(Some(BB)).unwrap()),
+            ("frozen", &freeze),
+            ("frozen, then hero", &|s| {
+                freeze(s);
+                s.iterate();
+                s.set_hero(Some(BB)).unwrap();
+            }),
+            ("as solved", &|s| {
+                s.lock_spot(&vs3bet, &LockMode::Freeze).unwrap()
+            }),
+            ("aces locked", &|s| {
+                s.lock_spot(&vs3bet, &hands(&[("AA", &[0.0, 0.0, 1.0])]))
+                    .unwrap()
+            }),
+        ];
+        for (how, hold) in hold {
+            let what = format!("open {size}, {how}");
+            let mut s = deep();
+            hold(&mut s);
+            // most hands it folded now open to this size
+            let mut wide = opens.clone();
+            for h in 0..NUM_CLASSES {
+                let more = 0.7 * wide[h];
+                wide[h] -= more;
+                wide[size * NUM_CLASSES + h] += more;
             }
+            s.lock_point_strategy(&[], wide).unwrap();
+            let now = play(&s, &vs3bet);
+            let (mut new, mut lost) = (0.0, 0.0);
+            for h in 0..NUM_CLASSES {
+                let (was, plays) = (hand(&opens, h)[size], hand(&now, h));
+                if was < 0.001 {
+                    let ev = |a: usize| values[a * NUM_CLASSES + h].unwrap();
+                    let best = (0..plays.len()).map(ev).fold(f32::MIN, f32::max);
+                    let got: f32 = plays.iter().enumerate().map(|(a, p)| p * ev(a)).sum();
+                    new += class_combos(h);
+                    lost += class_combos(h) * (best - got);
+                } else if was > 0.2 && how != "aces locked" {
+                    // the hands that did get there play as they did
+                    assert!(close(&plays, &hand(&answer, h), 1e-4), "{what}: {h}");
+                }
+            }
+            let lost = lost / new;
+            println!("{what}: the new hands lose {lost:.3} bb each");
+            let most = if size == OPEN { 0.01 } else { 0.2 };
+            assert!(lost < most, "{what}: the new hands lose {lost} bb each");
         }
-        assert!(all > 20.0, "{what}: the lock brings no new hands: {all}");
-        let folds = folded / all;
-        println!(
-            "{what}: {folds} of the new hands fold, all {:?}",
-            freqs(&s, &vs3bet)
-        );
-        assert!(folds > 0.9, "{what}: {folds} of the new hands fold");
     }
-    // the hands that did get there play as they did
-    let was = play(&solved, &vs3bet);
-    solved.set_hero(Some(BB)).unwrap();
-    let now = play(&solved, &vs3bet);
-    for (hi, lo, suited) in [(12, 12, false), (12, 11, true), (7, 7, false)] {
-        let h = class_index(hi, lo, suited);
-        assert!(close(&hand(&was, h), &hand(&now, h), 1e-6), "{h}");
+}
+
+/// A decision that was locked all through the solve was never learned. A seat
+/// that is held goes on there as it was locked, whichever way the lock goes.
+#[test]
+fn a_held_seat_goes_on_as_it_was_locked() {
+    for undo in [false, true] {
+        let mut s = game();
+        // the button opens every hand
+        let mut lock = vec![0.0; 3 * NUM_CLASSES];
+        lock[OPEN * NUM_CLASSES..(OPEN + 1) * NUM_CLASSES].fill(1.0);
+        s.lock_point_strategy(&[], lock.clone()).unwrap();
+        (0..100).for_each(|_| s.iterate());
+        s.set_hero(Some(BB)).unwrap();
+        assert!(if undo {
+            s.undo_locks()
+        } else {
+            s.unlock_point(&[]).unwrap()
+        });
+        assert!(close(&play(&s, &[]), &lock, 1e-6), "undo: {undo}");
     }
 }
 

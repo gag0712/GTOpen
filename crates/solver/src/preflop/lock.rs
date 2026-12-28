@@ -39,8 +39,8 @@ const ON_TARGET: f32 = 0.005;
 const RARE_STEP: f32 = 1e-3;
 const UNSOLVED_LINE: f32 = 1e-6;
 /// A hand with less than this share of the weight of a decision's heaviest
-/// hand (almost) never got there: its average is one of the first rounds.
-const NEWCOMER: f32 = 1e-3;
+/// hand hardly ever got there: its average is one of the first rounds.
+const NEWCOMER: f32 = 0.05;
 
 /// How a lock was made, in `LockMode`'s words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -277,17 +277,22 @@ impl PreflopSolver {
             .or_else(|| self.has_sums(node).then(|| self.settled_average(node)))
     }
 
-    /// The hands of a decision that (almost) never got there while it was
-    /// solved. What they have for an average is the play of the first rounds,
-    /// which was still random. A lock further up can bring them there.
+    /// The hands of a decision that hardly ever got there while it was solved.
+    /// What they have for an average is the play of the first rounds, which was
+    /// still random. A lock further up can bring them there. Only those the
+    /// solve knows better about: the regrets of a seat the table froze are
+    /// wiped, and it was settled when that happened.
     fn newcomers(&self, node: usize) -> impl Iterator<Item = usize> + use<'_> {
         let nd = &self.nodes[node];
-        let len = nd.actions.len() * NUM_CLASSES;
+        let block = nd.data_off..nd.data_off + nd.actions.len() * NUM_CLASSES;
         // SAFETY: read-only; callers hold the solver
-        let sums = unsafe { &self.strat_sum.slice()[nd.data_off..][..len] };
-        let weight = move |h: usize| sums[h..].iter().step_by(NUM_CLASSES).sum::<f32>();
-        let most = (0..NUM_CLASSES).map(weight).fold(0.0, f32::max);
-        (0..NUM_CLASSES).filter(move |&h| weight(h) < NEWCOMER * most)
+        let sums = unsafe { &self.strat_sum.slice()[block.clone()] };
+        let regrets = unsafe { &self.regrets.slice()[block] };
+        let most = (0..NUM_CLASSES)
+            .map(|h| weight(sums, h))
+            .fold(0.0, f32::max);
+        (0..NUM_CLASSES)
+            .filter(move |&h| weight(sums, h) < NEWCOMER * most && weight(regrets, h) > 0.0)
     }
 
     /// The average at a decision, with the newcomers' hands playing as the
@@ -305,8 +310,8 @@ impl PreflopSolver {
     }
 
     /// The seats in `who` are held at their averages from here on. Gives the
-    /// newcomers' hands of each decision the play of `settled_average`, at so
-    /// little weight that going on with the solve soon forgets it.
+    /// newcomers' hands of each decision the play of `settled_average`, at the
+    /// little weight they have, so that going on with the solve soon forgets it.
     pub(super) fn settle_averages(&mut self, who: &[bool]) {
         let mine = |nd: &PNode| nd.kind == KIND_ACTION && who[nd.actor as usize];
         (0..self.nodes.len()).into_par_iter().for_each(|node| {
@@ -325,8 +330,9 @@ impl PreflopSolver {
             let most = sums.iter().fold(0.0, |m: f32, &v| m.max(v));
             let little = (1e-6 * most).max(1e-9);
             for h in new {
+                let has = weight(sums, h).max(little);
                 for i in (h..play.len()).step_by(NUM_CLASSES) {
-                    sums[i] = play[i] * little;
+                    sums[i] = play[i] * has;
                 }
             }
         });
@@ -357,16 +363,6 @@ impl PreflopSolver {
     }
 
     fn take_point_locks(&mut self, nodes: &[u32]) -> usize {
-        for &node in nodes {
-            let node = node as usize;
-            let held = self.seat_frozen[self.nodes[node].actor as usize];
-            if held && self.profile_sigma(node).is_none() {
-                // a frozen seat learns nothing here: where it was never solved it
-                // goes on as it was locked, not at random (one with a player model
-                // goes on as that plays)
-                self.pin_forced_node(node);
-            }
-        }
         self.edit_locks(nodes.iter().map(|&node| (node, None)).collect())
     }
 
@@ -434,6 +430,14 @@ impl PreflopSolver {
 
     fn set_lock(&mut self, node: u32, lock: Option<Lock>) {
         let Some((sigma, note)) = lock else {
+            let at = node as usize;
+            let held = self.seat_frozen[self.nodes[at].actor as usize];
+            if held && self.profile_sigma(at).is_none() {
+                // a frozen seat learns nothing here: where it was never solved it
+                // goes on as it was locked, not at random (one with a player model
+                // goes on as that plays)
+                self.pin_forced_node(at);
+            }
             self.lock_book.notes.remove(&node);
             if self.point_locks.remove(&node).is_some() {
                 self.leaf_mark_moved();
@@ -551,8 +555,9 @@ impl PreflopSolver {
             }
             let block = &mut sums[nd.data_off..nd.data_off + nd.actions.len() * NUM_CLASSES];
             if self.point_locks.contains_key(&(i as u32)) {
-                let weight = |h: usize| block[h..].iter().step_by(NUM_CLASSES).sum::<f32>();
-                let most = (0..NUM_CLASSES).map(weight).fold(0.0, f32::max);
+                let most = (0..NUM_CLASSES)
+                    .map(|h| weight(block, h))
+                    .fold(0.0, f32::max);
                 if most > 1e-12 {
                     block.iter_mut().for_each(|v| *v /= most);
                 }
@@ -619,6 +624,12 @@ impl PreflopSolver {
             (0..nd.actions.len()).for_each(follow);
         }
     }
+}
+
+/// What a hand's row of a decision's block adds up to, below 0 not counted.
+fn weight(block: &[f32], h: usize) -> f32 {
+    let row = block[h..].iter().step_by(NUM_CLASSES);
+    row.map(|v| v.max(0.0)).sum()
 }
 
 /// How often the range takes each action.
