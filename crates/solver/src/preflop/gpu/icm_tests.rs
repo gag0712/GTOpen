@@ -148,10 +148,14 @@ fn icm_terminals_match_cpu() {
                     .0;
             }
             assert!(gpu.icm.is_some() != gpu.seven_deuce.is_some());
-            if cfg.icm.is_some() {
-                assert!(
+            if let Some(icm) = &cfg.icm {
+                // (with one prize a chip is worth the same however many the
+                // player has, so a split pot needs no count of its own)
+                assert_eq!(
                     gpu.icm.as_ref().unwrap().split_count > 0,
-                    "expected non-zero GPU split_count on non-linear ICM config"
+                    icm.payouts.len() > 1,
+                    "split pots of a game with {} prizes",
+                    icm.payouts.len()
                 );
             }
             // (a game all of whose pots are in the exact table has none to pack)
