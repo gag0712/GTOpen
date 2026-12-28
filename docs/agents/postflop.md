@@ -37,6 +37,9 @@ by side (`river.rs`) adds it to each of them. On a card `GpuSolver::add_prize`
 runs after the terminal kernels of a sweep; on a Mac's GPU these add it
 themselves (`SEVEN_DEUCE` in `metal/kernels.metal`). WHY adds it pair by pair
 (`HandPrize::pair`). `prize: true` in a node's reply says that the EVs count it.
+A fold gives the other player's 7-2 its prize, hand by hand
+(`Spot::prize_given_up`), and EVs count from there
+([below](#evs-and-what-they-are-counted-in)).
 Every page path that fills Setup from a spot calls `postflopSide.set(spot)`. My
 Hands and Practice solve such flops with the prize too. Tests:
 `crates/solver/tests/seven_deuce.rs`, `tests/reasons.rs`, `river.rs`,
@@ -70,13 +73,10 @@ and so does `/api/kept`
 ([what changed between two solves](browse-and-page.md#what-changed-between-two-solves)).
 ONE postflop spot is loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot`
 and `/api/mw/load` each drop the other kind's session. Per-hand `eq` is showdown equity against
-both other ranges; EVs are pot-share, so the three range EVs sum to the pot
-without rake. With payouts EVs are prize money in chips and a fold is still 0
-(`query::zeros`: what a fold is worth goes by who wins the pot then, so where
-the player can fold, that fold's own value is the 0); `worth` in a node's reply
-is what winning the pot brings each player, for EQR, with a side game too (below;
-`side_game: true` beside it). On big trees EVs at root-street nodes are cut back
-(`ev_skipped`: `others` = actor only, `all` = none).
+both other ranges; a fold is 0 and the three range EVs sum to the pot without
+rake ([with payouts or a side game](#evs-and-what-they-are-counted-in) they do
+not). On big trees EVs at root-street nodes are cut back (`ev_skipped`:
+`others` = actor only, `all` = none).
 
 Side games, two and three players: `side_gains` in `/api/spot` and `/api/mw/spot`,
 `gains[winner][player]` in bb and in the order they act, as a Lab export carries
@@ -312,11 +312,35 @@ on to the last bit.
   original), `cargo test --release -p solver --lib pack::`, the same
   with `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
 
-Setup shows the spot that is open, whoever built it (`spot_request` of the
-status), and compares it with its own form to say "SETUP changed"
-(`spotFingerprint` in `web/js/app.js`). Ranges are compared in the words of the
-range editor (`editorWords`), so a spot built over the API may write them in
-its own way.
+## EVs and what they are counted in
+
+Every EV after the flop counts from giving up the pot at that decision, so a
+fold reads 0.00 in every kind of spot (issue 346). What the numbers mean:
+[technical reference](../technical_reference.md#postflop-icm).
+- Two players: an EV leaves the solver only through `Solver::display_ev`. It
+  takes off what the player has put in, with payouts or a side game the value of
+  losing it (`Spot::given_up`), and hand by hand the
+  [seven-deuce](#seven-deuce) prize a fold gives the other player
+  (`Spot::prize_given_up`). It takes the counterfactual values as they are, not
+  yet divided, so a fold comes out as 0 to the last bit. EXPLOIT, runouts,
+  reports, other bet sizes, WHY and the trust readout count from the same.
+- Three players: `query::zeros`. Who takes the pot after a fold is open, so where
+  the player can fold, the fold's own value is the 0, for each hand. Elsewhere
+  each of the others who can still win it counts alike (`MwIcm::stakes`).
+- What winning the pot is worth, in the units of the EVs, is `worth` in a node's
+  reply (`Spot::pot_worth`): with payouts, with a side game (`side_game: true`
+  beside it) and with the prize for 7-2 (`prize: true`), where it is an average
+  over the range and so differs from card to card. EQR and every share of the pot
+  go by it. Without it they go by the pot.
+- What the EVs are counted in: on the page `evMode(spot)` for a solve or a report
+  and `viewMode(view)` for a decision (`web/js/postflop_ev.js`), in the solver
+  `TreeConfig::chip_ev`. The two must know the same settings. Only prize money
+  (`prizeMode`) can not be held against chips: no EV change between two such
+  reports, and [ODDS](my-hands-replay.md#odds) names its sums as sums in chips.
+- Reports, checks and rounds of Practice keep the EVs they were made with. From
+  before 1.125.1 a fold of a spot with the prize for 7-2 can be below 0 there.
+- Tests: `cargo test --release -p solver --lib browse_`, the same with
+  `--test seven_deuce` and `--test rnr`, `node tools/test_range_compare.mjs`.
 
 ## Player models after the flop
 
@@ -355,6 +379,21 @@ Where those hands leave no room, the model misses its percentage and
 `ProfileLockSummary` says by how much. Until 1.73.3 such a hand was given the
 target mix instead: on K72 rainbow a model folding 70% folded such hands in one
 river spot out of four.
+
+## Setup and the held spot
+
+Setup shows the spot that is open, whoever built it (`spot_request` of the
+status), and compares it with its own form to say "SETUP changed"
+(`spotFingerprint` in `web/js/app.js`). RE-SOLVE goes on only while the two are
+the same; else it builds anew, and the solution, the locks and the trust level
+are gone. A spot from a save, `solve-cli` or the API can write the same thing
+another way:
+- Ranges are compared in the words of the range editor. `putRange` keeps what it
+  made of a spot's text (`editorWords`), so whatever fills Setup goes through it.
+- Setup has no field for the raise cap of a two-player spot. The spot's own goes
+  back to the server while nothing else was edited (`held` in
+  `currentSpotRequest`).
+- Tests: `node tools/test_open_in_browse.mjs`, `node tools/test_range_editor.mjs`.
 
 ## Position names
 

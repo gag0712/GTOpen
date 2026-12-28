@@ -162,7 +162,7 @@ impl MwRules {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MwNode {
     pub kind: u8,
-    /// Action node: actor. Unused elsewhere.
+    /// Action node: actor. Fold terminal: who folded last. Unused elsewhere.
     pub player: u8,
     /// Street of the node (chance nodes: the street dealt into).
     pub street: u8,
@@ -761,7 +761,7 @@ impl<'a> MwTreeBuilder<'a> {
     fn terminal(&mut self, kind: u8, st: &St) -> u32 {
         self.push(MwNode {
             kind,
-            player: 0,
+            player: if kind == KIND_TERM_FOLD { st.to_act } else { 0 },
             street: st.street,
             num_children: 0,
             live: st.live,

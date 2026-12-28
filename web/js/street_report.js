@@ -6,7 +6,7 @@
 // A LEVEL is one decision of the new street on every card:
 //   { actor, actions: [{label, kind, amount}], pot, (payouts or a side game: worth, side_game,)
 //     (three players: next, able,)
-//     cards: { 'Kc': { p: [{w, ev, eq} per player], h: [[c1, c2, w, reach, ev, eq, s0, s1, ...]] } } }
+//     cards: { 'Kc': { p: [{w, ev, eq, (the prize for 7-2: worth)} per player], h: [[c1, c2, w, reach, ev, eq, s0, s1, ...]] } } }
 // `h` holds the acting player's hands. `w` = reach x valid (the weight every
 // range number of the app uses), `reach` alone sets how full a grid cell is.
 
@@ -225,7 +225,7 @@ export function packNode(view) {
       if (!(x > 0)) continue;
       w += x; ev += x * (h.ev || 0); eq += x * (h.eq || 0);
     }
-    return { w: sig(w), ev: w ? dec(ev / w, 4) : 0, eq: w ? dec(eq / w, 4) : 0 };
+    return { w: sig(w), ev: w ? dec(ev / w, 4) : 0, eq: w ? dec(eq / w, 4) : 0, ...(view.prize && view.worth ? { worth: dec(view.worth[k], 4) } : {}) };
   });
   const h = [];
   for (const x of view.players[view.player]?.hands || []) {
@@ -271,13 +271,13 @@ export function poolPlayers(level, cards) {
   const some = Object.values(level.cards)[0]?.p || [0, 1];
   return some.map((x, p) => {
     if (x?.out) return { w: 0, ev: 0, eq: 0, out: true };
-    let w = 0, ev = 0, eq = 0;
+    let w = 0, ev = 0, eq = 0, worth = 0;
     for (const card of cards) {
       const x = level.cards[card]?.p?.[p];
       if (!x || !(x.w > 0)) continue;
-      w += x.w; ev += x.w * x.ev; eq += x.w * x.eq;
+      w += x.w; ev += x.w * x.ev; eq += x.w * x.eq; worth += x.w * (x.worth || 0);
     }
-    return { w, ev: w ? ev / w : 0, eq: w ? eq / w : 0 };
+    return { w, ev: w ? ev / w : 0, eq: w ? eq / w : 0, ...(worth ? { worth: worth / w } : {}) };
   });
 }
 
@@ -286,8 +286,16 @@ export const eqr = (ev, eq, pot) => eq > 1e-9 && pot > 0 ? ev / (eq * pot) : nul
 
 /** The same of player `p`, `x` its numbers, at a decision of the report: with
  *  tournament payouts or a side game by what winning the pot is worth there
- *  (`worth`; a report kept from before 1.120.0 has none and goes by the pot). */
-export const eqrOf = (level, x, p) => eqr(x.ev, x.eq, potWorth(level, p));
+ *  (`worth`; a report kept from before 1.120.0 has none and goes by the pot).
+ *  With the prize for 7-2 that differs from card to card, so `x` has it. */
+export const eqrOf = (level, x, p) => eqr(x.ev, x.eq, x.worth ?? potWorth(level, p));
+
+/** How high the bar of an EV is, from 0 to 1. An EV counts from giving up, so
+ *  it can be below 0: the lowest bar is the lowest of `values` then. */
+export function evScale(values) {
+  const lo = Math.min(0, ...values), hi = Math.max(0, ...values);
+  return x => hi > lo ? (x - lo) / (hi - lo) : 0;
+}
 
 /** With three players: who can still put money in at a node, that is who has
  *  neither folded nor gone all-in. */

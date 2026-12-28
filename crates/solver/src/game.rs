@@ -489,8 +489,8 @@ impl Spot {
 
     /// What player `p` ends with when it gives up at `node`, on the scale of the
     /// terminals' payoffs: it loses what it has put in. EVs are counted from
-    /// here, so a fold is 0. (With a prize for 7-2 it is a little less: what
-    /// the player pays when the other one wins with it.)
+    /// here, so a fold is 0. What the seven-deuce prize costs it depends on
+    /// the hand and comes on top: `prize_given_up`.
     pub fn given_up(&self, node: &crate::tree::Node, p: usize) -> f64 {
         match &self.icm {
             Some(t) => t.given_up(p, node.put),
@@ -499,11 +499,18 @@ impl Spot {
     }
 
     /// What the whole pot at `node` is worth to each player, in the units of
-    /// the EVs, where that is not the pot itself: with prizes at stake, or a
-    /// side game.
-    pub fn pot_worth(&self, node: &crate::tree::Node) -> Option<[f64; 2]> {
-        let t = self.icm.as_ref()?;
-        Some([0, 1].map(|p| t.pot_worth(p, node.put)))
+    /// the EVs, where that is not the pot itself: with prizes at stake, a side
+    /// game, or a prize for 7-2 (then on average over the player's range:
+    /// `reach` is who gets here with what).
+    pub fn pot_worth(&self, node: &crate::tree::Node, reach: [&[f32]; 2]) -> Option<[f64; 2]> {
+        match (&self.icm, &self.prize) {
+            (Some(t), _) => Some([0, 1].map(|p| t.pot_worth(p, node.put))),
+            (None, Some(_)) => {
+                let pot = node.put[0] + node.put[1];
+                Some([0, 1].map(|p| pot + self.prize_worth(p, reach)))
+            }
+            (None, None) => None,
+        }
     }
 
     /// Indices into suit_perms that fix every dealt card (the stabilizer of

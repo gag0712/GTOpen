@@ -422,8 +422,8 @@ pub(crate) struct PAcc {
     wev: f64,
     weq: f64,
     has_eq: bool,
-    /// What the whole pot is worth to the player: the pot itself, or prizes.
-    worth: f64,
+    /// What the whole pot is worth to the player (`Seat::worth`), by weight.
+    wworth: f64,
     cats: Option<[Vec<Acc1>; 3]>,
 }
 
@@ -457,12 +457,8 @@ pub(crate) struct Seat<'a> {
     pub(crate) reach: &'a [f32],
     /// Per hand, the opponents' mass it can meet.
     pub(crate) valid: &'a [f64],
-    pub(crate) cfv: &'a [f32],
-    /// What the player ends with by giving up here (`Spot::given_up`).
-    pub(crate) given_up: f64,
-    /// `cfv` of a fold, where that is counted from instead: with prizes and
-    /// others who play on (`multiway::query::zeros`).
-    pub(crate) fold: Option<&'a [f32]>,
+    /// Its EV as Browse shows it, for a hand with such a mass.
+    pub(crate) ev: &'a dyn Fn(usize) -> f64,
     /// What the whole pot is worth to the player, in the units of the EVs.
     pub(crate) worth: f64,
     pub(crate) eq: Option<&'a [f32]>,
@@ -502,7 +498,6 @@ impl<const N: usize> LineAcc<N> {
         let freq = |a: usize, i: usize| play.map_or(0.0, |(sigma, _)| sigma[a * nh + i] as f64);
         let pa = &mut self.players[p];
         pa.has_eq = seat.eq.is_some();
-        pa.worth = seat.worth;
         if seat.cats.is_some() {
             let blank = |n: usize| -> Vec<Acc1> {
                 (0..n)
@@ -519,8 +514,7 @@ impl<const N: usize> LineAcc<N> {
                 continue;
             }
             let w = seat.reach[i] as f64 * seat.valid[i];
-            let fold = seat.fold.map(|f| f[i] as f64 / seat.valid[i]);
-            let ev = seat.cfv[i] as f64 / seat.valid[i] - fold.unwrap_or(seat.given_up);
+            let ev = (seat.ev)(i);
             let e = seat.eq.map(|v| v[i]).filter(|x| !x.is_nan());
             pa.w += w;
             pa.wev += w * ev;
@@ -550,6 +544,8 @@ impl<const N: usize> LineAcc<N> {
                 }
             }
         }
+        let pa = &mut self.players[p];
+        pa.wworth += pa.w * seat.worth;
     }
 
     /// The node's numbers again under each thing the turn `card` did to the
@@ -621,6 +617,7 @@ fn merge_line<const N: usize>(a: &mut LineAcc<N>, b: &LineAcc<N>) {
         pa.w += pb.w;
         pa.wev += pb.wev;
         pa.weq += pb.weq;
+        pa.wworth += pb.wworth;
         pa.has_eq |= pb.has_eq;
         match (&mut pa.cats, &pb.cats) {
             (Some(ca), Some(cb)) => {
@@ -673,7 +670,8 @@ pub(crate) fn finish<const N: usize>(acc: LineAcc<N>) -> LineSummary {
                 } else {
                     None
                 };
-                let eqr = eq.filter(|&e| e > 0.02).map(|e| ev / (pa.worth * e));
+                let worth = pa.wworth / pa.w;
+                let eqr = eq.filter(|&e| e > 0.02).map(|e| ev / (worth * e));
                 let cats = pa.cats.as_ref().map(|c| {
                     let conv = |v: &Vec<Acc1>| -> Vec<CatStat> {
                         v.iter()
@@ -816,9 +814,8 @@ impl Solver {
     }
 
     /// Both players' counterfactual values below `node_idx` under the average
-    /// strategies (the `traverse_avg` convention: per-hand cfv normalized by
-    /// the opponent's valid mass gives the pot-share EV), recording summaries
-    /// on the way. Line keys: `a<i>` per action step, `c` per chance step.
+    /// strategies, recording summaries on the way, with the EVs of Browse
+    /// (`display_ev`). Line keys: `a<i>` per action step, `c` per chance step.
     #[allow(clippy::too_many_arguments)]
     fn sweep(
         &self,
@@ -941,16 +938,17 @@ impl Solver {
                 if record {
                     // EV going INTO the street, for the ribbon
                     let mut acc = LineAcc::new("chance", node.street, pot);
+                    let worth = spot.pot_worth(node, reach).unwrap_or([pot; 2]);
                     for p in 0..2 {
+                        let valid = self.valid_opp_sum(p, reach[1 - p]);
+                        let ev = self.display_ev(node_idx, p, reach[1 - p]);
                         acc.note(
                             p,
                             &Seat {
                                 reach: reach[p],
-                                valid: &self.valid_opp_sum(p, reach[1 - p]),
-                                cfv: &cfv[p],
-                                given_up: spot.given_up(node, p),
-                                fold: None,
-                                worth: spot.pot_worth(node).map_or(pot, |w| w[p]),
+                                valid: &valid,
+                                ev: &|i| ev(cfv[p][i], i, valid[i]),
+                                worth: worth[p],
                                 eq: None,
                                 cats: None,
                             },
@@ -1004,17 +1002,18 @@ impl Solver {
                         views.iter().map(|v| v.label.clone()).collect(),
                         views.iter().map(|v| v.kind.clone()).collect(),
                     );
+                    let worth = spot.pot_worth(node, reach).unwrap_or([pot; 2]);
                     for p in 0..2 {
                         let eq = full.then(|| self.equity(p, reach[1 - p], dealt));
+                        let valid = self.valid_opp_sum(p, reach[1 - p]);
+                        let ev = self.display_ev(node_idx, p, reach[1 - p]);
                         acc.note(
                             p,
                             &Seat {
                                 reach: reach[p],
-                                valid: &self.valid_opp_sum(p, reach[1 - p]),
-                                cfv: &cfv[p],
-                                given_up: spot.given_up(node, p),
-                                fold: None,
-                                worth: spot.pot_worth(node).map_or(pot, |w| w[p]),
+                                valid: &valid,
+                                ev: &|i| ev(cfv[p][i], i, valid[i]),
+                                worth: worth[p],
                                 eq: eq.as_deref(),
                                 cats: full.then_some(&cats.cats[p][..]),
                             },

@@ -557,7 +557,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
   function answerHtml(item, { g, hand }, { buttons, end = null }) {
     const frames = replayFrames(hand), f = frames.at(-1);
     const e = { ...timeline(hand).at(-1), d: g };
-    const p = panel.decision(hand, f, e, { what: esc(stepWords(hand, f)), fix: false });
+    const p = panel.decision(hand, f, e, { what: esc(stepWords(hand, f)), fix: false, spot: item.row?.job?.spot ?? item.spot });
     const over = end?.hand ? replayFrames(end.hand) : null;
     const wait = g.whyWait ? '<div class="dim pr-wait">Working out WHY…</div>' : '';
     const ending = end ? `<div class="pr-then">${esc(end.text)}${end.cards.length ? ` ${cards(end.cards)}${end.rank ? `, ${esc(end.rank)}` : ''}${end.more ? `; ${esc(end.more.who)} had ${cards(end.more.cards)}${end.more.rank ? `, ${esc(end.more.rank)}` : ''}` : ''}.` : ''}</div>` : '';

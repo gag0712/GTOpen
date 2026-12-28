@@ -22,7 +22,9 @@ const two = { board: 'AhKd2c', starting_pot: 6, effective_stack: 97, rake_pct: 0
 const three = { board: 'AhKd2c', starting_pot: 9, stacks: [97, 97, 97], ranges: ['AA', 'KK', 'QQ'], seats: ['BB', 'CO', 'BTN'], rake_pct: 0, rake_cap: 0, max_raises: 3, sizes: menu };
 const icm = { payouts: [50, 30, 20], field: [97] };
 const uneven = { ...three, stacks: [97, 20, 20] };
-const spots = { A: two, B: { ...two, effective_stack: 60 }, T: three, U: { ...three, starting_pot: 12 }, raked: { ...two, rake_pct: 5, rake_cap: 3 }, prizes: { ...three, icm }, older: uneven, newer: uneven };
+const spots = { A: two, B: { ...two, effective_stack: 60 }, T: three, U: { ...three, starting_pot: 12 }, raked: { ...two, rake_pct: 5, rake_cap: 3 }, prizes: { ...three, icm }, older: uneven, newer: uneven,
+  paid: { ...two, starting_pot: 10, icm: { payouts: [50, 50] } }, paid2: { ...two, icm: { payouts: [70, 30] } }, winner: { ...two, starting_pot: 10, icm: { payouts: [1, 0] } },
+  side: { ...two, side_gains: [[3, -3], [-3, 3]] }, seven: { ...two, seven_deuce: { gain: 5, pay: 5 } } };
 const players = name => (spots[name].ranges ? 3 : 2);
 const kind = name => (players(name) === 3 ? { kind: 'three', ...(name === 'newer' ? { rules: { growing_limit: true } } : {}) } : {});
 const bets = { kind: 'action', actor: 0, street: 0, pot: 6, actions: ['Check', 'Bet 2 (33%)'], kinds: ['check', 'bet'] };
@@ -149,9 +151,31 @@ assert.deepEqual(failed, []);
   await compare('');
 }
 
-// what the EVs of the players add up to: rake and prizes take from the pot
+// ----- prize money less chips is nothing: Compare then has no EV change, but EQR, the share of what winning is worth -----
+for (const [first, other, unit] of [['paid', 'A', null], ['A', 'paid', null], ['prizes', 'T', null], ['paid', 'paid2', 'ICM EV'], ['side', 'A', 'EV'], ['A', 'seven', 'EV'], ['A', 'winner', 'EV % pot']]) {
+  await open(first); await compare(other);
+  const sum = words(els.compare.querySelector('.rep-cmp-stats')), sorts = $('rep-sort').querySelectorAll('option').map(o => o.getAttribute('value'));
+  const flops = els.compare.querySelectorAll('.rep-cmp-table .combo-row').slice(1).map(r => r.querySelectorAll('.cnum').slice(1).map(words));
+  const tip = els.compare.querySelector('h3 .info-dot').dataset.tip, says = `${first} beside ${other}`;
+  assert.match(sum, /EQR 100% 100% ±0/, says);
+  assert.equal(flops.length, BOARDS.length, says);
+  if (unit) assert.ok(sum.includes(`BB ${unit} `) && sorts.includes('dev0') && flops.every(f => /^[±+−]\d/.test(f[0])), `${says}: ${sum}`);
+  else assert.ok(!/ EV/.test(sum) && !sorts.some(k => k.startsWith('dev')) && flops.every(f => f[0] === '—'), `${says}: ${sum}`);
+  assert.equal(/prize money and the other in chips/.test(tip), !unit, `${says}: ${tip}`);
+  assert.equal(/mirrors/.test(tip), unit === 'EV % pot', `${says}: ${tip}`);
+  await compare('');
+}
+// sorted by an EV change there is none of now
+await open('A'); await compare('B');
+$('rep-sort').value = 'dev0'; await $('rep-sort').fire('change'); await wait(40);
+await compare('paid');
+assert.equal($('rep-sort').querySelectorAll('option').find(o => o.getAttribute('selected') != null).getAttribute('value'), 'adbet');
+await compare('');
+
+// what the EVs of the players add up to: rake, prizes and a side game's money take from the pot or add to it
 await document.querySelectorAll('#rep-display button').find(b => b.dataset.display === 'table').click(); await wait(40);
-for (const [name, sum] of [['A', "the two players' EVs add up to the pot."], ['T', "the three players' EVs add up to the pot."], ['raked', "the two players' EVs add up to the pot less the rake."], ['prizes', "EV is prize money counted in chips, so the three players' EVs do not add up to the pot."]]) {
+for (const [name, sum] of [['A', "the two players' EVs add up to the pot."], ['T', "the three players' EVs add up to the pot."], ['raked', "the two players' EVs add up to the pot less the rake."], ['winner', "the two players' EVs add up to the pot."],
+  ['prizes', "EV is prize money counted in chips, so the three players' EVs do not add up to the pot."], ['side', "EV has the side game's money in it, so the two players' EVs do not add up to the pot."], ['seven', "EV has the seven-deuce prize in it, so the two players' EVs do not add up to the pot."]]) {
   await open(name);
   const tip = els.legend.querySelector('.info-dot').dataset.tip;
   assert.ok(tip.endsWith(sum), `${name}: ${tip}`);

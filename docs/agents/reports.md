@@ -64,9 +64,19 @@ and ADD TO QUEUE while a report runs.
 A spot with a side game keeps it in every kind of report, and the form, the
 library (`side_game` or `prize` in the summary), the report's head and the
 comparison of two say so (`sideLabel`). `/api/reports/run` and `queue` refuse a
-wrong table or prize before anything starts. EQR goes by what winning the pot is worth (`worth` in the node view), at
-a report's first decision as at the others and in the turn and river reports
-(`SR.eqrOf`), with payouts too.
+wrong table or prize before anything starts.
+
+What the EVs are counted in goes by the report's own spot (`evMode`,
+[postflop.md](postflop.md#evs-and-what-they-are-counted-in)):
+- EQR goes by what winning the pot is worth, at a report's first decision as at
+  the others and in the turn and river reports (`SR.eqrOf`). With the prize for
+  7-2 that differs from card to card, so a turn or river report keeps it with
+  each card (`packNode`).
+- Compare has no EV change between prize money and chips (`noColumn`), and tells
+  EVs as shares of the pot only when both reports are in chips.
+- "In short" says where the money is only in chips (`chipEv` of `inShort`).
+- A size sweep has its EVs in the file as shares of the starting pot, like the
+  accuracy, and with payouts or a side game shows them in bb (`sweepValues`).
 
 ## Flops too big for the card
 

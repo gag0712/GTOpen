@@ -34,9 +34,14 @@
 // (`sideExtra`, from `hand.sideGains`: the gains the flop was solved with, by
 // the hand's seats), or the three numbers would not close. So has what the
 // user's own 7-2 wins in a seven-deuce game (`hand.prize`).
+// With tournament payouts (`spot`, what the flop was solved as) the values are
+// prize money and the pot is chips, so nothing here closes: the sums say that
+// they are chips only, without the line they would be read against, and there
+// is no EQR.
 // Pure: `node tools/test_hand_odds.mjs`.
 
 import { replayFrames } from './hand_replay.js';
+import { prizeMode } from './postflop_ev.js';
 import { num } from './hand_words.js';
 import { bestAction, mixOf, MIXED } from './hand_check.js';
 import { decisionWhy } from './hand_why.js';
@@ -51,7 +56,7 @@ export const pct = x => `${Math.round(x * 100)}%`;
 /** A percent with one decimal, for a difference of two: "2.3%". */
 const pct1 = x => `${(x * 100).toFixed(1)}%`;
 const r1 = x => Math.round(x * 10) / 10;
-const signed = x => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x).toFixed(1)}`;
+const signed = (x, digits = 1) => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x).toFixed(digits)}`;
 
 /**
  * The money at the user's `k`-th decision of a hand (the k-th entry of
@@ -134,17 +139,19 @@ const solved = (d, a) => a === d.chosen || d.actions[a]?.kind === 'fold' || (d.f
 
 /**
  * Pot odds, equity and EQR of the call the user faces, or null when they
- * face no bet (`side`, of a side game, counts as a part of the pot in all of it):
+ * face no bet (`side`, of a side game, counts as a part of the pot in all of
+ * it; `spot` is what the flop was solved as):
  *   pot, call   the pot with the bet in it, and the price
  *   odds        call ÷ (pot + call)
  *   eq          the cards' equity (null: not kept, see lacksOdds)
  *   gain        what the call earns the cards more than the fold, in bb
  *               (null when the solve has no value for the call)
  *   got         the share of the pot with the call in it that the call
- *               brings back: (gain + call) ÷ (pot + call)
+ *               brings back: (gain + call) ÷ (pot + call); null with
+ *               tournament payouts, where the gain is prize money
  *   eqr         got ÷ eq
  */
-export function callOdds(d, m) {
+export function callOdds(d, m, spot) {
   if (!priced(d) || !m || !(m.call > 0)) return null;
   const call = d.actions.findIndex(a => a.kind === 'call'), fold = d.actions.findIndex(a => a.kind === 'fold');
   if (call < 0) return null;
@@ -152,7 +159,7 @@ export function callOdds(d, m) {
   const eq = Number.isFinite(d.eq) ? d.eq : null;
   const ev = a => (a >= 0 && Number.isFinite(d.evs?.[a]) ? d.evs[a] : null);
   const gain = solved(d, call) && ev(call) != null && ev(fold) != null ? ev(call) - ev(fold) : null;
-  const got = gain != null ? (gain + m.call) / total : null;
+  const got = gain != null && !prizeMode(spot) ? (gain + m.call) / total : null;
   return {
     pot: m.pot, side, call: m.call, total, odds: m.call / total, eq, gain, got,
     eqr: got != null && eq > 0.005 ? got / eq : null,
@@ -292,13 +299,25 @@ const TIPS = {
   mdfBare: 'Minimum defence frequency. If your whole range folded more often than this allows, the other player would profit by betting any two cards. It is about your range, not this one hand, and it is only the sum: this decision was not solved, so there is no solve to compare it with.',
   odds: 'What the call costs as a share of the pot with your call in it. The call pays when it gets you back more than this share of that pot. At the end of the line the same price as betting odds, the pot to your call: at 4:1 you win 4 for each 1 you put in.',
   eq: 'How often your two cards win against every hand the solve’s other player has here, if the rest of the board were dealt with no more betting. A tie counts as half.',
-  eqr: 'Equity realization. The betting still to come changes what your equity is worth: you can be bet off the best hand, and you can win more when you hit. EQR is the share of your equity that calling turns into chips, by the solve’s play from here on. All-in or on the river after your call nothing is left to come, and it is 100% less rake. In a game with tournament payouts the prizes and bounties are in it as well, and in a seven-deuce game the prize for 7-2, so it can be far from 100% even then.',
+  eqr: 'Equity realization. The betting still to come changes what your equity is worth: you can be bet off the best hand, and you can win more when you hit. EQR is the share of your equity that calling turns into chips, by the solve’s play from here on. All-in or on the river after your call nothing is left to come, and it is 100% less rake. In a seven-deuce game the prize for 7-2 is in it as well, so it can be far from 100% even then.',
   net: 'What you get less what you need, as a share of the pot with your call in it, is what the call earns more than the fold. The same difference as in the list above.',
   mdf: 'Minimum defence frequency. If your whole range folded more often than this allows, the other player would profit by betting any two cards. It is about your range, not this one hand. A solve can defend less (the bettor’s range is strong, or rake) or more (a bluff that is called still has outs).',
   eq3: 'How often your two cards win against the hands the solve’s two other players have here, both at once, if the rest of the board were dealt with no more betting. A tie counts as its share of the pot.',
   bluff3: 'A bet with no chance when called breaks even when both players fold this often: it risks the bet to win the pot. A hand that can still win when called, such as a draw, needs fewer folds. Beside it, how often the solve’s other two players both fold to this bet when you hold these cards.',
   bluff: 'A bet with no chance when called breaks even when it gets a fold this often: it risks the bet to win the pot. A hand that can still win when called, such as a draw, needs fewer folds. Beside it, how often the solve’s other player folds to this bet when you hold these cards.',
 };
+
+/** With tournament payouts: the sums stay, as sums in chips. What the call or
+ *  the bluff really needs depends on the prizes, so no bar is read against
+ *  them. */
+function chipsOnly(rows) {
+  const CHIPS = 'This is a sum in chips. With tournament payouts chips you lose are worth more than chips you win, and a bounty adds to the pot, so what you need can be more or less than this.';
+  const names = { odds: 'Chip odds', mdf: 'Chip MDF', bluff: 'Bluff, chips' };
+  for (const r of rows) {
+    if (names[r.key]) Object.assign(r, { label: names[r.key], tip: `${r.tip} ${CHIPS}` });
+    if (r.key !== 'net') r.mark = r.over = null;
+  }
+}
 
 /**
  * Everything the ODDS block of a decision shows, or null when there is
@@ -310,9 +329,9 @@ const TIPS = {
  *   over    the bar clears the mark (null: nothing to clear)
  *   text    the sum behind the number, `tip` the name in plain words
  * `hand`: the played hand, `k` the decision's place in `timeline(hand)`, `d`
- * the checked decision.
+ * the checked decision, `spot` what its flop was solved as.
  */
-export function oddsOf(hand, k, d) {
+export function oddsOf(hand, k, d, spot) {
   if (!priced(d)) return null;
   const m = moneyAt(hand, k);
   if (!m) return null;
@@ -325,7 +344,8 @@ export function oddsOf(hand, k, d) {
   const held = (hand.cards || []).map(x => x[0] + (SUIT_GLYPH[x[1]] || x[1])).join('');
   const rows = [];
   let head = '';
-  const c = callOdds(d, m);
+  const mode = prizeMode(spot);
+  const c = callOdds(d, m, spot);
   if (c) {
     head = facedHead(m, they);
     rows.push({ key: 'odds', label: 'Pot odds', value: pct(c.odds), fill: c.odds, mark: null, over: null, tip: withSide(TIPS.odds, c.side),
@@ -337,13 +357,14 @@ export function oddsOf(hand, k, d) {
     // (with a third player in, what the call gets back also comes from how often that one folds, so it is no share of the equity)
     if (c.eqr != null && !three) {
       rows.push({ key: 'eqr', label: 'EQR', value: pct(c.eqr), fill: Math.max(0, Math.min(1, c.got)), mark: c.odds, over: c.got >= c.odds, tip: TIPS.eqr,
-        text: `${pct(c.eq)} equity × ${pct(c.eqr)} = ${pct(c.got)} of the pot${plusSide(c.side) && ' and side game'} is what the call gets you${hand.ko ? ', prizes and bounties included' : ''}` });
+        text: `${pct(c.eq)} equity × ${pct(c.eqr)} = ${pct(c.got)} of the pot${plusSide(c.side) && ' and side game'} is what the call gets you` });
     }
-    if (c.got != null) {
-      const more = Math.abs(c.gain) < 0.05 ? 'calling and folding earn the same' : c.gain > 0 ? 'calling earns more' : 'folding earns more';
-      rows.push({ key: 'net', label: 'call − fold', value: signed(c.gain), fill: null, mark: null, over: c.gain >= 0, tip: TIPS.net,
+    if (c.gain != null) {
+      const more = Math.abs(c.gain) < (mode ? 0.005 : 0.05) ? 'calling and folding earn the same' : c.gain > 0 ? 'calling earns more' : 'folding earns more';
+      rows.push({ key: 'net', label: 'call − fold', value: signed(c.gain, mode ? 2 : 1), fill: null, mark: null, over: c.gain >= 0, tip: mode ? mode.what : TIPS.net,
         // the difference of the two numbers as they are written, so the line adds up as read
-        text: `you get ${pct1(c.got)}, you need ${pct1(c.odds)}: ${signed(r1(c.got * 100) - r1(c.odds * 100))}% of the ${num(c.total)} bb pot${plusSide(c.side) && ' and side game'}, so ${more}` });
+        text: mode ? `${more}, in ${mode.units}`
+          : `you get ${pct1(c.got)}, you need ${pct1(c.odds)}: ${signed(r1(c.got * 100) - r1(c.odds * 100))}% of the ${num(c.total)} bb pot${plusSide(c.side) && ' and side game'}, so ${more}` });
     }
     const f = mdfOf(d, m);
     if (f) {
@@ -358,8 +379,9 @@ export function oddsOf(hand, k, d) {
       text: `${what}: ${num(b.risk)} ÷ (${num(b.risk)} + ${num(b.pot)} pot${plusSide(b.side)}) folds${reply}${b.semi ? ' · less with a draw' : ''}` });
   }
   if (!rows.length) return null;
-  if (!head) head = `how often a bluff has to get a fold from ${three ? `both ${both}` : they}`;
-  return { head, rows, held };
+  if (!head) head = mode ? `a bluff against ${three ? both : they}` : `how often a bluff has to get a fold from ${three ? `both ${both}` : they}`;
+  if (mode) chipsOnly(rows);
+  return { head, rows, held, prizes: !!mode };
 }
 
 /**
@@ -370,9 +392,10 @@ export function oddsOf(hand, k, d) {
  * player's bet that the solve hardly makes): the user's cards against the
  * whole range that player had BEFORE the bet, which the row says, since no
  * solved range makes the bet. No EQR and no "call − fold": they need a solve
- * of what comes after. `e`: the k-th entry of `timeline(hand)`.
+ * of what comes after. `e`: the k-th entry of `timeline(hand)`; `spot` what
+ * the flop was solved as.
  */
-export function bareOdds(hand, k, e) {
+export function bareOdds(hand, k, e, spot) {
   if (!e || e.d || e.street === 'pre') return null;
   const m = moneyAt(hand, k);
   if (!m || !(m.call > 0) || m.who < 0) return null;
@@ -391,6 +414,7 @@ export function bareOdds(hand, k, e) {
     const mdf = mdfAt(m);
     rows.push({ key: 'mdf', label: 'MDF', value: pct(mdf), fill: mdf, mark: null, over: null, tip: withSide(TIPS.mdfBare, m.theirs), text: mdfSum(m) });
   }
+  if (prizeMode(spot)) chipsOnly(rows);
   return { head, rows, held, bare: true };
 }
 
@@ -401,6 +425,7 @@ export function bareOdds(hand, k, e) {
 export function oddsNote(d, odds, { canAdd = true, whyToo = false } = {}) {
   if (!odds || !lacksOdds(d) || !canAdd || whyToo) return '';
   const bluff = odds.rows.some(r => r.key === 'bluff'), call = odds.rows.some(r => r.key === 'odds');
-  const what = [call ? 'your equity and EQR' : '', bluff ? 'how often the other player folds' : ''].filter(Boolean).join(' and ');
-  return `ODDS: ${what} were not kept when this hand was checked. Press ODDS under the hand to add them.`;
+  const what = [...(call ? ['your equity', ...(odds.prizes ? [] : ['EQR'])] : []), ...(bluff ? ['how often the other player folds'] : [])];
+  const them = what.length > 1;
+  return `ODDS: ${what.join(' and ')} ${them ? 'were' : 'was'} not kept when this hand was checked. Press ODDS under the hand to add ${them ? 'them' : 'it'}.`;
 }

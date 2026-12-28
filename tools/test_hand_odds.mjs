@@ -68,6 +68,30 @@ const turn = (extra = {}) => ({
   near(callOdds(turn({ freqs: [0.97, 0.02, 0.01], chosen: 1 }), m).gain, 0.4);
 }
 
+// With tournament payouts the EVs are prize money and the pot is chips: no share of the pot
+// comes out of them, but what the call earns more than the fold does, in an older check
+// where the fold was no 0 as well. Winner-take-all is chips. A side game and the prize for
+// 7-2 are bb too: they count into the pot (below).
+{
+  const h = hand(), m = moneyAt(h, 2), d = turn({ evs: [1.32, 1.2, 1.45] });
+  for (const spot of [{ side_gains: [[3, -3], [-3, 3]] }, { seven_deuce: { gain: 15, pay: 5 } }]) assert.deepEqual(callOdds(d, m, spot), callOdds(d, m));
+  {
+    const spot = { icm: { payouts: [50, 50] } }, c = callOdds(d, m, spot);
+    near(c.gain, -0.12);
+    assert.equal(c.got, null);
+    assert.equal(c.eqr, null);
+    const { rows } = oddsOf(h, 2, d, spot);
+    assert.ok(!rows.some(r => r.key === 'eqr'));
+    assert.equal(rows.find(r => r.key === 'eq').mark, null);
+    const net = rows.find(r => r.key === 'net');
+    assert.equal(net.text, 'folding earns more, in bb of prize money');
+    assert.equal(net.value, '−0.12');
+    const old = { ...d, eq: undefined, folds: undefined };
+    assert.doesNotMatch(oddsNote(old, oddsOf(h, 2, old, spot)), /EQR/);
+  }
+  assert.deepEqual(callOdds(d, m, { icm: { payouts: [1] } }), callOdds(d, m));
+}
+
 // ----- MDF beside what the solve continues -----
 {
   const f = mdfOf(turn(), moneyAt(hand(), 2));
@@ -159,6 +183,11 @@ const turn = (extra = {}) => ({
   near(own[0].risk, 5.5); near(own[0].needs, 5.5 / 12.8); near(own[0].folds, 0.52);
   const o = oddsOf(h, 2, d());
   assert.equal(o.head, 'how often a bluff has to get a fold from BB');
+  const trophy = oddsOf(h, 2, d(), { icm: { payouts: [60, 40] } });
+  assert.equal(trophy.head, 'a bluff against BB');
+  assert.equal(trophy.rows[0].label, 'Bluff, chips');
+  assert.equal(trophy.rows[0].mark, null);
+  assert.equal(trophy.rows[0].over, null);
   assert.deepEqual(o.rows.map(r => r.key), ['bluff']);
   assert.equal(o.rows[0].label, 'Bluff needs');
   assert.equal(o.rows[0].value, '43%');
@@ -192,7 +221,7 @@ const turn = (extra = {}) => ({
   const then = oddsOf(h, 2, old);
   assert.equal(then.rows[0].text, 'your bet: 5.5 ÷ (5.5 + 7.3 pot) folds');
   assert.equal(then.rows[0].fill, null);
-  assert.equal(oddsNote(old, then), 'ODDS: how often the other player folds were not kept when this hand was checked. Press ODDS under the hand to add them.');
+  assert.equal(oddsNote(old, then), 'ODDS: how often the other player folds was not kept when this hand was checked. Press ODDS under the hand to add it.');
   // a raise as a bluff risks what it adds to the user's own bet, to win the pot with the raise faced in it
   const r = hand({ flop: [{ p: 5, a: 'check' }, { p: 2, a: 'bet', to: 3 }, { p: 5, a: 'raise', to: 10.5 }, { p: 2, a: 'raise', to: 27 }], turn: [], board: ['4c', '3s', '5d'] });
   const racts = [FCR[0], { kind: 'call', label: 'Call', amount: 10.5 }, { kind: 'raise', label: 'Raise 27', amount: 27 }];
@@ -265,6 +294,13 @@ const turn = (extra = {}) => ({
   near(m.call, 96.6); near(m.pot, 48.4 + 96.6); near(m.over, 106.4); assert.equal(m.players, 2); assert.equal(m.street, 0);
   const o = bareOdds(h, k, e);
   assert.equal(o.bare, true);
+  {
+    const { rows } = bareOdds(h, k, e, { icm: { payouts: [60, 40] } });
+    assert.deepEqual(rows.map(r => r.label), ['Chip odds', 'Equity', 'Chip MDF']);
+    assert.ok(rows.every(r => r.mark == null && r.over == null));
+    assert.deepEqual(rows.map(r => r.value), o.rows.map(r => r.value));
+  }
+  for (const spot of [{ icm: { payouts: [100] } }, { side_gains: [[3, -3], [-3, 3]] }, { seven_deuce: { gain: 15, pay: 5 } }]) assert.deepEqual(bareOdds(h, k, e, spot), o);
   // the bet is named as it was made, with the part of it that counts
   assert.equal(o.head, 'SB bets 203 into 48.4 (419%, 96.6 effective)');
   assert.deepEqual(o.rows.map(r => r.key), ['odds', 'eq', 'mdf']);

@@ -358,7 +358,13 @@ impl Solver {
             .map(|(&r, &v)| r as f64 * v as f64)
             .sum();
         let node = &self.spot.tree.nodes[at.node_idx as usize];
-        Ok(sum / pairs - self.spot.given_up(node, p))
+        let prize = self.spot.prize_given_up(p, other).unwrap_or_default();
+        let lost: f64 = own
+            .iter()
+            .zip(&prize)
+            .map(|(&r, &v)| r as f64 * v as f64)
+            .sum();
+        Ok((sum - lost) / pairs - self.spot.given_up(node, p))
     }
 }
 

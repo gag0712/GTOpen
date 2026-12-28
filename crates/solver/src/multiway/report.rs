@@ -264,14 +264,19 @@ impl MwSolver {
                     eq = Some(e);
                 }
             }
+            // counted from giving up, as in Browse (`query::zeros`)
+            let given_up = spot.given_up(node, p);
+            let fold = fold.filter(|_| p == node.player as usize);
+            let valid: Vec<f64> = mass.iter().map(|&m| m as f64).collect();
             acc.note(
                 p,
                 &Seat {
                     reach: at.reach[p],
-                    valid: &mass.iter().map(|&m| m as f64).collect::<Vec<_>>(),
-                    cfv: &cfv[p],
-                    given_up: spot.given_up(node, p),
-                    fold: fold.filter(|_| p == node.player as usize),
+                    valid: &valid,
+                    ev: &|i| {
+                        let zero = fold.map_or(given_up, |f| f[i] as f64 / valid[i]);
+                        cfv[p][i] as f64 / valid[i] - zero
+                    },
                     worth: worth[p],
                     eq: eq.as_deref(),
                     cats: cats.map(|c| &c[p][..]),

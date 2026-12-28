@@ -35,8 +35,6 @@ export function sevenDeuceText(prize) {
 export const prizeLabel = spot => (spot?.seven_deuce ? `7-2 prize ${bb(spot.seven_deuce.gain)}` : '');
 /** The same for either kind of side game. */
 export const sideLabel = spot => (spot?.side_gains ? 'side game' : prizeLabel(spot));
-/** Whether players outside the pot pay in, so that the EVs of those in it do not add up to it. */
-export const paidFromOutside = spot => !!spot?.side_gains || +spot?.seven_deuce?.gain > +spot?.seven_deuce?.pay;
 
 /**
  * Builds the row after `anchor`. `names` gives the players in the order they

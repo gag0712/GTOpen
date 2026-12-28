@@ -474,9 +474,14 @@ async fn a_save_keeps_the_dial_child() {
     for (field, value) in [
         ("trust", serde_json::json!(2.0)),
         ("free_villain", serde_json::json!(0)),
+        ("trust", serde_json::Value::Null),
     ] {
         let mut header: serde_json::Value = serde_json::from_slice(&file[10..end]).unwrap();
         assert!(!header[field].is_null(), "{field}");
+        if value.is_null() {
+            // without a level at all the file must not open at 100%
+            header["free_villain"] = serde_json::Value::Null;
+        }
         header[field] = value;
         let header = header.to_string();
         let bad = [&file[..10], header.as_bytes(), &file[end..]].concat();
