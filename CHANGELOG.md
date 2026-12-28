@@ -2,7 +2,7 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
-## 1.133.0 - 2026-12-28
+## 1.133.0 - 2026-12-29
 
 - SOLVE on an opened save now goes on from where the solve was, with two and with three players. With two players a solve that was already accurate, to a tenth of a percent of the pot or better, first got up to five times worse and then had to win that back. Now it takes 15 to 25% more rounds than if you had never closed it.
 - Saves are 10 to 25% larger for that. A flop that took 18 MB takes 21 MB.
