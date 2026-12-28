@@ -458,28 +458,29 @@ impl Mw4Solver {
                         values.extend_from_slice(&v[..nh]);
                     }
                 }
-                if actor == p && free {
-                    if let Pass::Train(disc) = pass {
-                        // The child reach buffer is dead after the last action.
-                        for (i, h) in spot.hands[p].iter().enumerate() {
-                            next[i] = if h.mask & b.mask == 0 {
-                                reach[p][i]
-                            } else {
-                                0.0
-                            };
-                        }
-                        self.update(block, disc, &sigma, &next, &values, &out);
+                if actor == p
+                    && free
+                    && let Pass::Train(disc) = pass
+                {
+                    // The child reach buffer is dead after the last action.
+                    for (i, h) in spot.hands[p].iter().enumerate() {
+                        next[i] = if h.mask & b.mask == 0 {
+                            reach[p][i]
+                        } else {
+                            0.0
+                        };
                     }
+                    self.update(block, disc, &sigma, &next, &values, &out);
                 }
             }
         }
         // Roundoff at a near-indifference must not split suit twins.
-        if self.iso {
-            if let Some(m) = &b.mirrors {
-                for row in out.chunks_exact_mut(nh) {
-                    for (i, &j) in m[p].iter().enumerate() {
-                        row[i] = row[j];
-                    }
+        if self.iso
+            && let Some(m) = &b.mirrors
+        {
+            for row in out.chunks_exact_mut(nh) {
+                for (i, &j) in m[p].iter().enumerate() {
+                    row[i] = row[j];
                 }
             }
         }

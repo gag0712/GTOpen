@@ -358,7 +358,7 @@ impl Mw4Solver {
                 }
             })
             .collect();
-        let avg = |x: f64| (total > 0.0).then(|| (x / total) as f32);
+        let avg = |x: f64| (total > 0.0).then_some((x / total) as f32);
         Ok(ExploitView {
             node_type,
             player,

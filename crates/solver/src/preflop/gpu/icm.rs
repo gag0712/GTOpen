@@ -110,7 +110,7 @@ pub(super) struct IcmGpu {
     d_wins: CudaSlice<f32>,
     d_needs_odds: CudaSlice<u32>,
     /// All-ins between two players whose split pots count apart.
-    split_count: u32,
+    pub(super) split_count: u32,
     d_split_terms: CudaSlice<u32>,
     d_split: CudaSlice<f32>,
     /// Chance of a split per pair of classes, the blockers' weights and the
