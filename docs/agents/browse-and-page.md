@@ -84,6 +84,25 @@ says so. Normal phones keep `width=device-width`; desktop browsers ignore the
 tag. When the screen changes under an open page (the phone is unfolded), the
 tag names the fitting scale once so the browser zooms out to the whole page.
 
+## Small windows
+
+A laptop or half a big screen has 1,000 to 1,400 px. Up to 1,500 px nothing may stand
+outside the window, be cut off or lie on other text. Above 1,500 px these rules change
+nothing.
+
+- `node tools/test_widths.mjs` reads the rules of `app.css` that keep it so. It
+  does not see the page.
+- The right end of the top bar holds the most: the solve button (longest:
+  REBUILD & SOLVE) or STOP, the state (longest: a My Hands check), SHARE SOLVES,
+  the note to restart and the version. Up to 1,270 px it takes two short lines
+  inside the bar's 46 px, up to 1,410 px while the note shows, up to 1,500 px with
+  a check beside a solve button. Look at its height too: a third line cuts STOP
+  off without making the page wider.
+- The list of My Hands needs up to 960 px, so up to 1,260 px the sessions stand
+  in a row above it.
+- A word of WHY stands in a cell of the grid whole, in its short form or not at
+  all (`cellWord` in `browse.js`), in every window up to 1,500 px.
+
 ## The page opens on the Preflop Lab
 
 The page opens on the Preflop Lab (the user's wish, 2026-12-03), whatever the
