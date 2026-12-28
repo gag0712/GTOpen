@@ -438,7 +438,7 @@ fn a_file_with_one_size_for_a_group_of_hands_opens() {
     let mut s = Solver::load(GROUPS).unwrap();
     assert_eq!((s.iteration, s.locks.len()), (60, 1));
     let gap = pct(&s);
-    assert!((gap - GROUPS_GAP).abs() < 0.002, "{gap}% of the pot");
+    assert!((gap - FIRST_GAP).abs() < 0.002, "{gap}% of the pot");
     // and are saved again in the kind of today
     let path = path("groups");
     s.save_small(path.to_str().unwrap(), None).unwrap();
@@ -496,9 +496,8 @@ fn a_file_without_traces_opens() {
     std::fs::remove_file(path).unwrap();
 }
 
-/// Their accuracy, % of the pot.
+/// Their accuracy, % of the pot. (The first two files hold the same play.)
 const FIRST_GAP: f64 = 0.0807;
-const GROUPS_GAP: f64 = 0.0807;
 const BEFORE_GAP: f64 = 0.0769;
 
 #[test]
