@@ -193,7 +193,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
   const seatKey = names => (names.length === 3 ? 'seat3' : 'seat');
   async function dealSolve(form, { names, board, spot }) {
     const deal = await api.practiceDeal({ seat: form[seatKey(names)], street: Math.max(form.street, board.length - 3), close: form.close });
-    deal.positions = names; deal.side_gains = spot.side_gains;
+    Object.assign(deal, { positions: names, side_gains: spot.side_gains, seven_deuce: spot.seven_deuce });
     return { src: 'solve', deal, spot, was: null, turns: [solveTurn(deal, deal.history, deal.decision)], grade: '' };
   }
   // DEAL takes what is open now, which another window (a phone) may have
@@ -239,7 +239,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
           // the line means something else in another solve
           const deal = await api.practiceDeal({ path, close, ...(solve ? { solve } : {}) });
           solve = deal.solve;
-          deal.positions = names; deal.side_gains = at.spot.side_gains;
+          Object.assign(deal, { positions: names, side_gains: at.spot.side_gains, seven_deuce: at.spot.seven_deuce });
           return { src: 'solve', deal, spot: at.spot, was: null, turns: [solveTurn(deal, deal.history, deal.decision)], grade: '' };
         },
         again: () => start(solve),

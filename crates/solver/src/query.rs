@@ -258,6 +258,9 @@ pub struct NodeView {
     /// It is a side game's money that makes it so, not prizes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub side_game: bool,
+    /// The EVs count a prize for winning with 7-2.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prize: bool,
     pub put: [f64; 2],
     pub player: Option<u8>,
     pub actions: Vec<ActionView>,
@@ -686,6 +689,7 @@ impl Solver {
             pot,
             worth: spot.pot_worth(node),
             side_game: spot.tree.config.side_gains.is_some(),
+            prize: spot.tree.config.seven_deuce.is_some(),
             put: node.put,
             player: if node.kind == KIND_ACTION {
                 Some(node.player)

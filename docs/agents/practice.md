@@ -134,7 +134,10 @@ a drill deals from the loaded solve. Rounds are kept in
 In a side game the odds under a question count it as a part of the pot, as ODDS
 does ([my-hands-replay.md](my-hands-replay.md#odds)): the spot's `side_gains`
 come with the open solve, the Lab's with each hand (`side_gains` in the reply of
-`/api/practice/preflop`, the whole table of the game). The start page names the
+`/api/practice/preflop`, the whole table of the game). A prize for 7-2 counts when
+the user holds it, and before the flop only where everyone dealt in pays: else it
+takes who will stay in to know how much it is. At the end of a hand the text says
+what the winner's 7-2 brings (`endingOf`). The start page names the
 side game beside the spot and beside the game. Grades need nothing: they come
 from the solve's values.
 

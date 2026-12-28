@@ -97,10 +97,13 @@ const prizes = players => ({
 });
 /** A side game as the Lab sends it with a flop: what each player gains when a given one wins the pot. */
 const gains = players => times(players, winner => times(players, p => (p === winner ? pick([1, 6, 20]) : -pick([0, 0.5, 3]))));
+/** The prize for 7-2 as the Lab sends it with a flop for two: what the winner gets, and what the other player pays of it. */
+const prizeOf72 = () => ({ gain: pick([5, 25]), pay: pick([5, 1]), ...chance(0.4) && { suited: false } });
 /** The rake, or the prizes, or a side game, or neither. */
 function money(players) {
   if (chance(0.25)) return { rake_pct: 5, rake_cap: pick([0, 1, 3]) };
-  return { rake_pct: 0, rake_cap: 0, ...chance(0.2) ? { icm: prizes(players) } : chance(0.15) && { side_gains: gains(players) } };
+  const more = chance(0.2) ? { icm: prizes(players) } : chance(0.15) ? { side_gains: gains(players) } : players === 2 && chance(0.2) && { seven_deuce: prizeOf72() };
+  return { rake_pct: 0, rake_cap: 0, ...more };
 }
 const cards = () => draw([[3, 1], [4, 5], [5, 6]]);
 const twoPlayers = (n = cards()) => ({
@@ -169,7 +172,7 @@ function check(view, where) {
   const deciding = view.players[view.player]?.hands;
   if (view.node_type === 'action' && deciding?.length && !deciding.some(h => h.strategy)) wrong(`${where}: nobody has a play at a decision`);
   // without rake, prizes and a side game the players share the whole pot
-  if (together || !spot || spot.icm || spot.side_gains || spot.rake_pct > 0) return;
+  if (together || !spot || spot.icm || spot.side_gains || spot.seven_deuce || spot.rake_pct > 0) return;
   const shares = view.players.map(({ hands }) => {
     const priced = hands.filter(h => h.ev != null && h.valid != null), weight = sum(priced.map(h => h.reach * h.valid));
     return weight > 1e-12 ? sum(priced.map(h => h.ev * h.reach * h.valid)) / weight : NaN;

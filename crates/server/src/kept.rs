@@ -35,6 +35,7 @@ use solver::{
     icm::postflop::PostflopIcm,
     multiway::{self, query::MwNodeView, tree::MwRules, MwSolver, MwSpotConfig},
     query::{HistoryStep, PathStep, PROFILE_LABEL},
+    seven_deuce::SevenDeucePrize,
     side_game::Gains,
     store::Storage,
     tree::StreetSizing,
@@ -316,6 +317,7 @@ struct Game {
     rake: (f64, f64),
     icm: Option<PostflopIcm>,
     side_gains: Option<Gains>,
+    seven_deuce: Option<SevenDeucePrize>,
     locks: Locks,
     /// "Trust the read", where a player model is on.
     trust: Option<f32>,
@@ -360,6 +362,7 @@ impl Game {
             rake: (t.rake_pct, t.rake_cap),
             icm: t.icm.clone(),
             side_gains: t.side_gains.clone(),
+            seven_deuce: t.seven_deuce,
             locks,
             trust: None,
         }
@@ -380,6 +383,7 @@ impl Game {
             rake: (t.rake_pct, t.rake_cap),
             icm: t.icm.clone(),
             side_gains: t.side_gains.clone(),
+            seven_deuce: None,
             locks,
             trust: None,
         }
@@ -599,11 +603,15 @@ fn differences(now: &Game, kept: &Game) -> Vec<String> {
         (a, b) if a != b => say("other tournament payouts".into(), None),
         _ => {}
     }
-    match (&now.side_gains, &kept.side_gains) {
-        (Some(_), None) => say("with a side game, was without".into(), None),
-        (None, Some(_)) => say("without a side game, was with".into(), None),
-        (a, b) if a != b => say("other side game amounts".into(), None),
-        _ => {}
+    // (a spot has gains or a prize for 7-2, never both)
+    let side = |g: &Game| (g.side_gains.clone(), g.seven_deuce);
+    let without = (None, None);
+    match (side(now), side(kept)) {
+        (a, b) if a == b => {}
+        (_, b) if b == without => say("with a side game, was without".into(), None),
+        (a, _) if a == without => say("without a side game, was with".into(), None),
+        (a, b) if a.1.is_some() != b.1.is_some() => say("another side game".into(), None),
+        _ => say("other side game amounts".into(), None),
     }
     let all: Vec<String> = every.map(|p| now.name(p)).collect();
     let said = same.into_iter().map(|(text, who)| match who.len() {
@@ -1444,6 +1452,29 @@ mod tests {
         assert_eq!(said(None, Some(6.0)), ["without a side game, was with"]);
         assert_eq!(said(Some(6.0), Some(3.0)), ["other side game amounts"]);
         assert!(said(Some(6.0), Some(6.0)).is_empty() && said(None, None).is_empty());
+        // and so is a prize for 7-2
+        let prize = |gain: f64, suited| Game {
+            seven_deuce: Some(SevenDeucePrize {
+                gain,
+                pay: 5.0,
+                suited,
+            }),
+            ..game("Ks8s4d2c7h")
+        };
+        let now = prize(25.0, true);
+        assert!(differences(&now, &prize(25.0, true)).is_empty());
+        for other in [prize(20.0, true), prize(25.0, false)] {
+            assert_eq!(differences(&now, &other), ["other side game amounts"]);
+        }
+        assert_eq!(differences(&now, &with(Some(6.0))), ["another side game"]);
+        assert_eq!(
+            differences(&now, &with(None)),
+            ["with a side game, was without"]
+        );
+        assert_eq!(
+            differences(&with(None), &now),
+            ["without a side game, was with"]
+        );
     }
 
     #[test]

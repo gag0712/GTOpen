@@ -118,6 +118,14 @@ export const sideGameName = cfg => ({
 /** The same for what goes on after the flop, where three players are not paid for 7-2. */
 export const sideGamePlayed = cfg => sideGameName(cfg) + (usesSevenDeuce(cfg) ? ' (not on flops of three players)' : '');
 
+/** What taking a pot alone with these two cards ("7h", "2c") brings of a
+ *  seven-deuce prize, `{ gain, suited }`. 0 with other cards or no prize. */
+export function prizeWith(prize, cards) {
+  if (!(+prize?.gain > 0) || cards?.length !== 2) return 0;
+  const [[a, x], [b, y]] = cards;
+  return [a, b].sort().join('') === '27' && (prize.suited !== false || x !== y) ? +prize.gain : 0;
+}
+
 /** What winning the pot is worth to each player over not winning it, from
  *  `gains[winner][player]`: not winning is the average of the others' wins. */
 export const sideWorth = gains => gains.map((row, p) => {

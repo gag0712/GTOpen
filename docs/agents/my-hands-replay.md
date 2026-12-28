@@ -171,7 +171,9 @@ names it ("+ 1.2 side game") and the tooltip says why. The amounts are the gains
 the flop was solved with, by the hand's seats (`hand.sideGains`, set by
 `withSideGame` in `hand_check.js` from the job, by Practice from its spot);
 `sideExtra` in `preflop_side_game.js` makes one number of them. With three in the
-pot it is winning against the average of the two others winning.
+pot it is winning against the average of the two others winning. A prize for 7-2
+is a part of the pot only for a user who holds it (`hand.prize`, from
+`prizeWith`): nobody knows the other player's cards, so MDF leaves it out.
 
 ODDS ON A DECISION THAT WAS NOT CHECKED (Matt, 2026-12-24, of a fold to an
 all-in the solve makes 0% of the time: "I still would have liked to see my

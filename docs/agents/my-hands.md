@@ -69,9 +69,9 @@ export's `side_gains`), so losses count its money. A hand history does not say w
 was still standing, so every hand is checked with the round as the game has it;
 the tag in the game's line tells the user. A hand with fewer players than the game
 gets a note (the side game counts all the seats), and a tournament hand is not
-checked in such a game. Seven-deuce pays in the Lab's part only: the flops are
-solved without the prize, and the game's line says "before the flop only"
-(`sideGamePlayed`), in Practice too.
+checked in such a game. In a seven-deuce game a flop of two players is solved with
+the prize (`seven_deuce` of the export, `flopJob`). The solver for three has none,
+and the game's line says "not on flops of three players" (`sideGamePlayed`).
 
 ## The list, and how flops are solved
 

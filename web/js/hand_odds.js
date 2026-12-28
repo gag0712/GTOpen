@@ -32,7 +32,8 @@
 // In a side game (stand-up, squid) taking the pot brings more than the pot, and
 // the solve's values count that. So every sum here has it as a part of the pot
 // (`sideExtra`, from `hand.sideGains`: the gains the flop was solved with, by
-// the hand's seats), or the three numbers would not close.
+// the hand's seats), or the three numbers would not close. So has what the
+// user's own 7-2 wins in a seven-deuce game (`hand.prize`).
 // Pure: `node tools/test_hand_odds.mjs`.
 
 import { replayFrames } from './hand_replay.js';
@@ -73,7 +74,8 @@ const signed = x => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x).toFixed(1)
  *            is in none of the amounts above (`to` + `over` is what the
  *            other player really raised to)
  *   side     what taking the pot brings the user on top of it in a side game,
- *            `theirs` what it brings `other` (0 without one)
+ *            `theirs` what it brings `other` (0 without one, and for a prize
+ *            that goes with their cards)
  *   street   the street of the decision; `players` how many are still in,
  *            the user among them; `against` how many the bet faced was made
  *            against (0 when nothing is faced); `stuck` one of three players
@@ -110,7 +112,7 @@ export function moneyAt(hand, k) {
   const did = own && (own.a === 'bet' || own.a === 'raise') ? frames[at].added : 0;
   return {
     pot, call, bet, before: pot - bet, mine, room, who, other, raise, to, did, share, over: who >= 0 && over > 0.005 ? over : 0,
-    side: sideExtra(hand.sideGains, f.live, me), theirs: other >= 0 ? sideExtra(hand.sideGains, f.live, other) : 0,
+    side: sideExtra(hand.sideGains, f.live, me) + (hand.prize || 0), theirs: other >= 0 ? sideExtra(hand.sideGains, f.live, other) : 0,
     street: f.street, players: f.live.filter(Boolean).length, against,
     stuck: f.live.filter(Boolean).length > 2 && f.live.some((on, i) => on && i !== me && !(f.stacks[i] > 0.005)),
   };

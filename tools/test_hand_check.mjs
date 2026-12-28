@@ -166,6 +166,13 @@ const [river, turn, fold, limped, tourney] = hands;
   const { sideGains } = withSideGame(river, rounds);
   assert.deepEqual([sideGains[5][5], sideGains[5][3], sideGains[3][5], sideGains[3][3]], [1.5, -0.25, -0.5, 2.5]);   // [who wins][who gets it]
   assert.deepEqual([moneyAt(withSideGame(river, rounds), 1).side, moneyAt(withSideGame(river, rounds), 1).theirs], [2, 2.75]);
+  // so does the prize for 7-2, which ODDS counts only for a user who holds it
+  const seven_deuce = { gain: 25, pay: 5, suited: false };
+  const paid = flopJob(river, { ...exp, seven_deuce }, { held: pre.end.held });
+  assert.deepEqual(paid, { ...job, spot: { ...job.spot, seven_deuce } });
+  assert.equal(withSideGame(river, paid), river);
+  assert.equal(moneyAt(withSideGame({ ...river, cards: ['2h', '7s'] }, paid), 1).side, 25);
+  assert.equal(moneyAt(withSideGame({ ...river, cards: ['2h', '7h'] }, paid), 1).side, 0);
 
   // cards the range does not hold are added at a small weight
   const out = flopJob(river, exp, { held: [0, 0, 0, 0.4, 0, 0.001], offset: 0 });

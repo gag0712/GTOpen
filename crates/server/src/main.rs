@@ -4709,6 +4709,9 @@ fn report_check_spot(req: &ReportRequest) -> Result<(), ApiError> {
     }
     solver::side_game::check_gains(req.spot.side_gains.as_ref(), req.spot.icm.is_some(), 2)
         .map_err(bad_request)?;
+    if let Some(prize) = &req.spot.seven_deuce {
+        prize.check(req.spot.icm.is_some()).map_err(bad_request)?;
+    }
     if let Some(v) = &req.villain {
         if v.player > 1 {
             return Err(bad_request("villain must be 0 (OOP) or 1 (IP)"));
@@ -6247,6 +6250,9 @@ struct ReportSummary {
     /// The flops were solved with a side game.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     side_game: bool,
+    /// They were solved with a prize for winning with 7-2: how much it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prize: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_raises: Option<u64>,
     /// Convergence target, % pot.
@@ -6411,6 +6417,9 @@ fn report_summary(v: &serde_json::Value, size: Option<f64>) -> ReportSummary {
         rake_pct: num("rake_pct"),
         rake_cap: num("rake_cap"),
         side_game: !list("side_gains").is_empty(),
+        prize: spot
+            .and_then(|s| s.get("seven_deuce")?.get("gain")?.as_f64())
+            .and_then(finite),
         max_raises: spot
             .and_then(|s| s.get("max_raises"))
             .and_then(|x| x.as_u64()),

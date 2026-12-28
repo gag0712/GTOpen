@@ -20,7 +20,7 @@ import { moneyAt, mdfAt } from './hand_odds.js';
 import { told, num, timeline } from './hand_words.js';
 import { RARE_STEP } from './preflop_reach.js';
 import { seatNames } from './seat_names.js';
-import { gainsBySeat } from './preflop_side_game.js';
+import { gainsBySeat, prizeWith } from './preflop_side_game.js';
 
 /** Hands in a round. */
 export const ROUND = 20;
@@ -286,7 +286,7 @@ export const solveNames = (positions, n) => {
  * The seat that acts last after the flop is seat 0, then the others as they
  * act: round the table, and as in a hand between two players.
  * `deal`: `{ hero, cards, positions, stack (three players: stacks), start,
- * side_gains (the spot's, of a side game) }`;
+ * side_gains, seven_deuce (the spot's, of a side game) }`;
  * `steps`: the solver's history of the line; `board`: all the cards on the table.
  */
 export function solveHand(deal, steps, board) {
@@ -294,12 +294,14 @@ export function solveHand(deal, steps, board) {
   const names = solveNames(deal.positions, n), order = names.map((_, i) => (i + n - 1) % n);
   const stacks = deal.stacks || names.map(() => deal.stack);
   const btn = names.indexOf('BTN');
+  const prize = prizeWith(deal.seven_deuce, CARDS(deal.cards[deal.hero]));
   const hand = {
     id: '', n, hero: seat(deal.hero), cards: CARDS(deal.cards[deal.hero]), bb: 1,
     seats: order.map(p => ({ pos: names[p], stack: stacks[p] + part })),
     button: btn < 0 ? -1 : seat(btn),
     ante: part, posts: names.map(() => 0), board: [...board], pre: [], flop: [], turn: [], river: [], end: null,
     ...(deal.side_gains ? { sideGains: gainsBySeat(deal.side_gains, names.map((_, p) => seat(p)), n) } : {}),
+    ...(prize ? { prize } : {}),
   };
   const left = [...stacks], put = names.map(() => 0);
   let street = null;
@@ -342,11 +344,15 @@ export function preflopHand(deal) {
   // antes and money the house adds are paid on top of the stacks: one share a seat
   const dead = ((+cfg.ante || 0) * n + (+cfg.bb_ante || 0) + (+cfg.splash || 0)) / n;
   const stack = i => +(cfg.stacks?.[i] ?? cfg.stack);
+  // what 7-2 wins, where everyone dealt in pays (else it takes who will stay in to know)
+  const g = cfg.side_game, pays = g?.kind === 'seven_deuce' && g.everyone !== false ? { gain: g.amount * (n - 1), suited: g.suited } : null;
+  const prize = prizeWith(pays, CARDS(deal.cards));
   const hand = {
     id: '', n, hero: deal.seat, cards: CARDS(deal.cards), bb: 1,
     seats: names.map((pos, i) => ({ pos, stack: stack(i) + dead })),
     ante: dead, posts: cfg.posts.map(Number), board: [], pre: [], flop: [], turn: [], river: [], end: null,
     ...(deal.side_gains ? { sideGains: deal.side_gains } : {}),
+    ...(prize ? { prize } : {}),
   };
   const put = [...hand.posts];
   for (const h of deal.history) {
@@ -378,19 +384,23 @@ export function endingOf(hand, deal, answer, reply) {
   const last = replayFrames(hand).at(-1);
   const pot = last.pot + 2 * Math.min(...last.put) - (reply.rake || 0);
   const cards = CARDS(deal.cards[1 - deal.hero]);
+  // the winner's 7-2 is paid on top of the pot, a part of it by the other player
+  const seven = end.winner == null ? 0 : prizeWith(deal.seven_deuce, CARDS(deal.cards[end.winner]));
+  const yours = seven && end.winner !== deal.hero && +deal.seven_deuce.pay ? `, ${num(+deal.seven_deuce.pay)} of it yours` : '';
+  const prize = seven ? ` and ${num(seven)} bb for 7-2${yours}` : '';
   const won = [0, 0];
   if (end.winner == null) won[0] = won[1] = pot / 2;
   else won[seat(end.winner)] = pot;
   const ended = { ...hand, end: { shown: them === 0 ? [cards, null] : [null, cards], won, runs: [] } };
   if (end.kind === 'fold') {
     const mine = end.who === deal.hero;
-    return { text: mine ? `${who} takes the pot, ${num(pot)} bb. ${who} had` : `${who} folds and you win ${num(pot)} bb. ${who} had`, cards, rank: '', hand: ended };
+    return { text: mine ? `${who} takes the pot, ${num(pot)} bb${prize}. ${who} had` : `${who} folds and you win ${num(pot)} bb${prize}. ${who} had`, cards, rank: '', hand: ended };
   }
   // what the other player did after the answer: "BB calls."
   const said = STREETS.flatMap(key => hand[key].slice((answer[key] || []).length)).filter(s => s.p === them);
   const more = said.length ? `${told(said, hand)}. ` : '';
   const result = end.winner == null ? `You share the pot of ${num(pot)} bb` : end.winner === deal.hero ? `You win ${num(pot)} bb` : `${who} wins ${num(pot)} bb`;
-  return { text: `${more}${result}. ${who} had`, cards, rank: rankWords(end.ranks?.[1 - deal.hero]), hand: ended };
+  return { text: `${more}${result}${prize}. ${who} had`, cards, rank: rankWords(end.ranks?.[1 - deal.hero]), hand: ended };
 }
 
 // The same with three players: `more` is the other opponent's cards, `{ who,

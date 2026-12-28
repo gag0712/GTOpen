@@ -50,7 +50,15 @@ fn is_yes(x: &bool) -> bool {
 const MAX_GAIN: f64 = 1e6;
 
 impl SevenDeucePrize {
-    pub fn validate(&self) -> Result<(), String> {
+    /// What a spot's prize has to pass: `payouts`, whether it has those too.
+    pub fn check(&self, payouts: bool) -> Result<(), String> {
+        if payouts {
+            return Err(crate::side_game::NOT_WITH_ICM.into());
+        }
+        self.validate()
+    }
+
+    fn validate(&self) -> Result<(), String> {
         if !(self.gain.is_finite() && self.gain > 0.0 && self.gain <= MAX_GAIN) {
             return Err(format!(
                 "the seven-deuce prize must be more than 0 bb, got {}",

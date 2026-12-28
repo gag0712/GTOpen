@@ -433,11 +433,8 @@ impl Spot {
             (None, None) => None,
         };
         let prize = match &config.tree.seven_deuce {
-            Some(_) if config.tree.icm.is_some() => {
-                return Err(crate::side_game::NOT_WITH_ICM.into());
-            }
             Some(prize) => {
-                prize.validate()?;
+                prize.check(config.tree.icm.is_some())?;
                 Some(crate::seven_deuce::HandPrize::new(prize, &hands))
             }
             None => None,

@@ -16,13 +16,14 @@ use std::sync::Arc;
 use after_flop::{
     board, dealt, prizes, range, same_round, side_gains, well_kept, Decision, Kept, Learned,
 };
-use dice::{far, play_all, Dice};
+use dice::{far, play_all, setting, Dice};
 #[cfg(feature = "card")]
 use solver::gpu::{plan::RiverMode, GpuSolver, HuGpuOptions};
 #[cfg(not(feature = "card"))]
 use solver::metal::MetalSolver;
 use solver::{
     query::{HandEdit, PostflopStats},
+    seven_deuce::SevenDeucePrize,
     tree::{parse_sizes, StreetSizing, TreeConfig, KIND_ACTION, KIND_CHANCE},
     warm::WARM_CLOCK,
     Algorithm, LockMode, PathStep, Solver, Spot, SpotConfig, Storage,
@@ -166,6 +167,31 @@ fn learned(s: &Solver) -> Vec<Learned<'_>> {
     out
 }
 
+/// The prize for 7-2 in game `number`, if it has one, and what the two ranges
+/// hold for it on top of their own hands: hardly any range has 7-2.
+fn seven_deuce(number: u64) -> Option<(SevenDeucePrize, [String; 2])> {
+    // (thrown apart from the rest, as the side games are)
+    let mut d = Dice::new(!number ^ 0x0702);
+    if !d.chance(0.25) && setting("SOLVER_RANDOM_PRIZES") != Some(1) {
+        return None;
+    }
+    let pay = d.pick(&[0.5, 2.0, 5.0, 30.0]);
+    let others = d.pick(&[0, 0, 1, 5]) as f64;
+    let prize = SevenDeucePrize {
+        gain: pay * (1.0 + others),
+        pay: if d.chance(0.1) { 0.0 } else { pay },
+        suited: d.chance(0.6),
+    };
+    let more = d.pick(&[
+        [",72", ",72"],
+        [",72o:0.5", ",72s:0.25"],
+        [",72", ""],
+        ["", ",72o"],
+        [",7c2c,7h2c:0.75", ",72:0.3"],
+    ]);
+    Some((prize, more.map(String::from)))
+}
+
 fn spot(number: u64, d: &mut Dice) -> Result<Spot, String> {
     let cards = d.pick(&[3, 3, 4, 4, 5]);
     let pot = d.pick(&[2.0, 6.0, 10.0, 60.0]);
@@ -215,12 +241,17 @@ fn spot(number: u64, d: &mut Dice) -> Result<Spot, String> {
         tree.side_gains = side_gains(number, 2);
     }
     let most = [12, 40, 169][cards - 3];
-    let config = SpotConfig {
+    let mut config = SpotConfig {
         board: board(d, cards),
         range_oop: range(d, most),
         range_ip: range(d, most),
         tree,
     };
+    if let (None, Some((prize, more))) = (&config.tree.icm, seven_deuce(number)) {
+        config.tree.seven_deuce = Some(prize);
+        config.range_oop += &more[0];
+        config.range_ip += &more[1];
+    }
     Spot::new_with_limit(config, Some(400_000))
 }
 
@@ -446,8 +477,12 @@ fn play(number: u64) -> Result<String, String> {
         Some(_) => "a side game, ",
         None => "",
     };
+    let prize = match &spot.prize {
+        Some(prize) if prize.in_play() => "a prize for 7-2, ",
+        _ => "",
+    };
     Ok(format!(
-        "{side_game}{} cards, {} x {} hands, {} spots, {storage:?} {algo:?}, {}: {told}, measured \
+        "{side_game}{prize}{} cards, {} x {} hands, {} spots, {storage:?} {algo:?}, {}: {told}, measured \
          {most:.1e}% apart; {done}",
         host.spot.board.len(),
         host.spot.hands[0].len(),
