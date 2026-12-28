@@ -15,11 +15,18 @@ put('Mine', read('hands_sample')); put('Other', played.slice(1)); put('Third', p
 put('Straddled', played.slice(0, 2).map(h => ({ ...h, odd: undefined, straddle: { seat: 0, to: 2 } })));
 // the oldest one: hands of Other as an earlier GTOpen left them, which could not read them yet
 put('Before', played.slice(1).map(h => ({ ...h, odd: 'the amounts do not add up' })));
-let slow = 0;
+// two more tables, deleted one after the other
+for (const name of ['Fourth', 'Fifth']) put(name, played.map(h => ({ ...h, id: `${h.id} ${name}` })));
+let slow = 0, held = null, broken = [];
 const routes = {
   '/api/version': () => ({ version: '1', server_level: 99 }),
   '/api/hands': () => ({ sessions: [...db].map(([name, doc]) => ({ name, summary: doc.summary })) }),
-  '/api/hands/get': async b => { await wait(slow); return { doc: db.get(b.name), results: {} }; },
+  '/api/hands/get': async b => {
+    await wait(slow);
+    if (broken.includes(b.name)) return null;
+    if (held && b.name === 'Mine') { const h = held; held = null; await h.until; }   // this one answer comes late
+    return { doc: db.get(b.name), results: {} };
+  },
   '/api/hands/save': b => { db.set(b.name, b.doc); return { ok: true }; },
   '/api/hands/delete': b => { db.delete(b.name); return { ok: true }; },
   '/api/hands/status': () => ({ running: false }),
@@ -64,6 +71,37 @@ assert.ok(left < all && left >= mine, `${left} of ${all}`);
 await pick('[data-act="model"]');
 assert.match(models.at(-1).note, new RegExp(`${left} hands`));
 slow = 0;
+
+// ----- two are deleted, one after the other: what was read before the second comes too late -----
+const late = held = {}; late.until = new Promise(r => { late.go = r; });
+await els.sessions.querySelector('[data-del="Fourth"]').click();   // read again, up to the last one, Mine
+await until('all but one are read', () => !held);
+await els.sessions.querySelector('[data-del="Fifth"]').click();
+await until('the rest is counted', () => counted() > 0);
+const rest = counted();
+assert.ok(rest < left && rest >= mine, `${rest} of ${left}`);
+late.go(); await wait(30);
+assert.equal(counted(), rest, 'the hands of the deleted session do not come back');
+
+// ----- a session that cannot be read: the view says so, and reads it again when asked -----
+put('Sixth', played.map(h => ({ ...h, id: `${h.id} Sixth` }))); put('Seventh', []);
+broken = ['Sixth'];
+const again = async () => { await els.main.querySelector('[data-act="pool-again"]').click(); };
+await els.sessions.querySelector('[data-del="Before"]').click();
+await until('it says one is missing', () => /1 of your 5 sessions could not be read and is not counted\. TRY AGAIN/.test(words(els.main)));
+assert.equal(counted(), rest, 'the others are counted');
+await pick('[data-act="model"]');
+assert.match(models.at(-1).note, new RegExp(`${rest} hands\\. 1 session could not be read and is not in it\\.`));
+broken = [...db.keys()];
+await again();
+await until('none can be read', () => /None of your sessions could be read\. TRY AGAIN/.test(words(els.main)));
+assert.ok(!els.main.querySelector('[data-act="model"]') && !/There are no hands here/.test(words(els.main)));
+broken = [];
+await again();
+await until('all of them are counted', () => counted() > rest);
+assert.doesNotMatch(words(els.main), /could not be read/);
+await pick('[data-act="model"]');
+assert.doesNotMatch(models.at(-1).note, /could not be read/);
 
 // ----- a hand that is not the last one is replaced by its corrected copy -----
 await pick('[data-act="pool"][data-v=""]');

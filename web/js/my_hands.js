@@ -477,7 +477,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     tby: null,
     // the opponents: counted in this session or in all of them, whose hands
     // are read when they are asked for
-    pool: { all: false, hands: null, key: '', got: null },
+    pool: { all: false, hands: null, unread: 0, round: 0, reading: null, key: '', got: null },
     game: undefined, gameWhy: '', run: null, note: '', noteFor: null, old: false, addNote: '',
     opts: readOpts(store?.getItem(OPTS_KEY)), level: 0,
     // the blocks of an opened hand the user folded to one line
@@ -507,7 +507,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     let wrong = null;
     try {
       S.sessions = (await api.handsList()).sessions || [];
-      S.pool.hands = null;
+      S.pool.hands = null; S.pool.round++;
       S.old = false;
       if (S.view === 'them' && S.pool.all && S.doc && !S.open) renderList();   // counts them again
     } catch (e) {
@@ -892,12 +892,12 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
    *  ids are, so each is read once per drop (the open one too: another page
    *  may have changed it); one that cannot be read shuts nothing out. The list
    *  is newest first, and going from the other end names a hand two sessions
-   *  share by the older. */
-  async function sessionDocs() {
+   *  share by the older. `unread` gets the names of those that could not be. */
+  async function sessionDocs(unread = []) {
     const docs = [];
     for (const s of [...S.sessions].reverse()) {
       const doc = (await api.handsGet(s.name).catch(() => null))?.doc;
-      if (doc) docs.push([s.name, doc]);
+      if (doc) docs.push([s.name, doc]); else unread.push(s.name);
     }
     return docs;
   }
@@ -1780,11 +1780,20 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     model: 'Opens the model editor of the Preflop Lab with these numbers filled in. Save it there, and any seat can play like them: before the flop and after it.',
     size: 'The middle one of all their first bets after the flop, as a share of the pot.',
   };
+  // Reads every session once. Their list may change meanwhile (one is deleted, a
+  // file is added): what was read for the list before is dropped then, however
+  // late it comes.
   async function readPool() {
-    const hands = new Map();
+    const round = S.pool.round;
+    if (S.pool.reading === round) return;   // on its way already
+    S.pool.reading = round;
+    const unread = [], docs = await sessionDocs(unread), hands = new Map();
+    if (round !== S.pool.round) return;
+    S.pool.reading = null;
     // a hand two sessions hold counts once, as the one that could read it has it (`newHands`)
-    for (const [, doc] of await sessionDocs()) for (const h of doc.hands || []) if (!hands.has(h.id) || (hands.get(h.id).odd && !h.odd)) hands.set(h.id, h);
+    for (const [, doc] of docs) for (const h of doc.hands || []) if (!hands.has(h.id) || (hands.get(h.id).odd && !h.odd)) hands.set(h.id, h);
     S.pool.hands = [...hands.values()];
+    S.pool.unread = unread.length;
     S.pool.key = '';   // the same hands may be other copies now
     if (S.view === 'them' && S.pool.all) { renderList(); renderFilters(); }
   }
@@ -1810,12 +1819,16 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       return `<div class="mh-lhead">${seg}</div><p class="mh-none">Reading your sessions…</p>`;
     }
     const { them, you, left } = pooled();
+    // a session that could not be read is not passed over in silence: the numbers are without it
+    const gone = S.pool.all ? S.pool.unread : 0;
+    const unread = gone ? `<p class="mh-none">${gone < S.sessions.length ? `${many(gone)} of your ${many(S.sessions.length)} sessions could not be read and ${gone === 1 ? 'is' : 'are'} not counted.`
+      : 'None of your sessions could be read.'} <button type="button" class="btn sm" data-act="pool-again">TRY AGAIN</button></p>` : '';
     if (!them.hands) {
       // no check is needed for this view, so the words of the others do not fit
       const it = left === 1 ? 'it' : 'them';
       const why = left ? `${left === 1 ? 'The only hand here is' : `The ${many(left)} hands here are`} left out, for a straddle, a missing blind or no play in ${it}.`
         : S.kept ? 'No hand passes these filters.' : 'There are no hands here yet.';
-      return `<div class="mh-lhead">${seg}</div><p class="mh-none">${why}</p>`;
+      return `<div class="mh-lhead">${seg}</div>${unread}${gone && gone === S.sessions.length ? '' : `<p class="mh-none">${why}</p>`}`;
     }
     const pct = (x, n) => (x == null ? '' : n >= 2000 ? `${(x * 100).toFixed(1)}%` : pc(x));
     let group = '';
@@ -1832,7 +1845,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     }
     const th = (label, tip) => `<th class="r" data-tip="${esc(tip)}">${label}</th>`;
     return `<div class="mh-lhead">${seg}<span class="mh-poolof">All other players together, in ${many(them.hands)} ${them.hands === 1 ? 'hand' : 'hands'}</span>` +
-      (openModel ? `<button type="button" class="btn sm" data-act="model" data-tip="${esc(POOL_TIPS.model)}">MAKE A PLAYER MODEL</button>` : '') + `</div>` +
+      (openModel ? `<button type="button" class="btn sm" data-act="model" data-tip="${esc(POOL_TIPS.model)}">MAKE A PLAYER MODEL</button>` : '') + `</div>${unread}` +
       `<table class="mh-list mh-leaks mh-stats mh-them"><thead><tr><th>HOW OFTEN THEY</th>${th('TIMES', POOL_TIPS.times)}${th('THEY', POOL_TIPS.them)}${th('YOU', POOL_TIPS.you)}` +
       `<th><span class="mh-key"><i class="sv"></i>they</span><span class="mh-key"><i class="me"></i>you</span></th></tr></thead><tbody>${rows.join('')}</tbody></table>` +
       `<p class="mh-tnote dim">Grey rows were counted fewer than ${FEW} times and say little yet.${left ? ` ${many(left)} ${left === 1 ? 'hand' : 'hands'} with a straddle, a missing blind or no play in ${left === 1 ? 'it' : 'them'} ${left === 1 ? 'is' : 'are'} left out.` : ''}</p>`;
@@ -1842,12 +1855,12 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     const { them } = pooled(), m = modelOf(them);
     const few = NUMBERS.filter(x => m.few.includes(x.key));
     const names = few.map(x => `${x.name.replace(/^… /, 'Fold ')}${/^(FLOP|TURN|RIVER)$/.test(x.group) ? ` on the ${x.group.toLowerCase()}` : ''}`);
-    const from = S.pool.all ? 'all your sessions' : `“${titleOf(S.name)}”`;
+    const from = S.pool.all ? 'all your sessions' : `“${titleOf(S.name)}”`, gone = S.pool.all ? S.pool.unread : 0;
     openModel({
       // the letters a saved player may have in its name
       label: (S.pool.all ? 'My opponents' : `Opponents ${titleOf(S.name)}`).replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim(),
       stats: m.stats, postflop: m.postflop,
-      note: `Everybody you played against in ${from}: ${many(them.hands)} hands. The folds after the flop are for a pot of two players and the usual bet.` +
+      note: `Everybody you played against in ${from}: ${many(them.hands)} hands.${gone ? ` ${many(gone)} ${gone === 1 ? 'session' : 'sessions'} could not be read and ${gone === 1 ? 'is' : 'are'} not in it.` : ''} The folds after the flop are for a pot of two players and the usual bet.` +
         (names.length ? ` ${names.length > 6 ? `${names.length} of the numbers were` : `${names.join(', ')}: ${names.length > 1 ? 'these were' : 'this was'}`} counted fewer than ${FEW} times and stay close to an average online player’s.` : ''),
     });
   }
@@ -2208,6 +2221,8 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       return;
     }
     if (act === 'pool') { S.pool.all = t.closest('[data-act]').dataset.v === 'all'; renderList(); renderFilters(); return; }
+    // the list too: a session deleted in another window is not missing
+    if (act === 'pool-again') return void loadSessions().then(wrong => { if (wrong) toast(plain(wrong), true); });
     if (act === 'model') return void makeModel();
     if (act === 'lgroup') { S.group = t.closest('[data-act]').dataset.v; S.lall = false; renderList(); return; }
     if (act === 'lall') { S.lall = true; renderList(); return; }

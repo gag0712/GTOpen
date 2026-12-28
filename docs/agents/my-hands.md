@@ -399,7 +399,9 @@ the way a tracker counts it (`countHand`), beside the user's own numbers in the
 same hands. A session keeps nobody's name, so it is all of them together, never
 one player. It needs no check and no solve: a session that was not checked shows
 the buttons HANDS and OPPONENTS alone (`NO_CHECK`). THIS SESSION or ALL SESSIONS
-picks the hands, a hand in two sessions counting once. Of the filters only Date
+picks the hands, a hand in two sessions counting once. `readPool` reads them: a
+changed list makes what was read before it void (`S.pool.round`), and a session
+that could not be read is named, with TRY AGAIN. Of the filters only Date
 and Seat count and show (`POOL_KINDS`): one that picks hands by what happened in
 them would bend every number. A gap to the user's number is drawn grey, because
 another way to play is no mistake. A number counted under `FEW` times is grey.
