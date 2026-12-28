@@ -167,3 +167,10 @@ best size is at an edge, so the result can show with the bar near 60%. The box
 and the sweep's Reports view name the players by seat (BB, BTN) when the
 sweep's saved `spot.positions` has them, else OOP / IP; the saved name ends in
 the bettor's name ("Find best size JsTh6d BB").
+
+## Messages
+
+- An error of the server is shown whole, so it can end with what to do
+  (`summarize` in `web/js/api.js`: 500 characters, and 180 of an HTML page that
+  something in between sent). A message stays for as long as it takes to read
+  (`toast`). Test: `node tools/test_error_text.mjs`.
