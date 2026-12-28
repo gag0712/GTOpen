@@ -8,13 +8,14 @@ use std::sync::{
 
 use solver::check_plan::CheckPlan;
 
-use super::{Game, ROUNDS, TARGET};
+use super::{Game, ROUNDS};
 
 #[cfg(all(test, feature = "card"))]
 mod tests;
 
 pub(super) struct Run<'a> {
     pub pot: f64,
+    pub target: f64,
     #[cfg(feature = "card")]
     pub spare_mb: f64,
     #[cfg(feature = "card")]
@@ -172,7 +173,7 @@ impl Run<'_> {
         mut step: impl FnMut(&mut T) -> Result<bool, String>,
         mut measure: impl FnMut(&mut T) -> Result<Option<f64>, String>,
     ) -> Result<bool, String> {
-        let mut plan = CheckPlan::postflop(base, TARGET);
+        let mut plan = CheckPlan::postflop(base, self.target);
         for n in 1..=ROUNDS {
             if self.stopped() || !step(solver)? {
                 return Ok(false);
@@ -191,7 +192,7 @@ impl Run<'_> {
                 }
                 plan.measured(it, pct);
                 (self.watch)(pct);
-                if pct <= TARGET {
+                if pct <= self.target {
                     break;
                 }
             }

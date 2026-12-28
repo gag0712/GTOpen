@@ -45,6 +45,7 @@ export function readMenus(text) {
 
 /** "33 75" as "33% + 75%", "a" as "all-in", "2.5x" as it is. */
 export function menuName(menu) {
+  if (menu === 'same') return 'Same sizes';
   return menu.split(' ').map(s => /^a/.test(s) ? 'all-in' : /x$/.test(s) ? s : `${s}%`).join(' + ');
 }
 
@@ -288,11 +289,16 @@ export function initResize(el, ctx) {
       body = `<div class="bs-browse-row"><label>sizes % pot <input type="text" id="rz-sizes" value="${esc(S.text)}" inputmode="text" autocomplete="off" spellcheck="false"></label>` +
         (run ? '<button type="button" class="btn danger xs" id="rz-go">STOP</button>'
           : `<button type="button" class="btn xs" id="rz-go" ${solving ? 'disabled' : ''}>COMPARE</button>`) + '</div>';
+      if (!run && S.view.players.length === 2 && ctx.level?.() >= 79) {
+        body += `<button type="button" class="btn ghost xs" id="rz-closer" ${solving ? 'disabled' : ''} data-tip="Solve this decision again with its original sizes, aiming for 0.05% of the pot. SHOW opens the separate result.">SOLVE CLOSER</button>`;
+      }
       if (solving) body += '<div class="dim rz-note">A solve is running. Other bet sizes can be compared when it stops or finishes.</div>';
       if (run) body += '<div class="mono dim rz-note" id="rz-run"></div>';
       if (S.error) body += `<div class="bs-error" role="alert">${esc(S.error)}</div>`;
       if (st?.rows.length) {
-        const says = verdict(st, who);
+        const says = st.menus?.[0] === 'same' && !run
+          ? `Gap at this decision: ${(100 * st.gap / st.pot).toFixed(3)}% of the pot before, ${(100 * st.rows[0].gap / st.pot).toFixed(3)}% after.`
+          : verdict(st, who);
         body += rowsHtml() + (says ? `<div class="rz-says">${esc(says)}</div>` : '');
       }
     }
@@ -313,6 +319,7 @@ export function initResize(el, ctx) {
       if (typing && input) input.setSelectionRange(...typing);
       input?.addEventListener('input', () => { S.text = input.value; noRest(); });
       input?.addEventListener('keydown', e => { if (e.key === 'Enter' && !runs() && !ctx.running()) compare(readMenus(S.text)); });
+      get('#rz-closer')?.addEventListener('click', () => compare(['same']));
       get('#rz-go')?.addEventListener('click', () => (runs() ? stop() : compare(readMenus(S.text))));
       el.querySelectorAll('[data-show]').forEach(b => b.addEventListener('click', () => show(+b.dataset.show)));
       get('#rz-toggle').addEventListener('click', toggle);

@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use super::*;
-use crate::resize::{build, menus_of, run, Decision, Request, ResizeState};
+use crate::resize::{build, menus_of, run, Decision, Request, ResizeState, TARGET};
 use solver::{
     cfr::Algorithm,
     multiway::{MwSolver, MwSpot, MwSpotConfig},
@@ -94,6 +94,7 @@ fn measure(b: &Decision, menu: &str, card: bool, auto: bool) -> ResultRow {
     let stop = Arc::new(AtomicBool::new(false));
     let checked = std::cell::Cell::new(f64::INFINITY);
     let solve = Run {
+        target: TARGET,
         pot,
         spare_mb: 4000.,
         wanted: true,
@@ -198,6 +199,7 @@ fn stop_leaves_no_partial_readback() {
         let stop = Arc::new(AtomicBool::new(false));
         let watch = |_: f64| stop.store(true, Ordering::Relaxed);
         let run = Run {
+            target: TARGET,
             pot: b.about().1,
             spare_mb: 4000.,
             wanted: true,
@@ -228,6 +230,7 @@ fn device_of_finished_rows() {
         let menus = menus_of(&[menu.into()]).unwrap();
         let first = build(&branch, Some(&menus[0].1), 4000.).unwrap();
         let request = Request {
+            target: TARGET,
             state: &state,
             id: 1,
             wanted: true,
@@ -356,6 +359,7 @@ fn short_trees_rivers_and_predictive_cfr_stay_on_the_processor() {
     assert!(worthwhile(&g));
     let stop = Arc::new(AtomicBool::new(false));
     let bg = Run {
+        target: TARGET,
         pot: turn.about().1,
         spare_mb: 4000.,
         wanted: false,

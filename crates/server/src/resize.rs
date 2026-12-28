@@ -50,6 +50,7 @@ use crate::{
 
 /// Accuracy of every solve, % of the pot at the decision (as size sweeps).
 const TARGET: f64 = 0.15;
+const CLOSER: f64 = 0.05;
 const ROUNDS: u32 = 1000;
 /// Menus in one request, and sizes in one menu.
 const MENUS: usize = 8;
@@ -508,7 +509,16 @@ pub(crate) async fn start(
     }) else {
         return Err(conflict("Another spot was opened since then."));
     };
-    let menus = menus_of(&req.menus).map_err(bad_request)?;
+    // The one empty size vector means the original tree, including any
+    // all-in and raise rules. User-entered menus are always nonempty.
+    let menus = if req.menus == ["same"] {
+        if req.by_itself || !matches!(solver, Parent::Two(_)) {
+            return Err(bad_request("Solve closer is for a two-player decision."));
+        }
+        vec![("same".into(), Vec::new())]
+    } else {
+        menus_of(&req.menus).map_err(bad_request)?
+    };
     if req.by_itself && share::busy(&state) {
         return Ok(Json(ResizeStatus::default()));
     }
@@ -573,7 +583,12 @@ fn begin(
     let (player, pot, model) = branch.about();
     // a size that is no bet here is said before anything starts: the ones
     // after it would never be solved
+    let closer = menus[0].1.is_empty();
+    let target = if closer { CLOSER } else { TARGET };
     for (_, sizes) in &menus {
+        if closer {
+            break;
+        }
         branch.takes(sizes).map_err(bad_request)?;
     }
     if wanted {
@@ -585,7 +600,12 @@ fn begin(
         job.make_room();
     }
     // the first menu's tree says at once whether this can be done
-    let first = build(&branch, Some(&menus[0].1), room_mb(held)).map_err(bad_request)?;
+    let first = build(
+        &branch,
+        (!closer).then_some(menus[0].1.as_slice()),
+        room_mb(held),
+    )
+    .map_err(bad_request)?;
     if !wanted && first.work > BY_ITSELF {
         return Ok(ResizeStatus::default());
     }
@@ -638,7 +658,7 @@ fn begin(
         running: true,
         state: from.state.clone(),
         menus: menus.iter().map(|m| m.0.clone()).collect(),
-        target_pct: TARGET,
+        target_pct: target,
         player,
         pot,
         model,
@@ -676,6 +696,7 @@ fn begin(
                 share::make_way(&app);
             }
             let job = Request {
+                target,
                 state: &app.resize,
                 id,
                 #[cfg(feature = "card")]
@@ -699,6 +720,7 @@ fn begin(
 }
 
 struct Request<'a> {
+    target: f64,
     state: &'a ResizeState,
     id: u64,
     #[cfg(feature = "card")]
@@ -735,6 +757,7 @@ fn solve_menu(
         });
     };
     let run = solve::Run {
+        target: request.target,
         pot,
         #[cfg(feature = "card")]
         spare_mb,
@@ -795,7 +818,7 @@ fn run(
     // the menus are held against the solve's own sizes solved the same way,
     // not against the loaded solve.
     let mut own: Option<Solved> = None;
-    if model {
+    if model && !menus[0].1.is_empty() {
         if !state.update(id, |job| job.status.own_again = true) {
             return Ok(());
         }
@@ -1122,6 +1145,19 @@ mod tests {
             .map(|p| s.node_view(p).unwrap())
             .collect();
         format!("{} {}", s.iteration, serde_json::to_string(&views).unwrap())
+    }
+
+    #[tokio::test]
+    async fn closer_keeps_the_menu_and_the_original_solve() {
+        let (state, solver) = session(300);
+        let before = picture(&solver);
+        let first = ask(&state, vec![act(0)], &["same"]).await.unwrap();
+        assert_eq!(first.target_pct, CLOSER);
+        let done = ended(&state).await;
+        assert_eq!(done.rows.len(), 1);
+        assert_eq!(done.rows[0].bets.amounts, done.own.amounts);
+        assert!(done.rows[0].kept);
+        assert_eq!(picture(&solver), before);
     }
 
     /// More menus than are solved before a test looks.
