@@ -1019,6 +1019,75 @@ fn browse_icm_fold_uses_what_the_other_two_do_per_hand() {
     }
 }
 
+/// Three players with payouts, two left at the river's jam: the call is worth
+/// what it wins of the pot less what its chips cost (`Prices`), and in chips
+/// the two numbers are the call and the pot.
+#[test]
+fn icm_prices_say_what_a_call_has_to_win() {
+    use super::query::{node_view, prices};
+    use crate::query::PathStep;
+    let act = |index| PathStep::Action { index };
+    let solved = |icm| {
+        let mut c = cfg(
+            "2c3d7h8sKh",
+            ["AsAd,JsJd", "9s9d", "QhQc,KsQs:0.8"],
+            12.0,
+            [6.0, 10.0, 14.0],
+            "a",
+            "",
+        );
+        c.tree.max_raises = 0;
+        c.tree.icm = icm;
+        let mut s = MwSolver::new(Arc::new(MwSpot::new(c).unwrap()), Storage::F32);
+        for _ in 0..12 {
+            s.iterate();
+        }
+        s
+    };
+    let s = solved(Some(icm_cfg(&[50.0, 30.0], &[20.0])));
+    // the first player jams 6, the second folds, the last one answers
+    let line = [act(1), act(0)];
+    let root = prices(&s, &[]).unwrap().unwrap();
+    assert_eq!((root.actions[0], root.faced), (None, None));
+    // the second player answers at once: the jam as the first one saw it
+    let faced = prices(&s, &line[..1]).unwrap().unwrap().faced;
+    assert_eq!(faced, root.actions[1]);
+    assert!(faced.is_some());
+    let last = prices(&s, &line).unwrap().unwrap();
+    assert_eq!((last.actions[0], last.faced), (None, None));
+    let [cost, worth] = last.actions[1].unwrap().map(f64::from);
+    assert!(cost / worth > 6.0 / 24.0 + 0.01, "{cost} of {worth}");
+    let mut some = 0;
+    for h in &node_view(&s, &line).unwrap().players[2].hands {
+        let (Some(eq), Some(evs)) = (h.eq, &h.evs) else {
+            continue;
+        };
+        let by = eq as f64 * worth - cost;
+        let is = evs[1].unwrap() as f64;
+        assert!((is - by).abs() < 1e-4, "{}: {is} and {by}", h.combo);
+        some += (eq > 0.0 && eq < 1.0) as usize;
+    }
+    assert!(some > 0, "no hand that wins and loses");
+
+    for icm in [None, Some(icm_cfg(&[100.0], &[20.0]))] {
+        let s = solved(icm);
+        assert_eq!(prices(&s, &line).unwrap(), None);
+        let tree = &s.spot.tree;
+        let bet = tree.child(&tree.nodes[0], 1);
+        let fold = tree.child(&tree.nodes[bet as usize], 0);
+        let call = tree.child(&tree.nodes[fold as usize], 1);
+        let [bet, fold, call] = [bet, fold, call].map(|i| &tree.nodes[i as usize]);
+        for (got, want) in [
+            (s.spot.price(&tree.nodes[0], bet, 0), [6.0, 18.0]),
+            (s.spot.price(fold, call, 2), [6.0, 24.0]),
+        ] {
+            for (x, y) in got.iter().zip(want) {
+                assert!((x - y).abs() < 1e-5, "{got:?} and {want:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn browse_icm_without_a_fold_averages_the_two_other_winners() {
     use super::query::{exploit_view, node_view};

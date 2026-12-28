@@ -16,7 +16,8 @@
 import { inTheMix, lossOf, counted, NOISE_BB } from './hand_check.js';
 import { factsOf, contexts, leakKey } from './hand_leaks.js';
 import { replayFrames, rankWords } from './hand_replay.js';
-import { moneyAt, mdfAt } from './hand_odds.js';
+import { moneyAt, mdfAt, inChips } from './hand_odds.js';
+import { prizeMode } from './postflop_ev.js';
 import { told, num, timeline } from './hand_words.js';
 import { RARE_STEP } from './preflop_reach.js';
 import { seatNames } from './seat_names.js';
@@ -246,8 +247,11 @@ const moneyNow = lead => {
 };
 
 /** The pot odds before the answer, without a hint of what the solve does:
- *  sentences, or [] where there is nothing to work out. */
-export function plainOdds(lead, d) {
+ *  sentences, or [] where there is nothing to work out. `spot`: what the
+ *  decision was solved as. With tournament payouts what a call or a bluff
+ *  needs is counted in prize money (`d.prices`, hand_odds.js), and where that
+ *  was not kept the sums say that they are chips. */
+export function plainOdds(lead, d, spot) {
   const f = replayFrames(lead).at(-1), me = lead.hero;
   const top = Math.max(...f.put), cap = f.put[me] + f.stacks[me];
   const call = Math.min(top, cap) - f.put[me];
@@ -255,18 +259,26 @@ export function plainOdds(lead, d) {
   const pct = x => `${Math.round(x * 100)}%`;
   const m = moneyNow(lead), side = m?.side || 0;   // (in a side game the pot is worth more than its chips)
   const plus = Math.abs(side) > 0.005;
+  const need = price => (price?.[0] > 0 && price[1] > 0 ? price[0] / price[1] : null);
+  const chips = prizeMode(spot) && !d.prices ? ' in chips' : '';
   if (call > 0.005) {
-    const total = pot + side + call;
-    const out = [`Pot odds ${pct(call / total)}: ${num(call)} to call ÷ ${num(total)}, the pot after your call${plus ? ` and ${num(side)} for the side game` : ''}.`];
+    const total = pot + side + call, sum = `${num(call)} to call ÷ ${num(total)}, the pot after your call${plus ? ` and ${num(side)} for the side game` : ''}`;
+    const costs = need(d.prices?.actions?.[d.actions.findIndex(a => a.kind === 'call')]);
+    const out = [costs == null ? `Pot odds ${pct(call / total)}${chips}: ${sum}.`
+      : `A call has to win ${pct(costs)}: ${sum}, is ${inChips(call / total, costs)}.`];
     // a raise: all of it, against the pot before it
-    if (d.street !== 'pre' && f.live.filter(Boolean).length === 2 && m.against < 2 && m.before > 0) out.push(`MDF ${pct(mdfAt(m))}: how much of your range has to go on.`);
+    if (d.street !== 'pre' && f.live.filter(Boolean).length === 2 && m.against < 2 && m.before > 0) {
+      const lost = need(d.prices?.faced), mdf = lost == null ? mdfAt(m) : 1 - lost;
+      out.push(`MDF ${pct(mdf)}${chips}: how much of your range has to go on${lost == null ? '' : ` (${inChips(mdfAt(m), mdf)})`}.`);
+    }
     return out;
   }
   if (d.street === 'pre' || m.stuck) return [];
   const folds = f.live.filter(Boolean).length > 2 ? 'needs both players to fold' : 'has to get a fold';
   return buttonsOf(lead, d).filter(b => b.kind === 'raise' || b.kind === 'jam').map(b => {
     const risk = Math.min(b.kind === 'jam' ? cap : d.actions[b.i].amount, cap);
-    return `${b.kind === 'jam' ? 'All-in' : 'Bet'} ${num(risk)}: a bluff ${folds} ${pct(risk / (risk + pot + side))} of the time.`;
+    const plain = risk / (risk + pot + side), costs = need(d.prices?.actions?.[b.i]);
+    return `${b.kind === 'jam' ? 'All-in' : 'Bet'} ${num(risk)}: a bluff ${folds} ${pct(costs ?? plain)} of the time${costs != null ? ` (${inChips(plain, costs)})` : chips && `,${chips}`}.`;
   }).concat(plus ? [`Winning this pot is worth ${num(side)} more to you than its chips: the side game is counted in.`] : []);
 }
 

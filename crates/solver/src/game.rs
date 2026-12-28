@@ -513,6 +513,20 @@ impl Spot {
         }
     }
 
+    /// What the chips that player `p` puts in on the way from `node` to `child`
+    /// cost it when it loses them, and what winning the pot at `child` is worth
+    /// over losing it, in the units of the EVs: in chips the call or the bet,
+    /// and the pot with it in. A call breaks even when it wins as often as the
+    /// first is of the second, and so does a bluff that wins only when nobody
+    /// calls it. (The prize for 7-2 is in neither.)
+    pub fn price(&self, node: &crate::tree::Node, child: &crate::tree::Node, p: usize) -> [f64; 2] {
+        let worth = match &self.icm {
+            Some(t) => t.pot_worth(p, child.put),
+            None => child.put[0] + child.put[1],
+        };
+        [self.given_up(node, p) - self.given_up(child, p), worth]
+    }
+
     /// Indices into suit_perms that fix every dealt card (the stabilizer of
     /// the cards revealed so far).
     pub fn perms_fixing(&self, dealt: &Dealt) -> Vec<usize> {

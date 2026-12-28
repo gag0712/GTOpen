@@ -12,7 +12,7 @@ use crate::{
     cfr::Solver,
     contextual_postflop::{adjust_betting, BettingHistory},
     game::Dealt,
-    tree::{Action, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, SENTINEL},
+    tree::{Action, Node, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, SENTINEL},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,6 +210,19 @@ pub struct ActionView {
     pub label: String,
     pub kind: String,
     pub amount: f64,
+}
+
+/// What chips mean at a decision of a tournament hand, in prize money (the
+/// units of the EVs): for the chips an action puts in, what they cost when they
+/// are lost, and what winning the pot they are then in is worth over losing it
+/// (`Spot::price`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Prices {
+    /// For the player to act, one per action; `None` for one that puts none in.
+    pub actions: Vec<Option<[f32; 2]>>,
+    /// For the player whose bet or raise is faced here, that bet or raise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub faced: Option<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -767,6 +780,45 @@ impl Solver {
             *sum /= all;
         }
         Ok((self.action_views(walk.node_idx), sums))
+    }
+
+    /// `Prices` at the decision at `path`: with tournament payouts only, where
+    /// chips do not say what a call or a bluff has to win. Read off the tree.
+    pub fn prices(&self, path: &[PathStep]) -> Result<Option<Prices>, String> {
+        let spot = &*self.spot;
+        let tree = &spot.tree;
+        let icm = tree.config.icm.as_ref();
+        if icm.is_none_or(|icm| icm.winner_take_all()) {
+            return Ok(None);
+        }
+        let at = |path: &[PathStep]| {
+            let walk = self.walk_path(path)?;
+            Ok::<_, String>(&tree.nodes[walk.node_idx as usize])
+        };
+        let node = at(path)?;
+        if node.kind != KIND_ACTION {
+            return Ok(None);
+        }
+        let price = |from: &Node, to: &Node, p: usize| spot.price(from, to, p).map(|x| x as f32);
+        let faced = match path.split_last() {
+            Some((PathStep::Action { .. }, before)) => {
+                let from = at(before)?;
+                let p = from.player as usize;
+                // (a check or a call puts in no more than the other player has)
+                (node.put[p] > from.put[1 - p]).then(|| price(from, node, p))
+            }
+            _ => None,
+        };
+        let p = node.player as usize;
+        let start = node.children_start as usize;
+        let actions = tree.children[start..start + node.num_children as usize]
+            .iter()
+            .map(|&child| {
+                let child = &tree.nodes[child as usize];
+                (child.put[p] > node.put[p]).then(|| price(node, child, p))
+            })
+            .collect();
+        Ok(Some(Prices { actions, faced }))
     }
 
     /// Map every card step to its suit-isomorphism orbit representative, so

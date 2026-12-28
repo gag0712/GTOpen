@@ -154,6 +154,22 @@ assert.deepEqual(buttonsOf(hand, { street: 0, actions: [{ kind: 'check' }, { kin
   assert.match(oddsOf(answered(h, d, 1), timeline(h).length, graded(d, 1)).rows[0].text, /^6 to call ÷ \(15\.1 pot \+ 2 side game \+ 6 call\)/);
 }
 
+// with tournament payouts what a call or a bluff needs is counted in prize money, and
+// where that was not kept the sums say that they are chips
+{
+  const spot = { icm: { payouts: [60, 40] } };
+  const paid = { ...TURN, prices: { actions: [null, [24, 60], [60, 100]], faced: [22, 50] } };
+  assert.deepEqual(plainOdds(lead, TURN, spot).map(x => x.split(':')[0]), ['Pot odds 28% in chips', 'MDF 60% in chips']);
+  assert.deepEqual(plainOdds(lead, paid, spot), [
+    'A call has to win 40%: 20.3 to call ÷ 71.3, the pot after your call, is 28% in chips, +12% for the prizes.',
+    'MDF 56%: how much of your range has to go on (60% in chips, −4% for the prizes).']);
+  const first = { ...lead, turn: [{ p: BB, a: 'check' }] };
+  const bets = { street: 1, actions: [{ kind: 'check' }, { kind: 'bet', amount: 15.35 }], evs: [0, 1], freqs: [0.5, 0.5] };
+  assert.deepEqual(plainOdds(first, bets, spot), ['Bet 15.4: a bluff has to get a fold 33% of the time, in chips.']);
+  assert.deepEqual(plainOdds(first, { ...bets, prices: { actions: [null, [18, 48]] } }, spot),
+    ['Bet 15.4: a bluff has to get a fold 38% of the time (33% in chips, +5% for the prizes).']);
+}
+
 // a prize for 7-2: only the winner's own cards say whether it is paid
 {
   const seven_deuce = { gain: 25, pay: 5 }, FCR = { street: 1, actions: [{ kind: 'fold' }, { kind: 'call', amount: 6 }], evs: [0, 1], freqs: [0.5, 0.5] };

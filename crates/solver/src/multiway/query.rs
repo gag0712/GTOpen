@@ -14,6 +14,7 @@ use crate::{
     cards::*,
     query::{
         ActionView, ExploitHandView, ExploitView, HandView, HistoryStep, PathStep, PlayerView,
+        Prices,
     },
     tree::{Action, SENTINEL},
 };
@@ -371,6 +372,42 @@ pub fn zeros(
         }
     }
     zero
+}
+
+/// `Prices` at the decision at `path`, with tournament payouts only
+/// (`crate::Solver::prices`). The bet or raise faced is told where the player
+/// to act answers it alone and at once: it was the last action.
+pub fn prices(s: &MwSolver, path: &[PathStep]) -> Result<Option<Prices>, String> {
+    let spot = &*s.spot;
+    let tree = &spot.tree;
+    let icm = tree.config.icm.as_ref();
+    if icm.is_none_or(|icm| icm.winner_take_all()) {
+        return Ok(None);
+    }
+    let at = |path: &[PathStep]| Ok::<_, String>(&tree.nodes[walk(s, path)?.0 as usize]);
+    let node = at(path)?;
+    if node.kind != KIND_ACTION {
+        return Ok(None);
+    }
+    let price = |from: &MwNode, to: &MwNode, p: usize| spot.price(from, to, p).map(|x| x as f32);
+    let faced = match path.split_last() {
+        Some((PathStep::Action { .. }, before)) => {
+            let from = at(before)?;
+            let p = from.player as usize;
+            // (a check or a call puts in no more than somebody has)
+            let most = from.put.iter().fold(0.0f32, |m, &x| m.max(x));
+            (node.put[p] > most).then(|| price(from, node, p))
+        }
+        _ => None,
+    };
+    let p = node.player as usize;
+    let actions = (0..node.num_children as usize)
+        .map(|a| {
+            let child = &tree.nodes[tree.child(node, a) as usize];
+            (child.put[p] > node.put[p]).then(|| price(node, child, p))
+        })
+        .collect();
+    Ok(Some(Prices { actions, faced }))
 }
 
 /// Which EVs a node view may work out: (the player to act, the others).

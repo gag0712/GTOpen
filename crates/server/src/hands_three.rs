@@ -23,7 +23,7 @@
 
 use solver::multiway::{
     eval::{compatible_mass, showdown_equity},
-    query::{action_views, walk, zeros},
+    query::{action_views, prices, walk, zeros},
     solver::Dealt,
     tree::{KIND_ACTION, NP},
     MwSolver, MwSpot,
@@ -751,10 +751,17 @@ fn walk_three(
                     };
                     me.equity()
                 });
+                // what the user's chips mean in prize money there, if it is
+                // their turn next
+                path.push(PathStep::Action { index: chosen });
+                let next = walk(solver, &path)?.0 as usize;
+                let next = &solver.spot.tree.nodes[next];
+                let theirs = next.kind == KIND_ACTION && next.player as usize == job.hero;
+                let prices = if theirs { prices(solver, &path)? } else { None };
                 out.cut = serde_json::json!({
                     "street": node.street, "who": "other", "players": players,
                     "seat": who, "pos": solver.spot.config.seats.as_ref().map(|s| &s[who]),
-                    "action": label, "freq": at.freqs[chosen], "eq": eq,
+                    "action": label, "freq": at.freqs[chosen], "eq": eq, "prices": prices,
                 });
                 break;
             }
@@ -826,6 +833,7 @@ fn walk_three(
             "opp": null,
             "eq": eq,
             "folds": folds,
+            "prices": prices(solver, &path)?,
             "path": path,
         }));
         path.push(PathStep::Action { index: chosen });

@@ -224,6 +224,14 @@ impl MwSpot {
         Some(stakes.map(|s| s.won - s.given_up))
     }
 
+    /// What the chips that player `p` puts in on the way from `node` to `child`
+    /// cost it, and what the pot at `child` is worth (`crate::game::Spot::price`).
+    pub fn price(&self, node: &MwNode, child: &MwNode, p: usize) -> [f64; 2] {
+        let pot = || child.put.iter().map(|&x| x as f64).sum();
+        let worth = self.pot_worth(child).map_or_else(pot, |w| w[p]);
+        [self.given_up(node, p) - self.given_up(child, p), worth]
+    }
+
     /// What to call player `p`: "BTN", or "player 3" in a spot without seats.
     pub fn seat_name(&self, p: usize) -> String {
         match &self.config.seats {

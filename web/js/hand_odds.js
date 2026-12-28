@@ -35,9 +35,14 @@
 // the hand's seats), or the three numbers would not close. So has what the
 // user's own 7-2 wins in a seven-deuce game (`hand.prize`).
 // With tournament payouts (`spot`, what the flop was solved as) the values are
-// prize money and the pot is chips, so nothing here closes: the sums say that
-// they are chips only, without the line they would be read against, and there
-// is no EQR.
+// prize money and the pot is chips. The worker then keeps what the chips of
+// each action cost in prize money when they are lost, and what winning the pot
+// they are in is worth over losing it (`d.prices`; `faced`: the same for the
+// bet faced, to the player who made it). What a call, a bluff or a range needs
+// is the one over the other, as in chips it is the call over the pot, so the
+// numbers close again; the line of a sum ends with what it is in chips. A hand
+// checked before they were kept (`PRICES_LEVEL`) shows the sums in chips, which
+// say so, without the line they would be read against and without EQR.
 // Pure: `node tools/test_hand_odds.mjs`.
 
 import { replayFrames } from './hand_replay.js';
@@ -126,11 +131,26 @@ export function moneyAt(hand, k) {
 /** A decision after the flop that the worker priced. */
 const priced = d => !!d && d.street !== 'pre' && Array.isArray(d.actions) && d.actions.length > 1;
 
+/** The server level whose check keeps, with each decision after the flop,
+ *  the user's equity and how often the other player folds to each bet. */
+export const ODDS_LEVEL = 28;
+/** The server level whose check keeps what chips mean in prize money at each
+ *  decision of a tournament hand (`d.prices`). */
+export const PRICES_LEVEL = 72;
+
 /** Such a decision, checked before the worker kept the user's equity and the
- *  other player's folds: the hand's flop has to be solved again for them. */
-export function lacksOdds(d) {
-  return priced(d) && !('eq' in d);
+ *  other player's folds, or what chips mean in prize money (`spot`, with
+ *  tournament payouts): the hand's flop has to be solved again for them. */
+export function lacksOdds(d, spot) {
+  return priced(d) && (!('eq' in d) || (!d.prices && !!prizeMode(spot)));
 }
+
+/** The level of the server that keeps what `lacksOdds` finds missing. */
+export const oddsLevel = d => ('eq' in d ? PRICES_LEVEL : ODDS_LEVEL);
+
+/** How often chips put in have to win, by their price in prize money: what
+ *  losing them costs over what winning the pot is worth. null without one. */
+const needs = price => (price?.[0] > 0 && price[1] > 0 ? price[0] / price[1] : null);
 
 /** An action whose line the solve was trained on: the range takes it often
  *  enough, or it is the user's own (solved on by the worker). A fold has no
@@ -142,13 +162,16 @@ const solved = (d, a) => a === d.chosen || d.actions[a]?.kind === 'fold' || (d.f
  * face no bet (`side`, of a side game, counts as a part of the pot in all of
  * it; `spot` is what the flop was solved as):
  *   pot, call   the pot with the bet in it, and the price
- *   odds        call ÷ (pot + call)
+ *   chips       call ÷ (pot + call)
+ *   odds        how often the call has to win: the same, or with payouts what
+ *               it costs ÷ what the pot is worth in prize money (`price`)
  *   eq          the cards' equity (null: not kept, see lacksOdds)
  *   gain        what the call earns the cards more than the fold, in bb
  *               (null when the solve has no value for the call)
  *   got         the share of the pot with the call in it that the call
- *               brings back: (gain + call) ÷ (pot + call); null with
- *               tournament payouts, where the gain is prize money
+ *               brings back: (gain + call) ÷ (pot + call), with payouts
+ *               (gain + cost) ÷ worth; null where there are payouts and no
+ *               price
  *   eqr         got ÷ eq
  */
 export function callOdds(d, m, spot) {
@@ -159,9 +182,10 @@ export function callOdds(d, m, spot) {
   const eq = Number.isFinite(d.eq) ? d.eq : null;
   const ev = a => (a >= 0 && Number.isFinite(d.evs?.[a]) ? d.evs[a] : null);
   const gain = solved(d, call) && ev(call) != null && ev(fold) != null ? ev(call) - ev(fold) : null;
-  const got = gain != null && !prizeMode(spot) ? (gain + m.call) / total : null;
+  const need = needs(d.prices?.actions?.[call]), price = need == null ? null : d.prices.actions[call];
+  const got = gain == null ? null : price ? (gain + price[0]) / price[1] : prizeMode(spot) ? null : (gain + m.call) / total;
   return {
-    pot: m.pot, side, call: m.call, total, odds: m.call / total, eq, gain, got,
+    pot: m.pot, side, call: m.call, total, chips: m.call / total, odds: need ?? m.call / total, price, eq, gain, got,
     eqr: got != null && eq > 0.005 ? got / eq : null,
   };
 }
@@ -169,8 +193,10 @@ export function callOdds(d, m, spot) {
 /**
  * MDF against the bet the user faces, or null when they face none, or when
  * the bet was made against two players, who share the defending:
- *   mdf        before ÷ (before + bet), with `side` in both, what a side game
+ *   chips      before ÷ (before + bet), with `side` in both, what a side game
  *              brings the player who bet
+ *   mdf        the same, or with payouts by what the bet costs that player and
+ *              what the pot is worth to them (`paid`)
  *   defends    how much of the user's range the solve continues with here
  *              (`calls` + `raises`)
  */
@@ -178,7 +204,8 @@ export function mdfOf(d, m) {
   if (!priced(d) || !m || !(m.call > 0) || !(m.bet > 0) || !(m.before > 0) || m.against > 1) return null;
   const share = kinds => d.actions.reduce((s, a, i) => s + (kinds.includes(a.kind) ? d.freqs?.[i] || 0 : 0), 0);
   const calls = share(['call']), raises = share(['raise', 'bet']);
-  return { bet: m.bet, before: m.before, side: m.theirs || 0, mdf: mdfAt(m), defends: calls + raises, calls, raises };
+  const need = needs(d.prices?.faced);
+  return { bet: m.bet, before: m.before, side: m.theirs || 0, chips: mdfAt(m), mdf: need == null ? mdfAt(m) : 1 - need, paid: need != null, defends: calls + raises, calls, raises };
 }
 
 /** How much of a range has to go on against the bet faced: what the bet wins
@@ -218,7 +245,9 @@ const isBluff = kind => !!kind && [kind.main, kind.second].some(k => k === 'bluf
  *   risk       the chips it puts in now
  *   pot        what it wins when the other player folds
  *   side       what a side game brings the user on top of it
- *   needs      risk ÷ (risk + pot + side): how often that has to happen
+ *   chips      risk ÷ (risk + pot + side)
+ *   needs      how often that has to happen: the same, or with payouts by what
+ *              the bet costs and what the pot is worth (`paid`)
  *   folds      how often the solve's other player folds to it against these
  *              cards (null: not kept, or nobody was trained on the reply)
  *   semi       the hand can still win when called, so it needs less
@@ -247,8 +276,8 @@ export function bluffsOf(d, m, cards) {
     const risk = Math.min(mine && m.did > 0 ? m.did : a.amount - m.mine, m.room);
     if (!(risk > 0) || !(m.pot > 0)) return;
     const folds = Number.isFinite(d.folds?.[i]) ? d.folds[i] : null;
-    const side = m.side || 0;
-    out.push({ a: i, label: a.label, mine, best: i === best, risk, pot: m.pot, side, needs: risk / (risk + m.pot + side), folds, semi: kind.main === 'semi' || (kind.main !== 'bluff' && kind.second === 'semi') });
+    const side = m.side || 0, chips = risk / (risk + m.pot + side), need = needs(d.prices?.actions?.[i]);
+    out.push({ a: i, label: a.label, mine, best: i === best, risk, pot: m.pot, side, chips, needs: need ?? chips, paid: need != null, folds, semi: kind.main === 'semi' || (kind.main !== 'bluff' && kind.second === 'semi') });
   });
   out.sort((x, y) => y.mine - x.mine || y.best - x.best || (mix?.[y.a] || 0) - (mix?.[x.a] || 0));
   return out.slice(0, 2);
@@ -259,6 +288,14 @@ const plusSide = x => (Math.abs(x) > 0.005 ? ` + ${num(x)} side game` : '');
 /** A tip about a sum that a side game is a part of. */
 const withSide = (tip, side) => (Math.abs(side) > 0.005
   ? `${tip} The side game counts as part of the pot here: it is what taking this pot is worth on top of the chips in it, and the solve’s values have it too.` : tip);
+
+/** With payouts: what a sum comes to in chips, and what the prizes (bounties
+ *  among them) make of it: "25% in chips, +6% for the prizes". The difference
+ *  is that of the two numbers as they are read. */
+export const inChips = (chips, real) => {
+  const by = Math.round(real * 100) - Math.round(chips * 100);
+  return `${pct(chips)} in chips, ${by ? `${by > 0 ? '+' : '−'}${Math.abs(by)}% for` : 'the same with'} the prizes`;
+};
 
 /** The same price as betting odds: the pot to the call, as "4:1". */
 const toOne = x => `${Math.round(x * 10) / 10}:1`;
@@ -301,22 +338,33 @@ const TIPS = {
   eq: 'How often your two cards win against every hand the solve’s other player has here, if the rest of the board were dealt with no more betting. A tie counts as half.',
   eqr: 'Equity realization. The betting still to come changes what your equity is worth: you can be bet off the best hand, and you can win more when you hit. EQR is the share of your equity that calling turns into chips, by the solve’s play from here on. All-in or on the river after your call nothing is left to come, and it is 100% less rake. In a seven-deuce game the prize for 7-2 is in it as well, so it can be far from 100% even then.',
   net: 'What you get less what you need, as a share of the pot with your call in it, is what the call earns more than the fold. The same difference as in the list above.',
+  needs: 'How often the call has to win to earn as much as the fold, counted in prize money: what losing these chips costs you, out of what winning the pot is worth over losing it. The line has the pot odds in chips and what the prizes add to them, which tournament players call the risk premium: chips you lose are worth more than chips you win. A bounty you can win takes it down.',
+  paid: 'It is counted in prize money here, by what the chips cost when they are lost and what the pot is worth when it is won. The line has the sum in chips as well.',
+  eqrPaid: 'Equity realization, counted in prize money. The betting still to come changes what your equity is worth: you can be bet off the best hand, and you can win more when you hit. EQR is the share of your equity that calling turns into prize money, by the solve’s play from here on. All-in or on the river after your call nothing is left to come, and it is about 100%.',
+  netPaid: 'What you get less what you need, as a share of what the pot is worth in prize money, is what the call earns more than the fold. The same difference as in the list above.',
   mdf: 'Minimum defence frequency. If your whole range folded more often than this allows, the other player would profit by betting any two cards. It is about your range, not this one hand. A solve can defend less (the bettor’s range is strong, or rake) or more (a bluff that is called still has outs).',
   eq3: 'How often your two cards win against the hands the solve’s two other players have here, both at once, if the rest of the board were dealt with no more betting. A tie counts as its share of the pot.',
   bluff3: 'A bet with no chance when called breaks even when both players fold this often: it risks the bet to win the pot. A hand that can still win when called, such as a draw, needs fewer folds. Beside it, how often the solve’s other two players both fold to this bet when you hold these cards.',
   bluff: 'A bet with no chance when called breaks even when it gets a fold this often: it risks the bet to win the pot. A hand that can still win when called, such as a draw, needs fewer folds. Beside it, how often the solve’s other player folds to this bet when you hold these cards.',
 };
 
-/** With tournament payouts: the sums stay, as sums in chips. What the call or
- *  the bluff really needs depends on the prizes, so no bar is read against
- *  them. */
-function chipsOnly(rows) {
+/** With tournament payouts and no prices kept: the sum stays, as a sum in
+ *  chips. What the call or the bluff really needs depends on the prizes, so no
+ *  bar is read against it. */
+function chipsOnly(row) {
   const CHIPS = 'This is a sum in chips. With tournament payouts chips you lose are worth more than chips you win, and a bounty adds to the pot, so what you need can be more or less than this.';
-  const names = { odds: 'Chip odds', mdf: 'Chip MDF', bluff: 'Bluff, chips' };
-  for (const r of rows) {
-    if (names[r.key]) Object.assign(r, { label: names[r.key], tip: `${r.tip} ${CHIPS}` });
-    if (r.key !== 'net') r.mark = r.over = null;
-  }
+  const name = { odds: 'Chip odds', mdf: 'Chip MDF', bluff: 'Bluff, chips' }[row.key];
+  return { ...row, mark: null, over: null, ...(name ? { label: name, tip: `${row.tip} ${CHIPS}` } : {}) };
+}
+
+/** The row of what a call has to win: the pot odds, or with payouts and their
+ *  price (`need`) what it takes in prize money. */
+function callRow(m, chips, need, spot) {
+  const side = m.side || 0, sum = `${num(m.call)} to call ÷ (${num(m.pot)} pot${plusSide(side)} + ${num(m.call)} call)`;
+  const row = { key: 'odds', label: 'Pot odds', value: pct(need ?? chips), fill: need ?? chips, mark: null, over: null };
+  if (need != null) return { ...row, label: 'Call needs', tip: TIPS.needs, text: `${sum} = ${inChips(chips, need)}` };
+  const plain = { ...row, tip: withSide(TIPS.odds, side), text: `${sum} · ${toOne((m.pot + side) / m.call)}` };
+  return prizeMode(spot) ? chipsOnly(plain) : plain;
 }
 
 /**
@@ -345,43 +393,44 @@ export function oddsOf(hand, k, d, spot) {
   const rows = [];
   let head = '';
   const mode = prizeMode(spot);
+  // (a row with payouts and no price in prize money is a sum in chips)
+  const row = (x, paid) => (mode && !paid ? chipsOnly(x) : paid ? { ...x, tip: `${x.tip} ${TIPS.paid}` } : x);
   const c = callOdds(d, m, spot);
   if (c) {
     head = facedHead(m, they);
-    rows.push({ key: 'odds', label: 'Pot odds', value: pct(c.odds), fill: c.odds, mark: null, over: null, tip: withSide(TIPS.odds, c.side),
-      text: `${num(c.call)} to call ÷ (${num(c.pot)} pot${plusSide(c.side)} + ${num(c.call)} call) · ${toOne((c.pot + c.side) / c.call)}` });
+    rows.push(callRow(m, c.chips, c.price ? c.odds : null, spot));
     if (c.eq != null) {
-      rows.push({ key: 'eq', label: 'Equity', value: pct(c.eq), fill: c.eq, mark: c.odds, over: null, tip: three ? TIPS.eq3 : TIPS.eq,
+      rows.push({ key: 'eq', label: 'Equity', value: pct(c.eq), fill: c.eq, mark: mode && !c.price ? null : c.odds, over: null, tip: three ? TIPS.eq3 : TIPS.eq,
         text: three ? `${held} against ${both} at once, if no more chips went in` : `${held} against what ${they} ${m.raise ? 'raises' : 'bets'} with, if no more chips went in` });
     }
     // (with a third player in, what the call gets back also comes from how often that one folds, so it is no share of the equity)
     if (c.eqr != null && !three) {
-      rows.push({ key: 'eqr', label: 'EQR', value: pct(c.eqr), fill: Math.max(0, Math.min(1, c.got)), mark: c.odds, over: c.got >= c.odds, tip: TIPS.eqr,
-        text: `${pct(c.eq)} equity × ${pct(c.eqr)} = ${pct(c.got)} of the pot${plusSide(c.side) && ' and side game'} is what the call gets you` });
+      rows.push({ key: 'eqr', label: 'EQR', value: pct(c.eqr), fill: Math.max(0, Math.min(1, c.got)), mark: c.odds, over: c.got >= c.odds, tip: c.price ? TIPS.eqrPaid : TIPS.eqr,
+        text: `${pct(c.eq)} equity × ${pct(c.eqr)} = ${pct(c.got)} of ${c.price ? 'what the pot is worth' : `the pot${plusSide(c.side) && ' and side game'}`} is what the call gets you` });
     }
     if (c.gain != null) {
       const more = Math.abs(c.gain) < (mode ? 0.005 : 0.05) ? 'calling and folding earn the same' : c.gain > 0 ? 'calling earns more' : 'folding earns more';
-      rows.push({ key: 'net', label: 'call − fold', value: signed(c.gain, mode ? 2 : 1), fill: null, mark: null, over: c.gain >= 0, tip: mode ? mode.what : TIPS.net,
+      const of = c.price ? `${num(c.price[1])} ${mode.units} the pot is worth` : `${num(c.total)} bb pot${plusSide(c.side) && ' and side game'}`;
+      rows.push({ key: 'net', label: 'call − fold', value: signed(c.gain, mode ? 2 : 1), fill: null, mark: null, over: c.gain >= 0, tip: c.price ? TIPS.netPaid : mode ? mode.what : TIPS.net,
         // the difference of the two numbers as they are written, so the line adds up as read
-        text: mode ? `${more}, in ${mode.units}`
-          : `you get ${pct1(c.got)}, you need ${pct1(c.odds)}: ${signed(r1(c.got * 100) - r1(c.odds * 100))}% of the ${num(c.total)} bb pot${plusSide(c.side) && ' and side game'}, so ${more}` });
+        text: c.got == null ? `${more}, in ${mode.units}`
+          : `you get ${pct1(c.got)}, you need ${pct1(c.odds)}: ${signed(r1(c.got * 100) - r1(c.odds * 100))}% of the ${of}, so ${more}` });
     }
     const f = mdfOf(d, m);
     if (f) {
-      rows.push({ key: 'mdf', label: 'MDF', value: pct(f.mdf), fill: f.defends, mark: f.mdf, over: f.defends >= f.mdf, tip: withSide(TIPS.mdf, f.side),
-        text: `${mdfSum(m)} · the solve continues ${pct(f.defends)} of your range` });
+      rows.push(row({ key: 'mdf', label: 'MDF', value: pct(f.mdf), fill: f.defends, mark: f.mdf, over: f.defends >= f.mdf, tip: withSide(TIPS.mdf, f.side),
+        text: `${mdfSum(m)}${f.paid ? ` = ${inChips(f.chips, f.mdf)}` : ''} · the solve continues ${pct(f.defends)} of your range` }, f.paid));
     }
   }
   for (const b of bluffsOf(d, m, hand.cards)) {
     const what = b.mine ? `your ${d.actions[b.a].kind}` : b.label;
     const reply = b.folds != null ? (three ? ` · the solve’s ${both} both fold ${pct(b.folds)}` : ` · the solve’s ${they} folds ${pct(b.folds)}`) : '';
-    rows.push({ key: 'bluff', label: 'Bluff needs', value: pct(b.needs), fill: b.folds, mark: b.needs, over: b.folds != null ? b.folds >= b.needs : null, tip: withSide(three ? TIPS.bluff3 : TIPS.bluff, b.side),
-      text: `${what}: ${num(b.risk)} ÷ (${num(b.risk)} + ${num(b.pot)} pot${plusSide(b.side)}) folds${reply}${b.semi ? ' · less with a draw' : ''}` });
+    rows.push(row({ key: 'bluff', label: 'Bluff needs', value: pct(b.needs), fill: b.folds, mark: b.needs, over: b.folds != null ? b.folds >= b.needs : null, tip: withSide(three ? TIPS.bluff3 : TIPS.bluff, b.side),
+      text: `${what}: ${num(b.risk)} ÷ (${num(b.risk)} + ${num(b.pot)} pot${plusSide(b.side)})${b.paid ? ` = ${inChips(b.chips, b.needs)}` : ' folds'}${reply}${b.semi ? ' · less with a draw' : ''}` }, b.paid));
   }
   if (!rows.length) return null;
-  if (!head) head = mode ? `a bluff against ${three ? both : they}` : `how often a bluff has to get a fold from ${three ? `both ${both}` : they}`;
-  if (mode) chipsOnly(rows);
-  return { head, rows, held, prizes: !!mode };
+  if (!head) head = mode && !d.prices ? `a bluff against ${three ? both : they}` : `how often a bluff has to get a fold from ${three ? `both ${both}` : they}`;
+  return { head, rows, held };
 }
 
 /**
@@ -392,8 +441,9 @@ export function oddsOf(hand, k, d, spot) {
  * player's bet that the solve hardly makes): the user's cards against the
  * whole range that player had BEFORE the bet, which the row says, since no
  * solved range makes the bet. No EQR and no "call − fold": they need a solve
- * of what comes after. `e`: the k-th entry of `timeline(hand)`; `spot` what
- * the flop was solved as.
+ * of what comes after. With payouts the check keeps the prices in prize money
+ * at that bet, too (`e.cut.prices`); elsewhere the sums are in chips.
+ * `e`: the k-th entry of `timeline(hand)`; `spot` what the flop was solved as.
  */
 export function bareOdds(hand, k, e, spot) {
   if (!e || e.d || e.street === 'pre') return null;
@@ -402,30 +452,32 @@ export function bareOdds(hand, k, e, spot) {
   const they = hand.seats[m.who]?.pos || 'the other player';
   const held = (hand.cards || []).map(x => x[0] + (SUIT_GLYPH[x[1]] || x[1])).join('');
   const head = facedHead(m, they);
-  const odds = m.call / (m.pot + m.side + m.call);
-  const rows = [{ key: 'odds', label: 'Pot odds', value: pct(odds), fill: odds, mark: null, over: null, tip: withSide(TIPS.odds, m.side),
-    text: `${num(m.call)} to call ÷ (${num(m.pot)} pot${plusSide(m.side)} + ${num(m.call)} call) · ${toOne((m.pot + m.side) / m.call)}` }];
   const cut = e.cut && e.cut.street === m.street && m.players === (e.cut.players || 2) ? e.cut : null;
+  const mode = prizeMode(spot);
+  // (the call is the first action that puts chips in)
+  const chips = m.call / (m.pot + m.side + m.call), need = needs(cut?.prices?.actions?.find(Boolean));
+  const rows = [callRow(m, chips, need, spot)];
   if (cut && Number.isFinite(cut.eq)) {
-    rows.push({ key: 'eq', label: 'Equity', value: pct(cut.eq), fill: cut.eq, mark: odds, over: null, tip: TIPS.eqAll,
+    rows.push({ key: 'eq', label: 'Equity', value: pct(cut.eq), fill: cut.eq, mark: mode && need == null ? null : need ?? chips, over: null, tip: TIPS.eqAll,
       text: `${held} against every hand ${m.players > 2 ? 'the two others have' : `${they} has`} here, not only those that ${m.raise ? 'raise' : 'bet'}` });
   }
   if (m.players === 2 && m.bet > 0 && m.before > 0) {
-    const mdf = mdfAt(m);
-    rows.push({ key: 'mdf', label: 'MDF', value: pct(mdf), fill: mdf, mark: null, over: null, tip: withSide(TIPS.mdfBare, m.theirs), text: mdfSum(m) });
+    const lost = needs(cut?.prices?.faced), mdf = lost == null ? mdfAt(m) : 1 - lost;
+    const row = { key: 'mdf', label: 'MDF', value: pct(mdf), fill: mdf, mark: null, over: null, tip: withSide(TIPS.mdfBare, m.theirs), text: mdfSum(m) };
+    rows.push(lost != null ? { ...row, tip: `${row.tip} ${TIPS.paid}`, text: `${row.text} = ${inChips(mdfAt(m), mdf)}` } : mode ? chipsOnly(row) : row);
   }
-  if (prizeMode(spot)) chipsOnly(rows);
   return { head, rows, held, bare: true };
 }
 
-/** A sentence for a decision whose ODDS lack the numbers the worker keeps
- *  since level 28, or ''. `canAdd`: the running server keeps them, so the
+/** A sentence for a decision whose ODDS lack numbers the worker keeps now
+ *  (`lacksOdds`), or ''. `canAdd`: the running server keeps them, so the
  *  button under the hand can get them; `whyToo`: the hand lacks WHY as well,
  *  and the note about that already says to press the button. */
-export function oddsNote(d, odds, { canAdd = true, whyToo = false } = {}) {
-  if (!odds || !lacksOdds(d) || !canAdd || whyToo) return '';
+export function oddsNote(d, odds, { canAdd = true, whyToo = false, spot } = {}) {
+  if (!odds || !lacksOdds(d, spot) || !canAdd || whyToo) return '';
+  if ('eq' in d) return 'ODDS: these sums are in chips. What the prizes make of them was not kept when this hand was checked. Press ODDS under the hand to add it.';
   const bluff = odds.rows.some(r => r.key === 'bluff'), call = odds.rows.some(r => r.key === 'odds');
-  const what = [...(call ? ['your equity', ...(odds.prizes ? [] : ['EQR'])] : []), ...(bluff ? ['how often the other player folds'] : [])];
+  const what = [...(call ? ['your equity', 'EQR'] : []), ...(bluff ? ['how often the other player folds'] : [])];
   const them = what.length > 1;
   return `ODDS: ${what.join(' and ')} ${them ? 'were' : 'was'} not kept when this hand was checked. Press ODDS under the hand to add ${them ? 'them' : 'it'}.`;
 }

@@ -336,7 +336,10 @@ fold reads 0.00 in every kind of spot (issue 346). What the numbers mean:
   and `viewMode(view)` for a decision (`web/js/postflop_ev.js`), in the solver
   `TreeConfig::chip_ev`. The two must know the same settings. Only prize money
   (`prizeMode`) can not be held against chips: no EV change between two such
-  reports, and [ODDS](my-hands-replay.md#odds) names its sums as sums in chips.
+  reports, and [ODDS](my-hands-replay.md#odds) works its sums out in prize money.
+- What the chips of an action cost in prize money, and what the pot they are in
+  is worth: `Solver::prices` and `multiway::query::prices`, by `Spot::price`. A
+  call and a bluff break even at the one over the other.
 - Reports, checks and rounds of Practice keep the EVs they were made with. From
   before 1.125.1 a fold of a spot with the prize for 7-2 can be below 0 there.
 - Tests: `cargo test --release -p solver --lib browse_`, the same with
