@@ -105,6 +105,7 @@ function showTab(name) {
   // (before the first status nobody knows whether a solve is open: it says so)
   if (name === 'browse') { if (state.built) browser.refresh(); else if (!firstPoll) browser.renderEmptyState(); }
   if (name === 'setup') drawChart(chartHistory); // canvas can't size/draw while hidden
+  if (name === 'preflop') preflopLab.shown();
   if (name === 'hands') myHands.show();
   if (name === 'practice') practice.show();
   else if (was === 'practice') practice.hide();

@@ -28,19 +28,21 @@ const TIP = 'How far to trust your reads on the other players. At 100% you explo
  * @param {object} o
  * @param {(msg: string, err?: boolean) => void} o.toast
  * @param {() => string[]} o.positions  seat names
+ * @param {() => ?string} o.game  the name of the game on the page
+ * @param {(error: Error) => void} o.fail  says what went wrong
  */
-export function initPreflopTrust(panel, { toast, positions }) {
+export function initPreflopTrust(panel, { toast, positions, game, fail }) {
   const S = { st: null, busy: false, stamp: '', draft: null };
 
   async function setTrust(t) {
     if (S.busy) return;
     S.busy = true;
     try {
-      await api.pfTrust(t);
+      await api.pfTrust(t, game());
       if (S.st) { S.st.trust = t; S.st.trust_readout = null; }
       toast(`trust the read: ${pct(t)} — RE-SOLVE to adapt`);
     } catch (e) {
-      toast(e.message, true);
+      fail(e);
     } finally {
       S.busy = false;
       S.draft = null;

@@ -51,6 +51,7 @@ mod page_files;
 mod pipeline;
 mod practice;
 mod practice_three;
+mod preflop_game;
 mod quit;
 mod rangelab;
 mod report_card;
@@ -382,6 +383,8 @@ impl PreflopSession {
 
 #[derive(Clone, Serialize, Default)]
 struct PreflopStatus {
+    /// The game's name (`preflop_game`). Empty while none is open.
+    game: String,
     /// "idle" | "running" | "done" | "stopped"
     state: String,
     /// While running: "waiting" (for a stopped solve to give the graphics
@@ -459,6 +462,10 @@ struct PreflopStatus {
     /// was then (`PreflopSolver::save_mark`).
     #[serde(skip)]
     saved: Option<(std::path::PathBuf, u64)>,
+    /// The last accuracy check, while the locks are others than the ones it was
+    /// made with (`locks_edited`).
+    #[serde(skip)]
+    before_edits: Option<solver::preflop::Measured>,
     /// Where the next solve will run, from the memory free right now
     /// (filled in when the status is read).
     plan: Option<PfEnginePlan>,
@@ -2641,6 +2648,7 @@ fn preflop_equity() -> Arc<solver::preflop::equity::EquityTable> {
 async fn pf_stop_and_join(state: &Arc<AppState>) -> Result<(), ApiError> {
     let old_worker = {
         let mut guard = lock_unpoisoned(&state.preflop);
+        preflop_game::check(guard.as_ref())?;
         guard.as_mut().and_then(|s| {
             s.halt();
             s.worker.take()
@@ -2702,6 +2710,9 @@ async fn pf_install_session(
 struct PfBuildOptions {
     #[serde(default)]
     multiway_model: Option<String>,
+    /// The game on the page (`preflop_game` reads it).
+    #[serde(default, rename = "game")]
+    _game: Option<String>,
 }
 impl PfBuildOptions {
     fn model(&self) -> Result<&str, ApiError> {
@@ -2746,7 +2757,9 @@ async fn pf_build(
     let arena_mb = built.arena_mb();
     let multiway_equity_model = built.multiway_equity_model();
     let icm = built.icm_summary();
+    let game = preflop_game::name();
     let status = PreflopStatus {
+        game: game.clone(),
         size: Some(size),
         state: "idle".into(),
         hero: built.hero,
@@ -2767,6 +2780,7 @@ async fn pf_build(
     )
     .await?;
     Ok(Json(serde_json::json!({
+        "game": game,
         "nodes": nodes, "action_nodes": action_nodes, "arena_mb": arena_mb,
         "multiway_equity_model": multiway_equity_model, "icm": icm,
         "plan": size.plan(false)
@@ -2999,6 +3013,23 @@ impl PreflopStatus {
         self.stop_reason.clear();
         self.preview_note.clear();
         self.trust_readout = None;
+        self.before_edits = None;
+    }
+
+    /// The locks were changed. The last accuracy check is of the play with the
+    /// ones before, `settled` if those were the ones the game was solved with:
+    /// it waits until they are back.
+    fn locks_edited(&mut self, s: &solver::preflop::PreflopSolver, settled: bool) {
+        let check = match settled {
+            true => self.measured(),
+            false => self.before_edits.take(),
+        };
+        self.invalidate_accuracy(s.iteration);
+        match check.filter(|check| check.iteration == s.iteration) {
+            Some(check) if !s.locks_moved() => self.set_measured(check),
+            check => self.before_edits = check,
+        }
+        self.mirror_trust(s); // locks change what a GPU solve needs too
     }
 
     /// Where the next solve will run, from the memory free right now.
@@ -3044,8 +3075,9 @@ type PfSessionHandles = (
 );
 
 fn pf_session(state: &AppState) -> Result<PfSessionHandles, ApiError> {
-    lock_unpoisoned(&state.preflop)
-        .as_ref()
+    let open = lock_unpoisoned(&state.preflop);
+    preflop_game::check(open.as_ref())?;
+    open.as_ref()
         .map(|s| (s.solver.clone(), s.stop.clone(), s.status.clone()))
         .ok_or_else(|| bad_request("no preflop game built yet"))
 }
@@ -3098,6 +3130,7 @@ async fn pf_solve(
     }
     state.kept.let_go();
     let mut guard = lock_unpoisoned(&state.preflop);
+    preflop_game::check(guard.as_ref())?;
     let session = guard
         .as_mut()
         .ok_or_else(|| bad_request("no preflop game built yet"))?;
@@ -3126,6 +3159,7 @@ async fn pf_solve(
         // what it makes is in no file, also where it ends at the round the
         // save was made at (`save_mark` does not look at the tables)
         st.saved = None;
+        st.before_edits = None;
         st.preview_note.clear();
         st.target_gap = Some(req.target_gap);
         st.error = String::new();
@@ -4292,7 +4326,9 @@ async fn pf_load_game(
             })
         })
         .collect();
+    let game = preflop_game::name();
     let out = serde_json::json!({
+        "game": game,
         "config": loaded.cfg,
         "multiway_equity_model": loaded.multiway_equity_model(),
         "icm": loaded.icm_summary(),
@@ -4301,10 +4337,12 @@ async fn pf_load_game(
         "arena_mb": loaded.arena_mb(),
         "iteration": loaded.iteration,
         "seats": seats,
+        "table_frozen": loaded.table_frozen(),
         "locks": locks,
         "plan": size.plan(loaded.iteration > 0),
     });
     let mut status = PreflopStatus {
+        game,
         size: Some(size),
         state: "stopped".into(),
         iteration: loaded.iteration,
@@ -4356,7 +4394,9 @@ async fn pf_session_info(
                 })
             })
             .collect();
+        let (can_undo, can_redo) = s.lock_steps();
         serde_json::json!({
+            "game": st.game,
             "config": s.cfg,
             "nodes": s.nodes.len(),
             "action_nodes": s.nodes.iter().filter(|n| n.kind == 0).count(),
@@ -4367,8 +4407,11 @@ async fn pf_session_info(
             "seats": seats,
             "hero": s.hero,
             "frozen": s.seat_frozen,
+            "table_frozen": s.table_frozen(),
             "locks": s.point_lock_list(),
             "locks_moved": s.locks_moved(),
+            "can_undo": can_undo,
+            "can_redo": can_redo,
             "realization_note": s.realization_note,
             "multiway_equity_model": s.multiway_equity_model(),
             "icm": s.icm_summary(),
@@ -6674,11 +6717,12 @@ async fn pf_trust(
     let out = tokio::task::spawn_blocking(move || {
         let mut s = pf_solver_lock(&solver);
         pf_reject_if_running(&status)?;
-        let before = s.trust().unwrap_or(1.0);
+        let before = s.trust();
         s.set_trust(req.trust).map_err(bad_request)?;
         let mut st = lock_unpoisoned(&status);
-        // a new level restarts the hero's average (iteration 0)
-        if s.trust().unwrap_or(1.0) != before {
+        // a new level restarts the hero's average (iteration 0), and at 100%
+        // the check measures more than without the dial
+        if s.trust() != before {
             st.invalidate_accuracy(s.iteration);
         }
         st.trust_readout = None;
@@ -6851,16 +6895,18 @@ async fn pf_edit_locks(
     tokio::task::spawn_blocking(move || {
         let mut s = pf_solver_lock(&solver);
         pf_reject_if_running(&status)?;
+        let settled = !s.locks_moved();
         let edited = edit(&mut s).map_err(bad_request)?;
         if edited > 0 {
-            let mut st = lock_unpoisoned(&status);
-            st.invalidate_accuracy(s.iteration);
-            st.mirror_trust(&s); // locks change what a GPU solve needs too
+            lock_unpoisoned(&status).locks_edited(&s, settled);
         }
+        let (can_undo, can_redo) = s.lock_steps();
         let reply = serde_json::json!({
             "ok": true,
             "locks": s.point_lock_list(),
             "locks_moved": s.locks_moved(),
+            "can_undo": can_undo,
+            "can_redo": can_redo,
         });
         Ok((edited, reply))
     })
@@ -6920,6 +6966,22 @@ async fn pf_locks_clear(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (removed, mut reply) = pf_edit_locks(&state, |s| Ok(s.clear_point_locks())).await?;
     reply["removed"] = removed.into();
+    Ok(Json(reply))
+}
+
+/// Take the last change of the locks back. With none left the reply is the same.
+async fn pf_locks_undo(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (_, reply) = pf_edit_locks(&state, |s| Ok(s.undo_locks() as usize)).await?;
+    Ok(Json(reply))
+}
+
+/// Make the last change that was taken back again.
+async fn pf_locks_redo(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (_, reply) = pf_edit_locks(&state, |s| Ok(s.redo_locks() as usize)).await?;
     Ok(Json(reply))
 }
 
@@ -8201,6 +8263,8 @@ async fn main() {
         .route("/api/preflop/unlock", post(pf_unlock))
         .route("/api/preflop/locks", get(pf_locks))
         .route("/api/preflop/locks/clear", post(pf_locks_clear))
+        .route("/api/preflop/locks/undo", post(pf_locks_undo))
+        .route("/api/preflop/locks/redo", post(pf_locks_redo))
         // Aggregate research artifacts share the app's local-only listener.
         .nest_service(
             "/research/preflop-evolution",
@@ -8227,6 +8291,7 @@ async fn main() {
         .merge(multiway_api::routes())
         .fallback_service(serve_dir)
         .layer(axum::middleware::from_fn(page_files::keep_only_the_same))
+        .layer(axum::middleware::from_fn(preflop_game::note))
         .layer(axum::middleware::from_fn(other_sites::refuse))
         .with_state(state);
 

@@ -144,7 +144,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   const onServer = info => { serverLevel = info?.server_level ?? 0; leafNets.server(info); icmControls.server(info); drawChart(); };
   api.version().then(onServer).catch(() => onServer(null));
   // hero mode's trust dial, fed by every status poll
-  const trustDial = els.trust ? initPreflopTrust(els.trust, { toast, positions: () => S.positions || [] }) : null;
+  const trustDial = els.trust ? initPreflopTrust(els.trust, {
+    toast, positions: () => S.positions || [], game: () => S.game, fail: e => failed(e, e.message),
+  }) : null;
   // Range source: this game's solve, or the pre-solved GTO charts walked
   // as a tree (no build or solve). Each source keeps its own line.
   const canon = { on: false, summary: null, tag: null, variant: null, depth: null, lines: {} };
@@ -195,6 +197,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   els.nodeTitle.parentElement.after(studyPanel);
   const S = {
     built: false,
+    game: null,     // the name of the game that is open, as far as this page knows (server level 68)
+    gone: null,     // the open game is not the one of this page: { by: 'restart' | 'window', had, locks, saved }
+    opening: false, // a game is being built or loaded
     formCfg: null,  // visible settings at build/load; independent of saved model metadata
     builtCfg: null, // actual engine config, including a loaded game's original model
     gameSaved: false, // current solve persisted via SAVE GAME / load (gates discard confirms)
@@ -440,22 +445,23 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   function multiwayChip(model, seats, net) {
     if (seats < 3) return [];
     const flops = net ? 'Flops three players see are valued by a second leaf net, trained on solved three-player flops. ' : '';
-    const four = seats > 3 ? ' Pots with four or more players are valued by an estimate of each hand\u2019s share at showdown, after rake.' : '';
+    const more = seats > 3;
+    const four = more ? ' Pots with four or more players are valued by an estimate of each hand\u2019s share at showdown, after rake.' : '';
     if (model === 'three_way_table_v1') {
-      return [statusChip(seats > 3 ? '3 players \u00b7 exact, 4+ \u00b7 estimate' : '3 players \u00b7 exact',
+      return [statusChip(more ? '3 players \u00b7 exact, 4+ \u00b7 estimate' : '3 players \u00b7 exact',
         `${flops}${net ? 'Other three-player pots, all-ins above all,' : 'Three-player pots'} are valued with all three hands dealt from one deck, ` +
         `to about a thousandth of the pot.${four}`)];
     }
     if (model === 'legacy_product') {
-      return [statusChip('3+ players \u00b7 older estimate',
-        'This saved game keeps the older estimate for pots with three or more players. BUILD GAME starts a game with the current one.')];
+      return [statusChip(`3${more ? '+' : ''} players \u00b7 older estimate`,
+        `This saved game keeps the older estimate for pots with three ${more ? 'or more ' : ''}players. BUILD GAME starts a game that values three-player pots exactly.`)];
     }
     if (model !== 'coupled_deck_v1') return [statusChip(model, '')];
     const now = 'BUILD GAME starts a game that values three-player pots exactly.';
     return [net
-      ? statusChip('3 players \u00b7 learned, 4+ \u00b7 estimate', `${flops}In this saved game pots with four or more players, and three-player pots with a side pot ` +
-        `or everyone all in, are valued by an estimate of each hand\u2019s share at showdown, after rake. ${now}`)
-      : statusChip('3+ players \u00b7 estimate', 'This saved game values pots with three or more players by an estimate of each hand\u2019s share at showdown, after rake. ' +
+      ? statusChip(`3 players \u00b7 learned, ${more ? '4+' : 'all-in'} \u00b7 estimate`, `${flops}In this saved game ${more ? 'pots with four or more players, and ' : ''}` +
+        `three-player pots with a side pot or everyone all in${more ? ',' : ''} are valued by an estimate of each hand\u2019s share at showdown, after rake. ${now}`)
+      : statusChip(`3${more ? '+' : ''} players \u00b7 estimate`, `This saved game values pots with three ${more ? 'or more ' : ''}players by an estimate of each hand\u2019s share at showdown, after rake. ` +
         `It is roughest when several tight ranges meet. ${now}`)];
   }
   function renderModelStrip() {
@@ -593,6 +599,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   const errText = e => e && e.status === 409
     ? 'a solve is running — STOP it or let it finish before changing the table'
     : (e && e.message) || String(e);
+  /** Say what went wrong. A game that is no longer open says so in the chart's place. */
+  const failed = (e, said = errText(e)) => { if (e?.status === 410) gameGone(); else toast(said, true); };
 
   // All hero calls go through here so poll() can tell when a /status
   // response predates an in-flight (or just-landed) hero change and must
@@ -600,7 +608,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   let heroBusy = 0, heroEpoch = 0;
   async function heroCall(seat) {
     heroBusy++; heroEpoch++;
-    try { return await api.pfHero(seat); }
+    try { return await api.pfHero(seat, S.game); }
     finally { heroBusy--; heroEpoch++; }
   }
 
@@ -631,7 +639,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   }
   // The lock box beside the chart, the list of locks and the line for a solve older than they are.
   const lockBox = createPreflopLock({
-    grid: els.grid, cells: S.cells, box: els.lock,
+    grid: els.grid, cells: S.cells, box: els.lock, game: () => S.game,
     seatName: pos => seatShown()(pos),
     solve: () => {
       let drift = true;   // a box that is half filled in is not the built game either
@@ -646,7 +654,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       startPolling(); // the accuracy of the solve no longer counts
       refresh();
     },
-    fail: e => toast(errText(e), true),
+    fail: failed,
   });
   els.nodeTitle.parentElement.before(lockBox.bar, lockBox.note);
 
@@ -685,9 +693,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     // Scenarios configure fresh games and carry no model choice: picking one
     // goes back to the default net after a loaded game showed its own, and
     // starts fresh when the loaded game was valued another way than a new
-    // game would be (an older model, or simple flop values in a cash game).
+    // game would be (an older model, simple flop values in a cash game, or
+    // the estimate for pots of three).
     leafNets.load(null);
-    if (S.built && S.activeModel !== model().realization) S.formCfg = null;
+    const olderPots = serverLevel >= 67 && S.positions.length > 2 && S.multiwayModel !== 'three_way_table_v1';
+    if (S.built && (S.activeModel !== model().realization || olderPots)) S.formCfg = null;
   };
   const currentScenario = () => ({
     players: +els.players.value, stack: +els.stack.value,
@@ -990,6 +1000,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     } else if (S.built && lastIter > 0 && !S.gameSaved &&
         !confirm('The current game has not been saved — building a new game discards its solve. Continue?')) {
       return false;
+    } else if (S.gone?.by === 'window' &&
+        !confirm('Another window has a game open — building this one stops and discards it. Continue?')) {
+      return false;
     }
     // the server may have been restarted on a newer build since the page opened
     try { onServer(await api.version()); } catch { /* no reply: an older server */ }
@@ -1015,6 +1028,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         return false;
       }
     }
+    S.opening = true;
     els.build.disabled = true;
     els.solve.disabled = true;
     els.buildInfo.textContent = '';
@@ -1031,7 +1045,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       `${expected ? `${expected.toLocaleString()} nodes · ` : ''}${Math.round(el / 1000)} s` +
       (expectedMs ? ` of about ${Math.max(1, Math.round(expectedMs / 1000))} s` : ''), expectedMs);
     try {
-      const info = await api.pfBuild(cfg);
+      const info = await openGame(game => api.pfBuild(cfg, game));
+      // the game that was here, built once more: its players take their seats again with the next
+      // SOLVE. A seat that was frozen as it was solved has nothing left to play.
+      const again = S.gone && S.model && S.formCfg === JSON.stringify(cfg);
+      const solver = () => ({ mode: 'live', profile: null, implied: null, label: 'Solver' });
+      gameShown(info);
       S.multiwayModel = info.multiway_equity_model || S.multiwayModel;
       renderModelStrip();
       icmControls.showSummary(info.icm, cfg.positions);
@@ -1051,12 +1070,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       S.positions = cfg.positions;
       S.cursor = [];
       S.lineP = [];
-      S.model = {
-        seats: cfg.positions.map(() => ({ mode: 'live', profile: null, implied: null, label: 'Solver' })),
-        hero: null,
-      };
+      S.model = again ? { ...S.model, seats: S.model.seats.map(m => (m.mode === 'frozen' ? solver() : m)) }
+        : { seats: cfg.positions.map(solver), hero: null };
       S.applied = null;
-      S.appliedSeatSigs = S.model.seats.map(seatSigOf);
+      S.appliedSeatSigs = cfg.positions.map(() => seatSigOf(solver()));
       S.appliedHero = null;
       S.heroPending = false;
       S.lastApplyWasSolve = false;
@@ -1075,12 +1092,14 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       startPolling();
       return true;
     } catch (e) {
-      toast(e.message, true);
+      S.opening = false;
+      failed(e, e.message);
       els.buildInfo.textContent = '';
       progressHide();
       updateEstimate(); // re-sync the size line with the caps that refused us
       return false;
     } finally {
+      S.opening = false;
       clearInterval(progPulse); progPulse = null;
       els.build.disabled = false;
       els.solve.disabled = false;
@@ -1115,11 +1134,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       }
       progressSet(0, 'solving');
       const request = { iterations: SOLVE_ITERS, target_gap: 0.005 };
-      await api.pfSolve(earlyPreviewRequest(request, true, await previewCapability));
+      await api.pfSolve(earlyPreviewRequest(request, true, await previewCapability), S.game);
       gameMoved(); // strategies are moving away from any on-disk copy
       renderSaveState();
       startPolling();
-    } catch (e) { toast(errText(e), true); progressHide(); }
+    } catch (e) { failed(e); progressHide(); }
     finally { els.solve.disabled = false; }
   });
   // STOP answers at once: the button and the progress line say "stopping"
@@ -1142,12 +1161,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     progLab.textContent = progLab.textContent.replace(/^solving/, 'stopping');
     // follow the stop closely, so its end shows as soon as it happens
     startPolling(250);
-    api.pfStop().then(() => poll(), e => {
+    api.pfStop(S.game).then(() => poll(), e => {
       // a swallowed failure would leave the button dead at "stopping…"
       S.stopRequested = false;
       showStopping(false);
       startPolling(); // back to the usual pace, and the line back to "solving"
-      toast(`stop failed — ${errText(e)}`, true);
+      failed(e, `stop failed — ${errText(e)}`);
     });
   });
 
@@ -1191,21 +1210,23 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       if (S.postflopDirty && !(await applyModel())) return;
       els.saveGame.textContent = 'SAVING…';
       const before = S.moves;
-      const out = await api.pfSaveGame(name);
+      const out = await api.pfSaveGame(name, S.game);
       // it IS the on-disk copy now, unless a solve began (or another game was
       // opened) while the file was written: what that made is not in it
       if (S.moves === before) { S.gameSaved = true; S.savedName = name; }
       renderSaveState();
       toast(`game saved — "${name}" (iter ${out.iteration})`);
       refreshSavedGames();
-    } catch (e) { toast(e.message, true); }
+    } catch (e) { failed(e, e.message); }
     finally { els.saveGame.disabled = false; els.saveGame.textContent = 'SAVE'; renderSaveState(); }
   });
 
-  els.savedSel.addEventListener('change', async () => {
+  els.savedSel.addEventListener('change', () => {
     const name = els.savedSel.value;
     els.savedSel.value = '';
-    if (!name) return;
+    if (name) loadGame(name);
+  });
+  async function loadGame(name) {
     // pf_load_game silently stops-and-joins a running solve and replaces the
     // session — mirror the postflop load guards before letting it
     if (S.solveRunning) {
@@ -1213,20 +1234,105 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     } else if (S.built && lastIter > 0 && !S.gameSaved &&
         !confirm('The current game has not been saved — loading discards its solve. Continue?')) {
       return;
+    } else if (S.gone?.by === 'window' &&
+        !confirm('Another window has a game open — loading stops and discards it. Continue?')) {
+      return;
     }
     progressSet(40, `loading “${name}”…`);
+    S.opening = true;
     try {
-      const out = await api.pfLoadGame(name);
+      const out = await openGame(game => api.pfLoadGame(name, game));
       await applyLoadedGame(name, out);
       progressSet(100, 'loaded \u2713');
       setTimeout(() => { if (S.lastState !== 'running') progressHide(); }, 1500);
-    } catch (e) { progressHide(); toast(e.message, true); refreshSavedGames(); }
-  });
+    } catch (e) { S.opening = false; progressHide(); failed(e, e.message); refreshSavedGames(); }
+    finally { S.opening = false; }
+  }
+
+  // ----- the game that is open -----
+  // The server holds one game, for every window of the page. Each has a name (server level 68), which
+  // the page sends along: a request about a game that is no longer open is refused (410) and says so
+  // here, instead of doing something to another one.
+
+  /** The page shows the game of this reply from now on. */
+  function gameShown(reply) {
+    S.game = reply.game ?? null;
+    S.gone = null;
+  }
+
+  /** Build or load a game over the one this page knows of. Another window's is refused; after a
+   *  restart there is none to lose, so it simply goes on. */
+  async function openGame(call) {
+    try { return await call(S.game || (serverLevel >= 68 ? 'none' : null)); }
+    catch (e) {
+      if (e?.status !== 410 || (await api.pfStatus()).game) throw e;
+      return call('none');
+    }
+  }
+
+  /** The open game is not the one of this page: GTOpen was started again, or another window opened
+   *  one. That stands in the chart's place then. The setup stays, and so do the players on the seats. */
+  async function gameGone(st = null) {
+    const game = S.game;
+    try { st ??= await api.pfStatus(); } catch { return; } // no server: whatever is asked next says so
+    if (S.opening || game !== S.game || st.game === game) return;
+    stopPolling(pollEpoch);
+    refreshSeq++; // what is on its way is of the game that is gone
+    S.gone = {
+      by: st.game ? 'window' : 'restart',
+      had: S.built,
+      locks: !!S.view?.locks?.length,
+      saved: S.gameSaved ? S.savedName : null,
+    };
+    S.game = st.game || null;
+    S.built = false;
+    S.solveRunning = S.stopRequested = false;
+    S.lastState = null;
+    S.applied = S.engineFrozen = S.lastGaps = null;
+    lastIter = -1;
+    lastPublicationKey = '';
+    canon.lines.solve = { cursor: [], lineP: [] };
+    if (!canon.on) { S.cursor = []; S.lineP = []; S.lineHist = null; }
+    trustDial?.update(null);
+    statusChips.replaceChildren();
+    statusWarn.classList.add('hidden');
+    showStopping(false);
+    els.solve.textContent = 'SOLVE';
+    els.solve.classList.remove('hidden');
+    els.stop.classList.add('hidden');
+    progressHide();
+    renderModel();
+    renderSaveState();
+    renderModelStrip();
+    if (!canon.on) clearRightPanel();
+  }
+
+  /** Show the game the server holds now, whoever opened it. */
+  async function showOpenGame({ quiet = false } = {}) {
+    let sess = null;
+    try { sess = await api.pfSession(); } catch { /* no session (or an older server) */ }
+    if (!sess?.config) return false;
+    S.opening = true;
+    try {
+      // `saved`: the save that holds this very game, when there is one
+      await applyLoadedGame(sess.saved || 'current session', sess, { quiet, onDisk: !!sess.saved });
+    } finally { S.opening = false; }
+    els.buildInfo.textContent = 'session resumed';
+    if (sess.state === 'running') { progressSet(0, 'solving'); }
+    return true;
+  }
+
+  /** Whoever comes back to this page may have started GTOpen again meanwhile, or used another window. */
+  function lookAgain() {
+    if (S.built && !S.opening && !document.hidden) startPolling();
+  }
+  document.addEventListener('visibilitychange', lookAgain);
 
   /** Restore the whole lab session from a loaded game: config form, built
    *  state, seat models (profiles/frozen), and the solved tree view. */
   async function applyLoadedGame(name, out, opts = {}) {
     const cfg = out.config;
+    gameShown(out);
     lockBox.show(null);
     els.players.value = cfg.positions.length;
     els.stack.value = cfg.stack;
@@ -1272,20 +1378,20 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       S.lineP = [];
       S.lineHist = null;
     }
-    // A game saved in HERO mode stores the hero frozen mask (everyone but
-    // the hero), not the user's table model — materializing that mask as
+    // A seat's `frozen` in HERO mode is the hero's doing (everyone but the
+    // hero), not the user's table model — materializing that mask as
     // explicit Frozen seat models would diverge from the engine the moment
     // hero turns off (the engine restores its pre-hero flags; the client
-    // would keep phantom Frozen rows). pf_load_game seeds /status with the
-    // loaded hero, so read it first: with hero ON, frozen flags are
-    // hero-induced, not seat models.
+    // would keep phantom Frozen rows). `table_frozen` has the table's own
+    // (server level 68). Without it a hero hides them: pf_load_game seeds
+    // /status with the loaded hero, so read that first.
     let hero = null;
     try {
       const hst = await api.pfStatus();
       if (hst && hst.hero !== undefined) hero = hst.hero == null ? null : +hst.hero;
     } catch { /* older server: no hero on /status — flags stay explicit */ }
     S.model = {
-      seats: (out.seats || []).map(st => st.profile
+      seats: (out.seats || []).map((st, i) => st.profile
         // painted: any paint in a loaded profile happened in an earlier
         // session, so treat its buckets as painted — a stat edit must not
         // silently regenerate over them (GENERATE stays explicit)
@@ -1293,7 +1399,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
             stats: st.profile.response?.source_stats || st.profile.stats || null,
             postflop: st.profile.postflop || null, selValue: `saved:${st.profile.name}`,
             painted: true }
-        : (st.frozen && hero == null)
+        : (out.table_frozen?.[i] ?? (st.frozen && hero == null))
           ? { mode: 'frozen', profile: null, implied: null, label: 'Frozen', selValue: 'frozen' }
           : { mode: 'live', profile: null, implied: null, label: 'Solver', selValue: 'live' }),
       hero,
@@ -1352,7 +1458,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     const he = heroEpoch; // hero changes during this fetch make st.hero stale
     let st;
     try { st = await api.pfStatus(); } catch { return; }
-    if (epoch !== pollEpoch || !st.state) return;
+    if (epoch !== pollEpoch) return;
+    if (S.built && !S.opening && st.game !== undefined && st.game !== S.game) return gameGone(st);
+    if (!st.state) return;
     if (st.multiway_equity_model !== undefined && st.multiway_equity_model !== S.multiwayModel) {
       S.multiwayModel = st.multiway_equity_model;
       renderModelStrip();
@@ -1531,13 +1639,20 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   function renderNoChart() {
     const say = S.view || !sessionRead ? null : noChart({
       canonical: canon.on, charts: canon.summary?.total ?? null,
-      built: S.built, running: S.lastState === 'running',
+      built: S.built, running: S.lastState === 'running', gone: S.gone,
     });
     els.empty.classList.toggle('hidden', !say);
     if (!say) return;
     els.empty.querySelector('h2').textContent = say.title;
     els.empty.querySelector('p').textContent = say.text;
+    const button = els.empty.querySelector('button');
+    button.textContent = say.button || '';
+    button.classList.toggle('hidden', !say.button);
   }
+  els.empty.querySelector('button').addEventListener('click', () => {
+    if (S.gone?.by === 'window') showOpenGame().catch(e => toast(e.message, true));
+    else if (S.gone?.saved) loadGame(S.gone.saved);
+  });
 
   function clearRightPanel() {
     previewBanner.classList.add('hidden');
@@ -1595,8 +1710,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     try {
       const needLine = S.cursor.length !== S.lineP.length;
       const [view, lineView] = await Promise.all([
-        api.pfNode(S.cursor),
-        needLine ? api.pfNode(S.lineP) : Promise.resolve(null),
+        api.pfNode(S.cursor, S.game),
+        needLine ? api.pfNode(S.lineP, S.game) : Promise.resolve(null),
       ]);
       if (seq !== refreshSeq) return; // stale: superseded while in flight
       // another window may have locked or solved on since the EVs were kept
@@ -1605,7 +1720,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       evGame = game;
       S.view = formatPreflopView(view, JSON.parse(S.builtCfg || '{}'));
       S.lineHist = lineView ? formatPreflopView(lineView, JSON.parse(S.builtCfg || '{}')).history : S.view.history;
-    } catch (e) { if (seq === refreshSeq) { toast(e.message, true); shownSeq = seq; walk.forget(); } return; }
+    } catch (e) { if (seq === refreshSeq) { failed(e, e.message); shownSeq = seq; walk.forget(); } return; }
     renderRibbon();
     renderNode();
     shownSeq = seq;
@@ -2216,7 +2331,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   };
   function renderApplyState() {
     const n = S.model ? pendingChanges().length : 0;
-    els.applyBtn.disabled = !S.model || S.solveRunning || n === 0;
+    els.applyBtn.disabled = !S.built || !S.model || S.solveRunning || n === 0;
     els.applyBtn.textContent = !S.model ? 'APPLY'
       : n ? `${n} unapplied change${n === 1 ? '' : 's'} · APPLY`
       : S.lastApplyWasSolve ? 'applied with this solve' : 'applied';
@@ -2244,8 +2359,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
             profile: m.mode === 'ruled' && m.profile
               ? { ...m.profile, postflop: m.postflop || m.profile.postflop || null }
               : null,
-          })));
-        } catch (e) { toast(errText(e), true); return false; }
+          })), S.game);
+        } catch (e) { failed(e); return false; }
         S.applied = S.model.seats.map(m => m.mode);
         S.appliedSeatSigs = S.model.seats.map(seatSigOf);
         S.postflopDirty = false; // the push above carried the current tendencies
@@ -2270,6 +2385,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
           // the run-end hook applies it.
           S.heroPending = heroTarget != null;
           if (heroTarget != null) S.appliedHero = null;
+          if (e?.status === 410) { failed(e); return false; }
           if (!fromSolve) toast(heroTarget == null
             ? `hero off failed — ${errText(e)}`
             : `hero ${S.positions[heroTarget]} applies with the next SOLVE — ${errText(e)}`, true);
@@ -2315,7 +2431,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       toast(`hero ${S.positions[h]} — others frozen as solved`);
       renderSaveState();
       startPolling(); // adopt the engine's reset iteration and repaint the grid
-    } catch (e) { toast(errText(e), true); }
+    } catch (e) { failed(e); }
     renderModel();
   }
 
@@ -3613,19 +3729,19 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   els.exportBtn.addEventListener('click', async () => {
     if (S.view && S.view.exportable3 && !canon.on) {
       try {
-        const ex = await api.pfExport3(S.cursor);
+        const ex = await api.pfExport3(S.cursor, S.game);
         // a game from before the seat was renamed still answers "MP"
         ex.positions = ex.positions.map(pos => seatNameAt(S.positions, pos));
         const steps = takenSteps(S.cursor.length);
         ex.segments = labSegments(steps, seatShown());
         await onExport3?.(ex, steps.map(s => `${s.pos} ${s.label}`).join(' · ') || 'root');
-      } catch (e) { toast(e.message, true); }
+      } catch (e) { failed(e, e.message); }
       return;
     }
     try {
       const ex = canon.on
         ? await api.rangeLabExport({ ...canonRequest(S.cursor), rake_pct: Number(els.canonRakePct.value) || 0, rake_cap: Number(els.canonRakeCap.value) || 0 })
-        : await api.pfExport(S.cursor);
+        : await api.pfExport(S.cursor, S.game);
       // a game from before the seat was renamed still answers "MP"
       const table = S.view?.positions || S.positions;
       ex.oop_pos = seatNameAt(table, ex.oop_pos);
@@ -3650,7 +3766,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       steps.forEach(st => { if (st.kind === 'raise' || st.kind === 'jam') lastAggr = st.pos; });
       ex.aggressor = lastAggr === ex.oop_pos ? 0 : lastAggr === ex.ip_pos ? 1 : null;
       await onExport(ex, lineText);
-    } catch (e) { toast(e.message, true); }
+    } catch (e) { failed(e, e.message); }
   });
 
   function hideGrid() {
@@ -3665,7 +3781,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // The chart is drawn first and the values are asked for afterwards. The server drops them for any
   // other request, so a click never waits for them.
 
-  const evs = createEvStore(path => api.pfActionEvs(path, true));
+  const evs = createEvStore(path => api.pfActionEvs(path, true, S.game));
   let evGame = '';     // the game they are of, as its last solve and its locks tell it
   let evOn = false;    // EV is chosen above the chart
   let evLost = null;   // the view whose values did not come through
@@ -3974,16 +4090,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // stops-and-joins a running solve — and a running solve shows its
   // progress with STOP available instead of an empty lab.
   (async () => {
-    let sess;
-    try { sess = await api.pfSession(); } catch { /* no session (or an older server) */ }
+    try { await showOpenGame({ quiet: true }); } catch (e) { console.warn('could not adopt the preflop session', e); }
     sessionRead = true;
-    if (!sess || !sess.config) { renderNoChart(); return; }
-    try {
-      // `saved`: the save that holds this very game, when there is one
-      await applyLoadedGame(sess.saved || 'current session', sess, { quiet: true, onDisk: !!sess.saved });
-      els.buildInfo.textContent = 'session resumed';
-      if (sess.state === 'running') { progressSet(0, 'solving'); }
-    } catch (e) { console.warn('could not adopt the preflop session', e); }
+    renderNoChart();
   })();
 
   renderStepRail();
@@ -3994,6 +4103,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
   return {
     refresh,
+    /** The page shows the Lab again. */
+    shown: lookAgain,
     /** Open a player made somewhere else (`{ label, stats, postflop, note }`,
      *  the opponents of My Hands) in the model editor, not saved yet. */
     newModel: player => openEditor(0, draftOf(player)),

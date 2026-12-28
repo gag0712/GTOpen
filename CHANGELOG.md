@@ -2,6 +2,16 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.123.0 - 2026-12-28
+
+- Undo and Redo for locks in the Preflop Lab. The buttons are in the LOCKS line above the chart, and Ctrl+Z and Ctrl+Shift+Z do the same as on Browse. One Undo brings back everything "clear all" removed. Back at the locks the game was solved with, its accuracy counts again and there is nothing to solve.
+- If GTOpen was started again while the Preflop Lab was open, the page says so now and keeps your setup, the players on the seats and HERO. SOLVE builds the game again, or you open your save. Until now SOLVE only said "no preflop game built yet", until you reloaded the page.
+- If another window opens a preflop game, the Lab says that, too, and either shows you that game or builds yours again. It asks before it closes a game that is not its own. Until now a SOLVE or a lock in the first window went to the game of the second one.
+- A seat you froze stays marked as frozen when you reload the page, or open a save, with HERO chosen. It showed as "Solver" until now and played that way once HERO was off.
+- A scenario picked after opening a game from before 1.122.0 starts a game that values pots of three players exactly. It took over the estimate of the older game.
+- This is what the original GTOpen's 1.75.0 brings that was missing here. It has locks in the Preflop Lab now as well, made another way, and saved games with locks open in both. Thanks to Atatapupu, who built it there (pull request 377), and to mainpok, who asked for locks (issue 312).
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.122.4 - 2026-12-28
 
 - Deep preflop games without learned flop values reach the accuracy you ask for on the processor. Some stopped short of it, however long they went on: a three-handed 200 bb game stayed 0.0046 bb off, a four-handed one 0.015 bb. The solve skipped lines that nobody takes at the moment, and what it knew about them grew old. Both get to 0.0005 bb now.

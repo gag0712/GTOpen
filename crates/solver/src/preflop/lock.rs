@@ -3,9 +3,9 @@
 //!
 //! `PreflopSolver::point_locks` holds the strategies and is all the
 //! traversals read. This module makes them (`lock_spot`, the ways a decision
-//! is locked after the flop), keeps how each one was made for the list of
-//! locks, remembers how often every action was played before the first one,
-//! and gets a solve ready to go on after they changed.
+//! is locked after the flop), takes changes of them back, keeps how each one
+//! was made for the list of locks, remembers how often every action was played
+//! before the first one, and gets a solve ready to go on after they changed.
 //!
 //! A lock is made from how the seat was solved at the spot: its averages
 //! there, which a locked decision keeps (nothing is learned at it, and
@@ -13,7 +13,7 @@
 //! starts from the solve and never from the lock before it, and taking a lock
 //! off shows what was solved.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -98,6 +98,16 @@ pub struct PointLockView {
 
 pub(crate) type Locks = HashMap<u32, Vec<f32>>;
 
+/// What is played at a locked decision, and how it was made.
+type Lock = (Vec<f32>, LockNote);
+/// A change of the locks: every decision it touched, with the lock that was
+/// there before it. UNDO and REDO change it for the one that is there now.
+type Edit = Vec<(u32, Option<Lock>)>;
+/// So many changes can be taken back, with so many decisions in them all. The
+/// last one always can, however many it touched ("clear all").
+const EDITS: usize = 100;
+const EDITED: usize = 2048;
+
 /// What the solver keeps about its locks besides their strategies.
 pub(crate) struct LockBook {
     pub notes: HashMap<u32, LockNote>,
@@ -108,6 +118,10 @@ pub(crate) struct LockBook {
     /// stays true until a round is run with the new ones.
     unanswered: Option<(u32, Option<Locks>)>,
     before: Option<BeforeLocks>,
+    /// The changes to take back, the last one at the end, and those taken back.
+    /// They end with the game: a save does not have them.
+    undo: VecDeque<Edit>,
+    redo: Vec<Edit>,
 }
 
 impl Default for LockBook {
@@ -117,6 +131,8 @@ impl Default for LockBook {
             learned: Some(Locks::new()),
             unanswered: None,
             before: None,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
         }
     }
 }
@@ -327,6 +343,103 @@ impl PreflopSolver {
     }
 
     pub(super) fn put_point_lock(&mut self, node: usize, sigma: Vec<f32>, note: LockNote) {
+        self.edit_locks(vec![(node as u32, Some((sigma, note)))]);
+    }
+
+    pub(super) fn take_point_lock(&mut self, node: usize) -> bool {
+        self.take_point_locks(&[node as u32]) > 0
+    }
+
+    /// Take every lock off. Returns how many there were.
+    pub fn clear_point_locks(&mut self) -> usize {
+        let nodes: Vec<u32> = self.point_locks.keys().copied().collect();
+        self.take_point_locks(&nodes)
+    }
+
+    fn take_point_locks(&mut self, nodes: &[u32]) -> usize {
+        for &node in nodes {
+            let node = node as usize;
+            let held = self.seat_frozen[self.nodes[node].actor as usize];
+            if held && self.profile_sigma(node).is_none() {
+                // a frozen seat learns nothing here: where it was never solved it
+                // goes on as it was locked, not at random (one with a player model
+                // goes on as that plays)
+                self.pin_forced_node(node);
+            }
+        }
+        self.edit_locks(nodes.iter().map(|&node| (node, None)).collect())
+    }
+
+    /// Put other locks at some decisions, or none, as one change to take back.
+    /// Returns at how many that made a difference.
+    fn edit_locks(&mut self, mut edit: Edit) -> usize {
+        edit.retain(|(node, lock)| self.lock_at(*node) != *lock);
+        let changed = edit.len();
+        if changed > 0 {
+            self.swap_locks(&mut edit);
+            let book = &mut self.lock_book;
+            book.redo.clear();
+            book.undo.push_back(edit);
+            let decisions = |edits: &VecDeque<Edit>| edits.iter().map(Vec::len).sum::<usize>();
+            while book.undo.len() > 1 && (book.undo.len() > EDITS || decisions(&book.undo) > EDITED)
+            {
+                book.undo.pop_front();
+            }
+        }
+        changed
+    }
+
+    /// Take the last change of the locks back. False: there is none.
+    pub fn undo_locks(&mut self) -> bool {
+        let Some(mut edit) = self.lock_book.undo.pop_back() else {
+            return false;
+        };
+        self.swap_locks(&mut edit);
+        self.lock_book.redo.push(edit);
+        true
+    }
+
+    /// Make the last change that was taken back again. False: there is none.
+    pub fn redo_locks(&mut self) -> bool {
+        let Some(mut edit) = self.lock_book.redo.pop() else {
+            return false;
+        };
+        self.swap_locks(&mut edit);
+        self.lock_book.undo.push_back(edit);
+        true
+    }
+
+    /// Whether there is a change of the locks to take back, and one to make again.
+    pub fn lock_steps(&self) -> (bool, bool) {
+        (
+            !self.lock_book.undo.is_empty(),
+            !self.lock_book.redo.is_empty(),
+        )
+    }
+
+    /// The locks of `edit` take the places of those that are there, which it
+    /// has afterwards.
+    fn swap_locks(&mut self, edit: &mut Edit) {
+        for (node, lock) in edit {
+            let was = self.lock_at(*node);
+            self.set_lock(*node, std::mem::replace(lock, was));
+        }
+    }
+
+    fn lock_at(&self, node: u32) -> Option<Lock> {
+        let sigma = self.point_locks.get(&node)?.clone();
+        let note = self.lock_book.notes.get(&node).cloned();
+        Some((sigma, note.unwrap_or_default()))
+    }
+
+    fn set_lock(&mut self, node: u32, lock: Option<Lock>) {
+        let Some((sigma, note)) = lock else {
+            self.lock_book.notes.remove(&node);
+            if self.point_locks.remove(&node).is_some() {
+                self.leaf_mark_moved();
+            }
+            return;
+        };
         // the first lock on a solved table: remember how it was played
         if self.point_locks.is_empty() && self.lock_book.before.is_none() && self.iteration > 0 {
             self.lock_book.before = Some(BeforeLocks {
@@ -334,36 +447,11 @@ impl PreflopSolver {
                 freqs: self.every_action_freq(),
             });
         }
-        if self.point_locks.get(&(node as u32)) != Some(&sigma) {
+        if self.point_locks.get(&node) != Some(&sigma) {
             self.leaf_mark_moved(); // the flop values belong to the play before
         }
-        self.point_locks.insert(node as u32, sigma);
-        self.lock_book.notes.insert(node as u32, note);
-    }
-
-    pub(super) fn take_point_lock(&mut self, node: usize) -> bool {
-        let held = self.seat_frozen[self.nodes[node].actor as usize];
-        if held && self.profile_sigma(node).is_none() {
-            // a frozen seat learns nothing here: where it was never solved it
-            // goes on as it was locked, not at random (one with a player model
-            // goes on as that plays)
-            self.pin_forced_node(node);
-        }
-        self.lock_book.notes.remove(&(node as u32));
-        let removed = self.point_locks.remove(&(node as u32)).is_some();
-        if removed {
-            self.leaf_mark_moved();
-        }
-        removed
-    }
-
-    /// Take every lock off. Returns how many there were.
-    pub fn clear_point_locks(&mut self) -> usize {
-        let nodes: Vec<u32> = self.point_locks.keys().copied().collect();
-        for &node in &nodes {
-            self.take_point_lock(node as usize);
-        }
-        nodes.len()
+        self.point_locks.insert(node, sigma);
+        self.lock_book.notes.insert(node, note);
     }
 
     /// Every lock, in the order of the tree.
@@ -560,4 +648,46 @@ fn scale_to(base: &[f32], reach: &[f32], target: &[f32]) -> Option<Vec<f32>> {
         .zip(target)
         .all(|(s, t)| (s - t).abs() < ON_TARGET)
         .then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::preflop::equity::EquityTable;
+
+    /// A game keeps the last hundred changes of its locks. A change of more
+    /// decisions than all of them may have together is kept alone.
+    #[test]
+    fn so_many_changes_of_the_locks_are_kept() {
+        let cfg = serde_json::from_value(serde_json::json!({
+            "positions": ["CO", "BTN", "SB", "BB"], "posts": [0.0, 0.0, 0.5, 1.0],
+            "stack": 100.0, "limp": true, "open_raises": [2.5], "raise_mults": [3.0],
+            "max_raises": 4, "add_allin": true, "rake_pct": 0.0, "realization": "raw"
+        }));
+        let mut s = PreflopSolver::new(cfg.unwrap(), Arc::new(EquityTable::build(4))).unwrap();
+        let decisions: Vec<usize> = (0..s.nodes.len())
+            .filter(|&i| s.nodes[i].kind == KIND_ACTION)
+            .collect();
+        assert!(decisions.len() > EDITED, "{}", decisions.len());
+        for &node in &decisions {
+            let len = s.nodes[node].actions.len() * NUM_CLASSES;
+            let mut fold = vec![0.0; len];
+            fold[..NUM_CLASSES].fill(1.0);
+            s.put_point_lock(node, fold, LockNote::default());
+        }
+        assert_eq!(s.clear_point_locks(), decisions.len());
+        assert_eq!(s.lock_book.undo.len(), 1);
+        assert!(s.undo_locks() && !s.undo_locks());
+        assert_eq!(s.point_locks.len(), decisions.len());
+
+        for &node in &decisions[..EDITS + 20] {
+            assert!(s.take_point_lock(node));
+        }
+        assert_eq!(s.lock_book.undo.len(), EDITS);
+        while s.undo_locks() {}
+        assert_eq!(s.point_locks.len(), decisions.len() - 20);
+        assert_eq!(s.lock_book.redo.len(), EDITS);
+    }
 }

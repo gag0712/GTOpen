@@ -11,6 +11,7 @@
 import { api, toast } from './api.js';
 import { freqEditor, handList, lockChip, lockMix, lockWhere, readFreqs } from './browse.js';
 import { cellInfo } from './cards.js';
+import { pressed } from './line_keys.js';
 import { frequencyText } from './preflop_reach.js';
 
 const COMBOS = { pair: 6, suited: 4, offsuit: 12 };
@@ -87,6 +88,16 @@ export function staleText(view, solve) {
   return `This is how it was solved before your last lock change. ${press} to solve with the locks.`;
 }
 
+/** What taking a change of the locks back ('undo'), or making it again, did to them. */
+export function stepText(dir, was, now, seatName) {
+  const said = dir === 'undo' ? 'undone' : 'done again';
+  const changed = [...new Map([...was, ...now].map(l => [JSON.stringify(l.path), l])).values()]
+    .filter(l => !same(lockAt(was, l.path), lockAt(now, l.path)));
+  if (changed.length !== 1) return changed.length ? `${said}: ${changed.length} locks` : `nothing to ${dir}`;
+  const [l] = changed, here = lockAt(now, l.path);
+  return `${said}: ${seatName(l.history.at(-1).actor_pos)} · ${lockSpot(l, seatName)} · ${here ? `locked, ${lockDoes(here)}` : 'unlocked'}`;
+}
+
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const el = (tag, className, text = '') => Object.assign(document.createElement(tag), { className, textContent: text });
 const button = (className, text, tip, onClick) => {
@@ -107,11 +118,12 @@ const WAYS = [
 
 /**
  * The box (drawn into `box`), the list of locks (`bar`) and the line for an old solve (`note`).
- * `grid`, `cells`: the hand chart, where hands are picked. `solve()` tells {label, running, drift} of
+ * `grid`, `cells`: the hand chart, where hands are picked. `game()` names the game on the page (api.js).
+ * `solve()` tells {label, running, drift} of
  * the lab's solve button and `resolve()` presses it. `go(path)` shows a decision, `changed()` follows
  * a change of the locks, `fail(error)` says what went wrong.
  */
-export function createPreflopLock({ grid, cells, box, seatName, solve, resolve, go, changed, fail }) {
+export function createPreflopLock({ grid, cells, box, game, seatName, solve, resolve, go, changed, fail }) {
   const bar = el('div', 'locks-bar pfl-locks hidden');
   const note = el('div', 'stale-note pfl-stale hidden');
   note.setAttribute('role', 'status');
@@ -133,19 +145,32 @@ export function createPreflopLock({ grid, cells, box, seatName, solve, resolve, 
     picked.clear();
     draft = null;
     toast(said(out));
+    const { locks, locks_moved, can_undo, can_redo } = out;
+    if (view) view = { ...view, locks, locks_moved, can_undo, can_redo };
+    render(); // the list at once, the chart when it is here
     changed();
   }
   const lock = (mode, said) => {
     const path = pathOf(view);
-    return edit(api.pfLock(path, mode), out => said(lockAt(out.locks, path)));
+    return edit(api.pfLock(path, mode, game()), out => said(lockAt(out.locks, path)));
   };
   const lockRange = (kind, freqs) => lock({ kind, freqs }, made => made.kind === kind ? 'whole range locked'
     : 'whole range locked by least EV loss: scaling the hands could not get to your numbers');
-  const unlock = path => edit(api.pfUnlock(path), () => 'unlocked');
+  const unlock = path => edit(api.pfUnlock(path, game()), () => 'unlocked');
+  let stepping = false;
+  /** Take the last change of the locks back ('undo'), or make it again ('redo'). */
+  async function step(dir) {
+    if (stepping || solve().running || !view?.[dir === 'undo' ? 'can_undo' : 'can_redo']) return;
+    stepping = true;
+    const was = view.locks;
+    await edit(api.pfStepLocks(dir, game()), out => stepText(dir, was, out.locks, seatName));
+    stepping = false;
+  }
 
   function drawBar({ label, running, drift }) {
     const locks = view?.locks || [];
-    bar.classList.toggle('hidden', !locks.length && !view?.locks_moved);
+    const steps = !!(view?.can_undo || view?.can_redo);
+    bar.classList.toggle('hidden', !locks.length && !view?.locks_moved && !steps);
     bar.replaceChildren(el('span', 'lb-head', 'LOCKS'));
     for (const l of locks) {
       const who = seatName(l.history.at(-1).actor_pos);
@@ -158,8 +183,19 @@ export function createPreflopLock({ grid, cells, box, seatName, solve, resolve, 
     }
     if (!locks.length) bar.append(el('span', 'lb-note', 'none'));
     if (running) return;
+    if (steps) {
+      for (const [dir, name, on, tip] of [
+        ['undo', '\u21b6 Undo', view.can_undo, 'Take the last change of the locks back (Ctrl+Z).'],
+        ['redo', '\u21b7 Redo', view.can_redo, 'Make the change you took back again (Ctrl+Shift+Z).'],
+      ]) {
+        const b = button('btn ghost xs lock-step', name, on ? tip : `Nothing to ${dir}.`, () => step(dir));
+        b.disabled = !on;
+        bar.append(b);
+      }
+    }
     if (locks.length > 1) {
-      bar.append(button('btn ghost xs', 'clear all', 'Remove every lock.', () => edit(api.pfClearLocks(), () => 'all locks removed')));
+      bar.append(button('btn ghost xs', 'clear all', `Remove every lock.${'can_undo' in view ? ' One Undo brings them all back.' : ''}`,
+        () => edit(api.pfClearLocks(game()), () => 'all locks removed')));
     }
     if (view?.locks_moved) {
       bar.append(button(`btn sm ${drift ? 'ghost' : 'due'}`, label, drift
@@ -253,7 +289,7 @@ export function createPreflopLock({ grid, cells, box, seatName, solve, resolve, 
   function render() {
     const state = solve();
     const key = JSON.stringify([state, open, way, [...picked], picked.size && view?.strategy, view && [pathOf(view), view.kind,
-      view.strategy_note, view.actions, view.locks, view.locks_moved]]);
+      view.strategy_note, view.actions, view.locks, view.locks_moved, view.can_undo, view.can_redo]]);
     if (key === drawn) return;
     drawn = key;
     const set = lockable() ? lockAt(view.locks, pathOf(view))?.hands || [] : [];
@@ -304,6 +340,21 @@ export function createPreflopLock({ grid, cells, box, seatName, solve, resolve, 
       cells[k].tabIndex = -1;
       cells[to].tabIndex = 0;
       cells[to].focus();
+    }
+  });
+
+  // As on Browse: Ctrl+Z takes the last change of the locks back, Ctrl+Shift+Z or Ctrl+Y makes it
+  // again, and Escape drops the picked hands. In a box they mean what they mean there.
+  document.addEventListener('keydown', e => {
+    if (e.target.closest?.('input, select, textarea') || document.querySelector('dialog[open]')) return;
+    const mod = (e.ctrlKey || e.metaKey) && !e.altKey, key = pressed(e);
+    if (mod && (key === 'Z' || key === 'Y') && bar.offsetParent) {
+      e.preventDefault();
+      step(key === 'Y' || e.shiftKey ? 'redo' : 'undo');
+    } else if (e.key === 'Escape' && picked.size && grid.offsetParent) {
+      picked.clear();
+      draft = null;
+      render();
     }
   });
 

@@ -5,6 +5,7 @@
 //! must produce identical arena sizes (the builder is deterministic).
 
 use std::{
+    collections::BTreeMap,
     io::{BufReader, BufWriter, Read, Write},
     sync::Arc,
 };
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     equity::{EquityTable, NUM_CLASSES},
-    lock::{LockNote, Locks},
+    lock::{LockNote, Locks, PointLockKind},
     rnr::PfTrustReadout,
     PreflopConfig, PreflopSolver, SeatProfile, KIND_ACTION,
 };
@@ -119,6 +120,10 @@ struct Header {
     /// older readers play the locks all the same).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lock_notes: Vec<(u32, LockNote)>,
+    /// The hands set one by one, in the original GTOpen's words: all it says
+    /// about a lock. Read where a lock has no note.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    point_hands: BTreeMap<u32, Vec<usize>>,
     /// Whether the locks changed since the last solve: of the hero or the
     /// table on screen, and of the table behind hero mode (`locks_moved_behind`
     /// in the versions from 1.115.2 to 1.118.0 of this fork).
@@ -261,6 +266,16 @@ fn read_slice(r: &mut BufReader<std::fs::File>, into: &mut [f32]) -> Result<(), 
     r.read_exact(bytes).map_err(|e| e.to_string())
 }
 
+/// Strategy sums: no share of a hand is less than nothing, and none is without
+/// end. (One that is would show as a strategy, and stay in every later round.)
+fn read_sums(r: &mut BufReader<std::fs::File>, into: &mut [f32]) -> Result<(), String> {
+    read_slice(r, into)?;
+    match into.iter().all(|x| x.is_finite() && *x >= 0.0) {
+        true => Ok(()),
+        false => Err("this save is damaged: its strategies are no numbers of a strategy".into()),
+    }
+}
+
 /// Validate a header's session state against the rebuilt tree BEFORE any of
 /// it is installed (the preflop mirror of postflop's `validate_locks`,
 /// save.rs). Every consumer of `point_locks` assumes the exact shape â€” the
@@ -366,6 +381,14 @@ fn validate_header(s: &PreflopSolver, header: &Header, dial: bool) -> Result<(),
             ));
         }
     }
+    for (idx, hands) in &header.point_hands {
+        let locked = header.point_locks.iter().any(|(node, _)| node == idx);
+        if !locked || hands.iter().any(|h| *h >= NUM_CLASSES) {
+            return Err(format!(
+                "point lock at node {idx}: the hands the save names do not fit it"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -408,6 +431,15 @@ impl PreflopSolver {
             .map(|b| &b.learned)
             .filter(|l| l.as_ref() != Some(&self.point_locks));
         let list = |locks: &Locks| sorted(locks.iter().map(|(k, v)| (*k, v.clone())));
+        let mut point_hands = BTreeMap::new();
+        for (node, note) in &self.lock_book.notes {
+            let mut hands = note.hands.clone();
+            hands.sort_unstable();
+            hands.dedup();
+            if !hands.is_empty() {
+                point_hands.insert(*node, hands);
+            }
+        }
         Header {
             config: self.cfg.clone(),
             multiway_equity_model: self.multiway_equity_model().into(),
@@ -419,6 +451,7 @@ impl PreflopSolver {
             pre_hero_frozen: self.pre_hero_frozen.clone(),
             hero_backup: self.hero_backup_meta(),
             lock_notes: sorted(self.lock_book.notes.iter().map(|(k, v)| (*k, v.clone()))),
+            point_hands,
             locks_moved: Moved::Here(self.locks_moved()),
             table_locks_moved: behind.is_some(),
             learned_locks: self
@@ -668,13 +701,20 @@ impl PreflopSolver {
         // SAFETY: `s` is exclusively ours; nothing else touches its arenas
         unsafe {
             read_slice(&mut r, s.regrets.slice_mut())?;
-            read_slice(&mut r, s.strat_sum.slice_mut())?;
+            read_sums(&mut r, s.strat_sum.slice_mut())?;
         }
         s.iteration = header.iteration;
         s.seat_frozen = header.seat_frozen;
         s.seat_profiles = header.seat_profiles;
         s.point_locks = header.point_locks.into_iter().collect();
         s.lock_book.notes = header.lock_notes.into_iter().collect();
+        for (node, hands) in header.point_hands {
+            s.lock_book.notes.entry(node).or_insert(LockNote {
+                kind: PointLockKind::Hands,
+                hands,
+                ..Default::default()
+            });
+        }
         let locks = s.point_locks.clone();
         let learned = |moved: bool, with: Option<LockList>| match moved {
             false => Some(locks.clone()),
@@ -692,7 +732,7 @@ impl PreflopSolver {
             let mut regrets = vec![0f32; total];
             let mut sums = vec![0f32; total];
             read_slice(&mut r, &mut regrets)?;
-            read_slice(&mut r, &mut sums)?;
+            read_sums(&mut r, &mut sums)?;
             s.set_hero_backup(Some(super::HeroBackup {
                 seat,
                 iteration,
@@ -713,7 +753,7 @@ impl PreflopSolver {
             // SAFETY: as above
             unsafe {
                 read_slice(&mut r, free.regrets.slice_mut())?;
-                read_slice(&mut r, free.strat.slice_mut())?;
+                read_sums(&mut r, free.strat.slice_mut())?;
             }
         }
         // The learned correction is not saved: recompute it from the loaded
