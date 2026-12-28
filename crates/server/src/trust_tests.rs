@@ -234,6 +234,29 @@ async fn trust_dial_endpoint_sets_validates_and_resolves() {
     assert!(lock_unpoisoned(&state.status).trust_readout.is_none());
 }
 
+/// A new level starts the averages again, but nobody has played the locks that
+/// were set before it.
+#[tokio::test]
+async fn a_trust_level_does_not_make_a_lock_solved() {
+    let state = locked_session().await;
+    let trust = |level: f32| {
+        let level = serde_json::json!({"trust": level});
+        post_json(app(&state), "/api/trust", level)
+    };
+    let moved = || {
+        let (solver, _) = session_solver(&state).unwrap();
+        let history = lock_unpoisoned(&solver).lock_history();
+        history.locks_moved
+    };
+    assert!(moved(), "the model has not been played yet");
+    assert_eq!(trust(0.5).await.0, StatusCode::OK);
+    assert!(moved());
+    solve(&state, serde_json::json!({"max_iterations": 5})).await;
+    assert!(!moved());
+    assert_eq!(trust(0.8).await.0, StatusCode::OK);
+    assert!(!moved(), "no lock has changed since");
+}
+
 /// STOP before the first round with a new trust level, which has emptied the
 /// averages: one round is played, so that the solve ends with an answer.
 #[tokio::test]

@@ -704,17 +704,16 @@ async fn solve(
     }
     let algo = req.algorithm.as_deref().map(Algorithm::parse);
     let algo = algo.transpose().map_err(bad_request)?;
+    let asked = session_solver()?;
     if !running() {
         // SAVE has the solver until its file is written. That is waited for
         // here and not with the session in hand (`MwState::ending`).
-        let solver = session_solver()?;
+        let solver = asked.clone();
         let free = tokio::task::spawn_blocking(move || drop(handler_lock(&solver)));
         free.await.map_err(|e| bad_request(e.to_string()))?;
     }
     let mut g = lock_unpoisoned(&MW.session);
-    let sess = g
-        .as_mut()
-        .ok_or_else(|| bad_request("no 3-way spot built yet"))?;
+    let sess = still_open(&mut g, &asked)?;
     if lock_unpoisoned(&MW.status).state == "running" {
         return Err((StatusCode::CONFLICT, "already running".into()));
     }
@@ -1452,6 +1451,16 @@ pub(crate) fn session_solver() -> Result<Arc<Mutex<MwSolver>>, ApiError> {
     session_with_locks().map(|s| s.0)
 }
 
+/// The session, unless another spot was opened since it had this solver.
+fn still_open<'a>(
+    open: &'a mut Option<MwSession>,
+    solver: &Arc<Mutex<MwSolver>>,
+) -> Result<&'a mut MwSession, ApiError> {
+    open.as_mut()
+        .filter(|s| Arc::ptr_eq(&s.solver, solver))
+        .ok_or_else(|| (StatusCode::CONFLICT, crate::OTHER_SPOT.into()))
+}
+
 /// The loaded spot's solver, and the count of the changes of its locks.
 pub(crate) fn session_with_locks() -> Result<(Arc<Mutex<MwSolver>>, Arc<AtomicU64>), ApiError> {
     lock_unpoisoned(&MW.session)
@@ -1569,8 +1578,9 @@ async fn edit_locks<T: Send + 'static>(
     if let Some(e) = busy() {
         return Err(e);
     }
-    tokio::task::spawn_blocking(move || {
-        let mut s = handler_lock(&solver);
+    let its = solver.clone();
+    let done = tokio::task::spawn_blocking(move || {
+        let mut s = handler_lock(&its);
         // a solve that started since cannot take a round before this ends
         if let Some(e) = busy() {
             return Err(e);
@@ -1580,7 +1590,9 @@ async fn edit_locks<T: Send + 'static>(
         Ok(done)
     })
     .await
-    .map_err(|e| bad_request(e.to_string()))?
+    .map_err(|e| bad_request(e.to_string()))??;
+    still_open(&mut lock_unpoisoned(&MW.session), &solver)?;
+    Ok(done)
 }
 
 async fn read_locks<T: Send + 'static>(
@@ -2270,6 +2282,25 @@ mod live_tests {
             assert!(free, "the session is held until the solve has ended");
             assert!(waits, "STOP did not wait for the end of the solve");
         });
+    }
+
+    /// What was asked of a spot that is gone is not done to the next one
+    /// (`what_was_asked_of_a_spot_is_not_done_to_the_next_one` has the same
+    /// through the calls of two players).
+    #[test]
+    fn a_spot_is_told_from_the_one_before_it() {
+        let [before, now] = [(); 2].map(|_| Arc::new(Mutex::new(river())));
+        let mut open = Some(MwSession {
+            solver: now.clone(),
+            stop: Arc::new(AtomicBool::new(false)),
+            discard: Arc::new(AtomicBool::new(false)),
+            worker: None,
+            lock_gen: Arc::new(AtomicU64::new(0)),
+        });
+        assert!(still_open(&mut open, &now).is_ok());
+        let why = still_open(&mut open, &before).err();
+        assert_eq!(why, Some((StatusCode::CONFLICT, crate::OTHER_SPOT.into())));
+        assert!(still_open(&mut None, &now).is_err());
     }
 
     const RANGES: [&str; 3] = ["AA,KQs,QJs,99,44", "KK-JJ,AKs,JTs,77", "QQ-88,AQs,T9s,KQo"];
