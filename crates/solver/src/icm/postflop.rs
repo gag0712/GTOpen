@@ -51,6 +51,15 @@ pub struct PostflopIcm {
 }
 
 impl PostflopIcm {
+    /// With only a first prize and no cash bounties, EV is linear in chips.
+    pub fn winner_take_all(&self) -> bool {
+        self.payouts.iter().skip(1).all(|&x| x == 0.0)
+            && self
+                .bounties
+                .as_ref()
+                .is_none_or(|b| b.paid == 0.0 || b.seats.iter().all(|&x| x == 0.0))
+    }
+
     /// Players outside the hand, grouped by stack.
     pub fn groups(&self) -> Vec<Group> {
         let mut out: Vec<Group> = Vec::new();

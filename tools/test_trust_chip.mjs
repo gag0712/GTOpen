@@ -57,6 +57,12 @@ await chip().click();
 assert.equal(chip().getAttribute('aria-expanded'), 'true');
 assert.equal(panel.querySelector('.trust-slider').value, '50');
 assert.match(words(panel), /EV vs the read 41\.2 · worst case 26\.5 chips at 50%, pot 60\.0/, 'and so is what it buys and costs');
+// it says what the EVs are counted in: with payouts prize money, and the same numbers can come from another spot
+for (const [game, says] of [[{ icm: { payouts: [50, 50] } }, /41\.23 · worst case 26\.50 bb of prize money at 50%/], [{ side_gains: [[1, -1], [-1, 1]] }, /41\.23 .* bb, with the side game at 50%/],
+  [{ seven_deuce: { gain: 15, pay: 5 } }, /41\.23 .* bb, with the 7-2 prize at 50%/], [{ icm: { payouts: [1] } }, /41\.2 .* chips at 50%/], [{}, /41\.2 .* chips at 50%/]]) {
+  dial.update({ ...loaded, spot_request: { starting_pot: 60, ...game } });
+  assert.match(words(panel), says);
+}
 await chip().click();
 assert.ok(panel.classList.contains('hidden'));
 

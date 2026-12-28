@@ -115,7 +115,8 @@ type Pot = (u8, [u32; NP]);
 #[derive(Clone, Copy, Debug)]
 pub struct Stake {
     /// What the player ends with by giving up what it has put in. Which of the
-    /// others then takes the pot is open: each as often as the other.
+    /// others then takes the pot is open: each as often as the other. Once all
+    /// others have folded, the last one to do so takes it.
     pub given_up: f64,
     /// The same for winning the pot as it lies there.
     pub won: f64,
@@ -196,7 +197,9 @@ impl MwIcm {
 
     /// What the pot at `node` means to each player.
     pub fn stakes(&self, node: &MwNode) -> [Stake; NP] {
-        let key = (node.live, node.put.map(f32::to_bits));
+        let over = node.live.count_ones() == 1;
+        let among = node.live | if over { 1 << node.player } else { 0 };
+        let key = (among, node.put.map(f32::to_bits));
         let mut known = self.stakes.lock().unwrap_or_else(|e| e.into_inner());
         *known.entry(key).or_insert_with(|| {
             let put = node.put.map(|x| x as f64);
@@ -214,11 +217,8 @@ impl MwIcm {
             });
             std::array::from_fn(|p| {
                 let (q, r) = others(p);
-                let left = |o: &usize| node.live & (1 << o) != 0;
-                let mut to: Vec<usize> = [q, r].into_iter().filter(left).collect();
-                if to.is_empty() {
-                    to = vec![q, r];
-                }
+                let left = |o: &usize| among & (1 << o) != 0;
+                let to: Vec<usize> = [q, r].into_iter().filter(left).collect();
                 Stake {
                     given_up: to.iter().map(|&w| taken[w][p]).sum::<f64>() / to.len() as f64,
                     won: taken[p][p],

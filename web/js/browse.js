@@ -16,7 +16,8 @@ import { WAY_COLORS, amount, readSplit, splitStory, splitRows, splitCombos, spli
          lastLine, oftenText, unsolvedNote } from './why_three.js';
 import { hasContextualBetting, rootBettingEvidence } from './postflop_context.js';
 import { PHONE } from './live_page.js';
-import { rangeStats, compareRows, eqrTip, potWorth } from './range_compare.js';
+import { rangeStats, compareRows, eqrTip, evWorthTip, potWorth } from './range_compare.js';
+import { viewMode } from './postflop_ev.js';
 import { liveNote, rereadDue, shownPct } from './live_solve.js';
 import { KEPT_LEVEL, readKept, mix, busiest, comesHere, cellChange, keptLine, keptTip } from './kept.js';
 import { actionKeys, nextCard, otherCard, pressed, walkByKeys } from './line_keys.js';
@@ -1884,6 +1885,7 @@ export class Browser {
       const tiles = document.createElement('div');
       tiles.className = 'act-tiles';
       const keys = actionKeys(this.view.actions);
+      const units = viewMode(this.view)?.what;
       this.view.actions.forEach((a, k) => {
         const freq = totalReach > 0 ? freqs[k] / totalReach : 0;
         const ev = evs[k].d > 1e-9 ? evs[k].n / evs[k].d : null;
@@ -1900,6 +1902,7 @@ export class Browser {
         tile.style.font = 'inherit';
         tile.style.textAlign = 'left';
         tile.dataset.tip = `${a.label}: average EV ${ev != null ? fmt(ev) : '—'}. ` +
+          (units ? `${units} ` : '') +
           (whyOn ? (explains ? 'Click to have WHY explain this one. ' : '')
             : 'Click to show only the hands that take it. ') + `The arrow, or the key ${keys[k]}, goes to what happens after it.`;
         tile.innerHTML = `
@@ -3157,6 +3160,8 @@ export class Browser {
       b.innerHTML = `<b>EXPLOIT</b> working out ${esc(this.posLabel(this.player))}'s best reply…`;
     } else {
       const e = this.exploit;
+      const units = viewMode(this.view)?.what;
+      if (units) b.dataset.tip = units;
       const nm = esc(this.posLabel(e.exploiter));
       const other = esc(this.oppLabel(e.exploiter));
       const plays = this.oppCount(e.exploiter) > 1 ? 'they play' : `${other} plays`;
@@ -4014,6 +4019,7 @@ export class Browser {
     let meta = best ? 'best reply' : (h.eq != null ? `${(h.eq * 100).toFixed(0)}% eq` : '');
     // compared, a narrow tile has the name of a row above its numbers
     const nums = html => (was && !mini ? `<span class="hl-n">${html}</span>` : html);
+    const units = viewMode(this.view)?.what;
     let body;
     let heads = '';
     if (val) {
@@ -4033,8 +4039,9 @@ export class Browser {
       }
       const tip = isEq
         ? 'This hand\'s equity here: the colour and the number the grid shows in EQ.'
-        : 'What this hand is worth here, in the same units as the pot: the colour and the number the grid shows in EV.' +
-          (isActor && h.evs ? ' Under it, what each action is worth to this hand.' : '');
+        : (units ? 'What this hand is worth here: the colour and the number the grid shows in EV.'
+          : 'What this hand is worth here, in the same units as the pot: the colour and the number the grid shows in EV.') +
+          (isActor && h.evs ? ' Under it, what each action is worth to this hand.' : '') + (units ? ` ${units}` : '');
       // the top line's small note gives the other number, not the same one twice
       if (isEq) meta = h.ev != null ? `EV ${fmt(h.ev)}` : '';
       // plain black letters on a bright colour, white on the others
@@ -4051,7 +4058,7 @@ export class Browser {
       // line, which is just as close there).
       heads = `<span class="hl-f" data-tip="How often this hand takes each action.">how often</span>` +
         (was ? '<span class="hl-w" data-tip="How often it took the action in the kept solve.">was</span>' : '') +
-        `<span class="hl-ev" data-tip="What each action is worth to this hand, in the same units as the pot.">EV</span>`;
+        `<span class="hl-ev" data-tip="${units ? `What each action is worth to this hand. ${units}` : 'What each action is worth to this hand, in the same units as the pot.'}">EV</span>`;
       // the same action's share in the kept solve
       const before = k => was?.hand?.strategy[this.was.same[k]] ?? 0;
       const wasCell = text => (was ? `<span class="hl-w">${text}</span>` : '');
@@ -4456,8 +4463,7 @@ export class Browser {
     const names = { combos: 'Combos', ev: 'EV', eq: 'Equity', eqr: 'EQR' };
     const tips = {
       combos: 'How many combos each range holds here.',
-      ev: this.view.worth ? `${this.view.side_game ? 'What each range makes here on average, the side game’s money included' : 'The prize money each range makes here on average, counted in chips'}: giving up is 0. The bar is its share of what winning the pot is worth.`
-        : `What each range is worth here on average, in the same units as the pot${this.view.prize ? ', the 7-2 prize included' : ''}. The bar is its share of the pot.`,
+      ev: evWorthTip(this.view),
       eq: 'How often each range wins at showdown if all betting stopped here.',
       eqr: eqrTip(this.view),
     };

@@ -144,7 +144,13 @@ is indifferent between calling and folding): the hand review's is the one
 that answers "is my equity enough for these pot odds". After a river or
 all-in call nothing is left to come, so it is 100% less rake (the worker's
 test holds that). In a seven-deuce game it can be more: a fold pays the other
-player's 7-2, a call that beats it does not. MDF = pot before the bet ÷ (that pot + the bet), beside
+player's 7-2, a call that beats it does not. With tournament payouts the values
+are prize money and the pot is chips, so nothing closes (`prizeMode` of the spot
+that priced the hand, in a saved check too): "call − fold" stays, as prize money,
+and so does the cards' equity; EQR and the share the call gets back are left out,
+and pot odds, MDF and the folds a bluff needs are named as sums in chips, with no
+line at the number they would be read against (`chipsOnly`), also where a bet
+ended the check. MDF = pot before the bet ÷ (that pot + the bet), beside
 `1 − freqs[fold]`, what the solve continues of the user's RANGE. A bluff:
 for the user's own bet or raise, and for each one the solve makes with their
 cards (the best action, or 5% of the mix), when its WHY split against the

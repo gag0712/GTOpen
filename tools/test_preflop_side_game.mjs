@@ -4,7 +4,7 @@ import {
   prizeWith, sameSideGame, sideGameConfig, sideGameFromConfig, sideGameName, sideGameOf, sideGamePlayed, sideWorth, sideWorthText,
   usesSevenDeuce, usesSideGame,
 } from '../web/js/preflop_side_game.js';
-import { createPostflopSideGame, paidFromOutside, prizeLabel, sevenDeuceText, sideFingerprint, sideLabel } from '../web/js/postflop_side_game.js';
+import { createPostflopSideGame, prizeLabel, sevenDeuceText, sideFingerprint, sideLabel } from '../web/js/postflop_side_game.js';
 import { restartToUse, unsupportedPreflopFeatures } from '../web/js/version.js';
 
 const SIX = ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
@@ -104,9 +104,6 @@ assert.equal(prizeLabel({}), '');
 assert.equal(sideLabel({ seven_deuce: { gain: 25, pay: 5 } }), '7-2 prize 25');
 assert.equal(sideLabel({ side_gains: [[1, -1], [-1, 1]] }), 'side game');
 assert.equal(sideLabel({}), '');
-// the EVs add up to the pot where the other player pays all of it
-assert.deepEqual([{ seven_deuce: { gain: 25, pay: 5 } }, { side_gains: [[1, -1], [-1, 1]] }, { seven_deuce: { gain: 5, pay: 5 } }, {}].map(paidFromOutside),
-  [true, true, false, false]);
 // who wins it
 assert.deepEqual([['7h', '2c'], ['2c', '7h'], ['7h', '2h'], ['7h', '3c'], ['7h', '7c'], []].map(cards => prizeWith({ gain: 25 }, cards)), [25, 25, 25, 0, 0, 0]);
 assert.deepEqual([['7h', '2c'], ['7h', '2h']].map(cards => prizeWith({ gain: 25, suited: false }, cards)), [25, 0]);

@@ -98,4 +98,27 @@ assert.deepEqual([tabs, open], [['', '', 'QQ', '', 'JJ'], 0], 'BUILD TREE then s
     assert.equal(did.includes('a flop'), !asked, 'a no leaves the open solve alone');
   }
 }
+// ----- a solve from solve-cli can have a raise cap that SETUP does not show, and write a range in a way of its own:
+// ----- untouched, neither is an edit -----
+{
+  const from = app.indexOf('function currentSpotRequest('), to = app.indexOf('\n}\n', app.indexOf('function spotFingerprint(', from)) + 3;
+  assert.ok(from > 0 && to > from);
+  const state = { board: ['Ah', '2h', '3s'] };
+  const page = {
+    state, setupPlayers: 2, serverKeepsPositions: false,
+    postflopIcm: { request() {} }, postflopSide: { request() {} },
+    isThreeWay: () => false, collectSizes: () => [], editor: { textFor: i => (i ? 'KK' : 'AA') },
+    $: () => ({ value: '10', checked: true }), allinThresholdRequest: Number, allinThresholdPercent: Number,
+    icmFingerprint: () => null, sideFingerprint: () => null, editorWords: new Map([['KsKc,KsKd,KsKh,KcKd,KcKh,KdKh', 'KK']]),
+  };
+  const [request, key] = new Function('page',
+    `with (page) { ${app.slice(from, to)}; return [currentSpotRequest, spotFingerprint]; }`)(page);
+  assert.equal(request().max_raises, 10);
+  Object.assign(state, { built: true, builtSpot: { ...request(), max_raises: 1, range_ip: 'KsKc,KsKd,KsKh,KcKd,KcKh,KdKh' } });
+  state.builtFingerprint = key(state.builtSpot);
+  assert.equal(key(request()), state.builtFingerprint);
+  state.board.push('4s');
+  assert.notEqual(key(request()), state.builtFingerprint);
+  assert.equal(request().max_raises, 10, 'a new spot gets the usual cap');
+}
 console.log('open in browse: ok');

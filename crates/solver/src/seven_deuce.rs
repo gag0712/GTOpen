@@ -216,6 +216,39 @@ impl Spot {
         }
     }
 
+    /// What giving up the pot costs each hand of player `p` in the prize, in
+    /// counterfactual values for the other player's reach: the other player
+    /// then wins the pot, with 7-2 or without. `None` without a prize.
+    pub(crate) fn prize_given_up(&self, p: usize, reach_o: &[f32]) -> Option<Vec<f32>> {
+        let prize = self.prize.as_ref()?;
+        let mut out = vec![0f32; self.hands[p].len()];
+        self.prize_at_fold(prize, 1 - p, p, reach_o, &mut out);
+        Some(out)
+    }
+
+    /// What the prize adds to a pot for player `p`, on average over the pairs
+    /// of hands that `reach` lets meet: what a 7-2 of its own gains by winning
+    /// it, and what the other player's 7-2 then does not get.
+    pub(crate) fn prize_worth(&self, p: usize, reach: [&[f32]; 2]) -> f64 {
+        let Some(prize) = &self.prize else { return 0.0 };
+        let (own, other) = (reach[p], reach[1 - p]);
+        let [mut won, mut lost, mut mass] = [(); 3].map(|_| vec![0f32; own.len()]);
+        self.prize_at_fold(prize, p, p, other, &mut won);
+        self.prize_at_fold(prize, 1 - p, p, other, &mut lost);
+        let (mine, theirs) = (&self.hands[p], &self.hands[1 - p]);
+        fold_cfv(mine, theirs, other, &self.same_combo[p], 1.0, &mut mass);
+        let sum = |v: &[f32]| -> f64 {
+            let each = own.iter().zip(v).map(|(&r, &x)| r as f64 * x as f64);
+            each.sum()
+        };
+        let met = sum(&mass);
+        if met > 0.0 {
+            (sum(&won) - sum(&lost)) / met
+        } else {
+            0.0
+        }
+    }
+
     fn prize_at_fold(
         &self,
         prize: &HandPrize,

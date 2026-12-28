@@ -111,17 +111,21 @@ async function report(line = [0, 0]) {
   };
 }
 
-// ----- a solve with the seven-deuce prize: the report names it, and says that its EVs have it -----
+// ----- a solve with the seven-deuce prize: the report names it, and EQR goes by what winning is worth on each card -----
 {
   const plain = node, prized = { ...SPOT, seven_deuce: { gain: 25, pay: 5 } };
   const tips = r => r.el.querySelectorAll('[data-tip]').map(e => e.dataset.tip).filter(t => t.startsWith('EQR')).join(' ');
   const without = await report();
   assert.doesNotMatch(words(without.el) + tips(without), /7-2 prize/);
-  routes['/api/node'] = async b => ({ ...plain(b.path), prize: true });
+  routes['/api/node'] = async b => ({ ...plain(b.path), prize: true, worth: b.path.some(s => s.card === 'Ks') ? [20, 20] : [12.5, 12.5] });
   open = Object.assign(SPOT, prized);
   const r = await report();
   assert.match(words(r.el), /7-2 prize 25/);
-  assert.match(tips(r), /The EV has the 7-2 prize in it/);
+  assert.match(tips(r), /what winning the pot is worth, the 7-2 prize included/);
+  // every hand makes 1 with half the pot's equity: of 20 on the king, of 12.5 on the five
+  await r.tab('table');
+  assert.deepEqual(r.el.querySelectorAll('.sr-table tr[data-card]').map(tr => tr.querySelectorAll('td').slice(-6).map(words)),
+    [['1.00', '50%', '10%', '1.00', '50%', '10%'], ['1.00', '50%', '16%', '1.00', '50%', '16%']]);
   delete SPOT.seven_deuce;
   routes['/api/node'] = async b => { ask?.(b.path); await wait(slow); return node(b.path); };
 }

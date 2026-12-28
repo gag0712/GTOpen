@@ -18,7 +18,10 @@ each range by reach. Two players face each other across the row's name with
 bars growing out from the middle; three get a column each, and a folded
 player's column is empty. A bucket row is a filter row (`.cmp-row[data-key]`:
 point to preview, click to keep), and the numbers stay the whole ranges'
-whatever filters are on. Page only.
+whatever filters are on. Page only. With payouts, a side game or the prize for
+7-2 the EV bars and EQR go by what winning the pot is worth (`potWorth`), and the
+tips say what the EVs are counted in
+([EVs and what they are counted in](postflop.md#evs-and-what-they-are-counted-in)).
 
 ## Copy range
 

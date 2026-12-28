@@ -9,14 +9,24 @@ export const BUCKETS = Object.keys(EQA_LABELS);
 
 /** What the whole pot is worth to player `p` at a node, in the units of the
  *  EVs: the pot, with tournament payouts the prize money winning it brings, with
- *  a side game the pot and what taking it brings there. */
+ *  a side game or the seven-deuce prize the pot and what taking it brings there. */
 export const potWorth = (view, p) => view.worth?.[p] ?? view.pot;
 
 /** What EQR says, for a node's `view`. */
 export const eqrTip = view => 'EQR = equity realization: EV as a fraction of ' +
-  (!view.worth ? '(equity × pot)' : view.side_game ? '(equity × what winning the pot is worth, the side game included)'
-    : '(equity × what winning the pot is worth in prize money)') +
-  '. Under 100% this range under-realizes its equity.' + (view.prize ? ' The EV has the 7-2 prize in it.' : '');
+  (!view.worth ? '(equity × pot)' : view.prize ? '(equity × what winning the pot is worth, the 7-2 prize included)'
+    : view.side_game ? '(equity × what winning the pot is worth, the side game included)'
+      : '(equity × what winning the pot is worth in prize money)') +
+  '. Under 100% this range under-realizes its equity.';
+
+/** What the EV row of the tab says, for a node's `view`. */
+export const evWorthTip = view => {
+  if (!view.worth) return 'What each range is worth here on average, in the same units as the pot. The bar is its share of the pot.';
+  const what = view.prize ? 'What each range makes here on average, the 7-2 prize included'
+    : view.side_game ? 'What each range makes here on average, the side game’s money included'
+      : 'The prize money each range makes here on average, counted in chips';
+  return `${what}: giving up is 0. The bar is its share of what winning the pot is worth.`;
+};
 
 /** One range in four numbers. `hands` are the node's hands of one player
  *  (`reach`, `ev`, `eq`, and `valid` when the server sends it), `pot` what the

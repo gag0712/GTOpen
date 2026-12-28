@@ -4601,11 +4601,10 @@ fn delete_variants(path: &std::path::Path) {
 /// Per-player EV/EQ aggregates (weighted by reach x valid, the convention
 /// used everywhere else — per-hand EVs are normalized by the card-removal-
 /// adjusted opponent mass, so only the pair mass aggregates them back to a
-/// true range EV with EV_OOP + EV_IP = pot) + reach-weighted action
+/// true range EV) + reach-weighted action
 /// frequencies at a node.
 fn report_node_stats(
     view: &solver::query::NodeView,
-    pot: f64,
 ) -> (Vec<serde_json::Value>, Option<serde_json::Value>) {
     let mut players = Vec::new();
     for (p, player) in view.players.iter().enumerate() {
@@ -4623,9 +4622,9 @@ fn report_node_stats(
         } else {
             (0.0, 0.0)
         };
-        // (with prizes or a side game winning the pot is worth something else,
-        // as in the line summaries)
-        let worth = view.worth.map_or(pot, |w| w[p]);
+        // (with prizes, a side game or the prize for 7-2 winning the pot is
+        // worth something else, as in the line summaries)
+        let worth = view.worth.map_or(view.pot, |w| w[p]);
         let eqr = if eq > 0.02 { ev / (worth * eq) } else { 0.0 };
         players.push(serde_json::json!({"ev": ev, "eq": eq, "eqr": eqr}));
     }
@@ -5447,7 +5446,6 @@ fn board_read(
     let t0 = std::time::Instant::now();
     solver.ensure_symmetric();
     let view = solver.node_view(&[]).map_err(BoardErr::Failed)?;
-    let pot = job.spot.starting_pot;
     // SHARE SOLVES may give this flop's solve, as it is, to the pool (never
     // one against a villain: that is his play, not the solve of the spot)
     if let (Some(share), None) = (job.share, villain) {
@@ -5464,13 +5462,13 @@ fn board_read(
             },
         );
     }
-    let (players, root_strat) = report_node_stats(&view, pot);
+    let (players, root_strat) = report_node_stats(&view);
     // IP's response after a root check, when the root has one
     let mut vs_check = serde_json::Value::Null;
     if let Some(ci) = view.actions.iter().position(|a| a.kind == "check")
         && let Ok(v2) = solver.node_view(&[solver::query::PathStep::Action { index: ci }])
     {
-        let (_, st2) = report_node_stats(&v2, pot);
+        let (_, st2) = report_node_stats(&v2);
         if let Some(st2) = st2 {
             vs_check = st2;
         }
@@ -8373,7 +8371,45 @@ async fn main() {
 
 #[cfg(test)]
 mod report_summary_tests {
-    use super::{report_summary, report_title};
+    use super::{report_node_stats, report_summary, report_title, Solver, Spot, SpotRequest};
+    use serde_json::json;
+
+    /// Nobody bets, so the aces win the whole pot. EQR is what a range wins of
+    /// it by its equity, whatever the pot is worth: 100% here.
+    #[test]
+    fn report_root_holds_the_ev_against_what_the_pot_is_worth() {
+        let read = |icm, side_gains, seven_deuce| {
+            let menus = vec![json!({"bet": "", "raise": "", "donk": ""}); 3];
+            let req: SpotRequest = serde_json::from_value(json!({
+                "board": "3c4d8h9sKh", "range_oop": "AsAd", "range_ip": "QhQc,7d2d",
+                "starting_pot": 10., "effective_stack": 20.,
+                "oop": menus, "ip": menus, "icm": icm, "side_gains": side_gains,
+                "seven_deuce": seven_deuce,
+            }))
+            .unwrap();
+            let spot = Spot::new(req.to_spot_config().unwrap()).unwrap();
+            let view = Solver::new(spot.into()).node_view(&[]).unwrap();
+            let (players, _) = report_node_stats(&view);
+            assert_eq!(players[0]["eq"], 1.0);
+            let eqr = players[0]["eqr"].as_f64().unwrap();
+            assert!((eqr - 1.0).abs() < 1e-5, "{eqr}");
+            players[0]["ev"].as_f64().unwrap()
+        };
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-4, "{a} {b}");
+        near(read(json!(null), json!(null), json!(null)), 10.0);
+        let icm = |payouts| json!({"payouts": payouts, "others": [30]});
+        near(read(icm(json!([100])), json!(null), json!(null)), 10.0);
+        let two_paid = read(icm(json!([50, 50])), json!(null), json!(null));
+        assert!(
+            two_paid > 0.0 && (two_paid - 10.0).abs() > 0.1,
+            "{two_paid}"
+        );
+        let side = read(json!(null), json!([[3, -3], [-3, 3]]), json!(null));
+        near(side, 10.0 + 6.0);
+        // (one hand of the two is 7-2, and nobody has to pay for it)
+        let prize = read(json!(null), json!(null), json!({"gain": 15, "pay": 5}));
+        near(prize, 10.0 + 5.0 / 2.0);
+    }
 
     #[test]
     fn game_block_and_run_id_leave_a_readable_title() {

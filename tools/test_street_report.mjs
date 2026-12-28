@@ -122,6 +122,23 @@ near(SR.eqr(6, 0.6, 10), 1); assert.equal(SR.eqr(1, 0, 10), null);
 near(SR.eqrOf({ pot: 10 }, { ev: 6, eq: 0.6 }, 1), 1);
 near(SR.eqrOf({ pot: 10, worth: [13, 15], side_game: true }, { ev: 7.5, eq: 0.5 }, 1), 1);
 near(SR.eqrOf({ pot: 10, worth: [13, 15], side_game: true }, { ev: 7.5, eq: 0.5 }, 0), 7.5 / 6.5);
+// with the prize for 7-2 it differs from card to card, and over several cards it is their average
+{
+  const view = worth => ({ player: 0, prize: true, worth, players: [0, 1].map(() => ({ hands: [{ c1: 0, c2: 5, reach: 1, valid: 2, ev: 3, eq: 0.5, strategy: [1] }] })) });
+  const cards = { Kc: SR.packNode(view([12, 14])), '9c': SR.packNode(view([20, 16])) };
+  assert.deepEqual(cards.Kc.p.map(x => x.worth), [12, 14]);
+  const [a, b] = SR.poolPlayers({ cards }, ['Kc', '9c']);
+  assert.deepEqual([a.worth, b.worth], [16, 15]);
+  near(SR.eqrOf({ pot: 10, worth: [12, 14] }, a, 0), 3 / 8);
+  assert.equal(SR.packNode({ ...view([12, 14]), prize: false }).p[0].worth, undefined, 'without the prize the level says it once');
+}
+// a bar can be below 0, as an EV counts from giving up
+for (const values of [[-2, 0, 3], [-3, -1], [1, 2], [0, 0]]) {
+  const heights = values.map(SR.evScale(values));
+  assert.ok(heights.every(h => h >= 0 && h <= 1));
+  if (values[0] !== values.at(-1)) assert.ok(heights[0] < heights.at(-1));
+}
+near(SR.evScale([1, 4])(1), 0.25, 'from 0 where no EV is below it');
 
 // the grid: where a hand sits, how full the cell is, a filter keeps its own numbers
 assert.deepEqual(SR.cellOf(cs('6c'), cs('6d')), [8, 8]);

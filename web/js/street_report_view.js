@@ -700,7 +700,7 @@ export function initStreetReports(el, ctx) {
       const p = lvl.cards[card].p[a];
       return S.show === 'ev' ? p.ev : S.show === 'eq' ? p.eq : SR.eqrOf(lvl, p, a) ?? 0;
     };
-    const max = S.show === 'strategy' ? 1 : Math.max(1e-9, ...r.cards.map(value));
+    const height = SR.evScale(r.cards.map(value));
     // EV, EQUITY and EQR bars are shaded as in Browse's EV view: from the
     // lowest value among the bars shown to the highest
     const heatOf = vals => {
@@ -734,13 +734,13 @@ export function initStreetReports(el, ctx) {
         const v = S.show === 'strategy' ? SR.leadShare(all.f, lead) : S.show === 'ev' ? pp.ev : S.show === 'eq' ? pp.eq : SR.eqrOf(lvl, pp, a) ?? 0;
         return { g, all, pp, v };
       });
-      const gmax = S.show === 'strategy' ? 1 : Math.max(1e-9, ...rows.map(x => x.v));
+      const gheight = SR.evScale(rows.map(x => x.v));
       const gheat = heatOf(rows.map(x => x.v));
       const cols = rows.map(({ g, all, pp, v }) => {
         const tip = groupTip(g, all, 'Click to see the hand grid for these cards.');
         const stack = S.show === 'strategy'
           ? all.f.map((x, k) => `<i style="height:${(100 * x).toFixed(1)}%;background:${colors[k]}"></i>`).join('')
-          : `<i style="height:${(100 * (1 - v / gmax)).toFixed(1)}%;background:none"></i><i style="height:${(100 * v / gmax).toFixed(1)}%;background:${gheat(v)}"></i>`;
+          : `<i style="height:${(100 * (1 - gheight(v))).toFixed(1)}%;background:none"></i><i style="height:${(100 * gheight(v)).toFixed(1)}%;background:${gheat(v)}"></i>`;
         return `<button type="button" class="sr-col" data-g="${g.key}" ${tipAttrs(tip)}><span class="sr-val">${fmt(v)}</span>` +
           `<span class="sr-stack">${stack}</span><span class="sr-lab"><b>${esc(S.by === 'rank' ? g.label : g.label.toUpperCase())}</b><small>${esc(S.by === 'kind' ? g.sub : S.by === 'rank' ? '' : g.sub)}</small></span></button>`;
       }).join('');
@@ -770,7 +770,7 @@ export function initStreetReports(el, ctx) {
           rows: actRows(f), seats: seatRows(p, lvl), note: 'Click to open this card in Browse.' });
         const stack = S.show === 'strategy'
           ? f.map((x, k) => `<i style="height:${(100 * x).toFixed(1)}%;background:${colors[k]}"></i>`).join('')
-          : `<i style="height:${(100 * (1 - value(card) / max)).toFixed(1)}%;background:none"></i><i style="height:${(100 * value(card) / max).toFixed(1)}%;background:${shade(value(card))}"></i>`;
+          : `<i style="height:${(100 * (1 - height(value(card)))).toFixed(1)}%;background:none"></i><i style="height:${(100 * height(value(card))).toFixed(1)}%;background:${shade(value(card))}"></i>`;
         cols += `<button type="button" class="sr-col" style="grid-column:${at++}" data-card="${card}" ${tipAttrs(ctip)}>` +
           (S.show === 'strategy' ? '' : `<span class="sr-val">${fmt(value(card))}</span>`) +
           `<span class="sr-stack">${stack}</span><span class="sr-lab">${cardHtml(card)}</span></button>`;
@@ -866,6 +866,7 @@ export function initStreetReports(el, ctx) {
         // kind of hand (a flush is one suit in four) every cell can fall
         // below that, so there the cut follows the fullest cell of the grid.
         const cut = pick ? Math.min(0.01, 0.05 * Math.max(...grid.flat().map(o => o.fill))) : 0.01;
+        const worth = SR.poolPlayers(lvl, g.cards)[lvl.actor].worth ?? potWorth(lvl, lvl.actor), of = lvl.worth ? 'what winning is worth' : 'the pot';
         for (let i = 0; i < 13; i++) for (let j = 0; j < 13; j++) {
           const o = grid[i][j], full = SR.cellName(i, j), name = full;
           if (!(o.w > 0) || o.fill < cut) { cells += `<div class="sr-cell off${o.all >= 0.01 ? ' other' : ''}"><span>${name}</span></div>`; continue; }
@@ -886,11 +887,11 @@ export function initStreetReports(el, ctx) {
             cells += `<div class="sr-cell" ${lazy(tip, rich)}><div class="sr-fill" style="height:100%;background:${bg}"></div><span>${name}</span>` +
               (Math.abs(d) >= 0.15 ? `<em>${d > 0 ? '+' : '−'}${Math.round(100 * Math.abs(d))}</em>` : '') + `</div>`;
           } else {
-            const share = o.ev / (potWorth(lvl, lvl.actor) || 1), of = lvl.worth ? 'what winning is worth' : 'the pot';
+            const share = o.ev / (worth || 1);
             const t = Math.max(0, Math.min(1, share));
             const rich = () => richTip({ title: full, sub: on, facts: [['EV', `${o.ev.toFixed(2)} bb`], [`Share of ${of}`, pc(share)]] });
             cells += `<div class="sr-cell" ${lazy(`${full} · EV ${o.ev.toFixed(2)} bb (${pc(share)} of ${of})`, rich)}>` +
-              `<div class="sr-fill" style="height:100%;background:${heat(t, 60, 34)}"></div><span>${name}</span><em>${o.ev.toFixed(o.ev >= 10 ? 0 : 1)}</em></div>`;
+              `<div class="sr-fill" style="height:100%;background:${heat(t, 60, 34)}"></div><span>${name}</span><em>${o.ev.toFixed(Math.abs(o.ev) >= 10 ? 0 : 1)}</em></div>`;
           }
         }
         const x = pc(SR.leadShare(a.f, lead));
@@ -898,7 +899,7 @@ export function initStreetReports(el, ctx) {
           : held ? `${esc(held.words)} ${lead.verbs} <b>${x}</b>` : `${lead.verb} <b>${x}</b>`;
         foot = a.w > 0 ? barHtml(a.f, colors, { h: 8 }) : '';
         num = !(a.w > 0) ? '—' : S.mode === 'ev' ? a.ev.toFixed(2) : x;
-        val = !(a.w > 0) ? -1 : S.mode === 'ev' ? a.ev : SR.leadShare(a.f, lead);
+        val = !(a.w > 0) ? -Infinity : S.mode === 'ev' ? a.ev : SR.leadShare(a.f, lead);   // (an EV can be below 0)
       }
       // every grid is the same box whatever it shows: a title line, one line
       // with the number, the 13 by 13 grid across the full width, the bar

@@ -812,7 +812,7 @@ function currentSpotRequest({ quiet = false } = {}) {
       ...sideGame,
     };
   }
-  return {
+  const request = {
     board: state.board.join(''),
     range_oop: editor.textFor(0),
     range_ip: editor.textFor(1),
@@ -830,6 +830,14 @@ function currentSpotRequest({ quiet = false } = {}) {
     // labels only (not part of the fingerprint below): BB, BTN, …
     ...(serverKeepsPositions && positionNames() ? { positions: positionNames() } : {}),
   };
+  // SETUP has no raise cap for two players. A spot that solve-cli saved can
+  // have another one: keep it for as long as nothing else was edited.
+  const cap = state.built && !isThreeWay(state.builtSpot) ? state.builtSpot?.max_raises : null;
+  if (cap != null && cap !== request.max_raises) {
+    const held = { ...request, max_raises: cap };
+    if (spotFingerprint(held) === state.builtFingerprint) return held;
+  }
+  return request;
 }
 
 /** Canonical fingerprint of a SpotRequest: fixed field order + normalized
@@ -1097,8 +1105,8 @@ const RUN_TIPS = {
   loading: 'The save is being opened. It takes the place of what is open now.',
   drift: 'The setup on this page no longer matches the tree that was built. BUILD TREE or SOLVE builds it again from what is on the page now.',
   unbuilt: 'No tree yet. SOLVE builds one from the setup on this page, then solves it.',
-  running: 'The solve is running. The % is how much a perfect opponent could still gain, as a share of the pot. The time left is a guess from how fast it has gone so far.',
-  ended: 'How the last solve ended. The % is how much a perfect opponent could still gain, as a share of the pot.',
+  running: 'The solve is running. The % is how much a perfect opponent could still gain, as a share of the starting pot in chips. The time left is a guess from how fast it has gone so far.',
+  ended: 'How the last solve ended. The % is how much a perfect opponent could still gain, as a share of the starting pot in chips.',
   built: 'The tree is built. Press SOLVE to solve it.',
 };
 

@@ -2,6 +2,18 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.125.1 - 2026-12-28
+
+- In a seven-deuce game a fold reads 0.00 after the flop now, as in every other game. Until now all EVs there were a little too low, by what giving up the pot pays the other player's 7-2. EQR goes by what winning the pot is worth with the prize in it.
+- ODDS in My Hands and Practice, for tournament hands: what a call makes more or less than a fold is told in prize money, and pot odds, MDF and how often a bluff has to work are marked as sums in chips. The EQR and the share of the pot that stood there mixed the two, so they are gone.
+- Reports: comparing two reports where only one has tournament payouts shows no EV change, since one counts prize money and the other chips. With payouts or a side game, reports on bet sizes and the best size box tell EVs in bb and not as a share of the pot. The bars of a turn or river report also show EVs below 0.
+- Trust the read says what its EVs are counted in, and shows the worst case in a winner-take-all tournament, too.
+- A solve that the command-line tool saved with a raise limit of its own no longer says "SETUP changed" though nobody touched it. SOLVE then built the spot anew, and the solution, the locks and the player model were gone.
+- Loading a solve, or solving again, at the very moment WHY finishes its work no longer leaves WHY's copy of the old solve in memory.
+- This is what was missing here of the original GTOpen's versions 1.78.1 and 1.78.2. Thanks to Atatapupu, who found and built it there (issue 346, pull requests 385 and 390).
+- How to play is the same as before, so there is no need to solve a spot again. Reports made before keep their EVs until you make them again.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.125.0 - 2026-12-28
 
 - Seven-deuce after the flop, for two players, from version 1.78.0 of the original GTOpen. A flop you send to Setup/Solve Postflop from a seven-deuce game in the Preflop Lab is solved with the prize now: 7-2 bluffs far more often, and the other player calls a little more.
