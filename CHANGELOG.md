@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.90.0 - 2026-12-29
+
+- Browse with nothing open now says so and has a button to Setup. It used to show an empty grid. A spot that is built or opened after that shows up by itself, also when another window built it.
+- Preflop Lab: where the chart will be, the page now says what to do first, and then that it is building, loading or solving. With pre-solved GTO charts it says so when this computer has no chart files. It used to be an empty box.
+- A spot that is built but not solved now says so in Browse. Every action is played equally often there, and that could be taken for an answer.
+- Preflop Lab: an empty size box now says in grey what it means: "all-in", "no raise", "no 3-bet" or "no 4-bet". It goes along with "All-in as a raise size" and "Max raises".
+- Refresh the page to get this.
+
 ## 1.89.0 - 2026-12-28
 
 - Preflop Lab, tournaments: flops three players see are now valued by the net trained on solved three-player flops, as in cash games since 1.56.0. Until now a game with payouts counted them as checked down to the river, so weak offsuit hands looked too good there, and strong hands and small pairs not good enough. The prizes also took too much from every hand on such a flop, as if three players put their stacks in as often as two do. That now counts half as often.
