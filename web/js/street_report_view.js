@@ -136,7 +136,7 @@ export function initStreetReports(el, ctx) {
 
   const metaOf = r => ({ name: r.name, kind: 'street', street: r.street, board: r.board, cards: r.cards.length,
     positions: r.positions, created: r.created, title: titleOf(r), pot: r.spot?.starting_pot, tags: tagsOf(r) });
-  const tagsOf = r => [...SR.settledTags(r.settled, p => positionLabel(r.positions, p)),
+  const tagsOf = r => [...SR.settledTags(r.settled, p => positionLabel(r.positions, p), r.gone),
     ...(sideLabel(r.spot) ? [{ word: sideLabel(r.spot), tip: 'The solve this report was read from has a side game, so every EV in it has that money in it too.' }] : []),
     ...(r.spot?.icm ? [{ word: payoutsText(r.spot.icm), tip: 'The solve this report was read from has tournament payouts, so its EVs are prize money, counted in big blinds.' }] : [])];
   const titleOf = r => `${r.board.join(' ')} · ${r.street} cards`;
@@ -228,10 +228,20 @@ export function initStreetReports(el, ctx) {
     if (bad) throw bad.reason;
   }
 
-  /** The solve that is open, and what the user settled in it. */
+  /** The solve that is open, and what the user settled in it. A lost reply is
+   *  an error here: a report of locked play must not pass for GTO. */
   async function openSolve() {
-    const [st, locks] = await Promise.all([api.status(), api.locksList().catch(() => null)]);
-    return [st, SR.settledOf(locks, st.trust)];
+    const old = e => { if (e?.status === 404) return null; throw e; };   // an older server has no list
+    const [st, locks, edits] = await Promise.all([api.status(), api.locksList().catch(old), api.lockHistory().catch(old)]);
+    return [st, SR.settledOf(locks, st.trust, edits)];
+  }
+  /** What of it goes into a report's key: read once, when the report is made. */
+  async function keyOf(settled) {
+    if (!settled || settled.print) return SR.settledKey(settled);
+    const plays = [];
+    await inParallel(settled.locks.map((l, i) => [l, i]), async ([l, i]) => { if (l.path) plays[i] = SR.playAt(await readNode(l.path)); });
+    const labels = settled.models.length ? await SR.retry(() => api.locks()) : [];
+    return SR.settledKey(settled, plays, labels.filter(l => l.startsWith('profile:')));
   }
   /** The solve the report was read from is still the one that is open. `going`:
    *  one that runs may have gone on since. Asked before something is read, and
@@ -310,18 +320,18 @@ export function initStreetReports(el, ctx) {
   }
 
   /** Build (or rebuild) the report of the card step at `path` of the open solve. */
-  async function build({ path }) {
+  async function build({ path, unsolved = false }) {
     const seq = ++S.seq;
     Object.assign(S, fresh(), { seq });
     S.busy = 'Reading the solve…';
     render();
     try {
-      const [[st, settled], view] = await Promise.all([openSolve(), readNode(path, true)]);
+      const [[st, settled], view] = await Promise.all([SR.retry(openSolve), readNode(path, true)]);
       if (view.node_type !== 'chance') throw new Error('Pick the report where the next card is dealt.');
-      const street = view.street === 1 ? 'turn' : 'river';
+      const street = view.street === 1 ? 'turn' : 'river', key = await keyOf(settled);
       const seats = spotSeats(st.spot_request);
       // v 2: three players (a page from before that would show two of them)
-      const r = { kind: 'street', v: seats?.length === 3 ? 2 : 1, street, board: view.board, path, name: SR.reportName(view.board, path, street, st.spot_request, settled), settled,
+      const r = { kind: 'street', v: seats?.length === 3 ? 2 : 1, street, board: view.board, path, name: SR.reportName(view.board, path, street, st.spot_request, key), settled: settled && unsolved ? { ...settled, unsolved } : settled, ...(unsolved && !settled ? { gone: true } : {}),
         history: (view.history || []).slice(0, path.length), cards: SR.sortCards(view.available_cards),
         positions: seats, spot: st.spot_request || null, iteration: st.iteration ?? 0,
         created: Date.now(), levels: {}, why: {}, rivers: {}, prior: {} };

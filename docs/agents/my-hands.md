@@ -140,6 +140,29 @@ whole run for one job it cannot read.
   THREE on Setup), so OPEN IN BROWSE can build the very tree that was checked
   (`threeSpot`). The line under the hand says which sizes it was solved with
   and that three players have more than one equilibrium (`threeNote`).
+- THE SIZE OF A MENU is worked out without building its tree (`MwSpot::measure`:
+  the betting on one runout times the runouts; about a millisecond, where a wide
+  single-raised pot takes seconds and three quarters of a GB to build). `menus`
+  measures the ladder and `choose` builds only what may be taken. The
+  quickest-first order goes by it too (`size_of`), in the unit of a two-player
+  flop's MB: a number of three players counts ten times one of two on a graphics
+  card (timed by the original's owner on an RTX 5090) and five times without one
+  or on a Mac's GPU (`AS_TWO`; on an M1 Max two flops of two took 34 and 52 s and
+  a flop of three with three times their numbers 267 s).
+- THE CHOICE (the original's, 1.81.0): "include 3-player flops" beside GPU only
+  (`readOpts().three`, on unless the tick is taken away; shown where the session
+  has such a hand). The jobs are made and kept either way, so CHECK THIS FLOP
+  (`threeButton`, `solveOne`) solves one hand's flop without asking the Lab again.
+  `rowsOf` takes the choice as its fourth argument; its `waits` marks what CHECK
+  THE REST would solve, and `toSolve` picks what a check sends. While one runs the
+  rows go by the ids that were sent (`S.run.ids`), not by the tick, which may
+  have changed since; a check another window started names no ids. A session checked before `THREE_LEVEL` has no such jobs:
+  `threeOnFlop` finds its hands and `addThree` makes the jobs from the game that
+  is open in the Lab, which has to be the session's own (`isGameOf`), and says so
+  when it is not. What went wrong with one hand is said under that hand (`tell`),
+  and in a message naming the session once the user has gone to another (`told`).
+  FILE ORDER keeps the file's order for these flops too; the original puts them
+  last there.
 - THE LIMIT. With a graphics card: what fits it. On a Mac's GPU (`Gpu::Mac`):
   what fits the memory that is free when the flop's turn comes. There is no
   limit by time, since what fits is solved well within the processor's: 532
@@ -194,7 +217,7 @@ whole run for one job it cannot read.
   after it.
 - WHY goes by what the two others do, as in Browse
   ([my-hands-replay.md](my-hands-replay.md#why)). ODDS reads the equity against
-  both others, has no MDF and no EQR while three are in, and `folds` is how often
+  both others, has no MDF while three are in, and `folds` is how often
   BOTH fold. SHARE SOLVES is never given a three-player flop.
 
 ## Live hands, typed in

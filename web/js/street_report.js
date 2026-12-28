@@ -723,28 +723,61 @@ export const STREET_NAMES = ['flop', 'turn', 'river'];
 /** What the user settled in a solve instead of leaving it to be solved: the
  *  locked decisions, the players who play a player model, and how far that read
  *  is trusted. Null when there is nothing. `list`: the server's locks; its
- *  `print` tells two models, or two locks with the same averages, apart (an
- *  older server has none). */
-export function settledOf(list, trust = null) {
-  const locks = (list?.locks || []).map(l => ({ player: l.player, path: l.path, line: l.line || [], freqs: l.freqs }));
-  const models = (list?.profile || []).flatMap((n, p) => (n > 0 ? [p] : []));
-  return locks.length || models.length ? { locks, models, trust: trust ?? null, print: list.print } : null;
+ *  `print` is another text for any other play locked. `history`: its list of
+ *  lock edits, which names the models. */
+export function settledOf(list, trust = null, history = null) {
+  const locks = (list?.locks || []).map(l => ({ player: l.player, path: l.path, line: l.line || [], actions: l.actions || [], freqs: l.freqs }));
+  const models = (list?.profile || []).flatMap((n, p) => (n > 0 ? [{ player: p, name: modelName(history, p) }] : []));
+  return locks.length || models.length ? { locks, models, trust: dialOf(models, trust), print: list.print } : null;
 }
 
+// the dial is about the model only, and full trust is what an unset one means
+const dialOf = (models, trust) => (models?.length && trust != null && trust < 1 ? trust : null);
+// (a report from before 1.128 has the players alone)
+const modelsOf = settled => (settled?.models || []).map(m => (typeof m === 'number' ? { player: m, name: null } : m));
+
+/** The model a player was given last ("Profile locks · IP = Whale", newest
+ *  first), null when the edits do not reach back that far. */
+function modelName(history, player) {
+  const start = `Profile locks · ${['OOP', 'IP'][player]}`;
+  const last = (history?.undo || []).find(l => l === start || l.startsWith(`${start} = `));
+  return last?.slice(start.length + 3) || null;
+}
+
+const UNSOLVED = 'It was not solved again after that, so all other play is still from before.';
+
 /** The tags of a report read from such a solve: [{ word, tip }]. `pos(p)`: a
- *  player's name. */
-export function settledTags(settled, pos) {
-  const tags = [];
-  if (settled?.models.length) {
-    const who = settled.models.map(pos), trust = settled.trust != null && settled.trust < 1 ? `, trusted ${Math.round(100 * settled.trust)}%` : '';
-    tags.push({ word: 'player model', tip: `${who.join(' and ')} ${who.length > 1 ? 'play' : 'plays'} a player model in this solve${trust}, so the report shows play against that, not GTO.` });
+ *  player's name. `settled.unsolved`: made before the solve that answers it;
+ *  `gone`: nothing is settled any more, but the play still answers what was. */
+export function settledTags(settled, pos, gone = false) {
+  const tags = [], models = modelsOf(settled);
+  if (!settled && gone) tags.push({ word: 'locks taken away', tip: 'You took locked play or a player model away after this solve. It was not solved again after that, so the report still shows the answer to it, not GTO.' });
+  if (models.length) {
+    const what = m => (m.name ? `the player model ${m.name}` : 'a player model'), dial = dialOf(models, settled.trust);
+    const who = new Set(models.map(what)).size === 1 && models.length > 1 ? `${models.map(m => pos(m.player)).join(' and ')} play ${what(models[0])}`
+      : models.map(m => `${pos(m.player)} plays ${what(m)}`).join(' and ');
+    tags.push({ word: 'player model', tip: `${who} in this solve${dial != null ? `, trusted ${Math.round(100 * dial)}%` : ''}${settled.unsolved ? `. ${UNSOLVED}` : ', so the report shows play against that, not GTO.'}` });
   }
   if (settled?.locks.length) {
-    const at = settled.locks.map(l => `${pos(l.player)} ${l.line.length ? `after ${l.line.join(', ')}` : 'first to act'}`), more = at.length - 3;
-    tags.push({ word: 'locked play', tip: `You locked play in this solve: ${at.slice(0, 3).join('; ')}${more > 0 ? `; and ${more} more` : ''}. So the report shows the answer to that, not GTO.` });
+    const mix = l => l.actions.map((a, i) => `${a} ${Math.round(100 * l.freqs[i])}%`).join(', ');
+    const at = settled.locks.map(l => `${pos(l.player)} ${l.line.length ? `after ${l.line.join(', ')}` : 'first to act'}${l.actions?.length ? ` (${mix(l)})` : ''}`), more = at.length - 3;
+    tags.push({ word: 'locked play', tip: `You locked play in this solve: ${at.slice(0, 3).join('; ')}${more > 0 ? `; and ${more} more` : ''}. ${settled.unsolved ? UNSOLVED : 'So the report shows the answer to that, not GTO.'}` });
   }
   return tags;
 }
+
+/** The part of a report's key that says what was settled. How often the range
+ *  takes an action at a lock (`freqs`) will not do: it follows how often each
+ *  hand gets there, which moves while the solve runs on. The server's `print`
+ *  is of the locked play itself. An older server has none; then `plays` says
+ *  how each hand plays at each locked decision (`playAt`), and `rates` are the
+ *  labels of the model's own locks, for two models of one name. */
+export const settledKey = (settled, plays = [], rates = []) => settled && (settled.print
+  ? [settled.locks.map(l => [l.player, l.path]), modelsOf(settled).map(m => m.player), settled.trust, settled.print]
+  : [settled.locks.map((l, i) => [l.player, l.path, plays[i] ?? l.freqs]), settled.models, settled.trust, rates]);
+
+/** How each hand plays at the decision of `view`, in one short text. */
+export const playAt = view => numberOf(JSON.stringify(view.players[view.player].hands.map(h => [h.combo, h.strategy])));
 
 // a spot without the players' names, which are labels only
 const spotOnly = spot => { if (!spot) return null; const { positions, seats, ...rest } = spot; void positions; void seats; return rest; };
@@ -756,8 +789,9 @@ export const numberOf = text => {
 };
 
 /** The key a report is kept under. It holds the line, the spot and what the
- *  user settled in the solve: building the same again replaces the old report,
- *  and the same cards in another spot, or with play locked, are a new one. */
+ *  user settled in the solve (`settledKey`): building the same again replaces
+ *  the old report, and the same cards in another spot, or with play locked, are
+ *  a new one. */
 export function reportName(board, path, street, spot = null, settled = null) {
   const steps = path.map(s => s.type === 'card' ? 'c' + s.card : 'a' + s.index).join(',');
   return `${street} cards ${board.join('')} ${steps}`.trim() + (spot ? ` #${numberOf(JSON.stringify([spotOnly(spot), settled]))}` : '');
@@ -775,5 +809,15 @@ export function sameSpot(a, b) {
 export function sameSolve(report, status, settled = null, going = false) {
   const now = status?.iteration ?? 0, then = report.iteration ?? 0;
   return sameSpot(status?.spot_request, report.spot) && (going ? now >= then : now === then)
-    && (report.settled === undefined || JSON.stringify(report.settled) === JSON.stringify(settled));
+    && (report.settled === undefined || sameSettled(report.settled, settled, going));
+}
+
+// Two prints say it all: the range's frequencies at a lock move while the
+// solve goes on. Without them a saved solve comes back without the names of
+// its models: only two known names can differ.
+function sameSettled(a, b, going) {
+  const known = modelsOf(a).every((m, i) => m.name && modelsOf(b)[i]?.name), prints = a?.print && b?.print;
+  const text = s => JSON.stringify(s && [s.locks.map(l => [l.player, l.path, prints || going ? null : l.freqs]),
+    modelsOf(s).map(m => [m.player, known && !prints ? m.name : null]), dialOf(s.models, s.trust), prints ? s.print : null]);
+  return text(a) === text(b);
 }

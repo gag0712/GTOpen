@@ -163,6 +163,18 @@ assert.equal(P.real('var(--c-check)'), second['--c-check'], 'not the value of th
 assert.equal(textOn('var(--c-range)'), '#000');
 assert.equal(textOn('var(--c-bet3)'), '#fff');
 
+// SIZES in My Hands: a hand's cell shows a check, six sizes and an all-in side by side
+const { chartColors } = await import('../web/js/hand_panel.js');
+{
+  const { sizes, check, jam } = chartColors(), all = { check, ...sizes, jam };
+  const [d, pair] = closest(all, Object.keys(all));
+  assert.ok(d >= 10, `${pair} are ${d.toFixed(1)} apart`);
+  for (const eye of Object.keys(EYES)) sizes.forEach((c, i) => assert.ok(!i || lab(c, eye)[0] < lab(sizes[i - 1], eye)[0], `${eye}: a bigger size is darker`));
+  // black text on the three lightest, white on the rest
+  sizes.forEach((c, i) => assert.ok((i < 3 ? 21 / white(c) : white(c)) > 4.5, `text on ${c}`));
+  for (const c of [check, jam]) assert.ok(white(c) > 4.5, `text on ${c}`);
+}
+
 // the second scale, and its dark one for white text: lighter all the way for every eye, and a tenth is seen
 const hex = rgb => '#' + rgb.match(/\d+/g).map(v => (+v).toString(16).padStart(2, '0')).join('');
 for (const [heat, least] of [[P.heat, 4.5], [t => P.heat(t, 60, 34), 3]]) {

@@ -19,6 +19,7 @@ import { replayFrames, rankWords } from './hand_replay.js';
 import { moneyAt, mdfAt, inChips } from './hand_odds.js';
 import { prizeMode } from './postflop_ev.js';
 import { told, num, timeline } from './hand_words.js';
+import { placeOf } from './hand_sizes.js';
 import { RARE_STEP } from './preflop_reach.js';
 import { seatNames } from './seat_names.js';
 import { gainsBySeat, prizeWith } from './preflop_side_game.js';
@@ -105,6 +106,7 @@ export function graded(d, i) {
   };
   // (`three`: no WHY was kept, whatever the answer)
   if (!same && d.why?.none !== 'three') delete out.why;
+  if (!same && d.sizes?.rows) out.sizes = { ...d.sizes, you: placeOf(d.sizes, d.actions[i]) };
   if (Array.isArray(d.whys)) out.whys = d.whys.filter(w => w.base === i || w.target === i);
   return out;
 }

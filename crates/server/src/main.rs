@@ -58,6 +58,7 @@ mod rangelab;
 mod report_card;
 mod report_queue;
 mod resize;
+mod river_sizes;
 mod share;
 mod sweep;
 mod three_reports;
