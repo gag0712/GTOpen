@@ -195,11 +195,12 @@ Locks, two players or three:
   OLD SOLVE note goes by it (`setLockHistory` in `web/js/browse.js`): after a
   LOAD, in a second window and after a solve that was stopped at once, too.
   Without it, from an older server, the page counts solves.
-- The lock box locks the decision on screen, `lockPath`, whose name stands on
+- The lock box locks the decision on screen, `solvePath`, whose name stands on
   it. `path` is already the next one while that is read (seconds on a big flop),
-  and a lock clicked then went there. `lockPath` is null while nothing on screen
-  is of the open solve: right after BUILD and LOAD, and at a decision solved
-  with other sizes.
+  and a lock clicked then went there. DRILL HERE and the street report go by it
+  too, and the arrows of the actions and the card picker by `viewPath`. That one
+  is null right after BUILD, LOAD and on the way to or from a decision solved
+  with other sizes; `solvePath` is null at such a decision as well.
 - A SOLVE or a change of the locks can wait for the solver, which SAVE has until
   its file is written. When another spot is open by then the reply is 409
   (`OTHER_SPOT`, `locks_changed` in `main.rs`, `still_open` in

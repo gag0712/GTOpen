@@ -1,5 +1,6 @@
 // The lock box of Browse (web/js/browse.js), run as it is against a small server made up here: which decision its
-// buttons lock, and when the page says that the solve on screen is from before the last lock change.
+// buttons lock, and when the page says that the solve on screen is from before the last lock change. Then the other
+// buttons of the decision on screen while the next one is read.
 // node tools/test_lock_box.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -22,10 +23,11 @@ const where = path => `7s5d2c ${path.map(s => s.card || ACTIONS[s.index].label).
 const actor = path => (path.length - 1 - path.findLastIndex(s => s.card)) % open.players;
 
 function decision(path) {
-  const player = actor(path), cards = path.filter(s => s.card).map(s => s.card);
+  const player = actor(path), cards = path.filter(s => s.card).map(s => s.card), deals = open.deals === where(path);
   const hands = p => HELD.map(([c1, c2]) => ({ c1, c2, weight: 1, reach: 1, valid: 1, eq: 0.5, ev: 30, strategy: p === player ? [0.5, 0.5] : null }));
   return {
-    node_type: 'action', street: cards.length, player, board: ['7s', '5d', '2c', ...cards], pot: 60, put: Array(open.players).fill(0),
+    ...(deals ? { node_type: 'chance', street: cards.length + 1, available_cards: ['Ah', 'Kc'] } : { node_type: 'action', street: cards.length, drill: true }),
+    player, board: ['7s', '5d', '2c', ...cards], pot: 60, put: Array(open.players).fill(0),
     actions: ACTIONS, locked: open.locks.includes(where(path)), players: Array.from({ length: open.players }, (_, p) => ({ hands: hands(p) })),
     history: path.map((s, i) => (s.card ? { kind: 'card', street: 1, pot: 60, card: s.card }
       : { kind: 'action', street: 0, player: actor(path.slice(0, i)), pot: 60, stack: 100, actions: ACTIONS, chosen: s.index })),
@@ -184,6 +186,69 @@ for (const players of [2, 3]) {
   open.solves++;
   await read();
   assert.equal(old(), '', `${players} players, solved with the lock`);
+}
+
+// ----- the other buttons of the decision on screen, while the next one is read -----
+let went = [];
+b.onDrill = path => went.push(['drill', where(path)]);
+b.onStreetReport = path => went.push(['report', where(path)]);
+const button = sel => els.actionList.querySelector(sel);
+const card = rank => els.cardPicker.querySelectorAll('.pick').find(x => !x.classList.contains('used') && words(x).includes(rank));
+for (const players of [2, 3]) {
+  const line = Array(players).fill(act(0));
+  opens(players, { deals: where(line) });
+  b.reset();
+  await read();
+
+  // the arrow of an action: a double click is one step, as a slower second click is
+  let there = slowly();
+  const arrow = () => els.actionList.querySelectorAll('.at-go')[1];
+  arrow().click();
+  arrow().click();
+  assert.deepEqual(b.path, [act(1)], `${players} players: a double click`);
+  there();
+  await wait(5);
+  assert.deepEqual(b.view.history.map(h => h.chosen), [1]);
+  arrow().click();
+  await wait(5);
+  assert.deepEqual(b.path, [act(1), act(1)]);
+
+  // DRILL HERE, also when it is drawn again meanwhile (HANDS OF, a filter)
+  await b.navigate([act(1)]);
+  there = slowly();
+  b.navigate([]);
+  b.renderActions();
+  went = [];
+  button('.drill-here').click();
+  assert.deepEqual(went, [['drill', where([act(1)])]]);
+  there();
+  await wait(5);
+
+  // a card for the turn, and the report of every turn card
+  await b.navigate(line);
+  there = slowly();
+  b.navigate([]);
+  b.renderActions();
+  went = [];
+  button('.street-report').click();
+  assert.deepEqual(went, [['report', where(line)]]);
+  card('K').click();
+  assert.deepEqual(b.path, [...line, { type: 'card', card: 'Kc' }], `${players} players: a card`);
+  there();
+  await wait(5);
+  assert.deepEqual(b.view.board, ['7s', '5d', '2c', 'Kc']);
+
+  // another solve is open: nothing on screen goes anywhere in it before its first decision is there
+  await b.navigate([act(1)]);
+  opens(players);
+  b.reset();
+  assert.equal(button('.drill-here'), null);
+  arrow().click();
+  assert.deepEqual(b.path, []);
+  await read();
+  arrow().click();
+  await wait(5);
+  assert.deepEqual(b.path, [act(1)]);
 }
 
 console.log('test_lock_box: ok');

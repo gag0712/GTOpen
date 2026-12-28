@@ -10,6 +10,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - A flop for three players is still solved without the prize, and the page says so.
 - It solves on the processor, on a graphics card and on a Mac's GPU. Flops without the prize give the same results as before.
 - A save with the prize does not open in a GTOpen from before this version.
+- On Browse the arrow of an action goes on from the decision you see. While the next decision was loading, a second click went two decisions on. DRILL HERE, the turn and river report and the cards to pick follow the same rule.
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.124.0 - 2026-12-28

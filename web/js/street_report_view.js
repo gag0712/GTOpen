@@ -18,6 +18,7 @@ import * as SR from './street_report.js';
 import { reportTimestamp } from './report_labels.js';
 import { either, heat, onColors } from './palette.js';
 import { eqrTip, potWorth } from './range_compare.js';
+import { sideLabel } from './postflop_side_game.js';
 
 const STREET_UP = ['FLOP', 'TURN', 'RIVER'];
 const TABS = [['chart', 'Chart'], ['grids', 'Grids'], ['paths', 'Barrel paths'], ['sizes', 'Best size'], ['table', 'Table'], ['compare', 'Compare']];
