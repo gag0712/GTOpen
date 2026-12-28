@@ -5,8 +5,9 @@
 // One pass of a seat: its pots are priced (heads_up, product, deck_N, exact;
 // before them prizes and after them split in a game with payouts or a side
 // game), leaves turns the
-// prices into values, up_sum and up_own carry them to the root and update the
-// seat's strategy, down and masses give the seat its new reaches.
+// prices into values (seven_deuce adds its prize), up_sum and up_own carry them
+// to the root and update the seat's strategy, down and masses give the seat its
+// new reaches.
 //
 // Most kernels run one thread for each class of each entry of a work list.
 
@@ -92,12 +93,19 @@ struct Tables {
     device const float* stakes;
     device const float4* cards;
     device float* rows;
+    // The seven-deuce prize's (seven_deuce.metal): the one at each terminal, how
+    // often 7-2 beats each class, and where a seat under a trust dial has its own
+    // range for a reach block.
+    device const struct Seven* sevens;
+    device const float2* beats;
+    device const uint* own_rows;
     float low, high; // limits of the calibrated realization
     uint seats;
     uint blockers;
     uint blocks;   // reach blocks that others see
     float trust;   // how likely a seat is the player it was read as
     uint arena;    // where the learners' arenas start, behind the game's own
+    packed_float2 amounts; // what one player pays for 7-2 offsuit and suited
 };
 
 struct Args {

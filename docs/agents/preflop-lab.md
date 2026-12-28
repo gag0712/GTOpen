@@ -179,12 +179,15 @@ game). Config shape (see `PreflopConfig` in
   `s.side` and `s.icm` stay `None`): terminals price chips as in the plain
   game, then `add_seven_deuce` (`preflop/seven_deuce.rs`; on the card
   `gpu/seven_deuce.cu`, after every chip kernel and before the blockers
-  rescale) adds the prize hand by hand. A flop with chips behind uses the
-  numbers of `FlopPlay`, fitted on solved flops. Ask `pays_beyond_chips()` for
-  "not chips alone", `has_side_game()` for "money moves to seats that
-  folded". Not priced after the flop: an export carries a `side_note` that
-  the postflop page shows. Tests: `seven_deuce_*` in `side_game_tests.rs` and
-  the seven-deuce cases of the GPU suites.
+  rescale; on a Mac's GPU `metal/preflop/seven_deuce.metal`, after `leaves`)
+  adds the prize hand by hand: a change of one is a change of all three. Under
+  the trust dial it goes by the range of the type that plays, never by the
+  mixture. A flop with chips behind uses the numbers of `FlopPlay`, fitted on
+  solved flops. Ask `pays_beyond_chips()` for "not chips alone",
+  `has_side_game()` for "money moves to seats that folded". Not priced after
+  the flop: an export carries a `side_note` that the postflop page shows.
+  Tests: `seven_deuce_*` in `side_game_tests.rs` and the seven-deuce cases of
+  the GPU suites.
 - Bounties: `icm.bounties` (`{seats, elsewhere, paid, start?}`, the payouts'
   unit; the form counts in starting bounties) adds the bounties taken and a
   chip share of the ones left to every ICM outcome (`icm/bounty.rs`,

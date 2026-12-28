@@ -164,7 +164,8 @@ Covered is every game the page builds, with two to nine seats: side pots, antes,
 straddles, splash pots, rake, blockers, the learned flop values, payouts and
 bounties, side games, and the older ways to value a flop or a pot of three that
 saved games still name. So are frozen seats, player models, locks, HERO and
-"trust the read" at any percentage.
+"trust the read" at any percentage. Seven-deuce has a kernel of its own
+(`seven_deuce.metal`), which adds the prize to the chips at each ending.
 
 The CPU solves, and the page says so before the solve:
 
@@ -207,9 +208,10 @@ How it works:
   on top: `split` adds it for the two, `prizes` for those who folded. How often
   the two split is worked out with the other matchups, for the ranges of such
   all-ins only (`tie_rows`).
-- A side game goes the same way: a pot is worth its chips net of rake and the side
-  game's money. The nets' corrections are shares of the pot before rake, so for
-  them `gross` puts the rake back (1 with payouts, which have none).
+- A side game other than seven-deuce goes the same way: a pot is worth its chips
+  net of rake and the side game's money. The nets' corrections are shares of the
+  pot before rake, so for them `gross` puts the rake back (1 with payouts, which
+  have none).
 - The leaf nets run on the GPU as well (`nets.rs`, `nets.metal`), every 5 rounds
   (`REFRESH_EVERY`) and at a check. Everybody's ranges go down the tree under the
   average strategies, the flops go through a net 256 at a time, and the CPU's

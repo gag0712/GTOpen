@@ -36,7 +36,7 @@ pub(crate) enum Decided {
 
 /// One terminal where a player can win the prize.
 pub(crate) struct Stake {
-    /// Read by the GPU engine.
+    /// Read by the engine in `gpu/`.
     #[cfg_attr(not(feature = "card"), allow(dead_code))]
     pub node: u32,
     pub decided: Decided,
@@ -127,7 +127,8 @@ impl SevenDeuce {
         })
     }
 
-    fn at(&self, node: usize) -> Option<&Stake> {
+    /// The prize at terminal `node`, if there is one.
+    pub fn at(&self, node: usize) -> Option<&Stake> {
         self.stakes.get(self.index[node] as usize)
     }
 }

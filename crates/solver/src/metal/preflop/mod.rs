@@ -19,6 +19,8 @@
 mod nets;
 #[cfg(test)]
 mod nets_tests;
+#[cfg(test)]
+mod seven_deuce_tests;
 mod size;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,21 +38,27 @@ use super::{
     gone,
 };
 use crate::preflop::{
-    equity::{class_prob, NUM_CLASSES},
+    equity::{class_index, class_prob, NUM_CLASSES},
     metal_plan::{self, Blocks, DeckTables, Equities, Plan, Price, Span, ThreeTables, LANES},
     rnr::PfTrustReadout,
     sample_share::{self, ALL_SAMPLES, LEARN_SEED},
     PreflopSolver,
 };
 
-/// The kernels, with the number they share with `plan.rs`, and those of the
-/// leaf nets for a game that has some to ask.
-fn source(nets: Option<&Nets>) -> String {
+/// The kernels, with the number they share with `plan.rs`, the one for a prize
+/// for 7-2 in a game that has it, and those of the leaf nets for a game that has
+/// some to ask.
+fn source(s: &PreflopSolver, nets: Option<&Nets>) -> String {
     let most = metal_plan::MOST_CHOICES;
     let mut source = format!(
         "#define MOST {most}\n#line 1\n{}",
         include_str!("kernels.metal")
     );
+    if s.seven_deuce.is_some() {
+        let [offsuit, suited] = [false, true].map(|suited| class_index(5, 0, suited));
+        source += &format!("#define OFFSUIT {offsuit}u\n#define SUITED {suited}u\n#line 1\n");
+        source += include_str!("seven_deuce.metal");
+    }
     if let Some(nets) = nets {
         source += &nets.defines();
         source += "#line 1\n";
@@ -131,6 +139,9 @@ struct Tables {
     stakes: u64,
     cards: u64,
     rows: u64,
+    sevens: u64,
+    beats: u64,
+    own_rows: u64,
     low: f32,
     high: f32,
     seats: u32,
@@ -138,6 +149,7 @@ struct Tables {
     blocks: u32,
     trust: f32,
     arena: u32,
+    amounts: [f32; 2],
 }
 
 /// `Args` in kernels.metal.
@@ -176,6 +188,8 @@ enum Which {
     Deck(u8),
     Exact,
     Leaves,
+    /// What a prize for 7-2 adds to the leaves.
+    SevenDeuce,
     Sum,
     Own,
     Discount,
@@ -190,7 +204,7 @@ enum Which {
 }
 
 impl Which {
-    const ALL: [Which; 27] = [
+    const ALL: [Which; 28] = [
         Which::Down,
         Which::Masses,
         Which::Ranks,
@@ -201,6 +215,7 @@ impl Which {
         Which::Split,
         Which::Exact,
         Which::Leaves,
+        Which::SevenDeuce,
         Which::Sum,
         Which::Own,
         Which::Discount,
@@ -242,6 +257,7 @@ impl Which {
             Which::Split => "split",
             Which::Exact => "exact",
             Which::Leaves => "leaves",
+            Which::SevenDeuce => "seven_deuce",
             Which::Sum => "up_sum",
             Which::Own => "up_own",
             Which::Discount => "discount",
@@ -262,7 +278,7 @@ impl Which {
         match self {
             Which::Deck(_) => DECK_GROUP,
             Which::Exact => EXACT_GROUP,
-            Which::Prizes => PRIZE_GROUP,
+            Which::Prizes | Which::SevenDeuce => PRIZE_GROUP,
             Which::Payouts => PAYOUT_GROUP,
             _ => GROUP,
         }
@@ -274,7 +290,7 @@ impl Which {
             Which::Masses => 1,
             Which::Ranks => 13,
             Which::Deck(_) => DECK_GROUP,
-            Which::Prizes => PRIZE_GROUP,
+            Which::Prizes | Which::SevenDeuce => PRIZE_GROUP,
             Which::Exact => EXACT_GROUP / EXACT_POTS,
             Which::Flops | Which::Said | Which::Blocked => args.mode as usize * NUM_CLASSES,
             Which::Inputs => args.outputs as usize,
@@ -295,6 +311,7 @@ impl Which {
             Which::Exact => 70,
             Which::HeadsUp | Which::Product | Which::Split | Which::Matchups => 300,
             Which::Leaves | Which::Own => 60,
+            Which::SevenDeuce => 100,
             Which::Flops | Which::Blocked => 1000,
             Which::Layer => (ROWS as u32 * args.inputs * args.outputs / 1000).max(1) as u64,
             Which::Payouts => 15000,
@@ -310,6 +327,8 @@ impl Which {
             Which::Deck(_) => 32,
             // how often each of nine seats beats each, and the seat's values
             Which::Prizes => return vec![81 * 4, 12 * 4],
+            // the odds against both 7-2 with each of nine seats
+            Which::SevenDeuce => return vec![9 * 2 * 4],
             Which::Exact => return vec![EXACT_SHARED],
             _ => return Vec::new(),
         };
@@ -429,7 +448,7 @@ impl MetalPreflop {
         room: impl FnOnce(u64) -> Option<u64>,
     ) -> Result<MetalPreflop, String> {
         let nets = Nets::of(s);
-        let device = Device::open(&source(nets.as_ref()))?;
+        let device = Device::open(&source(s, nets.as_ref()))?;
         let plan = Plan::new(s)?;
         let bytes = bytes_of(s, &plan);
         let nets = nets.map(|nets| nets.lay_out(s, &plan));
@@ -460,9 +479,13 @@ impl MetalPreflop {
             .flat_map(|nets| nets.asked.asks.iter().flatten())
             .map(|op| op.which)
             .collect();
+        let prize = s.seven_deuce.as_deref();
         let mut kernels = Vec::new();
         for w in &Which::ALL {
-            let wanted = !w.of_nets() || asks.contains(w);
+            let wanted = match w {
+                Which::SevenDeuce => prize.is_some(),
+                _ => !w.of_nets() || asks.contains(w),
+            };
             let kernel = wanted.then(|| device.kernel(w.name(), w.group()));
             kernels.push(match kernel {
                 Some(Err(_)) if w.of_nets() => None,
@@ -481,6 +504,7 @@ impl MetalPreflop {
             Which::Deck(_) => s.multiway.is_some(),
             Which::Exact => s.three_way.is_some(),
             Which::Prizes => s.icm.is_some(),
+            Which::SevenDeuce => prize.is_some(),
             _ => false,
         };
         let fits = |w: &Which| {
@@ -542,7 +566,7 @@ impl MetalPreflop {
             Some(t) => put(device.upload(&t.as_read))?,
             None => nodes,
         };
-        let tables = Tables {
+        let mut tables = Tables {
             nodes,
             read_nodes,
             sources: put(device.upload(&plan.sources))?,
@@ -591,11 +615,24 @@ impl MetalPreflop {
             blocks: plan.reach_blocks as u32,
             trust: trust.map_or(1.0, |t| t.trust),
             arena: arena_len as u32,
+            ..Tables::default()
         };
+        if let Some(prize) = prize {
+            // (0 for suited 7-2 where that wins nothing)
+            let beats = |k: usize| prize.beats.get(k).copied().unwrap_or(0.0);
+            let beats: Vec<_> = (0..NUM_CLASSES)
+                .map(|h| [beats(h), beats(NUM_CLASSES + h)])
+                .collect();
+            tables.sevens = put(device.upload(&plan.sevens))?;
+            tables.beats = put(device.upload(&beats))?;
+            tables.own_rows = put(device.upload(&plan.own_rows))?;
+            tables.amounts[..prize.classes.len()].fill(prize.amount);
+        }
 
         let schedule = Schedule {
             plan,
             blockers: s.cfg.card_removal,
+            prize: prize.is_some(),
         };
         let learners: Vec<usize> = match trust {
             Some(t) => [&[t.hero][..], &t.seats].concat(),
@@ -1115,14 +1152,16 @@ fn bytes_of(s: &PreflopSolver, plan: &Plan) -> u64 {
         + plan.prize_items.len()
         + plan.masks.len()
         + plan.winners.len()
-        + plan.changes.len();
+        + plan.changes.len()
+        + plan.own_rows.len();
     let as_read = plan.trust.as_ref().map_or(&[][..], |t| &t.as_read);
     let tables = size_of_val(&plan.nodes[..])
         + size_of_val(as_read)
         + size_of_val(&plan.items[..])
         + size_of_val(&plan.leaves[..])
         + size_of_val(&plan.terms[..])
-        + size_of_val(&plan.prizes[..]);
+        + size_of_val(&plan.prizes[..])
+        + size_of_val(&plan.sevens[..]);
     (floats * 4 + tables) as u64 + TABLES
 }
 
@@ -1151,12 +1190,14 @@ fn end(ops: &mut [Op]) {
 struct Schedule<'a> {
     plan: &'a Plan,
     blockers: bool,
+    /// Whether 7-2 wins one.
+    prize: bool,
 }
 
 impl Schedule<'_> {
     fn pass(&self, p: usize) -> Pass {
         let (mut price, mut learn, mut down) = (Vec::new(), Vec::new(), Vec::new());
-        self.price(p, &mut price);
+        self.price(p, false, &mut price);
         self.up(p, 0, &mut learn);
         for level in &self.plan.down {
             push(&mut down, op(Which::Down, level[p], p, 0));
@@ -1221,13 +1262,17 @@ impl Schedule<'_> {
         let read = self.plan.trust.as_ref().map_or(&[][..], |t| &t.seats);
         let mut ops = Vec::new();
         for p in 0..self.plan.seats {
-            self.price(p, &mut ops);
-            if read.contains(&p) {
-                self.value(p, 3, 2 * p, &mut ops);
-                self.value(p, 4, 2 * self.plan.seats + p, &mut ops);
-            } else {
-                let best = if s.constrained_br(p) { 3 } else { 2 };
-                self.value(p, best, 2 * p, &mut ops);
+            let (read, given) = (read.contains(&p), 2 * self.plan.seats + p);
+            if read && self.prize {
+                // (its leaves are worth something else to the player it was read as)
+                self.price(p, true, &mut ops);
+                self.value(p, 4, given, &mut ops);
+            }
+            self.price(p, false, &mut ops);
+            let best = if read || s.constrained_br(p) { 3 } else { 2 };
+            self.value(p, best, 2 * p, &mut ops);
+            if read && !self.prize {
+                self.value(p, 4, given, &mut ops);
             }
             self.value(p, 1, 2 * p + 1, &mut ops);
         }
@@ -1237,7 +1282,7 @@ impl Schedule<'_> {
     /// HERO's value under the average strategies.
     fn readout(&self, hero: usize) -> Vec<Op> {
         let mut ops = self.all_down(1);
-        self.price(hero, &mut ops);
+        self.price(hero, false, &mut ops);
         self.value(hero, 1, 2 * hero + 1, &mut ops);
         ops
     }
@@ -1259,8 +1304,10 @@ impl Schedule<'_> {
         ops
     }
 
-    /// The values of seat `p`'s leaves.
-    fn price(&self, p: usize, ops: &mut Vec<Op>) {
+    /// The values of seat `p`'s leaves. A prize for 7-2 goes by its own range as
+    /// well: under a trust dial that is the learner's or, for `as_read`, that of
+    /// the player it was read as.
+    fn price(&self, p: usize, as_read: bool, ops: &mut Vec<Op>) {
         let seat = &self.plan.by_seat[p];
         push(ops, op(Which::Prizes, seat.prizes, p, 0));
         end(ops);
@@ -1281,6 +1328,13 @@ impl Schedule<'_> {
         }
         push(ops, op(Which::Leaves, seat.leaves, p, 0));
         end(ops);
+        if self.prize {
+            let trust = self.plan.trust.as_ref();
+            let two = trust.is_some_and(|t| t.seats.contains(&p));
+            let own = if two { 1 + as_read as u32 } else { 0 };
+            push(ops, op(Which::SevenDeuce, seat.leaves, p, own));
+            end(ops);
+        }
     }
 
     /// Seat `p`'s values from the leaves to the root (`up_own` for `mode`).
