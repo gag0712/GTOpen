@@ -138,9 +138,12 @@ fn a_save_from_before_the_all_in_rules_changed_is_what_it_was() {
         Value::Array(line.iter().map(act).collect())
     });
     let picture = || {
-        lines
-            .clone()
-            .map(|path| s.post("node", json!({ "path": path })))
+        lines.clone().map(|path| {
+            let mut view = s.post("node", json!({ "path": path }));
+            // which solve it is of: another one after each LOAD
+            view.as_object_mut().unwrap().remove("solve").unwrap();
+            view
+        })
     };
     let can = |views: &[Value; 3]| views.each_ref().map(labels);
 
