@@ -34,12 +34,13 @@ winner's cards, so it is not a payoff table: call `Spot::fold_values` and
 `fold_cfv`/`showdown_cfv` directly, wherever a terminal's value for a hand is
 wanted, or the prize is lost there. The walk that takes a river's endings side
 by side (`river.rs`) adds it to each of them. On a card `GpuSolver::add_prize`
-runs after the terminal kernels of a sweep, on a Mac's GPU METAL. WHY adds it
-pair by pair (`HandPrize::pair`). `prize: true` in a node's reply says that the
-EVs count it. Every page path that fills Setup from a spot calls
-`postflopSide.set(spot)`. My Hands and Practice solve such flops with the
-prize too. Tests: `crates/solver/tests/seven_deuce.rs`, `tests/reasons.rs`,
-`river.rs`, `gpu_seven_deuce_matches_cpu` and
+runs after the terminal kernels of a sweep; on a Mac's GPU these add it
+themselves (`SEVEN_DEUCE` in `metal/kernels.metal`). WHY adds it pair by pair
+(`HandPrize::pair`). `prize: true` in a node's reply says that the EVs count it.
+Every page path that fills Setup from a spot calls `postflopSide.set(spot)`. My
+Hands and Practice solve such flops with the prize too. Tests:
+`crates/solver/tests/seven_deuce.rs`, `tests/reasons.rs`, `river.rs`,
+`gpu_seven_deuce_matches_cpu`, `seven_deuce` in `tests/metal.rs` and
 `node tools/test_preflop_side_game.mjs`.
 
 ## Three players
