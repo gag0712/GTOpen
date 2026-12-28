@@ -468,38 +468,100 @@ fn side_games() {
         ),
     ];
     for kind in games {
-        for (blockers, model) in [
-            (true, "coupled_deck_v1"),
-            (false, "coupled_deck_v1"),
-            (false, "legacy_product"),
-        ] {
-            let mut kind = kind.clone();
-            kind["card_removal"] = json!(blockers);
-            if kind.get("leaf_net_3p").is_some() && model == "legacy_product" {
-                continue; // (the three-player net has no such games)
-            }
-            println!("{kind}, {model}");
-            let build = || {
-                let mut s = game(kind.clone());
-                assert!(s.realization_note.is_empty(), "{}", s.realization_note);
-                s.set_multiway_equity_model(model).unwrap();
-                match kind["realization"] == "leafnet" {
-                    true => with_nets(s),
-                    false => s,
-                }
-            };
-            same_solve(build, 25);
-            // (and it counts for something)
-            let mut without = kind.clone();
-            without.as_object_mut().unwrap().remove("side_game");
-            let evs = |kind: &Value| {
-                let mut s = game(kind.clone());
-                (0..6).for_each(|_| s.iterate());
-                MetalPreflop::new(&s).unwrap().gaps_and_evs().unwrap().1
-            };
-            assert!(far(&evs(&kind), &evs(&without)) > 0.01);
-        }
+        same_with_a_side_game(kind, 0.01);
     }
+}
+
+/// The same solve with blockers and without, and by the older way to price a pot
+/// of three, of a side game that makes a difference of `least` bb to somebody.
+fn same_with_a_side_game(kind: Value, least: f64) {
+    for (blockers, model) in [
+        (true, "coupled_deck_v1"),
+        (false, "coupled_deck_v1"),
+        (false, "legacy_product"),
+    ] {
+        let mut kind = kind.clone();
+        kind["card_removal"] = json!(blockers);
+        if kind.get("leaf_net_3p").is_some() && model == "legacy_product" {
+            continue; // (the three-player net has no such games)
+        }
+        println!("{kind}, {model}");
+        let build = || {
+            let mut s = game(kind.clone());
+            assert!(s.realization_note.is_empty(), "{}", s.realization_note);
+            s.set_multiway_equity_model(model).unwrap();
+            match kind["realization"] == "leafnet" {
+                true => with_nets(s),
+                false => s,
+            }
+        };
+        same_solve(build, 25);
+        let mut without = kind.clone();
+        without.as_object_mut().unwrap().remove("side_game");
+        let evs = |kind: &Value| {
+            let mut s = game(kind.clone());
+            (0..6).for_each(|_| s.iterate());
+            MetalPreflop::new(&s).unwrap().gaps_and_evs().unwrap().1
+        };
+        let counts = far(&evs(&kind), &evs(&without));
+        println!("  the side game counts for {counts:.1e} bb");
+        assert!(counts > least);
+    }
+}
+
+fn prize_for_seven_deuce(amount: f64, suited: bool, everyone: bool) -> Value {
+    json!({"kind": "seven_deuce", "amount": amount, "suited": suited, "everyone": everyone})
+}
+
+/// Who wins with 7-2 is paid by everyone dealt in, or only by those who did not
+/// fold: at flops with chips behind, by the nets' answers and without, all in,
+/// with side pots and in pots of many.
+#[test]
+fn seven_deuce() {
+    let with = |n: usize, changes: Value, prize: (f64, bool, bool)| {
+        let mut kind = seats(n, changes);
+        kind["side_game"] = prize_for_seven_deuce(prize.0, prize.1, prize.2);
+        kind
+    };
+    let nets = json!({"stack": 40.0, "realization": "leafnet", "leaf_net": "v4",
+        "leaf_net_3p": "v1"});
+    let two_nets = json!({"stack": 40.0, "realization": "leafnet", "leaf_net": "v4",
+        "max_raises": 3, "no_flop_no_drop": false});
+    let games = [
+        with(
+            2,
+            json!({"max_raises": 3, "add_allin": true}),
+            (5.0, true, true),
+        ),
+        with(2, json!({"realization": "calibrated"}), (20.0, false, true)),
+        with(2, two_nets, (5.0, true, false)),
+        with(
+            3,
+            json!({"stacks": [25.0, 4.0, 18.0], "ante": 0.125, "add_allin": true}),
+            (5.0, false, true),
+        ),
+        with(3, nets.clone(), (3.0, true, true)),
+        with(
+            4,
+            json!({"stack": 30.0, "stacks": [30.0, 8.0, 15.0, 22.0], "max_raises": 1,
+                "add_allin": true}),
+            (8.0, true, false),
+        ),
+        with(4, nets, (5.0, true, true)),
+        with(
+            5,
+            json!({"realization": "balanced", "bb_ante": 1.0, "max_raises": 1}),
+            (20.0, false, false),
+        ),
+    ];
+    for kind in games {
+        // (7-2 is rare, and who pays for it today wins with it tomorrow)
+        same_with_a_side_game(kind, 5e-3);
+    }
+    // nine who jam or fold
+    let nine = json!({"stack": 6.0, "limp": false, "open_raises": [], "max_raises": 1,
+        "add_allin": true, "card_removal": true, "ante": 0.2});
+    same_solve(|| game(with(9, nine.clone(), (2.0, true, true))), 5);
 }
 
 /// What the Lab turns on for a new tournament, and what it had before 1.106.0,
@@ -584,6 +646,8 @@ fn three_players_exactly() {
     let mut side_game = all_in.clone();
     side_game["no_flop_no_drop"] = json!(false);
     side_game["side_game"] = json!({"kind": "squid", "amount": 2.0, "held": [0, 1, 0, 0]});
+    let mut sevens = nets.clone();
+    sevens["side_game"] = prize_for_seven_deuce(5.0, true, true);
     let games = [
         seats(3, json!({"stack": 20.0})),
         seats(
@@ -594,6 +658,7 @@ fn three_players_exactly() {
         seats(4, nets),
         seats(4, payouts),
         seats(4, side_game),
+        seats(4, sevens),
     ];
     for kind in games {
         println!("{kind}");
@@ -736,8 +801,13 @@ fn a_dial_for_trust_in_the_models() {
         json!({"stack": 25.0, "stacks": [25.0, 6.0, 14.0], "add_allin": true,
             "no_flop_no_drop": false,
             "side_game": {"kind": "stand_up", "amount": 4.0, "standing": [true, true, false]}}),
+        // (a prize for 7-2 goes by the seat's own range too, the learner's or its model's)
+        json!({"stack": 40.0, "realization": "leafnet", "leaf_net": "v4", "leaf_net_3p": "v1",
+            "card_removal": true, "side_game": prize_for_seven_deuce(10.0, true, true)}),
+        json!({"stack": 25.0, "stacks": [25.0, 6.0, 25.0], "add_allin": true,
+            "side_game": prize_for_seven_deuce(10.0, true, false)}),
     ];
-    for (kind, trust) in games.into_iter().zip([0.6, 0.3, 0.8, 0.5, 0.5]) {
+    for (kind, trust) in games.into_iter().zip([0.6, 0.3, 0.8, 0.5, 0.5, 0.4, 0.0]) {
         println!("{kind}, {trust}");
         let build = || dialed(&kind, trust);
         assert!(learners(&build()).is_empty());
@@ -959,6 +1029,23 @@ fn the_memory_is_known_before_the_game_is_built() {
                 "add_allin": true, "max_raises": 3}),
         ),
         json!({"side_game": {"kind": "seat_prize", "amount": 5.0, "seat": 0}}),
+        // (a prize for 7-2 is no payout; where everyone pays it a seat that folds goes on)
+        json!({"side_game": prize_for_seven_deuce(5.0, true, true)}),
+        seats(
+            4,
+            json!({"side_game": prize_for_seven_deuce(5.0, true, true), "max_raises": 3,
+                "stacks": [30.0, 8.0, 15.0, 22.0], "stack": 30.0, "add_allin": true}),
+        ),
+        seats(
+            5,
+            json!({"side_game": prize_for_seven_deuce(5.0, false, false), "card_removal": true,
+                "realization": "leafnet", "leaf_net_3p": "v1"}),
+        ),
+        seats(
+            6,
+            json!({"side_game": prize_for_seven_deuce(5.0, true, true), "card_removal": true,
+                "limp": false}),
+        ),
     ];
     let taken = |s: &PreflopSolver| MetalPreflop::new(s).unwrap().bytes();
     let said = |s: &PreflopSolver| preflop::need_of(&s.cfg, &estimate_tree(&s.cfg).unwrap());
@@ -967,9 +1054,12 @@ fn the_memory_is_known_before_the_game_is_built() {
         close(said(&s), taken(&s));
     }
     // models, a lock and a trust dial come on top
-    let kind = json!({"stack": 60.0, "max_raises": 3, "open_raises": [2.0, 2.5, 3.0]});
-    let plain = taken(&game(seats(3, kind.clone())));
-    let s = dialed(&kind, 0.5);
-    close(preflop::policy_bytes(&s), taken(&s) - plain);
-    close(said(&s) + preflop::policy_bytes(&s), taken(&s));
+    let mut kind = json!({"stack": 60.0, "max_raises": 3, "open_raises": [2.0, 2.5, 3.0]});
+    for side_game in [Value::Null, prize_for_seven_deuce(5.0, true, true)] {
+        kind["side_game"] = side_game;
+        let plain = taken(&game(seats(3, kind.clone())));
+        let s = dialed(&kind, 0.5);
+        close(preflop::policy_bytes(&s), taken(&s) - plain);
+        close(said(&s) + preflop::policy_bytes(&s), taken(&s));
+    }
 }

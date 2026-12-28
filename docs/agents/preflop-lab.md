@@ -51,7 +51,7 @@ game). Config shape (see `PreflopConfig` in
   of the splash v10), which older binaries refuse; the page asks for a restart
   before building one (`unsupportedPreflopFeatures` in `web/js/version.js`:
   GG Network rake alone needs server level 21, the new raise sizes and a big
-  blind ante need 8, a splash pot 12 and a side game 66), never sends `rake_threebet` with
+  blind ante need 8, a splash pot 12, a side game 66 and seven-deuce 69), never sends `rake_threebet` with
   `no_flop_no_drop: false`, and with rake 0 (including ICM's forced zero)
   sends the plain No Flop, No Drop game, which needs neither the restart nor
   the `GTOPREFLOPB` format.
@@ -174,6 +174,20 @@ game). Config shape (see `PreflopConfig` in
   `crates/solver/tests/side_game.rs`, `side_game_rounds.rs` and
   `side_game_saves.rs`, `crates/server/tests/side_games.rs` and
   `node tools/test_preflop_side_game.mjs`.
+- Seven-deuce (`side_game` kind `seven_deuce`) is the one side game that goes
+  with the winner's cards. It has no `gains` (`SideGame::gains` is `None`,
+  `s.side` and `s.icm` stay `None`): terminals price chips as in the plain
+  game, then `add_seven_deuce` (`preflop/seven_deuce.rs`; on the card
+  `gpu/seven_deuce.cu`, after every chip kernel and before the blockers
+  rescale; on a Mac's GPU `metal/preflop/seven_deuce.metal`, after `leaves`)
+  adds the prize hand by hand: a change of one is a change of all three. Under
+  the trust dial it goes by the range of the type that plays, never by the
+  mixture. A flop with chips behind uses the numbers of `FlopPlay`, fitted on
+  solved flops. Ask `pays_beyond_chips()` for "not chips alone",
+  `has_side_game()` for "money moves to seats that folded". Not priced after
+  the flop: an export carries a `side_note` that the postflop page shows.
+  Tests: `seven_deuce_*` in `side_game_tests.rs` and the seven-deuce cases of
+  the GPU suites.
 - Bounties: `icm.bounties` (`{seats, elsewhere, paid, start?}`, the payouts'
   unit; the form counts in starting bounties) adds the bounties taken and a
   chip share of the ones left to every ICM outcome (`icm/bounty.rs`,

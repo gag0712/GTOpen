@@ -1,8 +1,8 @@
 // A report's flop and a hand of My Hands on their way into SETUP and Browse
 // (openReportSpot and openHandSpot of web/js/app.js): what fails on the way is
 // said, with a RETRY that goes the whole way again. And the ranges of any spot
-// put into SETUP (putRanges): all of them, or none. And a save (loadPicked),
-// for an open Browse page.
+// put into SETUP (putRanges): all of them, or none. And a save (loadPicked):
+// what it asks first, and an open Browse page.
 // node tools/test_open_in_browse.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -76,5 +76,26 @@ assert.deepEqual([tabs, open], [['', '', 'QQ', '', 'JJ'], 0], 'BUILD TREE then s
   clicked = 'browse';
   await loadPicked();
   assert.deepEqual(did, ['a flop', 'reset', 'SETUP', 'status', 'read again']);
+
+  // what it asks before the open solve goes: its locks go with it, also when they cannot be read
+  let asked = '';
+  Object.assign(page, { confirm: text => { asked = text; return false; }, keptNote: () => ' What you kept to compare stays.' });
+  const solved = { built: true, solved: true, saved: true };
+  for (const [state, locks, question] of [
+    [solved, [], /^$/],
+    [solved, ['one', 'two'], /^The current spot has 2 node locks — loading a save discards them/],
+    [solved, null, /^Could not check whether the current spot has node locks/],
+    [{ ...solved, saved: false }, ['one'], /has not been saved.* throws away your 1 locked decision\. What you kept to compare stays\./],
+    [{ ...solved, saved: false }, null, /has not been saved.* Node locks could not be checked/],
+    [{ built: true, running: true }, ['one'], /^A solve is RUNNING.* 1 locked decision\./],
+    [{}, null, /^$/],
+  ]) {
+    asked = ''; did = [];
+    page.state = { ...state };
+    page.api.locks = async () => { if (!locks) throw new Error('server unreachable'); return locks; };
+    await loadPicked();
+    assert.match(asked, question);
+    assert.equal(did.includes('a flop'), !asked, 'a no leaves the open solve alone');
+  }
 }
 console.log('open in browse: ok');

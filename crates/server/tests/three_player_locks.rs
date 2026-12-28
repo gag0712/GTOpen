@@ -33,6 +33,8 @@ fn three_player_locks_over_http() {
         "{st}"
     );
     let free = strategy(&s.post("node", root.clone()));
+    // whether the solve on screen is from before the last change of the locks
+    let moved = || s.get("locks/history")["locks_moved"] == true;
 
     // refused locks say why and change nothing
     for (body, why) in [
@@ -58,6 +60,7 @@ fn three_player_locks_over_http() {
     );
     assert_eq!(code, 422, "an unknown field");
     assert_eq!(s.get("locks"), json!([]));
+    assert!(!moved());
 
     // SB checks, BB bets, BTN folds: SB always folds, his check stays as it is
     let at = json!([0, 1, 0].map(|i| json!({"type": "action", "index": i})));
@@ -66,6 +69,7 @@ fn three_player_locks_over_http() {
         json!({"path": at, "mode": {"kind": "range", "freqs": [100, 0, 0]}, "lock_path_own": true}),
     );
     assert_eq!(out["frozen"], 1);
+    assert_eq!(out["history"]["locks_moved"], true);
     let edit = out["history"]["undo"][0].as_str().unwrap();
     assert!(
         edit.starts_with("Lock frequencies · Ks9d4c7h2s Check > Bet")
@@ -121,6 +125,7 @@ fn three_player_locks_over_http() {
         "{st}"
     );
     assert_eq!(st["gpu"], false);
+    assert!(!moved(), "all three have adapted");
     let node = s.post("node", json!({"path": at}));
     assert_eq!(node["locked"], true);
     for row in strategy(&node) {
@@ -151,6 +156,7 @@ fn three_player_locks_over_http() {
     s.post("save", json!({"name": "changed"}));
     let st = s.post("load", json!({"name": "changed"}));
     assert_eq!(st["exploit_pct"], 0.0, "{st}");
+    assert!(moved(), "the save says that it is from before the lock");
 
     // nor does the screen when the solve that takes the lock up is stopped at
     // once (on a turn that is before its first round)
@@ -172,13 +178,28 @@ fn three_player_locks_over_http() {
     s.post("stop", Value::Null);
     let st = s.get("status");
     assert_eq!(st["state"], "stopped");
-    s.post("save", json!({"name": "stopped"}));
-    let saved = s.post("load", json!({"name": "stopped"}));
-    for key in ["iteration", "exploit_pct"] {
-        assert_eq!(saved[key], st[key], "{key} of {st}");
-    }
     let pct = |st: &Value| st["exploit_pct"].as_f64().unwrap();
     assert!(pct(&st) > 1.5 * pct(&free), "{st}, free {free}");
+    // nobody has adapted to the lock then, which is not taken for an answer to
+    // it, not from a save either
+    for loaded in [false, true] {
+        if loaded {
+            s.post("save", json!({"name": "stopped"}));
+            let saved = s.post("load", json!({"name": "stopped"}));
+            assert_eq!(saved["iteration"], free["iteration"]);
+        }
+        assert!(moved());
+        let (_, why) = s.refused("/api/kept", json!({}));
+        assert!(why.contains("Solve it again"), "{why}");
+        let (_, why) = s.refused("why", json!({"path": [], "groups": [[], [], []]}));
+        assert!(why.contains("Solve again"), "{why}");
+    }
+    s.post("solve", json!({"max_iterations": 2, "engine": "cpu"}));
+    while s.get("status")["state"] == "running" {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!moved());
+    assert_eq!(s.post("/api/kept", json!({}))["locks"], 1);
 }
 
 /// `SOLVER_GPU=0`, which the servers here have, keeps three-player solves off

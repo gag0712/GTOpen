@@ -53,6 +53,7 @@ export class El {
   get childNodes() { return this.nodes; }
   get parentElement() { return this.parent; }
   get parentNode() { return this.parent; }
+  get firstChild() { return this.nodes[0] || null; }
   get firstElementChild() { return this.children[0] || null; }
   get lastElementChild() { return this.children.at(-1) || null; }
   _beside(step) { const all = this.parent?.children || []; return all[all.indexOf(this) + step] || null; }

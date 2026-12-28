@@ -9,6 +9,7 @@
 //! Locks are in the header of both.
 
 use std::{
+    collections::HashSet,
     io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     sync::Arc,
 };
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     game::{MwSpot, MwSpotConfig},
-    solver::MwSolver,
+    solver::{Dealt, MwSolver},
     tree::{MwRules, MwTree, KIND_ACTION, KIND_CHANCE, NP},
 };
 use crate::{
@@ -31,11 +32,15 @@ use crate::{
 const MAGIC: &str = "GTOMW1";
 /// Tournament (ICM) saves: older binaries refuse them.
 const MAGIC_ICM: &str = "GTOMW2";
-/// Full saves with something that a binary which reads those two may not know
-/// and would drop without a word: locks, a menu of its own for a player, or a
-/// tree by today's rules where the older ones give another. This line and
-/// those below have letters, because the original GTOpen goes on counting:
-/// neither program may take a save of the other for another kind.
+/// Full saves with locks or of a solve that walks every suit on its own, with
+/// prizes or without: older binaries would drop that. The original GTOpen
+/// writes the same.
+const MAGIC_LOCKS: &str = "GTOMW4";
+/// Full saves with something that the original does not know and would drop
+/// without a word: a menu of its own for a player, or a tree by today's rules
+/// where the older ones give another. This line and those below have letters,
+/// because the original goes on counting: neither program may take a save of
+/// the other for another kind.
 const MAGIC_FULL: &str = "GTOMWF";
 /// Small saves, whatever is in them.
 const MAGIC_SMALL: &str = "GTOMWP";
@@ -46,8 +51,12 @@ const MAGIC_SIDE_GAME: &str = "GTOMWG";
 /// What the lines of full and of small saves were up to 1.122.1. The original
 /// has some of the first over full saves of its own, such as those of a game
 /// with a side game. They read the same way: the header says what is in one.
-const MAGICS_FULL_BEFORE: [&str; 3] = ["GTOMW3", "GTOMW4", "GTOMW7"];
+const MAGICS_FULL_BEFORE: [&str; 2] = ["GTOMW3", "GTOMW7"];
 const MAGICS_SMALL_BEFORE: [&str; 3] = ["GTOMW5", "GTOMW6", "GTOMW8"];
+
+/// The longest header line there can be, as in the original: thousands of
+/// locks fit, and a damaged file is not read to its end for one.
+const MAX_HEADER: u64 = 128 << 20;
 
 #[derive(Serialize, Deserialize)]
 pub struct MwSaveHeader {
@@ -118,28 +127,45 @@ fn shape(spot: &MwSpot) -> [u64; 4] {
     [spot.tree.nodes.len() as u64, a, b, c]
 }
 
-/// Checks saved locks against the tree they are for; a wrong shape would
-/// panic at the first look at the node.
-pub fn validate_locks(spot: &MwSpot, locks: &[(u32, Vec<f32>)]) -> Result<(), String> {
-    for (idx, sigma) in locks {
-        let node = spot
-            .tree
-            .nodes
-            .get(*idx as usize)
-            .filter(|n| n.kind == KIND_ACTION)
-            .ok_or_else(|| format!("bad lock section: node {idx} is not a decision"))?;
-        let want = node.num_children as usize * spot.hands[node.player as usize].len();
+/// Checks the locks of a save against the tree they are for. A wrong shape
+/// would panic at the first look at the node; with the rest another game than
+/// the one on screen would go on.
+pub fn validate_locks(spot: &MwSpot, hdr: &MwSaveHeader) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for (idx, sigma) in &hdr.locks {
+        let bad = |what: &str| Err(format!("bad lock section: node {idx} {what}"));
+        let node = spot.tree.nodes.get(*idx as usize);
+        let Some(node) = node.filter(|n| n.kind == KIND_ACTION) else {
+            return bad("is not a decision");
+        };
+        let nh = spot.hands[node.player as usize].len();
+        let want = node.num_children as usize * nh;
         if sigma.len() != want {
-            return Err(format!(
-                "bad lock section: node {idx} has {} entries, expected {want}",
-                sigma.len()
-            ));
+            return bad(&format!("has {} entries, expected {want}", sigma.len()));
         }
         if sigma.iter().any(|v| !v.is_finite() || *v < 0.0) {
-            return Err(format!("bad lock section: invalid frequency at node {idx}"));
+            return bad("has an invalid frequency");
+        }
+        let sum = |i: usize| sigma[i..].iter().step_by(nh).sum::<f32>();
+        if (0..nh).any(|i| (sum(i) - 1.0).abs() > 1e-3) {
+            return bad("has frequencies that do not add up to 1");
+        }
+        if !seen.insert(*idx) {
+            return bad("is locked twice");
+        }
+        let mut dealt = Dealt::default();
+        for &c in spot.dealt_to(*idx).as_slice() {
+            let swaps = spot.perms_fixing(dealt.as_slice());
+            if hdr.use_isomorphism != Some(false) && spot.card_rep(c, &swaps).0 != c {
+                return bad("is on a card that another card stands for");
+            }
+            dealt = dealt.push(c);
         }
     }
-    Ok(())
+    match hdr.lock_labels.iter().find(|(idx, _)| !seen.contains(idx)) {
+        Some((idx, _)) => Err(format!("bad lock section: node {idx} has no lock")),
+        None => Ok(()),
+    }
 }
 
 fn header(s: &MwSolver, exploit_pct_pot: Option<f64>) -> MwSaveHeader {
@@ -165,6 +191,9 @@ fn header(s: &MwSolver, exploit_pct_pot: Option<f64>) -> MwSaveHeader {
 
 fn write_head(w: &mut impl Write, magic: &str, hdr: &MwSaveHeader) -> Result<(), String> {
     let line = serde_json::to_string(hdr).map_err(|e| e.to_string())?;
+    if line.len() as u64 >= MAX_HEADER {
+        return Err("a save cannot hold this many locks: remove some of them".into());
+    }
     writeln!(w, "{magic}\n{line}").map_err(|e| e.to_string())
 }
 
@@ -190,11 +219,10 @@ pub fn save(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> Result
     let io = |e: std::io::Error| e.to_string();
     let magic = if s.spot.config.tree.side_gains.is_some() {
         MAGIC_SIDE_GAME
-    } else if !older_builds(&s.spot.tree)
-        || s.spot.config.tree.shared_sizing().is_none()
-        || !s.locks.is_empty()
-    {
+    } else if !older_builds(&s.spot.tree) || s.spot.config.tree.shared_sizing().is_none() {
         MAGIC_FULL
+    } else if !s.locks.is_empty() || !s.use_isomorphism {
+        MAGIC_LOCKS
     } else if s.spot.config.tree.icm.is_some() {
         MAGIC_ICM
     } else {
@@ -229,14 +257,16 @@ fn read_head(r: &mut impl BufRead) -> Result<Head, String> {
         .read_until(b'\n', &mut line)
         .map_err(|e| e.to_string())?;
     let small = match std::str::from_utf8(&line).unwrap_or("").trim_end() {
-        MAGIC | MAGIC_ICM | MAGIC_FULL | MAGIC_SIDE_GAME => false,
+        MAGIC | MAGIC_ICM | MAGIC_LOCKS | MAGIC_FULL | MAGIC_SIDE_GAME => false,
         MAGIC_SMALL | MAGIC_SIDE_GAME_SMALL => true,
         magic if MAGICS_FULL_BEFORE.contains(&magic) => false,
         magic if MAGICS_SMALL_BEFORE.contains(&magic) => true,
         _ => return Err("not a three-player save".into()),
     };
     let mut line = String::new();
-    r.read_line(&mut line).map_err(|e| e.to_string())?;
+    r.take(MAX_HEADER)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
     let bad = |e: serde_json::Error| format!("bad save header: {e}");
     let header: MwSaveHeader = serde_json::from_str(&line).map_err(bad)?;
     let rules = match header.rules {
@@ -283,7 +313,7 @@ pub fn check(
     let head = read_head(&mut r)?;
     algo_of(&head.header)?;
     let spot = spot_of(&mut r, &head, max_nodes)?;
-    validate_locks(&spot, &head.header.locks)?;
+    validate_locks(&spot, &head.header)?;
     if head.small {
         pack::check(&mut r)?;
     }
@@ -320,14 +350,22 @@ pub fn load(r: impl Read + Seek, storage: Storage) -> Result<(MwSolver, MwSaveHe
     let algo = algo_of(&head.header)?;
     let spot = Arc::new(spot_of(&mut r, &head, None)?);
     let (small, mut hdr) = (head.small, head.header);
-    validate_locks(&spot, &hdr.locks)?;
+    validate_locks(&spot, &hdr)?;
     let mut s = MwSolver::new(spot.clone(), storage);
     s.iteration = hdr.iteration;
-    s.locks = std::mem::take(&mut hdr.locks).into_iter().collect();
-    s.lock_labels = std::mem::take(&mut hdr.lock_labels).into_iter().collect();
     s.locks_moved = hdr.locks_moved.unwrap_or(false);
     s.use_isomorphism = hdr.use_isomorphism.unwrap_or(true);
     s.algo = algo;
+    s.lock_labels = std::mem::take(&mut hdr.lock_labels).into_iter().collect();
+    for (idx, mut sigma) in std::mem::take(&mut hdr.locks) {
+        let p = spot.tree.nodes[idx as usize].player as usize;
+        s.play_alike(p, spot.dealt_to(idx), &mut sigma);
+        s.locks.insert(idx, sigma);
+        if s.lock_labels.get(&idx).is_none_or(String::is_empty) {
+            let path = spot.path_to_node(idx).unwrap_or_default();
+            s.lock_labels.insert(idx, s.path_description(&path)?);
+        }
+    }
     if small {
         pack::read(&s, s.algo, s.iteration, &mut r)?;
         s.mark_sym_dirty();

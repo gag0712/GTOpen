@@ -95,10 +95,12 @@ const prizes = players => ({
   payouts: pick([[50, 30, 20], [100], [60, 40]]), others: pick([[], [100], [35, 80, 120]]),
   ...chance(0.4) && { bounties: { seats: times(players, () => int(12) + 1), elsewhere: 10, paid: pick([0.5, 1]) } },
 });
-/** The rake, or the prizes, or neither. */
+/** A side game as the Lab sends it with a flop: what each player gains when a given one wins the pot. */
+const gains = players => times(players, winner => times(players, p => (p === winner ? pick([1, 6, 20]) : -pick([0, 0.5, 3]))));
+/** The rake, or the prizes, or a side game, or neither. */
 function money(players) {
   if (chance(0.25)) return { rake_pct: 5, rake_cap: pick([0, 1, 3]) };
-  return { rake_pct: 0, rake_cap: 0, ...chance(0.2) && { icm: prizes(players) } };
+  return { rake_pct: 0, rake_cap: 0, ...chance(0.2) ? { icm: prizes(players) } : chance(0.15) && { side_gains: gains(players) } };
 }
 const cards = () => draw([[3, 1], [4, 5], [5, 6]]);
 const twoPlayers = (n = cards()) => ({
@@ -166,8 +168,8 @@ function check(view, where) {
   }
   const deciding = view.players[view.player]?.hands;
   if (view.node_type === 'action' && deciding?.length && !deciding.some(h => h.strategy)) wrong(`${where}: nobody has a play at a decision`);
-  // without rake and prizes the players share the whole pot
-  if (together || !spot || spot.icm || spot.rake_pct > 0) return;
+  // without rake, prizes and a side game the players share the whole pot
+  if (together || !spot || spot.icm || spot.side_gains || spot.rake_pct > 0) return;
   const shares = view.players.map(({ hands }) => {
     const priced = hands.filter(h => h.ev != null && h.valid != null), weight = sum(priced.map(h => h.reach * h.valid));
     return weight > 1e-12 ? sum(priced.map(h => h.ev * h.reach * h.valid)) / weight : NaN;
@@ -293,6 +295,13 @@ async function reports() {
 // ----- the Preflop Lab
 const SEATS = { 2: ['SB', 'BB'], 3: ['BTN', 'SB', 'BB'], 4: ['CO', 'BTN', 'SB', 'BB'] };
 let seats = 0; // of the game the Lab holds: 0 for none
+/** A side game of the table. Some of them are over before they begin, and refused. */
+const sideGame = (n, amount = pick([0.5, 3, 20])) => pick([
+  { kind: 'stand_up', amount, standing: times(n, () => chance(0.7)) },
+  { kind: 'squid', amount, held: times(n, () => pick([0, 0, 1, 3])), ...chance(0.3) && { pots_left: 1 + int(6) } },
+  { kind: 'seat_prize', amount, seat: int(n) },
+  { kind: 'seven_deuce', amount, suited: chance(0.5), everyone: chance(0.5) },
+]);
 async function game() {
   const n = pick([2, 2, 3, 3, 4]), payouts = chance(0.3), net = chance(0.7);
   const config = {
@@ -300,7 +309,7 @@ async function game() {
     open_raises: pick([[2.5], [2, 3], [], [2.2]]), raise_mults: [3], raise_mults_oop: [4], fourbet_mults: [2.3], fourbet_mults_oop: [2.7],
     limper_extra: 1, caller_extra: 1, max_raises: 1 + int(4), add_allin: chance(0.4), allin_threshold: 0.3,
     rake_pct: payouts ? 0 : pick([0, 5]), rake_cap: 3, realization: net ? 'leafnet' : 'balanced', ...net && { leaf_net: 'v4', leaf_net_3p: 'v1' },
-    card_removal: chance(0.8), ...payouts && { icm: { payouts: [50, 30, 20], field: pick([[], [40, 80]]) } },
+    card_removal: chance(0.8), ...payouts ? { icm: { payouts: [50, 30, 20], field: pick([[], [40, 80]]) } } : chance(0.35) && { side_game: sideGame(n) },
   };
   if (chance(0.3)) await post('/api/preflop/estimate', config);
   if ((await post('/api/preflop/spot', config)).ok) seats = n;

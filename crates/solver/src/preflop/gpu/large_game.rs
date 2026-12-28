@@ -852,7 +852,7 @@ pub(super) fn supported(s: &PreflopSolver) -> Result<(), String> {
 
 /// `supported` for what the built tree and its model fix.
 fn supported_tree(s: &PreflopSolver) -> Result<(), String> {
-    if s.icm.is_some() {
+    if s.pays_beyond_chips() {
         return Err("large-game mode does not cover tournament payouts (ICM) or side games".into());
     }
     if s.nodes.iter().any(|nd| !nd.side_pots.is_empty()) {

@@ -107,6 +107,14 @@ impl Case {
             "bounties": {"start": 1, "seats": [4, 1, 2], "elsewhere": 9, "paid": 0.5}}}"#,
         ..Case::PLAIN
     };
+    /// (Blockers and both nets, whose corrections it reads.)
+    pub const SEVEN_DEUCE: Case = Case {
+        name: "a prize for winning with 7-2",
+        settings: learned!(
+            r#""leaf_net_3p": "v1", "card_removal": true, "side_game": {"kind": "seven_deuce", "amount": 3}"#
+        ),
+        ..Case::PLAIN
+    };
     pub const TRUST: Case = Case {
         name: "trusting a read",
         models: Models::Trusted,
@@ -133,7 +141,7 @@ impl Case {
     /// Every raise at most once: few spots for many seats.
     const ONE_RAISE: &str =
         r#"{"stack": 6, "open_raises": [2], "max_raises": 1, "add_allin": false, "limp": false}"#;
-    pub const ALL: [Case; 20] = [
+    pub const ALL: [Case; 21] = [
         Case {
             name: "two players",
             seats: 2,
@@ -195,6 +203,7 @@ impl Case {
             ),
             ..Case::PLAIN
         },
+        Case::SEVEN_DEUCE,
         Case::TRUST,
         Case::NET,
         Case::THREE_WAY_NET,

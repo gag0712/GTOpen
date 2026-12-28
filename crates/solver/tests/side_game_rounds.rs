@@ -73,7 +73,8 @@ impl Rules<'_> {
     fn check(&self, game: &SideGame, held: &Held) {
         game.validate(self.seats).unwrap();
         let now = self.rest(held);
-        for (winner, gains) in game.gains(self.seats).iter().enumerate() {
+        let table = game.gains(self.seats).unwrap();
+        for (winner, gains) in table.iter().enumerate() {
             let pots = self.pots.map(|pots| pots - 1);
             let then = Rules { pots, ..*self }.rest(&self.after(held, winner));
             for (p, gain) in gains.iter().enumerate() {
@@ -83,7 +84,7 @@ impl Rules<'_> {
                     "{game:?}: {p} when {winner} wins: {gain}, counted {want}"
                 );
                 // (the Lab counts on it that a pot is worth winning)
-                let own = game.gains(self.seats)[p][p];
+                let own = table[p][p];
                 assert!(
                     own > gain - 1e-9,
                     "{game:?}: {p} would rather see {winner} win"

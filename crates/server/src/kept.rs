@@ -116,7 +116,7 @@ impl KeptState {
     }
 
     /// A solve has ended, or a save was loaded: its answer goes by the locks
-    /// it has now.
+    /// it has now, unless no round has played one of them yet (`locks_moved`).
     pub(crate) fn settled(&self, solver: &Loaded) {
         let small = |locks: &HashMap<u32, Vec<f32>>| {
             locks.values().map(|play| play.len() * 4).sum::<usize>() <= MOST_LOCKS
@@ -124,11 +124,13 @@ impl KeptState {
         let locks = match solver {
             Of::Two(s) => {
                 let s = lock_unpoisoned(s);
-                small(&s.locks).then(|| (s.locks.clone(), s.lock_labels.clone()))
+                (!s.locks_moved() && small(&s.locks))
+                    .then(|| (s.locks.clone(), s.lock_labels.clone()))
             }
             Of::Three(s) => {
                 let s = lock_unpoisoned(s);
-                small(&s.locks).then(|| (s.locks.clone(), s.lock_labels.clone()))
+                (!s.locks_moved() && small(&s.locks))
+                    .then(|| (s.locks.clone(), s.lock_labels.clone()))
             }
         };
         *lock_unpoisoned(&self.solved_with) = locks.map(|l| (which(solver), l));
@@ -1289,6 +1291,20 @@ mod tests {
         assert!(status(State(state.clone())).await.0.is_some());
         solve(&state).await;
         assert_eq!(keep_it(&state).await.unwrap().locks, 0);
+    }
+
+    /// A solve that was stopped before it had played a new lock is not one
+    /// with that lock.
+    #[tokio::test]
+    async fn a_lock_no_round_has_played_is_not_in_the_answer() {
+        let state = Arc::new(AppState::default());
+        build(&state, spot(IP, "50 100")).await;
+        solve(&state).await;
+        lock(&state, &[], vec![1.0, 0.0, 0.0]).await;
+        let (solver, _) = crate::session_solver(&state).unwrap();
+        state.kept.solve_starts();
+        state.kept.settled(&Of::Two(solver));
+        assert_eq!(keep_it(&state).await.unwrap_err(), conflict(LOCKS_MOVED));
     }
 
     #[tokio::test]

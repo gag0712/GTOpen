@@ -13,7 +13,8 @@
 //!   depth.
 //! - In a game for chips a seat that has folded has lost what it put in,
 //!   whatever the others do. A seat's lists therefore end where it folds. With
-//!   payouts it matters who wins, and every seat sees the whole tree.
+//!   payouts it matters who wins, and so it does where everyone pays a winner
+//!   with 7-2: every seat then sees the whole tree.
 //! - With payouts a seat's value is still linear in its chances of the pots.
 //!   What a pot is worth to it then depends on who takes the others, by their
 //!   ranges: a `Prize` works that out before the seat's pots are priced.
@@ -24,6 +25,7 @@ use super::{
     icm::IcmFlat,
     leaf3::{MAX_CORRECTION, META},
     multiway::{CoupledDeck, SAMPLES},
+    seven_deuce::Decided,
     three_way::{ThreeWay, DIRECTIONS},
     PNode, PreflopSolver, KIND_ACTION, KIND_POT_SHARE,
 };
@@ -143,6 +145,24 @@ pub(crate) struct Prize {
     /// The same where the pot's price is a share of the pot before rake too
     /// (`Realization::Calibrated`), else 1.
     pub share_of: f32,
+}
+
+/// The prize for 7-2 at a terminal (preflop/seven_deuce.rs): `Seven` in
+/// seven_deuce.metal. All 0 where there is none.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Seven {
+    /// The seats that can win it, and those that pay when another one does.
+    pub live: u32,
+    pub payers: u32,
+    /// 1 at a flop with chips behind, which goes by these numbers (`FlopPlay`).
+    pub flop: u32,
+    pub lift: f32,
+    pub learned: f32,
+    pub extra: f32,
+    pub slope: f32,
+    /// The blocks of flop corrections of the first three in `live`, or `NONE`.
+    pub corr: [u32; 3],
 }
 
 /// How a pot is priced. The GPU starts on them in this order and works on as
@@ -279,6 +299,11 @@ pub(crate) struct Plan {
     /// many there are. A small part of all blocks.
     pub tie_rows: Vec<u32>,
     pub ties: usize,
+    /// With a prize for 7-2: the one at each terminal, in the order of their
+    /// value blocks, and under a trust dial, for each edge, the block of the
+    /// seat's own reach among the learners' (`Trust::reads` has them alike).
+    pub sevens: Vec<Seven>,
+    pub own_rows: Vec<u32>,
 }
 
 impl Plan {
@@ -300,7 +325,9 @@ impl Plan {
             Some(tables) => Some(tables.flat(s).ok_or("an all-in has more than eight pots")?),
             None => None,
         };
-        let chips = flat.is_none();
+        // Whether a seat that folds is done with the hand.
+        let mut stakes = s.seven_deuce.iter().flat_map(|game| &game.stakes);
+        let chips = flat.is_none() && stakes.all(|x| x.payers == x.live);
         let mut plan = Plan {
             seats,
             sources: vec![0; n * seats],
@@ -366,14 +393,15 @@ impl Plan {
             plan.add_asked(s, flat);
             plan.add_ties(s, flat);
         }
-        plan.roots = plan.blocks(0..seats as u32, chips);
+        plan.roots = plan.blocks(0..seats as u32);
         plan.add_seats(s, &mut acting, &depth, deepest, chips);
         if let Some(flat) = &flat {
             plan.add_terms(s, flat);
         }
         for p in 0..seats {
-            plan.add_leaves(s, p, flat.as_ref());
+            plan.add_leaves(s, p, flat.as_ref(), chips);
         }
+        plan.add_sevens(s);
         Ok(plan)
     }
 
@@ -383,10 +411,10 @@ impl Plan {
         (from as u32, (self.lists.len() - from) as u32)
     }
 
-    fn blocks(&mut self, blocks: impl IntoIterator<Item = u32>, chips: bool) -> Blocks {
+    fn blocks(&mut self, blocks: impl IntoIterator<Item = u32>) -> Blocks {
         let blocks: Vec<u32> = blocks.into_iter().collect();
         let list = self.list(blocks.iter().copied());
-        if chips {
+        if self.asked.is_empty() {
             return Blocks {
                 list,
                 ..Blocks::default()
@@ -503,6 +531,9 @@ impl Plan {
                 sums.copy_from_slice(f.strat.slice());
             }
         }
+        if s.seven_deuce.is_some() {
+            self.own_rows = own;
+        }
         self.trust = Some(Trust {
             trust,
             hero,
@@ -578,6 +609,35 @@ impl Plan {
         }
     }
 
+    fn add_sevens(&mut self, s: &PreflopSolver) {
+        let Some(game) = &s.seven_deuce else {
+            return;
+        };
+        let two = s.leaf_terminals().map_or(0, |(nodes, _, _)| nodes.len());
+        let terminals = (0..s.nodes.len()).filter(|&i| s.nodes[i].kind != KIND_ACTION);
+        let seven = |i: usize| {
+            let Some(stake) = game.at(i) else {
+                return Seven::default();
+            };
+            let mut corr = [NONE; 3];
+            let players = (0..s.n).filter(|q| stake.live >> q & 1 != 0);
+            for (corr, q) in corr.iter_mut().zip(players) {
+                *corr = correction_block(s, i, q, two).unwrap_or(NONE);
+            }
+            Seven {
+                live: stake.live,
+                payers: stake.payers,
+                flop: (stake.decided == Decided::Flop) as u32,
+                lift: stake.flop.lift,
+                learned: stake.flop.learned,
+                extra: stake.flop.extra,
+                slope: stake.flop.slope,
+                corr,
+            }
+        };
+        self.sevens = terminals.map(seven).collect();
+    }
+
     fn add_down(&mut self, s: &PreflopSolver, acting: &mut [u32], turn: &[u8]) {
         let key = |&i: &u32| (turn[i as usize], s.nodes[i as usize].actor);
         acting.sort_by_key(key);
@@ -637,14 +697,15 @@ impl Plan {
                     first..first + node.actions as u32
                 })
                 .collect();
-            seat.blocks = self.blocks(blocks, chips);
+            seat.blocks = self.blocks(blocks);
             self.by_seat.push(seat);
         }
     }
 
     /// Seat `p`'s terminals, the pots it can win there and, with payouts or a
-    /// side game, the ones whose money it has to work out.
-    fn add_leaves(&mut self, s: &PreflopSolver, p: usize, flat: Option<&IcmFlat>) {
+    /// side game, the ones whose money it has to work out. `chips`: without
+    /// those where it has folded.
+    fn add_leaves(&mut self, s: &PreflopSolver, p: usize, flat: Option<&IcmFlat>, chips: bool) {
         let me = 1u32 << p;
         let two = s.leaf_terminals().map_or(0, |(nodes, _, _)| nodes.len());
         let mut items: Vec<((u8, Price), Item)> = Vec::new();
@@ -658,7 +719,7 @@ impl Plan {
             }
             t += 1;
             let plays = nd.live & me != 0;
-            if flat.is_none() && !plays {
+            if chips && !plays {
                 continue;
             }
             let shares = nd.kind == KIND_POT_SHARE;
@@ -670,7 +731,7 @@ impl Plan {
                 cost: match flat {
                     // a prize takes this one's place unless everybody folded
                     Some(f) => -f.values[f.out_start[t - 1] as usize * self.seats + p],
-                    None if !shares => (nd.invested[p] - kept) as f32,
+                    None if !shares && plays => (nd.invested[p] - kept) as f32,
                     None => nd.invested[p] as f32,
                 },
                 chips: nd.pot as f32,
@@ -828,8 +889,13 @@ fn correction_block(s: &PreflopSolver, i: usize, p: usize, two: usize) -> Option
 /// of the players they were read as.
 pub(crate) fn policy_numbers(s: &PreflopSolver) -> u64 {
     let read = s.rnr_active().map_or(Vec::new(), |_| s.trust_seats());
+    // (`Plan::own_rows`)
+    let rows = match read.is_empty() || s.seven_deuce.is_none() {
+        true => 0,
+        false => s.children.len() as u64,
+    };
     let nodes = s.nodes.iter().enumerate();
-    nodes
+    let policies: u64 = nodes
         .filter(|(_, nd)| nd.kind == KIND_ACTION)
         .map(|(i, nd)| {
             let actor = nd.actor as usize;
@@ -838,7 +904,8 @@ pub(crate) fn policy_numbers(s: &PreflopSolver) -> u64 {
             let times = given as usize + 4 * read.contains(&actor) as usize;
             (times * nd.actions.len() * NUM_CLASSES) as u64
         })
-        .sum()
+        .sum();
+    policies + rows
 }
 
 /// Both arenas: regrets and strategy sums.
@@ -880,6 +947,19 @@ pub(crate) fn corrections(s: &PreflopSolver, out: &mut [f32]) {
     if let Some(l) = s.leaf3.as_ref().filter(|l| !l.corr.is_empty()) {
         second[..l.corr.len()].copy_from_slice(&l.corr);
     }
+}
+
+/// The CPU's value of a terminal for seat `p` at these ranges.
+#[cfg(test)]
+pub(crate) fn terminal_value(
+    s: &PreflopSolver,
+    node: usize,
+    p: usize,
+    ranges: &[Vec<f32>],
+) -> Vec<f32> {
+    let mut out = vec![0.0; NUM_CLASSES];
+    s.terminal_value(node, p, ranges, &mut out);
+    out
 }
 
 /// Changes whenever the corrections do.

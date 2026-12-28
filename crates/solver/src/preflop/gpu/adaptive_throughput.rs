@@ -98,7 +98,7 @@ impl PreflopGpu {
         // there, and the passes of the trust dial swap the seat modes: those
         // keep the normal plan. Packed tables are about the ranges alone, so
         // they have them too.
-        let normal = if s.icm.is_some() {
+        let normal = if s.pays_beyond_chips() {
             Some("ICM games and side games use the normal GPU plan")
         } else if s.rnr_active().is_some() {
             Some("the trust dial uses the normal GPU plan")

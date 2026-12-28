@@ -229,7 +229,7 @@ In Preflop Lab hero mode every other seat is frozen, and a seat with a profile p
 - **Engine (CPU).**
   - Each free type has its own arenas, seeded from its seat's table regrets.
   - The traversal carries one extra reach per free type.
-  - Terminals see each ruled seat at t · read + (1 − t) · free.
+  - Terminals see each ruled seat at t · read + (1 − t) · free, and the one that traverses at the range of its own type (only a seven-deuce prize looks at it).
   - Each iteration runs the hero's pass, then one pass per free type, then discounts both arena sets.
   - The mix is exact wherever the terminal value is multilinear in the opponents' ranges: fold wins, heads-up pots, the coupled-deck and legacy multiway models, and side pots in chip EV. `tests/preflop_rnr.rs` checks it against the expectation over the four type pairs of two seats.
   - The exact 3-way table and ICM normalize the ranges they combine, so there the mixture is priced as one range. This is an approximation, and it matters only where two ruled seats meet in one pot.
@@ -384,7 +384,7 @@ Tests: `crates/solver/src/preflop/splash_tests.rs`, `gpu_matches_cpu_splash_pot`
 
 ## Side games
 
-`PreflopConfig.side_game` adds a side game of the table: money that changes hands because of who wins a pot. Three kinds (`crates/solver/src/side_game.rs`), one entry per seat in table order:
+`PreflopConfig.side_game` adds a side game of the table: money that changes hands because of who wins a pot. Three kinds (`crates/solver/src/side_game.rs`), one entry per seat in table order, and [seven-deuce](#seven-deuce), which also depends on the winner's cards:
 
 - `{"kind": "stand_up", "amount": 1, "standing": [true, true, false, ...]}`: a player who wins a pot sits down, and the last one standing pays every other player `amount` bb.
 - `{"kind": "squid", "amount": 1, "held": [0, 2, 0, ...], "raised_from": 3, "raised_amount": 2, "pots_left": 5}`: every pot wins a squid. When the round ends, each player without one pays every other player `amount` for each squid that player holds. The last three keys are optional: from `raised_from` squids on, all of a player's squids are worth `raised_amount` each (a price that would make one more squid worth less is refused: every engine of the Lab takes winning a pot to be worth something), and the round ends after `pots_left` more pots, this one included, in place of when only one player is without a squid.
@@ -404,7 +404,33 @@ How it is priced:
 - **Preflop Lab.** The "Side game" list in the scenario form (`web/js/preflop_side_game.js`); a scenario keeps it by seat name under `sideGame`. `/api/preflop/estimate` answers with the whole table as `side_gains`, and the form says what winning is worth over not winning (`sideWorth`). The Setup/Solve Postflop page shows the side game of a flop that has one, with a box to leave it out (`web/js/postflop_side_game.js`).
 - **Saves.** Every save with a side game starts with a line that only programs with side games open, because an older one would drop the side game and go on for the chips alone. The Preflop Lab: `GTOPREFLOPF` (version 15, as in the original GTOpen), or `GTOPREFLOPG` with the trust dial on. After the flop see [the table](#save-lines): the lines there hold whatever else a spot has (dial, locks, different menus or stacks), and the header says what. Games without a side game save as before. Saves of the original GTOpen open too.
 
-Tests: `side_game`, `preflop::side_game_tests` and `multiway::tests::side_game_terminals_match_brute_force` in the solver library; in `crates/solver/tests/` `side_game`, `side_game_rounds` (plays every way a round can go on and counts who pays whom, without the program's formulas), `river_games` and `river_three` (river games counted hand against hand by a referee of their own, with side games too) and `side_game_saves` (what the original wrote, every combination, and what must be refused); the side game cases of the GPU suites (a Mac's: `metal`, `metal_three` and `preflop_metal`; a card's: `gpu` for two players, `multiway::gpu` for three and `preflop::gpu` for the Lab, the last two in the library, and `solve-cli hip-check`) and of the [random games](agents/solving.md#random-games-for-the-graphics-cards); `crates/server/tests/side_games.rs`, over HTTP from the Lab to the river, in every part of the app that solves a flop; `node tools/test_preflop_side_game.mjs`, and the side game cases in the page tests of ODDS, Practice, My Hands and reports.
+Tests (seven-deuce has its own below): `side_game`, `preflop::side_game_tests` and `multiway::tests::side_game_terminals_match_brute_force` in the solver library; in `crates/solver/tests/` `side_game`, `side_game_rounds` (plays every way a round can go on and counts who pays whom, without the program's formulas), `river_games` and `river_three` (river games counted hand against hand by a referee of their own, with side games too) and `side_game_saves` (what the original wrote, every combination, and what must be refused); the side game cases of the GPU suites (a Mac's: `metal`, `metal_three` and `preflop_metal`; a card's: `gpu` for two players, `multiway::gpu` for three and `preflop::gpu` for the Lab, the last two in the library, and `solve-cli hip-check`) and of the [random games](agents/solving.md#random-games-for-the-graphics-cards); `crates/server/tests/side_games.rs`, over HTTP from the Lab to the river, in every part of the app that solves a flop; `node tools/test_preflop_side_game.mjs`, and the side game cases in the page tests of ODDS, Practice, My Hands and reports.
+
+### Seven-deuce
+
+`{"kind": "seven_deuce", "amount": 5, "suited": true, "everyone": true}`: a player who wins the pot alone holding 7-2 gets `amount` bb from each of the others. `suited` (default true) says whether suited 7-2 counts, `everyone` (default true) whether every player dealt in pays or only those who did not fold before the flop; under the second rule a pot won before the flop pays nothing. A split pot pays nobody, with side pots the main pot counts, and nothing of it is raked.
+
+The prize depends on the winner's cards, so there is no `gains` table and the ICM machinery is not used. Terminals price chips exactly as in the game without the prize, and the prize is added hand by hand afterwards (`preflop/seven_deuce.rs`):
+
+- **Everyone else folded.** The winner is paid if it holds 7-2. Each payer loses `amount` times the chance that it does, given the payer's own cards.
+- **All in.** 7-2 is paid as often as it wins alone: its equity against each hand less half the split pots, exact between two players. With more, the chances against each range are put together as odds, `1 / (1 + sum (1 - b) / b)`. Against two or three ranges that is within 0.02 of the coupled deck for 7-2; the plain product is far too low.
+- **A flop with chips behind.** With a prize to win, 7-2 bluffs its way to many more pots than its cards deserve and pays for that with chips. How far it gets is measured (`FlopPlay`):
+  - *Fit.* Flops with the prize paid after the flop were solved with a version of the postflop solver that has it (not in the program): six pots of a six-seat table (raised, 3-bet and 4-bet, 7-2 in both ranges), random flops, 1 to 15 pots behind, a prize of 0.05 to 15 pots, one to eight payers. 42 flops, each without the prize and with two prizes, give 176 values. Flops with and without a 7 or a 2 were fitted apart and put together by how often they come (32%).
+  - *Result.* 7-2 gains `best + (0.14 + 0.03 ln g) / (players - 1) + 1.6 c` of the prize, with `best` its chance to win a showdown alone, `g` the prize in pots (0.2 to 10) and `c` the learned values' correction to 7-2's share of the pot. That correction is what tells the spots apart: 7-2 bluffs well from the range that is the strong one and badly from the one that called. It wins the prize a little more often than that, `x + 0.09 (1 - x)`; the difference is the chips the extra bluffs cost.
+
+    | 7-2 is in | the cards alone | solved | rule |
+    |---|---|---|---|
+    | the weaker range (`c < 0`) | 0.25 | 0.33 | 0.31 |
+    | the stronger range (`c > 0`) | 0.29 | 0.60 | 0.61 |
+
+    By prize (below 0.5 pots, to 2, above) solved and rule are 0.42/0.41, 0.48/0.47 and 0.54/0.54; by stack (to 1.5 pots, to 4, above) 0.42/0.41, 0.48/0.48 and 0.62/0.60. These are averages over flops: on one flop 7-2 gains 0.2 more or less than the rule, nearly all of it by whether it hits. Standard errors: 0.018 on the constant, 0.15 on the factor of `c`, 0.006 on that of `ln g`.
+  - *Who pays it.* The player 7-2 meets pays the rest, so that the money adds up, and pays by hand: less by `slope` for each share of the pot the hand is worth over its range (2, or 1 when nobody else pays), because strong hands take the bluffs' chips. On average a player who meets 7-2 loses 0.44 of its payment when it pays alone and 0.19 when several others pay too, solved and rule within 0.01.
+  - *Not measured.* Flops of three and more players: the constant is divided by the number of opponents, by assumption. With less than one pot behind everything goes in a straight line to the showdown chance. Without learned values (`leafnet` off, or a pot they do not cover) `c` is 0. The chip values of the other hands come from the net, which was trained without the prize; how the prize moves them is only in the terms above.
+- **GPU.** `pf_seven_deuce` (`gpu/seven_deuce.cu`) runs after every kernel that prices chips and before the blockers rescale, one block per terminal with a prize. Like the other side games these always take the normal plan, on packed sample tables where those fit. A Mac's GPU adds the prize the same way, in `seven_deuce` once the chips are priced ([metal.md](metal.md#the-preflop-lab)).
+- **After the flop.** The postflop solver has no payoff that depends on the winner's cards, so a flop sent there is solved without the prize. The export says so (`side_note`) and the Setup/Solve Postflop page shows it.
+- **Saves.** `GTOPREFLOPF`, as the other side games. A program that does not know the kind refuses the file; the page asks for server level 69 before it builds such a game.
+
+Tests: `preflop::side_game_tests::seven_deuce_*`, `preflop::seven_deuce::tests`, the seven-deuce cases of the GPU suites (`icm_tests`, `removal_tests`, `leaf_tests`, `leaf3_tests`; a Mac's: `seven_deuce_tests` and `preflop_metal`) and `node tools/test_preflop_side_game.mjs`.
 
 ## The raise cap
 
@@ -609,7 +635,8 @@ is the one it always was, byte for byte.
 know. So whatever an older one would drop, and then go on with another game, has
 a line of its own. The original GTOpen counts its lines up (2, 3, 4 ...). What
 only this program writes has a letter there, so that no line means one thing
-here and another there. Each program opens the other's lines that it knows.
+here and another there. What both write has the original's line and header, and
+each program opens the other's lines that it knows.
 
 | Two players | Three players | What it is |
 | --- | --- | --- |
@@ -617,18 +644,25 @@ here and another there. Each program opens the other's lines that it knows.
 | `GTOSOLVE3` | `GTOMW2` | full, tournament payouts |
 | `GTOSOLVE4` | `GTOMWG` (the original: `GTOMW3`) | full, side game |
 | `GTOSOLVE5` | | full, trust dial below 100%, with or without the two above |
-| | `GTOMWF` | full, with locks, menus that differ by seat, or a tree that older programs build another way (different stacks) |
+| | `GTOMW4` | full, with locks, or with every suit solved on its own; payouts or not |
+| | `GTOMWF` | full, menus that differ by seat, or a tree that older programs build another way (different stacks) |
 | `GTOSOLVEP` | `GTOMWP` | small |
 | `GTOSOLVET` | | small, trust dial below 100% |
 | `GTOSOLVES` | `GTOMWS` | small, side game (two players: and the dial) |
+
+With three players a side game, menus by seat and such a tree keep their letter
+when there are locks too: some programs that open `GTOMW4` would drop the first
+two or build another tree.
 
 Up to 1.122.1 this program wrote others, and it still opens them: `GTOSOLVE4`
 and, in 1.122.1, `GTOSOLVE5` for small saves, `GTOSOLVEU` (dial) and `GTOSOLVEG`
 (side game) for full ones, and with three players `GTOMW3`, `4` and `7` for full
 and `5`, `6` and `8` for small ones. Two of them are the original's lines for
-something else. The header says which it is: only a small save has a `shape`
-(`save::Kind::of`, and `read_head` for three players). The Preflop Lab's lines
-are one list for both programs: `GTOPREFLOP1` to `9`, then letters
+something else (its `GTOMW3` is a side game, not locks, and its `GTOMW4` locks,
+not menus by seat). From 1.122.2 on locks were under `GTOMWF` for a while. The
+header says which it is: only a small save has a `shape` (`save::Kind::of`, and
+`read_head` for three players). The Preflop Lab's lines are one list for both
+programs: `GTOPREFLOP1` to `9`, then letters
 ([side games](#side-games), [trust the read](#trust-the-read-preflop-hero-mode)).
 
 **Batch mode** solves the same ranges/tree across many boards (file with one
@@ -684,7 +718,9 @@ to, and `strategy_only: true` leaves out equities and EVs. `runouts {path}`
 gives a row per next card with three players' numbers. Its locks
 are `lock`, `unlock`, `locks` and `locks/list|clear|history|undo|redo`, with
 the bodies and replies of the two-player calls; a change is refused (409) while
-a solve runs.
+a solve runs. With two players and with three, `locks_moved` in the history says
+that the solve is from before the last change of its locks, and a lock or a
+SOLVE is refused (409) when another spot was opened before it could be done.
 The server holds one postflop spot at a time, so building or loading either
 kind drops the other.
 

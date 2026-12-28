@@ -283,6 +283,7 @@ export class Browser {
      *  a toast when the browser is constructed on its own. */
     this.onError = hooks.onError || null;
     this.path = [];        // the node currently VIEWED (a prefix of `line`)
+    this.lockPath = null;  // what the lock box locks: the decision on screen, also while the next is read; null when it is none of the open solve's
     this.line = [];        // the full navigated line (cursor can sit anywhere on it)
     this.lineHistory = null; // cached node history for the whole line (ribbon source)
     this.preflop = null;   // {oop, ip, potBb, effStackBb, segments} from preflop study setup, else null
@@ -915,9 +916,10 @@ export class Browser {
     } catch (e) { this.fail(e); }
   }
 
-  /** Clear the note once a solve has finished past the edits' baseline. */
+  /** Clear the note once a solve has finished past the edits' baseline: for an
+   *  older server, which does not say it itself (setLockHistory). */
   clearPendingAfterSolve() {
-    if (!this.pendingLockEdits || this._pendingBase == null) return;
+    if (!this.pendingLockEdits || this._pendingBase == null || this.lockHistory?.locks_moved !== undefined) return;
     const base = this._pendingBase;
     api.status().then(st => {
       if (st.state === 'running' || solvesEnded(st) <= base) return;
@@ -1378,14 +1380,14 @@ export class Browser {
     // Serialize overlapping navigations: the ribbon stays clickable during the
     // multi-second fetch, so only the LATEST refresh may apply its response
     // (same staleness idea as loadExploit, generation-counted).
-    const gen = ++this._refreshGen;
+    const gen = ++this._refreshGen, { path } = this;
     this.loadingNode = !still;
     this.renderEmptyState();
     const locksP = api.locks().catch(() => this.lockLabels || []);
     const listP = api.locksList().catch(() => null); // an older server has no list
     let view;
     try {
-      view = await (this.sizes ? api.resizeNode(this.sizes.id, this.sizes.row, this.path) : api.node(this.path));
+      view = await (this.sizes ? api.resizeNode(this.sizes.id, this.sizes.row, path) : api.node(path));
     } catch (e) {
       if (gen !== this._refreshGen) return; // superseded: a newer refresh owns the UI
       if (this.sizes) {
@@ -1427,6 +1429,7 @@ export class Browser {
     this.live.took = this.live.last - began;
     this.loadingNode = false;
     this.view = view;
+    this.lockPath = this.sizes ? null : path; // locks belong to the loaded solve
     // (the same decision keeps its numbers until they are read again)
     if (!still || this.was?.why === 'later') this.was = this.waitWas();
     this.lockLabels = labels; // which nodes hold a lock
@@ -1570,6 +1573,10 @@ export class Browser {
     this.preflop = null; // build handler re-sets this after reset when applicable
     this.villainLocked = null; // player index whose postflop profile is locked in
     this.villainLockEvidence = null;
+    // the decision on screen stays until the new one is read, without what locks
+    this.lockPath = null;
+    this.els.actionList?.querySelector('.lock-panel')?.remove();
+    this.renderVillainLocks();
     this.live.text = '';
     this.live.shown = null;
     this.lockHistory = null;   // server's lock undo/redo stacks (labels)
@@ -1578,6 +1585,7 @@ export class Browser {
     this.saveLockCells();
     this.pendingLockEdits = 0; // pending edits described the old session
     this._pendingBase = null;
+    this._pendingGen++;        // and so does a count of its solves that is still asked for
     this.locksView = null;
     this.lockSel.clear();
     this.lockDraft = null;
@@ -1931,7 +1939,7 @@ export class Browser {
       el.appendChild(gone);
       this.paintTiles();
       this.renderDrill(el);
-      if (this.canLock && !this.sizes) this.renderLockControls(el, colors); // locks belong to the loaded solve
+      if (this.canLock && this.lockPath) this.renderLockControls(el, colors);
       if (this.threeWay) this.renderTwoOnly(el, [...(this.canLock ? [] : ['Node locking']), 'Find best size', ...(this.canSolveOn ? [] : ['Other bet sizes'])]);
     } else if (this.view.node_type === 'chance') {
       this.els.actionsTitle.textContent =
@@ -2027,12 +2035,14 @@ export class Browser {
     return !!this.view && this.canLock && !this.sizes && this.view.node_type === 'action' && this.player === this.view.player;
   }
 
-  /** The acting player's combos in a grid cell, as [{ name, hi }]. */
+  /** The acting player's combos in a grid cell, as [{ name, hi }]: not those
+   *  that hold a card of the board. */
   actorCombos(i, j) {
     if (!this.view || this.view.node_type !== 'action') return [];
     const idx = this.handIdx[this.view.player];
     const out = [];
     for (const [a, b] of cellCombos(cellInfo(i, j))) {
+      if (this.boardSet.has(a) || this.boardSet.has(b)) continue;
       const hi = idx.get(comboIndex(a, b));
       if (hi !== undefined) out.push({ name: cardToString(a) + cardToString(b), hi });
     }
@@ -2129,7 +2139,7 @@ export class Browser {
     });
     wrap.querySelector('.lock-unlock')?.addEventListener('click', async () => {
       try {
-        const out = await api.unlock(this.path);
+        const out = await api.unlock(this.lockPath);
         this.setLockHistory(out.history);
         this.forgetLockCells(label);
         this.noteLockEdit();
@@ -2287,7 +2297,7 @@ export class Browser {
         if (!freqs) return;
         try {
           if (this.fitMethod === 'full') {
-            const out = await api.fit(this.path, freqs, label, this.keepArg());
+            const out = await api.fit(this.lockPath, freqs, label, this.keepArg());
             this.forgetLockCells(label); // a tree fit replaces per-hand marks
             this.setLockHistory(out.history); this.noteLockEdit();
             toast(`solving towards your numbers${frozenNote(out)}; locked when the solve ends`);
@@ -2305,7 +2315,7 @@ export class Browser {
         const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'btn ghost'; cancel.textContent = 'CANCEL';
         cancel.dataset.tip = 'Stop steering this decision. Nothing is locked.';
         cancel.addEventListener('click', async () => {
-          try { await api.fitCancel(this.path); toast('cancelled'); this.refresh(); }
+          try { await api.fitCancel(this.lockPath); toast('cancelled'); this.refresh(); }
           catch (e) { this.fail(e); }
         });
         foot.appendChild(cancel);
@@ -2329,19 +2339,19 @@ export class Browser {
     return (this.serverLevel ?? 0) >= 4;
   }
 
-  /** Lock the current node with `mode`, keeping the earlier decisions on
+  /** Lock the decision on screen with `mode`, keeping the earlier ones on
    *  the line too when that option is on. Returns the server's reply. */
   async lockHere(mode, label) {
-    const out = await api.lock(this.path, mode, label, this.keepArg());
+    const out = await api.lock(this.lockPath, mode, label, this.keepArg());
     // a whole-range/solved lock recomputes every hand: drop per-cell marks
     if (mode.kind !== 'hands') this.forgetLockCells(label);
     this.setLockHistory(out.history); this.noteLockEdit();
     return out;
   }
 
-  /** True when the current node has a decision before it on the line. */
+  /** True when the decision on screen has one before it on the line. */
   hasEarlierDecision() {
-    return this.path.some(step => step.type === 'action');
+    return this.lockPath.some(step => step.type === 'action');
   }
 
   /** Earlier decisions the "keep earlier play" box would still hold: action
@@ -2351,7 +2361,7 @@ export class Browser {
     if (!this.view || !this.pathLabels || !this.hasEarlierDecision()) return 0;
     const own = this.keepsOwnOnly() && this.view.node_type === 'action';
     const hist = this.view.history || [];
-    return freezeableAncestors(this.path, this.pathLabels, this.rootBoard(), d => !!this.lockSummary(d),
+    return freezeableAncestors(this.lockPath, this.pathLabels, this.rootBoard(), d => !!this.lockSummary(d),
       i => !own || hist[i]?.player === this.view.player);
   }
 
@@ -2360,6 +2370,16 @@ export class Browser {
     this.lockHistory = h;
     this.paintLockHistory(this.els.actionList?.querySelector('.lock-history'));
     this.paintLockBadge(); // composition may include a range base from the history
+    // Is the solve from before the last lock change? The server knows, also of
+    // a save, another window and a solve that was stopped at once. One that
+    // runs has taken the locks up: that is said until it has ended.
+    const moved = h.locks_moved, was = this.pendingLockEdits;
+    if (moved && !was) this.pendingLockEdits = 1;
+    if (moved === false && !this.solveInfo?.().running) {
+      this.pendingLockEdits = 0;
+      this._pendingBase = null;
+    }
+    if (this.pendingLockEdits !== was) this.renderLocksBar();
   }
 
   /** Undo / redo buttons in the lock panel head, labelled with the edit

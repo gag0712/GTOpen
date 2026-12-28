@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use super::{nets::Sizes, Device};
 use crate::{
     preflop::{equity::NUM_CLASSES, metal_plan, PreflopConfig, PreflopSolver, TreeEstimate},
+    side_game::SideGame,
     sysmem::untouched_bytes,
 };
 
@@ -42,8 +43,13 @@ pub fn most() -> Option<u64> {
 pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
     const NC: u64 = NUM_CLASSES as u64;
     let (seats, g) = (cfg.positions.len() as u64, &est.gpu);
-    // (a side game is priced as payouts are)
-    let payouts = (cfg.icm.is_some() || cfg.side_game.is_some()) as u64;
+    // (a side game is priced as payouts are, but a prize for 7-2 comes on top of
+    // the chips; who has folded may pay it too)
+    let (sevens, everyone) = match cfg.side_game {
+        Some(SideGame::SevenDeuce { everyone, .. }) => (1, everyone),
+        _ => (0, false),
+    };
+    let payouts = (cfg.icm.is_some() || cfg.side_game.is_some() && sevens == 0) as u64;
     let edges = est.nodes.saturating_sub(1);
     let ends = est.nodes - est.action_nodes;
     let reaches = seats + edges;
@@ -64,7 +70,7 @@ pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
         g.heads_up_terminals - g.leaf_terminals + g.side_pot_terminals - g.side_pot_multiway;
     let splits = match &cfg.icm {
         Some(icm) => !icm.by_chips(seats as usize),
-        None => cfg.side_game.is_some(),
+        None => payouts > 0,
     };
     let ties = if splits && seats > 2 { all_ins } else { 0 };
     // all in numbers of four bytes
@@ -75,8 +81,9 @@ pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
     // seats that could be in it
     let two = ends - g.multiway_terminals;
     let plays = 2 * two + g.multiway_terminals * (3 + seats) / 2;
-    let sees = if payouts > 0 { ends * seats } else { plays };
-    let prizes = payouts * (sees * 8 + ends * 15 + plays * (4 + 2 * seats));
+    let whole = payouts > 0 || everyone;
+    let sees = if whole { ends * seats } else { plays };
+    let prizes = payouts * (sees * 8 + ends * 15 + plays * (4 + 2 * seats)) + sevens * ends * 10;
     let numbers = 2 * est.arena_len + blocks + weights + tree + 5 * sees + 4 * plays + prizes;
     4 * numbers + TABLES + nets
 }

@@ -1,5 +1,6 @@
-//! Saves of the original GTOpen (1.74.3): what it writes opens here as it was,
-//! and goes on. `side_game_saves.rs` has its files with a side game.
+//! Saves of the original GTOpen (1.74.3, with locks 1.76.0): what it writes
+//! opens here as it was, and goes on. `side_game_saves.rs` has its files with a
+//! side game.
 //!
 //! The numbers are what the original measured in each file: as it was saved,
 //! and after 20 rounds more.
@@ -7,7 +8,7 @@
 use std::sync::Arc;
 
 use solver::{
-    multiway::save as mw_save,
+    multiway::{save as mw_save, MwSolver},
     preflop::{equity::EquityTable, PreflopSolver},
     Solver, Storage,
 };
@@ -113,6 +114,68 @@ fn three_players_with_different_stacks() {
     mw_save::save(&s, None, &mut bytes).unwrap();
     let (t, _) = mw_save::load(std::io::Cursor::new(&bytes), Storage::F32).unwrap();
     assert_eq!(t.exploitability(), s.exploitability());
+}
+
+/// A river whose three other suits mirror each other: the first player's range
+/// was locked and solved with, then the second player's JJ, which was not.
+#[test]
+fn three_players_with_locks() {
+    let file = std::fs::read(fixture("locks_three")).unwrap();
+    let (mut s, header) = mw_save::load(std::io::Cursor::new(&file), Storage::F32).unwrap();
+    assert_eq!((header.iteration, header.exploit_pct_pot), (60, None));
+    assert!(s.locks_moved() && s.use_isomorphism);
+    assert_eq!(s.list_locks(), ["AhKhQh2h5h Check", "AhKhQh2h5h root"]);
+    let locks = |s: &MwSolver| {
+        let mut locks: Vec<_> = s.locks.clone().into_iter().collect();
+        locks.sort_by_key(|lock| lock.0);
+        locks
+    };
+    let was = mw_save::peek(&file[..]).unwrap().locks;
+    assert_eq!(locks(&s), was);
+
+    // saved again it has the same first line and is the same solve
+    let mut bytes = Vec::new();
+    mw_save::save(&s, None, &mut bytes).unwrap();
+    assert_eq!(bytes[..7], file[..7]);
+    let (t, _) = mw_save::load(std::io::Cursor::new(&bytes), Storage::F32).unwrap();
+    assert_eq!(t.exploitability(), s.exploitability());
+    assert!(t.locks_moved() && locks(&t) == was);
+
+    for (evs, gaps, by) in [
+        (
+            [
+                -0.5785497157417949,
+                -0.13194681292203203,
+                0.7104969887278187,
+            ],
+            [
+                0.13261428909685147,
+                0.03905774600541771,
+                0.053117097122984736,
+            ],
+            1e-5,
+        ),
+        (
+            [
+                -0.5641675019384029,
+                -0.14203425268432004,
+                0.7062014223542844,
+            ],
+            [
+                0.036541579356744625,
+                0.005839822280347046,
+                0.022941269866585623,
+            ],
+            1e-4,
+        ),
+    ] {
+        let is = s.exploitability();
+        near(&is.0, &evs, by);
+        near(&is.1, &gaps, by);
+        s.restart_after_locks();
+        (0..20).for_each(|_| s.iterate());
+        assert_eq!(locks(&s), was);
+    }
 }
 
 /// A game of the Preflop Lab, 10 bb with a side game: the button is the hero

@@ -408,7 +408,7 @@ async function applyExportedSpot(ex) {
   if (ex.rake_pct != null) $('cfg-rake').value = ex.rake_pct;
   if (ex.rake_cap != null) $('cfg-rakecap').value = ex.rake_cap;
   postflopIcm.set(ex.icm || null);
-  postflopSide.set(ex.side_gains);
+  postflopSide.set(ex.side_gains, ex.side_note);
   await putRanges(0, [ex.range_oop, ex.range_ip]);
   showExportNote(ex);
   state.pendingPreflop = ex;
@@ -447,7 +447,7 @@ async function applyExportedThreeWay(ex) {
   if (ex.rake_pct != null) $('cfg-rake').value = ex.rake_pct;
   if (ex.rake_cap != null) $('cfg-rakecap').value = ex.rake_cap;
   postflopIcm.set(ex.icm || null);
-  postflopSide.set(ex.side_gains);
+  postflopSide.set(ex.side_gains, ex.side_note);
   syncSeatNames();
   await putRanges(THREE_SLOT, ex.ranges);
   showExportNote(ex);
@@ -1217,12 +1217,14 @@ async function buildTree({ quiet = false, sure = false } = {}) {
   }
   // a running solve is destroyed by the session swap (the server stops it
   // once the new spot validates) — never do that unprompted
-  // node locks live only in the session: a new tree throws them away, saved
-  // solve or not, so every discard question names them. Editing a field never
+  // a new tree throws the node locks away (a save made after them keeps a
+  // copy), so every discard question names them. Editing a field never
   // raises a modal on its own (the run line carries it).
-  const locks = state.built && !sure ? await api.locks().catch(() => []) : [];
-  const lockNote = locks.length
-    ? ` It also throws away your ${locks.length} locked decision${locks.length > 1 ? 's' : ''}.` : '';
+  const locks = state.built && !sure ? await api.locks().catch(() => null) : [];
+  const lockNote = locks === null
+    ? ' Node locks could not be checked and will be discarded if any exist.'
+    : locks.length
+      ? ` It also throws away your ${locks.length} locked decision${locks.length > 1 ? 's' : ''}.` : '';
   if (!sure && state.running &&
       !confirm(`A solve is RUNNING. Building a new tree stops and discards it.${lockNote}${keptNote()} Continue?`)) {
     return false;
@@ -1231,8 +1233,10 @@ async function buildTree({ quiet = false, sure = false } = {}) {
       !confirm(`The current solve has not been saved. Building a new tree discards it.${lockNote}${keptNote()} Continue?`)) {
     return false;
   }
-  if (locks.length && !state.running && !(state.solved && !state.saved) && !confirm(
-    `Building a new tree throws away your ${locks.length} locked decision${locks.length > 1 ? 's' : ''}. Continue?`)) {
+  if (!sure && (locks === null || locks.length) && !state.running && !(state.solved && !state.saved) && !confirm(
+    locks === null
+      ? 'Could not check whether the current spot has node locks — building a new tree discards any locks on it. Continue?'
+      : `Building a new tree throws away your ${locks.length} locked decision${locks.length > 1 ? 's' : ''}. Continue?`)) {
     return false;
   }
   $('btn-build').disabled = true;
@@ -1705,19 +1709,23 @@ async function loadPicked() {
   if ($('load-select').value === '' || !pick) return reportError(new Error('pick a save'));
   const name = pick.name;
   // a running solve is stopped and dropped by the session swap — confirm it
-  // (state.solved is false mid-run, so the unsaved check below can't fire)
+  // (state.solved is false mid-run, so the unsaved check below can't fire).
+  // Node locks go with it, also those set before the first iteration;
+  // if the check fails, ask rather than assuming there are no locks.
+  const locks = state.built ? await api.locks().catch(() => null) : [];
+  const lockNote = locks === null
+    ? ' Node locks could not be checked and will be discarded if any exist.'
+    : locks.length
+      ? ` It also throws away your ${locks.length} locked decision${locks.length > 1 ? 's' : ''}.` : '';
   if (state.running &&
-      !confirm(`A solve is RUNNING — loading a save stops and discards it.${keptNote()} Continue?`)) return;
+      !confirm(`A solve is RUNNING — loading a save stops and discards it.${lockNote}${keptNote()} Continue?`)) return;
   if (state.solved && !state.saved &&
-      !confirm(`The current solve has not been saved — loading discards it.${keptNote()} Continue?`)) return;
-  // node locks live only in the session: a saved solve still loses them. Same
-  // check as BUILD (buildTree) so neither swap is the quiet one.
-  if (state.solved && state.saved && state.built) {
-    const locks = await api.locks().catch(() => []);
-    if (locks.length && !confirm(
-      `The current solve has ${locks.length} node lock${locks.length > 1 ? 's' : ''} — loading a save discards them. Continue?`)) {
-      return;
-    }
+      !confirm(`The current solve has not been saved — loading discards it.${lockNote}${keptNote()} Continue?`)) return;
+  if ((locks === null || locks.length) && !state.running && !(state.solved && !state.saved) && !confirm(
+    locks === null
+      ? 'Could not check whether the current spot has node locks — loading a save discards any locks on it. Continue?'
+      : `The current spot has ${locks.length} node lock${locks.length > 1 ? 's' : ''} — loading a save discards them. Continue?`)) {
+    return;
   }
   try {
     await api.load(name, pick.players);
@@ -1840,8 +1848,9 @@ browser.onVillainLocksChange = () => trustDial.refresh();
 browser.modelDial = () => trustDial.chip();
 browser.onModelChip = () => trustDial.toggle();
 browser.onLocksBar = () => trustDial.place();
-// lock edits clear the server's trust readout: resync once
-browser.onLockEdit = () => { solveEpoch++; pollStatus(); };
+// lock edits mark the session unsaved, clear the server's trust readout (resync
+// once) and make what was compared old
+browser.onLockEdit = () => { state.saved = false; solveEpoch++; pollStatus(); };
 // Browse "find best size": a one-board size sweep of the bet at this node
 const browseBestSize = initBrowseBestSize($('bestsize-browse'), {
   toast,

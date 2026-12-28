@@ -7,7 +7,7 @@ import { api } from './api.js';
 import { createPositionSizing, usesSituationalSizes } from './preflop_sizing.js';
 import { positionsFor, seatNameAt, straddleLabel } from './seat_names.js';
 import { writtenOver } from './file_name.js';
-import { unsupportedPreflopFeatures } from './version.js';
+import { restartToUse } from './version.js';
 import { createSeatStacks } from './preflop_stacks.js';
 import { createIcmControls } from './preflop_icm.js';
 import { RARE_STEP, HOW_LABEL, frequencyText, frequencyDetail, lineStatus, lineNote, lineNoteText, segmentLevels } from './preflop_reach.js';
@@ -31,7 +31,7 @@ import { createLeafNet, NEW_GAME_MODEL, valueTip } from './preflop_leafnet.js';
 import { blockersConfig, blockersOf } from './preflop_blockers.js';
 import { anteBy, anteConfig, anteOf, sameAnte, usesBbAnte } from './preflop_ante.js';
 import { createSplashBox, sameSplash, usesSplash } from './preflop_splash.js';
-import { createSideGame, sameSideGame, usesSideGame } from './preflop_side_game.js';
+import { createSideGame, sameSideGame, usesSevenDeuce, usesSideGame } from './preflop_side_game.js';
 import { JAM_PCT_DEFAULT, jamConfig, jamPct, jamPctOf, sameJam, scenarioJamPct } from './preflop_jam.js';
 import { BRUSH_ACTIONS, DRAW_ORDER, pureBrush, setShare, brushParts, handBrush, brushText, rangeTotals, copyChart, pasteChart,
   wheelActions, nudgeHand, rememberMix, mixBrush, sameMix, holdHands, setHeldHands } from './preflop_brush.js';
@@ -830,17 +830,28 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   applyPreset(PRESETS[0]);
   loadScenarios(PRESETS[0].name);
 
+  /** What a game uses that came with a later GTOpen, by the names version.js has for it. */
+  const usedBy = cfg => ({
+    sizing: usesSituationalSizes(cfg),
+    bbAnte: usesBbAnte(cfg),
+    splash: usesSplash(cfg),
+    sideGame: usesSideGame(cfg),
+    sevenDeuce: usesSevenDeuce(cfg),
+    threeBetRake: usesThreeBetRake(cfg),
+  });
+
   // ----- live tree-size estimate -----
   let estSeq = 0;
   async function updateEstimate() {
     syncEmptySizes();
     const seq = ++estSeq;
-    let e;
-    try { e = await api.pfEstimate(config()); }
+    let e, cfg;
+    try { cfg = config(); e = await api.pfEstimate(cfg); }
     catch (err) {
       if (seq !== estSeq) return; // superseded by a newer request
       sideGame.showWorth(null);
-      els.estimate.textContent = `\u26a0 ${err.message}`;
+      // (a program from before a setting refuses it in words of its own)
+      els.estimate.textContent = `\u26a0 ${(cfg && restartToUse({ server_level: serverLevel }, usedBy(cfg))) || err.message}`;
       els.estimate.classList.add('bad');
       return;
     }
@@ -1012,19 +1023,13 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     // quietly build the old game instead. Each feature names the server
     // level that introduced it, so a program that knows the older settings
     // is not refused for them.
-    const requestedFeatures = {
-      sizing: usesSituationalSizes(cfg),
-      bbAnte: usesBbAnte(cfg),
-      splash: usesSplash(cfg),
-      sideGame: usesSideGame(cfg),
-      threeBetRake: usesThreeBetRake(cfg),
-    };
+    const requestedFeatures = usedBy(cfg);
     if (Object.values(requestedFeatures).some(Boolean)) {
       let info = null;
       try { info = await api.version(); } catch { /* no reply: older still */ }
-      const unsupported = unsupportedPreflopFeatures(info, requestedFeatures);
-      if (unsupported.length) {
-        toast(`Restart GTOpen to use ${unsupported.join(' and ')}: the program that is running is older than this page.`, true);
+      const restart = restartToUse(info, requestedFeatures);
+      if (restart) {
+        toast(restart, true);
         return false;
       }
     }
