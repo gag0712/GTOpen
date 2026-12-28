@@ -166,9 +166,14 @@ fn unlocking_brings_the_plain_solve_back() {
     lock(&mut s, &[], range(&[0.0, 1.0])).unwrap();
     assert!(s.locks_moved());
     s.restart_after_locks();
-    assert!(!s.locks_moved());
     assert_eq!(s.iteration, WARM_CLOCK);
+    assert!(s.locks_moved(), "no round has played the lock yet");
+    let started = s.average_strategy(1);
+    s.restart_after_locks();
+    assert_eq!(s.average_strategy(1), started, "nothing to do again");
+    assert!(!s.iterate_until(&|| true) && s.locks_moved());
     rounds(&mut s, 100);
+    assert!(!s.locks_moved());
     let (locked, _) = s.exploitability();
     assert!(locked[0] < evs[0], "{evs:?} -> {locked:?}");
 

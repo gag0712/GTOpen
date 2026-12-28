@@ -2160,7 +2160,7 @@ fn gpu_solve_loop(
                     gpu = GpuSolver::new_auto(&s, budget)?;
                 }
             }
-        } else {
+        } else if !stop.load(Ordering::Relaxed) {
             // (too young for a restart)
             s.accept_locks();
         }
@@ -7871,7 +7871,6 @@ async fn load_solve(
     let spot = &solver.spot;
     let info = tree_info(&solver);
     let iteration = solver.iteration;
-    let unsolved_locks = solver.locks_moved();
     let trust = solver.trust();
     let spot_pot = spot.tree.config.starting_pot;
     let mut spot_request = spot_request_from_config(&spot.config);
@@ -7884,9 +7883,7 @@ async fn load_solve(
         worker: None,
         lock_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     };
-    if !unsolved_locks {
-        state.kept.settled(&resize::Of::Two(session.solver.clone()));
-    }
+    state.kept.settled(&resize::Of::Two(session.solver.clone()));
     let status = StatusInfo {
         state: "done".to_string(),
         iteration,

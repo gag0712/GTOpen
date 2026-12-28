@@ -71,6 +71,23 @@ async fn a_running_solve_takes_a_lock_and_stops() {
     assert!(bets < 0.9, "the lock holds: bets {bets}");
 }
 
+/// STOP before the first round with a new lock, on a solve too young to start
+/// over for it: nobody has played it yet.
+#[tokio::test]
+async fn a_lock_right_before_stop_is_left_to_the_next_solve() {
+    let state = Arc::new(AppState::default());
+    let solver = build(&state, "KsQs2d").await;
+    start(&state, 0.0, 5).await;
+    assert!(end(&state).await.gpu);
+    bets_little(&solver);
+    let stop = Arc::new(AtomicBool::new(true));
+    let req = serde_json::from_value(serde_json::json!({})).unwrap();
+    let lock_gen = std::sync::atomic::AtomicU64::new(0);
+    assert!(metal::solve(&solver, &stop, &lock_gen, &state, &req, 5));
+    let s = lock_unpoisoned(&solver);
+    assert_eq!((s.iteration, s.locks_moved()), (5, true));
+}
+
 /// Trust in a player model below 100% is the CPU's: a running solve goes on
 /// there, and says so.
 #[tokio::test]

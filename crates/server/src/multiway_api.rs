@@ -865,10 +865,12 @@ fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter
 }
 
 /// Whether the locks changed before this solve. An answer that still meets the
-/// target with the locks as they are (`measure`: None if that takes too long)
-/// goes on as it was; any other restarts from there.
+/// target with the locks as they are (`measure`: None when STOP ended it) goes
+/// on as it was; any other restarts from there. STOP by then leaves that to
+/// the next solve, as with two players (`restart_for_locks`).
 fn settle_locks(
     s: &mut MwSolver,
+    ending: &Ending,
     status: &Mutex<MwStatus>,
     req: &SolveRequest,
     measure: impl FnOnce(&MwSolver) -> Option<solver::multiway::MwProgress>,
@@ -878,10 +880,10 @@ fn settle_locks(
     }
     let still_meets_it = s.iteration > solver::warm::WARM_CLOCK
         && measure(s).is_some_and(|pr| pr.exploit_pct_pot <= req.target_exploit_pct);
-    if still_meets_it {
-        s.accept_locks();
-    } else {
-        s.restart_after_locks();
+    match still_meets_it {
+        _ if ending.asked() => {}
+        true => s.accept_locks(),
+        false => s.restart_after_locks(),
     }
     forget_accuracy(status, s.iteration);
     true
@@ -1124,7 +1126,15 @@ fn on_card(
         Some(_) => None,
     };
     begun.warm = headstart.is_some();
-    if ending.discarded() || (ending.asked() && !begun.warm) {
+    if ending.discarded() {
+        return Ok("stopped");
+    }
+    if ending.asked() && !begun.warm {
+        let s = lock_unpoisoned(solver);
+        if s.locks_moved() {
+            // (measured before they did, and not again)
+            forget_accuracy(status, s.iteration);
+        }
         return Ok("stopped");
     }
     let mut g = {
@@ -1141,9 +1151,8 @@ fn on_card(
             MwGpuSolver::from_solver_ready(s, &options, ready).map_err(not_taken)
         };
         let mut g = make(&s, headstart)?;
-        begun.moved = settle_locks(&mut s, status, req, |_| {
-            let late = || ending.overdue();
-            g.progress_until(0.0, Some(&late)).ok()?
+        begun.moved = settle_locks(&mut s, ending, status, req, |_| {
+            g.progress_until(0.0, Some(&|| ending.asked())).ok()?
         });
         if begun.moved && s.iteration != g.iteration {
             // it starts over from fewer rounds of the old answer
@@ -1284,7 +1293,7 @@ fn run(
             Ok(end) => return Ok(end),
             Err(why) => leave_the_gpu(&solver, &status, on_it, &engine, &why)?,
         }
-        if lock_unpoisoned(&solver).locks_moved() {
+        if !on_it.moved && lock_unpoisoned(&solver).locks_moved() {
             // (it did not even get to the locks)
             begun = None;
         }
@@ -1302,8 +1311,8 @@ fn run(
     let begun = begun.unwrap_or_else(|| {
         let start = Instant::now();
         let mut s = lock_unpoisoned(&solver);
-        let measure = |s: &MwSolver| s.progress_until(0.0, &|| ending.overdue());
-        let moved = settle_locks(&mut s, &status, &req, measure);
+        let measure = |s: &MwSolver| s.progress_until(0.0, &|| ending.asked());
+        let moved = settle_locks(&mut s, &ending, &status, &req, measure);
         Begun {
             base: s.iteration,
             moved,
@@ -1771,12 +1780,9 @@ async fn load(
         spot_request: Some(spot_request_from_config(&s.spot.config)),
         ..Default::default()
     };
-    let unsolved_locks = s.locks_moved();
     install(&app, s, status.clone()).await?;
-    if !unsolved_locks {
-        app.kept
-            .settled(&crate::resize::Of::Three(session_solver()?));
-    }
+    app.kept
+        .settled(&crate::resize::Of::Three(session_solver()?));
     Ok(Json(status))
 }
 
@@ -2397,6 +2403,68 @@ mod live_tests {
             assert_eq!((s.iteration, st.iteration), (round, round));
             assert_eq!(st.history.is_empty(), overdue);
             assert_eq!(s.regrets.iter().all(|r| r.is_blank()), overdue);
+        }
+    }
+
+    /// The first player bets every hand.
+    fn always_bets(s: &mut MwSolver) {
+        let freqs = vec![0.0, 1.0];
+        s.lock_node(&[], solver::LockMode::Range { freqs }, "bets".into())
+            .unwrap();
+    }
+
+    /// STOP before the first round with new locks, and SOLVE for no round at
+    /// all: the accuracy on show is that with them, but nobody has adapted to
+    /// them yet, so the next SOLVE still starts over for them.
+    #[test]
+    fn locks_no_round_has_played_are_left_to_the_next_solve() {
+        use solver::warm::WARM_CLOCK;
+        let solver = Arc::new(Mutex::new(river()));
+        let status = Arc::new(Mutex::new(MwStatus::default()));
+        let solve = |max_iterations, stopped| {
+            let [stop, discard] = [stopped, false].map(|on| Arc::new(AtomicBool::new(on)));
+            let mut ending = Ending::new(stop, discard);
+            ending.patience = Duration::from_secs(3600);
+            let req = rounds(max_iterations);
+            let end = run(solver.clone(), ending, status.clone(), req, "cpu".into());
+            let (s, st) = (lock_unpoisoned(&solver), lock_unpoisoned(&status));
+            assert_eq!(st.iteration, s.iteration);
+            assert_eq!(st.exploit_pct, s.progress(0.0).exploit_pct_pot);
+            (
+                (end.unwrap(), st.iteration, s.locks_moved()),
+                st.exploit_pct,
+            )
+        };
+        let (_, free) = solve(60, false);
+        always_bets(&mut lock_unpoisoned(&solver));
+        let (end, with) = solve(40, true);
+        assert_eq!(end, ("stopped", 60, true));
+        assert!(with > 2.0 * free, "{with} with the lock, {free} without");
+        assert_eq!(solve(0, false).0, ("done", WARM_CLOCK, true));
+        assert_eq!(solve(40, false).0, ("done", WARM_CLOCK + 40, false));
+    }
+
+    /// STOP while the old answer is measured with the new locks: neither what
+    /// that says nor a restart counts, whether it still meets the target or not.
+    #[test]
+    fn stop_while_the_locks_are_settled_leaves_the_solve_as_it_was() {
+        for target_exploit_pct in [0.0, 1000.0] {
+            let mut s = river();
+            (0..60).for_each(|_| s.iterate());
+            always_bets(&mut s);
+            let [stop, discard] = [(); 2].map(|_| Arc::new(AtomicBool::new(false)));
+            let ending = Ending::new(stop.clone(), discard);
+            let status = Mutex::new(MwStatus::default());
+            let req = SolveRequest {
+                target_exploit_pct,
+                ..rounds(40)
+            };
+            let measure = |s: &MwSolver| {
+                stop.store(true, Ordering::Relaxed);
+                Some(s.progress(0.0))
+            };
+            assert!(settle_locks(&mut s, &ending, &status, &req, measure));
+            assert!(s.locks_moved() && s.iteration == 60);
         }
     }
 

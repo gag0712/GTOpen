@@ -129,7 +129,7 @@ fn solve_loop(
                 drop(gpu);
                 gpu = MetalSolver::for_solve(&s)?;
             }
-        } else {
+        } else if !stop.load(Ordering::Relaxed) {
             // (too young for a restart)
             s.accept_locks();
         }

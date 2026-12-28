@@ -535,7 +535,9 @@ impl MwSolver {
     }
 
     /// Go on after the locks changed, as `Solver::restart_after_locks` does:
-    /// the old answer counts as `WARM_CLOCK` rounds from here on.
+    /// the old answer counts as `WARM_CLOCK` rounds from here on. The change
+    /// is one until a round has played it (a STOP can come first), and doing
+    /// this again does no more.
     pub fn restart_after_locks(&mut self) {
         if self.iteration > WARM_CLOCK && self.algo == Algorithm::Dcfr {
             let k = WARM_CLOCK as f32 / self.iteration as f32;
@@ -545,7 +547,6 @@ impl MwSolver {
             self.iteration = WARM_CLOCK;
             self.regrets_ahead = warm_ahead(self.spot.board.len());
         }
-        self.locks_moved = false;
     }
 }
 
