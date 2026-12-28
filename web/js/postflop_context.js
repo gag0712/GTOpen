@@ -22,12 +22,20 @@ export function rootBettingEvidence(evidence) {
 // they go into, and how far most players' folds follow the size (what the log
 // odds of a fold gain per ln of the size). The server's own, `PostflopStats` in
 // query.rs: docs/bet_sizes.md.
-export const USUAL_BET = [0.6, 0.55, 0.5];
+export const USUAL_BET = [0.4, 0.55, 0.5];
 export const SIZE_SENSE = 1;
 /** What a raise of the player's own bet counts as, and a bet for the last
  *  chips: a bet this much smaller. */
 export const RAISE_COUNTS = 0.27;
 export const ALL_IN_COUNTS = 0.5;
+
+/** How often most players with this fold to the usual bet of a street (0 the
+ *  flop, 2 the river), a share of 1, fold there to one of `size` times the pot:
+ *  the server's `fold_at`. */
+export function foldAt(usual, street, size) {
+  const odds = usual / (1 - usual) * (size / USUAL_BET[street]) ** SIZE_SENSE;
+  return usual >= 1 ? 1 : odds / (1 + odds);
+}
 
 /** How often a player with these numbers folds to a bet the size of the pot,
  *  in percent, the average over the streets. That box left empty: `sense` is

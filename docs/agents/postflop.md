@@ -25,7 +25,9 @@ POST `/api/locks/clear` (one undoable edit), `/api/save`|`load`, `/api/runouts`,
 finished report at any node — `a<i>` per action, `c` per any-card step). The
 web UI at :3737 drives all of it. `/api/stop` returns when the solve has ended;
 a stopped solve measures its exploitability once more, so `exploit_pct` and the
-last `history` point belong to the iteration it stopped at.
+last `history` point belong to the iteration it stopped at. `/api/node` answers
+while a solve runs, and `shown_pct` in the status says how accurate what it
+reads is ([Browse while a solve runs](browse-and-page.md#browse-while-a-solve-runs)).
 
 In the tree "no chips left" grows with the amounts (`eps` in `tree.rs`): what
 rounding leaves over in a spot in millions of chips is more than a fixed limit,
@@ -433,15 +435,20 @@ do not. Page logic: `web/js/postflop_context.js`,
 `node tools/test_postflop_context.mjs`; solver tests in
 `crates/solver/tests/postflop_profile.rs`.
 
-`fold_to_bet` is for a bet of the usual size, `USUAL_BET`. Every other size
-moves the folds, for all profiles, old ones too (`fold_at`): more to a bigger
-bet, fewer to a smaller one, to an all-in and to a raise of the player's own
-bet, and the raises follow the hands that stay (`raise_at`). The numbers are
-counted, not judged: [bet_sizes.md](../bet_sizes.md). Change them there, in
-`query.rs` and in `postflop_context.js` together (the page's test compares the
-two). `fold_to_pot` (optional) is one player's own fold to a pot-size bet, the
+`fold_to_bet` is for a bet of the usual size of today, `USUAL_BET` (40, 55 and
+50% of the pot; the flop's was 60% until 1.131.0, the bet of 2009). Every other
+size moves the folds, for all profiles, old ones too (`fold_at`): more to a
+bigger bet, fewer to a smaller one. An all-in counts as half its size and a
+raise of the player's own bet as 27% of it (`counts_as`), and the raises follow
+the hands that stay (`raise_at`). The numbers are counted, not judged:
+[bet_sizes.md](../bet_sizes.md). Change them there, in `query.rs` and in
+`postflop_context.js` together (the page's test compares the two), and the
+measured types with them (`to_todays_bet` in `tools/derive_archetypes.py`).
+`fold_to_pot` (optional) is one player's own fold to a pot-size bet, the
 average of the streets. The same number as `fold_to_bet` gives a player who
-does not look at the size at all.
+does not look at the size at all. A solve or a save keeps the locks a model
+gave it; only putting a model on uses these rules. Spots for three and four
+players have no models.
 
 A model, like the Scale way of locking a node, only moves hands the solve
 mixes (`rake_to_target`). A hand the solve plays one way every time keeps doing

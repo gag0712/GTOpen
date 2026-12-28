@@ -1468,7 +1468,7 @@ let firstPoll = true;
  *  could not run says so in its status). */
 let solveErrorShown = '';
 /** The aim of the solve started on this page (% of the pot); after a refresh
- *  of the page nobody knows it, and the note in Browse leaves it out. */
+ *  of the page nobody knows it, and the line in Browse leaves it out. */
 let solveTarget = null;
 
 // iterations/sec from successive status polls (client-side delta, so it
@@ -1593,6 +1593,13 @@ async function pollStatus(epoch = statusPollEpoch) {
     state.builtSpot = st.spot_request;
   }
   state.running = st.state === 'running';
+  // a solve that another window started, seen here by a single look, as after
+  // a lock: followed to its end from now on
+  if (state.running && state.polling === null) {
+    state.solved = false;
+    startPolling();
+  }
+  browser.followSolve(st, solveTarget); // before anything is read below: it counts as this accurate
   $('mem-info').textContent = st.tree ? detailLine(st.tree, st) : '';
   // Browse names three and four players by their seats (also after a page reload)
   browser.seats = isMultiway(st.spot_request) ? spotSeats(st.spot_request) : null;
@@ -1611,19 +1618,20 @@ async function pollStatus(epoch = statusPollEpoch) {
     solveErrorShown = st.error;
     reportError(new Error(st.error), null, 'solve');
   }
-  if (st.state === 'error' && state.polling !== null) stopPolling(epoch);
-  browser.followSolve(st, solveTarget); // first, so what is read below counts as this accurate
   // solve completion: toast once per run, and refresh an open Browse view so
   // the lock → re-solve → inspect loop shows the adapted strategies (the view
   // renders from a cached node payload until refreshed)
-  if (st.state === 'done' || st.state === 'stopped') {
-    if (!state.solved && st.iteration > 0) {
+  if (st.state === 'done' || st.state === 'stopped' || st.state === 'error') {
+    const news = !state.solved && st.iteration > 0 && st.state !== 'error', followed = state.polling !== null;
+    if (news) {
       state.solved = true;
       const measured = st.exploit_pct > 0 || st.history?.length ? `exploitability ${st.exploit_pct.toFixed(3)}% pot` : 'its accuracy was not measured';
       toast(`solve ${st.state} — ${measured}${st.fit_note ? ` · ${st.fit_note}` : ''}`);
-      if ($('view-browse').classList.contains('active')) browser.reread();
     }
-    if (state.polling !== null) stopPolling(epoch);
+    if (followed) stopPolling(epoch);
+    // (also after a solve that ended before its first round, or with an error:
+    // what Browse shows still says that one is running)
+    if ((news || followed) && $('view-browse').classList.contains('active')) browser.reread();
   }
   maybeOpenBrowse(st);
   // first poll after the page loads: the page opens on the Preflop Lab
@@ -2236,7 +2244,7 @@ const practice = initPractice({
 browser.onStreetReport = path => { showTab('reports'); reports.buildStreetReport(path, browser.pendingLockEdits > 0); };
 
 // Browse's DRILL HERE button at a decision
-browser.onDrill = (path, history) => practice.drill(path, history);
+browser.onDrill = (path, history, solve) => practice.drill(path, history, solve);
 
 // ---------------------------------------------------------------------------
 // State lines for controls this file does not drive

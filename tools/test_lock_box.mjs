@@ -26,7 +26,7 @@ function decision(path) {
   const player = actor(path), cards = path.filter(s => s.card).map(s => s.card), deals = open.deals === where(path);
   const hands = p => HELD.map(([c1, c2]) => ({ c1, c2, weight: 1, reach: 1, valid: 1, eq: 0.5, ev: 30, strategy: p === player ? [0.5, 0.5] : null }));
   return {
-    ...(deals ? { node_type: 'chance', street: cards.length + 1, available_cards: ['Ah', 'Kc'] } : { node_type: 'action', street: cards.length, drill: true }),
+    ...(deals ? { node_type: 'chance', street: cards.length + 1, available_cards: ['Ah', 'Kc'] } : { node_type: 'action', street: cards.length, drill: true, solve: 'one' }),
     player, board: ['7s', '5d', '2c', ...cards], pot: 60, put: Array(open.players).fill(0),
     actions: ACTIONS, locked: open.locks.includes(where(path)), players: Array.from({ length: open.players }, (_, p) => ({ hands: hands(p) })),
     history: path.map((s, i) => (s.card ? { kind: 'card', street: 1, pot: 60, card: s.card }
@@ -190,7 +190,7 @@ for (const players of [2, 3]) {
 
 // ----- the other buttons of the decision on screen, while the next one is read -----
 let went = [];
-b.onDrill = path => went.push(['drill', where(path)]);
+b.onDrill = (path, history, solve) => went.push(['drill', where(path), solve]);
 b.onStreetReport = path => went.push(['report', where(path)]);
 const button = sel => els.actionList.querySelector(sel);
 const card = rank => els.cardPicker.querySelectorAll('.pick').find(x => !x.classList.contains('used') && words(x).includes(rank));
@@ -220,7 +220,7 @@ for (const players of [2, 3]) {
   b.renderActions();
   went = [];
   button('.drill-here').click();
-  assert.deepEqual(went, [['drill', where([act(1)])]]);
+  assert.deepEqual(went, [['drill', where([act(1)]), 'one']], 'in the solve this decision was read from');
   there();
   await wait(5);
 

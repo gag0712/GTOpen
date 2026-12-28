@@ -51,7 +51,10 @@ own bet, and where a call puts them all-in:
 
 With three or more left players fold more, 66%, 64% and 75% at about half the pot:
 as to a bet about twice as big with two left (1.8, 2.5 and 2.8 times on the three
-streets). They mind the size a little less (0.80 against 1.03).
+streets). They mind the size a little less (0.80 against 1.03). The player models do
+not use this, since only spots for two players have them after the flop. MAKE A
+PLAYER MODEL in My Hands does, where it counts how often your opponents fold
+(`MORE_COUNTS` in `web/js/hand_pool.js`).
 
 ## By type
 
@@ -73,23 +76,60 @@ above.
 
 `fold_at`, `raise_at` and `counts_as` in `crates/solver/src/query.rs`:
 
-- The three "fold vs bet" numbers of a profile are for the usual bet: 60% of the
-  pot on the flop, 55% on the turn, 50% on the river. That is what a tracker's
-  number comes to, and what the shipped types were measured on.
+- The three "fold vs bet" numbers of a profile are for the usual bet: 40% of the
+  pot on the flop, 55% on the turn, 50% on the river. On the turn and river that is
+  about the average bet above. On the flop it is the bet of today, not of 2009: see
+  below.
+- The measured types count every bet and raise a player faced. For the HandHQ ones
+  that comes within about 4 points of the folds to a bet in the table by type. Their
+  flop number is moved from the 60% bets of 2009 to one of 40%
+  (`to_todays_bet` in `tools/derive_archetypes.py`), so they fold to every size as
+  counted. Their raise number is one for all streets and stays as counted. The hands
+  that stay in are fewer at 60% than at 40%, so they raise a flop bet of 60% less often
+  than it says: the Nit 6.5% of the time, not 8.5%.
 - Another size moves the log odds of a fold by the log of how much bigger it is.
   "Fold vs pot-size bet" replaces that pace for one player.
 - A raise of the player's own bet counts as a bet of 27% of its size, an all-in as
   one of half its size.
 - The hands that stay in raise as often at every size as they do at the usual one.
+- A profile without "fold vs pot-size bet", such as every one saved before 1.97.0,
+  minds the size like most players. The locks of a solve are strategies, so a solve
+  or a save keeps the model it was made with until a model is put on it again.
 
 Against the counts above, with two players left, this misses by 2.2 percentage
 points on average. One number for all sizes, as before, misses by 11.6. It folds 21
 points too much to raises and 7 too much to all-in bets.
 
+## The flop bet of today
+
+A fold number means little without the bet it was counted on. CoinPoker's players of
+2025 fold 44% on the flop, but 72% of the bets and raises they face there are of half
+the pot or less. Their counts by size (`post_size` in [coinpoker](coinpoker),
+2.7 million decisions) say which usual bet that 44% belongs to: 35 to 45% of the pot,
+depending on how big the average bet of up to half the pot is (33 to 40%) and how many
+of them are raises (5 to 15%), which the counts do not tell. With 60%, the bet of 2009,
+the model folded about 30% to a third of the pot, and they fold 40%.
+
+| CoinPoker, folds in percent | up to half the pot | up to the pot | more |
+|---|---|---|---|
+| Flop, counted | 40 | 54 | 64 |
+| Flop, model with a usual bet of 60% | 30 | 45 | 61 |
+| Flop, model with a usual bet of 40% | 39 | 55 | 70 |
+
+(The model at 36%, 70% and 140% of the pot, one in ten a raise.) The same check gives
+46 to 57% on the turn and 50 to 62% on the river, so those two stay. Ignition's counts
+agree. A number read off a tracker today is of such bets too.
+
 ## Limits
 
 - The hands are from 2009. The level of the folds differs by pool, which is what a
   profile's own numbers are for. How they follow the size is assumed to be alike.
+  The counts of 2025 in [coinpoker](coinpoker) and [ignition](ignition) rise with
+  the size too: to a bet or raise of up to half the pot, up to the pot and over it,
+  CoinPoker's players fold 40, 54 and 64% on the flop, 41, 52 and 64% on the turn
+  and 46, 58 and 69% on the river (`post_size`, 2.7 million decisions), Ignition's
+  within 3 points of that. They do not tell raises and all-ins apart, so only
+  the usual bet on the flop is taken from them.
 - Bets of three times the pot and more are folded to less often than the model
   says, unless they are all-ins.
 - Nothing here looks at the cards or the board.
