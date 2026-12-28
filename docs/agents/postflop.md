@@ -305,10 +305,10 @@ on to the last bit.
   a 0 stays a 0. Files for three players go without it, and so do two-player
   files from before 1.129.0, which have lines of their own (`has_traces`).
 - It also packs how large each hand's regrets are (`Street::sizes`; the header
-  says `regret_sizes`). One size for all hands that play alike, as in files from
-  before 1.133.0, looks as good from 0.3% of the pot, but an accurate solve then
-  gets up to 5 times worse before it gets better. Check a change here from 0.05%
-  too.
+  says `regret_sizes`). With one size for all hands that play alike, as in files
+  from before 1.133.0, a solve gets worse before it gets better: up to 3.7 times
+  from 0.3% of the pot, up to 5 times from 0.05%. Check a change here from both,
+  and look at the way there, not only at the rounds.
 - With the trust dial below 100% there are two villains (`rnr.rs`), and both are
   in the file, small (`GTOSOLVEV`) or full (`GTOSOLVE5`): the play or the numbers
   of the one who learns come last, the level is in the header (`SavedDial`), and

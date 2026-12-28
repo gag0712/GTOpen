@@ -4,10 +4,10 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 ## 1.133.0 - 2026-12-29
 
-- SOLVE on an opened save now goes on from where the solve was, with two and with three players. With two players a solve that was already accurate, to a tenth of a percent of the pot or better, first got up to five times worse and then had to win that back. Now it takes 15 to 25% more rounds than if you had never closed it.
-- Saves are 10 to 25% larger for that. A flop that took 18 MB takes 21 MB.
+- SOLVE on an opened save now goes on from where the solve was, with two and with three players. Until now it first got worse, an accurate solve up to five times, and then had to win that back. Now it takes 15 to 25% more rounds than if you had never closed it.
+- Saves are up to 25% larger for that. A flop that took 18 MB takes 21 MB.
 - Saves of the original GTOpen 1.87 open here, and yours open there. Two kinds do not: spots with a bet size that the original does not have ("e" or "a300"), and some spots for two players with millions of chips.
-- Solves you saved before open as they were. Solving on from one still gets worse first when it was very accurate, so SAVE it again once it is done. A save from this version does not open in an older GTOpen.
+- Solves you saved before open as they were. Solving on from one still gets worse first, so SAVE it again once it is done. A save from this version does not open in an older GTOpen.
 - "find best size" works again when you set "trust the read" back to 100%. It told you to turn that off, which you had just done.
 - BUILD TREE stays off for a four-player spot that is too big for your computer. It lit up again a moment later.
 - When you build another spot or solve on while a big SAVE is still being written, that is no longer shown as saved.
