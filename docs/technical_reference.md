@@ -651,8 +651,10 @@ opens in the other: with two players both write the same bytes, with three the
 same play and a header that says the rules of the tree in another way (`rules`
 here, `old_unequal_stacks` and `old_chip_limit` there; each reads both). The old
 ones open as before and are saved again in the new kind. A version from before
-refuses the new ones ("the save does not fit its tree"): its reader does not end
-where a block does.
+refuses the new ones. One that knows the first line (from 1.129.0 on, with three
+players from 1.122.2 on) does so only after it has closed the open solve ("the
+save does not fit its tree"): its look at a file checks the blocks, not the play
+in them.
 
 A player model multiplies the shares it finds (`rake_to_target`), so it can raise
 an action a hand takes once in 50,000 times and not one it never takes. In steps
