@@ -40,6 +40,7 @@ globalThis.fetch = async (url, opt = {}) => {
   if (what === 'estimate') return reply(200, { ok: true, nodes: 1000, mem_bytes: 1e6 });
   if (what === 'capabilities') return reply(200, {});
   if (what === 'saves') return reply(200, ['mine']);
+  if (what === 'saves/delete') return reply(200, { ok: true, freed: 1000 });
   if (what === 'profiles') return reply(200, ['Fish']);
   if (what === 'profiles/get') return reply(200, FISH);
   if (['archetypes', 'scenarios'].includes(what)) return reply(200, []);
@@ -147,6 +148,11 @@ await until('it is on disk', () => /saved$/.test(words(document.getElementById('
 open = null;
 lab.shown();
 await until('the page notices', () => /or open your save “mine”\.\s*OPEN THE SAVE$/.test(told()));
+// … as long as it is there
+els.savedSel.value = 'mine';
+await els.savedSel.fire('change');
+await els.deleteGame.click();
+await until('it is not offered any more', () => /build and solve it again\.$/.test(told()));
 
 // ----- another window opens a game -----
 await solve(300);

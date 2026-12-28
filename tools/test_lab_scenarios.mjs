@@ -54,7 +54,7 @@ const pick = async (list, id) => set(panel.querySelectorAll('select')[list], id)
 const named = () => els.preset.options.find(o => o.value === els.preset.value)?.textContent;
 const save = async name => { globalThis.prompt = () => name; await els.scnSave.click(); await wait(20); };
 /** BUILD GAME, then the page as a refresh or an opened save leaves it. */
-const again = async () => { await els.build.click(); await wait(20); await set(els.savedSel, 'a game'); await wait(20); };
+const again = async () => { await els.build.click(); await wait(20); await set(els.savedSel, 'a game'); await els.loadGame.click(); await wait(20); };
 
 // ----- a tournament -----
 await again(); // (some game is there: the list goes by it from now on)

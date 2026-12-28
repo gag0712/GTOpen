@@ -278,7 +278,9 @@ max-exploit; 409 while running), `hero`, `lock`/`unlock`/`locks/clear`/
 dial, see the [technical reference](../technical_reference.md#trust-the-read-preflop-hero-mode)),
 `save`/`load`/`saves` (named baselines — save solved baselines, reloading beats
 re-solving; with the dial on a game saves as `GTOPREFLOPG`, the original's line
-too, with what the free types learned, and LOAD goes on from there),
+too, with what the free types learned, and LOAD goes on from there; `saves`
+lists `{name, bytes, saved}`, the newest first, and `saves/delete` `{"name":"..."}`
+deletes one, see [Saves](postflop.md#saves)),
 `export` (send a HU flop node to the postflop solver).
 
 One game is open at a time, for every window of the page, and a restart closes

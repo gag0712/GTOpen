@@ -59,6 +59,7 @@ mod report_card;
 mod report_queue;
 mod resize;
 mod river_sizes;
+mod saves;
 mod share;
 mod sweep;
 mod three_reports;
@@ -146,8 +147,19 @@ fn json_files(dir: &str) -> impl Iterator<Item = std::path::PathBuf> {
 /// Deletes one of the user's files; one that is gone already is no fault.
 fn delete_file(path: &std::path::Path) -> Result<(), ApiError> {
     match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(bad_request(e.to_string())),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(bad_request(not_deleted(&e))),
         _ => Ok(()),
+    }
+}
+
+/// Why a file is still there. Windows keeps one that another program has open,
+/// and its words for that ("os error 32") say nothing to a player.
+fn not_deleted(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(32) => "another program has this file open, a virus scanner or a backup for example: \
+                     try again in a moment"
+            .into(),
+        _ => e.to_string(),
     }
 }
 
@@ -4299,7 +4311,9 @@ async fn pf_save_game(
     }
     let path = pf_game_path(&req.name).map_err(bad_request)?;
     std::fs::create_dir_all("saves/preflop").map_err(|e| bad_request(e.to_string()))?;
+    let writing = saves::writing(&path);
     let iteration = tokio::task::spawn_blocking(move || {
+        let _writing = writing;
         let s = pf_solver_lock(&solver);
         let measured = {
             let st = lock_unpoisoned(&status);
@@ -4325,11 +4339,13 @@ async fn pf_load_game(
     Json(req): Json<PfGameName>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let path = pf_game_path(&req.name).map_err(bad_request)?;
+    let reading = saves::reading(&path);
     still_there(&path, &req.name)?;
     // stop AND join a running preflop solve before replacing the session
     pf_stop_and_join(&state).await?;
     let file = path.clone();
     let loaded = tokio::task::spawn_blocking(move || {
+        let _reading = reading;
         let (loaded, measured) = solver::preflop::PreflopSolver::load_measured(
             path.to_str().unwrap(),
             preflop_equity(),
@@ -4448,29 +4464,6 @@ async fn pf_session_info(
     .await
     .map_err(|e| bad_request(e.to_string()))?;
     Ok(Json(out))
-}
-
-async fn pf_list_games() -> Json<serde_json::Value> {
-    let mut entries: Vec<(String, std::time::SystemTime)> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir("saves/preflop") {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) == Some("gtop")
-                && let Some(stem) = p.file_stem().and_then(|x| x.to_str())
-            {
-                let t = e
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(std::time::UNIX_EPOCH);
-                entries.push((stem.to_string(), t));
-            }
-        }
-    }
-    entries.sort_by_key(|e| std::cmp::Reverse(e.1)); // newest first
-    Json(serde_json::json!(entries
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect::<Vec<_>>()))
 }
 
 // ---------------------------------------------------------------------------
@@ -7641,6 +7634,7 @@ async fn save_solve(
             .map(|s| s.solver.clone())
             .ok_or_else(|| bad_request("no spot built yet"))?
     };
+    let writing = saves::writing(&path);
     let path_str = path.to_str().unwrap().to_string();
     // what was measured lives with the session
     let (measured, readout) = {
@@ -7652,6 +7646,7 @@ async fn save_solve(
         )
     };
     tokio::task::spawn_blocking(move || {
+        let _writing = writing;
         let s = browse_lock(&solver);
         if lock_unpoisoned(&state.status).state == "running" {
             // (SOLVE came first after all)
@@ -7856,6 +7851,7 @@ async fn load_solve(
 ) -> Result<Json<TreeInfo>, ApiError> {
     let name = sanitize_name(&req.name)?;
     let path = solve_path(&name)?;
+    let reading = saves::reading(&path);
     still_there(&path, &name)?;
     let path_str = path
         .to_str()
@@ -7907,6 +7903,7 @@ async fn load_solve(
     // all caught above).
     replace_postflop(state, move |app, old| {
         let _room = room;
+        let _reading = reading;
         drop(old);
         let mut solver = Solver::load_with_storage(&path_str, storage)?;
         let positions = clean_positions(solver.positions.clone());
@@ -7997,50 +7994,6 @@ fn spot_request_from_config(config: &SpotConfig) -> Option<SpotRequest> {
         seven_deuce: t.seven_deuce,
         positions: None, // names are not part of the config; the caller adds them
     })
-}
-
-#[derive(Serialize)]
-struct SavedSolve {
-    name: String,
-    players: u8,
-}
-
-async fn list_saves() -> Result<Json<Vec<SavedSolve>>, ApiError> {
-    // Listing a three-player save also reads its header.
-    tokio::task::spawn_blocking(saved_solves)
-        .await
-        .map(Json)
-        .map_err(|e| bad_request(e.to_string()))
-}
-
-fn saved_solves() -> Vec<SavedSolve> {
-    let mut saves = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(saves_dir()) {
-        for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|t| t.is_file()) {
-                continue;
-            }
-            let path = entry.path();
-            let players = match path.extension().and_then(|e| e.to_str()) {
-                Some("gto") => 2,
-                Some("gto4") => 4,
-                _ => continue,
-            };
-            if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
-                saves.push(SavedSolve {
-                    name: name.into(),
-                    players,
-                });
-            }
-        }
-    }
-    saves.extend(
-        multiway_api::saved_names()
-            .into_iter()
-            .map(|name| SavedSolve { name, players: 3 }),
-    );
-    saves.sort_by(|a, b| (a.players, &a.name).cmp(&(b.players, &b.name)));
-    saves
 }
 
 async fn get_presets() -> Json<serde_json::Value> {
@@ -8251,7 +8204,8 @@ async fn main() {
         .route("/api/range/parse", post(parse_range))
         .route("/api/save", post(save_solve))
         .route("/api/load", post(load_solve))
-        .route("/api/saves", get(list_saves))
+        .route("/api/saves", get(saves::solves))
+        .route("/api/saves/delete", post(saves::delete_solve))
         .route("/api/presets", get(get_presets))
         .route("/api/preflop/spot", post(pf_build))
         .route("/api/preflop/estimate", post(pf_estimate))
@@ -8316,7 +8270,8 @@ async fn main() {
         .route("/api/preflop/rangelab/export", post(rl_export))
         .route("/api/preflop/save", post(pf_save_game))
         .route("/api/preflop/load", post(pf_load_game))
-        .route("/api/preflop/saves", get(pf_list_games))
+        .route("/api/preflop/saves", get(saves::games))
+        .route("/api/preflop/saves/delete", post(saves::delete_game))
         .route("/api/preflop/hero", post(pf_hero))
         .route("/api/preflop/trust", post(pf_trust))
         .route("/api/preflop/profiles", get(pf_profiles_list))

@@ -158,6 +158,8 @@ Files stay in the repository's `saves/` directory (the installed app has the sam
 | `saves/practice.json` | Practice rounds |
 | `saves/share/` | Share solves: its setting, what was sent and what waits to be sent |
 
+The lists of saved solves (Setup/Solve Postflop) and saved games (Preflop Lab) show how much of the disk each save takes and from which day it is, the newest first. **Delete** beside a list removes the save you picked for good, after a question. The solve or game that is open stays open.
+
 Saved solves use GTOpen's own format. They keep your locks, the player models and how far you **trust the read**, and solving goes on from where it was. A GTOpen from before the trust was saved cannot open a save that has it.
 
 ## What the results mean

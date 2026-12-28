@@ -2,6 +2,15 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.132.0 - 2026-12-28
+
+- The list of saved solves in Setup/Solve Postflop shows how much room each save takes and from which day it is, for example "K72 btn vs bb · 3 players · 412 MB · 28 Dec". The newest is on top now.
+- You can delete a save there: pick it and press "delete". GTOpen asks first, and then says how much room that made. A solve that is open stays open.
+- The same for the saved games of the Preflop Lab. Picking a game in that list only picks it now, so that you can load or delete it: press LOAD to open it.
+- What a save left on the disk when GTOpen was closed or crashed in the middle of it goes too when you delete that save.
+- When Windows cannot delete a save, a report or a hand session because another program has it open, GTOpen says so in plain words.
+- Needs GTOpen restarted.
+
 ## 1.130.0 - 2026-12-28
 
 - In EXPLOIT "copy range" now copies the best reply that the grid shows. It copied the solve's own play. The open menu also follows the grid when you go to another decision, instead of closing.
