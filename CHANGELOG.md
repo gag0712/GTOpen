@@ -2,6 +2,17 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.131.0 - 2026-12-28
+
+- Player models fold more to a flop bet. The number they have for the flop is the fold to a bet of 40% of the pot now, which is what players bet today. It counted as the fold to 60%, the usual bet of 2009. A model with 44% there folded 30% to a third of the pot, where CoinPoker's players of 2025 fold 40%. Now it folds 40% to that, 50% to half the pot and 66% to a pot-size bet.
+- The measured types from HandHQ ("Data · Nit", "Data · TAG" and so on) play as before: their number for the flop is lower by as much as the smaller bet makes. A player you made from one of them keeps the old number and folds too much on the flop now: pick the type again.
+- The models you saved play differently too, from the next time you put one on a spot or run a report against it. A solve that has a model on it keeps it as it was, also after you load it.
+- Browse while a solve runs: the line over the grid now says how accurate the numbers are that you see, and how far the solve is by now when that is much further. It named the solve's own accuracy. LOCK works while the page reads new numbers; until now a press in that moment did nothing. In EXPLOIT the grid no longer goes grey each time.
+- A lock or a level of trust that you set just when a solve gets to its target is in the answer now. The solve could end as done without it.
+- While a solve runs, WHY and the turn and river report buttons say that they wait for its end.
+- DRILL HERE goes away when you change a lock, until you solve again: it graded you against the play from before the lock. When another spot was opened in the meantime it deals nothing and says so.
+- Needs GTOpen restarted. Most of this comes from the original GTOpen 1.84.0 to 1.86.0, which has these parts from here and put them right.
+
 ## 1.129.0 - 2026-12-28
 
 - "copy range" in Browse and the Preflop Lab: for an action you now choose what to copy. "range" is what is left of each hand after it, "strategy" how often a hand takes it: 55 that is opened 43% of the time and then calls 70% of the time is 0.3 in the calling range and 0.7 in the strategy.

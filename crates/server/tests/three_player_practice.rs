@@ -180,6 +180,8 @@ fn practice_over_http() {
         solve = deal["solve"].clone();
     }
     assert!(dealt.len() > 6);
+    // Browse knows the solve by the same name, so its first drill hand is one of it too
+    assert_eq!(s.post("node", json!({"path": at}))["solve"], solve);
     let (code, why) = s.refused("practice/deal", json!({"path": at, "solve": "x"}));
     assert!(code == 400 && why.starts_with("Another spot"), "{why}");
 
@@ -193,6 +195,12 @@ fn practice_over_http() {
     check(&s, &deal["decision"], 0, deal["cards"][0].as_str().unwrap());
     let node = s.post("node", json!({"path": [{"type": "action", "index": 1}]}));
     assert!(strategy(&node).iter().all(|x| x[0] == 1.0));
+    // a drill waits until the solve knows the lock
+    assert_eq!(drill(&json!([])), false);
+    let (code, why) = s.refused("practice/deal", json!({"path": []}));
+    assert!(code == 400 && why.contains("solve again"), "{why}");
+    s.solve("cpu");
+    assert_eq!(drill(&json!([])), true);
     // the second player never calls now, so nothing is dealt behind a call
     let called = line(&[1, 1]);
     assert_eq!(drill(&called), false);
@@ -235,9 +243,11 @@ fn practice_over_http() {
         body[k] = v;
         assert_eq!(s.refused("practice/why", body).0, 400, "{k}");
     }
-    // the hand cannot go on in another spot
+    // the hand cannot go on in another spot, and a drill does not begin in one
     s.post("spot", turn([60, 60, 60]));
     s.solve("cpu");
+    let (code, why) = s.refused("practice/deal", json!({"path": at, "solve": solve}));
+    assert!(code == 400 && why.starts_with("Another spot"), "{why}");
     let body =
         json!({"solve": deal["solve"], "path": [], "hero": 0, "cards": deal["cards"], "chosen": 0});
     let (code, why) = s.refused("practice/act", body);

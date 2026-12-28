@@ -298,7 +298,11 @@ fn normalize_actions(weights: &mut [f32]) {
     let alike = NUM_CLASSES as f32 / weights.len() as f32;
     for row in weights.as_chunks_mut::<NUM_CLASSES>().0 {
         for (w, &sum) in row.iter_mut().zip(&sum) {
-            *w = if sum > 1e-12 { *w / sum } else { alike };
+            *w = if sum > 1e-12 && sum.is_finite() {
+                *w / sum
+            } else {
+                alike
+            };
         }
     }
 }

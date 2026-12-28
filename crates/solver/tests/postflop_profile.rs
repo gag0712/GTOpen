@@ -377,21 +377,27 @@ fn a_bigger_bet_folds_more_hands() {
         assert!(!far, "folds {got:?}, not {want:?}");
     };
     let rows = s.lock_profile(1, &p, Some(1)).unwrap().rows;
-    // 45% to a bet of 60%: as a bluff of the size risks, an all-in like one
+    // 45% to a bet of 40%: as a bluff of the size risks, an all-in like one
     // half as big
-    close(folds(&s), [0.31, 0.506, 0.732]);
+    close(folds(&s), [0.403, 0.605, 0.803]);
     // a fifth of the hands that stay raise, whatever the size
     let small = shares(&s, &[PathStep::Action { index: 1 }]);
     let raised = 1.0 - share_of(&small, "Fold") - share_of(&small, "Call");
-    assert!((raised - 0.2 * 0.69).abs() < 0.02, "{small:?}");
+    assert!((raised - 0.2 * 0.597).abs() < 0.02, "{small:?}");
     // the summary asks for what the sizes met here ask for, and gets it
     let row = rows.iter().find(|r| r.label == "flop fold vs bet").unwrap();
     assert!((row.achieved - row.target).abs() < 2.0, "{row:?}");
+    // a raise of its own bet, of about a pot and all-in: far fewer folds
+    for (raise, want) in [(2, 0.356), (3, 0.453)] {
+        let path = [0, 1, raise].map(|index| PathStep::Action { index });
+        let fold = share_of(&shares(&s, &path), "Fold");
+        assert!((fold - want).abs() < 0.02, "raise {raise}: folds {fold}");
+    }
 
     // a player who minds the size more, one who does not mind it at all
     p.fold_to_pot = Some(70.0);
     s.lock_profile(1, &p, Some(1)).unwrap();
-    close(folds(&s), [0.224, 0.547, 0.870]);
+    close(folds(&s), [0.384, 0.667, 0.890]);
     p.fold_to_pot = Some(45.0);
     let rows = s.lock_profile(1, &p, Some(1)).unwrap().rows;
     for f in folds(&s) {
@@ -405,6 +411,50 @@ fn a_bigger_bet_folds_more_hands() {
     p.fold_to_bet = [0.0, 100.0, 45.0];
     s.lock_profile(1, &p, Some(1)).unwrap();
     assert!(folds(&s).iter().all(|&f| f < 1e-6), "{:?}", folds(&s));
+}
+
+/// What a model did to a solve is part of the solve. One from before the folds
+/// followed the size of a bet opens with the folds it was solved against. They
+/// move when the model is put on again.
+#[test]
+fn a_saved_solve_keeps_the_model_it_was_made_with() {
+    let mut river = menu_spot().config;
+    river.board = "Qs7h2d4c8s".into();
+    for sizes in [&mut river.tree.oop, &mut river.tree.ip] {
+        sizes[2] = sizes[0].clone();
+    }
+    let mut s = Solver::new(Arc::new(Spot::new(river).unwrap()));
+    for _ in 0..100 {
+        s.iterate();
+    }
+    let mut p = stats();
+    p.fold_to_bet = [45.0; 3];
+    // one number for every size, as every model had it until then
+    p.fold_to_pot = Some(45.0);
+    s.lock_profile(1, &p, Some(1)).unwrap();
+    let path = std::env::temp_dir().join("gto_test_model_in_a_save.gto");
+    let path = path.to_str().unwrap().to_string();
+    s.save(&path).unwrap();
+    let mut loaded = Solver::load(&path).unwrap();
+    std::fs::remove_file(&path).ok();
+    for _ in 0..20 {
+        loaded.iterate();
+    }
+    assert!(s.locks.len() > 3);
+    assert_eq!(loaded.locks, s.locks, "opened and solved on");
+    assert_eq!(loaded.lock_labels, s.lock_labels);
+
+    let folds = |s: &Solver| {
+        let fold = |index| share_of(&shares(s, &[PathStep::Action { index }]), "Fold");
+        (fold(1), fold(3)) // a third of the pot, all-in
+    };
+    let (small, big) = folds(&loaded);
+    assert!((small - big).abs() < 0.02, "{small} and {big}");
+    // the model as its file has it: without the field that came later
+    p.fold_to_pot = None;
+    loaded.lock_profile(1, &p, Some(1)).unwrap();
+    let (small, big) = folds(&loaded);
+    assert!(small < 0.38 && big > 0.7, "{small} and {big}");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { editPostflopBoxes, editPostflopStats, hasContextualBetting, postflopBoxes, rootBettingEvidence, usualFoldToPot } from '../web/js/postflop_context.js';
+import { editPostflopBoxes, editPostflopStats, hasContextualBetting, postflopBoxes, rootBettingEvidence, foldAt, usualFoldToPot } from '../web/js/postflop_context.js';
 import { api } from '../web/js/api.js';
 
 const stats = {
@@ -51,7 +51,10 @@ for (const name of ['USUAL_BET', 'SIZE_SENSE', 'RAISE_COUNTS', 'ALL_IN_COUNTS'])
   const there = rust.match(new RegExp(`const ${name}: [^=]+ = ([^;]+);`)), here = page.match(new RegExp(`const ${name} = ([^;]+);`));
   assert.deepEqual(JSON.parse(here[1]), JSON.parse(there[1]), name);
 }
-assert.equal(Math.round(usualFoldToPot([45, 45, 45])), 60);
+assert.equal(Math.round(usualFoldToPot([45, 45, 45])), 63);
+// one bet of any size: the numbers of `a_bigger_bet_folds_more_hands` in crates/solver/tests/postflop_profile.rs
+for (const [size, want] of [[0.4, 0.45], [0.33, 0.403], [0.75, 0.605], [1, 0.672]]) assert.ok(Math.abs(foldAt(0.45, 0, size) - want) < 0.001, `${size}: ${foldAt(0.45, 0, size)}`);
+assert.deepEqual([foldAt(0, 1, 2), foldAt(1, 1, 0.1), foldAt(0.3, 1, 0.55)].map(x => +x.toFixed(9)), [0, 1, 0.3]);
 assert.ok(usualFoldToPot([0, 0, 0]) < 2);
 // the measured evidence of a profile survives these edits too
 assert.deepEqual(editPostflopBoxes(stats, {}, { lead: '25.3', stab: '25.3', betPct: '50' }).contextual_betting, stats.contextual_betting);

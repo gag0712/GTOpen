@@ -237,7 +237,8 @@ solver. See "Locks on one spot" in docs/agents/preflop-lab.md.
 
 The same player continued past the flop, end to end:
 - `query::PostflopStats` (c-bet/barrel per street, fold-vs-bet per street —
-  applies at every raise depth, raise-vs-bet, donk/stab, bet-size pref) —
+  by the size of the bet or raise since 1.97.0, raise-vs-bet, donk/stab,
+  bet-size pref) —
   carried in `SeatProfile.postflop` (serde-defaulted; legacy saves load).
 - `Solver::lock_profile(villain, stats, aggressor)`: walks the
   orbit-representative tree with probability-weighted reaches, classifies

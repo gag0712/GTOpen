@@ -130,7 +130,8 @@ pub struct MwStatus {
     pub iteration: u32,
     pub exploit_pct: f64,
     /// How accurate the strategies Browse reads are while a solve runs (as in
-    /// the two-player status).
+    /// the two-player status): None until this solve has some to show, and
+    /// again once the locks change.
     pub shown_pct: Option<f64>,
     pub gaps: [f64; NP],
     pub evs: [f64; NP],
@@ -1475,10 +1476,13 @@ struct NodeReply {
     /// PRACTICE can deal hands at this decision (`MwSolver::can_deal_at`; not
     /// asked with `strategy_only`).
     drill: bool,
+    /// The solve it was read from, for the drill.
+    solve: String,
 }
 
 async fn node(Json(req): Json<NodeViewRequest>) -> Result<Json<NodeReply>, ApiError> {
     let solver = session_solver()?;
+    let solve = crate::practice_three::solve_name(&solver);
     let v = tokio::task::spawn_blocking(move || {
         let mut s = handler_lock(&solver);
         s.ensure_symmetric();
@@ -1486,11 +1490,13 @@ async fn node(Json(req): Json<NodeViewRequest>) -> Result<Json<NodeReply>, ApiEr
             NodeReply {
                 view: strategy_view(&s, &req.path)?,
                 drill: false,
+                solve,
             }
         } else {
             NodeReply {
                 view: node_view(&s, &req.path)?,
                 drill: s.can_deal_at(&req.path)?,
+                solve,
             }
         })
     })
@@ -1574,7 +1580,10 @@ async fn edit_locks<T: Send + 'static>(
     })
     .await
     .map_err(|e| bad_request(e.to_string()))??;
-    still_open(&mut lock_unpoisoned(&MW.session), &solver)?;
+    let mut open = lock_unpoisoned(&MW.session);
+    still_open(&mut open, &solver)?;
+    // (what Browse reads answers the game without this edit)
+    lock_unpoisoned(&MW.status).shown_pct = None;
     Ok(done)
 }
 

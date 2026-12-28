@@ -1468,7 +1468,7 @@ let firstPoll = true;
  *  could not run says so in its status). */
 let solveErrorShown = '';
 /** The aim of the solve started on this page (% of the pot); after a refresh
- *  of the page nobody knows it, and the note in Browse leaves it out. */
+ *  of the page nobody knows it, and the line in Browse leaves it out. */
 let solveTarget = null;
 
 // iterations/sec from successive status polls (client-side delta, so it
@@ -1593,6 +1593,7 @@ async function pollStatus(epoch = statusPollEpoch) {
     state.builtSpot = st.spot_request;
   }
   state.running = st.state === 'running';
+  browser.followSolve(st, solveTarget); // before anything is read below: it counts as this accurate
   $('mem-info').textContent = st.tree ? detailLine(st.tree, st) : '';
   // Browse names three and four players by their seats (also after a page reload)
   browser.seats = isMultiway(st.spot_request) ? spotSeats(st.spot_request) : null;
@@ -1612,7 +1613,6 @@ async function pollStatus(epoch = statusPollEpoch) {
     reportError(new Error(st.error), null, 'solve');
   }
   if (st.state === 'error' && state.polling !== null) stopPolling(epoch);
-  browser.followSolve(st, solveTarget); // first, so what is read below counts as this accurate
   // solve completion: toast once per run, and refresh an open Browse view so
   // the lock → re-solve → inspect loop shows the adapted strategies (the view
   // renders from a cached node payload until refreshed)
@@ -2236,7 +2236,7 @@ const practice = initPractice({
 browser.onStreetReport = path => { showTab('reports'); reports.buildStreetReport(path, browser.pendingLockEdits > 0); };
 
 // Browse's DRILL HERE button at a decision
-browser.onDrill = (path, history) => practice.drill(path, history);
+browser.onDrill = (path, history, solve) => practice.drill(path, history, solve);
 
 // ---------------------------------------------------------------------------
 // State lines for controls this file does not drive

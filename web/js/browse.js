@@ -297,7 +297,11 @@ export class Browser {
     this.seats = null;     // seat names of a spot for three or four players, in the order they act
     this.positions = null; // [first, last] position names of a two-player spot, else null
     this.view = null;
-    this.live = { text: '', pct: undefined, shown: null, last: 0, took: 0, reading: 0, timer: null }; // a solve that is running (followSolve)
+    // a solve that is running (followSolve): its last status and its aim; how
+    // accurate it was when what is on screen was read (`shown`), how many
+    // solves had ended by then, when that was and how long it took; the last
+    // read, how many are not answered yet and a wait for the next
+    this.live = { st: null, target: null, shown: null, ended: null, last: 0, took: 0, read: null, reading: 0, timer: null };
     this.sizes = null;     // a decision solved again (other sizes, or closer) is on screen (showSizes)
     this.kept = null;      // the solve put aside to compare with (kept.js), as the server describes it
     this.keptOn = true;    // its numbers are shown (HIDE and SHOW)
@@ -696,6 +700,9 @@ export class Browser {
    *  solve, and the list of locks says so until one has run. */
   noteLockEdit() {
     this.pendingLockEdits += 1;
+    // the last status is from before this lock and says nothing of what is read next
+    const st = this.live.st;
+    if (shownPct(st) != null) this.live.st = { ...st, shown_pct: null };
     if (this._pendingBase == null) {
       const gen = ++this._pendingGen;
       api.status().then(st => {
@@ -1317,26 +1324,41 @@ export class Browser {
 
   // ----- a solve that is running -----
 
-  /** Told of every status read: says over the grid how far a running solve
-   *  is, and reads the node on screen again as the solve gets better. */
+  /** Told of every status read: the line over the grid says how accurate the
+   *  numbers on it are, and they are read again as the solve gets better. */
   followSolve(st, target) {
-    this.live.text = liveNote(st, target, this.view ? this.live.shown : undefined);
-    this.live.pct = shownPct(st);
+    const live = this.live, pct = shownPct(st);
+    const running = st.state === 'running', ended = !running && live.st?.state === 'running';
+    Object.assign(live, { st, target });
+    // nothing measured, or far worse than what was read: a lock or the trust
+    // level moved, and what is on screen is from before that
+    if (running && (pct == null || pct > 1.5 * live.shown)) live.shown = null;
+    if (ended) this.settleLocks();
     this.renderLiveNote();
-    if (st.state !== 'running' || !this.onScreen()) return;
-    const due = { pct: this.live.pct, shown: this.live.shown, now: Date.now(), last: this.live.last, took: this.live.took, reading: this.live.reading, gpu: st.gpu };
-    if (rereadDue(due)) this.reread();
+    const due = { pct, shown: live.shown, now: Date.now(), last: live.last, took: live.took, reading: live.reading, gpu: st.gpu };
+    if (running && this.onScreen() && rereadDue(due)) this.reread();
+  }
+
+  /** A solve has ended: are the locks in its answer? (The read that shows the
+   *  answer asks too, but it can wait: see handsFull.) */
+  settleLocks() {
+    if (!this.pendingLockEdits) return;
+    if (this.lockHistory?.locks_moved === undefined) return this.clearPendingAfterSolve();
+    api.lockHistory().then(h => this.setLockHistory(h)).catch(() => {});
   }
 
   renderLiveNote() {
     const el = this.liveNoteEl;
     if (!el) return;
-    // after a lock change the note about the locks says it (renderStaleNote)
-    const text = this.view && !this.staleSolve() ? this.live.text : '';
+    const { st, target, shown, ended } = this.live;
+    // after a lock change the line about the locks stands there (renderStaleNote)
+    const text = st && this.view && !this.staleSolve()
+      ? liveNote(st, target, shown, ended != null && solvesEnded(st) > ended) : '';
     if (el._text === text) return;
     el._text = text;
     el.style.display = text ? 'flex' : 'none';
-    el.innerHTML = text ? `<b class="sn-tag">SOLVING</b><span>${esc(text)}</span>` : '';
+    const tag = { running: 'SOLVING', done: 'SOLVED' }[st?.state] || 'STOPPED';
+    el.innerHTML = text ? `<b class="sn-tag">${tag}</b><span>${esc(text)}</span>` : '';
   }
 
   onScreen() {
@@ -1344,30 +1366,32 @@ export class Browser {
   }
 
   /** In the middle of something a repaint would break: a button held down, a
-   *  box being typed in, a control the keyboard is on, a node being fetched. */
+   *  decision on its way, or a box being typed in or a control the keyboard is
+   *  on in one of the parts that are drawn anew. */
   handsFull() {
     if (this.loadingNode || this._pickerBusy || this.dragPick || this._pressed) return true;
     const at = document.activeElement;
-    if (!at?.closest?.('#view-browse')) return false;
-    if (/^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName)) return true;
-    return !at.closest('.matrix') && at.matches(':focus-visible');
+    return [this.els.actionList, this.els.cardPicker, this.els.handsContent, this.els.history]
+      .some(el => el?.contains?.(at)) && at.matches(':focus-visible');
   }
 
-  /** Read the node on screen again without moving anything: the line, whose
+  /** Read the decision on screen again without moving anything: the line, whose
    *  hands, the picked hand, filters, the tab, sort and scroll all stay. While
    *  the user is in the middle of something it waits. */
   reread() {
     clearTimeout(this.live.timer);
     this.live.timer = null;
-    if (!this.onScreen()) return; // opening the tab reads the node anyway
-    if (this.handsFull()) {
-      this.live.timer = setTimeout(() => this.reread(), 700);
-      return;
-    }
-    this.refresh({ still: true });
+    if (!this.onScreen()) return; // opening the tab reads the decision anyway
+    // four players, and an older server: no line would say that what is on
+    // screen is from before, and with four one read can take minutes
+    if (this.live.st && !('shown_pct' in this.live.st)) this.refresh();
+    else if (this.handsFull()) this.live.timer = setTimeout(() => this.reread(), 700);
+    else this.refresh({ still: true });
   }
 
-  /** `still`: the same node again (reread): nothing the user set is touched.
+  /** `still`: the same decision again (reread). Nothing the user set is touched,
+   *  and the page goes on working on what it shows until the new numbers are
+   *  there: only then does `_refreshGen` move.
    *  Reads are counted until they are answered, also those nobody waits for any
    *  more: they keep the server busy all the same (see rereadDue). */
   async refresh(how) {
@@ -1379,8 +1403,11 @@ export class Browser {
     // a step back before the decision leaves the other sizes behind
     if (this.sizes && !isPrefix(this.sizes.path, this.path)) this.leaveSizes();
     still = still && !!this.view;
-    const began = Date.now(), pct = this.live.pct;
-    clearTimeout(this.live.timer); // whatever is read now is the newest
+    const live = this.live, began = Date.now();
+    // what the last status says of the numbers that are read now
+    const known = { shown: shownPct(live.st), ended: live.st ? solvesEnded(live.st) : null };
+    clearTimeout(live.timer); // whatever is read now is the newest
+    live.timer = null;
     // loading feedback: node EV queries can take a couple of seconds on big trees
     if (!still) {
       this.hideHandPop(); // stale combo popup would show the previous node
@@ -1390,22 +1417,34 @@ export class Browser {
     // Serialize overlapping navigations: the ribbon stays clickable during the
     // multi-second fetch, so only the LATEST refresh may apply its response
     // (same staleness idea as loadExploit, generation-counted).
-    const gen = ++this._refreshGen, { path } = this;
-    this.loadingNode = !still;
+    let gen = still ? this._refreshGen : ++this._refreshGen;
+    const read = live.read = {}, { path } = this;
+    const late = () => gen !== this._refreshGen || read !== live.read;
+    if (!still) this.loadingNode = true;
     this.renderEmptyState();
     const locksP = api.locks().catch(() => this.lockLabels || []);
     const listP = api.locksList().catch(() => null); // an older server has no list
-    let view;
+    let view, reply = null;
     try {
       view = await (this.sizes ? api.resizeNode(this.sizes.id, this.sizes.row, path) : api.node(path));
+      // EXPLOIT: the best reply comes along, or the grid would go grey for it
+      if (still && !late() && this.mode === 'exploit' && !this.exploitUnavailable()) {
+        reply = await api.exploit(path, this.player);
+        reply._path = JSON.stringify(path);
+      }
     } catch (e) {
-      if (gen !== this._refreshGen) return; // superseded: a newer refresh owns the UI
+      if (late()) return; // superseded: a newer refresh owns the UI
       if (this.sizes) {
         toast('the solve has changed, so what was solved from here is gone: this is the solve again', true);
         this.onReset?.(); // the box starts over too
         return this.backToSolve();
       }
-      if (still) return; // what is on screen stays
+      if (still) {
+        // what is on screen stays; while the solve runs the next status asks again
+        live.last = Date.now();
+        if (live.st?.state !== 'running') this.fail(e, () => this.reread());
+        return;
+      }
       this.loadingNode = false;
       this.walk.forget();
       this.fail(e, () => this.refresh());
@@ -1420,23 +1459,17 @@ export class Browser {
     // the lists of locks before the new decision is taken over: until then the
     // chart, and what a hover or a click on it says, are all of the last one
     const labels = await locksP, list = await listP;
-    if (gen !== this._refreshGen) return; // stale response: user navigated again mid-flight
-    let reply = null; // the best reply, so EXPLOIT does not go blank meanwhile
+    if (late()) return; // stale response: user navigated again mid-flight
     if (still) {
-      const player = this.player;
-      if (this.mode === 'exploit') reply = await api.exploit(this.path, player).catch(() => null);
-      await Promise.all([locksP, listP]);
-      if (gen !== this._refreshGen) return;
-      // picked something up while this was read: once more when they are done
-      if (this.handsFull() || (reply && (player !== this.player || this.mode !== 'exploit'))) {
-        this.live.timer = setTimeout(() => this.reread(), 700);
+      // busy by now, or EXPLOIT wants another best reply than this one: again in a moment
+      const other = this.mode === 'exploit' && !this.exploitUnavailable() && reply?.exploiter !== this.player;
+      if (this.handsFull() || other) {
+        live.timer = setTimeout(() => this.reread(), 700);
         return;
       }
-      if (reply) reply._path = JSON.stringify(this.path);
+      gen = ++this._refreshGen;
     }
-    this.live.shown = pct;
-    this.live.last = Date.now();
-    this.live.took = this.live.last - began;
+    Object.assign(live, known, { last: Date.now(), took: Date.now() - began });
     this.loadingNode = false;
     this.view = view;
     this.viewPath = path;
@@ -1457,7 +1490,7 @@ export class Browser {
       if (!this.villainLockTask && Array.isArray(h?.profile_players)) this.syncVillainLocked(h);
       if (was !== this.villainLocked) { this.renderLocksBar(); this.renderVillainLocks(); }
     }).catch(() => {});
-    this.exploit = reply;       // stale for the new node/strategy state
+    this.exploit = reply;       // the old one is stale for the new node/strategy state
     this._exploitGen++;         // ...and so is any BR request still in flight
     this._exploitHands = null;
     this.dropWhy();
@@ -1553,14 +1586,18 @@ export class Browser {
 
   /** Where everything that scrolls stands, as a function that puts it back. */
   keepPlace() {
-    const at = [document.scrollingElement, this.els.history, this.els.handsContent, this.els.actionList]
-      .filter(Boolean).map(el => [el, el.scrollTop, el.scrollLeft]);
+    // (the list of BLOCKERS scrolls by itself, and is another one afterwards)
+    const parts = () => [document.scrollingElement, this.els.history, this.els.handsContent, this.els.actionList,
+      this.els.handsContent?.querySelector?.('.blocker-body')];
+    const at = parts().map(el => [el?.scrollTop, el?.scrollLeft]);
     const pop = this.handPop && !this.handPop.classList.contains('hidden') ? this.hoverCell : null;
     return () => {
-      for (const [el, top, left] of at) {
+      parts().forEach((el, i) => {
+        const [top, left] = at[i];
+        if (!el || top == null) return;
         if (el.scrollTop !== top) el.scrollTop = top;
         if (el.scrollLeft !== left) el.scrollLeft = left;
-      }
+      });
       if (pop && this.hoverCell) this.showHandPop(pop[0], pop[1], this.cells[pop[0] * 13 + pop[1]]);
     };
   }
@@ -1595,8 +1632,7 @@ export class Browser {
     this.viewPath = this.solvePath = null;
     this.els.actionList?.querySelectorAll('.lock-panel, .drill-here, .street-report').forEach(e => e.remove());
     this.renderVillainLocks();
-    this.live.text = '';
-    this.live.shown = null;
+    Object.assign(this.live, { st: null, shown: null, ended: null });
     this.lockHistory = null;   // server's lock undo/redo stacks (labels)
     this.lockLabels = [];      // a new session starts with no locks
     this.lockCells.clear();
@@ -1862,6 +1898,7 @@ export class Browser {
     const el = this.els.actionList;
     const picker = this.els.cardPicker;
     el.innerHTML = '';
+    this.reportBtn = null;
     picker.classList.add('hidden');
     // BROWSE is reachable before any solve (and after a failed root fetch)
     if (!this.view) { this.els.actionsTitle.textContent = ''; return; }
@@ -2009,6 +2046,11 @@ export class Browser {
       } else if (this.threeWay && (this.serverLevel ?? 0) < THREE_STREET_LEVEL) {
         rep.disabled = true;
         rep.dataset.tip = `Restart GTOpen to get the ${street} report for three players: the GTOpen that is running is older than this page.`;
+      } else {
+        // (a report of a solve that goes on meanwhile is thrown away at its end)
+        const waits = `A solve is running. The ${street} report is read from a finished one, so it waits until the solve stops or finishes.`;
+        this.reportBtn = { el: rep, tip: rep.dataset.tip, waits };
+        this.syncDrill();
       }
       if (path) el.appendChild(rep); // it reads the loaded solve
     } else {
@@ -2024,7 +2066,7 @@ export class Browser {
   }
 
   /** DRILL HERE: PRACTICE deals hands at this decision. Only where it can: the
-   *  server says so (`drill`: solved, and a line the solve takes), no solve is
+   *  server says so (`drill`: solved with the locks as they are, and a line the solve takes), no solve is
    *  running, and this is the loaded solve, not one with other sizes. */
   renderDrill(el) {
     this.drillBtn = null;
@@ -2034,16 +2076,21 @@ export class Browser {
     b.className = 'btn sm drill-here';
     b.textContent = 'DRILL HERE';
     b.dataset.tip = `Opens PRACTICE at this decision: you play ${this.posLabel(this.view.player)}, get one hand after another here, and play each to its end against the solve${this.threeWay ? ', which plays the other two' : ''}.`;
-    const path = this.solvePath, { history } = this.view;
-    b.addEventListener('click', () => this.onDrill(path.slice(), history));
+    const path = this.solvePath, { history, solve } = this.view;
+    b.addEventListener('click', () => this.onDrill(path.slice(), history, solve));
     el.appendChild(b);
     this.drillBtn = b;
     this.syncDrill();
   }
 
-  /** A solve can start and stop while the decision is on screen. */
+  /** A solve can start and stop while the decision is on screen. DRILL HERE and
+   *  the turn or river report read a finished one. */
   syncDrill() {
-    if (this.drillBtn) this.drillBtn.style.display = this.solveInfo?.().running ? 'none' : '';
+    const running = !!this.solveInfo?.().running, report = this.reportBtn;
+    if (this.drillBtn) this.drillBtn.style.display = running ? 'none' : '';
+    if (!report) return;
+    report.el.disabled = running;
+    report.el.dataset.tip = running ? report.waits : report.tip;
   }
 
   /** Tools that work for two players only for now: kept in view, greyed,
@@ -2704,11 +2751,13 @@ export class Browser {
     if (quiet) return quiet;
     // a lock changed and no solve has finished since: the reasons would be
     // read off the old solve, with the locked play pasted on top
+    const solve = this.solveInfo?.() || { label: 'RE-SOLVE', running: false };
     if (this.pendingLockEdits > 0) {
-      const solve = this.solveInfo?.() || { label: 'RE-SOLVE', running: false };
       return solve.running ? 'Solving again with your locks in place. WHY shows the reasons when it finishes.'
         : `A lock changed after this was solved, so the reasons would be read off the old solve. Press ${solve.label} first.`;
     }
+    // the server gives no reasons off a solve that runs, and the numbers here move
+    if (solve.running) return 'A solve is running. WHY shows when it stops or finishes.';
     return null;
   }
 
@@ -3813,9 +3862,10 @@ export class Browser {
         : `${who} = ${v.name}`;
       b.disabled = !!task;
       if (task?.player === p) b.textContent = `${task.clearing ? 'UNLOCKING' : 'LOCKING'} ${who}…`;
+      const bigger = v.stats.fold_to_pot == null ? 'less to a small one and more to a big one' : `to a pot-size one ${v.stats.fold_to_pot}`;
       const what = hasContextualBetting(v.stats)
         ? `${v.name}'s betting estimates and other postflop tendencies. Where the evidence is thin, ${who} stays closer to the solved play.`
-        : `${v.name}'s postflop rates (c-bet ${v.stats.cbet.join('/')} \u00b7 fold to a usual bet ${v.stats.fold_to_bet.join('/')}, less to small bets and more to big ones \u00b7 raise ${v.stats.raise_bet}%).`;
+        : `${v.name}'s postflop rates (c-bet ${v.stats.cbet.join('/')} \u00b7 fold to a usual bet ${v.stats.fold_to_bet.join('/')}, ${bigger} \u00b7 raise ${v.stats.raise_bet}%).`;
       b.dataset.tip = on
         ? `Every ${who} decision after the flop is locked to ${v.name}. Press to remove it. Your own locks stay.`
         : `Off. Press to lock every ${who} decision after the flop to ${what} Which hands bet is taken from the solve. ` +
