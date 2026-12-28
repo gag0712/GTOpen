@@ -598,6 +598,14 @@ fn the_menu_goes_by_what_the_computer_can_do() {
     );
     let e = no(pick(0.0, false, 1e12));
     assert!(e.starts_with("left: ") && e.contains("of memory"), "{e}");
+    // one that just does not fit: the two numbers say so
+    let leanest = menus(spot, &job.leaner).map_err(said).unwrap().pop();
+    let e = no(pick(leanest.unwrap().need_mb() - 1.0, false, 1e12));
+    let gb = e
+        .split(" GB")
+        .filter_map(|s| s.rsplit(' ').next()?.parse::<f64>().ok());
+    let gb: Vec<_> = gb.collect();
+    assert!(gb.len() == 2 && gb[0] > gb[1], "{e}");
     let e = no(pick(8000.0, true, 1e12));
     assert!(
         e.starts_with("left: ") && e.contains("graphics card"),
@@ -625,7 +633,7 @@ fn a_flop_is_sized_by_how_long_it_takes() {
         let spot = menu.build().map_err(said).unwrap();
         assert!((menu.a_round() / a_round(&spot) - 1.0).abs() < 0.01);
         let held = arena_mb(&spot) + spot.tree.bytes() as f64 / 1e6;
-        assert!(menu.fits(1.1 * held) && !menu.fits(0.99 * held), "{held}");
+        assert!(menu.fits(1.1 * held) && !menu.fits(held - 0.01), "{held}");
     }
 }
 

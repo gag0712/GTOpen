@@ -172,8 +172,9 @@ decision against the solve in this panel. Not before the flop (no equity is
 kept there). With three players still in, the equity is against both others and a
 bluff needs both to fold. EQR is there (as in the original since 1.81.0) and can
 be well under or over 100%, because one of them can still fold or call behind the
-user: its tip says so, and "after rake" is said only on the river with nobody
-left to answer (`moneyAt(...).behind`). A bet made into two players has no MDF,
+user (`moneyAt(...).behind`), or fold later on, or is all-in for less than the
+call, which leaves a side pot without them (`short`): its tip says which, and
+"after rake" is said only on the river where none of that is so. A bet made into two players has no MDF,
 checked or not and not even once one of them has folded (`against`): the two
 share the defending.
 

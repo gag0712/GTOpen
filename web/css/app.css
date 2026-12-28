@@ -2646,7 +2646,7 @@ table.sr-table tr[data-card]:hover td { background: var(--panel2); }
 .mh-tiles b { font: 500 17px var(--font-data); color: var(--ink); }
 .mh-tiles b em { font: 400 11px var(--font-body); color: var(--ink-dim); font-style: normal; margin-left: 5px; }
 
-.mh-opts { display: inline-flex; align-items: center; gap: 12px; }
+.mh-opts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .mh-opts .seg button { padding: 4px 9px; font-size: 10px; letter-spacing: .08em; }
 .mh-opts .chk { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--ink-dim); cursor: pointer; white-space: nowrap; }
 .mh-opts .chk input { width: auto; margin: 0; accent-color: var(--accent); }
@@ -3897,6 +3897,8 @@ button.lh-step:hover { border-color: var(--accent); }
 [data-colors="2"] .mh-open .st.bad { background: rgba(207, 98, 0, .12); }
 [data-colors="2"] .mh-say .v.bg { background: #b9500a; border-color: #b9500a; }
 [data-colors="2"] .rd-bars i.ok { background: #a9bfcd; }
+[data-colors="2"] .sz .ev.best i, [data-colors="2"] .sz .pill.best { background: #2a7fb8; }
+[data-colors="2"] .sz .gap.best { color: #7cc4f5; }
 [data-colors="2"] .lh-act.fold { border-color: rgba(142, 150, 164, .75); background: rgba(142, 150, 164, .14); }
 [data-colors="2"] .lh-act.call { border-color: rgba(46, 147, 230, .8); background: rgba(46, 147, 230, .16); }
 [data-colors="2"] .lh-act.raise { border-color: rgba(222, 110, 10, .8); background: rgba(222, 110, 10, .14); }

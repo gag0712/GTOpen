@@ -93,9 +93,10 @@ const signed = (x, digits = 1) => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs
  *   street   the street of the decision; `players` how many are still in,
  *            the user among them; `against` how many the bet faced was made
  *            against (0 when nothing is faced); `behind` another player
- *            still has to answer it when the user has called; `stuck` one of
- *            three players still in is all-in, so no bet can win the whole
- *            pot at once
+ *            still has to answer it when the user has called; `short` one of
+ *            two others is all-in for less than the call, so a part of the pot
+ *            is not played for against them; `stuck` one of three players
+ *            still in is all-in, so no bet can win the whole pot at once
  * A bet bigger than the user can call counts as far as they can call it: the
  * rest goes back whatever they do (or, with a third player in who can call
  * it, is played for without the user).
@@ -131,6 +132,7 @@ export function moneyAt(hand, k) {
     side: sideExtra(hand.sideGains, f.live, me) + (hand.prize || 0), theirs: other >= 0 ? sideExtra(hand.sideGains, f.live, other) : 0,
     street: f.street, players: f.live.filter(Boolean).length, against,
     behind: call > 0 && f.live.some((on, i) => on && i !== me && f.stacks[i] > 0.005 && f.put[i] < top - 0.005),
+    short: call > 0 && f.live.filter(Boolean).length > 2 && f.live.some((on, i) => on && i !== me && !(f.stacks[i] > 0.005) && f.put[i] < Math.min(top, cap) - 0.005),
     stuck: f.live.filter(Boolean).length > 2 && f.live.some((on, i) => on && i !== me && !(f.stacks[i] > 0.005)),
   };
 }
@@ -347,6 +349,8 @@ const TIPS = {
   eqrClosed: 'Equity realization: the share of your equity that calling turns into chips. No betting is left after this call, so you get all of your equity: 100%, less rake in a game that takes it.',
   eqrRake: (rake, pot) => `Equity realization: the share of your equity that calling turns into chips. No betting is left after this call, so you get all of your equity. It is under 100% here only because of rake: about ${num(rake)} bb of the ${num(pot)} bb pot goes to rake.`,
   eqr3: 'Your equity is against both other players at once here, and one of them can still fold or call behind you, so EQR can be well under or over 100%.',
+  eqr3later: 'Your equity is against both other players at once here, and one of them can fold later on, so EQR can be well under or over 100%.',
+  eqr3side: 'Your equity is against both other players at once here. One of them is all-in for less, so a part of the pot is between you and the other one alone, and EQR can be well under or over 100%.',
   net: 'What you get less what you need, as a share of the pot with your call in it, is what the call earns more than the fold. The same difference as in the list above.',
   needs: 'How often the call has to win to earn as much as the fold, counted in prize money: what losing these chips costs you, out of what winning the pot is worth over losing it. The line has the pot odds in chips and what the prizes add to them, which tournament players call the risk premium: chips you lose are worth more than chips you win. A bounty you can win takes it down.',
   paid: 'It is counted in prize money here, by what the chips cost when they are lost and what the pot is worth when it is won. The line has the sum in chips as well.',
@@ -418,11 +422,13 @@ export function oddsOf(hand, k, d, spot) {
       // left that could change what the equity is worth: what is missing from
       // 100% is the rake, and the row says so (Matt, 2026-12-28). Payouts, a
       // side game and the prize for 7-2 change it too: their words stay. (With
-      // three in, one may still answer the bet, or both play on beside an all-in.)
-      const closed = !evMode(spot) && (m.street === 2 ? !m.behind : !three && m.call >= m.room - 0.005);
+      // three in, one may still answer the bet, or both play on beside an
+      // all-in, or an all-in for less leaves a side pot without its player.)
+      const closed = !evMode(spot) && (m.street === 2 ? !m.behind && !m.short : !three && m.call >= m.room - 0.005);
+      const why3 = !three ? '' : m.behind ? TIPS.eqr3 : m.short ? TIPS.eqr3side : m.street < 2 ? TIPS.eqr3later : '';
       const raked = closed && +spot?.rake_pct > 0 && Math.round(c.eqr * 100) < 100;
       rows.push({ key: 'eqr', label: 'EQR', value: pct(c.eqr), fill: Math.max(0, Math.min(1, c.got)), mark: c.odds, over: c.got >= c.odds,
-        tip: raked ? TIPS.eqrRake((1 - c.eqr) * c.total, c.total) : closed ? TIPS.eqrClosed : `${c.price ? TIPS.eqrPaid : TIPS.eqr}${three ? ` ${TIPS.eqr3}` : ''}`,
+        tip: raked ? TIPS.eqrRake((1 - c.eqr) * c.total, c.total) : closed ? TIPS.eqrClosed : `${c.price ? TIPS.eqrPaid : TIPS.eqr}${why3 && ` ${why3}`}`,
         text: `${pct(c.eq)} equity × ${pct(c.eqr)}${raked ? ' after rake' : ''} = ${pct(c.got)} of ${c.price ? 'what the pot is worth' : `the pot${plusSide(c.side) && ' and side game'}`} is what the call gets you` });
     }
     if (c.gain != null) {

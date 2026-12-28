@@ -310,6 +310,9 @@ assert.deepEqual([290, 300, 0].map(iteration => SR.sameSolve(rep, { spot_request
   // and it says so
   const pos = p => ['BB', 'BTN'][p], words = s => SR.settledTags(s, pos).map(t => t.word), tip = (s, i = 0) => SR.settledTags(s, pos)[i].tip;
   assert.deepEqual(words(null), []); assert.deepEqual(words(locked), ['locked play']);
+  // the lock was taken away and nothing solved since: the play still answers it
+  assert.deepEqual(SR.settledTags(null, pos, true).map(t => t.word), ['locks taken away']);
+  assert.deepEqual(SR.settledTags(locked, pos, true).map(t => t.word), ['locked play']);
   assert.equal(tip(locked), 'You locked play in this solve: BTN after Check (Check 10%, Bet 4.25 (65%) 90%). So the report shows the answer to that, not GTO.');
   assert.match(tip({ ...locked, unsolved: true }), /90%\)\. It was not solved again after that, so all other play is still from before\.$/);
   assert.equal(tip(model('Nit')), 'BTN plays the player model Nit in this solve, so the report shows play against that, not GTO.');

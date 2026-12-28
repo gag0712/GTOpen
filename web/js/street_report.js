@@ -747,9 +747,11 @@ function modelName(history, player) {
 const UNSOLVED = 'It was not solved again after that, so all other play is still from before.';
 
 /** The tags of a report read from such a solve: [{ word, tip }]. `pos(p)`: a
- *  player's name. `settled.unsolved`: made before the solve that answers it. */
-export function settledTags(settled, pos) {
+ *  player's name. `settled.unsolved`: made before the solve that answers it;
+ *  `gone`: nothing is settled any more, but the play still answers what was. */
+export function settledTags(settled, pos, gone = false) {
   const tags = [], models = modelsOf(settled);
+  if (!settled && gone) tags.push({ word: 'locks taken away', tip: 'You took locked play or a player model away after this solve. It was not solved again after that, so the report still shows the answer to it, not GTO.' });
   if (models.length) {
     const what = m => (m.name ? `the player model ${m.name}` : 'a player model'), dial = dialOf(models, settled.trust);
     const who = new Set(models.map(what)).size === 1 && models.length > 1 ? `${models.map(m => pos(m.player)).join(' and ')} play ${what(models[0])}`

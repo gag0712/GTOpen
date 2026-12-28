@@ -14,7 +14,7 @@ import { GROUPS } from '../web/js/why.js';
 import { waysHtml } from '../web/js/why_three.js';
 import { graded } from '../web/js/practice_deck.js';
 import { replayFrames } from '../web/js/hand_replay.js';
-import { rowsOf, summaryOf, unpackJob } from '../web/js/my_hands.js';
+import { rowsOf, summaryOf, toSolve, unpackJob } from '../web/js/my_hands.js';
 import { NEEDS_SERVER_LEVEL } from '../web/js/version.js';
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} vs ${b}`);
@@ -167,10 +167,15 @@ const doc = { hands: [raiser, caller], pre: { 9301: { decisions: [], cut: null }
   // a check that leaves them out does not say it solves them, and does not count them as checked in full
   assert.deepEqual(row(kept, true, 'off'), ['preflop only', false, true]);
   assert.deepEqual(kept(false, 'off').map(r => r.score.tag), ['preflop only', 'preflop only']);
-  // one hand's flop is being solved: that row says so, whatever the choice, and no other
-  assert.deepEqual(kept(9301, 'off').map(r => r.tag), ['preflop only', 'preflop only'], 'ids are texts');
-  assert.deepEqual(kept('9301', 'off').map(r => r.tag), ['flop being solved', 'preflop only']);
-  assert.deepEqual(kept('9301', 'on').map(r => r.tag), ['flop being solved', 'flop not solved yet']);
+  // the flops being solved are known: those rows say so, whatever the choice is by now, and no others
+  const ids = (...list) => new Set(list);
+  assert.deepEqual(kept(ids('9301'), 'off').map(r => r.tag), ['flop being solved', 'preflop only']);
+  assert.deepEqual(kept(ids('9301'), 'on').map(r => r.tag), ['flop being solved', 'flop not solved yet']);
+  assert.deepEqual(kept(ids('9301', '9302'), 'off').map(r => r.tag), ['flop being solved', 'flop being solved']);
+  assert.deepEqual(kept(ids(), 'on').map(r => r.tag), ['flop not solved yet', 'flop not solved yet']);
+  // and it counts as still to solve until it is, not as checked in full
+  assert.equal(summaryOf(doc, kept(ids('9301'), 'off')).waiting, 1);
+  assert.deepEqual(all(doc.jobs, { 9301: result })(ids('9301'), 'off').map(r => r.waits), [false, false], 'solved already: the list fills in');
 
   // a session checked before such flops were solved has no job for them
   const before = all({}, {}, { 9301: '3 players saw the flop', 9302: '3 players saw the flop' });
@@ -178,7 +183,7 @@ const doc = { hands: [raiser, caller], pre: { 9301: { decisions: [], cut: null }
   assert.match(before(false, 'on')[0].why, /before GTOpen solved such flops/);
   assert.deepEqual(row(before, false, 'off'), ['preflop only', false, true]);
   assert.match(before(false, 'off')[0].why, /CHECK THIS FLOP under the hand/);
-  assert.deepEqual(before('9302', 'off').map(r => r.tag), ['preflop only', 'flop being solved']);
+  assert.deepEqual(before(ids('9302'), 'off').map(r => r.tag), ['preflop only', 'flop being solved']);
   assert.deepEqual(row(before, false, null), ['preflop only', false, true]);
   assert.doesNotMatch(before(false, null)[0].why, /CHECK TH/, 'an older program offers nothing it cannot do');
   assert.equal(waiting(before, null), 0);
@@ -189,6 +194,15 @@ const doc = { hands: [raiser, caller], pre: { 9301: { decisions: [], cut: null }
   for (const three of ['on', 'off']) assert.deepEqual(none(false, three).map(r => r.waits), [false, three === 'on']);
   assert.match(none(false, 'on')[1].why, /CHECK THE REST tries it again/);
   assert.match(none(false, 'off')[1].why, /CHECK THIS FLOP tries it again/);
+
+  // what a check sends: CHECK THE REST, and the button for those that were too big. The choice holds for both
+  const sent = (mode, three, results, more = {}) => toSolve(doc.jobs, results, { mode, three, ...more }).map(j => j.id);
+  const big = { ok: false, left: 'three' }, full = { ok: false, left: 'gpu' };
+  assert.deepEqual([sent('rest', 'on', {}), sent('rest', 'off', {}), sent('rest', 'on', { 9301: result })], [['9301', '9302'], [], ['9302']]);
+  assert.deepEqual([sent('rest', 'on', { 9301: big }), sent('big3', 'on', { 9301: big }), sent('big3', 'off', { 9301: big })], [['9302'], ['9301', '9302'], ['9301']]);
+  assert.deepEqual([sent('rest', 'on', { 9301: full, 9302: result }), sent('big3', 'on', { 9301: full, 9302: big })], [['9301'], ['9302']]);
+  assert.deepEqual(sent('new', 'on', {}, { only: ids('9302') }), ['9302']);
+  assert.deepEqual(toSolve({ 1: { id: '1', spot: { range_oop: 'AA' } }, ...doc.jobs }, {}, { mode: 'rest', three: 'off' }).map(j => j.id), ['1']);
 
   // which hands have such a flop
   assert.equal(threeOnFlop(raiser, saw3), true);
@@ -349,6 +363,18 @@ assert.equal(threeNote(job, { ok: false }), '');
   const first = { ...last, hero: 5, cards: ['Ah', '8h'] }, at = timeline(first).findIndex(e => e.street === 2);
   assert.equal(moneyAt(first, at).behind, true);
   assert.doesNotMatch(eqr(oddsOf(first, at, d(0.4), { rake_pct: 5 })).text, /after rake/);
+  assert.match(eqr(oddsOf(first, at, d(0.4), { rake_pct: 5 })).tip, /can still fold or call behind you/);
+  // SB all-in for 2 of the 5: what is over it is played against BB alone, so EQR need not be 100%
+  const withSb = (stack, line) => ({ ...quiet, seats: quiet.seats.map((s, i) => (i === 4 ? { ...s, stack } : s)), river: line });
+  const less = withSb(4.5, [{ p: 4, a: 'bet', to: 2 }, { p: 5, a: 'raise', to: 5 }, { p: 3, a: 'call', to: 5 }]);
+  const all = withSb(7.5, [{ p: 4, a: 'bet', to: 5 }, { p: 5, a: 'call', to: 5 }, { p: 3, a: 'call', to: 5 }]);
+  const of = hand => { const k = timeline(hand).length - 1, m = moneyAt(hand, k); return [m.short, m.stuck, m.behind, eqr(oddsOf(hand, k, d(0.4), { rake_pct: 5 })).tip]; };
+  assert.deepEqual(of(less).slice(0, 3), [true, true, false]);
+  assert.match(of(less)[3], /One of them is all-in for less, so a part of the pot is between you and the other one alone/);
+  assert.doesNotMatch(of(less)[3], /because of rake/);
+  // (all-in for as much as the others: one pot, and nothing is left to come)
+  assert.deepEqual(of(all).slice(0, 3), [false, true, false]);
+  assert.match(of(all)[3], /No betting is left after this call/);
 }
 // down to two after a fold: MDF is back for a bet made against one, and it is the one still in
 {

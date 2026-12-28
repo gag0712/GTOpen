@@ -27,7 +27,7 @@ import { GROUPS, SAME_HAND, storyGroup } from './why.js';
 import { classify } from './classify.js';
 import { cardFromString } from './cards.js';
 import { readKind, whoCell, cellLabel, pairs } from './hand_who.js';
-import { NOISE_BB } from './hand_check.js';
+import { NOISE_BB, counted } from './hand_check.js';
 
 /** The server level whose check compares the river's bet sizes. */
 export const SIZES_LEVEL = 74;
@@ -118,9 +118,10 @@ export function sizesOf(d, cards) {
 export function twoPrices(d, m) {
   const mine = m?.cols.find(c => c.you);
   if (!d?.aside || !mine || !Number.isFinite(d.loss)) return '';
-  if (Math.abs(mine.gives - d.loss) < Math.max(0.1, 0.02 * d.sizes.pot)) return '';
+  const lost = counted(d);   // as the verdict and the list have it
+  if (Math.abs(mine.gives - lost) < Math.max(0.1, 0.02 * d.sizes.pot)) return '';
   const play = mine.to ? 'bet' : 'check', no = x => (x < NOISE_BB ? 'nothing' : `${x.toFixed(1)} bb`);
-  return `Your ${play} has two prices here: it lost ${no(d.loss)} by the solve and gives up ${no(mine.gives)} in SIZES. ` +
+  return `Your ${play} has two prices here: it lost ${no(lost)} by the solve and gives up ${no(mine.gives)} in SIZES. ` +
     `The solve hardly ever ${play}s here, so its price is for a range that does it with any hand. In SIZES your range picks the hands for it, and the other player answers that.`;
 }
 

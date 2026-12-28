@@ -53,8 +53,9 @@ const RICHER_SHARE: f64 = 0.5;
 const PRIZES: f64 = 1.3;
 /// Largest tree tried, in nodes (0.75 GB of tree).
 const MAX_NODES: usize = 16_000_000;
-/// The most a node of the tree takes, and beside it in 16-bit arenas, bytes.
-const NODE_BYTES: f64 = 75.0;
+/// The most a node of the tree takes, and beside it in 16-bit arenas, bytes:
+/// itself 40, its scales 16, its place under its parent 4 and its action 16.
+const NODE_BYTES: f64 = 76.0;
 /// How many times as long a number of three players takes as one of two, on a
 /// graphics card (the original's owner timed an RTX 5090) and without one.
 const AS_TWO: [f64; 2] = [10.0, 5.0];
@@ -172,9 +173,14 @@ impl Menu {
         self.size.entries as f64 * bytes / 1e6
     }
 
-    /// There is memory for the solver and the tree.
+    /// The memory (MB) of the solver in 16-bit numbers and of the tree.
+    fn need_mb(&self) -> f64 {
+        self.mb(4.0) + self.size.nodes as f64 * NODE_BYTES / 1e6
+    }
+
+    /// There is memory for both.
     fn fits(&self, cap_mb: f64) -> bool {
-        self.mb(4.0) + self.size.nodes as f64 * NODE_BYTES / 1e6 <= cap_mb
+        self.need_mb() <= cap_mb
     }
 
     /// The GPU may have room for it, by what can be told before it is built.
@@ -273,28 +279,30 @@ fn choose(
     if fits && !gpu_only && entries <= cpu_entries {
         return on_processor(&menu, built);
     }
-    let gb = |mb: f64| format!("{:.1} GB", mb / 1000.0);
+    // (rounded apart, or a flop that just does not fit needs "2.6 GB" of 2.6)
+    let needs = |mb: f64| format!("{:.1} GB", (mb / 100.0).ceil() / 10.0);
+    let room = |mb: f64| format!("{:.1} GB", (mb / 100.0).floor() / 10.0);
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
-    if let (Gpu::Mac, true, Some((need, free))) = (gpu, fits, {
+    if fits && matches!(gpu, Gpu::Mac) {
         let spot = built.map_or_else(|| menu.build(), Ok)?;
-        crate::metal::plan_three_mb(&spot, menu.mb(4.0))
-    }) {
-        return Err(JobErr::Left(format!(
-            "This three-player flop needs {} of memory on this Mac's GPU even with the fewest bet sizes, and {} are free. The processor would take too long.",
-            gb(need),
-            gb(free as f64)
-        )));
+        if let Some((need, free)) = crate::metal::plan_three_mb(&spot, menu.mb(4.0)) {
+            return Err(JobErr::Left(format!(
+                "This three-player flop needs {} of memory on this Mac's GPU even with the fewest bet sizes, and {} are free. The processor would take too long.",
+                needs(need),
+                room(free as f64)
+            )));
+        }
     }
     Err(JobErr::Left(match gpu {
         Gpu::Card(card) if fits => format!(
             "This three-player flop needs {} on the graphics card even with the fewest bet sizes, and {} are free.",
-            gb(least),
-            gb(card)
+            needs(least),
+            room(card)
         ),
         _ if !fits => format!(
             "This three-player flop needs {} of memory even with the fewest bet sizes, and {cap} may be used.",
-            gb(menu.mb(4.0)),
-            cap = gb(cap_mb)
+            needs(menu.need_mb()),
+            cap = room(cap_mb)
         ),
         _ if gpu_only => "No graphics card is free for this three-player flop.".into(),
         _ => format!(

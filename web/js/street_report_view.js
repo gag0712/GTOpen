@@ -136,7 +136,7 @@ export function initStreetReports(el, ctx) {
 
   const metaOf = r => ({ name: r.name, kind: 'street', street: r.street, board: r.board, cards: r.cards.length,
     positions: r.positions, created: r.created, title: titleOf(r), pot: r.spot?.starting_pot, tags: tagsOf(r) });
-  const tagsOf = r => [...SR.settledTags(r.settled, p => positionLabel(r.positions, p)),
+  const tagsOf = r => [...SR.settledTags(r.settled, p => positionLabel(r.positions, p), r.gone),
     ...(sideLabel(r.spot) ? [{ word: sideLabel(r.spot), tip: 'The solve this report was read from has a side game, so every EV in it has that money in it too.' }] : []),
     ...(r.spot?.icm ? [{ word: payoutsText(r.spot.icm), tip: 'The solve this report was read from has tournament payouts, so its EVs are prize money, counted in big blinds.' }] : [])];
   const titleOf = r => `${r.board.join(' ')} · ${r.street} cards`;
@@ -331,7 +331,7 @@ export function initStreetReports(el, ctx) {
       const street = view.street === 1 ? 'turn' : 'river', key = await keyOf(settled);
       const seats = spotSeats(st.spot_request);
       // v 2: three players (a page from before that would show two of them)
-      const r = { kind: 'street', v: seats?.length === 3 ? 2 : 1, street, board: view.board, path, name: SR.reportName(view.board, path, street, st.spot_request, key), settled: settled && unsolved ? { ...settled, unsolved } : settled,
+      const r = { kind: 'street', v: seats?.length === 3 ? 2 : 1, street, board: view.board, path, name: SR.reportName(view.board, path, street, st.spot_request, key), settled: settled && unsolved ? { ...settled, unsolved } : settled, ...(unsolved && !settled ? { gone: true } : {}),
         history: (view.history || []).slice(0, path.length), cards: SR.sortCards(view.available_cards),
         positions: seats, spot: st.spot_request || null, iteration: st.iteration ?? 0,
         created: Date.now(), levels: {}, why: {}, rivers: {}, prior: {} };

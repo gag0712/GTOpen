@@ -17,7 +17,8 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - A check with many such flops gets going sooner. How big they are is worked out now, where each one was built first just to see.
 - ODDS with three players still in has EQR too. It can be well under or over 100% there, since one of the others can still fold or call behind you, and the tip on it says so.
 - ODDS on a decision that was not checked showed MDF for a bet made into two players when one of them had folded before you. The two share the defending, so that number was wrong, and it is gone.
-- Turn and river reports made after you locked a play or gave a seat a player model say more about it: how the locked play mixes, the name of the model, and that the solve was not run again since, when that is so.
+- Turn and river reports made after you locked a play or gave a seat a player model say more about it: how the locked play mixes, the name of the model, and that the solve was not run again since, when that is so. One made after you took a lock away says so too, until you solve again.
+- When a check stops with an error while you look at another session, the message names the session it is about. Until now it showed as if it were about the one on screen.
 - Needs GTOpen restarted.
 
 ## 1.127.0 - 2026-12-28

@@ -154,10 +154,13 @@ whole run for one job it cannot read.
   has such a hand). The jobs are made and kept either way, so CHECK THIS FLOP
   (`threeButton`, `solveOne`) solves one hand's flop without asking the Lab again.
   `rowsOf` takes the choice as its fourth argument; its `waits` marks what CHECK
-  THE REST would solve. A session checked before `THREE_LEVEL` has no such jobs:
+  THE REST would solve, and `toSolve` picks what a check sends. While one runs the
+  rows go by the ids that were sent (`S.run.ids`), not by the tick, which may
+  have changed since; a check another window started names no ids. A session checked before `THREE_LEVEL` has no such jobs:
   `threeOnFlop` finds its hands and `addThree` makes the jobs from the game that
   is open in the Lab, which has to be the session's own (`isGameOf`), and says so
-  when it is not. What went wrong with one hand is said under that hand (`tell`).
+  when it is not. What went wrong with one hand is said under that hand (`tell`),
+  and in a message naming the session once the user has gone to another (`told`).
   FILE ORDER keeps the file's order for these flops too; the original puts them
   last there.
 - THE LIMIT. With a graphics card: what fits it. On a Mac's GPU (`Gpu::Mac`):

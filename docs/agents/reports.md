@@ -162,7 +162,8 @@ report's key (`reportName`) is its line, its spot and what was settled
 from the same it takes the old one's place, and the same cards in another pot,
 with play locked or against another model are a report of their own, with its
 pot and "locked play" or "player model" (`settledTags`) in the library and over
-the report. Two player models lock the same decisions, so the reply's `print`
+the report, or "locks taken away" (`gone`) where nothing is locked any more and the
+play still answers what was, because nothing was solved since. Two player models lock the same decisions, so the reply's `print`
 (the locked play itself as a short text, server level 64) is part of the key
 (`settledKey`); from an older server the page reads how each HAND plays at a
 lock (`playAt`). Never the range's frequencies there: those follow how often

@@ -89,6 +89,10 @@ assert.equal(head({ you: 2, check: 9 }), 'a check earns 2.0 bb more than your 50
   assert.match(said({ you: 1 }, { aside: true, loss: 7.7 }), /^Your bet has two prices here: it lost 7\.7 bb by the solve and gives up 2\.0 bb in SIZES\. The solve hardly ever bets here/);
   assert.match(said({ check: 8 }, { aside: true, loss: 0.9 }), /^Your check has two prices here: it lost 0\.9 bb by the solve and gives up nothing in SIZES\. The solve hardly ever checks here/);
   assert.equal(said({ you: 1 }, { aside: true, loss: 2.3 }), '', 'much the same');
+  // the solve plays these very cards this way now and then: the verdict above says "as the solve", 0 bb, and so does this
+  const mixed = { aside: true, loss: 1.3, chosen: 1, freqs: [0.98, 0.02], mine: [0.8, 0.2] };
+  assert.equal(said({ you: 3 }, mixed), '');
+  assert.match(said({ you: 1 }, mixed), /it lost nothing by the solve and gives up 2\.0 bb in SIZES/);
   assert.equal(said({ you: 1 }, { aside: false, loss: 7.7 }), '', 'the solve makes this play itself');
   assert.equal(said({ you: -1 }, { aside: true, loss: 7.7 }), '', 'no size of the user among them');
   assert.equal(twoPrices(decision(), null), '');
