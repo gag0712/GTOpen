@@ -55,8 +55,8 @@ impl Algorithm {
         }
     }
 
-    /// The same with the published alpha: for solves of more than two players
-    /// (`Discounts::multiway`), and for one whose play after a number of
+    /// The same with the published alpha: for solves of four players
+    /// (`Mw4Solver::iterate`), and for one whose play after a number of
     /// iterations is compared between versions.
     pub fn published(self) -> Algorithm {
         match self {
@@ -115,19 +115,8 @@ impl Discounts {
         self
     }
 
-    /// The two for three and four players, with the published alpha. On seven
-    /// turns of three players the growing one of `for_iteration` took as many
-    /// iterations (655 against 630 to 0.3% of the pot, 1,080 against 1,120 to
-    /// 0.1%), and after a lock it took more (1,205 against 1,090 over 16 locks
-    /// on four turns; 2026-12-28). With four players it took more too: 14, 6 and
-    /// 11% to 0.5, 0.3 and 0.1% on seven turns.
-    pub fn multiway(algo: Algorithm, board_cards: usize, t: u32, ahead: u32) -> Discounts {
-        let algo = algo.published();
-        Self::for_solve(algo, board_cards, t).regrets_ahead(algo, t, ahead)
-    }
-
     /// Iteration `t` of a solve from the flop or the turn. The engines go
-    /// through `for_solve` and `multiway`.
+    /// through `for_solve`.
     pub fn for_iteration(algo: Algorithm, t: u32) -> Discounts {
         let t = t as f64;
         match algo {
@@ -142,6 +131,12 @@ impl Discounts {
                 // stacks. To 0.1%: 25% fewer on the 12 turns, 3% more on the
                 // 4. Narrow ranges (13 spots, 4-bet pots and the like,
                 // 2026-12-25): 2 and 3% fewer to 0.3 and 0.1%.
+                //
+                // Three players (RX 9070 XT, 2026-12-28), to 0.3 and 0.1%: 6
+                // and 15% fewer on 7 turns, 6 and 13% on 7 flops, 14 and 13%
+                // on those flops after a first pass. After a lock (28 on each
+                // street, `warm_ahead`) 5% fewer to 0.3% on the flops and 4%
+                // more on the turns. The original GTOpen keeps 1.5 for three.
                 let a = match algo {
                     Algorithm::DcfrPublished => 1.5,
                     _ => 1.1 + 0.5 * (t / 80.0).min(1.0),
@@ -1752,7 +1747,7 @@ mod discount_tests {
         }
     }
 
-    /// What three players and the data pool's check count on: t^1.5 / (t^1.5 + 1)
+    /// What four players and the data pool's check count on: t^1.5 / (t^1.5 + 1)
     /// from the first iteration on, everything else as in `Dcfr`.
     #[test]
     fn the_published_pace_keeps_one_alpha() {
@@ -1766,18 +1761,6 @@ mod discount_tests {
         }
         assert_eq!(Algorithm::parse(published.name()), Ok(published));
         assert_eq!(Algorithm::CfrPlus.published(), Algorithm::CfrPlus);
-    }
-
-    #[test]
-    fn three_and_four_players_solve_at_the_published_pace() {
-        let (ours, theirs) = (Algorithm::Dcfr, Algorithm::DcfrPublished);
-        for (cards, t, ahead) in [(3, 21, 0), (3, 21, 80), (4, 5, 0), (4, 21, 25), (5, 9, 0)] {
-            let d = Discounts::multiway(ours, cards, t, ahead);
-            let same = Discounts::for_solve(theirs, cards, t).regrets_ahead(theirs, t, ahead);
-            assert_eq!((d.pos, d.neg, d.strat), (same.pos, same.neg, same.strat));
-        }
-        // (from the turn or the flop two players forget sooner)
-        assert!(Discounts::for_solve(ours, 4, 21).pos < Discounts::multiway(ours, 4, 21, 0).pos);
     }
 
     /// After a first pass the average starts young and the regrets do not.
