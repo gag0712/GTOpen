@@ -255,7 +255,8 @@ export const api = {
   reportsLines: (name, line) => req('POST', '/api/reports/lines', { name, line }),
   reportsDelete: name => req('POST', '/api/reports/delete', { name }),
   unlock: path => req('POST', lockUrl('/unlock'), { path }),
-  locks: () => req('GET', lockUrl('/locks')),
+  // (a server from before it could lock three players has none)
+  locks: () => req('GET', lockUrl('/locks')).catch(e => { if (e.status === 404) return []; throw e; }),
   locksList: () => req('GET', lockUrl('/locks/list')),
   locksClear: () => req('POST', lockUrl('/locks/clear')),
   runouts: path => req('POST', mw() ? '/api/mw/runouts' : '/api/runouts', { path }),

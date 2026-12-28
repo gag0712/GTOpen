@@ -1558,17 +1558,19 @@ async fn start_solve(
     State(state): State<Arc<AppState>>,
     Json(req): Json<SolveRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let (asked, _) = session_solver(&state)?;
     if lock_unpoisoned(&state.status).state != "running" {
         // SAVE has the solver until its file is written. That is waited for
         // here and not with the session in hand, which every request needs.
-        let (solver, _) = session_solver(&state)?;
+        let solver = asked.clone();
         let free = tokio::task::spawn_blocking(move || drop(browse_lock(&solver)));
         free.await.map_err(|e| bad_request(e.to_string()))?;
     }
     let mut session_guard = lock_unpoisoned(&state.session);
     let session = session_guard
         .as_mut()
-        .ok_or_else(|| bad_request("no spot built yet"))?;
+        .filter(|s| Arc::ptr_eq(&s.solver, &asked))
+        .ok_or_else(|| why::conflict(OTHER_SPOT))?;
 
     {
         let status = lock_unpoisoned(&state.status);
@@ -2160,7 +2162,7 @@ fn gpu_solve_loop(
                     gpu = GpuSolver::new_auto(&s, budget)?;
                 }
             }
-        } else {
+        } else if !stop.load(Ordering::Relaxed) {
             // (too young for a restart)
             s.accept_locks();
         }
@@ -4165,8 +4167,7 @@ async fn profile_locks(
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    lock_gen.fetch_add(1, Ordering::Relaxed);
-    clear_trust_readout(&state);
+    locks_changed(&state, &lock_gen, clear_trust_readout)?;
     let mut out = serde_json::json!(summary);
     out["history"] = serde_json::json!(history);
     Ok(Json(out))
@@ -4186,8 +4187,7 @@ async fn profile_locks_clear(
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    lock_gen.fetch_add(1, Ordering::Relaxed);
-    clear_trust_readout(&state);
+    locks_changed(&state, &lock_gen, clear_trust_readout)?;
     Ok(Json(serde_json::json!({"cleared": n, "history": history})))
 }
 
@@ -4219,18 +4219,23 @@ async fn set_trust(
     let (solver, lock_gen) = session_solver(&state)?;
     let villain = tokio::task::spawn_blocking(move || {
         let mut s = browse_lock(&solver);
+        let moved = s.locks_moved();
         s.set_trust(req.trust)?;
+        if moved {
+            // (the averages start again, but no round has played the locks yet)
+            s.mark_locks_moved();
+        }
         Ok::<_, String>(s.read_villain())
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
     // the GPU loop re-reads the dial with the locks
-    lock_gen.fetch_add(1, Ordering::Relaxed);
-    let mut st = lock_unpoisoned(&state.status);
-    st.trust = req.trust;
-    // the readout describes the old level until the next solve ends
-    st.trust_readout = None;
+    locks_changed(&state, &lock_gen, |st| {
+        st.trust = req.trust;
+        // the readout describes the old level until the next solve ends
+        st.trust_readout = None;
+    })?;
     Ok(Json(
         serde_json::json!({"trust": req.trust, "villain": villain}),
     ))
@@ -4239,8 +4244,7 @@ async fn set_trust(
 /// Locks changed under the readout: it no longer describes the solve, and
 /// the last sweep curve no longer describes the read. (A plain solve keeps
 /// the curve: pick a level on it, then RE-SOLVE.)
-fn clear_trust_readout(state: &AppState) {
-    let mut st = lock_unpoisoned(&state.status);
+fn clear_trust_readout(st: &mut StatusInfo) {
     st.trust_readout = None;
     if st.trust_sweep.as_ref().is_some_and(|w| !w.running) {
         st.trust_sweep = None;
@@ -7159,6 +7163,9 @@ struct LockRequest {
     lock_path_own: bool,
 }
 
+pub(crate) const OTHER_SPOT: &str =
+    "Another spot was opened in the meantime, so this was not done.";
+
 /// The session's postflop solver and its lock generation counter.
 fn session_solver(
     state: &AppState,
@@ -7168,6 +7175,22 @@ fn session_solver(
         .as_ref()
         .map(|s| (s.solver.clone(), s.lock_gen.clone()))
         .ok_or_else(|| bad_request("no spot built yet"))
+}
+
+/// The locks of the spot with this counter have changed: `tell` the status.
+/// Refused when it is not the open one any more, which has a status of its own.
+fn locks_changed(
+    state: &AppState,
+    lock_gen: &Arc<std::sync::atomic::AtomicU64>,
+    tell: impl FnOnce(&mut StatusInfo),
+) -> Result<(), ApiError> {
+    lock_gen.fetch_add(1, Ordering::Relaxed);
+    let open = lock_unpoisoned(&state.session);
+    open.as_ref()
+        .filter(|s| Arc::ptr_eq(&s.lock_gen, lock_gen))
+        .ok_or_else(|| why::conflict(OTHER_SPOT))?;
+    tell(&mut lock_unpoisoned(&state.status));
+    Ok(())
 }
 
 /// History label for a lock request: what it did, then where.
@@ -7217,8 +7240,7 @@ async fn lock_node(
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    lock_gen.fetch_add(1, Ordering::Relaxed);
-    clear_trust_readout(&state);
+    locks_changed(&state, &lock_gen, clear_trust_readout)?;
     Ok(Json(
         serde_json::json!({"ok": true, "frozen": frozen, "history": history}),
     ))
@@ -7277,8 +7299,7 @@ async fn start_fit(
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    lock_gen.fetch_add(1, Ordering::Relaxed);
-    lock_unpoisoned(&state.status).fits = fits.clone();
+    locks_changed(&state, &lock_gen, |st| st.fits = fits.clone())?;
     Ok(Json(
         serde_json::json!({"ok": true, "frozen": frozen, "fits": fits, "history": history}),
     ))
@@ -7308,8 +7329,7 @@ async fn cancel_fit(
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    lock_gen.fetch_add(1, Ordering::Relaxed);
-    lock_unpoisoned(&state.status).fits = fits.clone();
+    locks_changed(&state, &lock_gen, |st| st.fits = fits.clone())?;
     Ok(Json(
         serde_json::json!({"ok": true, "removed": removed, "fits": fits}),
     ))
@@ -7339,8 +7359,7 @@ async fn unlock_node(
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    lock_gen.fetch_add(1, Ordering::Relaxed);
-    clear_trust_readout(&state);
+    locks_changed(&state, &lock_gen, clear_trust_readout)?;
     Ok(Json(
         serde_json::json!({"ok": true, "removed": removed, "history": history}),
     ))
@@ -7379,8 +7398,7 @@ async fn lock_history_step(
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(|(e, _)| bad_request(e))?;
     if label.is_some() {
-        lock_gen.fetch_add(1, Ordering::Relaxed);
-        clear_trust_readout(&state);
+        locks_changed(&state, &lock_gen, clear_trust_readout)?;
     }
     Ok(Json(
         serde_json::json!({"ok": true, "label": label, "history": history}),
@@ -7425,9 +7443,10 @@ async fn clear_locks(
     .await
     .map_err(|e| bad_request(e.to_string()))?
     .map_err(bad_request)?;
-    lock_gen.fetch_add(1, Ordering::Relaxed);
-    lock_unpoisoned(&state.status).fits = fits;
-    clear_trust_readout(&state);
+    locks_changed(&state, &lock_gen, |st| {
+        st.fits = fits;
+        clear_trust_readout(st);
+    })?;
     Ok(Json(
         serde_json::json!({"ok": true, "removed": removed, "history": history}),
     ))
@@ -7871,7 +7890,6 @@ async fn load_solve(
     let spot = &solver.spot;
     let info = tree_info(&solver);
     let iteration = solver.iteration;
-    let unsolved_locks = solver.locks_moved();
     let trust = solver.trust();
     let spot_pot = spot.tree.config.starting_pot;
     let mut spot_request = spot_request_from_config(&spot.config);
@@ -7884,9 +7902,7 @@ async fn load_solve(
         worker: None,
         lock_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     };
-    if !unsolved_locks {
-        state.kept.settled(&resize::Of::Two(session.solver.clone()));
-    }
+    state.kept.settled(&resize::Of::Two(session.solver.clone()));
     let status = StatusInfo {
         state: "done".to_string(),
         iteration,
