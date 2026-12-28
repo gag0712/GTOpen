@@ -1593,6 +1593,12 @@ async function pollStatus(epoch = statusPollEpoch) {
     state.builtSpot = st.spot_request;
   }
   state.running = st.state === 'running';
+  // a solve that another window started, seen here by a single look, as after
+  // a lock: followed to its end from now on
+  if (state.running && state.polling === null) {
+    state.solved = false;
+    startPolling();
+  }
   browser.followSolve(st, solveTarget); // before anything is read below: it counts as this accurate
   $('mem-info').textContent = st.tree ? detailLine(st.tree, st) : '';
   // Browse names three and four players by their seats (also after a page reload)
@@ -1612,18 +1618,20 @@ async function pollStatus(epoch = statusPollEpoch) {
     solveErrorShown = st.error;
     reportError(new Error(st.error), null, 'solve');
   }
-  if (st.state === 'error' && state.polling !== null) stopPolling(epoch);
   // solve completion: toast once per run, and refresh an open Browse view so
   // the lock → re-solve → inspect loop shows the adapted strategies (the view
   // renders from a cached node payload until refreshed)
-  if (st.state === 'done' || st.state === 'stopped') {
-    if (!state.solved && st.iteration > 0) {
+  if (st.state === 'done' || st.state === 'stopped' || st.state === 'error') {
+    const news = !state.solved && st.iteration > 0 && st.state !== 'error', followed = state.polling !== null;
+    if (news) {
       state.solved = true;
       const measured = st.exploit_pct > 0 || st.history?.length ? `exploitability ${st.exploit_pct.toFixed(3)}% pot` : 'its accuracy was not measured';
       toast(`solve ${st.state} — ${measured}${st.fit_note ? ` · ${st.fit_note}` : ''}`);
-      if ($('view-browse').classList.contains('active')) browser.reread();
     }
-    if (state.polling !== null) stopPolling(epoch);
+    if (followed) stopPolling(epoch);
+    // (also after a solve that ended before its first round, or with an error:
+    // what Browse shows still says that one is running)
+    if ((news || followed) && $('view-browse').classList.contains('active')) browser.reread();
   }
   maybeOpenBrowse(st);
   // first poll after the page loads: the page opens on the Preflop Lab

@@ -198,13 +198,19 @@ goes on underneath. The rules are in `web/js/live_solve.js`
 - `refresh({ still: true })` keeps whose hands, the picked hand, filters, sort,
   typed lock numbers and scroll, and waits while a button is held, or a box is
   typed in or the keyboard is on a control in one of the parts that are drawn
-  anew (`handsFull`; the trust slider is not in one). `_refreshGen` moves only
+  anew (`handsFull`, with the boxes under the chart; the trust slider is not in
+  one). `_refreshGen` moves only
   when the new numbers are drawn: the lock box goes by it, and raised at the
   start it would make LOCK do nothing while a decision is read. `reset()` moves
   it too: an answer about the solve before is never drawn on the new one. A
   plain `refresh()` is for a new node.
 - Other sizes at a decision (`this.sizes`) are a solve of their own that has
   ended: with one on screen nothing is read again, and no line shows.
+- A best reply that is refused (a big flop of three) does not keep the new
+  numbers of the solve from the page.
+- `pollStatus` reads the decision again wherever it stops following a solve,
+  also one that ended before its first round or with an error, and it follows a
+  solve that another window started from the first status that shows it.
 - Locks, EXPLOIT and the trust level work while a two-player solve runs. What
   needs a finished one says so: WHY, the turn and river reports, Practice, SAVE
   and a lock with three or four players. DRILL HERE is not there meanwhile
@@ -214,8 +220,10 @@ goes on underneath. The rules are in `web/js/live_solve.js`
   solve gives way between rounds (`yield_to_browse`; three players and the
   Preflop Lab have the same). A new handler must use it too: with a plain lock
   a flop node was still not answered after five minutes. A lock can so arrive
-  during the last accuracy check: `cpu_solve_loop` looks for one before it says
-  `done`, else the answer would be the one without it.
+  during the last accuracy check. `cpu_solve_loop`, `gpu_solve_inner` and
+  `metal.rs` give way once more after it and look for one before they say
+  `done`, else the answer would be the one without it. One that comes while a
+  finished solve is copied back from a card is left to RE-SOLVE.
 - Looking changes nothing in the solve, to the last bit, with locks too:
   `browse_live_tests.rs` and `live_tests` in `multiway_api.rs`.
 

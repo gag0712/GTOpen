@@ -51,14 +51,17 @@ pub(crate) fn fresh_rng() -> Rng {
 /// Names for the solves hands are dealt from, none of them given twice. The
 /// address of a solve would not do: it is free again once the solve is gone,
 /// and the next one often gets it.
-pub(crate) struct SolveNames<T>(Mutex<(Weak<T>, u64)>);
+pub(crate) struct SolveNames<T>(Mutex<Named<T>>);
+
+/// The solves that are still there, with their numbers, and the last number.
+type Named<T> = (Vec<(Weak<T>, u64)>, u64);
 
 impl<T> SolveNames<T> {
     pub(crate) const fn new() -> Self {
-        SolveNames(Mutex::new((Weak::new(), 0)))
+        SolveNames(Mutex::new((Vec::new(), 0)))
     }
 
-    /// The same name for as long as `solve` is the one that is open.
+    /// The same name for as long as `solve` is there.
     pub(crate) fn of(&self, solve: &Arc<T>) -> String {
         // a page left open knows names from before a restart
         static STARTED: LazyLock<u128> = LazyLock::new(|| {
@@ -66,12 +69,17 @@ impl<T> SolveNames<T> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis())
         });
-        let mut last = lock_unpoisoned(&self.0);
-        // (while the `Weak` is kept, nothing else can be at its address)
-        if last.0.as_ptr() != Arc::as_ptr(solve) {
-            *last = (Arc::downgrade(solve), last.1 + 1);
+        let mut named = lock_unpoisoned(&self.0);
+        let (there, last) = &mut *named;
+        // (while a `Weak` is kept, nothing else can be at its address)
+        there.retain(|(solve, _)| solve.strong_count() > 0);
+        let known = there.iter().find(|(s, _)| s.as_ptr() == Arc::as_ptr(solve));
+        let number = known.map_or(*last + 1, |(_, number)| *number);
+        if number > *last {
+            *last = number;
+            there.push((Arc::downgrade(solve), number));
         }
-        format!("{:x}-{}", *STARTED, last.1)
+        format!("{:x}-{number}", *STARTED)
     }
 }
 
@@ -131,7 +139,8 @@ async fn with_solve<T: Send + 'static>(
     let solver = open_solve(state)?;
     tokio::task::spawn_blocking(move || {
         let name = solve_name(&solver);
-        let mut s = lock_unpoisoned(&solver);
+        // (a solve may have begun just now: it lets this in between two rounds)
+        let mut s = browse_lock(&solver);
         if dealt_from.is_some_and(|d| d != name) {
             return Err(MOVED.into());
         }
@@ -556,6 +565,20 @@ mod tests {
             }
             assert!(i < 1_000_000, "the test shows nothing");
         }
+    }
+
+    /// A look at the solve before, still under way when the next one opens,
+    /// leaves the open one its name.
+    #[test]
+    fn two_solves_at_a_time_keep_their_names() {
+        let names = SolveNames::new();
+        let [before, open] = [1, 2].map(Arc::new);
+        let given = [&before, &open].map(|s| names.of(s));
+        assert_ne!(given[0], given[1]);
+        assert_eq!([&before, &open].map(|s| names.of(s)), given);
+        drop(before);
+        assert_eq!(names.of(&open), given[1]);
+        assert_eq!(names.0.lock().unwrap().0.len(), 1);
     }
 
     #[test]

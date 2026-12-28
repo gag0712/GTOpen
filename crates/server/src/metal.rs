@@ -27,7 +27,7 @@ use solver::{
 
 use crate::{
     end_sweep, finish_level, is_bare, lock_unpoisoned, measure_at_stop, record_last_measurement,
-    report_on_cpu, restart_for_locks, AppState, HistoryPoint, SolveRequest,
+    report_on_cpu, restart_for_locks, yield_to_browse, AppState, HistoryPoint, SolveRequest,
 };
 
 pub(crate) fn enabled() -> bool {
@@ -228,6 +228,17 @@ fn solve_loop(
             let ends = plan.ends(base.saturating_add(req.max_iterations));
             let finished = pct <= req.target_exploit_pct || run_it >= req.max_iterations;
             if finished {
+                // (whoever has waited since the check began comes first, as on
+                // the processor)
+                drop(s);
+                yield_to_browse();
+                s = lock_unpoisoned(solver);
+                if lock_gen.load(Ordering::Relaxed) != seen_gen
+                    || s.locks_moved()
+                    || s.average_epoch != epoch
+                {
+                    continue;
+                }
                 gpu.sync_to_cpu(&mut s)?;
                 let readout = s.trust_readout().ok();
                 let seconds = level_start.elapsed().as_secs_f64();

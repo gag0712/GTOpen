@@ -1344,7 +1344,8 @@ export class Browser {
   settleLocks() {
     if (!this.pendingLockEdits) return;
     if (this.lockHistory?.locks_moved === undefined) return this.clearPendingAfterSolve();
-    api.lockHistory().then(h => this.setLockHistory(h)).catch(() => {});
+    const gen = this._pendingGen; // (moves on when another solve is opened)
+    api.lockHistory().then(h => { if (gen === this._pendingGen) this.setLockHistory(h); }).catch(() => {});
   }
 
   renderLiveNote() {
@@ -1352,7 +1353,7 @@ export class Browser {
     if (!el) return;
     const { st, target, shown, ended } = this.live;
     // after a lock change the line about the locks stands there (renderStaleNote)
-    const text = st && this.view && !this.staleSolve()
+    const text = st && this.view && !this.sizes && !this.staleSolve()
       ? liveNote(st, target, shown, ended != null && solvesEnded(st) > ended) : '';
     if (el._text === text) return;
     el._text = text;
@@ -1371,7 +1372,8 @@ export class Browser {
   handsFull() {
     if (this.loadingNode || this._pickerBusy || this.dragPick || this._pressed) return true;
     const at = document.activeElement;
-    return [this.els.actionList, this.els.cardPicker, this.els.handsContent, this.els.history]
+    return [this.els.actionList, this.els.cardPicker, this.els.handsContent, this.els.history,
+      ...['bestsize-browse', 'resize-browse', 'villain-locks'].map(id => document.getElementById(id))]
       .some(el => el?.contains?.(at)) && at.matches(':focus-visible');
   }
 
@@ -1381,7 +1383,9 @@ export class Browser {
   reread() {
     clearTimeout(this.live.timer);
     this.live.timer = null;
-    if (!this.onScreen()) return; // opening the tab reads the decision anyway
+    // opening the tab reads the decision anyway, and other sizes on screen are
+    // a solve of their own, which has ended
+    if (!this.onScreen() || this.sizes) return;
     // four players, and an older server: no line would say that what is on
     // screen is from before, and with four one read can take minutes
     if (this.live.st && !('shown_pct' in this.live.st)) this.refresh();
@@ -1424,13 +1428,15 @@ export class Browser {
     this.renderEmptyState();
     const locksP = api.locks().catch(() => this.lockLabels || []);
     const listP = api.locksList().catch(() => null); // an older server has no list
-    let view, reply = null;
+    let view, reply = null, whose = null;
     try {
       view = await (this.sizes ? api.resizeNode(this.sizes.id, this.sizes.row, path) : api.node(path));
-      // EXPLOIT: the best reply comes along, or the grid would go grey for it
+      // EXPLOIT: the best reply comes along, or the grid would go grey for it.
+      // (Refused, as on a big flop of three, it is asked for again there, which says why.)
       if (still && !late() && this.mode === 'exploit' && !this.exploitUnavailable()) {
-        reply = await api.exploit(path, this.player);
-        reply._path = JSON.stringify(path);
+        whose = this.player;
+        reply = await api.exploit(path, whose).catch(() => null);
+        if (reply) reply._path = JSON.stringify(path);
       }
     } catch (e) {
       if (late()) return; // superseded: a newer refresh owns the UI
@@ -1442,7 +1448,7 @@ export class Browser {
       if (still) {
         // what is on screen stays; while the solve runs the next status asks again
         live.last = Date.now();
-        if (live.st?.state !== 'running') this.fail(e, () => this.reread());
+        if (live.st?.state !== 'running') this.fail(e, () => this.refresh());
         return;
       }
       this.loadingNode = false;
@@ -1462,7 +1468,8 @@ export class Browser {
     if (late()) return; // stale response: user navigated again mid-flight
     if (still) {
       // busy by now, or EXPLOIT wants another best reply than this one: again in a moment
-      const other = this.mode === 'exploit' && !this.exploitUnavailable() && reply?.exploiter !== this.player;
+      const other = this.mode === 'exploit' && !this.exploitUnavailable()
+        && (reply ? reply.exploiter : whose) !== this.player;
       if (this.handsFull() || other) {
         live.timer = setTimeout(() => this.reread(), 700);
         return;
