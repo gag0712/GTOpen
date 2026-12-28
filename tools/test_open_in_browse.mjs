@@ -110,6 +110,20 @@ const part = start => { const at = app.indexOf(start), end = app.indexOf('\n}', 
   await put.applySpotToSetup(two(['aa', 'kk']));
   await put.applySpotToSetup({ ranges: ['aa', 'kk', 'qq'] });
   assert.deepEqual([0, 1, 2, 3, 4].map(i => editor.textFor(i)), ['aa', 'kk', 'aa', 'kk', 'qq']);
+  // the page starts with the spots built last, each of them whole or not at all; the open tab stays the open one
+  const at = app.indexOf('const rangesReady = '), begin = app.slice(at, app.indexOf('\n})();', at) + 6);
+  for (const bad of [2, 3, 4]) {
+    const texts = n => [...PAIRS.slice(1, n), n === bad ? '??' : 'aa'];
+    Object.assign(page, { setupPlayers: 2, lastSpot: two(texts(2)), lastSpot3: { ranges: texts(3) }, lastSpot4: { ranges: texts(4) } });
+    page.selectRangeTab(0);
+    await new Function('page', `with (page) { ${part('async function putRanges')} ${begin} return rangesReady; }`)(scope);
+    for (const n of [2, 3, 4]) {
+      const slots = Array.from({ length: n }, (_, i) => page.firstSlot(n) + i);
+      assert.deepEqual(slots.map(i => editor.textFor(i)), n === bad ? Array(n).fill('') : texts(n), `${n} players, ${bad} cannot be read`);
+      assert.ok(slots.every(i => !editor.past[i].length), 'nothing to undo');
+    }
+    assert.deepEqual([lit, editor.player], [0, 0]);
+  }
 }
 // ----- a big save takes seconds to open: Browse, opened meanwhile, shows it then -----
 {

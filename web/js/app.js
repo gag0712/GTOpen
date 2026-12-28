@@ -398,16 +398,16 @@ function preflopKey(three = false) {
 }
 
 /** The ranges of a spot into the editor, the first one into slot `first`, whose
- *  tab is then the open one. With one that cannot be read it rejects and leaves
- *  all of them empty: the ones of the spot before must not be solved under the
- *  new pot and board. `from` names the spot, and undo can then take each range
- *  back; without it they are the ranges the page starts with. */
-async function putRanges(first, texts, { saved, from } = {}) {
+ *  tab is then the open one (`show`). With one that cannot be read it rejects
+ *  and leaves all of them empty: the ones of the spot before must not be solved
+ *  under the new pot and board. `from` names the spot, and undo can then take
+ *  each range back; without it they are the ranges the page starts with. */
+async function putRanges(first, texts, { saved, from, show = true } = {}) {
   const read = await Promise.allSettled(texts.map(text => editor.weightsOf(text)));
   const failed = read.find(r => r.status === 'rejected');
   read.forEach(({ value }, i) => editor.setRange(first + i, failed ? new Float32Array(1326) : value,
     { saved: saved && !failed, text: texts[i] || '', from }));
-  selectRangeTab(first);
+  if (show) selectRangeTab(first);
   if (failed) throw failed.reason;
 }
 
@@ -608,15 +608,15 @@ const lastSpot4 = lastBuilt(4);
 // reload must solve what the user configured, not the demo — else demo
 // defaults so the app is usable immediately
 const rangesReady = (async () => {
-  // (a range that cannot be read leaves its tab empty)
-  const put = (slot, last, demo) => editor.setRangeText(slot, last || demo, { saved: !!last }).catch(() => {});
-  await put(0, lastSpot?.range_oop,
-    '55-22,A8s-A2s,K9s-K6s,Q9s-Q6s,J9s-J7s,T8s+,97s+,86s+,75s+,64s+,54s,AJo-A8o,KTo-K9o,QTo+,JTo,T9o,98o');
-  await put(1, lastSpot?.range_ip,
-    '22+,A2s+,K6s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A8o+,KTo+,QTo+,JTo');
-  // the three-player ranges: the last-built ones, else the demo defaults
-  await Promise.all([0, 1, 2].map(i => put(THREE_SLOT + i, lastSpot3?.ranges?.[i], THREE_RANGES[i])));
-  await Promise.all([0, 1, 2, 3].map(i => put(FOUR_SLOT + i, lastSpot4?.ranges?.[i], FOUR_RANGES[i])));
+  // (with one that cannot be read, that spot's tabs are empty)
+  const put = (n, last, demo) => putRanges(firstSlot(n), last || demo, { saved: !!last, show: false }).catch(() => {});
+  await Promise.all([
+    put(2, lastSpot?.range_oop && [lastSpot.range_oop, lastSpot.range_ip], [
+      '55-22,A8s-A2s,K9s-K6s,Q9s-Q6s,J9s-J7s,T8s+,97s+,86s+,75s+,64s+,54s,AJo-A8o,KTo-K9o,QTo+,JTo,T9o,98o',
+      '22+,A2s+,K6s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A8o+,KTo+,QTo+,JTo']),
+    put(3, lastSpot3?.ranges, THREE_RANGES),
+    put(4, lastSpot4?.ranges, FOUR_RANGES),
+  ]);
   if (setupPlayers > 2 && editor.player < THREE_SLOT) selectRangeTab(firstSlot(setupPlayers));
   refreshSession();
 })();
@@ -1345,7 +1345,8 @@ async function buildTree({ quiet = false, sure = false } = {}) {
     state.running = false; // the server reset its session to "ready"
     state.builtFingerprint = spotFingerprint(cfg); // what the tree now solves
     state.builtSpot = cfg;
-    editor.settle(); // a range that undo brought back belongs to this spot now
+    const players = spotPlayerCount(cfg);
+    editor.settle(firstSlot(players), players); // a range that undo brought back belongs to this spot now
     browser.reset(); // new tree: drop any stale browse line
     // Preflop context for Browse (position labels + ribbon prefix) comes from
     // the last Preflop Lab export — but only while SETUP still matches it. A
