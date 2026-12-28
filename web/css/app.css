@@ -3112,6 +3112,7 @@ table.sr-table tr[data-card]:hover td { background: var(--panel2); }
 .sz .rp em { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 600 11px var(--font-data); font-variant-numeric: tabular-nums; color: #fff; }
 .sz .pill { height: 20px; border-radius: 3px; text-align: center; font: 600 11px/20px var(--font-data); font-variant-numeric: tabular-nums; background: #262b28; color: #b4b4b4; white-space: nowrap; }
 .sz .pill.best { line-height: 20px; color: #fff; }
+.sz .note { grid-column: 1 / -1; margin-top: 3px; color: var(--ink-dim); line-height: 1.45; }
 .sz-link { padding: 0; border: 0; border-bottom: 1px dotted #8ccfc3; background: none; font: 11px var(--font-body); color: #8ccfc3; cursor: help; }
 /* no room for the names beside the columns: each name over its row */
 @container (max-width: 459px) {

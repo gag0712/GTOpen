@@ -9,6 +9,8 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
   - what the other player folds, calls and raises against each size, by kind of hand.
   - what each size earns as the one size of your whole range, and a chart of which of your hands like which size.
 - The list of mistakes counts as before: a size that earns less does not add to what a hand lost.
+- On a flop that three players took, the river has SIZES too once one of them has folded.
+- A bet that the solve hardly ever makes can cost another amount in SIZES than in the list. A line under the block then says where the difference comes from.
 - Hands you check from now on have it. A hand you checked before gets a SIZES button that solves its flop again.
 - Turn and river reports made after you locked a play or gave a seat a player model say more about it: how the locked play mixes, the name of the model, and that the solve was not run again since, when that is so.
 - Needs GTOpen restarted.

@@ -32,6 +32,7 @@ use solver::multiway::{
 use super::*;
 use crate::{
     multiway_api::{self, MwSpotRequest, SizeRow},
+    river_sizes::{self, compare_from, Held},
     why_three,
 };
 
@@ -639,6 +640,78 @@ impl Mine<'_> {
     }
 }
 
+/// The river with the two players who are left in it, for SIZES
+/// (river_sizes.rs): who they are, the spot from the decision on, and what each
+/// of them holds there. `None` before the river and while all three are in.
+///
+/// The player who folded took two cards along that nobody else can have. A
+/// solve of two players has no place for that, so each hand counts here by how
+/// much of the folded range is left beside it: exact for one player's hand on
+/// its own, and next to it for two of them together.
+fn two_left(spot: &MwSpot, at: &At, board: &[u8]) -> Option<([usize; 2], SpotConfig, [Held; 2])> {
+    let (node, cfg) = (&spot.tree.nodes[at.node as usize], &spot.tree.config);
+    let (two, gone): (Vec<usize>, Vec<usize>) = (0..NP).partition(|k| node.live & (1 << k) != 0);
+    let (&[first, second], &[gone], 2) = (&two[..], &gone[..], node.street) else {
+        return None;
+    };
+    let two = [first, second];
+    let left = |k: usize| cfg.stacks[k] - (node.put[k] as f64 - spot.tree.root_put());
+    let river = |k: usize| std::array::from_fn(|_| cfg.sizing[k][2].clone());
+    let icm = cfg.icm.clone().map(|mut icm| {
+        icm.behind = Some(two.map(left).to_vec());
+        icm.others.push(left(gone));
+        if let Some(bounties) = &mut icm.bounties {
+            bounties.elsewhere += bounties.seats[gone];
+            bounties.seats = two.map(|k| bounties.seats[k]).to_vec();
+        }
+        icm
+    });
+    let gains = cfg.side_gains.as_ref();
+    let tree = TreeConfig {
+        starting_pot: node.put.iter().map(|&x| x as f64).sum(),
+        effective_stack: left(first).min(left(second)),
+        rake_pct: cfg.rake_pct,
+        rake_cap: cfg.rake_cap,
+        oop: river(first),
+        ip: river(second),
+        allin_threshold: 1.0,
+        add_allin: false,
+        // the menu's own bound keeps a tree of three players small
+        max_raises: default_max_raises(),
+        carry_aggressor_through_checks: None,
+        icm,
+        side_gains: gains.map(|g| two.map(|w| two.map(|p| g[w][p]).to_vec()).to_vec()),
+        seven_deuce: None,
+    };
+    let folded: Vec<(u64, f64)> = spot.hands[gone]
+        .iter()
+        .zip(&at.reach[gone])
+        .filter(|(_, r)| **r > 0.0)
+        .map(|(h, r)| (h.mask, *r as f64))
+        .collect();
+    let held = two.map(|k| -> Held {
+        let hands = spot.hands[k].iter().zip(&at.reach[k]);
+        hands
+            .map(|(h, r)| {
+                let beside = folded.iter().filter(|f| f.0 & h.mask == 0);
+                let beside: f64 = beside.map(|f| f.1).sum();
+                (h.c1, h.c2, (*r as f64 * beside) as f32)
+            })
+            .collect()
+    });
+    let here = SpotConfig {
+        board: board
+            .iter()
+            .map(|&c| solver::cards::card_to_string(c))
+            .collect(),
+        // (they are read off `held`)
+        range_oop: String::new(),
+        range_ip: String::new(),
+        tree,
+    };
+    Some((two, here, held))
+}
+
 fn look(solver: &MwSolver, path: &[PathStep]) -> Result<Option<(usize, At)>, String> {
     let (idx, reach, dealt) = walk(solver, path)?;
     let node = &solver.spot.tree.nodes[idx as usize];
@@ -815,6 +888,19 @@ fn walk_three(
         let Some(whys) = me.whys(&path, chosen, stop)? else {
             return Ok(None);
         };
+        // the river alone, once per bet size, when two are left to play it
+        let can_bet = at.actions.iter().any(|a| a.kind == "check");
+        let river = two_left(&solver.spot, &at, &board).filter(|_| can_bet);
+        let sizes = match river {
+            Some((two, here, held)) => {
+                let (me, bet) = ((who == two[1]) as usize, (action == "bet").then_some(to));
+                compare_from(here, &held, me, (c1, c2), bet, stop)
+            }
+            None => Ok(Some(serde_json::Value::Null)),
+        };
+        let Some(sizes) = river_sizes::kept(sizes) else {
+            return Ok(None);
+        };
         out.decisions.push(serde_json::json!({
             "street": node.street,
             "board": board.iter().map(|&c| solver::cards::card_to_string(c)).collect::<Vec<_>>(),
@@ -833,6 +919,7 @@ fn walk_three(
             "opp": null,
             "eq": eq,
             "folds": folds,
+            "sizes": sizes,
             "prices": prices(solver, &path)?,
             "path": path,
         }));

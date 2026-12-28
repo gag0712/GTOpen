@@ -1157,11 +1157,9 @@ fn walk_hand(
         let folds = folds_of(solver, &path, &view, &freqs, chosen, want);
         // the river alone, once per bet size, from the ranges of this solve
         let bet = (action == "bet").then_some(to);
-        let sizes = match river_sizes::compare(&solver.spot.config, &view, who, want, bet, stop) {
-            Ok(Some(sizes)) => sizes,
-            Ok(None) => return Ok(None),
-            // the check does not hang on this
-            Err(why) => serde_json::json!({ "none": "failed", "why": why }),
+        let sizes = river_sizes::compare(&solver.spot.config, &view, who, want, bet, stop);
+        let Some(sizes) = river_sizes::kept(sizes) else {
+            return Ok(None);
         };
         out.decisions.push(serde_json::json!({
             "street": view.street,

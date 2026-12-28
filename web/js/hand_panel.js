@@ -16,7 +16,7 @@ import { RARE_STEP } from './preflop_reach.js';
 import { decisionWhys, lacksWhy, whyNote, oldNote, leftOutNote } from './hand_why.js';
 import { oddsOf, oddsNote, oddsLevel } from './hand_odds.js';
 import { WHO_LEVEL, whoAbout, sharePct, oftenPct, bbSigned, replyVerb } from './hand_who.js';
-import { sizesOf } from './hand_sizes.js';
+import { sizesOf, twoPrices } from './hand_sizes.js';
 import { WHY_COLORS, WHY_COST, WHO_COST } from './why.js';
 import { amount, splitTip, waysHtml } from './why_three.js';
 
@@ -189,7 +189,7 @@ export function handPanel({ level, fold }) {
     const who = h.seats[other]?.pos || 'the other player';
     const flop = flopSeats(h), named = p => esc(h.seats[flop[p]]?.pos || 'another player');
     const whys = decisionWhys(d, h.cards, named).map(w => (w.story ? waysBlock(w) : whyBlock(w, who, fix))).join('');
-    const m = sizesOf(d, h.cards), sizes = m ? sizesBlock(m, h, who) : '';
+    const m = sizesOf(d, h.cards), sizes = m ? sizesBlock(m, h, who, twoPrices(d, m)) : '';
     return {
       say: head(`<span class="v ${cls}">${verdict}</span>`) +
         moneyLine(h, e) +
@@ -317,8 +317,8 @@ export function handPanel({ level, fold }) {
   // What each size of bet would have earned on the river (sizesOf): a column
   // per size, the check first. What it brings the user's cards, what the
   // other player folds against it, and what it brings the user's whole range.
-  // `who`: the other player's seat name.
-  function sizesBlock(m, h, who) {
+  // `who`: the other player's seat name; `more`: a sentence under it, or ''.
+  function sizesBlock(m, h, who, more) {
     const cols = m.cols, bets = cols.slice(1), cards2 = cards(h.cards), replies = replyColors();
     const pct = x => (x >= 0.995 ? '100' : x < 0.005 ? '0' : String(Math.round(x * 100)));
     const most = Math.max(...cols.map(c => c.over), 0.01);
@@ -342,7 +342,7 @@ export function handPanel({ level, fold }) {
       `<span class="l" data-tip="${esc('How much more each size is worth with your cards than a check, in bb.')}">${cards2}<em>more than a check, bb</em></span>${over}` +
       `<span class="l dim" data-tip="${esc('How much less it is worth than the best choice here, in bb.')}">gives up</span>${gives}` +
       `<span class="sep"></span><span class="cap"><span>WHAT ${esc(who.toUpperCase())} FOLDS</span><span class="key">${key}</span></span>` +
-      `<span class="l"><b>All hands</b></span><span class="gone"></span>${m.all.map(x => bar(x, ' tot')).join('')}${kinds}${all}</div>`);
+      `<span class="l"><b>All hands</b></span><span class="gone"></span>${m.all.map(x => bar(x, ' tot')).join('')}${kinds}${all}${more ? `<span class="note">${esc(more)}</span>` : ''}</div>`);
   }
 
   // The tip of "which hands like which size": the user's range as a chart,

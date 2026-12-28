@@ -508,6 +508,74 @@ fn a_three_player_tournament_hand_keeps_what_its_chips_are_worth() {
     );
 }
 
+/// Once a player has folded, a river bet is compared with other sizes as in a
+/// hand of two players. The check and the user's own size are worth there what
+/// the solve of all three says they are: with rake, with payouts and bounties,
+/// and with a side game.
+#[test]
+fn a_river_of_two_is_compared_with_other_sizes() {
+    let steps = |last: serde_json::Value| {
+        let turn = [
+            act(0, "check"),
+            act(1, "check"),
+            bet(2, 4.5),
+            act(0, "call"),
+            act(1, "fold"),
+            card("9s"),
+        ];
+        // the first to act bets, or checks and the other one bets
+        let river = [act(0, "check"), last.clone()];
+        let river = &river[(last["who"] == 0) as usize..];
+        serde_json::json!([&turn[..], river].concat())
+    };
+    let row = |bet: &str, raise: &str| serde_json::json!({"bet": bet, "raise": raise});
+    let deep = serde_json::json!({
+        "stacks": [26.5, 40.0, 30.0], "max_raises": 2, "allin_threshold": 100.0,
+        "sizes": [row("50", ""), row("50", ""), row("75", "a")],
+    });
+    let ranges = [
+        "AA,KK:0.5,77,A7s,KQs,QJs,JTs,98s,AKo:0.3",
+        "KK:0.5,JJ-88,KJs-KTs,QTs,98s,KQo:0.5",
+        "AA,77,22,AKs,KQs-KTs,A9s,JTs,87s,QTs",
+    ];
+    let bounties =
+        serde_json::json!({"start": 1.0, "seats": [1.0, 3.0, 1.5], "elsewhere": 4.0, "paid": 0.5});
+    let rake = serde_json::json!({"rake_pct": 5.0, "rake_cap": 2.0});
+    let paid =
+        serde_json::json!({"payouts": [50.0, 30.0, 20.0], "others": [25.0], "bounties": bounties});
+    let side = serde_json::json!([[6.0, -2.0, -3.0], [-1.0, 4.0, -2.0], [-3.0, -1.0, 5.0]]);
+    for (hero, facts) in [
+        (2, rake.clone()),
+        (2, serde_json::json!({ "icm": paid })),
+        (2, serde_json::json!({ "side_gains": side })),
+        (0, rake),
+    ] {
+        let job = job_on("Ks7d2c5h", steps(bet(hero, 13.5)), hero, "KhQh", ranges);
+        let job = with(with(job, deep.clone()), facts);
+        let (mut solver, ran, pct) = solved(&job, 300, 0.2);
+        let stop = AtomicBool::new(false);
+        let out = walk_three(&mut solver, &job, (ran, pct), &stop, &solve_on);
+        let out = out.unwrap().unwrap();
+        assert!(out.cut.is_null(), "{}", out.cut);
+        let (river, before) = out.decisions.split_last().unwrap();
+        assert!(before.iter().all(|d| d["sizes"].is_null()), "{before:?}");
+        let sizes = &river["sizes"];
+        let num = |v: &serde_json::Value| v.as_f64().unwrap_or_else(|| panic!("{v}: {river}"));
+        assert_eq!((num(&sizes["pot"]), num(&sizes["stack"])), (18.0, 22.0));
+        let mine = &sizes["rows"][num(&sizes["you"]) as usize - 1];
+        assert_eq!(num(&mine["to"]), 13.5);
+        // who acts first is asked again what a check is worth with every size
+        // there; behind a check it is the same decision
+        if hero == 2 {
+            let near = |a: &serde_json::Value, b: &serde_json::Value| {
+                assert!((num(a) - num(b)).abs() < 0.03 * 18.0, "{a} vs {b}: {river}");
+            };
+            near(&sizes["check"], &river["evs"][0]);
+            near(&mine["ev"], &river["evs"][1]);
+        }
+    }
+}
+
 /// The richest menu there is room for, and a plain sentence when there is
 /// room for none.
 #[test]

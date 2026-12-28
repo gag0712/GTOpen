@@ -360,6 +360,18 @@ How the numbers come about, and why so:
   0.8 bb in a pot of 9 between two sizes that both earned nothing more.
 - Rake, payouts, bounties, side games and the seven-deuce prize carry over;
   with payouts `behind` loses the chips that went in since the flop.
+- On a flop three players took it is there once two are left on the river
+  (`two_left` in `hands_three.rs`, `compare_from`): the solve of all three
+  gives the two ranges, the smaller stack and the pot. The one who folded took
+  two cards along, which a solve of two players cannot know, so every hand is
+  weighed by how much of the folded range is left beside it. Without that a bet
+  worth 0.26 bb came out at −0.39; with it 0.22
+  (`a_river_of_two_is_compared_with_other_sizes`). With all three in, `sizes`
+  is `null`.
+- A play the solve hardly makes (`aside`) has two prices on the page: the
+  list's, from the solve where every hand of the range makes it half the time,
+  and the one in SIZES. When they are more than a little apart a line under the
+  block says so (`twoPrices`).
 - The columns are 25, 50, 75, 100, 150% and all-in (a size over 85% of the
   stack is left out). The user's own size takes the nearest one's place, or
   a column of its own when it is far off the menu.
@@ -374,8 +386,10 @@ block is as tall as two or three WHY blocks, which share the column beside it
 (`.mh-whys .col`). A hand checked before level 74 has no `sizes` (`null` is a
 decision with no bet to make): a SIZES button under the hand runs its job
 again, as WHY's does (`lacksSizes`). Practice shows the block with YOU on the
-answer given there (`placeOf`), or on none when that size has no column. Not built: sizes of a raise over a river
-bet, flop and turn sizes, and the user's sizing habits over a session.
+answer given there (`placeOf`), or on none when that size has no column. Its
+colors follow the second set (`replyColors`, `chartColors`; the test for them is
+in `tools/test_palette.mjs`). Not built: sizes of a raise over a river bet, flop
+and turn sizes, and the user's sizing habits over a session.
 
 ## Layout
 
