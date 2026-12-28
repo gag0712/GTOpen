@@ -2,11 +2,12 @@
 // that line runs, which can be one tag on one tab. node tools/test_page_names.mjs
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
-const dir = process.argv[2] ? `${process.argv[2]}/` : new URL('../web/js/', import.meta.url).pathname;
+const dir = process.argv[2] ? pathToFileURL(`${process.argv[2]}/`) : new URL('../web/js/', import.meta.url);
 const IMPORT = /^import\s+([\s\S]*?)\s+from\s+['"][^'"]+['"];?/gm;
 const pages = readdirSync(dir).filter(f => f.endsWith('.js')).map(f => {
-  const text = readFileSync(dir + f, 'utf8');
+  const text = readFileSync(new URL(f, dir), 'utf8');
   return {
     f,
     imports: [...text.matchAll(IMPORT)].map(m => m[1]).join(' '),
