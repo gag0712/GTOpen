@@ -631,8 +631,27 @@ the accuracy the solve was measured at (`exploit_pct`) and the size of its tree
 is refused before the loaded spot is dropped. The full kind is there for a run
 that must go on exactly: `--save` of the CLI and `Solver::save`.
 
+A player model multiplies the shares it finds (`rake_to_target`), so it can raise
+an action a hand takes once in 50,000 times and not one it never takes. In steps
+of 1/960 both are 0. With two players the file therefore also says how rare such
+an action is: which of five octaves below half a step its share lies in, or that
+the hand never takes it. That is kept for hands that get to the decision at least
+a sixteenth as often as the most frequent one, and takes up to 5% more bytes.
+Three models put on either player of four turns and a river (30 cases) then play
+an opened save as they play the solve itself: in 28 cases their percentages are
+the same to within 0.3 points, and what the other player can win against them to
+within 0.6% of the pot. The other two are off by up to 1.4 points and 1.9%.
+Without it half of the cases were off by more than 4 points, one by 13, and by
+up to 5.5% of the pot. A solve in 16-bit storage has a limit of its own: under 1
+in 65,535 is never. A model that was on when the solve was saved is kept exactly.
+
+Saves from before 1.129.0 do not say it, and solving on from one does not bring
+such actions back. Files for three players do not say it either, because there
+are no models for three. A Scale lock put on an opened one of those cannot raise
+an action a hand takes less than about once in 2,000 times.
+
 <a id="trust-saves"></a>
-A small save of a solve with the trust dial below 100% starts with `GTOSOLVET`.
+A small save of a solve with the trust dial below 100% starts with `GTOSOLVEV`.
 The play of the free villain is packed behind that of the two players, which
 makes the file 4% larger, and the header has the level and the last readout. It
 is the same game that goes on, at the price of every small save: 470 rounds
@@ -658,10 +677,11 @@ each program opens the other's lines that it knows.
 | `GTOSOLVE6` | | full, seven-deuce prize, with or without the dial |
 | | `GTOMW4` | full, with locks, or with every suit solved on its own; payouts or not |
 | | `GTOMWF` | full, menus that differ by seat, or a tree that older programs build another way (different stacks) |
-| `GTOSOLVEP` | `GTOMWP` | small |
-| `GTOSOLVET` | | small, trust dial below 100% |
-| `GTOSOLVES` | `GTOMWS` | small, side game (two players: and the dial) |
-| `GTOSOLVED` | | small, seven-deuce prize, with or without the dial |
+| `GTOSOLVER` | `GTOMWP` | small |
+| | `GTOMWS` | small, side game |
+| `GTOSOLVEV` | | small, trust dial below 100% |
+| `GTOSOLVEW` | | small, trust dial below 100% and a side game |
+| `GTOSOLVEX` | | small, seven-deuce prize, with or without the dial |
 
 Four players have one line, `GTO4PF01`, in files of their own kind (`.gto4`):
 full, with whatever the spot has, as the original writes them.
@@ -669,6 +689,10 @@ full, with whatever the spot has, as the original writes them.
 With three players a side game, menus by seat and such a tree keep their letter
 when there are locks too: some programs that open `GTOMW4` would drop the first
 two or build another tree.
+
+Up to 1.127.0 the small saves of two players did not say how rare a rare action
+is, and had `GTOSOLVEP`, `GTOSOLVET` (dial), `GTOSOLVES` (side game, and the dial
+or not) and `GTOSOLVED` (seven-deuce prize). They are opened and never written.
 
 Up to 1.122.1 this program wrote others, and it still opens them: `GTOSOLVE4`
 and, in 1.122.1, `GTOSOLVE5` for small saves, `GTOSOLVEU` (dial) and `GTOSOLVEG`
