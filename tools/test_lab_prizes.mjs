@@ -2,12 +2,14 @@
 // page's own index.html against a small server made up here. A flop three
 // players see has a stack-off rate of its own and the three-player net: a new
 // game gets both, a game from before keeps neither, whatever is changed on the
-// form, until a scenario is picked. One without the other is never sent.
+// form, until a scenario is picked. One without the other is never sent, and
+// a server from before them gets neither.
 // node tools/test_lab_prizes.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { reply, wait } from './mini_dom.mjs';
 import { STACK_OFF_3P } from '../web/js/preflop_icm.js';
+import { NET_3P_PRIZES_LEVEL } from '../web/js/preflop_leafnet.js';
 
 const lost = [];   // rejections nobody caught
 process.on('unhandledRejection', e => lost.push(e));
@@ -30,13 +32,15 @@ const icm = { payouts: [50, 30, 20], stack_off: 0.4 };
 const files = {
   'old tournament': { ...chips, icm, leaf_net_icm: 'v1' },
   'old cash game': chips,
+  'simple tournament': { ...chips, realization: 'balanced', leaf_net: undefined, icm },
   'with both': { ...chips, icm: { ...icm, stack_off_3p: 0.3 }, leaf_net_3p: 'v1' },
 };
 const built = [];
+let level = 99;
 const lists = ['archetypes', 'profiles', 'scenarios'].map(x => `/api/preflop/${x}`);
 globalThis.fetch = async (url, opt = {}) => {
   const path = String(url).split('?')[0], sent = opt.body ? JSON.parse(opt.body) : null;
-  if (path === '/api/version') return reply(200, { version: '1', server_level: 99 });
+  if (path === '/api/version') return reply(200, { version: '1', server_level: level });
   if (path === '/api/preflop/status') return reply(200, { state: 'idle', iteration: 0 });
   if (path === '/api/preflop/estimate') return reply(200, { ok: true, nodes: 1000, mem_bytes: 1e6 });
   if (path === '/api/preflop/spot') { built.push(sent); return reply(200, { nodes: 1000 }); }
@@ -89,6 +93,10 @@ assert.deepEqual(await build(), NEITHER, 'and with another stage, which does not
 await set(rate, '0.8');
 assert.deepEqual(await build(), NEITHER);
 
+// ----- one from before the nets: BUILD GAME starts a game with learned values -----
+await load('simple tournament');
+assert.deepEqual(await build(), BOTH, 'with the net and its rate, not the net alone');
+
 // ----- a scenario starts a new game -----
 await load('old tournament');
 await set(els.preset, els.preset.options.find(o => /6-max/i.test(o.textContent)).value);
@@ -101,6 +109,18 @@ await prizes(true);
 assert.deepEqual(await build(), NEITHER);
 await load('with both');
 assert.deepEqual(await build(), [0.3, 'v1'], 'its own rate');
+await set(rate, '0.8');
+assert.deepEqual(await build(), [2 * STACK_OFF_3P, 'v1'], 'until one is typed');
+await load('with both');
+await stage('t2');
+assert.deepEqual(await build(), BOTH, 'or another stage is picked');
+
+// ----- a server from before the two -----
+level = NET_3P_PRIZES_LEVEL - 1;
+await set(els.preset, els.preset.options.find(o => /6-max/i.test(o.textContent)).value);
+assert.deepEqual(await build(), [undefined, 'v1'], 'a cash game has the net as before');
+await prizes(true);
+assert.deepEqual(await build(), NEITHER, 'it would refuse a tournament game with them');
 
 assert.deepEqual(lost, []);
 console.log('lab prizes: ok');

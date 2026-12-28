@@ -3,6 +3,7 @@
 
 import { holdRakeBoxes, releaseRakeBoxes } from './icm_rake.js';
 import { formatStacks, isStackList, parseStacks } from './postflop_icm.js';
+import { NET_3P_PRIZES_LEVEL } from './preflop_leafnet.js';
 import {
   BOUNTY_KINDS, PRESET_START_BOUNTY, bountiesConfig, bountiesFromConfig, knockoutText, usualBounty,
 } from './preflop_bounties.js';
@@ -43,8 +44,6 @@ const parseList = text => String(text || '').split(/[\s,]+/).filter(Boolean).map
  *  alone it values the players who act first about 3% of the pot too high. */
 export const STACK_OFF = 0.4;
 export const STACK_OFF_3P = 0.2;
-/** The first server level that knows the second one: older servers refuse it. */
-export const STACK_OFF_3P_LEVEL = 60;
 
 const playersIn = stacks =>
   (stacks.field || []).length + (stacks.field_groups || []).reduce((n, g) => n + g.count, 0);
@@ -125,7 +124,9 @@ export function icmFromConfig(cfg) {
     on: true, payouts: icm.payouts.join(', '), stage: '', edited: false,
     fieldCount: count ? String(count) : '',
     fieldStack: stacks.size === 1 ? String(+[...stacks][0].toFixed(3)) : formatStacks({ ...icm, others: icm.field }),
-    stackOff: icm.stack_off === undefined ? '' : String(icm.stack_off), stackOff3: icm.stack_off_3p ?? null,
+    stackOff: icm.stack_off === undefined ? '' : String(icm.stack_off),
+    // a game from before the learned flop values is built again as a new one, with the net and its rate
+    stackOff3: icm.stack_off_3p ?? (cfg.realization === 'leafnet' ? null : undefined),
     ...bounties,
   };
 }
@@ -214,7 +215,7 @@ export function createIcmControls(els, positionsFor, changed, seatStacks = null,
   const offLabel = document.createElement('label');
   offLabel.dataset.tip = 'How often a pot that sees the flop ends up all-in, which happens more when stacks are short '
     + 'next to the pot. Leave empty for the usual 0.4. At 0 only the pot is at risk. '
-    + 'A new game counts flops with three or more players at half of it: all of them going all-in is rarer.';
+    + 'A new game counts flops where three or more players have chips left at half of it: all of them going all-in is rarer.';
   offLabel.append('Stack-off rate ', stackOff);
   const startBounty = document.createElement('input');
   startBounty.type = 'number'; startBounty.min = '0'; startBounty.step = 'any';
@@ -360,7 +361,7 @@ export function createIcmControls(els, positionsFor, changed, seatStacks = null,
   let three = false; // whether the running server knows `stack_off_3p`
   return {
     // what the running server can do (GET /api/version; null: no reply)
-    server: info => { three = (info?.server_level ?? 0) >= STACK_OFF_3P_LEVEL; },
+    server: info => { three = (info?.server_level ?? 0) >= NET_3P_PRIZES_LEVEL; },
     config: () => {
       const icm = icmConfig(state, +els.stack.value || 100, positionsFor(+els.players.value), seatStacks?.bounties(),
         three && withNet3());

@@ -142,7 +142,9 @@ game). Config shape (see `PreflopConfig` in
   see with chips behind. A game without the second one uses the first for both,
   as every game before it did, so keep it absent in a loaded game, and never
   send it without `leaf_net_3p` (`createIcmControls` in
-  `web/js/preflop_icm.js`, `node tools/test_lab_prizes.mjs`).
+  `web/js/preflop_icm.js`, `node tools/test_lab_prizes.mjs`). Only a game from
+  before the learned flop values (`realization` other than `leafnet`) is built
+  again as a new one, with both (`icmFromConfig`).
   Only `IcmTables::build` reads them; the card gets the finished weights.
   Measure a change with the examples `leafnet_icm_check` and
   `leafnet_icm_check3` and the scripts in `tools/stack_off/`.

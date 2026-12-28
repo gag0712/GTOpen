@@ -90,6 +90,7 @@ assert.deepEqual(adopted.config(true, {}), { leaf_net: 'v4', leaf_net_3p: 'v1', 
 assert.match(valueTip('leafnet', true, false, true), /prizes and bounties/);
 assert.doesNotMatch(valueTip('leafnet', true), /prizes and bounties/);
 assert.match(valueTip('leafnet', true, true, true), /a second net trained on solved three-player.*A third net, trained on two-player flops solved for prizes/, 'each net has its own number');
+assert.match(valueTip('leafnet', true, true), /The nets learned from flops played for chips\. GTOpen turns their answers/, 'a typed stack-off rate: no payout net');
 
 // the tag under MODEL says why a game has the values it has
 assert.match(valueTip('leafnet', false), /leaf net: a neural net/);

@@ -165,7 +165,12 @@ const editor = new RangeEditor($('range-matrix'), {
   brushValEl: $('brush-weight-val'),
   undoEl: $('range-undo'),
   redoEl: $('range-redo'),
-  onStep: () => scheduleSessionRefresh(),
+  noteEl: $('range-note'),
+  onStep: (dir, what, byKey) => {
+    // the buttons are at the grid, the keys work from anywhere on the page
+    if (byKey) toast(`${dir === 'undo' ? 'undid' : 'redid'}: ${what} (${document.querySelector('.rtab.active').textContent})`);
+    scheduleSessionRefresh();
+  },
   slots: FOUR_SLOT + 4,
 });
 
@@ -336,7 +341,7 @@ $('range-text').addEventListener('paste', e => {
   pio.take(text);
 });
 const pio = pioImport({
-  apply: spot => applySpotToSetup(spot), parseRange: text => api.parseRange(text), panel: $('panel-ranges'), toast,
+  apply: spot => applySpotToSetup(spot, { from: 'the PioSOLVER tree' }), parseRange: text => api.parseRange(text), panel: $('panel-ranges'), toast,
 });
 
 // Range presets are Preflop Lab exports: each one restores both ranges,
@@ -392,6 +397,20 @@ function preflopKey(three = false) {
     +$('cfg-pot').value, +$('cfg-stack').value]);
 }
 
+/** The ranges of a spot into the editor, the first one into slot `first`, whose
+ *  tab is then the open one (`show`). With one that cannot be read it rejects
+ *  and leaves all of them empty: the ones of the spot before must not be solved
+ *  under the new pot and board. `from` names the spot, and undo can then take
+ *  each range back; without it they are the ranges the page starts with. */
+async function putRanges(first, texts, { saved, from, show = true } = {}) {
+  const read = await Promise.allSettled(texts.map(text => editor.weightsOf(text)));
+  const failed = read.find(r => r.status === 'rejected');
+  read.forEach(({ value }, i) => editor.setRange(first + i, failed ? new Float32Array(1326) : value,
+    { saved: saved && !failed, text: texts[i] || '', from }));
+  if (show) selectRangeTab(first);
+  if (failed) throw failed.reason;
+}
+
 // A range's text as SETUP sends it (an export's own text is written
 // differently), kept so each export is parsed once.
 const setupTextCache = new Map();
@@ -432,7 +451,7 @@ async function applyExportedSpot(ex) {
   if (ex.rake_cap != null) $('cfg-rakecap').value = ex.rake_cap;
   postflopIcm.set(ex.icm || null);
   postflopSide.set(ex);
-  await putRanges(0, [ex.range_oop, ex.range_ip]);
+  await putRanges(0, [ex.range_oop, ex.range_ip], { from: 'the Preflop Lab spot' });
   showExportNote(ex);
   state.pendingPreflop = ex;
   state.pendingPreflopKey = preflopKey();
@@ -472,35 +491,12 @@ async function applyExportedThreeWay(ex) {
   postflopIcm.set(ex.icm || null);
   postflopSide.set(ex);
   syncSeatNames();
-  await putRanges(THREE_SLOT, ex.ranges);
+  await putRanges(THREE_SLOT, ex.ranges, { from: 'the Preflop Lab spot' });
   showExportNote(ex);
   state.pendingPreflop = ex;
   state.pendingPreflopKey = preflopKey(true);
   showTab('setup');
   refreshSession();
-}
-
-/** The editor writes a range in words of its own. A spot that was built
- *  elsewhere (over the API, by solve-cli) may name the same hands in others:
- *  this keeps what the editor made of each text it was given, so that such a
- *  spot does not read as a changed SETUP (`spotFingerprint`). */
-const editorWords = new Map();
-async function putRange(slot, text) {
-  await editor.setRangeText(slot, text || '');
-  if (text) editorWords.set(text, editor.textFor(slot));
-}
-
-/** The ranges of a spot into the editor, `first` the slot of the first one,
- *  whose tab is then the open one. A range the server could not read rejects
- *  and leaves all of them empty: the ones of the spot before must not be
- *  solved under the new pot and board. */
-async function putRanges(first, texts) {
-  try {
-    for (const [i, text] of texts.entries()) await putRange(first + i, text);
-  } catch (e) {
-    for (const i of texts.keys()) await putRange(first + i, '');
-    throw e;
-  } finally { selectRangeTab(first); }
 }
 
 /** What a field starts on. The server uses the same values for the two that a
@@ -531,8 +527,9 @@ function fillSeatFields(spot) {
   setSizesApart(apart);
 }
 
-/** Fill the form from a spot request for three or four players. */
-async function fillMultiwayForm(spot, { ranges = true } = {}) {
+/** Fill the form from a spot request for three or four players. `ranges` and
+ *  `from` as in applySpotToSetup. */
+async function fillMultiwayForm(spot, { ranges = true, from } = {}) {
   const n = spotPlayerCount(spot);
   fillSeatFields(spot);
   if (spot.starting_pot != null) $('cfg-pot').value = spot.starting_pot;
@@ -548,20 +545,21 @@ async function fillMultiwayForm(spot, { ranges = true } = {}) {
   }
   syncSeatNames();
   if (ranges) {
-    await putRanges(firstSlot(n), Array.from({ length: n }, (_, i) => (spot.ranges || [])[i]));
+    await putRanges(firstSlot(n), Array.from({ length: n }, (_, i) => spot.ranges?.[i]), { saved: true, from });
   }
 }
 
 /** Put a spot request (the shape /api/spot takes and /api/status echoes as
- *  `spot_request`) into the SETUP form; with `ranges`, the range grids too.
+ *  `spot_request`) into the SETUP form; with `ranges`, the range grids too, and
+ *  `from` is what undo calls the spot there (putRanges).
  *  Used by LOAD (SETUP must describe the loaded solve) and by the last-spot
  *  restore at the bottom of this file. */
-async function applySpotToSetup(spot, { ranges = true } = {}) {
+async function applySpotToSetup(spot, { ranges = true, from } = {}) {
   $('setup-preflop-preview')?.classList.add('hidden');
   pio.hideNotes();
   if (isMultiway(spot)) {
     setSetupPlayers(spotPlayerCount(spot));
-    await fillMultiwayForm(spot, { ranges });
+    await fillMultiwayForm(spot, { ranges, from });
     refreshSession();
     return;
   }
@@ -589,7 +587,7 @@ async function applySpotToSetup(spot, { ranges = true } = {}) {
     });
   }
   if (ranges) {
-    await putRanges(0, [spot.range_oop, spot.range_ip]);
+    await putRanges(0, [spot.range_oop, spot.range_ip], { saved: true, from });
   }
   refreshSession();
 }
@@ -610,15 +608,15 @@ const lastSpot4 = lastBuilt(4);
 // reload must solve what the user configured, not the demo — else demo
 // defaults so the app is usable immediately
 const rangesReady = (async () => {
-  // (a range that cannot be read leaves its tab empty)
-  const put = (slot, text) => putRange(slot, text).catch(() => {});
-  await put(0, lastSpot?.range_oop ||
-    '55-22,A8s-A2s,K9s-K6s,Q9s-Q6s,J9s-J7s,T8s+,97s+,86s+,75s+,64s+,54s,AJo-A8o,KTo-K9o,QTo+,JTo,T9o,98o');
-  await put(1, lastSpot?.range_ip ||
-    '22+,A2s+,K6s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A8o+,KTo+,QTo+,JTo');
-  // the three-player ranges: the last-built ones, else the demo defaults
-  await Promise.all([0, 1, 2].map(i => put(THREE_SLOT + i, lastSpot3?.ranges?.[i] || THREE_RANGES[i])));
-  await Promise.all([0, 1, 2, 3].map(i => put(FOUR_SLOT + i, lastSpot4?.ranges?.[i] || FOUR_RANGES[i])));
+  // (with one that cannot be read, that spot's tabs are empty)
+  const put = (n, last, demo) => putRanges(firstSlot(n), last || demo, { saved: !!last, show: false }).catch(() => {});
+  await Promise.all([
+    put(2, lastSpot?.range_oop && [lastSpot.range_oop, lastSpot.range_ip], [
+      '55-22,A8s-A2s,K9s-K6s,Q9s-Q6s,J9s-J7s,T8s+,97s+,86s+,75s+,64s+,54s,AJo-A8o,KTo-K9o,QTo+,JTo,T9o,98o',
+      '22+,A2s+,K6s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A8o+,KTo+,QTo+,JTo']),
+    put(3, lastSpot3?.ranges, THREE_RANGES),
+    put(4, lastSpot4?.ranges, FOUR_RANGES),
+  ]);
   if (setupPlayers > 2 && editor.player < THREE_SLOT) selectRangeTab(firstSlot(setupPlayers));
   refreshSession();
 })();
@@ -912,11 +910,10 @@ function spotFingerprint(req) {
   const num = x => Math.round(+x * 1e6) / 1e6; // absorb float round-trips
   const sizes = a => (a || []).map(s =>
     [(s.bet || '').trim(), (s.raise || '').trim(), (s.donk || '').trim()]);
-  const range = text => editorWords.get(text) ?? text;
   if (isMultiway(req)) {
     const n = req.ranges.length;
     return JSON.stringify([
-      n, req.board, req.dead || '', req.ranges.map(range),
+      n, req.board, req.dead || '', req.ranges,
       num(req.starting_pot), (req.stacks || []).map(num),
       num(req.rake_pct || 0), num(req.rake_cap || 0),
       num(req.allin_threshold ?? startsOn('cfg-allinthr')), !!req.add_allin,
@@ -926,7 +923,7 @@ function spotFingerprint(req) {
     ]);
   }
   return JSON.stringify([
-    req.board, range(req.range_oop), range(req.range_ip),
+    req.board, req.range_oop, req.range_ip,
     num(req.starting_pot), num(req.effective_stack),
     num(req.rake_pct), num(req.rake_cap),
     num(allinThresholdPercent(req.allin_threshold)),
@@ -1348,6 +1345,8 @@ async function buildTree({ quiet = false, sure = false } = {}) {
     state.running = false; // the server reset its session to "ready"
     state.builtFingerprint = spotFingerprint(cfg); // what the tree now solves
     state.builtSpot = cfg;
+    const players = spotPlayerCount(cfg);
+    editor.settle(firstSlot(players), players); // a range that undo brought back belongs to this spot now
     browser.reset(); // new tree: drop any stale browse line
     // Preflop context for Browse (position labels + ribbon prefix) comes from
     // the last Preflop Lab export — but only while SETUP still matches it. A
@@ -1856,7 +1855,7 @@ async function loadPicked() {
           localStorage.setItem(pick.players > 2 ? `gtopen-last-spot-${pick.players}` : 'gtopen-last-spot',
             JSON.stringify(st.spot_request));
         } catch { /* storage full */ }
-        await applySpotToSetup(st.spot_request);
+        await applySpotToSetup(st.spot_request, { from: 'the loaded solve' });
       }
     } catch (e) { reportError(e, null, 'SETUP not updated'); }
     toast('loaded — go to BROWSE');
@@ -2132,10 +2131,10 @@ const preflopLab = initPreflopLab({
 
 // A spot (a report's, or a hand's from My Hands) and a board put into SETUP.
 // `ranges: false` leaves the range editor alone (the same spot again with
-// other sizes).
-async function applySpot(spot, board, { ranges = true } = {}) {
+// other sizes); `from` is what undo calls the spot (putRanges).
+async function applySpot(spot, board, { ranges = true, from } = {}) {
   // a report's flop, or a hand of My Hands three players took to the flop
-  if (isMultiway(spot)) return applySpotToSetup({ ...spot, board }, { ranges });
+  if (isMultiway(spot)) return applySpotToSetup({ ...spot, board }, { ranges, from });
   pio.hideNotes();
   setSetupPlayers(2);
   setPositionFields(spot.positions);
@@ -2159,14 +2158,14 @@ async function applySpot(spot, board, { ranges = true } = {}) {
       }
     });
   }
-  if (ranges) await putRanges(0, [spot.range_oop, spot.range_ip]);
+  if (ranges) await putRanges(0, [spot.range_oop, spot.range_ip], { from });
 }
 
 /** Apply a report's spot + a chosen board into SETUP, then build and solve.
  *  `steps` is where Browse lands: action indices up to the first card. */
 async function openReportSpot(spot, board, steps = []) {
   // the server reads the ranges, and that can fail
-  try { await applySpot(spot, board); } catch (e) { reportError(e, () => openReportSpot(spot, board, steps)); return; }
+  try { await applySpot(spot, board, { from: "the report's spot" }); } catch (e) { reportError(e, () => openReportSpot(spot, board, steps)); return; }
   showTab('setup');
   refreshSession();
   toast(`report spot loaded on ${board} — building…`);
@@ -2193,11 +2192,12 @@ async function openHandSpot(hand) {
 }
 async function handSpot({ spot, board, menus = [], steps = [], path: known = null, player, cell }) {
   const tries = [...menus.map(m => ({ ...spot, ...m })), spot];
+  const from = 'the hand from My Hands';
   showTab('setup');
   toast(`hand loaded on ${board} — building…`);
   let built = false;
   for (let i = 0; i < tries.length && !built; i++) {
-    await applySpot(tries[i], board, { ranges: i === 0 });
+    await applySpot(tries[i], board, { ranges: i === 0, from });
     refreshSession();
     const last = i === tries.length - 1;
     // a wider tree the server refuses (not enough memory) is no error: the
@@ -2322,7 +2322,6 @@ if (lastSpot) applySpotToSetup(lastSpot, { ranges: false }).catch(() => {});
     if (held && spotFingerprint(held) !== spotFingerprint(last)) {
       await rangesReady.catch(() => {}); // the starting ranges must not land on top
       await fillMultiwayForm(held).catch(() => {});
-      editor.begin(); // undo would put the starting ranges into the spot that is open
     } else if (last) {
       await fillMultiwayForm(last, { ranges: false }).catch(() => {});
     }
@@ -2333,7 +2332,6 @@ if (lastSpot) applySpotToSetup(lastSpot, { ranges: false }).catch(() => {});
   if (want === 2 && held && spotFingerprint(held) !== spotFingerprint(last)) {
     await rangesReady.catch(() => {});
     await applySpotToSetup(held).catch(() => {});
-    editor.begin();
   } else if (want === 2 && serverKeepsPositions && held) {
     // the server's names for the two-player spot it holds win over the ones
     // this browser remembered (they may have been typed somewhere else)
