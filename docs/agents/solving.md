@@ -326,7 +326,8 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
   `SOLVER_RANDOM_FROM=number SOLVER_RANDOM=1` plays it alone.
 - Side games are thrown with dice of their own (`dice::side_game`), so a number is
   still the game it was before there were any. `SOLVER_RANDOM_SIDE_GAMES=1` gives
-  one to every game without prizes.
+  one to every game without prizes. In the Lab about one in four of them is
+  seven-deuce (`lab_side_game`).
 - Two numbers may differ without a fault. A hand with nothing to choose between
   has regrets of exactly zero in one engine and of next to nothing in the other,
   and so plays another way; whoever learns after it is not compared

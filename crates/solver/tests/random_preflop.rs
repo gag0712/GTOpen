@@ -28,6 +28,7 @@ use solver::{
         BucketPolicy, PreflopSolver, ProfileResponse, SeatProfile, NUM_BUCKETS,
     },
     query::{HandEdit, LockMode},
+    side_game::SideGame,
     warm::WARM_CLOCK,
 };
 
@@ -253,6 +254,21 @@ fn settings(d: &mut Dice) -> Value {
     game
 }
 
+/// The side game of game `number`, if it has one. The Lab has a kind that no flop
+/// has: about one in four of them is seven-deuce, thrown apart as well.
+fn lab_side_game(number: u64, seats: usize) -> Option<SideGame> {
+    let other = side_game(number, seats)?;
+    let mut d = Dice::new(number ^ 72 << 40);
+    Some(match d.chance(0.25) {
+        true => SideGame::SevenDeuce {
+            amount: d.tenth(0.5, 20.0),
+            suited: d.chance(0.5),
+            everyone: d.chance(0.5),
+        },
+        false => other,
+    })
+}
+
 fn policy(d: &mut Dice) -> BucketPolicy {
     let mut hands = |most: f64| -> Vec<f32> {
         let level = most * d.share();
@@ -409,7 +425,7 @@ fn play(number: u64) -> Result<String, String> {
     let game = loop {
         let mut game = settings(&mut d);
         let seats = game["posts"].as_array().unwrap().len();
-        if let (None, Some(side)) = (game.get("icm"), side_game(number, seats)) {
+        if let (None, Some(side)) = (game.get("icm"), lab_side_game(number, seats)) {
             game["side_game"] = json!(side);
         }
         let Ok(tree) = estimate_tree(&serde_json::from_value(game.clone()).unwrap()) else {
@@ -504,6 +520,7 @@ fn play(number: u64) -> Result<String, String> {
     card.fetch(&mut host).map_err(named)?;
     same_measure(&mut card, &host, "after four rounds").map_err(named)?;
     let side_game = match cpu.cfg.side_game {
+        Some(SideGame::SevenDeuce { .. }) => "seven-deuce, ",
         Some(_) => "a side game, ",
         None => "",
     };
