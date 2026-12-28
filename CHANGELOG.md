@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.89.1 - 2026-12-29
+
+- The page also works in a browser that is set to keep no site data. The scenario list and the cards in Setup stayed empty there, and buttons did nothing. What the page remembers then lasts until you refresh it.
+- Refresh the page to get this.
+
 ## 1.89.0 - 2026-12-28
 
 - Preflop Lab, tournaments: flops three players see are now valued by the net trained on solved three-player flops, as in cash games since 1.56.0. Until now a game with payouts counted them as checked down to the river, so weak offsuit hands looked too good there, and strong hands and small pairs not good enough. The prizes also took too much from every hand on such a flop, as if three players put their stacks in as often as two do. That now counts half as often.

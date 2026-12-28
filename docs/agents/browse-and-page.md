@@ -161,3 +161,11 @@ best size is at an edge, so the result can show with the bar near 60%. The box
 and the sweep's Reports view name the players by seat (BB, BTN) when the
 sweep's saved `spot.positions` has them, else OOP / IP; the saved name ends in
 the bettor's name ("Find best size JsTh6d BB").
+
+## Site data
+
+- A browser that is set to keep no site data refuses `localStorage` itself.
+  `web/js/site_data.js`, a plain script in `<head>`, then puts a stand-in there
+  that lasts until a refresh. `node tools/test_storage_off.mjs` fails when the
+  page uses a method the stand-in does not have. Writing can still fail in any
+  browser, when the storage is full (`node tools/test_storage_full.mjs`).
