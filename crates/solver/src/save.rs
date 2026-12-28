@@ -50,16 +50,21 @@ const MAGIC_TRUST: &[u8] = b"GTOSOLVE5\n";
 /// Full saves with the seven-deuce prize, whatever else they have.
 const MAGIC_SEVEN_DEUCE: &[u8] = b"GTOSOLVE6\n";
 /// Small saves of a solve without the dial, with or without payouts or a side
-/// game. The original GTOpen does not know small saves and goes on counting its
-/// lines: with a letter neither program takes a save of the other for another
-/// kind.
-const MAGIC_SMALL: &[u8] = b"GTOSOLVEP\n";
+/// game. The original GTOpen goes on counting its lines: with a letter neither
+/// program takes a save of the other for another kind.
+const MAGIC_SMALL: &[u8] = b"GTOSOLVER\n";
 /// Small saves of a solve with the dial below 100%, without a side game and
-/// with one: older binaries know the first and not the second.
-const MAGIC_TRUST_SMALL: &[u8] = b"GTOSOLVET\n";
-const MAGIC_SIDE_GAME_SMALL: &[u8] = b"GTOSOLVES\n";
+/// with one.
+const MAGIC_TRUST_SMALL: &[u8] = b"GTOSOLVEV\n";
+const MAGIC_TRUST_SIDE_GAME_SMALL: &[u8] = b"GTOSOLVEW\n";
 /// Small saves with the seven-deuce prize, whatever else they have.
-const MAGIC_SEVEN_DEUCE_SMALL: &[u8] = b"GTOSOLVED\n";
+const MAGIC_SEVEN_DEUCE_SMALL: &[u8] = b"GTOSOLVEX\n";
+/// The same from before there were traces of what a hand hardly ever does
+/// (`pack.rs`). Read, never written.
+const MAGIC_SMALL_BEFORE: &[u8] = b"GTOSOLVEP\n";
+const MAGIC_TRUST_SMALL_BEFORE: &[u8] = b"GTOSOLVET\n";
+const MAGIC_SIDE_GAME_SMALL_BEFORE: &[u8] = b"GTOSOLVES\n";
+const MAGIC_SEVEN_DEUCE_SMALL_BEFORE: &[u8] = b"GTOSOLVED\n";
 /// What full saves with the dial and with a side game had from 1.118.4 on,
 /// up to 1.122.1.
 const MAGIC_TRUST_BEFORE: &[u8] = b"GTOSOLVEU\n";
@@ -81,15 +86,28 @@ fn kinds(magic: &[u8]) -> &'static [(bool, Option<bool>, Option<bool>)] {
         MAGIC | MAGIC_ICM => &[(false, NO, NO)],
         MAGIC_SIDE_GAME => &[(false, NO, YES), (true, NO, NO)],
         MAGIC_TRUST => &[(false, YES, None), (true, NO, None)],
-        MAGIC_SMALL => &[(true, NO, None)],
-        MAGIC_TRUST_SMALL => &[(true, YES, NO)],
-        MAGIC_SIDE_GAME_SMALL => &[(true, None, YES)],
+        MAGIC_SMALL | MAGIC_SMALL_BEFORE => &[(true, NO, None)],
+        MAGIC_TRUST_SMALL | MAGIC_TRUST_SMALL_BEFORE => &[(true, YES, NO)],
+        MAGIC_TRUST_SIDE_GAME_SMALL => &[(true, YES, YES)],
+        MAGIC_SIDE_GAME_SMALL_BEFORE => &[(true, None, YES)],
         MAGIC_TRUST_BEFORE => &[(false, YES, NO)],
         MAGIC_SIDE_GAME_BEFORE => &[(false, None, YES)],
         MAGIC_SEVEN_DEUCE => &[(false, None, None)],
-        MAGIC_SEVEN_DEUCE_SMALL => &[(true, None, None)],
+        MAGIC_SEVEN_DEUCE_SMALL | MAGIC_SEVEN_DEUCE_SMALL_BEFORE => &[(true, None, None)],
         _ => &[],
     }
+}
+
+/// Whether a save with this magic line is a small one that says how rare the
+/// rarest actions are.
+fn has_traces(magic: &[u8]) -> bool {
+    [
+        MAGIC_SMALL,
+        MAGIC_TRUST_SMALL,
+        MAGIC_TRUST_SIDE_GAME_SMALL,
+        MAGIC_SEVEN_DEUCE_SMALL,
+    ]
+    .contains(&magic)
 }
 
 /// What a save is, by its magic line and its header.
@@ -119,7 +137,12 @@ impl Kind {
         if its_dial.is_some_and(|there| there != dial) {
             return Err("bad header: its level of trust does not fit this kind of save".into());
         }
-        let prize = [MAGIC_SEVEN_DEUCE, MAGIC_SEVEN_DEUCE_SMALL].contains(&magic);
+        let prize = [
+            MAGIC_SEVEN_DEUCE,
+            MAGIC_SEVEN_DEUCE_SMALL,
+            MAGIC_SEVEN_DEUCE_SMALL_BEFORE,
+        ]
+        .contains(&magic);
         if prize != tree.seven_deuce.is_some() {
             return Err("bad header: its seven-deuce prize does not fit this kind of save".into());
         }
@@ -404,9 +427,10 @@ impl Solver {
     /// Write the solved spot to `path` in the small kind, with the accuracy
     /// it was measured at (percent of the pot) if that is known.
     ///
-    /// What each hand does is kept to about a tenth of a percent, so the
-    /// loaded solve answers what this one does. Its regrets are a stand-in:
-    /// solving on takes a little longer than from a full save.
+    /// What each hand does is kept to about a tenth of a percent, and what it
+    /// hardly ever does to a factor of two or so, so the loaded solve answers
+    /// what this one does, also to a player model put on it. Its regrets are a
+    /// stand-in: solving on takes a little longer than from a full save.
     ///
     /// Where the solve trusts a player model less than fully, the level and
     /// the free villain go with it, so that it is the same game that goes on.
@@ -442,7 +466,7 @@ impl Solver {
         let magic = match dial {
             _ if tree.seven_deuce.is_some() => MAGIC_SEVEN_DEUCE_SMALL,
             None => MAGIC_SMALL,
-            Some(_) if tree.side_gains.is_some() => MAGIC_SIDE_GAME_SMALL,
+            Some(_) if tree.side_gains.is_some() => MAGIC_TRUST_SIDE_GAME_SMALL,
             Some(_) => MAGIC_TRUST_SMALL,
         };
         w.write_all(magic).map_err(|e| e.to_string())?;
@@ -458,9 +482,10 @@ impl Solver {
             ..self.header()
         };
         write_header(w, &header)?;
-        pack::write(&Played::main(self), self.algo, self.iteration, w)?;
+        let traces = has_traces(magic);
+        pack::write(&Played::main(self), self.algo, self.iteration, traces, w)?;
         match Played::free(self) {
-            Some(free) => pack::write(&free, self.algo, self.iteration, w),
+            Some(free) => pack::write(&free, self.algo, self.iteration, traces, w),
             None => Ok(()),
         }
     }
@@ -640,10 +665,10 @@ impl Solver {
             if header.shape != Some(shape(&solver.spot)) {
                 return Err("the save does not fit its tree (tree config changed?)".into());
             }
-            let (algo, rounds) = (solver.algo, solver.iteration);
-            pack::read(&Played::main(&solver), algo, rounds, &mut r)?;
+            let (algo, rounds, traces) = (solver.algo, solver.iteration, has_traces(&magic));
+            pack::read(&Played::main(&solver), algo, rounds, traces, &mut r)?;
             if let Some(free) = Played::free(&solver) {
-                pack::read(&free, algo, rounds, &mut r)?;
+                pack::read(&free, algo, rounds, traces, &mut r)?;
             }
             // it holds the branches the solver walks and no others
             solver.mark_sym_dirty();

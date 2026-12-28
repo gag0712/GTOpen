@@ -91,9 +91,9 @@ pub struct IcmConfig {
     /// bubble charts' ICM shifts (BB folds vs a button open) in a sweep.
     #[serde(default = "default_stack_off")]
     pub stack_off: f64,
-    /// The same rate for a flop that three or more players see. All of them
-    /// going all-in is rarer than two of them doing it. Without it (every
-    /// game from before it) they count at `stack_off`.
+    /// The same rate for a flop that three or more players see with chips
+    /// behind. All of them going all-in is rarer than two of them doing it.
+    /// Without it (every game from before it) they count at `stack_off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack_off_3p: Option<f64>,
     /// Bounties of a knockout tournament, in the payouts' unit.
@@ -269,6 +269,9 @@ pub(crate) struct IcmTables {
     pub group_equity: Vec<f64>,
     /// Symmetrized heads-up equity, `bal[j * 169 + h]` = class h vs class j.
     pub(crate) bal: Vec<f32>,
+    /// `stack_off_3p` is left out at some flop, because somebody is all in there
+    /// and two others play on.
+    short_all_ins: bool,
 }
 
 /// One way a hand can end: the stacks after it (by index into the priced
@@ -421,6 +424,7 @@ impl IcmTables {
         let mut refs: Vec<Vec<Ending>> = Vec::new();
         let mut stack_off_refs: Vec<Option<Vec<Ending>>> = Vec::new();
         let mut split_refs: Vec<Option<Ending>> = Vec::new();
+        let mut short_all_ins = false;
         for (node, nd) in s.nodes.iter().enumerate() {
             if nd.kind != KIND_FOLD_WIN && nd.kind != KIND_POT_SHARE {
                 continue;
@@ -436,21 +440,21 @@ impl IcmTables {
                 .collect();
             behind.sort_by(|a, b| b.partial_cmp(a).unwrap());
             let cover = behind.get(1).copied().unwrap_or(0.0);
+            // Its own rate only where three can still go all in: when somebody
+            // is all in already and two called, those two play on as two do.
             let rate = match icm.stack_off_3p {
-                Some(k) if behind.len() > 2 => k,
+                Some(k) if behind.get(2).is_some_and(|&left| left > 1e-9) => k,
                 _ => icm.stack_off,
             };
+            let plays_on = nd.kind == KIND_POT_SHARE && nd.side_pots.is_empty() && cover > 1e-9;
+            short_all_ins |=
+                plays_on && behind.len() > 2 && icm.stack_off_3p.is_some_and(|k| k != rate);
             let all_in = nd.kind == KIND_POT_SHARE && behind.len() == 2 && cover <= 1e-9;
             let split = all_in.then(|| {
                 let shared: Vec<u32> = pots.iter().map(|&(_, mask)| mask).collect();
                 endings.end(&pots, &nd.invested, &shared)
             });
-            if nd.kind == KIND_POT_SHARE
-                && nd.side_pots.is_empty()
-                && rate > 0.0
-                && cover > 1e-9
-                && nd.pot > 0.0
-            {
+            if plays_on && rate > 0.0 && nd.pot > 0.0 {
                 let commit: Vec<f64> = (0..n)
                     .map(|q| {
                         if nd.live & (1 << q) != 0 {
@@ -536,6 +540,7 @@ impl IcmTables {
             groups,
             group_equity,
             bal: pair_equities(s),
+            short_all_ins,
         }
     }
 
@@ -608,6 +613,7 @@ impl IcmTables {
             groups: Vec::new(),
             group_equity: Vec::new(),
             bal: pair_equities(s),
+            short_all_ins: false,
         }
     }
 
@@ -868,6 +874,12 @@ impl PreflopSolver {
     /// chip game).
     pub(crate) fn split_pots_count(&self) -> bool {
         self.icm.as_ref().is_some_and(|t| t.has_splits())
+    }
+
+    /// Whether flops where somebody is all in and two others play on have another
+    /// rate than they had before 1.129.0 (`IcmConfig::stack_off_3p`).
+    pub(crate) fn short_all_ins_count(&self) -> bool {
+        self.icm.as_ref().is_some_and(|t| t.short_all_ins)
     }
 
     /// What seat `p` loses in prize money when it wins no part of the pot the hand ends in at

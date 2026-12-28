@@ -209,7 +209,8 @@ pub fn save_small(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> 
         None => MAGIC_SMALL,
     };
     write_head(&mut w, magic, &hdr)?;
-    pack::write(s, s.algo, s.iteration, &mut w)?;
+    // without traces (`pack.rs`): there are no player models for three
+    pack::write(s, s.algo, s.iteration, false, &mut w)?;
     w.flush().map_err(|e| e.to_string())
 }
 
@@ -367,7 +368,7 @@ pub fn load(r: impl Read + Seek, storage: Storage) -> Result<(MwSolver, MwSaveHe
         }
     }
     if small {
-        pack::read(&s, s.algo, s.iteration, &mut r)?;
+        pack::read(&s, s.algo, s.iteration, false, &mut r)?;
         s.mark_sym_dirty();
         return Ok((s, hdr));
     }

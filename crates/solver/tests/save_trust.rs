@@ -237,7 +237,7 @@ fn a_small_save_is_the_same_game() {
             s.save_small_read(file.path(), Some(before), Some(&readout))
                 .unwrap();
             let saved = file.bytes();
-            assert!(saved.starts_with(b"GTOSOLVET\n"));
+            assert!(saved.starts_with(b"GTOSOLVEV\n"));
             let header = String::from_utf8_lossy(&saved[10..header_end(&saved)]);
             let holds = |what: String| assert!(header.contains(&what), "no {what}");
             holds(format!("\"exploit_pct\":{before}"));
@@ -336,7 +336,7 @@ fn without_the_dial_a_save_is_what_it_was() {
             (0..10).for_each(|_| s.iterate());
         }
         let (small, full) = (file.small(&s), file.full(&mut s));
-        assert!(small.starts_with(b"GTOSOLVEP\n") && full.starts_with(b"GTOSOLVE2\n"));
+        assert!(small.starts_with(b"GTOSOLVER\n") && full.starts_with(b"GTOSOLVE2\n"));
         for idle in [None, Some(1.0), Some(0.5)] {
             if with_model && idle == Some(0.5) {
                 continue; // that one is for the model
@@ -357,6 +357,55 @@ fn without_the_dial_a_save_is_what_it_was() {
     }
 }
 
+/// A small save of 1.127.0 with the dial, from before there were traces
+/// (`pack.rs`): 30 rounds, `model` and 100 more at 50% on a small river.
+const BEFORE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/small_save_trust_v1.bin"
+);
+
+/// It goes on opening as the same game, also with the lines it would have had
+/// with a side game and with the seven-deuce prize (neither moves money here),
+/// and is saved again in the kind of today.
+#[test]
+fn a_small_save_without_traces_opens() {
+    let file = File::new("before");
+    let before = std::fs::read(BEFORE).unwrap();
+    let nothing = serde_json::json!([[0.0, 0.0], [0.0, 0.0]]);
+    let prize = serde_json::json!({ "gain": 5.0, "pay": 5.0 });
+    for (line, more, now) in [
+        (b"GTOSOLVET\n", None, b"GTOSOLVEV\n"),
+        (
+            b"GTOSOLVES\n",
+            Some(("side_gains", nothing)),
+            b"GTOSOLVEW\n",
+        ),
+        (b"GTOSOLVED\n", Some(("seven_deuce", prize)), b"GTOSOLVEX\n"),
+    ] {
+        let old = edited(&before, line, |h| {
+            if let Some((key, value)) = more {
+                h["config"]["tree"][key] = value;
+            }
+        });
+        std::fs::write(file.path(), old).unwrap();
+        let mut s = file.open(Storage::Compressed);
+        let who = (s.trust(), s.read_villain(), s.iteration);
+        assert_eq!(who, (Some(0.5), Some(1), 100));
+        // as 1.127.0 finds it when it opens the file
+        let is = s.trust_readout().unwrap();
+        for (was, is) in [
+            (15.745078, is.hero_ev_vs_read),
+            (7.879434, is.hero_ev_vs_mixture),
+            (59.986211, is.villain_best_response_ev),
+        ] {
+            assert!((was - is).abs() < 1e-3, "{was} chips became {is}");
+        }
+        assert!(file.small(&s).starts_with(now));
+        let (most, _) = apart(&mut s, &mut file.open(Storage::Compressed));
+        assert!(most < 1e-6, "off by {most}");
+    }
+}
+
 /// What a GTOpen from before the dial was kept wrote of such a solve: the
 /// hero and the model. It opens as it did there, with the model trusted fully.
 #[test]
@@ -368,7 +417,7 @@ fn an_old_save_without_the_dial_opens_as_before() {
         h.remove("trust").unwrap();
         h.remove("free_villain");
     };
-    let small = file.small(&s);
+    let small = std::fs::read(BEFORE).unwrap();
     let old = edited(&small[..list_end(&small)], b"GTOSOLVE4\n", drop_dial);
     let full = file.full(&mut s);
     let free = 2 * (8 + 4 * s.spot.tree.data_size[1] as usize);
@@ -383,8 +432,7 @@ fn an_old_save_without_the_dial_opens_as_before() {
 }
 
 /// From 1.118.4 to 1.122.1 a full save had what a small one has of the dial,
-/// and a line of its own. In 1.122.1 the small saves without the dial had the
-/// line that the original GTOpen has over a full one with it.
+/// and a line of its own. (The lines small saves had: `save_small.rs`.)
 #[test]
 fn a_save_from_before_the_lines_were_apart_opens() {
     let file = File::new("lines");
@@ -407,15 +455,6 @@ fn a_save_from_before_the_lines_were_apart_opens() {
     std::fs::write(file.path(), early).unwrap();
     let t = file.open(Storage::Compressed);
     assert!(t.trust() == Some(0.5) && t.free_villain().is_none());
-
-    s.set_trust(None).unwrap();
-    s.iterate();
-    let small = file.small(&s);
-    for line in [b"GTOSOLVE4\n", b"GTOSOLVE5\n"] {
-        std::fs::write(file.path(), [line, &small[10..]].concat()).unwrap();
-        let t = file.open(Storage::Compressed);
-        assert!(file.small(&t) == small, "another solve");
-    }
 }
 
 #[test]
@@ -465,9 +504,9 @@ fn a_damaged_file_with_the_dial_is_refused() {
         }
     };
     for (whole, magic, plain) in [
-        (&small, b"GTOSOLVET\n", b"GTOSOLVEP\n"),
-        (&small, b"GTOSOLVET\n", b"GTOSOLVE5\n"),
-        (&small, b"GTOSOLVET\n", b"GTOSOLVE4\n"),
+        (&small, b"GTOSOLVEV\n", b"GTOSOLVER\n"),
+        (&small, b"GTOSOLVEV\n", b"GTOSOLVE5\n"),
+        (&small, b"GTOSOLVEV\n", b"GTOSOLVE4\n"),
         (&full, b"GTOSOLVE5\n", b"GTOSOLVE2\n"),
         (&full, b"GTOSOLVE5\n", b"GTOSOLVE4\n"),
     ] {

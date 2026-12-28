@@ -191,11 +191,21 @@ fn two_players_keep_the_side_game_and_the_dial() {
         let with_line = |bytes: &[u8], line: &[u8; 10]| [line, &bytes[10..]].concat();
         let (small_lines, full_lines) = match trust {
             None => (
-                [b"GTOSOLVEP\n", b"GTOSOLVE4\n", b"GTOSOLVET\n"],
+                [
+                    b"GTOSOLVER\n",
+                    b"GTOSOLVE4\n",
+                    b"GTOSOLVEV\n",
+                    b"GTOSOLVEW\n",
+                ],
                 [b"GTOSOLVE4\n", b"GTOSOLVE5\n"],
             ),
             Some(_) => (
-                [b"GTOSOLVES\n", b"GTOSOLVE5\n", b"GTOSOLVET\n"],
+                [
+                    b"GTOSOLVEW\n",
+                    b"GTOSOLVE5\n",
+                    b"GTOSOLVEV\n",
+                    b"GTOSOLVER\n",
+                ],
                 [b"GTOSOLVE5\n", b"GTOSOLVE4\n"],
             ),
         };
@@ -210,18 +220,18 @@ fn two_players_keep_the_side_game_and_the_dial() {
                 assert!(why.contains("bad header"), "{other:?}: {why}");
             }
         }
-        // (1.119.2 to 1.122.0 had these two with the dial and without)
-        for (bytes, line) in [(&small, b"GTOSOLVES\n"), (&full, b"GTOSOLVEG\n")] {
-            std::fs::write(file.path(), with_line(bytes, line)).unwrap();
-            let t = Solver::load(file.path()).unwrap();
-            assert_eq!((t.trust(), &t.spot.config.tree.side_gains), (trust, &gains));
-        }
+        // (1.119.2 to 1.122.0 had this one with the dial and without. That of
+        // their small saves is in `save_small.rs` and `save_trust.rs`)
+        std::fs::write(file.path(), with_line(&full, b"GTOSOLVEG\n")).unwrap();
+        let t = Solver::load(file.path()).unwrap();
+        assert_eq!((t.trust(), &t.spot.config.tree.side_gains), (trust, &gains));
     }
     // nor does a game without a side game open as one
     let mut plain = two(None);
     let file = File::new("plain");
     for (kind, line) in [
         (true, b"GTOSOLVES\n"),
+        (true, b"GTOSOLVEW\n"),
         (false, b"GTOSOLVEG\n"),
         (false, b"GTOSOLVE4\n"),
     ] {
