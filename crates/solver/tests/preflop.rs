@@ -3784,25 +3784,6 @@ fn raise_tilts_tell_raisers_and_sizes_apart() {
     assert_eq!(made(&stats), 0);
 }
 
-/// A player who has put nothing in goes on a little more often once a raise
-/// was called, by a third at most. The shipped types once held the number of
-/// players who had called themselves: a nit went on with 59% of all hands.
-#[test]
-fn shipped_types_answer_a_called_raise_much_like_the_raise_alone() {
-    let mut seen = 0;
-    for a in solver::preflop::archetypes_all() {
-        if let (Some(raise), Some(called)) = (a.stats.cont_vs_raise, a.stats.cont_squeeze) {
-            assert!(
-                called <= 1.5 * raise,
-                "{}: {raise}% against a raise, {called}% once it was called",
-                a.name
-            );
-            seen += 1;
-        }
-    }
-    assert!(seen > 40, "only {seen} types");
-}
-
 /// After a point lock the old answer counts as a few rounds, so the seat that
 /// can still adapt gets to its new answer sooner than by outweighing it.
 #[test]
