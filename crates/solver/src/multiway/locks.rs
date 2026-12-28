@@ -424,6 +424,7 @@ impl MwSolver {
             redo: labels(&self.lock_history.redo),
             profile_players: Vec::new(),
             locked_nodes: self.locks.len(),
+            locks_moved: self.locks_moved,
         }
     }
 
