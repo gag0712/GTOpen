@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.90.0 - 2026-12-29
+
+- GTOpen fits on a phone and in a small window now. In Browse a phone showed the whole page small, because one row over the grid was much wider than the screen. That row now goes on in a second line, and the text in the grid is large enough to read.
+- On a phone more is in reach: all views of a report (Chart to Compare), the arrow that turns the sorting around, the "display" menu, the last numbers of a hand's combos, and the words of WHY, which stand under their bars.
+- Refresh the page to get this.
+
 ## 1.89.0 - 2026-12-28
 
 - Preflop Lab, tournaments: flops three players see are now valued by the net trained on solved three-player flops, as in cash games since 1.56.0. Until now a game with payouts counted them as checked down to the river, so weak offsuit hands looked too good there, and strong hands and small pairs not good enough. The prizes also took too much from every hand on such a flop, as if three players put their stacks in as often as two do. That now counts half as often.
