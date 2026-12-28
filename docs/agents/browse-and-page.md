@@ -161,3 +161,10 @@ best size is at an edge, so the result can show with the bar near 60%. The box
 and the sweep's Reports view name the players by seat (BB, BTN) when the
 sweep's saved `spot.positions` has them, else OOP / IP; the saved name ends in
 the bettor's name ("Find best size JsTh6d BB").
+
+## The files of the page
+
+- The files of the page go out with a mark (an ETag) and without their date
+  (`crates/server/src/page_files.rs`). By date a browser was told "you have it"
+  for every file that is not newer, also for those of another GTOpen on the same
+  address, an older one in a folder of its own, and the page was a mix of both.
