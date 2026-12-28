@@ -457,7 +457,7 @@ fn read(
             if s.iteration == 0 {
                 return Err(unsolved());
             }
-            if s.trust().is_some() {
+            if s.rnr_active().is_some() {
                 return Err(bad_request(
                     "\"Trust the read\" is on. Turn it off to solve on from here.",
                 ));
@@ -1232,6 +1232,30 @@ mod tests {
         // nobody waits for the answer any more
         let e = measure(&branch, &Of::Two(solver), &|| false).err().unwrap();
         assert_eq!(e.0, StatusCode::CONFLICT);
+    }
+
+    /// The page turns the dial off by setting it to 100%, and a save keeps the
+    /// level: only one that changes the solve is in the way.
+    #[tokio::test]
+    async fn the_dial_is_in_the_way_only_where_it_acts() {
+        let (state, solver) = session(20);
+        let dial = |level: f32| {
+            let mut s = lock_unpoisoned(&solver);
+            s.set_trust(Some(level)).unwrap();
+            (0..20).for_each(|_| s.iterate());
+        };
+        dial(0.5); // (nobody plays a model yet)
+        ask(&state, vec![], &["50"]).await.unwrap();
+        ended(&state).await;
+        let stats = r#"{"cbet":[80,60,40],"fold_to_bet":[65,60,55],"raise_bet":8,"donk":10}"#;
+        let stats = serde_json::from_str(stats).unwrap();
+        (lock_unpoisoned(&solver).lock_profile(1, &stats, Some(1))).unwrap();
+        dial(0.5);
+        let e = ask(&state, vec![], &["50"]).await.err().unwrap();
+        assert!(e.1.contains("Turn it off"), "{}", e.1);
+        dial(1.0);
+        ask(&state, vec![], &["50"]).await.unwrap();
+        ended(&state).await;
     }
 
     #[tokio::test]
