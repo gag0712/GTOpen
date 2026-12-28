@@ -1,6 +1,6 @@
 # Browse and the page as a whole
 
-The Compare tab, undo in Setup's range grid, the best size box, hover tips, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
+The Compare tab, undo in Setup's range grid, the best size box, tips for a mouse and a finger, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
 
 ## Compare tab
 
@@ -58,6 +58,28 @@ Preflop Lab cell tip) are placed by `web/js/tip_place.js`
 the panel beside it; never on the hovered hand; on a side that covers no hand
 of the range when there is one (`.cell.empty` is free space), else on the
 usual side (Browse right, Lab below) unless another covers two hands less.
+
+## Tips and a finger
+
+A finger cannot point, so a tap opens a tip (`web/js/tooltip.js`,
+`node tools/test_tap_tips.mjs`): that of a `.info-dot` or a `data-tip-click`
+control, and that of anything that is not a control itself, a number, a word or
+the heading of a column. `TAP_DOES` lists what a tap is for already: buttons,
+fields, rows that open, the boxes of the line over a grid, the range editors.
+Those do their job and show no tip. The next touch or a scroll closes it, and a
+tap on the tip itself goes no further. A browser sends the mouse's events too
+after a tap; they are not taken for a hover.
+
+- The Preflop Lab's chart: where a tap picks a hand for a lock (the cell then has
+  `role="button"`) no tip opens: it would lie over the hands to pick next. The
+  line under the chart gives the exact numbers of the hand picked last instead
+  (`web/js/hand_line.js`). While a solve runs, and on the ready-made charts, a tap
+  picks nothing and opens the tip.
+- Browse: a tap on a hand picks it and opens its popup, and the same hand again
+  closes it (`watchFinger` in `browse.js`). With the lock box open the taps only
+  pick: the popup would lie over the hands that come next.
+- A press on a hand draws its bars anew. A browser ends a tap whose element is
+  gone, so `.cell .bars` takes no pointer events.
 
 ## Text on the hand grids
 

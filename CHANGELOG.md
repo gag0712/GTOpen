@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.90.0 - 2026-12-29
+
+- Tips open on a tap: the "?" buttons, and numbers, words and column names with a tip. The next touch closes them. Until now a phone could not open most of them.
+- Browse on a phone: tap a hand for its combos, and tap it again to close them. With the lock box open a tap only picks the hand.
+- Preflop Lab on a phone: where a tap picks a hand for a lock, no tip lies over the chart. The line under the chart shows the exact numbers of the hand you tapped.
+- Refresh the page to get this.
+
 ## 1.89.0 - 2026-12-28
 
 - Preflop Lab, tournaments: flops three players see are now valued by the net trained on solved three-player flops, as in cash games since 1.56.0. Until now a game with payouts counted them as checked down to the river, so weak offsuit hands looked too good there, and strong hands and small pairs not good enough. The prizes also took too much from every hand on such a flop, as if three players put their stacks in as often as two do. That now counts half as often.
