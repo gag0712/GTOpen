@@ -452,6 +452,21 @@ fn a_new_save_opens_on_its_own_tree() {
     }
 }
 
+/// A full save as the original GTOpen writes it: what it says of the rules of
+/// its tree is in the config.
+fn as_the_original(file: &[u8], says: &[(&str, Option<bool>)]) -> Vec<u8> {
+    let mut lines = file.splitn(3, |&b| b == b'\n').skip(1);
+    let (header, numbers) = (lines.next().unwrap(), lines.next().unwrap());
+    let mut header: serde_json::Value = serde_json::from_slice(header).unwrap();
+    header.as_object_mut().unwrap().remove("rules").unwrap();
+    for (switch, on) in says {
+        if let Some(on) = *on {
+            header["config"]["tree"][switch] = on.into();
+        }
+    }
+    [format!("GTOMW1\n{header}\n").as_bytes(), numbers].concat()
+}
+
 /// A full save of the original GTOpen says in the config which rules its tree
 /// has, from its 1.74.2 on, and is taken at its word: where both trees are of
 /// one size nothing else could tell.
@@ -464,16 +479,7 @@ fn the_original_says_which_tree_its_save_has() {
     ] {
         let s = MwSolver::new(Arc::new(MwSpot::new(spot(cfg)).unwrap()), Storage::F32);
         let file = written(&s, false);
-        let mut lines = file.splitn(3, |&b| b == b'\n').skip(1);
-        let (header, numbers) = (lines.next().unwrap(), lines.next().unwrap());
-        let theirs = |old: Option<bool>| {
-            let mut header: serde_json::Value = serde_json::from_slice(header).unwrap();
-            header.as_object_mut().unwrap().remove("rules").unwrap();
-            if let Some(old) = old {
-                header["config"]["tree"]["old_unequal_stacks"] = old.into();
-            }
-            [format!("GTOMW1\n{header}\n").as_bytes(), numbers].concat()
-        };
+        let theirs = |old| as_the_original(&file, &[("old_unequal_stacks", old)]);
         let (t, hdr) = opened(&theirs(Some(false)));
         assert!(hdr.rules.is_none());
         assert_eq!(t.spot.tree.rules, MwRules::NOW);
@@ -491,6 +497,37 @@ fn the_original_says_which_tree_its_save_has() {
                 false => assert!(save::check(Cursor::new(&file), None).is_err()),
             }
         }
+    }
+}
+
+/// From its 1.83.1 on it also says whether "no chips left" grows with the
+/// amounts. In this river in tournament chips the fixed limit leaves a raise
+/// over an all-in, of what a rounding error left. A save that does not say goes
+/// by the tree it fits.
+#[test]
+fn the_original_says_how_few_chips_are_none() {
+    let chips = &include_bytes!("../../tests/fixtures/full_save_three_chips.bin")[..];
+    let config = save::peek(chips).unwrap().config;
+    let [fixed, growing] = [MwRules::NOW.with_fixed_limit(), MwRules::NOW].map(|rules| {
+        let spot = MwSpot::of_save(&config, &[rules], None, |_| true);
+        let s = MwSolver::new(Arc::new(spot.unwrap().unwrap()), Storage::F32);
+        (rules, s.spot.tree.nodes.len(), written(&s, false))
+    });
+    assert!(fixed.1 > growing.1);
+    for (which, (rules, nodes, file)) in [(true, &fixed), (false, &growing)] {
+        let theirs = |limit| {
+            let old = [
+                ("old_unequal_stacks", Some(false)),
+                ("old_chip_limit", limit),
+            ];
+            as_the_original(file, &old)
+        };
+        for says in [Some(which), None] {
+            let tree = &opened(&theirs(says)).0.spot.tree;
+            assert_eq!((tree.rules, tree.nodes.len()), (*rules, *nodes), "{says:?}");
+        }
+        let wrong = theirs(Some(!which));
+        assert!(save::check(Cursor::new(&wrong), None).is_err());
     }
 }
 

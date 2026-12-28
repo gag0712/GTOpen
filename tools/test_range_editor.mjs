@@ -120,4 +120,11 @@ assert.equal(undo(), 'AA,AKs,AQs');
 over.removeAttribute('open');
 assert.equal(undo(), 'AA,AKs');
 
+// an error under the box is about the text it was found in, and goes with it
+globalThis.fetch = async () => reply(400, 'no such hand');
+await ed.setWeightsFromText('A?');
+assert.equal(ed.errorEl.hidden, false);
+ed.setPlayer(1);
+assert.equal(ed.errorEl.hidden, true);
+
 console.log('range editor ok');

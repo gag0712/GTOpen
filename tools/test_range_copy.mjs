@@ -2,8 +2,8 @@
 // offers there. Run: node tools/test_range_copy.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { wait } from './mini_dom.mjs';
 import { rangeText, classEntries, initRangeCopy } from '../web/js/range_copy.js';
-import { walkByKeys } from '../web/js/line_keys.js';
 import { Browser } from '../web/js/browse.js';
 import { cardFromString, comboIndex } from '../web/js/cards.js';
 
@@ -45,23 +45,75 @@ assert.deepEqual(read(browser({ filtersActive: () => true, handMatches: (_, hi) 
   ["all of BB's filtered hands here", '7d7c:0.5'], ['BB: Check', '7d7c:0.5'], ['BB: Bet 45 (75%)', ''],
 ]);
 assert.deepEqual(browser({ view: null }).copyRanges(), [], 'the first decision is still on its way');
+// the strategy of an action: how often a hand takes it, however much of it is here
+const plays = b => b.copyRanges().map(r => r.strategy && rangeText(r.strategy).text);
+assert.deepEqual(plays(browser()), [undefined, 'AhKh:0.25,7d7c', 'AhKh:0.75']);
+const gone = browser();
+gone.view.players[0].hands.push(hand('2d', '2c', 0, [0.5, 0.5]));
+assert.deepEqual(plays(gone), plays(browser()), 'a hand that does not get here has no strategy to copy');
 
-// ---- the open menu has the hands of the decision it was opened at: a key that walks on from there shuts it ----
-{
-  const { El } = await import('./mini_dom.mjs');
-  const wrap = new El();
-  wrap.innerHTML = '<button></button><div class="hidden"></div>';
-  document.body.append(wrap);
-  walkByKeys({ shown: () => true, busy: () => false, press: key => key === 'C' }); // both pages have the keys first
-  initRangeCopy(wrap, () => [{ name: "all of BB's hands here", entries: aks.map(k => [k, 1]) }]);
-  const [button, menu] = wrap.children, shut = () => menu.classList.contains('hidden');
-  await button.click();
-  assert.match(menu.textContent, /all of BB's hands here4\.0/);
-  await button.fire('keydown', { key: 'Shift' });
-  assert.equal(shut(), false, 'this key does nothing');
-  await button.fire('keydown', { key: 'c' });
-  assert.equal(shut(), true, 'a check');
-}
+// EXPLOIT: the best reply the grid shows, not the solve's play
+const best = over => browser({
+  mode: 'exploit', path: [], exploitUnavailable: () => false,
+  exploit: { exploiter: 0, player: 0, _path: '[]', hands: [{ ...hand('Ah', 'Kh', 1), br_strategy: [0, 1] }, { ...hand('7d', '7c', 0.5), br_strategy: [1, 0] }] },
+  ...over,
+});
+assert.deepEqual(read(best()), [
+  ["all of BB's hands here", 'AhKh,7d7c:0.5'], ["BB's best reply: Check", '7d7c:0.5'], ["BB's best reply: Bet 45 (75%)", 'AhKh'],
+]);
+assert.deepEqual(best({ exploit: null }).copyRanges(), [], 'the best reply is still on its way');
+
+// ---- the menu: a range or a strategy, and the choice stays for the next time ----
+document.body.innerHTML = '<div id="toast"></div><div id="wrap"><button aria-expanded="false">copy range</button><div class="view-menu copy-menu hidden"></div></div>';
+const wrap = document.getElementById('wrap'), [button, menu] = wrap.children;
+let copied = '', list = () => browser().copyRanges();
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async t => { copied = t; } } } });
+const follow = initRangeCopy(wrap, () => list());
+const lines = () => menu.querySelectorAll('.vm-item').map(b => b.textContent + (b.disabled ? ' (off)' : ''));
+const pick = async (what, k) => {
+  if (menu.classList.contains('hidden')) await button.click();
+  if (what) await menu.querySelectorAll('.seg button').find(b => b.textContent === what).click();
+  assert.equal(menu.classList.contains('hidden'), false, 'the choice leaves the menu open');
+  await menu.querySelectorAll('.vm-item')[k].click();
+  await wait(1);
+  assert.equal(menu.classList.contains('hidden'), true, 'a copy closes it');
+  return [copied, document.getElementById('toast').textContent];
+};
+await button.click();
+assert.deepEqual(lines(), ["all of BB's hands here1.5", 'BB: Check0.8', 'BB: Bet 45 (75%)0.8']);
+assert.deepEqual(await pick('range', 1), ['AhKh:0.25,7d7c:0.5', 'copied: BB: Check, 0.8 combos']);
+await button.click();
+await menu.querySelectorAll('.seg button').find(b => b.textContent === 'strategy').click();
+assert.deepEqual(lines(), ['BB: Check50.0%', 'BB: Bet 45 (75%)50.0%']);
+assert.deepEqual(await pick(null, 0), ['AhKh:0.25,7d7c', 'copied: strategy of BB: Check, 50.0%']);
+assert.deepEqual(await pick(null, 1), ['AhKh:0.75', 'copied: strategy of BB: Bet 45 (75%), 50.0%'], 'still the strategy');
+list = () => browser({ player: 1 }).copyRanges();
+await button.click();
+assert.deepEqual(lines(), ["all of BTN's hands here0.4"], 'no action here, so only the hands');
+assert.equal(menu.querySelectorAll('.seg').length, 0);
+assert.equal((await pick(null, 0))[0], 'QsQd:0.4');
+
+// ---- an open menu follows the grid, a shut one stays shut ----
+list = () => browser().copyRanges();
+follow();
+assert.equal(menu.classList.contains('hidden'), true);
+menu.classList.remove('hidden');
+follow();
+assert.deepEqual(lines(), ['BB: Check50.0%', 'BB: Bet 45 (75%)50.0%'], 'the lines of the decision on the grid now');
+// a solve that goes on: the lines stay where they are, or a click would miss them, and what they copy is the play as it is now
+const [check] = menu.querySelectorAll('.vm-item'), later = browser();
+later.view.players[0].hands[0].strategy = [0.5, 0.5];
+list = () => later.copyRanges();
+follow();
+assert.deepEqual(lines(), ['BB: Check66.7%', 'BB: Bet 45 (75%)33.3%']);
+assert.equal(menu.querySelectorAll('.vm-item')[0], check);
+await check.click();
+await wait(1);
+assert.equal(copied, 'AhKh:0.5,7d7c');
+await button.click();
+list = () => [];
+follow();
+assert.equal(menu.classList.contains('hidden'), true, 'nothing to copy any more');
 
 // ---- both pages have the button with its menu behind it ----
 const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');

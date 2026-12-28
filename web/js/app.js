@@ -1891,7 +1891,7 @@ const browser = new Browser({
 }, { onError: reportError });
 // expose for console debugging / tooling
 window.browser = browser;
-initRangeCopy($('copy-range'), () => browser.copyRanges());
+browser.onGrid = initRangeCopy($('copy-range'), () => browser.copyRanges());
 // the list of locks offers the solve button by its current name, and says so
 // when that button would rebuild the tree (and drop the locks)
 browser.solveInfo = () => ({
