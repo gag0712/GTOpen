@@ -2089,10 +2089,12 @@ fn cpu_solve_loop(
             let on_target = fit_err <= solver::fit::FIT_TOLERANCE;
             if (pct <= req.target_exploit_pct && on_target) || run_it >= req.max_iterations {
                 drop(st);
+                // whoever has waited for the solver since the check began comes
+                // first: with a lock or a trust level that is not in the answer
+                // yet, the solve is not over
+                yield_to_browse();
                 let mut s = lock_unpoisoned(solver);
                 if s.locks_moved() || s.average_epoch != epoch {
-                    // a lock or the dial moved during this check: not in the
-                    // answer yet, so the solve is not over
                     continue;
                 }
                 let readout = s.trust_readout().ok();
@@ -2428,6 +2430,17 @@ fn gpu_solve_inner(
                 let mut finished =
                     (pct <= req.target_exploit_pct && on_target) || run_it >= req.max_iterations;
                 if finished {
+                    // (whoever has waited since the check began comes first, as
+                    // on the processor)
+                    drop(s);
+                    yield_to_browse();
+                    s = lock_unpoisoned(solver);
+                    if lock_gen.load(Ordering::Relaxed) != seen_gen
+                        || s.locks_moved()
+                        || s.average_epoch != gpu.average_epoch()
+                    {
+                        continue;
+                    }
                     // readout on the device (~0.04 s); a sweep moves on to
                     // its next level without a download
                     let readout = gpu.trust_readout(&s).ok();

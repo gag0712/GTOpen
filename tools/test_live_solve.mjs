@@ -317,6 +317,46 @@ for (const gpu of [false, true]) {
   await going;
   assert.ok(!b.painted && b.live.timer);
   clearTimeout(b.live.timer);
+  // a best reply the server can not work out (a big flop of three) does not
+  // keep the new numbers from the page
+  globalThis.fetch = async url => (url === '/api/exploit' ? { ok: false, status: 400, text: async () => 'too big' } : quick(url));
+  const c = browser({ mode: 'exploit' });
+  await c.refresh({ still: true });
+  assert.deepEqual([on(c), c.exploit, c.live.timer], [0.7, null, null]);
+  globalThis.fetch = quick;
+}
+{
+  // a box outside the parts of the page that belong to Browse is typed in: a
+  // read would make it anew
+  const b = browser(), find = document.getElementById;
+  document.getElementById = id => ({ classList: { contains: () => true }, contains: el => el?.box === id });
+  for (const box of ['bestsize-browse', 'resize-browse', 'villain-locks']) {
+    document.activeElement = { box, matches: () => true };
+    assert.ok(b.handsFull(), box);
+  }
+  document.activeElement = { box: 'elsewhere', matches: () => true };
+  assert.ok(!b.handsFull());
+  document.getElementById = find;
+}
+{
+  // other sizes on screen are a solve of their own, which has ended: no line
+  // about the one that runs, and nothing is read again
+  const b = browser({ sizes: { id: 7, row: 1, path: [] } });
+  b.followSolve({ state: 'running', solves: 2, shown_pct: 0.4, history: [] }, 0.3);
+  b.followSolve({ state: 'done', solves: 2, shown_pct: 0.3, history: [] }, 0.3);
+  b.reread();
+  await moment();
+  assert.deepEqual([b.said(), calls], ['', []]);
+}
+{
+  // the locks of the solve before, answered after another one was opened
+  const b = browser({ pendingLockEdits: 1, _pendingGen: 0, _pendingBase: null, lockHistory: { locks_moved: true }, _wasAsk: 0 });
+  let given = 0;
+  b.setLockHistory = () => { given++; };
+  b.followSolve({ state: 'done', solves: 1, shown_pct: 0.3, history: [] }, 0.3);
+  b.reset();
+  await moment();
+  assert.equal(given, 0);
 }
 {
   // WHY is refused while a solve runs: it says so and asks for nothing

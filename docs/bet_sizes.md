@@ -84,7 +84,9 @@ above.
   that comes within about 4 points of the folds to a bet in the table by type. Their
   flop number is moved from the 60% bets of 2009 to one of 40%
   (`to_todays_bet` in `tools/derive_archetypes.py`), so they fold to every size as
-  counted.
+  counted. Their raise number is one for all streets and stays as counted. The hands
+  that stay in are fewer at 60% than at 40%, so they raise a flop bet of 60% less often
+  than it says: the Nit 6.5% of the time, not 8.5%.
 - Another size moves the log odds of a fold by the log of how much bigger it is.
   "Fold vs pot-size bet" replaces that pace for one player.
 - A raise of the player's own bet counts as a bet of 27% of its size, an all-in as
