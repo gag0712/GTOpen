@@ -2,6 +2,16 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.90.0 - 2026-12-29
+
+- My Hands and Practice now mark a solve that is far from done with a yellow tag, "rough solve". Hover it to read how far off the solve is and what to do. A preflop game gets it when its seats could still gain more than 0.05 bb a hand between them, a spot after the flop in Practice when a perfect opponent could still win more than 1% of the pot.
+- A saved preflop game now keeps how accurate its solve was, and says it when you open it. A game you saved before does not know it: press RE-SOLVE, then save it again.
+- My Hands: "GPU only" is gone from a GTOpen that cannot use a graphics card. With that tick no check could run there.
+- The SPOT line and the heading of a report say "tournament payouts" (and "and bounties") or "side game" when a spot was solved with them. Such a solve looked like one of a plain cash game.
+- Browse, node locking: the closed box says "K7s picked", not "K7S PICKED".
+- Postflop Reports on a phone: the button that turns the sort order around was partly outside the screen and made the page wider than the phone. It is back beside the sort menu.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.89.0 - 2026-12-28
 
 - Preflop Lab, tournaments: flops three players see are now valued by the net trained on solved three-player flops, as in cash games since 1.56.0. Until now a game with payouts counted them as checked down to the river, so weak offsuit hands looked too good there, and strong hands and small pairs not good enough. The prizes also took too much from every hand on such a flop, as if three players put their stacks in as often as two do. That now counts half as often.
