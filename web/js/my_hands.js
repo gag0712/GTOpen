@@ -395,7 +395,7 @@ export function rowsOf(doc, results, running = false, three = 'on') {
         tag = solving ? 'flop being solved' : 'flop not solved yet';
         why = solving ? 'This hand’s flop is waiting for its solve.'
           : !job ? 'Three players took this flop, and this session was checked before GTOpen solved such flops. CHECK THE REST solves it with the others, CHECK THIS FLOP solves it alone.'
-            : 'The check stopped before this hand’s flop was solved. CHECK THE REST solves it.';
+            : `The check stopped before this hand’s flop was solved. CHECK THE REST solves it${of3 ? ' with the others, CHECK THIS FLOP solves it alone' : ''}.`;
       }
     }
     const any = entries.some(e => e.d);

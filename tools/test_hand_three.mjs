@@ -159,6 +159,7 @@ const doc = { hands: [raiser, caller], pre: { 9301: { decisions: [], cut: null }
   const row = (of, running, three) => { const [r] = of(running, three); return [r.tag, r.waits, r.of3]; };
   const kept = all(doc.jobs), waiting = (of, three) => summaryOf(doc, of(false, three)).waiting;
   assert.deepEqual(row(kept, false, 'on'), ['flop not solved yet', true, true]);
+  assert.match(kept(false, 'on')[0].why, /^The check stopped before .* CHECK THIS FLOP solves it alone\.$/);
   assert.deepEqual(row(kept, true, 'on'), ['flop being solved', true, true]);
   assert.deepEqual(row(kept, false, 'off'), ['preflop only', false, true]);
   assert.match(kept(false, 'off')[0].why, /CHECK THIS FLOP under the hand/);
