@@ -13,7 +13,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - EXPLOIT shows the best action on lines the other players hardly ever take. Actions many chips apart were shown there as equally good.
 - The lock box no longer counts hands that hold a card of the board.
 - A SOLVE or a lock you click just before another spot opens is not done to the new spot, and the page says so.
-- A saved three-player solve with damaged locks is refused, and the page says why. The original GTOpen opens your saved three-player solves with locks now.
+- Three-player solves with locks that were saved in the original GTOpen open here, locks and all. A save with damaged locks is refused, and the page says why.
 - When you pick a Preflop Lab setting that the running program does not know yet, the page asks you to restart GTOpen. It showed an error for developers.
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
 
