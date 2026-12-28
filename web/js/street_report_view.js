@@ -253,7 +253,7 @@ export function initStreetReports(el, ctx) {
       if (S.rep !== r) throw new Error('Another report was opened.');   // `pathOf` is that one's now
       const v = await readNode(pathOf(card, line));
       if (v.node_type !== 'action') throw new Error('The hand has no decision there.');
-      meta = meta || { actor: v.player, actions: v.actions, pot: v.pot, ...(v.worth ? { worth: v.worth, side_game: v.side_game } : {}), ...(three() ? { next: v.next, able: SR.ableOf(v, r.spot) } : {}) };
+      meta = meta || { actor: v.player, actions: v.actions, pot: v.pot, ...(v.worth ? { worth: v.worth, side_game: v.side_game } : {}), ...(v.prize ? { prize: true } : {}), ...(three() ? { next: v.next, able: SR.ableOf(v, r.spot) } : {}) };
       out[card] = SR.packNode(v);
       done += 1;
       if (seq === S.seq) setBusy(`${what} ${done} of ${r.cards.length}`, done / r.cards.length);   // else the user went on

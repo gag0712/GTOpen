@@ -63,6 +63,17 @@ Tick **tournament payouts (ICM)** under the rake boxes and choose the stage. The
 
 **Bounties.** For a tournament that pays for knocking players out, choose the kind under the stage: **Knockout** (the bounty is paid in full), **Progressive** (half is paid, half goes on your own head) or **Mystery** (counted at its average prize, once everyone left is in the money). The usual bounties for the stage are filled in. A bounty you know goes next to that player's stack under **Stacks and bounties by seat**, counted in starting bounties: 3 is three times what everyone started with. After BUILD GAME the advanced settings say what each knockout pays in bb. A flop sent to the postflop solver takes the bounties along, and Setup/Solve Postflop has the same choice under its payouts, for two or three players. [Bounty details](technical_reference.md#bounties).
 
+### Side games
+
+Pick one in the **Side game** list when your table plays one. The solve then counts its money in every pot, and the bb values include it. For cash games only.
+
+- **Stand-up.** Who wins a pot sits down, and the last player standing pays all the others. Say who still stands before this hand.
+- **Squid.** Every pot wins a squid. When the round ends, a player without one pays the others for each squid they hold. Say how many each player has. **More squid rules** is for rounds of a fixed number of pots, and for squids that are worth more once a player has several.
+- **Prize for one seat.** Money on top of the pot that only one seat can win.
+- **Seven-deuce.** Who wins a pot with 7-2 is paid by the others. Say what each of them pays, whether suited 7-2 counts, and who pays: everyone dealt in, or only the players who stay in.
+
+A flop sent to the postflop solver takes the side game along, and the box **side game** on Setup/Solve Postflop solves it without. The flops that My Hands and Practice solve from such a game have it too. Seven-deuce counts on flops of two players, not of three. [Side game details](technical_reference.md#side-games).
+
 ### Player models
 
 Use **Manage models** to create, edit, copy, or remove models from the menus. Assign models to seats, then apply them and re-solve. The **Evidence** link distinguishes measured hand policies and sizing from estimates and fallbacks.
