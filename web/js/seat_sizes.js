@@ -1,19 +1,20 @@
-// The bet and raise sizes of a three-player spot. The three players share one
+// The bet and raise sizes of a spot for three or four players. They share one
 // menu, or each seat has its own. A spot request carries the first as `sizes`
 // (a row {bet, raise} per street) and the second as `seat_sizes` (those rows
-// for each seat, in the order they act).
+// for each seat, in the order they act), which four players send as `sizes` too.
 
 /** The server level that knows `seat_sizes`; an older one refuses the spot. */
 export const SEAT_SIZES_LEVEL = 42;
 
 const row = r => ({ bet: (r?.bet || '').trim(), raise: (r?.raise || '').trim() });
 
-/** The menu of each seat: a request of either form as three lists of a row per
- *  street. One that is left out has no bets, a fourth is not read: as the
- *  server takes them. */
+/** The menu of each seat: a request of either form as a list for each seat of a
+ *  row per street. One that is left out has no bets, a fourth street is not
+ *  read: as the server takes them. */
 export function seatMenus(spot) {
-  return [0, 1, 2].map(p => {
-    const rows = spot?.seat_sizes ? spot.seat_sizes[p] : spot?.sizes;
+  const own = spot?.seat_sizes || (Array.isArray(spot?.sizes?.[0]) ? spot.sizes : null);
+  return Array.from({ length: spot?.ranges?.length === 4 ? 4 : 3 }, (_, p) => {
+    const rows = own ? own[p] : spot?.sizes;
     return [0, 1, 2].map(st => row(rows?.[st]));
   });
 }
@@ -32,7 +33,7 @@ export function sizeFields(menus) {
 }
 
 /** The sizes in the spot strip. `seq(rows, kind)` writes one row of a menu. */
-export function threeWaySummary(spot, seats, seq) {
+export function multiwaySummary(spot, seats, seq) {
   const n = +spot.max_raises;
   const max = Number.isFinite(n) ? `max ${n} raise${n === 1 ? '' : 's'}` : '';
   const menus = seatMenus(spot);

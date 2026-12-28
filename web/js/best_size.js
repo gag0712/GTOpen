@@ -17,6 +17,7 @@ import { SUIT_GLYPH, cardsHtml } from './cards.js';
 import { RANKS, cardsOf, texOf, TEX } from './textures.js';
 import { positionLabel } from './positions.js';
 import { either, onColors } from './palette.js';
+import { payoutsText } from './postflop_icm.js';
 import { sideLabel } from './postflop_side_game.js';
 import { evMode } from './postflop_ev.js';
 
@@ -237,7 +238,7 @@ export function initBestSizeView(el, ctx) {
       `<div class="bs-context">Best size of <b>${esc(sweepDecision(r))}</b> · sizes ${grid.map(fmtSize).join(' / ')} pot · ${ev.mode ? `EV in ${ev.mode.units} · ` : ''}` +
       `${r.flops.length} flops${r.complete ? '' : ' · PARTIAL RUN'}${r.villain ? ` · vs ${esc(r.villain.name)}` : ''}${r.error ? ` · it failed: ${esc(r.error)}` : ''}</div>` +
       `<details class="rep-settings"><summary>Sweep settings</summary><div class="mono dim bs-settings">` +
-      `pot ${r.spot.starting_pot} · stack ${r.spot.effective_stack} · rake ${r.spot.rake_pct}% · ${sideLabel(r.spot) && `${sideLabel(r.spot)} · `}` +
+      `pot ${r.spot.starting_pot} · stack ${r.spot.effective_stack} · ${payoutsText(r.spot.icm) || `rake ${r.spot.rake_pct}%`} · ${sideLabel(r.spot) && `${sideLabel(r.spot)} · `}` +
       `target ${r.target_pct}% pot per solve · up to ${r.sweep.refine} refinement solves per flop · ` +
       `${solves} solves in ${(secs / 60).toFixed(1)} min${engine}. The rest of the tree uses the report's menu: ` +
       (r.spot.oop || []).map((s, i) => `${['F', 'T', 'R'][i]} ${esc(posName(r, 0))} ${esc(s.bet || '—')} / ${esc(posName(r, 1))} ${esc((r.spot.ip[i] || {}).bet || '—')}`).join(' · ') +

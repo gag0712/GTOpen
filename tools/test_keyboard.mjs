@@ -28,8 +28,8 @@ assert.equal(browse, 1, 'with the menu closed the key is for the page again');
 
 // a card picked for the board keeps the focus, so the next one is a few Tabs away and not the whole page
 const state = { board: [] }, RANKS = '23456789TJQKA', SUITS = 'cdhs';
-new Function('$', 'state', 'RANKS', 'SUITS', 'SUIT_GLYPH', 'renderBoardInput', `${piece('function renderDeckPicker()', '\n}\n')} renderDeckPicker();`)(
-  $, state, RANKS, SUITS, { c: '♣', d: '♦', h: '♥', s: '♠' }, () => {});
+new Function('$', 'state', 'RANKS', 'SUITS', 'SUIT_GLYPH', 'setupPlayers', 'renderBoardInput', `${piece('function renderDeckPicker()', '\n}\n')} renderDeckPicker();`)(
+  $, state, RANKS, SUITS, { c: '♣', d: '♦', h: '♥', s: '♠' }, 2, () => {});
 const cards = () => $('deck-picker').children;
 assert.equal(cards().length, 52);
 for (const k of [1, 14, 14, 40]) { // Ks, Kh, Kh again, Kc

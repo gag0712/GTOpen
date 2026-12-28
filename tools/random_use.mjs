@@ -102,7 +102,7 @@ const prizeOf72 = () => ({ gain: pick([5, 25]), pay: pick([5, 1]), ...chance(0.4
 /** The rake, or the prizes, or a side game, or neither. */
 function money(players) {
   if (chance(0.25)) return { rake_pct: 5, rake_cap: pick([0, 1, 3]) };
-  const more = chance(0.2) ? { icm: prizes(players) } : chance(0.15) ? { side_gains: gains(players) } : players === 2 && chance(0.2) && { seven_deuce: prizeOf72() };
+  const more = chance(0.2) ? { icm: prizes(players) } : players < 4 && chance(0.15) ? { side_gains: gains(players) } : players === 2 && chance(0.2) && { seven_deuce: prizeOf72() };
   return { rake_pct: 0, rake_cap: 0, ...more };
 }
 const cards = () => draw([[3, 1], [4, 5], [5, 6]]);
@@ -115,21 +115,37 @@ const threePlayers = (n = cards()) => ({
   allin_threshold: pick([67, 85]), add_allin: chance(0.1), max_raises: 1 + int(2),
   ...chance(0.3) ? { seat_sizes: times(3, () => menus(false)) } : { sizes: menus(false) }, ...money(3),
 });
+/** Four players are solved on the processor alone: few sizes, and little behind on a flop. */
+const fourPlayers = (n = draw([[3, 1], [4, 4], [5, 8]])) => {
+  const cards = board(n), behind = [[3, 6], [5, 20, 40], [5, 40, 97]][n - 3];
+  const menu = () => times(3, () => ({ bet: pick(['33', '75', 'a', '', '50 a', 'a300']), raise: pick(['', '60', 'a', '3x']) }));
+  const out = pick(['', '', '', '2c', '7d8d']).match(/../g)?.filter(card => !cards.includes(card)).join('') ?? '';
+  return {
+    board: cards, dead: out, ranges: times(4, () => pick(n === 5 ? HANDS : HANDS.slice(0, 6))), starting_pot: pick([20, 7.5, 60]), stacks: times(4, () => pick(behind)),
+    allin_threshold: pick([67, 85]), max_raises: int(n === 5 ? 3 : 2), sizes: chance(0.3) ? times(4, menu) : menu(), ...money(4),
+  };
+};
 
 let players = 0; // of the spot the server holds: 0 for none
 let spot = null; // the request it was built from
 let together = false; // several calls at once: each may change what the others look at
-const at = path => (players === 3 ? '/api/mw' : '/api') + path;
+const BASE = { 2: '/api', 3: '/api/mw', 4: '/api/mw4' };
+const SPOT = { 2: twoPlayers, 3: threePlayers, 4: fourPlayers };
+const at = path => (BASE[players] ?? '/api') + path;
 /** What the server holds now. */
 async function whatIsOpen() {
-  const [two, three] = [(await get('/api/status')).json, (await get('/api/mw/status')).json];
-  if (two?.tree && three?.tree) wrong('two spots are open at once');
-  players = three?.tree ? 3 : two?.tree ? 2 : 0;
-  spot = (players === 3 ? three : two)?.spot_request ?? null;
+  const open = [];
+  for (const n of [2, 3, 4]) {
+    const { json } = await get(`${BASE[n]}/status`);
+    if (json?.tree) open.push([n, json.spot_request]);
+  }
+  if (open.length > 1) wrong('two spots are open at once');
+  [players, spot] = open.at(-1) ?? [0, null];
 }
 async function build() {
-  const three = chance(0.45);
-  await post(three ? '/api/mw/spot' : '/api/spot', three ? threePlayers() : twoPlayers());
+  const n = draw([[2, 9], [3, 7], [4, 4]]), config = SPOT[n]();
+  if (n === 4 && chance(0.3)) await post('/api/mw4/estimate', config);
+  await post(`${BASE[n]}/spot`, config);
   await whatIsOpen();
 }
 /** Waits for the end of the solve at `path`, and stops it after `limit` ms. */
@@ -230,7 +246,7 @@ async function read() {
       const groups = players === 3 ? view.players.map(p => kinds(p.hands)) : kinds(view.players[1 - view.player]?.hands ?? []);
       return acts && post(at('/why'), { path, groups, ...chance(0.7) && { target: int(view.actions.length) } });
     },
-    () => (players === 2 ? post('/api/trust', { trust: pick([1, 0.7, 0.3]) }) : get('/api/mw/saves')),
+    () => (players === 2 ? post('/api/trust', { trust: pick([1, 0.7, 0.3]) }) : get(pick(['/api/saves', '/api/mw/saves']))),
     () => post(at('/practice/deal'), { street: int(3), close: chance(0.3), ...chance(0.5) && { seat } }),
   ])();
 }
@@ -262,7 +278,7 @@ function other(a, b) {
 async function saves() {
   const name = `at random ${int(3)}`;
   if (chance(0.45)) {
-    await post(chance(0.5) ? '/api/load' : '/api/mw/load', { name });
+    await post(`${BASE[2 + int(3)]}/load`, { name });
     return whatIsOpen();
   }
   const { path, view } = await look();
@@ -421,9 +437,9 @@ function anything(r, words) {
 const nonsense = () => document.body.innerText.match(/.{0,50}(undefined|\bNaN\b|\[object Object\]|Infinity|\bnull\b).{0,50}/)?.[0];
 /** A spot like those of the calls, small enough for the page to be quick, and mostly solved. */
 async function openSpot() {
-  const three = chance(0.4), path = three ? '/api/mw' : '/api';
-  const { ok } = await call(`${path}/spot`, three ? threePlayers(4 + int(2)) : twoPlayers(4 + int(2)));
-  if (ok && chance(0.8)) await call(`${path}/solve`, { max_iterations: 60, target_exploit_pct: 0.5 });
+  const n = draw([[2, 5], [3, 4], [4, 2]]);
+  const { ok } = await call(`${BASE[n]}/spot`, SPOT[n](n === 4 ? 5 : 4 + int(2)));
+  if (ok && chance(0.8)) await call(`${BASE[n]}/solve`, { max_iterations: 60, target_exploit_pct: 0.5 });
 }
 async function openPage() {
   await send('Page.navigate', { url: site });

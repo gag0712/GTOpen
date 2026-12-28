@@ -21,7 +21,7 @@ assert.deepEqual(usual, {
   '--c-bet1': '#e8484c', '--c-bet2': '#c24345', '--c-bet3': '#a23a3c', '--c-bet4': '#7c3134', '--lab-jam': '#7c3134',
   '--t-fold': '#6f97e2', '--t-check': '#5ca75f', '--t-bet': '#ee5a5d', '--t-jam': '#b279d6',
   '--c-range': '#f28c26',
-  '--p-first': '#8edced', '--p-mid': '#f2a23a', '--p-last': '#46b556',
+  '--p-first': '#8edced', '--p-mid': '#f2a23a', '--p-third': '#c2a4ff', '--p-last': '#46b556',
   '--ok': '#5ca75f', '--small': '#e0b84a', '--big': '#e05548', '--big-text': '#f0705f',
   '--suit-s': '#d4d9e0', '--suit-h': '#e05548', '--suit-d': '#5b8fd6', '--suit-c': '#2eaf63',
   '--tile-s': '#45494f', '--tile-h': '#c03b30', '--tile-d': '#2d6fc2', '--tile-c': '#36953f',

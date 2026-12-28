@@ -143,8 +143,15 @@ Browse's EQR (`rangeStats`: EV ÷ (equity × pot), which is 0 for a hand that
 is indifferent between calling and folding): the hand review's is the one
 that answers "is my equity enough for these pot odds". After a river or
 all-in call nothing is left to come, so it is 100% less rake (the worker's
-test holds that). In a seven-deuce game it can be more: a fold pays the other
-player's 7-2, a call that beats it does not. With tournament payouts all of it is
+test holds that). The row says so there (Matt, 2026-12-28, of a 97% facing a
+river shove: "Keep it called EQR, just make the description clarify that in
+spots like these it's less than 100% due to rake"): with rake in the hand's
+spot and under 100% the sum reads "40% equity × 97% after rake = 39% of the
+pot", and the tip says no betting is left and about how many bb of the pot
+the rake takes ((1 − EQR) × the pot with the call in it). With a side game or
+the prize for 7-2 that money is in it as well (a fold pays the other player's
+7-2, a call that beats it does not), so it can be more than 100% and the row
+keeps its usual words. With tournament payouts all of it is
 worked out in prize money (below). MDF = pot before the bet ÷ (that pot + the
 bet), beside
 `1 − freqs[fold]`, what the solve continues of the user's RANGE. A bluff:

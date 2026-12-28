@@ -2,6 +2,18 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.127.0 - 2026-12-28
+
+- Four players after the flop (beta), as in the original GTOpen 1.79. Setup/Solve Postflop has a 4 beside 2 and 3 under "Players": one range and one stack for each seat, side pots, rake, and tournament payouts with or without bounties. Thanks to Atatapupu, who built it.
+- It runs on the processor and is made for turns and rivers. A river takes seconds, a turn seconds to minutes. A flop needs far more memory and time, so keep it to short stacks and one bet size. Setup says how much memory the spot needs before you solve, and when it is too big for your computer.
+- Browse Postflop shows all four ranges with strategy, EV and equity, and EXPLOIT for each seat against the other three. NODE LOCKING takes percentages for the whole range or single hands you pick. With tournament payouts EV and EQR are counted in prize money, as with two and three players.
+- Not there for four players yet: WHY, find best size, other bet sizes, the reports, Practice, and what changed between two solves.
+- Saving a four-player solve keeps its locks. Such a save does not open in an older GTOpen.
+- My Hands and Practice, ODDS: when you face a bet on the river or an all-in, no betting is left after your call, so EQR is under 100% only because of rake. The EQR line says so now ("40% equity × 97% after rake = 39% of the pot"), and the tip on EQR says about how many bb of the pot the rake takes.
+- A turn or river report and Find best size say so when the solve they come from has tournament payouts.
+- When you ask for another spot while a save is still opening, the spot waits for the save and then takes its place. Until now the save could take the place of the newer spot.
+- It arrives the next time GTOpen is restarted.
+
 ## 1.126.0 - 2026-12-28
 
 - ODDS in My Hands and Practice, for tournament hands: how often a call and a bluff have to win, and how much of your range has to go on, are worked out in prize money now, bounties included. The line beside each number has the sum in chips and what the prizes make of it: with "25% in chips, +6% for the prizes" a call has to win 31% of the time.

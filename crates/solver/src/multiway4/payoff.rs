@@ -30,6 +30,8 @@ pub(super) struct Payoffs {
     pub scale: f64,
     pub equity: Vec<f64>,
     pub tables: Vec<Option<Arc<Table>>>,
+    /// Prices final stacks, from these stacks at the root.
+    icm: Option<(IcmPricer, [f64; NP])>,
 }
 
 fn layers(node: &Node, cfg: &Mw4TreeConfig) -> Table {
@@ -97,6 +99,13 @@ fn settle(table: &Table, rank: [u8; NP]) -> ([f64; NP], [u32; NP]) {
         }
     }
     (net, last)
+}
+
+/// What everybody ends with when seat w takes the whole pot at `node` now.
+fn taken((pricer, reference): &(IcmPricer, [f64; NP]), node: &Node, w: usize) -> Vec<f64> {
+    let mut after: [f64; NP] = std::array::from_fn(|i| reference[i] - node.put[i]);
+    after[w] += node.put.iter().sum::<f64>();
+    pricer.value(&after, |_| 1 << w)
 }
 
 impl Payoffs {
@@ -187,8 +196,35 @@ impl Payoffs {
         }
         Ok(Self {
             scale,
-            equity: pricer.map_or_else(Vec::new, |p| p.start_equity().to_vec()),
+            equity: pricer
+                .as_ref()
+                .map_or_else(Vec::new, |p| p.start_equity().to_vec()),
             tables,
+            icm: pricer.map(|p| (p, reference)),
         })
+    }
+
+    /// Browse's zero for p where p has no fold, as with three players: each
+    /// live opponent in turn takes the whole pot now, with equal weight.
+    /// A bet nobody has called yet is part of the pot p gives up.
+    pub fn given_up(&self, node: &Node, live: u8, p: usize) -> f64 {
+        let Some(icm) = &self.icm else {
+            return -node.put[p];
+        };
+        let lost: Vec<f64> = (0..NP)
+            .filter(|&w| w != p && live & (1 << w) != 0)
+            .map(|w| taken(icm, node, w)[p])
+            .collect();
+        lost.iter().sum::<f64>() / lost.len() as f64
+    }
+
+    /// With prizes: what the whole pot at `node` is worth to each seat, in the
+    /// units of the EVs (winning it as it lies there less giving it up). In
+    /// chips that is the pot itself.
+    pub fn pot_worth(&self, node: &Node, live: u8) -> Option<[f64; NP]> {
+        let icm = self.icm.as_ref()?;
+        Some(std::array::from_fn(|p| {
+            taken(icm, node, p)[p] - self.given_up(node, live, p)
+        }))
     }
 }

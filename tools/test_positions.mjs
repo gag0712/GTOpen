@@ -71,6 +71,9 @@ assert.deepEqual(withPositions(null, null), {});
   const ranges = ['AA', 'KK', 'QQ'];
   assert.deepEqual(spotSeats({ ranges }), ['BB', 'CO', 'BTN']);
   assert.deepEqual(spotSeats({ ranges, seats: ['SB', ' ', 'BTN'] }), ['SB', 'CO', 'BTN']);
+  const four = [...ranges, 'JJ'];
+  assert.deepEqual(spotSeats({ ranges: four }), ['SB', 'BB', 'CO', 'BTN']);
+  assert.deepEqual(spotSeats({ ranges: four, seats: ['UTG', '', '<b>', 'BTN'] }), ['UTG', 'BB', 'b', 'BTN']);
 }
 
 // the SPOT line at the top: the names of the spot that is open, whatever SETUP holds by now

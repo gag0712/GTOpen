@@ -45,6 +45,7 @@ mod kept;
 mod metal;
 #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
 mod metal_preflop;
+mod multiway4_api;
 mod multiway_api;
 mod other_sites;
 mod page_files;
@@ -80,6 +81,8 @@ mod metal_tests;
 
 #[cfg(test)]
 mod evidence_tests;
+#[cfg(test)]
+mod multiway4_tests;
 #[cfg(test)]
 mod preflop_preview_tests;
 
@@ -225,11 +228,6 @@ static PF_WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 /// The waiters among them that would give way themselves (`PfEvsRequest`):
 /// two of those must not send each other away for ever.
 static PF_ASIDE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Held while a postflop spot, for two players or for three, takes the place
-/// of the one that is open. A build or a load that ends late then finds what
-/// was opened while it was at work, and ends its solve before it moves in.
-static OPENING: Mutex<()> = Mutex::new(());
 
 fn pf_solver_lock(
     m: &Mutex<solver::preflop::PreflopSolver>,
@@ -1428,6 +1426,37 @@ fn node_budget(cap_mb: f64, config: &SpotConfig, storage: Storage) -> usize {
 /// arenas.
 const TREE_BYTES_PER_NODE: f64 = 100.0;
 
+/// Puts one postflop spot, for two, three or four players, in the place of the
+/// one that is open; all of them go through this gate, one at a time. The new
+/// spot is checked before. Teardown, allocation and installation run in one
+/// blocking task, even if the request is cancelled while waiting for the old
+/// worker.
+async fn replace_postflop<T: Send + 'static>(
+    app: Arc<AppState>,
+    install: impl FnOnce(&Arc<AppState>, Option<Session>) -> Result<T, String> + Send + 'static,
+) -> Result<Json<T>, ApiError> {
+    static REPLACING: Mutex<()> = Mutex::new(());
+    tokio::task::spawn_blocking(move || {
+        let _swap = lock_unpoisoned(&REPLACING);
+        let old = stop_current(&app, true);
+        multiway_api::drop_session();
+        multiway4_api::drop_session();
+        // WHY's private copy and other bet sizes belong to the solve that goes
+        let forget = || {
+            app.why.forget_aside();
+            app.resize.forget();
+        };
+        forget();
+        let opened = install(&app, old);
+        forget(); // (what was still being worked out on it)
+        opened
+    })
+    .await
+    .map_err(|e| bad_request(e.to_string()))?
+    .map(Json)
+    .map_err(bad_request)
+}
+
 async fn build_spot(
     State(state): State<Arc<AppState>>,
     Json(mut req): Json<SpotRequest>,
@@ -1442,8 +1471,11 @@ async fn build_spot(
     // arenas); the new arenas are allocated only after the old session is
     // dropped below.
     let storage = storage_from_env();
-    let _room = kept::make_room(&state).await;
-    let cap_mb = mem_cap_mb() + old_arena_credit_mb(&state) + multiway_api::arena_credit_mb();
+    let room = kept::make_room(&state).await;
+    let cap_mb = mem_cap_mb()
+        + old_arena_credit_mb(&state)
+        + multiway_api::arena_credit_mb()
+        + multiway4_api::arena_credit_mb();
     let node_cap = node_budget(cap_mb, &config, storage);
     let spot = tokio::task::spawn_blocking(move || Spot::new_with_limit(config, Some(node_cap)))
         .await
@@ -1459,53 +1491,39 @@ async fn build_spot(
         )));
     }
 
-    // The new spot is valid and fits: NOW stop any running solve and drop
-    // the old session, freeing its arena before the new one is allocated.
-    let st = state.clone();
-    let old = tokio::task::spawn_blocking(move || {
-        let old = stop_current(&st, true);
-        // One postflop spot at a time: a loaded 3-way spot goes too.
-        multiway_api::drop_session();
-        old
-    })
-    .await
-    .map_err(|e| bad_request(e.to_string()))?;
-
-    let room_mb = cap_mb - arena_mb - tree_mb;
-    let positions = req.positions.clone();
-    let solver = tokio::task::spawn_blocking(move || {
+    #[cfg(test)]
+    let _mw = multiway_api::MW_TEST_LOCK.lock().await;
+    // The new spot is valid and fits: NOW the old session goes, freeing its
+    // arena before the new one is allocated.
+    replace_postflop(state, move |app, old| {
+        let _room = room;
+        let room_mb = cap_mb - arena_mb - tree_mb;
         let last = old.and_then(|old| last_answer(old, &spot, room_mb));
         let mut solver = Solver::with_storage(Arc::new(spot), storage);
-        solver.positions = positions;
+        solver.positions = req.positions.clone();
         if let Some(last) = last
             && let Err(e) = solver.carry_regrets(&last)
         {
             println!("the new spot starts from nothing: {e}");
         }
-        solver
+        // (now that the old one is gone: a GPU has that much more room)
+        let info = tree_info(&solver);
+        let session = Session {
+            solver: Arc::new(Mutex::new(solver)),
+            stop: Arc::new(AtomicBool::new(false)),
+            worker: None,
+            lock_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        };
+        let status = StatusInfo {
+            state: "ready".to_string(),
+            tree: Some(info.clone()),
+            spot_request: Some(req),
+            ..Default::default()
+        };
+        install_session(app, session, status);
+        Ok(info)
     })
     .await
-    .map_err(|e| bad_request(e.to_string()))?;
-    // (now that the old one is gone: a GPU has that much more room)
-    let info = tree_info(&solver);
-
-    let session = Session {
-        solver: Arc::new(Mutex::new(solver)),
-        stop: Arc::new(AtomicBool::new(false)),
-        worker: None,
-        lock_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-    };
-    let status = StatusInfo {
-        state: "ready".to_string(),
-        tree: Some(info.clone()),
-        spot_request: Some(req),
-        ..Default::default()
-    };
-    let st = state.clone();
-    tokio::task::spawn_blocking(move || install_session(&st, session, status))
-        .await
-        .map_err(|e| bad_request(e.to_string()))?;
-    Ok(Json(info))
 }
 
 /// What the replaced session learned, when the new spot is an edit of its
@@ -2496,16 +2514,12 @@ async fn stop_solve(State(state): State<Arc<AppState>>) -> Json<serde_json::Valu
     Json(serde_json::json!({"ok": true}))
 }
 
-/// Install a new postflop session under the session lock. Any session that
-/// acquired a solve worker while the caller was building or loading (the
-/// window between its stop_current and this install — the slot is None, so
-/// a concurrent build's stop_current joins nothing) is stopped and joined
-/// first. Otherwise that worker ran on as an orphan, writing iteration and
-/// history into the NEW session's status, unstoppable until max_iterations.
+/// Install a new postflop session under the session lock, within
+/// `replace_postflop`. Should there be one with a solve worker, that is
+/// stopped and joined first. Otherwise it ran on as an orphan, writing
+/// iteration and history into the NEW session's status, unstoppable until
+/// max_iterations.
 fn install_session(state: &Arc<AppState>, session: Session, status: StatusInfo) {
-    let _turn = lock_unpoisoned(&OPENING);
-    // (the other spot may be one for three players)
-    multiway_api::drop_session();
     let _ending = lock_unpoisoned(&state.ending);
     let mut guard = without_solve(state);
     *guard = Some(session);
@@ -7852,8 +7866,11 @@ async fn load_solve(
     // probe spot (tree, no arenas) coexists with the old session; the loaded
     // arenas are allocated after the old ones are freed.
     let storage = storage_from_env();
-    let _room = kept::make_room(&state).await;
-    let cap_mb = mem_cap_mb() + old_arena_credit_mb(&state) + multiway_api::arena_credit_mb();
+    let room = kept::make_room(&state).await;
+    let cap_mb = mem_cap_mb()
+        + old_arena_credit_mb(&state)
+        + multiway_api::arena_credit_mb()
+        + multiway4_api::arena_credit_mb();
     let probe_path = path_str.clone();
     let mut probe = tokio::task::spawn_blocking(move || peek_save(&probe_path, cap_mb, storage))
         .await
@@ -7881,63 +7898,54 @@ async fn load_solve(
     let trust_readout = probe.trust.take().and_then(|dial| dial.readout);
     drop(probe); // free the probe tree before the real load rebuilds it
 
-    // The save is vetted: now stop any running solve and drop the old
-    // session (a disk race between the peek and this load remains possible
-    // but the cheap failure modes are all caught above).
-    let st = state.clone();
-    tokio::task::spawn_blocking(move || {
-        stop_current(&st, true);
-        // One postflop spot at a time: a loaded 3-way spot goes too.
-        multiway_api::drop_session();
+    #[cfg(test)]
+    let _mw = multiway_api::MW_TEST_LOCK.lock().await;
+    // The save is vetted: now the old session goes (a disk race between the
+    // peek and this load remains possible, but the cheap failure modes are
+    // all caught above).
+    replace_postflop(state, move |app, old| {
+        let _room = room;
+        drop(old);
+        let mut solver = Solver::load_with_storage(&path_str, storage)?;
+        let positions = clean_positions(solver.positions.clone());
+        solver.positions = positions.clone();
+        let spot = &solver.spot;
+        let info = tree_info(&solver);
+        let iteration = solver.iteration;
+        let trust = solver.trust();
+        let spot_pot = spot.tree.config.starting_pot;
+        let mut spot_request = spot_request_from_config(&spot.config);
+        if let Some(req) = spot_request.as_mut() {
+            req.positions = positions;
+        }
+        let session = Session {
+            solver: Arc::new(Mutex::new(solver)),
+            stop: Arc::new(AtomicBool::new(false)),
+            worker: None,
+            lock_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        };
+        app.kept.settled(&resize::Of::Two(session.solver.clone()));
+        let status = StatusInfo {
+            state: "done".to_string(),
+            iteration,
+            exploit_pct: exploit_pct.unwrap_or(0.0),
+            exploit_chips: exploit_pct.unwrap_or(0.0) / 100.0 * spot_pot,
+            history: (exploit_pct.map(|exploit_pct| HistoryPoint {
+                iteration,
+                exploit_pct,
+            }))
+            .into_iter()
+            .collect(),
+            tree: Some(info.clone()),
+            spot_request,
+            trust,
+            trust_readout,
+            ..Default::default()
+        };
+        install_session(app, session, status);
+        Ok(info)
     })
     .await
-    .map_err(|e| bad_request(e.to_string()))?;
-    let mut solver =
-        tokio::task::spawn_blocking(move || Solver::load_with_storage(&path_str, storage))
-            .await
-            .map_err(|e| bad_request(e.to_string()))?
-            .map_err(bad_request)?;
-
-    let positions = clean_positions(solver.positions.clone());
-    solver.positions = positions.clone();
-    let spot = &solver.spot;
-    let info = tree_info(&solver);
-    let iteration = solver.iteration;
-    let trust = solver.trust();
-    let spot_pot = spot.tree.config.starting_pot;
-    let mut spot_request = spot_request_from_config(&spot.config);
-    if let Some(req) = spot_request.as_mut() {
-        req.positions = positions;
-    }
-    let session = Session {
-        solver: Arc::new(Mutex::new(solver)),
-        stop: Arc::new(AtomicBool::new(false)),
-        worker: None,
-        lock_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-    };
-    state.kept.settled(&resize::Of::Two(session.solver.clone()));
-    let status = StatusInfo {
-        state: "done".to_string(),
-        iteration,
-        exploit_pct: exploit_pct.unwrap_or(0.0),
-        exploit_chips: exploit_pct.unwrap_or(0.0) / 100.0 * spot_pot,
-        history: (exploit_pct.map(|exploit_pct| HistoryPoint {
-            iteration,
-            exploit_pct,
-        }))
-        .into_iter()
-        .collect(),
-        tree: Some(info.clone()),
-        spot_request,
-        trust,
-        trust_readout,
-        ..Default::default()
-    };
-    let st = state.clone();
-    tokio::task::spawn_blocking(move || install_session(&st, session, status))
-        .await
-        .map_err(|e| bad_request(e.to_string()))?;
-    Ok(Json(info))
 }
 
 fn sizes_to_string(sizes: &[solver::tree::BetSize]) -> String {
@@ -7989,19 +7997,48 @@ fn spot_request_from_config(config: &SpotConfig) -> Option<SpotRequest> {
     })
 }
 
-async fn list_saves() -> Json<Vec<String>> {
-    let mut names = Vec::new();
+#[derive(Serialize)]
+struct SavedSolve {
+    name: String,
+    players: u8,
+}
+
+async fn list_saves() -> Result<Json<Vec<SavedSolve>>, ApiError> {
+    // Listing a three-player save also reads its header.
+    tokio::task::spawn_blocking(saved_solves)
+        .await
+        .map(Json)
+        .map_err(|e| bad_request(e.to_string()))
+}
+
+fn saved_solves() -> Vec<SavedSolve> {
+    let mut saves = Vec::new();
     if let Ok(entries) = std::fs::read_dir(saves_dir()) {
-        for e in entries.flatten() {
-            if let Some(name) = e.file_name().to_str()
-                && let Some(stem) = name.strip_suffix(".gto")
-            {
-                names.push(stem.to_string());
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let path = entry.path();
+            let players = match path.extension().and_then(|e| e.to_str()) {
+                Some("gto") => 2,
+                Some("gto4") => 4,
+                _ => continue,
+            };
+            if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
+                saves.push(SavedSolve {
+                    name: name.into(),
+                    players,
+                });
             }
         }
     }
-    names.sort();
-    Json(names)
+    saves.extend(
+        multiway_api::saved_names()
+            .into_iter()
+            .map(|name| SavedSolve { name, players: 3 }),
+    );
+    saves.sort_by(|a, b| (a.players, &a.name).cmp(&(b.players, &b.name)));
+    saves
 }
 
 async fn get_presets() -> Json<serde_json::Value> {
@@ -8319,6 +8356,7 @@ async fn main() {
             tower_http::services::ServeDir::new(solver::assets::shipped("docs")),
         )
         .merge(multiway_api::routes())
+        .merge(multiway4_api::routes())
         .fallback_service(serve_dir)
         .layer(axum::middleware::from_fn(page_files::keep_only_the_same))
         .layer(axum::middleware::from_fn(preflop_game::note))

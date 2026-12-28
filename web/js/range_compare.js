@@ -42,8 +42,9 @@ export function rangeStats(hands, pot) {
     if (h.ev != null) { ev += h.ev * w; evW += w; }
     if (h.eq != null) { eq += h.eq * w; eqW += w; }
   }
-  const avgEv = evW > 1e-12 ? ev / evW : null;
-  const avgEq = eqW > 1e-12 ? eq / eqW : null;
+  // (with four players the masses can be very small)
+  const avgEv = evW > 0 ? ev / evW : null;
+  const avgEq = eqW > 0 ? eq / eqW : null;
   const eqr = avgEv != null && avgEq > 1e-9 && pot > 0 ? avgEv / (avgEq * pot) : null;
   return { combos, ev: avgEv, eq: avgEq, eqr };
 }

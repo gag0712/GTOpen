@@ -30,7 +30,7 @@ for (const width of [320, 760, 761, 844, 960, 1440]) assert.equal(says(width, '.
 for (const width of [320, 390, 480]) {
   assert.equal(says(width, '.why-row .t', 'grid-column'), '1 / -1', `at ${width} px`);
   assert.equal(says(width, '.filter-suits', 'flex-wrap'), 'wrap', `at ${width} px`);
-  assert.equal(says(width, '.cmp.three .cmp-row', 'gap'), '0 6px', `at ${width} px`);
+  assert.equal(says(width, '.cmp.multi .cmp-row', 'gap'), '0 6px', `at ${width} px`);
 }
 assert.equal(says(481, '.why-row .t', 'grid-column'), undefined, 'beside the bar where there is room');
 

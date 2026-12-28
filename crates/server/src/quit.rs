@@ -19,7 +19,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, Router};
 use serde::Deserialize;
 
-use crate::{hands, lock_unpoisoned, multiway_api, why_three, ApiError, AppState};
+use crate::{hands, lock_unpoisoned, resize, why_three, ApiError, AppState};
 
 /// How long requests other than saves may still take once QUIT is confirmed.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -38,7 +38,7 @@ pub(crate) struct QuitRequest {
 /// What the user would lose by quitting now, in words; empty when nothing runs.
 fn running(app: &AppState) -> Vec<&'static str> {
     let mut what = Vec::new();
-    if lock_unpoisoned(&app.status).state == "running" || multiway_api::running() {
+    if resize::solving(app) {
         what.push("a postflop solve");
     }
     let lab = lock_unpoisoned(&app.preflop)
