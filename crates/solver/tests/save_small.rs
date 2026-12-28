@@ -188,19 +188,14 @@ fn a_player_model_finds_in_a_small_save_what_it_finds_in_the_solve() {
     }
 }
 
-/// How much longer it takes than going on without the file. DCFR keeps more
-/// of what it learned the older it gets, and the file holds the play only, so
-/// it loses more than the other two; one board says little about it.
+/// How much longer it takes than going on without the file. One board says
+/// little about it: DCFR takes from 0.9 to 1.4 times as long.
 #[test]
 fn solving_goes_on_from_a_small_save() {
-    for (algo, boards, longer) in [
-        (
-            Algorithm::Dcfr,
-            &["KsQs2d7h", "8h7h3d2s", "Td9s6s4h"][..],
-            1.75,
-        ),
-        (Algorithm::CfrPlus, &["KsQs2d7h"], 1.35),
-        (Algorithm::PcfrPlus, &["KsQs2d7h"], 1.35),
+    for (algo, boards) in [
+        (Algorithm::Dcfr, &["KsQs2d7h", "8h7h3d2s", "Td9s6s4h"][..]),
+        (Algorithm::CfrPlus, &["KsQs2d7h"]),
+        (Algorithm::PcfrPlus, &["KsQs2d7h"]),
     ] {
         let to = |s: &mut Solver, goal: f64| {
             let start = s.iteration;
@@ -226,8 +221,40 @@ fn solving_goes_on_from_a_small_save() {
             (whole, small) = (whole + a, small + b);
         }
         assert!(
-            small as f64 <= whole as f64 * longer + 10.0,
+            small as f64 <= whole as f64 * 1.35 + 10.0,
             "{algo:?}: {whole} rounds from 0.3 to 0.1%, from the small saves {small}"
+        );
+    }
+}
+
+/// Going on from an accurate solve must not undo it. With one regret size for
+/// all hands that play alike, as the files before 1.133.0 have, the first of
+/// these got 1.3 times worse on the way, and other turns up to 5 times.
+#[test]
+fn going_on_from_an_accurate_save_does_not_make_it_worse() {
+    for board in ["KsQs2d7h", "8h7h3d2s", "Td9s6s4h"] {
+        let mut s = solved(board, 0, Storage::Compressed);
+        while pct(&s) > 0.05 {
+            for _ in 0..10 {
+                s.iterate();
+            }
+        }
+        let mut t = through_file(&s, &format!("accurate{board}"), Storage::Compressed);
+        let start = pct(&t);
+        let mut worst = start;
+        for _ in 0..20 {
+            for _ in 0..5 {
+                t.iterate();
+            }
+            worst = worst.max(pct(&t));
+        }
+        println!(
+            "{board}: {} rounds, {start}% of the pot, {worst}% at worst",
+            s.iteration
+        );
+        assert!(
+            worst < start * 1.2 && pct(&t) < start,
+            "{board}: {start}% of the pot became {worst}% on the way"
         );
     }
 }
@@ -342,10 +369,13 @@ fn a_damaged_or_foreign_file_is_refused() {
         assert!(open(&bad).is_err(), "a flipped bit at {at} went unnoticed");
         assert!(look(&bad[start..]).is_err(), "a look at {at} saw nothing");
     }
-    // cut short, also right at the end
+    // cut short, also right at the end, and a byte too many
     for cut in [start, start + 5, whole.len() / 2, whole.len() - 1] {
         assert!(open(&whole[..cut]).is_err(), "cut at {cut}");
+        assert!(look(&whole[start..cut]).is_err(), "a look at {cut}");
     }
+    let more = [&whole[..], b"!"].concat();
+    assert!(open(&more).is_err() && look(&more[start..]).is_err());
     // a tree of another size: the play would land on the wrong decisions
     let text = String::from_utf8_lossy(&whole[..start])
         .replace("\"effective_stack\":200.0", "\"effective_stack\":90.0");
@@ -361,7 +391,13 @@ const FIRST: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/small_save_v2.bin"
 );
-/// The same solve as 1.72.0 wrote it, without traces.
+/// The same solve as 1.129.0 wrote it, with one size of regrets for all hands
+/// that play alike.
+const GROUPS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/small_save_v2_groups.bin"
+);
+/// And as the versions from 1.72.0 on wrote it, without traces either.
 const BEFORE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/small_save_v1.bin"
@@ -373,9 +409,10 @@ fn packed(file: &[u8]) -> &[u8] {
     &file[ends.map(|b| b.0).nth(1).unwrap() + 1..]
 }
 
-/// A file written by the first version whose small saves have traces (1.129.0,
-/// and the original's of that kind). When this fails, people's saves no longer
-/// open: give the new kind a magic of its own and keep the old way of reading.
+/// A file written by the first version that says how large each hand's regrets
+/// are: the original GTOpen, whose 1.87.0 began with this kind (here 1.133.0).
+/// When this fails, people's saves no longer open: give the new kind a magic of
+/// its own and keep the old way of reading.
 #[test]
 fn a_file_of_the_first_version_opens() {
     let s = Solver::load(FIRST).unwrap();
@@ -392,6 +429,25 @@ fn a_file_of_the_first_version_opens() {
     let again = std::fs::read(&path).unwrap();
     std::fs::remove_file(path).unwrap();
     assert!(packed(&again) == packed(&std::fs::read(FIRST).unwrap()));
+}
+
+/// The files from before that go on opening. Their first line is that of today,
+/// so only the header says which kind they are.
+#[test]
+fn a_file_with_one_size_for_a_group_of_hands_opens() {
+    let mut s = Solver::load(GROUPS).unwrap();
+    assert_eq!((s.iteration, s.locks.len()), (60, 1));
+    let gap = pct(&s);
+    assert!((gap - FIRST_GAP).abs() < 0.002, "{gap}% of the pot");
+    // and are saved again in the kind of today
+    let path = path("groups");
+    s.save_small(path.to_str().unwrap(), None).unwrap();
+    let mut again = Solver::load(path.to_str().unwrap()).unwrap();
+    let file = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(String::from_utf8_lossy(&file).contains("\"regret_sizes\":true}\n"));
+    let (most, _) = apart(&mut s, &mut again);
+    assert!(most < 1e-6, "off by {most}");
 }
 
 /// The files of the versions before that (from 1.72.0 on) go on opening, with
@@ -440,7 +496,7 @@ fn a_file_without_traces_opens() {
     std::fs::remove_file(path).unwrap();
 }
 
-/// Their accuracy, % of the pot.
+/// Their accuracy, % of the pot. (The first two files hold the same play.)
 const FIRST_GAP: f64 = 0.0807;
 const BEFORE_GAP: f64 = 0.0769;
 

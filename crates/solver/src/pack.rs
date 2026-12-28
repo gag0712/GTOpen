@@ -4,26 +4,30 @@
 //! bytes, 8 bytes for each hand and action, so a flop takes gigabytes. What
 //! a solve is opened for needs far less: how often each hand takes each
 //! action. This module writes those shares in steps of about a tenth of a
-//! percent and packs them; both engines use it (`PackedSolve`).
+//! percent and packs them, for the two-player and the three-player engine
+//! (`PackedSolve`).
 //!
 //! What else a solve needs to go on is worked out again when it is read:
 //!
 //! * A strategy sum is the share times how often the hand gets to the
 //!   decision times the weight of the rounds so far. The first two are the
 //!   play itself, the third follows from the number of rounds.
-//! * Regrets start as the shares times the usual regret of the hands that
-//!   play alike at the decision, a byte for each such group (`group`). What an
-//!   action was behind by is not kept: DCFR halves it every round, so the
-//!   first few rounds find it again. Measured (2026-12-25, five turns, two
-//!   flops and two rivers, from 0.3% to 0.1% of the pot): 80 rounds where the
-//!   solve itself took 71, and over 250 from the shares alone.
+//! * Regrets start as the shares times what the hand's regrets add up to, which
+//!   is written to half an octave (`Street::sizes`). What an action was behind
+//!   by is not kept: DCFR halves it every round, so the first few rounds find it
+//!   again. The size has to be the hand's own. With one for all hands that play
+//!   alike (`Holds::sizes`) an accurate solve got worse before it got better,
+//!   as its regrets, and with them the play, moved too fast. Measured
+//!   (2026-12-28, twelve turns, on to 0.4 times where they were): from 0.07% of
+//!   the pot 1.25 times the rounds of the solve itself and never worse than at
+//!   the start, against 1.4 times and up to 3.7 times worse on the way.
 //!
 //! Less than half a step is no step. For two players the file also says how
 //! many octaves below that such a share lies (`trace`), and its strategy sum
 //! starts from the middle of the octave. The play is the same without it, but a
 //! player model multiplies the shares it finds (`rake_to_target`): a hand that
 //! folds once in 10,000 times can be made to fold, one that never does cannot.
-//! Files for three players are without it (`Shared::traces`): they have no such
+//! Files for three players are without it (`Holds::traces`): they have no such
 //! models. So are those of two players from before there were traces.
 //!
 //! Only the branches the solver walks are written; the suits that mirror
@@ -36,7 +40,8 @@
 //!
 //! The data is a list of blocks: one for the first street, then one for each
 //! deal, holding the street after it for every card. Blocks of the last
-//! street are packed and unpacked in parallel.
+//! street are packed and unpacked in parallel. A solve with a free villain
+//! (`rnr.rs`) has a second list, of his play alone.
 
 use std::{
     io::{Read, Write},
@@ -69,9 +74,11 @@ const LEAST_SHARE: f32 = 1.0 / 4096.0;
 const LEAST_ARRIVAL: [f32; 3] = [1.0 / 8.0, 1.0 / 32.0, 1.0 / 128.0];
 /// How many octaves below half a step a share is told apart in, at most.
 const TRACES: u8 = 5;
-/// How far a group's usual regret may lie below the largest of its decision,
-/// in half octaves: a thousandth, so that it too survives 16-bit storage.
+/// How far a hand's regrets may lie below the largest of its decision, in half
+/// octaves: a thousandth, so that they too survive 16-bit storage.
 const REGRET_SPAN: u8 = 20;
+/// Up to how far off its guess a hand's regret size has odds of its own.
+const SIZE_LEVELS: usize = 8;
 /// Blocks packed or unpacked at once.
 const BATCH: usize = 256;
 /// The length that stands for the end of the blocks.
@@ -303,12 +310,19 @@ const LEVELS: u32 = 4;
 /// trace (0 is never), a step or more, or no such hand.
 const LEFT: usize = TRACES as usize + 3;
 
+/// How well the hands a regret size is guessed from agree: 0 to 3 half octaves
+/// apart, one such hand, or none.
+const AGREE: usize = 6;
+/// Odds for one regret size: as guessed, above it, and further off than that.
+const SIZE_ODDS: usize = 2 + SIZE_LEVELS;
+
 /// The odds of one block. They start even and follow the block.
 struct Model {
     none: Vec<Odds>,
     all: Vec<Odds>,
     between: Vec<Odds>,
     traces: Vec<Odds>,
+    sizes: Vec<Odds>,
 }
 
 impl Model {
@@ -318,6 +332,7 @@ impl Model {
             all: vec![Odds::EVEN; DID * DID * PLACE * 2 * STEPS.len()],
             between: vec![Odds::EVEN; (DID * DID * PLACE) << LEVELS],
             traces: vec![Odds::EVEN; LEFT * LEFT * (TRACES as usize + 1)],
+            sizes: vec![Odds::EVEN; AGREE * 2 * SIZE_ODDS],
         }
     }
 }
@@ -508,6 +523,17 @@ struct Job {
     arrival: Vec<Arc<Arrival>>,
 }
 
+/// What a file says beside the shares.
+#[derive(Clone, Copy)]
+pub(crate) struct Holds {
+    /// How rare the rarest actions are (`trace`).
+    pub traces: bool,
+    /// How large each hand's regrets are. Files from before 1.133.0 have one
+    /// size for all hands that play alike (`group`). They are read and not
+    /// written.
+    pub sizes: bool,
+}
+
 /// What both directions share.
 struct Shared<'a, S> {
     solve: &'a S,
@@ -515,8 +541,7 @@ struct Shared<'a, S> {
     costs: Costs,
     /// The weight of all rounds so far in a strategy sum.
     rounds: f32,
-    /// Whether the file says how rare the rarest actions are (`trace`).
-    traces: bool,
+    holds: Holds,
 }
 
 /// The walk through one block.
@@ -594,7 +619,7 @@ impl<S: PackedSolve, C: Coder> Street<'_, S, C> {
         let part = |h: usize| arrival.part[h].max(often * LEAST_ARRIVAL[kind[h] as usize]);
         // only the finest steps have traces: the other hands hardly get here
         let levels: Vec<u8> = (0..nh)
-            .map(|h| match self.of.traces && kind[h] == 0 && live(h) {
+            .map(|h| match self.of.holds.traces && kind[h] == 0 && live(h) {
                 true => trace_levels(part(h), often),
                 false => 0,
             })
@@ -636,35 +661,31 @@ impl<S: PackedSolve, C: Coder> Street<'_, S, C> {
                 shares[h] = STEPS[kind[h] as usize];
             }
         }
-        let group = |h: usize| group(&shares, h, nh, STEPS[kind[h] as usize]);
-        // the usual regret of each group: what its hands' add up to
-        let mut usual = vec![(0f64, 0u32); na + 1];
-        if !self.fill {
-            for h in (0..nh).filter(|&h| live(h)) {
-                let u = &mut usual[group(h)];
-                u.0 += (0..na)
-                    .map(|a| regrets[a * nh + h].max(0.0) as f64)
-                    .sum::<f64>();
-                u.1 += 1;
-            }
-        }
-        let mut codes: Vec<u8> = (usual.iter())
-            .map(|&(sum, n)| regret_code(sum / n.max(1) as f64))
+        let groups: Vec<u8> = (0..nh)
+            .map(|h| match live(h) {
+                true => group(&shares, h, nh, STEPS[kind[h] as usize]) as u8,
+                false => 0,
+            })
             .collect();
-        let least = (codes.iter().max()).map_or(0, |c| c.saturating_sub(REGRET_SPAN));
-        for (code, (_, n)) in codes.iter_mut().zip(&usual) {
-            if *n > 0 {
-                *code = (*code).max(least);
+        let sizes = if self.of.holds.sizes {
+            let mut codes = vec![0u8; nh];
+            if !self.fill {
+                for h in (0..nh).filter(|&h| live(h)) {
+                    let all = (h..na * nh).step_by(nh);
+                    codes[h] = regret_code(all.map(|i| regrets[i].max(0.0) as f64).sum());
+                }
             }
-        }
-        let usual: Vec<f32> = (codes.iter())
-            .map(|&code| regret_size(self.coder.plain(code as u32, 8) as u8))
-            .collect();
+            self.sizes(player, arrival, &groups, &mut codes);
+            codes
+        } else {
+            let usual: Vec<u8> = (0..=na).map(|_| self.coder.plain(0, 8) as u8).collect();
+            groups.iter().map(|&g| usual[g as usize]).collect()
+        };
         if self.fill {
             for h in (0..nh).filter(|&h| live(h)) {
                 let steps = STEPS[kind[h] as usize] as f32;
                 let sum = part(h) * self.of.rounds;
-                let regret = usual[group(h)];
+                let regret = regret_size(sizes[h]);
                 for i in (h..na * nh).step_by(nh) {
                     let v = shares[i] as f32;
                     freq[i] = (v + trace_steps(traces[i])) / steps * sum;
@@ -727,6 +748,59 @@ impl<S: PackedSolve, C: Coder> Street<'_, S, C> {
         }
     }
 
+    /// Pack or unpack how large each hand's regrets are (`regret_code`): how far
+    /// below the largest of the decision, guessed from the hands like it. `at`
+    /// says who is there and `groups` who plays alike.
+    fn sizes(&mut self, player: usize, at: &Arrival, groups: &[u8], codes: &mut [u8]) {
+        let top = codes.iter().copied().max().unwrap_or(0);
+        let top = self.coder.plain(top as u32, 8) as u8;
+        if top == 0 {
+            // no round was played: nobody has any
+            codes.fill(0);
+            return;
+        }
+        let classes = &self.of.classes[player];
+        let mut near = Near::new();
+        // no code goes down to 0, which stands for none at all
+        let lowest = REGRET_SPAN.min(top - 1) as i32;
+        let mut below = vec![0i32; codes.len()];
+        for h in (0..codes.len()).filter(|&h| at.lost[h] != GONE) {
+            let near = near.next(classes[h], h);
+            let known = |n: u16| below[n as usize];
+            let (guess, agree) = match near {
+                [Near::NONE, _] => (0, AGREE - 1),
+                [a, Near::NONE] => (known(a), AGREE - 2),
+                [a, b] => {
+                    let apart = known(a).abs_diff(known(b)) as usize;
+                    ((known(a) + known(b) + 1) / 2, apart.min(AGREE - 3))
+                }
+            };
+            let alike = near[0] != Near::NONE && groups[near[0] as usize] == groups[h];
+            let odds = &mut self.model.sizes[(agree * 2 + alike as usize) * SIZE_ODDS..];
+            let c = &mut self.coder;
+            let v = ((top - codes[h]) as i32).min(lowest) - guess;
+            let mut off = 0;
+            if !c.bit(&mut odds[0], v == 0) {
+                // one way only where the other has no room
+                let up = guess < lowest && (guess == 0 || c.bit(&mut odds[1], v > 0));
+                let most = if up { lowest - guess } else { guess };
+                off = 1;
+                while off < most {
+                    let odds = &mut odds[1 + (off as usize).min(SIZE_LEVELS)];
+                    if !c.bit(odds, v.abs() > off) {
+                        break;
+                    }
+                    off += 1;
+                }
+                if !up {
+                    off = -off;
+                }
+            }
+            below[h] = guess + off;
+            codes[h] = top - below[h] as u8;
+        }
+    }
+
     /// Pack or unpack the traces of what comes to no step. `levels` is how many
     /// each hand has, 0 for one without.
     fn traces(&mut self, player: usize, levels: &[u8], shares: &[u16], traces: &mut [u8]) {
@@ -766,8 +840,9 @@ impl<S: PackedSolve, C: Coder> Street<'_, S, C> {
     }
 }
 
-/// Which hands' regrets are likely to be of a size: those that (nearly)
-/// always take the same action, by that action, and those that mix.
+/// Which hands play alike, so that their regrets are likely to be of a size:
+/// those that (nearly) always take the same action, by that action, and those
+/// that mix.
 fn group(shares: &[u16], h: usize, nh: usize, steps: u16) -> usize {
     let na = shares.len() / nh;
     (0..na)
@@ -775,12 +850,12 @@ fn group(shares: &[u16], h: usize, nh: usize, steps: u16) -> usize {
         .unwrap_or(na)
 }
 
-/// A usual regret in one byte, in half octaves.
-fn regret_code(mean: f64) -> u8 {
-    if !(mean > 0.0 && mean.is_finite()) {
+/// How large regrets are in one byte, in half octaves.
+fn regret_code(sum: f64) -> u8 {
+    if !(sum > 0.0 && sum.is_finite()) {
         return 0;
     }
-    ((mean.log2() * 2.0).round() + 128.0).clamp(1.0, 255.0) as u8
+    ((sum.log2() * 2.0).round() + 128.0).clamp(1.0, 255.0) as u8
 }
 
 fn regret_size(code: u8) -> f32 {
@@ -791,7 +866,7 @@ fn regret_size(code: u8) -> f32 {
 }
 
 impl<S: PackedSolve> Shared<'_, S> {
-    fn new(solve: &S, algo: Algorithm, iteration: u32, traces: bool) -> Shared<'_, S> {
+    fn new(solve: &S, algo: Algorithm, iteration: u32, holds: Holds) -> Shared<'_, S> {
         let cards = 5 - solve.to_come();
         let rounds = match iteration {
             // a solve that begins again against a player model still plays its
@@ -806,7 +881,7 @@ impl<S: PackedSolve> Shared<'_, S> {
             classes: solve.hands().iter().map(|h| classes(h)).collect(),
             costs: Costs::new(),
             rounds: rounds as f32,
-            traces,
+            holds,
         }
     }
 
@@ -967,20 +1042,25 @@ pub(crate) fn write<S: PackedSolve>(
     traces: bool,
     w: &mut impl Write,
 ) -> Result<(), String> {
-    let of = Shared::new(solve, algo, iteration, traces);
+    let holds = Holds {
+        traces,
+        sizes: true,
+    };
+    let of = Shared::new(solve, algo, iteration, holds);
     of.write(&of.start(), w)?;
     w.write_all(&END.to_le_bytes()).map_err(|e| e.to_string())
 }
 
-/// Fill the empty `solve` with what `write` packed.
+/// Fill the empty `solve` with what `write` packed. After the last list of a
+/// file comes `at_end`.
 pub(crate) fn read<S: PackedSolve>(
     solve: &S,
     algo: Algorithm,
     iteration: u32,
-    traces: bool,
+    holds: Holds,
     r: &mut impl Read,
 ) -> Result<(), String> {
-    let of = Shared::new(solve, algo, iteration, traces);
+    let of = Shared::new(solve, algo, iteration, holds);
     of.read(&of.start(), r)?;
     match get_block(r)? {
         None => Ok(()),
@@ -988,10 +1068,21 @@ pub(crate) fn read<S: PackedSolve>(
     }
 }
 
-/// Whether all blocks are there and undamaged, without unpacking them.
-pub(crate) fn check(r: &mut impl Read) -> Result<(), String> {
-    while get_block(r)?.is_some() {}
-    Ok(())
+/// Whether all blocks of `lists` lists are there and undamaged, without
+/// unpacking them, and nothing else is.
+pub(crate) fn check(r: &mut impl Read, lists: usize) -> Result<(), String> {
+    for _ in 0..lists {
+        while get_block(r)?.is_some() {}
+    }
+    at_end(r)
+}
+
+/// Nothing follows the last list.
+pub(crate) fn at_end(r: &mut impl Read) -> Result<(), String> {
+    match r.read(&mut [0u8; 1]).map_err(|e| e.to_string())? {
+        0 => Ok(()),
+        _ => Err("the save is damaged".into()),
+    }
 }
 
 #[cfg(test)]
@@ -1166,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn a_usual_regret_fits_in_a_byte() {
+    fn the_size_of_regrets_fits_in_a_byte() {
         for x in [1e-12, 3e-4, 0.7, 1.0, 55.0, 1e9] {
             let back = regret_size(regret_code(x)) as f64;
             assert!((back / x).log2().abs() <= 0.2501, "{x} became {back}");
@@ -1183,17 +1274,26 @@ mod tests {
         put_block(&mut file, b"").unwrap();
         let open = file.clone();
         file.extend(END.to_le_bytes());
-        check(&mut &file[..]).unwrap();
-        assert_eq!(check(&mut &open[..]).unwrap_err(), SHORT);
+        let lists = |file: &[u8], n| check(&mut &file[..], n);
+        let check = |file: &[u8]| lists(file, 1);
+        check(&file).unwrap();
+        assert_eq!(check(&open).unwrap_err(), SHORT);
         for cut in 0..file.len() {
-            assert!(check(&mut &file[..cut]).is_err(), "cut at {cut}");
+            assert!(check(&file[..cut]).is_err(), "cut at {cut}");
         }
         let mut bad = file.clone();
         bad[9] ^= 4; // inside "one"
-        assert_eq!(check(&mut &bad[..]).unwrap_err(), "the save is damaged");
+        assert_eq!(check(&bad).unwrap_err(), "the save is damaged");
+        let more = [&file[..], b"!"].concat();
+        assert_eq!(check(&more).unwrap_err(), "the save is damaged");
+        // a second list, where the header says so and only there
+        let two = [&file[..], &file].concat();
+        lists(&two, 2).unwrap();
+        assert_eq!(lists(&two, 1).unwrap_err(), "the save is damaged");
+        assert_eq!(lists(&file, 2).unwrap_err(), SHORT);
         // a length far past the end is not believed
         bad = file;
         bad[3] = 0x7f;
-        assert_eq!(check(&mut &bad[..]).unwrap_err(), SHORT);
+        assert_eq!(check(&bad).unwrap_err(), SHORT);
     }
 }

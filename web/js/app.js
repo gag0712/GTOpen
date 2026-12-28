@@ -1228,18 +1228,19 @@ function syncSolveActions() {
   const running = st?.state === 'running';
   const done = !!st && st.iteration > 0 && (st.state === 'done' || st.state === 'stopped');
   const blocked = setupPlayers === 4 && state.fourBlocked;
-  $('btn-build').disabled = !!(state.building || blocked);
+  // a save that is being opened takes the place of what is open, as a build
+  // does: neither starts while the other is at work
+  const busy = !!(state.building || state.loading);
+  $('btn-build').disabled = !!(busy || blocked);
+  $('btn-load').disabled = busy;
   const label = state.drift ? 'REBUILD & SOLVE' : done ? 'RE-SOLVE' : 'SOLVE';
   for (const id of ['btn-solve', 'btn-solve-top']) {
     // while the tree builds the button keeps the word that was pressed and
     // is dimmed: the status still describes the tree being replaced, so the
     // label would flip to RE-SOLVE for the length of the build
     if (!state.building && $(id).textContent !== label) $(id).textContent = label;
-    $(id).disabled = !!(state.building || state.loading || (blocked && (!state.built || state.drift)));
+    $(id).disabled = !!(busy || (blocked && (!state.built || state.drift)));
   }
-  // a save that is being opened takes the place of what is open, as a build
-  // does: neither starts while the other is at work
-  $('btn-build').disabled = $('btn-load').disabled = !!(state.building || state.loading);
   $('solve-controls').classList.toggle('hidden', !state.built);
   // SOLVE and STOP share one place, in the header and on the page (as in the
   // Preflop Lab): STOP takes it while a solve runs
@@ -1784,11 +1785,15 @@ async function saveSolve() {
   const players = spotPlayers();
   const there = writtenOver(savedSolves.filter(sv => sv.players === players).map(sv => sv.name), name);
   if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
+  const spot = state.builtFingerprint;
   try {
     await whileBusy($('btn-save'), 'saving…', () => api.save(name));
     clearError();
-    state.saved = true;
-    state.savedAs = { name, players };
+    // (another spot can be built, or this one solved on, before a big one is written)
+    if (state.builtFingerprint === spot && !state.running) {
+      state.saved = true;
+      state.savedAs = { name, players };
+    }
     toast('saved');
     refreshSaves();
   } catch (e) { reportError(e, saveSolve); }
@@ -1844,7 +1849,6 @@ async function loadPicked() {
       const st = await api.status();
       if (st && st.spot_request) {
         browser.setPositions(pick.players > 2 ? null : st.spot_request.positions);
-        await applySpotToSetup(st.spot_request);
         // a page refresh restores SETUP from this key: left on the last BUILT
         // spot, the refreshed page would call the loaded solve "SETUP changed"
         // and offer to rebuild it
@@ -1852,6 +1856,7 @@ async function loadPicked() {
           localStorage.setItem(pick.players > 2 ? `gtopen-last-spot-${pick.players}` : 'gtopen-last-spot',
             JSON.stringify(st.spot_request));
         } catch { /* storage full */ }
+        await applySpotToSetup(st.spot_request);
       }
     } catch (e) { reportError(e, null, 'SETUP not updated'); }
     toast('loaded — go to BROWSE');

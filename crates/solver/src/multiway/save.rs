@@ -84,6 +84,10 @@ pub struct MwSaveHeader {
     /// Nodes of the tree and numbers held for each player (small saves).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<[u64; 4]>,
+    /// Whether a small save says how large each hand's regrets are. Before
+    /// 1.133.0 it was said of groups of hands (`pack::Holds`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    regret_sizes: Option<bool>,
     /// The rules of the tree; `None` in a save from before they were named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<MwRules>,
@@ -188,6 +192,7 @@ fn header(s: &MwSolver, exploit_pct_pot: Option<f64>) -> MwSaveHeader {
         locks_moved: s.locks_moved().then_some(true),
         use_isomorphism: (!s.use_isomorphism).then_some(false),
         shape: None,
+        regret_sizes: None,
         rules: Some(s.spot.tree.rules),
     }
 }
@@ -205,6 +210,7 @@ pub fn save_small(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> 
     let mut w = BufWriter::new(w);
     let hdr = MwSaveHeader {
         shape: Some(shape(&s.spot)),
+        regret_sizes: Some(true),
         ..header(s, exploit_pct_pot)
     };
     let magic = match s.spot.config.tree.side_gains {
@@ -323,7 +329,7 @@ pub fn check(
     let spot = spot_of(&mut r, &head, max_nodes)?;
     validate_locks(&spot, &head.header)?;
     if head.small {
-        pack::check(&mut r)?;
+        pack::check(&mut r, 1)?;
     }
     Ok((head.header, spot))
 }
@@ -375,7 +381,12 @@ pub fn load(r: impl Read + Seek, storage: Storage) -> Result<(MwSolver, MwSaveHe
         }
     }
     if small {
-        pack::read(&s, s.algo, s.iteration, false, &mut r)?;
+        let holds = pack::Holds {
+            traces: false,
+            sizes: hdr.regret_sizes.unwrap_or(false),
+        };
+        pack::read(&s, s.algo, s.iteration, holds, &mut r)?;
+        pack::at_end(&mut r)?;
         s.mark_sym_dirty();
         return Ok((s, hdr));
     }

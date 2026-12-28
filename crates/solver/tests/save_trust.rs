@@ -273,9 +273,9 @@ fn a_small_save_is_the_same_game() {
             let read = of(&saved).readout;
             t.save_small_read(file.path(), None, read.as_ref()).unwrap();
             assert!(of(&file.bytes()).readout.is_some());
-            // and it goes on from there. (Its regrets are a stand-in, so it gets
-            // a little worse first, as every small save does. Without the villain
-            // who learns these would begin at 30 to 47% of the pot.)
+            // and it goes on from there. (Its regrets are a stand-in, so it may
+            // get a little worse first. Without the villain who learns these would
+            // begin at 30 to 47% of the pot.)
             let on: Vec<f64> = (0..10)
                 .map(|_| {
                     (0..5).for_each(|_| t.iterate());
@@ -283,7 +283,7 @@ fn a_small_save_is_the_same_game() {
                 })
                 .collect();
             assert!(
-                on.iter().all(|&x| x < 3.0 * before + 0.05) && on[9] < before + 0.02,
+                on.iter().all(|&x| x < 1.5 * before + 0.05) && on[9] < before + 0.02,
                 "{board}, villain {villain}: {before}% went on as {on:?}"
             );
         }
@@ -322,7 +322,7 @@ fn a_dial_that_was_set_before_the_model_is_kept_too() {
 }
 
 /// Where the dial changes nothing the save is the one it always was: fully
-/// trusted, or with no model to trust. A full one keeps the level for later.
+/// trusted, or with no model to trust. Only the level is in it, for later.
 #[test]
 fn without_the_dial_a_save_is_what_it_was() {
     let file = File::new("plain");
@@ -342,16 +342,19 @@ fn without_the_dial_a_save_is_what_it_was() {
                 continue; // that one is for the model
             }
             s.set_trust(idle).unwrap();
-            assert!(file.small(&s) == small, "{idle:?}");
-            assert_eq!(file.open(Storage::Compressed).trust(), None);
-            let kept = edited(&full, b"GTOSOLVE2\n", |h| {
-                if let Some(level) = idle {
-                    h["trust"] = level.into();
-                }
-            });
-            let now = file.full(&mut s);
-            assert!(edited(&now, b"GTOSOLVE2\n", |_| ()) == kept, "{idle:?}");
-            assert_eq!(file.open(Storage::Compressed).trust(), idle);
+            for (was, magic) in [(&small, b"GTOSOLVER\n"), (&full, b"GTOSOLVE2\n")] {
+                let kept = edited(was, magic, |h| {
+                    if let Some(level) = idle {
+                        h["trust"] = level.into();
+                    }
+                });
+                let now = match magic {
+                    b"GTOSOLVER\n" => file.small(&s),
+                    _ => file.full(&mut s),
+                };
+                assert!(edited(&now, magic, |_| ()) == kept, "{idle:?}");
+                assert_eq!(file.open(Storage::Compressed).trust(), idle);
+            }
         }
         s.set_trust(None).unwrap();
     }
@@ -364,25 +367,36 @@ const BEFORE: &str = concat!(
     "/tests/fixtures/small_save_trust_v1.bin"
 );
 
-/// It goes on opening as the same game, also with the lines it would have had
-/// with a side game and with the seven-deuce prize (neither moves money here),
-/// and is saved again in the kind of today.
+/// The same solve as 1.129.0 wrote it, with traces. Of how large regrets are
+/// it says one number for all hands that play alike.
+const GROUPS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/small_save_trust_groups.bin"
+);
+
+/// Both go on opening as the same game, also with the lines they would have
+/// had with a side game and with the seven-deuce prize (neither moves money
+/// here), and are saved again in the kind of today.
 #[test]
-fn a_small_save_without_traces_opens() {
+fn an_older_small_save_with_the_dial_opens() {
     let file = File::new("before");
-    let before = std::fs::read(BEFORE).unwrap();
+    let [before, groups] = [BEFORE, GROUPS].map(|path| std::fs::read(path).unwrap());
     let nothing = serde_json::json!([[0.0, 0.0], [0.0, 0.0]]);
     let prize = serde_json::json!({ "gain": 5.0, "pay": 5.0 });
-    for (line, more, now) in [
-        (b"GTOSOLVET\n", None, b"GTOSOLVEV\n"),
-        (
-            b"GTOSOLVES\n",
-            Some(("side_gains", nothing)),
-            b"GTOSOLVEW\n",
-        ),
-        (b"GTOSOLVED\n", Some(("seven_deuce", prize)), b"GTOSOLVEX\n"),
+    // as 1.127.0 and 1.129.0 find them when they open them
+    let was = [15.745078, 7.879434, 59.986211];
+    let is = [15.739687, 7.876735, 59.986216];
+    let side_game = || Some(("side_gains", nothing.clone()));
+    let seven_deuce = || Some(("seven_deuce", prize.clone()));
+    for (old, evs, line, more, now) in [
+        (&before, was, b"GTOSOLVET\n", None, b"GTOSOLVEV\n"),
+        (&before, was, b"GTOSOLVES\n", side_game(), b"GTOSOLVEW\n"),
+        (&before, was, b"GTOSOLVED\n", seven_deuce(), b"GTOSOLVEX\n"),
+        (&groups, is, b"GTOSOLVEV\n", None, b"GTOSOLVEV\n"),
+        (&groups, is, b"GTOSOLVEW\n", side_game(), b"GTOSOLVEW\n"),
+        (&groups, is, b"GTOSOLVEX\n", seven_deuce(), b"GTOSOLVEX\n"),
     ] {
-        let old = edited(&before, line, |h| {
+        let old = edited(old, line, |h| {
             if let Some((key, value)) = more {
                 h["config"]["tree"][key] = value;
             }
@@ -391,16 +405,17 @@ fn a_small_save_without_traces_opens() {
         let mut s = file.open(Storage::Compressed);
         let who = (s.trust(), s.read_villain(), s.iteration);
         assert_eq!(who, (Some(0.5), Some(1), 100));
-        // as 1.127.0 finds it when it opens the file
         let is = s.trust_readout().unwrap();
-        for (was, is) in [
-            (15.745078, is.hero_ev_vs_read),
-            (7.879434, is.hero_ev_vs_mixture),
-            (59.986211, is.villain_best_response_ev),
-        ] {
+        for (was, is) in evs.iter().zip([
+            is.hero_ev_vs_read,
+            is.hero_ev_vs_mixture,
+            is.villain_best_response_ev,
+        ]) {
             assert!((was - is).abs() < 1e-3, "{was} chips became {is}");
         }
-        assert!(file.small(&s).starts_with(now));
+        let again = file.small(&s);
+        let header = String::from_utf8_lossy(&again[..header_end(&again)]);
+        assert!(again.starts_with(now) && header.contains("\"regret_sizes\":true"));
         let (most, _) = apart(&mut s, &mut file.open(Storage::Compressed));
         assert!(most < 1e-6, "off by {most}");
     }
@@ -482,6 +497,16 @@ fn a_damaged_file_with_the_dial_is_refused() {
         assert!(err.contains("cut short"), "at {cut}: {err}");
         assert!(look(&small[start..cut]).is_err(), "a look at {cut}");
     }
+    // a byte too many, and a header that keeps quiet about the second list
+    let more = [&small[..], b"!"].concat();
+    let alone = edited(&small, b"GTOSOLVEV\n", |h| {
+        h["trust"]["free"] = false.into()
+    });
+    for bad in [&more, &alone] {
+        assert!(file.refused(bad).contains("damaged"));
+    }
+    assert!(look(&more[start..]).is_err());
+    assert!(check_small(&s.spot, shape, false, &mut &small[start..]).is_err());
     for at in (second..small.len()).step_by((small.len() - second) / 20) {
         let mut bad = small.clone();
         bad[at] ^= 16;

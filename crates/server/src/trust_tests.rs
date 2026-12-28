@@ -523,12 +523,12 @@ async fn a_save_keeps_the_dial_child() {
     assert_eq!((back.trust, back.iteration), (Some(0.8), 0));
     assert!(back.trust_readout.is_none() && back.history.is_empty());
 
-    // and without the dial nothing of it
+    // and at 100% nothing of it but the level
     ask("/api/trust", serde_json::json!({"trust": 1.0})).await;
     ask("/api/save", named("full trust")).await;
     assert!(whole("full trust").starts_with(b"GTOSOLVER\n"));
     ask("/api/load", named("full trust")).await;
-    assert_eq!(shown().trust, None);
+    assert_eq!(shown().trust, Some(1.0));
 }
 
 /// The memory a save needs is counted with the villain who learns.

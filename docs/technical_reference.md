@@ -70,11 +70,11 @@ then still does.)
 ## Engine
 
 - **Algorithm**: Discounted CFR (α from 1.1 to 1.6 over the first 80 rounds,
-  β=0, γ=4; α=1.5 and γ=2 for solves that start on the river, and α=1.5 with
-  four players, who got there a little sooner with it) with alternating
-  updates, vectorized over hands. The data generator solves the flops it reads
-  turn ranges off with α=1.5 throughout: the pool's check solves them again with
-  the original GTOpen and compares the ranges after as many rounds. CFR+ and
+  β=0, γ=4; α=1.5 and γ=2 for solves that start on the river; α=1.5 with four
+  players) with alternating updates, vectorized over hands. The data
+  generator solves the flops it reads turn ranges off with α=1.5 throughout:
+  the pool's check solves them again and compares the ranges after as many
+  rounds, and uploads come from many versions. CFR+ and
   Predictive CFR+ (PCFR+) are selectable per solve (`POST /api/solve {"algorithm": "pcfr+"}` or `SOLVER_ALGO` in the CLI).
 - **Compressed arenas (16-bit)**: regrets stored as i16 and strategy
   sums as u16, quantized per node against the node's max magnitude — half the
@@ -615,22 +615,46 @@ checks the PCFR+ prediction-arena RAM budget even when the solve request keeps
 the algorithm inherited from a save.
 
 <a id="small-saves"></a>
-**Small saves.** The app's SAVE writes another kind, 20 to 45 times smaller, and
-`resume` and LOAD open both kinds. It holds how often each hand
-takes each action, in steps of 1/960 (coarser for hands that hardly get to the
-decision), packed with an arithmetic coder, and only for the branches the
-solver walks (`crates/solver/src/pack.rs`). Strategy sums are worked out again
-from the play and the number of rounds; regrets start as the shares times the
-usual size of the regrets at the decision. A loaded solve plays what was saved
-to within 0.05 points on average, its exploitability is the same to within
-0.005% of the pot, and going on from it takes more rounds than going on from a
-full save (from 0.3% to 0.1% of the pot over three turns 435 against 235; three
-players: a third to two thirds more, 20 to 35 rounds). Saving a loaded solve
-again gives the same file. Locks are kept to the last digit. The header also has
-the accuracy the solve was measured at (`exploit_pct`) and the size of its tree
-(`shape`), and every block of the file has a checksum, so a damaged or cut file
-is refused before the loaded spot is dropped. The full kind is there for a run
-that must go on exactly: `--save` of the CLI and `Solver::save`.
+**Small saves.** The app's SAVE writes another kind, 20 to 40 times smaller, and
+`resume` and LOAD open both kinds. It holds how often each hand takes each
+action, in steps of 1/960 (coarser for hands that hardly get to the decision),
+packed with an arithmetic coder, and only for the branches the solver walks
+(`crates/solver/src/pack.rs`). Strategy sums are worked out again from the play
+and the number of rounds; regrets start as the shares times what each hand's
+regrets add up to, which is in the file to half an octave. A loaded solve plays
+what was saved to within 0.05 points on average, and its exploitability is the
+same to within 0.01% of the pot. Going on from it takes 15 to 25% more rounds
+than going on from a full save (twelve turns, from 0.5, 0.2 and 0.07% of the pot
+down to 0.4 times that), and it does not get worse on the way. With three
+players it is as much (225 rounds against 190 on two turns, from 0.09%). EVs are
+the same to a few thousandths of the pot on lines that are played; where a
+player gets less than about once in 10,000 times they can be further off, as
+they follow from a range of rarest actions. Saving a loaded solve again gives
+the same file. Locks are kept to the last digit, as text in the header. A player
+model locks most decisions of its player, so with one the file is only 3 to 5
+times smaller. The header also has the accuracy the solve was measured at
+(`exploit_pct`) and the size of its tree (`shape`), and every block of the file
+has a checksum, so a damaged or cut file is refused before the loaded spot is
+dropped. So is one with anything behind the last block. The full kind is there
+for a run that must go on exactly: `--save` of the CLI and `Solver::save`.
+
+Before 1.133.0 a small save had one size of regrets for all hands that play
+alike, and solving on from one first made it worse. On three turns that was up
+to 3.7 times from 0.3% of the pot (410 rounds to a third of that, against 240
+now) and up to 4.4 times from 0.07% (735 rounds against 555, and 480 from full
+saves), on other turns five times, with three players three times. A size for
+each hand makes a file 10 to 25% larger, with three players 6 to 14%, with a
+player model 2%. The header says which kind it is: `regret_sizes` is true in the
+new one and missing in the old, and the first line is the same. That is how the
+original GTOpen has it (from its 1.87.0 on), so a small save of either program
+opens in the other: with two players both write the same bytes, with three the
+same play and a header that says the rules of the tree in another way (`rules`
+here, `old_unequal_stacks` and `old_chip_limit` there; each reads both). The old
+ones open as before and are saved again in the new kind. A version from before
+refuses the new ones. One that knows the first line (from 1.129.0 on, with three
+players from 1.122.2 on) does so only after it has closed the open solve ("the
+save does not fit its tree"): its look at a file checks the blocks, not the play
+in them.
 
 A player model multiplies the shares it finds (`rake_to_target`), so it can raise
 an action a hand takes once in 50,000 times and not one it never takes. In steps
@@ -654,12 +678,15 @@ an action a hand takes less than about once in 2,000 times.
 <a id="trust-saves"></a>
 A small save of a solve with the trust dial below 100% starts with `GTOSOLVEV`.
 The play of the free villain is packed behind that of the two players, which
-makes the file 4% larger, and the header has the level and the last readout. It
-is the same game that goes on, at the price of every small save: 470 rounds
-against 230 on the same three turns, with either player as the villain. Without
-him in the file he would have to begin as the model again and the averages at
-nothing (565 rounds). With the dial at 100%, or no model to trust, a small save
-is the one it always was, byte for byte.
+makes the file 5% larger, and the header has the level and the last readout. It
+is the same game that goes on: from 0.2 to 0.3% of the pot to a third of that it
+takes 360 rounds against 290 from full saves, on three turns with either player
+as the villain (545 before 1.133.0). On one of them it still gets worse first,
+up to 1.3 times for 20 rounds. Without him in the file he would have to begin as
+the model again and the averages at nothing. With the dial at 100%, or no model
+to trust, a small save is the one without the dial, but for the level in the
+header (`"trust":1.0`): it rides along for a model that is put on later. (Before
+1.133.0 small saves left such a level out.)
 
 <a id="save-lines"></a>
 **First lines of saves.** A program refuses a save whose first line it does not
@@ -667,7 +694,10 @@ know. So whatever an older one would drop, and then go on with another game, has
 a line of its own. The original GTOpen counts its lines up (2, 3, 4 ...). What
 only this program writes has a letter there, so that no line means one thing
 here and another there. What both write has the original's line and header, and
-each program opens the other's lines that it knows.
+each program opens the other's lines that it knows. Two kinds of spots are
+refused there all the same: those with a bet size that only this program has
+(`e`, `a300`), and some with two players and millions of chips, where the
+original's tree has a raise more that is a rounding error (`TreeBuilder::eps`).
 
 | Two players | Three players | What it is |
 | --- | --- | --- |

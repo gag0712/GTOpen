@@ -1,8 +1,9 @@
 // A report's flop and a hand of My Hands on their way into SETUP and Browse
 // (openReportSpot and openHandSpot of web/js/app.js): what fails on the way is
 // said, with a RETRY that goes the whole way again. And the ranges of any spot
-// put into SETUP (putRanges): all of them, or none. And a save (loadPicked):
-// what it asks first, and an open Browse page.
+// put into SETUP (putRanges): all of them, or none. And a save (saveSolve,
+// loadSolve, loadPicked): what it asks first, what waits for it, and an open
+// Browse page.
 // node tools/test_open_in_browse.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -97,6 +98,73 @@ assert.deepEqual([tabs, open], [['', '', 'QQ', '', 'JJ'], 0], 'BUILD TREE then s
     assert.match(asked, question);
     assert.equal(did.includes('a flop'), !asked, 'a no leaves the open solve alone');
   }
+
+  // SETUP cannot be filled: that is said, and a refreshed page still opens with the spot that is loaded
+  const kept = [], said = [];
+  Object.assign(page, {
+    state: {}, applySpotToSetup: async () => { throw new Error('no answer'); }, localStorage: { setItem: key => kept.push(key) },
+    reportError: (e, retry, what) => said.push(`${what}: ${e.message}`),
+  });
+  await loadPicked();
+  assert.deepEqual([said, kept], [['SETUP not updated: no answer'], ['gtopen-last-spot']]);
+}
+// ----- what is built or solved while a big save is still being written is not saved by it -----
+{
+  const at = app.indexOf('async function saveSolve('), end = app.indexOf('\n}\n', at) + 3;
+  const state = {};
+  let written;
+  const page = {
+    state, $: () => ({ value: 'a flop' }), sanitizeSaveName: s => s, savedSolves: [], writtenOver: () => null, spotPlayers: () => 2,
+    api: { save: () => new Promise(done => { written = done; }) }, whileBusy: (button, words, work) => work(),
+    clearError() {}, toast() {}, refreshSaves() {}, reportError: e => { throw e; },
+  };
+  const saveSolve = new Function('page', `with (page) { ${app.slice(at, end)}; return saveSolve; }`)(page);
+  for (const [meanwhile, saved] of [[{}, true], [{ builtFingerprint: 'another flop' }, false], [{ running: true }, false]]) {
+    Object.assign(state, { saved: false, running: false, builtFingerprint: 'this flop' });
+    const saving = saveSolve();
+    Object.assign(state, meanwhile);
+    written();
+    await saving;
+    assert.equal(state.saved, saved, JSON.stringify(meanwhile));
+  }
+}
+// ----- a save being opened takes the place of what is open, as a build does: neither starts while the other is at work -----
+{
+  const cut = name => { const at = app.search(new RegExp(`(async )?function ${name}\\(`)); return app.slice(at, app.indexOf('\n}\n', at) + 3); };
+  const state = {}, button = { textContent: 'LOAD' };
+  let loads = 0, opened;
+  const page = {
+    state, $: () => button, refreshSession() {},
+    loadPicked: () => { loads++; return new Promise(done => { opened = done; }); },
+  };
+  const names = ['whileBusy', 'loadSolve', 'buildTree', 'startSolve'];
+  const [, load, build, solve] = new Function('page', `with (page) { ${names.map(cut).join('')}; return [${names}]; }`)(page);
+  const opening = load();
+  assert.deepEqual([state.loading, button.disabled, button.textContent], [true, true, 'loading…']);
+  // (any of these would go on to what this page does not have)
+  assert.equal(await build(), false);
+  await solve();
+  await load();
+  opened();
+  await opening;
+  assert.deepEqual([state.loading, button.disabled, button.textContent], [false, false, 'LOAD']);
+  state.building = true;
+  await load();
+  assert.equal(loads, 1);
+  // four players: a spot too big for this computer keeps BUILD TREE shut as well, and SOLVE only when it would build
+  const off = (now, players = 4) => {
+    const buttons = {}, $ = id => (buttons[id] ??= { classList: { toggle() {} } });
+    new Function('state', 'setupPlayers', '$', `${cut('syncSolveActions')}; syncSolveActions();`)(now, players, $);
+    return Object.keys(buttons).filter(id => buttons[id].disabled && !id.startsWith('btn-stop')).join(' ');
+  };
+  const all = 'btn-build btn-load btn-solve btn-solve-top';
+  assert.equal(off({ built: true }), '');
+  assert.equal(off({ built: true, loading: true }), all);
+  assert.equal(off({ building: true }), all);
+  assert.equal(off({ built: true, loading: true, fourBlocked: true }), all);
+  assert.equal(off({ built: true, fourBlocked: true }), 'btn-build');
+  assert.equal(off({ built: true, drift: true, fourBlocked: true }), 'btn-build btn-solve btn-solve-top');
+  assert.equal(off({ built: true, drift: true, fourBlocked: true }, 2), '');
 }
 // ----- a solve from solve-cli can have a raise cap that SETUP does not show, and write a range in a way of its own:
 // ----- untouched, neither is an edit -----
