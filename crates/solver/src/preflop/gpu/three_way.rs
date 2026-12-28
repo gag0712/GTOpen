@@ -5,7 +5,7 @@
 //! these pots by sample deals, has no `ThreeWayGpu`: nothing is compiled,
 //! allocated or launched.
 use super::{
-    super::three_way::{ThreeWay, DIRECTIONS, PAIRS},
+    super::three_way::{blocked::Blocked, ThreeWay, DIRECTIONS, PAIRS},
     *,
 };
 
@@ -22,6 +22,7 @@ pub(super) struct ThreeWayGpu {
     d_others: CudaSlice<f32>,
     d_core: CudaSlice<f32>,
     d_hero: CudaSlice<f32>,
+    d_told_apart: CudaSlice<f32>,
 }
 
 /// Every pot that exactly three seats can win, in tree order.
@@ -55,7 +56,10 @@ pub(super) fn only_pots(s: &PreflopSolver) -> impl Iterator<Item = u32> {
 pub(super) fn bytes_of(jobs: usize) -> usize {
     match jobs {
         0 => 0,
-        _ => jobs * size_of::<Job>() + (2 * NUM_CLASSES + PAIRS) * DIRECTIONS * 4,
+        _ => {
+            let short = (2 * NUM_CLASSES + PAIRS) * DIRECTIONS;
+            jobs * size_of::<Job>() + (short + Blocked::NUMBERS) * size_of::<f32>()
+        }
     }
 }
 
@@ -85,15 +89,16 @@ impl ThreeWayGpu {
         if jobs.is_empty() {
             return Ok(None);
         }
-        let table = ThreeWay::shared();
-        let hero: Vec<f32> = table.hero().flatten().copied().collect();
+        let ThreeWay { short, blocked } = ThreeWay::shared();
+        let hero: Vec<f32> = short.hero().flatten().copied().collect();
         let module = crate::gpu::programs::module(ctx, include_str!("three_way.cu"))?;
         Ok(Some(Self {
             f_pots: module.load_function("pf_three_way").map_err(e)?,
             d_jobs: stream.clone_htod(jobs.as_flattened()).map_err(e)?,
-            d_others: stream.clone_htod(table.others.as_flattened()).map_err(e)?,
-            d_core: stream.clone_htod(table.core.as_flattened()).map_err(e)?,
+            d_others: stream.clone_htod(short.others.as_flattened()).map_err(e)?,
+            d_core: stream.clone_htod(short.core.as_flattened()).map_err(e)?,
             d_hero: stream.clone_htod(&hero).map_err(e)?,
+            d_told_apart: stream.clone_htod(&blocked.numbers()).map_err(e)?,
         }))
     }
 }
@@ -127,6 +132,7 @@ impl PreflopGpu {
                 .arg(&t.d_others)
                 .arg(&t.d_core)
                 .arg(&t.d_hero)
+                .arg(&t.d_told_apart)
                 .arg(&self.d_reach_src)
                 .arg(&self.d_reach)
                 .arg(&self.d_reach_mass)

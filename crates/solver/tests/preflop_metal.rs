@@ -612,23 +612,25 @@ fn three_players_exactly() {
 }
 
 /// Against two players who call with one kind of hand each: many of the seat's
-/// cannot be dealt beside theirs (none with an ace beside aces twice).
+/// cannot be dealt beside theirs (none with an ace beside aces twice), or
+/// hardly, where they have a few of all others too.
 #[test]
 fn three_players_of_whom_two_have_one_hand() {
     const ACES: usize = NUM_CLASSES - 1;
     const KINGS: usize = ACES - 14;
     const ACE_KING: [usize; 2] = [12 * 13 + 11, 11 * 13 + 12]; // suited, offsuit
     let kind = json!({"stack": 20.0, "add_allin": true});
-    for hands in [
+    let hands = [
         [ACES, ACES],
         [KINGS, ACES],
         [ACE_KING[0], ACES],
         [ACE_KING[1], ACE_KING[0]],
         [0, KINGS],
-    ] {
-        println!("{hands:?}");
+    ];
+    for (hands, others) in hands.iter().flat_map(|h| [(h, 0.0), (h, 1e-3)]) {
+        println!("{hands:?}, and {others} of the others");
         let only = |hand: usize| {
-            let mut calls = policy(0.0, 0.0);
+            let mut calls = policy(others, 0.0);
             calls.call[hand] = 1.0;
             Some(model(vec![Some(calls); NUM_BUCKETS]))
         };

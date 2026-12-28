@@ -195,12 +195,16 @@ game). Config shape (see `PreflopConfig` in
   `coupled_deck_v1`), and so does RE-SOLVE. Build a fresh game to change models.
   V2 saves require model metadata and are refused by old binaries.
 - The exact table itself (`cache/preflop_eq169x3_exact.bin`) is read by tests and
-  by `build_three_way_table`, which makes `preflop/three_way/short.bin` from it:
-  what a solve prices with, compiled into the program. Run it from the
-  repository's root after a change of `three_way/squeeze.rs`. All three engines
-  read the short form, so change its layout in all of them (`gpu/three_way.cu`,
-  `metal/preflop/kernels.metal`). Tests: `cargo test --release -p solver --lib
-  three_way`, on a card `--lib three_way_tests`.
+  by `build_three_way_table`, which makes what a solve prices with from it, two
+  files compiled into the program: the short form (`preflop/three_way/short.bin`)
+  and the deals with a pair that both opponents hold most of the time
+  (`blocked.bin`: without them aces against two such ranges of aces were off by
+  more than half of the pot, up to 1.122.2). Run it from the repository's root
+  after a change of `three_way/squeeze.rs` or `three_way/blocked.rs`. All three
+  engines read both, so change their layout and the sums in all of them
+  (`gpu/three_way.cu`, `metal/preflop/kernels.metal`). Tests: `cargo test
+  --release -p solver --lib three_way`, on a card `--lib three_way_tests`, on a
+  Mac's GPU `--features metal --test preflop_metal three_players`.
 - A round learns on a share of the samples, 64 at first, another run of them
   for every seat's update (`preflop/sample_share.rs`). The rule for how many is
   `SharePlan`, and both loops of the server ask it at each check. Cards and a
