@@ -4,7 +4,8 @@
 //! * The full one (`Solver::save`) holds the raw f32 arenas and goes on to
 //!   the last bit. It is always full precision regardless of the in-RAM
 //!   storage mode, so files written by compressed and uncompressed solvers
-//!   are interchangeable (and older saves keep loading).
+//!   are interchangeable (and older saves keep loading). It is the kind the
+//!   original GTOpen writes, and each opens the other's.
 //! * The small one (`Solver::save_small`) holds how often each hand takes
 //!   each action, packed (`pack.rs`): about a thirtieth of the size. The app
 //!   writes this kind. It answers everything the full one does; solving on
@@ -29,6 +30,7 @@ use crate::{
     cfr::{Algorithm, Solver},
     game::{Dealt, HandInfo, Spot, SpotConfig},
     pack::{self, PackedSolve, Step},
+    query::PROFILE_LABEL,
     rnr::{villain_of, Trust, TrustReadout},
     store::{Storage, Store},
     tree::{KIND_ACTION, KIND_CHANCE, SENTINEL},
@@ -38,88 +40,85 @@ const MAGIC: &[u8] = b"GTOSOLVE2\n";
 /// Tournament (ICM) saves: older binaries refuse them instead of continuing
 /// the arenas as a chip-EV game.
 const MAGIC_ICM: &[u8] = b"GTOSOLVE3\n";
-/// Small saves, with or without payouts or a side game.
-const MAGIC_SMALL: &[u8] = b"GTOSOLVE5\n";
-/// Small saves up to 1.122.0, none of a side game. The original GTOpen has the
-/// same line over its full saves of a game with one: `Kind::with` tells the two
-/// apart by their headers.
-const MAGIC_SMALL_BEFORE: &[u8] = b"GTOSOLVE4\n";
-/// Small and full saves of a solve that trusts a player model less than fully,
-/// with or without payouts: older binaries refuse them instead of going on
-/// with the hero's numbers against the model alone. Letters, because the
-/// original GTOpen goes on counting: neither program may take a save of the
-/// other for another kind.
+/// Full saves of a cash game with a side game, and of a solve with the "trust
+/// the read" dial below 100%, whatever the game: older binaries would drop
+/// either and go on. Small saves had the same two lines, up to 1.122.0 the one
+/// and in 1.122.1 the other: `kinds` tells them apart by the header.
+const MAGIC_SIDE_GAME: &[u8] = b"GTOSOLVE4\n";
+const MAGIC_TRUST: &[u8] = b"GTOSOLVE5\n";
+/// Small saves of a solve without the dial, with or without payouts or a side
+/// game. The original GTOpen does not know small saves and goes on counting its
+/// lines: with a letter neither program takes a save of the other for another
+/// kind.
+const MAGIC_SMALL: &[u8] = b"GTOSOLVEP\n";
+/// Small saves of a solve with the dial below 100%, without a side game and
+/// with one: older binaries know the first and not the second.
 const MAGIC_TRUST_SMALL: &[u8] = b"GTOSOLVET\n";
-const MAGIC_TRUST: &[u8] = b"GTOSOLVEU\n";
-/// Small and full saves of a cash game with a side game, with the dial below
-/// 100% or not: older binaries would drop the side game and go on with the
-/// numbers as if only the chips counted. (A small one without the dial has
-/// `MAGIC_SMALL` since 1.122.1.)
 const MAGIC_SIDE_GAME_SMALL: &[u8] = b"GTOSOLVES\n";
-const MAGIC_SIDE_GAME: &[u8] = b"GTOSOLVEG\n";
+/// What full saves with the dial and with a side game had from 1.118.4 on,
+/// up to 1.122.1.
+const MAGIC_TRUST_BEFORE: &[u8] = b"GTOSOLVEU\n";
+const MAGIC_SIDE_GAME_BEFORE: &[u8] = b"GTOSOLVEG\n";
 
-/// What the magic line of a save says about it.
+/// Whether a file that starts with `magic` is a save this version reads.
+pub fn known_magic(magic: &[u8]) -> bool {
+    !kinds(magic).is_empty()
+}
+
+/// What a save with this magic line can be: small or full, with the dial or
+/// without, with a side game or without. `None` where the header says. A full
+/// one and a small one can have the same line: only a small one has a `shape`.
+fn kinds(magic: &[u8]) -> &'static [(bool, Option<bool>, Option<bool>)] {
+    const NO: Option<bool> = Some(false);
+    const YES: Option<bool> = Some(true);
+    match magic {
+        MAGIC | MAGIC_ICM => &[(false, NO, NO)],
+        MAGIC_SIDE_GAME => &[(false, NO, YES), (true, NO, NO)],
+        MAGIC_TRUST => &[(false, YES, None), (true, NO, None)],
+        MAGIC_SMALL => &[(true, NO, None)],
+        MAGIC_TRUST_SMALL => &[(true, YES, NO)],
+        MAGIC_SIDE_GAME_SMALL => &[(true, None, YES)],
+        MAGIC_TRUST_BEFORE => &[(false, YES, NO)],
+        MAGIC_SIDE_GAME_BEFORE => &[(false, None, YES)],
+        _ => &[],
+    }
+}
+
+/// What a save is, by its magic line and its header.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Kind {
     /// The small kind, not the full one.
     pub small: bool,
-    /// Solved with the "trust the read" dial below 100%. The lines for a side
-    /// game leave this to the header.
+    /// Solved with the "trust the read" dial below 100%.
     pub trust: bool,
-    /// A cash game with a side game. `MAGIC_SMALL` leaves this to the header.
+    /// A cash game with a side game.
     pub side_game: bool,
-    /// The line is `MAGIC_SMALL_BEFORE`.
-    before: bool,
 }
 
 impl Kind {
-    pub fn of(magic: &[u8]) -> Result<Kind, String> {
-        let (small, trust, side_game) = match magic {
-            MAGIC | MAGIC_ICM => (false, false, false),
-            MAGIC_SMALL | MAGIC_SMALL_BEFORE => (true, false, false),
-            MAGIC_TRUST => (false, true, false),
-            MAGIC_TRUST_SMALL => (true, true, false),
-            MAGIC_SIDE_GAME => (false, false, true),
-            MAGIC_SIDE_GAME_SMALL => (true, false, true),
-            _ => return Err("not a solver save file".to_string()),
-        };
-        Ok(Kind {
-            small,
-            trust,
-            side_game,
-            before: magic == MAGIC_SMALL_BEFORE,
-        })
-    }
-
-    /// The kind once the header has been read: whether it has a `shape`, which
-    /// only small saves do, a side game, and a dial.
-    pub fn with(self, shape: bool, side_game: bool, dial: bool) -> Result<Kind, String> {
-        let plain_small = self.small && !self.trust && !self.side_game;
-        let kind = if self.before && side_game && !shape {
-            // a full save from the original GTOpen (1.74.0 and later)
-            Kind {
-                small: false,
-                side_game,
-                ..self
-            }
-        } else if plain_small && !self.before {
-            Kind { side_game, ..self }
-        } else if self.side_game {
-            Kind {
-                trust: dial,
-                ..self
-            }
-        } else {
-            self
-        };
-        if kind.side_game != side_game {
+    /// `shape`, `side_game` and `dial`: whether the header has them.
+    pub fn of(magic: &[u8], shape: bool, side_game: bool, dial: bool) -> Result<Kind, String> {
+        let kinds = kinds(magic);
+        // (a small one that lost its shape is refused with the tree)
+        let (small, its_dial, its_side_game) = *(kinds.iter())
+            .find(|kind| kind.0 == shape)
+            .or(kinds.first())
+            .ok_or("not a solver save file")?;
+        if its_side_game.is_some_and(|there| there != side_game) {
             return Err("bad header: its side game does not fit this kind of save".into());
         }
-        Ok(kind)
+        if its_dial.is_some_and(|there| there != dial) {
+            return Err("bad header: its level of trust does not fit this kind of save".into());
+        }
+        Ok(Kind {
+            small,
+            trust: dial,
+            side_game,
+        })
     }
 }
 
-/// The "trust the read" dial in the header of a save.
+/// The "trust the read" dial in the header of a small save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedTrust {
     /// The dial, below 1.
@@ -133,26 +132,70 @@ pub struct SavedTrust {
     pub readout: Option<TrustReadout>,
 }
 
-impl SavedTrust {
-    /// See that the header of a save has the dial its kind says and the model
-    /// it is about. Returns the villain whose numbers follow those of the two
-    /// players, if they do. The locks must have been checked.
+/// The dial in the header of a save.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SavedDial {
+    /// That of a small one. (A full one had the same from 1.118.4 to 1.122.1.)
+    Small(SavedTrust),
+    /// That of a full one, as the original GTOpen has it: the level alone, also
+    /// where it changes nothing yet. Whose free villain's numbers end the file
+    /// is said beside it.
+    Level(f32),
+}
+
+impl SavedDial {
+    pub fn level(&self) -> f32 {
+        match self {
+            SavedDial::Small(dial) => dial.level,
+            SavedDial::Level(level) => *level,
+        }
+    }
+
+    /// The dial of a save if it changes the solve. `free_villain` and
+    /// `lock_labels` are the header's.
+    pub fn acting(
+        dial: Option<&SavedDial>,
+        free_villain: Option<usize>,
+        lock_labels: &[(u32, String)],
+    ) -> Option<SavedTrust> {
+        match dial? {
+            SavedDial::Small(dial) => Some(dial.clone()),
+            SavedDial::Level(level) => {
+                let model = |(_, label): &(u32, String)| label.starts_with(PROFILE_LABEL);
+                let acts = *level < 1.0 && lock_labels.iter().any(model);
+                acts.then_some(SavedTrust {
+                    level: *level,
+                    free: free_villain.is_some(),
+                    readout: None,
+                })
+            }
+        }
+    }
+
+    /// See that the dial of a save has a level that can be, and a player model
+    /// if it changes the solve (`acting`). Returns the villain whose numbers
+    /// follow those of the two players, if they do. The locks and their labels
+    /// must have been checked.
     pub fn check(
-        dial: Option<&SavedTrust>,
-        kind: Kind,
+        dial: Option<&SavedDial>,
+        acting: Option<&SavedTrust>,
+        free_villain: Option<usize>,
         spot: &Spot,
         lock_labels: &[(u32, String)],
     ) -> Result<Option<usize>, String> {
-        match dial {
-            None if !kind.trust => Ok(None),
-            Some(dial) if kind.trust && (0.0..1.0).contains(&dial.level) => {
-                let labels = lock_labels.iter().map(|(idx, l)| (*idx, l.as_str()));
-                let villain = villain_of(spot, labels)
-                    .ok_or("bad header: a level of trust, but no player model")?;
-                Ok(dial.free.then_some(villain))
-            }
-            _ => Err("bad header: its level of trust does not fit this kind of save".into()),
+        if dial.is_some_and(|dial| !(0.0..=1.0).contains(&dial.level())) {
+            return Err("bad header: its level of trust is not between 0 and 1".into());
         }
+        let labels = lock_labels.iter().map(|(idx, l)| (*idx, l.as_str()));
+        let villain = acting.and_then(|_| villain_of(spot, labels));
+        if acting.is_some_and(|dial| dial.level >= 1.0 || villain.is_none()) {
+            return Err("bad header: a level of trust that changes nothing".into());
+        }
+        if free_villain.is_some_and(|free| villain != Some(free)) {
+            return Err("bad header: a free villain, but no player model of his".into());
+        }
+        Ok(villain.filter(|_| acting.is_some_and(|dial| dial.free)))
     }
 }
 
@@ -203,11 +246,13 @@ struct Header {
     exploit_pct: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shape: Option<[u64; 3]>,
-    // Written while the dial changes the solve, in the two kinds of saves that
-    // are for it. A dial at 100%, or with no model to trust, is not kept: the
-    // save is then the one it always was.
+    // The "trust the read" dial. A small save has it only where it changes the
+    // solve, and is otherwise the one it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    trust: Option<SavedTrust>,
+    trust: Option<SavedDial>,
+    // Full saves only: the player whose free villain's numbers end the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    free_villain: Option<usize>,
 }
 
 /// Nodes of the tree and numbers held for each player: a small save says what
@@ -386,30 +431,23 @@ impl Solver {
             Some(_) => MAGIC_TRUST_SMALL,
         };
         w.write_all(magic).map_err(|e| e.to_string())?;
-        let mut header = Header {
+        let saved_dial = |dial: Trust| SavedTrust {
+            level: dial.trust,
+            free: Played::free(self).is_some(),
+            readout: readout.filter(|r| r.is_of(&dial)).cloned(),
+        };
+        let header = Header {
             exploit_pct,
             shape: Some(shape(&self.spot)),
+            trust: dial.map(|dial| SavedDial::Small(saved_dial(dial))),
             ..self.header()
         };
-        if let (Some(trust), Some(dial)) = (&mut header.trust, dial) {
-            trust.readout = readout.filter(|r| r.is_of(&dial)).cloned();
-        }
         write_header(w, &header)?;
         pack::write(&Played::main(self), self.algo, self.iteration, w)?;
         match Played::free(self) {
             Some(free) => pack::write(&free, self.algo, self.iteration, w),
             None => Ok(()),
         }
-    }
-
-    /// The dial as a save has it: none unless it changes the solve.
-    fn saved_trust(&self) -> Option<SavedTrust> {
-        let Trust { trust, .. } = self.rnr_active()?;
-        Some(SavedTrust {
-            level: trust,
-            free: Played::free(self).is_some(),
-            readout: None,
-        })
     }
 
     /// The parts of a full save, in the order of `parts`.
@@ -448,23 +486,29 @@ impl Solver {
             locks_moved: self.locks_moved().then_some(true),
             exploit_pct: None,
             shape: None,
-            trust: self.saved_trust(),
+            trust: None,
+            free_villain: None,
         }
     }
 
     fn write_full(&self, w: &mut BufWriter<std::fs::File>) -> Result<(), String> {
-        let magic = if self.spot.config.tree.side_gains.is_some() {
-            MAGIC_SIDE_GAME
-        } else if self.rnr_active().is_some() {
+        let magic = if self.rnr_active().is_some() {
             MAGIC_TRUST
         } else if self.spot.config.tree.icm.is_some() {
             MAGIC_ICM
+        } else if self.spot.config.tree.side_gains.is_some() {
+            MAGIC_SIDE_GAME
         } else {
             MAGIC
         };
         w.write_all(magic).map_err(|e| e.to_string())?;
-        write_header(w, &self.header())?;
         let free = Played::free(self).and(self.read_villain());
+        let header = Header {
+            trust: self.trust().map(SavedDial::Level),
+            free_villain: free,
+            ..self.header()
+        };
+        write_header(w, &header)?;
         for (store, p) in self.saved_arenas().into_iter().zip(parts(free)) {
             let write_slice = |w: &mut BufWriter<std::fs::File>, slice: &[f32]| {
                 w.write_all(&(slice.len() as u64).to_le_bytes())
@@ -496,16 +540,21 @@ impl Solver {
     pub fn read_from(mut r: impl BufRead, storage: Storage) -> Result<Solver, String> {
         let mut magic = [0u8; 10];
         r.read_exact(&mut magic).map_err(|e| e.to_string())?;
-        let line = Kind::of(&magic)?;
+        if !known_magic(&magic) {
+            return Err("not a solver save file".to_string());
+        }
         let mut header_line = Vec::new();
         r.read_until(b'\n', &mut header_line)
             .map_err(|e| e.to_string())?;
         let header: Header =
             serde_json::from_slice(&header_line).map_err(|e| format!("bad header: {e}"))?;
-        let kind = line.with(
+        let (dial, free_villain) = (header.trust.as_ref(), header.free_villain);
+        let acting = SavedDial::acting(dial, free_villain, &header.lock_labels);
+        let kind = Kind::of(
+            &magic,
             header.shape.is_some(),
             header.config.tree.side_gains.is_some(),
-            header.trust.is_some(),
+            acting.is_some(),
         )?;
         let small = kind.small;
         // Lenient: a saved config may carry sizing quirks the pre-validation
@@ -530,7 +579,8 @@ impl Solver {
         validate_locks(&spot, &header.locks).map_err(|e| format!("bad lock section: {e}"))?;
         validate_lock_labels(&spot, &header.locks, &header.lock_labels)
             .map_err(|e| format!("bad lock_labels section: {e}"))?;
-        let free = SavedTrust::check(header.trust.as_ref(), kind, &spot, &header.lock_labels)?;
+        let labels = &header.lock_labels;
+        let free = SavedDial::check(dial, acting.as_ref(), free_villain, &spot, labels)?;
         let mut solver = Solver::with_storage(Arc::new(spot), storage);
         solver.iteration = header.iteration;
         // A save without these fields predates them and was solved with the
@@ -560,7 +610,7 @@ impl Solver {
         solver.lock_labels = header.lock_labels.into_iter().collect();
         solver.positions = header.positions;
         solver.locks_moved = header.locks_moved.unwrap_or(false);
-        solver.trust = header.trust.map(|dial| dial.level);
+        solver.trust = dial.map(SavedDial::level);
         if free.is_some() {
             // (still empty, like the arenas they are made after)
             solver.sync_free_arenas(solver.rnr_active());

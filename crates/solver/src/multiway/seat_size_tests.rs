@@ -199,7 +199,7 @@ fn menus_per_seat_solve_and_survive_a_save_with_locks() {
         let gap = s.progress(0.0).exploit_pct_pot;
         assert!(gap < 0.5, "{gap}");
         let file = bytes(&mut s);
-        assert!(file.starts_with(b"GTOMW4\n"), "older programs refuse it");
+        assert!(file.starts_with(b"GTOMWF\n"), "older programs refuse it");
         assert!(peek(&file[..]).unwrap().locks.is_empty());
         let (t, _) = load(Cursor::new(&file[..]), storage).unwrap();
         assert_eq!(t.spot.config.tree.sizing[1][2].bet.len(), 2);
@@ -217,7 +217,7 @@ fn menus_per_seat_solve_and_survive_a_save_with_locks() {
         s.restart_after_locks();
         (0..30).for_each(|_| s.iterate());
         let file = bytes(&mut s);
-        assert!(file.starts_with(b"GTOMW4\n"));
+        assert!(file.starts_with(b"GTOMWF\n"));
         let (t, _) = load(Cursor::new(&file[..]), storage).unwrap();
         assert_eq!(t.locks, s.locks);
         let v = node_view(&t, &at).unwrap();
@@ -228,7 +228,7 @@ fn menus_per_seat_solve_and_survive_a_save_with_locks() {
         // a small save keeps both
         let mut small = Vec::new();
         save_small(&s, Some(1.5), &mut small).unwrap();
-        assert!(small.starts_with(b"GTOMW6\n"), "older programs refuse it");
+        assert!(small.starts_with(b"GTOMWP\n"), "older programs refuse it");
         check(Cursor::new(&small[..]), None).unwrap();
         let (t, _) = load(Cursor::new(&small[..]), storage).unwrap();
         assert_eq!(text(&t.spot.tree), text(&s.spot.tree));

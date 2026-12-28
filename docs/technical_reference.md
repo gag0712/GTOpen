@@ -217,9 +217,9 @@ never takes tells him he faces the free villain.
   - STOP ends the sweep with the levels it finished.
   - The curve stays through later plain solves, so you can pick a level and RE-SOLVE. A lock edit clears it.
   - While a sweep runs, `/api/trust` is refused.
-- **Browse.** With a villain locked, the model's chip in the LOCKS list shows the trust level. A click on it drops the TRUST THE READ box down over the grid: the slider (5% steps), the last readout and SWEEP. The sweep curve plots the hero's EV against the read (solid) and his worst case (dashed) over trust, and clicking a point sets that level.
+- **Browse.** With a villain locked, the model's chip in the LOCKS list shows the trust level (also when this browser does not know the model by name, as with a save made elsewhere). A click on it drops the TRUST THE READ box down over the grid: the slider (5% steps), the last readout and SWEEP. The sweep curve plots the hero's EV against the read (solid) and his worst case (dashed) over trust, and clicking a point sets that level.
 - **After a refresh.** The preflop line and the models of a spot are page memory (`browser.preflop`). When the page has none for the spot the server holds, `restoreLabContext` (app.js) finds the export it was built from among the ones SEND TO POSTFLOP kept in this browser (`gtopen-pfl-spots`), comparing pot, stack and both ranges as SETUP writes them (`web/js/lab_context.js`). Which seat's model is on comes from the lock history's `profile_players` on every Browse refresh.
-- **Saves.** A save keeps the level and the free villain, so LOAD brings back the same game: the level, the play, the last readout, and SOLVE goes on from there. A sweep's curve is not in it. See [saves](#trust-saves).
+- **Saves.** A save keeps the level and the free villain, so LOAD brings back the same game: the level, the play, the last readout, and SOLVE goes on from there. (A full one has no readout: the next solve measures it.) A sweep's curve is not in it. Programs that do not know the dial refuse the file, because they would go on at full trust. See [saves](#trust-saves).
 - **Reports.** A vs-villain report takes `villain.trust`. The hero then re-adapts at that level, and each flop's `villain_lock.trust` holds the readout. The REPORTS form adds the level to the villain's name, so the library and Compare show it.
 
 ## Trust the read (preflop hero mode)
@@ -251,7 +251,7 @@ In Preflop Lab hero mode every other seat is frozen, and a seat with a profile p
   - `POST /api/preflop/trust {"trust": p|null}` sets the dial; it is refused while a solve runs.
   - `/api/preflop/status` mirrors `trust` and `trust_seats` (the seats it acts on), and `trust_readout` is measured at each accuracy check.
   - Table, hero or lock changes clear the readout.
-- **Saves** of a game with the dial on use the format for the trust dial, `GTOPREFLOPT` (a superset of version 14; not the next letter, because the original GTOpen goes on counting with F), so older programs refuse them rather than go on with the hero's numbers against the reads alone. The level is in the header, the readout with the last accuracy check (`measured`), and the free types' regrets and sums end the file. SOLVE goes on from there, on the CPU to the last bit. Where the dial does nothing (no hero, or nobody to read) the file is the one it always was.
+- **Saves** of a game with the dial on use `GTOPREFLOPG` (version 16, a superset of 15, the same in the original GTOpen), so older programs refuse them rather than go on with the hero's numbers against the reads alone. The level is in the header (`trust`), the readout with the last accuracy check (`measured`), and the free types' regrets and sums end the file (`free_seats` names their seats). SOLVE goes on from there, on the CPU to the last bit. Where the dial does nothing (no hero, or nobody to read) the file has the format it always had, and the level for later. 1.118.4 to 1.122.1 wrote `GTOPREFLOPT`, or `GTOPREFLOPU` with a side game; those open too.
 - **UI.**
   - Below HERO, the TRUST THE READ row appears in hero mode when another seat has a profile.
   - It has a 5% slider, OFF, the seats it applies to, and the last readout.
@@ -400,7 +400,7 @@ How it is priced:
 - **EVs after the flop.** They count from giving up, as in every spot: a fold is 0, and a call on the river is worth what the cards win of the pot, the call and the side game, less the call. So what a player loses in the side game when somebody else takes the pot is in no EV (`HuIcmPayoffs::given_up`). With three players who takes it is open: where the player can fold, the fold's own value is the 0, elsewhere the two others count alike (`multiway::query::zeros`, `MwIcm::stakes`). A node's reply says so with `side_game`, beside `worth`, what winning the pot is worth to each player; EQR goes by that. The players' EVs do not add up to the pot.
 - **Limits.** Not with `icm`. The game is no longer zero-sum between the two players of a pot (a third seat can gain or lose), so a gap is each player's own best response, as with rake. Sharing a solve with the pool is off for these spots.
 - **Preflop Lab.** The "Side game" list in the scenario form (`web/js/preflop_side_game.js`); a scenario keeps it by seat name under `sideGame`. `/api/preflop/estimate` answers with the whole table as `side_gains`, and the form says what winning is worth over not winning (`sideWorth`). The Setup/Solve Postflop page shows the side game of a flop that has one, with a box to leave it out (`web/js/postflop_side_game.js`).
-- **Saves.** Every save with a side game starts with a line that only programs with side games open, because an older one would drop the side game and go on for the chips alone. The Preflop Lab: `GTOPREFLOPF` (version 15, as in the original GTOpen), or `GTOPREFLOPU` with the trust dial below 100%. Two players after the flop: `GTOSOLVE5` (small, the line of small saves without a side game too), `GTOSOLVES` (small, with the trust dial below 100%) and `GTOSOLVEG` (full). Three players: `GTOMWS` and `GTOMWG`. After the flop these lines hold whatever else a spot has (dial, locks, different menus or stacks), and the header says what. Games without a side game save as before. Saves of the original GTOpen open too. It writes `GTOSOLVE4` and `GTOMW3` after the flop: the first was this program's line for small saves up to 1.122.0, so `Kind::with` tells the two apart by their headers (a small save has a `shape`).
+- **Saves.** Every save with a side game starts with a line that only programs with side games open, because an older one would drop the side game and go on for the chips alone. The Preflop Lab: `GTOPREFLOPF` (version 15, as in the original GTOpen), or `GTOPREFLOPG` with the trust dial on. After the flop see [the table](#save-lines): the lines there hold whatever else a spot has (dial, locks, different menus or stacks), and the header says what. Games without a side game save as before. Saves of the original GTOpen open too.
 
 Tests: `side_game`, `preflop::side_game_tests` and `multiway::tests::side_game_terminals_match_brute_force` in the solver library; in `crates/solver/tests/` `side_game`, `side_game_rounds` (plays every way a round can go on and counts who pays whom, without the program's formulas), `river_games` and `river_three` (river games counted hand against hand by a referee of their own, with side games too) and `side_game_saves` (what the original wrote, every combination, and what must be refused); the side game cases of the GPU suites (a Mac's: `metal`, `metal_three` and `preflop_metal`; a card's: `gpu` for two players, `multiway::gpu` for three and `preflop::gpu` for the Lab, the last two in the library, and `solve-cli hip-check`) and of the [random games](agents/solving.md#random-games-for-the-graphics-cards); `crates/server/tests/side_games.rs`, over HTTP from the Lab to the river, in every part of the app that solves a flop; `node tools/test_preflop_side_game.mjs`, and the side game cases in the page tests of ODDS, Practice, My Hands and reports.
 
@@ -450,7 +450,7 @@ Heads-up and 3-way postflop spots take the same payouts: `TreeConfig.icm` / `MwT
 - **Heads-up.** Each player gets its own win, lose and tie value per terminal (`icm::postflop::HuIcmPayoffs`); the CPU evaluators and the GPU kernels read the traverser's values instead of the shared chip amounts.
 - **3-way.** The evaluator writes each terminal as a 3×3 table over how each opponent's hand compares with the traverser's, which fixes every player's chips but, under ICM, not every player's prize: when both opponents beat the traverser (or both lose to it while contesting a side pot it is not in), and when the traverser has folded and the other two show down, the prize also depends on which opponent wins. `multiway::icm` stores the table for one order and corrections for the other order and for a tie; the evaluators weight these with the exact reach of opponent hand pairs in each order (pairs above the traverser's hand, below it, or anywhere when it has folded). On the CPU `eval::side_in_order` and `all_in_order` count them in one more walk over the hands in strength order: the hands of the opponent who has to be ahead wait, and each hand of the other is paired with those that wait when it comes (`multiway/pairs.rs`). On the GPU `mw_icm_order` (multiway/kernels.cu) runs after each showdown level and works them out hand by hand, by inclusion-exclusion over the four cards of the hands involved with strength-sorted running sums. A Mac's GPU has kernels of its own for it ([metal.md](metal.md#three-players)). Tests check the CPU and the CUDA kernel against brute-force three-hand ICM, and the Metal ones against the CPU.
 - **Bounties.** `icm.bounties` works as in the Preflop Lab ([Bounties](#bounties)), with `seats` for the players in the hand, first to act first. A two-player terminal gains the bounty in its win value (a split pays nothing, so ties are exact here). In a three-player one the taker is whoever wins the last pot the busted player was in, and because that depends on the order of the hands alone, the same tables hold it and the evaluators and kernels are unchanged. Who is out is all or nothing, for a bounty and for the order of two players who bust in the same hand (the one who started it with more chips finishes higher). Three-player pots add up in single precision, so there a player left with under a millionth of their own stack is out, with bounties or without. A fold never pays a bounty.
-- **Saves** in full of ICM spots use `GTOSOLVE3` and `GTOMW2`, so older binaries refuse them rather than continue them as chip-EV games. Three-player saves in full with node locks use `GTOMW3`, and those whose seats have different bet sizes `GTOMW4` (with or without locks and payouts), for the same reason. Those with different stacks use `GTOMW7` (with or without all of that), because an older binary builds another tree for them ([rules](agents/postflop.md#three-players)). Small saves ([below](#small-saves)) have one magic with and without payouts. A spot with a [side game](#side-games) has lines of its own.
+- **Saves** in full of ICM spots use `GTOSOLVE3` and `GTOMW2`, so older binaries refuse them rather than continue them as chip-EV games. A small save has one line with and without payouts ([all lines](#save-lines)).
 - **Limits.** Postflop ICM needs rake 0. The 3-way order kernel runs after every showdown level and does more work per hand than the showdown itself, so 3-way ICM iterations run slower than chip EV on the GPU. On the CPU they take about 1.3 times as long.
 
 ## Performance
@@ -549,14 +549,15 @@ it, and small numbers, the first pass, locks, fits and warm starts do not go wit
 
 **Saves and resume.** `--save` writes a `GTOSOLVE2` save after the run (an ICM
 tree writes `GTOSOLVE3`, which older binaries refuse rather than continue as a
-chip-EV game, and a tree with a side game `GTOSOLVEG`). The header records the
-spot config, the iteration count, any locks and labels, and the algorithm and
-isomorphism switch; the four arenas are full-precision f32 on disk whatever the
-in-RAM storage. `save`
+chip-EV game, a tree with a side game `GTOSOLVE4`, and a solve with the trust
+dial below 100% `GTOSOLVE5`, whatever the tree; [all first lines](#save-lines)).
+The header records the spot config, the iteration count, any locks and labels,
+the trust level, and the algorithm and isomorphism switch; the four arenas are
+full-precision f32 on disk whatever the in-RAM storage. `save`
 materializes the isomorphic sibling branches first, so the file is
-self-contained and reads correctly with isomorphism either on or off. A solve
-with the trust dial below 100% writes `GTOSOLVEU`: the header has the level, and
-the free villain's two arenas follow the four, so it too goes on to the last bit.
+self-contained and reads correctly with isomorphism either on or off. With the
+trust dial below 100% the free villain's two arenas follow the four, and the
+header names him (`free_villain`), so it too goes on to the last bit.
 `resume` reloads a save and continues it: its iteration positional is a
 **delta added to** the save's own count (default 300; zero is rejected). This
 extends a saved solve, or a locked variant the app saved, without re-solving it
@@ -574,10 +575,8 @@ checks the PCFR+ prediction-arena RAM budget even when the solve request keeps
 the algorithm inherited from a save.
 
 <a id="small-saves"></a>
-**Small saves.** The app's SAVE writes another kind, `GTOSOLVE5` (up to 1.122.0
-`GTOSOLVE4`; three players: `GTOMW5`, or `GTOMW6` with locks or different menus,
-or `GTOMW8` with different stacks, or `GTOMWS` with a [side game](#side-games)), 20
-to 45 times smaller, and `resume` and LOAD open both kinds. It holds how often each hand
+**Small saves.** The app's SAVE writes another kind, 20 to 45 times smaller, and
+`resume` and LOAD open both kinds. It holds how often each hand
 takes each action, in steps of 1/960 (coarser for hands that hardly get to the
 decision), packed with an arithmetic coder, and only for the branches the
 solver walks (`crates/solver/src/pack.rs`). Strategy sums are worked out again
@@ -600,8 +599,35 @@ makes the file 4% larger, and the header has the level and the last readout. It
 is the same game that goes on, at the price of every small save: 470 rounds
 against 230 on the same three turns, with either player as the villain. Without
 him in the file he would have to begin as the model again and the averages at
-nothing (565 rounds). With the dial at 100%, or no model to trust, a save is the
-one it always was, byte for byte.
+nothing (565 rounds). With the dial at 100%, or no model to trust, a small save
+is the one it always was, byte for byte.
+
+<a id="save-lines"></a>
+**First lines of saves.** A program refuses a save whose first line it does not
+know. So whatever an older one would drop, and then go on with another game, has
+a line of its own. The original GTOpen counts its lines up (2, 3, 4 ...). What
+only this program writes has a letter there, so that no line means one thing
+here and another there. Each program opens the other's lines that it knows.
+
+| Two players | Three players | What it is |
+| --- | --- | --- |
+| `GTOSOLVE2` | `GTOMW1` | full |
+| `GTOSOLVE3` | `GTOMW2` | full, tournament payouts |
+| `GTOSOLVE4` | `GTOMWG` (the original: `GTOMW3`) | full, side game |
+| `GTOSOLVE5` | | full, trust dial below 100%, with or without the two above |
+| | `GTOMWF` | full, with locks, menus that differ by seat, or a tree that older programs build another way (different stacks) |
+| `GTOSOLVEP` | `GTOMWP` | small |
+| `GTOSOLVET` | | small, trust dial below 100% |
+| `GTOSOLVES` | `GTOMWS` | small, side game (two players: and the dial) |
+
+Up to 1.122.1 this program wrote others, and it still opens them: `GTOSOLVE4`
+and, in 1.122.1, `GTOSOLVE5` for small saves, `GTOSOLVEU` (dial) and `GTOSOLVEG`
+(side game) for full ones, and with three players `GTOMW3`, `4` and `7` for full
+and `5`, `6` and `8` for small ones. Two of them are the original's lines for
+something else. The header says which it is: only a small save has a `shape`
+(`save::Kind::of`, and `read_head` for three players). The Preflop Lab's lines
+are one list for both programs: `GTOPREFLOP1` to `9`, then letters
+([side games](#side-games), [trust the read](#trust-the-read-preflop-hero-mode)).
 
 **Batch mode** solves the same ranges/tree across many boards (file with one
 board per line, or an inline `b1,b2,..` list), prints one row per board

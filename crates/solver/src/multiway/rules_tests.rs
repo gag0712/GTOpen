@@ -391,10 +391,11 @@ fn a_save_from_before_opens_on_the_tree_it_was_solved_on() {
             assert!((a - b).abs() < near as f32, "{a}, was {b}");
         }
 
-        // saved again it says what it is, and an older GTOpen may still read it
+        // saved again it says what it is, and in full an older GTOpen may still
+        // read it
         for small in [true, false] {
             let again = written(&s, small);
-            assert_eq!(magic(&again), if small { "GTOMW5" } else { "GTOMW1" });
+            assert_eq!(magic(&again), if small { "GTOMWP" } else { "GTOMW1" });
             let (t, hdr) = opened(&again);
             assert_eq!(hdr.rules, Some(MwRules::OLD));
             assert_eq!(text(&t.spot.tree), text(&s.spot.tree));
@@ -413,12 +414,13 @@ fn a_save_from_before_opens_on_the_tree_it_was_solved_on() {
 }
 
 /// A new save names its rules. An older GTOpen knows no name for them: where
-/// it would build another tree, the first line keeps it from reading on.
+/// it would build another tree, the first line of a full one keeps it from
+/// reading on. (It knows no small one of today.)
 #[test]
 fn a_new_save_opens_on_its_own_tree() {
     let covers = river([100.0, 12.0, 40.0], "100 300", "60", 3);
     let same = river([40.0; NP], "100 300", "60", 3);
-    for (cfg, magics) in [(covers, ["GTOMW8", "GTOMW7"]), (same, ["GTOMW5", "GTOMW1"])] {
+    for (cfg, magics) in [(covers, ["GTOMWP", "GTOMWF"]), (same, ["GTOMWP", "GTOMW1"])] {
         let mut s = MwSolver::new(Arc::new(MwSpot::new(spot(cfg)).unwrap()), Storage::F32);
         for _ in 0..50 {
             s.iterate();
@@ -446,6 +448,48 @@ fn a_new_save_opens_on_its_own_tree() {
             assert_ne!(head, other);
             let err = save::peek(other.as_bytes()).err().unwrap();
             assert!(err.contains("half_raise_reopens"), "{err}");
+        }
+    }
+}
+
+/// A full save of the original GTOpen says in the config which rules its tree
+/// has, from its 1.74.2 on, and is taken at its word: where both trees are of
+/// one size nothing else could tell.
+#[test]
+fn the_original_says_which_tree_its_save_has() {
+    for (cfg, one_size) in [
+        (river([100.0, 20.0, 20.0], "195", "", 1), true),
+        (river([100.0, 12.0, 40.0], "100 300", "60", 3), false),
+        (river([40.0; NP], "100 300", "60", 3), true),
+    ] {
+        let s = MwSolver::new(Arc::new(MwSpot::new(spot(cfg)).unwrap()), Storage::F32);
+        let file = written(&s, false);
+        let mut lines = file.splitn(3, |&b| b == b'\n').skip(1);
+        let (header, numbers) = (lines.next().unwrap(), lines.next().unwrap());
+        let theirs = |old: Option<bool>| {
+            let mut header: serde_json::Value = serde_json::from_slice(header).unwrap();
+            header.as_object_mut().unwrap().remove("rules").unwrap();
+            if let Some(old) = old {
+                header["config"]["tree"]["old_unequal_stacks"] = old.into();
+            }
+            [format!("GTOMW1\n{header}\n").as_bytes(), numbers].concat()
+        };
+        let (t, hdr) = opened(&theirs(Some(false)));
+        assert!(hdr.rules.is_none());
+        assert_eq!(t.spot.tree.rules, MwRules::NOW);
+        assert_eq!(text(&t.spot.tree), text(&s.spot.tree));
+        assert_eq!(magic(&written(&t, false)), magic(&file));
+
+        let old = MwSpot::of_save(&s.spot.config, &[MwRules::OLD], None, |_| true);
+        let old = old.unwrap().unwrap().tree;
+        let size = |tree: &MwTree| tree.data_size.iter().sum::<u64>();
+        assert_eq!(size(&old) == size(&s.spot.tree), one_size);
+        for says in [Some(true), None] {
+            let file = theirs(says);
+            match one_size {
+                true => assert_eq!(text(&opened(&file).0.spot.tree), text(&old)),
+                false => assert!(save::check(Cursor::new(&file), None).is_err()),
+            }
         }
     }
 }

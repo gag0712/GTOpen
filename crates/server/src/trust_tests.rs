@@ -445,6 +445,23 @@ async fn a_save_keeps_the_dial_child() {
         assert!(Arc::ptr_eq(&open(), &before));
         assert_eq!(shown().trust, Some(0.5));
     }
+    // and so is one that says something impossible
+    let file = whole("full");
+    let end = 10 + file[10..].iter().position(|&b| b == b'\n').unwrap();
+    for (field, value) in [
+        ("trust", serde_json::json!(2.0)),
+        ("free_villain", serde_json::json!(0)),
+    ] {
+        let mut header: serde_json::Value = serde_json::from_slice(&file[10..end]).unwrap();
+        assert!(!header[field].is_null(), "{field}");
+        header[field] = value;
+        let header = header.to_string();
+        let bad = [&file[..10], header.as_bytes(), &file[end..]].concat();
+        std::fs::write("saves/bad.gto", bad).unwrap();
+        let (code, out) = post_json(app(&state), "/api/load", named("bad")).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{field}: {out}");
+        assert!(Arc::ptr_eq(&open(), &before), "{field}");
+    }
 
     // SOLVE goes on from there, still with the dial
     let on = solve(
@@ -481,7 +498,7 @@ async fn a_save_keeps_the_dial_child() {
     // and without the dial nothing of it
     ask("/api/trust", serde_json::json!({"trust": 1.0})).await;
     ask("/api/save", named("full trust")).await;
-    assert!(whole("full trust").starts_with(b"GTOSOLVE5\n"));
+    assert!(whole("full trust").starts_with(b"GTOSOLVEP\n"));
     ask("/api/load", named("full trust")).await;
     assert_eq!(shown().trust, None);
 }

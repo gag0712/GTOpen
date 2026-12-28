@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use solver::{
-    save::{check_small, Kind, SavedTrust},
+    save::{check_small, SavedTrust},
     store::Store,
     tree::{parse_sizes, StreetSizing, TreeConfig, KIND_ACTION},
     LockMode, PathStep, Solver, Spot, SpotConfig, Storage,
@@ -207,8 +207,7 @@ fn a_full_save_goes_on_as_if_it_had_never_been_saved() {
             let file = File::new(&format!("full{storage:?}{villain}"));
             let mut s = trusting(TURN, villain, 0.5, 20, storage);
             let saved = file.full(&mut s);
-            let kind = Kind::of(&saved[..10]).unwrap();
-            assert!(kind.trust && !kind.small);
+            assert!(saved.starts_with(b"GTOSOLVE5\n"));
             let mut t = file.open(storage);
             assert_eq!((t.trust(), t.read_villain()), (Some(0.5), Some(villain)));
             assert_eq!(t.iteration, 20);
@@ -238,8 +237,7 @@ fn a_small_save_is_the_same_game() {
             s.save_small_read(file.path(), Some(before), Some(&readout))
                 .unwrap();
             let saved = file.bytes();
-            let kind = Kind::of(&saved[..10]).unwrap();
-            assert!(kind.trust && kind.small);
+            assert!(saved.starts_with(b"GTOSOLVET\n"));
             let header = String::from_utf8_lossy(&saved[10..header_end(&saved)]);
             let holds = |what: String| assert!(header.contains(&what), "no {what}");
             holds(format!("\"exploit_pct\":{before}"));
@@ -305,7 +303,7 @@ fn a_dial_that_was_set_before_the_model_is_kept_too() {
     model(&mut s, 1);
     assert!(s.free_villain().is_none());
     let saved = file.full(&mut s);
-    assert!(Kind::of(&saved[..10]).unwrap().trust);
+    assert!(saved.starts_with(b"GTOSOLVE5\n"));
     let mut t = file.open(Storage::F32);
     assert_eq!(t.trust(), Some(0.25));
     assert!(t.free_villain().is_none());
@@ -323,8 +321,8 @@ fn a_dial_that_was_set_before_the_model_is_kept_too() {
     assert!(file.small(&t) == small);
 }
 
-/// Where the dial changes nothing the save is the one it always was, which an
-/// older GTOpen can open: fully trusted, or with no model to trust.
+/// Where the dial changes nothing the save is the one it always was: fully
+/// trusted, or with no model to trust. A full one keeps the level for later.
 #[test]
 fn without_the_dial_a_save_is_what_it_was() {
     let file = File::new("plain");
@@ -338,15 +336,22 @@ fn without_the_dial_a_save_is_what_it_was() {
             (0..10).for_each(|_| s.iterate());
         }
         let (small, full) = (file.small(&s), file.full(&mut s));
-        assert!(small.starts_with(b"GTOSOLVE5\n") && full.starts_with(b"GTOSOLVE2\n"));
+        assert!(small.starts_with(b"GTOSOLVEP\n") && full.starts_with(b"GTOSOLVE2\n"));
         for idle in [None, Some(1.0), Some(0.5)] {
             if with_model && idle == Some(0.5) {
                 continue; // that one is for the model
             }
             s.set_trust(idle).unwrap();
             assert!(file.small(&s) == small, "{idle:?}");
-            assert!(file.full(&mut s) == full, "{idle:?}");
             assert_eq!(file.open(Storage::Compressed).trust(), None);
+            let kept = edited(&full, b"GTOSOLVE2\n", |h| {
+                if let Some(level) = idle {
+                    h["trust"] = level.into();
+                }
+            });
+            let now = file.full(&mut s);
+            assert!(edited(&now, b"GTOSOLVE2\n", |_| ()) == kept, "{idle:?}");
+            assert_eq!(file.open(Storage::Compressed).trust(), idle);
         }
         s.set_trust(None).unwrap();
     }
@@ -359,7 +364,9 @@ fn an_old_save_without_the_dial_opens_as_before() {
     let file = File::new("old");
     let mut s = trusting(TURN, 1, 0.5, 20, Storage::Compressed);
     let drop_dial = |h: &mut serde_json::Value| {
-        h.as_object_mut().unwrap().remove("trust").unwrap();
+        let h = h.as_object_mut().unwrap();
+        h.remove("trust").unwrap();
+        h.remove("free_villain");
     };
     let small = file.small(&s);
     let old = edited(&small[..list_end(&small)], b"GTOSOLVE4\n", drop_dial);
@@ -372,6 +379,42 @@ fn an_old_save_without_the_dial_opens_as_before() {
         assert_eq!((t.trust(), t.read_villain()), (None, Some(1)));
         assert!(t.free_villain().is_none() && t.rnr_active().is_none());
         t.iterate();
+    }
+}
+
+/// From 1.118.4 to 1.122.1 a full save had what a small one has of the dial,
+/// and a line of its own. In 1.122.1 the small saves without the dial had the
+/// line that the original GTOpen has over a full one with it.
+#[test]
+fn a_save_from_before_the_lines_were_apart_opens() {
+    let file = File::new("lines");
+    let mut s = trusting(TURN, 1, 0.5, 20, Storage::Compressed);
+    let full = file.full(&mut s);
+    let was = |free: bool| {
+        move |h: &mut serde_json::Value| {
+            assert_eq!(h["free_villain"], 1);
+            h.as_object_mut().unwrap().remove("free_villain");
+            h["trust"] = serde_json::json!({ "level": 0.5, "free": free });
+        }
+    };
+    std::fs::write(file.path(), edited(&full, b"GTOSOLVEU\n", was(true))).unwrap();
+    let mut t = file.open(Storage::Compressed);
+    assert_eq!((t.trust(), t.iteration), (Some(0.5), 20));
+    assert!(file.full(&mut t) == full, "another solve");
+    // (saved before the free villain had numbers)
+    let free = 2 * (8 + 4 * s.spot.tree.data_size[1] as usize);
+    let early = edited(&full[..full.len() - free], b"GTOSOLVEU\n", was(false));
+    std::fs::write(file.path(), early).unwrap();
+    let t = file.open(Storage::Compressed);
+    assert!(t.trust() == Some(0.5) && t.free_villain().is_none());
+
+    s.set_trust(None).unwrap();
+    s.iterate();
+    let small = file.small(&s);
+    for line in [b"GTOSOLVE4\n", b"GTOSOLVE5\n"] {
+        std::fs::write(file.path(), [line, &small[10..]].concat()).unwrap();
+        let t = file.open(Storage::Compressed);
+        assert!(file.small(&t) == small, "another solve");
     }
 }
 
@@ -415,11 +458,18 @@ fn a_damaged_file_with_the_dial_is_refused() {
     }
 
     // a header that does not say what its magic does
-    let level = |x: serde_json::Value| move |h: &mut serde_json::Value| h["trust"]["level"] = x;
+    let level = |x: serde_json::Value| {
+        move |h: &mut serde_json::Value| match h["trust"].is_object() {
+            true => h["trust"]["level"] = x,
+            false => h["trust"] = x,
+        }
+    };
     for (whole, magic, plain) in [
+        (&small, b"GTOSOLVET\n", b"GTOSOLVEP\n"),
         (&small, b"GTOSOLVET\n", b"GTOSOLVE5\n"),
         (&small, b"GTOSOLVET\n", b"GTOSOLVE4\n"),
-        (&full, b"GTOSOLVEU\n", b"GTOSOLVE2\n"),
+        (&full, b"GTOSOLVE5\n", b"GTOSOLVE2\n"),
+        (&full, b"GTOSOLVE5\n", b"GTOSOLVE4\n"),
     ] {
         assert!(whole.starts_with(magic));
         for x in [1.0.into(), (-0.5).into(), 7.into(), serde_json::Value::Null] {
@@ -435,4 +485,7 @@ fn a_damaged_file_with_the_dial_is_refused() {
             assert!(file.refused(&bad).contains("bad header"));
         }
     }
+    // the free villain of somebody without a model
+    let another = edited(&full, b"GTOSOLVE5\n", |h| h["free_villain"] = 0.into());
+    assert!(file.refused(&another).contains("bad header"));
 }

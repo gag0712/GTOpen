@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.122.2 - 2026-12-28
+
+- Solves you saved with the original GTOpen open here with their "trust the read" level, after the flop and in the Preflop Lab, and go on from there. The original keeps the level since its version 1.74.3. Three-player solves with different stacks that it saved since 1.74.2 open as they were solved, too.
+- Saved solves of two and three players have another mark at the start of the file once more. The original has begun to use the one from 1.122.1 for something else, so each program could take a save of the other for the wrong kind. The new marks are ones that the original does not use, and this program reads both.
+- Everything you saved opens as before. A GTOpen from before this version cannot open what you save from now on, so update every computer you share saves with.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.122.1 - 2026-12-28
 
 - Saved solves of two players have another mark at the start of the file. The original GTOpen uses the old one for solves with a side game, so it took a solve saved here for one of those and stopped with an error that did not say why. It says now that it does not know the file.

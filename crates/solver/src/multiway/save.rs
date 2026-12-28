@@ -31,30 +31,23 @@ use crate::{
 const MAGIC: &str = "GTOMW1";
 /// Tournament (ICM) saves: older binaries refuse them.
 const MAGIC_ICM: &str = "GTOMW2";
-/// Saves with locks, with or without payouts: a binary that does not know
-/// locks would show the locked decisions as solved, so it refuses them. The
-/// original GTOpen has the same line over its saves of a game with a side game
-/// (from its 1.74.0 on), which read the same way: the header says what is in
-/// one.
-const MAGIC_LOCKS: &str = "GTOMW3";
-/// Saves where the players have different bet or raise menus, with or without
-/// locks and payouts: older binaries show and rebuild a spot with the first
-/// player's menu for all three, so they refuse them.
-const MAGIC_SIZES: &str = "GTOMW4";
-/// Small saves, with or without payouts.
-const MAGIC_SMALL: &str = "GTOMW5";
-/// Small saves with locks or with different menus, for binaries that know
-/// small saves and not those.
-const MAGIC_SMALL_MORE: &str = "GTOMW6";
-/// Saves whose tree a binary that knows no `MwRules` would build by the old
-/// ones, and get another: a full one, and a small one.
-const MAGIC_RULES: &str = "GTOMW7";
-const MAGIC_SMALL_RULES: &str = "GTOMW8";
-/// Saves of a cash game with a side game, whatever else is in them, small and
-/// full: older binaries would drop the side game and go on for the chips
-/// alone. Letters, because the original GTOpen goes on counting.
+/// Full saves with something that a binary which reads those two may not know
+/// and would drop without a word: locks, a menu of its own for a player, or a
+/// tree by today's rules where the older ones give another. This line and
+/// those below have letters, because the original GTOpen goes on counting:
+/// neither program may take a save of the other for another kind.
+const MAGIC_FULL: &str = "GTOMWF";
+/// Small saves, whatever is in them.
+const MAGIC_SMALL: &str = "GTOMWP";
+/// Small and full saves of a cash game with a side game, whatever else is in
+/// them: older binaries would drop it and go on for the chips alone.
 const MAGIC_SIDE_GAME_SMALL: &str = "GTOMWS";
 const MAGIC_SIDE_GAME: &str = "GTOMWG";
+/// What the lines of full and of small saves were up to 1.122.1. The original
+/// has some of the first over full saves of its own, such as those of a game
+/// with a side game. They read the same way: the header says what is in one.
+const MAGICS_FULL_BEFORE: [&str; 3] = ["GTOMW3", "GTOMW4", "GTOMW7"];
+const MAGICS_SMALL_BEFORE: [&str; 3] = ["GTOMW5", "GTOMW6", "GTOMW8"];
 
 #[derive(Serialize, Deserialize)]
 pub struct MwSaveHeader {
@@ -85,6 +78,30 @@ pub struct MwSaveHeader {
     /// The rules of the tree; `None` in a save from before they were named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<MwRules>,
+}
+
+/// What the original GTOpen writes about the rules of a tree, in its config:
+/// `false` from its 1.74.2 on, for a tree by today's.
+#[derive(Deserialize)]
+struct Theirs {
+    config: TheirConfig,
+}
+#[derive(Deserialize)]
+struct TheirConfig {
+    tree: TheirTree,
+}
+#[derive(Deserialize)]
+struct TheirTree {
+    #[serde(default)]
+    old_unequal_stacks: Option<bool>,
+}
+
+/// The two lines a save starts with.
+struct Head {
+    small: bool,
+    header: MwSaveHeader,
+    /// The rules its tree can have, the likely ones first.
+    rules: Vec<MwRules>,
 }
 
 /// Whether a binary that knows no `MwRules` builds this very tree. The two
@@ -158,14 +175,9 @@ pub fn save_small(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> 
         shape: Some(shape(&s.spot)),
         ..header(s, exploit_pct_pot)
     };
-    let magic = if s.spot.config.tree.side_gains.is_some() {
-        MAGIC_SIDE_GAME_SMALL
-    } else if !older_builds(&s.spot.tree) {
-        MAGIC_SMALL_RULES
-    } else if s.spot.config.tree.shared_sizing().is_none() || !s.locks.is_empty() {
-        MAGIC_SMALL_MORE
-    } else {
-        MAGIC_SMALL
+    let magic = match s.spot.config.tree.side_gains {
+        Some(_) => MAGIC_SIDE_GAME_SMALL,
+        None => MAGIC_SMALL,
     };
     write_head(&mut w, magic, &hdr)?;
     pack::write(s, s.algo, s.iteration, &mut w)?;
@@ -178,12 +190,11 @@ pub fn save(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> Result
     let io = |e: std::io::Error| e.to_string();
     let magic = if s.spot.config.tree.side_gains.is_some() {
         MAGIC_SIDE_GAME
-    } else if !older_builds(&s.spot.tree) {
-        MAGIC_RULES
-    } else if s.spot.config.tree.shared_sizing().is_none() {
-        MAGIC_SIZES
-    } else if !s.locks.is_empty() {
-        MAGIC_LOCKS
+    } else if !older_builds(&s.spot.tree)
+        || s.spot.config.tree.shared_sizing().is_none()
+        || !s.locks.is_empty()
+    {
+        MAGIC_FULL
     } else if s.spot.config.tree.icm.is_some() {
         MAGIC_ICM
     } else {
@@ -211,27 +222,48 @@ pub fn save(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> Result
     w.flush().map_err(io)
 }
 
-/// The two lines a save starts with; `true` for a small one.
-fn read_head(r: &mut impl BufRead) -> Result<(bool, MwSaveHeader), String> {
+fn read_head(r: &mut impl BufRead) -> Result<Head, String> {
     let mut line = Vec::new();
     // no save starts with a longer line, and another file may hold none
     r.take(32)
         .read_until(b'\n', &mut line)
         .map_err(|e| e.to_string())?;
     let small = match std::str::from_utf8(&line).unwrap_or("").trim_end() {
-        MAGIC | MAGIC_ICM | MAGIC_LOCKS | MAGIC_SIZES | MAGIC_RULES | MAGIC_SIDE_GAME => false,
-        MAGIC_SMALL | MAGIC_SMALL_MORE | MAGIC_SMALL_RULES | MAGIC_SIDE_GAME_SMALL => true,
+        MAGIC | MAGIC_ICM | MAGIC_FULL | MAGIC_SIDE_GAME => false,
+        MAGIC_SMALL | MAGIC_SIDE_GAME_SMALL => true,
+        magic if MAGICS_FULL_BEFORE.contains(&magic) => false,
+        magic if MAGICS_SMALL_BEFORE.contains(&magic) => true,
         _ => return Err("not a three-player save".into()),
     };
     let mut line = String::new();
     r.read_line(&mut line).map_err(|e| e.to_string())?;
-    let hdr = serde_json::from_str(&line).map_err(|e| format!("bad save header: {e}"))?;
-    Ok((small, hdr))
+    let bad = |e: serde_json::Error| format!("bad save header: {e}");
+    let header: MwSaveHeader = serde_json::from_str(&line).map_err(bad)?;
+    let rules = match header.rules {
+        Some(rules) => vec![rules],
+        None => {
+            let theirs: Theirs = serde_json::from_str(&line).map_err(bad)?;
+            let like = match theirs.config.tree.old_unequal_stacks {
+                Some(false) => MwRules::NOW,
+                _ => MwRules::OLD,
+            };
+            // Never one for the other: the two trees can be of one size and
+            // differ in what the bets are. In big tournament chips a rounding
+            // error could allow a raise over an all-in, and still can in the
+            // original. That tree is larger.
+            vec![like, like.with_fixed_limit()]
+        }
+    };
+    Ok(Head {
+        small,
+        header,
+        rules,
+    })
 }
 
 /// Reads just the header (cheap; for listings).
 pub fn peek(r: impl Read) -> Result<MwSaveHeader, String> {
-    read_head(&mut BufReader::new(r)).map(|(_, hdr)| hdr)
+    read_head(&mut BufReader::new(r)).map(|head| head.header)
 }
 
 /// How a save was solved; the first ones do not say.
@@ -248,14 +280,14 @@ pub fn check(
     max_nodes: Option<usize>,
 ) -> Result<(MwSaveHeader, MwSpot), String> {
     let mut r = BufReader::new(r);
-    let (small, hdr) = read_head(&mut r)?;
-    algo_of(&hdr)?;
-    let spot = spot_of(&mut r, small, &hdr, max_nodes)?;
-    validate_locks(&spot, &hdr.locks)?;
-    if small {
+    let head = read_head(&mut r)?;
+    algo_of(&head.header)?;
+    let spot = spot_of(&mut r, &head, max_nodes)?;
+    validate_locks(&spot, &head.header.locks)?;
+    if head.small {
         pack::check(&mut r)?;
     }
-    Ok((hdr, spot))
+    Ok((head.header, spot))
 }
 
 /// The spot of a save, with `r` behind the header. The file goes through the
@@ -263,21 +295,20 @@ pub fn check(
 /// says how large it is, and a full one holds its numbers and nothing else.
 fn spot_of(
     r: &mut (impl Read + Seek),
-    small: bool,
-    hdr: &MwSaveHeader,
+    head: &Head,
     max_nodes: Option<usize>,
 ) -> Result<MwSpot, String> {
     let io = |e: std::io::Error| e.to_string();
     let at = r.stream_position().map_err(io)?;
     let rest = r.seek(SeekFrom::End(0)).map_err(io)? - at;
     r.seek(SeekFrom::Start(at)).map_err(io)?;
-    let fits = |spot: &MwSpot| match small {
-        true => hdr.shape == Some(shape(spot)),
+    let fits = |spot: &MwSpot| match head.small {
+        true => head.header.shape == Some(shape(spot)),
         // (a regret and a strategy sum, four bytes each)
         false => rest == 8 * spot.tree.data_size.iter().sum::<u64>(),
     };
-    let spot = MwSpot::of_save(hdr.config.clone(), hdr.rules, max_nodes, fits)?;
-    spot.ok_or_else(|| match small {
+    let spot = MwSpot::of_save(&head.header.config, &head.rules, max_nodes, fits)?;
+    spot.ok_or_else(|| match head.small {
         true => "the save does not fit its tree (tree config changed?)".into(),
         false => "the save is cut short or does not fit its tree".into(),
     })
@@ -285,9 +316,10 @@ fn spot_of(
 
 pub fn load(r: impl Read + Seek, storage: Storage) -> Result<(MwSolver, MwSaveHeader), String> {
     let mut r = BufReader::new(r);
-    let (small, mut hdr) = read_head(&mut r)?;
-    let algo = algo_of(&hdr)?;
-    let spot = Arc::new(spot_of(&mut r, small, &hdr, None)?);
+    let head = read_head(&mut r)?;
+    let algo = algo_of(&head.header)?;
+    let spot = Arc::new(spot_of(&mut r, &head, None)?);
+    let (small, mut hdr) = (head.small, head.header);
     validate_locks(&spot, &hdr.locks)?;
     let mut s = MwSolver::new(spot.clone(), storage);
     s.iteration = hdr.iteration;
