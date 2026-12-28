@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.122.4 - 2026-12-28
+
+- Deep preflop games without learned flop values reach the accuracy you ask for on the processor. Some stopped short of it, however long they went on: a three-handed 200 bb game stayed 0.0046 bb off, a four-handed one 0.015 bb. The solve skipped lines that nobody takes at the moment, and what it knew about them grew old. Both get to 0.0005 bb now.
+- Most of these games take about as long as before. Where the skipping did no harm it saved up to a quarter of the time, and that is gone.
+- New games have learned flop values and have never skipped anything. Neither have graphics cards and a Mac's GPU.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.122.2 - 2026-12-28
 
 - Solves you saved with the original GTOpen open here with their "trust the read" level, after the flop and in the Preflop Lab, and go on from there. The original keeps the level since its version 1.74.3. Three-player solves with different stacks that it saved since 1.74.2 open as they were solved, too.
