@@ -3,7 +3,7 @@
 #![cfg(unix)]
 
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -74,17 +74,30 @@ fn a_server_that_is_not_ready_yet_is_waited_for() {
     let server = std::thread::spawn(move || {
         wait_for(&started);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
-        for reply in [
-            "",
-            "HTTP/1.0 200 OK\r\n\r\n{\"state\":\"idle\",\"iteration\":0,\"history\":[],\
-             \"tree\":null,\"spot_request\":null}",
-        ] {
+        let mut ready = false;
+        loop {
             let (mut asked, _) = listener.accept().unwrap();
-            let _ = asked.read(&mut [0; 512]);
-            asked.write_all(reply.as_bytes()).unwrap();
+            // The whole question: closing with a part of it unread would take
+            // the answer back.
+            let (mut question, mut part) = (Vec::new(), [0; 512]);
+            while !question.ends_with(b"\r\n\r\n") {
+                match asked.read(&mut part) {
+                    Ok(n) if n > 0 => question.extend_from_slice(&part[..n]),
+                    _ => return, // the launcher is done
+                }
+            }
+            if ready {
+                let _ = asked.write_all(
+                    b"HTTP/1.0 200 OK\r\n\r\n{\"state\":\"idle\",\"iteration\":0,\"history\":[],\
+                      \"tree\":null,\"spot_request\":null}",
+                );
+            }
+            ready = true;
         }
     });
     let opened = app.open();
+    // someone who asks nothing: the end for the stand-in
+    let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
     let words = String::from_utf8_lossy(&opened.stderr);
     assert!(opened.status.success(), "{words}");
     assert!(
