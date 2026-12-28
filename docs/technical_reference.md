@@ -70,7 +70,8 @@ then still does.)
 ## Engine
 
 - **Algorithm**: Discounted CFR (α from 1.1 to 1.6 over the first 80 rounds,
-  β=0, γ=4; α=1.5 and γ=2 for solves that start on the river) with alternating
+  β=0, γ=4; α=1.5 and γ=2 for solves that start on the river, and α=1.5 with
+  four players, who got there a little sooner with it) with alternating
   updates, vectorized over hands. The data generator solves the flops it reads
   turn ranges off with α=1.5 throughout: the pool's check solves them again with
   the original GTOpen and compares the ranges after as many rounds. CFR+ and

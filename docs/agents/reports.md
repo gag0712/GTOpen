@@ -158,12 +158,18 @@ needs the same solve to be open still (`sameSolve`: the spot, the iteration
 and what the user settled in it), else the page says so in one sentence. A
 report's key (`reportName`) is its line, its spot and what was settled
 (`settledOf`: the locks and the seats with a player model, from
-`/api/locks/list`): made again from the same it takes the old one's place, and
-the same cards in another pot or with play locked are a report of their own,
-with its pot and "locked play" or "player model" (`settledTags`) in the
-library and over the report. Two player models lock the same decisions, so the
-reply's `print` (the locked play itself as a short text, server level 64) is
-part of what was settled. Rules worth keeping: every
+`/api/locks/list`, and the model's name from `/api/locks/history`): made again
+from the same it takes the old one's place, and the same cards in another pot,
+with play locked or against another model are a report of their own, with its
+pot and "locked play" or "player model" (`settledTags`) in the library and over
+the report, or "locks taken away" (`gone`) where nothing is locked any more and the
+play still answers what was, because nothing was solved since. Two player models lock the same decisions, so the reply's `print`
+(the locked play itself as a short text, server level 64) is part of the key
+(`settledKey`); from an older server the page reads how each HAND plays at a
+lock (`playAt`). Never the range's frequencies there: those follow how often
+each hand gets there, which moves while the solve runs on. A lost reply about
+the locks is an error, never "no locks", or a report of locked play would pass
+for GTO and take its place. Rules worth keeping: every
 card is exactly ONE kind (`cardKind`: pairs the board, flush, straight,
 overcard, high card T+, blank, in that order; the pair, flush and straight
 rules are `report_turns.js`'s and the test holds them together) so a grid per

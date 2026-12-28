@@ -1,6 +1,6 @@
 // App bootstrap: tabs, the Setup/Solve Postflop page, browser wiring.
 
-import { api, toast, normalizeError, spotPlayers, spotPlayerCount, isMultiway, hasFourPlayers } from './api.js';
+import { api, toast, normalizeError, spotPlayers, isThreeWay, spotPlayerCount, isMultiway, hasFourPlayers } from './api.js';
 import { createFourSizing, fourDeadCards, fourTreeText, watchFourEstimate, renderFourResults } from './four_players.js';
 import { RangeEditor } from './range_editor.js';
 import { initRangeCopy } from './range_copy.js';
@@ -2233,7 +2233,7 @@ const practice = initPractice({
   goTab: showTab,
 });
 // Browse's TURN REPORT / RIVER REPORT button at the card picker
-browser.onStreetReport = path => { showTab('reports'); reports.buildStreetReport(path); };
+browser.onStreetReport = path => { showTab('reports'); reports.buildStreetReport(path, browser.pendingLockEdits > 0); };
 
 // Browse's DRILL HERE button at a decision
 browser.onDrill = (path, history) => practice.drill(path, history);

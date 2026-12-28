@@ -2,7 +2,7 @@ use std::{io::Cursor, sync::Arc};
 
 use super::{
     eval::{compatible_mass, terminal_cfv, terminal_cfv_brute},
-    game::{MwSpot, MwSpotConfig},
+    game::{MwSize, MwSpot, MwSpotConfig},
     query,
     solver::{Dealt, MwSolver},
     tree::*,
@@ -398,6 +398,40 @@ fn tree_continues_heads_up_after_a_fold() {
     assert_eq!(n2.kind, KIND_ACTION);
     assert_eq!(n2.player, 2);
     assert_eq!(n2.live, 0b101);
+}
+
+/// The size worked out from one runout is that of the tree that is built, and
+/// what a round walks is what the built spot says of itself.
+#[test]
+fn measured_sizes_are_those_of_the_built_tree() {
+    for (board, stacks, bets, raises) in [
+        ("Ks9d4c", [20.0; 3], "50", ""),
+        ("Ks9s4c", [20.0; 3], "50", ""),
+        ("Ks9s4s", [20.0, 6.0, 12.0], "50", ""),
+        ("KsKd4c", [12.0, 30.0, 9.0], "75", "a"),
+        ("Ks9s4s7s", [90.0, 40.0, 60.0], "33 75", "60"),
+        ("Ks9d4c7h2s", [90.0; 3], "33 75", "60 a"),
+    ] {
+        let ranges = ["AA,KQ", "QQ,JTs", "99,A5s"];
+        let c = cfg(board, ranges, 30.0, stacks, bets, raises);
+        let size = MwSpot::measure(&c, None).unwrap();
+        let spot = MwSpot::new(c).unwrap();
+        let built = MwSize {
+            nodes: spot.tree.nodes.len() as u64,
+            entries: spot.tree.data_size.iter().sum(),
+            swept: size.swept,
+        };
+        assert_eq!(size, built, "{board} {stacks:?}");
+        // (the share of the entries it walks is taken over the river's deals)
+        let walked = spot.walked_entries();
+        assert!(
+            (size.swept as f64 / walked - 1.0).abs() < 0.05,
+            "{board}: {} {walked}",
+            size.swept
+        );
+    }
+    let deep = cfg("Ks9d4c", [R0, R1, R2], 5.0, [100.0; 3], "33 75", "60");
+    assert!(MwSpot::measure(&deep, Some(500)).is_err());
 }
 
 fn solve(
