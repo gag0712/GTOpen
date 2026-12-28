@@ -2798,7 +2798,7 @@ async fn pf_estimate(
         let side_gains = cfg
             .side_game
             .as_ref()
-            .map(|game| game.gains(cfg.positions.len()));
+            .and_then(|game| game.gains(cfg.positions.len()));
         Ok::<_, String>((est, plan, side_gains))
     })
     .await

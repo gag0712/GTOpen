@@ -55,6 +55,8 @@ pub enum Kernels {
     LabBlockers,
     /// `icm.cu`
     LabPrizes,
+    /// `seven_deuce.cu`
+    LabSevenDeuce,
     /// `rnr.cu`
     LabTrust,
     /// `net.cu` and `leafnet.cu`
@@ -67,7 +69,7 @@ pub enum Kernels {
 
 impl Kernels {
     /// All of them, each at its number.
-    pub(super) const ALL: [Kernels; 14] = [
+    pub(super) const ALL: [Kernels; 15] = [
         Kernels::Basics,
         Kernels::Normal,
         Kernels::Small,
@@ -78,6 +80,7 @@ impl Kernels {
         Kernels::Lab,
         Kernels::LabBlockers,
         Kernels::LabPrizes,
+        Kernels::LabSevenDeuce,
         Kernels::LabTrust,
         Kernels::LabNet,
         Kernels::LabThreeWayNet,
@@ -216,6 +219,7 @@ fn here(kernels: Kernels) -> Result<(), String> {
         Kernels::Lab => (lab::Case::SELF_CHECK.iter()).try_for_each(|game| game.run().map(drop)),
         Kernels::LabBlockers => lab::Case::BLOCKERS.run().map(drop),
         Kernels::LabPrizes => lab::Case::PRIZES.run().map(drop),
+        Kernels::LabSevenDeuce => lab::Case::SEVEN_DEUCE.run().map(drop),
         Kernels::LabTrust => lab::Case::TRUST.run().map(drop),
         Kernels::LabNet => lab::Case::NET.run().map(drop),
         Kernels::LabThreeWayNet => lab::Case::THREE_WAY_NET.run().map(drop),

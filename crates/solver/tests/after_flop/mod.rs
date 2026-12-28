@@ -120,7 +120,7 @@ pub fn side_gains(number: u64, players: usize) -> Option<Gains> {
         return Some((0..players).map(|_| row()).collect());
     }
     let first = d.below(seats - players + 1);
-    let all = game.gains(seats);
+    let all = game.gains(seats)?;
     let of = |row: &Vec<f64>| row[first..][..players].to_vec();
     Some(all[first..][..players].iter().map(of).collect())
 }

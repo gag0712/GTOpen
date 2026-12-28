@@ -25,7 +25,7 @@ import { handPanel, youHtml, barHtml, solveWords, lossClass } from './hand_panel
 import { sameSpot } from './street_report.js';
 import { PHONE } from './live_page.js';
 import { pressed } from './line_keys.js';
-import { sideGameName } from './preflop_side_game.js';
+import { sideGamePlayed } from './preflop_side_game.js';
 import {
   ROUND, leadTo, answered, graded, gradeOf, worstOf, buttonsOf, question, storyOf, plainOdds, streetKey,
   solveNames, solveHand, solveTurn, preflopHand, endingOf, leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf, versus, drillTitle, roughSolve,
@@ -139,7 +139,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
       if (st.state === 'running') return { why: 'The Preflop Lab is solving. Practice can deal from it when it has stopped.', wait: true };
       const game = await api.pfSession(), cfg = game.config || {};
       const names = cfg.positions || [];
-      const text = `${names.length} seats, ${num(cfg.stack)} bb${sideGameName(cfg) ? `, ${sideGameName(cfg)}` : ''}`;
+      const text = `${names.length} seats, ${num(cfg.stack)} bb${sideGamePlayed(cfg) ? `, ${sideGamePlayed(cfg)}` : ''}`;
       if (!(game.iteration > 0)) return { why: 'The game in the Preflop Lab is not solved yet.', tab: 'preflop', go: 'GO TO THE PREFLOP LAB' };
       return { names, text, gap: gameGap(game) };
     } catch (e) {

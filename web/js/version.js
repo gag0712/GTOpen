@@ -11,7 +11,7 @@
 // crates/server/src/version.rs); when that is below what this page needs,
 // the header asks for a restart. Raise both together whenever the page
 // starts to need something new from the server.
-export const NEEDS_SERVER_LEVEL = 68;
+export const NEEDS_SERVER_LEVEL = 69;
 
 export const RESTART_LABEL = '\u26a0 restart GTOpen';
 export const RESTART_TIP = 'This page is newer than the GTOpen program that is running, so some things will be missing or wrong. ' +
@@ -82,13 +82,13 @@ export async function initVersion(link, fetchInfo, notice = null) {
 }
 
 /** Features that cannot be sent to this server without changing the game. */
-export function unsupportedPreflopFeatures(info, { sizing, bbAnte, splash, threeBetRake, sideGame }) {
+export function unsupportedPreflopFeatures(info, { sizing, bbAnte, splash, threeBetRake, sideGame, sevenDeuce }) {
   const level = info?.server_level ?? 0;
   return [
     sizing && level < 8 ? 'the new raise sizes' : null,
     bbAnte && level < 8 ? 'a big blind ante' : null,
     splash && level < 12 ? 'a splash pot' : null,
     threeBetRake && level < 21 ? 'GG Network rake' : null,
-    sideGame && level < 66 ? 'a side game' : null,
+    sideGame && level < 66 ? 'a side game' : sevenDeuce && level < 69 ? 'the seven-deuce game' : null,
   ].filter(Boolean);
 }

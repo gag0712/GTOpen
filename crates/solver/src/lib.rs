@@ -46,6 +46,7 @@ pub mod lock_history;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 pub mod metal;
 pub mod multiway;
+pub mod multiway4;
 mod pack;
 pub mod preflop;
 pub mod query;

@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.124.0 - 2026-12-28
+
+- Seven-deuce in the Preflop Lab, from version 1.77.0 of the original GTOpen. Pick "Seven-deuce" under "Side game", type what each player pays, and say whether suited 7-2 counts and who pays: everyone dealt in, or only the players who did not fold before the flop.
+- The solve pays the prize in every pot: when everyone folds, when the players are all in, and after the flop. With a prize to win, 7-2 bluffs its way to far more pots than its cards deserve, and the numbers for that come from solved flops.
+- Setup/Solve Postflop does not have it: a flop you send there is solved without the prize, and the page says so. So are the flops that Practice and My Hands solve from such a game.
+- Not for tournaments. Games without it give the same results as before.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.123.0 - 2026-12-28
 
 - Undo and Redo for locks in the Preflop Lab. The buttons are in the LOCKS line above the chart, and Ctrl+Z and Ctrl+Shift+Z do the same as on Browse. One Undo brings back everything "clear all" removed. Back at the locks the game was solved with, its accuracy counts again and there is nothing to solve.

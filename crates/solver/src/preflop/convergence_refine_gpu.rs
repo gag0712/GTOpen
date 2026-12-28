@@ -215,7 +215,7 @@ impl PreflopSolver {
         }
         // What these keep is counted by the nodes of the whole tree, and the copy has nodes of its own.
         if self.icm.is_some()
-            || self.side.is_some()
+            || self.has_side_game()
             || self.trust.is_some()
             || self.pf_free.is_some()
             || self.leaf.is_some()
@@ -309,6 +309,7 @@ impl PreflopSolver {
             three_way: self.three_way,
             icm: None,
             side: None,
+            seven_deuce: None,
             stop_flag: self.stop_flag.clone(),
             contextual_cache: Default::default(),
             trust: None,
