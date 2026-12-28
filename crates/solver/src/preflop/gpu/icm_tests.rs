@@ -300,12 +300,12 @@ fn icm_games_take_the_normal_plan_with_packed_tables_and_solve() {
 }
 
 /// The packed sample tables (static_cdf/ordinary.rs) read the same money as
-/// the plain ones: a game with payouts, bounties or a side game takes them
-/// and keeps every digit, on a share of the samples, on all of them and in
-/// checks. Side pots have no packed kernel and stay on the plain tables.
+/// the plain ones: a game with payouts, bounties or a side game takes them,
+/// with side pots and without, and keeps every digit, on a share of the
+/// samples, on all of them and in checks.
 #[test]
-fn icm_games_without_side_pots_take_the_packed_tables() {
-    let mut packed_games = 0;
+fn icm_games_take_the_packed_tables() {
+    let mut with_side_pots = [0; 2];
     let games = configs().into_iter().chain(side_games());
     for cfg in games.chain(seven_deuces()) {
         for blockers in [false, true] {
@@ -321,13 +321,12 @@ fn icm_games_without_side_pots_take_the_packed_tables() {
                 let mut gpu = if packed {
                     let (gpu, selection) = PreflopGpu::new_throughput(&s, 4000).unwrap();
                     assert_eq!(selection.mode, "normal_gpu");
-                    assert_eq!(selection.static_cdf, !side_pots);
-                    assert!(selection.static_cdf_fallback_reason.is_none());
+                    assert!(selection.static_cdf, "{selection:?}");
                     gpu
                 } else {
                     PreflopGpu::new(&s, 4000).unwrap()
                 };
-                assert_eq!(gpu.static_cdf.is_some(), packed && !side_pots);
+                assert_eq!(gpu.static_cdf.is_some(), packed);
                 gpu.learn_on_samples(&s, LEARN_SAMPLES, LEARN_SEED).unwrap();
                 let mut checks = Vec::new();
                 for share in [true, false, true] {
@@ -347,17 +346,18 @@ fn icm_games_without_side_pots_take_the_packed_tables() {
                     .collect();
                 (checks, arenas)
             };
-            if !side_pots {
-                packed_games += 1;
-            }
+            with_side_pots[side_pots as usize] += 1;
             assert!(
                 solve(true) == solve(false),
-                "{} seats, blockers {blockers}",
+                "{} seats, blockers {blockers}, side pots {side_pots}",
                 cfg.positions.len()
             );
         }
     }
-    assert!(packed_games >= 4);
+    assert!(
+        with_side_pots.iter().all(|&games| games >= 4),
+        "{with_side_pots:?}"
+    );
 }
 
 /// Zero-reach blocks (`prob == 0` for some traversers and `> 0` for others)
