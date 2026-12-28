@@ -776,9 +776,10 @@ fn a_look_at_a_save_finds_what_opening_it_would() {
         unknown[at + 1..at + 5].copy_from_slice(b"none");
         assert!(look(&unknown, None).is_err() && open(&unknown).is_err());
     }
-    // (a small save says itself where it ends)
-    full.push(0);
-    assert!(look(&full, None).is_err() && open(&full).is_err());
+    for file in [&mut full, &mut small] {
+        file.push(0);
+        assert!(look(file, None).is_err() && open(file).is_err());
+    }
 }
 
 /// Equity by brute force: every opponent hand pair, every runout.
@@ -2065,25 +2066,62 @@ fn a_damaged_small_save_is_refused() {
 /// Where the file of `a_small_save_of_the_first_version_opens` is kept.
 const FIRST: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/small_save_three_v1.bin"
+    "/tests/fixtures/small_save_three_v2.bin"
 );
 
-/// A file written by the first version that had small saves (1.72.0). When
-/// this fails, people's saves no longer open: give the new kind a magic of its
-/// own and keep the old way of reading.
-#[test]
-fn a_small_save_of_the_first_version_opens() {
-    let file = std::fs::read(FIRST).unwrap();
-    let (s, hdr) = super::save::load(Cursor::new(&file[..]), Storage::Compressed).unwrap();
+/// Opens `file` and sees that it plays as it says.
+fn opened_small_save(file: &[u8]) -> MwSolver {
+    let (s, hdr) = super::save::load(Cursor::new(file), Storage::Compressed).unwrap();
     assert_eq!((s.iteration, s.algo), (30, Algorithm::Dcfr));
     let gap = s.exploitability().1.iter().sum::<f64>() / 3.0 / 30.0 * 100.0;
     let was = hdr.exploit_pct_pot.unwrap();
     assert!((gap - was).abs() < 0.02, "{gap}% of the pot, was {was}%");
+    s
+}
+
+/// A file written by the first version that says how large each hand's regrets
+/// are: the original GTOpen, whose 1.87.0 began with this kind (here 1.133.0).
+/// When this fails, people's saves no longer open: give the new kind a magic of
+/// its own and keep the old way of reading.
+#[test]
+fn a_small_save_of_the_first_version_opens() {
+    let file = std::fs::read(FIRST).unwrap();
+    let s = opened_small_save(&file);
     // and is packed the same way again, behind the two lines
     let mut again = Vec::new();
     super::save::save_small(&s, None, &mut again).unwrap();
     let packed = |f: &[u8]| f.splitn(3, |b| *b == b'\n').nth(2).unwrap().to_vec();
     assert!(packed(&again) == packed(&file));
+}
+
+/// The files from before that have one size for all hands that play alike, and
+/// go on opening: what 1.72.0 wrote, what 1.129.0 did, whose first line is that
+/// of today, and one that names the rules of its tree as the original does.
+#[test]
+fn a_small_save_with_one_size_for_a_group_of_hands_opens() {
+    let files: [&[u8]; 3] = [
+        include_bytes!("../../tests/fixtures/small_save_three_mw5.bin"),
+        include_bytes!("../../tests/fixtures/small_save_three_rules.bin"),
+        include_bytes!("../../tests/fixtures/small_save_three_v1.bin"),
+    ];
+    for file in files {
+        super::save::check(Cursor::new(file), None).unwrap();
+        let mut s = opened_small_save(file);
+        // and are saved again in the kind of today
+        let mut again = Vec::new();
+        super::save::save_small(&s, None, &mut again).unwrap();
+        let head = String::from_utf8_lossy(&again[..again.len().min(2000)]);
+        assert!(head.starts_with("GTOMWP\n") && head.contains("\"regret_sizes\":true"));
+        let (mut t, _) = super::save::load(Cursor::new(&again), Storage::Compressed).unwrap();
+        s.ensure_symmetric();
+        t.ensure_symmetric();
+        for (i, node) in s.spot.tree.nodes.iter().enumerate() {
+            if node.kind == KIND_ACTION {
+                let (x, y) = (s.average_strategy(i as u32), t.average_strategy(i as u32));
+                assert!(x.iter().zip(&y).all(|(x, y)| (x - y).abs() < 1e-6));
+            }
+        }
+    }
 }
 
 /// A full save of a river in tournament chips, 7.9 million in the pot, as

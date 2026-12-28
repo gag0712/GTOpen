@@ -476,6 +476,79 @@ fn a_save_keeps_the_trust_level_and_the_free_villain() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// The header of a small save whose first line is `line`.
+fn small_header(path: &str, line: &str) -> serde_json::Value {
+    let bytes = std::fs::read(path).unwrap();
+    let mut lines = bytes.split(|&b| b == b'\n');
+    assert_eq!(lines.next().unwrap(), line.as_bytes());
+    serde_json::from_slice(lines.next().unwrap()).unwrap()
+}
+
+/// A small save holds the level and the free villain's own play: the same game
+/// opens again, as close to its solution, and goes on.
+#[test]
+fn a_small_save_keeps_the_dial_and_the_free_villain() {
+    let path = std::env::temp_dir().join(format!("gto_rnr_small_{}.gto", std::process::id()));
+    let path = path.to_str().unwrap();
+    // the second turn has two suits alike, the third pays a side game too
+    let two_suits = || {
+        let mut config = turn().config.clone();
+        config.board = "Kh9h5h2c".to_string();
+        Spot::new(config).unwrap()
+    };
+    let side_game = || {
+        let mut config = turn().config.clone();
+        config.tree.side_gains = Some(vec![vec![6.0, -6.0], vec![-3.0, 3.0]]);
+        Spot::new(config).unwrap()
+    };
+    for (spot, storage, line) in [
+        (turn as fn() -> Spot, Storage::F32, "GTOSOLVEV"),
+        (two_suits, Storage::Compressed, "GTOSOLVEV"),
+        (side_game, Storage::F32, "GTOSOLVEW"),
+    ] {
+        let mut s = Solver::with_storage(Arc::new(spot()), storage);
+        for _ in 0..40 {
+            s.iterate();
+        }
+        s.lock_profile(1, &folder(), None).unwrap();
+        s.set_trust(Some(0.7)).unwrap();
+        for _ in 0..100 {
+            s.iterate();
+        }
+        s.save_small(path, Some(0.3)).unwrap();
+        let header = small_header(path, line);
+        assert_eq!(header["trust"]["free"], true);
+        assert!(header.get("free_villain").is_none());
+        let mut back = Solver::load_with_storage(path, storage).unwrap();
+        assert_eq!((back.trust(), back.iteration), (s.trust(), 100));
+        assert_eq!((back.rnr_active(), &back.locks), (s.rnr_active(), &s.locks));
+        assert_eq!(back.arena_bytes(), s.arena_bytes());
+        // saved again it is the same file
+        let first = std::fs::read(path).unwrap();
+        back.save_small(path, Some(0.3)).unwrap();
+        assert!(first == std::fs::read(path).unwrap(), "{line} {storage:?}");
+
+        let near = |s: &Solver, back: &Solver, off: f64| {
+            let (a, b) = (s.trust_readout().unwrap(), back.trust_readout().unwrap());
+            for (a, b) in [
+                (a.hero_ev_vs_read, b.hero_ev_vs_read),
+                (a.hero_ev_vs_mixture, b.hero_ev_vs_mixture),
+                (a.villain_best_response_ev, b.villain_best_response_ev),
+                (a.exploitability, b.exploitability),
+            ] {
+                assert!((a - b).abs() < off, "{line} {storage:?}: {a} and {b}");
+            }
+        };
+        near(&s, &back, 0.02);
+        for _ in 0..100 {
+            s.iterate();
+            back.iterate();
+        }
+        near(&s, &back, 0.1);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 /// Where the level does not shape the solve the file stays one that every
 /// version reads; the level rides along for a player model set later.
 #[test]

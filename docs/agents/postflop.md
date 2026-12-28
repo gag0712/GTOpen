@@ -303,11 +303,17 @@ on to the last bit.
   step (`trace`). A player model needs it: it multiplies the shares it finds, so
   a 0 stays a 0. Files for three players go without it, and so do two-player
   files from before 1.129.0, which have lines of their own (`has_traces`).
+- It also packs how large each hand's regrets are (`Street::sizes`; the header
+  says `regret_sizes`). One size for all hands that play alike, as in files from
+  before 1.133.0, looks as good from 0.3% of the pot, but an accurate solve then
+  gets up to 5 times worse before it gets better. Check a change here from 0.05%
+  too.
 - With the trust dial below 100% there are two villains (`rnr.rs`), and both are
   in the file, small (`GTOSOLVEV`) or full (`GTOSOLVE5`): the play or the numbers
   of the one who learns come last, the level is in the header (`SavedDial`), and
-  in a small one the last readout. A dial that changes nothing is not kept in a
-  small save, which is then byte for byte what it was before the dial was saved.
+  in a small one the last readout. A level that changes nothing (100%, or no
+  model) rides along as a number, so ask `rnr_active` whether the dial is on and
+  not `trust()`.
   The readout goes in only while it is about what is saved: not after STOP, whose
   line is that of the solve before.
 - What only this program writes has a letter in its
@@ -317,12 +323,17 @@ on to the last bit.
   original writes too gets the original's line and header, so that each opens
   the other's.
 - `peek_save` and `multiway::save::check` read the whole file before the loaded
-  spot is dropped: every block has a checksum.
+  spot is dropped: every block has a checksum, and nothing may follow the last
+  one (`pack::at_end`).
+- On the page BUILD TREE and SOLVE wait for LOAD, and LOAD for BUILD TREE
+  (`state.loading`, `state.building`). The server's gate alone does not do it:
+  a big file is checked for seconds before the gate, and a tree built meanwhile
+  would be dropped.
 - Saving a loaded solve again must give the same bytes, or a solve would wear
   out by being opened and saved.
 - Tests: `cargo test --release -p solver --test save_small --test save_trust
-  --test save_compat --test original_saves` (the last one opens files of the
-  original), `cargo test --release -p solver --lib pack::`, the same
+  --test save_compat --test original_saves` (the last one opens full saves of the
+  original; its small ones are in `save_small`), `cargo test --release -p solver --lib pack::`, the same
   with `multiway::tests::small_saves`, and `cargo test --release -p server save_`.
 
 ## EVs and what they are counted in

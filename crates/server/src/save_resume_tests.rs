@@ -227,7 +227,8 @@ async fn save_and_load_child() {
     }
     let config: SpotConfig = serde_json::from_str(
         r#"{
-        "board":"QcJc9c3d", "range_oop":"AcKc,8h7h,99,AQ,KJ", "range_ip":"QdQh,JJ,AJ,T8s",
+        "board":"QcJc9c3d", "range_oop":"AcKc,8h7h,8s7s,99,AQ,KJ",
+        "range_ip":"QdQh,QdQs,JJ,AJ,T8s",
         "tree":{"starting_pot":100.0,"effective_stack":100.0,
             "oop":[{},{"bet":[{"PotPct":50.0}]},{"bet":[{"PotPct":100.0}]}],
             "ip":[{},{"bet":[{"PotPct":50.0}]},{"bet":[{"PotPct":100.0}]}]}
@@ -306,14 +307,51 @@ async fn save_and_load_child() {
 
     // it plays the same and says how close it is
     load("mine").await.unwrap();
-    assert_eq!(shown(), (pct, 1));
+    // (the header is text, and reading a number back can move its last digit)
+    let (says, points) = shown();
+    assert!(
+        (says - pct).abs() < 1e-12 && points == 1,
+        "{pct}% became {says}%"
+    );
     let back = loaded();
     assert!(!Arc::ptr_eq(&back, &solver));
     let after = lock_unpoisoned(&back).exploitability();
     assert!((after - pct).abs() < 0.02, "{pct}% became {after}%");
-    // saved again from there it is the same file
+    // also after a river that the file leaves to its twin in another suit,
+    // for EXPLOIT with no look at the node before it
+    let act = |index| PathStep::Action { index };
+    let river = |card: &str| vec![act(0), act(0), PathStep::Card { card: card.into() }];
+    assert_eq!(lock_unpoisoned(&solver).spot.suit_perms.len(), 2);
+    lock_unpoisoned(&solver).ensure_symmetric();
+    for card in ["2h", "2s"] {
+        let (path, exploiter) = (river(card), 0);
+        let was = lock_unpoisoned(&solver).exploit_view(&path, 0).unwrap();
+        let now = Json(ExploitRequest { path, exploiter });
+        let now = exploit_view(State(state.clone()), now).await.unwrap().0;
+        let (was, now) = (was.avg_br_ev.unwrap(), now.avg_br_ev.unwrap());
+        assert!((was - now).abs() < 0.2, "{card}: {was} became {now}");
+    }
+    for card in ["2h", "2s"] {
+        let was = lock_unpoisoned(&solver).node_view(&river(card)).unwrap();
+        let path = river(card);
+        let now = get_node(State(state.clone()), Json(NodeRequest { path })).await;
+        let now = now.unwrap().0.view;
+        let mut played = 0;
+        for (was, now) in was.players[0].hands.iter().zip(&now.players[0].hands) {
+            assert_eq!(was.combo, now.combo);
+            if let (Some(was), Some(now)) = (&was.strategy, &now.strategy) {
+                let near = was.iter().zip(now).all(|(a, b)| (a - b).abs() < 0.02);
+                assert!(near, "{card}: {was:?} became {now:?}");
+                played += 1;
+            }
+        }
+        assert!(played > 10, "{played} hands");
+    }
+    // saved again from there it is the same file, but for that digit in the
+    // header (its second line)
     save("again").await;
-    assert!(std::fs::read("saves/again.gto").unwrap() == small);
+    let play = |file: &[u8]| file.splitn(3, |&b| b == b'\n').nth(2).unwrap().to_vec();
+    assert!(play(&std::fs::read("saves/again.gto").unwrap()) == play(&small));
 
     // with a lock set since, the accuracy is not this game's any more
     let lock = solver::LockMode::Range {

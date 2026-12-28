@@ -452,9 +452,13 @@ fn a_new_save_opens_on_its_own_tree() {
     }
 }
 
-/// A full save as the original GTOpen writes it: what it says of the rules of
-/// its tree is in the config.
+/// A save as the original GTOpen writes it: what it says of the rules of its
+/// tree is in the config, and it has no line of its own for a full one.
 fn as_the_original(file: &[u8], says: &[(&str, Option<bool>)]) -> Vec<u8> {
+    let first = match magic(file) {
+        "GTOMWP" => "GTOMWP",
+        _ => "GTOMW1",
+    };
     let mut lines = file.splitn(3, |&b| b == b'\n').skip(1);
     let (header, numbers) = (lines.next().unwrap(), lines.next().unwrap());
     let mut header: serde_json::Value = serde_json::from_slice(header).unwrap();
@@ -464,32 +468,34 @@ fn as_the_original(file: &[u8], says: &[(&str, Option<bool>)]) -> Vec<u8> {
             header["config"]["tree"][switch] = on.into();
         }
     }
-    [format!("GTOMW1\n{header}\n").as_bytes(), numbers].concat()
+    [format!("{first}\n{header}\n").as_bytes(), numbers].concat()
 }
 
-/// A full save of the original GTOpen says in the config which rules its tree
-/// has, from its 1.74.2 on, and is taken at its word: where both trees are of
-/// one size nothing else could tell.
+/// A save of the original GTOpen says in the config which rules its tree has,
+/// from its 1.74.2 on (small ones came with its 1.87.0), and is taken at its
+/// word: where both trees are of one size nothing else could tell.
 #[test]
 fn the_original_says_which_tree_its_save_has() {
-    for (cfg, one_size) in [
+    let cases = [
         (river([100.0, 20.0, 20.0], "195", "", 1), true),
         (river([100.0, 12.0, 40.0], "100 300", "60", 3), false),
         (river([40.0; NP], "100 300", "60", 3), true),
-    ] {
-        let s = MwSolver::new(Arc::new(MwSpot::new(spot(cfg)).unwrap()), Storage::F32);
-        let file = written(&s, false);
+    ];
+    for ((cfg, one_size), small) in cases.iter().flat_map(|case| [(case, false), (case, true)]) {
+        let spot = MwSpot::new(spot(cfg.clone())).unwrap();
+        let s = MwSolver::new(Arc::new(spot), Storage::F32);
+        let file = written(&s, small);
         let theirs = |old| as_the_original(&file, &[("old_unequal_stacks", old)]);
         let (t, hdr) = opened(&theirs(Some(false)));
         assert!(hdr.rules.is_none());
         assert_eq!(t.spot.tree.rules, MwRules::NOW);
         assert_eq!(text(&t.spot.tree), text(&s.spot.tree));
-        assert_eq!(magic(&written(&t, false)), magic(&file));
+        assert_eq!(magic(&written(&t, small)), magic(&file));
 
         let old = MwSpot::of_save(&s.spot.config, &[MwRules::OLD], None, |_| true);
         let old = old.unwrap().unwrap().tree;
         let size = |tree: &MwTree| tree.data_size.iter().sum::<u64>();
-        assert_eq!(size(&old) == size(&s.spot.tree), one_size);
+        assert_eq!(size(&old) == size(&s.spot.tree), *one_size);
         for says in [Some(true), None] {
             let file = theirs(says);
             match one_size {
@@ -511,23 +517,26 @@ fn the_original_says_how_few_chips_are_none() {
     let [fixed, growing] = [MwRules::NOW.with_fixed_limit(), MwRules::NOW].map(|rules| {
         let spot = MwSpot::of_save(&config, &[rules], None, |_| true);
         let s = MwSolver::new(Arc::new(spot.unwrap().unwrap()), Storage::F32);
-        (rules, s.spot.tree.nodes.len(), written(&s, false))
+        let files = [false, true].map(|small| written(&s, small));
+        (rules, s.spot.tree.nodes.len(), files)
     });
     assert!(fixed.1 > growing.1);
-    for (which, (rules, nodes, file)) in [(true, &fixed), (false, &growing)] {
-        let theirs = |limit| {
-            let old = [
-                ("old_unequal_stacks", Some(false)),
-                ("old_chip_limit", limit),
-            ];
-            as_the_original(file, &old)
-        };
-        for says in [Some(which), None] {
-            let tree = &opened(&theirs(says)).0.spot.tree;
-            assert_eq!((tree.rules, tree.nodes.len()), (*rules, *nodes), "{says:?}");
+    for (which, (rules, nodes, files)) in [(true, &fixed), (false, &growing)] {
+        for file in files {
+            let theirs = |limit| {
+                let old = [
+                    ("old_unequal_stacks", Some(false)),
+                    ("old_chip_limit", limit),
+                ];
+                as_the_original(file, &old)
+            };
+            for says in [Some(which), None] {
+                let tree = &opened(&theirs(says)).0.spot.tree;
+                assert_eq!((tree.rules, tree.nodes.len()), (*rules, *nodes), "{says:?}");
+            }
+            let wrong = theirs(Some(!which));
+            assert!(save::check(Cursor::new(&wrong), None).is_err());
         }
-        let wrong = theirs(Some(!which));
-        assert!(save::check(Cursor::new(&wrong), None).is_err());
     }
 }
 

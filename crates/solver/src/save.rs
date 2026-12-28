@@ -154,7 +154,8 @@ impl Kind {
     }
 }
 
-/// The "trust the read" dial in the header of a small save.
+/// The "trust the read" dial in the header of a small save where it changes
+/// the solve.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedTrust {
     /// The dial, below 1.
@@ -174,9 +175,9 @@ pub struct SavedTrust {
 pub enum SavedDial {
     /// That of a small one. (A full one had the same from 1.118.4 to 1.122.1.)
     Small(SavedTrust),
-    /// That of a full one, as the original GTOpen has it: the level alone, also
-    /// where it changes nothing yet. Whose free villain's numbers end the file
-    /// is said beside it.
+    /// The level alone: that of a full one, which says beside it whose free
+    /// villain's numbers end the file, and in either kind one that changes
+    /// nothing yet. (Small ones left such a level out before 1.133.0.)
     Level(f32),
 }
 
@@ -276,19 +277,22 @@ struct Header {
     // step, so that the next solve of the loaded spot restarts for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     locks_moved: Option<bool>,
-    // Small saves only: the measured accuracy in percent of the pot, and
-    // `shape` of the tree the shares belong to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    exploit_pct: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    shape: Option<[u64; 3]>,
-    // The "trust the read" dial. A small save has it only where it changes the
-    // solve, and is otherwise the one it always was.
+    // The "trust the read" dial, left out when it was never set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trust: Option<SavedDial>,
     // Full saves only: the player whose free villain's numbers end the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     free_villain: Option<usize>,
+    // Small saves only: the measured accuracy in percent of the pot, `shape` of
+    // the tree the shares belong to, and whether they come with how large each
+    // hand's regrets are. Before 1.133.0 that was said of groups of hands
+    // (`pack::Holds`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exploit_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shape: Option<[u64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    regret_sizes: Option<bool>,
 }
 
 /// Nodes of the tree and numbers held for each player: a small save says what
@@ -310,11 +314,7 @@ pub fn check_small(
     if saved != Some(shape(spot)) {
         return Err("the save does not fit its tree (tree config changed?)".into());
     }
-    pack::check(r)?;
-    if free {
-        pack::check(r)?;
-    }
-    Ok(())
+    pack::check(r, 1 + free as usize)
 }
 
 /// Validate saved lock entries against the tree a [`Spot`] built.
@@ -475,12 +475,15 @@ impl Solver {
             free: Played::free(self).is_some(),
             readout: readout.filter(|r| r.is_of(&dial)).cloned(),
         };
-        let header = Header {
+        let mut header = Header {
             exploit_pct,
             shape: Some(shape(&self.spot)),
-            trust: dial.map(|dial| SavedDial::Small(saved_dial(dial))),
+            regret_sizes: Some(true),
             ..self.header()
         };
+        if let Some(dial) = dial {
+            header.trust = Some(SavedDial::Small(saved_dial(dial)));
+        }
         write_header(w, &header)?;
         let traces = has_traces(magic);
         pack::write(&Played::main(self), self.algo, self.iteration, traces, w)?;
@@ -524,10 +527,11 @@ impl Solver {
             positions: self.positions.clone(),
             board_swaps: self.spot.symmetry_moves_board().then_some(true),
             locks_moved: self.locks_moved().then_some(true),
+            trust: self.trust().map(SavedDial::Level),
+            free_villain: None,
             exploit_pct: None,
             shape: None,
-            trust: None,
-            free_villain: None,
+            regret_sizes: None,
         }
     }
 
@@ -546,7 +550,6 @@ impl Solver {
         w.write_all(magic).map_err(|e| e.to_string())?;
         let free = Played::free(self).and(self.read_villain());
         let header = Header {
-            trust: self.trust().map(SavedDial::Level),
             free_villain: free,
             ..self.header()
         };
@@ -665,11 +668,16 @@ impl Solver {
             if header.shape != Some(shape(&solver.spot)) {
                 return Err("the save does not fit its tree (tree config changed?)".into());
             }
-            let (algo, rounds, traces) = (solver.algo, solver.iteration, has_traces(&magic));
-            pack::read(&Played::main(&solver), algo, rounds, traces, &mut r)?;
+            let (algo, rounds) = (solver.algo, solver.iteration);
+            let holds = pack::Holds {
+                traces: has_traces(&magic),
+                sizes: header.regret_sizes.unwrap_or(false),
+            };
+            pack::read(&Played::main(&solver), algo, rounds, holds, &mut r)?;
             if let Some(free) = Played::free(&solver) {
-                pack::read(&free, algo, rounds, traces, &mut r)?;
+                pack::read(&free, algo, rounds, holds, &mut r)?;
             }
+            pack::at_end(&mut r)?;
             // it holds the branches the solver walks and no others
             solver.mark_sym_dirty();
             return Ok(solver);

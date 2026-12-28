@@ -2,6 +2,16 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.133.0 - 2026-12-28
+
+- SOLVE on an opened save now goes on from where the solve was, with two and with three players. With two players a solve that was already accurate, to a tenth of a percent of the pot or better, first got up to five times worse and then had to win that back. Now it takes 15 to 25% more rounds than if you had never closed it.
+- Saves are 10 to 25% larger for that. A flop that took 18 MB takes 21 MB.
+- Saves of the original GTOpen 1.87 open here, and yours open there. Two kinds do not: spots with a bet size that the original does not have ("e" or "a300"), and some spots for two players with millions of chips.
+- Solves you saved before open as they were. Solving on from one still gets worse first when it was very accurate, so SAVE it again once it is done. A save from this version does not open in an older GTOpen.
+- BUILD TREE stays off for a four-player spot that is too big for your computer. It lit up again a moment later.
+- When you build another spot or solve on while a big SAVE is still being written, that is no longer shown as saved.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.131.0 - 2026-12-28
 
 - Player models fold more to a flop bet. The number they have for the flop is the fold to a bet of 40% of the pot now, which is what players bet today. It counted as the fold to 60%, the usual bet of 2009. A model with 44% there folded 30% to a third of the pot, where CoinPoker's players of 2025 fold 40%. Now it folds 40% to that, 50% to half the pot and 66% to a pot-size bet.

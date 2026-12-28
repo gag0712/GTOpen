@@ -562,6 +562,39 @@ fn saves_keep_locks_and_older_saves_load() {
         .contains("bad lock"));
 }
 
+/// A small save with locks is the same game again: with the suits that are
+/// alike solved once or each on its own, before the first round that plays
+/// against the locks and after it.
+#[test]
+fn a_small_save_with_locks_is_the_same_game() {
+    let ranges = ["KK,JTs,A5s", "QQ,AJs,T9s", "99,KQs,65s"];
+    for iso in [true, false] {
+        let mut s = solver("Ks9s4d7h", ranges, Storage::Compressed);
+        s.use_isomorphism = iso;
+        rounds(&mut s, 20);
+        lock(&mut s, &[], LockMode::Freeze).unwrap();
+        lock(&mut s, &[act(0)], range(&[1.0, 2.0])).unwrap();
+        for moved in [true, false] {
+            assert_eq!(s.locks_moved(), moved);
+            let mut file = Vec::new();
+            save_small(&s, None, &mut file).unwrap();
+            check(Cursor::new(&file), None).unwrap();
+            let (t, _) = load(Cursor::new(&file), Storage::Compressed).unwrap();
+            assert_eq!((&t.locks, &t.lock_labels), (&s.locks, &s.lock_labels));
+            assert_eq!((t.locks_moved(), t.use_isomorphism), (moved, iso));
+            let mut again = Vec::new();
+            save_small(&t, None, &mut again).unwrap();
+            assert!(file == again, "saving again changed the file");
+            let (was, is) = (s.exploitability(), t.exploitability());
+            let pairs = was.0.iter().zip(&is.0).chain(was.1.iter().zip(&is.1));
+            for (a, b) in pairs {
+                assert!((a - b).abs() < 0.01, "{was:?} became {is:?}");
+            }
+            s.iterate();
+        }
+    }
+}
+
 /// A full save of `s`, its first line and its header.
 fn written(s: &mut MwSolver) -> (Vec<u8>, String, MwSaveHeader) {
     s.ensure_symmetric();
