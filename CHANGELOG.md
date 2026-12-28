@@ -2,14 +2,22 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
-## 1.129.0 - 2026-12-28
+## 1.130.0 - 2026-12-28
 
-- "copy range" in Browse and the Preflop Lab: for an action you now choose what to copy. "range" is what is left of each hand after it, "strategy" how often a hand takes it: 55 that is opened 43% of the time and then calls 70% of the time is 0.3 in the calling range and 0.7 in the strategy.
 - In EXPLOIT "copy range" now copies the best reply that the grid shows. It copied the solve's own play. The open menu also follows the grid when you go to another decision, instead of closing.
 - My Hands: a hand you type in on your phone while the PC still asks "Delete this hand?" about another one is kept. And when CHECK THIS FLOP ended while GTOpen was not open in any window, the list on the left gets its number when you open the session.
 - Reports: when a report was deleted in another window, going to another line of it or picking it in Compare now says that it is not there any more, and the list lets go of it. It said "No such file or directory (os error 2)".
 - SAVE also asks before it replaces a save whose name differs only in letters that Windows and macOS take for the same, such as the two small Greek sigmas.
 - Refresh the page to get this, and restart GTOpen for the words about a deleted report. Most of it comes from the original GTOpen 1.81.1 to 1.83.3.
+
+## 1.129.0 - 2026-12-28
+
+- A player model you put on an opened solve plays as it would on the solve itself. SAVE wrote 0 for everything a hand does less than about once in 2,000 times, and a model cannot raise a 0. So after LOAD the same model could fold, bet or call up to 13 percentage points more or less than before SAVE. Saves of two players keep how rare such a play is now, which makes them up to 5% larger.
+- Solves you saved before open as they were. Solving on does not bring back what is missing, so solve such a spot again before you put a model on it. A save from this version does not open in an older GTOpen.
+- Preflop Lab, tournaments with different stacks: when a short stack is all in and two others call, those two can still play on against each other. That is priced as a flop of two players now, not of three, so calling behind an all-in and a call costs a little more. With 4 bb all in on the bubble and three stacks around 30 bb, the big blind called there with 4% of its hands and now never does. Its all-ins went from 6% to 8%.
+- A tournament game with such stacks that you saved before opens with its ranges, but without its accuracy. Press RE-SOLVE to bring it up to the new prices.
+- "copy range" in Browse and the Preflop Lab lets you choose what to copy for an action. "range" is what is left of each hand after it, as until now. "strategy" is how often a hand takes it once it is here: 55 that is opened 43% of the time and then calls 70% of the time is 0.3 in the calling range and 0.7 in the strategy. Thanks to mainpok, who asked for it at the original (issue 413).
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.128.0 - 2026-12-28
 

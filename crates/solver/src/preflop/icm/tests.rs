@@ -339,6 +339,14 @@ fn three_player_flops_have_their_own_stack_off_rate() {
         }
         assert!(seen[2] > 0 && seen[3] > 0 && seen[4] > 0, "{seen:?}");
     }
+    // Somebody all in for less than the two who called: only those two can still
+    // go all in, and they do it at the rate of two.
+    let s = PreflopSolver::new(short_all_in(), table()).unwrap();
+    let called = |nd: &PNode| nd.kind == KIND_POT_SHARE && nd.invested == [8.0; 3];
+    let node = s.nodes.iter().position(called).unwrap();
+    let tables = s.icm.as_ref().unwrap();
+    let got = tables.terms[tables.index[node] as usize].stack_off.as_ref();
+    assert!((got.unwrap().weight - 0.4 / (0.4 + 12.0 / 24.0)).abs() < 1e-12);
     let wrong = PreflopSolver::new(config(Some(-0.1)), table())
         .err()
         .unwrap();
@@ -820,11 +828,29 @@ fn icm_saves_use_v6_and_round_trip() {
     std::fs::remove_file(path).unwrap();
 }
 
-/// Without bounties split pots of all-ins have not always counted apart. A game
-/// saved before that opens with all it held, but how accurate it was then says
-/// nothing about the prices of today. Where they are the same it still does.
+/// Three players, two of them with chips left behind the all-in of the first, and
+/// a rate of its own for flops three players see.
+fn short_all_in() -> PreflopConfig {
+    let mut c = with_icm(
+        cfg(serde_json::json!({
+            "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 20.0,
+            "stacks": [8.0, 20.0, 20.0], "open_raises": [2.0], "raise_mults": [], "max_raises": 1,
+            "limp": false, "add_allin": true, "realization": "raw"
+        })),
+        &[50.0, 30.0, 20.0],
+        &[],
+    );
+    let icm = c.icm.as_mut().unwrap();
+    (icm.stack_off, icm.stack_off_3p) = (0.4, Some(0.1));
+    c
+}
+
+/// Without bounties split pots of all-ins have not always counted apart, and
+/// where a short stack is all in the two others played on at the rate of three.
+/// A game saved before that opens with all it held, but how accurate it was then
+/// says nothing about the prices of today. Where they are the same it still does.
 #[test]
-fn a_save_from_before_split_pots_counted_keeps_no_accuracy() {
+fn a_save_from_before_the_prices_changed_keeps_no_accuracy() {
     let base = cfg(serde_json::json!({
         "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 10.0,
         "open_raises": [], "raise_mults": [], "max_raises": 1, "add_allin": true,
@@ -833,13 +859,29 @@ fn a_save_from_before_split_pots_counted_keeps_no_accuracy() {
     let bubble = with_icm(base.clone(), &[50.0, 50.0], &[]);
     let path = std::env::temp_dir().join(format!("gtopen-split-save-{}.gtop", std::process::id()));
     let path = path.to_str().unwrap();
-    let mark = br#","split_pots":true"#;
-    for (c, marked, old_counts) in [
-        (bubble.clone(), true, false),
+    let splits = &br#","split_pots":true"#[..];
+    let short = &br#","short_all_ins":true"#[..];
+    let bounties = with_bounties(bubble.clone(), &[5.0; 3], 0.0, 0.5);
+    let rates = |two: f64, three: Option<f64>| {
+        let mut c = short_all_in();
+        let icm = c.icm.as_mut().unwrap();
+        (icm.stack_off, icm.stack_off_3p) = (two, three);
+        c
+    };
+    let equal = PreflopConfig {
+        stacks: None,
+        ..short_all_in()
+    };
+    for (c, mark, marked, old_counts) in [
+        (bubble, splits, true, false),
         // (bounties always counted them)
-        (with_bounties(bubble, &[5.0; 3], 0.0, 0.5), true, true),
-        (with_icm(base.clone(), &[100.0], &[]), false, true),
-        (base, false, true),
+        (bounties, splits, true, true),
+        (with_icm(base.clone(), &[100.0], &[]), splits, false, true),
+        (base, splits, false, true),
+        (rates(0.4, Some(0.1)), short, true, false),
+        (rates(0.4, None), short, false, true),
+        (rates(0.1, Some(0.1)), short, false, true),
+        (equal, short, false, true),
     ] {
         let mut s = PreflopSolver::new(c, table()).unwrap();
         (0..5).for_each(|_| s.iterate());

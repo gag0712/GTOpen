@@ -18,6 +18,14 @@
 //!   flops and two rivers, from 0.3% to 0.1% of the pot): 80 rounds where the
 //!   solve itself took 71, and over 250 from the shares alone.
 //!
+//! Less than half a step is no step. For two players the file also says how
+//! many octaves below that such a share lies (`trace`), and its strategy sum
+//! starts from the middle of the octave. The play is the same without it, but a
+//! player model multiplies the shares it finds (`rake_to_target`): a hand that
+//! folds once in 10,000 times can be made to fold, one that never does cannot.
+//! Files for three players are without it (`Shared::traces`): they have no such
+//! models. So are those of two players from before there were traces.
+//!
 //! Only the branches the solver walks are written; the suits that mirror
 //! them are filled in when they are looked at, as after a solve.
 //!
@@ -59,6 +67,8 @@ const LEAST_SHARE: f32 = 1.0 / 4096.0;
 /// survive 16-bit storage, so that saving a loaded solve again gives the same
 /// file: that takes more than steps x (actions + 1) of the 65,535 there are.
 const LEAST_ARRIVAL: [f32; 3] = [1.0 / 8.0, 1.0 / 32.0, 1.0 / 128.0];
+/// How many octaves below half a step a share is told apart in, at most.
+const TRACES: u8 = 5;
 /// How far a group's usual regret may lie below the largest of its decision,
 /// in half octaves: a thousandth, so that it too survives 16-bit storage.
 const REGRET_SPAN: u8 = 20;
@@ -289,12 +299,16 @@ const DID: usize = 6;
 const PLACE: usize = 3;
 /// Levels of halving with odds of their own when a share is in between.
 const LEVELS: u32 = 4;
+/// What a neighbouring hand did with an action this one takes no step of: its
+/// trace (0 is never), a step or more, or no such hand.
+const LEFT: usize = TRACES as usize + 3;
 
 /// The odds of one block. They start even and follow the block.
 struct Model {
     none: Vec<Odds>,
     all: Vec<Odds>,
     between: Vec<Odds>,
+    traces: Vec<Odds>,
 }
 
 impl Model {
@@ -303,6 +317,7 @@ impl Model {
             none: vec![Odds::EVEN; DID * DID * PLACE * 2 * STEPS.len()],
             all: vec![Odds::EVEN; DID * DID * PLACE * 2 * STEPS.len()],
             between: vec![Odds::EVEN; (DID * DID * PLACE) << LEVELS],
+            traces: vec![Odds::EVEN; LEFT * LEFT * (TRACES as usize + 1)],
         }
     }
 }
@@ -378,6 +393,35 @@ fn round(freq: impl Fn(usize) -> f32, steps: u16, out: &mut [u16], rest: &mut [f
     }
 }
 
+/// How many levels the traces of a hand have that counts for `part` in a
+/// decision's sums, next to the hand that gets there most. Of the 65,535 steps
+/// of 16-bit storage a step of the latter is 68. The middle of every level is
+/// 1.6 of them or more: from there on it rounds to a number of the same level,
+/// so that saving a loaded solve again gives the same file.
+fn trace_levels(part: f32, most: f32) -> u8 {
+    let deep = |&t: &u8| part * 32.0 >= most * (1u32 << t) as f32;
+    (1..=TRACES).filter(deep).count() as u8
+}
+
+/// The level of a share of `x` steps that comes to no step: 1 from a quarter of
+/// one up, 2 from an eighth, and so on. The last of the hand's `levels` is for
+/// all that is rarer, and 0 for what the hand never does.
+fn trace(x: f32, levels: u8) -> u8 {
+    if x <= 0.0 {
+        return 0;
+    }
+    let within = |&t: &u8| x * (2u32 << t) as f32 >= 1.0;
+    (1..levels).find(within).unwrap_or(levels)
+}
+
+/// The steps a trace stands for: the middle of its octave.
+fn trace_steps(level: u8) -> f32 {
+    match level {
+        0 => 0.0,
+        t => 0.75 / (1u32 << t) as f32,
+    }
+}
+
 /// How many quarter bits rarer a hand gets behind an action with this share:
 /// `COST[k][v]` for `STEPS[k]`. Whole numbers, so that every computer
 /// chooses the same steps.
@@ -413,6 +457,37 @@ fn classes(hands: &[HandInfo]) -> Vec<u16> {
         .collect()
 }
 
+/// The hands to go by for the next one: the last two of its class. The first
+/// of a class goes by the last hand of any.
+struct Near {
+    seen: Vec<[u16; 2]>,
+    last: u16,
+}
+
+impl Near {
+    /// No such hand.
+    const NONE: u16 = u16::MAX;
+
+    fn new() -> Near {
+        Near {
+            seen: vec![[Near::NONE; 2]; 13 * 13 * 2],
+            last: Near::NONE,
+        }
+    }
+
+    /// The two for hand `h`, which the ones after it will go by.
+    fn next(&mut self, class: u16, h: usize) -> [u16; 2] {
+        let seen = &mut self.seen[class as usize];
+        let near = match seen[0] {
+            Near::NONE => [self.last, Near::NONE],
+            _ => *seen,
+        };
+        *seen = [h as u16, seen[0]];
+        self.last = h as u16;
+        near
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The walk
 // ---------------------------------------------------------------------------
@@ -440,6 +515,8 @@ struct Shared<'a, S> {
     costs: Costs,
     /// The weight of all rounds so far in a strategy sum.
     rounds: f32,
+    /// Whether the file says how rare the rarest actions are (`trace`).
+    traces: bool,
 }
 
 /// The walk through one block.
@@ -511,22 +588,49 @@ impl<S: PackedSolve, C: Coder> Street<'_, S, C> {
                     .count() as u8
             })
             .collect();
-        let mut shares = vec![0u16; na * nh];
-        let (mut freq, mut regrets) = (vec![0f32; na * nh], vec![0f32; na * nh]);
         let live = |h: usize| arrival.lost[h] != GONE;
+        // what each hand counts for in the decision's sums
+        let often = arrival.part.iter().copied().fold(0f32, f32::max);
+        let part = |h: usize| arrival.part[h].max(often * LEAST_ARRIVAL[kind[h] as usize]);
+        // only the finest steps have traces: the other hands hardly get here
+        let levels: Vec<u8> = (0..nh)
+            .map(|h| match self.of.traces && kind[h] == 0 && live(h) {
+                true => trace_levels(part(h), often),
+                false => 0,
+            })
+            .collect();
+        let (mut shares, mut traces) = (vec![0u16; na * nh], vec![0u8; na * nh]);
+        let (mut freq, mut regrets) = (vec![0f32; na * nh], vec![0f32; na * nh]);
         if !self.fill {
             self.of.solve.read(node, &mut freq, &mut regrets);
             let (mut own, mut rest) = (vec![0u16; na], vec![0f32; na]);
             for h in (0..nh).filter(|&h| live(h)) {
                 let steps = STEPS[kind[h] as usize];
-                round(|a| freq[a * nh + h], steps, &mut own, &mut rest);
+                let share = |a: usize| freq[a * nh + h];
+                if levels[h] == 0 {
+                    round(share, steps, &mut own, &mut rest);
+                } else {
+                    // less than half a step has no part in the rounding: on
+                    // top of the whole steps of a loaded solve it would take
+                    // one of them
+                    let whole = |a: usize| match share(a) * steps as f32 >= 0.5 {
+                        true => share(a),
+                        false => 0.0,
+                    };
+                    let all: f32 = (0..na).map(whole).sum();
+                    round(|a| whole(a) / all, steps, &mut own, &mut rest);
+                }
                 for (a, v) in own.iter().enumerate() {
                     shares[a * nh + h] = *v;
+                    if *v == 0 && levels[h] > 0 {
+                        traces[a * nh + h] = trace(share(a) * steps as f32, levels[h]);
+                    }
                 }
             }
         }
         if na > 1 {
             self.hands(player, na, &kind, arrival, &mut shares);
+            self.traces(player, &levels, &shares, &mut traces);
         } else {
             for h in (0..nh).filter(|&h| live(h)) {
                 shares[h] = STEPS[kind[h] as usize];
@@ -557,15 +661,14 @@ impl<S: PackedSolve, C: Coder> Street<'_, S, C> {
             .map(|&code| regret_size(self.coder.plain(code as u32, 8) as u8))
             .collect();
         if self.fill {
-            let most = arrival.part.iter().copied().fold(0f32, f32::max);
             for h in (0..nh).filter(|&h| live(h)) {
-                let k = kind[h] as usize;
-                let sum = arrival.part[h].max(most * LEAST_ARRIVAL[k]) * self.of.rounds;
+                let steps = STEPS[kind[h] as usize] as f32;
+                let sum = part(h) * self.of.rounds;
                 let regret = usual[group(h)];
-                for a in 0..na {
-                    let x = shares[a * nh + h] as f32 / STEPS[k] as f32;
-                    freq[a * nh + h] = x * sum;
-                    regrets[a * nh + h] = x * regret;
+                for i in (h..na * nh).step_by(nh) {
+                    let v = shares[i] as f32;
+                    freq[i] = (v + trace_steps(traces[i])) / steps * sum;
+                    regrets[i] = v / steps * regret;
                 }
             }
             self.of.solve.write(node, &freq, &regrets);
@@ -574,12 +677,9 @@ impl<S: PackedSolve, C: Coder> Street<'_, S, C> {
     }
 
     fn hands(&mut self, player: usize, na: usize, kind: &[u8], at: &Arrival, shares: &mut [u16]) {
-        const NONE: u16 = u16::MAX;
         let nh = kind.len();
         let classes = &self.of.classes[player];
-        // the last two hands of each class, and of any class
-        let mut seen = vec![[NONE; 2]; 13 * 13 * 2];
-        let mut last = NONE;
+        let mut near = Near::new();
         let model = &mut self.model;
         let c = &mut self.coder;
         for h in 0..nh {
@@ -588,8 +688,7 @@ impl<S: PackedSolve, C: Coder> Street<'_, S, C> {
             }
             let k = kind[h] as usize;
             let steps = STEPS[k];
-            let class = &mut seen[classes[h] as usize];
-            let near = [if class[0] == NONE { last } else { class[0] }, class[1]];
+            let near = near.next(classes[h], h);
             let mut left = steps;
             for a in 0..na - 1 {
                 if left == 0 {
@@ -600,7 +699,7 @@ impl<S: PackedSolve, C: Coder> Street<'_, S, C> {
                 for n in near {
                     ctx = ctx * DID
                         + match n {
-                            NONE => DID - 1,
+                            Near::NONE => DID - 1,
                             n => did(
                                 shares[a * nh + n as usize],
                                 STEPS[kind[n as usize] as usize],
@@ -625,8 +724,44 @@ impl<S: PackedSolve, C: Coder> Street<'_, S, C> {
                 left -= *v;
             }
             shares[(na - 1) * nh + h] = left;
-            *class = [h as u16, class[0]];
-            last = h as u16;
+        }
+    }
+
+    /// Pack or unpack the traces of what comes to no step. `levels` is how many
+    /// each hand has, 0 for one without.
+    fn traces(&mut self, player: usize, levels: &[u8], shares: &[u16], traces: &mut [u8]) {
+        let nh = levels.len();
+        let classes = &self.of.classes[player];
+        let mut near = Near::new();
+        for h in (0..nh).filter(|&h| levels[h] > 0) {
+            let near = near.next(classes[h], h);
+            for at in (0..shares.len()).step_by(nh) {
+                if shares[at + h] > 0 {
+                    continue;
+                }
+                let mut ctx = 0;
+                for n in near {
+                    ctx = ctx * LEFT
+                        + match n {
+                            Near::NONE => LEFT - 1,
+                            n if shares[at + n as usize] > 0 => LEFT - 2,
+                            n => traces[at + n as usize] as usize,
+                        };
+                }
+                let odds = TRACES as usize + 1;
+                let odds = &mut self.model.traces[ctx * odds..][..odds];
+                let v = &mut traces[at + h];
+                // never, or else from the rarest on
+                *v = if self.coder.bit(&mut odds[0], *v == 0) {
+                    0
+                } else {
+                    let mut level = levels[h];
+                    while level > 1 && !self.coder.bit(&mut odds[level as usize], *v == level) {
+                        level -= 1;
+                    }
+                    level
+                };
+            }
         }
     }
 }
@@ -656,7 +791,7 @@ fn regret_size(code: u8) -> f32 {
 }
 
 impl<S: PackedSolve> Shared<'_, S> {
-    fn new(solve: &S, algo: Algorithm, iteration: u32) -> Shared<'_, S> {
+    fn new(solve: &S, algo: Algorithm, iteration: u32, traces: bool) -> Shared<'_, S> {
         let cards = 5 - solve.to_come();
         let rounds = match iteration {
             // a solve that begins again against a player model still plays its
@@ -671,6 +806,7 @@ impl<S: PackedSolve> Shared<'_, S> {
             classes: solve.hands().iter().map(|h| classes(h)).collect(),
             costs: Costs::new(),
             rounds: rounds as f32,
+            traces,
         }
     }
 
@@ -823,14 +959,15 @@ fn get_block(r: &mut impl Read) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(data))
 }
 
-/// Pack `solve` after `iteration` rounds of `algo`.
+/// Pack `solve` after `iteration` rounds of `algo`, with `traces` or without.
 pub(crate) fn write<S: PackedSolve>(
     solve: &S,
     algo: Algorithm,
     iteration: u32,
+    traces: bool,
     w: &mut impl Write,
 ) -> Result<(), String> {
-    let of = Shared::new(solve, algo, iteration);
+    let of = Shared::new(solve, algo, iteration, traces);
     of.write(&of.start(), w)?;
     w.write_all(&END.to_le_bytes()).map_err(|e| e.to_string())
 }
@@ -840,9 +977,10 @@ pub(crate) fn read<S: PackedSolve>(
     solve: &S,
     algo: Algorithm,
     iteration: u32,
+    traces: bool,
     r: &mut impl Read,
 ) -> Result<(), String> {
-    let of = Shared::new(solve, algo, iteration);
+    let of = Shared::new(solve, algo, iteration, traces);
     of.read(&of.start(), r)?;
     match get_block(r)? {
         None => Ok(()),
@@ -974,6 +1112,43 @@ mod tests {
             let mut out = vec![0u16; na];
             round(|_| 1.0 / na as f32, 960, &mut out, &mut vec![0.0; na]);
             assert!(out.iter().all(|&v| v as usize * na == 960), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn a_trace_is_the_octave_below_half_a_step() {
+        // from the one that gets there most down to an eighth of it
+        assert_eq!(trace_levels(3.0, 3.0), TRACES);
+        assert_eq!(trace_levels(1.4, 3.0), TRACES - 2);
+        assert_eq!(trace_levels(3.0 * LEAST_ARRIVAL[0], 3.0), 2);
+        for (x, level) in [(0.6, 1), (0.25, 1), (0.249, 2), (0.125, 2), (0.0157, 5)] {
+            assert_eq!(trace(x, TRACES), level, "{x}");
+            assert_eq!(trace(x, 2), level.min(2), "{x} of two levels");
+        }
+        assert_eq!((trace(1e-30, TRACES), trace(1e-30, 2)), (TRACES, 2));
+        assert_eq!((trace(0.0, TRACES), trace_steps(0)), (0, 0.0));
+    }
+
+    /// 16-bit storage keeps a decision's sums as whole numbers up to 65,535 for
+    /// the largest. Every trace comes out of that as the level it went in.
+    #[test]
+    fn a_trace_comes_back_from_16_bits() {
+        for i in 0..=7000 {
+            let part = LEAST_ARRIVAL[0] + i as f32 / 8000.0;
+            // the largest sum is what the most frequent hand does most
+            for largest in [1.0, 0.9, 0.7, 0.55, 0.5, 0.35, 0.2] {
+                let step = 65535.0 / STEPS[0] as f32 * part / largest;
+                let levels = trace_levels(part, 1.0);
+                assert!(levels >= 2);
+                for level in 1..=levels {
+                    let kept = (trace_steps(level) * step).round() / step;
+                    // the whole steps are rounded too, and the shares add up to 1
+                    for off in [0.998, 1.0, 1.002] {
+                        let back = trace(kept * off, levels);
+                        assert_eq!(back, level, "{part} of {largest}: {kept} steps");
+                    }
+                }
+            }
         }
     }
 

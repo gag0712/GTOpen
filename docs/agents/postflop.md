@@ -297,8 +297,12 @@ on to the last bit.
 - Writing and reading are one walk (`Street::decision`, `Coder`). A change to
   what is packed, to the order of the walk or to the odds makes every older
   file unreadable: give it a new magic and keep the old walk for old files.
+- With two players the walk also packs how rare an action is that comes to no
+  step (`trace`). A player model needs it: it multiplies the shares it finds, so
+  a 0 stays a 0. Files for three players go without it, and so do two-player
+  files from before 1.129.0, which have lines of their own (`has_traces`).
 - With the trust dial below 100% there are two villains (`rnr.rs`), and both are
-  in the file, small (`GTOSOLVET`) or full (`GTOSOLVE5`): the play or the numbers
+  in the file, small (`GTOSOLVEV`) or full (`GTOSOLVE5`): the play or the numbers
   of the one who learns come last, the level is in the header (`SavedDial`), and
   in a small one the last readout. A dial that changes nothing is not kept in a
   small save, which is then byte for byte what it was before the dial was saved.
