@@ -34,9 +34,11 @@ fn configs() -> Vec<PreflopConfig> {
 
 #[test]
 fn three_way_table_terminals_match_cpu() {
-    let games = configs().into_iter().map(|cfg| (cfg, false));
-    // (what is left for the sample deals in the last game, from packed tables too)
-    for (cfg, packed) in games.chain([(configs().remove(2), true)]) {
+    let games = configs().into_iter().map(|cfg| (cfg, false, false));
+    // (what is left for the sample deals in the last game, from packed tables too, and
+    // against ranges of little but aces or kings)
+    let last = configs().remove(2);
+    for (cfg, packed, narrow) in games.chain([(last.clone(), true, false), (last, false, true)]) {
         let mut s = PreflopSolver::new(cfg, table()).unwrap();
         s.set_multiway_equity_model(MODEL).unwrap();
         let mut gpu = PreflopGpu::new(&s, 4000).unwrap();
@@ -64,6 +66,9 @@ fn three_way_table_terminals_match_cpu() {
         for (block, r) in reaches.chunks_exact_mut(NUM_CLASSES).enumerate() {
             for (h, x) in r.iter_mut().enumerate() {
                 *x *= 1.0 + ((h * 7 + block) % 5) as f32;
+            }
+            if narrow {
+                r[14 * (12 - block % 2)] *= 1e4;
             }
             let mass: f32 = r.iter().sum();
             if mass > 0.0 {
@@ -119,7 +124,7 @@ fn three_way_table_terminals_match_cpu() {
                 let tolerance = 3e-5 * (1.0 + s.nodes[t].pot as f32);
                 for h in 0..NUM_CLASSES {
                     assert!((actual[base + h] - expected[h]).abs() <= tolerance,
-                        "{} seats, packed {packed}, terminal {t} (live {:b}, {} pots), p {p}, h {h}: gpu {} vs cpu {}",
+                        "{} seats, packed {packed}, narrow {narrow}, terminal {t} (live {:b}, {} pots), p {p}, h {h}: gpu {} vs cpu {}",
                         s.n, s.nodes[t].live, s.nodes[t].side_pots.len(), actual[base + h], expected[h]);
                 }
             }

@@ -355,6 +355,7 @@ fn a_stored_table_is_read_back() {
 #[test]
 fn the_short_form_is_made_from_the_exact_table() {
     assert!(squeeze(exact()) == SHORT);
+    assert!(blocked::cut(exact()) == blocked::FILE);
 }
 
 /// The short form against the exact table: in the ranges that meet in pots of
@@ -400,6 +401,66 @@ fn the_short_form_prices_as_the_exact_table_does() {
     }
 }
 
+/// Both opponents hold almost nothing but one pair, and hero's hands with a
+/// card of its rank are hardly possible: those too are priced right.
+#[test]
+fn hands_that_are_hardly_possible_are_priced_right() {
+    // for every two classes, how likely each of hero's can be dealt beside them
+    let likely: Vec<[f32; N]> = (0..N)
+        .into_par_iter()
+        .flat_map_iter(|i| (i..N).map(move |j| chances_of(&only(i), &only(j))))
+        .collect();
+    let want = |a: &[f32; N], b: &[f32; N]| {
+        let mut sums = [[0.0; 2]; N];
+        for (i, x) in a.iter().enumerate().filter(|(_, x)| **x > 0.0) {
+            for (j, y) in b.iter().enumerate().filter(|(_, y)| **y > 0.0) {
+                let often = *x as f64 * *y as f64;
+                let (won, chances) = (&exact().rows[pair(i, j)], &likely[pair(i, j)]);
+                for (h, sum) in sums.iter_mut().enumerate() {
+                    sum[0] += often * won[h] as f64 / WHOLE;
+                    sum[1] += often * chances[h] as f64;
+                }
+            }
+        }
+        sums.map(|[won, chance]| won / chance)
+    };
+    let usual = usual_ranges();
+    let mostly = |pair: usize, all_but: f32, others: &[f32; N]| -> [f32; N] {
+        from_fn(|c| all_but * others[c] + if c == pair { 1.0 - all_but } else { 0.0 })
+    };
+    let mut ranges = Vec::new();
+    for rank in 0..blocked::RANKS {
+        let own = blocked::pair_of(rank);
+        for (k, all_but) in [0.4, 0.1, 1e-2, 1e-3, 1e-4, 1e-5].into_iter().enumerate() {
+            // two of a pair with other hands beside it, and one of them with the next pair
+            let (x, y) = (&usual[(rank + k) % 6].1, &usual[(rank + 2 * k + 1) % 6].1);
+            let next = mostly(blocked::pair_of((rank + 1 + k) % blocked::RANKS), 0.5, x);
+            let a = mostly(own, all_but, x);
+            ranges.push((a, mostly(own, all_but, y)));
+            ranges.push((a, mostly(own, all_but, &next)));
+            ranges.push((a, next));
+        }
+    }
+    for (directions, at_most) in [(FIRST[0], 0.1), (FIRST[1], 0.045), (DIRECTIONS, 0.022)] {
+        ranges.par_iter().for_each(|(a, b)| {
+            let (want, got) = (want(a, b), ThreeWay::shared().shares_by(directions, a, b));
+            for hand in (0..N).filter(|&hand| want[hand].is_finite()) {
+                let mostly = [a, b].map(|range| {
+                    let most = (0..N).max_by(|&i, &j| range[i].total_cmp(&range[j]));
+                    format!("{} {}", range[most.unwrap()], class_label(most.unwrap()))
+                });
+                assert!(
+                    (got[hand] - want[hand]).abs() < at_most,
+                    "{directions}: {} against {mostly:?}: {}, not {}",
+                    class_label(hand),
+                    got[hand],
+                    want[hand]
+                );
+            }
+        });
+    }
+}
+
 /// What the three seats get of a pot is the pot.
 #[test]
 fn three_seats_share_the_whole_pot() {
@@ -433,8 +494,11 @@ fn hands_that_cannot_be_dealt_get_an_even_third() {
         t.shares(&ranges[0], &ranges[1]),
         t.shares(&ranges[1], &ranges[0])
     );
-    assert!(ThreeWay::from_file(&SHORT[..SHORT.len() - 4]).is_none());
-    assert!(ThreeWay::from_file(b"GTO").is_none());
+    assert!(Short::from_file(&SHORT[..SHORT.len() - 4]).is_none());
+    assert!(Short::from_file(b"GTO").is_none());
+    let deals = blocked::FILE;
+    assert!(Blocked::new(&deals[..deals.len() - 2], &t.short).is_none());
+    assert!(Blocked::new(b"GTO", &t.short).is_none());
 }
 
 mod solver {

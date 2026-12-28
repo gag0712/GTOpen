@@ -6,7 +6,9 @@
 // DIRS numbers (`others`), the products of both opponents' numbers become as
 // many of hero's (`core`), and those every class's part of the pot (`hero`).
 // That part is divided by how likely the three hands can be dealt together,
-// which has a closed form (preflop/three_way/chances.rs).
+// which has a closed form (preflop/three_way/chances.rs). Deals with a pair that
+// is much of the opponents' ranges come from the exact table (`told_apart`,
+// see preflop/three_way/blocked.rs).
 //
 // A job is a pot that exactly three seats can win: the only pot of a terminal,
 // whose value is written here, or a side pot, whose part is added to the value
@@ -21,6 +23,8 @@ typedef unsigned int u32;
 #define GROUPS 4 // of threads that add up a part of each of the DIRS numbers
 #define ONLY_POT 0xffffffffu
 #define NONE 1e-6f // chances.rs: less than this is what 32-bit sums leave of nothing
+#define MUCH 0.5f  // blocked.rs, and how many hands have a card of a rank there
+#define HANDS (2 * RANKS)
 
 // How likely an opponent has two given cards, by their ranks.
 typedef float Ranks[RANKS][RANKS];
@@ -31,6 +35,7 @@ extern "C" __global__ void pf_three_way(
     const float* __restrict__ pots, const float* __restrict__ side_pots,
     const float* __restrict__ invested, const float* __restrict__ others,
     const float* __restrict__ core, const float* __restrict__ hero,
+    const float* __restrict__ told_apart,
     const u32* __restrict__ reach_src, const float* __restrict__ reach,
     const float* __restrict__ reach_mass, const u32* __restrict__ val_slot, float* val)
 {
@@ -155,7 +160,43 @@ extern "C" __global__ void pf_three_way(
     float a1 = one[0][r] - x, b1 = one[1][r] - y, a2 = one[0][q] - x, b2 = one[1][q] - y;
     float apart = (any[0] - one[0][r] - a2) * (any[1] - one[1][r] - b2);
     float chance = apart + all + beside[r] + beside[q] - both + a1 * b1 + a2 * b2 + x * y;
-    float share = chance > NONE ? fminf(fmaxf(won / chance, 0.f), 1.f) : 1.f / 3.f;
+    if (!(chance > NONE)) chance = 0.f;
+
+    // put_right() in blocked.rs: what hero wins of the deals with a pair that is
+    // much of the opponents' ranges, how likely they are and what the short form
+    // says that it wins; and what the opponents have beside them.
+    float wins = 0.f, likely = 0.f, said = 0.f, other_a = 1.f, other_b = 1.f;
+    bool told = false;
+    for (int rank = 0; rank < RANKS; rank++) {
+        const int own = rank * (RANKS + 1);
+        const float pa = range[0][own], pb = range[1][own];
+        if (pa + pb < MUCH) continue;
+        if (rank != r && rank != q) {
+            won += pa * pb * told_apart[(size_t)RANKS * NC * HANDS * 3 + rank * NC + t];
+            continue;
+        }
+        // the deals with the pairs of both of its cards come with its row's
+        const int row = r * (RANKS + 1);
+        const bool twice = rank != r && range[0][row] + range[1][row] >= MUCH;
+        const float* deal = told_apart + ((size_t)rank * NC * HANDS + (rank == r ? q : RANKS + r)) * 3;
+        for (int c = 0; c < NC; c++, deal += HANDS * 3) {
+            const float often = c == own ? pa * pb : pa * range[1][c] + pb * range[0][c];
+            if (often == 0.f || (twice && c == row)) continue;
+            wins += often * deal[0];
+            likely += often * deal[1];
+            said += often * deal[2];
+        }
+        other_a -= pa;
+        other_b -= pb;
+        told = true;
+    }
+    if (told) {
+        const float most = fmaxf(other_a, 0.f) * fmaxf(other_b, 0.f);
+        const float rest = fminf(fmaxf(chance - likely, 0.f), most);
+        won = wins + fminf(fmaxf(won - said, 0.f), rest);
+        chance = likely + rest;
+    }
+    float share = chance > 0.f ? fminf(fmaxf(won / chance, 0.f), 1.f) : 1.f / 3.f;
     if (pot == ONLY_POT) out[t] = prob * (pots[nd] * share - invested[(size_t)nd * np + p]);
     else out[t] += prob * side_pots[pot] * share;
 }

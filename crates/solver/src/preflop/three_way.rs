@@ -5,16 +5,19 @@
 //! solve. So a solve prices with a short form of the table ([`squeeze`]): an opponent's range
 //! becomes [`DIRECTIONS`] numbers, the two opponents' numbers together become as many of hero's,
 //! and those every class's part of the pot. That is a thirtieth of the work. In the pots of eight
-//! solved games a hand's part was off by 0.04 to 0.13% of the pot on average, where the 1,024
+//! solved games a hand's part was off by 0.03 to 0.12% of the pot on average, where the 1,024
 //! sample deals of [`super::multiway`], which price pots of four and more, were off by 1.4 to 3.3%.
 //!
 //! How likely the three hands can be dealt together, by which that part is divided, has a closed
-//! form ([`chances`]). The processor, cards and a Mac's GPU all do the same sums.
+//! form ([`chances`]). Hands that a pair of the opponents' leaves hardly possible are priced from
+//! the exact table itself ([`blocked`]). The processor, cards and a Mac's GPU all do the same sums.
 use std::{array::from_fn, sync::OnceLock};
 
 use super::equity::NUM_CLASSES;
+use blocked::Blocked;
 use chances::{chances, Cards};
 
+pub mod blocked;
 mod chances;
 mod count;
 pub mod squeeze;
@@ -27,7 +30,7 @@ const LANES: usize = 176;
 /// How many numbers stand for a range.
 pub(crate) const DIRECTIONS: usize = 48;
 /// The first of them that will do for rare pots in a round on the processor (`sample_share`): off
-/// by 0.5 to 0.9% of the pot, and by 0.1 to 0.2%.
+/// by 0.4 to 0.9% of the pot, and by 0.1 to 0.2%.
 pub(super) const FIRST: [usize; 2] = [16, 32];
 /// The pairs of the [`DIRECTIONS`], with each itself.
 pub(crate) const PAIRS: usize = DIRECTIONS * (DIRECTIONS + 1) / 2;
@@ -35,8 +38,14 @@ pub(crate) const PAIRS: usize = DIRECTIONS * (DIRECTIONS + 1) / 2;
 const SHORT: &[u8] = include_bytes!("three_way/short.bin");
 const MAGIC: &[u8; 8] = b"GTO3WAYS";
 
-/// The short form of the exact table.
+/// What prices the pots of three.
 pub struct ThreeWay {
+    pub(crate) short: Short,
+    pub(crate) blocked: Blocked,
+}
+
+/// The short form of the exact table.
+pub(crate) struct Short {
     /// `[class]`: what an opponent's hand adds to its range's numbers.
     pub(crate) others: Vec<[f32; DIRECTIONS]>,
     /// `[pair]` ([`pairs`]): what the product of two of the opponents' numbers adds to hero's.
@@ -51,12 +60,7 @@ fn pairs() -> impl Iterator<Item = (usize, usize)> {
     (0..DIRECTIONS).flat_map(|s| (0..=s).map(move |r| (r, s)))
 }
 
-impl ThreeWay {
-    pub fn shared() -> &'static Self {
-        static SHARED: OnceLock<ThreeWay> = OnceLock::new();
-        SHARED.get_or_init(|| Self::from_file(SHORT).expect("the short form of the 3-way table"))
-    }
-
+impl Short {
     fn from_file(bytes: &[u8]) -> Option<Self> {
         let (head, numbers) = bytes.split_at_checked(MAGIC.len())?;
         let (numbers, rest) = numbers.as_chunks::<4>();
@@ -82,6 +86,43 @@ impl ThreeWay {
     #[cfg_attr(not(any(feature = "card", feature = "metal")), allow(dead_code))]
     pub(crate) fn hero(&self) -> impl Iterator<Item = &[f32]> {
         self.hero.iter().map(|row| &row[..N])
+    }
+
+    /// Hero's classes' parts of the pot against two opponents' ranges, not yet divided by how
+    /// likely the hands can be dealt together, by the first `K` directions.
+    #[inline(always)]
+    fn won<const K: usize>(&self, a: &[f32; N], b: &[f32; N]) -> [f32; LANES] {
+        let (x, y): ([f32; K], [f32; K]) = (mix(&self.others, a), mix(&self.others, b));
+        let mut products = [0f32; PAIRS];
+        for s in 0..K {
+            for (r, product) in products[s * (s + 1) / 2..][..=s].iter_mut().enumerate() {
+                *product = x[r] * y[s] + x[s] * y[r];
+            }
+        }
+        let sums: [f32; K] = mix(&self.core[..K * (K + 1) / 2], &products);
+        mix(&self.hero[..K], &sums)
+    }
+
+    /// The same by as many directions as [`FIRST`] says, or by all.
+    fn won_by(&self, directions: usize, a: &[f32; N], b: &[f32; N]) -> [f32; LANES] {
+        const FEW: usize = FIRST[0];
+        const MORE: usize = FIRST[1];
+        match directions {
+            FEW => self.won::<FEW>(a, b),
+            MORE => self.won::<MORE>(a, b),
+            _ => self.won::<DIRECTIONS>(a, b),
+        }
+    }
+}
+
+impl ThreeWay {
+    pub fn shared() -> &'static Self {
+        static SHARED: OnceLock<ThreeWay> = OnceLock::new();
+        SHARED.get_or_init(|| {
+            let short = Short::from_file(SHORT).expect("the short form of the 3-way table");
+            let blocked = Blocked::new(blocked::FILE, &short).expect("its deals with a pair");
+            Self { short, blocked }
+        })
     }
 
     /// Hero class h's expected share of a 3-way pot against two independent,
@@ -123,16 +164,9 @@ impl ThreeWay {
 
     #[inline(always)]
     fn shares_portable<const K: usize>(&self, a: &[f32; N], b: &[f32; N]) -> [f64; N] {
-        let (x, y): ([f32; K], [f32; K]) = (mix(&self.others, a), mix(&self.others, b));
-        let mut products = [0f32; PAIRS];
-        for s in 0..K {
-            for (r, product) in products[s * (s + 1) / 2..][..=s].iter_mut().enumerate() {
-                *product = x[r] * y[s] + x[s] * y[r];
-            }
-        }
-        let sums: [f32; K] = mix(&self.core[..K * (K + 1) / 2], &products);
-        let won: [f32; LANES] = mix(&self.hero[..K], &sums);
-        let chances = chances(&Cards::new(a), &Cards::new(b));
+        let mut won = self.short.won::<K>(a, b);
+        let mut chances = chances(&Cards::new(a), &Cards::new(b));
+        self.blocked.put_right::<K>(a, b, &mut won, &mut chances);
         from_fn(|h| match chances[h] {
             chance if chance > 0.0 => (won[h] / chance).clamp(0.0, 1.0) as f64,
             _ => 1.0 / 3.0,
@@ -146,7 +180,11 @@ impl ThreeWay {
 fn mix<const L: usize, const K: usize>(rows: &[[f32; L]], numbers: &[f32]) -> [f32; K] {
     let mut sums = [0f32; K];
     let ((rows, last), (numbers, least)) = (rows.as_chunks::<4>(), numbers.as_chunks::<4>());
-    for ([r0, r1, r2, r3], [n0, n1, n2, n3]) in rows.iter().zip(numbers) {
+    for ([r0, r1, r2, r3], four) in rows.iter().zip(numbers) {
+        if *four == [0.0; 4] {
+            continue; // (most of a range that a rare line leaves)
+        }
+        let [n0, n1, n2, n3] = four;
         for k in 0..K {
             sums[k] += n0 * r0[k] + n1 * r1[k] + n2 * r2[k] + n3 * r3[k];
         }

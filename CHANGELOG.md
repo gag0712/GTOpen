@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.122.3 - 2026-12-28
+
+- The Preflop Lab valued some hands wrongly in pots of three players since 1.122.0: hands with a card of a pair that both opponents hold nearly all the time. Aces against two players who hold little else than aces could come out half a pot too low, or too high. In deep games without learned flop values that changed decisions, too: in a three-handed 200 bb game the big blind folded aces to an all-in and a call, which it took for a loss of 54 bb where it makes 58. With learned flop values we found wrong numbers, but no wrong decision.
+- Games you solved since 1.122.0 show the right values as soon as they are open here. RE-SOLVE puts their strategies right.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.122.2 - 2026-12-28
 
 - Solves you saved with the original GTOpen open here with their "trust the read" level, after the flop and in the Preflop Lab, and go on from there. The original keeps the level since its version 1.74.3. Three-player solves with different stacks that it saved since 1.74.2 open as they were solved, too.
