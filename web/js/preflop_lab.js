@@ -3927,19 +3927,21 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
 
 
   /** What "copy range" offers (range_copy.js): the hands on the chart and, at a
-   *  decision, those that take each action. */
+   *  decision, those that take each action and how often a hand does. */
   function copyRanges() {
     const v = S.view, acts = v?.kind === 'action';
     if (!v) return []; // the chart is still on its way
     const who = seatShown()(acts ? v.actor_pos : v.positions[S.rangeSeat]);
     const reach = (acts ? v.reach : v.reaches_all?.[S.rangeSeat]) || [];
-    const part = share => classEntries((i, j) => {
-      const h = (12 - i) * 13 + (12 - j);
-      return (reach[h] || 0) * share(h);
-    });
+    const chart = at => classEntries((i, j) => at((12 - i) * 13 + (12 - j)));
+    const part = share => chart(h => (reach[h] || 0) * share(h));
     return [
       { name: `all of ${who}'s hands here`, entries: part(() => 1) },
-      ...(acts ? v.actions : []).map((a, k) => ({ name: `${who}: ${actionText(a)}`, entries: part(h => v.strategy[k * 169 + h]) })),
+      ...(acts ? v.actions : []).map((a, k) => ({
+        name: `${who}: ${actionText(a)}`,
+        entries: part(h => v.strategy[k * 169 + h]),
+        strategy: chart(h => (reach[h] >= 0.0005 ? v.strategy[k * 169 + h] : 0)),
+      })),
     ];
   }
   if (els.copyRange) initRangeCopy(els.copyRange, copyRanges);
