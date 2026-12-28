@@ -38,6 +38,7 @@ impl Card {
     fn new(s: &Solver, d: &mut Dice) -> Result<(Card, Kept), String> {
         let small = s.storage == Storage::Compressed;
         let mut kept = Kept::exactly("whole");
+        let mut groups = String::new();
         let mut options = HuGpuOptions::default();
         match d.below(6) {
             0 | 1 => return Ok((Card(GpuSolver::new(s)?), kept)),
@@ -55,19 +56,25 @@ impl Card {
                 options.max_cards_per_group = Some(cards);
             }
             _ if small => {
-                let river = d.pick(&RiverMode::ALL);
-                kept = Kept::small(river);
-                options.small = Some(river);
+                options.small = Some(d.pick(&RiverMode::ALL));
                 if d.chance(0.5) {
                     let cards = 1 + d.below(12);
-                    kept.plan += &format!(", {cards} cards at a time");
+                    groups = format!(", {cards} cards at a time");
                     options.max_cards_per_group = Some(cards);
                 }
             }
             _ => {}
         }
         match GpuSolver::with_options(s, &options) {
-            Ok(gpu) => Ok((Card(gpu), kept)),
+            Ok(gpu) => {
+                // What it has, not what it was asked for: a spot that starts on
+                // the river has that in 16 bits always.
+                if let Some(river) = gpu.small_numbers() {
+                    kept = Kept::small(river);
+                    kept.plan += &groups;
+                }
+                Ok((Card(gpu), kept))
+            }
             // (locks, fits and the trust dial have no groups and no small numbers)
             Err(_) => Ok((Card(GpuSolver::new(s)?), Kept::exactly("whole"))),
         }
