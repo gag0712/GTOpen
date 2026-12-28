@@ -1585,6 +1585,7 @@ export class Browser {
     this.saveLockCells();
     this.pendingLockEdits = 0; // pending edits described the old session
     this._pendingBase = null;
+    this._pendingGen++;        // and so does a count of its solves that is still asked for
     this.locksView = null;
     this.lockSel.clear();
     this.lockDraft = null;

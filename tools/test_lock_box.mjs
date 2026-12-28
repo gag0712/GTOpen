@@ -15,7 +15,7 @@ const { Browser } = await import('../web/js/browse.js');
 const ACTIONS = [{ kind: 'check', label: 'Check' }, { kind: 'bet', label: 'Bet 30 (50%)', amount: 30 }];
 const HELD = ['AhKh', 'AdKd', 'AsKs', 'QdQc'].map(t => [t.slice(0, 2), t.slice(2)].map(cardFromString));
 const act = index => ({ type: 'action', index });
-let open, reading = null, edits = [];
+let open, reading = null, counting = null, edits = [];
 /** Another solve is open now. `more.says`: whether this server tells if its locks moved since the last round. */
 const opens = (players, more = {}) => { open = { players, locks: [], moved: false, solves: 1, says: true, ...more }; setSpotPlayers(players); };
 const where = path => `7s5d2c ${path.map(s => s.card || ACTIONS[s.index].label).join(' > ') || 'root'}`;
@@ -48,7 +48,11 @@ globalThis.fetch = async (url, opt = {}) => {
   }
   if (what === 'locks') return reply(200, open.locks);
   if (what === 'locks/history') return reply(200, history());
-  if (what === 'status') return reply(200, { state: 'done', iteration: 100, solves: open.solves });
+  if (what === 'status') {
+    const { solves } = open;
+    await counting;
+    return reply(200, { state: 'done', iteration: 100, solves });
+  }
   return reply(404, 'none');
 };
 
@@ -166,6 +170,20 @@ for (const players of [2, 3]) {
   open.solves++;
   await read();
   assert.equal(old(), '');
+  // and not those of the solve before, when that count comes after BUILD or LOAD
+  open.solves = 3;
+  let count;
+  counting = new Promise(go => { count = go; });
+  await press('LOCK AS SOLVED');
+  opens(players, { says: false });
+  b.reset();
+  counting = null;
+  count();
+  await read();
+  await press('LOCK AS SOLVED');
+  open.solves++;
+  await read();
+  assert.equal(old(), '', `${players} players, solved with the lock`);
 }
 
 console.log('test_lock_box: ok');
