@@ -655,7 +655,7 @@ struct Splits {
 /// A hand's place in a 13 x 13 chart, as one number: a pair `13 * r + r`, a
 /// suited hand `13 * high + low`, an offsuit hand `13 * low + high` (ranks
 /// from 0 for a two to 12 for an ace). `whoCell` in web/js/hand_who.js reads it.
-fn chart_cell(c1: u8, c2: u8) -> u16 {
+pub(crate) fn chart_cell(c1: u8, c2: u8) -> u16 {
     let (a, b) = (
         solver::cards::rank(c1) as u16,
         solver::cards::rank(c2) as u16,
@@ -673,7 +673,7 @@ fn chart_cell(c1: u8, c2: u8) -> u16 {
 /// A holding LEVEL with the user's cards (the same hand in other suits) is
 /// no better or weaker hand of its kind: it is `SAME_HAND`, as in WHY's
 /// words.
-fn kind_of(board: &[u8], c1: u8, c2: u8, level: bool) -> u16 {
+pub(crate) fn kind_of(board: &[u8], c1: u8, c2: u8, level: bool) -> u16 {
     if level {
         return solver::reasons::SAME_HAND;
     }
@@ -684,7 +684,7 @@ fn kind_of(board: &[u8], c1: u8, c2: u8, level: bool) -> u16 {
 /// A share of the other player's range in hundredths of a percent, and an
 /// amount in thousandths of a big blind: whole numbers, so the many small
 /// entries of `from` and `opp` stay short in the results file.
-fn share_bp(x: f64) -> i64 {
+pub(crate) fn share_bp(x: f64) -> i64 {
     (x * 1e4).round() as i64
 }
 fn milli_bb(x: f64) -> i64 {
@@ -1155,6 +1155,12 @@ fn walk_hand(
         // what the other player holds here, for the hands behind a line of WHY
         let opp = seen.opp.take().unwrap_or(serde_json::Value::Null);
         let folds = folds_of(solver, &path, &view, &freqs, chosen, want);
+        // the river alone, once per bet size, from the ranges of this solve
+        let bet = (action == "bet").then_some(to);
+        let sizes = river_sizes::compare(&solver.spot.config, &view, who, want, bet, stop);
+        let Some(sizes) = river_sizes::kept(sizes) else {
+            return Ok(None);
+        };
         out.decisions.push(serde_json::json!({
             "street": view.street,
             "board": view.board,
@@ -1177,6 +1183,8 @@ fn walk_hand(
             "eq": eq,
             // per action: how often the other player folds to that bet
             "folds": folds,
+            // on the river: what every size of bet would have earned
+            "sizes": sizes,
             // with tournament payouts: what chips mean in prize money here
             "prices": solver.prices(&path)?,
             // where Browse opens: the steps before this decision
@@ -1238,18 +1246,17 @@ fn card_verdict(need_mb: f64, card: Option<(u64, u64)>, why: &str) -> JobErr {
     ))
 }
 
-/// How much each flop's solve needs (the graphics card estimate, MB), on a
-/// few threads; 0 for a flop that cannot be built, which then fails first.
-/// `seen` hears how many are done. `None` when stopped.
+/// How much each flop's solve needs (the graphics card estimate, MB; a flop of
+/// three players counts what two of the same solving time would need), on a few
+/// threads; 0 for a flop that cannot be built, which then fails first. `seen`
+/// hears how many are done. `None` when stopped.
 fn size_up(
     jobs: &[HandJob],
     stop: &AtomicBool,
     cap_mb: f64,
-    gpu_only: bool,
     seen: &(dyn Fn(usize) + Sync),
 ) -> Option<Vec<f64>> {
-    // three-player trees are big: one at a time
-    let (big, card_mb) = (Mutex::new(()), batch_card_mb());
+    let card_mb = batch_card_mb();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let done = std::sync::atomic::AtomicUsize::new(0);
     let sizes: Vec<Mutex<f64>> = jobs.iter().map(|_| Mutex::new(0.0)).collect();
@@ -1271,10 +1278,7 @@ fn size_up(
                             Spot::new_with_limit(cfg, Some(cap))
                         })
                         .map_or(0.0, |spot| spot.vram_estimate_bytes() as f64 / 1e6),
-                    JobSpot::Three(spot) => {
-                        let _one = lock_unpoisoned(&big);
-                        three::size_of(&jobs[i], spot, cap_mb, card_mb, gpu_only)
-                    }
+                    JobSpot::Three(spot) => three::size_of(&jobs[i], spot, cap_mb, card_mb),
                 };
                 *lock_unpoisoned(&sizes[i]) = size;
                 seen(done.fetch_add(1, Ordering::Relaxed) + 1);
@@ -1645,7 +1649,7 @@ pub(crate) async fn run(
             // quickest first: every flop is sized up, then the smallest go first
             let sizes = if req.order == Order::Quickest {
                 lock_unpoisoned(&app.hands.status).phase = "sizing".into();
-                let sizes = size_up(&req.jobs, &app.hands.stop, cap_mb, req.gpu_only, &|k| {
+                let sizes = size_up(&req.jobs, &app.hands.stop, cap_mb, &|k| {
                     let mut st = lock_unpoisoned(&app.hands.status);
                     st.done = k;
                     st.seconds = t0.elapsed().as_secs_f64();
@@ -2734,6 +2738,8 @@ mod tests {
         if d["aside"] == true {
             assert!(why["parts"].is_array(), "{d}");
         }
+        // SIZES is for the river alone
+        assert!(d["sizes"].is_null(), "{d}");
         match why["none"].as_str() {
             // the range hardly ever checks: no solved check to compare with
             Some(none) => assert_eq!(none, "range", "{d}"),
@@ -2742,6 +2748,50 @@ mod tests {
                 assert_eq!(why["river"], false);
             }
         }
+    }
+
+    /// A river with a bet to make keeps what every size would have earned,
+    /// worked out from the flop's solve: the check and the user's own size
+    /// are worth there what the flop's solve says they are.
+    #[test]
+    fn a_river_bet_is_compared_with_other_sizes() {
+        let stop = AtomicBool::new(false);
+        let steps = serde_json::json!([
+            {"kind": "action", "who": 0, "action": "check"},
+            {"kind": "action", "who": 1, "action": "check"},
+            {"kind": "card", "card": "5h"},
+            {"kind": "action", "who": 0, "action": "check"},
+            {"kind": "action", "who": 1, "action": "check"},
+            {"kind": "card", "card": "9s"},
+            {"kind": "action", "who": 0, "action": "check"},
+            {"kind": "action", "who": 1, "action": "bet", "to": 4.5},
+            {"kind": "action", "who": 0, "action": "fold"},
+        ]);
+        let job = job(steps, 1, "KhQh");
+        let Ok(out) = run_job(
+            &stop,
+            &job,
+            400,
+            0.1,
+            4000.0,
+            false,
+            &share::ShareState::default(),
+        ) else {
+            panic!("the hand was not solved");
+        };
+        let decisions = out["decisions"].as_array().unwrap();
+        assert!(decisions[..2].iter().all(|d| d["sizes"].is_null()), "{out}");
+        let river = &decisions[2];
+        let sizes = &river["sizes"];
+        let you = sizes["you"].as_u64().unwrap() as usize;
+        let mine = &sizes["rows"][you - 1];
+        assert_eq!(mine["to"], 4.5, "{sizes}");
+        let near = |a: &serde_json::Value, b: &serde_json::Value| {
+            let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
+            assert!((a - b).abs() < 0.03 * 6.0, "{a} vs {b}: {river}");
+        };
+        near(&sizes["check"], &river["evs"][0]);
+        near(&mine["ev"], &river["evs"][1]);
     }
 
     /// Solving a checked hand's flop again, on a file as an older check left
@@ -2890,7 +2940,7 @@ mod tests {
         broken.spot.two().board = "KsKs2c".into();
         let seen = std::sync::atomic::AtomicUsize::new(0);
         let stop = AtomicBool::new(false);
-        let sizes = size_up(&[deep, shallow, broken], &stop, 4_000.0, false, &|k| {
+        let sizes = size_up(&[deep, shallow, broken], &stop, 4_000.0, &|k| {
             seen.fetch_max(k, Ordering::Relaxed);
         })
         .expect("not stopped");
@@ -2904,7 +2954,6 @@ mod tests {
             &[job(serde_json::json!([]), 0, "AsKs")],
             &stop,
             4_000.0,
-            false,
             &|_| {}
         )
         .is_none());

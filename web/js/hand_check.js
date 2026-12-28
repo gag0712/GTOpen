@@ -694,6 +694,15 @@ function threeTree(hand) {
   return { flop, seat, stacks, hero, menus, steps, lastMine, allin, raises: most };
 }
 
+/** Whether a hand checked before the flop (`pre`: what the check kept) saw a
+ *  flop of three that the server can solve, with something for the user to
+ *  decide on it. A session checked before THREE_LEVEL has no job for one. */
+export function threeOnFlop(hand, pre) {
+  if (!pre || pre.cut || !pre.end?.three || hand.board.length < 3 || atTheFlop(hand).players.length !== 3) return false;
+  const tree = threeTree(hand);
+  return !tree.skip && tree.lastMine >= 0;
+}
+
 function threeJob(hand, exp, { held, offset, game }) {
   const tree = threeTree(hand);
   if (tree.skip) return tree;

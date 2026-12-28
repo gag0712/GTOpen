@@ -79,6 +79,9 @@ g = graded(TURN, 2);
 assert.equal(g.off, true); assert.equal(g.loss, null); assert.equal(gradeOf(g), 'sm');
 // unless it was what the user did (the check solved it aside), ends the hand, or is in the mix of these cards
 assert.equal(graded({ ...TURN, chosen: 2 }, 2).off, false);
+// SIZES marks the answer, not what was done at the table
+const SIZED = { ...TURN, chosen: 0, actions: [{ kind: 'check', amount: 0 }, { kind: 'bet', amount: 10 }, { kind: 'bet', amount: 30 }], sizes: { you: 0, rows: [{ to: 10 }, { to: 20 }] } };
+assert.deepEqual([0, 1, 2].map(i => graded(SIZED, i).sizes.you), [0, 1, -1]);
 assert.equal(graded({ ...TURN, ends: [true, false, true] }, 2).off, false);
 assert.equal(graded({ ...TURN, mine: [0.5, 0, 0.5] }, 2).off, false);
 const rareFold = { ...TURN, freqs: [0.02, 0.9, 0.08], evs: [0, -2.5, -3] };
@@ -206,7 +209,7 @@ assert.deepEqual(buttonsOf(hand, { street: 0, actions: [{ kind: 'check' }, { kin
   // the price of the call; MDF is one player's defending against one bettor
   assert.deepEqual(plainOdds(h, D), ['Pot odds 20%: 15 to call ÷ 75, the pot after your call.']);
   let o = oddsOf(answered(h, D, 1), 0, graded(D, 1));
-  assert.deepEqual(o.rows.map(r => r.key), ['odds', 'eq', 'net'], 'no EQR and no MDF against two');
+  assert.deepEqual(o.rows.map(r => r.key), ['odds', 'eq', 'eqr', 'net'], 'no MDF against two');
   assert.match(o.rows[1].text, /against SB and BB at once/);
   // a fold after the bet leaves two players, but the bet was made against two
   h = solveHand(three, [line[0], act(0, 1, 0, ['fold', 0])], FLOP);

@@ -318,6 +318,9 @@ pub struct MwTreeBuilder<'a> {
     eps: f64,
     num_hands: [u64; NP],
     data_size: [u64; NP],
+    /// Deal one card at each chance node, for `measure`: which card comes
+    /// changes nothing about the betting after it.
+    one_card: bool,
 }
 
 fn validate_sizes(list: &[BetSize], what: &str) -> Result<(), String> {
@@ -345,6 +348,35 @@ impl<'a> MwTreeBuilder<'a> {
     ) -> Result<MwTree, String> {
         let rules = MwRules::NOW;
         MwTreeBuilder::build_by(rules, cfg, board_mask, root_street, num_hands, max_nodes)
+    }
+
+    /// The nodes and the arena entries of the tree that `build` makes, by how
+    /// many cards are dealt below the root (0, 1, 2), each counted for ONE
+    /// runout: worked out from a tree with a single turn and river card, in
+    /// about a thousandth of the time and memory of the whole one.
+    pub fn measure(
+        cfg: &'a MwTreeConfig,
+        board_mask: u64,
+        root_street: u8,
+        num_hands: [usize; NP],
+        max_nodes: Option<usize>,
+    ) -> Result<[(u64, u64); 3], String> {
+        let mut b = MwTreeBuilder::new(MwRules::NOW, cfg, board_mask, num_hands, max_nodes);
+        b.one_card = true;
+        let tree = b.whole(root_street)?;
+        let mut out = [(0u64, 0u64); 3];
+        for node in &tree.nodes {
+            let street = match node.kind {
+                KIND_CHANCE => node.street - 1,
+                _ => node.street,
+            };
+            let level = &mut out[(street - root_street) as usize];
+            level.0 += 1;
+            if node.kind == KIND_ACTION {
+                level.1 += node.num_children as u64 * num_hands[node.player as usize] as u64;
+            }
+        }
+        Ok(out)
     }
 
     /// The tree as `rules` have it, for a save (`MwSpot::of_save`).
@@ -436,6 +468,7 @@ impl<'a> MwTreeBuilder<'a> {
             },
             num_hands: num_hands.map(|n| n as u64),
             data_size: [0; NP],
+            one_card: false,
         }
     }
 
@@ -751,6 +784,9 @@ impl<'a> MwTreeBuilder<'a> {
                 // All-in runout: no more decisions.
                 self.street_end(cs)?
             };
+            if self.one_card {
+                break;
+            }
         }
         let start = self.children.len() as u32;
         self.children.extend(kids);

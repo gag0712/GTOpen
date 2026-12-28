@@ -11,6 +11,26 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - "copy range" in Browse and the Preflop Lab lets you choose what to copy for an action. "range" is what is left of each hand after it, as until now. "strategy" is how often a hand takes it once it is here: 55 that is opened 43% of the time and then calls 70% of the time is 0.3 in the calling range and 0.7 in the strategy. Thanks to mainpok, who asked for it at the original (issue 413).
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
 
+## 1.128.0 - 2026-12-28
+
+- My Hands: on the river, wherever you could bet, the opened hand has a new block, SIZES, as in the original GTOpen 1.80. It compares a check, 25, 50, 75, 100 and 150% of the pot, all-in and your own bet, and shows:
+  - how much more each size earns with your cards than a check, and what your choice gave up against the best one. Sizes that earn about the same all read BEST.
+  - what the other player folds, calls and raises against each size, by kind of hand.
+  - what each size earns as the one size of your whole range, and a chart of which of your hands like which size.
+- The list of mistakes counts as before: a size that earns less does not add to what a hand lost.
+- On a flop that three players took, the river has SIZES too once one of them has folded.
+- A bet that the solve hardly ever makes can cost another amount in SIZES than in the list. A line under the block then says where the difference comes from.
+- Hands you check from now on have it. A hand you checked before gets a SIZES button that solves its flop again.
+- My Hands, flops that three players took: beside CHECK there is a tick, "include 3-player flops", as in the original GTOpen 1.81. It is on, as until now. Take it away and a check leaves these flops out, since they take longest. Each such hand then has a button of its own, CHECK THIS FLOP, that solves just that one.
+- A session you checked before GTOpen solved such flops no longer has to be checked again from the start: open the same game in the Preflop Lab and press CHECK THE REST, or CHECK THIS FLOP on one hand.
+- A check with many such flops gets going sooner. How big they are is worked out now, where each one was built first just to see.
+- ODDS with three players still in has EQR too. It can be well under or over 100% there, since one of the others can still fold or call behind you, and the tip on it says so.
+- ODDS on a decision that was not checked showed MDF for a bet made into two players when one of them had folded before you. The two share the defending, so that number was wrong, and it is gone.
+- Turn and river reports made after you locked a play or gave a seat a player model say more about it: how the locked play mixes, the name of the model, and that the solve was not run again since, when that is so. One made after you took a lock away says so too, until you solve again.
+- When a check stops with an error while you look at another session, the message names the session it is about. Until now it showed as if it were about the one on screen.
+- Four players: a turn is done a little sooner. On seven turns it took about a tenth fewer rounds to the same accuracy.
+- Needs GTOpen restarted.
+
 ## 1.127.0 - 2026-12-28
 
 - Four players after the flop (beta), as in the original GTOpen 1.79. Setup/Solve Postflop has a 4 beside 2 and 3 under "Players": one range and one stack for each seat, side pots, rake, and tournament payouts with or without bounties. Thanks to Atatapupu, who built it.

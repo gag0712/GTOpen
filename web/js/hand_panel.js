@@ -11,10 +11,12 @@ import { counted, bestAction, mixOf, inTheMix, STREET_NAME, bbText, NOISE_BB, fl
 import { num, sideWords, sizedDecision } from './hand_words.js';
 import { endWords } from './hand_replay.js';
 import { cardsHtml as cards } from './hand_table.js';
+import { either } from './palette.js';
 import { RARE_STEP } from './preflop_reach.js';
 import { decisionWhys, lacksWhy, whyNote, oldNote, leftOutNote } from './hand_why.js';
 import { oddsOf, oddsNote, oddsLevel } from './hand_odds.js';
 import { WHO_LEVEL, whoAbout, sharePct, oftenPct, bbSigned, replyVerb } from './hand_who.js';
+import { sizesOf, twoPrices } from './hand_sizes.js';
 import { WHY_COLORS, WHY_COST, WHO_COST } from './why.js';
 import { amount, splitTip, waysHtml } from './why_three.js';
 
@@ -44,6 +46,13 @@ export const RULES_LEVEL = 37;
 // ------------------------------------------------------------- colours --
 
 const BETS = ['var(--c-bet1)', 'var(--c-bet2)', 'var(--c-bet3)', 'var(--c-bet4)'];
+/** What a reply to a bet is drawn in, in SIZES: fold, call, raise. */
+const replyColors = () => ['var(--c-fold)', either('#4f9a54', 'var(--c-check)'), either('#d9484b', 'var(--c-bet1)')];
+/** The colours of SIZES' chart: one per size, small to big, and its ends.
+ *  The three lightest of the sizes carry black text. */
+export const chartColors = () => either(
+  { sizes: ['#f0b98d', '#e9936c', '#df6f55', '#c9423f', '#982b33', '#651d2b'], check: '#3f7a45', jam: '#8a4bb5' },
+  { sizes: ['#ffd9a8', '#f3ad5e', '#de8020', '#ad5600', '#7b3f00', '#4a2410'], check: '#1f74bd', jam: '#5f2a94' });
 /** One colour per action (app.css): fold, check / call, bets and raises from
  *  light to dark by size, an all-in purple (as in the reports). */
 export function actionColors(actions) {
@@ -149,14 +158,14 @@ export function decisionTip(hand, e) {
 /**
  * The blocks of the panel for a page: `level()` is the running server's level
  * (what it can work out again), `fold` which blocks the user folded to one
- * line (`{ odds, why }`, changed by the page's own click handler on
+ * line (`{ odds, why, sizes }`, changed by the page's own click handler on
  * `[data-act="fold"]`).
  */
 export function handPanel({ level, fold }) {
   /**
    * One checked decision in two parts. `say` goes beside the table: `what`
    * happened (HTML), the verdict, the solve's mix and ODDS; `under` goes
-   * under the two, across the whole width: WHY. `f` is the decision's frame,
+   * under the two, across the whole width: WHY, and on the river SIZES. `f` is the decision's frame,
    * `e` its entry. `fix`: notes may point at the buttons under
    * an opened hand of My Hands that work out what an old check did not keep.
    */
@@ -177,9 +186,10 @@ export function handPanel({ level, fold }) {
     const odds = oddsOf(h, f.mine, d, spot);
     // the other player still in the hand: the WHY lines' hands are theirs
     const other = h.seats.findIndex((seat, i) => i !== h.hero && f.live[i]);
+    const who = h.seats[other]?.pos || 'the other player';
     const flop = flopSeats(h), named = p => esc(h.seats[flop[p]]?.pos || 'another player');
-    const whys = decisionWhys(d, h.cards, named)
-      .map(w => (w.story ? waysBlock(w) : whyBlock(w, h.seats[other]?.pos || 'the other player', fix))).join('');
+    const whys = decisionWhys(d, h.cards, named).map(w => (w.story ? waysBlock(w) : whyBlock(w, who, fix))).join('');
+    const m = sizesOf(d, h.cards), sizes = m ? sizesBlock(m, h, who, twoPrices(d, m)) : '';
     return {
       say: head(`<span class="v ${cls}">${verdict}</span>`) +
         moneyLine(h, e) +
@@ -187,7 +197,8 @@ export function handPanel({ level, fold }) {
         decisionNotes(d).map(note).join('') + (odds ? oddsBlock(odds, h) : '') +
         note(oddsNote(d, odds, { canAdd: can(oddsLevel(d)), whyToo: lacksWhy(d) && can(whyLevel(d)), spot })) + note(whyNote(d, can(whyLevel(d)))) +
         note(oldNote(d, h.cards, can(RULES_LEVEL))) + note(flop.length === 3 && leftOutNote(d)),
-      under: whys ? `<div class="mh-whys">${whys}</div>` : '',
+      // SIZES is as tall as two or three WHY blocks: they share a column
+      under: whys || sizes ? `<div class="mh-whys">${whys && sizes ? `<div class="col">${whys}</div>` : whys}${sizes}</div>` : '',
     };
   }
 
@@ -225,7 +236,7 @@ export function handPanel({ level, fold }) {
     return blockHtml('odds', 'ODDS', tip, esc(o.head), '', o.rows.map(r => [r.label, r.value]), `<div class="rows">${rows}</div>`);
   }
 
-  // A block of the opened hand (ODDS, a WHY): a band with its name on a tag
+  // A block of the opened hand (ODDS, a WHY, SIZES): a band with its name on a tag
   // and what it is about, the rows under it. A click on the band folds the
   // block to the band alone, which then carries the block's main numbers
   // (`sums`: pairs of a name and a number); it stays folded from step to
@@ -233,7 +244,7 @@ export function handPanel({ level, fold }) {
   function blockHtml(kind, name, tip, about, pill, sums, body) {
     const shut = fold[kind];
     const short = shut ? sums.map(([l, v]) => `<span class="s"><em>${esc(l)}</em> ${esc(v)}</span>`).join('') : '';
-    return `<div class="mh-why${kind === 'odds' ? ' mh-odds' : ''}${shut ? ' shut' : ''}">` +
+    return `<div class="mh-why${kind === 'why' ? '' : ` mh-${kind}`}${shut ? ' shut' : ''}">` +
       `<button type="button" class="bh" data-act="fold" data-v="${kind}" aria-expanded="${!shut}">` +
       `<span class="cv" data-tip="${shut ? `Show ${name} in full.` : `Fold ${name} to one line. It stays folded until you open it again.`}">${shut ? '▸' : '▾'}</span>` +
       `<b data-tip="${esc(tip)}">${name}</b><span class="ab">${about}</span>${short ? `<span class="sum">${short}</span>` : ''}${pill ? `<i>${esc(pill)}</i>` : ''}</button>` +
@@ -301,6 +312,60 @@ export function handPanel({ level, fold }) {
   function waysBlock(w) {
     return blockHtml('why', 'WHY', `${splitTip(w.verbs)} In bb, as WHY in Browse.`, esc(w.head), '',
       [[`${w.verbs.act} − ${w.verbs.base}`, amount(w.story.net)]], `${waysHtml(w.story, w.nameOf, w.verbs)}<div class="ways-foot">${esc(w.foot)}</div>`);
+  }
+
+  // What each size of bet would have earned on the river (sizesOf): a column
+  // per size, the check first. What it brings the user's cards, what the
+  // other player folds against it, and what it brings the user's whole range.
+  // `who`: the other player's seat name; `more`: a sentence under it, or ''.
+  function sizesBlock(m, h, who, more) {
+    const cols = m.cols, bets = cols.slice(1), cards2 = cards(h.cards), replies = replyColors();
+    const pct = x => (x >= 0.995 ? '100' : x < 0.005 ? '0' : String(Math.round(x * 100)));
+    const most = Math.max(...cols.map(c => c.over), 0.01);
+    const best = c => (c.best ? ' best' : '');
+    const about = c => (!c.to ? 'What a check is worth here.'
+      : `${c.label === 'All-in' ? 'All-in' : `A bet of ${c.label} of the pot`}, ${num(c.to)} bb.${c.rare ? ' Your range hardly ever bets this size here, even when it is the only one.' : ''}`);
+    const head = cols.map(c => `<span class="h${best(c)}${c.rare ? ' rare' : ''}" data-tip="${esc(about(c))}">${c.label}<small>${c.you ? '<span class="yt">YOU</span>' : c.to ? num(c.to) : '&nbsp;'}</small></span>`).join('');
+    const over = cols.map((c, i) => `<span class="ev${best(c)}"><span>${i ? `${c.over < -0.05 ? '−' : '+'}${Math.abs(c.over).toFixed(1)}` : '0'}</span><i style="height:${Math.max(2, Math.round(54 * Math.max(0, c.over) / most))}px"></i></span>`).join('');
+    const gives = cols.map(c => `<span class="gap${best(c)}">${c.best ? 'BEST' : `−${c.gives.toFixed(1)}`}</span>`).join('');
+    const bar = (does, cls = '') => `<span class="rp${cls}" data-tip="${esc(`folds ${pct(does[0])}%, calls ${pct(does[1])}%, raises ${pct(does[2])}%`)}">` +
+      does.map((x, k) => `<i style="width:${(x * 100).toFixed(1)}%;background:${replies[k]}"></i>`).join('') + `<em>${pct(does[0])}%</em></span>`;
+    const kinds = m.kinds.map(k => `<span class="l">${esc(k.name)}<small>${sharePct(k.share)}</small></span><span class="gone"></span>${k.does.map(x => bar(x)).join('')}`).join('');
+    const key = ['folds', 'calls', 'raises'].map((t, k) => `<span><u style="background:${replies[k]}"></u>${t}</span>`).join('');
+    const all = m.range ? `<span class="sep"></span><span class="cap"><span data-tip="${esc('What your whole range would make here if this were its one bet size, each hand betting it or checking as it likes. A size can be best for your cards and not for your range: bet it only with these cards and the other player can tell.')}">IF YOU BET ONE SIZE WITH YOUR WHOLE RANGE</span>` +
+      `<button type="button" class="sz-link" ${chartTip(m.chart)}>which hands like which size</button></span>` +
+      `<span class="l">All your hands<em>gives up, bb</em></span><span class="gone"></span>` +
+      m.range.map(x => `<span class="pill${best(x)}">${x.best ? 'BEST' : `−${x.gives.toFixed(2)}`}</span>`).join('') : '';
+    const tip = 'What every size of bet would have earned here with your cards. Each size is solved on its own: the river again, from the ranges you and the other player bring to this decision, with that one size to bet. Sizes within a fraction of a percent of the pot of the best all read BEST. It does not change what the hand counts as lost.';
+    return blockHtml('sizes', 'SIZES', tip, esc(m.head), '', m.sums, `<div class="sz" style="--n:${cols.length}">` +
+      `<span class="l top"></span>${head}` +
+      `<span class="l" data-tip="${esc('How much more each size is worth with your cards than a check, in bb.')}">${cards2}<em>more than a check, bb</em></span>${over}` +
+      `<span class="l dim" data-tip="${esc('How much less it is worth than the best choice here, in bb.')}">gives up</span>${gives}` +
+      `<span class="sep"></span><span class="cap"><span>WHAT ${esc(who.toUpperCase())} FOLDS</span><span class="key">${key}</span></span>` +
+      `<span class="l"><b>All hands</b></span><span class="gone"></span>${m.all.map(x => bar(x, ' tot')).join('')}${kinds}${all}${more ? `<span class="note">${esc(more)}</span>` : ''}</div>`);
+  }
+
+  // The tip of "which hands like which size": the user's range as a chart,
+  // each hand in the colours of what it does when it may bet every size, and
+  // what each kind of hand does in words.
+  function chartTip(c) {
+    const last = c.labels.length - 1, reds = last - 1;
+    const { sizes, check, jam } = chartColors();
+    const color = i => (i === 0 ? check : i === last ? jam : sizes[reds < 2 ? 2 : Math.round((i - 1) * (sizes.length - 1) / (reds - 1))]);
+    const cell = x => {
+      if (!x.mix) return `<i class="no">${x.label}</i>`;
+      let at = 0;
+      const parts = x.mix.map((v, i) => { const from = at; at += v * 100; return v > 0.004 ? `<s style="left:${from.toFixed(1)}%;width:${(v * 100 + 0.4).toFixed(1)}%;background:${color(i)}"></s>` : ''; });
+      // black on the light colours, white on the others, by what most of the
+      // cell is; no outline (Pan, 2026-11-29)
+      const ink = sizes.slice(0, 3).includes(color(x.mix.indexOf(Math.max(...x.mix))));
+      return `<i class="${ink ? 'ink' : ''}${x.me ? ' me' : ''}">${parts.join('')}${x.label}</i>`;
+    };
+    const html = `<div class="rep-tip-heading"><b>Which of your hands like which size</b><span class="dim">what the solve does with your whole range when it may bet every size</span></div>` +
+      `<div class="mh-szmap"><div><div class="g">${c.cells.map(cell).join('')}</div><div class="ky">${c.labels.map((l, i) => `<span><u style="background:${color(i)}"></u>${l}</span>`).join('')}</div></div>` +
+      `<div class="kd">${c.rows.map(r => `<span${r.me ? ' class="me"' : ''}>${esc(r.name)}</span><span${r.me ? ' class="me"' : ''}>${esc(r.words)}</span>`).join('')}</div></div>`;
+    const text = ['Which of your hands like which size', ...c.rows.map(r => `${r.name}: ${r.words}`)].join('\n');
+    return `data-tip="${esc(text)}" data-tip-html="${esc(html)}" data-tip-click`;
   }
 
   // The last step: who took the pot, the cards that were shown, what the user made.
