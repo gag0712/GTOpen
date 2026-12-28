@@ -117,7 +117,7 @@ Build a 2 to 9 handed game and solve it, then click through the action to read e
 - **Locks.** Fix how a seat plays one exact spot (the big blind folds 70% to a button open, say) as a whole range or hand by hand, and re-solve to see how the others adjust.
 - **EV.** Switch the chart to EV to see what each hand makes at a decision, in bb. A hand's tip lists what every action is worth and how close the best two are.
 - **Accuracy.** Each seat's best-response gap is shown in bb while the game solves. A six-max 100 bb cash game without limps (20,735 spots) reaches a gap of 0.005 bb in 5 seconds on a Radeon RX 9070 XT, and in 9 seconds on a Ryzen 7 9800X3D without a graphics card.
-- **To postflop.** At a flop with two or three players, **Send to postflop setup** carries the ranges, pot, stacks, rake and payouts over.
+- **To postflop.** At a flop with two or three players, **Send to postflop setup** carries the ranges, pot, stacks, rake, payouts and the side game over (seven-deuce with two players only).
 
 ### 1 · Setup/Solve Postflop
 

@@ -154,6 +154,24 @@ assert.deepEqual(buttonsOf(hand, { street: 0, actions: [{ kind: 'check' }, { kin
   assert.match(oddsOf(answered(h, d, 1), timeline(h).length, graded(d, 1)).rows[0].text, /^6 to call ÷ \(15\.1 pot \+ 2 side game \+ 6 call\)/);
 }
 
+// a prize for 7-2: only the winner's own cards say whether it is paid
+{
+  const seven_deuce = { gain: 25, pay: 5 }, FCR = { street: 1, actions: [{ kind: 'fold' }, { kind: 'call', amount: 6 }], evs: [0, 1], freqs: [0.5, 0.5] };
+  const board = ['Qs', 'Th', '6h', '2c'], at = d => plainOdds(solveHand(d, steps.slice(0, 5), board), FCR);
+  assert.deepEqual(at({ ...deal, seven_deuce }), at(deal), 'ace-jack wins no prize');
+  assert.deepEqual(at({ ...deal, seven_deuce, cards: ['7d2d', '7h2h'] }), [
+    'Pot odds 13%: 6 to call ÷ 46.1, the pot after your call and 25 for the side game.', 'MDF 60%: how much of your range has to go on.',
+  ]);
+  const ends = (cards, reply) => {
+    const d = { ...deal, cards, seven_deuce };
+    return endingOf(solveHand(d, steps.slice(0, 5), board), d, solveHand(d, steps.slice(0, 5), board), { end: reply }).text;
+  };
+  assert.equal(ends(['KsQs', '7h2h'], { kind: 'fold', who: 0, winner: 1 }), 'BB folds and you win 9.1 bb and 25 bb for 7-2. BB had');
+  assert.equal(ends(['7s2s', 'AhJh'], { kind: 'fold', who: 1, winner: 0 }), 'BB takes the pot, 9.1 bb and 25 bb for 7-2, 5 of it yours. BB had');
+  assert.equal(ends(['7s2s', 'AhJh'], { kind: 'showdown', winner: 1 }), 'You win 9.1 bb. BB had');
+  assert.equal(ends(['7s2s', '7h2h'], { kind: 'showdown', winner: null }), 'You share the pot of 9.1 bb. BB had');
+}
+
 // ------------------------------------------- a solve with three players --
 {
   const three = { hero: 2, cards: ['KsQs', 'AhJh', '7c7d'], positions: ['SB', 'BB', 'BTN'], stacks: [40, 97, 90], start: 30 };
@@ -273,6 +291,12 @@ assert.equal(spotWords(answered(hand, pf.decision, 1)), 'BTN raises to 2.5');
   assert.equal(moneyAt(answered(h, pf.decision, 1), 0).side, 2);
   assert.deepEqual(plainOdds(h, pf.decision), ['Pot odds 19%: 1.5 to call ÷ 8, the pot after your call and 2 for the side game.']);
   assert.deepEqual(plainOdds(hand, pf.decision), ['Pot odds 25%: 1.5 to call ÷ 6, the pot after your call.']);
+  // seven-deuce: only their own 7-2 wins it, from the two others; where just those who stay in pay, nobody knows yet from whom
+  const game = side_game => preflopHand({ ...pf, cards: '7c2c', config: { ...pf.config, side_game: { kind: 'seven_deuce', amount: 1.5, ...side_game } } });
+  assert.deepEqual(plainOdds(game({}), pf.decision), ['Pot odds 17%: 1.5 to call ÷ 9, the pot after your call and 3 for the side game.']);
+  for (const none of [game({ suited: false }), game({ everyone: false }), preflopHand({ ...pf, config: { ...pf.config, side_game: { kind: 'seven_deuce', amount: 1.5 } } })]) {
+    assert.deepEqual(plainOdds(none, pf.decision), plainOdds(hand, pf.decision));
+  }
 }
 
 // -------------------------------------------------------------- a round --

@@ -16,7 +16,7 @@ export const potWorth = (view, p) => view.worth?.[p] ?? view.pot;
 export const eqrTip = view => 'EQR = equity realization: EV as a fraction of ' +
   (!view.worth ? '(equity × pot)' : view.side_game ? '(equity × what winning the pot is worth, the side game included)'
     : '(equity × what winning the pot is worth in prize money)') +
-  '. Under 100% this range under-realizes its equity.';
+  '. Under 100% this range under-realizes its equity.' + (view.prize ? ' The EV has the 7-2 prize in it.' : '');
 
 /** One range in four numbers. `hands` are the node's hands of one player
  *  (`reach`, `ev`, `eq`, and `valid` when the server sends it), `pot` what the

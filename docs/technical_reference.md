@@ -415,7 +415,7 @@ The prize depends on the winner's cards, so there is no `gains` table and the IC
 - **Everyone else folded.** The winner is paid if it holds 7-2. Each payer loses `amount` times the chance that it does, given the payer's own cards.
 - **All in.** 7-2 is paid as often as it wins alone: its equity against each hand less half the split pots, exact between two players. With more, the chances against each range are put together as odds, `1 / (1 + sum (1 - b) / b)`. Against two or three ranges that is within 0.02 of the coupled deck for 7-2; the plain product is far too low.
 - **A flop with chips behind.** With a prize to win, 7-2 bluffs its way to many more pots than its cards deserve and pays for that with chips. How far it gets is measured (`FlopPlay`):
-  - *Fit.* Flops with the prize paid after the flop were solved with a version of the postflop solver that has it (not in the program): six pots of a six-seat table (raised, 3-bet and 4-bet, 7-2 in both ranges), random flops, 1 to 15 pots behind, a prize of 0.05 to 15 pots, one to eight payers. 42 flops, each without the prize and with two prizes, give 176 values. Flops with and without a 7 or a 2 were fitted apart and put together by how often they come (32%).
+  - *Fit.* Flops were solved with the prize paid after the flop: six pots of a six-seat table (raised, 3-bet and 4-bet, 7-2 in both ranges), random flops, 1 to 15 pots behind, a prize of 0.05 to 15 pots, one to eight payers. 42 flops, each without the prize and with two prizes, give 176 values. Flops with and without a 7 or a 2 were fitted apart and put together by how often they come (32%).
   - *Result.* 7-2 gains `best + (0.14 + 0.03 ln g) / (players - 1) + 1.6 c` of the prize, with `best` its chance to win a showdown alone, `g` the prize in pots (0.2 to 10) and `c` the learned values' correction to 7-2's share of the pot. That correction is what tells the spots apart: 7-2 bluffs well from the range that is the strong one and badly from the one that called. It wins the prize a little more often than that, `x + 0.09 (1 - x)`; the difference is the chips the extra bluffs cost.
 
     | 7-2 is in | the cards alone | solved | rule |
@@ -427,10 +427,15 @@ The prize depends on the winner's cards, so there is no `gains` table and the IC
   - *Who pays it.* The player 7-2 meets pays the rest, so that the money adds up, and pays by hand: less by `slope` for each share of the pot the hand is worth over its range (2, or 1 when nobody else pays), because strong hands take the bluffs' chips. On average a player who meets 7-2 loses 0.44 of its payment when it pays alone and 0.19 when several others pay too, solved and rule within 0.01.
   - *Not measured.* Flops of three and more players: the constant is divided by the number of opponents, by assumption. With less than one pot behind everything goes in a straight line to the showdown chance. Without learned values (`leafnet` off, or a pot they do not cover) `c` is 0. The chip values of the other hands come from the net, which was trained without the prize; how the prize moves them is only in the terms above.
 - **GPU.** `pf_seven_deuce` (`gpu/seven_deuce.cu`) runs after every kernel that prices chips and before the blockers rescale, one block per terminal with a prize. Like the other side games these always take the normal plan, on packed sample tables where those fit. A Mac's GPU adds the prize the same way, in `seven_deuce` once the chips are priced ([metal.md](metal.md#the-preflop-lab)).
-- **After the flop.** The postflop solver has no payoff that depends on the winner's cards, so a flop sent there is solved without the prize. The export says so (`side_note`) and the Setup/Solve Postflop page shows it.
-- **Saves.** `GTOPREFLOPF`, as the other side games. A program that does not know the kind refuses the file; the page asks for server level 69 before it builds such a game.
+- **After the flop, two players.** A flop export carries `seven_deuce: {gain, pay}` (and `suited: false` when suited 7-2 does not count): `gain` is what winning the pot alone with 7-2 brings, the folded players' share included when everyone pays, `pay` what the other player pays of it. `TreeConfig.seven_deuce` and `/api/spot` take the same object; the box on Setup/Solve Postflop leaves it out.
+  - *Payoffs.* Folds and showdowns price the chips as in any cash spot, and `seven_deuce.rs` then adds the prize hand by hand: a 7-2 gains `gain` for every hand it wins the pot from, any hand loses `pay` to every 7-2 that wins the pot from it. A split pot pays nobody. Every place that prices a hand goes through it: CFR, best response, the values in Browse, exploit play, the reports and WHY. A fold pays the prize as well when the other player holds 7-2, so its EV is a little below 0.
+  - *Accuracy.* The two values no longer add up to the pot, so the gap is each player's own best response against what it gets now, as with rake.
+  - *GPU.* `seven_deuce_terminals` (`gpu/seven_deuce.cu`) runs after the kernels that price folds and showdowns. It is compiled only for a spot where a range holds 7-2. It adds up in a fixed order, so a solve repeats to the last digit. On a Mac's GPU the kernels of folds and showdowns add the prize themselves ([metal.md](metal.md#how-it-works)), in a fixed order and only for such a spot too.
+  - *Limits.* Not with `icm`. A 7-2 spot is not shared with the pool, and a re-solve does not start from a solve with another prize.
+- **After the flop, three players.** The three-player solver does not have the prize: such a flop is solved without it. The export says so (`side_note`) and the Setup/Solve Postflop page shows it. The same goes for flops of three players in My Hands. Its flops of two, and Practice's, have the prize.
+- **Saves.** `GTOPREFLOPF`, as the other side games. A program that does not know the kind refuses the file; the page asks for server level 69 before it builds such a game. After the flop a spot with the prize has lines of its own ([all lines](#save-lines)).
 
-Tests: `preflop::side_game_tests::seven_deuce_*`, `preflop::seven_deuce::tests`, the seven-deuce cases of the GPU suites (`icm_tests`, `removal_tests`, `leaf_tests`, `leaf3_tests`; a Mac's: `seven_deuce_tests` and `preflop_metal`) and `node tools/test_preflop_side_game.mjs`.
+Tests: `crates/solver/tests/seven_deuce.rs`, `gpu_seven_deuce_matches_cpu`, `preflop::side_game_tests::seven_deuce_*`, `preflop::seven_deuce::tests`, the seven-deuce cases of the GPU suites (`icm_tests`, `removal_tests`, `leaf_tests`, `leaf3_tests`; a Mac's: `seven_deuce_tests` and `preflop_metal`) and `node tools/test_preflop_side_game.mjs`.
 
 ## The raise cap
 
@@ -577,8 +582,9 @@ it, and small numbers, the first pass, locks, fits and warm starts do not go wit
 
 **Saves and resume.** `--save` writes a `GTOSOLVE2` save after the run (an ICM
 tree writes `GTOSOLVE3`, which older binaries refuse rather than continue as a
-chip-EV game, a tree with a side game `GTOSOLVE4`, and a solve with the trust
-dial below 100% `GTOSOLVE5`, whatever the tree; [all first lines](#save-lines)).
+chip-EV game, a tree with a side game `GTOSOLVE4`, a solve with the trust dial
+below 100% `GTOSOLVE5`, whatever the tree, and one with the seven-deuce prize
+`GTOSOLVE6`, whatever else it has; [all first lines](#save-lines)).
 The header records the spot config, the iteration count, any locks and labels,
 the trust level, and the algorithm and isomorphism switch; the four arenas are
 full-precision f32 on disk whatever the in-RAM storage. `save`
@@ -644,11 +650,13 @@ each program opens the other's lines that it knows.
 | `GTOSOLVE3` | `GTOMW2` | full, tournament payouts |
 | `GTOSOLVE4` | `GTOMWG` (the original: `GTOMW3`) | full, side game |
 | `GTOSOLVE5` | | full, trust dial below 100%, with or without the two above |
+| `GTOSOLVE6` | | full, seven-deuce prize, with or without the dial |
 | | `GTOMW4` | full, with locks, or with every suit solved on its own; payouts or not |
 | | `GTOMWF` | full, menus that differ by seat, or a tree that older programs build another way (different stacks) |
 | `GTOSOLVEP` | `GTOMWP` | small |
 | `GTOSOLVET` | | small, trust dial below 100% |
 | `GTOSOLVES` | `GTOMWS` | small, side game (two players: and the dial) |
+| `GTOSOLVED` | | small, seven-deuce prize, with or without the dial |
 
 With three players a side game, menus by seat and such a tree keep their letter
 when there are locks too: some programs that open `GTOMW4` would drop the first

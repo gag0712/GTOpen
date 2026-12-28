@@ -62,9 +62,9 @@ library is listed. The New report form shows the spot it runs, the estimate,
 and ADD TO QUEUE while a report runs.
 
 A spot with a side game keeps it in every kind of report, and the form, the
-library (`side_game` in the summary), the report's head and the comparison of two
-say so. `/api/reports/run` and `queue` refuse a wrong table before anything
-starts. EQR goes by what winning the pot is worth (`worth` in the node view), at
+library (`side_game` or `prize` in the summary), the report's head and the
+comparison of two say so (`sideLabel`). `/api/reports/run` and `queue` refuse a
+wrong table or prize before anything starts. EQR goes by what winning the pot is worth (`worth` in the node view), at
 a report's first decision as at the others and in the turn and river reports
 (`SR.eqrOf`), with payouts too.
 

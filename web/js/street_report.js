@@ -696,7 +696,7 @@ export function streetSpot(spot, view) {
  *  the sizes, the payouts and the side game. The players' names are labels only. */
 const spotText = s => JSON.stringify([[s.starting_pot, s.effective_stack, s.rake_pct, s.rake_cap, s.max_raises, allinThresholdPercent(s.allin_threshold)].map(x => +(+x || 0).toFixed(3)),
   !!s.add_allin, s.range_oop, s.range_ip,
-  [s.oop, s.ip].map(side => (side || []).map(x => [x?.bet || '', x?.raise || '', x?.donk || ''])), icmFingerprint(s.icm), sideFingerprint(s.side_gains)]);
+  [s.oop, s.ip].map(side => (side || []).map(x => [x?.bet || '', x?.raise || '', x?.donk || ''])), icmFingerprint(s.icm), sideFingerprint(s)]);
 
 /** The name `spot` is kept under in the library: `name`, which a report of the
  *  same spot is replaced under, or the next number after it ("(2)") where a

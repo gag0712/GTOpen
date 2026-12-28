@@ -111,6 +111,8 @@ pub struct Spot {
     /// Per-player terminal payoffs when the spot pays tournament prizes or
     /// has a side game.
     pub icm: Option<std::sync::Arc<crate::icm::postflop::HuIcmPayoffs>>,
+    /// The seven-deuce prize, which no payoff above has in it.
+    pub prize: Option<crate::seven_deuce::HandPrize>,
 }
 
 impl Spot {
@@ -430,8 +432,16 @@ impl Spot {
             }
             (None, None) => None,
         };
+        let prize = match &config.tree.seven_deuce {
+            Some(prize) => {
+                prize.check(config.tree.icm.is_some())?;
+                Some(crate::seven_deuce::HandPrize::new(prize, &hands))
+            }
+            None => None,
+        };
         Ok(Spot {
             icm,
+            prize,
             config,
             board,
             board_mask,
@@ -447,7 +457,8 @@ impl Spot {
     }
 
     /// Player p's payoff at fold terminal `node_idx`: chips (with what a side
-    /// game adds), or its ICM prize change in bb equivalents.
+    /// game adds), or its ICM prize change in bb equivalents. Without the
+    /// seven-deuce prize: `fold_values` adds it.
     #[inline]
     pub fn fold_payoff(&self, node_idx: u32, node: &crate::tree::Node, p: usize) -> f32 {
         match &self.icm {
@@ -458,7 +469,8 @@ impl Spot {
         }
     }
 
-    /// Player p's (win, lose, tie) payoffs at showdown terminal `node_idx`.
+    /// Player p's (win, lose, tie) payoffs at showdown terminal `node_idx`,
+    /// without the seven-deuce prize: `showdown_values` adds it.
     #[inline]
     pub fn showdown_payoffs(
         &self,
@@ -477,7 +489,8 @@ impl Spot {
 
     /// What player `p` ends with when it gives up at `node`, on the scale of the
     /// terminals' payoffs: it loses what it has put in. EVs are counted from
-    /// here, so a fold is 0.
+    /// here, so a fold is 0. (With a prize for 7-2 it is a little less: what
+    /// the player pays when the other one wins with it.)
     pub fn given_up(&self, node: &crate::tree::Node, p: usize) -> f64 {
         match &self.icm {
             Some(t) => t.given_up(p, node.put),

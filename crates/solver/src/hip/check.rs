@@ -27,6 +27,7 @@ use crate::{
     gpu::{GpuSolver, HuGpuOptions, RiverMode},
     icm::postflop::PostflopIcm,
     query::PostflopStats,
+    seven_deuce::SevenDeucePrize,
     tree::parse_sizes,
     LockMode, PathStep, Solver, Spot, SpotConfig, Storage, StreetSizing, TreeConfig,
 };
@@ -40,6 +41,10 @@ pub enum Kernels {
     Normal,
     /// `gpu/kernels_q.cu`, for solves too big for the card in f32
     Small,
+    /// `gpu/seven_deuce.cu`: two players and a prize for 7-2
+    SevenDeuce,
+    /// the same in small numbers
+    SevenDeuceSmall,
     /// `multiway/kernels.cu`
     Three,
     /// the same in small numbers
@@ -69,10 +74,12 @@ pub enum Kernels {
 
 impl Kernels {
     /// All of them, each at its number.
-    pub(super) const ALL: [Kernels; 15] = [
+    pub(super) const ALL: [Kernels; 17] = [
         Kernels::Basics,
         Kernels::Normal,
         Kernels::Small,
+        Kernels::SevenDeuce,
+        Kernels::SevenDeuceSmall,
         Kernels::Three,
         Kernels::ThreeSmall,
         Kernels::ThreeLocks,
@@ -211,6 +218,8 @@ fn here(kernels: Kernels) -> Result<(), String> {
         Kernels::Basics => SelfTest::basics(),
         Kernels::Normal => Case::SELF_CHECK.run().map(drop),
         Kernels::Small => Case::SELF_CHECK_SMALL.run().map(drop),
+        Kernels::SevenDeuce => Case::SEVEN_DEUCE.run().map(drop),
+        Kernels::SevenDeuceSmall => Case::SEVEN_DEUCE_SMALL.run().map(drop),
         Kernels::Three => SelfTest::wide()
             .and_then(|()| (three::Case::SELF_CHECK.iter()).try_for_each(|s| s.run().map(drop))),
         Kernels::ThreeSmall => three::Case::SELF_CHECK_SMALL.run().map(drop),
@@ -524,6 +533,8 @@ struct Case {
     icm: bool,
     /// Money that changes hands with the pot, another amount for each player.
     side_game: bool,
+    /// A prize for winning with 7-2, and both players hold some.
+    seven_deuce: bool,
     suits: bool,
     extra: Extra,
     small: Option<RiverMode>,
@@ -539,6 +550,7 @@ impl Case {
         rake: false,
         icm: false,
         side_game: false,
+        seven_deuce: false,
         suits: true,
         extra: Extra::None,
         small: None,
@@ -560,7 +572,17 @@ impl Case {
         rounds: 100,
         ..Case::PLAIN
     };
-    const ALL: [Case; 15] = [
+    const SEVEN_DEUCE: Case = Case {
+        name: "turn, rake and seven-deuce",
+        seven_deuce: true,
+        ..Case::SELF_CHECK
+    };
+    const SEVEN_DEUCE_SMALL: Case = Case {
+        name: "turn, small numbers and seven-deuce",
+        seven_deuce: true,
+        ..Case::SELF_CHECK_SMALL
+    };
+    const ALL: [Case; 17] = [
         Case::PLAIN,
         Case {
             name: "river, rake",
@@ -580,6 +602,8 @@ impl Case {
             side_game: true,
             ..Case::SELF_CHECK
         },
+        Case::SEVEN_DEUCE,
+        Case::SEVEN_DEUCE_SMALL,
         Case {
             name: "turn, every suit by itself",
             suits: false,
@@ -660,11 +684,20 @@ impl Case {
         };
         let sizing =
             || -> Result<_, String> { Ok([bets("75", "")?, bets("75", "")?, bets("75", "100")?]) };
+        // not the same number of hands, and some held only in part
+        let mut ranges = [
+            "AA,KK,99,AK,KQ:0.5,QJs,JTs,T8s,76s,A5s".to_string(),
+            "AK,KQ,KJ,QQ:0.25,JJ,TT,A9s,98s,55".to_string(),
+        ];
+        if self.seven_deuce {
+            ranges[0] += ",72";
+            ranges[1] += ",72o:0.6";
+        }
+        let [range_oop, range_ip] = ranges;
         let spot = Spot::new(SpotConfig {
             board: self.board.into(),
-            // not the same number of hands, and some held only in part
-            range_oop: "AA,KK,99,AK,KQ:0.5,QJs,JTs,T8s,76s,A5s".into(),
-            range_ip: "AK,KQ,KJ,QQ:0.25,JJ,TT,A9s,98s,55".into(),
+            range_oop,
+            range_ip,
             tree: TreeConfig {
                 starting_pot: 100.0,
                 effective_stack: self.stack,
@@ -680,6 +713,11 @@ impl Case {
                     bounties: None,
                 }),
                 side_gains: (self.side_game).then(|| vec![vec![60.0, -60.0], vec![-20.0, 40.0]]),
+                seven_deuce: (self.seven_deuce).then_some(SevenDeucePrize {
+                    gain: 80.0,
+                    pay: 40.0,
+                    suited: true,
+                }),
                 ..Default::default()
             },
         })?;

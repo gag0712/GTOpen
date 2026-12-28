@@ -34,11 +34,18 @@ use crate::{
     best_response::left_to_gain,
     cfr::{Algorithm, Discounts, Solver},
     game::Spot,
+    seven_deuce::HandPrize,
     store::Store,
     tree::KIND_ACTION,
 };
 
 const SOURCE: &str = include_str!("kernels.metal");
+
+/// The same with the seven-deuce prize, for a spot where somebody can win it.
+const WITH_PRIZE: &str = concat!(
+    "#define SEVEN_DEUCE\n#line 1\n",
+    include_str!("kernels.metal")
+);
 
 /// Threads that share one node. A multiple of the 32 lanes of an Apple
 /// simdgroup; `Device::kernel` rounds it to what the pipeline reports.
@@ -117,6 +124,12 @@ struct Tables {
     nh: [u32; 2],
     nh_max: u32,
     pad: u32,
+    /// Only with the seven-deuce prize: `PrizeTables`, and what is paid.
+    sevens: [u64; 2],
+    fold_sevens: [u64; 2],
+    show_sevens: [u64; 2],
+    gain: f32,
+    pay: f32,
 }
 
 /// `Args` in kernels.metal.
@@ -345,12 +358,19 @@ impl MetalSolver {
         if let Some(why) = MetalSolver::unsupported(solver) {
             return Err(why.into());
         }
-        let device = Device::open(SOURCE)?;
         let spot = &*solver.spot;
+        let prize = spot.prize.as_ref().filter(|z| z.in_play());
+        let device = Device::open(if prize.is_some() { WITH_PRIZE } else { SOURCE })?;
         let plan = GpuPlan::build_with(spot, solver.use_isomorphism, &PlanOptions::default());
         let arenas = 2 * (plan.arena_elements[0] + plan.arena_elements[1]) as u64 * 4;
         let locks: u64 = solver.locks.values().map(|s| s.len() as u64 * 4).sum();
-        let bytes = arenas + plan.staging_bytes() + river_bytes(&plan) + plan.table_bytes() + locks;
+        let prizes = prize.map_or(0, |_| prize_bytes(&plan));
+        let bytes = arenas
+            + plan.staging_bytes()
+            + river_bytes(&plan)
+            + plan.table_bytes()
+            + locks
+            + prizes;
         let room = room(bytes)
             .ok_or("no Apple silicon GPU")?
             .min(device.working_set());
@@ -452,6 +472,13 @@ impl MetalSolver {
             t.riv_bounds[p] = put(device.upload(&r.bounds))?;
             t.riv_card_off[p] = put(device.upload(&r.card_off))?;
             t.riv_card_hand[p] = put(device.upload(&r.card_hand))?;
+            if let Some(prize) = prize {
+                let z = PrizeTables::new(&plan, prize, p);
+                t.sevens[p] = put(device.upload(&z.sevens))?;
+                t.fold_sevens[p] = put(device.upload(&z.fold))?;
+                t.show_sevens[p] = put(device.upload(&z.show))?;
+                (t.gain, t.pay) = (prize.gain as f32, prize.pay as f32);
+            }
         }
 
         let active: Vec<u32> = plan.action_nodes.clone();
@@ -806,6 +833,70 @@ impl RiverTables {
         }
         r
     }
+}
+
+/// Who wins the seven-deuce prize from whom: a word for each hand of a player,
+/// with a bit for each 7-2 of the other player that beats it, and `OWN` when the
+/// hand wins the prize itself.
+struct PrizeTables {
+    /// The other player's 7-2s in the order of their bits, then zeros up to 16.
+    sevens: Vec<u32>,
+    /// nh, for a fold: every 7-2 that can be out there beside the hand.
+    fold: Vec<u32>,
+    /// nh per river, in the order of `RiverTables::idx`: those that are better.
+    show: Vec<u32>,
+}
+
+/// As in kernels.metal.
+const OWN: u32 = 1 << 16;
+
+impl PrizeTables {
+    fn new(plan: &GpuPlan, prize: &HandPrize, p: usize) -> PrizeTables {
+        let (o, nh) = (1 - p, plan.nh[p]);
+        let wins = |p: usize, i: usize| prize.pair(p, i, 0, p) > 0.0;
+        let mut sevens: Vec<u32> = (0..plan.nh[o] as u32)
+            .filter(|&j| wins(o, j as usize))
+            .collect();
+        let fold: Vec<u32> = (0..nh)
+            .map(|i| {
+                let mut word = if wins(p, i) { OWN } else { 0 };
+                for (bit, &j) in sevens.iter().enumerate() {
+                    if plan.hand_mask[p][i] & plan.hand_mask[o][j as usize] == 0 {
+                        word |= 1 << bit;
+                    }
+                }
+                word
+            })
+            .collect();
+        let mut show = vec![0; plan.num_slots * nh];
+        for (s, words) in show.chunks_mut(nh).enumerate() {
+            let sorted = |p: usize| {
+                let (off, cnt) = (plan.riv_off[p][s] as usize, plan.riv_cnt[p][s] as usize);
+                off..off + cnt
+            };
+            let theirs = &plan.riv_sorted_idx[o][sorted(o)];
+            for (bit, seven) in sevens.iter().enumerate() {
+                // (it is not among them when the board has one of its cards)
+                if let Some(at) = theirs.iter().position(|j| j == seven) {
+                    let weaker = plan.riv_rank_bounds[o][sorted(o)][at] & 0xffff;
+                    for word in &mut words[..weaker as usize] {
+                        *word |= 1 << bit;
+                    }
+                }
+            }
+            for (word, &i) in words.iter_mut().zip(&plan.riv_sorted_idx[p][sorted(p)]) {
+                *word = (*word | OWN) & fold[i as usize];
+            }
+        }
+        sevens.resize(16, 0);
+        PrizeTables { sevens, fold, show }
+    }
+}
+
+/// Bytes of the `PrizeTables` of both players.
+fn prize_bytes(plan: &GpuPlan) -> u64 {
+    let words = |p: usize| 16 + plan.nh[p] * (1 + plan.num_slots);
+    (words(0) + words(1)) as u64 * 4
 }
 
 /// Fill a GPU arena from the CPU solver's store.

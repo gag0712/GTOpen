@@ -115,8 +115,16 @@ export const sideGameName = cfg => ({
   stand_up: 'stand-up game', squid: 'squid game', seat_prize: 'a prize for one seat', seven_deuce: 'seven-deuce game',
 }[cfg?.side_game?.kind] || '');
 
-/** The same for what goes on after the flop, where nobody is paid for 7-2. */
-export const sideGamePlayed = cfg => sideGameName(cfg) + (usesSevenDeuce(cfg) ? ' (before the flop only)' : '');
+/** The same for what goes on after the flop, where three players are not paid for 7-2. */
+export const sideGamePlayed = cfg => sideGameName(cfg) + (usesSevenDeuce(cfg) ? ' (not on flops of three players)' : '');
+
+/** What taking a pot alone with these two cards ("7h", "2c") brings of a
+ *  seven-deuce prize, `{ gain, suited }`. 0 with other cards or no prize. */
+export function prizeWith(prize, cards) {
+  if (!(+prize?.gain > 0) || cards?.length !== 2) return 0;
+  const [[a, x], [b, y]] = cards;
+  return [a, b].sort().join('') === '27' && (prize.suited !== false || x !== y) ? +prize.gain : 0;
+}
 
 /** What winning the pot is worth to each player over not winning it, from
  *  `gains[winner][player]`: not winning is the average of the others' wins. */
@@ -271,9 +279,9 @@ export function createSideGame({ select, box, players }, positionsFor, changed) 
       tipped(el('label', { className: 'chk' }, suited, ' suited 7-2 counts too'), 'Clear it when only offsuit 7-2 wins the prize at your table.'),
       tipped(el('label', { className: 'pfl-wide' }, 'Who pays ', who),
         'Who pays when somebody wins with 7-2. "Only players who stay in" leaves out everyone who folded before the flop, so a hand that ends there pays nothing.'),
-      el('p', { className: 'pfl-side-worth' }, 'A flop you send on is solved without it. ', tipped(aboutDot('About the seven-deuce prize'),
+      el('p', { className: 'pfl-side-worth' }, 'A flop you send on counts it with two players, not with three. ', tipped(aboutDot('About the seven-deuce prize'),
         'The ranges before the flop count how often 7-2 wins the prize later in the hand, bluffs included. '
-        + 'Setup/Solve Postflop does not pay the prize. A split pot pays nobody, and the prize is not raked. The bb values the solve shows include it.')),
+        + 'Setup/Solve Postflop pays the prize too when two players see the flop. With three it does not. A split pot pays nobody, and the prize is not raked. The bb values the solve shows include it.')),
     ];
   }
 

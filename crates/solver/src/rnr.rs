@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     cfr::{Discounts, Solver},
-    game::{fold_cfv, showdown_cfv, Dealt, Spot},
+    game::{Dealt, Spot},
     query::PROFILE_LABEL,
     scratch::Buf,
     store::Store,
@@ -342,29 +342,11 @@ impl Solver {
         match node.kind {
             KIND_TERM_FOLD => {
                 let ro = mixed(reach_o2, nh_o, trust);
-                let amount = spot.fold_payoff(node_idx, node, p);
-                fold_cfv(
-                    &spot.hands[p],
-                    &spot.hands[1 - p],
-                    &ro,
-                    &spot.same_combo[p],
-                    amount,
-                    out,
-                );
+                spot.fold_values(node_idx, node, p, &ro, out);
             }
             KIND_TERM_SHOWDOWN => {
                 let ro = mixed(reach_o2, nh_o, trust);
-                let (t_win, t_lose, t_tie) = spot.showdown_payoffs(node_idx, node, p);
-                showdown_cfv(
-                    spot.river.get(&dealt),
-                    p,
-                    &ro,
-                    &spot.same_combo[p],
-                    t_win,
-                    t_lose,
-                    t_tie,
-                    out,
-                );
+                spot.showdown_values(node_idx, node, &dealt, p, &ro, out);
             }
             KIND_CHANCE => {
                 self.chance_node(
@@ -465,29 +447,11 @@ impl Solver {
         match node.kind {
             KIND_TERM_FOLD => {
                 let ro = mixed(reach_o2, nh_o, trust);
-                let amount = spot.fold_payoff(node_idx, node, p);
-                fold_cfv(
-                    &spot.hands[p],
-                    &spot.hands[1 - p],
-                    &ro,
-                    &spot.same_combo[p],
-                    amount,
-                    out,
-                );
+                spot.fold_values(node_idx, node, p, &ro, out);
             }
             KIND_TERM_SHOWDOWN => {
                 let ro = mixed(reach_o2, nh_o, trust);
-                let (t_win, t_lose, t_tie) = spot.showdown_payoffs(node_idx, node, p);
-                showdown_cfv(
-                    spot.river.get(&dealt),
-                    p,
-                    &ro,
-                    &spot.same_combo[p],
-                    t_win,
-                    t_lose,
-                    t_tie,
-                    out,
-                );
+                spot.showdown_values(node_idx, node, &dealt, p, &ro, out);
             }
             KIND_CHANCE => {
                 let dummy = Buf::filled(nh, 1.0);

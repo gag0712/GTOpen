@@ -111,6 +111,21 @@ async function report(line = [0, 0]) {
   };
 }
 
+// ----- a solve with the seven-deuce prize: the report names it, and says that its EVs have it -----
+{
+  const plain = node, prized = { ...SPOT, seven_deuce: { gain: 25, pay: 5 } };
+  const tips = r => r.el.querySelectorAll('[data-tip]').map(e => e.dataset.tip).filter(t => t.startsWith('EQR')).join(' ');
+  const without = await report();
+  assert.doesNotMatch(words(without.el) + tips(without), /7-2 prize/);
+  routes['/api/node'] = async b => ({ ...plain(b.path), prize: true });
+  open = Object.assign(SPOT, prized);
+  const r = await report();
+  assert.match(words(r.el), /7-2 prize 25/);
+  assert.match(tips(r), /The EV has the 7-2 prize in it/);
+  delete SPOT.seven_deuce;
+  routes['/api/node'] = async b => { ask?.(b.path); await wait(slow); return node(b.path); };
+}
+
 // ----- READ THE RIVERS, and on to another decision while it reads -----
 {
   const stay = await report();

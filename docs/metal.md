@@ -8,8 +8,8 @@ solve on the CPU.
 
 - Two-player postflop: Solve Postflop, SOLVE CLOSER and OTHER BET SIZES in
   Browse, reports, size comparisons, My Hands.
-  Node locks, player models, rake, ICM, bounties, side games, suit symmetry, DCFR
-  and CFR+.
+  Node locks, player models, rake, ICM, bounties, side games, the seven-deuce
+  prize, suit symmetry, DCFR and CFR+.
 - Three-player postflop: Solve Postflop, SOLVE CLOSER and OTHER BET SIZES in
   Browse, reports, My Hands. Unequal stacks and side pots, rake, ICM, bounties,
   side games, a menu per seat, node locks, a flop solved on after a lock, suit
@@ -39,6 +39,12 @@ only on an older one. Arenas are 32-bit numbers in memory shared by CPU and GPU,
 next to the CPU solver's own copy. A round is cut into command buffers of
 bounded work, so that macOS neither stops them nor freezes the screen. The
 server's side is `crates/server/src/metal.rs`.
+
+The seven-deuce prize goes with the winner's cards. The kernels of folds and
+showdowns add it (`SEVEN_DEUCE` in `kernels.metal`), as they have what each hand
+beats already, and only a spot where somebody can win it is compiled with that.
+`PrizeTables` says which 7-2s of the other player beat a hand on each river.
+
 Whether a tree fits, in both copies, is asked before each solve: a flop with
 6 GB of GPU buffers takes about 8 GB in all. The CPU's copy counts only as far as
 it is not in memory yet, which macOS is asked page by page (`copy_to_come`): a
@@ -97,6 +103,10 @@ GPU's 32-bit ones. It does not cost rounds. Over 16 turns and flops, checked
 every 10 rounds until 0.3% of the pot, the totals were 1530 rounds (CPU, f32),
 1520 (CPU, 16-bit) and 1520 (Metal). That count was made with fast math on;
 the kernels now have it off.
+
+The seven-deuce prize is held to the CPU's in the same way, and on 24 random
+rivers to a count of every pair of hands: the gap the GPU measures is at most
+0.000003 chips off, in pots of 60.
 
 Three players (`tests/metal_three.rs`): every leaf is within 0.0000004 of the
 weight times the chips in play, and the first round of a solve within one part

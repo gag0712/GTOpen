@@ -143,7 +143,8 @@ Browse's EQR (`rangeStats`: EV ÷ (equity × pot), which is 0 for a hand that
 is indifferent between calling and folding): the hand review's is the one
 that answers "is my equity enough for these pot odds". After a river or
 all-in call nothing is left to come, so it is 100% less rake (the worker's
-test holds that). MDF = pot before the bet ÷ (that pot + the bet), beside
+test holds that). In a seven-deuce game it can be more: a fold pays the other
+player's 7-2, a call that beats it does not. MDF = pot before the bet ÷ (that pot + the bet), beside
 `1 − freqs[fold]`, what the solve continues of the user's RANGE. A bluff:
 for the user's own bet or raise, and for each one the solve makes with their
 cards (the best action, or 5% of the mix), when its WHY split against the
@@ -171,7 +172,9 @@ names it ("+ 1.2 side game") and the tooltip says why. The amounts are the gains
 the flop was solved with, by the hand's seats (`hand.sideGains`, set by
 `withSideGame` in `hand_check.js` from the job, by Practice from its spot);
 `sideExtra` in `preflop_side_game.js` makes one number of them. With three in the
-pot it is winning against the average of the two others winning.
+pot it is winning against the average of the two others winning. A prize for 7-2
+is a part of the pot only for a user who holds it (`hand.prize`, from
+`prizeWith`): nobody knows the other player's cards, so MDF leaves it out.
 
 ODDS ON A DECISION THAT WAS NOT CHECKED (Matt, 2026-12-24, of a fold to an
 all-in the solve makes 0% of the time: "I still would have liked to see my

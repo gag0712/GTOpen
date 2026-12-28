@@ -924,6 +924,10 @@ struct SpotRequest {
     /// the pot, in bb (rows: the winner, first to act first).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     side_gains: Option<solver::side_game::Gains>,
+    /// The seven-deuce prize: what winning the pot with 7-2 brings and what
+    /// the other player pays of it, in bb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seven_deuce: Option<solver::seven_deuce::SevenDeucePrize>,
     /// The two players' position names, first to act first (e.g. BB, BTN).
     /// Labels only: the page shows them in place of OOP / IP. Kept in saves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1079,6 +1083,7 @@ impl SpotRequest {
                 carry_aggressor_through_checks: None, // new build: Spot records Some(false)
                 icm: self.icm.clone(),
                 side_gains: self.side_gains.clone(),
+                seven_deuce: self.seven_deuce,
             },
         })
     }
@@ -4530,6 +4535,7 @@ fn no_spot() -> SpotRequest {
         ip: Vec::new(),
         icm: None,
         side_gains: None,
+        seven_deuce: None,
         positions: None,
     }
 }
@@ -4707,6 +4713,9 @@ fn report_check_spot(req: &ReportRequest) -> Result<(), ApiError> {
     }
     solver::side_game::check_gains(req.spot.side_gains.as_ref(), req.spot.icm.is_some(), 2)
         .map_err(bad_request)?;
+    if let Some(prize) = &req.spot.seven_deuce {
+        prize.check(req.spot.icm.is_some()).map_err(bad_request)?;
+    }
     if let Some(v) = &req.villain {
         if v.player > 1 {
             return Err(bad_request("villain must be 0 (OOP) or 1 (IP)"));
@@ -6245,6 +6254,9 @@ struct ReportSummary {
     /// The flops were solved with a side game.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     side_game: bool,
+    /// They were solved with a prize for winning with 7-2: how much it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prize: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_raises: Option<u64>,
     /// Convergence target, % pot.
@@ -6409,6 +6421,9 @@ fn report_summary(v: &serde_json::Value, size: Option<f64>) -> ReportSummary {
         rake_pct: num("rake_pct"),
         rake_cap: num("rake_cap"),
         side_game: !list("side_gains").is_empty(),
+        prize: spot
+            .and_then(|s| s.get("seven_deuce")?.get("gain")?.as_f64())
+            .and_then(finite),
         max_raises: spot
             .and_then(|s| s.get("max_raises"))
             .and_then(|x| x.as_u64()),
@@ -7735,7 +7750,7 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     let kind = solver::save::Kind::of(
         &magic,
         header.shape.is_some(),
-        header.config.tree.side_gains.is_some(),
+        &header.config.tree,
         trust.is_some(),
     )?;
     let small = kind.small;
@@ -7971,6 +7986,7 @@ fn spot_request_from_config(config: &SpotConfig) -> Option<SpotRequest> {
         ip: conv(&t.ip),
         icm: t.icm.clone(),
         side_gains: t.side_gains.clone(),
+        seven_deuce: t.seven_deuce,
         positions: None, // names are not part of the config; the caller adds them
     })
 }

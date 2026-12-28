@@ -5,8 +5,8 @@
 //! can carry the numbers of several endings side by side in the processor's
 //! wide registers. So a traversal that comes to a river first takes the
 //! opponent's way through all of it, which gives his reach at every ending,
-//! and works out what they pay four by four. The values are those `fold_cfv`
-//! and `showdown_cfv` give, to the last bit.
+//! and works out what they pay four by four. The values are those of
+//! `Spot::fold_values` and `Spot::showdown_values`, to the last bit.
 
 use std::cell::Cell;
 
@@ -236,6 +236,7 @@ impl Way {
     ) -> Buf {
         let (mine, theirs) = (&spot.hands[p], &spot.hands[1 - p]);
         // (places left over repeat the first ending)
+        let real = few;
         let few: [(u32, usize); K] = std::array::from_fn(|k| *few.get(k).unwrap_or(&few[0]));
         let mut reach = Buf::for_overwrite(K * theirs.len());
         let reach = reach.as_chunks_mut::<K>().0;
@@ -258,6 +259,20 @@ impl Way {
             let out = out.as_chunks_mut().0;
             showdowns(spot.river.get(dealt), p, reach, same, pays, out);
         }
+        if spot.prize.as_ref().is_some_and(|prize| prize.in_play()) {
+            // (it goes with the cards of who wins, and few hands have it)
+            let mut one = Buf::for_overwrite(mine.len());
+            let out = out.as_chunks_mut::<K>().0;
+            for (k, &(at, reach)) in real.iter().enumerate() {
+                for (one, out) in one.iter_mut().zip(&*out) {
+                    *one = out[k];
+                }
+                spot.add_prize(node(at), dealt, p, &self.reaches[reach].0, &mut one);
+                for (out, one) in out.iter_mut().zip(&*one) {
+                    out[k] = *one;
+                }
+            }
+        }
         out
     }
 }
@@ -267,8 +282,9 @@ mod tests {
     use super::*;
     use crate::{
         cfr::Algorithm,
-        game::{fold_cfv, showdown_cfv, SpotConfig},
+        game::SpotConfig,
         query::PostflopStats,
+        seven_deuce::SevenDeucePrize,
         store::{Storage, Store},
         tree::{BetSize, StreetSizing, TreeConfig},
     };
@@ -281,11 +297,12 @@ mod tests {
         ((x >> 40) as f64 / (1u64 << 24) as f64) as f32
     }
 
-    fn solver(board: &str, rake_pct: f64) -> Solver {
-        Solver::new(spot(board, rake_pct).into())
+    fn solver(board: &str, rake_pct: f64, prize: f64) -> Solver {
+        Solver::new(spot(board, rake_pct, prize).into())
     }
 
-    fn spot(board: &str, rake_pct: f64) -> Spot {
+    /// `prize`: what 7-2 wins from the other player and from one who folded.
+    fn spot(board: &str, rake_pct: f64, prize: f64) -> Spot {
         let sizes = StreetSizing {
             bet: vec![BetSize::PotPct(50.0), BetSize::PotPct(120.0)],
             raise: vec![BetSize::PotPct(70.0)],
@@ -294,14 +311,19 @@ mod tests {
         let streets = [sizes.clone(), sizes.clone(), sizes];
         let spot = Spot::new(SpotConfig {
             board: board.into(),
-            range_oop: "22+,A2s+,K9s+,QTs+,JTs,T9s,AJo+,KQo".into(),
-            range_ip: "TT-22,ATs-A2s,KTs+,Q9s+,J9s+,T8s+,98s,ATo+,KJo+".into(),
+            range_oop: "22+,A2s+,K9s+,QTs+,JTs,T9s,AJo+,KQo,72s,72o:0.4".into(),
+            range_ip: "TT-22,ATs-A2s,KTs+,Q9s+,J9s+,T8s+,98s,ATo+,KJo+,72o".into(),
             tree: TreeConfig {
                 starting_pot: 10.0,
                 effective_stack: 60.0,
                 rake_pct,
                 oop: streets.clone(),
                 ip: streets,
+                seven_deuce: (prize > 0.0).then_some(SevenDeucePrize {
+                    gain: 2.0 * prize,
+                    pay: prize,
+                    suited: true,
+                }),
                 ..Default::default()
             },
         });
@@ -337,14 +359,10 @@ mod tests {
         let (mine, theirs) = (&spot.hands[p], &spot.hands[1 - p]);
         if node.kind != KIND_ACTION {
             let mut want = vec![0f32; mine.len()];
-            let same = &spot.same_combo[p];
             if node.kind == KIND_TERM_FOLD {
-                let pays = spot.fold_payoff(at, node, p);
-                fold_cfv(mine, theirs, reach, same, pays, &mut want);
+                spot.fold_values(at, node, p, reach, &mut want);
             } else {
-                let (win, lose, tie) = spot.showdown_payoffs(at, node, p);
-                let eval = spot.river.get(dealt);
-                showdown_cfv(eval, p, reach, same, win, lose, tie, &mut want);
+                spot.showdown_values(at, node, dealt, p, reach, &mut want);
             }
             let mut got = vec![f32::NAN; mine.len()];
             river.ending(&mut got);
@@ -391,17 +409,19 @@ mod tests {
     }
 
     /// Side by side, the endings pay what each pays by itself, to the last
-    /// bit: with and without rake (which makes a split pot cost something),
-    /// for both players, behind actions nobody takes, and in a pot nobody of
-    /// the opponent's comes to.
+    /// bit: with and without rake (which makes a split pot cost something)
+    /// and a prize for 7-2, for both players, behind actions nobody takes, and
+    /// in a pot nobody of the opponent's comes to.
     #[test]
     fn endings_side_by_side_pay_what_each_pays_alone() {
-        for (board, rake) in [
-            ("Ks7h2d9c4s", 0.0),
-            ("Ks7h2d9c4s", 0.05),
-            ("QhJhTh9d9s", 0.05),
+        for (board, rake, prize) in [
+            ("Ks7h2d9c4s", 0.0, 0.0),
+            ("Ks7h2d9c4s", 0.05, 0.0),
+            ("QhJhTh9d9s", 0.05, 0.0),
+            ("Ks7h2d9c4s", 0.05, 6.0),
+            ("Ks7h2d2c4s", 0.0, 6.0),
         ] {
-            let s = solver(board, rake);
+            let s = solver(board, rake, prize);
             let dealt = Dealt::default();
             for p in 0..2 {
                 let nh = s.spot.hands[1 - p].len();
@@ -461,13 +481,14 @@ mod tests {
             bet_pct: None,
         };
         let (turn, river) = ("As7s2sAh", "Ks7h2d9c4s");
-        for (board, algo, storage) in [
-            (turn, Algorithm::Dcfr, Storage::Compressed),
-            (turn, Algorithm::PcfrPlus, Storage::F32),
-            (river, Algorithm::Dcfr, Storage::F32),
-            (river, Algorithm::PcfrPlus, Storage::Compressed),
+        for (board, algo, storage, prize) in [
+            (turn, Algorithm::Dcfr, Storage::Compressed, 0.0),
+            (turn, Algorithm::PcfrPlus, Storage::F32, 5.0),
+            (river, Algorithm::Dcfr, Storage::F32, 0.0),
+            (river, Algorithm::Dcfr, Storage::F32, 5.0),
+            (river, Algorithm::PcfrPlus, Storage::Compressed, 0.0),
         ] {
-            let spot = std::sync::Arc::new(spot(board, 0.05));
+            let spot = std::sync::Arc::new(spot(board, 0.05, prize));
             let solved = [MOST, 0, 12].map(|most| {
                 let mut s = Solver::with_storage(spot.clone(), storage);
                 (s.river_most, s.algo) = (most, algo);
@@ -501,7 +522,7 @@ mod tests {
             let children = tree.children_of(&tree.nodes[at as usize]);
             1 + children.iter().map(|&child| nodes(s, child)).sum::<u32>()
         }
-        let mut s = solver("As7s2sAh", 0.0);
+        let mut s = solver("As7s2sAh", 0.0, 0.0);
         let mut rivers = 0;
         for (at, node) in s.spot.clone().tree.nodes.iter().enumerate() {
             let at = at as u32;

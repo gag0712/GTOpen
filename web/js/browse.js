@@ -283,7 +283,8 @@ export class Browser {
      *  a toast when the browser is constructed on its own. */
     this.onError = hooks.onError || null;
     this.path = [];        // the node currently VIEWED (a prefix of `line`)
-    this.lockPath = null;  // what the lock box locks: the decision on screen, also while the next is read; null when it is none of the open solve's
+    this.viewPath = null;  // where the decision on screen is, also while the next is read; null once something else is open
+    this.solvePath = null; // the same where it is one of the open solve's, not one with other sizes: what LOCK, DRILL HERE and the street report are about
     this.line = [];        // the full navigated line (cursor can sit anywhere on it)
     this.lineHistory = null; // cached node history for the whole line (ribbon source)
     this.preflop = null;   // {oop, ip, potBb, effStackBb, segments} from preflop study setup, else null
@@ -1077,6 +1078,7 @@ export class Browser {
     this.sizes = { ...at, line: was?.line || this.line, lineHistory: was?.lineHistory || this.lineHistory };
     this.line = at.path.slice();
     this.lineHistory = null;
+    this.viewPath = null;
     // these read the loaded solve
     if (['exploit', 'why', 'change'].includes(this.mode)) this.mode = 'strategy';
     this.lockSel.clear();
@@ -1089,6 +1091,7 @@ export class Browser {
     this.line = this.sizes.line;
     this.lineHistory = this.sizes.lineHistory;
     this.sizes = null;
+    this.viewPath = null; // what is on screen is not of the solve
   }
 
   backToSolve() {
@@ -1429,7 +1432,8 @@ export class Browser {
     this.live.took = this.live.last - began;
     this.loadingNode = false;
     this.view = view;
-    this.lockPath = this.sizes ? null : path; // locks belong to the loaded solve
+    this.viewPath = path;
+    this.solvePath = this.sizes ? null : path;
     // (the same decision keeps its numbers until they are read again)
     if (!still || this.was?.why === 'later') this.was = this.waitWas();
     this.lockLabels = labels; // which nodes hold a lock
@@ -1573,9 +1577,9 @@ export class Browser {
     this.preflop = null; // build handler re-sets this after reset when applicable
     this.villainLocked = null; // player index whose postflop profile is locked in
     this.villainLockEvidence = null;
-    // the decision on screen stays until the new one is read, without what locks
-    this.lockPath = null;
-    this.els.actionList?.querySelector('.lock-panel')?.remove();
+    // the decision on screen stays until the new one is read, without what is done to the solve it is from
+    this.viewPath = this.solvePath = null;
+    this.els.actionList?.querySelectorAll('.lock-panel, .drill-here, .street-report').forEach(e => e.remove());
     this.renderVillainLocks();
     this.live.text = '';
     this.live.shown = null;
@@ -1635,6 +1639,12 @@ export class Browser {
   navigate(path) {
     this.path = path;
     return this.refresh();
+  }
+
+  /** Go on from the decision on screen with its action `index`. While the next
+   *  one is read, `path` is that one's already: a double click went two on. */
+  takeAction(index) {
+    if (this.viewPath) this.navigate([...this.viewPath, { type: 'action', index }]);
   }
 
   /** Move the view cursor to node `depth` along the line WITHOUT changing the line. */
@@ -1917,7 +1927,7 @@ export class Browser {
         const follow = e => {
           e.stopPropagation();
           e.preventDefault();
-          this.navigate([...this.path, { type: 'action', index: k }]);
+          this.takeAction(k);
         };
         go.addEventListener('click', follow);
         go.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') follow(e); });
@@ -1939,7 +1949,7 @@ export class Browser {
       el.appendChild(gone);
       this.paintTiles();
       this.renderDrill(el);
-      if (this.canLock && this.lockPath) this.renderLockControls(el, colors);
+      if (this.canLock && this.solvePath) this.renderLockControls(el, colors);
       if (this.threeWay) this.renderTwoOnly(el, [...(this.canLock ? [] : ['Node locking']), 'Find best size', ...(this.canSolveOn ? [] : ['Other bet sizes'])]);
     } else if (this.view.node_type === 'chance') {
       this.els.actionsTitle.textContent =
@@ -1960,9 +1970,10 @@ export class Browser {
             // one pick per fetch: a second card step on the same path is
             // rejected by the server, and refresh()'s recovery would drop the
             // whole navigated line
-            if (this._pickerBusy) return;
+            if (this._pickerBusy || !this.viewPath) return;
             this._pickerBusy = true;
             picker.querySelectorAll('button').forEach(x => { x.disabled = true; });
+            this.path = this.viewPath.slice(); // (a step clicked just before may still be on its way)
             Promise.resolve(this.dealCard(this.path.length, cs)).finally(() => { this._pickerBusy = false; });
           });
           picker.appendChild(b);
@@ -1971,17 +1982,17 @@ export class Browser {
       // the turn or river report: this decision on every card, in REPORTS
       const street = this.view.street === 1 ? 'turn' : 'river';
       const rep = document.createElement('button');
-      rep.className = 'btn primary';
+      rep.className = 'btn primary street-report';
       rep.style.marginTop = '12px';
       rep.textContent = `${street.toUpperCase()} REPORT`;
       rep.dataset.tip = `Opens POSTFLOP REPORTS with a report of every ${street} card: which hands bet which cards and with what size, hand grids per kind of card${this.threeWay ? ' and who keeps barreling. Read from this solve; a big one takes a little while' : ', who keeps barreling, and why. Read from this solve in a few seconds'}.`;
-      const path = this.path.slice();
-      rep.addEventListener('click', () => this.onStreetReport?.(path));
+      const path = this.solvePath;
+      rep.addEventListener('click', () => this.onStreetReport?.(path.slice()));
       if (this.threeWay && (this.serverLevel ?? 0) < THREE_STREET_LEVEL) {
         rep.disabled = true;
         rep.dataset.tip = `Restart GTOpen to get the ${street} report for three players: the GTOpen that is running is older than this page.`;
       }
-      if (!this.sizes) el.appendChild(rep); // it reads the loaded solve
+      if (path) el.appendChild(rep); // it reads the loaded solve
     } else {
       this.els.actionsTitle.textContent = 'Terminal';
       const banner = document.createElement('div');
@@ -1999,14 +2010,14 @@ export class Browser {
    *  running, and this is the loaded solve, not one with other sizes. */
   renderDrill(el) {
     this.drillBtn = null;
-    if (!this.view.drill || this.sizes || !this.onDrill) return;
+    if (!this.view.drill || !this.solvePath || !this.onDrill) return;
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'btn sm drill-here';
     b.textContent = 'DRILL HERE';
     b.dataset.tip = `Opens PRACTICE at this decision: you play ${this.posLabel(this.view.player)}, get one hand after another here, and play each to its end against the solve${this.threeWay ? ', which plays the other two' : ''}.`;
-    const path = this.path.slice(), { history } = this.view;
-    b.addEventListener('click', () => this.onDrill(path, history));
+    const path = this.solvePath, { history } = this.view;
+    b.addEventListener('click', () => this.onDrill(path.slice(), history));
     el.appendChild(b);
     this.drillBtn = b;
     this.syncDrill();
@@ -2139,7 +2150,7 @@ export class Browser {
     });
     wrap.querySelector('.lock-unlock')?.addEventListener('click', async () => {
       try {
-        const out = await api.unlock(this.lockPath);
+        const out = await api.unlock(this.solvePath);
         this.setLockHistory(out.history);
         this.forgetLockCells(label);
         this.noteLockEdit();
@@ -2297,7 +2308,7 @@ export class Browser {
         if (!freqs) return;
         try {
           if (this.fitMethod === 'full') {
-            const out = await api.fit(this.lockPath, freqs, label, this.keepArg());
+            const out = await api.fit(this.solvePath, freqs, label, this.keepArg());
             this.forgetLockCells(label); // a tree fit replaces per-hand marks
             this.setLockHistory(out.history); this.noteLockEdit();
             toast(`solving towards your numbers${frozenNote(out)}; locked when the solve ends`);
@@ -2315,7 +2326,7 @@ export class Browser {
         const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'btn ghost'; cancel.textContent = 'CANCEL';
         cancel.dataset.tip = 'Stop steering this decision. Nothing is locked.';
         cancel.addEventListener('click', async () => {
-          try { await api.fitCancel(this.lockPath); toast('cancelled'); this.refresh(); }
+          try { await api.fitCancel(this.solvePath); toast('cancelled'); this.refresh(); }
           catch (e) { this.fail(e); }
         });
         foot.appendChild(cancel);
@@ -2342,7 +2353,7 @@ export class Browser {
   /** Lock the decision on screen with `mode`, keeping the earlier ones on
    *  the line too when that option is on. Returns the server's reply. */
   async lockHere(mode, label) {
-    const out = await api.lock(this.lockPath, mode, label, this.keepArg());
+    const out = await api.lock(this.solvePath, mode, label, this.keepArg());
     // a whole-range/solved lock recomputes every hand: drop per-cell marks
     if (mode.kind !== 'hands') this.forgetLockCells(label);
     this.setLockHistory(out.history); this.noteLockEdit();
@@ -2351,7 +2362,7 @@ export class Browser {
 
   /** True when the decision on screen has one before it on the line. */
   hasEarlierDecision() {
-    return this.lockPath.some(step => step.type === 'action');
+    return this.solvePath.some(step => step.type === 'action');
   }
 
   /** Earlier decisions the "keep earlier play" box would still hold: action
@@ -2361,7 +2372,7 @@ export class Browser {
     if (!this.view || !this.pathLabels || !this.hasEarlierDecision()) return 0;
     const own = this.keepsOwnOnly() && this.view.node_type === 'action';
     const hist = this.view.history || [];
-    return freezeableAncestors(this.lockPath, this.pathLabels, this.rootBoard(), d => !!this.lockSummary(d),
+    return freezeableAncestors(this.solvePath, this.pathLabels, this.rootBoard(), d => !!this.lockSummary(d),
       i => !own || hist[i]?.player === this.view.player);
   }
 
@@ -4446,7 +4457,7 @@ export class Browser {
     const tips = {
       combos: 'How many combos each range holds here.',
       ev: this.view.worth ? `${this.view.side_game ? 'What each range makes here on average, the side game’s money included' : 'The prize money each range makes here on average, counted in chips'}: giving up is 0. The bar is its share of what winning the pot is worth.`
-        : 'What each range is worth here on average, in the same units as the pot. The bar is its share of the pot.',
+        : `What each range is worth here on average, in the same units as the pot${this.view.prize ? ', the 7-2 prize included' : ''}. The bar is its share of the pot.`,
       eq: 'How often each range wins at showdown if all betting stopped here.',
       eqr: eqrTip(this.view),
     };

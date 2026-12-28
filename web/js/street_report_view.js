@@ -18,6 +18,7 @@ import * as SR from './street_report.js';
 import { reportTimestamp } from './report_labels.js';
 import { either, heat, onColors } from './palette.js';
 import { eqrTip, potWorth } from './range_compare.js';
+import { sideLabel } from './postflop_side_game.js';
 
 const STREET_UP = ['FLOP', 'TURN', 'RIVER'];
 const TABS = [['chart', 'Chart'], ['grids', 'Grids'], ['paths', 'Barrel paths'], ['sizes', 'Best size'], ['table', 'Table'], ['compare', 'Compare']];
@@ -135,7 +136,7 @@ export function initStreetReports(el, ctx) {
   const metaOf = r => ({ name: r.name, kind: 'street', street: r.street, board: r.board, cards: r.cards.length,
     positions: r.positions, created: r.created, title: titleOf(r), pot: r.spot?.starting_pot, tags: tagsOf(r) });
   const tagsOf = r => [...SR.settledTags(r.settled, p => positionLabel(r.positions, p)),
-    ...(r.spot?.side_gains ? [{ word: 'side game', tip: 'The solve this report was read from has a side game, so every EV in it has that money in it too.' }] : [])];
+    ...(sideLabel(r.spot) ? [{ word: sideLabel(r.spot), tip: 'The solve this report was read from has a side game, so every EV in it has that money in it too.' }] : [])];
   const titleOf = r => `${r.board.join(' ')} · ${r.street} cards`;
   const saveTimers = new Map();   // report name -> its next save
   function save(r = S.rep) {
@@ -252,7 +253,7 @@ export function initStreetReports(el, ctx) {
       if (S.rep !== r) throw new Error('Another report was opened.');   // `pathOf` is that one's now
       const v = await readNode(pathOf(card, line));
       if (v.node_type !== 'action') throw new Error('The hand has no decision there.');
-      meta = meta || { actor: v.player, actions: v.actions, pot: v.pot, ...(v.worth ? { worth: v.worth, side_game: v.side_game } : {}), ...(three() ? { next: v.next, able: SR.ableOf(v, r.spot) } : {}) };
+      meta = meta || { actor: v.player, actions: v.actions, pot: v.pot, ...(v.worth ? { worth: v.worth, side_game: v.side_game } : {}), ...(v.prize ? { prize: true } : {}), ...(three() ? { next: v.next, able: SR.ableOf(v, r.spot) } : {}) };
       out[card] = SR.packNode(v);
       done += 1;
       if (seq === S.seq) setBusy(`${what} ${done} of ${r.cards.length}`, done / r.cards.length);   // else the user went on

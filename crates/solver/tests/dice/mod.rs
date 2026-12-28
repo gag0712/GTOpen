@@ -4,7 +4,8 @@
 //! Every game has a number, and the number says all of it. SOLVER_RANDOM is
 //! how many are played (20 without it), SOLVER_RANDOM_FROM the first one.
 //! Some of those without prizes have a side game; with
-//! SOLVER_RANDOM_SIDE_GAMES=1 every one of them has.
+//! SOLVER_RANDOM_SIDE_GAMES=1 every one of them has. The same goes for a prize
+//! for 7-2 after the flop, and SOLVER_RANDOM_PRIZES=1.
 
 use std::fmt::Display;
 
@@ -51,7 +52,7 @@ impl Dice {
     }
 }
 
-fn setting(name: &str) -> Option<u64> {
+pub fn setting(name: &str) -> Option<u64> {
     std::env::var(name).ok()?.trim().parse().ok()
 }
 

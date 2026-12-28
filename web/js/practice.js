@@ -25,7 +25,8 @@ import { handPanel, youHtml, barHtml, solveWords, lossClass } from './hand_panel
 import { sameSpot } from './street_report.js';
 import { PHONE } from './live_page.js';
 import { pressed } from './line_keys.js';
-import { sideGamePlayed } from './preflop_side_game.js';
+import { sideGameName } from './preflop_side_game.js';
+import { sideLabel } from './postflop_side_game.js';
 import {
   ROUND, leadTo, answered, graded, gradeOf, worstOf, buttonsOf, question, storyOf, plainOdds, streetKey,
   solveNames, solveHand, solveTurn, preflopHand, endingOf, leakRound, mixRound, roundSum, roundRecord, spotWords, didThen, stepOf, versus, drillTitle, roughSolve,
@@ -139,7 +140,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
       if (st.state === 'running') return { why: 'The Preflop Lab is solving. Practice can deal from it when it has stopped.', wait: true };
       const game = await api.pfSession(), cfg = game.config || {};
       const names = cfg.positions || [];
-      const text = `${names.length} seats, ${num(cfg.stack)} bb${sideGamePlayed(cfg) ? `, ${sideGamePlayed(cfg)}` : ''}`;
+      const text = `${names.length} seats, ${num(cfg.stack)} bb${sideGameName(cfg) ? `, ${sideGameName(cfg)}` : ''}`;
       if (!(game.iteration > 0)) return { why: 'The game in the Preflop Lab is not solved yet.', tab: 'preflop', go: 'GO TO THE PREFLOP LAB' };
       return { names, text, gap: gameGap(game) };
     } catch (e) {
@@ -192,7 +193,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
   const seatKey = names => (names.length === 3 ? 'seat3' : 'seat');
   async function dealSolve(form, { names, board, spot }) {
     const deal = await api.practiceDeal({ seat: form[seatKey(names)], street: Math.max(form.street, board.length - 3), close: form.close });
-    deal.positions = names; deal.side_gains = spot.side_gains;
+    Object.assign(deal, { positions: names, side_gains: spot.side_gains, seven_deuce: spot.seven_deuce });
     return { src: 'solve', deal, spot, was: null, turns: [solveTurn(deal, deal.history, deal.decision)], grade: '' };
   }
   // DEAL takes what is open now, which another window (a phone) may have
@@ -238,7 +239,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
           // the line means something else in another solve
           const deal = await api.practiceDeal({ path, close, ...(solve ? { solve } : {}) });
           solve = deal.solve;
-          deal.positions = names; deal.side_gains = at.spot.side_gains;
+          Object.assign(deal, { positions: names, side_gains: at.spot.side_gains, seven_deuce: at.spot.seven_deuce });
           return { src: 'solve', deal, spot: at.spot, was: null, turns: [solveTurn(deal, deal.history, deal.decision)], grade: '' };
         },
         again: () => start(solve),
@@ -455,7 +456,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
     const three = x.names?.length === 3;
     const head = `<h3>The solve you have open</h3><p>Whole hands from the flop on. You play one seat, the solve plays the other${three ? ' two' : ''}.</p>`;
     const deep = x.names && (x.stacks.every(s => s === x.stacks[0]) ? num(x.stacks[0]) : x.stacks.map(num).join(' / '));
-    const spot = x.names ? row('Spot', `<span class="sp">${esc(versus(x.names))} ${cards(x.board)} ${deep} bb${x.spot?.side_gains ? ' · side game' : ''}${x.why ? '' : roughSolve(x.off)}</span>`) : '';
+    const spot = x.names ? row('Spot', `<span class="sp">${esc(versus(x.names))} ${cards(x.board)} ${deep} bb${sideLabel(x.spot) && ` · ${sideLabel(x.spot)}`}${x.why ? '' : roughSolve(x.off)}</span>`) : '';
     if (x.why) return head + spot + cannot(x);
     const first = x.board.length - 3;
     const streets = [[0, 'FLOP'], [1, 'TURN'], [2, 'RIVER']].slice(first);

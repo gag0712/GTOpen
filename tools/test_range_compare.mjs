@@ -65,6 +65,7 @@ for (const [eq, key] of [[1, 'eqa_90'], [0.9, 'eqa_90'], [0.8999, 'eqa_80'], [0.
   // a side game's money is no prize money: its own words
   assert.ok(eqrTip({ ...view, side_game: true }).includes('what winning the pot is worth, the side game included'));
   assert.ok(!eqrTip({ ...view, side_game: true }).includes('prize'));
+  assert.ok(eqrTip({ pot: 25, prize: true }).endsWith(' The EV has the 7-2 prize in it.'));
   const hands = [[hand(1, 5, 0.5, 1)], [hand(1, 7.75, 0.5, 1)]];
   const [, ev, , eqr] = compareRows(hands, [0, 1].map(p => potWorth(view, p))).top;
   near(eqr.vals[0], 0.5, 'EQR of the first');

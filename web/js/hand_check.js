@@ -18,7 +18,7 @@
 import { RARE_STEP, UNSOLVED_LINE } from './preflop_reach.js';
 import { straddleSeats } from './preflop_straddle.js';
 import { needToWin } from './icm.js';
-import { gainsBySeat } from './preflop_side_game.js';
+import { gainsBySeat, prizeWith } from './preflop_side_game.js';
 import { PLAYED } from './why.js';
 
 export const RANKS = '23456789TJQKA';
@@ -624,6 +624,7 @@ export function flopJob(hand, exp, { held = [], offset = 0, menu = DEFAULT_MENU,
       ip: sizes[1],
       ...(exp.icm ? { icm: handIcm(exp.icm, hand, flop, [first, last], offset, game) } : {}),
       ...(exp.side_gains ? { side_gains: exp.side_gains } : {}),
+      ...(exp.seven_deuce ? { seven_deuce: exp.seven_deuce } : {}),
       positions: [hand.seats[first].pos, hand.seats[last].pos],
     },
   };
@@ -633,9 +634,12 @@ export function flopJob(hand, exp, { held = [], offset = 0, menu = DEFAULT_MENU,
 export const THREE_LEVEL = 46;
 
 /** The hand with the side game its flop is solved with (`sideGains`, by the
- *  hand's seats): ODDS counts it as the solve does. */
-export const withSideGame = (hand, job) => (job?.spot?.side_gains
-  ? { ...hand, sideGains: gainsBySeat(job.spot.side_gains, flopSeats(hand), hand.n) } : hand);
+ *  hand's seats, or `prize`, what their own 7-2 wins): ODDS counts it as the
+ *  solve does. */
+export function withSideGame(hand, job) {
+  const { side_gains: gains, seven_deuce: seven } = job?.spot || {}, prize = prizeWith(seven, hand.cards);
+  return gains ? { ...hand, sideGains: gainsBySeat(gains, flopSeats(hand), hand.n) } : prize ? { ...hand, prize } : hand;
+}
 
 /** A job for a flop three players took (its spot has `ranges`). */
 export const isThreeJob = job => Array.isArray(job?.spot?.ranges);

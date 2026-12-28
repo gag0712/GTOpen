@@ -32,7 +32,7 @@ import { isThreeWay } from './api.js';
 import { menusDiffer, seatMenus } from './seat_sizes.js';
 import { cardHtml, cardsHtml } from './cards.js';
 import { icmFingerprint, payoutsText } from './postflop_icm.js';
-import { sideFingerprint } from './postflop_side_game.js';
+import { paidFromOutside, sideFingerprint, sideLabel } from './postflop_side_game.js';
 import { allinThresholdPercent } from './threshold.js';
 import { initStreetReports, tagsHtml } from './street_report_view.js';
 
@@ -1176,7 +1176,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       ? (cpuBoards ? ` · ⚠ ${cpuBoards} of ${rep.flops.length} boards solved on CPU${because}` : ' · ⚡ GPU')
       : '';
     els.subtitle.textContent =
-      `pot ${rep.spot.starting_pot} · stack ${stacks} · ${payoutsText(rep.spot.icm) || `rake ${rep.spot.rake_pct}%`}${rep.spot.side_gains ? ' · side game' : ''}` +
+      `pot ${rep.spot.starting_pot} · stack ${stacks} · ${payoutsText(rep.spot.icm) || `rake ${rep.spot.rake_pct}%`}${sideLabel(rep.spot) && ` · ${sideLabel(rep.spot)}`}` +
       ` · sizes ${sz} · target ${rep.target_pct}% pot${rep.complete ? '' : ' · PARTIAL RUN'}${engine}${rep.error ? ` · it failed: ${rep.error}` : ''}`;
 
     renderRibbon();
@@ -1449,10 +1449,11 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       els.legend.innerHTML += `<span class="key"><i style="background:${colors[i]}"></i>${esc(st.actions[i])}</span>`;
     });
     if (S.mode === 'lines') {
-      const evs = `the ${three() ? 'three' : 'two'} players' EVs`, { icm, side_gains, rake_pct } = S.report.spot;
+      const evs = `the ${three() ? 'three' : 'two'} players' EVs`, { icm, seven_deuce: prize, rake_pct } = S.report.spot;
+      const side = prize ? 'the seven-deuce prize' : "the side game's money";
       const ev = icm ? `EV is prize money counted in chips, so ${evs} do not add up to the pot.`
-        : side_gains ? `EV has the side game's money in it, so ${evs} do not add up to the pot.`
-        : `EV is in chips of the pot, so ${evs} add up to the pot${rake_pct ? ' less the rake' : ''}.`;
+        : paidFromOutside(S.report.spot) ? `EV has ${side} in it, so ${evs} do not add up to the pot.`
+        : `EV is in chips of the pot${prize ? `, with ${side}` : ''}, so ${evs} add up to the pot${rake_pct ? ' less the rake' : ''}.`;
       els.legend.innerHTML += `<button type="button" class="info-dot" aria-label="How the numbers are pooled" data-tip-click data-tip="${esc(posName(st.actor))} is the player acting. Each flop counts by how often it comes, and each hand by how often it gets to this point. ${ev}">?</button>`;
     }
   }
@@ -1795,8 +1796,10 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     if (byA !== byB) out.push(`all-in rules ${byA} vs ${byB}`);
     if (icmFingerprint(sa.icm) !== icmFingerprint(sb.icm))
       out.push(sa.icm && sb.icm ? 'tournament payouts' : `${sa.icm ? 'tournament payouts' : 'cash'} vs ${sb.icm ? 'tournament payouts' : 'cash'}`);
-    if (sideFingerprint(sa.side_gains) !== sideFingerprint(sb.side_gains))
-      out.push(sa.side_gains && sb.side_gains ? 'side game amounts' : `${sa.side_gains ? 'side game' : 'no side game'} vs ${sb.side_gains ? 'side game' : 'no side game'}`);
+    if (sideFingerprint(sa) !== sideFingerprint(sb)) {
+      const [x, y] = [sa, sb].map(s => sideLabel(s) || 'no side game');
+      out.push(x === y ? 'side game amounts' : `${x} vs ${y}`);
+    }
     if ((sa.range_oop ?? '') !== (sb.range_oop ?? '')) out.push(`${posName(0)} range`);
     if ((sa.range_ip ?? '') !== (sb.range_ip ?? '')) out.push(`${posName(1)} range`);
     if ((a.target_pct ?? null) !== (b.target_pct ?? null))

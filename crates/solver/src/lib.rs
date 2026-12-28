@@ -58,6 +58,7 @@ mod river;
 pub mod rnr;
 pub mod save;
 pub mod scratch;
+pub mod seven_deuce;
 pub mod share;
 pub mod side_game;
 pub mod size_sweep;

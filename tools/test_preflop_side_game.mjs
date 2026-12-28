@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  sameSideGame, sideGameConfig, sideGameFromConfig, sideGameName, sideGameOf, sideGamePlayed, sideWorth, sideWorthText, usesSevenDeuce,
-  usesSideGame,
+  prizeWith, sameSideGame, sideGameConfig, sideGameFromConfig, sideGameName, sideGameOf, sideGamePlayed, sideWorth, sideWorthText,
+  usesSevenDeuce, usesSideGame,
 } from '../web/js/preflop_side_game.js';
-import { sideFingerprint } from '../web/js/postflop_side_game.js';
+import { createPostflopSideGame, paidFromOutside, prizeLabel, sevenDeuceText, sideFingerprint, sideLabel } from '../web/js/postflop_side_game.js';
 import { restartToUse, unsupportedPreflopFeatures } from '../web/js/version.js';
 
 const SIX = ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
@@ -45,7 +45,7 @@ assert.deepEqual(sideGameConfig(strict, SIX), {
 });
 assert.equal(sideGameName({ side_game: { kind: 'seven_deuce' } }), 'seven-deuce game');
 // after the flop only the others are paid
-assert.equal(sideGamePlayed({ side_game: { kind: 'seven_deuce' } }), 'seven-deuce game (before the flop only)');
+assert.equal(sideGamePlayed({ side_game: { kind: 'seven_deuce' } }), 'seven-deuce game (not on flops of three players)');
 assert.equal(sideGamePlayed({ side_game: { kind: 'squid' } }), 'squid game');
 assert.equal(sideGamePlayed({}), '');
 assert.equal(usesSevenDeuce(sideGameConfig(strict, SIX)), true);
@@ -86,9 +86,31 @@ assert.equal(sideWorthText(null, SIX), '');
 assert.equal(sideWorthText(all(3), SIX), '');
 
 // The page's own request and the server's echo of it compare equal.
-assert.equal(sideFingerprint(undefined), null);
-assert.equal(sideFingerprint([[1.2, -1.2], [-0.30000000000000004, 0.3]]), sideFingerprint([[1.2, -1.2], [-0.3, 0.3]]));
-assert.notEqual(sideFingerprint([[1, -1], [-1, 1]]), sideFingerprint([[2, -2], [-1, 1]]));
+const gainsPrint = side_gains => sideFingerprint({ side_gains });
+assert.equal(sideFingerprint({}), null);
+assert.equal(gainsPrint([[1.2, -1.2], [-0.30000000000000004, 0.3]]), gainsPrint([[1.2, -1.2], [-0.3, 0.3]]));
+assert.notEqual(gainsPrint([[1, -1], [-1, 1]]), gainsPrint([[2, -2], [-1, 1]]));
+const prizePrint = seven_deuce => sideFingerprint({ seven_deuce });
+assert.equal(prizePrint({ gain: 25, pay: 5 }), prizePrint({ gain: 25.000000000001, pay: 5, suited: true }));
+for (const other of [{ gain: 20, pay: 5 }, { gain: 25, pay: 4 }, { gain: 25, pay: 5, suited: false }, null]) {
+  assert.notEqual(prizePrint(other), prizePrint({ gain: 25, pay: 5 }));
+}
+
+// A flop's seven-deuce prize in words, on the form and in the line that describes the spot.
+assert.equal(sevenDeuceText({ gain: 25, pay: 5 }), 'Winning the pot with 7-2 pays 25 bb extra, 5 bb of it from the other player.');
+assert.equal(sevenDeuceText({ gain: 2.5, pay: 2.5, suited: false }), 'Winning the pot with offsuit 7-2 pays 2.5 bb extra, paid by the other player.');
+assert.equal(prizeLabel({ seven_deuce: { gain: 25, pay: 5 } }), '7-2 prize 25');
+assert.equal(prizeLabel({}), '');
+assert.equal(sideLabel({ seven_deuce: { gain: 25, pay: 5 } }), '7-2 prize 25');
+assert.equal(sideLabel({ side_gains: [[1, -1], [-1, 1]] }), 'side game');
+assert.equal(sideLabel({}), '');
+// the EVs add up to the pot where the other player pays all of it
+assert.deepEqual([{ seven_deuce: { gain: 25, pay: 5 } }, { side_gains: [[1, -1], [-1, 1]] }, { seven_deuce: { gain: 5, pay: 5 } }, {}].map(paidFromOutside),
+  [true, true, false, false]);
+// who wins it
+assert.deepEqual([['7h', '2c'], ['2c', '7h'], ['7h', '2h'], ['7h', '3c'], ['7h', '7c'], []].map(cards => prizeWith({ gain: 25 }, cards)), [25, 25, 25, 0, 0, 0]);
+assert.deepEqual([['7h', '2c'], ['7h', '2h']].map(cards => prizeWith({ gain: 25, suited: false }, cards)), [25, 0]);
+assert.equal(prizeWith(undefined, ['7h', '2c']), 0);
 
 // An older GTOpen program would ignore the side game: the page asks for a restart.
 assert.deepEqual(unsupportedPreflopFeatures({ server_level: 65 }, { sideGame: true }), ['a side game']);
@@ -110,6 +132,39 @@ for (const text of ['...sideGame.config()', '...sideGame.scenario()', 'sideGame.
 }
 const app = read('js/app.js');
 assert.equal(app.split('postflopSide.set(').length, app.split('postflopIcm.set(').length, 'every spot that fills the form sets both');
-assert.equal(app.split('postflopSide.set(ex.side_gains, ex.side_note)').length, 3, 'both exports pass their note on');
+assert.equal(app.split('postflopSide.set(ex)').length, 3, 'both exports pass their side game and note on');
+assert.equal(app.split('...sideGame,').length, 3, 'two and three players ask for it');
+
+// The row on Setup/Solve Postflop: what it asks the server for, with the box on and off.
+const { El } = await import('./mini_dom.mjs');
+const holder = new El('div'), anchor = new El('div');
+holder.append(anchor);
+let players = ['BB', 'BTN'], paid = false;
+const side = createPostflopSideGame(anchor, { names: () => players, payouts: () => paid });
+const row = holder.children[1], box = row.querySelector('input'), words = row.querySelector('p');
+const seven = { gain: 25, pay: 5 };
+assert.equal(row.hidden, true);
+side.set({ seven_deuce: seven });
+assert.equal(row.hidden, false);
+assert.equal(words.textContent, sevenDeuceText(seven));
+assert.deepEqual(side.request(), { seven_deuce: seven });
+box.checked = false;
+assert.deepEqual(side.request(), {}, 'the box leaves the prize out');
+box.checked = true;
+paid = true; side.refresh();
+assert.deepEqual([side.request(), row.hidden], [{}, true], 'not with tournament payouts');
+paid = false; players = ['SB', 'BB', 'BTN']; side.refresh();
+assert.deepEqual([side.request(), row.hidden], [{}, true], 'not with three players');
+players = ['BB', 'BTN'];
+side.set({ side_gains: [[1, -1], [-1, 1]] });
+assert.deepEqual(side.request(), { side_gains: [[1, -1], [-1, 1]] });
+side.set({ side_note: 'Solved without the prize.' });
+assert.deepEqual([side.request(), row.hidden, words.textContent], [{}, false, 'Solved without the prize.']);
+players = ['SB', 'BB', 'BTN']; side.refresh();
+assert.equal(row.hidden, true, 'the note is not for a flop with other players');
+players = ['BB', 'BTN']; side.refresh();
+assert.equal(row.hidden, false);
+side.set({});
+assert.deepEqual([side.request(), row.hidden], [{}, true]);
 assert.ok(read('js/hand_check.js').includes('side_gains: exp.side_gains'));
 console.log('Side games on the form, saved scenarios, loaded games, their worth and flops sent on passed.');

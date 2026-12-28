@@ -32,7 +32,8 @@
 // In a side game (stand-up, squid) taking the pot brings more than the pot, and
 // the solve's values count that. So every sum here has it as a part of the pot
 // (`sideExtra`, from `hand.sideGains`: the gains the flop was solved with, by
-// the hand's seats), or the three numbers would not close.
+// the hand's seats), or the three numbers would not close. So has what the
+// user's own 7-2 wins in a seven-deuce game (`hand.prize`).
 // Pure: `node tools/test_hand_odds.mjs`.
 
 import { replayFrames } from './hand_replay.js';
@@ -73,7 +74,8 @@ const signed = x => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x).toFixed(1)
  *            is in none of the amounts above (`to` + `over` is what the
  *            other player really raised to)
  *   side     what taking the pot brings the user on top of it in a side game,
- *            `theirs` what it brings `other` (0 without one)
+ *            `theirs` what it brings `other` (0 without one, and for a prize
+ *            that goes with their cards)
  *   street   the street of the decision; `players` how many are still in,
  *            the user among them; `against` how many the bet faced was made
  *            against (0 when nothing is faced); `stuck` one of three players
@@ -110,7 +112,7 @@ export function moneyAt(hand, k) {
   const did = own && (own.a === 'bet' || own.a === 'raise') ? frames[at].added : 0;
   return {
     pot, call, bet, before: pot - bet, mine, room, who, other, raise, to, did, share, over: who >= 0 && over > 0.005 ? over : 0,
-    side: sideExtra(hand.sideGains, f.live, me), theirs: other >= 0 ? sideExtra(hand.sideGains, f.live, other) : 0,
+    side: sideExtra(hand.sideGains, f.live, me) + (hand.prize || 0), theirs: other >= 0 ? sideExtra(hand.sideGains, f.live, other) : 0,
     street: f.street, players: f.live.filter(Boolean).length, against,
     stuck: f.live.filter(Boolean).length > 2 && f.live.some((on, i) => on && i !== me && !(f.stacks[i] > 0.005)),
   };
@@ -290,7 +292,7 @@ const TIPS = {
   mdfBare: 'Minimum defence frequency. If your whole range folded more often than this allows, the other player would profit by betting any two cards. It is about your range, not this one hand, and it is only the sum: this decision was not solved, so there is no solve to compare it with.',
   odds: 'What the call costs as a share of the pot with your call in it. The call pays when it gets you back more than this share of that pot. At the end of the line the same price as betting odds, the pot to your call: at 4:1 you win 4 for each 1 you put in.',
   eq: 'How often your two cards win against every hand the solve’s other player has here, if the rest of the board were dealt with no more betting. A tie counts as half.',
-  eqr: 'Equity realization. The betting still to come changes what your equity is worth: you can be bet off the best hand, and you can win more when you hit. EQR is the share of your equity that calling turns into chips, by the solve’s play from here on. All-in or on the river after your call nothing is left to come, and it is 100% less rake. In a game with tournament payouts the prizes and bounties are in it as well, so it can be far from 100% even then.',
+  eqr: 'Equity realization. The betting still to come changes what your equity is worth: you can be bet off the best hand, and you can win more when you hit. EQR is the share of your equity that calling turns into chips, by the solve’s play from here on. All-in or on the river after your call nothing is left to come, and it is 100% less rake. In a game with tournament payouts the prizes and bounties are in it as well, and in a seven-deuce game the prize for 7-2, so it can be far from 100% even then.',
   net: 'What you get less what you need, as a share of the pot with your call in it, is what the call earns more than the fold. The same difference as in the list above.',
   mdf: 'Minimum defence frequency. If your whole range folded more often than this allows, the other player would profit by betting any two cards. It is about your range, not this one hand. A solve can defend less (the bettor’s range is strong, or rake) or more (a bluff that is called still has outs).',
   eq3: 'How often your two cards win against the hands the solve’s two other players have here, both at once, if the rest of the board were dealt with no more betting. A tie counts as its share of the pot.',

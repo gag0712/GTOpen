@@ -6,9 +6,10 @@
 //!
 //! `--save` writes a GTOpen save after the run (magic `GTOSOLVE2`, or
 //! `GTOSOLVE3` for an ICM tree and `GTOSOLVE4` for one with a side game,
-//! which older binaries refuse rather than continue as a chip-EV game, or
-//! `GTOSOLVE5` for a solve with the "trust the read" dial below 100%, see
-//! `save.rs`); `resume` continues one. On resume the
+//! which older binaries refuse rather than continue as a chip-EV game,
+//! `GTOSOLVE5` for a solve with the "trust the read" dial below 100% and
+//! `GTOSOLVE6` for one with the seven-deuce prize, see `save.rs`);
+//! `resume` continues one. On resume the
 //! iteration positional is a DELTA added to the save's iteration count
 //! (default 300, zero rejected). The save header carries the algorithm and the
 //! isomorphism switch, which a resume adopts; SOLVER_ALGO/SOLVER_ISO override

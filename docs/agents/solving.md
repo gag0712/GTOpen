@@ -329,7 +329,9 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
 - Side games are thrown with dice of their own (`dice::side_game`), so a number is
   still the game it was before there were any. `SOLVER_RANDOM_SIDE_GAMES=1` gives
   one to every game without prizes. In the Lab about one in four of them is
-  seven-deuce (`lab_side_game`).
+  seven-deuce (`lab_side_game`). After the flop with two players the prize for 7-2
+  has dice of its own too, and `SOLVER_RANDOM_PRIZES=1` gives it to every game
+  without payouts.
 - Two numbers may differ without a fault. A hand with nothing to choose between
   has regrets of exactly zero in one engine and of next to nothing in the other,
   and so plays another way; whoever learns after it is not compared

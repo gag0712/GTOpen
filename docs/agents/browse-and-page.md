@@ -2,6 +2,10 @@
 
 The Compare tab, the keys that walk a line, the best size box, the box that solves on from a decision (closer from here, other bet sizes), what changed since a kept solve, hover tips, the two sets of colors, text on the hand grids, screen sizes and the tab the page opens on. WHY has [its own page](why.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
 
+After a change that takes something from another page file run
+`node tools/test_page_names.mjs`: a name nobody imported stops the page only
+where it is used, and the other tests may not get there.
+
 ## Compare tab
 
 Browse's COMPARE tab (`web/js/range_compare.js`, `renderComparePanel` in
