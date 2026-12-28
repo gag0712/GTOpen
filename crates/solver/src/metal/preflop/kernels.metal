@@ -73,6 +73,7 @@ struct Tables {
     device const float* others; // the table for three players (ThreeTables in plan.rs)
     device const float* core;
     device const float* hero;
+    device const float* told_apart; // Blocked::numbers in three_way/blocked.rs
     device float* corrections; // (nets.metal writes them)
     device const float* reads; // their reaches, laid out like the learners' arenas
     device float* reach;
@@ -498,7 +499,8 @@ DECK(deck_8, Wide<float4>, 8)
 // model and the processor's sums. An opponent's range becomes 48 numbers
 // (`others`), the products of both opponents' numbers become as many of the
 // seat's (`core`), and those every class's part of the pot (`hero`). That part
-// is divided by how likely the three hands can be dealt together.
+// is divided by how likely the three hands can be dealt together. Deals with a
+// pair that is much of the opponents' ranges come from the exact table itself.
 //
 // Nearly all of this is products of matrices, which these GPUs multiply fastest
 // in squares of 8 x 8 numbers, each spread over a simdgroup. So a threadgroup
@@ -511,6 +513,8 @@ DECK(deck_8, Wide<float4>, 8)
 #define WIDE 192u     // classes, in whole blocks of 24
 #define OWN 560u      // numbers of a simdgroup's own in `divide`
 #define NOTHING 1e-6f // chances.rs: what 32-bit sums leave of nothing
+#define MUCH 0.5f     // blocked.rs, and how many hands have a card of a rank there
+#define HANDS 26u
 
 typedef simdgroup_float8x8 Square;
 
@@ -570,6 +574,69 @@ inline uint opponent(constant Tables& t, constant Args& g, Item item, bool secon
     return t.sources[item.node * t.seats + ctz(second ? others & (others - 1) : others)];
 }
 
+// `divide` where a pair is much of the opponents' ranges, a bit in `much` for
+// its rank: put_right() in three_way/blocked.rs. `chances` are those of the
+// classes that this lane has done, `own` is working space of the simdgroup.
+inline void put_right(threadgroup float* won, thread const float4* chances, uint much, device const float* a,
+    device const float* b, float2 scale, device const float* told_apart, threadgroup float* own, uint lane)
+{
+    // of every class how likely it is; and of the deals with such a pair what
+    // it wins, and how likely they are
+    threadgroup float* chance = own;
+    threadgroup float* wins = chance + NC;
+    threadgroup float* likely = wins + NC;
+    for (uint i = lane; i < 4 * 13; i += 32) {
+        const uint h = i / 4 * 13 + i % 4 * 4;
+        if (i % 4 < 3) put(chance + h, chances[i / 32]);
+        else chance[h] = chances[i / 32].x;
+    }
+    for (uint h = lane; h < 2 * NC; h += 32) wins[h] = 0.f;
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint left = much; left; left &= left - 1) {
+        const uint rank = ctz(left), pair = 14 * rank;
+        const float2 with = scale * float2(a[pair], b[pair]);
+        // the classes without a card of the rank (it is 0 for the others)
+        device const float* both = told_apart + 13 * NC * HANDS * 3 + rank * NC;
+        for (uint h = lane; h < NC; h += 32) won[h] += with.x * with.y * both[h];
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        // and those with one, a lane for each: its row of the classes, then its
+        // column. The deals with the pairs of both cards come with the row's.
+        const bool column = lane >= 13;
+        const uint card = column ? lane - 13 : lane;
+        if (lane < HANDS && !(column && card == rank)) {
+            device const packed_float3* deals = (device const packed_float3*)told_apart + rank * NC * HANDS + lane;
+            const float2 each = with * scale.yx;
+            float3 sum = 0.f;
+            for (uint c = 0; c < NC; c += 4) {
+                const float4 often = each.x * classes(b, c) + each.y * classes(a, c);
+                UNROLLED(k, 4) sum += often[k] * float3(deals[(c + k) * HANDS]);
+            }
+            sum -= with.x * with.y * float3(deals[pair * HANDS]); // (both have the pair: that came twice)
+            if (column && (much >> card & 1)) sum -= dot(each, float2(b[14 * card], a[14 * card])) * float3(deals[14 * card * HANDS]);
+            const uint h = column ? card * 13 + rank : rank * 13 + card;
+            wins[h] += sum.x;
+            likely[h] += sum.y;
+            won[h] -= sum.z; // what the short form says of them
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (uint h = lane; h < NC; h += 32) {
+        const uint r = h / 13, q = h % 13;
+        float part = won[h], all = chance[h];
+        if ((much >> r | much >> q) & 1) {
+            // what the opponents have beside those pairs
+            float2 other = 1.f;
+            if (much >> r & 1) other -= scale * float2(a[14 * r], b[14 * r]);
+            if (q != r && (much >> q & 1)) other -= scale * float2(a[14 * q], b[14 * q]);
+            other = max(other, 0.f);
+            const float rest = clamp(all - likely[h], 0.f, other.x * other.y);
+            part = wins[h] + clamp(part, 0.f, rest);
+            all = likely[h] + rest;
+        }
+        won[h] = all > 0.f ? clamp(part / all, 0.f, 1.f) : 1.f / 3.f;
+    }
+}
+
 // What every class wins of a pot (`won`) becomes its share: divided by how
 // likely both opponents' hands can be dealt beside it and each other.
 //
@@ -581,7 +648,7 @@ inline uint opponent(constant Tables& t, constant Args& g, Item item, bool secon
 // and a rank's row and column of P add up to its `beside`. `own` is working
 // space of the simdgroup.
 inline void divide(threadgroup float* won, device const float* a, device const float* b, float2 scale,
-    threadgroup float* own, uint lane)
+    device const float* told_apart, threadgroup float* own, uint lane)
 {
     threadgroup float* one = own + 512; // of the first range and the second
     threadgroup float* of = one + 32;
@@ -644,6 +711,9 @@ inline void divide(threadgroup float* won, device const float* a, device const f
         all = 2.f * simd_sum(twice - beside); // (`shared` is half of all `beside`)
         simdgroup_barrier(mem_flags::mem_threadgroup);
     }
+    const uint pair = 14 * min(lane, 12u);
+    const uint much = simd_or(dot(scale, float2(a[pair], b[pair])) >= MUCH ? 1u << pair / 14 : 0u);
+    float4 chances[2];
     for (uint i = lane; i < 4 * 13; i += 32) {
         // the seat's classes of rank r and the four ranks from q on
         const uint r = i / 4, q = i % 4 * 4, h = r * 13 + q;
@@ -655,11 +725,18 @@ inline void divide(threadgroup float* won, device const float* a, device const f
         const float4 both = (four(own + 16 * r + q) + select(float4(-1.f), float4(3.f), c < r) * four(own + 256 + 16 * r + q)) / 4.f;
         const float4 apart = (any_a - a0 - a2) * (any_b - b0 - b2);
         const float4 chance = apart + all + of[r] + four(of + q) - both + a1 * b1 + a2 * b2 + x * y;
+        if (much) {
+            chances[i / 32] = select(float4(0.f), chance, chance > NOTHING);
+            continue;
+        }
         const float4 share = select(float4(1.f / 3.f), clamp(four(won + h) / chance, 0.f, 1.f), chance > NOTHING);
         // (behind the 13th rank come the next one's classes)
         if (q < 12) put(won + h, share);
         else won[h] = share.x;
     }
+    if (!much) return;
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    put_right(won, chances, much, a, b, scale, told_apart, own, lane);
 }
 
 [[max_total_threads_per_threadgroup(32 * TEAMS)]] kernel void exact(constant Tables& t [[buffer(0)]],
@@ -745,7 +822,8 @@ inline void divide(threadgroup float* won, device const float* a, device const f
         if (dead(t, t.sources + item.node * t.seats, g.p)) continue;
         const uint a = opponent(t, g, item, false), b = opponent(t, g, item, true);
         threadgroup float* shares = won + k * WIDE;
-        divide(shares, t.reach + a * NC, t.reach + b * NC, 1.f / float2(t.mass[a], t.mass[b]), x + team * OWN, lane);
+        divide(shares, t.reach + a * NC, t.reach + b * NC, 1.f / float2(t.mass[a], t.mass[b]), t.told_apart,
+            x + team * OWN, lane);
         simdgroup_barrier(mem_flags::mem_threadgroup);
         for (uint h = lane; h < NC; h += 32) pay(t, g, item.node, h, item.amount * shares[h]);
     }

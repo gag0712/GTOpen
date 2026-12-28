@@ -1156,10 +1156,12 @@ pub struct PreflopSolver {
     strat_sum: Arena,
     arena_len: usize,
     pub iteration: u32,
-    /// Regret-based pruning of zero-mass action subtrees (PREFLOP_PRUNE=0
-    /// disables; tests that mirror traversals bit-for-bit turn it off, and
-    /// so does the learned realization unless PREFLOP_PRUNE is set: see
-    /// install_leaf_net).
+    /// Regret-based pruning: skip an action that no hand takes right now, and
+    /// all that lies behind it. Off unless PREFLOP_PRUNE is set. The averages in
+    /// there stay as they were when the line died, and a best response finds a
+    /// gain in them that the solve never sees. So deep games stopped short of
+    /// their target: one of three players and 200 bb at a gap of 0.0046 bb, which
+    /// gets under 0.0005 without it. Cards and a Mac's GPU never skip.
     pub prune: bool,
     /// Loaded for calibrated or balanced; fallbacks preserve each model's semantics.
     pub fit: Option<Arc<RealizationFit>>,
@@ -1427,9 +1429,7 @@ impl PreflopSolver {
             strat_sum: Arena::new(0),
             arena_len: 0,
             iteration: 0,
-            prune: std::env::var("PREFLOP_PRUNE")
-                .map(|v| v != "0")
-                .unwrap_or(true),
+            prune: std::env::var("PREFLOP_PRUNE").is_ok_and(|v| v != "0"),
             fit,
             seat_frozen: vec![false; n],
             seat_profiles: vec![None; n],

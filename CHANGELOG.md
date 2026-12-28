@@ -12,6 +12,19 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - This is what the original GTOpen's 1.75.0 brings that was missing here. It has locks in the Preflop Lab now as well, made another way, and saved games with locks open in both. Thanks to Atatapupu, who built it there (pull request 377), and to mainpok, who asked for locks (issue 312).
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
 
+## 1.122.4 - 2026-12-28
+
+- Deep preflop games without learned flop values reach the accuracy you ask for on the processor. Some stopped short of it, however long they went on: a three-handed 200 bb game stayed 0.0046 bb off, a four-handed one 0.015 bb. The solve skipped lines that nobody takes at the moment, and what it knew about them grew old. Both get to 0.0005 bb now.
+- Most of these games take about as long as before. Where the skipping did no harm it saved up to a quarter of the time, and that is gone.
+- New games have learned flop values and have never skipped anything. Neither have graphics cards and a Mac's GPU.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
+## 1.122.3 - 2026-12-28
+
+- The Preflop Lab valued some hands wrongly in pots of three players since 1.122.0: hands with a card of a pair that both opponents hold nearly all the time. Aces against two players who hold little else than aces could come out half a pot too low, or too high. In deep games without learned flop values that changed decisions, too: in a three-handed 200 bb game the big blind folded aces to an all-in and a call, which it took for a loss of 54 bb where it makes 58. With learned flop values we found wrong numbers, but no wrong decision.
+- Games you solved since 1.122.0 show the right values as soon as they are open here. RE-SOLVE puts their strategies right.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.122.2 - 2026-12-28
 
 - Solves you saved with the original GTOpen open here with their "trust the read" level, after the flop and in the Preflop Lab, and go on from there. The original keeps the level since its version 1.74.3. Three-player solves with different stacks that it saved since 1.74.2 open as they were solved, too.
