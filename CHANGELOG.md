@@ -11,6 +11,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Saving a four-player solve keeps its locks. Such a save does not open in an older GTOpen.
 - My Hands and Practice, ODDS: when you face a bet on the river or an all-in, no betting is left after your call, so EQR is under 100% only because of rake. The EQR line says so now ("40% equity × 97% after rake = 39% of the pot"), and the tip on EQR says about how many bb of the pot the rake takes.
 - A turn or river report and Find best size say so when the solve they come from has tournament payouts.
+- When you ask for another spot while a save is still opening, the spot waits for the save and then takes its place. Until now the save could take the place of the newer spot.
 - It arrives the next time GTOpen is restarted.
 
 ## 1.126.0 - 2026-12-28
