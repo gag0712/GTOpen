@@ -489,7 +489,8 @@ impl Spot {
 
     /// What player `p` ends with when it gives up at `node`, on the scale of the
     /// terminals' payoffs: it loses what it has put in. EVs are counted from
-    /// here, so a fold is 0.
+    /// here, so a fold is 0. (With a prize for 7-2 it is a little less: what
+    /// the player pays when the other one wins with it.)
     pub fn given_up(&self, node: &crate::tree::Node, p: usize) -> f64 {
         match &self.icm {
             Some(t) => t.given_up(p, node.put),
