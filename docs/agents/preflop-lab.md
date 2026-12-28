@@ -139,10 +139,10 @@ game). Config shape (see `PreflopConfig` in
   `node tools/test_preflop_splash.mjs`.
 - Tournament payouts: `icm.stack_off` (0.4) is how often a flop is played for
   the stacks, `icm.stack_off_3p` the same for a flop three or more players
-  see. A game without the second one uses the first for both, as every game
-  before it did, so keep it absent in a loaded game, and never send it
-  without `leaf_net_3p` (`createIcmControls` in `web/js/preflop_icm.js`,
-  `node tools/test_lab_prizes.mjs`).
+  see with chips behind. A game without the second one uses the first for both,
+  as every game before it did, so keep it absent in a loaded game, and never
+  send it without `leaf_net_3p` (`createIcmControls` in
+  `web/js/preflop_icm.js`, `node tools/test_lab_prizes.mjs`).
   Only `IcmTables::build` reads them; the card gets the finished weights.
   Measure a change with the examples `leafnet_icm_check` and
   `leafnet_icm_check3` and the scripts in `tools/stack_off/`.

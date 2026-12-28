@@ -150,6 +150,11 @@ struct Header {
     /// them says nothing about the prices of today.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     split_pots: bool,
+    /// Flops where somebody is all in and two others play on have the rate of
+    /// two in this game. Before 1.129.0 they had that of three (`stack_off_3p`),
+    /// so for a save that does not say so the same holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    short_all_ins: bool,
     /// The "trust the read" dial, also where it waits for a hero or a read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trust: Option<SavedTrust>,
@@ -463,6 +468,7 @@ impl PreflopSolver {
             trust: self.trust().map(SavedTrust::Level),
             free_seats: self.free_types().map(|free| free.seats.clone()),
             split_pots: self.split_pots_count(),
+            short_all_ins: self.short_all_ins_count(),
         }
     }
 
@@ -765,7 +771,8 @@ impl PreflopSolver {
             s.refresh_leaf3_values();
         }
         // (with bounties they always counted)
-        let priced_alike = header.split_pots || s.cfg.has_bounties() || !s.split_pots_count();
+        let splits = header.split_pots || s.cfg.has_bounties() || !s.split_pots_count();
+        let priced_alike = splits && (header.short_all_ins || !s.short_all_ins_count());
         let measured = header.measured.filter(|m| priced_alike && m.fits(&s));
         Ok((s, measured))
     }

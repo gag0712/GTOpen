@@ -4,6 +4,8 @@
 use std::{path::PathBuf, sync::Arc};
 
 use solver::{
+    game::Dealt,
+    seven_deuce::SevenDeucePrize,
     tree::{parse_sizes, StreetSizing, TreeConfig, KIND_ACTION},
     Algorithm, LockMode, PathStep, Solver, Spot, SpotConfig, Storage,
 };
@@ -127,19 +129,62 @@ fn a_small_save_is_small() {
 /// Opening and saving again changes nothing, so a solve does not wear out.
 #[test]
 fn saving_what_was_loaded_gives_the_same_file() {
-    for storage in [Storage::Compressed, Storage::F32] {
+    let both = [Storage::Compressed, Storage::F32];
+    for storage in both {
         let s = solved("KsQs2d7h", 60, storage);
         let (a, b) = (path("again_a"), path("again_b"));
         let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
         s.save_small(a, Some(0.4)).unwrap();
-        let t = Solver::load_with_storage(a, storage).unwrap();
-        t.save_small(b, Some(0.4)).unwrap();
-        assert!(
-            std::fs::read(a).unwrap() == std::fs::read(b).unwrap(),
-            "{storage:?}"
-        );
+        for opened in both {
+            let t = Solver::load_with_storage(a, opened).unwrap();
+            t.save_small(b, Some(0.4)).unwrap();
+            assert!(
+                std::fs::read(a).unwrap() == std::fs::read(b).unwrap(),
+                "solved in {storage:?}, opened in {opened:?}"
+            );
+        }
         std::fs::remove_file(a).unwrap();
         std::fs::remove_file(b).unwrap();
+    }
+}
+
+/// A player model multiplies the shares it finds, so it can bring a hand to
+/// fold that folds once in 10,000 times and not one that never does. Those come
+/// to no step of 1/960. Without their traces (`pack.rs`) 5% of the pot more was
+/// to be won against the model on the first board, and its percentages were 6
+/// points further off on the second.
+#[test]
+fn a_player_model_finds_in_a_small_save_what_it_finds_in_the_solve() {
+    // folds to nearly everything
+    let stats = serde_json::from_str(
+        r#"{"cbet":[60,55,50],"fold_to_bet":[70,70,75],"raise_bet":0,"donk":30}"#,
+    )
+    .unwrap();
+    // the most it misses a percentage by, and the most to be won against it in
+    // percent of the pot
+    let model = |s: &mut Solver| {
+        let rows = s.lock_profile(1, &stats, None).unwrap().rows;
+        let miss = rows.iter().map(|r| (r.achieved - r.target).abs());
+        let [mine, model] = &s.spot.weights;
+        let best = s.traverse_br(0, 0, model, Dealt::default());
+        let best = best.iter().zip(mine).map(|(v, w)| (v * w) as f64);
+        let pot = s.spot.tree.config.starting_pot * s.pair_weight_sum();
+        let best = best.sum::<f64>() / pot * 100.0;
+        (miss.fold(0f32, f32::max), best)
+    };
+    for board in ["KsQs2d7h", "Td9s6s4h"] {
+        let mut s = solved(board, 100, Storage::Compressed);
+        let opened = [Storage::Compressed, Storage::F32]
+            .map(|storage| through_file(&s, &format!("model{board}{storage:?}"), storage));
+        let (miss, best) = model(&mut s);
+        for mut t in opened {
+            let (missed, found) = model(&mut t);
+            println!("{board}: {miss} points off, {best}% of the pot, opened {missed} and {found}");
+            assert!(
+                (missed - miss).abs() < 0.5 && (found - best).abs() < 0.25,
+                "{board}: {miss} points off and {best}% of the pot, opened {missed} and {found}"
+            );
+        }
     }
 }
 
@@ -311,8 +356,13 @@ fn a_damaged_or_foreign_file_is_refused() {
     std::fs::remove_file(path).unwrap();
 }
 
-/// Where the file of `a_file_of_the_first_version_opens` is kept.
+/// The file of `a_file_of_the_first_version_opens`.
 const FIRST: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/small_save_v2.bin"
+);
+/// The same solve as 1.72.0 wrote it, without traces.
+const BEFORE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/small_save_v1.bin"
 );
@@ -323,9 +373,9 @@ fn packed(file: &[u8]) -> &[u8] {
     &file[ends.map(|b| b.0).nth(1).unwrap() + 1..]
 }
 
-/// A file written by the first version that had small saves (1.72.0). When
-/// this fails, people's saves no longer open: give the new kind a magic of its
-/// own and keep the old way of reading.
+/// A file written by the first version whose small saves have traces (1.129.0,
+/// and the original's of that kind). When this fails, people's saves no longer
+/// open: give the new kind a magic of its own and keep the old way of reading.
 #[test]
 fn a_file_of_the_first_version_opens() {
     let s = Solver::load(FIRST).unwrap();
@@ -344,8 +394,55 @@ fn a_file_of_the_first_version_opens() {
     assert!(packed(&again) == packed(&std::fs::read(FIRST).unwrap()));
 }
 
-/// Its accuracy, % of the pot.
-const FIRST_GAP: f64 = 0.0769;
+/// The files of the versions before that (from 1.72.0 on) go on opening, with
+/// every first line they had, and are saved again in the kind of today. Those
+/// with the trust dial are in `save_trust.rs`.
+#[test]
+fn a_file_without_traces_opens() {
+    let file = std::fs::read(BEFORE).unwrap();
+    let lines: Vec<&[u8]> = file.splitn(3, |&b| b == b'\n').collect();
+    // a side game and a prize that move no money here, so the play is as good
+    let header = |key: &str, value: serde_json::Value| {
+        let mut header: serde_json::Value = serde_json::from_slice(lines[1]).unwrap();
+        header["config"]["tree"][key] = value;
+        serde_json::to_vec(&header).unwrap()
+    };
+    let side_game = header("side_gains", serde_json::json!([[0.0, 0.0], [0.0, 0.0]]));
+    let prize = SevenDeucePrize {
+        gain: 5.0,
+        pay: 5.0,
+        suited: true,
+    };
+    let prize = header("seven_deuce", serde_json::to_value(prize).unwrap());
+    let path = path("before");
+    let path = path.to_str().unwrap();
+    for (line, header, now) in [
+        ("GTOSOLVE4", lines[1], "GTOSOLVER"),
+        ("GTOSOLVE5", lines[1], "GTOSOLVER"),
+        ("GTOSOLVEP", lines[1], "GTOSOLVER"),
+        ("GTOSOLVEP", &side_game, "GTOSOLVER"),
+        ("GTOSOLVES", &side_game, "GTOSOLVER"),
+        ("GTOSOLVED", &prize, "GTOSOLVEX"),
+    ] {
+        std::fs::write(path, [line.as_bytes(), header, lines[2]].join(&b'\n')).unwrap();
+        let mut s = Solver::load(path).unwrap();
+        assert_eq!((s.iteration, s.trust()), (60, None), "{line}");
+        let gap = pct(&s);
+        assert!(
+            (gap - BEFORE_GAP).abs() < 0.002,
+            "{line}: {gap}% of the pot"
+        );
+        s.save_small(path, None).unwrap();
+        assert!(std::fs::read(path).unwrap().starts_with(now.as_bytes()));
+        let (most, _) = apart(&mut s, &mut Solver::load(path).unwrap());
+        assert!(most < 1e-6, "{line}: off by {most}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+/// Their accuracy, % of the pot.
+const FIRST_GAP: f64 = 0.0807;
+const BEFORE_GAP: f64 = 0.0769;
 
 #[test]
 #[ignore = "writes the file of a_file_of_the_first_version_opens"]

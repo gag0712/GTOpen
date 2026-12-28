@@ -526,7 +526,7 @@ async fn a_save_keeps_the_dial_child() {
     // and without the dial nothing of it
     ask("/api/trust", serde_json::json!({"trust": 1.0})).await;
     ask("/api/save", named("full trust")).await;
-    assert!(whole("full trust").starts_with(b"GTOSOLVEP\n"));
+    assert!(whole("full trust").starts_with(b"GTOSOLVER\n"));
     ask("/api/load", named("full trust")).await;
     assert_eq!(shown().trust, None);
 }
