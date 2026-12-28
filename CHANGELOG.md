@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.134.0 - 2026-12-29
+
+- Setup: hover undo or redo under the range grid to read what it takes back, for example "Undo: clear", and how many steps are left. When you use Ctrl+Z, a short message says it, and whose range it was.
+- When you go back to a range from before a spot you opened (a loaded solve, a PioSOLVER tree, or a spot from the Preflop Lab, a report or My Hands), a line under the grid says so. Only that range goes back, the rest of Setup stays as it is. The line is gone once you build or solve with that range.
+- Ctrl+Z takes back what you just painted, also when you had typed in a box before that. It went to the box.
+- Preflop Lab, tournaments: a saved game from before the learned flop values is built again as a new game would be. Flops that three players see came out too low there, most of all for the player who calls last.
+- Refresh the page to get this.
+
 ## 1.133.0 - 2026-12-29
 
 - SOLVE on an opened save now goes on from where the solve was, with two and with three players. Until now it first got worse, an accurate solve up to five times, and then had to win that back. Now it takes 15 to 25% more rounds than if you had never closed it.

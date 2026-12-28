@@ -18,7 +18,8 @@ export const DEFAULT_NET_3P = 'v1';
 /** The first server level that knows `leaf_net_3p`: an older program would
  *  ignore it and build the game with three-player flops checked down. */
 export const NET_3P_LEVEL = 29;
-/** The first one that takes it in a tournament game: older ones refuse it there. */
+/** The first one that takes it in a tournament game, and the stack-off rate
+ *  that goes with it (preflop_icm.js): older ones refuse such a game. */
 export const NET_3P_PRIZES_LEVEL = 60;
 
 /** The payout net a new tournament game uses (cache/leaf_net_icm_v1.bin). */
@@ -43,7 +44,7 @@ export function valueTip(model, icm, three = false, prizes = false) {
       (!icm ? ''
         : prizes
           ? ` GTOpen turns ${three ? 'their answers' : 'its answer'} into prize money. A ${three ? 'third' : 'second'} net, trained on two-player flops solved for prizes and bounties, corrects that step for them.`
-          : ' The net learned from flops played for chips. GTOpen turns its answer into prize money, counting the risk to the stacks still behind.');
+          : ` The ${three ? 'nets' : 'net'} learned from flops played for chips. GTOpen turns ${three ? 'their answers' : 'its answer'} into prize money, counting the risk to the stacks still behind.`);
   }
   return 'This game was solved with a simpler estimate, not the leaf net. RE-SOLVE continues it as it is. BUILD GAME starts a game with learned flop values.';
 }

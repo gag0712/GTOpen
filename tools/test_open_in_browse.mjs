@@ -1,62 +1,116 @@
 // A report's flop and a hand of My Hands on their way into SETUP and Browse
 // (openReportSpot and openHandSpot of web/js/app.js): what fails on the way is
-// said, with a RETRY that goes the whole way again. And the ranges of any spot
-// put into SETUP (putRanges): all of them, or none. And a save (saveSolve,
-// loadSolve, loadPicked): what it asks first, what waits for it, and an open
-// Browse page.
+// said, with a RETRY that goes the whole way again. The ranges of any spot put
+// into SETUP (putRanges): all of them, or none, and undo can take them back.
+// And a save (saveSolve, loadSolve, loadPicked): what it asks first, what waits
+// for it, and an open Browse page.
 // node tools/test_open_in_browse.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { El, reply } from './mini_dom.mjs';
+import { cellInfo, cellCombos, comboIndex } from '../web/js/cards.js';
+import { RangeEditor } from '../web/js/range_editor.js';
 
 const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
-const from = app.indexOf('async function openReportSpot'), to = app.indexOf('const reports = initReports(');
-assert.ok(from > 0 && to > from);
+/** The code of app.js from `start` to the end of the function there. */
+const part = start => { const at = app.indexOf(start), end = app.indexOf('\n}', at); assert.ok(at > 0 && end > at, start); return `${app.slice(at, end)}\n}\n`; };
 
-let did = [], failing = '', said = null;
-const step = name => async () => {
-  if (failing === name) throw new Error(`${name} failed`);
-  did.push(name);
-  return name === 'browsePath' ? ['its place'] : true;
-};
-const page = {
-  applySpot: step('applySpot'), buildTree: step('buildTree'), browsePath: step('browsePath'),
-  startSolve: () => did.push('startSolve'), showTab: tab => did.push(tab), refreshSession() {}, toast() {},
-  roomFor: () => true, state: {}, api: {}, browser: {},
-  reportError: (e, retry) => { said = { message: e.message, retry }; },
-};
-const { openReportSpot, openHandSpot } = new Function('page', `with (page) { ${app.slice(from, to)}; return { openReportSpot, openHandSpot }; }`)(page);
-
-const hand = { spot: { starting_pot: 6 }, board: 'AhKd2c', menus: [{}], steps: [], player: 1, cell: 'AA' };
-for (const [open, stops] of [
-  [() => openReportSpot({ starting_pot: 6 }, 'AhKd2c', [1]), ['applySpot']],
-  [() => openHandSpot(hand), ['applySpot', 'browsePath']],
-]) {
-  for (const at of stops) {
-    did = []; said = null; failing = at;
-    await open();
-    assert.equal(said?.message, `${at} failed`);
-    assert.ok(!did.includes('startSolve') && !did.includes('browse'), 'nothing is solved or shown');
-    did = []; failing = '';
-    await said.retry();
-    assert.deepEqual(did.slice(-2), ['startSolve', 'browse']);
+// ----- OPEN IN BROWSE from a report or a hand, and a spot picked from the Preflop Lab's: what fails is said, and RETRY tries it again -----
+{
+  let did = [], failing = '', said = null, pick, from;
+  const step = (name, out = true) => async (...given) => {
+    if (failing === name) throw new Error(`${name} failed`);
+    if (name === 'applySpot') ({ from } = given.at(-1));
+    did.push(name);
+    return out;
+  };
+  const page = {
+    applySpot: step('applySpot'), buildTree: step('buildTree'), browsePath: step('browsePath', ['its place']),
+    applyExportedSpot: step('applyExportedSpot'), applyExportedThreeWay: step('applyExportedThreeWay'),
+    startSolve: () => did.push('startSolve'), showTab: tab => did.push(tab), roomFor: () => true, state: {}, api: {}, browser: {},
+    refreshSession() {}, toast() {},
+    reportError: (e, retry) => { said = { message: e.message, retry }; },
+    pflSpots: () => [{ oop_pos: 'BB' }, { positions: ['SB', 'BB', 'CO'] }], $: () => sel,
+  };
+  const sel = { value: '', addEventListener: (_, listener) => { pick = async v => { sel.value = v; await listener(); }; } };
+  const [openReportSpot, openHandSpot] = new Function('page', `with (page) { ${part('async function openReportSpot')} ${app.slice(app.indexOf('async function openHandSpot'), app.indexOf('const reports = initReports('))}
+    ${part("$('preset-select').addEventListener('change'")}); return [openReportSpot, openHandSpot]; }`)(page);
+  const hand = { spot: { starting_pot: 6 }, board: 'AhKd2c', menus: [{}], steps: [], player: 1, cell: 'AA' };
+  const solved = ['startSolve', 'browse'];
+  for (const [open, stops, ends, named] of [
+    [() => openReportSpot({ starting_pot: 6 }, 'AhKd2c', [1]), ['applySpot'], solved, "the report's spot"],
+    [() => openHandSpot(hand), ['applySpot', 'browsePath'], solved, 'the hand from My Hands'],
+    [() => pick('pfl:0'), ['applyExportedSpot'], ['applyExportedSpot']],
+    [() => pick('pfl:1'), ['applyExportedThreeWay'], ['applyExportedThreeWay']],
+  ]) {
+    for (const at of stops) {
+      did = []; said = null; failing = at; from = undefined;
+      await open();
+      assert.equal(said?.message, `${at} failed`);
+      assert.ok(!did.includes('startSolve') && !did.includes('browse'), 'nothing is solved or shown');
+      did = []; failing = '';
+      await said.retry();
+      assert.deepEqual(did.slice(-ends.length), ends);
+      assert.equal(from, named, 'undo in SETUP says which spot brought the ranges');
+    }
   }
+  assert.deepEqual([page.browser.path, page.browser.player, page.browser.selectedCell], [['its place'], 1, 'AA']);
 }
-assert.deepEqual([page.browser.path, page.browser.player, page.browser.selectedCell], [['its place'], 1, 'AA']);
-
-// ----- a range that cannot be read leaves none of the spot before -----
-const at = app.indexOf('async function putRanges'), end = app.indexOf('\n}\n', at) + 3;
-assert.ok(at > 0 && end > at);
-const tabs = ['old OOP', 'old IP', 'old 1', 'old 2', 'old 3'];
-let open = 1;
-const put = async (slot, text) => { if (text === '??') throw new Error('server unreachable'); tabs[slot] = text || ''; };
-const putRanges = new Function('editor', 'putRange', 'selectRangeTab', `${app.slice(at, end)}; return putRanges;`)({ setRangeText: put }, put, slot => { open = slot; });
-await putRanges(0, ['AA', 'KK']);
-assert.deepEqual([tabs, open], [['AA', 'KK', 'old 1', 'old 2', 'old 3'], 0]);
-await putRanges(2, ['QQ', undefined, 'JJ']);
-assert.deepEqual([tabs, open], [['AA', 'KK', 'QQ', '', 'JJ'], 2], 'a seat without a range is an empty one');
-await assert.rejects(putRanges(0, ['TT', '??']), /server unreachable/);
-assert.deepEqual([tabs, open], [['', '', 'QQ', '', 'JJ'], 0], 'BUILD TREE then says that a range is empty');
-
+// ----- a spot's ranges go into SETUP together: with one that cannot be read there are none, and never the ones of the spot before -----
+{
+  const PAIRS = ['AA', 'KK', 'QQ', 'JJ'], box = () => new El('input');
+  globalThis.fetch = async (_, { body }) => {
+    const at = PAIRS.indexOf(JSON.parse(body).text.toUpperCase()), weights = Array(1326).fill(0);
+    if (at < 0) return reply(400, { error: 'no such hand' });
+    for (const [a, b] of cellCombos(cellInfo(at, at))) weights[comboIndex(a, b)] = 1;
+    return reply(200, { weights });
+  };
+  const editor = new RangeEditor(new El('div'), { textEl: box(), countEl: box(), brushEl: box(), brushValEl: box(), slots: 9 });
+  let lit = 0;
+  const page = {
+    editor, setupPlayers: 2, THREE_SLOT: 2, FOUR_SLOT: 5, firstSlot: n => [0, 0, 0, 2, 5][n], selectRangeTab: slot => { lit = slot; editor.setPlayer(slot); },
+    isMultiway: spot => !!spot.ranges, spotPlayerCount: spot => spot.ranges?.length || 2, setSetupPlayers: n => { page.setupPlayers = n; }, startsOn: () => 67,
+  };
+  // whatever else of the page these functions touch takes everything and does nothing
+  const rest = new Proxy(function () {}, { get: (_, k) => (k === 'then' ? undefined : rest), apply: () => rest, set: () => true });
+  const scope = new Proxy(page, { has: (t, k) => k in t || !(k in globalThis), get: (t, k) => (k in t ? t[k] : typeof k === 'symbol' ? undefined : rest) });
+  const put = new Function('page', `with (page) { ${['async function putRanges', 'async function applyExportedSpot', 'async function applyExportedThreeWay',
+    'async function fillMultiwayForm', 'async function applySpotToSetup', 'async function applySpot('].map(part).join('')}
+    return { applyExportedSpot, applyExportedThreeWay, applySpotToSetup, applySpot, fillMultiwayForm }; }`)(scope);
+  const two = ([range_oop, range_ip]) => ({ range_oop, range_ip });
+  const from = 'the loaded solve', lab = 'the Preflop Lab spot';
+  for (const [what, first, n, fill, named = from] of [
+    ['a report or a hand', 0, 2, r => put.applySpot(two(r), 'AhKd2c', { from })],
+    ['one that three players saw', 2, 3, r => put.applySpot({ ranges: r }, 'AhKd2c', { from })],
+    ['a spot of the Preflop Lab', 0, 2, r => put.applyExportedSpot(two(r)), lab],
+    ['one of three players', 2, 3, r => put.applyExportedThreeWay({ positions: ['SB', 'BB', 'CO'], stacks_bb: [9, 9, 9], ranges: r }), lab],
+    ['a save', 0, 2, r => put.applySpotToSetup(two(r), { from })],
+    ['a save of three players', 2, 3, r => put.applySpotToSetup({ ranges: r }, { from })],
+    ['a save of four', 5, 4, r => put.applySpotToSetup({ ranges: r }, { from })],
+  ]) {
+    const held = () => Array.from({ length: n }, (_, i) => editor.textFor(first + i));
+    // what the page starts with, or the spot the server holds then, is no step for undo
+    await put.fillMultiwayForm({ ranges: PAIRS.slice(0, n).reverse() });
+    await put.applySpotToSetup(n > 2 ? { ranges: PAIRS.slice(0, n).reverse() } : two(['KK', 'AA']));
+    page.selectRangeTab(first + 1);
+    assert.equal(editor.step('undo'), false, what);
+    await fill(PAIRS.slice(0, n));
+    assert.deepEqual(held(), PAIRS.slice(0, n), what);
+    assert.deepEqual([lit, editor.player], [first, first], `${what}: the first tab is lit, and its range on show`);
+    await assert.rejects(fill([...PAIRS.slice(1, n), '??']), /no such hand/, what);
+    assert.deepEqual(held(), Array(n).fill(''), `${what}: BUILD TREE then says that a range is empty`);
+    // undo: back to the spot before the one that could not be read, and to the ranges before that one, each in one step
+    assert.deepEqual(editor.past[first].map(step => step.from), [named, named], what);
+    assert.ok(editor.step('undo'));
+    assert.deepEqual(held(), [PAIRS[0], ...Array(n - 1).fill('')], `${what}: only the range on show goes back`);
+    assert.ok(editor.step('undo'));
+    assert.equal(editor.textFor(first), PAIRS[n - 1], what);
+  }
+  // a save's own way of writing them stays: SETUP does not look edited
+  await put.applySpotToSetup(two(['aa', 'kk']));
+  await put.applySpotToSetup({ ranges: ['aa', 'kk', 'qq'] });
+  assert.deepEqual([0, 1, 2, 3, 4].map(i => editor.textFor(i)), ['aa', 'kk', 'aa', 'kk', 'qq']);
+}
 // ----- a big save takes seconds to open: Browse, opened meanwhile, shows it then -----
 {
   const at = app.indexOf('async function loadPicked'), end = app.indexOf('\n}\n', at) + 3;
@@ -67,16 +121,17 @@ assert.deepEqual([tabs, open], [['', '', 'QQ', '', 'JJ'], 0], 'BUILD TREE then s
     savedSolves: [{ name: 'a flop', players: 2 }], state: {}, labCheckedFor: '', localStorage: { setItem() {} },
     api: { load: async name => { did.push(name); tab = clicked; }, status: async () => ({ spot_request: {} }), locks: async () => [] },
     browser: { reset: () => did.push('reset'), setPositions() {}, refresh: () => did.push('read again') },
-    isThreeWay: () => false, applySpotToSetup: async () => did.push('SETUP'), pollStatus: async () => did.push('status'),
+    isThreeWay: () => false, applySpotToSetup: async (spot, { from }) => did.push(`SETUP, from ${from}`), pollStatus: async () => did.push('status'),
     clearError() {}, toast() {}, reportError: e => { throw e; },
   };
   let clicked = 'setup';
   const loadPicked = new Function('page', `with (page) { ${app.slice(at, end)}; return loadPicked; }`)(page);
   await loadPicked();
-  assert.deepEqual(did.splice(0), ['a flop', 'reset', 'SETUP', 'status'], 'still in SETUP: the tab reads it when it is opened');
+  const order = ['a flop', 'reset', 'SETUP, from the loaded solve', 'status'];
+  assert.deepEqual(did.splice(0), order, 'still in SETUP: the tab reads it when it is opened');
   clicked = 'browse';
   await loadPicked();
-  assert.deepEqual(did, ['a flop', 'reset', 'SETUP', 'status', 'read again']);
+  assert.deepEqual(did, [...order, 'read again']);
 
   // what it asks before the open solve goes: its locks go with it, also when they cannot be read
   let asked = '';
@@ -107,6 +162,16 @@ assert.deepEqual([tabs, open], [['', '', 'QQ', '', 'JJ'], 0], 'BUILD TREE then s
   });
   await loadPicked();
   assert.deepEqual([said, kept], [['SETUP not updated: no answer'], ['gtopen-last-spot']]);
+}
+// ----- undo in SETUP by a key says what it took back and whose range; key or button, SETUP is compared with the solve again -----
+{
+  const at = app.indexOf('  onStep: '), end = app.indexOf('\n  },', at), did = [];
+  assert.ok(at > 0 && end > at);
+  const page = { toast: said => did.push(said), scheduleSessionRefresh: () => did.push('compared'), document: { querySelector: () => ({ textContent: 'BB \u00b7 OOP' }) } };
+  const { onStep } = new Function('page', `with (page) { return {${app.slice(at, end)}\n  } }; }`)(page);
+  onStep('undo', 'clear', true);
+  onStep('redo', 'painting', false);
+  assert.deepEqual(did, ['undid: clear (BB \u00b7 OOP)', 'compared', 'compared']);
 }
 // ----- what is built or solved while a big save is still being written is not saved by it -----
 {
@@ -166,8 +231,7 @@ assert.deepEqual([tabs, open], [['', '', 'QQ', '', 'JJ'], 0], 'BUILD TREE then s
   assert.equal(off({ built: true, drift: true, fourBlocked: true }), 'btn-build btn-solve btn-solve-top');
   assert.equal(off({ built: true, drift: true, fourBlocked: true }, 2), '');
 }
-// ----- a solve from solve-cli can have a raise cap that SETUP does not show, and write a range in a way of its own:
-// ----- untouched, neither is an edit -----
+// ----- a solve from solve-cli can have a raise cap that SETUP does not show: untouched, it is not an edit -----
 {
   const from = app.indexOf('function currentSpotRequest('), to = app.indexOf('\n}\n', app.indexOf('function spotFingerprint(', from)) + 3;
   assert.ok(from > 0 && to > from);
@@ -177,12 +241,12 @@ assert.deepEqual([tabs, open], [['', '', 'QQ', '', 'JJ'], 0], 'BUILD TREE then s
     postflopIcm: { request() {} }, postflopSide: { request() {} },
     isThreeWay: () => false, isMultiway: () => false, collectSizes: () => [], editor: { textFor: i => (i ? 'KK' : 'AA') },
     $: () => ({ value: '10', checked: true }), allinThresholdRequest: Number, allinThresholdPercent: Number,
-    icmFingerprint: () => null, sideFingerprint: () => null, editorWords: new Map([['KsKc,KsKd,KsKh,KcKd,KcKh,KdKh', 'KK']]),
+    icmFingerprint: () => null, sideFingerprint: () => null,
   };
   const [request, key] = new Function('page',
     `with (page) { ${app.slice(from, to)}; return [currentSpotRequest, spotFingerprint]; }`)(page);
   assert.equal(request().max_raises, 10);
-  Object.assign(state, { built: true, builtSpot: { ...request(), max_raises: 1, range_ip: 'KsKc,KsKd,KsKh,KcKd,KcKh,KdKh' } });
+  Object.assign(state, { built: true, builtSpot: { ...request(), max_raises: 1 } });
   state.builtFingerprint = key(state.builtSpot);
   assert.equal(key(request()), state.builtFingerprint);
   state.board.push('4s');

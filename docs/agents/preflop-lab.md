@@ -189,6 +189,15 @@ game). Config shape (see `PreflopConfig` in
   three-player one a `side_note` that the postflop page shows, because that
   solver has no such prize. Tests: `seven_deuce_*` in `side_game_tests.rs` and
   the seven-deuce cases of the GPU suites.
+- Tournament payouts: `icm.stack_off` (0.4) is how often a flop is played for
+  the stacks, `icm.stack_off_3p` the same for a flop three or more players
+  see with chips behind. A game without the second one uses the first for
+  both, as every game before it did, so keep it absent in a loaded game, and
+  never send it without `leaf_net_3p` (`createIcmControls` in
+  `web/js/preflop_icm.js`, `node tools/test_lab_prizes.mjs`).
+  `IcmTables::build` turns them into weights and the card gets those.
+  Measure a change with the examples `leafnet_icm_check` and
+  `leafnet_icm_check3` and the scripts in `tools/stack_off/`.
 - Bounties: `icm.bounties` (`{seats, elsewhere, paid, start?}`, the payouts'
   unit; the form counts in starting bounties) adds the bounties taken and a
   chip share of the ones left to every ICM outcome (`icm/bounty.rs`,
