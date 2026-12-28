@@ -43,7 +43,7 @@ use solver::{
 };
 
 use crate::{
-    bad_request, lock_unpoisoned, multiway_api,
+    bad_request, lock_unpoisoned, multiway4_api, multiway_api,
     resize::{self, conflict, Loaded, Of},
     sizes_to_string, storage_from_env, ApiError, AppState,
 };
@@ -224,7 +224,7 @@ fn loaded_mb(app: &AppState) -> f64 {
         .tree
         .as_ref()
         .map(|t| t.arena_mb);
-    two.unwrap_or(0.0) + multiway_api::loaded_mb()
+    two.unwrap_or(0.0) + multiway_api::loaded_mb() + multiway4_api::loaded_mb()
 }
 
 fn no_room(what: &str, need_mb: f64, room_mb: f64) -> String {
@@ -476,12 +476,7 @@ fn list(names: &[String]) -> String {
 /// Why two solves have no decision in common; none: they can be compared.
 fn no_match(now: &Game, kept: &Game) -> Option<String> {
     let why = if now.players() != kept.players() {
-        let players = |g: &Game| ["two", "three"][g.players() - 2];
-        format!(
-            "The kept solve has {} players and this one {}",
-            players(kept),
-            players(now)
-        )
+        return Some(other_players(kept, now.players()));
     } else if now.root() != kept.root() {
         format!(
             "The kept solve starts on the {} and this one on the {}",
@@ -501,6 +496,12 @@ fn no_match(now: &Game, kept: &Game) -> Option<String> {
         "The kept solve is of another board".to_string()
     };
     Some(format!("{why}, so there is nothing to compare."))
+}
+
+/// The same where the solve on screen has another number of players (`now`).
+fn other_players(kept: &Game, now: usize) -> String {
+    let [was, now] = [kept.players(), now].map(|n| ["two", "three", "four"][n - 2]);
+    format!("The kept solve has {was} players and this one {now}, so there is nothing to compare.")
 }
 
 /// What is different about the spot now, one entry each: "pot 24, was 20".
@@ -1013,7 +1014,12 @@ fn at(app: &AppState, kept: &Kept, me: u64, path: &[PathStep]) -> Result<AtReply
     if later(app) {
         return note(reply, "later", LATER);
     }
-    let now = Now::read(app, path)?;
+    let now = match Now::read(app, path) {
+        Err((_, e)) if e == resize::NOT_FOUR => {
+            return note(reply, "apart", &other_players(&kept.game, 4));
+        }
+        now => now?,
+    };
     if let Some(text) = no_match(&now.game, &kept.game) {
         return note(reply, "apart", &text);
     }

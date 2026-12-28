@@ -118,6 +118,7 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
   async function readSolve() {
     const none = { why: 'No solve is open. Solve a flop first, then practice against it.', tab: 'setup', go: 'GO TO SETUP' };
     if (S.level < PRACTICE_LEVEL) return { why: NEEDS_NEW };
+    if (spotPlayers() === 4) return { why: 'The solve that is open has four players. Practice plays solves with two or three players.' };
     const three = spotPlayers() === 3;
     if (three && S.level < THREE_LEVEL) return { why: NEEDS_NEW };
     try {

@@ -183,11 +183,11 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/mw/practice/why", post(crate::practice_three::why))
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SizeRow {
-    bet: String,
-    raise: String,
+    pub(crate) bet: String,
+    pub(crate) raise: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -239,7 +239,7 @@ impl MwSpotRequest {
 
 /// One seat name as it is kept: no markup characters, trimmed, capped to 12
 /// characters (matches `cleanName` in `web/js/positions.js`).
-fn clean_seat_name(name: &str) -> String {
+pub(crate) fn clean_seat_name(name: &str) -> String {
     let stripped: String = name
         .chars()
         .filter(|c| !matches!(c, '<' | '>' | '&' | '"' | '\'' | '`'))
@@ -286,9 +286,9 @@ fn spot_request_from_config(config: &MwSpotConfig) -> MwSpotRequest {
     }
 }
 
-/// One menu's rows as the tree builder takes them. `whose` starts the error
-/// messages (empty for the shared menu).
-fn street_sizes(rows: &[SizeRow], whose: &str) -> Result<[StreetSizing; 3], String> {
+/// One menu's rows as the tree builder takes them, also with four players.
+/// `whose` starts the error messages (empty for the shared menu).
+pub(crate) fn street_sizes(rows: &[SizeRow], whose: &str) -> Result<[StreetSizing; 3], String> {
     let mut streets: [StreetSizing; 3] = Default::default();
     for (i, row) in rows.iter().take(3).enumerate() {
         let street = ["flop", "turn", "river"][i];
@@ -479,7 +479,10 @@ pub(crate) fn loaded_mb() -> f64 {
 /// Memory (MB) for a spot that takes the place of the one that is open. To be
 /// asked before the new tree is there: that is part of what the spot needs.
 fn room_for_spot_mb(app: &AppState) -> f64 {
-    ram_cap_mb() + arena_credit_mb() + crate::old_arena_credit_mb(app)
+    ram_cap_mb()
+        + arena_credit_mb()
+        + crate::old_arena_credit_mb(app)
+        + crate::multiway4_api::arena_credit_mb()
 }
 
 /// Refuse a spot this computer has no memory for, while the one that is open
@@ -548,46 +551,25 @@ pub(crate) fn drop_session() {
     *lock_unpoisoned(&MW.status) = MwStatus::default();
 }
 
-/// Opens a spot, with the status the page reads. It took its time to build or
-/// to load: whatever was opened meanwhile, for two players or three, goes
-/// first, and its solve ends (`install_session` is the same for two).
-async fn install(app: &Arc<AppState>, solver: MwSolver, status: MwStatus) -> Result<(), ApiError> {
-    let app = app.clone();
-    tokio::task::spawn_blocking(move || {
-        let _turn = lock_unpoisoned(&crate::OPENING);
-        crate::stop_current(&app, true);
-        // other bet sizes belonged to the solve that is gone
-        app.resize.forget();
-        discard_solve();
-        let _ending = lock_unpoisoned(&MW.ending);
-        let mut open = lock_unpoisoned(&MW.session);
-        if let Some(s) = open.as_mut() {
-            end_solve(s);
-        }
-        *open = Some(MwSession {
-            solver: Arc::new(Mutex::new(solver)),
-            stop: Arc::new(AtomicBool::new(false)),
-            discard: Arc::new(AtomicBool::new(false)),
-            worker: None,
-            lock_gen: Arc::new(AtomicU64::new(0)),
-        });
-        *lock_unpoisoned(&MW.status) = status;
-    })
-    .await
-    .map_err(|e| bad_request(e.to_string()))
-}
+/// Tests of other spots must not close the one for three or four players that
+/// another test is at work with.
+#[cfg(test)]
+pub(crate) static MW_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Unloads whatever postflop spot is loaded, heads-up or 3-way.
-async fn drop_all(app: &Arc<AppState>) -> Result<(), ApiError> {
-    let app = app.clone();
-    tokio::task::spawn_blocking(move || {
-        crate::stop_current(&app, true);
-        drop_session();
-        // other bet sizes belonged to the solve that is gone
-        app.resize.forget();
-    })
-    .await
-    .map_err(|e| bad_request(e.to_string()))
+/// Opens a spot, with the status the page reads (within `replace_postflop`,
+/// which has closed the one before).
+fn install(solver: MwSolver, status: MwStatus) -> Arc<Mutex<MwSolver>> {
+    let _ending = lock_unpoisoned(&MW.ending);
+    let solver = Arc::new(Mutex::new(solver));
+    *lock_unpoisoned(&MW.session) = Some(MwSession {
+        solver: solver.clone(),
+        stop: Arc::new(AtomicBool::new(false)),
+        discard: Arc::new(AtomicBool::new(false)),
+        worker: None,
+        lock_gen: Arc::new(AtomicU64::new(0)),
+    });
+    *lock_unpoisoned(&MW.status) = status;
+    solver
 }
 
 async fn build(
@@ -595,7 +577,7 @@ async fn build(
     Json(mut req): Json<MwSpotRequest>,
 ) -> Result<Json<MwTreeInfo>, ApiError> {
     let cfg = spot_config(&req).map_err(bad_request)?;
-    let _room = crate::kept::make_room(&app).await;
+    let room = crate::kept::make_room(&app).await;
     let room_mb = room_for_spot_mb(&app);
     req.seats = cfg.seats.clone();
     // Validate, then swap: the new spot is built and sized before the loaded
@@ -611,40 +593,41 @@ async fn build(
     let mut info = tree_info(&spot, secs);
     let instead = "; use fewer bet sizes or a later street";
     fits_in_memory(&spot, room_mb, "this spot", instead)?;
-    drop_all(&app).await?;
-    let solver =
-        tokio::task::spawn_blocking(move || MwSolver::new(Arc::new(spot), Storage::Compressed))
-            .await
-            .map_err(|e| bad_request(e.to_string()))?;
-    info.gpu_cap_mb = gpu_cap_mb(&info, &solver);
-    // the request goes back word for word, so the page can tell that its form
-    // still describes the tree
-    let status = MwStatus {
-        state: "ready".into(),
-        tree: Some(info.clone()),
-        spot_request: Some(req),
-        ..Default::default()
-    };
-    install(&app, solver, status).await?;
-    Ok(Json(info))
+    crate::replace_postflop(app, move |_, old| {
+        let _room = room;
+        drop(old);
+        let solver = MwSolver::new(Arc::new(spot), Storage::Compressed);
+        info.gpu_cap_mb = gpu_cap_mb(&info, &solver);
+        // the request goes back word for word, so the page can tell that its
+        // form still describes the tree
+        let status = MwStatus {
+            state: "ready".into(),
+            tree: Some(info.clone()),
+            spot_request: Some(req),
+            ..Default::default()
+        };
+        install(solver, status);
+        Ok(info)
+    })
+    .await
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SolveRequest {
+pub(crate) struct SolveRequest {
     #[serde(default = "default_iters")]
-    max_iterations: u32,
+    pub(crate) max_iterations: u32,
     #[serde(default = "default_target")]
-    target_exploit_pct: f64,
+    pub(crate) target_exploit_pct: f64,
     /// Measure the accuracy every so many rounds. Left out (the page does),
     /// the solve works out by itself when to look (`CheckPlan`).
     #[serde(default)]
-    check_every: Option<u32>,
+    pub(crate) check_every: Option<u32>,
     /// auto | gpu | cpu
     #[serde(default)]
-    engine: Option<String>,
+    pub(crate) engine: Option<String>,
     #[serde(default)]
-    algorithm: Option<String>,
+    pub(crate) algorithm: Option<String>,
 }
 fn default_iters() -> u32 {
     1000
@@ -763,7 +746,7 @@ async fn solve(
 const LAST_WORDS: Duration = Duration::from_secs(10);
 
 /// Whether a running solve has to end.
-struct Ending {
+pub(crate) struct Ending {
     stop: Arc<AtomicBool>,
     discard: Arc<AtomicBool>,
     /// When the solve saw that it has to end.
@@ -773,7 +756,7 @@ struct Ending {
 }
 
 impl Ending {
-    fn new(stop: Arc<AtomicBool>, discard: Arc<AtomicBool>) -> Ending {
+    pub(crate) fn new(stop: Arc<AtomicBool>, discard: Arc<AtomicBool>) -> Ending {
         Ending {
             stop,
             discard,
@@ -794,7 +777,7 @@ impl Ending {
 
     /// Whether to give up on what began at `began` and takes `whole` (as far as
     /// that is known): once it has to end, as soon as it cannot be done in time.
-    fn too_late(&self, began: Instant, whole: Duration) -> bool {
+    pub(crate) fn too_late(&self, began: Instant, whole: Duration) -> bool {
         if self.discarded() || !self.asked() {
             return self.discarded();
         }
@@ -1545,9 +1528,9 @@ async fn runouts(Json(req): Json<NodeRequest>) -> Result<Json<MwRunoutsReport>, 
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ExploitRequest {
-    path: Vec<PathStep>,
-    exploiter: usize,
+pub(crate) struct ExploitRequest {
+    pub(crate) path: Vec<PathStep>,
+    pub(crate) exploiter: usize,
 }
 
 async fn exploit(Json(req): Json<ExploitRequest>) -> Result<Json<ExploitView>, ApiError> {
@@ -1748,7 +1731,7 @@ async fn load(
 ) -> Result<Json<MwStatus>, ApiError> {
     let path = save_path(&req.name)?;
     crate::still_there(&path, &req.name)?;
-    let _room = crate::kept::make_room(&app).await;
+    let room = crate::kept::make_room(&app).await;
     // Vet the file, and the memory it needs, before the loaded spot is
     // dropped for it.
     let room_mb = room_for_spot_mb(&app);
@@ -1761,41 +1744,38 @@ async fn load(
     })
     .await
     .map_err(|e| bad_request(e.to_string()))??;
-    drop_all(&app).await?;
-    let (s, hdr, secs) = tokio::task::spawn_blocking(move || {
+    crate::replace_postflop(app, move |app, old| {
+        let _room = room;
+        drop(old);
         let t0 = Instant::now();
         let f = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let (s, hdr) = solver::multiway::save::load(f, Storage::Compressed)?;
-        Ok::<_, String>((s, hdr, t0.elapsed().as_secs_f64()))
+        let iteration = s.iteration;
+        let exploit_pct = hdr.exploit_pct_pot;
+        let mut info = tree_info(&s.spot, t0.elapsed().as_secs_f64());
+        info.gpu_cap_mb = gpu_cap_mb(&info, &s);
+        let status = MwStatus {
+            state: "done".into(),
+            iteration,
+            exploit_pct: exploit_pct.unwrap_or(0.0),
+            history: exploit_pct
+                .map(|exploit_pct| MwHistoryPoint {
+                    iteration,
+                    exploit_pct,
+                    elapsed_secs: 0.0,
+                })
+                .into_iter()
+                .collect(),
+            tree: Some(info),
+            // a save has no request: one is made from its config
+            spot_request: Some(spot_request_from_config(&s.spot.config)),
+            ..Default::default()
+        };
+        let open = install(s, status.clone());
+        app.kept.settled(&crate::resize::Of::Three(open));
+        Ok(status)
     })
     .await
-    .map_err(|e| bad_request(e.to_string()))?
-    .map_err(bad_request)?;
-    let iteration = s.iteration;
-    let exploit_pct = hdr.exploit_pct_pot;
-    let mut info = tree_info(&s.spot, secs);
-    info.gpu_cap_mb = gpu_cap_mb(&info, &s);
-    let status = MwStatus {
-        state: "done".into(),
-        iteration,
-        exploit_pct: exploit_pct.unwrap_or(0.0),
-        history: exploit_pct
-            .map(|exploit_pct| MwHistoryPoint {
-                iteration,
-                exploit_pct,
-                elapsed_secs: 0.0,
-            })
-            .into_iter()
-            .collect(),
-        tree: Some(info),
-        // a save has no request: one is made from its config
-        spot_request: Some(spot_request_from_config(&s.spot.config)),
-        ..Default::default()
-    };
-    install(&app, s, status.clone()).await?;
-    app.kept
-        .settled(&crate::resize::Of::Three(session_solver()?));
-    Ok(Json(status))
 }
 
 #[derive(Serialize)]
@@ -1806,7 +1786,15 @@ struct SaveEntry {
     exploit_pct: Option<f64>,
 }
 
+pub(crate) fn saved_names() -> Vec<String> {
+    saved_entries().into_iter().map(|s| s.name).collect()
+}
+
 async fn list_saves() -> Json<Vec<SaveEntry>> {
+    Json(saved_entries())
+}
+
+fn saved_entries() -> Vec<SaveEntry> {
     let mut out = Vec::new();
     if let Ok(rd) = std::fs::read_dir(SAVE_DIR) {
         for e in rd.flatten() {
@@ -1832,7 +1820,7 @@ async fn list_saves() -> Json<Vec<SaveEntry>> {
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Json(out)
+    out
 }
 
 #[cfg(all(

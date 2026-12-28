@@ -782,6 +782,7 @@ fn busy(app: &AppState) -> bool {
     }
     hands::checking(app)
         || multiway_api::running()
+        || multiway4_api::running()
         || app.why.running()
         || why_three::running()
         || app.resize.wanted()

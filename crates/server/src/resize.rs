@@ -40,7 +40,7 @@ use solver::{
 };
 
 use crate::{
-    bad_request, lock_unpoisoned, multiway_api,
+    bad_request, lock_unpoisoned, multiway4_api, multiway_api,
     why::{leftover_hands, name_of, never_solved},
     ApiError, AppState,
 };
@@ -106,17 +106,32 @@ struct Worth {
     gap: f64,
 }
 
+/// What is not there for a spot of four players.
+pub(crate) const NOT_FOUR: &str = "this works with two and three players only for now";
+
 /// The solve that is loaded, and the count of its lock changes.
 pub(crate) fn open(app: &AppState) -> Result<(Loaded, Arc<AtomicU64>), ApiError> {
-    if let Ok((solver, lock_gen)) = multiway_api::session_with_locks() {
-        return Ok((Of::Three(solver), lock_gen));
+    // One spot is open at a time. The app's own comes first: tests run beside
+    // others, and all of those share the ones of three and four players.
+    let none = match crate::session_solver(app) {
+        Ok((solver, lock_gen)) => return Ok((Of::Two(solver), lock_gen)),
+        Err(none) => none,
+    };
+    if multiway4_api::is_open() {
+        return Err(bad_request(NOT_FOUR));
     }
-    crate::session_solver(app).map(|(solver, lock_gen)| (Of::Two(solver), lock_gen))
+    let (solver, lock_gen) = multiway_api::session_with_locks().map_err(|_| none)?;
+    Ok((Of::Three(solver), lock_gen))
 }
 
-/// True while the loaded spot itself is being solved.
+/// True while the loaded spot itself is being solved. Never call this with the
+/// session locked.
 pub(crate) fn solving(app: &AppState) -> bool {
-    lock_unpoisoned(&app.status).state == "running" || multiway_api::running()
+    let running = lock_unpoisoned(&app.status).state == "running";
+    // (the same order as in `open`)
+    running
+        || (lock_unpoisoned(&app.session).is_none()
+            && (multiway_api::running() || multiway4_api::running()))
 }
 
 #[derive(Default)]

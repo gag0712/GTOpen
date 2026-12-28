@@ -1,7 +1,7 @@
-// Three players: one menu of bet sizes for all, or one for each seat.
+// Three and four players: one menu of bet sizes for all, or one for each seat.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { menusDiffer, seatMenus, sizeFields, threeWaySummary, SEAT_SIZES_LEVEL } from '../web/js/seat_sizes.js';
+import { menusDiffer, multiwaySummary, seatMenus, sizeFields, SEAT_SIZES_LEVEL } from '../web/js/seat_sizes.js';
 import { NEEDS_SERVER_LEVEL } from '../web/js/version.js';
 
 const menu = (bet, raise) => [0, 1, 2].map(() => ({ bet, raise }));
@@ -18,6 +18,12 @@ assert.deepEqual(seatMenus({ seat_sizes: [A, [...B, none], []] }), [A, B, [none,
 assert.equal(menusDiffer({ sizes: A }), false);
 assert.equal(menusDiffer({ seat_sizes: [A, A, A] }), false);
 assert.equal(menusDiffer({ seat_sizes: [A, A, B] }), true);
+// four players send both forms as `sizes`
+const ranges = ['AA', 'KK', 'QQ', 'JJ'];
+assert.deepEqual(seatMenus({ ranges, sizes: A }), [A, A, A, A]);
+assert.deepEqual(seatMenus({ ranges, sizes: [A, B, A, B] }), [A, B, A, B]);
+assert.equal(menusDiffer({ ranges, sizes: [A, A, A, A] }), false);
+assert.equal(menusDiffer({ ranges, sizes: [A, A, A, B] }), true, 'the fourth counts');
 
 // equal menus go out as the shared one, which older servers take too; the
 // donk box of the two-player form is no part of it
@@ -29,10 +35,12 @@ assert.deepEqual(Object.keys(sizeFields([A, A, river])), ['seat_sizes'], 'one bo
 // the strip
 const seq = (rows, kind) => rows[0][kind].replace(/ /g, '/');
 const seats = ['SB', 'BB', 'BTN'];
-assert.equal(threeWaySummary({ sizes: A, max_raises: 1 }, seats, seq), 'bet 33 · raise a · max 1 raise');
-assert.equal(threeWaySummary({ seat_sizes: [A, A, A], max_raises: 2 }, seats, seq), 'bet 33 · raise a · max 2 raises');
-assert.equal(threeWaySummary({ seat_sizes: [A, B, menu('', '')], max_raises: 2 }, seats, seq),
+assert.equal(multiwaySummary({ sizes: A, max_raises: 1 }, seats, seq), 'bet 33 · raise a · max 1 raise');
+assert.equal(multiwaySummary({ seat_sizes: [A, A, A], max_raises: 2 }, seats, seq), 'bet 33 · raise a · max 2 raises');
+assert.equal(multiwaySummary({ seat_sizes: [A, B, menu('', '')], max_raises: 2 }, seats, seq),
   'SB b 33 r a · BB b 50/100 r 2.5x · BTN no bets · max 2 raises');
+assert.equal(multiwaySummary({ ranges, sizes: [A, A, B, A], max_raises: 1 }, ['SB', 'BB', 'CO', 'BTN'], seq),
+  'SB b 33 r a · BB b 33 r a · CO b 50/100 r 2.5x · BTN b 33 r a · max 1 raise');
 
 // the page asks for the server that knows the new form
 assert.ok(NEEDS_SERVER_LEVEL >= SEAT_SIZES_LEVEL);

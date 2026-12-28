@@ -107,7 +107,7 @@ assert.deepEqual([tabs, open], [['', '', 'QQ', '', 'JJ'], 0], 'BUILD TREE then s
   const page = {
     state, setupPlayers: 2, serverKeepsPositions: false,
     postflopIcm: { request() {} }, postflopSide: { request() {} },
-    isThreeWay: () => false, collectSizes: () => [], editor: { textFor: i => (i ? 'KK' : 'AA') },
+    isThreeWay: () => false, isMultiway: () => false, collectSizes: () => [], editor: { textFor: i => (i ? 'KK' : 'AA') },
     $: () => ({ value: '10', checked: true }), allinThresholdRequest: Number, allinThresholdPercent: Number,
     icmFingerprint: () => null, sideFingerprint: () => null, editorWords: new Map([['KsKc,KsKd,KsKh,KcKd,KcKh,KdKh', 'KK']]),
   };

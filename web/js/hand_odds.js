@@ -11,6 +11,8 @@
 //                got = (call − fold + call) ÷ (pot + call)  and EQR = got ÷
 //                equity. Written this way the three numbers close: the call
 //                beats the fold by (got − pot odds) × (pot + call), exactly.
+//                On the river or when the call is all-in no betting is left,
+//                so it is 100% less rake, and the row and its tip say that.
 //     MDF        pot before the bet ÷ (that pot + the bet): how much of the
 //                RANGE has to continue so that a bet with any two cards does
 //                not profit, beside how much of it the solve continues
@@ -46,7 +48,7 @@
 // Pure: `node tools/test_hand_odds.mjs`.
 
 import { replayFrames } from './hand_replay.js';
-import { prizeMode } from './postflop_ev.js';
+import { evMode, prizeMode } from './postflop_ev.js';
 import { num } from './hand_words.js';
 import { bestAction, mixOf, MIXED } from './hand_check.js';
 import { decisionWhy } from './hand_why.js';
@@ -336,7 +338,9 @@ const TIPS = {
   mdfBare: 'Minimum defence frequency. If your whole range folded more often than this allows, the other player would profit by betting any two cards. It is about your range, not this one hand, and it is only the sum: this decision was not solved, so there is no solve to compare it with.',
   odds: 'What the call costs as a share of the pot with your call in it. The call pays when it gets you back more than this share of that pot. At the end of the line the same price as betting odds, the pot to your call: at 4:1 you win 4 for each 1 you put in.',
   eq: 'How often your two cards win against every hand the solve’s other player has here, if the rest of the board were dealt with no more betting. A tie counts as half.',
-  eqr: 'Equity realization. The betting still to come changes what your equity is worth: you can be bet off the best hand, and you can win more when you hit. EQR is the share of your equity that calling turns into chips, by the solve’s play from here on. All-in or on the river after your call nothing is left to come, and it is 100% less rake. In a seven-deuce game the prize for 7-2 is in it as well, so it can be far from 100% even then.',
+  eqr: 'Equity realization. The betting still to come changes what your equity is worth: you can be bet off the best hand, and you can win more when you hit. EQR is the share of your equity that calling turns into chips, by the solve’s play from here on. All-in or on the river after your call nothing is left to come, and it is 100% less rake. The money of a side game or of a 7-2 prize is in it as well, so with one it can be far from 100% even then.',
+  eqrClosed: 'Equity realization: the share of your equity that calling turns into chips. No betting is left after this call, so you get all of your equity: 100%, less rake in a game that takes it.',
+  eqrRake: (rake, pot) => `Equity realization: the share of your equity that calling turns into chips. No betting is left after this call, so you get all of your equity. It is under 100% here only because of rake: about ${num(rake)} bb of the ${num(pot)} bb pot goes to rake.`,
   net: 'What you get less what you need, as a share of the pot with your call in it, is what the call earns more than the fold. The same difference as in the list above.',
   needs: 'How often the call has to win to earn as much as the fold, counted in prize money: what losing these chips costs you, out of what winning the pot is worth over losing it. The line has the pot odds in chips and what the prizes add to them, which tournament players call the risk premium: chips you lose are worth more than chips you win. A bounty you can win takes it down.',
   paid: 'It is counted in prize money here, by what the chips cost when they are lost and what the pot is worth when it is won. The line has the sum in chips as well.',
@@ -405,8 +409,15 @@ export function oddsOf(hand, k, d, spot) {
     }
     // (with a third player in, what the call gets back also comes from how often that one folds, so it is no share of the equity)
     if (c.eqr != null && !three) {
-      rows.push({ key: 'eqr', label: 'EQR', value: pct(c.eqr), fill: Math.max(0, Math.min(1, c.got)), mark: c.odds, over: c.got >= c.odds, tip: c.price ? TIPS.eqrPaid : TIPS.eqr,
-        text: `${pct(c.eq)} equity × ${pct(c.eqr)} = ${pct(c.got)} of ${c.price ? 'what the pot is worth' : `the pot${plusSide(c.side) && ' and side game'}`} is what the call gets you` });
+      // On the river, or when the call puts the last chips in, no betting is
+      // left that could change what the equity is worth: what is missing from
+      // 100% is the rake, and the row says so (Matt, 2026-12-28). Payouts, a
+      // side game and the prize for 7-2 change it too: their words stay.
+      const closed = !evMode(spot) && (m.street === 2 || m.call >= m.room - 0.005);
+      const raked = closed && +spot?.rake_pct > 0 && Math.round(c.eqr * 100) < 100;
+      rows.push({ key: 'eqr', label: 'EQR', value: pct(c.eqr), fill: Math.max(0, Math.min(1, c.got)), mark: c.odds, over: c.got >= c.odds,
+        tip: c.price ? TIPS.eqrPaid : raked ? TIPS.eqrRake((1 - c.eqr) * c.total, c.total) : closed ? TIPS.eqrClosed : TIPS.eqr,
+        text: `${pct(c.eq)} equity × ${pct(c.eqr)}${raked ? ' after rake' : ''} = ${pct(c.got)} of ${c.price ? 'what the pot is worth' : `the pot${plusSide(c.side) && ' and side game'}`} is what the call gets you` });
     }
     if (c.gain != null) {
       const more = Math.abs(c.gain) < (mode ? 0.005 : 0.05) ? 'calling and folding earn the same' : c.gain > 0 ? 'calling earns more' : 'folding earns more';

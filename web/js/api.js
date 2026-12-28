@@ -36,6 +36,7 @@ export class ApiError extends Error {
   constructor(status, detail, url) {
     super(status ? `${status} — ${detail || 'request failed'}` : (detail || 'server unreachable'));
     this.name = 'ApiError';
+    this.detail = detail;
     this.status = status;
     this.url = url;
   }
@@ -76,18 +77,37 @@ function keepLine(keep) {
   return { lock_path: !!keep };
 }
 
-// One postflop spot is loaded at a time: a heads-up one (/api/*) or a
-// three-player one (/api/mw/*). The Setup/Solve Postflop and Browse Postflop pages call the
-// same functions for both; this is the number of players of the loaded spot.
+// The draft in Setup can differ from the loaded spot until a build succeeds.
 let players = 2;
+let fourSupported = false;
 export const spotPlayers = () => players;
-export function setSpotPlayers(n) { players = n === 3 ? 3 : 2; }
-const mw = () => players === 3;
-/** The lock calls take the same bodies for both kinds of spot. */
-const lockUrl = path => (mw() ? '/api/mw' : '/api') + path;
-/** A spot request for three players carries `ranges`, a heads-up one
+export const hasFourPlayers = () => fourSupported;
+export function setSpotPlayers(n) { players = n === 3 || n === 4 ? n : 2; }
+/** A spot request for three or four players carries `ranges`, one for two
  *  `range_oop` / `range_ip`. */
-export const isThreeWay = spot => Array.isArray(spot?.ranges);
+export const spotPlayerCount = spot => Array.isArray(spot?.ranges) ? spot.ranges.length : 2;
+export const isThreeWay = spot => spotPlayerCount(spot) === 3;
+export const isMultiway = spot => spotPlayerCount(spot) > 2;
+/** The address of a request about a spot of `n` players: the open one's. */
+const postflop = (route, n = players) => (n === 4 ? '/api/mw4/' : n === 3 ? '/api/mw/' : '/api/') + route;
+/** What four players do not have goes to these two: they never ask for it. */
+const mw = () => players === 3;
+
+// Early on a four-player flop one decision can take long to price. Going on to
+// another one hangs up on it, so the server drops it instead of finishing it first.
+let fourAsked = null;
+function fourNode(path) {
+  fourAsked?.abort();
+  fourAsked = new AbortController();
+  return req('POST', postflop('node', 4), { path }, { signal: fourAsked.signal });
+}
+
+// Three-player spots predate the lock routes. Only those older servers may lack them.
+async function readLocks(route, fallback) {
+  const n = players;
+  try { return await req('GET', postflop(route, n)); }
+  catch (e) { if (n === 3 && e?.status === 404) return fallback; throw e; }
+}
 
 /** A three-player status from a server older than the merged pages (it used
  *  other field names), read into the names the pages expect. */
@@ -114,25 +134,31 @@ function once(ask) {
 
 export const api = {
   /** Which kind of spot the server holds right now (asked once, on page load). */
-  async detectSpot() {
-    try {
-      const st = await req('GET', '/api/mw/status');
-      setSpotPlayers(st?.tree ? 3 : 2);
-    } catch { setSpotPlayers(2); }
+  async detectSpot(level = 48) {
+    // Another build may advertise the same level. Check the actual route too.
+    const four = level >= 48 ? await req('GET', postflop('status', 4)).catch(() => null) : null;
+    fourSupported = !!four?.state || !!four?.tree;
+    if (four?.tree) setSpotPlayers(4);
+    else {
+      const three = await req('GET', postflop('status', 3)).catch(() => null);
+      setSpotPlayers(three?.tree ? 3 : 2);
+    }
     return players;
   },
+  estimateFour: cfg => req('POST', postflop('estimate', 4), cfg),
   async buildSpot(cfg) {
-    const three = isThreeWay(cfg);
-    const info = await req('POST', three ? '/api/mw/spot' : '/api/spot', cfg);
-    setSpotPlayers(three ? 3 : 2);
+    const n = spotPlayerCount(cfg);
+    const info = await req('POST', postflop('spot', n), cfg);
+    setSpotPlayers(n);
     return info;
   },
-  // engine and algorithm are choices of the three-player solve only
-  solve: ({ engine, algorithm, ...opts }) => mw()
-    ? req('POST', '/api/mw/solve', { ...opts, ...(engine ? { engine } : {}), ...(algorithm ? { algorithm } : {}) })
-    : req('POST', '/api/solve', opts),
-  stop: () => req('POST', mw() ? '/api/mw/stop' : '/api/stop'),
-  status: () => mw() ? req('GET', '/api/mw/status').then(mwStatus) : req('GET', '/api/status'),
+  solve: ({ engine, algorithm, ...opts }) => req('POST', postflop('solve'), {
+    ...opts,
+    ...(players === 3 && engine ? { engine } : {}),
+    ...(players > 2 && algorithm ? { algorithm } : {}),
+  }),
+  stop: () => req('POST', postflop('stop')),
+  status: () => players === 3 ? req('GET', postflop('status')).then(mwStatus) : req('GET', postflop('status')),
   version: () => req('GET', '/api/version'),
   /** End an installed GTOpen; 409 names what is running unless `force`. */
   quit: force => req('POST', '/api/quit', { force }),
@@ -140,8 +166,9 @@ export const api = {
   setPositions: positions => req('POST', '/api/spot/positions', { positions }),
   // `light`: only the strategy is wanted. A three-player node can then leave
   // out its EVs, which take minutes at the flop of a big solve.
-  node: (path, light = false) => mw() ? req('POST', '/api/mw/node', light ? { path, strategy_only: true } : { path }) : req('POST', '/api/node', { path }),
-  exploit: (path, exploiter) => req('POST', mw() ? '/api/mw/exploit' : '/api/exploit', { path, exploiter }),
+  node: (path, light = false) => (players === 4 ? fourNode(path)
+    : req('POST', postflop('node'), mw() && light ? { path, strategy_only: true } : { path })),
+  exploit: (path, exploiter) => req('POST', postflop('exploit'), { path, exploiter }),
   /** Why a bet (action `target`) gains over the check, hand by hand; `groups`
    *  labels the other player's hands, with three players every player's. */
   why: (path, target, groups) => req('POST', mw() ? '/api/mw/why' : '/api/why', { path, target, groups }),
@@ -230,13 +257,14 @@ export const api = {
   // keep: false = lock this decision only; 'own' = also keep the locked
   // player's earlier decisions on the line as solved; 'all' = both players'
   // (all an older server knows)
-  lock: (path, mode, label, keep = false) => req('POST', lockUrl('/lock'), { path, mode, label, ...keepLine(keep) }),
+  lock: (path, mode, label, keep = false) =>
+    req('POST', postflop('lock'), { path, mode, label, ...keepLine(keep) }),
   fit: (path, freqs, label, keep = false) => req('POST', '/api/fit', { path, freqs, label, ...keepLine(keep) }),
   fitCancel: (path = null) => req('POST', '/api/fit/cancel', { path }),
   fits: () => req('GET', '/api/fits'),
-  lockHistory: () => req('GET', lockUrl('/locks/history')),
-  lockUndo: () => req('POST', lockUrl('/locks/undo')),
-  lockRedo: () => req('POST', lockUrl('/locks/redo')),
+  lockHistory: () => readLocks('locks/history', { undo: [], redo: [] }),
+  lockUndo: () => req('POST', postflop('locks/undo')),
+  lockRedo: () => req('POST', postflop('locks/redo')),
   profileLocks: (player, stats, aggressor, pot_type = null, name = null) =>
     req('POST', '/api/profile_locks', { player, stats, aggressor, pot_type, name }),
   profileLocksClear: () => req('DELETE', '/api/profile_locks'),
@@ -254,29 +282,27 @@ export const api = {
   reportsGet: name => req('POST', '/api/reports/get', { name }),
   reportsLines: (name, line) => req('POST', '/api/reports/lines', { name, line }),
   reportsDelete: name => req('POST', '/api/reports/delete', { name }),
-  unlock: path => req('POST', lockUrl('/unlock'), { path }),
-  // (a server from before it could lock three players has none)
-  locks: () => req('GET', lockUrl('/locks')).catch(e => { if (e.status === 404) return []; throw e; }),
-  locksList: () => req('GET', lockUrl('/locks/list')),
-  locksClear: () => req('POST', lockUrl('/locks/clear')),
-  runouts: path => req('POST', mw() ? '/api/mw/runouts' : '/api/runouts', { path }),
+  unlock: path => req('POST', postflop('unlock'), { path }),
+  locks: () => readLocks('locks', []),
+  locksList: () => readLocks('locks/list', { locks: [], profile: [0, 0] }),
+  locksClear: () => req('POST', postflop('locks/clear')),
+  runouts: path => req('POST', postflop('runouts'), { path }),
   parseRange: text => req('POST', '/api/range/parse', { text }),
   presets: () => req('GET', '/api/presets'),
-  save: name => req('POST', mw() ? '/api/mw/save' : '/api/save', { name }),
+  save: name => req('POST', postflop('save'), { name }),
   /** Load a saved solve; `n` is how many players it has (from `saves`). */
   async load(name, n = 2) {
-    const out = await req('POST', n === 3 ? '/api/mw/load' : '/api/load', { name });
+    const out = await req('POST', postflop('load', n), { name });
     setSpotPlayers(n);
     return out;
   },
-  /** Every saved solve, both kinds: [{ name, players }]. */
+  /** Current servers list every format. Older ones list HU and three-way separately. */
   async saves() {
-    const [two, three] = await Promise.all([
-      req('GET', '/api/saves'),
-      req('GET', '/api/mw/saves').catch(() => []),
-    ]);
+    const files = await req('GET', '/api/saves');
+    if (files.length && typeof files[0] !== 'string') return files;
+    const three = await req('GET', '/api/mw/saves').catch(() => []);
     return [
-      ...two.map(name => ({ name, players: 2 })),
+      ...files.map(name => ({ name, players: 2 })),
       ...three.map(s => ({ name: s.name, players: 3 })),
     ];
   },

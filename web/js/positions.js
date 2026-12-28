@@ -30,14 +30,19 @@ export function positionLabel(positions, p) {
   return cleanName(positions?.[p]) || SIDES[p] || `P${p + 1}`;
 }
 
-/** The three seats of a three-player spot that names none, first to act first. */
+/** The seats of a spot for three or four players that names none, first to act first. */
 export const THREE_SEATS = ['BB', 'CO', 'BTN'];
+export const FOUR_SEATS = ['SB', 'BB', 'CO', 'BTN'];
 
-/** What the players of a spot request are called, in the order they act: three
- *  names for a three-player spot, `positions` (or null) for two players. */
+/** What `n` players are called by the names given, in the order they act. */
+export const seatLabels = (names, n) =>
+  (n === 4 ? FOUR_SEATS : THREE_SEATS).map((seat, p) => cleanName(names?.[p]) || seat);
+
+/** What the players of a spot request are called, in the order they act: a
+ *  name each for three or four, `positions` (or null) for two players. */
 export function spotSeats(spot) {
   if (!Array.isArray(spot?.ranges)) return spot?.positions || null;
-  return THREE_SEATS.map((seat, p) => cleanName(spot.seats?.[p]) || seat);
+  return seatLabels(spot.seats, spot.ranges.length);
 }
 
 /** The SETUP range tab of player p: "BB · OOP" when named, else "OOP". */

@@ -13,7 +13,7 @@ to run, which choices are the owner's and what went wrong before.
 | Working on | Read |
 | --- | --- |
 | Preflop Lab: game settings, API, saves, scenarios, ready-made charts, running a study | [preflop-lab.md](docs/agents/preflop-lab.md) |
-| Postflop API for two and three players, locks, player models, position names | [postflop.md](docs/agents/postflop.md) |
+| Postflop API for two, three and four players, locks, player models, position names | [postflop.md](docs/agents/postflop.md) |
 | Browse, hand grids, hover tips, colors on any page, screen sizes, which tab opens | [browse-and-page.md](docs/agents/browse-and-page.md) |
 | WHY: the split, its words, the hidden solve | [why.md](docs/agents/why.md) |
 | Reports, turn and river reports, the report queue, batches that overlap | [reports.md](docs/agents/reports.md) |
@@ -29,7 +29,8 @@ to run, which choices are the owner's and what went wrong before.
 
 How the engine works is in `docs/technical_reference.md`, the data pool in
 `docs/contribute-compute.md`, the leaf nets in `tools/leafnet/README.md` and
-`tools/leafnet3/README.md`.
+`tools/leafnet3/README.md`, the turn net (not in the solver yet) in
+`tools/turnnet/README.md`.
 
 ## Rules that hold everywhere
 

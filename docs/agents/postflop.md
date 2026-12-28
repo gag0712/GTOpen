@@ -1,6 +1,14 @@
 # Postflop API and player models
 
-The two-player and three-player endpoints, player models after the flop and position names. Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
+The two-, three- and four-player endpoints, player models after the flop and position names. See [AGENTS.md](../../AGENTS.md) for the rules that apply everywhere.
+
+Only one postflop spot can be open. The build and load routes under `/api/`,
+`/api/mw/` and `/api/mw4/` validate first, then use `replace_postflop` to stop
+the previous worker and install the new session. Keep the replacement under
+the same gate even across player counts. GET `/api/saves` lists all formats
+as `{name, players}`. Two files with the same name can have different counts.
+The page also reads older servers' separate lists. WHY's private copy and
+other bet sizes of the solve that goes are forgotten in the same step.
 
 ## Two players
 
@@ -71,9 +79,7 @@ from here, other bet sizes) has no `mw` form: it takes the spot that is loaded
 ([browse-and-page.md](browse-and-page.md#the-box-that-solves-on-from-a-decision)),
 and so does `/api/kept`
 ([what changed between two solves](browse-and-page.md#what-changed-between-two-solves)).
-ONE postflop spot is loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot`
-and `/api/mw/load` each drop the other kind's session. Per-hand `eq` is showdown equity against
-both other ranges; a fold is 0 and the three range EVs sum to the pot without
+Per-hand `eq` is showdown equity against both other ranges; a fold is 0 and the three range EVs sum to the pot without
 rake ([with payouts or a side game](#evs-and-what-they-are-counted-in) they do
 not). On big trees EVs at root-street nodes are cut back (`ev_skipped`:
 `others` = actor only, `all` = none).
@@ -327,6 +333,8 @@ fold reads 0.00 in every kind of spot (issue 346). What the numbers mean:
 - Three players: `query::zeros`. Who takes the pot after a fold is open, so where
   the player can fold, the fold's own value is the 0, for each hand. Elsewhere
   each of the others who can still win it counts alike (`MwIcm::stakes`).
+- Four players: the same rules in `multiway4/query.rs` (`prices`, `fold_row`) and
+  `payoff.rs` (`given_up`, `pot_worth`).
 - What winning the pot is worth, in the units of the EVs, is `worth` in a node's
   reply (`Spot::pot_worth`): with payouts, with a side game (`side_game: true`
   beside it) and with the prize for 7-2 (`prize: true`), where it is an average
@@ -344,6 +352,61 @@ fold reads 0.00 in every kind of spot (issue 346). What the numbers mean:
   before 1.125.1 a fold of a spot with the prize for 7-2 can be below 0 there.
 - Tests: `cargo test --release -p solver --lib browse_`, the same with
   `--test seven_deuce` and `--test rnr`, `node tools/test_range_compare.mjs`.
+
+## Four players
+
+`crates/server/src/multiway4_api.rs` connects [the exact CPU solver](../../crates/solver/src/multiway4/README.md)
+to Setup and Browse. The page offers 4 when GET `/api/mw4/status` answers
+(`detectSpot` in `web/js/api.js`). The loaded spot and the form can differ
+until a build or load succeeds.
+
+- POST `/api/mw4/estimate` and `spot` take four ranges, four stacks behind
+  and optional seat names in acting order. Use the same board, pot, sizing
+  rows, raise cap, percentages and optional ICM/bounties as for three players.
+  Pass `sizes` as one array of three street rows or four such arrays in
+  acting order (three players have `seat_sizes` for that; `web/js/seat_sizes.js`
+  reads both). Preserve the latter when loading a save.
+  Optional `dead` is a string of cards. There are no side games and no prize for
+  7-2. The algorithm is `dcfr` or `pcfr+`. The latter needs a third arena.
+- Estimate builds the betting tree and showdown tables without the arenas.
+  Count ordered runouts against the node limit. Budget exact arena bytes
+  plus an allowance for retained tree data, in decimal MB. Thread scratch
+  is separate. Build chooses F32, then compressed if needed. Try turns,
+  rivers or short stacks first. A deep flop can exceed RAM even compressed.
+- `solve`, `stop`, `status`, `node`, `exploit` and the lock routes follow the
+  three-player shapes. Player indices are 0 through 3. Use the actual card
+  on a path: a lock holds for that card alone, not for its suit twins, which is
+  not so with two and three players. Freeze, Range and Hands are available.
+  A Range lock weights hands by reach times the three opponents' compatible
+  mass (`valid`). Keep combo counts in units of hands.
+- Status reports net cash EV (root pot share less a quarter of the starting
+  pot) or ICM EV in chip equivalents. The four gaps are unilateral best
+  response gains. Divide their arithmetic mean by the starting pot and
+  multiply by 100 for `exploit_pct`. Editing locks clears that measurement.
+- `save` and `load` use `saves/<name>.gto4` (`GTO4PF01`, as in the original).
+  Optional UI labels live inside the config; files of the solver alone can lack
+  them. Load rechecks tree, memory and the full checkpoint before replacing the
+  open solve.
+- On a flop one round, one accuracy check or one look in Browse can take
+  minutes, so all three can be left at any dealt card (`iterate_until`,
+  `progress_until`, `node_view_until`, `exploit_view_until`). STOP leaves the
+  round and skips a last check that cannot be done within `LAST_WORDS`. A
+  first round that is left leaves the spot as built. Browse lets go of the
+  game when the page hangs up (`fourNode` in `web/js/api.js` does so when the
+  user goes on to another decision) or another spot replaces it.
+- Not there: WHY, best size, `/api/resize` and `/api/kept` (they answer that it
+  works with two and three players only, `resize::NOT_FOUR`), runouts, reports
+  and Practice. A page part that reads `players` has to say what it does with four.
+- The page speaks of memory only ("Needs about 43 MB of memory", "Too big for
+  this computer"), not of arenas or precision. The choice of algorithm is
+  under Advanced.
+
+Run `cargo test -p server --bin gto-server --release -- multiway4_tests::`,
+`cargo test -p solver --lib --release -- multiway4::` and
+`node tools/test_four_players.mjs`. Also run the three-player tests and
+the full server suite after changing session replacement. A test that builds or
+loads through the routes takes `multiway_api::MW_TEST_LOCK`: the spots of three
+and four players are one for the whole program.
 
 ## Player models after the flop
 
