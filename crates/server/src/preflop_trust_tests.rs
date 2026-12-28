@@ -99,10 +99,14 @@ fn hero_session_on(eq: Arc<solver::preflop::equity::EquityTable>) -> Arc<AppStat
 }
 
 async fn solve(state: &Arc<AppState>) -> PreflopStatus {
+    solve_to(state, 0.0).await
+}
+
+async fn solve_to(state: &Arc<AppState>, target_gap: f64) -> PreflopStatus {
     let (code, out) = post_json(
         state,
         "/api/preflop/solve",
-        serde_json::json!({"iterations": 300, "check_every": 100, "target_gap": 0.0}),
+        serde_json::json!({"iterations": 300, "check_every": 100, "target_gap": target_gap}),
     )
     .await;
     assert_eq!(code, StatusCode::OK, "{out}");
@@ -359,4 +363,30 @@ async fn a_saved_game_keeps_the_dial_child() {
     )
     .await;
     assert_eq!(saved_as(&fresh).await, serde_json::Value::Null);
+}
+
+/// The dial at 100% plays the same as no dial, and its check measures more
+/// (the readout): what was measured without it is not the check it asks for.
+#[tokio::test]
+async fn the_dial_at_full_trust_is_measured_apart_from_no_dial() {
+    let state = hero_session();
+    let set = |value: Option<f32>| {
+        post_json(
+            &state,
+            "/api/preflop/trust",
+            serde_json::json!({ "trust": value }),
+        )
+    };
+    for trust in [Some(1.0), None] {
+        let before = solve_to(&state, 100.0).await;
+        assert!(before.publication().converged);
+        // sent again as it is, the dial changes nothing
+        assert_eq!(set(before.trust).await.0, StatusCode::OK);
+        assert!(status(&state).publication().converged);
+        assert_eq!(set(trust).await.0, StatusCode::OK);
+        let st = status(&state);
+        assert_eq!(st.iteration, before.iteration);
+        assert!(st.accuracy_iteration.is_none() && st.gaps.is_empty());
+        assert!(st.publication().gap_total.is_none() && !st.publication().converged);
+    }
 }

@@ -441,6 +441,7 @@ fn a_saved_game_keeps_its_locks() {
         // a save from before: the locks alone, and nothing said about them
         header(path, |h| {
             h.remove("lock_notes").unwrap();
+            h.remove("point_hands").unwrap();
         });
         let l = load(path).unwrap();
         assert!(!l.locks_moved());
@@ -468,6 +469,178 @@ fn a_saved_game_keeps_its_locks() {
             assert!(error.contains("lock"), "{error}");
         }
     });
+}
+
+/// Every change of the locks can be taken back and made again. Back at the
+/// locks the game was solved with, there is nothing to adjust to.
+#[test]
+fn changes_of_the_locks_are_taken_back_and_made_again() {
+    let mut s = solved();
+    let mut fold = vec![0.0; freqs(&s, &FACING_OPEN).len()];
+    fold[0] = 1.0;
+    let mut call = vec![0.0; fold.len()];
+    call[1] = 1.0;
+    type Change<'a> = &'a dyn Fn(&mut PreflopSolver);
+    let changes: [Change; 6] = [
+        &|s| s.lock_spot(&FACING_OPEN, &range(&fold)).unwrap(),
+        // over the lock that is there
+        &|s| s.lock_spot(&FACING_OPEN, &hands(&[("AA", &call)])).unwrap(),
+        &|s| s.lock_spot(&[], &LockMode::Freeze).unwrap(),
+        &|s| assert_eq!(s.clear_point_locks(), 2),
+        &|s| {
+            s.lock_spot(&[0], &hands(&[("KK", &[1.0, 0.0, 0.0])]))
+                .unwrap()
+        },
+        &|s| assert!(s.unlock_point(&[0]).unwrap()),
+    ];
+    let state = |s: &PreflopSolver| {
+        let list = serde_json::to_value(s.point_lock_list()).unwrap();
+        let plays = [&[][..], &[0], &FACING_OPEN].map(|path| play(s, path));
+        (list, plays, s.locks_moved())
+    };
+    assert_eq!(s.lock_steps(), (false, false));
+    assert!(!s.undo_locks() && !s.redo_locks());
+    let mut states = vec![state(&s)];
+    for change in changes {
+        change(&mut s);
+        states.push(state(&s));
+        assert_eq!(s.lock_steps(), (true, false));
+    }
+    for round in 0..2 {
+        for i in (0..changes.len()).rev() {
+            assert!(s.undo_locks());
+            assert!(state(&s) == states[i], "round {round}, back to {i}");
+            assert_eq!(s.lock_steps(), (i > 0, true));
+        }
+        assert!(!s.undo_locks() && !s.locks_moved());
+        for i in 1..=changes.len() {
+            assert!(s.redo_locks());
+            assert!(state(&s) == states[i], "round {round}, on to {i}");
+            assert_eq!(s.lock_steps(), (true, i < changes.len()));
+        }
+        assert!(!s.redo_locks());
+    }
+
+    // what changes nothing is no step, and leaves the ones there are
+    s.undo_locks();
+    s.lock_spot(&[0], &hands(&[("KK", &[1.0, 0.0, 0.0])]))
+        .unwrap();
+    assert!(!s.unlock_point(&FACING_OPEN).unwrap());
+    assert_eq!(s.lock_steps(), (true, true));
+    // a change of its own ends those that were taken back
+    s.lock_spot(&[], &LockMode::Freeze).unwrap();
+    assert_eq!(s.lock_steps(), (true, false));
+
+    // solved with the locks: taking one back is a change to adjust to
+    solve(&mut s);
+    assert!(s.undo_locks() && s.locks_moved());
+    assert!(s.redo_locks() && !s.locks_moved());
+    // a save has the locks, not the steps to them
+    let loaded = with_file(|path| {
+        s.save_game(path).unwrap();
+        PreflopSolver::load_game(path, table()).unwrap()
+    });
+    assert_eq!(loaded.point_lock_list().len(), 2);
+    assert_eq!(loaded.lock_steps(), (false, false));
+}
+
+/// The hands set one by one also stand in a save as the original GTOpen notes
+/// them, and are read from there when a lock says nothing else.
+#[test]
+fn hands_set_one_by_one_are_known_to_both_programs() {
+    let mut s = solved();
+    let fold = [1.0, 0.0, 0.0, 0.0];
+    s.lock_spot(&FACING_OPEN, &hands(&[("AA", &fold), ("72o", &fold)]))
+        .unwrap();
+    s.lock_spot(&[], &LockMode::Freeze).unwrap();
+    let locks = s.point_lock_list();
+    let load = |path: &str| PreflopSolver::load_game(path, table());
+    with_file(|path| {
+        s.save_game(path).unwrap();
+        let mut node = String::new();
+        header(path, |h| {
+            let hands = h["point_hands"].as_object().unwrap();
+            assert_eq!(hands.len(), 1, "a lock held as solved has none");
+            let (at, named) = hands.iter().next().unwrap();
+            let aces = class_index(12, 12, false);
+            let trash = class_index(5, 0, false);
+            assert_eq!(*named, serde_json::json!([trash, aces]));
+            node = at.clone();
+            h.remove("lock_notes").unwrap();
+        });
+        let loaded = load(path).unwrap().point_lock_list();
+        assert_eq!(loaded.len(), 2);
+        for (was, is) in locks.iter().zip(loaded) {
+            assert_eq!(was.spot.path, is.spot.path);
+            let set = !was.hands.is_empty();
+            let kind = [PointLockKind::Policy, PointLockKind::Hands][set as usize];
+            assert_eq!(is.kind, kind);
+            assert_eq!(is.hands, if set { vec!["72o", "AA"] } else { vec![] });
+        }
+        // hands there are none of, and a decision without a lock
+        for (at, named) in [(node.as_str(), 169), ("1000000", 0)] {
+            header(path, |h| {
+                h["point_hands"] = serde_json::json!({ at: [named] });
+            });
+            let error = load(path).err().unwrap();
+            assert!(error.contains("lock"), "{error}");
+        }
+    });
+}
+
+/// A strategy that is none is refused, and not shown or solved on with.
+#[test]
+fn a_save_with_broken_strategies_is_refused() {
+    let mut s = solved();
+    s.set_hero(Some(BTN)).unwrap();
+    with_file(|path| {
+        s.save_game(path).unwrap();
+        let good = std::fs::read(path).unwrap();
+        PreflopSolver::load_game(path, table()).unwrap();
+        // behind the header: regrets and sums of the table, and then those of
+        // the hero as it was solved before, each after its length
+        let own = s.nodes.iter().filter(|n| n.actor as usize == BTN);
+        let own = own.map(|n| n.actions.len()).sum::<usize>() * NUM_CLASSES;
+        let all = s.nodes.iter().map(|n| n.actions.len()).sum::<usize>() * NUM_CLASSES;
+        let end = good.len() - 2 * (8 + 4 * own);
+        for (what, at) in [
+            ("the first", end - 4 * all),
+            ("the last", end - 4),
+            ("the hero's last before", good.len() - 4),
+        ] {
+            for bad in [f32::NAN, f32::INFINITY, -1.0] {
+                let mut bytes = good.clone();
+                bytes[at..at + 4].copy_from_slice(&bad.to_le_bytes());
+                std::fs::write(path, bytes).unwrap();
+                let error = PreflopSolver::load_game(path, table()).err();
+                let error = error.unwrap_or_else(|| panic!("{what} strategy with {bad}"));
+                assert!(error.contains("damaged"), "{error}");
+            }
+        }
+    });
+}
+
+/// In hero mode every other seat is held. Which ones the table holds of its
+/// own is still known, and comes back with a save.
+#[test]
+fn seats_frozen_behind_hero_mode_are_known() {
+    let mut s = solved();
+    let frozen = [false, true, false];
+    s.set_table(frozen.to_vec(), vec![None; 3]).unwrap();
+    assert_eq!(s.table_frozen(), frozen);
+    solve(&mut s);
+    s.set_hero(Some(BB)).unwrap();
+    let loaded = with_file(|path| {
+        s.save_game(path).unwrap();
+        PreflopSolver::load_game(path, table()).unwrap()
+    });
+    for mut s in [s, loaded] {
+        assert_eq!(s.seat_frozen, [true, true, false]);
+        assert_eq!(s.table_frozen(), frozen);
+        s.set_hero(None).unwrap();
+        assert_eq!(s.seat_frozen, frozen);
+        assert_eq!(s.table_frozen(), frozen);
+    }
 }
 
 /// Rewrite the JSON line a save starts with after its magic.

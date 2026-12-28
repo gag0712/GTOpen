@@ -103,6 +103,9 @@ function mwStatus(st) {
   };
 }
 
+/** The address of a request about the preflop game named `game`. */
+const ofGame = (path, game) => (game ? `${path}?game=${game}` : path);
+
 /** A request whose reply stays the same: asked once, and again only after it failed. */
 function once(ask) {
   let got = null;
@@ -161,20 +164,22 @@ export const api = {
   keptDrop: () => req('POST', '/api/kept/drop'),
   /** A decision of the open solve in the kept one: `view` in the shape of `node`. */
   keptNode: path => req('POST', '/api/kept/node', { path }),
-  pfBuild: (cfg) => req('POST', '/api/preflop/spot', cfg),
+  // `game` is the preflop game a request means (its name in the replies, server level 68): the server
+  // refuses it with 410 while another one is open. Without it a request means the open one.
+  pfBuild: (cfg, game) => req('POST', ofGame('/api/preflop/spot', game), cfg),
   pfEstimate: cfg => req('POST', '/api/preflop/estimate', cfg),
-  pfSolve: opts => req('POST', '/api/preflop/solve', opts || {}),
-  pfStop: () => req('POST', '/api/preflop/stop'),
+  pfSolve: (opts, game) => req('POST', ofGame('/api/preflop/solve', game), opts || {}),
+  pfStop: game => req('POST', ofGame('/api/preflop/stop', game)),
   pfCapabilities: () => req('GET', '/api/preflop/capabilities'),
   pfLeafNets: () => req('GET', '/api/preflop/leafnets'),
   pfStatus: () => req('GET', '/api/preflop/status'),
   pfSession: () => req('GET', '/api/preflop/session').then(readSeatGame),
-  pfNode: path => req('POST', '/api/preflop/node', { path }).then(readSeatView),
-  pfExport: path => req('POST', '/api/preflop/export', { path }),
-  pfExport3: path => req('POST', '/api/preflop/export3', { path }),
+  pfNode: (path, game) => req('POST', ofGame('/api/preflop/node', game), { path }).then(readSeatView),
+  pfExport: (path, game) => req('POST', ofGame('/api/preflop/export', game), { path }),
+  pfExport3: (path, game) => req('POST', ofGame('/api/preflop/export3', game), { path }),
   // what each action is worth to each hand class (My Hands). The Preflop Lab's chart asks on the
   // side (`giveWay`): the server drops it for any other request, and then answers null
-  pfActionEvs: (path, giveWay = false) => req('POST', '/api/preflop/action-evs', { path, give_way: giveWay }),
+  pfActionEvs: (path, giveWay = false, game) => req('POST', ofGame('/api/preflop/action-evs', game), { path, give_way: giveWay }),
   // My Hands: sessions of played hands and the worker that solves their flops
   handsList: () => req('GET', '/api/hands'),
   handsGet: (name, resultsOnly = false) => req('POST', '/api/hands/get', resultsOnly ? { name, results_only: true } : { name }),
@@ -196,7 +201,7 @@ export const api = {
   share: () => req('GET', '/api/share'),
   shareSet: body => req('POST', '/api/share', body),
   shareSent: () => req('GET', '/api/share/sent'),
-  pfTable: seats => req('POST', '/api/preflop/table', { seats }),
+  pfTable: (seats, game) => req('POST', ofGame('/api/preflop/table', game), { seats }),
   pfGenerate: (seat, stats, name, adaptive_from = 0.25) => req('POST', '/api/preflop/generate', { seat, stats, name, adaptive_from }),
   pfContextualPreview: (version, cfg, seat, context) => req('POST', '/api/preflop/contextual-preview', { version, cfg, seat, context }),
   pfModelEvidence: body => req('POST', '/api/preflop/model-evidence', body),
@@ -205,20 +210,22 @@ export const api = {
   rangeLab: () => req('GET', '/api/preflop/rangelab').then(readSeatLibrary),
   rangeLabNode: request => req('POST', '/api/preflop/rangelab/node', request).then(readSeatView),
   rangeLabExport: request => req('POST', '/api/preflop/rangelab/export', request),
-  pfHero: seat => req('POST', '/api/preflop/hero', { seat }),
+  pfHero: (seat, game) => req('POST', ofGame('/api/preflop/hero', game), { seat }),
   // one decision of the preflop game locked (server level 41): `mode` as for `lock`, a hand by its name ("AKs")
-  pfLock: (path, mode) => req('POST', '/api/preflop/lock', { path, mode }),
-  pfUnlock: path => req('POST', '/api/preflop/unlock', { path }),
-  pfClearLocks: () => req('POST', '/api/preflop/locks/clear'),
-  pfTrust: trust => req('POST', '/api/preflop/trust', { trust }),
+  pfLock: (path, mode, game) => req('POST', ofGame('/api/preflop/lock', game), { path, mode }),
+  pfUnlock: (path, game) => req('POST', ofGame('/api/preflop/unlock', game), { path }),
+  pfClearLocks: game => req('POST', ofGame('/api/preflop/locks/clear', game)),
+  /** Take the last change of the locks back ('undo'), or make it again ('redo'; server level 68). */
+  pfStepLocks: (dir, game) => req('POST', ofGame(`/api/preflop/locks/${dir}`, game)),
+  pfTrust: (trust, game) => req('POST', ofGame('/api/preflop/trust', game), { trust }),
   pfProfiles: () => req('GET', '/api/preflop/profiles'),
   pfProfileSave: (name, profile) => req('POST', '/api/preflop/profiles/save', { name, profile }),
   pfProfileGet: name => req('POST', '/api/preflop/profiles/get', { name }),
   pfScenarios: () => req('GET', '/api/preflop/scenarios').then(list => Array.isArray(list) ? list.map(readSeatScenario) : list),
   pfScenarioSave: (name, scenario) => req('POST', '/api/preflop/scenarios/save', { name, scenario }),
   pfScenarioDelete: name => req('POST', '/api/preflop/scenarios/delete', { name }),
-  pfSaveGame: name => req('POST', '/api/preflop/save', { name }),
-  pfLoadGame: name => req('POST', '/api/preflop/load', { name }).then(readSeatGame),
+  pfSaveGame: (name, game) => req('POST', ofGame('/api/preflop/save', game), { name }),
+  pfLoadGame: (name, game) => req('POST', ofGame('/api/preflop/load', game), { name }).then(readSeatGame),
   pfSavedGames: () => req('GET', '/api/preflop/saves'),
   // keep: false = lock this decision only; 'own' = also keep the locked
   // player's earlier decisions on the line as solved; 'all' = both players'

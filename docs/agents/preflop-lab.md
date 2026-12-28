@@ -253,13 +253,28 @@ solve then ends with one last accuracy check, so `gaps` and
 solved equilibrium — solve a baseline first; returns `profile` + `implied`
 readback), `table` `{"seats":[{"frozen":bool,"profile":obj|null}...]}` (rule
 seats; a table where all non-hero seats are ruled makes a plain solve = hero
-max-exploit; 409 while running), `hero`, `lock`/`unlock`/`locks/clear` (see
-"Locks on one spot"), `trust` `{"trust":p|null}` (HERO's "trust the read"
+max-exploit; 409 while running), `hero`, `lock`/`unlock`/`locks/clear`/
+`locks/undo`/`locks/redo` (see "Locks on one spot"), `trust`
+`{"trust":p|null}` (HERO's "trust the read"
 dial, see the [technical reference](../technical_reference.md#trust-the-read-preflop-hero-mode)),
 `save`/`load`/`saves` (named baselines — save solved baselines, reloading beats
 re-solving; with the dial on a game saves as `GTOPREFLOPG`, the original's line
 too, with what the free types learned, and LOAD goes on from there),
 `export` (send a HU flop node to the postflop solver).
+
+One game is open at a time, for every window of the page, and a restart closes
+it. So each game that is built or loaded gets a name: `game` in the replies of
+`spot`, `load`, `session` and `status` ("" while none is open). A request that
+says `?game=NAME` is refused with 410 while another game is open, and
+`?game=none` while any is (`crates/server/src/preflop_game.rs`); without it a
+request means the game that is open, which is right for a script. The Lab sends
+the name with everything. On a 410, and when a poll sees another name, it says in
+the chart's place what happened (`gameGone` in `preflop_lab.js`) and keeps the
+form and the seats' players: SOLVE builds the game again, or the player opens the
+other window's game or their save. It asks before it closes another window's
+game. My Hands and Practice send no name. Test: `node tools/test_lab_gone.mjs`.
+`table_frozen` in `session` and `load` is what the table froze; `frozen` has the
+seats HERO holds, too.
 
 `HudStats` for `generate`: `vpip, pfr, threebet, fold_to_3bet, squeeze,
 fourbet?, flatten` (naiveté 0..1), `raise_size` ("min"/"max"), and measured
@@ -394,6 +409,16 @@ half filled in: `config()` throws then, so nothing that draws may call it bare).
   hands. `policy` (hand by hand, the first way) still works; with neither, the
   decision is locked as solved. `unlock {"path"}` takes one off, `locks/clear`
   all of them. All answer 409 while a solve runs.
+- `locks/undo` takes the last change back and `locks/redo` makes it again, a
+  `locks/clear` as one change. `can_undo` and `can_redo` say whether there is one
+  (in the replies of the lock calls, `node` and `session`). The last 100 changes
+  are kept, not in a save. Undone to the locks the game was solved with, it is
+  solved: its accuracy comes back (`locks_edited` in the server).
+- The original has had this box since its 1.75.0, made another way (its pull
+  request 377). Undo, redo and what the page says after a restart came from
+  there; the rest stayed ours. Its API has forms that ours does not know:
+  `target` in `lock`, and `expected` (`<session>.<revision>`), for which we have
+  `?game=`. A saved game of either opens in the other, with its locks.
 - A lock on the whole range starts from the solved play, never from the lock
   before it; single hands go on top of the play there is, so they add up. Where
   scaling does not get within half a point of the numbers, the lock is made by
@@ -440,9 +465,10 @@ half filled in: `config()` throws then, so nothing that draws may call it bare).
   decision that is locked.
 - The number boxes and the chips of the list are Browse's (`freqEditor`,
   `readFreqs`, `lockChip` in `web/js/browse.js`): a change there shows on both
-  tabs. The box needs `locks` in the reply, so the ready-made charts and an
-  older server have none. Folded it is a line above the chart, open a column
-  beside it, on a phone it sits under the chart.
+  tabs, and so do the undo buttons and their keys. The box needs `locks` in the
+  reply, so the ready-made charts and an older server have none. Folded it is a
+  line above the chart, open a column beside it, on a phone it sits under the
+  chart.
 
 ## Pre-solved GTO charts (Range Lab data)
 

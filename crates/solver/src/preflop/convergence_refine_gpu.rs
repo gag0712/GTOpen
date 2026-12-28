@@ -213,8 +213,18 @@ impl PreflopSolver {
         if self.multiway_equity_model() != "coupled_deck_v1" {
             return Err("compact GPU research requires the canonical coupled model".into());
         }
-        if self.icm.is_some() {
-            return Err("compact GPU research has no prizes and no side games".into());
+        // What these keep is counted by the nodes of the whole tree, and the copy has nodes of its own.
+        if self.icm.is_some()
+            || self.side.is_some()
+            || self.trust.is_some()
+            || self.pf_free.is_some()
+            || self.leaf.is_some()
+            || self.leaf3.is_some()
+        {
+            return Err(
+                "compact GPU research has no prizes, side games, trust dial or learned flop values"
+                    .into(),
+            );
         }
         let plan = self.research_refinement_plan(path)?;
         let (root, mut reaches) = self.walk(path)?;

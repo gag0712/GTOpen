@@ -388,6 +388,7 @@ async fn rejected_model_does_not_even_access_session_or_stop_path() {
             State(state.clone()),
             Query(PfBuildOptions {
                 multiway_model: Some(model.into()),
+                ..Default::default()
             }),
             Json(cfg.clone()),
         )

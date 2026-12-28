@@ -2255,16 +2255,11 @@ impl PreflopSolver {
         }
         validate_profiles(&profiles)?;
         // The TABLE's own frozen flags and iteration count. While hero mode
-        // is on, `seat_frozen` holds the hero-induced mask (everyone but the
-        // hero) and `iteration` counts the hero's exploit iterations; the
-        // table's flags live in `pre_hero_frozen` and its count in the hero
-        // backup. Compare against THOSE, or every tendencies-only re-send
-        // made in hero mode (SAVE GAME, SOLVE, a no-op APPLY) reads as a
-        // changed table and wipes the whole solve.
-        let table_frozen: Vec<bool> = self
-            .pre_hero_frozen
-            .clone()
-            .unwrap_or_else(|| self.seat_frozen.clone());
+        // is on, `iteration` counts the hero's exploit iterations; the table's
+        // count is in the hero backup. Compare against THOSE, or every
+        // tendencies-only re-send made in hero mode (SAVE GAME, SOLVE, a no-op
+        // APPLY) reads as a changed table and wipes the whole solve.
+        let table_frozen = self.table_frozen().to_vec();
         let held: Vec<usize> = (0..self.n)
             .filter(|&i| frozen[i] && !table_frozen[i])
             .collect();
@@ -2390,6 +2385,13 @@ impl PreflopSolver {
         self.iteration = 0;
     }
 
+    /// The seats the table holds as they were solved. In hero mode every seat
+    /// but the hero's is held (`seat_frozen`), and these are the ones that will
+    /// be when it ends.
+    pub fn table_frozen(&self) -> &[bool] {
+        self.pre_hero_frozen.as_ref().unwrap_or(&self.seat_frozen)
+    }
+
     /// Freeze everyone but `seat` (hero max-exploit mode). Entering hero
     /// mode backs up the hero's own arena blocks and resets its learning so
     /// the exploit chart converges fresh instead of blending into the old
@@ -2409,14 +2411,11 @@ impl PreflopSolver {
             // zero the exploit solve again)
             Some(h) if self.hero == Some(h) => Ok(()),
             Some(h) => {
-                // Check the TABLE's flags (pre_hero_frozen while hero mode is
-                // active — every villain is hero-frozen, and switching hero
-                // must stay legal). A fully-ruled seat is exempt, as in
-                // set_table: its profile forces every node.
-                let table_frozen: Vec<bool> = self
-                    .pre_hero_frozen
-                    .clone()
-                    .unwrap_or_else(|| self.seat_frozen.clone());
+                // Check the TABLE's flags (in hero mode every villain is
+                // hero-frozen, and switching hero must stay legal). A
+                // fully-ruled seat is exempt, as in set_table: its profile
+                // forces every node.
+                let table_frozen = self.table_frozen().to_vec();
                 if self.seat_profiles.iter().enumerate().any(|(i, p)| {
                     i != h
                         && !table_frozen[i]
@@ -3470,6 +3469,9 @@ pub struct PreflopNodeView {
     pub locks: Vec<PointLockView>,
     /// The locks changed since the last solve: nobody has adjusted to them.
     pub locks_moved: bool,
+    /// There is a change of the locks to take back, and one to make again.
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 /// A walked line: what `node_view` shows of it and where it ends.
@@ -3713,6 +3715,7 @@ impl PreflopSolver {
         let nd = &self.nodes[node];
         let live: Vec<bool> = (0..self.n).map(|i| nd.live & (1 << i) != 0).collect();
         let kind = Self::kind_str(nd.kind);
+        let (can_undo, can_redo) = self.lock_steps();
         let (actions, strategy, reach, actor, actor_pos) = if nd.kind == KIND_ACTION {
             let actor = nd.actor as usize;
             let sigma = self.average_strategy(node);
@@ -3813,6 +3816,8 @@ impl PreflopSolver {
                 .collect(),
             locks: self.point_lock_list(),
             locks_moved: self.locks_moved(),
+            can_undo,
+            can_redo,
         })
     }
 

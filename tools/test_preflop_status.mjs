@@ -112,6 +112,15 @@ assert.match(noChart().text, /^Pick a scenario, or .* press SOLVE\./);
 assert.equal(noChart({ built: true }).title, 'Not solved yet');
 assert.equal(noChart({ built: true, running: true }).title, 'Solving…');
 // pre-solved charts: a word only when this computer has none (null: not read yet)
+// the page's game was closed: by a restart, which can be made good from a save, or by another window
+assert.deepEqual(noChart({ gone: { by: 'restart', had: true } }), { title: 'GTOpen was started again', button: '',
+  text: 'The game that was here is closed. Its setup is still on the left. Press SOLVE to build and solve it again.' });
+const saved = noChart({ gone: { by: 'restart', had: true, locks: true, saved: 'mine' } });
+assert.match(saved.text, /is closed, and its locks are gone\. .* again, or open your save “mine”\.$/);
+assert.equal(saved.button, 'OPEN THE SAVE');
+assert.match(noChart({ gone: { by: 'window', had: true } }).title, /^Another window opened a game$/);
+assert.match(noChart({ gone: { by: 'window', had: false } }).title, /^Another window has a game open$/);
+assert.equal(noChart({ canonical: true, gone: { by: 'restart', had: true } }), null);
 assert.equal(noChart({ canonical: true }), null);
 assert.equal(noChart({ canonical: true, charts: 12, running: true }), null);
 assert.match(noChart({ canonical: true, charts: 0 }).text, /note under .*Ranges from/);

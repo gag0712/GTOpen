@@ -18,17 +18,27 @@ const TARGET: f64 = 0.005;
 
 fn app(state: &Arc<AppState>) -> Router {
     Router::new()
+        .route("/api/preflop/spot", post(pf_build))
         .route("/api/preflop/solve", post(pf_solve))
+        .route("/api/preflop/stop", post(pf_stop))
+        .route("/api/preflop/status", get(pf_status))
         .route("/api/preflop/node", post(pf_node))
         .route("/api/preflop/lock", post(pf_lock))
         .route("/api/preflop/unlock", post(pf_unlock))
         .route("/api/preflop/locks", get(pf_locks))
         .route("/api/preflop/locks/clear", post(pf_locks_clear))
+        .route("/api/preflop/locks/undo", post(pf_locks_undo))
+        .route("/api/preflop/locks/redo", post(pf_locks_redo))
         .route("/api/preflop/hero", post(pf_hero))
+        .route("/api/preflop/table", post(pf_table))
+        .route("/api/preflop/trust", post(pf_trust))
         .route("/api/preflop/session", get(pf_session_info))
         .route("/api/preflop/save", post(pf_save_game))
         .route("/api/preflop/load", post(pf_load_game))
+        .route("/api/preflop/export", post(pf_export))
         .route("/api/preflop/export3", post(pf_export3))
+        .route("/api/preflop/action-evs", post(pf_action_evs))
+        .layer(axum::middleware::from_fn(preflop_game::note))
         .with_state(state.clone())
 }
 
@@ -619,10 +629,11 @@ async fn http_point_locks_strategy_list_clear_and_load_roundtrip() {
 
     let (code, cleared) = post_json(&state, "/api/preflop/locks/clear", json!(null)).await;
     assert_eq!(code, StatusCode::OK, "{cleared}");
-    assert_eq!(
-        cleared,
-        json!({"ok": true, "removed": 2, "locks": [], "locks_moved": true})
-    );
+    let nothing = json!({
+        "ok": true, "removed": 2, "locks": [], "locks_moved": true,
+        "can_undo": true, "can_redo": false
+    });
+    assert_eq!(cleared, nothing);
     let (_, listed) = get_json(&state, "/api/preflop/locks").await;
     assert_eq!(listed["locks"], json!([]));
 }
@@ -681,4 +692,197 @@ async fn unsolved_three_way_flop_is_not_exportable_and_export3_rejects_it() {
     assert_eq!(view["exportable3"], true);
     let (code, exported) = post_json(&state, "/api/preflop/export3", json!({"path": &flop3})).await;
     assert_eq!(code, StatusCode::OK, "{exported}");
+}
+
+/// UNDO and REDO over HTTP. Back at the locks of the last accuracy check its
+/// numbers hold again, and nothing has to be solved for them.
+#[tokio::test]
+async fn undoing_a_lock_brings_its_accuracy_back() {
+    let state = session();
+    let measured = solve(&state, 100).await;
+    assert!(measured.gap_total > 0.0);
+    let check = |st: &PreflopStatus| {
+        let gaps = (st.accuracy_iteration, st.gaps.clone(), st.evs.clone());
+        (gaps, st.gap_total, st.stop_reason.clone())
+    };
+    let steps = |out: &Value| (out["can_undo"].clone(), out["can_redo"].clone());
+    let edit = |route: &'static str, body: Value| {
+        let state = state.clone();
+        async move {
+            let out = ok(&state, &format!("/api/preflop/{route}"), body).await;
+            let view = ok(&state, "/api/preflop/node", json!({"path": []})).await;
+            let (_, session) = get_json(&state, "/api/preflop/session").await;
+            let told = |reply: &Value| {
+                let locks = reply["locks"].as_array().unwrap().iter();
+                let paths: Vec<Value> = locks.map(|l| l["path"].clone()).collect();
+                (paths, reply["locks_moved"].clone(), steps(reply))
+            };
+            assert_eq!(told(&view), told(&out), "{route}");
+            assert_eq!(told(&session), told(&out), "{route}");
+            out
+        }
+    };
+    let mut fold = vec![0.0; freqs(&state, &FACING_OPEN).await.len()];
+    fold[0] = 1.0;
+    let folds = json!({"path": FACING_OPEN, "mode": {"kind": "range", "freqs": fold}});
+    let freeze = json!({"path": [], "mode": {"kind": "freeze"}});
+
+    // nothing to take back: that is no error, and changes nothing
+    for route in ["locks/undo", "locks/redo"] {
+        let out = edit(route, json!(null)).await;
+        assert_eq!(steps(&out), (json!(false), json!(false)));
+    }
+    let out = edit("lock", folds.clone()).await;
+    assert_eq!(steps(&out), (json!(true), json!(false)));
+    edit("lock", freeze).await;
+    assert_eq!(status(&state).accuracy_iteration, None);
+    let out = edit("locks/undo", json!(null)).await;
+    assert_eq!(steps(&out), (json!(true), json!(true)));
+    assert_eq!(status(&state).accuracy_iteration, None);
+    let out = edit("locks/undo", json!(null)).await;
+    assert_eq!(
+        (&out["locks"], &out["locks_moved"]),
+        (&json!([]), &json!(false))
+    );
+    assert_eq!(check(&status(&state)), check(&measured));
+    let out = edit("locks/redo", json!(null)).await;
+    assert_eq!(out["locks"][0]["path"], json!(FACING_OPEN));
+    assert_eq!(status(&state).accuracy_iteration, None);
+    // taking the lock off by hand leads back there as well
+    edit("unlock", json!({"path": FACING_OPEN})).await;
+    assert_eq!(check(&status(&state)), check(&measured));
+
+    // solved with the lock: that check holds with the lock alone
+    edit("lock", folds).await;
+    let locked = solve(&state, 100).await;
+    assert_ne!(check(&locked), check(&measured));
+    edit("locks/undo", json!(null)).await;
+    assert_eq!(status(&state).accuracy_iteration, None);
+    edit("locks/redo", json!(null)).await;
+    assert_eq!(check(&status(&state)), check(&locked));
+    // other words for the same play
+    let trash = json!([{"combo": "72o", "freqs": fold}]);
+    let same = json!({"path": FACING_OPEN, "mode": {"kind": "hands", "edits": trash}});
+    let out = edit("lock", same).await;
+    assert_eq!(out["locks"][0]["kind"], "hands");
+    assert_eq!(check(&status(&state)), check(&locked));
+
+    // a check waits for its locks no longer than the play it was made of
+    edit("unlock", json!({"path": FACING_OPEN})).await;
+    pf_session(&state).unwrap().0.lock().unwrap().iterate();
+    edit("locks/undo", json!(null)).await;
+    assert_eq!(status(&state).accuracy_iteration, None);
+}
+
+/// A window that shows another game than the open one: GTOpen was started
+/// again since, or another window opened a game of its own. None of its
+/// requests may do anything to the open one.
+#[tokio::test]
+async fn a_request_for_another_game_is_refused() {
+    let state = Arc::new(AppState::default());
+    let cfg = |stack: f64| {
+        json!({
+            "positions": ["SB", "BB"], "posts": [0.5, 1.0], "stack": stack,
+            "open_raises": [2.5], "raise_mults": [], "max_raises": 1, "realization": "raw"
+        })
+    };
+    let requests = [
+        ("spot", cfg(12.0)),
+        ("load", json!({"name": "none"})),
+        ("solve", json!({"iterations": 1})),
+        ("stop", json!(null)),
+        ("node", json!({"path": []})),
+        ("lock", json!({"path": [], "mode": {"kind": "freeze"}})),
+        ("unlock", json!({"path": []})),
+        ("locks/clear", json!(null)),
+        ("locks/undo", json!(null)),
+        ("locks/redo", json!(null)),
+        ("hero", json!({"seat": 0})),
+        ("table", json!({"seats": [{}, {}]})),
+        ("trust", json!({"trust": 0.5})),
+        ("save", json!({"name": "another game"})),
+        ("export", json!({"path": []})),
+        ("export3", json!({"path": []})),
+        ("action-evs", json!({"path": []})),
+    ];
+    let refused = |meant: String, why: &'static str| {
+        let (state, requests) = (state.clone(), requests.clone());
+        async move {
+            for (route, body) in requests {
+                let path = format!("/api/preflop/{route}?game={meant}");
+                let (code, out) = post_json(&state, &path, body).await;
+                // a save there is none of is said first
+                if route != "load" {
+                    assert_eq!(code, StatusCode::GONE, "{path}: {out}");
+                    assert!(out.as_str().unwrap().contains(why), "{path}: {out}");
+                }
+            }
+            for route in ["locks", "session"] {
+                let path = format!("/api/preflop/{route}?game={meant}");
+                assert_eq!(get_json(&state, &path).await.0, StatusCode::GONE);
+            }
+        }
+    };
+    let status = || async { get_json(&state, "/api/preflop/status").await.1 };
+
+    // no game is open: a page that knows it can build one, one that shows a
+    // game learns that GTOpen was started again
+    assert_eq!(status().await["game"], "");
+    refused("18f00-1".into(), "started again").await;
+    let body = json!({"path": []});
+    let (code, why) = post_json(&state, "/api/preflop/node?game=none", body).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{why}");
+    let built = ok(&state, "/api/preflop/spot?game=none", cfg(10.0)).await;
+    let first = built["game"].as_str().unwrap().to_string();
+    assert_eq!(status().await["game"], built["game"]);
+    let (_, session) = get_json(&state, &format!("/api/preflop/session?game={first}")).await;
+    assert_eq!(session["game"], built["game"]);
+    let path = format!("/api/preflop/solve?game={first}");
+    ok(&state, &path, json!({"iterations": 3})).await;
+
+    // another window builds its own
+    refused("none".into(), "another window").await;
+    let built = ok(&state, "/api/preflop/spot", cfg(11.0)).await;
+    assert_ne!(built["game"], first);
+    refused(first, "another window").await;
+    let (_, session) = get_json(&state, "/api/preflop/session").await;
+    assert_eq!(session["game"], built["game"]);
+    assert_eq!(session["config"]["stack"], 11.0);
+    assert_eq!(
+        (&session["iteration"], &session["hero"]),
+        (&json!(0), &json!(null))
+    );
+    let second = built["game"].as_str().unwrap();
+    ok(
+        &state,
+        &format!("/api/preflop/spot?game={second}"),
+        cfg(12.0),
+    )
+    .await;
+}
+
+/// The seats the table holds as solved, behind the ones hero mode holds, and
+/// the game's name: in the reply of a load as in that of the open game.
+#[tokio::test]
+async fn frozen_seats_are_told_apart_from_those_of_hero_mode() {
+    let state = session();
+    let (solver, _, _) = pf_session(&state).unwrap();
+    solver
+        .lock()
+        .unwrap()
+        .set_table(vec![false, true, false], vec![None; 3])
+        .unwrap();
+    solve(&state, 20).await;
+    ok(&state, "/api/preflop/hero", json!({"seat": 2})).await;
+    let _save_guard = crate::PF_SAVE_TEST_LOCK.lock().await;
+    let name = format!("pf-frozen-behind-{}", std::process::id());
+    let _cleanup = RemoveFile(pf_game_path(&name).unwrap());
+    ok(&state, "/api/preflop/save", json!({"name": &name})).await;
+    let loaded = ok(&state, "/api/preflop/load", json!({"name": &name})).await;
+    let (_, open) = get_json(&state, "/api/preflop/session").await;
+    assert_eq!(loaded["game"], open["game"]);
+    assert!(!loaded["game"].as_str().unwrap().is_empty());
+    for reply in [loaded, open] {
+        assert_eq!(reply["table_frozen"], json!([false, true, false]));
+    }
 }
