@@ -604,7 +604,8 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
                         let m = (0..na)
                             .map(|a| acfv[a][i])
                             .fold(f32::NEG_INFINITY, f32::max);
-                        let eps = (m.abs() * 1e-5).max(1e-5);
+                        // (of the chips a hand has there, however rarely)
+                        let eps = (m.abs() * 1e-5).max(1e-5 * mass[i]);
                         let win: Vec<bool> = (0..na).map(|a| m - acfv[a][i] <= eps).collect();
                         let w = win.iter().filter(|&&x| x).count().max(1) as f32;
                         (0..na)

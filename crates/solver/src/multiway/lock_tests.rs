@@ -4,8 +4,8 @@ use std::{io::Cursor, sync::Arc};
 
 use super::{
     query::{exploit_view, node_view, walk, MwNodeView},
-    save::{check, load, peek, save, save_small, validate_locks},
-    tree::KIND_ACTION,
+    save::{check, load, peek, save, save_small, validate_locks, MwSaveHeader},
+    tree::{MwRules, KIND_ACTION},
     MwSolver, MwSpot, MwSpotConfig, MwTreeConfig,
 };
 use crate::{
@@ -360,6 +360,27 @@ fn a_lock_covers_the_suit_twins_and_no_other_hand() {
     assert!(!node_view(&s, &on("7s")).unwrap().locked);
 }
 
+/// The best reply is as clear on a line the two others hardly ever play.
+#[test]
+fn a_rare_line_has_its_best_reply_too() {
+    let mut s = river(Storage::F32);
+    rounds(&mut s, 60);
+    let line = [act(0), act(1), act(1)]; // check, bet, call
+    lock(&mut s, &line[..1], range(&[1.0, 1e-5])).unwrap();
+    lock(&mut s, &line[..2], range(&[1.0, 1e-5, 0.0])).unwrap();
+    let e = exploit_view(&s, &line, 0).unwrap();
+    let mut clear = 0;
+    for h in e.hands.iter().filter(|h| h.br_ev.is_some()) {
+        let evs = h.evs.as_ref().unwrap().iter().map(|ev| ev.unwrap());
+        for (plays, ev) in h.br_strategy.as_ref().unwrap().iter().zip(evs) {
+            let short = h.br_ev.unwrap() - ev;
+            assert!(*plays == 0.0 || short < 1e-3, "{}: {short}", h.combo);
+            clear += (short > 1.0) as u32;
+        }
+    }
+    assert!(clear > 20, "{clear}");
+}
+
 #[test]
 fn a_lock_means_the_same_with_and_without_suit_folding() {
     let on = |c: &str| vec![act(0), act(0), act(0), card(c)];
@@ -466,7 +487,7 @@ fn saves_keep_locks_and_older_saves_load() {
     lock(&mut s, &at, range(&[0.2, 0.8])).unwrap();
     lock(&mut s, &[], range(&[0.6, 0.4])).unwrap();
     let locked = bytes(&mut s);
-    assert_eq!(header(&locked).0, "GTOMWF", "older programs must refuse it");
+    assert_eq!(header(&locked).0, "GTOMW4", "older programs must refuse it");
     assert_eq!(peek(&locked[..]).unwrap().locks.len(), 2);
     for storage in [Storage::F32, Storage::Compressed] {
         let (mut t, _) = load(Cursor::new(&locked[..]), storage).unwrap();
@@ -486,7 +507,7 @@ fn saves_keep_locks_and_older_saves_load() {
         // unlocked after loading, a decision has its solved play back
         assert!(t.unlock_node(&[]).unwrap());
         assert_ne!(t.average_strategy(0), kept[&0]);
-        assert_eq!(header(&bytes(&mut t)).0, "GTOMWF", "one lock is left");
+        assert_eq!(header(&bytes(&mut t)).0, "GTOMW4", "one lock is left");
     }
 
     // a small save: the locks to the last digit, the solved play under them
@@ -534,16 +555,222 @@ fn saves_keep_locks_and_older_saves_load() {
         .err()
         .unwrap()
         .contains("bad lock"));
+}
 
-    // damaged locks are refused before anything reads them
-    let ok = s.locks[&0].clone();
-    let chance = walk(&s, &at[..3]).unwrap().0;
-    for bad in [
-        (u32::MAX, ok.clone()),
-        (chance, ok.clone()),
-        (0, ok[1..].to_vec()),
-        (0, vec![f32::NAN; ok.len()]),
-    ] {
-        assert!(validate_locks(&s.spot, &[bad]).is_err());
+/// A full save of `s`, its first line and its header.
+fn written(s: &mut MwSolver) -> (Vec<u8>, String, MwSaveHeader) {
+    s.ensure_symmetric();
+    let mut file = Vec::new();
+    save(s, None, &mut file).unwrap();
+    let line = file.split(|&b| b == b'\n').next().unwrap();
+    let line = String::from_utf8(line.to_vec()).unwrap();
+    let header = peek(&file[..]).unwrap();
+    (file, line, header)
+}
+
+/// What the original GTOpen writes too has the line it gives that, and opens
+/// there. What it would drop, or build another tree for, has one of ours.
+#[test]
+fn a_full_save_with_locks_has_the_line_of_what_is_in_it() {
+    let make = |rules: MwRules, change: &dyn Fn(&mut MwTreeConfig)| {
+        let mut c = river(Storage::F32).spot.config.clone();
+        change(&mut c.tree);
+        let spot = MwSpot::of_save(&c, &[rules], None, |_| true).unwrap();
+        let mut s = MwSolver::new(Arc::new(spot.unwrap()), Storage::F32);
+        rounds(&mut s, 5);
+        s
+    };
+    let same = |_: &mut MwTreeConfig| {};
+    let prizes = |t: &mut MwTreeConfig| {
+        let icm = serde_json::json!({"payouts": [50.0, 30.0, 20.0], "others": [40.0]});
+        t.icm = Some(serde_json::from_value(icm).unwrap());
+    };
+    let side_game = |t: &mut MwTreeConfig| {
+        t.side_gains = Some(vec![
+            vec![2.0, -1.0, -1.0],
+            vec![-1.0, 2.0, -1.0],
+            vec![-1.0, -1.0, 2.0],
+        ]);
+    };
+    let stacks = |t: &mut MwTreeConfig| t.stacks = [100.0, 12.0, 40.0];
+    let menus = |t: &mut MwTreeConfig| t.sizing[1][2].bet = parse_sizes("40").unwrap();
+    let (now, old) = (MwRules::NOW, MwRules::OLD);
+    let cases: [(&str, MwRules, &dyn Fn(&mut MwTreeConfig), &str, &str); 6] = [
+        ("nothing else", now, &same, "GTOMW1", "GTOMW4"),
+        ("prizes", now, &prizes, "GTOMW2", "GTOMW4"),
+        ("a side game", now, &side_game, "GTOMWG", "GTOMWG"),
+        ("other stacks", now, &stacks, "GTOMWF", "GTOMWF"),
+        ("other stacks, old rules", old, &stacks, "GTOMW1", "GTOMW4"),
+        ("menus by seat", now, &menus, "GTOMWF", "GTOMWF"),
+    ];
+    for (what, rules, change, free, locked) in cases {
+        let mut s = make(rules, change);
+        assert_eq!(written(&mut s).1, free, "{what}");
+        // every suit on its own is a thing to say as well
+        s.use_isomorphism = false;
+        assert_eq!(written(&mut s).1, locked, "{what}, no suits folded");
+        s.use_isomorphism = true;
+        let n = node_view(&s, &[act(0)]).unwrap().actions.len();
+        lock(&mut s, &[act(0)], range(&vec![1.0; n])).unwrap();
+        let (file, line, _) = written(&mut s);
+        assert_eq!(line, locked, "{what}, with a lock");
+        let (t, _) = load(Cursor::new(&file), Storage::F32).unwrap();
+        assert_eq!((&t.locks, t.spot.tree.rules), (&s.locks, rules), "{what}");
     }
+}
+
+/// Where suits mirror each other one hand is solved for all of its mirror
+/// images. A lock has them play alike too, where the solve or a save has them
+/// a rounding apart.
+#[test]
+fn mirrored_hands_are_locked_alike() {
+    let mut s = mirrored();
+    rounds(&mut s, 30);
+    // the second player at the root street, and the first on a river
+    let river = [act(0), act(0), act(0), card("7c")];
+    let paths = [&[act(0)][..], &river];
+    let rough = |s: &MwSolver, path: &[PathStep]| {
+        let idx = walk(s, path).unwrap().0;
+        let n = s.spot.tree.nodes[idx as usize].clone();
+        let mut play = vec![0f32; s.average_strategy(idx).len()];
+        s.solved_strategy_into(idx, &n, &mut play);
+        let nh = play.len() / 2;
+        for i in 0..nh {
+            // up to 1.6 points, as 8 bits have it
+            let off = (i % 5) as f32 * 0.004;
+            play[i] = (play[i] + off).min(1.0);
+            play[nh + i] = 1.0 - play[i];
+        }
+        unsafe { s.strat[n.player as usize].write_f32(idx, n.data_offset, play.len(), &play) };
+        (idx, play)
+    };
+    // how far mirror images and sums are off
+    let off = |s: &MwSolver, idx: u32, path: &[PathStep]| {
+        let (play, dealt) = (&s.locks[&idx], walk(s, path).unwrap().2);
+        let p = s.spot.tree.nodes[idx as usize].player as usize;
+        let first = s.spot.mirrors(p, dealt.as_slice()).unwrap();
+        let nh = first.len();
+        assert!(first.iter().enumerate().any(|(h, &f)| h != f as usize));
+        for h in 0..nh {
+            assert!((play[h] + play[nh + h] - 1.0).abs() < 1e-6);
+        }
+        let apart = |i: usize| (play[i] - play[i - i % nh + first[i % nh] as usize]).abs();
+        (0..play.len()).map(apart).fold(0.0, f32::max)
+    };
+    for path in paths {
+        let (idx, play) = rough(&s, path);
+        let freqs = vec![0.3, 0.7];
+        for mode in [
+            LockMode::Freeze,
+            range(&freqs),
+            LockMode::Fit { freqs },
+            hands(&[
+                ("JhJs", &[1.0, 0.0]),
+                ("JhJc", &[1.0, 0.0]),
+                ("JhJd", &[1.0, 0.0]),
+            ]),
+        ] {
+            let what = format!("{mode:?}");
+            lock(&mut s, path, mode).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(off(&s, idx, path), 0.0, "{what}");
+            assert!(s.unlock_node(path).unwrap());
+        }
+        // where every suit is played on its own it is taken as it is
+        s.use_isomorphism = false;
+        lock(&mut s, path, LockMode::Freeze).unwrap();
+        let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+        assert!(near(&s.locks[&idx], &play));
+        assert!(off(&s, idx, path) > 0.01);
+
+        // a save from before this
+        s.use_isomorphism = true;
+        let mut small = Vec::new();
+        save_small(&s, None, &mut small).unwrap();
+        for file in [written(&mut s).0, small] {
+            let (t, _) = load(Cursor::new(&file), Storage::Compressed).unwrap();
+            assert_eq!(off(&t, idx, path), 0.0);
+            assert!(t.locks[&idx]
+                .iter()
+                .zip(&play)
+                .all(|(a, b)| (a - b).abs() < 0.017));
+        }
+        s.unlock_node(path).unwrap();
+    }
+}
+
+/// Damaged locks are refused before anything reads them.
+#[test]
+fn a_save_with_bad_locks_is_refused() {
+    let mut s = mirrored();
+    rounds(&mut s, 3);
+    let on = |c: &str| vec![act(0), act(0), act(0), card(c)];
+    lock(&mut s, &[], range(&[0.6, 0.4])).unwrap();
+    lock(&mut s, &on("7c"), range(&[0.2, 0.8])).unwrap();
+    let why = |s: &mut MwSolver, change: &dyn Fn(&mut MwSaveHeader)| {
+        let mut h = written(s).2;
+        change(&mut h);
+        validate_locks(&s.spot, &h).err().unwrap_or_default()
+    };
+    let nh = s.spot.hands[0].len();
+    let [chance, twin] = [&on("7c")[..3], &on("7s")].map(|path| walk(&s, path).unwrap().0);
+    let cases: [(&str, Box<dyn Fn(&mut MwSaveHeader)>); 10] = [
+        ("", Box::new(|_| {})),
+        ("", Box::new(|h| h.lock_labels.clear())),
+        ("is not a decision", Box::new(|h| h.locks[0].0 = u32::MAX)),
+        (
+            "is not a decision",
+            Box::new(move |h| h.locks[0].0 = chance),
+        ),
+        ("entries, expected", Box::new(|h| h.locks[0].1.truncate(1))),
+        (
+            "invalid frequency",
+            Box::new(|h| h.locks[0].1[1] = f32::NAN),
+        ),
+        (
+            "invalid frequency",
+            Box::new(move |h| (h.locks[0].1[0], h.locks[0].1[nh]) = (-0.5, 1.5)),
+        ),
+        ("do not add up", Box::new(|h| h.locks[0].1[1] += 0.01)),
+        (
+            "locked twice",
+            Box::new(|h| h.locks[1] = h.locks[0].clone()),
+        ),
+        ("has no lock", Box::new(|h| h.lock_labels[0].0 = 1)),
+    ];
+    for (want, change) in cases {
+        let e = why(&mut s, &*change);
+        assert!(
+            if want.is_empty() {
+                e.is_empty()
+            } else {
+                e.contains(want)
+            },
+            "{want}: {e}"
+        );
+    }
+    // the 7s goes by the 7c, unless every suit is played on its own
+    let moved = |h: &mut MwSaveHeader| (h.locks[1].0, h.lock_labels[1].0) = (twin, twin);
+    let e = why(&mut s, &moved);
+    assert!(e.contains("another card stands for"), "{e}");
+    s.use_isomorphism = false;
+    assert_eq!(why(&mut s, &moved), "");
+    // and a header that never ends is given up
+    let endless = std::io::Read::chain(&b"GTOMWP\n{"[..], std::io::repeat(b' '));
+    assert!(peek(endless).is_err());
+}
+
+/// The page counts the locks by their names: one without gets that of its
+/// place, as LOCK gives it.
+#[test]
+fn a_lock_without_a_name_is_still_listed() {
+    let mut s = river(Storage::F32);
+    rounds(&mut s, 3);
+    for path in [&[][..], &[act(0), act(1)]] {
+        lock(&mut s, path, LockMode::Freeze).unwrap();
+    }
+    let names = s.list_locks();
+    s.lock_labels.remove(&0);
+    let (t, _) = load(Cursor::new(&written(&mut s).0), Storage::F32).unwrap();
+    assert_eq!(t.list_locks(), names);
+    assert_eq!(t.locks_view().locks[0].label, "Ks9d4c7h2s root");
 }

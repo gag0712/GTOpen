@@ -212,7 +212,7 @@ impl MwSolver {
         let mut locked: Vec<u32> = self.locks.keys().copied().collect();
         locked.sort_unstable();
         for idx in locked {
-            let to = self.path_to_node(idx).ok_or("a lock is not in the tree")?;
+            let to = spot.path_to_node(idx).ok_or("a lock is not in the tree")?;
             if !slots(&to)?.starts_with(&canon) {
                 continue; // before the decision, or on another line
             }

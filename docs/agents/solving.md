@@ -419,8 +419,8 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
 ### The Preflop Lab on AMD
 
 - **Sets of kernels.** `allowed` in `preflop/gpu.rs` lists the ones a game can
-  use: `Lab` for every game, and one each for blockers, prizes, the trust dial,
-  the two-player net, the three-player net and the payout net. A new kernel file
+  use: `Lab` for every game, and one each for blockers, prizes, seven-deuce, the
+  trust dial, the two-player net, the three-player net and the payout net. A new kernel file
   needs a set, a small game that uses it (`hip/check/lab.rs`) and a line in
   `kernel_texts`, which the check compiles. Every text has to be the same for
   all games, so that they can be compiled before anybody plays one.

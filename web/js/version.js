@@ -92,3 +92,9 @@ export function unsupportedPreflopFeatures(info, { sizing, bbAnte, splash, three
     sideGame && level < 66 ? 'a side game' : sevenDeuce && level < 69 ? 'the seven-deuce game' : null,
   ].filter(Boolean);
 }
+
+/** What to tell the user about them, or '' when this server knows them all. */
+export function restartToUse(info, features) {
+  const unsupported = unsupportedPreflopFeatures(info, features);
+  return unsupported.length ? `Restart GTOpen to use ${unsupported.join(' and ')}: the program that is running is older than this page.` : '';
+}

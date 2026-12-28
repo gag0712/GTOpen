@@ -14,6 +14,7 @@ use rayon::prelude::*;
 
 use super::{
     eval::compatible_mass,
+    game::MwSpot,
     query::{action_views, ev_budget, walk},
     solver::{Dealt, MwSolver},
     tree::{KIND_ACTION, KIND_CHANCE, NP},
@@ -152,8 +153,32 @@ impl MwSolver {
                 }
             }
         }
+        self.play_alike(p, dealt, &mut sigma);
         self.put_lock(idx, sigma, label);
         Ok(())
+    }
+
+    /// Where the solver folds suits it plays one hand for all of its mirror
+    /// images, so a lock has them play alike: each as they do on average. A
+    /// solve on a card can leave them a rounding apart, and the EVs that Fit
+    /// goes by a digit.
+    pub(super) fn play_alike(&self, p: usize, dealt: Dealt, sigma: &mut [f32]) {
+        let first = self.spot.mirrors(p, dealt.as_slice());
+        let Some(first) = first.filter(|_| self.use_isomorphism) else {
+            return;
+        };
+        for row in sigma.chunks_exact_mut(first.len()) {
+            let mut all = vec![(0f64, 0f64); row.len()];
+            for (x, &f) in row.iter().zip(first) {
+                let (sum, hands) = &mut all[f as usize];
+                *sum += *x as f64;
+                *hands += 1.0;
+            }
+            for (x, &f) in row.iter_mut().zip(first) {
+                let (sum, hands) = all[f as usize];
+                *x = (sum / hands) as f32;
+            }
+        }
     }
 
     /// Refuses hand edits that treat mirrored hands differently: the solver
@@ -422,7 +447,7 @@ impl MwSolver {
                 let p = node.player as usize;
                 let nh = spot.hands[p].len();
                 let label = self.lock_labels.get(&idx).cloned().unwrap_or_default();
-                let path = self.path_to_node(idx);
+                let path = spot.path_to_node(idx);
                 // each hand counts by how often it gets here; when none does,
                 // by its weight in the starting range
                 let reach = path
@@ -470,38 +495,6 @@ impl MwSolver {
             profile: [0; 2],
             print: format!("{:x}", locks_print(self.locks.par_iter())),
         }
-    }
-
-    /// The way from the root to a node. A node's number is below those of
-    /// everything under it and children are numbered in turn, so the way down
-    /// is always the child with the largest number not above the target.
-    pub(super) fn path_to_node(&self, target: u32) -> Option<Vec<PathStep>> {
-        let tree = &self.spot.tree;
-        let (mut idx, mut path) = (0u32, Vec::new());
-        while idx != target {
-            let node = tree.nodes.get(idx as usize)?;
-            let slots = match node.kind {
-                KIND_ACTION => node.num_children as usize,
-                KIND_CHANCE => 52,
-                _ => return None,
-            };
-            let first = node.children_start as usize;
-            let (slot, child) = tree.children[first..first + slots]
-                .iter()
-                .copied()
-                .enumerate()
-                .filter(|&(_, c)| c != SENTINEL && c <= target)
-                .max_by_key(|&(_, c)| c)?;
-            path.push(if node.kind == KIND_ACTION {
-                PathStep::Action { index: slot }
-            } else {
-                PathStep::Card {
-                    card: card_to_string(slot as u8),
-                }
-            });
-            idx = child;
-        }
-        Some(path)
     }
 
     /// The actions and cards of `path` as the page writes them.
@@ -553,5 +546,51 @@ impl MwSolver {
             self.regrets_ahead = warm_ahead(self.spot.board.len());
         }
         self.locks_moved = false;
+    }
+}
+
+impl MwSpot {
+    /// The way from the root to a node. A node's number is below those of
+    /// everything under it and children are numbered in turn, so the way down
+    /// is always the child with the largest number not above the target.
+    pub(super) fn path_to_node(&self, target: u32) -> Option<Vec<PathStep>> {
+        let tree = &self.tree;
+        let (mut idx, mut path) = (0u32, Vec::new());
+        while idx != target {
+            let node = tree.nodes.get(idx as usize)?;
+            let slots = match node.kind {
+                KIND_ACTION => node.num_children as usize,
+                KIND_CHANCE => 52,
+                _ => return None,
+            };
+            let first = node.children_start as usize;
+            let (slot, child) = tree.children[first..first + slots]
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, c)| c != SENTINEL && c <= target)
+                .max_by_key(|&(_, c)| c)?;
+            path.push(if node.kind == KIND_ACTION {
+                PathStep::Action { index: slot }
+            } else {
+                PathStep::Card {
+                    card: card_to_string(slot as u8),
+                }
+            });
+            idx = child;
+        }
+        Some(path)
+    }
+
+    /// The cards dealt on the way to a node.
+    pub(super) fn dealt_to(&self, node: u32) -> Dealt {
+        let path = self.path_to_node(node).unwrap_or_default();
+        let card = |step: &PathStep| match step {
+            PathStep::Card { card } => card_from_str(card).ok(),
+            PathStep::Action { .. } => None,
+        };
+        path.iter()
+            .filter_map(card)
+            .fold(Dealt::default(), Dealt::push)
     }
 }

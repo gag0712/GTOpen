@@ -5,7 +5,7 @@ import {
   usesSideGame,
 } from '../web/js/preflop_side_game.js';
 import { sideFingerprint } from '../web/js/postflop_side_game.js';
-import { unsupportedPreflopFeatures } from '../web/js/version.js';
+import { restartToUse, unsupportedPreflopFeatures } from '../web/js/version.js';
 
 const SIX = ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
@@ -96,6 +96,9 @@ assert.deepEqual(unsupportedPreflopFeatures({ server_level: 66 }, { sideGame: tr
 assert.deepEqual(unsupportedPreflopFeatures({ server_level: 65 }, { sideGame: true, sevenDeuce: true }), ['a side game']);
 assert.deepEqual(unsupportedPreflopFeatures({ server_level: 68 }, { sideGame: true, sevenDeuce: true }), ['the seven-deuce game']);
 assert.deepEqual(unsupportedPreflopFeatures({ server_level: 69 }, { sideGame: true, sevenDeuce: true }), []);
+assert.equal(restartToUse({ server_level: 68 }, { sideGame: true, sevenDeuce: true }),
+  'Restart GTOpen to use the seven-deuce game: the program that is running is older than this page.');
+assert.equal(restartToUse({ server_level: 69 }, { sideGame: true, sevenDeuce: true }), '');
 
 // The form has the list, the lab reads it, and a flop takes it along.
 const read = file => readFileSync(new URL(`../web/${file}`, import.meta.url), 'utf8');
