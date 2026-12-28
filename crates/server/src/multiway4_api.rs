@@ -42,6 +42,8 @@ use crate::{
 mod checkpoint;
 mod locks;
 
+pub(crate) use checkpoint::save_path;
+
 // Even the arena-free probe owns a betting tree and showdown tables.
 // Avoid concurrent copies when two tabs estimate, build or open a save.
 static PREPARING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

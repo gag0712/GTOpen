@@ -281,6 +281,7 @@ async function saves() {
     await post(`${BASE[2 + int(3)]}/load`, { name });
     return whatIsOpen();
   }
+  if (chance(0.25)) return deleteSave(name, 2 + int(3));
   const { path, view } = await look();
   if (!view || !(await post(at('/save'), { name })).ok || together) return;
   // a save gives back what was there
@@ -293,6 +294,18 @@ async function saves() {
   if (!again.ok) return wrong(`a decision is gone after LOAD: ${again.text.slice(0, 160)}`);
   const difference = other(view, again.json);
   if (difference) wrong(`after LOAD ${difference}`, 'after LOAD');
+}
+/** DELETE takes one save: the others stay, and so does the solve that is open. */
+async function deleteSave(name, of) {
+  const list = async () => ((await get('/api/saves')).json ?? []).map(save => `${save.name} for ${save.players}`);
+  const before = await list(), open = players, one = `${name} for ${of}`;
+  const { ok, text } = await post('/api/saves/delete', { name, players: of });
+  if (together) return;
+  if (ok !== before.includes(one)) wrong(`deleting "${one}" out of [${before}] answers ${text.slice(0, 160)}`, 'deleting');
+  const after = await list(), left = before.filter(save => save !== one);
+  if (`${after}` !== `${left}`) wrong(`"${one}" was deleted and the saves are [${after}], not [${left}]`, 'after DELETE');
+  await whatIsOpen();
+  if (players !== open) wrong(`deleting a save changes the open solve from ${open} players to ${players}`);
 }
 /** "What changed": keep the open solve, and look at both. */
 async function keep() {
@@ -364,6 +377,7 @@ async function useGame() {
     () => post('/api/preflop/export', { path }), () => post('/api/preflop/export3', { path }), () => post('/api/preflop/action-evs', { path }),
     () => post('/api/preflop/lock', { path, mode }), () => post('/api/preflop/unlock', { path }), () => post('/api/preflop/hero', { seat: chance(0.3) ? null : int(seats) }),
     () => post('/api/preflop/trust', { trust: pick([1, 0.6]) }), () => get('/api/preflop/session'), () => post('/api/preflop/save', { name }),
+    () => post('/api/preflop/saves/delete', { name }),
     async () => { const { ok, json } = await post('/api/preflop/load', { name }); if (ok) seats = json.config.positions.length; },
   ])();
 }

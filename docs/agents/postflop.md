@@ -6,9 +6,10 @@ Only one postflop spot can be open. The build and load routes under `/api/`,
 `/api/mw/` and `/api/mw4/` validate first, then use `replace_postflop` to stop
 the previous worker and install the new session. Keep the replacement under
 the same gate even across player counts. GET `/api/saves` lists all formats
-as `{name, players}`. Two files with the same name can have different counts.
-The page also reads older servers' separate lists. WHY's private copy and
-other bet sizes of the solve that goes are forgotten in the same step.
+as `{name, players, bytes, saved}`, the newest first. Two files with the same
+name can have different counts. The page also reads older servers' separate
+lists. WHY's private copy and other bet sizes of the solve that goes are
+forgotten in the same step.
 
 ## Two players
 
@@ -331,6 +332,15 @@ on to the last bit.
   would be dropped.
 - Saving a loaded solve again must give the same bytes, or a solve would wear
   out by being opened and saved.
+- The lists and DELETE are in `crates/server/src/saves.rs`, for solves and for
+  Preflop Lab games: POST `/api/saves/delete {name, players}` (server level 76).
+  Code that writes or reads a save holds its file (`saves::writing`,
+  `saves::reading`, before `still_there`), and a delete is refused (409) as long
+  as somebody does: a load reads the file twice, and the open solve is gone by
+  the second time. What a save that was cut off left behind goes with the save:
+  `leftovers` knows the temporary names, so a new kind of save needs its own
+  there. Tests: `cargo test --release -p server --bin gto-server saves`,
+  `--test delete_saves` and `node tools/test_delete_saves.mjs`.
 - Tests: `cargo test --release -p solver --test save_small --test save_trust
   --test save_compat --test original_saves` (the last one opens full saves of the
   original; its small ones are in `save_small`), `cargo test --release -p solver --lib pack::`, the same

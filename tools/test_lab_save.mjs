@@ -68,7 +68,7 @@ async function solve(rounds) {
   await until('its end is seen', () => !running());
 }
 const chip = () => words(document.getElementById('pfl-save-state'));
-const loadAnother = async () => { asks.length = 0; els.savedSel.value = 'old game'; await els.savedSel.fire('change'); await wait(20); return asks.length; };
+const loadAnother = async () => { asks.length = 0; els.savedSel.value = 'old game'; await els.savedSel.fire('change'); await els.loadGame.click(); await wait(20); return asks.length; };
 
 // ----- saved, and nothing happened since -----
 await solve(700);

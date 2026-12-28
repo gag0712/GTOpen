@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { El, reply, until, wait, words } from './mini_dom.mjs';
+import { saveLine } from '../web/js/saves_list.js';
 
 const lost = [];   // rejections nobody caught
 process.on('unhandledRejection', e => lost.push(e));
@@ -25,7 +26,7 @@ const gone = name => `"${name}" is not there any more`;
   const page = {
     $: () => select, document: { createElement: () => ({}) }, state: {}, confirm: () => true,
     api: { saves: async () => disk, load: async (name, players) => { asked.push([name, players]); throw new Error(fails); } },
-    reportError: (e, again) => { told.push(e.message); retry = again; }, refreshSession() {},
+    reportError: (e, again) => { told.push(e.message); retry = again; }, refreshSession() {}, saveLine, syncDelete() {},
   };
   const { refreshSaves, loadSolve } = new Function('page', `with (page) { ${part('let savedSolves')} ${['whileBusy', 'loadSolve', 'loadPicked'].map(f => part(`async function ${f}`)).join(' ')} return { refreshSaves, loadSolve }; }`)(page);
   await refreshSaves();
@@ -78,6 +79,7 @@ const told = [];
   games = ['two'];
   els.savedSel.value = 'one';
   await els.savedSel.fire('change');
+  await els.loadGame.click();
   await until('the list without it', () => list().length === 1);
   assert.deepEqual([told.splice(0), list()], [[`400 — ${gone('one')}`], ['two']]);
 }

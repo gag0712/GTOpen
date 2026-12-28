@@ -13,6 +13,15 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - When you build another spot or solve on while a big SAVE is still being written, that is no longer shown as saved.
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
 
+## 1.132.0 - 2026-12-28
+
+- The list of saved solves in Setup/Solve Postflop shows how much room each save takes and from which day it is, for example "K72 btn vs bb · 3 players · 412 MB · 28 Dec". The newest is on top now.
+- You can delete a save there: pick it and press "delete". GTOpen asks first, and then says how much room that made. A solve that is open stays open.
+- The same for the saved games of the Preflop Lab. Picking a game in that list only picks it now, so that you can load or delete it: press LOAD to open it.
+- What a save left on the disk when GTOpen was closed or crashed in the middle of it goes too when you delete that save.
+- When Windows cannot delete a save, a report or a hand session because another program has it open, GTOpen says so in plain words.
+- Needs GTOpen restarted.
+
 ## 1.131.0 - 2026-12-28
 
 - Player models fold more to a flop bet. The number they have for the flop is the fold to a bet of 40% of the pot now, which is what players bet today. It counted as the fold to 60%, the usual bet of 2009. A model with 44% there folded 30% to a third of the pot, where CoinPoker's players of 2025 fold 40%. Now it folds 40% to that, 50% to half the pot and 66% to a pot-size bet.
