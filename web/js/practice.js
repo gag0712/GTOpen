@@ -226,12 +226,13 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
 
   // One decision of the open solve, over and over (Browse's DRILL HERE): the
   // player to act there is the user, and every hand goes on to its end.
-  async function drill(path, history) {
+  // `solve`: the one Browse read it from (an older server does not say).
+  async function drill(path, history, solve) {
     if (!S.level) await readLevel();
     const at = S.solve = await readSolve();
     if (at.why) return toast(at.why, true);
     const { names } = at, close = S.form.close;
-    const start = solve => {
+    const start = () => {
       const R = {
         kind: 'solve', title: drillTitle(names, history), who: names[history.at(-1).player], more: 'DEAL MORE',
         board: [...at.board, ...path.filter(s => s.type === 'card').map(s => s.card)],
@@ -243,13 +244,13 @@ export function initPractice({ el, toast, openInMyHands, openLine, goTab }) {
           Object.assign(deal, { positions: names, side_gains: at.spot.side_gains, seven_deuce: at.spot.seven_deuce });
           return { src: 'solve', deal, spot: at.spot, was: null, turns: [solveTurn(deal, deal.history, deal.decision)], grade: '' };
         },
-        again: () => start(solve),
+        again: start,
       };
       begin(R);
       goTab('practice');
       dealMore();
     };
-    start(null);
+    start();
   }
 
   async function dealGame(form, names) {

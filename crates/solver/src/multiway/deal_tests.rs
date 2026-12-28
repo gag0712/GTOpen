@@ -245,6 +245,7 @@ fn a_drill_needs_a_decision_the_solve_gets_to() {
             freqs: freqs.to_vec(),
         };
         s.lock_node(&[], mode, String::new()).unwrap();
+        s.iterate();
         s.ensure_symmetric();
         assert_eq!(s.can_deal_at(&[act(1)]).unwrap(), drills);
         assert_eq!(s.deal_at(&[act(1)], &mut rng).is_ok(), drills);
@@ -266,6 +267,14 @@ fn what_the_user_locked_is_played_and_never_asked() {
     assert!(s.can_deal_at(&[]).unwrap());
     s.lock_node(&[], halves(), String::new()).unwrap();
     s.ensure_symmetric();
+    // behind the lock the play is the one from before it until it is solved again
+    let check = [act(0)];
+    assert!(!s.can_deal_at(&check).unwrap());
+    let old = s.deal_at(&check, &mut rng).err().unwrap();
+    assert!(old.contains("solve again"), "{old}");
+    s.iterate();
+    s.ensure_symmetric();
+    assert!(s.can_deal_at(&check).unwrap());
     assert!(!s.can_deal_at(&[]).unwrap());
     let locked = s.deal_at(&[], &mut rng).err().unwrap();
     assert!(locked.contains("locked"), "{locked}");
@@ -278,6 +287,7 @@ fn what_the_user_locked_is_played_and_never_asked() {
     let mut s = turn();
     let river = |c: &str| vec![act(0), act(0), act(0), PathStep::Card { card: c.into() }];
     s.lock_node(&river("8h"), halves(), String::new()).unwrap();
+    s.iterate();
     s.ensure_symmetric();
     for (card, asked) in [("8h", false), ("8s", false), ("2c", true)] {
         let mut path = river(card);
@@ -310,6 +320,7 @@ fn a_drill_on_a_suit_twin_goes_by_the_lock_on_the_other_card() {
         .collect();
     s.lock_node(&river("8h"), LockMode::Hands { edits }, String::new())
         .unwrap();
+    s.iterate();
     s.ensure_symmetric();
     // on the 8s, its twin, those are the hands with the ace of spades
     for (card, suit) in [("8h", "Ah"), ("8s", "As")] {
@@ -327,6 +338,7 @@ fn a_drill_on_a_suit_twin_goes_by_the_lock_on_the_other_card() {
             freqs: vec![1.0 - bets, bets],
         };
         s.lock_node(&river("8s"), mode, String::new()).unwrap();
+        s.iterate();
         s.ensure_symmetric();
         let says = ["8h", "8s"].map(|c| s.can_deal_at(&bet(c)).unwrap());
         assert_eq!(says[0], says[1], "{bets}");

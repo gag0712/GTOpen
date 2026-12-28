@@ -71,7 +71,9 @@ for (const [i, t] of types.entries()) {
   is({ k: 'faced3' }, 'raise', s.fourbet);
   for (const st of [0, 1, 2]) {
     is({ k: 'cbet', st }, 'bet', f.cbet[st]);
-    is({ k: 'facing', st }, 'fold', f.fold_to_bet[st]);
+    // the file has the folds to a bet of 40, 55 and 50% of the pot; here the bets are a third of it to all of it
+    const odds = f.fold_to_bet[st] / (100 - f.fold_to_bet[st]) / [0.4, 0.55, 0.5][st];
+    is({ k: 'facing', st }, 'fold', sum([[1 / 3, 30], [1 / 2, 35], [2 / 3, 25], [1, 10]].map(([size, often]) => often * odds * size / (1 + odds * size))));
     is({ k: 'facing', st }, 'raise', f.raise_bet);
     is({ k: 'lead', st }, 'bet', f.donk);
   }

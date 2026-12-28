@@ -147,6 +147,51 @@ async fn a_lock_in_the_last_round_counts() {
     assert_shown_is_real(&solver, &st);
 }
 
+/// A lock that is asked for while the last check is made waits for the solver.
+/// It counts, too.
+#[tokio::test]
+async fn a_lock_during_the_last_check_counts() {
+    let state = Arc::new(AppState::default());
+    let solver = build(&state, "KsQs2d").await;
+    let rounds = WARM_CLOCK + 10;
+    let req = SolveRequest {
+        max_iterations: rounds,
+        target_exploit_pct: 0.0,
+        check_every: Some(rounds),
+        algorithm: None,
+        trust: None,
+        sweep: None,
+    };
+    let _ = start_solve(State(state.clone()), Json(req)).await.unwrap();
+    while status(&state).iteration == 0 {
+        pause().await;
+    }
+    let (_, lock_gen) = session_solver(&state).unwrap();
+    let held = lock_unpoisoned(&solver);
+    while status(&state).iteration + 1 < rounds {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // the check stands in the line for the solver, and the lock behind it
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let lock = {
+        let solver = solver.clone();
+        std::thread::spawn(move || {
+            let mut s = browse_lock(&solver);
+            let freqs = vec![0.9, 0.1];
+            s.lock_node(&[], LockMode::Range { freqs }, "x".into())
+                .unwrap();
+            lock_gen.fetch_add(1, Ordering::Relaxed);
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    drop(held);
+    lock.join().unwrap();
+    let st = end(&state).await;
+    assert!(st.gpu && st.state == "done", "{}", st.gpu_note);
+    assert!(!lock_unpoisoned(&solver).locks_moved());
+    assert_shown_is_real(&solver, &st);
+}
+
 fn station() -> solver::query::PostflopStats {
     solver::query::PostflopStats {
         contextual_betting: None,

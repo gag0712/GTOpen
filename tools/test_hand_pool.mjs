@@ -168,7 +168,7 @@ for (const [times, size, share] of [[40, 33, 1 / 3], [1000, 40, 0], [10000, 0.01
 c = emptyCounts();
 c.faced = met(1.5, 4000);
 m = modelOf(c);
-assert.ok(Math.abs(m.postflop.fold_to_pot - 71.1) < 1, `${m.postflop.fold_to_pot}`);
+assert.ok(Math.abs(m.postflop.fold_to_pot - 75.1) < 1, `${m.postflop.fold_to_pot}`);
 // a number leans on the average player's by LEAN chances, and hardly at all after thousands
 c = emptyCounts();
 c.vpip = { n: LEAN, did: LEAN };

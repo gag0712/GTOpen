@@ -284,8 +284,9 @@ impl MwSolver {
     }
 
     /// True when the decision at `path` can be practiced (see
-    /// `Solver::can_deal_at`): solved, something to decide, not locked, and no
-    /// step on the way that the acting range takes under `PLAYED` of the time.
+    /// `Solver::can_deal_at`): solved since the locks last changed, something to
+    /// decide, not locked, and no step on the way that the acting range takes
+    /// under `PLAYED` of the time.
     /// Read on the branch the solver visits, where the locks are, so suit twins
     /// agree.
     pub fn can_deal_at(&self, path: &[PathStep]) -> Result<bool, String> {
@@ -293,6 +294,7 @@ impl MwSolver {
         let at = walk(self, &path)?.0;
         let node = &self.spot.tree.nodes[at as usize];
         if self.iteration == 0
+            || self.locks_moved()
             || node.kind != KIND_ACTION
             || node.num_children < 2
             || self.locks.contains_key(&at)
@@ -323,6 +325,9 @@ impl MwSolver {
                 "you locked how this decision is played, so there is no answer to learn there"
                     .into(),
             );
+        }
+        if self.locks_moved() {
+            return Err("the locks changed since this was solved: solve again first".into());
         }
         if !self.can_deal_at(path)? {
             return Err("the solve hardly ever gets to this decision, so there is no play to practice there".into());

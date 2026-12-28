@@ -819,7 +819,8 @@ struct StatusInfo {
     exploit_pct: f64,
     /// How accurate the strategies Browse reads are while a solve runs (% of
     /// the pot, as last measured before they were copied for it). None until
-    /// this solve has some to show.
+    /// this solve has some to show, and again once a lock or the trust level
+    /// changes: what is there then answers the game before.
     #[serde(default)]
     shown_pct: Option<f64>,
     elapsed_secs: f64,
@@ -2100,7 +2101,14 @@ fn cpu_solve_loop(
             let on_target = fit_err <= solver::fit::FIT_TOLERANCE;
             if (pct <= req.target_exploit_pct && on_target) || run_it >= req.max_iterations {
                 drop(st);
+                // whoever has waited for the solver since the check began comes
+                // first: with a lock or a trust level that is not in the answer
+                // yet, the solve is not over
+                yield_to_browse();
                 let mut s = lock_unpoisoned(solver);
+                if s.locks_moved() || s.average_epoch != epoch {
+                    continue;
+                }
                 let readout = s.trust_readout().ok();
                 if finish_level(
                     &mut s,
@@ -2115,12 +2123,10 @@ fn cpu_solve_loop(
                     level_start = std::time::Instant::now();
                     continue;
                 }
-                let note = {
-                    let note = finish_fits(&mut s);
-                    s.ensure_symmetric();
-                    note
-                };
-                drop(s);
+                let note = finish_fits(&mut s);
+                s.ensure_symmetric();
+                // (the solver is held until it says so: the next lock finds a
+                // solve that is over)
                 let mut st = lock_unpoisoned(&app.status);
                 end_fits_status(&mut st, note);
                 st.state = "done".to_string();
@@ -2436,6 +2442,17 @@ fn gpu_solve_inner(
                 let mut finished =
                     (pct <= req.target_exploit_pct && on_target) || run_it >= req.max_iterations;
                 if finished {
+                    // (whoever has waited since the check began comes first, as
+                    // on the processor)
+                    drop(s);
+                    yield_to_browse();
+                    s = lock_unpoisoned(solver);
+                    if lock_gen.load(Ordering::Relaxed) != seen_gen
+                        || s.locks_moved()
+                        || s.average_epoch != gpu.average_epoch()
+                    {
+                        continue;
+                    }
                     // readout on the device (~0.04 s); a sweep moves on to
                     // its next level without a download
                     let readout = gpu.trust_readout(&s).ok();
@@ -2618,6 +2635,8 @@ struct NodeReply {
     view: solver::query::NodeView,
     /// PRACTICE can deal hands at this decision (`Solver::can_deal_at`).
     drill: bool,
+    /// The solve it was read from, for the drill.
+    solve: String,
 }
 
 async fn get_node(
@@ -2631,12 +2650,14 @@ async fn get_node(
             .map(|s| s.solver.clone())
             .ok_or_else(|| bad_request("no spot built yet"))?
     };
+    let solve = practice::solve_name(&solver);
     let view = tokio::task::spawn_blocking(move || {
         let mut s = browse_lock(&solver);
         s.ensure_symmetric();
         Ok::<_, String>(NodeReply {
             view: s.node_view(&req.path)?,
             drill: s.can_deal_at(&req.path)?,
+            solve,
         })
     })
     .await
@@ -4265,19 +4286,23 @@ async fn set_trust(
     // the GPU loop re-reads the dial with the locks
     locks_changed(&state, &lock_gen, |st| {
         st.trust = req.trust;
-        // the readout describes the old level until the next solve ends
+        // the readout describes the old level until the next solve ends, and so
+        // does the accuracy of what Browse reads until the next check
         st.trust_readout = None;
+        st.shown_pct = None;
     })?;
     Ok(Json(
         serde_json::json!({"trust": req.trust, "villain": villain}),
     ))
 }
 
-/// Locks changed under the readout: it no longer describes the solve, and
-/// the last sweep curve no longer describes the read. (A plain solve keeps
-/// the curve: pick a level on it, then RE-SOLVE.)
+/// Locks changed under the readout: it no longer describes the solve, nor
+/// does the accuracy of what Browse reads, and the last sweep curve no longer
+/// describes the read. (A plain solve keeps the curve: pick a level on it,
+/// then RE-SOLVE.)
 fn clear_trust_readout(st: &mut StatusInfo) {
     st.trust_readout = None;
+    st.shown_pct = None;
     if st.trust_sweep.as_ref().is_some_and(|w| !w.running) {
         st.trust_sweep = None;
     }

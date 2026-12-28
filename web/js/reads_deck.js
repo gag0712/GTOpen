@@ -19,12 +19,15 @@
 //
 // What is measured and what is not: every frequency is the type's own from
 // cache/archetypes.json. Bet and raise sizes are the table's usual ones and the
-// same for every type, so they are no evidence. The order of the starting
-// hands, and how closely a player keeps to it, are ours (`holds`).
+// same for every type, so they are no evidence. (The file has the folds to the
+// usual bet of a street; `typesOf` makes them the folds to the bets here.) The
+// order of the starting hands, and how closely a player keeps to it, are ours
+// (`holds`).
 
 import { classify, MADE_LABELS } from './classify.js';
 import { positionsFor } from './seat_names.js';
 import { RANKS, cardToString, rank, suit } from './cards.js';
+import { foldAt } from './postflop_context.js';
 
 // ---------------------------------------------------------------- the types --
 
@@ -126,7 +129,8 @@ export function typesOf(list) {
       limped: share(s.cont_vs_raise_limped),
       fold3: share(s.fold_to_3bet), four: share(s.fourbet) ?? three3 * 0.4,
       flat: typeof s.flatten === 'number' ? Math.min(1, Math.max(0, s.flatten)) : 0.4,
-      cbet: three(f.cbet), folds: three(f.fold_to_bet), raises: share(f.raise_bet), leads: share(f.donk),
+      cbet: three(f.cbet), folds: three(f.fold_to_bet).map((usual, st) => BETS.reduce((sum, [size, often]) => sum + often * foldAt(usual, st, size), 0)),
+      raises: share(f.raise_bet), leads: share(f.donk),
     });
   }
   return { types, why: '' };

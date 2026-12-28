@@ -223,8 +223,10 @@ fn paired_checkpoint_matches_full_roots_dense_sparse_and_learning() {
             });
     }
 }
+
 /// A folded seat's result is written down where it folds. Playing the rest of
-/// the hand out, terminal by terminal, comes to the same.
+/// the hand out, terminal by terminal, comes to the same. In a seven-deuce game
+/// it still pays the prize to whoever wins it, so there it is played out.
 #[test]
 fn a_folded_seat_is_worth_the_same_played_out_to_the_end() {
     fn played_out(s: &PreflopSolver, node: usize, p: usize, reaches: &[Vec<f32>]) -> Vec<f64> {
@@ -252,7 +254,7 @@ fn a_folded_seat_is_worth_the_same_played_out_to_the_end() {
             return;
         }
         for p in (0..s.n).filter(|&p| nd.live & (1 << p) == 0) {
-            assert!(s.settled(nd, p));
+            assert_eq!(s.settled(nd, p), s.cfg.side_game.is_none());
             let full = played_out(s, node, p, reaches);
             let short = s.traverse(node, p, &mut held(reaches), 1, PAR_DEPTH);
             for (h, (a, b)) in short.iter().zip(&full).enumerate() {
@@ -272,10 +274,15 @@ fn a_folded_seat_is_worth_the_same_played_out_to_the_end() {
             visit(s, s.child(node, a), &r, checked);
         }
     }
-    for card_removal in [false, true] {
+    for (card_removal, prize) in [(false, false), (true, false), (true, true)] {
         let mut cfg = fixture(4, false).cfg.clone();
         cfg.card_removal = card_removal;
         cfg.ante = 0.25;
+        cfg.side_game = prize.then_some(crate::side_game::SideGame::SevenDeuce {
+            amount: 5.0,
+            suited: true,
+            everyone: true,
+        });
         let mut s = PreflopSolver::new(cfg, table()).unwrap();
         seed(&mut s, true);
         let mut checked = 0;

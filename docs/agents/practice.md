@@ -125,10 +125,13 @@ ready. The first answer counts, TRY IT AGAIN does not. DRILL
 HERE under Browse's actions (`renderDrill`, `practice.drill`, `drillTitle`) is a round
 from one decision: `/deal` takes its `path` (server level 41, `deal_at`) and
 deals the two hands by how often they get there. `/api/node` says where that
-works (`drill`, `can_deal_at`): solved, something to decide, not locked, and no
-step on the way under `PLAYED`. The page shows the button by that, but not while a solve
-runs or while a decision solved with other sizes is on screen (`this.sizes`):
-a drill deals from the loaded solve. Rounds are kept in
+works (`drill`, `can_deal_at`): solved, no lock changed since, something to
+decide, not locked, and no step on the way under `PLAYED`. It also says which
+solve it is (`solve`), so a click after another spot was opened elsewhere deals
+nothing and says so (`MOVED`). The page shows the button by that, but not while
+a solve runs or while a decision solved with other sizes is on screen
+(`this.sizes`): a drill deals from the loaded solve. PLAY THE SOLVE stays open
+when a lock changed since: it plays what was solved. Rounds are kept in
 `saves/practice.json` (the last 200), saved after every answer.
 
 In a side game the odds under a question count it as a part of the pot, as ODDS

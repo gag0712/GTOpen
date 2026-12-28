@@ -27,13 +27,17 @@ use solver::{
 
 use super::*;
 use crate::{
-    practice::{fresh_rng, no_card_twice, two_cards, SolveNames, WhyRequest},
+    practice::{fresh_rng, no_card_twice, two_cards, SolveNames, WhyRequest, MOVED},
     why_three,
 };
 
 type Cards = (u8, u8);
 
-const MOVED: &str = "Another spot was opened since this hand was dealt.";
+/// The name of the open solve (`practice::solve_name`).
+pub(crate) fn solve_name(solver: &Arc<Mutex<MwSolver>>) -> String {
+    static NAMES: SolveNames<Mutex<MwSolver>> = SolveNames::new();
+    format!("3-{}", NAMES.of(solver))
+}
 
 /// Run `f` with the open solve locked, off the async threads, as
 /// `practice::with_solve` does.
@@ -52,8 +56,7 @@ async fn with_solve<T: Send + 'static>(
         found => found?,
     };
     tokio::task::spawn_blocking(move || {
-        static NAMES: SolveNames<Mutex<MwSolver>> = SolveNames::new();
-        let name = format!("3-{}", NAMES.of(&solver));
+        let name = solve_name(&solver);
         let mut s = multiway_api::handler_lock(&solver);
         if dealt_from.is_some_and(|d| d != name) {
             return Err(MOVED.into());
