@@ -63,7 +63,9 @@ let what = 'range';
 /** The button in `wrap` and its menu. `ranges()` is read when the menu opens:
  *  [{ name, entries, strategy }], the first for every hand that gets here, the
  *  others for the actions. Only those have a `strategy`: how often each hand
- *  that is here takes the action. With none the menu stays shut. */
+ *  that is here takes the action. With none the menu stays shut. Returns what to
+ *  call when the grid is drawn: an open menu then follows it (a step back with
+ *  Backspace, a solve that goes on), so it never copies another decision. */
 export function initRangeCopy(wrap, ranges) {
   const [button, menu] = wrap.children;
   const open = on => {
@@ -81,27 +83,23 @@ export function initRangeCopy(wrap, ranges) {
     if (await toClipboard(text)) toast(`copied: ${said}`);
     else toast('The browser does not let GTOpen copy.', true);
   };
-  const fill = list => {
-    const acts = list.filter(r => r.strategy);
-    const strategy = what === 'strategy' && acts.length > 0;
+  let shown = [], built = '';   // the menu's lines, and which they are
+  const build = (strategy, acts) => {
     const caption = document.createElement('div');
     caption.className = 'vm-cap';
     caption.textContent = strategy ? 'how often' : 'combos';
-    const all = rangeText(list[0].entries).combos;
-    const lines = (strategy ? acts : list).map(r => {
-      const { text, combos } = rangeText(r.entries);
-      const amount = strategy ? `${(100 * combos / all).toFixed(1)}%` : combos.toFixed(1);
+    const lines = shown.map(({ name }, k) => {
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'vm-item';
-      item.disabled = !text;
       const count = document.createElement('span');
       count.className = 'vm-count';
-      count.textContent = text ? amount : 'none';
-      item.append(r.name, count);
-      item.addEventListener('click', () => (strategy
-        ? copy(rangeText(r.strategy).text, `strategy of ${r.name}, ${amount}`)
-        : copy(text, `${r.name}, ${amount} combos`)));
+      item.append(name, count);
+      item.addEventListener('click', () => {
+        const r = shown[k];
+        if (strategy) copy(rangeText(r.strategy).text, `strategy of ${r.name}, ${r.amount}`);
+        else copy(r.text, `${r.name}, ${r.amount} combos`);
+      });
       return item;
     });
     const choice = document.createElement('div');
@@ -116,27 +114,48 @@ export function initRangeCopy(wrap, ranges) {
       b.addEventListener('click', e => {
         e.stopPropagation(); // this button is gone when the page looks where the click was
         what = key;
-        fill(list);
-        menu.querySelector('.seg .active').focus({ preventScroll: true });
+        show();
+        menu.querySelector('.seg .active')?.focus({ preventScroll: true });
       });
       return b;
     }));
-    menu.replaceChildren(...(acts.length ? [choice] : []), caption, ...lines);
+    menu.replaceChildren(...(acts ? [choice] : []), caption, ...lines);
   };
-  button.addEventListener('click', () => {
-    if (!menu.classList.contains('hidden')) return open(false);
+  const fill = list => {
+    const acts = list.filter(r => r.strategy);
+    const strategy = what === 'strategy' && acts.length > 0;
+    const all = rangeText(list[0].entries).combos;
+    shown = (strategy ? acts : list).map(r => {
+      const { text, combos } = rangeText(r.entries);
+      return { ...r, text, amount: strategy ? `${(100 * combos / all).toFixed(1)}%` : combos.toFixed(1) };
+    });
+    // a solve that goes on changes the numbers only: the lines stay then, or a
+    // click that falls between two paints would be lost
+    const now = JSON.stringify([what, acts.length, shown.map(r => r.name)]);
+    if (now !== built) { built = now; build(strategy, acts.length > 0); }
+    menu.querySelectorAll('.vm-item').forEach((item, k) => {
+      item.disabled = !shown[k].text;
+      item.querySelector('.vm-count').textContent = shown[k].text ? shown[k].amount : 'none';
+    });
+  };
+  const show = () => {
     const list = ranges();
-    if (!list.length) return;
-    fill(list);
-    open(true);
-  });
+    if (list.length) fill(list);
+    open(list.length > 0);
+  };
+  button.addEventListener('click', () => (menu.classList.contains('hidden') ? show() : open(false)));
   document.addEventListener('click', e => { if (!wrap.contains(e.target)) open(false); });
-  // a key that walks the line leaves the decision whose hands the open menu has
-  document.addEventListener('keydown', e => { if (e.defaultPrevented && !menu.classList.contains('hidden')) open(false); });
   wrap.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || menu.classList.contains('hidden')) return;
     e.stopPropagation();
     open(false);
     button.focus();
   });
+  return () => {
+    if (menu.classList.contains('hidden')) return;
+    const at = [...menu.querySelectorAll('button')].indexOf(document.activeElement);
+    show();
+    // another decision has new lines: the keyboard stays on the one it was on
+    if (at >= 0) (menu.querySelectorAll('button')[at] || button).focus({ preventScroll: true });
+  };
 }

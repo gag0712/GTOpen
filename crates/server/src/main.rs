@@ -4586,7 +4586,7 @@ fn report_path(name: &str) -> Result<std::path::PathBuf, String> {
 /// differ in upper and lower case only for the same one, so they are the same
 /// everywhere (the page's `fileKey`).
 fn same_report(a: &str, b: &str) -> bool {
-    let file = |name: &str| report_path(name).map(|p| p.to_string_lossy().to_lowercase());
+    let file = |name: &str| report_path(name).map(|p| p.to_string_lossy().to_uppercase());
     matches!((file(a), file(b)), (Ok(a), Ok(b)) if a == b)
 }
 
@@ -5677,6 +5677,7 @@ fn load_report_lines(state: &AppState, name: &str) -> Result<Arc<LoadedReport>, 
         }
     }
     let path = report_path(name)?;
+    still_there(&path, name).map_err(|(_, gone)| gone)?;
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     if v.get("kind").and_then(|x| x.as_str()) == Some("sweep") {
@@ -9487,6 +9488,15 @@ mod server_stability_tests {
         assert!(report_path(&at_limit).is_ok());
         assert!(profile_path(&at_limit).is_ok());
         assert!(scenario_path(&at_limit).is_ok());
+    }
+
+    /// Two names are one report where the disk keeps them in one file, as the
+    /// page's `fileKey` has it: both small Greek sigmas are one letter there.
+    #[test]
+    fn report_names_are_compared_as_the_disk_does() {
+        assert!(same_report("BTN vs BB", "btn vs bb"));
+        assert!(same_report("ποτ οδοσ", "ποτ οδος"));
+        assert!(!same_report("btn vs bb", "btn vs bb 2"));
     }
 
     /// There was no limit once: what was saved under a longer name can

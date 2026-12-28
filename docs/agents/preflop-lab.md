@@ -320,6 +320,9 @@ exactly that mix. A name (FOLD / CALL / RAISE / JAM) sets a brush that only
 does that; right-click copies a hand's mix into the brush. A `BucketPolicy`
 already stores `call` / `raise` / `jam` per class, so this is page-only
 (`web/js/preflop_brush.js`, `node tools/test_preflop_brush.mjs`).
+What the editor has to say goes to the dialog's own line (`managerStatus`), not
+to the first `role="status"`: the editor above it has hidden ones
+(`node tools/test_model_editor.mjs`).
 
 A model's answer to a raise moves with what the call costs
 (`crates/solver/src/preflop/price.rs`, counted in

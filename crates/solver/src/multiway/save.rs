@@ -90,7 +90,8 @@ pub struct MwSaveHeader {
 }
 
 /// What the original GTOpen writes about the rules of a tree, in its config:
-/// `false` from its 1.74.2 on, for a tree by today's.
+/// `false` for a tree by today's. The first is there from its 1.74.2 on, the
+/// second (`MwRules::growing_limit`) from its 1.83.1 on.
 #[derive(Deserialize)]
 struct Theirs {
     config: TheirConfig,
@@ -103,6 +104,8 @@ struct TheirConfig {
 struct TheirTree {
     #[serde(default)]
     old_unequal_stacks: Option<bool>,
+    #[serde(default)]
+    old_chip_limit: Option<bool>,
 }
 
 /// The two lines a save starts with.
@@ -274,15 +277,19 @@ fn read_head(r: &mut impl BufRead) -> Result<Head, String> {
         Some(rules) => vec![rules],
         None => {
             let theirs: Theirs = serde_json::from_str(&line).map_err(bad)?;
+            // Never one for the other: the two trees can be of one size and
+            // differ in what the bets are.
             let like = match theirs.config.tree.old_unequal_stacks {
                 Some(false) => MwRules::NOW,
                 _ => MwRules::OLD,
             };
-            // Never one for the other: the two trees can be of one size and
-            // differ in what the bets are. In big tournament chips a rounding
-            // error could allow a raise over an all-in, and still can in the
-            // original. That tree is larger.
-            vec![like, like.with_fixed_limit()]
+            // In big tournament chips a rounding error could allow a raise over
+            // an all-in. That tree is larger.
+            match theirs.config.tree.old_chip_limit {
+                Some(false) => vec![like],
+                Some(true) => vec![like.with_fixed_limit()],
+                None => vec![like, like.with_fixed_limit()],
+            }
         }
     };
     Ok(Head {

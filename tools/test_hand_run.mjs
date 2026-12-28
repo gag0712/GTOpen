@@ -286,6 +286,14 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
     pre: { [hand.id]: { decisions: [], cut: null, end: { kind: 'pot_share', two: false, live: [], held: [] } } },
     jobs: { [hand.id]: { ...now, spot: { ...now.spot, ranges: ['#0', '#1', '#2'], allin_threshold: 67 } } },
   };
+  // that it is left to solve stays so where the flops of three are left out: nothing to write when the session is opened
+  db.set('Three', { doc: { ...doc, summary: { ...doc.summary, waiting: 1 } }, results: {} });
+  localStorage.setItem('gtopen-hands-opts', '{"three":false}');
+  asked.length = 0;
+  await (await page()).open('Three');
+  localStorage.removeItem('gtopen-hands-opts');
+  assert.ok(!asked.includes('/api/hands/save'));
+
   // the flop is solved with the rule as it is now, in the rest of a check and alone
   db.set('Three', { doc, results: {} });
   let pc = await page();
@@ -334,10 +342,22 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   running = null;
   await until('that page sees the end', () => !early.app.busy());
   db.set('B', { ...left, doc: { ...left.doc, summary: { ...left.doc.summary, waiting: 2, lost: 0 } } });
-  const pc = await page();
+  let pc = await page();
   await pc.open('B');
   await until('the list is right', () => saved('B').lost === 5);
   assert.equal(db.get('B').doc.summary.waiting, 0);
+
+  // one hand's flop solved alone, with nothing left to solve before
+  const kept = summary => db.set('B', { ...left, doc: { ...left.doc, summary: { checked: true, hands: 2, per100: 250, waiting: 0, ...summary } } });
+  kept({ lost: 0, per100: 0 });
+  pc = await page();
+  await pc.open('B');
+  await until('the list is right', () => saved('B').lost === 5);
+  // a hair off the last digit, as the server can hand a number back: nothing to write, or it would be written at every opening
+  kept({ lost: 5.000000000000001 });
+  asked.length = 0;
+  await (await page()).open('B');
+  assert.ok(!asked.includes('/api/hands/save'));
 }
 
 // ----- a second file while the first one is still being read: two sessions, no hand lost -----
@@ -397,10 +417,14 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   assert.deepEqual(now(), ['AhKh', 'QsQd', 'JcJd', 'Ts9s'], 'a hand typed on the PC keeps the one typed on the phone');
   await type(tablet, ['8c', '8d']);
   await pc.els.main.querySelector('.mh-row[data-id="two"]').click(); await wait(20);
+  // (one more comes in while the question stands there)
+  const sure = globalThis.confirm;
+  globalThis.confirm = () => { const more = structuredClone(db.get('Live')); more.doc.hands.push(typed('late', ['3c', '3d'])); db.set('Live', more); return true; };
   await pc.els.main.querySelector('[data-act="tdel"]').click(); await wait(60);
-  assert.deepEqual(now(), ['AhKh', 'JcJd', 'Ts9s', '8c8d'], 'and so does one deleted there');
-  assert.equal(db.get('Live').doc.summary.hands, 4);
-  assert.equal(pc.els.main.querySelectorAll('.mh-row').length, 4, 'the PC shows what is there now');
+  globalThis.confirm = sure;
+  assert.deepEqual(now(), ['AhKh', 'JcJd', 'Ts9s', '8c8d', '3c3d'], 'and so does one deleted there');
+  assert.equal(db.get('Live').doc.summary.hands, 5);
+  assert.equal(pc.els.main.querySelectorAll('.mh-row').length, 5, 'the PC shows what is there now');
   // each begins a session of its own, and the PC does not know yet of the phone's
   await type(phone, ['5c', '5d'], null);
   await type(pc, ['4c', '4d'], null);
@@ -421,11 +445,11 @@ const startA = () => db.set('A', { doc: { v: 1, name: 'A', bb: 1, hands: A, summ
   for (const x of checked()) x.first = true;
   add('five', ['7c', '7d']);
   await press('new');
-  assert.deepEqual([checked().length, checked().filter(x => x.first).length], [5, 4]);
+  assert.deepEqual([checked().length, checked().filter(x => x.first).length], [6, 5]);
   add('six', ['6c', '6d']);
   config = { ...lab, open_raises: [3] };   // as many seats and as deep, but another raise size
   await press('new');
-  assert.deepEqual([checked().length, checked().filter(x => x.first).length], [6, 0], 'no hand keeps a check against the other game');
+  assert.deepEqual([checked().length, checked().filter(x => x.first).length], [7, 0], 'no hand keeps a check against the other game');
   config = lab;
 }
 

@@ -20,9 +20,11 @@ fn a_file_that_is_gone_is_named_in_plain_words() {
     for path in [
         "/api/load",
         "/api/mw/load",
+        "/api/mw4/load",
         "/api/preflop/load",
         "/api/preflop/profiles/get",
         "/api/reports/get",
+        "/api/reports/lines",
     ] {
         let (code, words) = s.refused(path, gone.clone());
         let plain = "\"my flop\" is not there any more";

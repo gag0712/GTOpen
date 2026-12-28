@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.130.0 - 2026-12-28
+
+- In EXPLOIT "copy range" now copies the best reply that the grid shows. It copied the solve's own play. The open menu also follows the grid when you go to another decision, instead of closing.
+- My Hands: a hand you type in on your phone while the PC still asks "Delete this hand?" about another one is kept. And when CHECK THIS FLOP ended while GTOpen was not open in any window, the list on the left gets its number when you open the session.
+- Reports: when a report was deleted in another window, going to another line of it or picking it in Compare now says that it is not there any more, and the list lets go of it. It said "No such file or directory (os error 2)".
+- SAVE also asks before it replaces a save whose name differs only in letters that Windows and macOS take for the same, such as the two small Greek sigmas.
+- Refresh the page to get this, and restart GTOpen for the words about a deleted report. Most of it comes from the original GTOpen 1.81.1 to 1.83.3.
+
 ## 1.129.0 - 2026-12-28
 
 - A player model you put on an opened solve plays as it would on the solve itself. SAVE wrote 0 for everything a hand does less than about once in 2,000 times, and a model cannot raise a 0. So after LOAD the same model could fold, bet or call up to 13 percentage points more or less than before SAVE. Saves of two players keep how rare such a play is now, which makes them up to 5% larger.

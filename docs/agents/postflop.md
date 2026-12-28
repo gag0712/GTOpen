@@ -117,7 +117,8 @@ into another they stand at the wrong ones, and nothing says so.
   and gets the old ones, even where today's tree has as many nodes and numbers;
   the fixed limit only where the file does not fit (`MwSpot::of_save`). The
   original GTOpen says it with `old_unequal_stacks` in the config, `false` from
-  its 1.74.2 on: `save::read_head` makes rules of that.
+  its 1.74.2 on, and with `old_chip_limit` from its 1.83.1 on:
+  `save::read_head` makes rules of that.
 - With the same stacks for all, the two all-in rules change nothing. With
   others a full save starts with `GTOMWF`: a GTOpen that reads the lines before
   it would build the old tree, so it must refuse the file. It then says "not a

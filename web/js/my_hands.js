@@ -609,9 +609,14 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     renderSide(); render();
     refreshGame();
     // a check that ended while no page was open left its numbers out of the list
-    if (S.doc?.summary?.waiting && !S.run && summaryOf(S.doc, S.rows).waiting < S.doc.summary.waiting) {
-      const st = await api.handsStatus().catch(() => null);
-      if (st && !st.running && S.name === name) await finish(name);
+    if (S.doc?.summary?.checked && !S.run) {
+      // (what is left to solve is counted with the flops of three, whatever the choice is now)
+      const was = S.doc.summary, now = summaryOf(S.doc, rowsOf(S.doc, S.results, false, three() && 'on'));
+      // (the server may hand a number back a hair off its last digit: that alone is no reason to write)
+      if (now.waiting < was.waiting || !(Math.abs(now.lost - was.lost) < 1e-6)) {
+        const st = await api.handsStatus().catch(() => null);
+        if (st && !st.running && S.name === name) await finish(name);
+      }
     }
   }
 
@@ -778,13 +783,14 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     try {
       await inTurn(async () => {
         // as it is now, with what another page added
-        const { doc, results = {} } = await api.handsGet(name);
-        const i = doc.hands.findIndex(h => h.id === id);
+        let { doc, results = {} } = await api.handsGet(name);
         if (S.name !== name || S.run) return;
-        if (i >= 0) {
+        if (doc.hands.some(h => h.id === id)) {
           if (doc.hands.length === 1) return void remove(name);
           if (!confirm('Delete this hand?\n\nThe hand and what was checked of it are removed from GTOpen.')) return;
-          doc.hands.splice(i, 1);
+          // once more: the question may have stood there for a while
+          ({ doc, results = {} } = await api.handsGet(name));
+          doc.hands = doc.hands.filter(h => h.id !== id);
           dropChecked(doc, id);
           doc.summary = summaryOf(doc, rowsOf(doc, results, false, three()));
           await api.handsSave(name, doc, false);
