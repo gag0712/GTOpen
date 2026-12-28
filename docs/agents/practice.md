@@ -141,6 +141,10 @@ what the winner's 7-2 brings (`endingOf`). The start page names the
 side game beside the spot and beside the game. Grades need nothing: they come
 from the solve's values.
 
+With tournament payouts the odds under a question are counted in prize money, as
+in ODDS: the `prices` of the decision, in the reply of a deal and in a checked
+hand. Where they were not kept the sentence says "in chips".
+
 A game or a solve that was stopped early gets the tag "rough solve" where it
 is picked: `roughTag` for the Lab's game, as in My Hands, and `roughSolve` for
 the open solve, over `ROUGH_PCT` (1% of the pot).

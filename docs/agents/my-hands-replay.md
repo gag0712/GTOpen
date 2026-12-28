@@ -144,13 +144,9 @@ is indifferent between calling and folding): the hand review's is the one
 that answers "is my equity enough for these pot odds". After a river or
 all-in call nothing is left to come, so it is 100% less rake (the worker's
 test holds that). In a seven-deuce game it can be more: a fold pays the other
-player's 7-2, a call that beats it does not. With tournament payouts the values
-are prize money and the pot is chips, so nothing closes (`prizeMode` of the spot
-that priced the hand, in a saved check too): "call − fold" stays, as prize money,
-and so does the cards' equity; EQR and the share the call gets back are left out,
-and pot odds, MDF and the folds a bluff needs are named as sums in chips, with no
-line at the number they would be read against (`chipsOnly`), also where a bet
-ended the check. MDF = pot before the bet ÷ (that pot + the bet), beside
+player's 7-2, a call that beats it does not. With tournament payouts all of it is
+worked out in prize money (below). MDF = pot before the bet ÷ (that pot + the
+bet), beside
 `1 − freqs[fold]`, what the solve continues of the user's RANGE. A bluff:
 for the user's own bet or raise, and for each one the solve makes with their
 cards (the best action, or 5% of the mix), when its WHY split against the
@@ -181,6 +177,27 @@ the flop was solved with, by the hand's seats (`hand.sideGains`, set by
 pot it is winning against the average of the two others winning. A prize for 7-2
 is a part of the pot only for a user who holds it (`hand.prize`, from
 `prizeWith`): nobody knows the other player's cards, so MDF leaves it out.
+
+IN A TOURNAMENT (`prizeMode` of the spot that priced the hand, in a saved check
+too) the values are prize money and the pot is chips, so sums in chips do not
+close. The worker keeps with each decision what chips mean in prize money
+(`prices`, server level 72, `PRICES_LEVEL`; `Solver::prices` and
+`multiway::query::prices`, read off the tree by `Spot::price`): for each action
+that puts chips in, what they cost when they are lost and what winning the pot
+they are in is worth over losing it, and in `faced` the same for the bet faced,
+to the player who made it (with three players only where it was the last action).
+What a call or a bluff has to win is the first over the second, MDF is 1 less
+that of the bet faced, and a call gets back (gain + cost) ÷ worth. In chips the
+two are the call and the pot, so the rows close here as they do there, and EQR
+means the same. A bounty is in the worth of a pot that busts somebody: it brings
+the price of a call down, not that of a bluff that nobody calls. The row of the
+call reads "Call needs", and the line of each sum ends with what it is in chips
+and what the prizes make of it (`inChips`; players call that the risk premium).
+Where a bet that the solve hardly makes ended the check, the cut keeps them
+(`cut.prices`). At other decisions without a solve, and in a hand checked before
+level 72, the sums are in chips and say so, with no line at the number they would
+be read against and no EQR (`chipsOnly`); the ODDS button under the hand adds the
+rest (`lacksOdds`, `oddsLevel`).
 
 ODDS ON A DECISION THAT WAS NOT CHECKED (Matt, 2026-12-24, of a fold to an
 all-in the solve makes 0% of the time: "I still would have liked to see my

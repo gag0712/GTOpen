@@ -13,7 +13,7 @@ import { endWords } from './hand_replay.js';
 import { cardsHtml as cards } from './hand_table.js';
 import { RARE_STEP } from './preflop_reach.js';
 import { decisionWhys, lacksWhy, whyNote, oldNote, leftOutNote } from './hand_why.js';
-import { oddsOf, oddsNote } from './hand_odds.js';
+import { oddsOf, oddsNote, oddsLevel } from './hand_odds.js';
 import { WHO_LEVEL, whoAbout, sharePct, oftenPct, bbSigned, replyVerb } from './hand_who.js';
 import { WHY_COLORS, WHY_COST, WHO_COST } from './why.js';
 import { amount, splitTip, waysHtml } from './why_three.js';
@@ -37,10 +37,6 @@ export const WHY_LEVEL = 27;
 export const THREE_WHY_LEVEL = 55;
 /** The level that works out the WHY a decision lacks (`lacksWhy`). */
 export const whyLevel = d => (d.why?.none === 'three' ? THREE_WHY_LEVEL : WHY_LEVEL);
-/** The server level whose check keeps, with each decision after the flop,
- *  the user's equity and how often the other player folds to each bet: what
- *  ODDS in the opened hand shows beside the pot odds. */
-export const ODDS_LEVEL = 28;
 /** The server level whose WHY names every gain and cost by how it comes
  *  about (`RULES` in hand_why.js). */
 export const RULES_LEVEL = 37;
@@ -189,7 +185,7 @@ export function handPanel({ level, fold }) {
         moneyLine(h, e) +
         `<div class="acts" ${decisionTip(h, e)}><b>THE SOLVE WITH ${cards(h.cards)}</b><b></b><b></b><b>GIVES UP</b>${rows}</div>` +
         decisionNotes(d).map(note).join('') + (odds ? oddsBlock(odds, h) : '') +
-        note(oddsNote(d, odds, { canAdd: can(ODDS_LEVEL), whyToo: lacksWhy(d) && can(whyLevel(d)) })) + note(whyNote(d, can(whyLevel(d)))) +
+        note(oddsNote(d, odds, { canAdd: can(oddsLevel(d)), whyToo: lacksWhy(d) && can(whyLevel(d)), spot })) + note(whyNote(d, can(whyLevel(d)))) +
         note(oldNote(d, h.cards, can(RULES_LEVEL))) + note(flop.length === 3 && leftOutNote(d)),
       under: whys ? `<div class="mh-whys">${whys}</div>` : '',
     };

@@ -218,6 +218,108 @@ fn browse_icm_pko_uses_the_fold_without_a_knockout() {
     assert!((is - eqr).abs() < 1e-3, "{is} and {eqr}");
 }
 
+/// A call that wins a share `w` of the time and a bluff that gets a fold as
+/// often are worth `w` times the pot less what their chips cost, so they break
+/// even at cost over worth. The player who faces a bet reads what it meant to
+/// the one who made it. With one prize that is the sum in chips.
+#[test]
+fn prices_say_what_a_call_and_a_bluff_have_to_win() {
+    let act = |index| PathStep::Action { index };
+    let bounties = Bounties {
+        seats: vec![30.0, 5.0],
+        elsewhere: 5.0,
+        paid: 0.5,
+        start: 0.0,
+    };
+    let covered = PostflopIcm {
+        behind: Some(vec![10.0, 37.0]),
+        bounties: Some(bounties),
+        ..satellite(30.0)
+    };
+    let mut needed = Vec::new();
+    for icm in [satellite(30.0), covered] {
+        let tree = TreeConfig {
+            starting_pot: 10.0,
+            effective_stack: 10.0,
+            oop: sizing(&[100.0], &[]),
+            ip: sizing(&[], &[]),
+            icm: Some(icm),
+            ..TreeConfig::default()
+        };
+        // Queens beat the jacks and lose to the aces. The jacks beat nothing.
+        let ranges = ("AsAd,JsJd", "QhQc,KsQs:0.8");
+        let mut s = Solver::new(spot("2c3d7h8sKh", ranges.0, ranges.1, tree));
+        for _ in 0..25 {
+            s.iterate();
+        }
+        let root = s.prices(&[]).unwrap().unwrap();
+        assert_eq!((root.actions.len(), root.faced), (2, None));
+        assert_eq!(root.actions[0], None, "a check puts nothing in");
+        let bet = root.actions[1].unwrap();
+        let faced = s.prices(&[act(1)]).unwrap().unwrap();
+        assert_eq!(faced.faced, Some(bet));
+        assert_eq!(faced.actions[0], None, "a fold puts nothing in");
+        let call = faced.actions[1].unwrap();
+        let ev = |[cost, worth]: [f32; 2], w: f64| w * worth as f64 - cost as f64;
+        let v = s.node_view(&[act(1)]).unwrap();
+        let mut some = 0;
+        for h in v.players[1].hands.iter().filter(|h| h.reach > 0.0) {
+            let is = h.evs.as_ref().unwrap()[1].unwrap() as f64;
+            let by = ev(call, h.eq.unwrap() as f64);
+            assert!((is - by).abs() < 1e-4, "{}: {is} and {by}", h.combo);
+            some += (h.eq.unwrap() > 0.0 && h.eq.unwrap() < 1.0) as usize;
+        }
+        assert!(some > 0, "no hand that wins and loses");
+        let v = s.node_view(&[]).unwrap();
+        let jacks = v.players[0].hands.iter().find(|h| h.eq == Some(0.0));
+        let jacks = jacks.unwrap();
+        let (_, shares) = s.action_shares(&[act(1)], &[jacks.c1, jacks.c2]).unwrap();
+        let is = jacks.evs.as_ref().unwrap()[1].unwrap() as f64;
+        let by = ev(bet, shares[0]);
+        assert!((is - by).abs() < 1e-4, "{is} and {by}, folds {shares:?}");
+        // a check says nothing about a bet, and nobody acts after the call
+        assert_eq!(s.prices(&[act(0)]).unwrap().unwrap().faced, None);
+        assert_eq!(s.prices(&[act(1), act(1)]).unwrap(), None);
+        needed.push([call, bet].map(|[cost, worth]| cost as f64 / worth as f64));
+    }
+    // in chips both need a third: 10 to win 20 more
+    let [plain, bounty] = needed[..] else {
+        unreachable!()
+    };
+    assert!(plain[0] > 0.36 && plain[1] > 0.36, "{plain:?}");
+    assert!(
+        bounty[0] < 1.0 / 3.0,
+        "a bounty makes the call cheap: {bounty:?}"
+    );
+
+    let tree = |icm| TreeConfig {
+        starting_pot: 10.0,
+        effective_stack: 30.0,
+        oop: sizing(&[100.0], &[]),
+        icm,
+        ..TreeConfig::default()
+    };
+    let one = PostflopIcm {
+        payouts: vec![100.0, 0.0],
+        ..satellite(30.0)
+    };
+    for icm in [None, Some(one)] {
+        let s = Solver::new(spot("2c3d7h8sKh", "AsAd", "QhQc", tree(icm)));
+        assert_eq!(s.prices(&[act(1)]).unwrap(), None);
+        let nodes = &s.spot.tree.nodes;
+        let at = |path: &[PathStep]| &nodes[s.walk_path(path).unwrap().node_idx as usize];
+        let (root, bet, call) = (at(&[]), at(&[act(1)]), at(&[act(1), act(1)]));
+        for (got, want) in [
+            (s.spot.price(root, bet, 0), [10.0, 20.0]),
+            (s.spot.price(bet, call, 1), [10.0, 30.0]),
+        ] {
+            for (x, y) in got.iter().zip(want) {
+                assert!((x - y).abs() < 1e-5, "{got:?} and {want:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn browse_icm_check_only_runouts_reports_and_trust_use_the_same_loss() {
     use crate::rnr::{RnrCfvs, Trust};

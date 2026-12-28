@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.126.0 - 2026-12-28
+
+- ODDS in My Hands and Practice, for tournament hands: how often a call and a bluff have to win, and how much of your range has to go on, are worked out in prize money now, bounties included. The line beside each number has the sum in chips and what the prizes make of it: with "25% in chips, +6% for the prizes" a call has to win 31% of the time.
+- EQR is there for tournament hands again, counted in prize money. The lines add up as they do in a cash game: what you get less what you need is what the call makes more than the fold.
+- The pot odds that Practice shows before you answer follow the same sums.
+- Tournament hands you checked before show the sums in chips, as until now. Press ODDS under the opened hand to add the rest. It solves that hand's flop again.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.125.1 - 2026-12-28
 
 - In a seven-deuce game a fold reads 0.00 after the flop now, as in every other game. Until now all EVs there were a little too low, by what giving up the pot pays the other player's 7-2. EQR goes by what winning the pot is worth with the prize in it.

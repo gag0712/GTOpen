@@ -463,6 +463,51 @@ fn a_cut_by_another_player_says_who_and_keeps_the_equity() {
     );
 }
 
+/// With payouts a decision keeps what its chips mean in prize money: here a
+/// call on the river, worth the cards' equity of the pot's worth less what the
+/// call costs. The bet that ended a check keeps it where the user is next.
+#[test]
+fn a_three_player_tournament_hand_keeps_what_its_chips_are_worth() {
+    let icm = serde_json::json!({"icm": {"payouts": [50.0, 30.0, 20.0], "others": [25.0]}});
+    let river = |steps, facts: &serde_json::Value| {
+        let job = job_on("Ks7d2c5h9s", steps, 2, "KhQh", RANGES);
+        walked(&with(job, facts.clone()))
+    };
+    let steps = serde_json::json!([bet(0, 10.0), act(1, "fold"), act(2, "call")]);
+    let out = river(steps.clone(), &icm);
+    let [d] = &out.decisions[..] else {
+        panic!("{:?}", out.decisions)
+    };
+    let num = |v: &serde_json::Value| v.as_f64().unwrap_or_else(|| panic!("{v} in {d}"));
+    let prices = &d["prices"];
+    assert!(prices["actions"][0].is_null(), "{d}");
+    let [cost, worth] = [0, 1].map(|i| num(&prices["actions"][1][i]));
+    assert!(cost / worth > 10.0 / 29.0 + 0.01, "{cost} of {worth}: {d}");
+    let is = num(&d["evs"][1]);
+    let by = num(&d["eq"]) * worth - cost;
+    assert!((is - by).abs() < 2e-3, "{is} vs {by}: {d}");
+    // the last action was the other player's fold, not the bet
+    assert!(prices.get("faced").is_none(), "{d}");
+    let cash = river(steps, &serde_json::json!({}));
+    assert!(cash.decisions[0]["prices"].is_null());
+
+    let steps = serde_json::json!([act(0, "check"), bet(1, 10.0), act(2, "fold")]);
+    // the big blind holds nothing that beats anybody, and never bets
+    let ranges = ["KK", "4c3c", "AA,KQs"];
+    let job = with(job_on("Ks7d2c5h9s", steps, 2, "AsAh", ranges), icm);
+    let (mut solver, ran, pct) = solved(&job, 150, 0.5);
+    let stop = AtomicBool::new(false);
+    let out = walk_three(&mut solver, &job, (ran, pct), &stop, &solve_on)
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.cut["who"], "other", "{}", out.cut);
+    let prices = &out.cut["prices"];
+    assert!(
+        prices["actions"][1].is_array() && prices["faced"].is_array(),
+        "{prices}"
+    );
+}
+
 /// The richest menu there is room for, and a plain sentence when there is
 /// room for none.
 #[test]
