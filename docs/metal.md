@@ -192,7 +192,9 @@ How it works:
   form of the exact table (`preflop/three_way.rs`): a range becomes 48 numbers,
   those of both opponents 48 of the seat's, and these every class's part of the
   pot. `exact` does it, 16 pots at a time, because the GPU multiplies fastest in
-  squares of 8 x 8 numbers. A round and a check do the same.
+  squares of 8 x 8 numbers. Where a pair is much of the opponents' ranges,
+  `put_right` takes the deals with it from the exact table
+  (`preflop/three_way/blocked.rs`). A round and a check do the same.
 - Pots of four and more players, and pots of three in games saved with the older
   way to price them, take most of the time. In each of the coupled
   deck's 1,024 samples the classes that tie share one integral, worked out by a

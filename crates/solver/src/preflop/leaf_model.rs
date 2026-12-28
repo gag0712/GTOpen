@@ -254,16 +254,6 @@ impl PreflopSolver {
             nodes.push(i as u32);
             seats.push([live[0] as u8, live[1] as u8]);
         }
-        // Regret-based pruning (CPU engine) leaves the average strategies
-        // inside a line nobody currently takes as they were when it died.
-        // The corrections there are then priced from stale ranges, and a
-        // best response finds a gain in that line that the solve never
-        // sees: a 3-handed 60 bb game stayed at 0.016 bb from iteration
-        // 1,000 on (the button's aces, limping), against 0.0016 unpruned.
-        // The GPU engine does not prune. PREFLOP_PRUNE=1 forces it here.
-        if std::env::var("PREFLOP_PRUNE").is_err() {
-            self.prune = false;
-        }
         let books = LeafBooks::from_env()?;
         books.check(net.total_rule.is_some())?;
         let fix = match LeafFix::from_env()? {
@@ -1830,7 +1820,6 @@ mod tests {
     /// limps aces into values the solve never sees.
     #[test]
     fn a_dead_line_leaves_no_phantom_gap() {
-        assert!(game("balanced", 3).prune, "other models keep pruning");
         let cfg: PreflopConfig = serde_json::from_value(serde_json::json!({
             "positions": ["BTN", "SB", "BB"], "stack": 60.0, "posts": [0.0, 0.5, 1.0], "limp": true, "open_raises": [2.5],
             "raise_mults": [3.0], "max_raises": 4, "add_allin": false, "rake_pct": 5.0, "rake_cap": 3.0,
@@ -1852,12 +1841,27 @@ mod tests {
             gaps[0] < 0.004 && gaps.iter().sum::<f64>() < 0.01,
             "{gaps:?}"
         );
+
+        // and a deep game without learned values, whose lines die too: 0.0046 bb with
+        // pruning, however long it goes on
+        let deep: PreflopConfig = serde_json::from_value(serde_json::json!({
+            "positions": ["BTN", "SB", "BB"], "stack": 200.0, "posts": [0.0, 0.5, 1.0], "limp": false, "open_raises": [2.5],
+            "raise_mults": [3.0], "max_raises": 5, "add_allin": true, "rake_pct": 0.05, "rake_cap": 3.0,
+            "realization": "balanced", "card_removal": true,
+        }))
+        .unwrap();
+        let mut s = PreflopSolver::new(deep, s.eq.clone()).unwrap();
+        s.set_multiway_equity_model("three_way_table_v1").unwrap();
+        for _ in 0..600 {
+            s.iterate();
+        }
+        let gap: f64 = s.gaps_and_evs().0.iter().sum();
+        assert!(gap < 0.002, "{gap}");
     }
 
     #[test]
     fn a_zero_net_prices_exactly_balanced() {
         let mut bal = game("balanced", 3);
-        bal.prune = false; // as the learned model solves (see install_leaf_net)
         let mut leaf = game("leafnet", 3);
         leaf.install_leaf_net(Arc::new(constant_net(&vec![0.0; 2 * NUM_CLASSES])))
             .unwrap();

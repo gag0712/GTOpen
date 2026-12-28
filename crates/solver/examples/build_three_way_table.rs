@@ -1,16 +1,18 @@
-//! Make the numbers that price pots of three from the exact table (`three_way/squeeze.rs`),
-//! which lies in `cache/`. With `--count` count that table first, over every deal and board: a
-//! quarter of an hour of processor time.
+//! Make the numbers that price pots of three from the exact table (`three_way/squeeze.rs` and
+//! `three_way/blocked.rs`), which lies in `cache/`. With `--count` count that table first, over
+//! every deal and board: a quarter of an hour of processor time.
 //!
 //!     cargo run --release -p solver --example build_three_way_table [-- --count]
 //!
-//! Says which of the two files it changed.
+//! Says which of the files it changed.
 use solver::preflop::three_way::{
+    blocked::cut,
     squeeze::squeeze,
     table::{ExactTable, EXACT_PATH},
 };
 
 const SHORT_PATH: &str = "crates/solver/src/preflop/three_way/short.bin";
+const BLOCKED_PATH: &str = "crates/solver/src/preflop/three_way/blocked.bin";
 
 fn store(path: &str, bytes: Vec<u8>) {
     if std::fs::read(path).is_ok_and(|stored| stored == bytes) {
@@ -33,4 +35,5 @@ fn main() {
         ExactTable::from_file(&stored).expect("the exact table (--count makes it again)")
     };
     store(SHORT_PATH, squeeze(&table));
+    store(BLOCKED_PATH, cut(&table));
 }

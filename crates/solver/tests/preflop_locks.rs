@@ -513,9 +513,9 @@ fn changes_of_the_locks_are_taken_back_and_made_again() {
             assert_eq!(s.lock_steps(), (i > 0, true));
         }
         assert!(!s.undo_locks() && !s.locks_moved());
-        for i in 1..=changes.len() {
+        for (i, then) in states.iter().enumerate().skip(1) {
             assert!(s.redo_locks());
-            assert!(state(&s) == states[i], "round {round}, on to {i}");
+            assert!(state(&s) == *then, "round {round}, on to {i}");
             assert_eq!(s.lock_steps(), (true, i < changes.len()));
         }
         assert!(!s.redo_locks());
