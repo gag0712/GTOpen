@@ -6,15 +6,16 @@
 // guess from an earlier report: POST /api/reports/estimate) and, while a
 // report runs, adds the new one to a queue (POST /api/reports/queue).
 
+import { sideLabel } from './postflop_side_game.js';
 import { positionLabel, spotSeats } from './positions.js';
 
 const num = x => (Number.isFinite(+x) ? String(+(+x).toFixed(2)) : '?');
 
 /** The spot a report would run, in one line: "BB vs BTN · pot 20.5 · stack 89.75 · 5% rake"
- *  (and " · side game" for a spot with one). */
+ *  (and " · side game" or " · 7-2 prize 25" for a spot with one). */
 export function spotLine(spot) {
   if (!spot) return '';
-  const rake = (+spot.rake_pct > 0 ? ` · ${num(spot.rake_pct)}% rake` : '') + (spot.side_gains ? ' · side game' : '');
+  const rake = (+spot.rake_pct > 0 ? ` · ${num(spot.rake_pct)}% rake` : '') + (sideLabel(spot) && ` · ${sideLabel(spot)}`);
   if (Array.isArray(spot.ranges)) {
     const stacks = [...new Set((spot.stacks || []).map(num))].join(' / ');
     return `${spotSeats(spot).join(' · ')} · pot ${num(spot.starting_pot)} · stack${stacks.includes('/') ? 's' : ''} ${stacks}${rake}`;

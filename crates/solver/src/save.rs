@@ -12,7 +12,8 @@
 //!   from it takes more rounds (docs/technical_reference.md, "Small saves").
 //!
 //! The magic line also says what an older GTOpen would drop without a word:
-//! tournament prizes, a side game, a dial below 100%. It refuses the file then.
+//! tournament prizes, a side game, a dial below 100%, the seven-deuce prize. It
+//! refuses the file then.
 //!
 //! A solve that trusts a player model less than fully (`rnr.rs`) has a second
 //! villain, who learns against the hero. Either kind then holds his numbers
@@ -33,7 +34,7 @@ use crate::{
     query::PROFILE_LABEL,
     rnr::{villain_of, Trust, TrustReadout},
     store::{Storage, Store},
-    tree::{KIND_ACTION, KIND_CHANCE, SENTINEL},
+    tree::{TreeConfig, KIND_ACTION, KIND_CHANCE, SENTINEL},
 };
 
 const MAGIC: &[u8] = b"GTOSOLVE2\n";
@@ -46,6 +47,8 @@ const MAGIC_ICM: &[u8] = b"GTOSOLVE3\n";
 /// and in 1.122.1 the other: `kinds` tells them apart by the header.
 const MAGIC_SIDE_GAME: &[u8] = b"GTOSOLVE4\n";
 const MAGIC_TRUST: &[u8] = b"GTOSOLVE5\n";
+/// Full saves with the seven-deuce prize, whatever else they have.
+const MAGIC_SEVEN_DEUCE: &[u8] = b"GTOSOLVE6\n";
 /// Small saves of a solve without the dial, with or without payouts or a side
 /// game. The original GTOpen does not know small saves and goes on counting its
 /// lines: with a letter neither program takes a save of the other for another
@@ -55,6 +58,8 @@ const MAGIC_SMALL: &[u8] = b"GTOSOLVEP\n";
 /// with one: older binaries know the first and not the second.
 const MAGIC_TRUST_SMALL: &[u8] = b"GTOSOLVET\n";
 const MAGIC_SIDE_GAME_SMALL: &[u8] = b"GTOSOLVES\n";
+/// Small saves with the seven-deuce prize, whatever else they have.
+const MAGIC_SEVEN_DEUCE_SMALL: &[u8] = b"GTOSOLVED\n";
 /// What full saves with the dial and with a side game had from 1.118.4 on,
 /// up to 1.122.1.
 const MAGIC_TRUST_BEFORE: &[u8] = b"GTOSOLVEU\n";
@@ -68,6 +73,7 @@ pub fn known_magic(magic: &[u8]) -> bool {
 /// What a save with this magic line can be: small or full, with the dial or
 /// without, with a side game or without. `None` where the header says. A full
 /// one and a small one can have the same line: only a small one has a `shape`.
+/// (The seven-deuce prize: `Kind::of`.)
 fn kinds(magic: &[u8]) -> &'static [(bool, Option<bool>, Option<bool>)] {
     const NO: Option<bool> = Some(false);
     const YES: Option<bool> = Some(true);
@@ -80,6 +86,8 @@ fn kinds(magic: &[u8]) -> &'static [(bool, Option<bool>, Option<bool>)] {
         MAGIC_SIDE_GAME_SMALL => &[(true, None, YES)],
         MAGIC_TRUST_BEFORE => &[(false, YES, NO)],
         MAGIC_SIDE_GAME_BEFORE => &[(false, None, YES)],
+        MAGIC_SEVEN_DEUCE => &[(false, None, None)],
+        MAGIC_SEVEN_DEUCE_SMALL => &[(true, None, None)],
         _ => &[],
     }
 }
@@ -91,13 +99,14 @@ pub struct Kind {
     pub small: bool,
     /// Solved with the "trust the read" dial below 100%.
     pub trust: bool,
-    /// A cash game with a side game.
+    /// A cash game with a side game whose money goes with who wins the pot.
     pub side_game: bool,
 }
 
 impl Kind {
-    /// `shape`, `side_game` and `dial`: whether the header has them.
-    pub fn of(magic: &[u8], shape: bool, side_game: bool, dial: bool) -> Result<Kind, String> {
+    /// `shape` and `dial`: whether the header has them. `tree` is the header's.
+    pub fn of(magic: &[u8], shape: bool, tree: &TreeConfig, dial: bool) -> Result<Kind, String> {
+        let side_game = tree.side_gains.is_some();
         let kinds = kinds(magic);
         // (a small one that lost its shape is refused with the tree)
         let (small, its_dial, its_side_game) = *(kinds.iter())
@@ -109,6 +118,10 @@ impl Kind {
         }
         if its_dial.is_some_and(|there| there != dial) {
             return Err("bad header: its level of trust does not fit this kind of save".into());
+        }
+        let prize = [MAGIC_SEVEN_DEUCE, MAGIC_SEVEN_DEUCE_SMALL].contains(&magic);
+        if prize != tree.seven_deuce.is_some() {
+            return Err("bad header: its seven-deuce prize does not fit this kind of save".into());
         }
         Ok(Kind {
             small,
@@ -425,9 +438,11 @@ impl Solver {
     ) -> Result<(), String> {
         self.require_arenas()?;
         let dial = self.rnr_active();
+        let tree = &self.spot.config.tree;
         let magic = match dial {
+            _ if tree.seven_deuce.is_some() => MAGIC_SEVEN_DEUCE_SMALL,
             None => MAGIC_SMALL,
-            Some(_) if self.spot.config.tree.side_gains.is_some() => MAGIC_SIDE_GAME_SMALL,
+            Some(_) if tree.side_gains.is_some() => MAGIC_SIDE_GAME_SMALL,
             Some(_) => MAGIC_TRUST_SMALL,
         };
         w.write_all(magic).map_err(|e| e.to_string())?;
@@ -492,7 +507,9 @@ impl Solver {
     }
 
     fn write_full(&self, w: &mut BufWriter<std::fs::File>) -> Result<(), String> {
-        let magic = if self.rnr_active().is_some() {
+        let magic = if self.spot.config.tree.seven_deuce.is_some() {
+            MAGIC_SEVEN_DEUCE
+        } else if self.rnr_active().is_some() {
             MAGIC_TRUST
         } else if self.spot.config.tree.icm.is_some() {
             MAGIC_ICM
@@ -553,7 +570,7 @@ impl Solver {
         let kind = Kind::of(
             &magic,
             header.shape.is_some(),
-            header.config.tree.side_gains.is_some(),
+            &header.config.tree,
             acting.is_some(),
         )?;
         let small = kind.small;

@@ -25,6 +25,7 @@ fn spot() -> SpotRequest {
         ip: vec![sizes(""), sizes("50"), sizes("75")],
         icm: None,
         side_gains: None,
+        seven_deuce: None,
         positions: None,
     }
 }

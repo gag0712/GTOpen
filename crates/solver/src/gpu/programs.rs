@@ -107,6 +107,14 @@ pub fn texts() -> Result<Vec<(&'static str, String)>, String> {
     let mut texts: Vec<(&'static str, String)> = [
         ("two players", include_str!("kernels.cu")),
         ("two players, small numbers", include_str!("kernels_q.cu")),
+        (
+            "two players, seven-deuce",
+            super::seven_deuce::kernels(false),
+        ),
+        (
+            "two players, seven-deuce in small numbers",
+            super::seven_deuce::kernels(true),
+        ),
         ("three players", crate::multiway::gpu::KERNELS),
         (
             "three players, small numbers",

@@ -25,6 +25,22 @@ and an all-in could be raised by it once more (up to 1.115.4). A save from then
 belongs to the tree with that raise. `Spot::of_save` builds it when the file
 does not fit today's tree, and other bet sizes in such a solve stay on it.
 
+## Seven-deuce
+
+`seven_deuce: {gain, pay, suited?}` in `/api/spot` and `TreeConfig` (two
+players only, not with `icm`; server level 70). The prize goes with the
+winner's cards, so it is not a payoff table: call `Spot::fold_values` and
+`Spot::showdown_values` (`crates/solver/src/seven_deuce.rs`), never
+`fold_cfv`/`showdown_cfv` directly, wherever a terminal's value for a hand is
+wanted, or the prize is lost there. The walk that takes a river's endings side
+by side (`river.rs`) adds it to each of them. On a card `GpuSolver::add_prize`
+runs after the terminal kernels of a sweep, on a Mac's GPU METAL. WHY adds it
+pair by pair (`HandPrize::pair`). Every page path that fills Setup from a spot
+calls `postflopSide.set(spot)`. My Hands and Practice solve such flops with the
+prize too. Tests: `crates/solver/tests/seven_deuce.rs`, `tests/reasons.rs`,
+`river.rs`, `gpu_seven_deuce_matches_cpu` and
+`node tools/test_preflop_side_game.mjs`.
+
 ## Three players
 
 Three-player postflop (`crates/server/src/multiway_api.rs`, solver in

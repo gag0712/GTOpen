@@ -240,8 +240,12 @@ fn two_players_keep_the_side_game_and_the_dial() {
 /// ones: what is in the header tells them apart, whichever comes.
 #[test]
 fn the_lines_both_programs_had_are_read_by_their_header() {
-    let small = |line: &[u8; 10], shape, side_game, dial| {
-        let kind = Kind::of(line, shape, side_game, dial).ok()?;
+    let small = |line: &[u8; 10], shape, side_game: bool, dial| {
+        let tree = TreeConfig {
+            side_gains: side_game.then(Vec::new),
+            ..Default::default()
+        };
+        let kind = Kind::of(line, shape, &tree, dial).ok()?;
         assert_eq!((kind.side_game, kind.trust), (side_game, dial));
         Some(kind.small)
     };

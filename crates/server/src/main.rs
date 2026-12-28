@@ -924,6 +924,10 @@ struct SpotRequest {
     /// the pot, in bb (rows: the winner, first to act first).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     side_gains: Option<solver::side_game::Gains>,
+    /// The seven-deuce prize: what winning the pot with 7-2 brings and what
+    /// the other player pays of it, in bb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seven_deuce: Option<solver::seven_deuce::SevenDeucePrize>,
     /// The two players' position names, first to act first (e.g. BB, BTN).
     /// Labels only: the page shows them in place of OOP / IP. Kept in saves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1079,6 +1083,7 @@ impl SpotRequest {
                 carry_aggressor_through_checks: None, // new build: Spot records Some(false)
                 icm: self.icm.clone(),
                 side_gains: self.side_gains.clone(),
+                seven_deuce: self.seven_deuce,
             },
         })
     }
@@ -4526,6 +4531,7 @@ fn no_spot() -> SpotRequest {
         ip: Vec::new(),
         icm: None,
         side_gains: None,
+        seven_deuce: None,
         positions: None,
     }
 }
@@ -7716,7 +7722,7 @@ fn peek_save(path: &str, cap_mb: f64, storage: Storage) -> Result<PeekedSave, St
     let kind = solver::save::Kind::of(
         &magic,
         header.shape.is_some(),
-        header.config.tree.side_gains.is_some(),
+        &header.config.tree,
         trust.is_some(),
     )?;
     let small = kind.small;
@@ -7955,6 +7961,7 @@ fn spot_request_from_config(config: &SpotConfig) -> Option<SpotRequest> {
         ip: conv(&t.ip),
         icm: t.icm.clone(),
         side_gains: t.side_gains.clone(),
+        seven_deuce: t.seven_deuce,
         positions: None, // names are not part of the config; the caller adds them
     })
 }

@@ -184,10 +184,11 @@ game). Config shape (see `PreflopConfig` in
   the trust dial it goes by the range of the type that plays, never by the
   mixture. A flop with chips behind uses the numbers of `FlopPlay`, fitted on
   solved flops. Ask `pays_beyond_chips()` for "not chips alone",
-  `has_side_game()` for "money moves to seats that folded". Not priced after
-  the flop: an export carries a `side_note` that the postflop page shows.
-  Tests: `seven_deuce_*` in `side_game_tests.rs` and the seven-deuce cases of
-  the GPU suites.
+  `has_side_game()` for "money moves to seats that folded". A two-player export
+  carries `seven_deuce` (see [postflop.md](postflop.md#seven-deuce)), a
+  three-player one a `side_note` that the postflop page shows, because that
+  solver has no such prize. Tests: `seven_deuce_*` in `side_game_tests.rs` and
+  the seven-deuce cases of the GPU suites.
 - Bounties: `icm.bounties` (`{seats, elsewhere, paid, start?}`, the payouts'
   unit; the form counts in starting bounties) adds the bounties taken and a
   chip share of the ones left to every ICM outcome (`icm/bounty.rs`,
