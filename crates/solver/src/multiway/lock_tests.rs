@@ -360,6 +360,27 @@ fn a_lock_covers_the_suit_twins_and_no_other_hand() {
     assert!(!node_view(&s, &on("7s")).unwrap().locked);
 }
 
+/// The best reply is as clear on a line the two others hardly ever play.
+#[test]
+fn a_rare_line_has_its_best_reply_too() {
+    let mut s = river(Storage::F32);
+    rounds(&mut s, 60);
+    let line = [act(0), act(1), act(1)]; // check, bet, call
+    lock(&mut s, &line[..1], range(&[1.0, 1e-5])).unwrap();
+    lock(&mut s, &line[..2], range(&[1.0, 1e-5, 0.0])).unwrap();
+    let e = exploit_view(&s, &line, 0).unwrap();
+    let mut clear = 0;
+    for h in e.hands.iter().filter(|h| h.br_ev.is_some()) {
+        let evs = h.evs.as_ref().unwrap().iter().map(|ev| ev.unwrap());
+        for (plays, ev) in h.br_strategy.as_ref().unwrap().iter().zip(evs) {
+            let short = h.br_ev.unwrap() - ev;
+            assert!(*plays == 0.0 || short < 1e-3, "{}: {short}", h.combo);
+            clear += (short > 1.0) as u32;
+        }
+    }
+    assert!(clear > 20, "{clear}");
+}
+
 #[test]
 fn a_lock_means_the_same_with_and_without_suit_folding() {
     let on = |c: &str| vec![act(0), act(0), act(0), card(c)];
