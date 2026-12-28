@@ -2,6 +2,13 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.122.4 - 2026-12-28
+
+- Deep preflop games without learned flop values reach the accuracy you ask for on the processor. Some stopped short of it, however long they went on: a three-handed 200 bb game stayed 0.0046 bb off, a four-handed one 0.015 bb. The solve skipped lines that nobody takes at the moment, and what it knew about them grew old. Both get to 0.0005 bb now.
+- Where the skipping did no harm, such a game can take up to half as long again now: a six-handed 100 bb game with limps needs 13 to 16 seconds for 0.005 bb on an M1 Max, and needed 10. The other eight games we timed get there about as fast as before, or faster.
+- New games have learned flop values and have never skipped anything. Neither have graphics cards and a Mac's GPU.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.122.3 - 2026-12-28
 
 - The Preflop Lab valued some hands wrongly in pots of three players since 1.122.0: hands with a card of a pair that both opponents hold nearly all the time. Aces against two players who hold little else than aces could come out half a pot too low, or too high. In deep games without learned flop values that changed decisions, too: in a three-handed 200 bb game the big blind folded aces to an all-in and a call, which it took for a loss of 54 bb where it makes 58. With learned flop values we found wrong numbers, but no wrong decision.
