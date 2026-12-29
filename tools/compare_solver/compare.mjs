@@ -46,7 +46,8 @@ async function ask(path, body) {
   return JSON.parse(text);
 }
 
-/** { gap in % of the pot, actions, players: [{ hand: [weight, EV, equity, how often each action] }] } */
+/** { gap in % of the pot, actions, sizes: what each action puts in, players: [{ hand: [weight, EV, equity, how often
+ *  each action] }] } */
 async function ours(spot) {
   const menus = STREETS.map(street => ({ bet: spot[street]?.[0] ?? '', raise: spot[street]?.[1] ?? '', donk: '' }));
   await ask('/api/spot', {
@@ -59,9 +60,10 @@ async function ours(spot) {
     await new Promise(done => setTimeout(done, 100));
     status = await ask('/api/status');
   } while (status.state === 'running');
+  if (status.state !== 'done') throw new Error(`the solve ended as "${status.state}"${status.error ? `: ${status.error}` : ''}`);
   const view = await ask('/api/node', { path: [] });
   return {
-    gap: status.exploit_pct, actions: view.actions.map(a => a.label),
+    gap: status.exploit_pct, actions: view.actions.map(a => a.label), sizes: view.actions.map(a => (a.kind === 'bet' ? a.amount : a.kind)),
     players: view.players.map(({ hands }) => Object.fromEntries(hands.filter(h => h.reach * h.valid > 0)
       .map(h => [[h.c1, h.c2].sort((a, b) => b - a).map(cardToString).join(''), [h.reach * h.valid, h.ev, h.eq, h.strategy ?? []]]))),
   };
@@ -80,24 +82,43 @@ function theirs(spot, folder) {
   writeFileSync(question, Object.entries(lines).map(([name, value]) => `${name} = ${value}\n`).join(''));
   execFileSync(options.other, [question, answer], { stdio: 'inherit' });
   const out = JSON.parse(readFileSync(answer, 'utf8'));
-  return { ...out, gap: 100 * out.gap / spot.pot };
+  const size = action => +(/^(?:Bet|AllIn)\((\d+)\)$/.exec(action)?.[1] ?? NaN) || action.toLowerCase();
+  return { ...out, gap: 100 * out.gap / spot.pot, sizes: out.actions.map(size) };
 }
 
 const sum = list => list.reduce((s, x) => s + x, 0);
+/** An average over a range by the weights that came with it. */
+const mean = (range, of) => sum(Object.values(range).map(h => h[0] * of(h))) / sum(Object.values(range).map(h => h[0]));
+
+/** Refuses two answers that are not about the same thing: other bets, other hands, or hands that come up more often. */
+function sameSpot(a, b) {
+  const alike = (x, y) => x === y || Math.abs(x - y) <= 1; // (whole chips there)
+  if (a.sizes.length !== b.sizes.length || !a.sizes.every((x, i) => alike(x, b.sizes[i]))) {
+    throw new Error(`not the same actions: ${a.actions.join(', ')} and ${b.actions.join(', ')}`);
+  }
+  a.players.forEach((mine, p) => {
+    const other = b.players[p], hands = Object.keys(other), [all, theirs] = [mine, other].map(x => sum(Object.values(x).map(h => h[0])));
+    if (hands.length !== Object.keys(mine).length || hands.some(h => !mine[h])) throw new Error('not the same hands');
+    const off = hands.find(h => Math.abs(mine[h][0] / all / (other[h][0] / theirs) - 1) > 1e-3);
+    if (off) throw new Error(`${off} does not come up as often in both`);
+  });
+}
+
 const folder = mkdtempSync(join(tmpdir(), 'gtopen-compare-'));
 console.log('| Spot | Off perfect, ours / theirs | EV out of position, ours / theirs | Apart, of the pot | Hand by hand, mean / most | First action, ours / theirs |\n|---|---|---|---|---|---|');
 for (const [name, spot] of Object.entries(SPOTS)) {
   if (only.length && !only.includes(name)) continue;
   const a = await ours(spot), b = theirs(spot, folder);
+  try {
+    sameSpot(a, b);
+  } catch (e) {
+    throw new Error(`${name}: ${e.message}`);
+  }
   const [mine, other] = [a, b].map(x => x.players[0]), hands = Object.keys(other);
-  if (hands.length !== Object.keys(mine).length || hands.some(h => !mine[h])) throw new Error(`${name}: not the same hands`);
-  if (a.actions.length !== b.actions.length) throw new Error(`${name}: not the same actions`);
-  // both averages over the same weights: the ranges are the same at the start
-  const weight = hands.map(h => other[h][0]), all = sum(weight);
-  const mean = of => sum(hands.map((h, i) => of(h) * weight[i])) / all;
-  const ev = [mean(h => mine[h][1]), mean(h => other[h][1])], apart = h => 100 * Math.abs(mine[h][1] - other[h][1]) / spot.pot;
-  const plays = x => a.actions.map((_, k) => `${(100 * mean(h => x[h][3][k])).toFixed(1)}`).join(' ');
+  const ev = [mine, other].map(x => mean(x, h => h[1])), apart = h => 100 * Math.abs(mine[h][1] - other[h][1]) / spot.pot;
+  const plays = x => a.actions.map((_, k) => `${(100 * mean(x, h => h[3][k])).toFixed(1)}`).join(' ');
+  const by = sum(hands.map(h => other[h][0] * apart(h))) / sum(hands.map(h => other[h][0]));
   console.log(`| ${name}, ${spot.board} | ${a.gap.toFixed(3)}% / ${b.gap.toFixed(3)}% | ${ev.map(v => v.toFixed(2)).join(' / ')} | ${(100 * Math.abs(ev[0] - ev[1]) / spot.pot).toFixed(4)}% | ` +
-    `${mean(apart).toFixed(2)}% / ${Math.max(...hands.map(apart)).toFixed(2)}% | ${a.actions.join(', ')}: ${plays(mine)} / ${plays(other)} |`);
+    `${by.toFixed(2)}% / ${Math.max(...hands.map(apart)).toFixed(2)}% | ${a.actions.join(', ')}: ${plays(mine)} / ${plays(other)} |`);
 }
 rmSync(folder, { recursive: true });
