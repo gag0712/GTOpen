@@ -150,7 +150,9 @@ async fn a_model_is_reapplied_to_each_menu_and_the_parent_is_read_only() {
         let b = Arc::new(browse_lock(&solver).branch_at(&[]).unwrap());
         let sizes = parse_sizes("25 50").unwrap();
         let spot = b.spot(Some(&sizes), None).unwrap();
-        let room = (b.solve_bytes(&spot, Storage::Compressed) + spot.tree_bytes()) as f64 / 1e6;
+        let room = (b.solve_bytes(&spot, Storage::Compressed) + b.lock_bytes() + spot.tree_bytes())
+            as f64
+            / 1e6;
         let decision = Decision::Two(b);
         let tight = build(&decision, Some(&sizes), room).unwrap();
         let Game::Two(r) = (tight.start)() else {
