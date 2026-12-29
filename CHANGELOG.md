@@ -2,6 +2,12 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.134.2 - 2026-12-29
+
+- Three and four players: when you press STOP on a large flop, there may be no time to measure the accuracy once more. A save made then no longer comes with the accuracy from just before, which was not quite that of the play in it. It says none, and SOLVE measures it again.
+- Browse: SOLVE CLOSER and OTHER BET SIZES stay under a memory limit you set yourself (`SOLVER_MEM_MB`) against a player model too. Its locks are in memory three times then, and were counted once.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.134.1 - 2026-12-29
 
 - Preflop Lab, node locking: when you make a player play more hands, those hands no longer play at random later on if you had frozen that seat first and then turned HERO on for another one. In an example with three players they lost 2.5 bb each when they faced a 3-bet, and lose nothing now.
