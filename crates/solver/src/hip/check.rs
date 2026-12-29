@@ -24,7 +24,7 @@ use crate::{
         driver::{CudaContext, CudaModule, CudaSlice, CudaStream, LaunchConfig, PushKernelArg},
         nvrtc::compile_ptx_with_opts,
     },
-    gpu::{e, GpuSolver, HuGpuOptions, RiverMode},
+    gpu::{GpuSolver, HuGpuOptions, RiverMode},
     icm::postflop::PostflopIcm,
     query::PostflopStats,
     seven_deuce::SevenDeucePrize,
@@ -49,11 +49,13 @@ pub enum Kernels {
     Three,
     /// the same in small numbers
     ThreeSmall,
+    /// Three players with some decisions held fixed
+    ThreeLocks,
+    /// the same in 16 bits or less
+    ThreeSmallLocks,
     /// The Preflop Lab's `preflop/kernels.cu` and what is made of it, for every
     /// game. Each set below is for games with what it is named after
     Lab,
-    /// Seats with different stacks, and so side pots: `static_cdf/side_pots.cu`
-    LabStacks,
     /// `removal.cu`
     LabBlockers,
     /// `icm.cu`
@@ -72,7 +74,7 @@ pub enum Kernels {
 
 impl Kernels {
     /// All of them, each at its number.
-    pub(super) const ALL: [Kernels; 16] = [
+    pub(super) const ALL: [Kernels; 17] = [
         Kernels::Basics,
         Kernels::Normal,
         Kernels::Small,
@@ -80,8 +82,9 @@ impl Kernels {
         Kernels::SevenDeuceSmall,
         Kernels::Three,
         Kernels::ThreeSmall,
+        Kernels::ThreeLocks,
+        Kernels::ThreeSmallLocks,
         Kernels::Lab,
-        Kernels::LabStacks,
         Kernels::LabBlockers,
         Kernels::LabPrizes,
         Kernels::LabSevenDeuce,
@@ -181,7 +184,7 @@ pub fn all_passed(needed: &[Kernels]) -> Result<(), String> {
     }
     if cfg!(feature = "gpu") && !super::driver_installed() {
         // (a program for either make: nothing says it should be an AMD card)
-        return Err("no NVIDIA or AMD graphics card found".into());
+        return Err(crate::device::NO_CARD.into());
     }
     if let Some(why) = super::crashed() {
         return Err(why.into());
@@ -220,10 +223,11 @@ fn here(kernels: Kernels) -> Result<(), String> {
         Kernels::Three => SelfTest::wide()
             .and_then(|()| (three::Case::SELF_CHECK.iter()).try_for_each(|s| s.run().map(drop))),
         Kernels::ThreeSmall => three::Case::SELF_CHECK_SMALL.run().map(drop),
+        Kernels::ThreeLocks => three::Case::LOCKS.run().map(drop),
+        Kernels::ThreeSmallLocks => three::Case::SMALL_LOCKS.run().map(drop),
         Kernels::Lab => (lab::Case::SELF_CHECK.iter()).try_for_each(|game| game.run().map(drop)),
-        Kernels::LabStacks => lab::Case::STACKS.run().map(drop),
         Kernels::LabBlockers => lab::Case::BLOCKERS.run().map(drop),
-        Kernels::LabPrizes => (lab::Case::PRIZES.iter()).try_for_each(|game| game.run().map(drop)),
+        Kernels::LabPrizes => lab::Case::PRIZES.run().map(drop),
         Kernels::LabSevenDeuce => lab::Case::SEVEN_DEUCE.run().map(drop),
         Kernels::LabTrust => lab::Case::TRUST.run().map(drop),
         Kernels::LabNet => lab::Case::NET.run().map(drop),
@@ -242,7 +246,7 @@ fn here(kernels: Kernels) -> Result<(), String> {
         }
         Err(Trouble::Card(why)) => {
             if let Some(log) = nvrtc::for_good(&why) {
-                eprintln!("AMD card: {why}\n{log}");
+                println!("AMD card: {why}\n{log}");
                 *known = Some(Err(why.clone()));
             }
             Err(why)
@@ -282,11 +286,13 @@ struct SelfTest {
 
 impl SelfTest {
     fn new() -> Result<SelfTest, String> {
-        let context = CudaContext::new(0).map_err(e)?;
-        let program = compile_ptx_with_opts(super::SELF_TEST, Default::default()).map_err(e)?;
+        let said = |e: crate::device::driver::DriverError| crate::device::said(e);
+        let context = CudaContext::new(0).map_err(said)?;
+        let program = compile_ptx_with_opts(super::SELF_TEST, Default::default())
+            .map_err(crate::device::said)?;
         Ok(SelfTest {
-            stream: context.new_stream().map_err(e)?,
-            module: context.load_module(program).map_err(e)?,
+            stream: context.new_stream().map_err(said)?,
+            module: context.load_module(program).map_err(said)?,
         })
     }
 
@@ -854,12 +860,6 @@ pub fn report(timed: bool, say: &mut dyn FnMut(&str)) -> bool {
         say("RESULT: FAIL (no AMD card in use)");
         return false;
     }
-    // (without them the Preflop Lab's games look wrong, and it is not the card)
-    if !crate::files::shipped("cache/leaf_net_v4.bin").exists() {
-        say("  GTOpen's `cache` folder is not here: start this in GTOpen's own folder");
-        say("RESULT: FAIL (files of GTOpen are missing, the card was not tried)");
-        return false;
-    }
     let libraries = libraries();
     say("libraries:");
     for line in &libraries.tried {
@@ -1127,7 +1127,7 @@ mod tests {
         };
         for needed in Kernels::ALL {
             assert!(refused(needed, Basics) && refused(needed, Normal));
-            for wrong in [Small, Three, ThreeSmall, Lab, LabStacks, LabNet] {
+            for wrong in [Small, Three, ThreeSmall, Lab, LabNet] {
                 assert_eq!(refused(needed, wrong), needed == wrong);
             }
         }

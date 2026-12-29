@@ -34,7 +34,7 @@ export function sevenDeuceText(prize) {
  *  or '' without one. */
 export const prizeLabel = spot => (spot?.seven_deuce ? `7-2 prize ${bb(spot.seven_deuce.gain)}` : '');
 /** The same for either kind of side game. */
-export const sideLabel = spot => (Array.isArray(spot?.side_gains) ? 'side game' : prizeLabel(spot));
+export const sideLabel = spot => (spot?.side_gains ? 'side game' : prizeLabel(spot));
 
 /**
  * Builds the row after `anchor`. `names` gives the players in the order they
@@ -42,7 +42,7 @@ export const sideLabel = spot => (Array.isArray(spot?.side_gains) ? 'side game' 
  * other), `onChange` runs when the box is clicked.
  */
 export function createPostflopSideGame(anchor, { names, payouts = () => false, onChange = () => {} }) {
-  let gains = null, prize = null, note = '';
+  let gains = null, prize = null, note = '', noteFor = 0;
   const row = document.createElement('div');
   row.className = 'postflop-side';
   const label = document.createElement('label');
@@ -60,7 +60,8 @@ export function createPostflopSideGame(anchor, { names, payouts = () => false, o
   const fits = () => !payouts() && (gains ? gains.length === names().length : !!prize && names().length === 2);
   function render() {
     const priced = fits();
-    row.hidden = !priced && !note;
+    // (a note is about the flop it came with, not about one with more or fewer players)
+    row.hidden = !priced && !(note && noteFor === names().length);
     label.hidden = !priced;
     if (!row.hidden) text.textContent = !priced ? note : gains ? sideWorthText(gains, names()) : sevenDeuceText(prize);
     text.hidden = priced && !on.checked;
@@ -75,6 +76,7 @@ export function createPostflopSideGame(anchor, { names, payouts = () => false, o
       gains = Array.isArray(spot?.side_gains) ? spot.side_gains : null;
       prize = (!gains && spot?.seven_deuce) || null;
       note = spot?.side_note || '';
+      noteFor = names().length;
       on.checked = !!(gains || prize);
       render();
     },

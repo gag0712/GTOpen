@@ -5,7 +5,7 @@ use crate::device::driver::{CudaSlice, CudaStream};
 use rayon::prelude::*;
 
 use super::{e, plan::GpuPlan, small::SmallLayout, write_arena};
-use crate::{cfr::Solver, store::Store};
+use crate::{cfr::Solver, store::Store, tree::KIND_ACTION};
 
 struct ActiveBlock {
     node: u32,
@@ -47,7 +47,7 @@ impl Blocks {
     #[allow(clippy::mut_from_ref)]
     unsafe fn block(&self, off: usize, len: usize) -> &mut [f32] {
         assert!(off.checked_add(len).is_some_and(|end| end <= self.1));
-        std::slice::from_raw_parts_mut(self.0.add(off), len)
+        unsafe { std::slice::from_raw_parts_mut(self.0.add(off), len) }
     }
 }
 
@@ -108,6 +108,12 @@ impl<'a> ZeroCheck<'a> {
 }
 
 impl ArenaLayout {
+    /// No host mapping (compact host store: nothing is uploaded from or
+    /// written back into the CPU solver's stores).
+    pub(super) fn empty() -> Self {
+        Self::default()
+    }
+
     pub(super) fn new(solver: &Solver, plan: &GpuPlan, p: usize) -> Self {
         if let Some(small) = &plan.small {
             return Self {
@@ -118,7 +124,9 @@ impl ArenaLayout {
         let len = plan.arena_elements[p];
         let compact = len != solver.spot.tree.data_size[p] as usize
             || solver.spot.tree.nodes.iter().enumerate().any(|(i, n)| {
-                n.has_data() && n.player as usize == p && plan.node_data_off[i] != n.data_offset
+                n.kind == KIND_ACTION
+                    && n.player as usize == p
+                    && plan.node_data_off[i] != n.data_offset
             });
         let mut layout = Self {
             compact,
@@ -134,7 +142,7 @@ impl ArenaLayout {
             let nh = solver.spot.hands[p].len();
             let mut max_inactive = 0;
             for (i, node) in solver.spot.tree.nodes.iter().enumerate() {
-                if !node.has_data() || node.player as usize != p {
+                if node.kind != KIND_ACTION || node.player as usize != p {
                     continue;
                 }
                 let count = node.num_children as usize * nh;
@@ -205,6 +213,7 @@ impl ArenaLayout {
         self.small.as_ref()
     }
 
+    #[cfg(all(test, feature = "preflop-research"))]
     pub(super) fn upload(
         &mut self,
         stream: &Arc<CudaStream>,
@@ -264,7 +273,7 @@ impl ArenaLayout {
                 .par_iter()
                 .enumerate()
                 .for_each(|(i, node)| {
-                    if node.has_data() && node.player as usize == p {
+                    if node.kind == KIND_ACTION && node.player as usize == p {
                         let len = node.num_children as usize * nh;
                         unsafe {
                             store.read_f32(
@@ -390,7 +399,7 @@ impl ArenaLayout {
             }
             let nh = solver.spot.hands[p].len();
             for (i, node) in solver.spot.tree.nodes.iter().enumerate() {
-                if node.has_data() && node.player as usize == p {
+                if node.kind == KIND_ACTION && node.player as usize == p {
                     let len = node.num_children as usize * nh;
                     let off = node.data_offset as usize;
                     unsafe {

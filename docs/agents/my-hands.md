@@ -18,7 +18,7 @@ gitignored: a user's hands never go into the repo). A drop makes a NEW
 session of only the hands no other session holds (Pan, 2026-12-17, picked
 this over one growing session: his export is one growing file, and a second
 drop used to solve every flop again): `addFiles` reads each session's
-document for its hand ids (`knownHands`; the ids are nowhere else, and this
+document for its hand ids (`knownFrom`; the ids are nowhere else, and this
 keeps it page only), `newHands` keeps the rest and `repeatsText` says under
 the drop area how many were skipped and where they are; with nothing new no
 session is made. A hand an older session could not read (`odd`) and this
@@ -30,19 +30,23 @@ tree's nearest raise, and at each decision of the user it reads the solve's
 mix for the hand class and `POST /api/preflop/action-evs {path}`
 (`PreflopSolver::action_values`: bb per action and class, the seat's best
 reply afterwards against the others' solved play; a fold is minus what the
-seat has in). AFTER THE FLOP (two players here; for three see "Three players on
-the flop" below; four and more are not checked) the page builds one job per
-hand (`flopJob`: the two ranges of `/api/preflop/export` at the line's end,
-the real pot and stacks, the report menus with every real bet size put in
-place of the nearest one, real raises as `N.NNx`) and `POST /api/hands/run
+seat has in). When the Lab holds another game by the time the last hand is
+walked (`sameGame`), nothing of the walk is written: some of the hands were
+answered by that one. AFTER THE FLOP the page builds one job per hand that two players
+took there (three have a section below), `flopJob`: the two ranges of
+`/api/preflop/export` at the line's end, the real pot and stacks, the report menus with every real bet size put in
+place of the nearest one, real raises as `N.NNx`; then `POST /api/hands/run
 {name, jobs}` starts the hands worker: it solves each flop like a report
 board (0.3% of the pot, 600 rounds), walks the hand and prices each decision
 of the user with the best-reply values of `exploit_view`. Progress is GET
 `/api/hands/status`, `POST /api/hands/stop` stops it; results are written
-beside the session (`<name>.flops.json`) every few hands, so a stopped check
-is picked up by CHECK THE REST. Reports and a hands run both want the solver,
-so each refuses to start while the other runs (`claim_report`,
-`hands::run`), and the worker starts the report queue when it ends. Rules:
+beside the session (`<name>.flops.json`) every few hands, and at once after a
+flop three players took, which can be a quarter of an hour's work; so a stopped
+check, or a GTOpen that was closed, is picked up by CHECK THE REST. Reports and a hands run both want the solver,
+so one runs at a time: `hands::run` refuses to start while a report runs; a
+report asked for during a check waits in the queue, which the worker starts when
+it ends, and only `/api/reports/run` (the best size boxes) is refused then
+(`claim_report`). Rules:
 a decision's loss is the best SOLVED action's value less the chosen one's
 (solved: the range takes it 5% of the time after the flop, `PLAYED`, 1 in
 1,000 before it, `RARE_STEP`, or it is the one chosen, or it is a fold, which
@@ -58,6 +62,16 @@ that says why); the user's own unsolved action after the flop is priced by
 `play_sometimes` and solving on, as WHY does, and before the flop it is
 priced roughly and ends the check; the user's cards are added to their flop
 range at weight 0.05 when the solve never brings them there (`ADDED_WEIGHT`).
+
+A SIDE GAME IN THE LAB'S GAME (stand-up, squid, a prize for one seat): the hands
+are checked in it, before the flop and after it (`flopJob` and `threeJob` take the
+export's `side_gains`), so losses count its money. A hand history does not say who
+was still standing, so every hand is checked with the round as the game has it;
+the tag in the game's line tells the user. A hand with fewer players than the game
+gets a note (the side game counts all the seats), and a tournament hand is not
+checked in such a game. In a seven-deuce game a flop of two players is solved with
+the prize (`seven_deuce` of the export, `flopJob`). The solver for three has none,
+and the game's line says "not on flops of three players" (`sideGamePlayed`).
 
 ## The list, and how flops are solved
 
@@ -90,73 +104,121 @@ another program may make room). CHECK THE REST carries the number of hands
 it is for, and beside it how many of them were left out as too big (Pan,
 2026-12-11: "It's unclear to me how many of My Hands I can Check The Rest
 for"). Pan's overnight check once crawled on the processor for hours
-after a driver crash; that is what GPU only is for. A GTOpen without the part
-for graphics cards has no such box (`card` in GET `/api/hands`): there it would
-stop every check.
+after a driver crash; that is what GPU only is for. A build without the
+card engine, or a computer without the driver of an NVIDIA or AMD card, says so
+(`card` in `GET /api/hands`) and gets no tick box; with the driver installed the
+box stays even when no card answers, for that same reason. AMD's driver for
+nothing but the small graphics unit in a processor does not count.
 
-The line that names the game gets a yellow tag "rough solve" (`roughTag`, also
-in Practice) when its seats could still gain more than `ROUGH_GAP` (0.05 bb a
-hand) between them. `gameGap` reads that from the session. It says nothing with
-a player model that rules only part of its seat's play, because what that seat
-gives away is in the sum.
+A preflop game that was stopped early gets the tag "rough solve" beside its
+name (`roughTag`): what its seats can still gain is over `ROUGH_GAP`, ten
+times the Lab's target. A game with a player model or a frozen seat never
+does, because that seat's own losses are in the sum. A saved game keeps its
+last accuracy check (`Measured` in `preflop/save.rs`), so the tag is there
+after LOAD too; it is left out where the game changed since, the "trust the
+read" dial included.
 
-## Three players on the flop
+## Flops three players take
 
-Matt, 2026-12-28, of a 3-bet pot that three players saw: "Is it feasible to
-include 3 way flop hands when checking My Hands?", and of the options "Yup
-1&2": they join the normal check after the others, and each such hand has a
-button that solves it alone. Page `web/js/hand_three.js` (pure,
-`node tools/test_hand_three.mjs`), server `crates/server/src/hands_three.rs`
-(a module of `hands.rs`; `cargo test -p server hands`), reading a solve
-`crates/solver/src/multiway/played.rs` (`cargo test -p solver --lib
-multiway::played`), server level 50 (`THREE_LEVEL`).
+A hand that three players took to the flop is a job like the others
+(`threeJob` in `hand_check.js`; `crates/server/src/hands_three.rs`; `node
+tools/test_hand_three.mjs`, `cargo test -p server three`), told from a
+two-player one by its spot, which has `ranges` and is what `/api/mw/spot`
+takes. The ranges come from `/api/preflop/export3`, each seat has its own
+stack, `hero` and `who` are 0 to 2 in the order of play after the flop, and a
+player who folds on the way is a branch of the same solve. Four or more stay
+checked before the flop only, and so do three with one all-in before it. The
+page sends such a job from `THREE_LEVEL` (46) on: an older server refuses the
+whole run for one job it cannot read.
 
-- THE JOB has `three` in place of `spot`: `{spot, menus}` with the three-player
-  spot of `/api/multiway` (ranges from `/api/preflop/export3`) and a ladder of
-  bet menus, the widest first (`THREE_MENUS`, the real sizes put into each). The
-  WORKER picks the menu (`choose`): the widest whose work fits a few minutes
-  and the memory there is, counted with `MwSpot::measure` without building
-  anything. Which one it took is the result's `menu`. A flop too big at the
-  narrowest is "too big for the GPU", as with two.
-- TIME on the RTX 5090: about 0.6 ns a round for every entry the solve goes
-  through (`MwSize::swept`), 40 to 60 rounds. `CARD_WORK` is set for about a
-  minute and a half. It stops at 0.5% of the pot (`TARGET`), and a play the
-  solve hardly makes is solved on for at most 60 rounds (`ASIDE_MOST`; what it
-  earns stood still after 30 to 50). With 4 billion entries, 0.3% and no such
-  limit, small pots with deep stacks took four to eight minutes. Six real hands
-  (28 Dec 2026) then took 37 s to 3 min 40, 114 s on average, and graded the
-  played actions the same. The results are saved after every flop of three.
-- TIME on the processor goes by its threads: `CPU_WORK` and `CPU_MOST` are for
-  each one the solver runs (`on_threads`). On an M1 Max (ten threads, 29 Dec
-  2026) one needs 30 to 45 ns a round for every entry, the most in pots with
-  tight ranges, and a flop takes 80 to 130 rounds. The limits are then about three
-  and ten minutes. A normal raise with two calls 100 bb deep has 1,000
-  to 1,250 million entries on the narrowest menu with ranges from the Preflop Lab
-  (two suits), 1,700 to 2,050 with three suits, and wants 8 to 9 GB: 6 to 8 threads
-  take the first, 9 to 12 the second, four neither. An Intel cloud machine (2.1 GHz)
-  needed 47 to 54 ns. STOP leaves a round or an accuracy check where it is
-  (`iterate_until`, `progress_until`).
-- ORDER: flops of three come after all flops of two, in both orders
-  (`solve_order`): they take many times as long, and a stopped check then has
-  the most hands done.
-- THE CHOICE "include 3-way flops" stands beside GPU only (`readOpts().three`,
-  on unless the tick is taken away). The jobs are built and kept either way, so
-  the button CHECK THIS FLOP (`threeButton`, `solveOne`) works without asking
-  the Preflop Lab again. A session checked before this has no such jobs:
-  `addThree` builds them from the game open in the Lab, which has to be the
-  session's own (`isGameOf`), and says so when it is not. `rowsOf` takes the
-  choice as its fourth argument; `waits` marks a hand CHECK THE REST would solve.
-- WHAT IS READ is as with two: the mix, what each action is worth to the user's
-  two cards (their best reply afterwards against the others' solved play), the
-  loss, the equity against BOTH ranges and how often both fold to a bet.
-  `players` on a decision is how many were still in; two-player results have no
-  such field. The accuracy asked for is 0.3% of the pot, but a solve of three has
-  no guarantee that it is an equilibrium: the "?" beside THE SOLVE WITH
-  (`THREE_TIP`) says to trust the big mistakes and not the small ones.
-- NOT BUILT: WHY (it splits a bet against one opponent), which hands a line
-  means, SHARE SOLVES, and four players or more.
-- OPEN IN BROWSE fills the three-player Setup (`browseThree`): one list of
-  sizes a street for all three, no wider than the menu the check used.
+- THE MENUS. A three-player flop is many times a two-player one (a
+  single-raised pot 100 bb deep on the two-player menus: 40 GB). So the job has
+  a ladder of lean menus (`THREE_MENUS`: one bet size a street, 50 / 75 / 75,
+  and one raise of 60% on every street, on the flop only, or nowhere), each
+  with the hand's real sizes on it, and the worker takes the first one there is
+  room for (`choose`; `menu` in the result). The three share one menu (ALL
+  THREE on Setup), so OPEN IN BROWSE can build the very tree that was checked
+  (`threeSpot`). The line under the hand says which sizes it was solved with
+  and that three players have more than one equilibrium (`threeNote`).
+- THE SIZE OF A MENU is worked out without building its tree (`MwSpot::measure`:
+  the betting on one runout times the runouts; about a millisecond, where a wide
+  single-raised pot takes seconds and three quarters of a GB to build). `menus`
+  measures the ladder and `choose` builds only what may be taken. The
+  quickest-first order goes by it too (`size_of`), in the unit of a two-player
+  flop's MB: a number of three players counts ten times one of two on a graphics
+  card (timed by the original's owner on an RTX 5090) and five times without one
+  or on a Mac's GPU (`AS_TWO`; on an M1 Max two flops of two took 34 and 52 s and
+  a flop of three with three times their numbers 267 s).
+- THE CHOICE (the original's, 1.81.0): "include 3-player flops" beside GPU only
+  (`readOpts().three`, on unless the tick is taken away; shown where the session
+  has such a hand). The jobs are made and kept either way, so CHECK THIS FLOP
+  (`threeButton`, `solveOne`) solves one hand's flop without asking the Lab again.
+  `rowsOf` takes the choice as its fourth argument; its `waits` marks what CHECK
+  THE REST would solve, and `toSolve` picks what a check sends. While one runs the
+  rows go by the ids that were sent (`S.run.ids`), not by the tick, which may
+  have changed since; a check another window started names no ids. A session checked before `THREE_LEVEL` has no such jobs:
+  `threeOnFlop` finds its hands and `addThree` makes the jobs from the game that
+  is open in the Lab, which has to be the session's own (`isGameOf`), and says so
+  when it is not. What went wrong with one hand is said under that hand (`tell`),
+  and in a message naming the session once the user has gone to another (`told`).
+  FILE ORDER keeps the file's order for these flops too; the original puts them
+  last there.
+- THE LIMIT. With a graphics card: what fits it. On a Mac's GPU (`Gpu::Mac`):
+  what fits the memory that is free when the flop's turn comes. There is no
+  limit by time, since what fits is solved well within the processor's: 532
+  million entries take 9.7 GB and an M1 Max a third of a second a round. A menu
+  with no room there may still be small enough for the processor. Without
+  either: what the processor walks in a round, 200 million strategy entries per solver
+  thread (`CPU_ENTRIES_PER_THREAD`), so a flop at the limit takes about as long
+  on any computer: ten minutes on an M1 Max, some twenty on slower cores. Only
+  the leanest menu may go that far, the richer ones half of it
+  (`RICHER_SHARE`), because a check has many flops.
+  With tournament prizes or a side game a round counts 1.3 times (`PRIZES`), as
+  much longer as it takes.
+  Timed there on ten threads (2026-12-25): 617 million entries took 90 rounds
+  and 2 min 46 s to 0.3% of the pot, accuracy checks included, 0.03 processor
+  microseconds an entry and round. Short stacks get there in 20 rounds. (The
+  limit was 25 million before the processor code got its tenfold speed.) A flop
+  over the limit is left out with `left: "three"`: the row reads "preflop only"
+  with the reason, it is not counted as waiting, and TRY … AGAIN looks at those
+  once more. `SOLVER_THREE_CPU_M` moves the limit for tests.
+
+  | flop, ranges as opened and called at 100 bb | richest menu | flop raises | no raises |
+  | --- | --- | --- | --- |
+  | BTN open, SB and BB call (211, 481, 472 hands) | 4,543 M, 18.4 GB | 1,782 M, 7.2 GB | 660 M, 2.7 GB |
+  | CO open, BTN and BB call (481, 286, 123 hands) | 3,367 M, 13.7 GB | 1,362 M, 5.5 GB | 504 M, 2.0 GB |
+  | a 3-bet pot, 74, 74 and 63 hands, 90 bb behind | 119 M, 0.5 GB | 105 M, 0.4 GB | 60 M, 0.3 GB |
+
+  Four cores allow 800 M, so a wide single-raised pot is checked on nearly any
+  computer, on the leanest menu. Raises on its flop want 18 cores or a card, its
+  richest menu a card.
+- DIFFERENT STACKS. In the tree a bet of 67% of what can be won or lost is an
+  all-in. Where the hand has a bet of that size that was not all-in, the job
+  turns the rule off for the whole tree (`threeTree`: `allin_threshold` 100).
+  With the rule on, the tree would end there and the later decisions would be
+  missing without a word. What can be won or lost is the bettor's stack or the
+  largest of the others still in, whichever is less; a bet of more than that is
+  an all-in in the tree either way. The rule used to go by the bettor's own
+  stack, and so does a job kept with a session from then: it is measured again
+  when it is used (`jobNow`).
+- AFTER A SHORT ALL-IN the tree has no raise for a player who has acted, as in
+  poker ([rules](postflop.md#three-players)). If a file or a typed-in hand has
+  one all the same, the check of the hand ends there: "The hand leaves the
+  solved tree on the flop: a bet or raise the tree has no room for" (`cut.who:
+  "tree"`). The same can happen after an all-in that is a full raise to the
+  cent, because the tree rounds the bet before it to a whole percentage of the
+  pot.
+- A PLAY OF THE USER'S OWN THAT THE SOLVE HARDLY MAKES is priced as for two
+  players: the range takes it half the time and the flop is solved on
+  (`MwSolver::play_sometimes`, `multiway/aside.rs`), on the GPU that solved it
+  (`solve_aside`). Where that does not take it, the processor does, but not with
+  GPU only or over the processor's limit: the check of the hand then ends there
+  and the tag says so (`cut.who: "you"`). A fold is always priced: nothing comes
+  after it.
+- WHY goes by what the two others do, as in Browse
+  ([my-hands-replay.md](my-hands-replay.md#why)). ODDS reads the equity against
+  both others, has no MDF while three are in, and `folds` is how often
+  BOTH fold. SHARE SOLVES is never given a three-player flop.
 
 ## Live hands, typed in
 
@@ -180,13 +242,13 @@ changed hand gets a NEW id in the old one's place, so nothing kept for the
 old hand is read for it. `check('new')` checks only the hands without a
 `pre` and keeps the others' results, unless the Lab has another game open
 now: then it checks everything. `rules` in the session's `game` tells the
-games apart, a number made from the config and the player models: as many seats
-and chips has a game with other raise sizes or another rake too. `gameFit`
-compares straddles: a hand with one needs a game with the same one, and the
-other way round. It takes the game's own config, never `gameInfo`'s summary:
-that one has no `posts` and no straddle, and up to 1.64.1 CHECK THIS HAND
-refused every straddle hand and every game with a big blind ante. A hand has
-ONE ante, from each player;
+games apart, a number made from the config, the player models and the locks:
+as many seats and chips has a game with other raise sizes or another rake too.
+`gameFit` compares straddles: a hand with
+one needs a game with the same one, and the other way round. It takes the
+game's own config, never `gameInfo`'s summary: that one has no `posts` and
+no straddle, and up to 1.64.1 CHECK THIS HAND refused every straddle hand
+and every game with a big blind ante. A hand has ONE ante, from each player;
 a game's `bb_ante` is compared as each player's share of it.
 
 ## Tournament hands
@@ -249,7 +311,10 @@ UI"): the module asks `/api/hands/status` every 5 s on any tab (`watch`) and
 follows a check it did not start (`attach`), the top bar's status pill shows
 `busyText` ("checking hands · flop 13 of 2,104"; `handsBusy` in app.js, a
 click opens the tab), the run line has STOP, the hand on the solver, the pace
-and the time left, and the session list marks the busy session. Two GTOpen
+and the time left, and the session list marks the busy session. A flop that
+takes a while (three players: minutes) also says how close it is by now and
+when it will be done (`FlopClock` in `hands.rs`, `flop_pct` and `flop_left` in
+the status, `flopText` and `checkLeft` on the page). Two GTOpen
 programs can run from one folder (Pan has one on port 3737 for the phone and
 one from the Start Menu, and looked at the one that was not checking): they
 share `saves/hands/` but not their state, so the program that runs a check
@@ -265,20 +330,23 @@ other's: 77 of 100 tries in a test with two real programs). What does is
 and the worker gives it back when it ends. A program that crashes or is
 killed loses the lock with its process, so there is never a stale lock to
 clear; the file itself stays and holds nothing. The page needs nothing for this: it
-follows that check like any it did not start, and reads the session again
-when it ends (`finish`) instead of writing back its own copy. The same goes for
-the page's own check: a hand typed in on the phone while the PC checked the
-session was gone when that check ended, up to 1.72.4. `S.doc` and `S.results` are
-of the session SHOWN, not of the one checked: the user may look at another one
-and come back meanwhile. A check that ends with no page open leaves the numbers
-in the list as they were; `select` puts them right. The page also reads the
-session again before a check or a hand's WHY starts: CHECK THE REST on a page that had missed
-a newer check solved the older one's flops, with that game's ranges. The same
-before a typed hand is added, changed or deleted (`sessionNow`) and before the
-endings a dropped file brings are filled in: never write a session back from
-`S.doc`, another page may have added hands since. Dropped files are read one drop
-at a time (`addFiles`), because the next one has to know the hands and the
-session names the one before it took (`node tools/test_hand_run.mjs`).
+follows that check like any it did not start. Whoever started it, the page
+reads the session again when it ends (`finish(name)`) and before the walk's
+save, instead of writing back its own copy, and before a check or a hand's WHY
+starts (CHECK THE REST on a page that had missed a newer check solved the older
+one's flops, with that game's ranges), and the same before a typed hand
+is added or deleted (`saveTyped`, `deleteTyped`) and before the endings a
+dropped file brings are filled in: the user may have been to another
+session and back meanwhile (`S.doc` and `S.results` are of the session SHOWN,
+not of the one checked), or have added hands on another page
+(`node tools/test_hand_run.mjs`, the real page code on `tools/mini_dom.mjs`).
+A new typed session asks for the list again before it picks its name: a phone
+may have begun one of the same name since the page read it. A session deleted
+in another window is a 404 like an endpoint an older server lacks: `isGone`
+tells them apart, the page drops the session from its list, and a hand typed in
+for it goes into a new one with the next SAVE.
+Dropped files are read one drop at a time (`addFiles`): the next one has to
+know the hands and the session names the one before it took.
 Reports and solves are NOT told of each other across programs. The server's
 `seconds` only moves when a flop ends, so until the first one has the page
 counts the time itself.
@@ -321,16 +389,19 @@ which are verdicts against the solve.
 The marks are NOT in the session's document: the page writes that back whole
 (the end of a check, a typed hand), and a page open since before a phone's
 note would take the note away. They are in `saves/hands/<name>.notes.json` by
-hand id (server level 41, `NOTE_LEVEL`; hands.rs "tags and notes"), changed one
+hand id (server level 62, `NOTE_LEVEL`; hands.rs "tags and notes"), changed one
 hand at a time by `POST /api/hands/note {name, id, tag?, note?}` (a part left
 out stays, "" takes it off), and come as `notes` with every
 `/api/hands/get`, so a running check brings another window's marks along
 (`takeMarks`). Each row of the list has its hand's as `row.mark`. A change is
 sent 0.7 s after the last key, or at once when the box or the page closes
 (`keepalive`), and again every 5 s while GTOpen does not answer (`unsaved`).
-The box hangs on `document.body`, so a list drawn again under it leaves the
-typing alone (`placeMark`). A changed typed hand takes its mark along to its
-new id (`saveTyped`); deleting a session deletes the file.
+A reply that was already on its way then does not have it, so the page puts it
+on top of that one itself (`sent`): without that the note was gone from the
+page after a check, and the box opened empty over the note on disk. The box
+hangs on `document.body`, so a list drawn again under it leaves the typing
+alone (`placeMark`). A changed typed hand takes its mark along to its new id
+(`saveTyped`); deleting a session deletes the file.
 
 ## Leaks
 
@@ -417,17 +488,14 @@ the way a tracker counts it (`countHand`), beside the user's own numbers in the
 same hands. A session keeps nobody's name, so it is all of them together, never
 one player. It needs no check and no solve: a session that was not checked shows
 the buttons HANDS and OPPONENTS alone (`NO_CHECK`). THIS SESSION or ALL SESSIONS
-picks the hands, a hand in two sessions counting once. Cash games and tournaments are
-never counted together: the open session says which (`mostlyTour`). `readPool` reads them: a
-changed list makes what was read before it void (`S.pool.round`), and a session
-that could not be read is named, with TRY AGAIN. Of the filters only Date
+picks the hands, a hand in two sessions counting once. Of the filters only Date
 and Seat count and show (`POOL_KINDS`): one that picks hands by what happened in
 them would bend every number. A gap to the user's number is drawn grey, because
 another way to play is no mistake. A number counted under `FEW` times is grey.
 
-Compare `countHand` with `tools/phh/analyze_phh.py` and `bet_sizes.py` when
-changing how opportunities are counted. VPIP here excludes walks. The Date
-and Seat filters apply to the same set of hands on both sides of the table.
+The definitions are those of `tools/phh/analyze_phh.py` and `bet_sizes.py`. Held
+against both on 39,787 real hands every count was the same, but for the walks
+that VPIP leaves out here. Change them in both places.
 
 MAKE A PLAYER MODEL opens the Preflop Lab's model editor with a draft
 (`modelOf`, `newModel` in `preflop_lab.js`); it is saved there or not at all.
@@ -437,14 +505,9 @@ hands make a sensible player and a thousand make their own. The folds after the
 flop are not the table's: `foldsOf` fits the line the models play by
 ([bet_sizes.md](../bet_sizes.md)) to every bet faced, with a raise of their own
 bet, an all-in and a pot with a third player counted as the size they are folded
-to like. The usual bets and the pace are those of `query.rs` (`USUAL_BET` and
-`SIZE_SENSE` in `postflop_context.js`, `tools/test_postflop_context.mjs` compares
-them). So the model's number is mostly lower than the table's: it is the fold to
-the usual bet, 40, 55 and 50% of the pot, with two players. Which hands a player
-picks (`flatten`) can not be counted: it is the value of the type their VPIP and
-PFR make. The fold to a 4-bet follows the rule of `tools/coinpoker/analyze.py` (80 bb in
-play, less than a quarter of them in the 4-bet); without that number a model hardly ever
-folds to one ([player_types.md](../player_types.md)).
+to like. So the table can say 60% and the model 54%, the fold to the usual bet
+with two players. Which hands a player picks (`flatten`) can not be counted: it
+is the value of the type their VPIP and PFR make.
 
 ## Result column
 

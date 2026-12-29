@@ -42,14 +42,14 @@ fn main() {
     let folder = std::env::temp_dir().join(format!("gtopen-apart-test-{}", std::process::id()));
     let notes = folder.join("tried.txt");
     let good = "card: true\nrefused: None\ntrouble: None\n";
-    assert_eq!(first_program(&notes, false).0, good);
+    assert_eq!(first_program(&notes, false), good);
     let noted = fs::read_to_string(&notes).unwrap();
     assert!(noted.ends_with("\ntried: look 0 1\n"), "{noted}");
     // nothing is new any more, so there is no second program to crash
-    assert_eq!(first_program(&notes, true).0, good);
+    assert_eq!(first_program(&notes, true), good);
 
     fs::write(&notes, noted.replace("look 0 1", "look")).unwrap();
-    let (said, _) = first_program(&notes, true);
+    let said = first_program(&notes, true);
     assert!(said.starts_with("card: true\n"), "{said}");
     let why = |what: &str| format!("\n{what}: Some(\"AMD's graphics driver crashed (");
     assert!(said.contains(&why("refused")), "{said}");
@@ -58,12 +58,12 @@ fn main() {
     // another version of any of the files, and everything is new: it crashes
     // before anybody sees a card, and the reason is not lost
     fs::write(&notes, format!("other 1 1\n{noted}")).unwrap();
-    let (said, log) = first_program(&notes, true);
+    let said = first_program(&notes, true);
     assert!(
-        log.contains("AMD card: AMD's graphics driver crashed"),
-        "{log}"
+        said.starts_with("AMD card: AMD's graphics driver crashed"),
+        "{said}"
     );
-    assert!(said.starts_with("card: false\n"), "{said}");
+    assert!(said.contains("\ncard: false\n"), "{said}");
     assert!(said.contains(&why("refused")), "{said}");
     assert!(said.contains(&why("trouble")), "{said}");
     let noted = fs::read_to_string(&notes).unwrap();
@@ -73,17 +73,18 @@ fn main() {
     println!("a crash of AMD's libraries stays in the second program: ok");
 }
 
-/// What the first program says of the card, and what it logs. It has to come to
-/// its end.
-fn first_program(notes: &Path, crash: bool) -> (String, String) {
+/// What the first program says of the card. It has to come to its end.
+fn first_program(notes: &Path, crash: bool) -> String {
     let mut program = Command::new(std::env::current_exe().unwrap());
     program.env(NOTES, notes);
     if crash {
         program.env(CRASH, "1");
     }
     let end = program.output().unwrap();
-    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    let (said, log) = (text(&end.stdout), text(&end.stderr));
-    assert!(end.status.success(), "{said}{log}");
-    (said, log)
+    let said = String::from_utf8(end.stdout).unwrap();
+    assert!(end.status.success(), "{said}");
+    // (without the engines' own lines)
+    let of_card = |line: &&str| !line.starts_with("gpu: ");
+    let lines = said.lines().filter(of_card);
+    lines.map(|line| format!("{line}\n")).collect()
 }

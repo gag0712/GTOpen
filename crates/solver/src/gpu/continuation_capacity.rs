@@ -38,14 +38,16 @@ fn spot_owned(s: &Spot) -> u64 {
             + owned(&s.weights[p])
             + owned(&s.same_combo[p])
             + owned(&s.hand_perm[p]);
-        for perm in &s.hand_perm[p] {
-            n += owned(perm);
+        for list in s.hand_perm[p].iter().chain(&s.holding[p]) {
+            n += owned(list);
         }
     }
     for r in s.river.entries.iter().flatten() {
         n += size_of::<crate::game::RiverBoardEval>() as u64
             + owned(&r.sorted[0])
-            + owned(&r.sorted[1]);
+            + owned(&r.sorted[1])
+            + owned(&r.cards[0])
+            + owned(&r.cards[1]);
     }
     n
 }

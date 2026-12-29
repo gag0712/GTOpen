@@ -1,38 +1,33 @@
-// About how long something still takes, in words (web/js/time_left.js), and where a
-// running solve says it. Run: node tools/test_time_left.mjs
+// How long a running solve still takes, in words (web/js/time_left.js) and
+// where the Preflop Lab says it. Run: node tools/test_time_left.mjs
 import assert from 'node:assert/strict';
-import { LEFT_TIP, solveLeft, timeLeft } from '../web/js/time_left.js';
-import { statusChips } from '../web/js/preflop_status.js';
-
-// a check of My Hands
-assert.deepEqual([0, 50, 1000, 3 * 3600].map(timeLeft), ['', 'about a minute left', 'about 17 min left', 'about 3.0 hours left']);
+import { andLeft, solveLeft } from '../web/js/time_left.js';
+import { runningLabel } from '../web/js/preflop_status.js';
 
 const running = left_secs => ({ state: 'running', left_secs });
-const say = seconds => solveLeft(running(seconds));
-assert.deepEqual([0, 12, 49.9].map(say), Array(3).fill('under a minute left'));
-assert.deepEqual([50, 89].map(say), Array(2).fill('about a minute left'));
-assert.deepEqual([90, 200, 594].map(say), ['about 2 min left', 'about 3 min left', 'about 10 min left']);
-// a guess: from ten minutes on in steps of five, from an hour on in half hours
-assert.deepEqual([620, 740, 760, 1700, 3440].map(say),
+const say = s => solveLeft(running(s));
+
+// round words, and nothing when it is nearly done
+assert.deepEqual([0, 9.9, 10, 44, 45, 89].map(say),
+  ['', '', 'less than a minute left', 'less than a minute left', 'about a minute left', 'about a minute left']);
+assert.deepEqual([90, 200, 569].map(say), ['about 2 min left', 'about 3 min left', 'about 9 min left']);
+// from ten minutes on in steps of five: the guess is no better than that
+assert.deepEqual([600, 740, 760, 1700, 3300].map(say),
   ['about 10 min left', 'about 10 min left', 'about 15 min left', 'about 30 min left', 'about 55 min left']);
-assert.deepEqual([3460, 4400, 4600, 9000, 36000].map(say),
-  ['about 60 min left', 'about 60 min left', 'about 1.5 hours left', 'about 2.5 hours left', 'about 10.0 hours left']);
+assert.deepEqual([3600, 5400, 7000, 9000, 36000, 36e4].map(say),
+  ['about an hour left', 'about 1.5 hours left', 'about 2 hours left', 'about 2.5 hours left', 'about 10 hours left', 'days left']);
 
-// nothing while nobody can say, for a solve that is being stopped or has ended, and from an older server
-for (const st of [running(null), running(undefined), running(NaN), { state: 'done', left_secs: 100 }, { state: 'stopped' }, {}, null, undefined]) {
+// nobody can say: the first check, an older server, a solve that has ended
+for (const st of [running(null), running(undefined), running(NaN), { state: 'done', left_secs: 100 }, { state: 'stopped' }, {}, null, undefined])
   assert.equal(solveLeft(st), '');
-}
-assert.equal(solveLeft(running(300), true), '');
+assert.equal(solveLeft(running(300), true), '', 'a solve that is being stopped ends at once');
+assert.equal(andLeft(running(300)), ' \u00b7 about 5 min left');
+assert.equal(andLeft(running(null)), '');
 
-// the Preflop Lab says it in a chip beside the engine's
-const lab = { state: 'running', phase: 'iterating', iteration: 400, gap_total: 0.0123, left_secs: 130 };
-const chips = (st, opts) => statusChips(st, opts).map(c => c.label);
-assert.deepEqual(chips(lab), ['CPU', 'about 2 min left']);
-assert.equal(statusChips(lab)[1].tip, LEFT_TIP);
-assert.deepEqual(chips({ ...lab, phase: 'measuring' }), ['CPU', 'about 2 min left']);
-assert.deepEqual(chips({ ...lab, left_secs: null }), ['CPU']);
-// STOP pressed here, or on another page
-assert.deepEqual(chips(lab, { stopping: true }), ['CPU']);
-assert.deepEqual(chips({ ...lab, stopping: true }), ['CPU']);
+// the Preflop Lab's bar: only beside a gap it was read from
+const lab = { state: 'running', iteration: 400, gap_total: 0.0123, left_secs: 130 };
+assert.equal(runningLabel(lab, { clock: '1:20' }), 'solving \u00b7 iter 400 \u00b7 1:20 \u00b7 gap 0.0123 \u2192 0.0050 \u00b7 about 2 min left');
+assert.ok(!/left/.test(runningLabel(lab, { clock: '1:20', stopping: true })));
+assert.ok(!/left/.test(runningLabel({ ...lab, left_secs: null }, { clock: '1:20' })));
 
 console.log('time left: ok');

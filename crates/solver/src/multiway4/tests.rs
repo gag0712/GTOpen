@@ -2,13 +2,13 @@ use super::*;
 use crate::{
     cards::*,
     evaluator::evaluate7,
-    exit::Exit,
     icm::{
         bounty::Bounties,
         postflop::{IcmPricer, PostflopIcm},
     },
     parse_sizes,
 };
+use solver::Exit;
 use tree::{Kind, Node};
 
 fn spot_config(board: &str, ranges: [&str; 4], bets: &str, raises: &str) -> Mw4SpotConfig {
@@ -1855,11 +1855,25 @@ fn browse_with_payouts_measures_from_a_fold() {
     let aces = &root.players[0].hands[0];
     let net = prizes.progress().evs[0];
     assert!((f64::from(aces.ev.unwrap()) - (net - zero)).abs() < 1e-5);
+    // and what the pot is worth goes from there to taking it, with prizes only
+    let took = {
+        let share = 3.0;
+        let mut after = cfg.tree.stacks;
+        after[0] += 4.0 * share;
+        let icm = serde_json::from_value(serde_json::json!({ "payouts": [50.0, 30.0, 20.0] }));
+        let all = cfg.tree.stacks.map(|s| s + share).to_vec();
+        IcmPricer::new(&icm.unwrap(), all).value(&after, |_| 1)[0]
+    };
+    let worth = root.worth.unwrap();
+    assert!((worth[0] - (took - zero)).abs() < 1e-9, "{worth:?}");
+    assert!(worth.iter().all(|w| (0.1..12.0).contains(w)), "{worth:?}");
 
     let chips = solve(None);
     let first = solve(Some(&[100.0]));
     for path in [vec![], vec![act(1)], vec![act(0)], vec![act(1), act(0)]] {
         let [a, b] = [&chips, &first].map(|s| s.node_view(&path).unwrap());
+        assert!(a.worth.is_none());
+        assert!(b.worth.unwrap().iter().all(|w| (w - b.pot).abs() < 1e-9));
         for p in 0..NP {
             for (x, y) in a.players[p].hands.iter().zip(&b.players[p].hands) {
                 assert_eq!(x.ev.is_some(), a.live[p] && x.valid > 0.0);
@@ -1878,4 +1892,6 @@ fn browse_with_payouts_measures_from_a_fold() {
     assert_eq!(v.live, [true, false, false, false]);
     let won = v.players[0].hands[0].ev.unwrap();
     assert!(won.is_finite() && won > 0.0);
+    let worth = v.worth.unwrap()[0];
+    assert!((f64::from(won) - worth).abs() < 1e-5, "{won} of {worth}");
 }

@@ -273,7 +273,8 @@ pub(crate) async fn estimate(
 }
 
 /// `POST /api/reports/queue`: run the report now, or keep it in line while
-/// another one runs. Replies `{ok, queued, position?, id?}`.
+/// another one or a My Hands check runs. Replies `{ok, queued, position?, id?,
+/// behind_hands?}`.
 pub(crate) async fn add(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ReportRequest>,

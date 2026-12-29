@@ -189,12 +189,13 @@ fn match_actions(old: &Tree, a: &Node, new: &Tree, b: &Node, links: &mut Vec<Lin
     // bets and raises come in size order, so the last one is the biggest
     let mut old_agg: Vec<usize> = (0..oa.len()).filter(|&i| oa[i].is_aggressive()).collect();
     let mut new_agg: Vec<usize> = (0..na.len()).filter(|&j| na[j].is_aggressive()).collect();
-    if let (Some(&i), Some(&j)) = (old_agg.last(), new_agg.last()) {
-        if is_all_in(old, a, i) && is_all_in(new, b, j) {
-            links[j] = Link::to(i);
-            old_agg.pop();
-            new_agg.pop();
-        }
+    if let (Some(&i), Some(&j)) = (old_agg.last(), new_agg.last())
+        && is_all_in(old, a, i)
+        && is_all_in(new, b, j)
+    {
+        links[j] = Link::to(i);
+        old_agg.pop();
+        new_agg.pop();
     }
     if old_agg.len() == new_agg.len() {
         for (&i, &j) in old_agg.iter().zip(&new_agg) {
@@ -262,15 +263,13 @@ fn pair_nodes(old: &Tree, new: &Tree, shared: Option<&Spot>) -> Vec<Pair> {
                         ));
                     }
                 }
-                if a.has_data() && b.has_data() {
-                    let same = a.num_children == b.num_children
-                        && links.iter().enumerate().all(|(j, l)| *l == Link::to(j));
-                    pairs.push(Pair {
-                        old: o,
-                        new: n,
-                        links: (!same).then(|| links.clone().into_boxed_slice()),
-                    });
-                }
+                let same = a.num_children == b.num_children
+                    && links.iter().enumerate().all(|(j, l)| *l == Link::to(j));
+                pairs.push(Pair {
+                    old: o,
+                    new: n,
+                    links: (!same).then(|| links.clone().into_boxed_slice()),
+                });
             }
             _ => {}
         }
@@ -353,9 +352,7 @@ fn walked_entries(spot: &Spot, shared: bool) -> u64 {
                 }
             }
             KIND_ACTION => {
-                if node.has_data() {
-                    total += node.num_children as u64 * nh[node.player as usize];
-                }
+                total += node.num_children as u64 * nh[node.player as usize];
                 for i in 0..node.num_children as usize {
                     todo.push((tree.children[node.children_start as usize + i], dealt));
                 }
@@ -370,6 +367,7 @@ impl Solver {
     /// Multiply every regret by `k` (> 0). The strategy the regrets stand for
     /// does not change; how fast new rounds can move it does.
     pub fn scale_regrets(&mut self, k: f32) {
+        assert!(self.has_arenas(), "scale_regrets needs host arenas");
         for store in self.regrets.iter_mut() {
             store.scale_by(k);
         }
@@ -378,6 +376,7 @@ impl Solver {
     /// Multiply the sums behind every average strategy by `k` (> 0): the
     /// averages stay as they are, later rounds outweigh them sooner.
     pub fn scale_averages(&mut self, k: f32) {
+        assert!(self.has_arenas(), "scale_averages needs host arenas");
         let free = self.free_arenas.as_deref_mut().map(|f| &mut f.strat);
         for store in self.strat.iter_mut().chain(free) {
             store.scale_by(k);
@@ -445,6 +444,7 @@ impl Solver {
     /// Leave this solve's regrets for the next solve to start from. The
     /// solver is used up: call it once everything has been read from it.
     pub fn into_warm_source(self) -> WarmSource {
+        assert!(self.has_arenas(), "a warm source needs host arenas");
         WarmSource {
             sym_dirty: self.is_sym_dirty(),
             clock: self.iteration,
@@ -456,6 +456,7 @@ impl Solver {
     /// A copy of this solve's regrets for the next solve to start from. The
     /// solver stays as it is. Costs the memory of one more regret arena.
     pub fn warm_source(&self) -> WarmSource {
+        assert!(self.has_arenas(), "a warm source needs host arenas");
         WarmSource {
             sym_dirty: self.is_sym_dirty(),
             clock: self.iteration,
@@ -473,6 +474,7 @@ impl Solver {
         let (a, b) = (&self.spot.config.tree, &next.config.tree);
         let depth = |t: &TreeConfig| t.effective_stack / t.starting_pot;
         self.algo == Algorithm::Dcfr
+            && self.has_arenas()
             && (self.iteration >= WARM_CLOCK || self.carried)
             && self.locks.is_empty()
             && !self.has_fits()
@@ -491,6 +493,7 @@ impl Solver {
     /// and the ranges may differ (a hand the old solve did not have starts
     /// cold).
     pub fn can_warm_start(&self, from: &WarmSource) -> Result<(), String> {
+        self.require_arenas()?;
         if self.iteration != 0 {
             return Err("the solve has already started".into());
         }

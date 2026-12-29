@@ -16,8 +16,6 @@ use objc2_metal::{
     MTLLibrary, MTLResource, MTLResourceOptions, MTLResourceUsage, MTLSize,
 };
 
-const SOURCE: &str = include_str!("kernels.metal");
-
 pub(super) struct Device {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
@@ -27,6 +25,18 @@ pub(super) struct Device {
 pub(super) struct Kernel {
     state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     group: usize,
+}
+
+impl Kernel {
+    /// Threads of a threadgroup.
+    pub fn group(&self) -> usize {
+        self.group
+    }
+
+    /// Threads of a simdgroup.
+    pub fn lanes(&self) -> usize {
+        self.state.threadExecutionWidth()
+    }
 }
 
 /// A buffer both the CPU and the GPU see.
@@ -44,13 +54,16 @@ impl Buf {
         self.raw.gpuAddress()
     }
 
+    /// Entries of `T` it holds.
+    pub fn len<T>(&self) -> usize {
+        self.bytes / size_of::<T>()
+    }
+
     /// # Safety
     /// No kernel that writes the buffer may be queued.
     pub unsafe fn slice<T>(&self) -> &[T] {
-        std::slice::from_raw_parts(
-            self.raw.contents().as_ptr() as *const T,
-            self.bytes / size_of::<T>(),
-        )
+        let from = self.raw.contents().as_ptr() as *const T;
+        unsafe { std::slice::from_raw_parts(from, self.bytes / size_of::<T>()) }
     }
 
     /// # Safety
@@ -59,14 +72,16 @@ impl Buf {
     #[allow(clippy::mut_from_ref)]
     pub unsafe fn part<T>(&self, off: usize, len: usize) -> &mut [T] {
         assert!((off + len) * size_of::<T>() <= self.bytes);
-        std::slice::from_raw_parts_mut((self.raw.contents().as_ptr() as *mut T).add(off), len)
+        let from = self.raw.contents().as_ptr() as *mut T;
+        unsafe { std::slice::from_raw_parts_mut(from.add(off), len) }
     }
 }
 
 impl Device {
-    /// This Mac's GPU, with the kernels compiled. Apple silicon only: the
-    /// kernels use GPU addresses in a plain struct (Metal 3) and shared memory.
-    pub fn open() -> Result<Device, String> {
+    /// This Mac's GPU, with the kernels of `source` compiled. Apple silicon
+    /// only: they use GPU addresses in a plain struct (Metal 3) and shared
+    /// memory.
+    pub fn open(source: &str) -> Result<Device, String> {
         autoreleasepool(|_| {
             let device = MTLCreateSystemDefaultDevice().ok_or("no Metal device")?;
             if !device.hasUnifiedMemory()
@@ -83,7 +98,7 @@ impl Device {
             #[allow(deprecated)] // its successor needs macOS 15
             options.setFastMathEnabled(false);
             let library = device
-                .newLibraryWithSource_options_error(&NSString::from_str(SOURCE), Some(&options))
+                .newLibraryWithSource_options_error(&NSString::from_str(source), Some(&options))
                 .map_err(|e| format!("Metal compile: {}", e.localizedDescription()))?;
             let queue = device.newCommandQueue().ok_or("no Metal command queue")?;
             Ok(Device {
@@ -97,6 +112,11 @@ impl Device {
     /// Memory macOS recommends the GPU to use at most, in bytes.
     pub fn working_set(&self) -> u64 {
         self.device.recommendedMaxWorkingSetSize()
+    }
+
+    /// Bytes of threadgroup memory a kernel can have at most.
+    pub fn group_memory(&self) -> usize {
+        self.device.maxThreadgroupMemoryLength()
     }
 
     /// `group` threads at most, a multiple of the pipeline's simdgroup.
@@ -186,31 +206,6 @@ impl Device {
     }
 }
 
-/// Bytes of `data` that macOS does not count as used, by whole pages: nobody
-/// has read or written them since they were asked for, or they were squeezed.
-pub(crate) fn untouched_bytes<T>(data: &[T]) -> u64 {
-    let (from, len) = (data.as_ptr() as usize, size_of_val(data));
-    // SAFETY: only asks for a number.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    let Ok(page @ 1..) = usize::try_from(page) else {
-        return len as u64;
-    };
-    let (first, last) = (from.div_ceil(page), (from + len) / page);
-    let mut there = vec![0; last.saturating_sub(first)];
-    if there.is_empty() {
-        return 0;
-    }
-    let (at, bytes) = ((first * page) as *const c_void, there.len() * page);
-    // SAFETY: only looks at whole pages of `data`, and writes one entry for each.
-    if unsafe { libc::mincore(at, bytes, there.as_mut_ptr()) } != 0 {
-        return len as u64;
-    }
-    let there = there
-        .iter()
-        .filter(|&&p| i32::from(p) & libc::MINCORE_INCORE != 0);
-    (bytes - there.count() * page) as u64
-}
-
 pub(super) struct Encoder {
     commands: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
     enc: Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
@@ -263,35 +258,5 @@ impl Pending {
             return Err(format!("Metal: {}", why.unwrap_or_default()));
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    /// New memory, then some of it read, then all of it written.
-    #[test]
-    fn memory_nobody_has_used_is_told_from_the_rest() {
-        const MB: usize = 1 << 20;
-        // SAFETY: pages of this test's own, given back at its end.
-        let all = unsafe {
-            let (open, own) = (
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-            );
-            let at = libc::mmap(std::ptr::null_mut(), 64 * MB, open, own, -1, 0);
-            assert_ne!(at, libc::MAP_FAILED);
-            std::slice::from_raw_parts_mut(at.cast::<u8>(), 64 * MB)
-        };
-        let left = |all: &[u8]| super::untouched_bytes(all) as usize / MB;
-        assert_eq!(left(all), 64);
-        // (parts of a page at either end count for nothing)
-        assert_eq!(super::untouched_bytes(&all[1..100]), 0);
-        // macOS hands out a page for a look at it too
-        assert!(all[..16 * MB].iter().all(|&b| b == 0));
-        assert_eq!(left(all), 48);
-        all.fill(1);
-        assert_eq!(left(all), 0);
-        // SAFETY: nothing points there any more.
-        unsafe { libc::munmap(all.as_mut_ptr().cast(), all.len()) };
     }
 }

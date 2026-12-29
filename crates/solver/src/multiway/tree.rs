@@ -8,9 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::tree::{
-    allin_within, geometric_fault, geometric_to, Action, BetSize, StreetSizing, SENTINEL,
-};
+use crate::tree::{geometric, Action, BetSize, StreetSizing, FIXED_LIMIT, SAME_AMOUNT, SENTINEL};
 
 pub const NP: usize = 3;
 
@@ -35,6 +33,8 @@ pub struct MwTreeConfig {
     /// Sizing per player (action order) and street (flop, turn, river).
     /// `donk` lists are ignored: every player leads with `bet`.
     pub sizing: [[StreetSizing; 3]; NP],
+    /// A bet or raise to this share of what the player can win or lose is an
+    /// all-in (`MwRules::threshold_of_stake`).
     #[serde(default = "default_allin_threshold")]
     pub allin_threshold: f64,
     #[serde(default)]
@@ -50,21 +50,6 @@ pub struct MwTreeConfig {
     /// three players in the order of the tree. The main pot decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_gains: Option<crate::side_game::Gains>,
-    /// Tree shape switch for old saves. Until 1.74.1 a player with chips the
-    /// others cannot match had the all-in threshold measured on the whole
-    /// stack, and an all-in for less than a full raise let a player who had
-    /// already acted raise again. Unset builds the tree without either;
-    /// `save::read_head` sets `Some(true)` for a save from before, so its
-    /// numbers still fit their tree. Equal stacks give the same tree both ways.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub old_unequal_stacks: Option<bool>,
-    /// The same kind of switch for what counts as no chips left. Until 1.83.0
-    /// that was `EPS` whatever the amounts, and in stacks of millions some
-    /// trees kept decisions about what rounding leaves of an all-in. Unset, the
-    /// limit grows with the amounts (`MwTreeBuilder::eps`); `save::read_head`
-    /// sets `Some(true)` for a save that does not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub old_chip_limit: Option<bool>,
 }
 
 fn default_allin_threshold() -> f64 {
@@ -93,9 +78,29 @@ impl MwTreeConfig {
             max_raises: default_max_raises(),
             icm: None,
             side_gains: None,
-            old_unequal_stacks: None,
-            old_chip_limit: None,
         }
+    }
+
+    /// Refuse what no new spot should have. A save may: its tree is built as
+    /// it was (`MwSpot::of_save`).
+    pub(super) fn check_new(&self) -> Result<(), String> {
+        if !(self.allin_threshold > 0.0 && self.allin_threshold <= 1.0) {
+            return Err(format!(
+                "allin_threshold must be a finite fraction in (0, 1], got {}",
+                self.allin_threshold
+            ));
+        }
+        for (p, streets) in self.sizing.iter().enumerate() {
+            for (st, s) in streets.iter().enumerate() {
+                let small = |size: &&BetSize| matches!(size, BetSize::PrevMult(m) if *m <= 1.0);
+                if let Some(BetSize::PrevMult(m)) = s.raise.iter().find(small) {
+                    return Err(format!(
+                        "player {p} street {st} raise: a multiple must be more than 1x, not {m}x"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The menus (flop, turn, river) when all three players have the same
@@ -108,18 +113,56 @@ impl MwTreeConfig {
         };
         rest.iter().all(same).then_some(first)
     }
+}
 
-    /// Only these EVs can be divided by the chip pot for equity realization
-    /// (`tree::TreeConfig::chip_ev`).
-    pub fn chip_ev(&self) -> bool {
-        self.side_gains.is_none() && self.icm.as_ref().is_none_or(|icm| icm.winner_take_all())
+/// The rules a tree was built by. They have changed, and a save holds numbers
+/// for the tree it was solved on: so a tree keeps its rules, a save names them
+/// (`MwSaveHeader::rules`), and what is built from a part of a tree goes by
+/// that tree's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MwRules {
+    /// Chips under a limit are none, and the limit grows with the amounts:
+    /// what rounding leaves of a stack of millions is more than any fixed one,
+    /// and a player who has chips left would act for ever. `false`: it is
+    /// `FIXED_LIMIT`.
+    pub growing_limit: bool,
+    /// `allin_threshold` is a share of the most the player can win or lose.
+    /// `false`: of their own stack, also where nobody has as much.
+    pub threshold_of_stake: bool,
+    /// After an all-in for less than a raise, a player who has acted may only
+    /// call or fold, unless the raises since then add up to a full one.
+    /// `false`: they may raise again.
+    pub full_raise_reopens: bool,
+}
+
+impl MwRules {
+    /// Those of a new spot.
+    pub const NOW: MwRules = MwRules {
+        growing_limit: true,
+        threshold_of_stake: true,
+        full_raise_reopens: true,
+    };
+    /// Those of a save that names none.
+    pub const OLD: MwRules = MwRules {
+        growing_limit: true,
+        threshold_of_stake: false,
+        full_raise_reopens: false,
+    };
+
+    /// The same with the fixed limit: some saves in big chips need it.
+    pub fn with_fixed_limit(self) -> MwRules {
+        MwRules {
+            growing_limit: false,
+            ..self
+        }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MwNode {
     pub kind: u8,
-    /// Action node: actor. Unused elsewhere.
+    /// Action node: actor. Fold terminal: who folded last. Unused elsewhere.
     pub player: u8,
     /// Street of the node (chance nodes: the street dealt into).
     pub street: u8,
@@ -143,6 +186,7 @@ pub struct MwTree {
     pub actions: Vec<Action>,
     /// Arena elements per player (sum of actions x hands over its nodes).
     pub data_size: [u64; NP],
+    pub rules: MwRules,
 }
 
 impl MwTree {
@@ -166,44 +210,43 @@ impl MwTree {
         self.config.starting_pot / NP as f64
     }
 
-    /// Replay the validated path with the builder's f64 amounts. The node's
-    /// f32 contributions alone lose the last full raise and who can reopen.
-    pub(super) fn start_at(&self, path: &[crate::query::PathStep]) -> St {
-        let b = MwTreeBuilder::new(&self.config, 0, [0; NP], None, false);
-        let mut st = St::first(&self.config, self.root_street);
-        let mut idx = 0;
-        for step in path {
+    /// The decision that `slots` lead to from the root: an action's index at
+    /// an action node, a card's number at a chance node. `None` when they do
+    /// not lead to a decision.
+    pub fn start_at(&self, slots: impl IntoIterator<Item = usize>) -> Option<MwStart> {
+        // The line is played again from the root instead of read off a node:
+        // nodes keep the money in as f32, and the last bit of it counts (the
+        // ICM tables go by it).
+        let rules = MwTreeBuilder::new(self.rules, &self.config, 0, [0; NP], None);
+        let (mut st, mut idx) = (St::first(&self.config, self.root_street), 0);
+        for slot in slots {
             let node = &self.nodes[idx as usize];
-            let slot = match step {
-                crate::query::PathStep::Action { index } => {
-                    st = b.play(&st, self.node_actions(node)[*index]);
-                    *index
-                }
-                crate::query::PathStep::Card { card } => {
-                    st.next_street();
-                    crate::cards::card_from_str(card).unwrap() as usize
-                }
+            if slot >= node.num_children as usize || self.child(node, slot) == SENTINEL {
+                return None;
+            }
+            st = match node.kind {
+                KIND_ACTION => rules.after(&st, self.node_actions(node)[slot]).0,
+                _ => rules.deal(&st, slot as u8).0,
             };
             idx = self.child(node, slot);
-            st.to_act = self.nodes[idx as usize].player;
         }
-        // All the cards so far belong to the new root board.
-        st
+        (self.nodes[idx as usize].kind == KIND_ACTION).then_some(MwStart(st, self.rules))
     }
 }
 
 #[derive(Clone)]
-pub(super) struct St {
+struct St {
     street: u8,
     to_act: u8,
     put: [f64; NP],
     street_bet: [f64; NP],
     last_increment: f64,
     num_raises: u8,
-    acted: [bool; NP],
-    /// The bet each player had in front of them when they last acted on this
-    /// street, their own bet or raise included.
-    faced: [Option<f64>; NP],
+    /// Decisions on this street so far.
+    decisions: u32,
+    /// The bet each player faced when they last acted on this street, their own
+    /// if they made it (-1: they have not acted).
+    acted: [f64; NP],
     live: u8,
     allin: u8,
     /// Cards dealt below the root board (skip their chance slots).
@@ -211,46 +254,67 @@ pub(super) struct St {
 }
 
 impl St {
-    fn first(cfg: &MwTreeConfig, street: u8) -> Self {
-        Self {
+    fn first(cfg: &MwTreeConfig, street: u8) -> St {
+        St {
             street,
             to_act: 0,
             put: [cfg.starting_pot / NP as f64; NP],
             street_bet: [0.0; NP],
             last_increment: 0.0,
             num_raises: 0,
-            acted: [false; NP],
-            faced: [None; NP],
+            decisions: 0,
+            acted: [-1.0; NP],
             live: (1 << NP) - 1,
             allin: 0,
             dealt: 0,
         }
     }
 
-    fn next_street(&mut self) {
-        self.street += 1;
-        self.street_bet = [0.0; NP];
-        self.last_increment = 0.0;
-        self.num_raises = 0;
-        self.acted = [false; NP];
-        self.faced = [None; NP];
+    /// The highest bet of the street so far.
+    fn highest(&self) -> f64 {
+        (0..NP)
+            .filter(|&i| self.live & (1 << i) != 0)
+            .map(|i| self.street_bet[i])
+            .fold(0.0, f64::max)
     }
+}
 
-    pub(super) fn actions(&self, cfg: &MwTreeConfig, sizes: &[BetSize]) -> Vec<Action> {
-        MwTreeBuilder::new(cfg, 0, [0; NP], None, false).legal_actions(self, Some(sizes))
+/// What follows an action.
+enum Next {
+    /// The street goes on with `St::to_act`.
+    Action,
+    /// Everyone has answered: a card or the showdown.
+    StreetEnd,
+    /// One player is left.
+    Won,
+}
+
+/// A decision of a tree that another tree can begin with
+/// (`MwTreeBuilder::build_from`), and that tree's rules, so that what comes
+/// after is its own.
+#[derive(Clone)]
+pub struct MwStart(St, MwRules);
+
+impl MwStart {
+    /// What the player to act can do there with `sizes` in place of the
+    /// config's (as `MwTreeBuilder::build_from` would build it).
+    pub fn actions(&self, cfg: &MwTreeConfig, sizes: &[BetSize]) -> Vec<Action> {
+        let rules = MwTreeBuilder::new(self.1, cfg, 0, [0; NP], None);
+        rules.legal_actions(&self.0, Some(sizes))
     }
 }
 
 pub struct MwTreeBuilder<'a> {
+    rules: MwRules,
     cfg: &'a MwTreeConfig,
     board_mask: u64,
     max_nodes: Option<usize>,
     nodes: Vec<MwNode>,
     children: Vec<u32>,
     actions: Vec<Action>,
-    /// Chips under this are none. It grows with the amounts: what rounding
-    /// leaves of a stack of millions is more than `EPS`, and a player who has
-    /// chips left would act for ever.
+    /// The sizes of the first decision, in place of the config's.
+    first_sizes: Option<&'a [BetSize]>,
+    /// Chips under this are none (`MwRules::growing_limit`).
     eps: f64,
     num_hands: [u64; NP],
     data_size: [u64; NP],
@@ -259,25 +323,16 @@ pub struct MwTreeBuilder<'a> {
     one_card: bool,
 }
 
-const EPS: f64 = 1e-9;
-
 fn validate_sizes(list: &[BetSize], what: &str) -> Result<(), String> {
     for s in list {
-        match s {
-            BetSize::PotPct(p) | BetSize::AllInUpTo(p) if !p.is_finite() || *p <= 0.0 => {
-                return Err(format!("{what}: size {p} must be a positive finite number"));
-            }
-            BetSize::PrevMult(m) if !m.is_finite() || *m <= 1.0 => {
-                return Err(format!(
-                    "{what}: raise multiple '{m}x' must be finite and > 1"
-                ));
-            }
-            BetSize::Geometric(n, most) => {
-                if let Some(why) = geometric_fault(*n, *most) {
-                    return Err(format!("{what}: {why}"));
-                }
-            }
-            BetSize::PotPct(_) | BetSize::AllInUpTo(_) | BetSize::PrevMult(_) | BetSize::AllIn => {}
+        let v = match s {
+            BetSize::PotPct(p) | BetSize::AllInUpTo(p) => *p,
+            BetSize::PrevMult(m) => *m,
+            BetSize::Geometric(_, Some(most)) => *most,
+            BetSize::AllIn | BetSize::Geometric(_, None) => continue,
+        };
+        if !v.is_finite() || v <= 0.0 {
+            return Err(format!("{what}: size {v} must be a positive finite number"));
         }
     }
     Ok(())
@@ -291,7 +346,8 @@ impl<'a> MwTreeBuilder<'a> {
         num_hands: [usize; NP],
         max_nodes: Option<usize>,
     ) -> Result<MwTree, String> {
-        Self::build_with(cfg, board_mask, root_street, num_hands, max_nodes, false)
+        let rules = MwRules::NOW;
+        MwTreeBuilder::build_by(rules, cfg, board_mask, root_street, num_hands, max_nodes)
     }
 
     /// The nodes and the arena entries of the tree that `build` makes, by how
@@ -305,7 +361,9 @@ impl<'a> MwTreeBuilder<'a> {
         num_hands: [usize; NP],
         max_nodes: Option<usize>,
     ) -> Result<[(u64, u64); 3], String> {
-        let tree = Self::build_with(cfg, board_mask, root_street, num_hands, max_nodes, true)?;
+        let mut b = MwTreeBuilder::new(MwRules::NOW, cfg, board_mask, num_hands, max_nodes);
+        b.one_card = true;
+        let tree = b.whole(root_street)?;
         let mut out = [(0u64, 0u64); 3];
         for node in &tree.nodes {
             let street = match node.kind {
@@ -321,14 +379,21 @@ impl<'a> MwTreeBuilder<'a> {
         Ok(out)
     }
 
-    fn build_with(
+    /// The tree as `rules` have it, for a save (`MwSpot::of_save`).
+    pub fn build_by(
+        rules: MwRules,
         cfg: &'a MwTreeConfig,
         board_mask: u64,
         root_street: u8,
         num_hands: [usize; NP],
         max_nodes: Option<usize>,
-        one_card: bool,
     ) -> Result<MwTree, String> {
+        MwTreeBuilder::new(rules, cfg, board_mask, num_hands, max_nodes).whole(root_street)
+    }
+
+    /// The tree from the first decision on.
+    fn whole(self, root_street: u8) -> Result<MwTree, String> {
+        let cfg = self.cfg;
         if !(cfg.starting_pot > 0.0 && cfg.starting_pot.is_finite()) {
             return Err("starting pot must be a positive finite number".into());
         }
@@ -348,15 +413,6 @@ impl<'a> MwTreeBuilder<'a> {
                 "rake_pct must be a finite fraction in [0, 1) and rake_cap finite and >= 0".into(),
             );
         }
-        if !cfg.allin_threshold.is_finite()
-            || cfg.allin_threshold <= 0.0
-            || cfg.allin_threshold > 1.0
-        {
-            return Err(format!(
-                "allin_threshold must be a finite fraction in (0, 1], got {}",
-                cfg.allin_threshold
-            ));
-        }
         for (p, streets) in cfg.sizing.iter().enumerate() {
             for (st, s) in streets.iter().enumerate() {
                 validate_sizes(&s.bet, &format!("player {p} street {st} bet"))?;
@@ -366,48 +422,60 @@ impl<'a> MwTreeBuilder<'a> {
                 }
             }
         }
-        Self::new(cfg, board_mask, num_hands, max_nodes, one_card)
-            .run(St::first(cfg, root_street), None)
+        self.tree(St::first(cfg, root_street))
+    }
+
+    /// Build only what comes after a decision of a tree of this same config:
+    /// the same nodes in the same units (what each player has put in counts
+    /// from the whole tree's root). `board_mask` has the board at the
+    /// decision. `sizes` takes the place of the config's sizes at that one
+    /// decision, an all-in only where it is listed.
+    pub fn build_from(
+        cfg: &'a MwTreeConfig,
+        start: &MwStart,
+        sizes: Option<&'a [BetSize]>,
+        board_mask: u64,
+        num_hands: [usize; NP],
+        max_nodes: Option<usize>,
+    ) -> Result<MwTree, String> {
+        validate_sizes(sizes.unwrap_or_default(), "sizes")?;
+        let mut b = MwTreeBuilder::new(start.1, cfg, board_mask, num_hands, max_nodes);
+        b.first_sizes = sizes;
+        b.tree(start.0.clone())
     }
 
     fn new(
+        rules: MwRules,
         cfg: &'a MwTreeConfig,
         board_mask: u64,
         num_hands: [usize; NP],
         max_nodes: Option<usize>,
-        one_card: bool,
     ) -> Self {
         MwTreeBuilder {
+            rules,
             cfg,
             board_mask,
             max_nodes,
             nodes: Vec::new(),
             children: Vec::new(),
             actions: Vec::new(),
-            eps: match cfg.old_chip_limit {
-                Some(true) => EPS,
-                _ => EPS.max(1e-12 * (cfg.starting_pot + cfg.stacks.iter().sum::<f64>())),
+            first_sizes: None,
+            eps: match rules.growing_limit {
+                true => {
+                    SAME_AMOUNT.max(1e-12 * (cfg.starting_pot + cfg.stacks.iter().sum::<f64>()))
+                }
+                false => FIXED_LIMIT,
             },
             num_hands: num_hands.map(|n| n as u64),
             data_size: [0; NP],
-            one_card,
+            one_card: false,
         }
     }
 
-    pub(super) fn build_from(
-        cfg: &'a MwTreeConfig,
-        board_mask: u64,
-        num_hands: [usize; NP],
-        max_nodes: Option<usize>,
-        start: &St,
-        sizes: Option<&[BetSize]>,
-    ) -> Result<MwTree, String> {
-        Self::new(cfg, board_mask, num_hands, max_nodes, false).run(start.clone(), sizes)
-    }
-
-    fn run(mut self, st: St, sizes: Option<&[BetSize]>) -> Result<MwTree, String> {
+    /// The tree that begins with `st`.
+    fn tree(mut self, st: St) -> Result<MwTree, String> {
         let root_street = st.street;
-        self.action_node(st, sizes)?;
+        self.action_node(st)?;
         Ok(MwTree {
             config: self.cfg.clone(),
             root_street,
@@ -415,6 +483,7 @@ impl<'a> MwTreeBuilder<'a> {
             children: self.children,
             actions: self.actions,
             data_size: self.data_size,
+            rules: self.rules,
         })
     }
 
@@ -435,12 +504,19 @@ impl<'a> MwTreeBuilder<'a> {
         st.live & (1 << p) != 0 && st.allin & (1 << p) == 0
     }
 
+    /// Whether the player to act may raise at all: not when they have acted
+    /// and the raises since then do not add up to a full one.
+    fn reopened(&self, st: &St) -> bool {
+        let last = st.acted[st.to_act as usize];
+        !self.rules.full_raise_reopens
+            || last < 0.0
+            || st.highest() - last >= st.last_increment - self.eps
+    }
+
+    /// `only`: these sizes in place of the config's (and of its all-in).
     fn legal_actions(&self, st: &St, only: Option<&[BetSize]>) -> Vec<Action> {
         let me = st.to_act as usize;
-        let hi = (0..NP)
-            .filter(|&i| st.live & (1 << i) != 0)
-            .map(|i| st.street_bet[i])
-            .fold(0.0, f64::max);
+        let hi = st.highest();
         let facing = hi - st.street_bet[me];
         let behind = self.behind(st, me);
         // The most any other player who can still act (or is live) could match.
@@ -458,12 +534,12 @@ impl<'a> MwTreeBuilder<'a> {
             .fold(0.0, f64::max);
         let own_max = st.street_bet[me] + behind;
         let max_to = own_max.min(cover.max(hi));
-        let old = self.cfg.old_unequal_stacks == Some(true);
-        let allin_from = self.cfg.allin_threshold * if old { own_max } else { max_to };
-        // All-ins for less than a full raise do not let a player who already
-        // acted raise again, unless together they add up to one.
-        let reopened =
-            old || st.faced[me].is_none_or(|faced| hi - faced >= st.last_increment - self.eps);
+        let stake = match self.rules.threshold_of_stake {
+            true => max_to,
+            false => own_max,
+        };
+        // a bet or raise to this or more is an all-in
+        let all_in_from = max_to.min(self.cfg.allin_threshold * stake) - self.eps;
         let sizing = &self.cfg.sizing[me][st.street as usize];
         let mut out = Vec::new();
         if facing > self.eps {
@@ -471,8 +547,8 @@ impl<'a> MwTreeBuilder<'a> {
             out.push(Action::Call(hi.min(own_max)));
             let can_raise = behind > facing + self.eps
                 && st.num_raises < self.cfg.max_raises
-                && reopened
                 && others_can_act
+                && self.reopened(st)
                 && max_to > hi + self.eps;
             if can_raise {
                 let pot_after_call: f64 = st.put.iter().sum::<f64>() + facing;
@@ -482,16 +558,18 @@ impl<'a> MwTreeBuilder<'a> {
                         BetSize::PotPct(p) => hi + p / 100.0 * pot_after_call,
                         BetSize::PrevMult(m) => hi * m,
                         BetSize::AllIn => max_to,
+                        BetSize::AllInUpTo(p) => {
+                            if max_to - hi > p / 100.0 * pot_after_call + self.eps {
+                                continue;
+                            }
+                            max_to
+                        }
                         BetSize::Geometric(n, most) => {
-                            geometric_to(*n, *most, st.street, hi, pot_after_call, max_to)
+                            hi + geometric(*n, *most, st.street, pot_after_call, max_to - hi)
                         }
-                        BetSize::AllInUpTo(p) if !allin_within(max_to - hi, *p, pot_after_call) => {
-                            continue
-                        }
-                        BetSize::AllInUpTo(_) => max_to,
                     });
                 }
-                if only.is_none() && self.cfg.add_allin {
+                if self.cfg.add_allin && only.is_none() {
                     cands.push(max_to);
                 }
                 let min_to = hi + st.last_increment.max(self.eps);
@@ -500,7 +578,7 @@ impl<'a> MwTreeBuilder<'a> {
                     if to < min_to {
                         to = min_to;
                     }
-                    if to >= max_to - self.eps || to >= allin_from - self.eps {
+                    if to >= all_in_from {
                         to = max_to;
                     }
                     if to > hi + self.eps {
@@ -519,16 +597,18 @@ impl<'a> MwTreeBuilder<'a> {
                     match s {
                         BetSize::PotPct(p) => cands.push(p / 100.0 * pot),
                         BetSize::AllIn => cands.push(max_to),
+                        BetSize::AllInUpTo(p) => {
+                            if max_to <= p / 100.0 * pot + self.eps {
+                                cands.push(max_to);
+                            }
+                        }
                         BetSize::Geometric(n, most) => {
-                            cands.push(geometric_to(*n, *most, st.street, 0.0, pot, max_to))
+                            cands.push(geometric(*n, *most, st.street, pot, max_to))
                         }
-                        BetSize::AllInUpTo(p) if allin_within(max_to, *p, pot) => {
-                            cands.push(max_to)
-                        }
-                        BetSize::AllInUpTo(_) | BetSize::PrevMult(_) => {}
+                        BetSize::PrevMult(_) => {}
                     }
                 }
-                if only.is_none() && self.cfg.add_allin {
+                if self.cfg.add_allin && only.is_none() {
                     cands.push(max_to);
                 }
                 let mut tos = Vec::new();
@@ -536,7 +616,7 @@ impl<'a> MwTreeBuilder<'a> {
                     if to <= self.eps {
                         continue;
                     }
-                    if to >= max_to - self.eps || to >= allin_from - self.eps {
+                    if to >= all_in_from {
                         to = max_to;
                     }
                     tos.push(to);
@@ -553,8 +633,14 @@ impl<'a> MwTreeBuilder<'a> {
         (self.nodes.len() - 1) as u32
     }
 
-    fn action_node(&mut self, st: St, only: Option<&[BetSize]>) -> Result<u32, String> {
+    fn action_node(&mut self, st: St) -> Result<u32, String> {
         self.check_budget()?;
+        // (with the fixed limit of old saves what rounding leaves of a stack
+        // can be played, and in some spots that never ends)
+        if st.decisions > 20 + 3 * self.cfg.max_raises as u32 {
+            return Err("a player with nothing left would act for ever".into());
+        }
+        let only = self.first_sizes.take();
         let acts = self.legal_actions(&st, only);
         let n = acts.len();
         if n == 0 || n > 250 {
@@ -586,70 +672,82 @@ impl<'a> MwTreeBuilder<'a> {
         Ok(idx)
     }
 
-    fn play(&self, st0: &St, a: Action) -> St {
+    fn apply(&mut self, st: &St, a: Action) -> Result<u32, String> {
+        let (st, next) = self.after(st, a);
+        match next {
+            Next::Action => self.action_node(st),
+            Next::StreetEnd => self.street_end(st),
+            Next::Won => Ok(self.terminal(KIND_TERM_FOLD, &st)),
+        }
+    }
+
+    fn after(&self, st0: &St, a: Action) -> (St, Next) {
         let mut st = st0.clone();
-        let me = st.to_act as usize;
-        let hi = (0..NP)
-            .filter(|&i| st.live & (1 << i) != 0)
-            .map(|i| st.street_bet[i])
-            .fold(0.0, f64::max);
-        st.faced[me] = Some(hi);
+        let (me, hi) = (st.to_act as usize, st.highest());
+        st.decisions += 1;
+        st.acted[me] = hi;
         match a {
             Action::Fold => {
                 st.live &= !(1 << me);
-                st.acted[me] = true;
+                if st.live.count_ones() == 1 {
+                    return (st, Next::Won);
+                }
             }
-            Action::Check => st.acted[me] = true,
+            Action::Check => {}
             Action::Call(to) => {
                 st.put[me] += to - st.street_bet[me];
                 st.street_bet[me] = to;
-                st.acted[me] = true;
                 if self.behind(&st, me) <= self.eps {
                     st.allin |= 1 << me;
                 }
             }
             Action::Bet(to) | Action::Raise(to) => {
-                st.faced[me] = Some(to);
                 st.last_increment = st.last_increment.max(to - hi);
                 if matches!(a, Action::Raise(_)) {
                     st.num_raises += 1;
                 }
                 st.put[me] += to - st.street_bet[me];
                 st.street_bet[me] = to;
-                st.acted = [false; NP];
-                st.acted[me] = true;
+                st.acted[me] = to;
                 if self.behind(&st, me) <= self.eps {
                     st.allin |= 1 << me;
                 }
             }
         }
-        st
-    }
-
-    fn apply(&mut self, st0: &St, a: Action) -> Result<u32, String> {
-        let mut st = self.play(st0, a);
-        if st.live.count_ones() == 1 {
-            return Ok(self.terminal(KIND_TERM_FOLD, &st));
-        }
         if self.street_over(&st) {
-            return self.street_end(st);
+            return (st, Next::StreetEnd);
         }
-        match self.next_actor(&st, st.to_act as usize) {
+        match self.next_actor(&st, me) {
             Some(n) => {
                 st.to_act = n as u8;
-                self.action_node(st, None)
+                (st, Next::Action)
             }
-            None => self.street_end(st),
+            None => (st, Next::StreetEnd),
         }
+    }
+
+    /// The next street with `card` dealt, and whether anyone acts on it (with
+    /// the money in nobody does).
+    fn deal(&self, st: &St, card: u8) -> (St, bool) {
+        let mut cs = st.clone();
+        cs.street += 1;
+        cs.street_bet = [0.0; NP];
+        cs.last_increment = 0.0;
+        cs.num_raises = 0;
+        cs.decisions = 0;
+        cs.acted = [-1.0; NP];
+        cs.dealt |= 1u64 << card;
+        let acts = (0..NP).filter(|&i| Self::can_act(st, i)).count() > 1;
+        if acts {
+            cs.to_act = self.next_actor(&cs, NP - 1).unwrap() as u8;
+        }
+        (cs, acts)
     }
 
     fn street_over(&self, st: &St) -> bool {
-        let hi = (0..NP)
-            .filter(|&i| st.live & (1 << i) != 0)
-            .map(|i| st.street_bet[i])
-            .fold(0.0, f64::max);
-        (0..NP)
-            .all(|i| !Self::can_act(st, i) || (st.acted[i] && (st.street_bet[i] - hi).abs() < 1e-7))
+        let hi = st.highest();
+        let done = |i: usize| st.acted[i] == hi && (st.street_bet[i] - hi).abs() < 1e-7;
+        (0..NP).all(|i| !Self::can_act(st, i) || done(i))
     }
 
     fn next_actor(&self, st: &St, from: usize) -> Option<usize> {
@@ -663,12 +761,10 @@ impl<'a> MwTreeBuilder<'a> {
             return Ok(self.terminal(KIND_TERM_SHOWDOWN, &st));
         }
         self.check_budget()?;
-        let active = (0..NP).filter(|&i| Self::can_act(&st, i)).count();
-        let next = st.street + 1;
         let idx = self.push(MwNode {
             kind: KIND_CHANCE,
             player: 0,
-            street: next,
+            street: st.street + 1,
             num_children: 52,
             live: st.live,
             children_start: 0,
@@ -678,19 +774,15 @@ impl<'a> MwTreeBuilder<'a> {
         });
         let mut kids = vec![SENTINEL; 52];
         for card in 0..52u8 {
-            let m = 1u64 << card;
-            if (self.board_mask | st.dealt) & m != 0 {
+            if (self.board_mask | st.dealt) & 1u64 << card != 0 {
                 continue;
             }
-            let mut cs = st.clone();
-            cs.next_street();
-            cs.dealt |= m;
-            kids[card as usize] = if active <= 1 {
+            let (cs, acts) = self.deal(&st, card);
+            kids[card as usize] = if acts {
+                self.action_node(cs)?
+            } else {
                 // All-in runout: no more decisions.
                 self.street_end(cs)?
-            } else {
-                cs.to_act = self.next_actor(&cs, NP - 1).unwrap() as u8;
-                self.action_node(cs, None)?
             };
             if self.one_card {
                 break;
@@ -705,7 +797,7 @@ impl<'a> MwTreeBuilder<'a> {
     fn terminal(&mut self, kind: u8, st: &St) -> u32 {
         self.push(MwNode {
             kind,
-            player: 0,
+            player: if kind == KIND_TERM_FOLD { st.to_act } else { 0 },
             street: st.street,
             num_children: 0,
             live: st.live,
@@ -719,7 +811,7 @@ impl<'a> MwTreeBuilder<'a> {
 
 fn dedupe(v: &mut Vec<f64>) {
     v.sort_by(f64::total_cmp);
-    v.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    v.dedup_by(|a, b| (*a - *b).abs() < SAME_AMOUNT);
 }
 
 /// Payoff table for player `p` at a terminal: `pay[cq][cr]` is p's net chip
@@ -760,7 +852,7 @@ pub fn payoff_table(node: &MwNode, p: usize, rake_pct: f64, rake_cap: f64) -> [[
     let returned: f64 = layers
         .iter()
         .zip(levels.iter())
-        .filter(|((_, c), &lv)| {
+        .filter(|&((_, c), &lv)| {
             c.count_ones() <= 1 && (0..NP).filter(|&i| put[i] >= lv - 1e-7).count() == 1
         })
         .map(|(l, _)| l.0)
@@ -823,3 +915,7 @@ pub fn others(p: usize) -> (usize, usize) {
         _ => (0, 1),
     }
 }
+
+#[cfg(test)]
+#[path = "rules_tests.rs"]
+mod rules_tests;

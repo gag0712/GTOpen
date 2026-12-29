@@ -12,24 +12,18 @@ use rayon::prelude::*;
 use solver::{
     datagen::{self, ExampleInputs, JobHeader},
     datagen_mix::Book,
-    datagen_turn::{self, Deal, TurnGap, TurnInputs, TurnRecord},
+    datagen_turn::{self, Deal, TurnInputs, TurnRecord},
     Solver, Spot,
 };
 
 use super::{fail, mix_for, use_gpu, vram_cap, EnvOpts, MixProblem, Opts};
 use crate::{solve_quiet, WhenFull};
 
-/// A re-solve of a turn spot may differ from the upload by this much on
-/// average (a fraction of the pot, hands weighted by the ranges).
+/// A re-solve of a turn spot may differ from the upload by this much
+/// (fractions of the pot: mean weighted by the ranges, and the largest among
+/// the hands a range really holds).
 const MAX_MEAN_TURN: f64 = 0.01;
-/// And this much of a range may be more than [`datagen_turn::FAR_OFF`] apart.
-/// There is no limit for a single hand: a rare one is so small a part of a
-/// range that two good solves can price it a fifth of the pot apart.
-const MAX_FAR_TURN: f64 = 0.10;
-/// Closer than this on average, a re-solve clearly went the way the upload's
-/// did. Otherwise the spot is solved once more at the pace of the versions
-/// before 1.86.1 ([`solver::Algorithm::published`]), see [`gaps_to_uploads`].
-const SAME_WAY: f64 = 0.001;
+const MAX_DIFF_TURN: f64 = 0.06;
 /// The ranges a flop solve leads to may differ from the upload by this much
 /// ([`datagen_turn::range_distance`]): half of a deal's ranges by less than
 /// the first, every one by less than the second.
@@ -136,11 +130,7 @@ fn reach_turns(
     let gpu = use_gpu();
     let spot = Spot::new(flop.spot_config())?;
     let mut solver = Solver::with_storage(Arc::new(spot), env.storage_for(gpu));
-    // The pool's check solves this flop again and compares the ranges after as
-    // many rounds, and uploads come from many versions. So it keeps the pace of
-    // the version that made the first turn spots: a solve that forgets its
-    // first rounds sooner plays other ranges when it is stopped halfway.
-    solver.algo = env.algo.published();
+    solver.algo = datagen_turn::flop_algorithm(env.algo);
     solver.use_isomorphism = env.iso;
     // no accuracy to reach: it stops after its rounds
     solve_quiet(&mut solver, rounds, -1.0, gpu, WhenFull::UseCpu);
@@ -172,68 +162,6 @@ fn solve_turns(
             .map(|s| solve_turn(s, target, max_iters, env, false))
             .collect()
     }
-}
-
-/// How far uploaded turn spots are from a re-solve. Versions of GTOpen solve
-/// at one of two paces and stop at other, equally good answers, which for one
-/// spot in several hundred are as far apart as a wrong solve would be. So a spot
-/// that does not come out close is solved at the older pace too, and one of
-/// the two counts ([`better`]). True beside a gap: the older pace's.
-fn gaps_to_uploads(
-    uploads: &[&TurnRecord],
-    target: f64,
-    max_iters: u32,
-    env: &EnvOpts,
-) -> Result<Vec<(TurnGap, bool)>, String> {
-    let solve = |which: &[&TurnRecord], env: &EnvOpts| -> Result<Vec<TurnGap>, String> {
-        let spots: Vec<TurnInputs> = which.iter().map(|r| r.inputs.clone()).collect();
-        let mine = solve_turns(&spots, target, max_iters, env)?;
-        Ok(which
-            .iter()
-            .zip(&mine)
-            .map(|(r, m)| datagen_turn::compare_turn_values(&r.inputs.range, &m.values, &r.values))
-            .collect())
-    };
-    let mut gaps: Vec<_> = solve(uploads, env)?
-        .into_iter()
-        .map(|gap| (gap, false))
-        .collect();
-    let apart: Vec<usize> = (0..gaps.len()).filter(|&i| doubtful(&gaps[i].0)).collect();
-    let older = EnvOpts {
-        algo: env.algo.published(),
-        ..*env
-    };
-    if older.algo != env.algo {
-        let again: Vec<&TurnRecord> = apart.iter().map(|&i| uploads[i]).collect();
-        for (&i, gap) in apart.iter().zip(solve(&again, &older)?) {
-            gaps[i] = better(gaps[i].0, gap);
-        }
-    }
-    Ok(gaps)
-}
-
-/// Whether a re-solve is within both limits of the check.
-fn agrees(gap: &TurnGap) -> bool {
-    gap.mean <= MAX_MEAN_TURN && gap.far <= MAX_FAR_TURN
-}
-
-/// Whether a spot is worth a solve at the older pace. The average alone does
-/// not tell: it is taken over both ranges, so much of a narrow range can be
-/// far off beside a wide one that fits.
-fn doubtful(gap: &TurnGap) -> bool {
-    gap.mean > SAME_WAY || !agrees(gap)
-}
-
-/// Which of two re-solves of a spot counts, and whether it is the older
-/// pace's: the one within both limits, else the closer on average. The
-/// numbers of the two are never mixed.
-fn better(newer: TurnGap, older: TurnGap) -> (TurnGap, bool) {
-    let take_older = match (agrees(&newer), agrees(&older)) {
-        (true, false) => false,
-        (false, true) => true,
-        _ => older.mean < newer.mean,
-    };
-    (if take_older { older } else { newer }, take_older)
 }
 
 /// Solve a whole job of the turn mix `mix` into
@@ -480,8 +408,6 @@ pub fn verify_turn(file: &str, o: &Opts, env: &EnvOpts) -> ! {
         }
     }
     let mut resolved = Vec::new();
-    // the examples whose re-solve at the older pace counted
-    let mut older_pace = Vec::new();
     let mut ranges = serde_json::Value::Null;
     if let Some(h) = &header {
         if h.format_version != datagen_turn::FORMAT_TURN_VERSION
@@ -571,24 +497,24 @@ pub fn verify_turn(file: &str, o: &Opts, env: &EnvOpts) -> ! {
                         picks.push(i);
                     }
                 }
-                let again: Vec<&TurnRecord> = picks.iter().map(|&i| &records[i]).collect();
-                match gaps_to_uploads(&again, h.target_pct, h.max_iterations, env) {
-                    Ok(gaps) => {
-                        for (&i, (gap, older)) in picks.iter().zip(&gaps) {
-                            if *older {
-                                older_pace.push(i);
-                            }
-                            if !agrees(gap) {
-                                errors.push(format!(
-                                    "example {i}: re-solve differs (mean {:.4} pot, {:.1}% of a range far off)",
-                                    gap.mean,
-                                    100.0 * gap.far
-                                ));
+                let again: Vec<TurnInputs> =
+                    picks.iter().map(|&i| records[i].inputs.clone()).collect();
+                match solve_turns(&again, h.target_pct, h.max_iterations, env) {
+                    Ok(mine) => {
+                        for (&i, m) in picks.iter().zip(&mine) {
+                            let r = &records[i];
+                            let (mean, max) = datagen_turn::compare_turn_values(
+                                &r.inputs.range,
+                                &m.values,
+                                &r.values,
+                            );
+                            if mean > MAX_MEAN_TURN || max > MAX_DIFF_TURN {
+                                errors.push(format!("example {i}: re-solve differs (mean {mean:.4}, max {max:.4} pot)"));
                             }
                             resolved.push(datagen::VerifyResult {
                                 index: i as u32,
-                                mean_abs_diff: gap.mean,
-                                max_abs_diff: gap.max,
+                                mean_abs_diff: mean,
+                                max_abs_diff: max,
                             });
                         }
                     }
@@ -627,44 +553,9 @@ pub fn verify_turn(file: &str, o: &Opts, env: &EnvOpts) -> ! {
         "examples": records.len(),
         "errors": errors,
         "resolved": resolved,
-        "older_pace": older_pace,
         "ranges": ranges,
     });
     println!("{summary}");
     std::io::stdout().flush().ok();
     std::process::exit(if errors.is_empty() { 0 } else { 2 });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn gap(mean: f64, far: f64) -> TurnGap {
-        TurnGap {
-            mean,
-            far,
-            max: far,
-        }
-    }
-
-    #[test]
-    fn a_re_solve_within_both_limits_counts_before_a_closer_one() {
-        // closer on average, but too much of a range far off
-        let (near, fits) = (gap(0.004, 0.12), gap(0.006, 0.09));
-        assert_eq!(better(near, fits), (fits, true));
-        assert_eq!(better(fits, near), (fits, false));
-        // both fit, or neither: the closer one, with its own numbers
-        assert_eq!(better(fits, gap(0.001, 0.0)), (gap(0.001, 0.0), true));
-        let (a, b) = (gap(0.02, 0.05), gap(0.005, 0.3));
-        assert_eq!(better(a, b), (b, true));
-        assert!(!agrees(&better(a, b).0), "two half fits do not make one");
-    }
-
-    #[test]
-    fn a_narrow_range_far_off_is_solved_again() {
-        assert!(!doubtful(&gap(0.001, 0.1)));
-        assert!(doubtful(&gap(0.002, 0.0)));
-        assert!(doubtful(&gap(0.0009, 0.12)), "a small average hides it");
-        assert!(doubtful(&gap(f64::NAN, 0.0)) && !agrees(&gap(f64::NAN, 0.0)));
-    }
 }

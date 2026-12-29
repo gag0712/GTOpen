@@ -203,7 +203,7 @@ fn both_storage_modes_carry_the_same_regrets() {
     );
     let mut carried = 0;
     for (idx, node) in spot.tree.nodes.iter().enumerate() {
-        if !node.has_data() {
+        if node.kind != solver::tree::KIND_ACTION {
             continue;
         }
         let p = node.player as usize;

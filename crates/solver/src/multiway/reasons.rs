@@ -1,5 +1,6 @@
 //! Why a hand bets with three players: what a bet earns more than a check (a
-//! raise more than a call), split by what the two other players DO.
+//! raise more than a call, either more than a fold), split by what the two
+//! other players DO.
 //!
 //! The two-player split (`crate::reasons`) goes by what the opponent holds.
 //! With two opponents that would claim too much: when one folds and the other
@@ -26,14 +27,14 @@
 //! lock. An action the range takes less than `PLAYED` of the time has no
 //! solved line to walk, so the caller asks `rare_step` first.
 //!
-//! EVS are on the scale of `/node` (`query::display_ev`). With prizes or a side
-//! game a fold is worth something else against every holding, so where the
-//! bettor can fold, that line is walked and split like the base action's.
-//!
 //! STEPS. This street's betting is short; the time goes into the cards behind
 //! it. A step values one card of one chance node, so that a server can let
 //! others at the solver in between; `reasons_finish` takes the sums back up
 //! through the betting.
+//!
+//! ONE HAND (`MwReasonsPlan::for_hand`) costs less than the range: its play is
+//! still picked against the whole ranges, but the groups only walk the line
+//! it picked.
 
 use std::{
     collections::HashMap,
@@ -47,13 +48,12 @@ use serde::Serialize;
 use super::{
     eval::{compatible_mass, folded_cfv, standing_mass, terminal_cfv},
     game::MwRiverEval,
-    query::{action_views, display_ev, ev_budget, perm_index, walk},
+    query::{action_views, ev_budget, folds_for_prizes, walk},
     solver::{opponents_dead, possible_cards, Dealt, MwSolver, Reaches},
     tree::{others, MwNode, KIND_ACTION, KIND_CHANCE, NP},
 };
 use crate::{
     cards::combo_to_string,
-    exit::Exit,
     query::PathStep,
     reasons::{RareStep, PLAYED},
     scratch::Buf,
@@ -95,6 +95,11 @@ pub struct MwReasonsPlan {
     pub target: usize,
     /// The solver's round the plan was made at.
     pub iteration: u32,
+    /// Quick enough to wait for (`ev_budget`): not on the first street of a
+    /// very big tree.
+    pub quick: bool,
+    /// The one hand asked about, by its place in `/node`; none: every hand.
+    only: Option<usize>,
     /// The decision and the reaches there, on the branch the solver visits;
     /// `swap` (index into `suit_perms`) leads there from the board on screen.
     node: u32,
@@ -111,7 +116,8 @@ pub struct MwReasonsPlan {
     /// The line behind the base action, then the ends of `lines`, and last,
     /// with `folds`, the line behind a fold.
     places: Vec<Place>,
-    /// EVs count from a fold that has to be walked for it.
+    /// With prizes at stake a fold is priced too, unless it is the base: that
+    /// is what EVs are counted from (`query::zeros`).
     folds: bool,
     /// The chance nodes this street's betting ends in, and the cards to value
     /// there.
@@ -120,6 +126,12 @@ pub struct MwReasonsPlan {
 }
 
 impl MwReasonsPlan {
+    /// The split of this hand alone (its place in `/node`).
+    pub fn for_hand(mut self, hand: usize) -> Self {
+        self.only = Some(hand);
+        self
+    }
+
     /// How many steps there are (none on the river).
     pub fn len(&self) -> usize {
         self.steps.len()
@@ -130,12 +142,8 @@ impl MwReasonsPlan {
     }
 }
 
-/// The sums over the cards valued so far, a row per reach of each chance
-/// node, and the caller's labels of the other players' hands.
-pub struct MwReasonsAcc {
-    sums: Vec<Vec<f32>>,
-    labels: [Vec<u16>; NP],
-}
+/// The sums over the cards valued so far, a row per reach of each chance node.
+pub struct MwReasonsAcc(Vec<Vec<f32>>);
 
 /// The players who fold to the bet and the ones who stay in.
 #[derive(Debug, Clone, Serialize)]
@@ -240,9 +248,7 @@ impl BestReply<'_> {
                     return out.copy_from_slice(values);
                 }
                 let hands = hands.map(|h| self.with_twins(node, dealt, h));
-                // (a split is left between its steps, never inside a walk)
-                let exit = Exit::when(&|| false);
-                s.chance_node(node, p, reach, dealt, &exit, out, &|_, c, r, d, o| {
+                s.chance_node(node, p, reach, dealt, out, &|_, c, r, d, o| {
                     self.walk(c, r, d, hands.as_deref(), o)
                 });
             }
@@ -354,7 +360,18 @@ impl MwSolver {
     /// The first step of `path` that the range taking it takes less than
     /// `PLAYED` of the time: nothing behind it was solved.
     pub fn rare_step(&self, path: &[PathStep]) -> Result<Option<RareStep>, String> {
-        let path = self.canonical_path(path);
+        self.step_under(path, PLAYED, true)
+    }
+
+    /// The first step of `path` that the range taking it takes less than
+    /// `limit` of the time. Without `locked` a step the user locked does not
+    /// count.
+    pub fn step_under(
+        &self,
+        path: &[PathStep],
+        limit: f32,
+        locked: bool,
+    ) -> Result<Option<RareStep>, String> {
         let mut street = self.spot.tree.root_street;
         for (i, step) in path.iter().enumerate() {
             let PathStep::Action { index } = step else {
@@ -363,7 +380,7 @@ impl MwSolver {
             };
             let (player, freqs, actions) = self.range_play(&path[..i])?;
             let share = *freqs.get(*index).ok_or("no such action")? as f32;
-            if share < PLAYED {
+            if share < limit && (locked || !self.is_locked_at(&path[..i])) {
                 return Ok(Some(RareStep {
                     player: player as u8,
                     street,
@@ -391,18 +408,12 @@ impl MwSolver {
         if node.kind != KIND_ACTION {
             return Err("nobody acts here".into());
         }
-        if !ev_budget(self, node).0 {
-            let street = ["flop", "turn", "river"][node.street as usize];
-            return Err(format!(
-                "This spot is too big to work out WHY on the {street}. Pick a decision on a later street."
-            ));
-        }
         let p = node.player as usize;
         let acts = spot.tree.node_actions(node);
-        // check or call, then bets and raises by size
+        // fold, check or call, then bets and raises by size
         let loud = |a: usize| match acts.get(a) {
             None => Err("no such action"),
-            Some(Action::Fold) => Err("with three players WHY does not compare with a fold"),
+            Some(Action::Fold) => Ok(-1.0),
             Some(Action::Check | Action::Call(_)) => Ok(0.0),
             Some(Action::Bet(x) | Action::Raise(x)) => Ok(*x),
         };
@@ -422,7 +433,8 @@ impl MwSolver {
         };
         if loud(target)? <= loud(base)? {
             return Err(
-                "the action to explain must be a bet or a raise, against a check, a call or a smaller bet"
+                "the action to explain must be the louder of the two: a call against a fold, \
+                 a bet or a raise against a check or a call, a bigger bet against a smaller one"
                     .into(),
             );
         }
@@ -445,16 +457,14 @@ impl MwSolver {
             node: spot.tree.child(node, a),
             reach: whole.clone(),
         };
+        let fold = folds_for_prizes(spot, node, p);
         let mut places = vec![below(base)];
         places.extend(lines.iter().map(|l| Place {
             node: l.node,
             reach: vec![l.reach.clone()],
         }));
-        // (a fold is the first action where there is one)
-        let folds = spot.icm.is_some() && matches!(acts[0], Action::Fold);
-        if folds {
-            places.push(below(0));
-        }
+        let folds = fold.is_some_and(|a| a != base);
+        places.extend(fold.filter(|_| folds).map(below));
         let mut deals = Vec::new();
         for at in &places {
             self.deals_below(at.node, p, at.reach.clone(), &mut deals);
@@ -470,10 +480,16 @@ impl MwSolver {
             base,
             target,
             iteration: self.iteration,
+            quick: ev_budget(self, node).0,
+            only: None,
             node: idx,
             dealt,
             reach,
-            swap: perm_index(spot, &perm)?,
+            swap: spot
+                .suit_perms
+                .iter()
+                .position(|pm| *pm == perm)
+                .unwrap_or(0),
             lines,
             groups,
             products,
@@ -549,25 +565,10 @@ impl MwSolver {
         }
     }
 
-    /// Empty sums for `plan`. `labels`: the caller's label of every hand of
-    /// the other players, in the order of `/node`. A player who is in the hand
-    /// needs one for each: that is refused here, before a card is valued.
-    pub fn reasons_acc(
-        &self,
-        plan: &MwReasonsPlan,
-        labels: &[Vec<u16>; NP],
-    ) -> Result<MwReasonsAcc, String> {
-        let live = self.node(plan.node).live;
-        let fits = |o: usize| labels[o].len() == self.spot.hands[o].len();
-        if (0..NP).any(|o| o != plan.player && live & (1 << o) != 0 && !fits(o)) {
-            return Err("groups must label every hand of the other players".into());
-        }
+    pub fn reasons_acc(&self, plan: &MwReasonsPlan) -> MwReasonsAcc {
         let nh = plan.reach[plan.player].len();
         let sums = |at: &Place| vec![0f32; at.reach.len() * nh];
-        Ok(MwReasonsAcc {
-            sums: plan.deals.iter().map(sums).collect(),
-            labels: labels.clone(),
-        })
+        MwReasonsAcc(plan.deals.iter().map(sums).collect())
     }
 
     /// Value the cards of `steps` and add them to the sums.
@@ -575,13 +576,18 @@ impl MwSolver {
         let p = plan.player;
         let nh = plan.reach[p].len();
         let steps = &plan.steps[steps];
+        let only = plan.only.map(|h| self.spot.hand_perm[p][plan.swap][h]);
+        let asked: Vec<bool> = (0..nh)
+            .map(|i| only.is_none_or(|h| h as usize == i))
+            .collect();
         let value = |&(k, card): &(usize, u8)| {
             let at = &plan.deals[k];
+            let node = self.node(at.node);
             let reach: Vec<_> = at.reach.iter().map(row).collect();
             let reply = self.best_reply(p, HashMap::new());
             let below = |rows: Reaches, hands: Option<&[bool]>| {
                 self.card_values(
-                    self.node(at.node),
+                    node,
                     p,
                     rows,
                     plan.dealt,
@@ -594,7 +600,8 @@ impl MwSolver {
             // them every hand then only goes down its own line
             let mut out = below(&reach[..1], None).to_vec();
             if reach.len() > 1 {
-                out.extend_from_slice(&below(&reach[1..], Some(&vec![true; nh])));
+                let asked = reply.with_twins(node, plan.dealt, &asked);
+                out.extend_from_slice(&below(&reach[1..], Some(&asked)));
             }
             out
         };
@@ -602,7 +609,7 @@ impl MwSolver {
         for (&(k, card), values) in steps.iter().zip(&values) {
             let cards = self.next_cards(self.node(plan.deals[k].node), plan.dealt);
             for next in cards.iter().filter(|n| n.stands == card) {
-                let rows = acc.sums[k].chunks_exact_mut(nh);
+                let rows = acc.0[k].chunks_exact_mut(nh);
                 for (out, values) in rows.zip(values.chunks_exact(nh)) {
                     self.add_card(p, next, values, out);
                 }
@@ -610,19 +617,30 @@ impl MwSolver {
         }
     }
 
-    /// The split from the finished sums.
-    pub fn reasons_finish(&self, plan: &MwReasonsPlan, acc: MwReasonsAcc) -> MwReasonsView {
+    /// The split from the finished sums. `labels`: the caller's label of every
+    /// hand of the other players, in the order of `/node`.
+    pub fn reasons_finish(
+        &self,
+        plan: &MwReasonsPlan,
+        acc: MwReasonsAcc,
+        labels: &[Vec<u16>; NP],
+    ) -> Result<MwReasonsView, String> {
         let spot = &*self.spot;
         let p = plan.player;
         let nh = spot.hands[p].len();
         let node = self.node(plan.node);
         let (q, r) = others(p);
         let in_hand = |o: usize| node.live & (1 << o) != 0;
-        let MwReasonsAcc { sums, labels } = acc;
+        if [q, r]
+            .iter()
+            .any(|&o| in_hand(o) && labels[o].len() != spot.hands[o].len())
+        {
+            return Err("groups must label every hand of the other players".into());
+        }
 
         // this street's betting, on top of the cards behind it
         let mut known = HashMap::new();
-        for (at, mut sums) in plan.deals.iter().zip(sums) {
+        for (at, mut sums) in plan.deals.iter().zip(acc.0) {
             let inv = 1.0 / possible_cards(self.node(at.node));
             sums.iter_mut().for_each(|x| *x *= inv);
             known.insert(at.node, sums);
@@ -646,7 +664,7 @@ impl MwSolver {
         for (line, values) in plan.lines.iter().zip(ends) {
             add(&mut made[group(line.live)], values, 1.0);
         }
-        // what a line walked with the whole ranges makes against each group
+        // a line that takes no notice of the groups, split into them
         let split = |of: &[f32]| {
             let mut out = vec![vec![0f64; nh]; plan.groups.len()];
             let rest = group(plan.rest);
@@ -659,6 +677,12 @@ impl MwSolver {
             out
         };
         let base_made = split(base);
+        // what giving up makes, where that is not the same against everybody
+        let fold_made = match folds_for_prizes(spot, node, p) {
+            Some(_) if plan.folds => Some(split(ends.last().unwrap())),
+            Some(_) => Some(base_made.clone()),
+            None => None,
+        };
 
         let mass = |r: &Reach| {
             let mut out = vec![0f32; nh];
@@ -736,21 +760,10 @@ impl MwSolver {
             })
             .collect();
 
-        // EVs as `/node` has them, for each group against its own holdings
-        let floats = |x: &[f64]| x.iter().map(|&x| x as f32).collect::<Vec<_>>();
-        let often: Vec<_> = stats.iter().map(|st| floats(&st.often)).collect();
-        let folds: Vec<Vec<Vec<f32>>> = match ends.last() {
-            Some(fold) if plan.folds => split(fold).iter().map(|f| vec![floats(f)]).collect(),
-            _ => vec![Vec::new(); stats.len()],
-        };
-        let evs: Vec<_> = often
-            .iter()
-            .zip(&folds)
-            .map(|(often, fold)| display_ev(self, node, node.live, p, often, fold))
-            .collect();
-
         let sigma = self.average_strategy(plan.node);
+        let given_up = spot.given_up(node, p);
         let hands = (0..nh)
+            .filter(|&shown| plan.only.is_none_or(|h| h == shown))
             .map(|shown| {
                 let h = &spot.hands[p][shown];
                 let i = spot.hand_perm[p][plan.swap][shown] as usize;
@@ -765,8 +778,10 @@ impl MwSolver {
                             0.0
                         }
                     };
-                    let known = often > TINY_GROUP as f64 * m;
-                    let ev = |v: f64| known.then(|| evs[g](v as f32, i)).flatten();
+                    let zero = fold_made.as_ref().map_or(given_up, |f| f[g][i] / often);
+                    let ev = |v: f64| {
+                        (often > TINY_GROUP as f64 * m).then_some((v / often - zero) as f32)
+                    };
                     MwHandGroup {
                         often: (often / m) as f32,
                         raised: share(raised[g][i]),
@@ -801,7 +816,7 @@ impl MwSolver {
             })
             .collect();
         let seats = |mask: u8| (0..NP as u8).filter(|o| mask & (1 << o) != 0).collect();
-        MwReasonsView {
+        Ok(MwReasonsView {
             player: p as u8,
             base: plan.base,
             target: plan.target,
@@ -819,7 +834,7 @@ impl MwSolver {
                 .collect(),
             hands,
             iteration: plan.iteration,
-        }
+        })
     }
 }
 

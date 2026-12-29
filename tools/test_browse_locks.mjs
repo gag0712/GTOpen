@@ -1,7 +1,6 @@
 // The words the Browse tab's list of locks is built from (web/js/browse.js).
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { shortAction, lockWhere, lockMix, handList, plainLockError, freezeableAncestors, solvesEnded } from '../web/js/browse.js';
+import { Browser, shortAction, lockWhere, lockMix, handList, plainLockError, freezeableAncestors, solvesEnded, guessNote } from '../web/js/browse.js';
 
 assert.equal(shortAction('Bet 4.25 (50%)'), 'Bet 4.25');
 assert.equal(shortAction('All-in 26'), 'All-in 26');
@@ -28,6 +27,12 @@ assert.equal(lockMix(['Check', 'Bet 4.25 (50%)', 'All-in 26'], [1, 0, 0]), '100%
 assert.equal(lockMix(['Check', 'All-in 26'], [0.594, 0.406]), '59% Check, 41% All-in 26');
 assert.equal(lockMix(['Fold', 'Call'], [0.004, 0.996]), '100% Call');
 
+// least EV loss onto an action the solve never takes: whose hands do it is a guess
+const sizes = ['Check', 'Bet 4.25 (50%)', 'All-in 26'];
+assert.equal(guessNote(sizes, [0.6, 0.4, 0], [50, 50, 0]), '');
+assert.match(guessNote(sizes, [0.6, 0.4, 0], [40, 50, 10]), /hardly ever takes All-in 26 here/);
+assert.match(guessNote(sizes, [1, 0, 0], [40, 50, 10]), /takes Bet 4.25 or All-in 26 here/);
+
 assert.equal(handList(['AA', 'AKs', 'AKo']), 'AA, AKs, AKo');
 assert.equal(handList(['AA', 'KK', 'QQ', 'JJ', 'TT', '99', '88', '77']), 'AA, KK, QQ, JJ, TT + 3 more');
 
@@ -51,7 +56,15 @@ assert.equal(freezeableAncestors(path, labels, 'As8h9d', () => false, ownOop), 1
 assert.equal(freezeableAncestors(path, labels, 'As8h9d', d => d.endsWith('root'), ownOop), 0,
   'nothing to keep when that decision is already locked');
 
-// the head of the lock box is in capitals; a hand picked for it is not: K7s, not K7S
-assert.match(readFileSync(new URL('../web/css/app.css', import.meta.url), 'utf8'), /^\.lock-picked \{ text-transform: none; \}/m);
+// three players: a lock box only where the server can lock them
+const can = (players, serverLevel) => {
+  const b = Object.create(Browser.prototype);
+  Object.assign(b, { view: { players: Array(players).fill({}) }, serverLevel });
+  return b.canLock;
+};
+assert.equal(can(2, 4), true, 'two players: as ever');
+assert.equal(can(3, 41), true);
+assert.equal(can(3, 40), false, 'a server from before three-player locks');
+assert.equal(can(3, null), false, 'not known yet');
 
 console.log('test_browse_locks: ok');

@@ -20,9 +20,8 @@ pub use icm::{Bounties, FieldGroup, IcmConfig, IcmSummary};
 pub mod contextual;
 pub mod dataset;
 pub mod deal;
-mod ev_view;
-pub use ev_view::PreflopNodeEvs;
 pub mod evidence;
+mod layer;
 pub mod leaf3;
 pub mod leaf_fix;
 pub mod leaf_icm;
@@ -30,16 +29,21 @@ mod leaf_model;
 pub mod leaf_total;
 pub mod leafnet;
 pub mod leafnet_catalog;
-mod locks;
-pub use locks::FrequencyLock;
+mod lock;
 pub mod reference;
-pub use leaf_model::{FlopLeaf, FlopLeaf3, LeafRefresh, LeafTerminalSums};
+pub use leaf_model::{
+    FlopLeaf, FlopLeaf3, LeafRefresh, LeafTerminalSums, REFRESH_EVERY, REFRESH_EVERY_APART,
+};
+pub use lock::{PointLockKind, PointLockView};
 mod continuation;
 mod pairwise;
 pub mod price;
+mod reach;
 pub use price::Prices;
 pub mod removal;
+mod reply;
 pub mod rnr;
+pub mod sample_share;
 mod seven_deuce;
 pub mod shape;
 pub use continuation::{ContinuationEstimate, ContinuationPlayerValue};
@@ -58,6 +62,9 @@ mod convergence_refine_gpu;
 pub mod convergence_research;
 #[cfg(feature = "card")]
 pub mod gpu;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+#[path = "../metal/preflop/plan.rs"]
+pub(crate) mod metal_plan;
 pub use compare::StrategyDistance;
 mod save;
 #[cfg(feature = "preflop-research")]
@@ -77,12 +84,10 @@ use std::{
 pub use convergence_fixed_units::FixedUnitResearchState;
 use equity::{class_combos, class_prob, EquityTable, NUM_CLASSES};
 use rayon::prelude::*;
+use reach::{held, Held, Reach};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    side_game::{Gains, SideGame},
-    warm::WARM_CLOCK,
-};
+use crate::side_game::{Gains, SideGame};
 
 const KIND_ACTION: u8 = 0;
 const KIND_FOLD_WIN: u8 = 1;
@@ -302,6 +307,35 @@ fn normalize_actions(weights: &mut [f32]) {
     }
 }
 
+/// What the hands make where another seat acts: behind all of its actions together.
+fn sum_of<'a>(values: impl Iterator<Item = &'a [f32]>) -> Vec<f32> {
+    let mut out = vec![0f32; NUM_CLASSES];
+    for values in values {
+        out.iter_mut().zip(values).for_each(|(o, v)| *o += v);
+    }
+    out
+}
+
+/// What the hands make where their seat plays each action as often as `sigma` says.
+fn mean_of<'a>(sigma: &[[f32; NUM_CLASSES]], values: impl Iterator<Item = &'a [f32]>) -> Vec<f32> {
+    let mut out = vec![0f32; NUM_CLASSES];
+    for (often, values) in sigma.iter().zip(values) {
+        for ((o, s), v) in out.iter_mut().zip(often).zip(values) {
+            *o += s * v;
+        }
+    }
+    out
+}
+
+/// What each hand makes with the action that is best for it.
+fn best_of<'a>(values: impl Iterator<Item = &'a [f32]>) -> Vec<f32> {
+    let mut out = vec![f32::NEG_INFINITY; NUM_CLASSES];
+    for values in values {
+        out.iter_mut().zip(values).for_each(|(o, v)| *o = o.max(*v));
+    }
+    out
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -436,24 +470,22 @@ impl PreflopConfig {
     /// raiser on the flop) picks the out-of-position list when one is set.
     fn mults_of(&self, actor: usize, raises: u8, oop: bool) -> &[f64] {
         if raises >= 2 {
-            if let Some(per) = &self.fourbet_mults_by_seat {
-                if !per[actor].is_empty() {
-                    return &per[actor];
-                }
+            if let Some(per) = &self.fourbet_mults_by_seat
+                && !per[actor].is_empty()
+            {
+                return &per[actor];
             }
-            if oop {
-                if let Some(out) = &self.fourbet_mults_oop {
-                    return out;
-                }
+            if oop && let Some(out) = &self.fourbet_mults_oop {
+                return out;
             }
             if let Some(global) = &self.fourbet_mults {
                 return global;
             }
         }
-        if let Some(per) = &self.raise_mults_by_seat {
-            if !per[actor].is_empty() {
-                return &per[actor];
-            }
+        if let Some(per) = &self.raise_mults_by_seat
+            && !per[actor].is_empty()
+        {
+            return &per[actor];
         }
         match &self.raise_mults_oop {
             Some(out) if oop => out,
@@ -983,12 +1015,14 @@ impl RealizationFit {
         })
     }
 
-    /// The fit REALIZATION_FIT names, else the shipped one.
+    /// Default search: REALIZATION_FIT env, then cache/ from the CWD, then
+    /// relative to the crate (tests run from crates/solver).
     pub fn load_default() -> Result<RealizationFit, String> {
         if let Ok(p) = std::env::var("REALIZATION_FIT") {
             return Self::load(&p);
         }
-        Self::load(&crate::files::shipped("cache/realization_fit.json").to_string_lossy())
+        Self::load(&crate::assets::shipped("cache/realization_fit.json").to_string_lossy())
+            .or_else(|_| Self::load("../../cache/realization_fit.json"))
     }
 
     fn spr_bucket(&self, spr: f64) -> usize {
@@ -1101,16 +1135,22 @@ impl Arena {
     }
     #[inline]
     unsafe fn slice(&self) -> &[f32] {
-        &*self.0.get()
+        unsafe { &*self.0.get() }
     }
     #[allow(clippy::mut_from_ref)]
     #[inline]
     unsafe fn slice_mut(&self) -> &mut [f32] {
-        &mut *self.0.get()
+        unsafe { &mut *self.0.get() }
     }
     #[inline]
     unsafe fn add(&self, i: usize, v: f32) {
-        (&mut *self.0.get())[i] += v;
+        unsafe { (&mut *self.0.get())[i] += v };
+    }
+    /// The `rows` rows of hand classes from `from` on, a node's block.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn rows(&self, from: usize, rows: usize) -> &mut [[f32; NUM_CLASSES]] {
+        let block = unsafe { &mut (&mut *self.0.get())[from..][..rows * NUM_CLASSES] };
+        block.as_chunks_mut().0
     }
 }
 
@@ -1134,6 +1174,8 @@ pub(crate) struct HeroBackup {
     pub(crate) iteration: u32,
     pub(crate) regrets: Vec<f32>,
     pub(crate) sums: Vec<f32>,
+    /// The locks the table was solved with (`LockBook::learned`).
+    pub(crate) learned: Option<lock::Locks>,
 }
 
 pub struct PreflopSolver {
@@ -1146,16 +1188,12 @@ pub struct PreflopSolver {
     strat_sum: Arena,
     arena_len: usize,
     pub iteration: u32,
-    /// The point locks changed since the last solve: see
-    /// `restart_after_locks`.
-    pub(crate) locks_moved: bool,
-    /// The same for the TABLE while hero mode is on, where `locks_moved` is
-    /// about the hero's own solve: leaving hero mode puts it back.
-    pub(crate) table_locks_moved: bool,
-    /// Regret-based pruning of zero-mass action subtrees (PREFLOP_PRUNE=0
-    /// disables; tests that mirror traversals bit-for-bit turn it off, and
-    /// so does the learned realization unless PREFLOP_PRUNE is set: see
-    /// install_leaf_net).
+    /// Regret-based pruning: skip an action that no hand takes right now, and
+    /// all that lies behind it. Off unless PREFLOP_PRUNE is set. The averages in
+    /// there stay as they were when the line died, and a best response finds a
+    /// gain in them that the solve never sees. So deep games stopped short of
+    /// their target: one of three players and 200 bb at a gap of 0.0046 bb, which
+    /// gets under 0.0005 without it. Cards and a Mac's GPU never skip.
     pub prune: bool,
     /// Loaded for calibrated or balanced; fallbacks preserve each model's semantics.
     pub fit: Option<Arc<RealizationFit>>,
@@ -1173,15 +1211,18 @@ pub struct PreflopSolver {
     hero_backup: Option<HeroBackup>,
     /// Spot-specific locks: node -> exact sigma (na x 169).
     point_locks: std::collections::HashMap<u32, Vec<f32>>,
-    point_edits: locks::PointEdits,
+    /// How they were made and what the averages know of them (lock.rs).
+    lock_book: lock::LockBook,
     /// Non-empty when "calibrated" was requested but the fit could not be
     /// loaded and the engine priced leaves with the static model instead —
     /// surfaced through /api/preflop/status so the downgrade is never silent.
     pub realization_note: String,
     pub(crate) multiway: Option<Arc<multiway::CoupledDeck>>,
+    /// How many of its samples a round on the processor learns on.
+    share: sample_share::Share,
     /// Jointly dealt 3-way showdown table (three_way_table_v1): replaces the
     /// coupled model in pots with exactly three seats.
-    pub(crate) three_way: Option<Arc<three_way::ThreeWayTable>>,
+    pub(crate) three_way: Option<&'static three_way::ThreeWay>,
     /// What each seat gains when a given seat wins the pot, in a game with a
     /// side game.
     pub(crate) side: Option<Arc<Gains>>,
@@ -1427,11 +1468,7 @@ impl PreflopSolver {
             strat_sum: Arena::new(0),
             arena_len: 0,
             iteration: 0,
-            locks_moved: false,
-            table_locks_moved: false,
-            prune: std::env::var("PREFLOP_PRUNE")
-                .map(|v| v != "0")
-                .unwrap_or(true),
+            prune: std::env::var("PREFLOP_PRUNE").is_ok_and(|v| v != "0"),
             fit,
             seat_frozen: vec![false; n],
             seat_profiles: vec![None; n],
@@ -1439,9 +1476,10 @@ impl PreflopSolver {
             pre_hero_frozen: None,
             hero_backup: None,
             point_locks: std::collections::HashMap::new(),
-            point_edits: Default::default(),
+            lock_book: Default::default(),
             realization_note,
             multiway: Some(multiway::CoupledDeck::shared()),
+            share: Default::default(),
             three_way: None,
             icm: None,
             seven_deuce: None,
@@ -1512,37 +1550,25 @@ impl PreflopSolver {
         } else {
             Some(multiway::CoupledDeck::shared())
         };
-        self.three_way = if model == three_way::MODEL {
-            Some(three_way::ThreeWayTable::shared())
-        } else {
-            None
-        };
-        Ok(())
-    }
-
-    /// three_way_table_v1 with a specific table (tests and research use
-    /// coarse ones; the production table comes from the cache).
-    pub fn set_three_way_table(
-        &mut self,
-        table: Arc<three_way::ThreeWayTable>,
-    ) -> Result<(), String> {
-        if self.iteration != 0 {
-            return Err("rebuild the game before changing its multiway equity model".into());
-        }
-        self.multiway = Some(multiway::CoupledDeck::shared());
-        self.three_way = Some(table);
+        self.three_way = (model == three_way::MODEL).then(three_way::ThreeWay::shared);
         Ok(())
     }
 
     /// Showdown shares against normalized opponents in a pot with 3+ seats.
+    /// `weight`: how often it comes up times its size (`sample_share`), by which
+    /// a round on the processor looks at it more or less closely.
     fn multiway_shares<D: AsRef<[f32]>>(
         &self,
         model: &multiway::CoupledDeck,
         opponents: &[D],
+        weight: f64,
+        node: usize,
     ) -> [f64; NUM_CLASSES] {
         match (&self.three_way, opponents) {
-            (Some(table), [a, b]) => table.shares(a.as_ref(), b.as_ref()),
-            _ => model.equities_ref(opponents),
+            (Some(table), [a, b]) => {
+                table.shares_by(self.share.directions(weight), a.as_ref(), b.as_ref())
+            }
+            _ => model.equities_on(opponents, self.share.window(weight, node)),
         }
     }
 
@@ -1820,35 +1846,26 @@ impl PreflopSolver {
             {
                 return None;
             }
-            if nd.bucket == BUCKET_VS_3BET {
-                if let Some(version) = prof
+            if nd.bucket == BUCKET_VS_3BET
+                && let Some(version) = prof
                     .response
                     .as_ref()
                     .and_then(|r| r.contextual_reraise.as_deref())
-                {
-                    if let Some(policy) = self.contextual_policy(node, version) {
-                        let sizing = if self.is_cold(nd) {
-                            prof.response
-                                .as_ref()
-                                .and_then(|r| r.cold_reraise.as_ref())
-                                .or_else(|| prof.buckets[BUCKET_VS_3BET as usize].as_ref())
-                        } else {
-                            prof.buckets[BUCKET_VS_3BET as usize].as_ref()
-                        };
-                        return Some(self.policy_sigma_with_sizes(
-                            node,
-                            &policy,
-                            sizing.unwrap_or(&policy),
-                        ));
-                    }
-                }
-                // Only prior raisers use this range. Cold seats and players
-                // who only called never entered through a raising range.
-                if nd.raised_vs_4bet() {
-                    if let Some(pol) = prof.response.as_ref().and_then(|r| r.vs_4bet.as_ref()) {
-                        return Some(self.raise_sigma(node, prof, "vs_4bet", None, pol));
-                    }
-                }
+                && let Some(policy) = self.contextual_policy(node, version)
+            {
+                let sizing = if self.is_cold(nd) {
+                    prof.response
+                        .as_ref()
+                        .and_then(|r| r.cold_reraise.as_ref())
+                        .or_else(|| prof.buckets[BUCKET_VS_3BET as usize].as_ref())
+                } else {
+                    prof.buckets[BUCKET_VS_3BET as usize].as_ref()
+                };
+                return Some(self.policy_sigma_with_sizes(
+                    node,
+                    &policy,
+                    sizing.unwrap_or(&policy),
+                ));
             }
             // A seat that LIMPED (or called) and now faces a raise plays its
             // limp-defence policy — built over its limp range at the
@@ -1870,23 +1887,30 @@ impl PreflopSolver {
             // policy overvalues large hero sizes in max-exploit studies).
             // Within the band it moves with the price and the raiser's seat.
             // Squeeze and re-raise buckets keep their single policies.
-            if nd.bucket == BUCKET_VS_RAISE {
-                if let Some(bands) = prof.vs_raise_bands.as_ref().filter(|b| !b.is_empty()) {
-                    let faced = self.faced_to(node);
-                    let k = bands
-                        .iter()
-                        .position(|(max_to, _)| faced <= *max_to + 1e-9)
-                        .unwrap_or(bands.len() - 1);
-                    let (max_to, pol) = &bands[k];
-                    let band = Some((k, *max_to));
-                    return Some(self.raise_sigma(node, prof, "raise", band, pol));
-                }
+            if nd.bucket == BUCKET_VS_RAISE
+                && let Some(bands) = prof.vs_raise_bands.as_ref().filter(|b| !b.is_empty())
+            {
+                let faced = self.faced_to(node);
+                let k = bands
+                    .iter()
+                    .position(|(max_to, _)| faced <= *max_to + 1e-9)
+                    .unwrap_or(bands.len() - 1);
+                let (max_to, pol) = &bands[k];
+                let band = Some((k, *max_to));
+                return Some(self.raise_sigma(node, prof, "raise", band, pol));
             }
             if let Some(pol) = prof
                 .buckets
                 .get(nd.bucket as usize)
                 .and_then(|b| b.as_ref())
             {
+                // Only prior raisers use this range. Cold seats and players
+                // who only called never entered through a raising range.
+                if nd.raised_vs_4bet() {
+                    if let Some(pol) = prof.response.as_ref().and_then(|r| r.vs_4bet.as_ref()) {
+                        return Some(self.raise_sigma(node, prof, "vs_4bet", None, pol));
+                    }
+                }
                 // VS 3-BET+ is written for a player who RAISED and now faces a
                 // re-raise ("1 - fold-to-3bet" of the hands he raised with).
                 // A seat that has not put a chip in yet and faces a raise plus
@@ -2200,10 +2224,10 @@ impl PreflopSolver {
                 (pass_t, c),
                 (fold_t, f),
             ] {
-                if let Some(a) = target {
-                    if mass > 0.0 {
-                        sigma[a * NUM_CLASSES + h] += mass as f32;
-                    }
+                if let Some(a) = target
+                    && mass > 0.0
+                {
+                    sigma[a * NUM_CLASSES + h] += mass as f32;
                 }
             }
             let tot: f64 = (0..na).map(|a| sigma[a * NUM_CLASSES + h] as f64).sum();
@@ -2226,29 +2250,25 @@ impl PreflopSolver {
             || self.seat_profiles.iter().any(|p| p.is_some())
     }
 
-    /// Whether the strategies are the game's own: nobody's input shaped them,
-    /// not even a lock that was taken off and not solved without since.
-    pub fn is_plain_solve(&self) -> bool {
-        !self.has_overrides() && self.hero.is_none() && !self.locks_moved()
-    }
-
     /// Adaptive profiles converge within their fixed ordinary-action rules,
-    /// and a seat with a point lock within its lock: what the lock costs it is
-    /// not something the solve can win back, and counted as a gap it would keep
-    /// every such solve from its target. Legacy fixed/frozen seats still report
-    /// unrestricted bleed.
+    /// and a seat with a point lock within the lock: what it could gain by
+    /// leaving either is not a gap that solving on can close.
+    /// Legacy fixed/frozen seats still report unrestricted bleed.
     pub(crate) fn constrained_br(&self, p: usize) -> bool {
-        let locked = |n: &u32| self.nodes[*n as usize].actor as usize == p;
-        let adaptive = || {
-            self.hero != Some(p)
-                && self.seat_profiles[p]
-                    .as_ref()
-                    .and_then(|p| p.response.as_ref())
-                    .and_then(|r| r.adaptive_from)
-                    .is_some()
-        };
-        !self.seat_frozen[p]
-            && (adaptive() || (!self.seat_static(p) && self.point_locks.keys().any(locked)))
+        if self.seat_static(p) {
+            return false;
+        }
+        let adaptive = self.hero != Some(p)
+            && self.seat_profiles[p]
+                .as_ref()
+                .and_then(|p| p.response.as_ref())
+                .and_then(|r| r.adaptive_from)
+                .is_some();
+        adaptive
+            || self
+                .point_locks
+                .keys()
+                .any(|&node| self.nodes[node as usize].actor as usize == p)
     }
 
     /// Seats with learning decisions, including adaptive profile responses.
@@ -2262,11 +2282,6 @@ impl PreflopSolver {
                     && (self.hero == Some(i) || !fully_ruled(&self.seat_profiles[i]))
             })
             .collect()
-    }
-
-    /// Explicit table freezes, excluding the temporary HERO mask.
-    pub fn table_frozen(&self) -> &[bool] {
-        self.pre_hero_frozen.as_deref().unwrap_or(&self.seat_frozen)
     }
 
     /// Apply the table model: which seats are frozen, which play profiles.
@@ -2300,24 +2315,18 @@ impl PreflopSolver {
         }
         validate_profiles(&profiles)?;
         // The TABLE's own frozen flags and iteration count. While hero mode
-        // is on, `seat_frozen` holds the hero-induced mask (everyone but the
-        // hero) and `iteration` counts the hero's exploit iterations; the
-        // table's flags live in `pre_hero_frozen` and its count in the hero
-        // backup. Compare against THOSE, or every tendencies-only re-send
-        // made in hero mode (SAVE GAME, SOLVE, a no-op APPLY) reads as a
-        // changed table and wipes the whole solve.
+        // is on, `iteration` counts the hero's exploit iterations; the table's
+        // count is in the hero backup. Compare against THOSE, or every
+        // tendencies-only re-send made in hero mode (SAVE GAME, SOLVE, a no-op
+        // APPLY) reads as a changed table and wipes the whole solve.
         let table_frozen = self.table_frozen().to_vec();
         let held: Vec<usize> = (0..self.n)
             .filter(|&i| frozen[i] && !table_frozen[i])
             .collect();
-        // Freezing a seat pins it to its CURRENT average strategy. A seat that
-        // a profile ruled never accumulated strategy mass at its forced nodes
-        // (forced nodes are not learned), so "Frozen (as solved)" used to pin
-        // such a seat to average_strategy's uniform fallback — silently, and
-        // every other seat then exploited a random opponent. Validate every
-        // seat BEFORE anything changes so a rejected call leaves the game, a
-        // hero's solve included, as it was; a seat with no mass anywhere and no
-        // forced node to pin (never solved as a live seat) is refused, as before.
+        // Freezing a seat pins it to its CURRENT average strategy: a seat with
+        // no mass anywhere (never solved as a live seat) is refused. That is
+        // looked at before anything changes, so that a refused table leaves
+        // the game, a hero's solve included, as it was.
         for &i in &held {
             let plays = fully_ruled(&profiles[i]) || self.table_plays(i);
             if !plays && !self.seat_has_average(i) {
@@ -2325,6 +2334,29 @@ impl PreflopSolver {
                     "solve first — seat {} has no solved strategy to freeze (freezing it now would pin a uniform random strategy)",
                     self.cfg.positions[i]
                 ));
+            }
+        }
+        // The hero's own seat is held as the table solved it, not at its best
+        // reply (or, right after HERO was set, at nothing). Only where the
+        // table has no play for it, its best reply stays: when every other
+        // seat follows a profile HERO needs no solve before it, and its own
+        // is then the one there is.
+        if let Some(h) = self.hero.filter(|h| held.contains(h))
+            && self.table_plays(h)
+        {
+            self.set_hero(None)?;
+        }
+        let who: Vec<bool> = (0..self.n).map(|i| held.contains(&i)).collect();
+        self.settle_averages(&who);
+        // A seat that a profile ruled never accumulated strategy mass at its
+        // forced nodes (forced nodes are not learned), so "Frozen (as solved)"
+        // used to pin such a seat to average_strategy's uniform fallback —
+        // silently, and every other seat then exploited a random opponent. Pin
+        // its forced nodes to what the profile actually played first.
+        for &i in &held {
+            // (a point lock is one more forced node, but not a solved seat)
+            if self.seat_profiles[i].is_some() || self.seat_has_average(i) {
+                self.pin_forced_nodes(i);
             }
         }
         // Re-applying an UNCHANGED table must not throw work away; a CHANGED
@@ -2359,34 +2391,21 @@ impl PreflopSolver {
             self.seat_profiles = profiles;
             return Ok(());
         }
-        // The hero's own seat is held as the table has it, not at its best
-        // reply (or, right after HERO was set, at nothing). Only where the
-        // table has no play for it, its best reply stays: when every other
-        // seat follows a profile HERO needs no solve before it, and its own
-        // is then the one there is.
-        if let Some(h) = self.hero.filter(|h| held.contains(h)) {
-            if self.table_plays(h) {
-                self.set_hero(None)?;
-            }
-        }
-        let who: Vec<bool> = (0..self.n).map(|i| held.contains(&i)).collect();
-        self.settle_averages(&who);
-        for &i in &held {
-            if self.seat_profiles[i].is_some() {
-                self.pin_forced_nodes(i);
-            }
-        }
         // A changed table supersedes hero mode. It is left WITHOUT restoring
         // the hero's pre-hero blocks: everything resets below anyway.
         self.hero = None;
         self.pre_hero_frozen = None;
-        self.hero_backup = None;
+        let table = self.hero_backup.take();
         self.seat_frozen = frozen;
         self.seat_profiles = profiles;
+        self.forget_before_locks();
         if reset {
             self.reset_learning();
         } else {
-            self.locks_moved |= std::mem::take(&mut self.table_locks_moved);
+            // (the other seats have not learned since)
+            if let Some(b) = table {
+                self.set_learned_locks(b.learned);
+            }
             self.leaf_mark_moved();
         }
         Ok(())
@@ -2412,76 +2431,25 @@ impl PreflopSolver {
             for r in self.regrets.slice_mut().iter_mut() {
                 *r = 0.0;
             }
-            let ss = self.strat_sum.slice_mut();
-            for node in &self.nodes {
-                if node.kind != KIND_ACTION || self.seat_frozen[node.actor as usize] {
-                    continue;
-                }
-                let len = node.actions.len() * NUM_CLASSES;
-                for v in &mut ss[node.data_off..node.data_off + len] {
-                    *v = 0.0;
-                }
-            }
         }
-        self.iteration = 0;
-        self.locks_moved = false;
-        self.table_locks_moved = false;
+        let learning: Vec<bool> = self.seat_frozen.iter().map(|f| !f).collect();
+        self.fade_averages(&learning, 0.0);
+        self.start_counting();
         self.leaf_reset();
     }
 
-    /// Have the point locks changed since the last solve?
-    pub fn locks_moved(&self) -> bool {
-        self.locks_moved
+    /// Back to round 0: what the averages were learned with stays known.
+    fn start_counting(&mut self) {
+        let learned = self.learned_locks().cloned();
+        self.set_learned_locks(learned);
+        self.iteration = 0;
     }
 
-    /// The change of the point locks needs no restart: the solve goes on as
-    /// it is.
-    pub fn accept_locks(&mut self) {
-        self.locks_moved = false;
-    }
-
-    /// A solve consumed the restart flag but could not publish an answer.
-    /// Retain the pending edit through a save/load and the next solve.
-    pub fn defer_lock_check(&mut self) {
-        self.locks_moved = true;
-    }
-
-    /// Go on after the point locks changed, as `Solver::restart_after_locks`
-    /// does after the flop: what was learned is a good start for the new
-    /// game, but the averages answer the old one, and the new answer would
-    /// have to outweigh every round of it. So they count as `WARM_CLOCK`
-    /// rounds from here on, the discount clock with them. Frozen seats keep
-    /// their sums: that average IS their play (see `reset_learning`).
-    ///
-    /// Leaves a solve alone that is too young to have much to outweigh, or
-    /// whose locks did not change. Otherwise returns what the averages were
-    /// scaled by, for a card that holds them too (`PreflopGpu::scale_averages`).
-    pub fn restart_after_locks(&mut self) -> Option<f32> {
-        if !std::mem::take(&mut self.locks_moved) || self.iteration <= WARM_CLOCK {
-            return None;
-        }
-        let keep = WARM_CLOCK as f32 / self.iteration as f32;
-        // SAFETY: &mut self, no traversal is running
-        let sums = unsafe { self.strat_sum.slice_mut() };
-        for node in &self.nodes {
-            if node.kind != KIND_ACTION || self.seat_frozen[node.actor as usize] {
-                continue;
-            }
-            let len = node.actions.len() * NUM_CLASSES;
-            for v in &mut sums[node.data_off..node.data_off + len] {
-                *v *= keep;
-            }
-        }
-        // the trust dial's free types learn beside their frozen seats
-        if let Some(free) = self.pf_free.as_ref() {
-            // SAFETY: &mut self, no traversal is running
-            let sums = unsafe { free.strat.slice_mut() };
-            sums.iter_mut().for_each(|v| *v *= keep);
-        }
-        self.iteration = WARM_CLOCK;
-        // round numbers come round again: none of them names these averages
-        self.leaf_mark_moved();
-        Some(keep)
+    /// The seats the table holds as they were solved. In hero mode every seat
+    /// but the hero's is held (`seat_frozen`), and these are the ones that will
+    /// be when it ends.
+    pub fn table_frozen(&self) -> &[bool] {
+        self.pre_hero_frozen.as_ref().unwrap_or(&self.seat_frozen)
     }
 
     /// Freeze everyone but `seat` (hero max-exploit mode). Entering hero
@@ -2503,11 +2471,11 @@ impl PreflopSolver {
             // zero the exploit solve again)
             Some(h) if self.hero == Some(h) => Ok(()),
             Some(h) => {
-                // Check the TABLE's flags (pre_hero_frozen while hero mode is
-                // active — every villain is hero-frozen, and switching hero
-                // must stay legal). A fully-ruled seat is exempt, as in
-                // set_table: its profile forces every node.
-                let table_frozen = self.table_frozen();
+                // Check the TABLE's flags (in hero mode every villain is
+                // hero-frozen, and switching hero must stay legal). A
+                // fully-ruled seat is exempt, as in set_table: its profile
+                // forces every node.
+                let table_frozen = self.table_frozen().to_vec();
                 if self.seat_profiles.iter().enumerate().any(|(i, p)| {
                     i != h
                         && !table_frozen[i]
@@ -2541,8 +2509,6 @@ impl PreflopSolver {
                 }
                 if self.hero.is_none() {
                     self.pre_hero_frozen = Some(self.seat_frozen.clone());
-                    // the table has not been solved with these locks yet
-                    self.table_locks_moved = self.locks_moved;
                 } else {
                     // hero switch: the outgoing hero goes back on its solved
                     // table strategy before it is frozen for the new hero
@@ -2553,8 +2519,7 @@ impl PreflopSolver {
                 self.settle_averages(&self.seat_frozen.clone());
                 self.hero = Some(h);
                 self.zero_seat_blocks(h);
-                self.iteration = 0;
-                self.locks_moved = false;
+                self.start_counting();
                 self.leaf_mark_moved();
                 Ok(())
             }
@@ -2569,9 +2534,6 @@ impl PreflopSolver {
                         .take()
                         .unwrap_or_else(|| vec![false; self.n]);
                     self.hero = None;
-                    // locks bind the table too: it still has to answer the
-                    // ones that changed since its own last solve
-                    self.locks_moved = std::mem::take(&mut self.table_locks_moved);
                     self.leaf_mark_moved();
                 }
                 Ok(())
@@ -2581,25 +2543,18 @@ impl PreflopSolver {
 
     /// True when the seat's strategy sums hold ANY mass — it has been solved
     /// as a live seat at some node. All-zero sums mean average_strategy would
-    /// fall back to uniform everywhere.
+    /// fall back to uniform everywhere. A locked decision says nothing: it
+    /// keeps its average when all others are wiped.
     fn seat_has_average(&self, seat: usize) -> bool {
-        // SAFETY: &self with no traversal running (callers hold the solver)
-        unsafe {
-            let ss = self.strat_sum.slice();
-            self.seat_blocks(seat)
-                .iter()
-                .any(|&(off, len)| ss[off..off + len].iter().any(|v| *v > 0.0))
-        }
-    }
-
-    /// True when `pin_forced_nodes(seat)` would write at least one forced sigma
-    /// into the seat's strategy sums (read-only check for atomic validation).
-    fn seat_has_forced_node(&self, seat: usize) -> bool {
-        (0..self.nodes.len()).any(|i| {
-            self.nodes[i].kind == KIND_ACTION
-                && self.nodes[i].actor as usize == seat
-                && self.forced_sigma(i).is_some()
-        })
+        let mut open = (0..self.nodes.len())
+            .filter(|&i| {
+                let nd = &self.nodes[i];
+                nd.kind == KIND_ACTION
+                    && nd.actor as usize == seat
+                    && !self.point_locks.contains_key(&(i as u32))
+            })
+            .peekable();
+        open.peek().is_none() || open.any(|i| self.has_sums(i))
     }
 
     /// Whether the table gives a seat a play of its own: what it learned as a
@@ -2612,8 +2567,14 @@ impl PreflopSolver {
             Some(b) if hero == Some(seat) => b.sums.iter().any(|v| *v > 0.0),
             _ => self.seat_has_average(seat),
         };
-        let plays =
-            learned || (self.seat_profiles[seat].is_some() && self.seat_has_forced_node(seat));
+        let plays = learned
+            || self.seat_profiles[seat].is_some()
+                && (0..self.nodes.len()).any(|i| {
+                    let nd = &self.nodes[i];
+                    nd.kind == KIND_ACTION
+                        && nd.actor as usize == seat
+                        && self.forced_sigma(i).is_some()
+                });
         self.hero = hero;
         plays
     }
@@ -2627,22 +2588,26 @@ impl PreflopSolver {
             .filter(|&i| self.nodes[i].kind == KIND_ACTION && self.nodes[i].actor as usize == seat)
             .collect();
         for node in nodes {
-            let Some(sig) = self.forced_sigma(node) else {
-                continue;
-            };
-            let (off, len) = (
-                self.nodes[node].data_off,
-                self.nodes[node].actions.len() * NUM_CLASSES,
-            );
-            if sig.len() != len {
-                continue;
-            }
-            // SAFETY: &mut self — no traversal is running
-            unsafe {
-                let ss = self.strat_sum.slice_mut();
-                if ss[off..off + len].iter().all(|v| *v <= 0.0) {
-                    ss[off..off + len].copy_from_slice(&sig);
-                }
+            self.pin_forced_node(node);
+        }
+    }
+
+    fn pin_forced_node(&mut self, node: usize) {
+        let Some(sig) = self.forced_sigma(node) else {
+            return;
+        };
+        let (off, len) = (
+            self.nodes[node].data_off,
+            self.nodes[node].actions.len() * NUM_CLASSES,
+        );
+        if sig.len() != len {
+            return;
+        }
+        // SAFETY: &mut self — no traversal is running
+        unsafe {
+            let ss = self.strat_sum.slice_mut();
+            if ss[off..off + len].iter().all(|v| *v <= 0.0) {
+                ss[off..off + len].copy_from_slice(&sig);
             }
         }
     }
@@ -2674,6 +2639,7 @@ impl PreflopSolver {
             iteration,
             regrets,
             sums,
+            learned: self.learned_locks().cloned(),
         }
     }
 
@@ -2701,6 +2667,7 @@ impl PreflopSolver {
             }
         }
         self.iteration = b.iteration;
+        self.set_learned_locks(b.learned);
     }
 
     fn zero_seat_blocks(&mut self, seat: usize) {
@@ -2708,12 +2675,16 @@ impl PreflopSolver {
         // SAFETY: &mut self — no traversal is running
         unsafe {
             let rs = self.regrets.slice_mut();
-            let ss = self.strat_sum.slice_mut();
             for &(off, len) in &blocks {
                 rs[off..off + len].iter_mut().for_each(|v| *v = 0.0);
-                ss[off..off + len].iter_mut().for_each(|v| *v = 0.0);
             }
         }
+        self.fade_averages(&self.only(seat), 0.0);
+    }
+
+    /// The mask of one seat.
+    fn only(&self, seat: usize) -> Vec<bool> {
+        (0..self.n).map(|i| i == seat).collect()
     }
 
     pub(crate) fn hero_backup_meta(&self) -> Option<(usize, u32)> {
@@ -2736,15 +2707,6 @@ impl PreflopSolver {
         Ok(node)
     }
 
-    /// A point lock was set, changed or removed: the next solve weighs it
-    /// (in hero mode the hero's now, the table's after it), and the flop
-    /// values belong to the play before it.
-    fn note_locks_moved(&mut self) {
-        self.locks_moved = true;
-        self.table_locks_moved = self.hero.is_some();
-        self.leaf_mark_moved();
-    }
-
     /// The active point-lock sigma at `path`, if any.
     pub fn point_lock(&self, path: &[usize]) -> Result<Option<&[f32]>, String> {
         let node = self.node_at(path)?;
@@ -2762,18 +2724,12 @@ impl PreflopSolver {
         if self.nodes[node].kind != KIND_ACTION {
             return Err("only action nodes can be locked".into());
         }
-        let sigma = match policy {
-            Some(pol) => {
-                pol.validate_for_lock()?;
-                self.policy_sigma(node, &pol)
-            }
-            None => {
-                let (_, reaches) = self.walk(path)?;
-                self.check_lock_source(node, &reaches)?;
-                self.settled_average(node)
-            }
+        let Some(pol) = policy else {
+            return self.lock_spot(path, &crate::query::LockMode::Freeze);
         };
-        self.set_point_lock(node as u32, sigma, Vec::new())
+        pol.validate_for_lock()?;
+        self.put_point_lock(node, self.policy_sigma(node, &pol), Default::default());
+        Ok(())
     }
 
     /// Spot-specific lock with explicit per-action, per-class weights
@@ -2820,33 +2776,22 @@ impl PreflopSolver {
                 };
             }
         }
-        self.set_point_lock(node as u32, sigma, Vec::new())
+        self.put_point_lock(node, sigma, Default::default());
+        Ok(())
     }
 
     pub fn unlock_point(&mut self, path: &[usize]) -> Result<bool, String> {
-        let node = self.node_at(path)? as u32;
-        Ok(self.remove_point_locks(&[node]) != 0)
-    }
-
-    /// Remove every active point lock; returns how many were cleared.
-    pub fn clear_point_locks(&mut self) -> usize {
-        let nodes: Vec<_> = self.point_locks.keys().copied().collect();
-        self.remove_point_locks(&nodes)
-    }
-
-    /// None means this class would get the uniform fallback when displayed.
-    fn strategy_mass(nd: &PNode, sums: &[f32], h: usize) -> Option<f32> {
-        let mut sum = 0f32;
-        for a in 0..nd.actions.len() {
-            sum += sums[nd.data_off + a * NUM_CLASSES + h];
-        }
-        (sum > 1e-12 && sum.is_finite()).then_some(sum)
+        let node = self.node_at(path)?;
+        Ok(self.take_point_lock(node))
     }
 
     pub fn average_strategy(&self, node: usize) -> Vec<f32> {
-        if let Some(f) = self.forced_sigma(node) {
-            return f;
-        }
+        self.forced_sigma(node)
+            .unwrap_or_else(|| self.summed_average(node))
+    }
+
+    /// The average a node's strategy sums hold, whatever it is forced to play.
+    fn summed_average(&self, node: usize) -> Vec<f32> {
         let nd = &self.nodes[node];
         // SAFETY: read-only view; concurrent writers only touch other subtrees
         let strat_sum = unsafe { &self.strat_sum.slice()[nd.data_off..] };
@@ -2894,7 +2839,7 @@ impl PreflopSolver {
     /// other players' reach mass: chip deltas, or prize-equity changes in bb
     /// equivalents when the game has ICM payouts. With card removal the mass
     /// is each class's own (see removal.rs).
-    fn terminal_value(&self, node: usize, p: usize, reaches: &[Vec<f32>], out: &mut [f32]) {
+    fn terminal_value(&self, node: usize, p: usize, reaches: &[impl Reach], out: &mut [f32]) {
         #[cfg(test)]
         checkpoint_tests::observe_terminal();
         if let Some(tables) = &self.icm {
@@ -2907,7 +2852,7 @@ impl PreflopSolver {
             self.icm_terminal_value(tables, node, p, reaches, &prob, out);
             return;
         }
-        self.chip_terminal_value(node, p, reaches, out);
+        self.chip_terminal_value(node, p, reaches, 1.0, out);
         if let Some(game) = &self.seven_deuce {
             let mut prob = [1f64; NUM_CLASSES];
             if self.others_reach(p, reaches, &mut prob) > 0.0 {
@@ -2919,15 +2864,13 @@ impl PreflopSolver {
     /// The reach mass of everyone but `p` (their product), per class of `p`
     /// into `prob`: one number, or one per class with card removal. Returns
     /// the plain product.
-    fn others_reach(&self, p: usize, reaches: &[Vec<f32>], prob: &mut [f64; NUM_CLASSES]) -> f64 {
+    fn others_reach(&self, p: usize, reaches: &[impl Reach], prob: &mut [f64; NUM_CLASSES]) -> f64 {
         if self.cfg.card_removal {
             return removal::reach_chances(p, reaches, prob);
         }
         let mut plain = 1f64;
         for (_, reach) in reaches.iter().enumerate().filter(|&(q, _)| q != p) {
-            // (the very sum of `chip_terminal_value`: a prize terminal takes
-            // what the seat has put in out of that value again)
-            plain *= reach_mass(reach) as f64;
+            plain *= reach.mass() as f64;
         }
         prob.fill(plain);
         plain
@@ -2935,9 +2878,8 @@ impl PreflopSolver {
 
     /// True where seat `p` has folded and its result is known without looking
     /// further: it has lost what it put in, and the chances of everything the
-    /// others may still do add up to the chance of being here. Prize money and
-    /// a side game still depend on who wins, so with them the hand is played
-    /// out.
+    /// others may still do add up to the chance of being here. Prize money and a
+    /// side game still depend on who wins, so with them the hand is played out.
     fn settled(&self, nd: &PNode, p: usize) -> bool {
         !self.pays_beyond_chips() && nd.live & (1 << p) == 0
     }
@@ -2946,21 +2888,38 @@ impl PreflopSolver {
     /// the other players' reach mass (with card removal: the mass left once
     /// the traverser's class holds its two cards, see removal.rs). For a seat
     /// that has folded, any node will do (`settled`).
-    fn chip_terminal_value(&self, node: usize, p: usize, reaches: &[Vec<f32>], out: &mut [f32]) {
+    /// `at_stake`: what a bb of the pot is worth here, 1 unless prizes or a
+    /// side game count. The value does not go by it, only how closely it is
+    /// worked out while a game is solved (`sample_share`).
+    fn chip_terminal_value(
+        &self,
+        node: usize,
+        p: usize,
+        reaches: &[impl Reach],
+        at_stake: f64,
+        out: &mut [f32],
+    ) {
         if self.cfg.card_removal {
-            self.removal_terminal_value(node, p, reaches, out);
+            self.removal_terminal_value(node, p, reaches, at_stake, out);
             return;
         }
-        self.plain_terminal_value(node, p, reaches, out);
+        self.plain_terminal_value(node, p, reaches, at_stake, out);
     }
 
     /// The independent-class terminal value (no card removal).
-    fn plain_terminal_value(&self, node: usize, p: usize, reaches: &[Vec<f32>], out: &mut [f32]) {
+    fn plain_terminal_value(
+        &self,
+        node: usize,
+        p: usize,
+        reaches: &[impl Reach],
+        at_stake: f64,
+        out: &mut [f32],
+    ) {
         let nd = &self.nodes[node];
         let mut prob = 1f64;
         for (q, reach_q) in reaches.iter().enumerate() {
             if q != p {
-                prob *= reach_mass(reach_q) as f64;
+                prob *= reach_q.mass() as f64;
             }
         }
         if prob <= 0.0 {
@@ -2986,21 +2945,17 @@ impl PreflopSolver {
                 let rake = self.rake_of(nd.pot);
                 let pot_eff = nd.pot - rake;
                 if !nd.side_pots.is_empty() {
-                    self.side_pot_value(nd, p, reaches, prob, out);
+                    self.side_pot_value(node, p, reaches, prob, out);
                     return;
                 }
                 // normalized opponent class distributions
-                let mut dists: Vec<Vec<f32>> = Vec::new();
-                for (q, reach_q) in reaches.iter().enumerate() {
-                    if q != p && nd.live & (1 << q) != 0 {
-                        let s = reach_mass(reach_q);
-                        if s > 0.0 {
-                            dists.push(reach_q.iter().map(|&x| x / s).collect());
-                        }
-                    }
-                }
+                let dists: Vec<_> = (0..self.n)
+                    .filter(|&q| q != p && nd.live & (1 << q) != 0 && reaches[q].mass() > 0.0)
+                    .map(|q| reaches[q].dist())
+                    .collect();
                 if let (Some(model), true) = (&self.multiway, nd.live.count_ones() >= 3) {
-                    let equities = self.multiway_shares(model, &dists);
+                    let weight = prob * nd.pot * at_stake;
+                    let equities = self.multiway_shares(model, &dists, weight, node);
                     // a flop three players see: the three-player net's correction, when it is on
                     let corr = self.leaf3_correction(node, p);
                     for h in 0..NUM_CLASSES {
@@ -3090,12 +3045,13 @@ impl PreflopSolver {
     /// priced as showdown equity under every realization model.
     fn side_pot_value(
         &self,
-        nd: &PNode,
+        node: usize,
         p: usize,
-        reaches: &[Vec<f32>],
+        reaches: &[impl Reach],
         prob: f64,
         out: &mut [f32],
     ) {
+        let nd = &self.nodes[node];
         let scale = if nd.pot > 0.0 {
             (nd.pot - self.rake_of(nd.pot)) / nd.pot
         } else {
@@ -3106,14 +3062,11 @@ impl PreflopSolver {
             if mask & (1 << p) == 0 {
                 continue;
             }
-            let opponents: Vec<Vec<f32>> = (0..self.n)
+            let opponents: Vec<_> = (0..self.n)
                 .filter(|&q| q != p && mask & (1 << q) != 0)
-                .map(|q| {
-                    let s = reach_mass(&reaches[q]);
-                    reaches[q].iter().map(|&x| x / s).collect()
-                })
+                .map(|q| reaches[q].dist())
                 .collect();
-            let shares = self.showdown_shares(&opponents);
+            let shares = self.showdown_shares(&opponents, prob * amount, node);
             for h in 0..NUM_CLASSES {
                 won[h] += amount * scale * shares[h];
             }
@@ -3126,15 +3079,21 @@ impl PreflopSolver {
     /// Each hero class's expected share of one pot against normalized
     /// opponent class distributions: the symmetrized pairwise table heads-up, the game's
     /// multiway model (coupled deck, or the legacy pairwise product) 3+ way.
-    fn showdown_shares<D: AsRef<[f32]>>(&self, opponents: &[D]) -> [f64; NUM_CLASSES] {
+    /// `weight`: see `multiway_shares`.
+    fn showdown_shares<D: AsRef<[f32]>>(
+        &self,
+        opponents: &[D],
+        weight: f64,
+        node: usize,
+    ) -> [f64; NUM_CLASSES] {
         let mut out = [1.0f64; NUM_CLASSES];
         if opponents.is_empty() {
             return out;
         }
-        if opponents.len() >= 2 {
-            if let Some(model) = &self.multiway {
-                return self.multiway_shares(model, opponents);
-            }
+        if opponents.len() >= 2
+            && let Some(model) = &self.multiway
+        {
+            return self.multiway_shares(model, opponents, weight, node);
         }
         if let [dist] = opponents {
             let dist = dist.as_ref();
@@ -3170,7 +3129,7 @@ impl PreflopSolver {
         &self,
         node: usize,
         p: usize,
-        reaches: &mut [Vec<f32>],
+        reaches: &mut [Held],
         mode: u8,
         depth: u32,
     ) -> Vec<f32> {
@@ -3203,6 +3162,8 @@ impl PreflopSolver {
             None if mode == 0 && !frozen => self.current_strategy(node, &mut sigma),
             _ => sigma.copy_from_slice(&self.average_strategy(node)),
         }
+        // how often each class takes each action
+        let sigma = sigma.as_chunks::<NUM_CLASSES>().0;
 
         // Regret-based pruning: an action with zero CURRENT mass for every
         // class contributes exactly zero here (every terminal below sees
@@ -3214,114 +3175,62 @@ impl PreflopSolver {
         // Strategy sums inside a pruned subtree go stale; those nodes are
         // unreachable under the current strategies (off-path).
         let updates_here = mode == 0 && forced.is_none() && !frozen;
-        let skipped: Vec<bool> = if self.prune && na > 1 {
-            (0..na)
-                .map(|a| {
-                    if actor == p {
-                        if mode == 2 || (mode == 3 && forced.is_none() && !frozen) {
-                            return false;
-                        }
-                        if updates_here
-                            && (self.iteration < PRUNE_WARMUP
-                                || self.iteration.is_multiple_of(PRUNE_REFRESH))
-                        {
-                            return false;
-                        }
-                    }
-                    sigma[a * NUM_CLASSES..(a + 1) * NUM_CLASSES]
-                        .iter()
-                        .all(|&x| x == 0.0)
-                })
-                .collect()
-        } else {
-            vec![false; na]
-        };
+        let maximizes = mode == 2 || (mode == 3 && forced.is_none() && !frozen);
+        let refresh = updates_here
+            && (self.iteration < PRUNE_WARMUP || self.iteration.is_multiple_of(PRUNE_REFRESH));
+        let needed = actor == p && (maximizes || refresh);
+        let prunes = self.prune && na > 1 && !needed;
+        let skipped = |a: usize| prunes && sigma[a].iter().all(|&x| x == 0.0);
 
-        // whose reach scales into the children (p at own nodes for the
-        // strat-sum weighting; the actor's otherwise)
-        let scaled = if actor == p { p } else { actor };
-        let vals: Vec<Vec<f32>> = if depth < PAR_DEPTH && na > 1 {
-            let base: &[Vec<f32>] = reaches;
-            (0..na)
-                .into_par_iter()
-                .map(|a| {
-                    if skipped[a] {
-                        return vec![0f32; NUM_CLASSES];
-                    }
-                    let mut r: Vec<Vec<f32>> = base.to_vec();
-                    for h in 0..NUM_CLASSES {
-                        r[scaled][h] = base[scaled][h] * sigma[a * NUM_CLASSES + h];
-                    }
-                    let child = self.children[child_start + a] as usize;
-                    self.traverse(child, p, &mut r, mode, depth + 1)
-                })
-                .collect()
-        } else {
-            let saved = reaches[scaled].clone();
-            let mut vals = Vec::with_capacity(na);
-            for a in 0..na {
-                if skipped[a] {
-                    vals.push(vec![0f32; NUM_CLASSES]);
-                    continue;
-                }
-                for h in 0..NUM_CLASSES {
-                    reaches[scaled][h] = saved[h] * sigma[a * NUM_CLASSES + h];
-                }
-                let child = self.children[child_start + a] as usize;
-                vals.push(self.traverse(child, p, reaches, mode, depth + 1));
+        let here = reaches[actor].clone();
+        let behind = |a: usize, reaches: &mut [Held]| {
+            if skipped(a) {
+                return vec![0f32; NUM_CLASSES];
             }
-            reaches[scaled].copy_from_slice(&saved);
+            reaches[actor] = here.after(&sigma[a]);
+            let child = self.children[child_start + a] as usize;
+            self.traverse(child, p, reaches, mode, depth + 1)
+        };
+        let vals: Vec<Vec<f32>> = if depth < PAR_DEPTH && na > 1 {
+            let base: &[Held] = reaches;
+            let actions = (0..na).into_par_iter();
+            actions.map(|a| behind(a, &mut base.to_vec())).collect()
+        } else {
+            let vals = (0..na).map(|a| behind(a, reaches)).collect();
+            reaches[actor] = here;
             vals
         };
 
-        if actor == p {
-            let mut out = vec![0f32; NUM_CLASSES];
-            if mode == 2 || (mode == 3 && forced.is_none() && !frozen) {
-                for h in 0..NUM_CLASSES {
-                    let mut best = f32::NEG_INFINITY;
-                    for v in &vals {
-                        best = best.max(v[h]);
-                    }
-                    out[h] = best;
-                }
-                return out;
-            }
-            for h in 0..NUM_CLASSES {
-                let mut v = 0f32;
-                for (a, va) in vals.iter().enumerate() {
-                    v += sigma[a * NUM_CLASSES + h] * va[h];
-                }
-                out[h] = v;
-            }
-            if updates_here && !(depth < PAR_DEPTH && self.stop_requested()) {
-                // SAFETY: this node belongs to exactly one subtree of any
-                // enclosing parallel fan-out (see Arena)
-                unsafe {
-                    for (a, va) in vals.iter().enumerate() {
-                        if skipped[a] {
-                            continue; // pruned: no counterfactual values this pass
-                        }
-                        for h in 0..NUM_CLASSES {
-                            self.regrets
-                                .add(data_off + a * NUM_CLASSES + h, va[h] - out[h]);
-                            self.strat_sum.add(
-                                data_off + a * NUM_CLASSES + h,
-                                reaches[p][h] * sigma[a * NUM_CLASSES + h],
-                            );
-                        }
-                    }
-                }
-            }
-            out
-        } else {
-            let mut out = vec![0f32; NUM_CLASSES];
-            for v in &vals {
-                for h in 0..NUM_CLASSES {
-                    out[h] += v[h];
-                }
-            }
-            out
+        if actor == p && maximizes {
+            return best_of(vals.iter().map(Vec::as_slice));
         }
+        if actor != p {
+            return sum_of(vals.iter().map(Vec::as_slice));
+        }
+        let out = mean_of(sigma, vals.iter().map(Vec::as_slice));
+        if updates_here && !(depth < PAR_DEPTH && self.stop_requested()) {
+            // SAFETY: this node belongs to exactly one subtree of any
+            // enclosing parallel fan-out (see Arena)
+            let (regrets, sums) = unsafe {
+                (
+                    self.regrets.rows(data_off, na),
+                    self.strat_sum.rows(data_off, na),
+                )
+            };
+            for (a, values) in vals.iter().enumerate() {
+                if skipped(a) {
+                    continue; // pruned: no counterfactual values this pass
+                }
+                for ((regret, v), mean) in regrets[a].iter_mut().zip(values).zip(&out) {
+                    *regret += v - mean;
+                }
+                let own = reaches[p].weights();
+                for ((sum, r), s) in sums[a].iter_mut().zip(own).zip(&sigma[a]) {
+                    *sum += r * s;
+                }
+            }
+        }
+        out
     }
 
     fn root_reaches(&self) -> Vec<Vec<f32>> {
@@ -3393,14 +3302,16 @@ impl PreflopSolver {
             if self.stop_requested() {
                 return false;
             }
-            let mut reaches = self.root_reaches();
+            let mut reaches = held(&self.root_reaches());
+            self.share.open(self.iteration, p);
             self.traverse(0, p, &mut reaches, 0, self.first_depth());
+            self.share.close();
         }
         if self.stop_requested() {
             return false;
         }
         self.iteration += 1;
-        self.locks_moved = false;
+        self.locks_answered();
         // DCFR discounting
         let t = self.iteration as f64;
         let pos = (t.powf(DCFR_ALPHA) / (t.powf(DCFR_ALPHA) + 1.0)) as f32;
@@ -3525,6 +3436,9 @@ pub struct PActionFreq {
     pub to: f64,
     /// Combo-weighted aggregate frequency over the actor's reaching range.
     pub freq: f32,
+    /// The same before the first point lock, while the table has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was: Option<f32>,
 }
 
 /// One node along the walked line, for the Browse-style action ribbon:
@@ -3553,13 +3467,6 @@ pub struct PfLockLineStep {
 /// Summary of one active point lock, for listing locked spots in the UI.
 #[derive(Debug, Clone, Serialize)]
 pub struct PreflopLockView {
-    /// Hand classes picked for individual edits on top of this node's mix.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub hands: Vec<usize>,
-    /// Common mix of the edited classes, omitted when their mixes differ.
-    /// The frequencies in `actions` always describe the whole range.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hand_freqs: Option<Vec<f32>>,
     /// Action-index path from the root to this node (matches `/api/preflop/node`).
     pub path: Vec<usize>,
     /// Actions taken along `path` to reach this decision.
@@ -3627,6 +3534,22 @@ pub struct PreflopNodeView {
     /// pot_share terminals with side pots: main pot first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub side_pots: Vec<PfSidePot>,
+    /// Every point lock of the game, wherever this node is.
+    pub locks: Vec<PointLockView>,
+    /// The locks changed since the last solve: nobody has adjusted to them.
+    pub locks_moved: bool,
+    /// There is a change of the locks to take back, and one to make again.
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+/// A walked line: what `node_view` shows of it and where it ends.
+struct Line {
+    node: usize,
+    reaches: Vec<Vec<f32>>,
+    history: Vec<PfHistoryStep>,
+    /// Why the end of the line cannot come up, when it cannot.
+    unreachable: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3634,15 +3557,6 @@ pub struct PfSidePot {
     pub amount: f64,
     /// Positions of the live seats that can win this pot.
     pub seats: Vec<String>,
-}
-
-fn pot_type(flop: &PNode) -> crate::query::PostflopPotType {
-    use crate::query::PostflopPotType::{Limped, SingleRaised, ThreeBetPlus};
-    match flop.raises {
-        0 => Limped,
-        1 => SingleRaised,
-        _ => ThreeBetPlus,
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3674,7 +3588,6 @@ pub struct PreflopExport {
 /// order: first to act first).
 #[derive(Debug, Clone, Serialize)]
 pub struct PreflopExport3 {
-    pub pot_type: crate::query::PostflopPotType,
     pub positions: Vec<String>,
     pub ranges: Vec<String>,
     pub pot_bb: f64,
@@ -3809,6 +3722,7 @@ impl PreflopSolver {
                 } else {
                     0.0
                 },
+                was: self.freq_before_locks(node, a),
             })
             .collect()
     }
@@ -3830,20 +3744,15 @@ impl PreflopSolver {
         if nd.kind != KIND_ACTION || self.forced_sigma(node).is_some() {
             return None;
         }
-        // SAFETY: read-only query while the server holds the solver lock.
-        let sums = unsafe { self.strat_sum.slice() };
-        if sums[nd.data_off..nd.data_off + nd.actions.len() * NUM_CLASSES]
-            .iter()
-            .all(|v| *v <= 0.0)
-        {
+        if !self.has_sums(node) {
             Some(format!("Not solved — {} has no accumulated strategy at this point. Re-solve after applying the player models.", self.cfg.positions[nd.actor as usize]))
         } else {
             None
         }
     }
 
-    pub fn node_view(&self, path: &[usize]) -> Result<PreflopNodeView, String> {
-        // walk the path, capturing a ribbon entry at every node passed
+    /// Walk a path, capturing a ribbon entry at every node passed.
+    fn line_history(&self, path: &[usize]) -> Result<Line, String> {
         let mut node = 0usize;
         let mut reaches = self.root_reaches();
         let mut history: Vec<PfHistoryStep> = Vec::with_capacity(path.len() + 1);
@@ -3890,9 +3799,25 @@ impl PreflopSolver {
                 chosen: None,
             });
         }
+        Ok(Line {
+            node,
+            reaches,
+            history,
+            unreachable,
+        })
+    }
+
+    pub fn node_view(&self, path: &[usize]) -> Result<PreflopNodeView, String> {
+        let Line {
+            node,
+            reaches,
+            history,
+            unreachable,
+        } = self.line_history(path)?;
         let nd = &self.nodes[node];
         let live: Vec<bool> = (0..self.n).map(|i| nd.live & (1 << i) != 0).collect();
         let kind = Self::kind_str(nd.kind);
+        let (can_undo, can_redo) = self.lock_steps();
         let (actions, strategy, reach, actor, actor_pos) = if nd.kind == KIND_ACTION {
             let actor = nd.actor as usize;
             let sigma = self.average_strategy(node);
@@ -3991,6 +3916,10 @@ impl PreflopSolver {
                         .collect(),
                 })
                 .collect(),
+            locks: self.point_lock_list(),
+            locks_moved: self.locks_moved(),
+            can_undo,
+            can_redo,
         })
     }
 
@@ -4064,23 +3993,10 @@ impl PreflopSolver {
                     } else {
                         0.0
                     },
+                    was: None,
                 })
                 .collect();
-            let hands = self
-                .point_edits
-                .hands
-                .get(&idx)
-                .cloned()
-                .unwrap_or_default();
-            let hand_freqs = hands.first().and_then(|&first| {
-                let rows = sigma.as_chunks::<NUM_CLASSES>().0;
-                rows.iter()
-                    .all(|row| hands.iter().all(|&h| row[h] == row[first]))
-                    .then(|| rows.iter().map(|row| row[first]).collect())
-            });
             out.push(PreflopLockView {
-                hands,
-                hand_freqs,
                 path,
                 line,
                 actor,
@@ -4134,7 +4050,6 @@ impl PreflopSolver {
             parts.join(",")
         };
         Ok(PreflopExport3 {
-            pot_type: pot_type(nd),
             positions: seats
                 .iter()
                 .map(|&i| self.cfg.positions[i].clone())
@@ -4184,7 +4099,11 @@ impl PreflopSolver {
             parts.join(",")
         };
         Ok(PreflopExport {
-            pot_type: pot_type(nd),
+            pot_type: match nd.raises {
+                0 => crate::query::PostflopPotType::Limped,
+                1 => crate::query::PostflopPotType::SingleRaised,
+                _ => crate::query::PostflopPotType::ThreeBetPlus,
+            },
             oop_pos: self.cfg.positions[oop].clone(),
             ip_pos: self.cfg.positions[ip].clone(),
             range_oop: range_of(oop),
@@ -4554,8 +4473,16 @@ impl PreflopSolver {
             }
             rank
         };
-        // (the same orders `price.rs` moves the answers along)
-        let [rank_str, _, rank_vs_4bet] = self.ranks.get(&self.eq);
+        let rank_str = rank_positions(&|h| strength[h]);
+        let rank_vs_4bet = {
+            let hands = hands_that_4bet();
+            rank_positions(&|h| {
+                hands
+                    .iter()
+                    .map(|&(j, w)| w * self.eq.eq(h, j) as f64)
+                    .sum()
+            })
+        };
 
         // One bucket policy at an explicit (continue, raise) target over a
         // REACHING RANGE `weight` (combos of each class that actually reach
@@ -4687,7 +4614,7 @@ impl PreflopSolver {
             };
         let full: Vec<f64> = (0..NUM_CLASSES).map(|h| class_combos(h) as f64).collect();
         let build_policy = |b: usize, t_cont: f64, t_raise: f64| -> BucketPolicy {
-            build_policy_w(b, t_cont, t_raise, &full, rank_str)
+            build_policy_w(b, t_cont, t_raise, &full, &rank_str)
         };
         let measured = |key: &str| -> Option<BucketPolicy> {
             let d = stats.dataset.as_ref()?;
@@ -4744,16 +4671,17 @@ impl PreflopSolver {
                 .collect::<Vec<_>>();
             Some(weights)
         };
+        // the player's raising range, for the re-raise bucket: what it raises
+        // with in any of the entry buckets (built first — bucket order)
         let mut raise_range = vec![0f64; NUM_CLASSES];
         for (b, &(t_cont, t_raise)) in targets.iter().enumerate() {
-            if b == BUCKET_VS_LIMPS as usize {
-                if let Some(c) = limp_contexts
+            if b == BUCKET_VS_LIMPS as usize
+                && let Some(c) = limp_contexts
                     .iter()
                     .find(|c| c.free_check == free_limp && c.limpers == 1)
-                {
-                    buckets.push(Some(c.policy.clone()));
-                    continue;
-                }
+            {
+                buckets.push(Some(c.policy.clone()));
+                continue;
             }
             if b != BUCKET_VS_3BET as usize {
                 let key = match b as u8 {
@@ -4767,22 +4695,23 @@ impl PreflopSolver {
                     continue;
                 }
             }
-            if b == BUCKET_UNOPENED as usize && !paid_bb_entry {
-                if let Some(p) = dataset_row.and_then(|r| r.opening.as_ref()) {
-                    let mut p = p.clone();
-                    p.raise_size = stats.raise_size.clone();
-                    if stats.raise_size == "jam" {
-                        for h in 0..NUM_CLASSES {
-                            p.jam[h] += p.raise[h];
-                            p.raise[h] = 0.0;
-                        }
-                        p.raise_size = "max".into();
-                        p.raise_sizes.clear();
-                        p.raise_multiples.clear();
+            if b == BUCKET_UNOPENED as usize
+                && !paid_bb_entry
+                && let Some(p) = dataset_row.and_then(|r| r.opening.as_ref())
+            {
+                let mut p = p.clone();
+                p.raise_size = stats.raise_size.clone();
+                if stats.raise_size == "jam" {
+                    for h in 0..NUM_CLASSES {
+                        p.jam[h] += p.raise[h];
+                        p.raise[h] = 0.0;
                     }
-                    buckets.push(Some(p));
-                    continue;
+                    p.raise_size = "max".into();
+                    p.raise_sizes.clear();
+                    p.raise_multiples.clear();
                 }
+                buckets.push(Some(p));
+                continue;
             }
             if b == BUCKET_VS_3BET as usize {
                 // HUD "fold to 3-bet" is defined for the FIRST raiser: fill
@@ -4805,7 +4734,7 @@ impl PreflopSolver {
                 let pol = if let Some(p) = measured("reraise") {
                     p
                 } else if raise_range.iter().sum::<f64>() >= 1.0 {
-                    build_policy_w(b, t_cont, t_raise, &raise_range, rank_str)
+                    build_policy_w(b, t_cont, t_raise, &raise_range, &rank_str)
                 } else {
                     build_policy(b, t_cont, t_raise)
                 };
@@ -4831,7 +4760,7 @@ impl PreflopSolver {
                     t_cont,
                     0.03f64.min(t_cont),
                     &wt,
-                    rank_str,
+                    &rank_str,
                 ))
             })
         };
@@ -4900,34 +4829,6 @@ impl PreflopSolver {
                 cont_pct(BUCKET_VS_3BET)
             }
         };
-        // A number is about an ordinary raise, or one of its size band, and
-        // moves with the price from there.
-        let sized = stats
-            .dataset
-            .as_ref()
-            .is_some_and(|d| !d.raise_tilts.is_empty());
-        let usual_prices = price::LAWS
-            .iter()
-            .filter(|law| {
-                !sized
-                    && match law.key {
-                        "limp_defense" => limp_defense.is_some() || limp_unopened.is_some(),
-                        "vs_4bet" => stats.fold_to_4bet.is_some(),
-                        // (an answer measured hand by hand is the seat's own)
-                        key => measured(key).is_none(),
-                    }
-            })
-            .flat_map(|law| {
-                let bands: Vec<f64> = (law.key == "raise")
-                    .then_some(vs_raise_bands.as_ref())
-                    .flatten()
-                    .map_or(vec![], |b| b.iter().map(|&(up_to, _)| up_to).collect());
-                let single = Prices::ordinary(law.key, self.n).unwrap_or(law.usual);
-                std::iter::once((law.key.to_string(), single))
-                    .chain(Prices::of_bands(&bands, self.n))
-            })
-            .collect::<std::collections::BTreeMap<_, _>>()
-            .into();
         // Fit a separate range only on explicit request. Copying the fold
         // number into the opening-range fit would keep almost every 3-bet.
         // Use the existing re-raise rate for the strongest continuing hands,
@@ -4959,13 +4860,41 @@ impl PreflopSolver {
                 1.0 - fold / 100.0,
                 targets[b].1,
                 if total > 1e-9 { &weights } else { &full },
-                rank_vs_4bet,
+                &rank_vs_4bet,
             );
             let implied = (total > 1e-9).then(|| weighted_continue(&p, &weights, total));
             (Some(p), implied)
         } else {
             (None, None)
         };
+        // A number is about an ordinary raise, or one of its size band, and
+        // moves with the price from there.
+        let sized = stats
+            .dataset
+            .as_ref()
+            .is_some_and(|d| !d.raise_tilts.is_empty());
+        let usual_prices = price::LAWS
+            .iter()
+            .filter(|law| {
+                !sized
+                    && match law.key {
+                        "limp_defense" => limp_defense.is_some() || limp_unopened.is_some(),
+                        "vs_4bet" => stats.fold_to_4bet.is_some(),
+                        // (an answer measured hand by hand is the seat's own)
+                        key => measured(key).is_none(),
+                    }
+            })
+            .flat_map(|law| {
+                let bands: Vec<f64> = (law.key == "raise")
+                    .then_some(vs_raise_bands.as_ref())
+                    .flatten()
+                    .map_or(vec![], |b| b.iter().map(|&(up_to, _)| up_to).collect());
+                let single = Prices::ordinary(law.key, self.n).unwrap_or(law.usual);
+                std::iter::once((law.key.to_string(), single))
+                    .chain(Prices::of_bands(&bands, self.n))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into();
         let implied = ImpliedStats {
             context_note: stats.dataset.as_ref().map(|d| d.note(&self.cfg)),
             vpip: cont_pct(BUCKET_UNOPENED),
@@ -5015,7 +4944,7 @@ impl PreflopSolver {
     }
 }
 
-/// Validate a preflop config without allocating or traversing the game tree.
+/// What is wrong with a setup, found without building its game.
 pub fn validate_config(cfg: &PreflopConfig) -> Result<(), String> {
     validate(cfg).map(|_| ())
 }
@@ -5598,6 +5527,11 @@ fn settle_pots(cfg: &PreflopConfig, invested: &[f64], live: u32) -> Option<Settl
     Some((inv, pots))
 }
 
+/// Available RAM in MB (`sysmem`); None where it cannot be asked.
+fn avail_mem_mb() -> Option<f64> {
+    crate::sysmem::avail_mem_mb()
+}
+
 /// Tree-size limits, derived from THIS machine: the regret/strategy arenas
 /// may take ~40% of currently available RAM (leaving room for the node
 /// structures, the equity table, the postflop solver and the OS), and the
@@ -5610,45 +5544,8 @@ pub fn limit_arena_mb() -> f64 {
     {
         return v;
     }
-    match (
-        crate::sysmem::avail_mem_mb(),
-        crate::sysmem::avail_mem_beside_mb(),
-    ) {
-        (Some(all), Some(beside)) => arena_share_mb(all, beside),
-        _ => ARENA_FLOOR_MB,
-    }
+    avail_mem_mb().map(|a| a * 0.40).unwrap_or(2000.0)
 }
-
-/// What a computer that cannot be asked may take, and a Mac with much open.
-const ARENA_FLOOR_MB: f64 = 2000.0;
-
-/// 40% of the memory, but no more than there is beside what is open: the open
-/// game stays until the new one is built, and a spot after the flop stays all
-/// the time. (The nodes come on top of the tables, a quarter of their size, so
-/// 80% of it.) The two numbers differ on a Mac only, see `sysmem`. A Mac took
-/// 2,000 MB whatever was open before it was asked, and still does.
-fn arena_share_mb(all_mb: f64, beside_mb: f64) -> f64 {
-    (all_mb * 0.40).min((beside_mb * 0.80).max(ARENA_FLOOR_MB))
-}
-
-#[cfg(test)]
-mod arena_share_tests {
-    use super::arena_share_mb;
-
-    #[test]
-    fn what_is_open_leaves_less_for_the_next_game() {
-        // Windows and Linux: one number, 40% of it
-        assert_eq!(arena_share_mb(10_000.0, 10_000.0), 4_000.0);
-        // a Mac of 16 GB with a game of 5 GB open: one more of that size
-        assert_eq!(arena_share_mb(10_000.0, 5_000.0), 4_000.0);
-        // of 64 GB with a spot of 32 GB after the flop open
-        assert_eq!(arena_share_mb(40_000.0, 8_000.0), 6_400.0);
-        // never less than before Macs were asked, if the Mac has it at all
-        assert_eq!(arena_share_mb(10_000.0, 0.0), 2_000.0);
-        assert_eq!(arena_share_mb(3_000.0, 0.0), 1_200.0);
-    }
-}
-
 pub fn limit_nodes() -> u64 {
     if let Some(v) = std::env::var("PREFLOP_MAX_NODES")
         .ok()
@@ -5673,7 +5570,8 @@ pub struct TreeEstimate {
 
 /// Counts from the estimate walk that size the GPU engine's tables, so the
 /// lab can say before a build whether a game fits the graphics card
-/// (`gpu::minimum_need_of`). They assume the default multiway model.
+/// (`gpu::minimum_need_of`). They assume the model of new games, by which the
+/// exact 3-way table prices pots of three.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct GpuCounts {
     /// The widest even and odd action level below the root: action values
@@ -5687,17 +5585,24 @@ pub struct GpuCounts {
     /// the three-player leaf net prices, when the game names one).
     pub leaf3_terminals: u64,
     /// Terminals with side pots, their pots in total, and how many of the
-    /// terminals are multiway.
+    /// terminals are multiway, with three seats and with more.
     pub side_pot_terminals: u64,
     pub side_pots: u64,
     pub side_pot_multiway: u64,
-    /// Multiway (3+ seats) flop terminals and the range tables they read:
-    /// distinct tables, the sum of each seat's own count, and the largest
-    /// single seat's count.
+    pub side_pot_of_four: u64,
+    /// Multiway (3+ seats) flop terminals, those of exactly three seats, and
+    /// every pot that just three can win, side pots too.
     pub multiway_terminals: u64,
+    pub three_way_terminals: u64,
+    pub three_way_pots: u64,
+    /// The range tables that terminals of four and more seats read: distinct
+    /// tables, the sum of each seat's own count, and the largest single seat's
+    /// count.
     pub multiway_tables: u64,
     pub multiway_seat_tables: u64,
     pub multiway_max_seat_tables: u64,
+    /// The most actions any node has.
+    pub most_actions: u64,
 }
 
 /// Count the tree a config would build — same enumeration logic as the
@@ -5762,8 +5667,8 @@ struct CountWalk<'a> {
     est: TreeEstimate,
     /// Action nodes per depth.
     levels: Vec<u64>,
-    /// Per seat, the range tables of its opponents at multiway terminals
-    /// (one bit per table).
+    /// Per seat, the range tables of its opponents at terminals of four and
+    /// more seats (one bit per table).
     tables: Vec<Vec<u64>>,
 }
 
@@ -5789,6 +5694,7 @@ impl CountWalk<'_> {
         let acts = legal_actions_of(self.cfg, &st, actor);
         self.est.action_nodes += 1;
         self.est.arena_len += (acts.len() * NUM_CLASSES) as u64;
+        self.est.gpu.most_actions = self.est.gpu.most_actions.max(acts.len() as u64);
         if self.levels.len() <= depth {
             self.levels.resize(depth + 1, 0);
         }
@@ -5812,14 +5718,24 @@ impl CountWalk<'_> {
         };
         let pots = settled.as_ref().map_or(0, |(_, pots)| pots.len());
         let multiway = live.count_ones() >= 3;
+        let three = live.count_ones() == 3;
+        gpu.three_way_terminals += u64::from(three);
+        gpu.three_way_pots += match &settled {
+            Some((_, pots)) if !pots.is_empty() => {
+                let of_three = pots.iter().filter(|(_, seats)| seats.count_ones() == 3);
+                of_three.count() as u64
+            }
+            _ => u64::from(three),
+        };
         if pots > 0 {
             gpu.side_pot_terminals += 1;
             gpu.side_pots += pots as u64;
             gpu.side_pot_multiway += u64::from(multiway);
+            gpu.side_pot_of_four += u64::from(multiway && !three);
         }
         if multiway {
             gpu.multiway_terminals += 1;
-            if live.count_ones() == 3 && pots == 0 {
+            if three && pots == 0 {
                 let invested = settled
                     .as_ref()
                     .map_or(&st.invested, |(invested, _)| invested);
@@ -5831,7 +5747,7 @@ impl CountWalk<'_> {
                     gpu.leaf3_terminals += 1;
                 }
             }
-            for p in (0..n).filter(|&p| live & (1 << p) != 0) {
+            for p in (0..n).filter(|&p| !three && live & (1 << p) != 0) {
                 for q in (0..n).filter(|&q| q != p && live & (1 << q) != 0) {
                     let (word, bit) = (sources[q] as usize / 64, sources[q] % 64);
                     let seat = &mut self.tables[p];
@@ -6154,31 +6070,33 @@ pub fn archetypes_all() -> Vec<Archetype> {
             note: String::new(),
         })
         .collect();
-    let file = std::env::var("ARCHETYPES_JSON")
-        .map(std::path::PathBuf::from)
-        .ok()
-        .or_else(|| {
-            let shipped = crate::files::shipped("cache/archetypes.json");
-            shipped.exists().then_some(shipped)
-        });
-    if let Some(path) = file {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            match serde_json::from_str::<Vec<Archetype>>(&text) {
-                Ok(list) => {
-                    for a in list {
-                        if validate_stats(&a.stats).is_err() {
-                            eprintln!("archetypes.json: skipping {:?} (invalid stats)", a.name);
-                            continue;
-                        }
-                        if let Some(slot) = out.iter_mut().find(|x| x.name == a.name) {
-                            *slot = a;
-                        } else {
-                            out.push(a);
-                        }
+    let file = std::env::var("ARCHETYPES_JSON").ok().or_else(|| {
+        [
+            crate::assets::shipped("cache/archetypes.json"),
+            "../../cache/archetypes.json".into(),
+        ]
+        .iter()
+        .find(|p| p.exists())
+        .map(|p| p.to_string_lossy().into_owned())
+    });
+    if let Some(path) = file
+        && let Ok(text) = std::fs::read_to_string(&path)
+    {
+        match serde_json::from_str::<Vec<Archetype>>(&text) {
+            Ok(list) => {
+                for a in list {
+                    if validate_stats(&a.stats).is_err() {
+                        eprintln!("archetypes.json: skipping {:?} (invalid stats)", a.name);
+                        continue;
+                    }
+                    if let Some(slot) = out.iter_mut().find(|x| x.name == a.name) {
+                        *slot = a;
+                    } else {
+                        out.push(a);
                     }
                 }
-                Err(e) => eprintln!("archetypes.json: {e}"),
             }
+            Err(e) => eprintln!("archetypes.json: {e}"),
         }
     }
     out
@@ -6275,7 +6193,7 @@ impl PreflopSolver {
         &self,
         node: usize,
         p: usize,
-        reaches: &mut [Vec<f32>],
+        reaches: &mut [Held],
         br_mode: u8,
         needs: CheckpointNeeds,
         depth: u32,
@@ -6292,20 +6210,9 @@ impl PreflopSolver {
         if nd.kind != KIND_ACTION || self.settled(nd, p) {
             let mut values = vec![0f32; NUM_CLASSES];
             self.terminal_value(node, p, reaches, &mut values);
-            return Some(match (needs.br, needs.avg) {
-                (true, true) => CheckpointValues {
-                    br: Some(values.clone()),
-                    avg: Some(values),
-                },
-                (true, false) => CheckpointValues {
-                    br: Some(values),
-                    avg: None,
-                },
-                (false, true) => CheckpointValues {
-                    br: None,
-                    avg: Some(values),
-                },
-                _ => unreachable!(),
+            return Some(CheckpointValues {
+                br: needs.br.then(|| values.clone()),
+                avg: needs.avg.then_some(values),
             });
         }
         let actor = nd.actor as usize;
@@ -6315,15 +6222,14 @@ impl PreflopSolver {
         let has_forced = forced.is_some();
         let frozen = self.seat_frozen[actor];
         let sigma = forced.unwrap_or_else(|| self.average_strategy(node));
-        assert_eq!(sigma.len(), na * NUM_CLASSES);
+        // how often each class takes each action
+        let sigma = sigma.as_chunks::<NUM_CLASSES>().0;
+        assert_eq!(sigma.len(), na);
         let maximize = actor == p && (br_mode == 2 || (br_mode == 3 && !has_forced && !frozen));
-        let child_needs: Vec<CheckpointNeeds> = (0..na)
-            .map(|a| {
-                let zero = self.prune
-                    && na > 1
-                    && sigma[a * NUM_CLASSES..(a + 1) * NUM_CLASSES]
-                        .iter()
-                        .all(|&x| x == 0.0);
+        let child_needs: Vec<CheckpointNeeds> = sigma
+            .iter()
+            .map(|often| {
+                let zero = self.prune && na > 1 && often.iter().all(|&x| x == 0.0);
                 CheckpointNeeds {
                     br: needs.br && (!zero || maximize),
                     avg: needs.avg && !zero,
@@ -6331,92 +6237,42 @@ impl PreflopSolver {
             })
             .collect();
 
-        let vals: Vec<CheckpointValues> = if depth < PAR_DEPTH && na > 1 {
-            let base: &[Vec<f32>] = reaches;
-            (0..na)
-                .into_par_iter()
-                .map(|a| {
-                    let want = child_needs[a];
-                    if !want.br && !want.avg {
-                        return Some(CheckpointValues::default());
-                    }
-                    let mut r = base.to_vec();
-                    for h in 0..NUM_CLASSES {
-                        r[actor][h] = base[actor][h] * sigma[a * NUM_CLASSES + h];
-                    }
-                    self.traverse_checkpoint(
-                        self.children[child_start + a] as usize,
-                        p,
-                        &mut r,
-                        br_mode,
-                        want,
-                        depth + 1,
-                    )
-                })
-                .collect::<Option<Vec<_>>>()?
-        } else {
-            let saved = reaches[actor].clone();
-            let mut vals = Vec::with_capacity(na);
-            for a in 0..na {
-                let want = child_needs[a];
-                if !want.br && !want.avg {
-                    vals.push(CheckpointValues::default());
-                    continue;
-                }
-                for h in 0..NUM_CLASSES {
-                    reaches[actor][h] = saved[h] * sigma[a * NUM_CLASSES + h];
-                }
-                match self.traverse_checkpoint(
-                    self.children[child_start + a] as usize,
-                    p,
-                    reaches,
-                    br_mode,
-                    want,
-                    depth + 1,
-                ) {
-                    Some(v) => vals.push(v),
-                    None => {
-                        reaches[actor].copy_from_slice(&saved);
-                        return None;
-                    }
-                }
+        let here = reaches[actor].clone();
+        let behind = |a: usize, reaches: &mut [Held]| {
+            let want = child_needs[a];
+            if !want.br && !want.avg {
+                return Some(CheckpointValues::default());
             }
-            reaches[actor].copy_from_slice(&saved);
+            reaches[actor] = here.after(&sigma[a]);
+            let child = self.children[child_start + a] as usize;
+            self.traverse_checkpoint(child, p, reaches, br_mode, want, depth + 1)
+        };
+        let vals: Option<Vec<CheckpointValues>> = if depth < PAR_DEPTH && na > 1 {
+            let base: &[Held] = reaches;
+            let actions = (0..na).into_par_iter();
+            actions.map(|a| behind(a, &mut base.to_vec())).collect()
+        } else {
+            let vals = (0..na).map(|a| behind(a, reaches)).collect();
+            reaches[actor] = here;
             vals
         };
+        let vals = vals?;
         if depth < PAR_DEPTH && self.stop_requested() {
             return None;
         }
         let combine = |best_response: bool| {
-            let mut out = vec![0f32; NUM_CLASSES];
-            if actor == p {
-                for h in 0..NUM_CLASSES {
-                    if best_response && maximize {
-                        let mut best = f32::NEG_INFINITY;
-                        for child in &vals {
-                            let v = child.br.as_ref().map_or(0.0, |v| v[h]);
-                            best = best.max(v);
-                        }
-                        out[h] = best;
-                    } else {
-                        let mut value = 0f32;
-                        for (a, child) in vals.iter().enumerate() {
-                            let child = if best_response { &child.br } else { &child.avg };
-                            value +=
-                                sigma[a * NUM_CLASSES + h] * child.as_ref().map_or(0.0, |v| v[h]);
-                        }
-                        out[h] = value;
-                    }
-                }
+            let nothing = [0f32; NUM_CLASSES];
+            let values = vals.iter().map(|child| {
+                let child = if best_response { &child.br } else { &child.avg };
+                child.as_deref().unwrap_or(&nothing)
+            });
+            if actor != p {
+                sum_of(values)
+            } else if best_response && maximize {
+                best_of(values)
             } else {
-                for child in &vals {
-                    let child = if best_response { &child.br } else { &child.avg };
-                    for h in 0..NUM_CLASSES {
-                        out[h] += child.as_ref().map_or(0.0, |v| v[h]);
-                    }
-                }
+                mean_of(sigma, values)
             }
-            out
         };
         Some(CheckpointValues {
             br: needs.br.then(|| combine(true)),
@@ -6436,7 +6292,7 @@ impl PreflopSolver {
         let pairs: Vec<(f64, f64)> = (0..self.n)
             .into_par_iter()
             .map(|p| {
-                let mut reaches = self.root_reaches();
+                let mut reaches = held(&self.root_reaches());
                 let values = self.traverse_checkpoint(
                     0,
                     p,
@@ -6478,25 +6334,61 @@ impl PreflopSolver {
     /// worse one gives up; behind an action the range hardly takes the other
     /// seats' replies are not solved either, so its value is rough.
     pub fn action_values(&self, path: &[usize]) -> Result<Vec<Option<f32>>, String> {
+        self.action_values_until(path, &|| false)
+    }
+
+    /// `action_values`, given up with an error as soon as `stop` says so.
+    pub fn action_values_until(
+        &self,
+        path: &[usize],
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<Option<f32>>, String> {
+        self.action_values_and_mass(path, stop)
+            .map(|(values, _)| values)
+    }
+
+    /// What giving the hand up at `path`'s decision leaves each class, on the scale of `values`
+    /// (its `action_values`): the zero for a player who reads them from the decision on. That is
+    /// the fold where there is one. A seat that can check for free gives up what it has put in;
+    /// with payouts that costs prize money, by who takes the pot (each of the others alike), and
+    /// the pot is the one everybody behind checks as well.
+    pub fn give_up_values(
+        &self,
+        path: &[usize],
+        values: &[Option<f32>],
+    ) -> Result<Vec<Option<f32>>, String> {
+        let (node, _) = self.walk(path)?;
+        let nd = &self.nodes[node];
+        let p = nd.actor as usize;
+        if let Some(fold) = nd.actions.iter().position(|a| a.kind == "fold") {
+            return Ok(values[fold * NUM_CLASSES..][..NUM_CLASSES].to_vec());
+        }
+        let mut end = node;
+        while let Some(a) = (self.nodes[end].actions.iter()).position(|a| a.kind == "check") {
+            end = self.child(end, a);
+        }
+        let left = self.icm_pot_lost(end, p).unwrap_or(-nd.invested[p] as f32);
+        Ok(vec![Some(left); NUM_CLASSES])
+    }
+
+    /// `action_values_until`, and the chance of the other seats' hands beside
+    /// each class: how much its value weighs in the seat's own.
+    fn action_values_and_mass(
+        &self,
+        path: &[usize],
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(Vec<Option<f32>>, [f64; NUM_CLASSES]), String> {
         let (node, reaches) = self.walk(path)?;
         let nd = &self.nodes[node];
         if nd.kind != KIND_ACTION {
             return Err("no decision at the end of this line".into());
         }
         let p = nd.actor as usize;
-        let br_mode = if self.constrained_br(p) { 3 } else { 2 };
-        let mass = self.opponent_mass(p, &reaches);
-        self.decision_values(node, &reaches, &mass, br_mode)
-    }
-
-    const MIN_EV_MASS: f64 = 1e-12;
-
-    // The reach mass of the other seats each class's value is scaled by
-    // (see terminal_value): one number, or one per class with card removal.
-    fn opponent_mass(&self, p: usize, reaches: &[Vec<f32>]) -> [f64; NUM_CLASSES] {
+        // the reach mass of the other seats each class's value is scaled by
+        // (see terminal_value): one number, or one per class with card removal
         let mut mass = [1f64; NUM_CLASSES];
         if self.cfg.card_removal {
-            removal::reach_chances(p, reaches, &mut mass);
+            removal::reach_chances(p, &reaches, &mut mass);
         } else {
             let mut plain = 1f64;
             for q in (0..self.n).filter(|&q| q != p) {
@@ -6504,44 +6396,18 @@ impl PreflopSolver {
             }
             mass = [plain; NUM_CLASSES];
         }
-        mass
-    }
-
-    fn decision_values(
-        &self,
-        node: usize,
-        reaches: &[Vec<f32>],
-        mass: &[f64; NUM_CLASSES],
-        br_mode: u8,
-    ) -> Result<Vec<Option<f32>>, String> {
-        let nd = &self.nodes[node];
-        let p = nd.actor as usize;
+        let stop = || stop() || self.stop_requested();
         let na = nd.actions.len();
         let mut out = Vec::with_capacity(na * NUM_CLASSES);
         for a in 0..na {
-            let mut r = reaches.to_vec();
             let values = self
-                .traverse_checkpoint(
-                    self.child(node, a),
-                    p,
-                    &mut r,
-                    br_mode,
-                    CheckpointNeeds {
-                        br: true,
-                        avg: false,
-                    },
-                    0,
-                )
-                .ok_or("stopped before the values were worked out")?
-                .br
-                .expect("requested best-reply values");
+                .reply_values(self.child(node, a), p, &mut reaches.clone(), 1.0, 0, &stop)
+                .ok_or("stopped before the values were worked out")?;
             for h in 0..NUM_CLASSES {
-                out.push(
-                    (mass[h] > Self::MIN_EV_MASS).then(|| (values[h] as f64 / mass[h]) as f32),
-                );
+                out.push((mass[h] > 1e-12).then(|| (values[h] as f64 / mass[h]) as f32));
             }
         }
-        Ok(out)
+        Ok((out, mass))
     }
 }
 

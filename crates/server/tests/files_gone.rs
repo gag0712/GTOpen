@@ -1,4 +1,4 @@
-//! A file of the user's that is gone by the time it is asked for.
+//! What a user kept and another window deleted meanwhile.
 
 mod mw_server;
 
@@ -29,6 +29,11 @@ fn a_file_that_is_gone_is_named_in_plain_words() {
         let (code, words) = s.refused(path, gone.clone());
         let plain = "\"my flop\" is not there any more";
         assert_eq!((code, words.as_str()), (400, plain), "{path}");
+    }
+    for players in [2, 3] {
+        let save = json!({"save": "my flop", "players": players});
+        let (_, words) = s.refused("/api/kept", save);
+        assert_eq!(words, "\"my flop\" is not there any more");
     }
     assert!(s.get("status")["tree"].is_object(), "the open spot is gone");
     // to delete what is gone already is no fault

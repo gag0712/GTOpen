@@ -106,7 +106,9 @@ fn postflop(args: &[String]) {
 }
 
 fn preflop(args: &[String]) {
-    use solver::preflop::{equity::EquityTable, PreflopConfig, PreflopSolver};
+    use solver::preflop::{
+        equity::EquityTable, sample_share::SharePlan, PreflopConfig, PreflopSolver,
+    };
     let cfg: PreflopConfig =
         serde_json::from_str(&std::fs::read_to_string(&args[2]).expect("config file"))
             .expect("config");
@@ -128,22 +130,33 @@ fn preflop(args: &[String]) {
         serde_json::json!({"event": "game", "kind": "preflop", "nodes": s.nodes.len(), "cpu": cpu}),
     );
     let _turn = turn(cpu);
+    // how many of the sample deals the rounds learn on, as in the app
+    let mut learning = SharePlan::new();
+    let switch_every: u32 = env("TRACE_SWITCH_EVERY")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50);
     if cpu {
+        s.learn_by(&learning);
         for round in 1..=max {
             let t = Instant::now();
             s.iterate();
             let refresh = s.leaf_refresh_due(round);
-            out.line(serde_json::json!({"event": "round", "round": round, "seconds": t.elapsed().as_secs_f64(), "refresh": refresh}));
+            out.line(serde_json::json!({"event": "round", "round": round, "seconds": t.elapsed().as_secs_f64(),
+                "samples": s.learning_samples(), "refresh": refresh}));
             if round % every != 0 {
                 continue;
             }
             let t = Instant::now();
             s.leaf_measure_begin();
             let leaf = t.elapsed().as_secs_f64();
-            let gap = s.gaps_and_evs().0.iter().sum::<f64>();
+            let gap = s.check_accuracy().0.iter().sum::<f64>();
             s.leaf_measure_end();
             out.line(serde_json::json!({"event": "check", "round": round, "gap": gap, "leaf_seconds": leaf,
                 "seconds": t.elapsed().as_secs_f64()}));
+            if round % switch_every == 0 {
+                learning.measured(round, gap);
+                s.learn_by(&learning);
+            }
             if gap < stop {
                 break;
             }
@@ -151,20 +164,17 @@ fn preflop(args: &[String]) {
     }
     #[cfg(feature = "card")]
     if !cpu {
-        use solver::preflop::gpu::{PreflopGpu, LEARN_SAMPLES, LEARN_SEED, ROTATE_ABOVE_GAP};
-        let switch_every: u32 = env("TRACE_SWITCH_EVERY")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(50);
+        use solver::preflop::gpu::{PreflopGpu, LEARN_SAMPLES, LEARN_SEED};
         let budget = env("TRACE_BUDGET_MB")
             .and_then(|v| v.parse().ok())
             .unwrap_or_else(|| {
-                let (free, _) = solver::gpu::vram_info_mb().expect("no graphics card");
+                let (free, _) = solver::gpu::vram_info_mb().expect("no CUDA card");
                 free.saturating_sub(512)
             });
         let (mut g, selection) = PreflopGpu::new_throughput(&s, budget).expect("card");
         let rotates = g
             .learn_on_samples(&s, LEARN_SAMPLES, LEARN_SEED)
-            .and_then(|()| g.set_rotating(true));
+            .and_then(|()| g.learn_on(learning.samples()));
         out.line(serde_json::json!({"event": "engine", "selection": selection, "rotates": rotates.is_ok()}));
         let mut iteration = 0u32;
         let mut synced;
@@ -236,9 +246,9 @@ fn preflop(args: &[String]) {
                 out.line(serde_json::json!({"event": "download", "round": round, "seconds": t.elapsed().as_secs_f64()}));
             }
             if round % switch_every == 0 && g.can_rotate() {
-                let share = gap >= ROTATE_ABOVE_GAP;
-                if g.rotating() != share {
-                    g.set_rotating(share).expect("sample share");
+                learning.measured(round, gap);
+                if g.learning_samples() != learning.samples() {
+                    g.learn_on(learning.samples()).expect("sample share");
                     out.line(serde_json::json!({"event": "samples", "round": round, "samples": g.learning_samples()}));
                 }
             }

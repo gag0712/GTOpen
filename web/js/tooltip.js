@@ -10,7 +10,10 @@
 // at once (no hover delay). Escape hides. An info dot opens on a click or tap
 // too, and so does a control with data-tip-click: its only job is its tip. A
 // finger has no hover: a tap opens the tip of anything that is not a control
-// itself (a number, a word, a column's heading), and the next touch closes it.
+// itself (a hand in a chart, a number, a column's heading), and the next touch
+// closes it. A control whose tip says more than its name (a hand in the Preflop
+// Lab's chart, which a tap also picks for a lock) gets data-tip-tap: a tap does
+// its job and opens the tip.
 //
 // An explanatory dot is a real button (a focusable span announces no button
 // role):
@@ -25,25 +28,21 @@ let showTimer = null;
 let currentTarget = null;
 let tipObserver = null; // watches the current target's data-tip for live edits
 let pointer = null;
-let finger = false;    // the last press or hover was a finger's
 
 // A control whose only job is its tip.
 const TIP_ONLY = '.info-dot, [data-tip-click]';
-// What a tap is for already, so it opens no tip there. A hand that a tap picks
-// for a lock has the role of a button; the range editors are painted on. What
-// the keyboard reaches (`tabindex="0"`) is a row that opens or the chart of a
-// report, unless it has a tip: then it is a number or a word that the keyboard
-// stops at for that tip alone. (The boxes of the line over a grid go to their
-// decision, and stand in a bar with such a tip. The Preflop Lab's status line
-// takes the keyboard for the tips of the numbers in it, and does nothing.)
-const TAP_DOES = 'a[href], button, input, select, textarea, label, summary, [role="button"], [tabindex="0"]:not([data-tip]):not(#pfl-status), ' +
-  '#rep-canvas, .hist-seg:not(.hist-preflop):not(.pfl-straddle-post), [data-act], .matrix.editor, #pfl-paint';
+// What a tap is for already, so it opens no tip there. The range editors are
+// painted on. What the keyboard reaches (`tabindex="0"`) is a row that opens or
+// the chart of a report, unless it has a tip: then it is a number or a word that
+// the keyboard stops at for that tip alone. (The boxes of the line over Browse's
+// grid go to their decision, and stand in a bar with such a tip.)
+const TAP_DOES = 'a[href], button, input, select, textarea, label, summary, [role="button"], [tabindex="0"]:not([data-tip]), #rep-canvas, .hist-seg:not(.hist-preflop), [data-act], .matrix.editor, #pfl-paint';
 /** Does a tap on `n` open the tip of `t`, the element around it that has one? */
 export const tapOpens = (n, t) => {
   if (!t) return false;
   const does = n.closest(TAP_DOES);
   // (a label without a field is only the word over a number)
-  return t.matches(TIP_ONLY) || !does || (does.localName === 'label' && !does.control);
+  return t.matches(`${TIP_ONLY}, [data-tip-tap]`) || !does || (does.localName === 'label' && !does.control);
 };
 
 export function initTooltips() {
@@ -70,6 +69,7 @@ export function initTooltips() {
 
   // A tap sends the mouse's events too, once the finger is up: they are not
   // a hover, and the mousedown among them must not close the tip it opened.
+  let finger = false;
   for (const type of ['pointerover', 'pointerdown']) {
     document.addEventListener(type, e => { finger = e.pointerType === 'touch'; }, true);
   }
@@ -87,8 +87,7 @@ export function initTooltips() {
     enter(t);
     if (tipEl.classList.contains('show')) position(t);
   });
-  // (after a tap a browser may put the mouse back where it was: no hover ends)
-  document.addEventListener('mouseout', e => { if (!finger) leave(tipTarget(e.target), e.relatedTarget); });
+  document.addEventListener('mouseout', e => leave(tipTarget(e.target), e.relatedTarget));
   // keyboard: focused elements (buttons, tabindexed surfaces) get the same
   // tips at once — but only when the focus is keyboard-driven (:focus-visible
   // semantics). Clicks also move focus (buttons, and the tabindexed
@@ -112,8 +111,6 @@ export function initTooltips() {
     const t = finger && e.target instanceof Element ? tipTarget(e.target) : null;
     if (tapOpens(e.target, t)) { pointer = { x: e.clientX, y: e.clientY }; enter(t, true); }
   }, true);
-  // a tap on the tip itself closes it, and does not go through to what is below
-  tipEl.addEventListener('touchend', e => { if (e.cancelable) e.preventDefault(); });
   // A control that exists only for its tip also opens it on a click: the
   // mousedown above just hid it.
   document.addEventListener('click', e => {
@@ -159,7 +156,6 @@ function show(t) {
   if (currentTarget !== t) { undescribe(); currentTarget = t; }
   describe(t);
   tipEl.classList.add('show');
-  tipEl.classList.toggle('tapped', finger);
   // live content: re-invoke show() when this element's data-tip changes
   // (re-observing the same node just replaces the options — no duplicates)
   tipObserver.observe(t, { attributes: true, attributeFilter: ['data-tip', 'data-tip-html'] });

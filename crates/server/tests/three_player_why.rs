@@ -96,7 +96,7 @@ fn why_over_http() {
     let mut other = q.clone();
     other["target"] = json!(0);
     let (_, why) = s.refused("why", other);
-    assert!(why.contains("must be a bet or a raise"), "{why}");
+    assert!(why.contains("must be the louder of the two"), "{why}");
     // (against an all-in there is nothing to raise with)
     let (_, why) = s.refused("why", ask(&s, &[1, 2]));
     assert!(why.contains("no bet or raise"), "{why}");
@@ -113,7 +113,7 @@ fn why_over_http() {
         assert!(
             why.starts_with("Nothing after \"Bet ")
                 && why.contains("on the turn is solved: SB takes it only 2.0% of the time.")
-                && why.len() <= 500, // the page cuts longer ones off (MAX_DETAIL in api.js)
+                && why.len() <= 180, // the page cuts longer ones off
             "{why}"
         );
     }

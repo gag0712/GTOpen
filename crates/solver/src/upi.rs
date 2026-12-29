@@ -38,7 +38,7 @@ use crate::{
     game::{Dealt, HandInfo, Spot, SpotConfig},
     query::{HandEdit, HandView, LockMode, PathStep},
     range::Range,
-    save::{is_small, known_magic},
+    save::{known_magic, Kind, SavedDial},
     store::Storage,
     sysmem,
     tree::{parse_sizes, BetSize, TreeConfig, KIND_ACTION, KIND_CHANCE, SENTINEL},
@@ -215,7 +215,6 @@ impl Settings {
         self.tree = config.tree.clone();
         // the shape of trees from before September 2026, not for new ones
         self.tree.carry_aggressor_through_checks = None;
-        self.tree.single_action_rows = None;
         self.algo = solver.algo;
     }
 
@@ -1795,6 +1794,11 @@ fn check_room_for_save(path: &str, storage: Storage) -> Result<(), String> {
         config: SpotConfig,
         #[serde(default)]
         free_villain: Option<usize>,
+        // Some old small and full saves share a magic line (save::kinds).
+        shape: Option<[u64; 3]>,
+        trust: Option<SavedDial>,
+        #[serde(default)]
+        lock_labels: Vec<(u32, String)>,
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut file = io::BufReader::new(file);
@@ -1806,23 +1810,43 @@ fn check_room_for_save(path: &str, storage: Storage) -> Result<(), String> {
     file.read_until(b'\n', &mut header)
         .map_err(|e| e.to_string())?;
     let header: Header = serde_json::from_slice(&header).map_err(|e| format!("bad header: {e}"))?;
+    let trust = SavedDial::acting(
+        header.trust.as_ref(),
+        header.free_villain,
+        &header.lock_labels,
+    );
+    let kind = Kind::of(
+        &magic,
+        header.shape.is_some(),
+        &header.config.tree,
+        trust.is_some(),
+    )?;
+    // Use the same tree layout as the loader, including legacy saves.
+    let numbers = if kind.small {
+        header.shape.map(|s| s[1])
+    } else {
+        let mut length = [0; 8];
+        file.read_exact(&mut length).map_err(|e| e.to_string())?;
+        Some(u64::from_le_bytes(length))
+    };
     let mut config = header.config;
     // as the loader takes a save from before this switch
     (config.tree.carry_aggressor_through_checks).get_or_insert(true);
-    (config.tree.single_action_rows).get_or_insert(true);
     let cap = memory_cap(0);
     let most = node_budget(cap, &config, storage);
-    let spot = Spot::new_lenient_with_limit(config, Some(most))?;
+    let spot = Spot::of_save(config, Some(most), numbers)?;
     let entry_bytes: u64 = match storage {
         Storage::F32 => 8,
         Storage::Compressed => 4,
     };
-    let free_bytes = header
-        .free_villain
-        .filter(|&v| v < 2)
-        .map_or(0, |v| spot.tree.data_size[v] * entry_bytes);
+    // A small save can have an extra villain even without a free_villain field.
+    let free_bytes = if kind.trust || header.free_villain.is_some() {
+        spot.tree.data_size[0].max(spot.tree.data_size[1]) * entry_bytes
+    } else {
+        0
+    };
     // the loader reads a full save one player at a time, four bytes a number
-    let copy = match is_small(&magic) {
+    let copy = match kind.small {
         true => 0,
         false => spot.tree.data_size[0].max(spot.tree.data_size[1]) * 4,
     };

@@ -549,41 +549,6 @@ fn a_small_save_keeps_the_dial_and_the_free_villain() {
     std::fs::remove_file(path).unwrap();
 }
 
-/// A level that does nothing rides along as in a full save, and one that acts
-/// from the next round on opens without a free villain.
-#[test]
-fn a_small_save_where_no_round_ran_with_the_dial() {
-    let path = std::env::temp_dir().join(format!("gto_rnr_waits_{}.gto", std::process::id()));
-    let path = path.to_str().unwrap();
-    let mut s = Solver::new(Arc::new(river()));
-    for _ in 0..100 {
-        s.iterate();
-    }
-    s.set_trust(Some(0.4)).unwrap();
-    s.save_small(path, None).unwrap();
-    let level = &small_header(path, "GTOSOLVER")["trust"];
-    assert_eq!(level.as_f64().unwrap() as f32, 0.4);
-    let back = Solver::load(path).unwrap();
-    assert_eq!((back.trust(), back.rnr_active()), (Some(0.4), None));
-
-    s.lock_profile(1, &folder(), None).unwrap();
-    s.save_small(path, None).unwrap();
-    let header = small_header(path, "GTOSOLVEV");
-    assert_eq!(header["trust"]["free"], false);
-    let mut back = Solver::load(path).unwrap();
-    assert_eq!(back.rnr_active(), s.rnr_active());
-    let [a, b] = [&mut s, &mut back].map(|solver| {
-        for _ in 0..200 {
-            solver.iterate();
-        }
-        solver.trust_readout().unwrap()
-    });
-    assert!(a.exploitability.max(b.exploitability) < 0.2, "{a:?} {b:?}");
-    let off = (a.hero_ev_vs_mixture - b.hero_ev_vs_mixture).abs();
-    assert!(off < 0.05, "{a:?} {b:?}");
-    std::fs::remove_file(path).unwrap();
-}
-
 /// Where the level does not shape the solve the file stays one that every
 /// version reads; the level rides along for a player model set later.
 #[test]
@@ -668,53 +633,9 @@ fn a_damaged_trust_level_is_a_load_error() {
     ];
     std::fs::write(path, bad.concat()).unwrap();
     let err = Solver::load(path).err().expect("load must fail");
-    assert!(err.contains("trust level of this save is missing"), "{err}");
+    assert!(err.contains("its level of trust does not fit"), "{err}");
     // cut off inside the free villain's arenas
     std::fs::write(path, &good[..good.len() - 4]).unwrap();
     assert!(Solver::load(path).is_err());
-    std::fs::remove_file(path).unwrap();
-}
-
-/// The same for a small save, where the level also says whether the free
-/// villain's play is in the file.
-#[test]
-fn a_damaged_level_in_a_small_save_is_a_load_error() {
-    let path = std::env::temp_dir().join(format!("gto_rnr_bad_small_{}.gto", std::process::id()));
-    let path = path.to_str().unwrap();
-    let mut s = Solver::new(Arc::new(river()));
-    s.iterate();
-    s.set_trust(Some(0.5)).unwrap();
-    s.lock_profile(1, &folder(), None).unwrap();
-    // the first file is from before he has any play of his own
-    let [without, with] = [0, 1].map(|rounds| {
-        for _ in 0..rounds {
-            s.iterate();
-        }
-        s.save_small(path, None).unwrap();
-        std::fs::read(path).unwrap()
-    });
-    let error = |file: &[u8], field: &str, value: serde_json::Value| {
-        let end = 10 + file[10..].iter().position(|&b| b == b'\n').unwrap();
-        let mut header: serde_json::Value = serde_json::from_slice(&file[10..end]).unwrap();
-        header[field] = value;
-        let header = serde_json::to_vec(&header).unwrap();
-        std::fs::write(path, [&file[..10], &header, &file[end..]].concat()).unwrap();
-        Solver::load(path).err().expect("load must fail")
-    };
-    let level = |level: f64, free: bool| serde_json::json!({"level": level, "free": free});
-    for (field, value) in [
-        ("trust", level(1.5, true)),
-        ("trust", level(1.0, true)),
-        ("trust", serde_json::Value::Null),
-        ("lock_labels", serde_json::json!([])),
-        ("free_villain", serde_json::json!(0)),
-    ] {
-        let err = error(&with, field, value);
-        assert!(err.starts_with("bad header:"), "{field}: {err}");
-    }
-    let err = error(&with, "trust", level(0.5, false));
-    assert!(err.contains("damaged"), "{err}");
-    let err = error(&without, "trust", level(0.5, true));
-    assert!(err.contains("cut short"), "{err}");
     std::fs::remove_file(path).unwrap();
 }

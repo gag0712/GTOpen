@@ -16,9 +16,10 @@
 //! traverser, the mixed reach p · read + (1 - p) · free. That is exact when
 //! the terminal value is multilinear in the opponents' reaches: fold wins,
 //! heads-up pots, the coupled-deck and legacy multiway models and side pots
-//! (chip EV) all are. The jointly dealt 3-way table and ICM normalize the
-//! ranges they combine, so there the mixture is priced as one range: an
-//! approximation that matters only where two ruled seats meet in one pot.
+//! (chip EV) all are. The jointly dealt 3-way table, ICM and side games
+//! normalize the ranges they combine, so there the mixture is priced as one
+//! range: an approximation that matters only where two ruled seats meet in
+//! one pot.
 //!
 //! Anchors: an unset dial is hero mode exactly. At p = 1 the hero solves
 //! today's max exploit while the free types learn a best response to it
@@ -26,7 +27,7 @@
 //! readout its "if the reads are wrong" number at every level.
 
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     equity::{class_prob, NUM_CLASSES},
@@ -50,7 +51,7 @@ pub(crate) struct PfFree {
 }
 
 /// What a trust level buys and costs for the hero, in bb.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PfTrustReadout {
     pub trust: f64,
     pub hero: usize,
@@ -74,10 +75,10 @@ impl PreflopSolver {
     /// so (in hero mode) the hero's average strategy restarts from its
     /// current regrets, like hero entry.
     pub fn set_trust(&mut self, trust: Option<f32>) -> Result<(), String> {
-        if let Some(t) = trust {
-            if !t.is_finite() || !(0.0..=1.0).contains(&t) {
-                return Err(format!("trust must be between 0 and 1, got {t}"));
-            }
+        if let Some(t) = trust
+            && (!t.is_finite() || !(0.0..=1.0).contains(&t))
+        {
+            return Err(format!("trust must be between 0 and 1, got {t}"));
         }
         let changed = self.trust.unwrap_or(1.0) != trust.unwrap_or(1.0);
         self.trust = trust;
@@ -110,23 +111,25 @@ impl PreflopSolver {
         (!self.trust_seats().is_empty()).then_some((t, h))
     }
 
+    /// The free types of the game as it is, once they have tables of their
+    /// own (from the first round with the dial on).
+    pub(super) fn free_types(&self) -> Option<&PfFree> {
+        let (_, hero) = self.rnr_active()?;
+        let free = self.pf_free.as_deref()?;
+        (free.hero == hero && free.seats == self.trust_seats()).then_some(free)
+    }
+
     /// Clear the hero's average and the free types' averages, keep the
     /// regrets, and start the discount schedule again.
-    fn restart_hero_average(&mut self) {
+    pub(super) fn restart_hero_average(&mut self) {
         let Some(h) = self.hero else { return };
-        let blocks = self.seat_blocks(h);
-        // SAFETY: &mut self, no traversal running
-        unsafe {
-            let ss = self.strat_sum.slice_mut();
-            for (off, len) in blocks {
-                ss[off..off + len].iter_mut().for_each(|v| *v = 0.0);
-            }
-            if let Some(f) = self.pf_free.as_ref() {
-                f.strat.slice_mut().iter_mut().for_each(|v| *v = 0.0);
-            }
+        self.fade_averages(&self.only(h), 0.0);
+        if let Some(f) = self.pf_free.as_ref() {
+            // SAFETY: &mut self, no traversal running
+            let free = unsafe { f.strat.slice_mut() };
+            free.iter_mut().for_each(|v| *v = 0.0);
         }
         self.iteration = 0;
-        self.locks_moved = false;
         self.leaf_mark_moved();
         self.trust_epoch = self.trust_epoch.wrapping_add(1);
     }
@@ -138,14 +141,10 @@ impl PreflopSolver {
             self.pf_free = None;
             return;
         };
-        let seats = self.trust_seats();
-        if self
-            .pf_free
-            .as_ref()
-            .is_some_and(|f| f.hero == hero && f.seats == seats)
-        {
+        if self.free_types().is_some() {
             return;
         }
+        let seats = self.trust_seats();
         let mut slot_of = vec![None; self.n];
         for (j, &q) in seats.iter().enumerate() {
             slot_of[q] = Some(j);
@@ -223,22 +222,26 @@ impl PreflopSolver {
         sigma
     }
 
-    /// The seats' reaches at a terminal for traverser seat `ps`: every ruled
-    /// seat but the traverser's own mixes its two types.
+    /// The seats' reaches at a terminal for traverser `tp`: every ruled seat
+    /// but the traverser's own mixes its two types, and that one has the
+    /// reach of the type that traverses (a seven-deuce prize asks for it).
     fn mixed_reaches(
         &self,
         f: &PfFree,
-        ps: usize,
+        tp: usize,
         reaches: &[Vec<f32>],
         mix: &[f32],
     ) -> Vec<Vec<f32>> {
         let mut out: Vec<Vec<f32>> = reaches[..self.n].to_vec();
         for (j, &q) in f.seats.iter().enumerate() {
-            if q == ps {
+            let free = &reaches[self.n + j];
+            if q == self.seat_of(f, tp) {
+                if q != tp {
+                    out[q].copy_from_slice(free);
+                }
                 continue;
             }
             let mix = mix[j];
-            let free = &reaches[self.n + j];
             for h in 0..NUM_CLASSES {
                 out[q][h] = mix * reaches[q][h] + (1.0 - mix) * free[h];
             }
@@ -268,7 +271,7 @@ impl PreflopSolver {
         let nd = &self.nodes[node];
         if nd.kind != KIND_ACTION || self.settled(nd, ps) {
             let mut out = vec![0f32; NUM_CLASSES];
-            let mixed = self.mixed_reaches(f, ps, reaches, mix);
+            let mixed = self.mixed_reaches(f, tp, reaches, mix);
             self.terminal_value(node, ps, &mixed, &mut out);
             return out;
         }
@@ -429,7 +432,7 @@ impl PreflopSolver {
         let nd = &self.nodes[node];
         if nd.kind != KIND_ACTION || self.settled(nd, ps) {
             let mut out = vec![0f32; NUM_CLASSES];
-            let mixed = self.mixed_reaches(f, ps, reaches, mix);
+            let mixed = self.mixed_reaches(f, tp, reaches, mix);
             self.terminal_value(node, ps, &mixed, &mut out);
             return Some((out.clone(), out));
         }
@@ -579,22 +582,24 @@ impl PreflopSolver {
         let f = self.pf_free.take().expect("synced above");
         let mix = vec![mix; f.seats.len()];
         let mix = &mix[..];
-        let mut passes = vec![hero];
-        passes.extend((0..f.seats.len()).map(|j| self.n + j));
-        for tp in passes {
+        let mut passes = vec![(hero, hero)];
+        passes.extend(f.seats.iter().enumerate().map(|(j, &q)| (self.n + j, q)));
+        for (tp, seat) in passes {
             if self.stop_requested() {
                 self.pf_free = Some(f);
                 return false;
             }
             let mut reaches = self.rnr_root_reaches(&f);
+            self.share.open(self.iteration, seat);
             self.traverse_rnr(&f, 0, tp, &mut reaches, mix, 0);
+            self.share.close();
         }
         if self.stop_requested() {
             self.pf_free = Some(f);
             return false;
         }
         self.iteration += 1;
-        self.locks_moved = false;
+        self.locks_answered();
         let t = self.iteration as f64;
         let pos = (t.powf(DCFR_ALPHA) / (t.powf(DCFR_ALPHA) + 1.0)) as f32;
         let neg = 0.5f32;

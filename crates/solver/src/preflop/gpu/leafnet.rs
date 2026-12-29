@@ -84,7 +84,6 @@ impl LeafNetGpu {
         ctx: &Arc<CudaContext>,
         stream: &Arc<CudaStream>,
         s: &PreflopSolver,
-        arch: &'static str,
     ) -> Result<Option<Self>, String> {
         if !s.leaf_can_run_on_gpu() {
             return Ok(None);
@@ -102,33 +101,11 @@ impl LeafNetGpu {
         if n == 0 {
             return Ok(None);
         }
-        static PTX: std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        let ptx = PTX
-            .get_or_init(|| {
-                crate::device::nvrtc::compile_ptx_with_opts(
-                    include_str!("leafnet.cu"),
-                    crate::device::nvrtc::CompileOptions {
-                        arch: Some(arch),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)
-            })
-            .clone()?;
-        let module = ctx.load_module(ptx).map_err(e)?;
-        let net = NetGpu::new(
-            ctx,
-            stream,
-            &source.member_refs(),
-            FEAT_DIM,
-            OUT_DIM,
-            n,
-            arch,
-        )?;
+        let module = crate::gpu::programs::module(ctx, include_str!("leafnet.cu"))?;
+        let net = NetGpu::new(ctx, stream, &source.member_refs(), FEAT_DIM, OUT_DIM, n)?;
         let shift_len = Self::shift_len(s, net.chunk);
         let payout = match s.leaf_payout_net() {
-            Some(p) => Some(PayoutGpu::new(ctx, stream, p, arch)?),
+            Some(p) => Some(PayoutGpu::new(ctx, stream, p)?),
             None => None,
         };
         Ok(Some(Self {
@@ -178,6 +155,12 @@ impl PreflopGpu {
             && self.leaf_nterms > 0
             && s.leaf_can_run_on_gpu()
             && self.leaf_gpu.as_ref().is_some_and(|lg| lg.matches_net(s))
+    }
+
+    /// Whether this card runs every net that prices the game itself, so that a
+    /// refresh costs next to nothing (`REFRESH_EVERY`; else `REFRESH_EVERY_APART`).
+    pub fn runs_the_nets(&self, s: &PreflopSolver) -> bool {
+        self.can_refresh_leaf_gpu(s) && (!self.has_leaf3() || self.can_refresh_leaf3_gpu(s))
     }
 
     /// Run a net on the average strategies the card holds, at every learned

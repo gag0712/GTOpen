@@ -18,7 +18,7 @@
 // closes it, so a RE-SOLVE or a sweep can be watched from it.
 
 import { api } from './api.js';
-import { evMode, evTip } from './postflop_ev.js';
+import { evMode } from './postflop_ev.js';
 
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -47,15 +47,14 @@ export function trustChipLabel(trust, sweep) {
  * @param {() => {text: string, tip: string}|null} [o.evidence]  what the model's betting rests on
  * @param {() => void} [o.onChange]  the chip's label or open state changed
  */
-export function initTrust(panel, { toast, villain, posLabel, startSweep, anchor, evidence, onChange, onTrustEdit }) {
+export function initTrust(panel, { toast, villain, posLabel, startSweep, anchor, evidence, onChange }) {
   const S = {
     trust: null,      // server's dial (null = unset, plays as 100%)
     readout: null,    // status.trust_readout
     sweep: null,      // status.trust_sweep
     running: false,
-    refining: false,
     pot: null,
-    mode: null,
+    mode: null,       // what the EVs are counted in (`evMode`)
     busy: false,
     stamp: '',        // last rendered status, to skip no-op repaints
     showTable: false, // the table's <details> (kept across repaints)
@@ -94,13 +93,12 @@ export function initTrust(panel, { toast, villain, posLabel, startSweep, anchor,
   }
 
   async function setTrust(t) {
-    if (S.busy || S.refining) return;
+    if (S.busy) return;
     S.busy = true;
     try {
       await api.trust(t);
       S.trust = t;
       S.readout = null;
-      onTrustEdit?.();
       toast(`trust the read: ${pct(t)}`);
     } catch (e) {
       toast(e.message, true);
@@ -112,11 +110,11 @@ export function initTrust(panel, { toast, villain, posLabel, startSweep, anchor,
 
   function readoutText() {
     const r = S.readout;
-    if (!r) return S.running && !S.refining ? 'solving…' : 'RE-SOLVE to see what this level buys and costs';
+    if (!r) return S.running ? 'solving…' : 'RE-SOLVE to see what this level buys and costs';
     const parts = [`EV vs the read <b>${evText(r.hero_ev_vs_read)}</b>`];
     if (r.hero_worst_case_ev != null) parts.push(`worst case <b>${evText(r.hero_worst_case_ev)}</b>`);
     else parts.push(`villain best response <b>${evText(r.villain_best_response_ev)}</b>`);
-    return `${parts.join(' · ')} <span class="dim" data-tip="${evTip(S.mode)}">${units()} at ${pct(r.trust)}${S.pot ? `, pot ${chips(S.pot)}` : ''}</span>`;
+    return `${parts.join(' · ')} <span class="dim"${S.mode ? ` data-tip="${S.mode.what}"` : ''}>${units()} at ${pct(r.trust)}${S.pot ? `, pot ${chips(S.pot)}` : ''}</span>`;
   }
 
   function render(force = false) {
@@ -132,7 +130,7 @@ export function initTrust(panel, { toast, villain, posLabel, startSweep, anchor,
       return;
     }
     const ev = evidence?.() || null;
-    const stamp = JSON.stringify([v, S.trust, S.readout, S.sweep, S.running, S.refining, S.busy, S.mode, S.pot, ev]);
+    const stamp = JSON.stringify([v, S.trust, S.readout, S.sweep, S.running, S.busy, S.mode, S.pot, ev]);
     if (!force && stamp === S.stamp) { place(); return; }
     S.stamp = stamp;
     panel.classList.remove('hidden');
@@ -143,7 +141,7 @@ export function initTrust(panel, { toast, villain, posLabel, startSweep, anchor,
       <div class="trust-row">
         <span class="trust-head">TRUST THE READ <button type="button" class="info-dot" aria-label="How the trust level works" data-tip="At p% ${esc(vill)} plays the profile p% of the time and otherwise adapts to ${esc(hero)}. Manual node locks stay facts at every level.">?</button></span>
         <input type="range" class="trust-slider" min="0" max="100" step="5" value="${Math.round(t * 100)}"
-          aria-label="Trust the read, percent" ${sweeping || S.busy || S.refining ? 'disabled' : ''}>
+          aria-label="Trust the read, percent" ${sweeping || S.busy ? 'disabled' : ''}>
         <span class="trust-val mono">${pct(t)}</span>
         <span class="dim">100% max exploit · 0% GTO</span>
         <button class="btn ghost sm trust-sweep" ${S.running ? 'disabled' : ''}
@@ -264,8 +262,7 @@ export function initTrust(panel, { toast, villain, posLabel, startSweep, anchor,
       S.trust = st.trust ?? null;
       S.readout = st.trust_readout || null;
       S.sweep = st.trust_sweep || null;
-      S.running = st.state === 'running' || !!st.refining;
-      S.refining = !!st.refining;
+      S.running = st.state === 'running';
       S.pot = st.spot_request?.starting_pot ?? S.pot;
       if (st.spot_request) S.mode = evMode(st.spot_request);
       render();

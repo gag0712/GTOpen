@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  sideGameConfig, sideGameFromConfig, sideGameName, sideGameOf, sideWorth, sideWorthText, usesSevenDeuce,
-  usesSideGame,
+  prizeWith, sameSideGame, sideGameConfig, sideGameFromConfig, sideGameName, sideGameOf, sideGamePlayed, sideWorth, sideWorthText,
+  usesSevenDeuce, usesSideGame,
 } from '../web/js/preflop_side_game.js';
-import { createPostflopSideGame, prizeLabel, sevenDeuceText, sideFingerprint } from '../web/js/postflop_side_game.js';
-import { unsupportedPreflopFeatures } from '../web/js/version.js';
+import { createPostflopSideGame, prizeLabel, sevenDeuceText, sideFingerprint, sideLabel } from '../web/js/postflop_side_game.js';
+import { restartToUse, unsupportedPreflopFeatures } from '../web/js/version.js';
 
 const SIX = ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
@@ -44,6 +44,10 @@ assert.deepEqual(sideGameConfig(strict, SIX), {
   side_game: { kind: 'seven_deuce', amount: 2, suited: false, everyone: false },
 });
 assert.equal(sideGameName({ side_game: { kind: 'seven_deuce' } }), 'seven-deuce game');
+// after the flop only the others are paid
+assert.equal(sideGamePlayed({ side_game: { kind: 'seven_deuce' } }), 'seven-deuce game (not on flops of three players)');
+assert.equal(sideGamePlayed({ side_game: { kind: 'squid' } }), 'squid game');
+assert.equal(sideGamePlayed({}), '');
 assert.equal(usesSevenDeuce(sideGameConfig(strict, SIX)), true);
 assert.equal(usesSevenDeuce(sideGameConfig(standUp, SIX)), false);
 assert.equal(usesSevenDeuce({}), false);
@@ -60,6 +64,13 @@ assert.equal(sideGameFromConfig({ positions: SIX }), null);
 const four = ['CO', 'BTN', 'SB', 'BB'];
 assert.deepEqual(sideGameConfig(standUp, four).side_game.standing, [true, true, true, false]);
 assert.equal(sideGameConfig({ kind: 'seat_prize', amount: 5, seat: 'UTG' }, four).side_game.seat, 2);
+
+// Scenarios saved before the list existed have no side game.
+assert.equal(sameSideGame({}, { sideGame: null }, SIX), true);
+assert.equal(sameSideGame({}, { sideGame: standUp }, SIX), false);
+assert.equal(sameSideGame({ sideGame: sevenDeuce }, { sideGame: { ...sevenDeuce, suited: true, everyone: true } }, SIX), true);
+assert.equal(sameSideGame({ sideGame: sevenDeuce }, { sideGame: { ...sevenDeuce, suited: false } }, SIX), false);
+assert.equal(sameSideGame({ sideGame: { ...standUp, amount: 2, seated: ['BB', 'HJ'] } }, { sideGame: standUp }, SIX), true);
 
 // What winning is worth: over the average of another player winning.
 const all = n => Array.from({ length: n }, (_, w) => Array.from({ length: n }, (_, p) => (w === p ? 1 : -1 / (n - 1))));
@@ -90,13 +101,23 @@ assert.equal(sevenDeuceText({ gain: 25, pay: 5 }), 'Winning the pot with 7-2 pay
 assert.equal(sevenDeuceText({ gain: 2.5, pay: 2.5, suited: false }), 'Winning the pot with offsuit 7-2 pays 2.5 bb extra, paid by the other player.');
 assert.equal(prizeLabel({ seven_deuce: { gain: 25, pay: 5 } }), '7-2 prize 25');
 assert.equal(prizeLabel({}), '');
+assert.equal(sideLabel({ seven_deuce: { gain: 25, pay: 5 } }), '7-2 prize 25');
+assert.equal(sideLabel({ side_gains: [[1, -1], [-1, 1]] }), 'side game');
+assert.equal(sideLabel({}), '');
+// who wins it
+assert.deepEqual([['7h', '2c'], ['2c', '7h'], ['7h', '2h'], ['7h', '3c'], ['7h', '7c'], []].map(cards => prizeWith({ gain: 25 }, cards)), [25, 25, 25, 0, 0, 0]);
+assert.deepEqual([['7h', '2c'], ['7h', '2h']].map(cards => prizeWith({ gain: 25, suited: false }, cards)), [25, 0]);
+assert.equal(prizeWith(undefined, ['7h', '2c']), 0);
 
 // An older GTOpen program would ignore the side game: the page asks for a restart.
-assert.deepEqual(unsupportedPreflopFeatures({ server_level: 41 }, { sideGame: true }), ['a side game']);
-assert.deepEqual(unsupportedPreflopFeatures({ server_level: 42 }, { sideGame: true }), []);
-assert.deepEqual(unsupportedPreflopFeatures({ server_level: 41 }, { sideGame: true, sevenDeuce: true }), ['a side game']);
-assert.deepEqual(unsupportedPreflopFeatures({ server_level: 42 }, { sideGame: true, sevenDeuce: true }), ['the seven-deuce game']);
-assert.deepEqual(unsupportedPreflopFeatures({ server_level: 45 }, { sideGame: true, sevenDeuce: true }), []);
+assert.deepEqual(unsupportedPreflopFeatures({ server_level: 65 }, { sideGame: true }), ['a side game']);
+assert.deepEqual(unsupportedPreflopFeatures({ server_level: 66 }, { sideGame: true }), []);
+assert.deepEqual(unsupportedPreflopFeatures({ server_level: 65 }, { sideGame: true, sevenDeuce: true }), ['a side game']);
+assert.deepEqual(unsupportedPreflopFeatures({ server_level: 68 }, { sideGame: true, sevenDeuce: true }), ['the seven-deuce game']);
+assert.deepEqual(unsupportedPreflopFeatures({ server_level: 69 }, { sideGame: true, sevenDeuce: true }), []);
+assert.equal(restartToUse({ server_level: 68 }, { sideGame: true, sevenDeuce: true }),
+  'Restart GTOpen to use the seven-deuce game: the program that is running is older than this page.');
+assert.equal(restartToUse({ server_level: 69 }, { sideGame: true, sevenDeuce: true }), '');
 
 // The form has the list, the lab reads it, and a flop takes it along.
 const read = file => readFileSync(new URL(`../web/${file}`, import.meta.url), 'utf8');
@@ -136,6 +157,10 @@ side.set({ side_gains: [[1, -1], [-1, 1]] });
 assert.deepEqual(side.request(), { side_gains: [[1, -1], [-1, 1]] });
 side.set({ side_note: 'Solved without the prize.' });
 assert.deepEqual([side.request(), row.hidden, words.textContent], [{}, false, 'Solved without the prize.']);
+players = ['SB', 'BB', 'BTN']; side.refresh();
+assert.equal(row.hidden, true, 'the note is not for a flop with other players');
+players = ['BB', 'BTN']; side.refresh();
+assert.equal(row.hidden, false);
 side.set({});
 assert.deepEqual([side.request(), row.hidden], [{}, true]);
 assert.ok(read('js/hand_check.js').includes('side_gains: exp.side_gains'));

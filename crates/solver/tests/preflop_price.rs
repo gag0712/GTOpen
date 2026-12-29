@@ -396,7 +396,7 @@ fn a_lock_moved_to_another_decision_leaves_other_hands() {
     near(&s, "the 4-bet is locked");
     // and back again, one step at a time
     for what in ["no lock", "the raise again", "no lock again"] {
-        assert!(s.step_point_locks(false));
+        assert!(s.undo_locks());
         near(&s, what);
     }
 }

@@ -428,56 +428,6 @@ mod tests {
     }
 
     #[test]
-    fn what_the_user_locked_is_played_and_never_asked() {
-        let mut s = solved();
-        let mut rng = Rng::new(3);
-        // the first player's first decision: their hands are asked about later ones
-        let mode = crate::query::LockMode::Range {
-            freqs: vec![0.5, 0.5],
-        };
-        s.lock_node(&[], mode, String::new()).unwrap();
-        s.ensure_symmetric();
-        let check = [PathStep::Action { index: 0 }];
-        // behind the lock the play is the one from before it until it is solved again
-        assert!(!s.can_deal_at(&check).unwrap());
-        let old = s.deal_at(&check, &mut rng).err().unwrap();
-        assert!(old.contains("solve again"), "{old}");
-        s.iterate();
-        s.ensure_symmetric();
-        assert!(!s.can_deal_at(&[]).unwrap());
-        let locked = s.deal_at(&[], &mut rng).err().unwrap();
-        assert!(locked.contains("locked"), "{locked}");
-        for _ in 0..30 {
-            assert!(!s.deal_hand(0, 0, &mut rng).unwrap().path.is_empty());
-        }
-        // a player model on the last seat: only the other one has something to learn
-        assert!(s.can_deal_at(&check).unwrap());
-        let station = crate::query::PostflopStats {
-            contextual_betting: None,
-            cbet: [40.0; 3],
-            fold_to_bet: [15.0; 3],
-            fold_to_pot: None,
-            raise_bet: 2.0,
-            donk: 10.0,
-            bet_size: "min".into(),
-            lead: None,
-            stab: None,
-            bet_pct: None,
-        };
-        s.lock_profile(1, &station, Some(1)).unwrap();
-        s.iterate();
-        s.ensure_symmetric();
-        assert_eq!([0, 1].map(|p| s.plays_a_model(p)), [false, true]);
-        assert!(!s.can_deal_at(&check).unwrap());
-        let none = s.deal_hand(1, 0, &mut rng).err().unwrap();
-        assert!(none.contains("player model"), "{none}");
-        for _ in 0..10 {
-            let d = s.deal_hand(0, 0, &mut rng).unwrap();
-            assert_eq!(s.node_view(&d.path).unwrap().player, Some(0));
-        }
-    }
-
-    #[test]
     fn a_hand_plays_on_to_its_end() {
         let s = solved();
         let mut rng = Rng::new(3);
@@ -575,6 +525,56 @@ mod tests {
         assert!(s.rare_step(&bet).unwrap().is_some());
         assert!(!s.can_deal_at(&bet).unwrap());
         assert!(s.deal_at(&bet, &mut rng).is_err());
+    }
+
+    #[test]
+    fn what_the_user_locked_is_played_and_never_asked() {
+        let mut s = solved();
+        let mut rng = Rng::new(3);
+        // the first player's first decision: their hands are asked about later ones
+        let mode = crate::query::LockMode::Range {
+            freqs: vec![0.5, 0.5],
+        };
+        s.lock_node(&[], mode, String::new()).unwrap();
+        s.ensure_symmetric();
+        let check = [PathStep::Action { index: 0 }];
+        // behind the lock the play is the one from before it until it is solved again
+        assert!(!s.can_deal_at(&check).unwrap());
+        let old = s.deal_at(&check, &mut rng).err().unwrap();
+        assert!(old.contains("solve again"), "{old}");
+        s.iterate();
+        s.ensure_symmetric();
+        assert!(!s.can_deal_at(&[]).unwrap());
+        let locked = s.deal_at(&[], &mut rng).err().unwrap();
+        assert!(locked.contains("locked"), "{locked}");
+        for _ in 0..30 {
+            assert!(!s.deal_hand(0, 0, &mut rng).unwrap().path.is_empty());
+        }
+        // a player model on the last seat: only the other one has something to learn
+        assert!(s.can_deal_at(&check).unwrap());
+        let station = crate::query::PostflopStats {
+            contextual_betting: None,
+            cbet: [40.0; 3],
+            fold_to_bet: [15.0; 3],
+            fold_to_pot: None,
+            raise_bet: 2.0,
+            donk: 10.0,
+            bet_size: "min".into(),
+            lead: None,
+            stab: None,
+            bet_pct: None,
+        };
+        s.lock_profile(1, &station, Some(1)).unwrap();
+        s.iterate();
+        s.ensure_symmetric();
+        assert_eq!([0, 1].map(|p| s.plays_a_model(p)), [false, true]);
+        assert!(!s.can_deal_at(&check).unwrap());
+        let none = s.deal_hand(1, 0, &mut rng).err().unwrap();
+        assert!(none.contains("player model"), "{none}");
+        for _ in 0..10 {
+            let d = s.deal_hand(0, 0, &mut rng).unwrap();
+            assert_eq!(s.node_view(&d.path).unwrap().player, Some(0));
+        }
     }
 
     #[test]

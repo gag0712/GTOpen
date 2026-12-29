@@ -11,8 +11,9 @@ use crate::preflop::{
     archetypes,
     equity::EquityTable,
     gpu::{PreflopGpu, LEARN_SAMPLES, LEARN_SEED},
-    three_way::ThreeWayTable,
-    PreflopConfig, PreflopSolver,
+    multiway,
+    sample_share::ALL_SAMPLES,
+    three_way, PreflopConfig, PreflopSolver,
 };
 
 /// How a game goes on the card. The app gives a small one the first way; the
@@ -46,8 +47,8 @@ pub(super) struct Case {
     seats: usize,
     /// What it has of its own beside the settings all of them share, as JSON.
     settings: &'static str,
-    /// The model that prices pots of three and more, if not a new game's.
-    many: Option<&'static str>,
+    /// The model that prices pots of three and more.
+    many: &'static str,
     models: Models,
     plan: Plan,
 }
@@ -69,14 +70,20 @@ impl Case {
         name: "three players",
         seats: 3,
         settings: "{}",
-        many: None,
+        many: three_way::MODEL,
         models: Models::None,
         plan: Plan::App,
     };
-    const PACKED: Case = Case {
-        name: "three players, short of memory",
-        plan: Plan::Packed,
+    /// A small game with pots that the sample deals price.
+    const DEALS: Case = Case {
+        name: "three players by sample deals",
+        many: multiway::MODEL,
         ..Case::PLAIN
+    };
+    const PACKED: Case = Case {
+        name: "three players by sample deals, short of memory",
+        plan: Plan::Packed,
+        ..Case::DEALS
     };
     /// (Two, six and eight players have kernels of their own.)
     const SIX: Case = Case {
@@ -88,32 +95,26 @@ impl Case {
     /// Both ways a table of equal stacks goes on the card in one piece, and the
     /// table most games are for.
     pub const SELF_CHECK: [Case; 3] = [Case::PLAIN, Case::PACKED, Case::SIX];
-    pub const STACKS: Case = Case {
-        name: "short stacks (side pots)",
-        settings: r#"{"stacks": [20, 3, 14]}"#,
-        ..Case::PLAIN
-    };
     pub const BLOCKERS: Case = Case {
         name: "blockers",
         settings: r#"{"card_removal": true}"#,
         ..Case::PLAIN
     };
-    /// With different stacks the players' odds against each other are worked
-    /// out once for all pots, by kernels of their own.
-    pub const PRIZES: [Case; 2] = [
-        Case {
-            name: "tournament prizes",
-            settings: r#"{"rake_pct": 0, "icm": {"payouts": [50, 30, 20], "field": [12, 30]}}"#,
-            ..Case::PLAIN
-        },
-        Case {
-            name: "tournament prizes, bounties and short stacks",
-            settings: r#"{"stacks": [20, 6, 14], "rake_pct": 0, "icm": {
-                "payouts": [50, 30, 20], "field_groups": [{"stack": 25, "count": 6}],
-                "bounties": {"start": 1, "seats": [4, 1, 2], "elsewhere": 9, "paid": 0.5}}}"#,
-            ..Case::PLAIN
-        },
-    ];
+    pub const PRIZES: Case = Case {
+        name: "tournament prizes and bounties",
+        settings: r#"{"stacks": [20, 6, 14], "rake_pct": 0, "icm": {
+            "payouts": [50, 30, 20], "field_groups": [{"stack": 25, "count": 6}],
+            "bounties": {"start": 1, "seats": [4, 1, 2], "elsewhere": 9, "paid": 0.5}}}"#,
+        ..Case::PLAIN
+    };
+    /// (Blockers and both nets, whose corrections it reads.)
+    pub const SEVEN_DEUCE: Case = Case {
+        name: "a prize for winning with 7-2",
+        settings: learned!(
+            r#""leaf_net_3p": "v1", "card_removal": true, "side_game": {"kind": "seven_deuce", "amount": 3}"#
+        ),
+        ..Case::PLAIN
+    };
     pub const TRUST: Case = Case {
         name: "trusting a read",
         models: Models::Trusted,
@@ -137,40 +138,38 @@ impl Case {
         ),
         ..Case::PLAIN
     };
-    /// (Blockers and both nets, whose corrections it reads.)
-    pub const SEVEN_DEUCE: Case = Case {
-        name: "a prize for winning with 7-2",
-        settings: learned!(
-            r#""leaf_net_3p": "v1", "card_removal": true, "side_game": {"kind": "seven_deuce", "amount": 3}"#
-        ),
-        ..Case::PLAIN
-    };
     /// Every raise at most once: few spots for many seats.
     const ONE_RAISE: &str =
         r#"{"stack": 6, "open_raises": [2], "max_raises": 1, "add_allin": false, "limp": false}"#;
-    pub const ALL: [Case; 23] = [
+    pub const ALL: [Case; 21] = [
         Case {
             name: "two players",
             seats: 2,
             ..Case::PLAIN
         },
         Case::PLAIN,
+        Case::DEALS,
         Case::PACKED,
         Case {
-            name: "three players, very short of memory",
+            name: "three players by sample deals, very short of memory",
             plan: Plan::Bare,
-            ..Case::PLAIN
+            ..Case::DEALS
         },
         Case {
-            name: "three players, tables not packed",
+            name: "three players by sample deals, tables not packed",
             plan: Plan::Unpacked,
-            ..Case::PLAIN
+            ..Case::DEALS
         },
         Case {
             name: "three players, a part of the game at a time",
             settings: learned!(r#""leaf_net_3p": "v1", "card_removal": true"#),
             plan: Plan::Parts,
             ..Case::PLAIN
+        },
+        Case {
+            name: "three players by sample deals, a part of the game at a time",
+            plan: Plan::Parts,
+            ..Case::DEALS
         },
         Case::SIX,
         Case {
@@ -179,20 +178,14 @@ impl Case {
             settings: Case::ONE_RAISE,
             ..Case::PLAIN
         },
-        Case::STACKS,
         Case {
-            name: "short stacks, very short of memory",
-            plan: Plan::Bare,
-            ..Case::STACKS
-        },
-        Case {
-            name: "exact three-way table",
-            many: Some("three_way_table_v1"),
+            name: "short stacks (side pots)",
+            settings: r#"{"stacks": [20, 3, 14]}"#,
             ..Case::PLAIN
         },
         Case {
             name: "three players as in an old save",
-            many: Some("legacy_product"),
+            many: "legacy_product",
             ..Case::PLAIN
         },
         Case {
@@ -201,8 +194,7 @@ impl Case {
             ..Case::PLAIN
         },
         Case::BLOCKERS,
-        Case::PRIZES[0],
-        Case::PRIZES[1],
+        Case::PRIZES,
         Case {
             name: "a side game with side pots, rake and learned flop values",
             settings: learned!(
@@ -216,14 +208,6 @@ impl Case {
         Case::NET,
         Case::THREE_WAY_NET,
         Case::PAYOUT_NET,
-        Case {
-            name: "learned values of three-player flops for prizes",
-            settings: learned!(
-                r#""leaf_net_icm": "v1", "leaf_net_3p": "v1", "rake_pct": 0, "icm": {
-                "payouts": [50, 30, 20], "field": [12, 30], "stack_off_3p": 0.2}"#
-            ),
-            ..Case::PLAIN
-        },
     ];
 
     fn game(&self) -> Result<PreflopSolver, String> {
@@ -243,13 +227,7 @@ impl Case {
         let settings: PreflopConfig =
             serde_json::from_value(settings).map_err(|e| e.to_string())?;
         let mut s = PreflopSolver::new(settings, equities())?;
-        match self.many {
-            Some("three_way_table_v1") => {
-                s.set_three_way_table(Arc::new(ThreeWayTable::build(64)))?
-            }
-            Some(model) => s.set_multiway_equity_model(model)?,
-            None => {}
-        }
+        s.set_multiway_equity_model(self.many)?;
         // `refresh` asks the nets, and takes what they say as it is
         s.set_leaf_schedule(u32::MAX, Some(1.0));
         if self.models != Models::None {
@@ -279,7 +257,7 @@ impl Case {
             Plan::Parts => PreflopGpu::new_large_pinned(s, ROOM, Some(4), None)?,
             Plan::Unpacked => PreflopGpu::new_unpacked(s, ROOM)?,
         };
-        // (refused where it changes nothing: no pots of three, or the trust dial)
+        // (refused where it changes nothing: no pots of three)
         let _ = gpu.learn_on_samples(s, LEARN_SAMPLES, LEARN_SEED);
         Ok(gpu)
     }
@@ -293,7 +271,7 @@ impl Case {
         let mut on_card = || -> Result<_, String> {
             for round in 1..=ROUNDS {
                 if round == ROUNDS / 2 + 1 {
-                    gpu.set_rotating(false)?;
+                    gpu.learn_on(ALL_SAMPLES)?;
                 }
                 gpu.iterate(&mut host)?;
                 if round % REFRESH == 0 {
@@ -339,6 +317,10 @@ impl Case {
             }
         }
         for round in 1..=ROUNDS {
+            // on the same share of the samples as the card
+            let few = round <= ROUNDS / 2;
+            cpu.learn_on(if few { LEARN_SAMPLES } else { ALL_SAMPLES })
+                .map_err(Trouble::Card)?;
             cpu.iterate();
             if round % REFRESH == 0 {
                 cpu.refresh_leaf_values();
@@ -353,8 +335,7 @@ impl Case {
                 .sum()
         };
         let (of_cards, of_cpu) = (left(&gaps), left(&cpu.br_gaps()));
-        // The share of the samples makes the card's more, up to 2.5 times as
-        // much where little is left. The games start 1.0 to 5.9 bb away.
+        // The games start 1.0 to 5.9 bb away.
         if of_cards.is_nan() || of_cards >= 2.0 * of_cpu + 0.05 {
             return Err(Trouble::Wrong(format!(
                 "{}: after {ROUNDS} rounds the card is {of_cards:.3} bb from equilibrium, the CPU \

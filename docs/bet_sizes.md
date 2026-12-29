@@ -51,7 +51,10 @@ own bet, and where a call puts them all-in:
 
 With three or more left players fold more, 66%, 64% and 75% at about half the pot:
 as to a bet about twice as big with two left (1.8, 2.5 and 2.8 times on the three
-streets). They mind the size a little less (0.80 against 1.03).
+streets). They mind the size a little less (0.80 against 1.03). The player models do
+not use this, since only spots for two players have them after the flop. MAKE A
+PLAYER MODEL in My Hands does, where it counts how often your opponents fold
+(`MORE_COUNTS` in `web/js/hand_pool.js`).
 
 ## By type
 
@@ -61,13 +64,13 @@ above.
 
 | Type | Players | Folds to a bet | Pace | Folds to a raise |
 |---|---|---|---|---|
-| Nit | 4,558 | 71 / 64 / 66 | 1.20 | 24 / 19 / 21 |
-| Tight-passive | 7,761 | 62 / 53 / 61 | 1.10 | 22 / 20 / 23 |
-| TAG | 6,082 | 63 / 59 / 63 | 1.08 | 28 / 22 / 24 |
-| LAG | 3,561 | 52 / 51 / 59 | 1.03 | 26 / 22 / 28 |
-| Maniac | 1,730 | 44 / 42 / 56 | 0.97 | 24 / 24 / 33 |
-| Loose-passive | 27,571 | 53 / 45 / 57 | 0.99 | 21 / 22 / 27 |
-| Whale | 10,368 | 47 / 39 / 54 | 0.86 | 20 / 22 / 32 |
+| Nit | 4,543 | 71 / 64 / 66 | 1.20 | 24 / 19 / 20 |
+| Tight-passive | 7,800 | 62 / 54 / 61 | 1.10 | 22 / 20 / 23 |
+| TAG | 6,047 | 63 / 59 / 63 | 1.08 | 28 / 22 / 24 |
+| LAG | 3,369 | 52 / 51 / 59 | 1.01 | 26 / 22 / 28 |
+| Maniac | 2,088 | 46 / 44 / 56 | 0.99 | 25 / 24 / 33 |
+| Loose-passive | 28,126 | 52 / 45 / 57 | 0.98 | 21 / 22 / 27 |
+| Whale | 9,658 | 47 / 38 / 54 | 0.86 | 20 / 22 / 32 |
 
 ## What the player models do with it
 
@@ -78,20 +81,18 @@ above.
   about the average bet above. On the flop it is the bet of today, not of 2009: see
   below.
 - The measured types count every bet and raise a player faced. For the HandHQ ones
-  that comes within 4 points of the folds to a bet in the table by type. Their
+  that comes within about 4 points of the folds to a bet in the table by type. Their
   flop number is moved from the 60% bets of 2009 to one of 40%
   (`to_todays_bet` in `tools/derive_archetypes.py`), so they fold to every size as
-  counted.
+  counted. Their raise number is one for all streets and stays as counted. The hands
+  that stay in are fewer at 60% than at 40%, so they raise a flop bet of 60% less often
+  than it says: the Nit 6.5% of the time, not 8.5%.
 - Another size moves the log odds of a fold by the log of how much bigger it is.
   "Fold vs pot-size bet" replaces that pace for one player.
 - A raise of the player's own bet counts as a bet of 27% of its size, an all-in as
   one of half its size.
-- In a spot for three players, while all three are in, any of them counts as 1.8,
-  2.5 or 2.8 times as big (flop, turn, river; `THREE_LEFT` in
-  `crates/solver/src/multiway/profile.rs`). That is counted for bets. For raises and
-  all-ins it is assumed.
 - The hands that stay in raise as often at every size as they do at the usual one.
-- A profile without "fold vs pot-size bet", such as every one saved before 1.86.0,
+- A profile without "fold vs pot-size bet", such as every one saved before 1.97.0,
   minds the size like most players. The locks of a solve are strategies, so a solve
   or a save keeps the model it was made with until a model is put on it again.
 

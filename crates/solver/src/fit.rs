@@ -641,6 +641,7 @@ impl Solver {
         freqs: &[f32],
         label: String,
     ) -> Result<u32, String> {
+        self.require_arenas()?;
         let canon = self.canonical_path(path);
         let walk = self.walk_path(&canon)?;
         let node = &self.spot.tree.nodes[walk.node_idx as usize];
@@ -671,9 +672,6 @@ impl Solver {
         let bounty: Vec<f64> = lam.iter().map(|&l| l * scale).collect();
         let idx = walk.node_idx;
         self.take_lock(idx);
-        if self.model.is_some() && self.read_villain().is_none() {
-            self.model = None;
-        }
         self.locks_moved = true;
         self.fits.insert(
             idx,
@@ -689,9 +687,6 @@ impl Solver {
     /// iterations, however fast the bounty settles.
     pub(crate) fn reset_node_average(&mut self, idx: u32) {
         let node = &self.spot.tree.nodes[idx as usize];
-        if !node.has_data() {
-            return;
-        }
         let p = node.player as usize;
         let n = node.num_children as usize * self.spot.hands[p].len();
         let zeros = vec![0f32; n];
@@ -878,10 +873,10 @@ impl Solver {
                 if i < fit.path.len() && !matches!(fit.path[i], PathStep::Action { .. }) {
                     continue;
                 }
-                if let Ok(w) = self.walk_path(&fit.path[..i]) {
-                    if self.spot.tree.nodes[w.node_idx as usize].kind == KIND_ACTION {
-                        out.push(w.node_idx);
-                    }
+                if let Ok(w) = self.walk_path(&fit.path[..i])
+                    && self.spot.tree.nodes[w.node_idx as usize].kind == KIND_ACTION
+                {
+                    out.push(w.node_idx);
                 }
             }
         }

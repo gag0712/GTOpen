@@ -1,7 +1,7 @@
 // Evidence describes provenance, not the probability that a strategy is correct.
 // Keep the short label visible; supporting detail remains keyboard accessible.
 // Every kind is named in the summary, so the colour is never the only signal.
-// Where space is tight (above the Preflop Lab's chart) the same text sits behind
+// Where space is tight (the Preflop Lab node heading) the same text sits behind
 // a small "Evidence" link instead: renderEvidenceLink.
 const KINDS = {
   measured: 'measured',
@@ -20,7 +20,7 @@ const KINDS = {
 };
 const VOCABULARY = 'measured = real decisions · extrapolated = beyond the sample · fallback = a default fills in · '
   + 'contextual = this situation’s model · from stats = generated from HUD numbers · saved policy = a stored range set · '
-  + 'solver = solved equilibrium · adaptive = responds to the solve · manual lock = hand-edited · '
+  + 'solver = solved equilibrium · adaptive = responds to the solve · manual lock = locked by you · '
   + 'frozen solver = pinned strategy · unavailable, pending = transient states.';
 const CAVEAT = 'This says where the play comes from, not how sure it is.';
 const kindOf = k => (k in KINDS ? k : 'saved_policy');

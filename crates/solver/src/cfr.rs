@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     game::{Dealt, Spot},
+    river::{self, River},
     scratch::Buf,
     store::{Storage, Store},
     tree::{Node, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, SENTINEL},
@@ -54,8 +55,8 @@ impl Algorithm {
         }
     }
 
-    /// The same with the published alpha: for solves of more than two players
-    /// (`Discounts::multiway`), and for one whose play after a number of
+    /// The same with the published alpha: for solves of four players
+    /// (`Mw4Solver::iterate`), and for one whose play after a number of
     /// iterations is compared between versions.
     pub fn published(self) -> Algorithm {
         match self {
@@ -114,18 +115,8 @@ impl Discounts {
         self
     }
 
-    /// The two for three and four players, with the published alpha. On seven
-    /// turns of three players the growing one of `for_iteration` took as many
-    /// iterations (655 against 630 to 0.3% of the pot, 1,080 against 1,120 to
-    /// 0.1%), and after a lock it took more (1,205 against 1,090 over 16 locks
-    /// on four turns; 2026-12-28). Four players were not tried.
-    pub fn multiway(algo: Algorithm, board_cards: usize, t: u32, ahead: u32) -> Discounts {
-        let algo = algo.published();
-        Self::for_solve(algo, board_cards, t).regrets_ahead(algo, t, ahead)
-    }
-
     /// Iteration `t` of a solve from the flop or the turn. The engines go
-    /// through `for_solve` and `multiway`.
+    /// through `for_solve`.
     pub fn for_iteration(algo: Algorithm, t: u32) -> Discounts {
         let t = t as f64;
         match algo {
@@ -140,6 +131,12 @@ impl Discounts {
                 // stacks. To 0.1%: 25% fewer on the 12 turns, 3% more on the
                 // 4. Narrow ranges (13 spots, 4-bet pots and the like,
                 // 2026-12-25): 2 and 3% fewer to 0.3 and 0.1%.
+                //
+                // Three players (RX 9070 XT, 2026-12-28), to 0.3 and 0.1%: 6
+                // and 15% fewer on 7 turns, 6 and 13% on 7 flops, 14 and 13%
+                // on those flops after a first pass. After a lock (28 on each
+                // street, `warm_ahead`) 5% fewer to 0.3% on the flops and 4%
+                // more on the turns. The original GTOpen keeps 1.5 for three.
                 let a = match algo {
                     Algorithm::DcfrPublished => 1.5,
                     _ => 1.1 + 0.5 * (t / 80.0).min(1.0),
@@ -184,9 +181,6 @@ pub struct Solver {
     pub locks: std::collections::HashMap<u32, Vec<f32>>,
     /// Display labels for locked nodes (path descriptions), node index keyed.
     pub lock_labels: std::collections::HashMap<u32, String>,
-    /// The read that produced the profile locks. The locks alone cannot
-    /// tell us how this player would answer a bet of a different size.
-    pub(crate) model: Option<Arc<crate::query::PlayerModel>>,
     /// The two players' position names, first to act first (e.g. BB, BTN).
     /// Labels only: nothing in the solve reads them. Kept in saves.
     pub positions: Option<[String; 2]>,
@@ -224,8 +218,16 @@ pub struct Solver {
     pub(crate) regrets_ahead: u32,
     /// Exploit suit symmetries by traversing one chance branch per orbit.
     pub use_isomorphism: bool,
+    /// How many nodes of a river go at once (`river::MOST`; tests try others).
+    pub(crate) river_most: u32,
     /// Non-representative branches hold stale data until symmetrize() runs.
     sym_dirty: bool,
+    /// Built by `without_arenas`: the arenas live elsewhere (a GPU solve with
+    /// a compact host store), the stores above are empty.
+    external_arenas: bool,
+    /// The compact host strategy of such a solver (`attach_compact`): the
+    /// reached blocks plus a view resolving every node (compact.rs).
+    compact: Option<Box<crate::compact::CompactStrategy>>,
     #[cfg(test)]
     traversal_visits: std::sync::atomic::AtomicUsize,
 }
@@ -306,8 +308,12 @@ impl Solver {
     }
 
     pub fn with_storage(spot: Arc<Spot>, storage: Storage) -> Solver {
-        let num_nodes = spot.tree.nodes.len();
         let ds = spot.tree.data_size;
+        Solver::with_arena_sizes(spot, storage, ds)
+    }
+
+    fn with_arena_sizes(spot: Arc<Spot>, storage: Storage, ds: [u64; 2]) -> Solver {
+        let num_nodes = spot.tree.nodes.len();
         let signed = |len: u64| match storage {
             Storage::F32 => Store::f32(len),
             Storage::Compressed => Store::i16(len, num_nodes),
@@ -326,7 +332,6 @@ impl Solver {
             algo: Algorithm::Dcfr,
             locks: std::collections::HashMap::new(),
             lock_labels: std::collections::HashMap::new(),
-            model: None,
             positions: None,
             lock_history: Default::default(),
             fits: std::collections::HashMap::new(),
@@ -339,10 +344,48 @@ impl Solver {
             carried: false,
             regrets_ahead: 0,
             use_isomorphism: true,
+            river_most: river::MOST,
             sym_dirty: false,
+            external_arenas: false,
+            compact: None,
             #[cfg(test)]
             traversal_visits: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// A solver without host arenas (f32 bookkeeping, empty stores): for a
+    /// GPU solve that keeps its own compact host store and attaches the
+    /// average strategy afterwards (`attach_compact`). Until then, strategy
+    /// reads panic; CPU iterations, saves, locks and fits are not supported.
+    pub fn without_arenas(spot: Arc<Spot>) -> Solver {
+        let mut s = Solver::with_arena_sizes(spot, Storage::F32, [0, 0]);
+        s.external_arenas = true;
+        s
+    }
+
+    /// False for `without_arenas` solvers.
+    pub fn has_arenas(&self) -> bool {
+        !self.external_arenas
+    }
+
+    /// The refusal of whatever changes or copies the arenas, on a solver
+    /// without them.
+    pub(crate) fn require_arenas(&self) -> Result<(), String> {
+        if self.external_arenas {
+            return Err("the solve keeps no host arenas (Solver::without_arenas)".into());
+        }
+        Ok(())
+    }
+
+    /// Serve every strategy read from a compact host strategy (compact.rs);
+    /// reads equal the symmetrized full store's bit for bit.
+    pub fn attach_compact(&mut self, c: crate::compact::CompactStrategy) {
+        self.compact = Some(Box::new(c));
+        self.sym_dirty = false;
+    }
+
+    pub fn compact_strategy(&self) -> Option<&crate::compact::CompactStrategy> {
+        self.compact.as_deref()
     }
 
     /// A private copy of the solve: the same tree (shared), arenas, iteration
@@ -357,6 +400,7 @@ impl Solver {
         if self.trust.is_some() || self.free_arenas.is_some() {
             return Err("the \"trust the read\" dial is on".to_string());
         }
+        self.require_arenas()?;
         Ok(Solver {
             spot: self.spot.clone(),
             storage: self.storage,
@@ -370,7 +414,6 @@ impl Solver {
             algo: self.algo,
             locks: self.locks.clone(),
             lock_labels: self.lock_labels.clone(),
-            model: self.model.clone(),
             positions: self.positions.clone(),
             lock_history: Default::default(),
             fits: std::collections::HashMap::new(),
@@ -383,15 +426,17 @@ impl Solver {
             carried: self.carried,
             regrets_ahead: self.regrets_ahead,
             use_isomorphism: self.use_isomorphism,
+            river_most: self.river_most,
             sym_dirty: self.sym_dirty,
+            external_arenas: false,
+            compact: None,
             #[cfg(test)]
             traversal_visits: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
-    /// Reset a fresh solve back to iteration 0 (e.g. if a first-pass warm
-    /// start cannot be uploaded to the card and the solve must fall back to
-    /// starting from nothing).
+    /// Take an unsolved solver back to its start: whatever it was given to
+    /// start from (a first pass, another solve's regrets) goes.
     pub fn reset_cold(&mut self) {
         self.regrets[0].clear();
         self.regrets[1].clear();
@@ -416,6 +461,7 @@ impl Solver {
     /// was gathered there answers play that is no longer made, and left in
     /// the sums it would weigh on the average for hundreds of rounds.
     pub fn forget_below(&mut self, node_idx: u32, regrets: bool) {
+        assert!(!self.external_arenas, "forget_below needs host arenas");
         let spot = self.spot.clone();
         let mut todo = vec![node_idx];
         while let Some(idx) = todo.pop() {
@@ -431,7 +477,7 @@ impl Solver {
                     .iter()
                     .filter(|&&c| c != crate::tree::SENTINEL),
             );
-            if !node.has_data() || self.locks.contains_key(&idx) {
+            if node.kind != KIND_ACTION || self.locks.contains_key(&idx) {
                 continue;
             }
             let p = node.player as usize;
@@ -464,6 +510,9 @@ impl Solver {
         if let Some(f) = &self.free_arenas {
             total += f.bytes();
         }
+        if let Some(c) = &self.compact {
+            total += c.bytes();
+        }
         total
     }
 
@@ -488,6 +537,10 @@ impl Solver {
     }
 
     pub fn iterate(&mut self) {
+        assert!(
+            !self.external_arenas,
+            "CPU iterations need host arenas (this solver was built without_arenas)"
+        );
         if self.algo == Algorithm::PcfrPlus && self.preds.is_none() {
             self.ensure_preds();
         }
@@ -605,10 +658,8 @@ impl Solver {
     /// otherwise the main arenas.
     #[inline]
     pub(crate) fn arenas(&self, p: usize, free: bool) -> (&Store, &Store, Option<&Store>) {
-        if free {
-            if let Some(f) = self.free_arenas.as_deref().filter(|f| f.villain == p) {
-                return (&f.regrets, &f.strat, f.preds.as_ref());
-            }
+        if free && let Some(f) = self.free_arenas.as_deref().filter(|f| f.villain == p) {
+            return (&f.regrets, &f.strat, f.preds.as_ref());
         }
         (
             &self.regrets[p],
@@ -628,10 +679,6 @@ impl Solver {
     ) {
         if let Some(lock) = self.lock_view(node_idx, free) {
             sigma.copy_from_slice(lock);
-            return;
-        }
-        if node.num_children == 1 || !node.has_data() {
-            sigma.fill(1.0);
             return;
         }
         let p = node.player as usize;
@@ -699,13 +746,13 @@ impl Solver {
         disc: &Discounts,
         free: bool,
     ) {
-        if !node.has_data() {
-            return;
-        }
         let nh = self.spot.hands[p].len();
         let na = node.num_children as usize;
         let n = na * nh;
         let off = node.data_offset;
+        // Copied out of `disc`: read through the reference in the loops below, each
+        // hand's discount became a fetch from memory of its own.
+        let (pos, neg, fade) = (disc.pos, disc.neg, disc.strat);
         let (regret_store, strat_store, preds) = self.arenas(p, free);
         let preds = if self.algo == Algorithm::PcfrPlus {
             preds
@@ -726,10 +773,9 @@ impl Solver {
                     let base = a * nh;
                     for i in 0..nh {
                         let r = regrets[base + i];
-                        let d = if r > 0.0 { disc.pos } else { disc.neg };
+                        let d = if r > 0.0 { pos } else { neg };
                         regrets[base + i] = r * d + (vals[base + i] - out[i]);
-                        strat[base + i] =
-                            strat[base + i] * disc.strat + reach_p[i] * sigma[base + i];
+                        strat[base + i] = strat[base + i] * fade + reach_p[i] * sigma[base + i];
                     }
                 }
                 if let Some(preds) = preds {
@@ -757,7 +803,7 @@ impl Solver {
                 };
                 let kr = unsafe { rscale.read_at(node_idx as usize) } / 32767.0;
                 // Fold the strategy discount into the decode constant.
-                let kss = unsafe { sscale.read_at(node_idx as usize) } / 65535.0 * disc.strat;
+                let kss = unsafe { sscale.read_at(node_idx as usize) } / 65535.0 * fade;
                 let mut rbuf = Buf::for_overwrite(n);
                 let mut sbuf = Buf::for_overwrite(n);
                 let mut rmax = 0f32;
@@ -766,7 +812,7 @@ impl Solver {
                     let base = a * nh;
                     for i in 0..nh {
                         let qv = rq[base + i];
-                        let d = if qv > 0 { disc.pos } else { disc.neg };
+                        let d = if qv > 0 { pos } else { neg };
                         let nr = qv as f32 * kr * d + (vals[base + i] - out[i]);
                         rbuf[base + i] = nr;
                         rmax = rmax.max(nr.abs());
@@ -865,64 +911,28 @@ impl Solver {
                     |s, c, rp, ro, d, o| s.cfr(c, p, rp, ro, d, disc, free, o),
                 );
             }
+            KIND_ACTION if self.river_at_once(node_idx) => {
+                let way = self.way(node_idx, p, reach_o, true, |at, node, sigma| {
+                    self.current_strategy(at, node, sigma, free)
+                });
+                let river = way.pays(spot, p, &dealt);
+                self.river_cfr(node_idx, p, reach_p, &river, disc, free, out);
+            }
             KIND_ACTION => {
                 let na = node.num_children as usize;
-                if na == 1
-                    && self.lock_view(node_idx, free).is_none()
-                    && (self.fits.is_empty() || !self.fits.contains_key(&node_idx))
-                {
-                    self.cfr(
-                        self.child_of(node, 0),
+                if node.player as usize == p {
+                    self.learn_at(
+                        node_idx,
                         p,
                         reach_p,
-                        reach_o,
-                        dealt,
                         disc,
                         free,
                         out,
+                        |child, reach_p, vals| {
+                            vals.fill(0.0);
+                            self.cfr(child, p, reach_p, reach_o, dealt, disc, free, vals)
+                        },
                     );
-                    return;
-                }
-                if node.player as usize == p {
-                    let nh = spot.hands[p].len();
-                    let locked = self.lock_view(node_idx, free).is_some();
-                    let mut sigma = Buf::for_overwrite(na * nh);
-                    self.current_strategy(node_idx, node, &mut sigma, free);
-                    let mut vals = Buf::zeroed(na * nh);
-                    let mut reach_buf = Buf::for_overwrite(nh);
-                    for a in 0..na {
-                        let sig = &sigma[a * nh..(a + 1) * nh];
-                        for i in 0..nh {
-                            reach_buf[i] = reach_p[i] * sig[i];
-                        }
-                        self.cfr(
-                            self.child_of(node, a),
-                            p,
-                            &reach_buf,
-                            reach_o,
-                            dealt,
-                            disc,
-                            free,
-                            &mut vals[a * nh..(a + 1) * nh],
-                        );
-                    }
-                    if !self.fits.is_empty() {
-                        if let Some(fit) = self.fits.get(&node_idx) {
-                            fit.apply(&sigma, reach_p, &mut vals, na, nh);
-                        }
-                    }
-                    for a in 0..na {
-                        let sig = &sigma[a * nh..(a + 1) * nh];
-                        let val = &vals[a * nh..(a + 1) * nh];
-                        for i in 0..nh {
-                            out[i] += sig[i] * val[i];
-                        }
-                    }
-                    if !locked {
-                        self.update_node(
-                            node_idx, node, p, &sigma, &vals, out, reach_p, disc, free,
-                        );
-                    }
                 } else {
                     let o = 1 - p;
                     let nh_o = spot.hands[o].len();
@@ -954,6 +964,87 @@ impl Solver {
                 }
             }
             _ => unreachable!(),
+        }
+    }
+
+    /// `cfr` below a decision on the river, whose endings are worked out. `out`
+    /// is written over.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn river_cfr(
+        &self,
+        node_idx: u32,
+        p: usize,
+        reach_p: &[f32],
+        river: &River,
+        disc: &Discounts,
+        free: bool,
+        out: &mut [f32],
+    ) {
+        let node = self.node(node_idx);
+        if node.kind != KIND_ACTION {
+            river.ending(out);
+        } else if node.player as usize == p {
+            self.learn_at(
+                node_idx,
+                p,
+                reach_p,
+                disc,
+                free,
+                out,
+                |child, reach_p, vals| self.river_cfr(child, p, reach_p, river, disc, free, vals),
+            );
+        } else {
+            river.theirs(self.spot.tree.children_of(node), out, |child, out| {
+                self.river_cfr(child, p, reach_p, river, disc, free, out)
+            });
+        }
+    }
+
+    /// A decision of the traverser `p`: his hands go on as his regrets say,
+    /// `below` writes down what each action is worth to them, and the regrets
+    /// learn from it. `out` is written over with the values of the hands.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn learn_at(
+        &self,
+        node_idx: u32,
+        p: usize,
+        reach_p: &[f32],
+        disc: &Discounts,
+        free: bool,
+        out: &mut [f32],
+        mut below: impl FnMut(u32, &[f32], &mut [f32]),
+    ) {
+        let node = self.node(node_idx);
+        let na = node.num_children as usize;
+        let nh = self.spot.hands[p].len();
+        let locked = self.lock_view(node_idx, free).is_some();
+        let mut sigma = Buf::for_overwrite(na * nh);
+        self.current_strategy(node_idx, node, &mut sigma, free);
+        let mut vals = Buf::for_overwrite(na * nh);
+        let mut reach_buf = Buf::for_overwrite(nh);
+        for a in 0..na {
+            let sig = &sigma[a * nh..(a + 1) * nh];
+            for i in 0..nh {
+                reach_buf[i] = reach_p[i] * sig[i];
+            }
+            let vals = &mut vals[a * nh..(a + 1) * nh];
+            below(self.child_of(node, a), &reach_buf, vals);
+        }
+        if !self.fits.is_empty()
+            && let Some(fit) = self.fits.get(&node_idx)
+        {
+            fit.apply(&sigma, reach_p, &mut vals, na, nh);
+        }
+        out.fill(0.0);
+        for a in 0..na {
+            let sig = &sigma[a * nh..(a + 1) * nh];
+            let val = &vals[a * nh..(a + 1) * nh];
+            for i in 0..nh {
+                out[i] += sig[i] * val[i];
+            }
+        }
+        if !locked {
+            self.update_node(node_idx, node, p, &sigma, &vals, out, reach_p, disc, free);
         }
     }
 
@@ -1057,35 +1148,30 @@ impl Solver {
         }
         let reps = &reps_arr[..nreps];
 
-        // Parallelize when children start betting rounds or a two-street runout
-        // (turn -> river chance chain); single-street river runouts stay serial.
+        // Parallelize when children start betting rounds (not bare runouts).
         let parallel = cards
             .first()
             .map(|&c| {
                 let child = self.spot.tree.children[node.children_start as usize + c as usize];
-                matches!(self.node(child).kind, KIND_ACTION | KIND_CHANCE)
+                self.node(child).kind == KIND_ACTION
             })
             .unwrap_or(false);
 
         let run_child = |c: u8| -> (u8, Buf) {
             let child = self.spot.tree.children[node.children_start as usize + c as usize];
-            let cm = 1u64 << c;
             let mut rp = Buf::for_overwrite(nh);
-            for (i, h) in spot.hands[p].iter().enumerate() {
-                rp[i] = if h.mask & cm != 0 { 0.0 } else { reach_p[i] };
-            }
+            rp.copy_from_slice(reach_p);
+            spot.without(p, c, &mut rp);
             // `reach_o` may hold several stacked opponent reach blocks
             // (the read and free villains under "trust the read").
             let mut ro = Buf::for_overwrite(reach_o.len());
-            if nh_o > 0 {
-                for (dst, src) in ro.chunks_mut(nh_o).zip(reach_o.chunks(nh_o)) {
-                    for (j, h) in spot.hands[1 - p].iter().enumerate() {
-                        dst[j] = if h.mask & cm != 0 { 0.0 } else { src[j] };
-                    }
-                }
+            ro.copy_from_slice(reach_o);
+            for ro in ro.chunks_mut(nh_o.max(1)) {
+                spot.without(1 - p, c, ro);
             }
             let mut child_out = Buf::zeroed(nh);
             recurse(self, child, &rp, &ro, dealt.push(c), &mut child_out);
+            spot.without(p, c, &mut child_out);
             (c, child_out)
         };
 
@@ -1102,19 +1188,15 @@ impl Solver {
         for &c in cards {
             let rep = rep_of[c as usize];
             let child_out = by_card[rep as usize].expect("orbit rep traversed");
-            let cm = 1u64 << c;
+            // (the hands that hold the card get 0 from it)
             if c == rep {
-                for (i, h) in spot.hands[p].iter().enumerate() {
-                    if h.mask & cm == 0 {
-                        out[i] += child_out[i];
-                    }
+                for (out, x) in out.iter_mut().zip(child_out) {
+                    *out += x;
                 }
             } else {
                 let tbl = &spot.hand_perm[p][perm_of[c as usize]];
-                for (i, h) in spot.hands[p].iter().enumerate() {
-                    if h.mask & cm == 0 {
-                        out[i] += child_out[tbl[i] as usize];
-                    }
+                for (out, &i) in out.iter_mut().zip(tbl) {
+                    *out += child_out[i as usize];
                 }
             }
         }
@@ -1142,8 +1224,12 @@ impl Solver {
             sigma.copy_from_slice(lock);
             return;
         }
-        if node.num_children == 1 || !node.has_data() {
-            sigma.fill(1.0);
+        if self.external_arenas {
+            let c = self
+                .compact
+                .as_deref()
+                .expect("no strategy attached to a solver built without_arenas");
+            c.strategy_into(&self.spot, node_idx, node, sigma);
             return;
         }
         let p = node.player as usize;
@@ -1154,15 +1240,15 @@ impl Solver {
     /// on the node. This is the stable base for (re)computing a lock, so
     /// re-locking never compounds onto an already-locked strategy.
     pub fn solved_strategy_into(&self, node: &Node, sigma: &mut [f32]) {
+        assert!(
+            !self.external_arenas,
+            "solved_strategy_into needs host arenas"
+        );
         self.strategy_from(&self.strat[node.player as usize], node, sigma)
     }
 
     /// Normalized cumulative strategy of `node` from the strategy arena `store`.
     pub(crate) fn strategy_from(&self, store: &Store, node: &Node, sigma: &mut [f32]) {
-        if node.num_children == 1 || !node.has_data() {
-            sigma.fill(1.0);
-            return;
-        }
         let p = node.player as usize;
         let nh = self.spot.hands[p].len();
         let na = node.num_children as usize;
@@ -1238,7 +1324,12 @@ impl Solver {
     /// isomorphic siblings (suit-permuted), so queries and saves see a fully
     /// populated tree. Cheap no-op when nothing changed or no symmetry exists.
     pub fn ensure_symmetric(&mut self) {
-        if !self.sym_dirty || !self.use_isomorphism || self.spot.suit_perms.len() < 2 {
+        // a compact store resolves orbit members through its view
+        if !self.sym_dirty
+            || self.external_arenas
+            || !self.use_isomorphism
+            || self.spot.suit_perms.len() < 2
+        {
             self.sym_dirty = false;
             return;
         }
@@ -1338,8 +1429,7 @@ impl Solver {
         let n = na * nh;
         match store {
             Store::F32(b) => {
-                let s = b.slice(src_off, n);
-                let d = b.slice(dst_off, n);
+                let (s, d) = unsafe { (b.slice(src_off, n), b.slice(dst_off, n)) };
                 for a in 0..na {
                     let sb = &s[a * nh..(a + 1) * nh];
                     let db = &mut d[a * nh..(a + 1) * nh];
@@ -1349,8 +1439,7 @@ impl Solver {
                 }
             }
             Store::I16 { q, scale } => {
-                let s = q.slice(src_off, n);
-                let d = q.slice(dst_off, n);
+                let (s, d) = unsafe { (q.slice(src_off, n), q.slice(dst_off, n)) };
                 for a in 0..na {
                     let sb = &s[a * nh..(a + 1) * nh];
                     let db = &mut d[a * nh..(a + 1) * nh];
@@ -1358,11 +1447,10 @@ impl Solver {
                         db[i] = sb[tbl[i] as usize];
                     }
                 }
-                scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize));
+                unsafe { scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize)) };
             }
             Store::U16 { q, scale } => {
-                let s = q.slice(src_off, n);
-                let d = q.slice(dst_off, n);
+                let (s, d) = unsafe { (q.slice(src_off, n), q.slice(dst_off, n)) };
                 for a in 0..na {
                     let sb = &s[a * nh..(a + 1) * nh];
                     let db = &mut d[a * nh..(a + 1) * nh];
@@ -1370,7 +1458,7 @@ impl Solver {
                         db[i] = sb[tbl[i] as usize];
                     }
                 }
-                scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize));
+                unsafe { scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize)) };
             }
         }
     }
@@ -1386,16 +1474,36 @@ impl Solver {
         debug_assert_eq!(src.kind, dst.kind);
         match src.kind {
             KIND_ACTION => {
+                let p = src.player as usize;
+                let nh = spot.hands[p].len();
                 let na = src.num_children as usize;
-                if src.has_data() {
-                    let p = src.player as usize;
-                    let nh = spot.hands[p].len();
-                    let n = na * nh;
-                    let tbl = &spot.hand_perm[p][k];
-                    let lock = self.locks.get(&src_idx);
-                    unsafe {
+                let n = na * nh;
+                let tbl = &spot.hand_perm[p][k];
+                let lock = self.locks.get(&src_idx);
+                unsafe {
+                    Self::permute_store(
+                        &self.regrets[p],
+                        src_idx,
+                        src.data_offset,
+                        dst_idx,
+                        dst.data_offset,
+                        na,
+                        nh,
+                        tbl,
+                    );
+                    if let Some(l) = lock {
+                        // locked source: materialize the locked sigma so
+                        // average_strategy() on the copy matches it
+                        let mut dst_s = Buf::for_overwrite(n);
+                        for a in 0..na {
+                            for i in 0..nh {
+                                dst_s[a * nh + i] = l[a * nh + tbl[i] as usize];
+                            }
+                        }
+                        self.strat[p].write_f32(dst_idx, dst.data_offset, n, &dst_s);
+                    } else {
                         Self::permute_store(
-                            &self.regrets[p],
+                            &self.strat[p],
                             src_idx,
                             src.data_offset,
                             dst_idx,
@@ -1404,19 +1512,34 @@ impl Solver {
                             nh,
                             tbl,
                         );
-                        if let Some(l) = lock {
-                            // locked source: materialize the locked sigma so
-                            // average_strategy() on the copy matches it
+                    }
+                }
+                // the free villain's own arenas ("trust the read"): same
+                // transport, materializing only the locks that bind him
+                if let Some(f) = self.free_arenas.as_deref().filter(|f| f.villain == p) {
+                    let free_lock = self.lock_view(src_idx, true);
+                    unsafe {
+                        Self::permute_store(
+                            &f.regrets,
+                            src_idx,
+                            src.data_offset,
+                            dst_idx,
+                            dst.data_offset,
+                            na,
+                            nh,
+                            tbl,
+                        );
+                        if let Some(l) = free_lock {
                             let mut dst_s = Buf::for_overwrite(n);
                             for a in 0..na {
                                 for i in 0..nh {
                                     dst_s[a * nh + i] = l[a * nh + tbl[i] as usize];
                                 }
                             }
-                            self.strat[p].write_f32(dst_idx, dst.data_offset, n, &dst_s);
+                            f.strat.write_f32(dst_idx, dst.data_offset, n, &dst_s);
                         } else {
                             Self::permute_store(
-                                &self.strat[p],
+                                &f.strat,
                                 src_idx,
                                 src.data_offset,
                                 dst_idx,
@@ -1425,43 +1548,6 @@ impl Solver {
                                 nh,
                                 tbl,
                             );
-                        }
-                    }
-                    // the free villain's own arenas ("trust the read"): same
-                    // transport, materializing only the locks that bind him
-                    if let Some(f) = self.free_arenas.as_deref().filter(|f| f.villain == p) {
-                        let free_lock = self.lock_view(src_idx, true);
-                        unsafe {
-                            Self::permute_store(
-                                &f.regrets,
-                                src_idx,
-                                src.data_offset,
-                                dst_idx,
-                                dst.data_offset,
-                                na,
-                                nh,
-                                tbl,
-                            );
-                            if let Some(l) = free_lock {
-                                let mut dst_s = Buf::for_overwrite(n);
-                                for a in 0..na {
-                                    for i in 0..nh {
-                                        dst_s[a * nh + i] = l[a * nh + tbl[i] as usize];
-                                    }
-                                }
-                                f.strat.write_f32(dst_idx, dst.data_offset, n, &dst_s);
-                            } else {
-                                Self::permute_store(
-                                    &f.strat,
-                                    src_idx,
-                                    src.data_offset,
-                                    dst_idx,
-                                    dst.data_offset,
-                                    na,
-                                    nh,
-                                    tbl,
-                                );
-                            }
                         }
                     }
                 }
@@ -1661,7 +1747,7 @@ mod discount_tests {
         }
     }
 
-    /// What three players and the data pool's check count on: t^1.5 / (t^1.5 + 1)
+    /// What four players and the data pool's check count on: t^1.5 / (t^1.5 + 1)
     /// from the first iteration on, everything else as in `Dcfr`.
     #[test]
     fn the_published_pace_keeps_one_alpha() {

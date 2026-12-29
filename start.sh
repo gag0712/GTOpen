@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # GTOpen launcher — sets up the CUDA runtime path so the GPU solver engages
 # (without it the server silently falls back to CPU), then starts the server.
-# On an Apple silicon Mac it builds for the Mac's own GPU.
-# On a computer with AMD's ROCm and no NVIDIA card it builds for the AMD card.
+# On an Apple silicon Mac it builds for the Mac's own GPU instead, and on a
+# computer with AMD's ROCm for an AMD card.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -24,7 +24,8 @@ done
 # off in the middle of its list, and pipefail takes that for "not found".)
 # Cargo is incremental, so rebuilding is a fast no-op when nothing changed.
 libraries="$(ldconfig -p 2>/dev/null || true)"
-if [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ]; then
+if [ "$(uname -s) $(uname -m)" = "Darwin arm64" ]; then
+  # the Preflop Lab, flops and turns solve on the Mac's GPU (docs/metal.md)
   FEATURES="--features metal"
 elif [[ "$(nvidia-smi -L 2>/dev/null)" == *"GPU "[0-9]* ]]; then
   FEATURES="--features gpu"

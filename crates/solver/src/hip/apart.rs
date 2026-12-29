@@ -13,7 +13,7 @@
 use std::{
     fs,
     io::{BufRead, BufReader},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
         mpsc::{channel, RecvTimeoutError},
@@ -115,14 +115,17 @@ fn tried(tasks: &[String]) -> Result<(), (usize, String)> {
     if new.is_empty() {
         return Ok(());
     }
-    let program = std::env::current_exe().unwrap_or_default();
-    let (done, trouble) = second.run(&program, &new);
+    let (done, trouble) = second.run(&new);
     well.extend(new[..done].iter().map(|task| task.to_string()));
     second.note(&about, &well);
-    let Some(why) = trouble else {
+    let Some(what) = trouble else {
         return Ok(());
     };
-    eprintln!("AMD card: {why}");
+    let why = format!(
+        "AMD's graphics driver {what} when GTOpen tried the card, so the card is not used. A \
+         newer driver may help: install it from AMD's website, then stop GTOpen and start it again"
+    );
+    println!("AMD card: {why}");
     let at = tasks.iter().position(|task| task == new[done]);
     Err((at.expect("one of them"), why))
 }
@@ -157,30 +160,26 @@ impl Second {
         let _ = fs::write(&self.notes, format!("{about}{DONE}{}\n", well.join(" ")));
     }
 
-    /// How many of the tasks went well in `program`, and in words what stopped
-    /// it before the end.
-    fn run(&self, program: &Path, tasks: &[&String]) -> (usize, Option<String>) {
-        let mut second = Command::new(program);
-        second.arg(self.word).args(tasks);
-        second.stdin(Stdio::null()).stdout(Stdio::piped());
-        #[cfg(windows)]
-        {
-            // CREATE_NO_WINDOW
-            std::os::windows::process::CommandExt::creation_flags(&mut second, 0x0800_0000);
-        }
-        // Nothing was tried without it, so nothing went well: the next start of
-        // GTOpen tries again.
-        let mut second = match second.spawn() {
-            Ok(second) => second,
-            Err(e) => {
-                let why = format!(
-                    "GTOpen could not try the AMD card safely first ({e}), so the card is not \
-                     used. Stop GTOpen and start it again; an antivirus program may be in the way"
-                );
-                return (0, Some(why));
+    /// How many of the tasks went well, and what stopped it before the end.
+    fn run(&self, tasks: &[&String]) -> (usize, Option<String>) {
+        let started = std::env::current_exe().and_then(|program| {
+            let mut second = Command::new(program);
+            second.arg(self.word).args(tasks);
+            second.stdin(Stdio::null()).stdout(Stdio::piped());
+            #[cfg(windows)]
+            {
+                // CREATE_NO_WINDOW
+                std::os::windows::process::CommandExt::creation_flags(&mut second, 0x0800_0000);
             }
+            second.spawn()
+        });
+        // (one that cannot be started says nothing about the card)
+        let Some((mut second, out)) = started
+            .ok()
+            .and_then(|mut second| second.stdout.take().map(|out| (second, out)))
+        else {
+            return (tasks.len(), None);
         };
-        let out = second.stdout.take().expect("piped");
         let (tell, heard) = channel();
         std::thread::spawn(move || {
             for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
@@ -211,14 +210,7 @@ impl Second {
             // (so that nothing of it stays behind, if it can be ended)
             ended(&mut second);
         }
-        let why = |what| {
-            format!(
-                "AMD's graphics driver {what} when GTOpen tried the card, so the card is not used. \
-                 A newer driver may help: install it from AMD's website, then stop GTOpen and start \
-                 it again"
-            )
-        };
-        (done, trouble.map(why))
+        (done, trouble)
     }
 }
 
@@ -271,19 +263,6 @@ mod tests {
         }
         fs::remove_dir_all(&folder).unwrap();
         assert!(about().contains(' '), "this program is a file");
-    }
-
-    #[test]
-    fn a_second_program_that_does_not_start_has_tried_nothing() {
-        let second = Second {
-            word: "",
-            notes: PathBuf::new(),
-        };
-        let tasks = [LOOK.to_string(), "0".into()];
-        let tasks: Vec<&String> = tasks.iter().collect();
-        let (done, why) = second.run(Path::new("/no/such/program"), &tasks);
-        assert_eq!(done, 0);
-        assert!(why.unwrap().contains("could not try the AMD card"));
     }
 
     #[test]

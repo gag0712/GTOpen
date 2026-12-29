@@ -19,7 +19,7 @@
 //! a terminal then pays chips, net of rake, plus what each player gains when
 //! a given player wins the main pot.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Mutex};
 
 use super::tree::{others, payoff_table, MwNode, MwTree, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, NP};
 use crate::{
@@ -100,9 +100,26 @@ enum Pricing {
 /// paid in chips alone: tournament prizes or a side game.
 pub struct MwIcm {
     pricing: Pricing,
-    /// (live, put bits) -> per-player 3x3 table, as `payoff_table`, and
-    /// order corrections (see `MwIcm::order`).
-    tables: HashMap<(u8, [u32; NP]), IcmTable>,
+    /// Per-player 3x3 table, as `payoff_table`, and order corrections (see
+    /// `MwIcm::order`).
+    tables: HashMap<Pot, IcmTable>,
+    /// `MwIcm::stakes` that have been asked for.
+    stakes: Mutex<HashMap<Pot, [Stake; NP]>>,
+}
+
+/// Who can win a pot (a bit each) and what each has put in (its bits).
+type Pot = (u8, [u32; NP]);
+
+/// What the pot at a node means to one player, on the scale of the terminals'
+/// payoffs.
+#[derive(Clone, Copy, Debug)]
+pub struct Stake {
+    /// What the player ends with by giving up what it has put in. Which of the
+    /// others then takes the pot is open: each as often as the other. Once all
+    /// others have folded, the last one to do so takes it.
+    pub given_up: f64,
+    /// The same for winning the pot as it lies there.
+    pub won: f64,
 }
 
 /// One terminal's ICM prices per player: the 3x3 payoff table and the four
@@ -144,6 +161,7 @@ impl MwIcm {
         let mut me = MwIcm {
             pricing,
             tables: HashMap::new(),
+            stakes: Mutex::default(),
         };
         let mut cache = Priced::new();
         for node in &tree.nodes {
@@ -177,28 +195,36 @@ impl MwIcm {
         }
     }
 
-    /// Browse reference when p has no fold action. Give the entire current
-    /// pot to each live opponent in turn, with no more chips going in.
-    /// These are hypothetical transfers, not showdowns: even a bet that
-    /// hasn't been called yet is part of the pot p is giving up.
-    pub(super) fn given_up(&self, node: &MwNode, live: u8, p: usize) -> f64 {
-        let put = node.put.map(f64::from);
-        let lost_to = |w: usize| match &self.pricing {
-            Pricing::SideGame { gains, .. } => gains[w][p] - put[p],
-            Pricing::Prizes { pricer, reference } => {
-                let mut after: [f64; NP] = std::array::from_fn(|i| reference[i] - put[i]);
-                after[w] += put.iter().sum::<f64>();
-                pricer.value(&after, |_| 1 << w)[p]
-            }
-        };
-        let (q, r) = others(p);
-        if live & (1 << q) == 0 {
-            lost_to(r)
-        } else if live & (1 << r) == 0 {
-            lost_to(q)
-        } else {
-            (lost_to(q) + lost_to(r)) / 2.0
-        }
+    /// What the pot at `node` means to each player.
+    pub fn stakes(&self, node: &MwNode) -> [Stake; NP] {
+        let over = node.live.count_ones() == 1;
+        let among = node.live | if over { 1 << node.player } else { 0 };
+        let key = (among, node.put.map(f32::to_bits));
+        let mut known = self.stakes.lock().unwrap_or_else(|e| e.into_inner());
+        *known.entry(key).or_insert_with(|| {
+            let put = node.put.map(|x| x as f64);
+            let pot = put.iter().sum::<f64>();
+            // what everybody ends with when player w takes the pot
+            let taken: [Vec<f64>; NP] = std::array::from_fn(|w| match &self.pricing {
+                Pricing::Prizes { pricer, reference } => {
+                    let mut after: [f64; NP] = std::array::from_fn(|i| reference[i] - put[i]);
+                    after[w] += pot;
+                    pricer.value(&after, |_| 1 << w)
+                }
+                Pricing::SideGame { gains, .. } => (0..NP)
+                    .map(|i| gains[w][i] - put[i] + if i == w { pot } else { 0.0 })
+                    .collect(),
+            });
+            std::array::from_fn(|p| {
+                let (q, r) = others(p);
+                let left = |o: &usize| among & (1 << o) != 0;
+                let to: Vec<usize> = [q, r].into_iter().filter(left).collect();
+                Stake {
+                    given_up: to.iter().map(|&w| taken[w][p]).sum::<f64>() / to.len() as f64,
+                    won: taken[p][p],
+                }
+            })
+        })
     }
 
     /// Every player's value for given hand strengths (higher wins).
@@ -289,6 +315,17 @@ impl MwIcm {
     /// Player p's payoff table at a terminal of the tree this was built for.
     pub fn table(&self, node: &MwNode, p: usize) -> [[f64; 3]; 3] {
         self.tables[&(node.live, node.put.map(f32::to_bits))][p].0
+    }
+
+    /// By player whether some showdown pays by the opponents' order too: when
+    /// both beat that player or the player has folded, and when both lose to it.
+    pub fn by_order(&self) -> [[bool; 2]; NP] {
+        std::array::from_fn(|p| {
+            [0, 2].map(|i| {
+                let mut orders = self.tables.values().map(|t| t[p].1);
+                orders.any(|o| o[i] != 0.0 || o[i + 1] != 0.0)
+            })
+        })
     }
 
     /// Player p's corrections for the opponents' order, added to the table

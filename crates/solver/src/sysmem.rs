@@ -2,34 +2,29 @@
 //! against this so a laptop refuses a workstation-sized spot instead of
 //! thrashing into OOM.
 
-/// RAM in MB for a solve that takes the place of the open one. Linux
-/// (MemAvailable) and Windows (ullAvailPhys): what is free now. A Mac: what this
-/// program can have in all, so what it holds itself is in the number. None on
-/// platforms without a probe.
+/// Currently available RAM in MB (Linux MemAvailable / Windows
+/// ullAvailPhys / macOS: see there). None on platforms without a probe.
 pub fn avail_mem_mb() -> Option<f64> {
     imp::avail_mem_mb()
 }
 
-/// RAM in MB on top of everything this program holds: for a report that runs
-/// while a spot is open, say.
-pub fn avail_mem_beside_mb() -> Option<f64> {
-    imp::avail_mem_beside_mb()
+/// Memory other programs do not need right now, in bytes: what macOS hands out
+/// before it squeezes or swaps anything. (A GPU's buffers are held for good, so
+/// they do not count on more than that.)
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub(crate) fn idle_bytes() -> Option<u64> {
+    imp::idle_bytes()
 }
 
-/// What `avail_mem_mb` gains (MB) when this program gives back `mb` of its
-/// memory: nothing on a Mac, where it counts them already.
-pub fn gained_mb(mb: f64) -> f64 {
-    if cfg!(target_os = "macos") {
-        0.0
-    } else {
-        mb
-    }
+/// Bytes of `data` that macOS does not count as used, by whole pages: nobody
+/// has read or written them since they were asked for, or they were squeezed.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub(crate) fn untouched_bytes<T>(data: &[T]) -> u64 {
+    imp::untouched_bytes(data.as_ptr() as usize, size_of_val(data))
 }
 
 #[cfg(target_os = "linux")]
 mod imp {
-    pub use avail_mem_mb as avail_mem_beside_mb;
-
     pub fn avail_mem_mb() -> Option<f64> {
         let s = std::fs::read_to_string("/proc/meminfo").ok()?;
         s.lines()
@@ -42,8 +37,6 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    pub use avail_mem_mb as avail_mem_beside_mb;
-
     // GlobalMemoryStatusEx from kernel32 — declared here to avoid pulling in
     // the windows-sys crate for one call.
     #[repr(C)]
@@ -60,7 +53,7 @@ mod imp {
     }
 
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
     }
 
@@ -78,52 +71,43 @@ mod imp {
         };
         // SAFETY: `st` is a correctly sized, initialised MEMORYSTATUSEX.
         let ok = unsafe { GlobalMemoryStatusEx(&mut st) };
-        (ok != 0).then(|| st.avail_phys as f64 / (1024.0 * 1024.0))
+        (ok != 0).then_some(st.avail_phys as f64 / (1024.0 * 1024.0))
     }
 }
 
 #[cfg(target_os = "macos")]
 mod imp {
-    /// A Mac's memory in MB, by what macOS does with it.
-    #[derive(Clone, Copy)]
-    pub(super) struct Memory {
-        pub total: f64,
-        /// Free, a copy of a file, or given up by its program: macOS hands
-        /// these out as they are. (Activity Monitor: all but "Memory Used".)
+    /// The memory of a Mac in pages, by what macOS does with it.
+    pub(super) struct Pages {
+        /// Free, not looked at for a while, or given up by its program: macOS
+        /// hands these out before it squeezes or swaps anything.
         pub idle: f64,
-        /// All that is not held for good, that is wired or squeezed already.
-        pub loose: f64,
-        /// What this program holds itself.
-        pub held: f64,
+        /// In use by programs a moment ago.
+        pub active: f64,
+        pub total: f64,
     }
 
-    impl Memory {
-        /// What this program can have in all. Most of a Mac is always in use by
-        /// something, and macOS squeezes what lies unused in other programs when
-        /// one asks for more. So five eighths of the machine can be had, unless
-        /// they are held for good. (With 8 GB that is a Preflop Lab game of 2 GB,
-        /// what every Mac could take before it was asked.)
-        pub fn in_all(&self) -> f64 {
-            let squeezed = self.loose.min(self.total * 0.625);
-            squeezed.max(self.idle + self.held)
-        }
-
-        pub fn beside(&self) -> f64 {
-            (self.in_all() - self.held).max(0.0)
+    impl Pages {
+        /// What a solve can have. Most of a small Mac is always in use by
+        /// something, and macOS squeezes what the other programs hold when
+        /// one asks for more: five eighths of the machine can be had, unless
+        /// it is held for good (wired, or squeezed already).
+        pub fn available(&self) -> f64 {
+            let squeezed = (self.idle + self.active).min(self.total * 0.625);
+            self.idle.max(squeezed)
         }
     }
 
     unsafe extern "C" {
         /// Bytes in a page as macOS counts them. A program built for Intel
-        /// processors has smaller ones of its own on an Apple silicon Mac.
+        /// processors has smaller ones on an Apple silicon Mac (`page`).
         safe static vm_kernel_page_size: libc::vm_size_t;
     }
 
     #[allow(deprecated)] // the libc crate points to `mach2` for one call
-    pub(super) fn memory() -> Option<Memory> {
-        let mb = |bytes: f64| bytes / (1024.0 * 1024.0);
-        // SAFETY: plain counters are written into `stats` (`count` words at
-        // most) and into `own`; the rest only asks for a number.
+    fn pages() -> Option<Pages> {
+        let own = page()? / vm_kernel_page_size as f64;
+        // SAFETY: plain counters are written into `stats`, `count` words at most.
         unsafe {
             let mut stats: libc::vm_statistics64 = std::mem::zeroed();
             let mut count = libc::HOST_VM_INFO64_COUNT;
@@ -133,42 +117,58 @@ mod imp {
                 (&raw mut stats).cast(),
                 &mut count,
             );
-            let mut own: libc::rusage_info_v0 = std::mem::zeroed();
-            let me =
-                libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V0, (&raw mut own).cast());
             let total = libc::sysconf(libc::_SC_PHYS_PAGES);
-            if got != libc::KERN_SUCCESS || me != 0 || total <= 0 {
-                return None;
-            }
-            let pages = |count: u32| mb(f64::from(count) * vm_kernel_page_size as f64);
-            Some(Memory {
-                total: mb(total as f64 * libc::sysconf(libc::_SC_PAGESIZE) as f64),
-                // (pages read ahead of their use are among the free ones and
-                // among the files' ones)
-                idle: pages(stats.free_count) - pages(stats.speculative_count)
-                    + pages(stats.external_page_count)
-                    + pages(stats.purgeable_count),
-                loose: pages(stats.free_count)
-                    + pages(stats.active_count)
-                    + pages(stats.inactive_count),
-                held: mb(own.ri_phys_footprint as f64),
+            (got == libc::KERN_SUCCESS && total > 0).then(|| Pages {
+                idle: f64::from(stats.free_count)
+                    + f64::from(stats.inactive_count)
+                    + f64::from(stats.purgeable_count),
+                active: f64::from(stats.active_count),
+                total: total as f64 * own,
             })
         }
     }
 
-    pub fn avail_mem_mb() -> Option<f64> {
-        memory().map(|m| m.in_all())
+    /// Bytes in a page of this program.
+    fn page() -> Option<f64> {
+        // SAFETY: asks for a number.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        (page > 0).then_some(page as f64)
     }
 
-    pub fn avail_mem_beside_mb() -> Option<f64> {
-        memory().map(|m| m.beside())
+    pub fn avail_mem_mb() -> Option<f64> {
+        Some(pages()?.available() * vm_kernel_page_size as f64 / (1024.0 * 1024.0))
+    }
+
+    #[cfg(feature = "metal")]
+    pub fn idle_bytes() -> Option<u64> {
+        Some((pages()?.idle * vm_kernel_page_size as f64) as u64)
+    }
+
+    /// Of the `len` bytes from the address `from` on, which are somebody's.
+    #[cfg(feature = "metal")]
+    pub fn untouched_bytes(from: usize, len: usize) -> u64 {
+        let Some(page) = page().map(|p| p as usize) else {
+            return len as u64;
+        };
+        let (first, last) = (from.div_ceil(page), (from + len) / page);
+        let mut there = vec![0; last.saturating_sub(first)];
+        if there.is_empty() {
+            return 0;
+        }
+        let (at, bytes) = ((first * page) as *const libc::c_void, there.len() * page);
+        // SAFETY: only looks at whole pages of it, and writes one entry for each.
+        if unsafe { libc::mincore(at, bytes, there.as_mut_ptr()) } != 0 {
+            return len as u64;
+        }
+        let there = there
+            .iter()
+            .filter(|&&p| i32::from(p) & libc::MINCORE_INCORE != 0);
+        (bytes - there.count() * page) as u64
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod imp {
-    pub use avail_mem_mb as avail_mem_beside_mb;
-
     pub fn avail_mem_mb() -> Option<f64> {
         None
     }
@@ -176,85 +176,80 @@ mod imp {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod tests {
-    use super::*;
-
     /// A number a computer could have.
     #[test]
     fn available_memory_is_read() {
-        for mb in [avail_mem_mb(), avail_mem_beside_mb()] {
-            let mb = mb.expect("no available memory read");
-            assert!(mb > 50.0 && mb < 64e6, "{mb} MB");
-        }
+        let mb = super::avail_mem_mb().expect("no available memory read");
+        assert!(mb > 50.0 && mb < 64e6, "{mb} MB");
     }
-}
 
-#[cfg(all(test, target_os = "macos"))]
-mod mac_tests {
-    use super::imp::{memory, Memory};
-
-    /// The same as `vm_stat` says, also in a program built for Intel processors
-    /// on an Apple silicon Mac. (Within an eighth of the machine: the numbers
-    /// move all the time, and macOS works them out about once a second.)
+    /// New memory, then some of it read, then all of it written.
+    #[cfg(all(feature = "metal", target_os = "macos"))]
     #[test]
-    fn a_mac_is_read_as_vm_stat_reads_it() {
+    fn memory_nobody_has_used_is_told_from_the_rest() {
+        const MB: usize = 1 << 20;
+        // SAFETY: pages of this test's own, given back at its end.
+        let all = unsafe {
+            let (open, own) = (
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+            );
+            let at = libc::mmap(std::ptr::null_mut(), 64 * MB, open, own, -1, 0);
+            assert_ne!(at, libc::MAP_FAILED);
+            std::slice::from_raw_parts_mut(at.cast::<u8>(), 64 * MB)
+        };
+        let left = |all: &[u8]| super::untouched_bytes(all) as usize / MB;
+        assert_eq!(left(all), 64);
+        // (parts of a page at either end count for nothing)
+        assert_eq!(super::untouched_bytes(&all[1..100]), 0);
+        // macOS hands out a page for a look at it too
+        assert!(all[..16 * MB].iter().all(|&b| b == 0));
+        assert_eq!(left(all), 48);
+        all.fill(1);
+        assert_eq!(left(all), 0);
+        // SAFETY: nothing points there any more.
+        unsafe { libc::munmap(all.as_mut_ptr().cast(), all.len()) };
+    }
+
+    /// The same as `vm_stat` says, also in a program built for Intel
+    /// processors on an Apple silicon Mac: its own pages are smaller there than
+    /// those macOS counts. (Rough, since the numbers move all the time.)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_counts_its_memory_in_pages_of_its_own() {
         let said = std::process::Command::new("/usr/bin/vm_stat")
             .output()
             .unwrap();
-        let now = memory().unwrap();
         let said = String::from_utf8(said.stdout).unwrap();
         let number = |line: &str| -> f64 {
             let digits: String = line.chars().filter(char::is_ascii_digit).collect();
             digits.parse().unwrap()
         };
-        let page = number(said.lines().next().unwrap()) / (1024.0 * 1024.0);
-        let of = |kind: &str| page * number(said.lines().find(|l| l.starts_with(kind)).unwrap());
-        // ("Pages free" are without those read ahead)
-        let idle = of("Pages free") + of("File-backed pages") + of("Pages purgeable");
-        let loose =
-            of("Pages free") + of("Pages speculative") + of("Pages active") + of("Pages inactive");
-        for (what, mine, theirs) in [("idle", now.idle, idle), ("loose", now.loose, loose)] {
-            let off = (mine - theirs).abs();
-            assert!(off < now.total / 8.0, "{what}: {mine} MB, vm_stat {theirs}");
-        }
-        assert!(now.idle < now.loose && now.loose < now.total);
+        let of = |kind: &str| number(said.lines().find(|l| l.starts_with(kind)).unwrap());
+        let page = number(said.lines().next().unwrap());
+        let idle = of("Pages free") + of("Pages inactive") + of("Pages purgeable");
+        let mb = |pages: f64| pages * page / (1024.0 * 1024.0);
+        let told = super::avail_mem_mb().unwrap();
+        assert!(told > 0.7 * mb(idle), "{told} MB for {} and more", mb(idle));
     }
 
-    const GB: f64 = 1024.0;
-
-    fn mac(total: f64, idle: f64, loose: f64, held: f64) -> Memory {
-        Memory {
-            total: total * GB,
-            idle: idle * GB,
-            loose: loose * GB,
-            held: held * GB,
-        }
-    }
-
-    /// Macs of 8, 16 and 64 GB.
+    /// Macs of 8, 16 and 64 GB, in GB for pages.
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_small_mac_that_is_in_use_still_solves() {
-        assert_eq!(mac(8.0, 1.5, 5.5, 0.0).in_all(), 5.0 * GB);
+        let of = |idle, active, total| {
+            let pages = super::imp::Pages {
+                idle,
+                active,
+                total,
+            };
+            pages.available()
+        };
+        assert_eq!(of(2.0, 3.5, 8.0), 5.0);
         // little is left that macOS could squeeze
-        assert_eq!(mac(8.0, 0.5, 3.0, 0.0).in_all(), 3.0 * GB);
-        assert_eq!(mac(16.0, 12.0, 14.0, 0.0).in_all(), 12.0 * GB);
-        assert_eq!(mac(64.0, 45.0, 55.0, 0.0).in_all(), 45.0 * GB);
-        assert_eq!(mac(64.0, 10.0, 55.0, 0.0).in_all(), 40.0 * GB);
-    }
-
-    /// 3 GB more in a solve: they were idle, now this program holds them. What
-    /// it can have in all stays, and there is that much less beside them.
-    #[test]
-    fn what_this_program_holds_counts_once() {
-        for (before, solved) in [
-            (mac(16.0, 12.0, 14.0, 0.5), mac(16.0, 9.0, 14.0, 3.5)),
-            (mac(16.0, 6.0, 13.0, 0.5), mac(16.0, 3.0, 13.0, 3.5)),
-            (mac(8.0, 1.0, 5.5, 0.5), mac(8.0, 0.2, 5.5, 3.5)),
-        ] {
-            assert_eq!(before.in_all(), solved.in_all());
-            assert_eq!(before.beside() - solved.beside(), 3.0 * GB);
-        }
-        // squeezed itself, it holds more than macOS has loose
-        assert_eq!(mac(8.0, 0.5, 3.0, 4.0).beside(), 0.5 * GB);
-        assert_eq!(mac(8.0, 0.0, 3.0, 4.0).beside(), 0.0);
+        assert_eq!(of(1.0, 2.0, 8.0), 3.0);
+        assert_eq!(of(12.0, 2.0, 16.0), 12.0);
+        assert_eq!(of(42.0, 15.0, 64.0), 42.0);
+        assert_eq!(of(10.0, 45.0, 64.0), 40.0);
     }
 }

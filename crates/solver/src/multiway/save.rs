@@ -5,27 +5,26 @@
 //!   (always full precision, whatever the in-RAM storage).
 //! * `save_small`: how often each hand takes each action, packed (`pack.rs`).
 //!   This is what the app writes; see `save.rs` of the two-player engine.
+//!
+//! Locks are in the header of both.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
 
 use super::{
     game::{MwSpot, MwSpotConfig},
-    locks::{check_lock_symmetry, path_to_node_in},
     solver::{Dealt, MwSolver},
-    tree::{KIND_ACTION, KIND_CHANCE, NP},
+    tree::{MwRules, MwTree, KIND_ACTION, KIND_CHANCE, NP},
 };
 use crate::{
-    cards::card_from_str,
     cfr::Algorithm,
     game::HandInfo,
     pack::{self, PackedSolve, Step},
-    query::PathStep,
     store::Storage,
     tree::SENTINEL,
 };
@@ -33,113 +32,31 @@ use crate::{
 const MAGIC: &str = "GTOMW1";
 /// Tournament (ICM) saves: older binaries refuse them.
 const MAGIC_ICM: &str = "GTOMW2";
-/// Saves of a cash game with a side game: older binaries would drop it.
-const MAGIC_SIDE_GAME: &str = "GTOMW3";
-/// Saves carrying node locks or explicit isomorphism settings: older binaries
-/// would silently drop the locks or solve with the wrong symmetry mode.
+/// Full saves with locks or of a solve that walks every suit on its own, with
+/// prizes or without: older binaries would drop that. The original GTOpen
+/// writes the same.
 const MAGIC_LOCKS: &str = "GTOMW4";
-/// Saves where the players have different bet or raise sizes, whatever else is
-/// in them: older binaries would show such a spot with the first player's sizes
-/// for all three, and build it again that way. (5 to 8 were lines of the fork
-/// gag0712/GTOpen.)
-const MAGIC_SIZES: &str = "GTOMW9";
-/// Small saves, and small saves of a cash game with a side game, whatever else
-/// is in them. Letters, as with two players (`crate::save`).
+/// Full saves with something that the original does not know and would drop
+/// without a word: a menu of its own for a player, or a tree by today's rules
+/// where the older ones give another. This line and those below have letters,
+/// because the original goes on counting: neither program may take a save of
+/// the other for another kind.
+const MAGIC_FULL: &str = "GTOMWF";
+/// Small saves, whatever is in them.
 const MAGIC_SMALL: &str = "GTOMWP";
+/// Small and full saves of a cash game with a side game, whatever else is in
+/// them: older binaries would drop it and go on for the chips alone.
 const MAGIC_SIDE_GAME_SMALL: &str = "GTOMWS";
-/// Small saves of today, of every kind of game: they also say how rare the
-/// rarest actions are, which a player model put on later goes by, and pack the
-/// play of the models that are on (`ModelPlay`).
-const MAGIC_SMALL_MODELS: &str = "GTOMWT";
-/// ... and those where the players have different sizes (`MAGIC_SIZES`).
-const MAGIC_SMALL_SIZES: &str = "GTOMWM";
+const MAGIC_SIDE_GAME: &str = "GTOMWG";
+/// What the lines of full and of small saves were up to 1.122.1. The original
+/// has some of the first over full saves of its own, such as those of a game
+/// with a side game. They read the same way: the header says what is in one.
+const MAGICS_FULL_BEFORE: [&str; 2] = ["GTOMW3", "GTOMW7"];
+const MAGICS_SMALL_BEFORE: [&str; 3] = ["GTOMW5", "GTOMW6", "GTOMW8"];
 
-/// What a save holds behind its header.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Full,
-    Small {
-        /// How rare the rarest actions are, too (`pack::Holds`).
-        traces: bool,
-    },
-}
-
-fn kind(magic: &str) -> Option<Kind> {
-    match magic.trim_end() {
-        MAGIC | MAGIC_ICM | MAGIC_SIDE_GAME | MAGIC_LOCKS | MAGIC_SIZES => Some(Kind::Full),
-        MAGIC_SMALL | MAGIC_SIDE_GAME_SMALL => Some(Kind::Small { traces: false }),
-        MAGIC_SMALL_MODELS | MAGIC_SMALL_SIZES => Some(Kind::Small { traces: true }),
-        _ => None,
-    }
-}
-
-/// Maximum JSON header line size read from a `.gtomw` file (128 MiB).
-const MAX_HEADER_BYTES: u64 = 128 << 20;
-
-#[derive(Deserialize)]
-struct BoardConfigSummary {
-    board: String,
-}
-
-/// Lightweight save metadata for listing files without allocating lock matrices.
-#[derive(Deserialize)]
-pub struct MwSaveSummary {
-    config: BoardConfigSummary,
-    pub iteration: u32,
-    #[serde(default)]
-    pub exploit_pct_pot: Option<f64>,
-    #[serde(default)]
-    pub locks_moved: Option<bool>,
-}
-
-impl MwSaveSummary {
-    pub fn board(&self) -> &str {
-        &self.config.board
-    }
-
-    /// Measured exploitability, suppressed when locks moved since the last solve.
-    pub fn effective_exploit_pct(&self) -> Option<f64> {
-        if self.locks_moved == Some(true) {
-            None
-        } else {
-            self.exploit_pct_pot
-        }
-    }
-}
-
-/// Conservative in-memory byte estimate for lock matrices, labels, and
-/// `HashMap`/`Vec`/`String` collection overhead (including any missing labels
-/// backfilled from node paths on load).
-pub fn lock_bytes(hdr: &MwSaveHeader, spot: &MwSpot) -> u64 {
-    const MAP_ENTRY_OVERHEAD: u64 = 64;
-    const BACKFILL_LABEL_EST: u64 = 128;
-    let sig: u64 = hdr
-        .locks
-        .iter()
-        .map(|(_, v)| MAP_ENTRY_OVERHEAD + (v.len() as u64) * 4)
-        .sum();
-    let lbl: u64 = hdr
-        .lock_labels
-        .iter()
-        .map(|(_, s)| MAP_ENTRY_OVERHEAD + s.len() as u64)
-        .sum();
-    let populated_labels = hdr
-        .lock_labels
-        .iter()
-        .filter(|(_, s)| !s.is_empty())
-        .count();
-    let missing_labels = hdr.locks.len().saturating_sub(populated_labels) as u64;
-    let model = |&(idx, _): &(u32, u32)| {
-        // (one that is not of this tree is refused elsewhere)
-        let node = spot.tree.nodes.get(idx as usize);
-        let len = node.map_or(0, |n| {
-            n.num_children as usize * spot.hands.get(n.player as usize).map_or(0, Vec::len)
-        });
-        2 * MAP_ENTRY_OVERHEAD + BACKFILL_LABEL_EST + len as u64 * 4
-    };
-    let models: u64 = (hdr.models.iter()).flat_map(|m| &m.at).map(model).sum();
-    sig + lbl + missing_labels * (MAP_ENTRY_OVERHEAD + BACKFILL_LABEL_EST) + models
-}
+/// The longest header line there can be, as in the original: thousands of
+/// locks fit, and a damaged file is not read to its end for one.
+const MAX_HEADER: u64 = 128 << 20;
 
 #[derive(Serialize, Deserialize)]
 pub struct MwSaveHeader {
@@ -149,86 +66,67 @@ pub struct MwSaveHeader {
     pub algo: Option<String>,
     #[serde(default)]
     pub exploit_pct_pot: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub use_isomorphism: Option<bool>,
+    // The fields below are left out when they hold nothing, so a save without
+    // locks keeps the header it always had.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locks: Vec<(u32, Vec<f32>)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lock_labels: Vec<(u32, String)>,
+    /// `true` when the locks changed after the last round, so that the next
+    /// solve restarts for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locks_moved: Option<bool>,
-    /// The locks of player models in a small save, whose play is packed. They
-    /// are not in `locks`.
+    /// `false` for a solve that walks every card on its own: its locks need
+    /// not be the same for suits that mirror each other, and a small save of
+    /// it holds every card's branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    models: Option<ModelLocks>,
+    pub use_isomorphism: Option<bool>,
     /// Nodes of the tree and numbers held for each player (small saves).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<[u64; 4]>,
-    /// Whether a small save says how large each hand's regrets are. Those of
-    /// the fork say it of groups of hands (`pack::Holds`).
+    /// Whether a small save says how large each hand's regrets are. Before
+    /// 1.133.0 it was said of groups of hands (`pack::Holds`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     regret_sizes: Option<bool>,
-    #[serde(default, skip_serializing)]
-    rules: Option<ForkRules>,
+    /// The rules of the tree; `None` in a save from before they were named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<MwRules>,
 }
 
-/// What the small saves of the fork gag0712/GTOpen say in place of the switches
-/// for old saves in `MwTreeConfig`: `true` for a tree built as today. The first
-/// goes with `old_unequal_stacks`, the second with `old_chip_limit`.
+/// What the original GTOpen writes about the rules of a tree, in its config:
+/// `false` for a tree by today's. The first is there from its 1.74.2 on, the
+/// second (`MwRules::growing_limit`) from its 1.83.1 on.
 #[derive(Deserialize)]
-struct ForkRules {
-    threshold_of_stake: bool,
+struct Theirs {
+    config: TheirConfig,
+}
+#[derive(Deserialize)]
+struct TheirConfig {
+    tree: TheirTree,
+}
+#[derive(Deserialize)]
+struct TheirTree {
     #[serde(default)]
-    growing_limit: bool,
+    old_unequal_stacks: Option<bool>,
+    #[serde(default)]
+    old_chip_limit: Option<bool>,
 }
 
-/// The decisions that player models hold: tens of thousands on a turn, which
-/// as text would take hundreds of megabytes.
-#[derive(Default, Serialize, Deserialize)]
-struct ModelLocks {
-    labels: Vec<String>,
-    /// Each node with the number of its label, in tree order.
-    at: Vec<(u32, u32)>,
+/// The two lines a save starts with.
+struct Head {
+    small: bool,
+    header: MwSaveHeader,
+    /// The rules its tree can have, the likely ones first.
+    rules: Vec<MwRules>,
 }
 
-impl ModelLocks {
-    fn of(s: &MwSolver) -> Option<ModelLocks> {
-        let mut nodes: Vec<u32> = (s.locks.keys().copied())
-            .filter(|&idx| s.is_profile_lock(idx))
-            .collect();
-        if nodes.is_empty() {
-            return None;
-        }
-        nodes.sort_unstable();
-        let mut models = ModelLocks::default();
-        let mut known = HashMap::new();
-        for idx in nodes {
-            let label = &s.lock_labels[&idx];
-            let number = *known.entry(label).or_insert_with(|| {
-                models.labels.push(label.clone());
-                models.labels.len() as u32 - 1
-            });
-            models.at.push((idx, number));
-        }
-        Some(models)
-    }
-
-    /// Whether these are decisions of `spot`, each once and with a label, and
-    /// none of them among the user's `locks`.
-    fn check(&self, spot: &MwSpot, locks: &[(u32, Vec<f32>)]) -> Result<(), String> {
-        let own: HashSet<u32> = locks.iter().map(|(idx, _)| *idx).collect();
-        let in_order = self.at.is_sorted_by(|a, b| a.0 < b.0);
-        let fits = |&(idx, label): &(u32, u32)| {
-            let node = spot.tree.nodes.get(idx as usize);
-            node.is_some_and(|n| n.kind == KIND_ACTION)
-                && (label as usize) < self.labels.len()
-                && !own.contains(&idx)
-        };
-        match in_order && self.at.iter().all(fits) {
-            true => Ok(()),
-            false => Err("bad player models in the save".into()),
-        }
-    }
+/// Whether a binary that knows no `MwRules` builds this very tree. The two
+/// about all-ins are for stacks that differ: where all are the same nobody
+/// covers another, and nobody has chips to raise over an all-in.
+fn older_builds(tree: &MwTree) -> bool {
+    let [a, b, c] = tree.config.stacks;
+    let rules = tree.rules;
+    (a == b && b == c) || !(rules.threshold_of_stake || rules.full_raise_reopens)
 }
 
 fn shape(spot: &MwSpot) -> [u64; 4] {
@@ -236,177 +134,92 @@ fn shape(spot: &MwSpot) -> [u64; 4] {
     [spot.tree.nodes.len() as u64, a, b, c]
 }
 
-/// A small save says what each hand does decision by decision, so its tree
-/// must come out the same.
-fn fits(kind: Kind, hdr: &MwSaveHeader, spot: &MwSpot) -> Result<(), String> {
-    if kind != Kind::Full && hdr.shape != Some(shape(spot)) {
-        return Err("the save does not fit its tree (tree config changed?)".into());
-    }
-    match &hdr.models {
-        Some(models) if kind != Kind::Full => models.check(spot, &hdr.locks),
-        _ => Ok(()),
-    }
-}
-
-/// Validate saved 3-way lock entries against the rebuilt [`MwSpot`]: node
-/// bounds, action kind, exact `na * nh` length, finite non-negative per-hand
-/// probability distributions, no duplicate keys, and (when `use_isomorphism`
-/// is on) canonical branch + suit-symmetry invariance.
-pub fn validate_locks(
-    spot: &MwSpot,
-    locks: &[(u32, Vec<f32>)],
-    use_isomorphism: bool,
-) -> Result<(), String> {
-    let mut seen = std::collections::HashSet::with_capacity(locks.len());
-    for (idx, sigma) in locks {
-        if !seen.insert(*idx) {
-            return Err(format!("lock at node {idx}: duplicate lock entry"));
-        }
-        let node = spot.tree.nodes.get(*idx as usize).ok_or_else(|| {
-            format!(
-                "lock at node {idx}: index out of range (tree has {} nodes)",
-                spot.tree.nodes.len()
-            )
-        })?;
-        if node.kind != KIND_ACTION {
-            return Err(format!("lock at node {idx}: not an action node"));
-        }
-        let na = node.num_children as usize;
+/// Checks the locks of a save against the tree they are for. A wrong shape
+/// would panic at the first look at the node; with the rest another game than
+/// the one on screen would go on.
+pub fn validate_locks(spot: &MwSpot, hdr: &MwSaveHeader) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for (idx, sigma) in &hdr.locks {
+        let bad = |what: &str| Err(format!("bad lock section: node {idx} {what}"));
+        let node = spot.tree.nodes.get(*idx as usize);
+        let Some(node) = node.filter(|n| n.kind == KIND_ACTION) else {
+            return bad("is not a decision");
+        };
         let nh = spot.hands[node.player as usize].len();
-        if sigma.len() != na * nh {
-            return Err(format!(
-                "lock at node {idx}: sigma has {} entries, expected {na} actions x {nh} hands = {}",
-                sigma.len(),
-                na * nh
-            ));
+        let want = node.num_children as usize * nh;
+        if sigma.len() != want {
+            return bad(&format!("has {} entries, expected {want}", sigma.len()));
         }
-        if let Some(v) = sigma
-            .iter()
-            .find(|v| !v.is_finite() || **v < 0.0 || **v > 1.0 + 1e-5)
-        {
-            return Err(format!(
-                "lock at node {idx}: invalid frequency {v} (must be finite and in [0, 1])"
-            ));
+        if sigma.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return bad("has an invalid frequency");
         }
-        for i in 0..nh {
-            let sum: f64 = (0..na).map(|a| sigma[a * nh + i] as f64).sum();
-            if (sum - 1.0).abs() > 1e-3 {
-                return Err(format!(
-                    "lock at node {idx}: hand {i} frequencies sum to {sum:.6} (expected 1.0)"
-                ));
-            }
+        let sum = |i: usize| sigma[i..].iter().step_by(nh).sum::<f32>();
+        if (0..nh).any(|i| (sum(i) - 1.0).abs() > 1e-3) {
+            return bad("has frequencies that do not add up to 1");
         }
-        if use_isomorphism {
-            check_lock_symmetry(spot, *idx, sigma)?;
-        }
-    }
-    Ok(())
-}
-
-/// Validate saved `lock_labels` entries against `spot` and the validated
-/// `locks` slice.
-pub fn validate_lock_labels(
-    spot: &MwSpot,
-    locks: &[(u32, Vec<f32>)],
-    lock_labels: &[(u32, String)],
-) -> Result<(), String> {
-    if lock_labels.is_empty() {
-        return Ok(());
-    }
-    let locked: std::collections::HashSet<u32> = locks.iter().map(|(idx, _)| *idx).collect();
-    let mut seen = std::collections::HashSet::with_capacity(lock_labels.len());
-    for (idx, _) in lock_labels {
         if !seen.insert(*idx) {
-            return Err(format!("lock label at node {idx}: duplicate label entry"));
+            return bad("is locked twice");
         }
-        if (*idx as usize) >= spot.tree.nodes.len() {
-            return Err(format!(
-                "lock label at node {idx}: index out of range (tree has {} nodes)",
-                spot.tree.nodes.len()
-            ));
-        }
-        if !locked.contains(idx) {
-            return Err(format!(
-                "lock label at node {idx}: node is not present in locks"
-            ));
+        let mut dealt = Dealt::default();
+        for &c in spot.dealt_to(*idx).as_slice() {
+            let swaps = spot.perms_fixing(dealt.as_slice());
+            if hdr.use_isomorphism != Some(false) && spot.card_rep(c, &swaps).0 != c {
+                return bad("is on a card that another card stands for");
+            }
+            dealt = dealt.push(c);
         }
     }
-    Ok(())
+    match hdr.lock_labels.iter().find(|(idx, _)| !seen.contains(idx)) {
+        Some((idx, _)) => Err(format!("bad lock section: node {idx} has no lock")),
+        None => Ok(()),
+    }
 }
 
-/// The header with all locks that `packed` does not hold.
-fn header(s: &MwSolver, exploit_pct_pot: Option<f64>, packed: Option<ModelLocks>) -> MwSaveHeader {
-    let here = |idx: &u32| packed.is_none() || !s.is_profile_lock(*idx);
-    let mut locks: Vec<(u32, Vec<f32>)> = (s.locks.iter())
-        .filter(|(idx, _)| here(idx))
-        .map(|(k, v)| (*k, v.clone()))
-        .collect();
-    locks.sort_unstable_by_key(|(idx, _)| *idx);
-    let mut lock_labels: Vec<(u32, String)> = (s.lock_labels.iter())
-        .filter(|(idx, _)| here(idx))
-        .map(|(k, v)| (*k, v.clone()))
-        .collect();
-    lock_labels.sort_unstable_by_key(|(idx, _)| *idx);
-    let has_lock_header = !s.locks.is_empty() || !s.use_isomorphism;
-    let exploit_pct_pot = if s.locks_moved() {
-        None
-    } else {
-        exploit_pct_pot
-    };
-    let mut config = s.spot.config.clone();
-    config.tree.old_unequal_stacks.get_or_insert(false);
-    config.tree.old_chip_limit.get_or_insert(false);
+fn header(s: &MwSolver, exploit_pct_pot: Option<f64>) -> MwSaveHeader {
+    // by node, so the same solve always writes the same bytes
+    let mut locks: Vec<(u32, Vec<f32>)> = s.locks.iter().map(|(k, v)| (*k, v.clone())).collect();
+    locks.sort_unstable_by_key(|l| l.0);
+    let mut lock_labels: Vec<(u32, String)> =
+        s.lock_labels.iter().map(|(k, v)| (*k, v.clone())).collect();
+    lock_labels.sort_unstable_by_key(|l| l.0);
     MwSaveHeader {
-        config,
+        config: s.spot.config.clone(),
         iteration: s.iteration,
         algo: Some(s.algo.name().into()),
         exploit_pct_pot,
-        use_isomorphism: has_lock_header.then_some(s.use_isomorphism),
         locks,
         lock_labels,
         locks_moved: s.locks_moved().then_some(true),
-        models: packed,
+        use_isomorphism: (!s.use_isomorphism).then_some(false),
         shape: None,
         regret_sizes: None,
-        rules: None,
+        rules: Some(s.spot.tree.rules),
     }
 }
 
-/// The two lines a save starts with.
 fn write_head(w: &mut impl Write, magic: &str, hdr: &MwSaveHeader) -> Result<(), String> {
-    let hdr_json = serde_json::to_string(hdr).map_err(|e| e.to_string())?;
-    // Enforce the same MAX_HEADER_BYTES limit on write (including trailing '\n')
-    // so save() can never emit a file its own loader would reject.
-    if hdr_json.len() as u64 + 1 > MAX_HEADER_BYTES {
-        return Err(format!(
-            "save header with locks is too large ({:.1} MiB, limit {:.0} MiB); remove some locks and try again",
-            (hdr_json.len() as f64 + 1.0) / (1024.0 * 1024.0),
-            MAX_HEADER_BYTES as f64 / (1024.0 * 1024.0),
-        ));
+    let line = serde_json::to_string(hdr).map_err(|e| e.to_string())?;
+    if line.len() as u64 >= MAX_HEADER {
+        return Err("a save cannot hold this many locks: remove some of them".into());
     }
-    writeln!(w, "{magic}\n{hdr_json}").map_err(|e| e.to_string())
+    writeln!(w, "{magic}\n{line}").map_err(|e| e.to_string())
 }
 
-/// Writes `s` in the small kind (no `ensure_symmetric` needed: it holds the
-/// branches the solver walks and no others).
+/// Writes `s` in the small kind.
 pub fn save_small(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> Result<(), String> {
     let mut w = BufWriter::new(w);
-    let models = ModelLocks::of(s);
-    let play = models.as_ref().map(|m| ModelPlay::new(s, m));
     let hdr = MwSaveHeader {
         shape: Some(shape(&s.spot)),
         regret_sizes: Some(true),
-        ..header(s, exploit_pct_pot, models)
+        ..header(s, exploit_pct_pot)
     };
-    let magic = match s.spot.config.tree.shared_sizing() {
-        Some(_) => MAGIC_SMALL_MODELS,
-        None => MAGIC_SMALL_SIZES,
+    let magic = match s.spot.config.tree.side_gains {
+        Some(_) => MAGIC_SIDE_GAME_SMALL,
+        None => MAGIC_SMALL,
     };
     write_head(&mut w, magic, &hdr)?;
-    if let Some(play) = play {
-        play.save(&mut w)?;
-    }
-    pack::write(s, s.algo, s.iteration, true, &mut w)?;
+    // without traces (`pack.rs`): there are no player models for three
+    pack::write(s, s.algo, s.iteration, false, &mut w)?;
     w.flush().map_err(|e| e.to_string())
 }
 
@@ -414,19 +227,18 @@ pub fn save_small(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> 
 pub fn save(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> Result<(), String> {
     let mut w = BufWriter::new(w);
     let io = |e: std::io::Error| e.to_string();
-    let hdr = header(s, exploit_pct_pot, None);
-    let magic = if s.spot.config.tree.shared_sizing().is_none() {
-        MAGIC_SIZES
-    } else if hdr.use_isomorphism.is_some() {
+    let magic = if s.spot.config.tree.side_gains.is_some() {
+        MAGIC_SIDE_GAME
+    } else if !older_builds(&s.spot.tree) || s.spot.config.tree.shared_sizing().is_none() {
+        MAGIC_FULL
+    } else if !s.locks.is_empty() || !s.use_isomorphism {
         MAGIC_LOCKS
     } else if s.spot.config.tree.icm.is_some() {
         MAGIC_ICM
-    } else if s.spot.config.tree.side_gains.is_some() {
-        MAGIC_SIDE_GAME
     } else {
         MAGIC
     };
-    write_head(&mut w, magic, &hdr)?;
+    write_head(&mut w, magic, &header(s, exploit_pct_pot))?;
     let spot = &*s.spot;
     let mut buf = Vec::new();
     for p in 0..NP {
@@ -448,173 +260,129 @@ pub fn save(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> Result
     w.flush().map_err(io)
 }
 
+fn read_head(r: &mut impl BufRead) -> Result<Head, String> {
+    let mut line = Vec::new();
+    // no save starts with a longer line, and another file may hold none
+    r.take(32)
+        .read_until(b'\n', &mut line)
+        .map_err(|e| e.to_string())?;
+    let small = match std::str::from_utf8(&line).unwrap_or("").trim_end() {
+        MAGIC | MAGIC_ICM | MAGIC_LOCKS | MAGIC_FULL | MAGIC_SIDE_GAME => false,
+        MAGIC_SMALL | MAGIC_SIDE_GAME_SMALL => true,
+        magic if MAGICS_FULL_BEFORE.contains(&magic) => false,
+        magic if MAGICS_SMALL_BEFORE.contains(&magic) => true,
+        _ => return Err("not a three-player save".into()),
+    };
+    let mut line = String::new();
+    r.take(MAX_HEADER)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    let bad = |e: serde_json::Error| format!("bad save header: {e}");
+    let header: MwSaveHeader = serde_json::from_str(&line).map_err(bad)?;
+    let rules = match header.rules {
+        Some(rules) => vec![rules],
+        None => {
+            let theirs: Theirs = serde_json::from_str(&line).map_err(bad)?;
+            // Never one for the other: the two trees can be of one size and
+            // differ in what the bets are.
+            let like = match theirs.config.tree.old_unequal_stacks {
+                Some(false) => MwRules::NOW,
+                _ => MwRules::OLD,
+            };
+            // In big tournament chips a rounding error could allow a raise over
+            // an all-in. That tree is larger.
+            match theirs.config.tree.old_chip_limit {
+                Some(false) => vec![like],
+                Some(true) => vec![like.with_fixed_limit()],
+                None => vec![like, like.with_fixed_limit()],
+            }
+        }
+    };
+    Ok(Head {
+        small,
+        header,
+        rules,
+    })
+}
+
 /// Reads just the header (cheap; for listings).
 pub fn peek(r: impl Read) -> Result<MwSaveHeader, String> {
-    read_head(&mut BufReader::new(r)).map(|(_, hdr)| hdr)
+    read_head(&mut BufReader::new(r)).map(|head| head.header)
 }
 
-/// Reads only listing metadata (board, iteration, exploitability) without
-/// deserializing lock matrices.
-pub fn peek_summary(r: impl Read) -> Result<MwSaveSummary, String> {
-    let mut r = BufReader::new(r);
-    let (_, line) = read_header_line(&mut r)?;
-    serde_json::from_str(&line).map_err(|e| format!("bad save header: {e}"))
+/// How a save was solved; the first ones do not say.
+fn algo_of(hdr: &MwSaveHeader) -> Result<Algorithm, String> {
+    let named = hdr.algo.as_deref().map(Algorithm::parse);
+    named.unwrap_or(Ok(Algorithm::Dcfr))
 }
 
-/// Reads the header and sees that the rest is whole and fits its tree: a small
-/// save by its checksums and its `shape`, a full one by its length, for of a
-/// flop it is gigabytes. For the moment before the loaded spot is dropped for
-/// it, so it hands back the tree as well.
+/// Reads the header and sees that the locks and the rest fit the tree they
+/// are for and that the file is whole. Gives the spot too, for a look at the
+/// memory it needs. For the moment before the loaded spot is dropped for it.
 pub fn check(
     r: impl Read + Seek,
     max_nodes: Option<usize>,
 ) -> Result<(MwSaveHeader, MwSpot), String> {
-    let io = |e: std::io::Error| e.to_string();
     let mut r = BufReader::new(r);
-    let (kind, hdr) = read_head(&mut r)?;
-    let spot = MwSpot::new_with_limit(hdr.config.clone(), max_nodes)?;
-    fits(kind, &hdr, &spot)?;
-    let use_iso = hdr.use_isomorphism.unwrap_or(true);
-    validate_locks(&spot, &hdr.locks, use_iso).map_err(|e| format!("bad lock section: {e}"))?;
-    validate_lock_labels(&spot, &hdr.locks, &hdr.lock_labels)
-        .map_err(|e| format!("bad lock_labels section: {e}"))?;
-    if kind != Kind::Full {
-        pack::check(&mut r, 1 + hdr.models.is_some() as usize)?;
-        return Ok((hdr, spot));
+    let head = read_head(&mut r)?;
+    algo_of(&head.header)?;
+    let spot = spot_of(&mut r, &head, max_nodes)?;
+    validate_locks(&spot, &head.header)?;
+    if head.small {
+        pack::check(&mut r, 1)?;
     }
-    let at = r.stream_position().map_err(io)?;
-    let rest = r.seek(SeekFrom::End(0)).map_err(io)?.saturating_sub(at);
-    // regrets and strategy sums, four bytes each
-    match rest.cmp(&(8 * spot.tree.data_size.iter().sum::<u64>())) {
-        std::cmp::Ordering::Less => Err("the save is cut short".into()),
-        std::cmp::Ordering::Equal => Ok((hdr, spot)),
-        std::cmp::Ordering::Greater => {
-            Err("the save does not fit its tree (tree config changed?)".into())
-        }
-    }
+    Ok((head.header, spot))
 }
 
-/// The header line of a save, with what comes behind it.
-fn read_header_line(r: &mut impl BufRead) -> Result<(Kind, String), String> {
-    let mut line = String::new();
-    let n = r.take(64).read_line(&mut line).map_err(|e| e.to_string())?;
-    let kind = kind(&line).filter(|_| n > 0 && line.ends_with('\n'));
-    let kind = kind.ok_or("not a three-player save")?;
-    line.clear();
-    let n = r
-        .take(MAX_HEADER_BYTES + 1)
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
-    if n == 0 || !line.ends_with('\n') || n as u64 > MAX_HEADER_BYTES {
-        return Err("save header exceeds maximum allowed size or is truncated".into());
-    }
-    Ok((kind, line))
-}
-
-/// The header, with what comes behind it.
-fn read_head(r: &mut impl BufRead) -> Result<(Kind, MwSaveHeader), String> {
-    let (kind, line) = read_header_line(r)?;
-    let mut hdr: MwSaveHeader =
-        serde_json::from_str(&line).map_err(|e| format!("bad save header: {e}"))?;
-    // a save that does not say was built the old way (see the fields)
-    let (old_stacks, old_limit) = match &hdr.rules {
-        Some(rules) => (!rules.threshold_of_stake, !rules.growing_limit),
-        None => (true, true),
-    };
-    hdr.config.tree.old_unequal_stacks.get_or_insert(old_stacks);
-    hdr.config.tree.old_chip_limit.get_or_insert(old_limit);
-    Ok((kind, hdr))
-}
-
-pub fn load(r: impl Read, storage: Storage) -> Result<(MwSolver, MwSaveHeader), String> {
-    load_with_limit(r, storage, None)
-}
-
-/// Loads a saved 3-way solve, enforcing an optional tree-node limit.
-/// Lock matrices and labels are moved from the returned header into the
-/// returned [`MwSolver`] to avoid duplicating large lock buffers in memory.
-pub fn load_with_limit(
-    r: impl Read,
-    storage: Storage,
+/// The spot of a save, with `r` behind the header. The file goes through the
+/// tree decision by decision, so that must come out the same. A small save
+/// says how large it is, and a full one holds its numbers and nothing else.
+fn spot_of(
+    r: &mut (impl Read + Seek),
+    head: &Head,
     max_nodes: Option<usize>,
-) -> Result<(MwSolver, MwSaveHeader), String> {
-    let mut r = BufReader::new(r);
-    let (kind, mut hdr) = read_head(&mut r)?;
-    let algo = match &hdr.algo {
-        Some(a) => Algorithm::parse(a)?,
-        None => Algorithm::Dcfr,
+) -> Result<MwSpot, String> {
+    let io = |e: std::io::Error| e.to_string();
+    let at = r.stream_position().map_err(io)?;
+    let rest = r.seek(SeekFrom::End(0)).map_err(io)? - at;
+    r.seek(SeekFrom::Start(at)).map_err(io)?;
+    let fits = |spot: &MwSpot| match head.small {
+        true => head.header.shape == Some(shape(spot)),
+        // (a regret and a strategy sum, four bytes each)
+        false => rest == 8 * spot.tree.data_size.iter().sum::<u64>(),
     };
-    let spot = Arc::new(MwSpot::new_with_limit(hdr.config.clone(), max_nodes)?);
-    fits(kind, &hdr, &spot)?;
-    let use_iso = hdr.use_isomorphism.unwrap_or(true);
-    validate_locks(&spot, &hdr.locks, use_iso).map_err(|e| format!("bad lock section: {e}"))?;
-    validate_lock_labels(&spot, &hdr.locks, &hdr.lock_labels)
-        .map_err(|e| format!("bad lock_labels section: {e}"))?;
+    let spot = MwSpot::of_save(&head.header.config, &head.rules, max_nodes, fits)?;
+    spot.ok_or_else(|| match head.small {
+        true => "the save does not fit its tree (tree config changed?)".into(),
+        false => "the save is cut short or does not fit its tree".into(),
+    })
+}
+
+pub fn load(r: impl Read + Seek, storage: Storage) -> Result<(MwSolver, MwSaveHeader), String> {
+    let mut r = BufReader::new(r);
+    let head = read_head(&mut r)?;
+    let algo = algo_of(&head.header)?;
+    let spot = Arc::new(spot_of(&mut r, &head, None)?);
+    let (small, mut hdr) = (head.small, head.header);
+    validate_locks(&spot, &hdr)?;
     let mut s = MwSolver::new(spot.clone(), storage);
     s.iteration = hdr.iteration;
-    s.algo = algo;
-    s.use_isomorphism = use_iso;
-    for (idx, mut sigma) in std::mem::take(&mut hdr.locks) {
-        if kind != Kind::Full {
-            // as it was, to the last digit
-            s.locks.insert(idx, sigma);
-            continue;
-        }
-        let node = &spot.tree.nodes[idx as usize];
-        let p = node.player as usize;
-        let na = node.num_children as usize;
-        let nh = spot.hands[p].len();
-        // Normalize small rounding drift to exact [0, 1] probability vectors.
-        for i in 0..nh {
-            let mut sum = 0.0f64;
-            for a in 0..na {
-                let v = sigma[a * nh + i].clamp(0.0, 1.0);
-                sigma[a * nh + i] = v;
-                sum += v as f64;
-            }
-            if sum > 0.0 {
-                for a in 0..na {
-                    sigma[a * nh + i] = (sigma[a * nh + i] as f64 / sum) as f32;
-                }
-            }
-        }
-        if use_iso {
-            let dealt = dealt_before(&spot, idx);
-            s.symmetrize_lock(p, dealt, na, &mut sigma);
-        }
-        s.locks.insert(idx, sigma);
-    }
-    s.lock_labels = std::mem::take(&mut hdr.lock_labels).into_iter().collect();
-    // Backfill any missing labels from the node path so loaded locks always
-    // appear in `/api/mw/locks` and discard prompts.
-    for &idx in s.locks.keys() {
-        if !s.lock_labels.get(&idx).is_some_and(|l| !l.is_empty()) {
-            if let Some(path) = s.path_to_node(idx) {
-                if let Ok(desc) = s.path_description(&path) {
-                    s.lock_labels.insert(idx, desc);
-                }
-            }
-        }
-    }
     s.locks_moved = hdr.locks_moved.unwrap_or(false);
-    if s.locks_moved {
-        hdr.exploit_pct_pot = None;
-    }
-    if let Kind::Small { traces } = kind {
-        if let Some(models) = hdr.models.take() {
-            let mut play = ModelPlay::new(&s, &models).load(&mut r)?;
-            for (idx, label) in models.at {
-                let mut sigma = (play.remove(&idx)).ok_or("the save does not fit its tree")?;
-                let node = &spot.tree.nodes[idx as usize];
-                let (p, na) = (node.player as usize, node.num_children as usize);
-                s.symmetrize_lock(p, dealt_before(&spot, idx), na, &mut sigma);
-                s.locks.insert(idx, sigma);
-                let label = models.labels[label as usize].clone();
-                s.lock_labels.insert(idx, label);
-            }
+    s.use_isomorphism = hdr.use_isomorphism.unwrap_or(true);
+    s.algo = algo;
+    s.lock_labels = std::mem::take(&mut hdr.lock_labels).into_iter().collect();
+    for (idx, mut sigma) in std::mem::take(&mut hdr.locks) {
+        let p = spot.tree.nodes[idx as usize].player as usize;
+        s.play_alike(p, spot.dealt_to(idx), &mut sigma);
+        s.locks.insert(idx, sigma);
+        if s.lock_labels.get(&idx).is_none_or(String::is_empty) {
+            let path = spot.path_to_node(idx).unwrap_or_default();
+            s.lock_labels.insert(idx, s.path_description(&path)?);
         }
+    }
+    if small {
         let holds = pack::Holds {
-            traces,
+            traces: false,
             sizes: hdr.regret_sizes.unwrap_or(false),
         };
         pack::read(&s, s.algo, s.iteration, holds, &mut r)?;
@@ -652,14 +420,7 @@ pub fn load_with_limit(
             }
         }
     }
-    let mut extra = [0u8; 1];
-    if r.read(&mut extra).map_err(|e| e.to_string())? != 0 {
-        return Err("corrupt save: trailing bytes after arena data".into());
-    }
-    if !s.locks.is_empty() {
-        // Sibling branches must re-materialize locked sigmas on ensure_symmetric.
-        s.mark_sym_dirty();
-    }
+    // The file holds every branch, so no symmetrization is pending.
     Ok((s, hdr))
 }
 
@@ -709,7 +470,7 @@ impl PackedSolve for MwSolver {
 
     fn read(&self, node: u32, shares: &mut [f32], regrets: &mut [f32]) {
         let n = &self.spot.tree.nodes[node as usize];
-        self.solved_strategy_into(node, shares);
+        self.solved_strategy_into(node, n, shares);
         let store = &self.regrets[n.player as usize];
         // SAFETY: nothing writes the arenas while a save is made of them
         unsafe { store.read_f32(node, n.data_offset, regrets.len(), regrets) };
@@ -725,134 +486,7 @@ impl PackedSolve for MwSolver {
         }
     }
 
-    /// Not those of the models: their play is rounded in the file, and what
-    /// writes it and what reads it have to go by the same numbers.
     fn lock(&self, node: u32) -> Option<&[f32]> {
-        let lock = self.locks.get(&node)?;
-        (!self.is_profile_lock(node)).then_some(lock)
+        self.locks.get(&node).map(Vec::as_slice)
     }
-}
-
-/// The play of the player models that are on, packed like a solve of its own.
-struct ModelPlay<'a> {
-    solver: &'a MwSolver,
-    /// The decisions they hold, and whose those are.
-    held: HashSet<u32>,
-    players: [bool; NP],
-    /// What was read of them.
-    found: Mutex<Vec<(u32, Vec<f32>)>>,
-}
-
-impl<'a> ModelPlay<'a> {
-    /// It has no rounds of its own: one stands for them.
-    const ALGO: Algorithm = Algorithm::Dcfr;
-    const ROUNDS: u32 = 1;
-
-    fn new(solver: &'a MwSolver, models: &ModelLocks) -> ModelPlay<'a> {
-        let held: HashSet<u32> = models.at.iter().map(|&(idx, _)| idx).collect();
-        let mut players = [false; NP];
-        for &idx in &held {
-            players[solver.spot.tree.nodes[idx as usize].player as usize] = true;
-        }
-        ModelPlay {
-            solver,
-            held,
-            players,
-            found: Mutex::default(),
-        }
-    }
-
-    fn save(&self, w: &mut impl Write) -> Result<(), String> {
-        pack::write(self, Self::ALGO, Self::ROUNDS, false, w)
-    }
-
-    /// The locks in a file, by node.
-    fn load(self, r: &mut impl Read) -> Result<HashMap<u32, Vec<f32>>, String> {
-        let holds = pack::Holds {
-            traces: false,
-            sizes: true,
-        };
-        pack::read(&self, Self::ALGO, Self::ROUNDS, holds, r)?;
-        let found = self.found.into_inner();
-        Ok(found
-            .unwrap_or_else(PoisonError::into_inner)
-            .into_iter()
-            .collect())
-    }
-}
-
-impl PackedSolve for ModelPlay<'_> {
-    fn hands(&self) -> &[Vec<HandInfo>] {
-        PackedSolve::hands(self.solver)
-    }
-
-    fn weights(&self) -> &[Vec<f32>] {
-        PackedSolve::weights(self.solver)
-    }
-
-    fn step(&self, node: u32) -> Step {
-        self.solver.step(node)
-    }
-
-    fn after(&self, node: u32, a: usize) -> u32 {
-        self.solver.after(node, a)
-    }
-
-    fn deals(&self, node: u32, dealt: &[u8]) -> Vec<(u8, u32)> {
-        self.solver.deals(node, dealt)
-    }
-
-    fn to_come(&self) -> usize {
-        self.solver.to_come()
-    }
-
-    fn packs(&self, player: usize) -> bool {
-        self.players[player]
-    }
-
-    fn read(&self, node: u32, shares: &mut [f32], _regrets: &mut [f32]) {
-        match self.held.contains(&node) {
-            true => shares.copy_from_slice(&self.solver.locks[&node]),
-            // not theirs: every hand goes every way, so that what they do
-            // further down is in the file whatever is played here
-            false => {
-                let actions = self.solver.spot.tree.nodes[node as usize].num_children;
-                shares.fill(1.0 / actions as f32);
-            }
-        }
-    }
-
-    fn write(&self, node: u32, sums: &[f32], _regrets: &[f32]) {
-        if !self.held.contains(&node) {
-            return;
-        }
-        let actions = self.solver.spot.tree.nodes[node as usize].num_children as usize;
-        let hands = sums.len() / actions;
-        let mut lock = vec![1.0 / actions as f32; sums.len()];
-        for h in 0..hands {
-            let all: f32 = (h..sums.len()).step_by(hands).map(|i| sums[i]).sum();
-            // (a hand that a dealt card rules out has no sums)
-            if all > 0.0 {
-                for i in (h..sums.len()).step_by(hands) {
-                    lock[i] = sums[i] / all;
-                }
-            }
-        }
-        let mut found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
-        found.push((node, lock));
-    }
-
-    fn lock(&self, _node: u32) -> Option<&[f32]> {
-        None
-    }
-}
-
-/// The cards dealt on the way to node `idx`.
-fn dealt_before(spot: &MwSpot, idx: u32) -> Dealt {
-    let path = path_to_node_in(&spot.tree, idx).unwrap_or_default();
-    let card = |step: &PathStep| match step {
-        PathStep::Card { card } => card_from_str(card).ok(),
-        PathStep::Action { .. } => None,
-    };
-    (path.iter().filter_map(card)).fold(Dealt::default(), Dealt::push)
 }

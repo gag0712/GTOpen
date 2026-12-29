@@ -7,9 +7,10 @@ import { holdRakeBoxes, releaseRakeBoxes } from './icm_rake.js';
 import { BOUNTY_KINDS, bountiesConfig, bountiesFromConfig } from './preflop_bounties.js';
 
 const parseNums = text => String(text || '').split(/[\s,]+/).filter(Boolean);
+const STACK_GROUP = /^(\d+)[x×]([\d.]+)$/i;
 
-/** What a spot with tournament payouts is called where its pot and stacks are
- *  named ('' for a cash game). */
+/** What a spot with tournament payouts is called where its money is named
+ *  ('' for a cash game). */
 export const payoutsText = icm =>
   (!icm ? '' : icm.bounties ? 'tournament payouts and bounties' : 'tournament payouts');
 
@@ -50,7 +51,7 @@ export function parseStacks(text) {
   const others = [];
   const field_groups = [];
   for (const tok of parseNums(text)) {
-    const m = tok.match(/^(\d+)\s*[x×]\s*([\d.]+)$/i);
+    const m = tok.match(STACK_GROUP);
     if (m) {
       const count = Number(m[1]), stack = Number(m[2]);
       if (!(count >= 1) || !(stack > 0)) throw new Error(`ICM: bad stack group "${tok}"`);
@@ -62,6 +63,12 @@ export function parseStacks(text) {
     }
   }
   return { others, field_groups };
+}
+
+/** Whether a text is a list of stacks, not one number. */
+export function isStackList(text) {
+  const parts = parseNums(text);
+  return parts.length > 1 || STACK_GROUP.test(parts[0] || '');
 }
 
 export function formatStacks(icm) {

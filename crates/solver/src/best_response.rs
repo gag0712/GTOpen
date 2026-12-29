@@ -6,8 +6,9 @@ use std::{collections::HashMap, sync::Mutex};
 use crate::{
     cfr::Solver,
     game::{sweep_buckets, Dealt},
+    river::River,
     scratch::Buf,
-    tree::{KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, SENTINEL},
+    tree::{Node, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, SENTINEL},
 };
 
 /// A best reply written down: for each of the player's decision nodes the
@@ -399,11 +400,6 @@ impl Solver {
             KIND_ACTION => {
                 let na = node.num_children as usize;
                 let first = node.children_start as usize;
-                if na == 1 && self.lock_view(node_idx, free).is_none() {
-                    let child = spot.tree.children[first];
-                    self.against_into(child, p, w, reach_o, dealt, free, policy, out);
-                    return;
-                }
                 if node.player as usize == p {
                     let mut wa: Vec<Carried> = Vec::with_capacity(w.len());
                     if let Some(picked) = policy.nodes.get(&node_idx) {
@@ -488,64 +484,19 @@ impl Solver {
                     |s, c, _rp, ro, d, o| s.br_into(c, p, ro, d, free, rec, o),
                 );
             }
+            KIND_ACTION if self.river_at_once(node_idx) => {
+                let way = self.way(node_idx, p, reach_o, false, |at, node, sigma| {
+                    self.average_strategy_view(at, node, sigma, free)
+                });
+                self.river_br(node_idx, p, &way.pays(spot, p, &dealt), free, rec, out);
+            }
             KIND_ACTION => {
                 let na = node.num_children as usize;
-                if na == 1
-                    && self.lock_view(node_idx, free).is_none()
-                    && (self.fits.is_empty() || !self.fits.contains_key(&node_idx))
-                {
-                    let child = spot.tree.children[node.children_start as usize];
-                    self.br_into(child, p, reach_o, dealt, free, rec, out);
-                    return;
-                }
                 if node.player as usize == p {
-                    let mut vals = Buf::for_overwrite(nh);
-                    // A running fit is the lock it will become: its average
-                    // strategy, fixed for the best responder.
-                    let fitted = if !self.fits.is_empty() && self.fits.contains_key(&node_idx) {
-                        let mut s = vec![0f32; na * nh];
-                        self.solved_strategy_into(node, &mut s);
-                        Some(s)
-                    } else {
-                        None
-                    };
-                    if let Some(lock) = self.lock_view(node_idx, free).or(fitted.as_ref()) {
-                        // Locked nodes are constraints: the best responder
-                        // cannot deviate there.
-                        for a in 0..na {
-                            let child = spot.tree.children[node.children_start as usize + a];
-                            vals.fill(0.0);
-                            self.br_into(child, p, reach_o, dealt, free, rec, &mut vals);
-                            let sig = &lock[a * nh..(a + 1) * nh];
-                            for i in 0..nh {
-                                out[i] += sig[i] * vals[i];
-                            }
-                        }
-                    } else {
-                        let mut picked = rec.map(|_| vec![0u8; nh].into_boxed_slice());
-                        for a in 0..na {
-                            let child = spot.tree.children[node.children_start as usize + a];
-                            vals.fill(0.0);
-                            self.br_into(child, p, reach_o, dealt, free, rec, &mut vals);
-                            if a == 0 {
-                                out.copy_from_slice(&vals);
-                            } else {
-                                for i in 0..nh {
-                                    if vals[i] > out[i] {
-                                        out[i] = vals[i];
-                                        if let Some(pk) = picked.as_mut() {
-                                            pk[i] = a as u8;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if let (Some(rec), Some(pk)) = (rec, picked) {
-                            rec.lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .insert(node_idx, pk);
-                        }
-                    }
+                    self.best_at(node_idx, p, free, rec, out, |child, vals| {
+                        vals.fill(0.0);
+                        self.br_into(child, p, reach_o, dealt, free, rec, vals)
+                    });
                 } else {
                     let o_pl = 1 - p;
                     let nh_o = spot.hands[o_pl].len();
@@ -568,6 +519,116 @@ impl Solver {
                 }
             }
             _ => unreachable!(),
+        }
+    }
+
+    /// `br_into` below a decision on the river, whose endings are worked out.
+    /// `out` is written over.
+    pub(crate) fn river_br(
+        &self,
+        node_idx: u32,
+        p: usize,
+        river: &River,
+        free: bool,
+        rec: Option<&Recorder>,
+        out: &mut [f32],
+    ) {
+        let node = &self.spot.tree.nodes[node_idx as usize];
+        if node.kind != KIND_ACTION {
+            river.ending(out);
+        } else if node.player as usize == p {
+            self.best_at(node_idx, p, free, rec, out, |child, vals| {
+                self.river_br(child, p, river, free, rec, vals)
+            });
+        } else {
+            river.theirs(self.spot.tree.children_of(node), out, |child, out| {
+                self.river_br(child, p, river, free, rec, out)
+            });
+        }
+    }
+
+    /// A decision of the best responder `p`: every hand takes the action worth
+    /// the most to it. `below` writes down what one is worth, `out` is written
+    /// over.
+    pub(crate) fn best_at(
+        &self,
+        node_idx: u32,
+        p: usize,
+        free: bool,
+        rec: Option<&Recorder>,
+        out: &mut [f32],
+        mut below: impl FnMut(u32, &mut [f32]),
+    ) {
+        let node = &self.spot.tree.nodes[node_idx as usize];
+        let nh = self.spot.hands[p].len();
+        // Locked nodes are constraints: the best responder cannot deviate
+        // there. A running fit is the lock it will become: its average
+        // strategy, fixed for him.
+        if self.lock_view(node_idx, free).is_some() {
+            return self.average_at(node_idx, p, free, out, below);
+        }
+        if !self.fits.is_empty() && self.fits.contains_key(&node_idx) {
+            let mut sigma = Buf::for_overwrite(node.num_children as usize * nh);
+            self.solved_strategy_into(node, &mut sigma);
+            return self.mixed_at(node, &sigma, out, below);
+        }
+        let mut vals = Buf::for_overwrite(nh);
+        let mut picked = rec.map(|_| vec![0u8; nh].into_boxed_slice());
+        for (a, &child) in self.spot.tree.children_of(node).iter().enumerate() {
+            if a == 0 {
+                below(child, out);
+                continue;
+            }
+            below(child, &mut vals);
+            for i in 0..nh {
+                if vals[i] > out[i] {
+                    out[i] = vals[i];
+                    if let Some(pk) = picked.as_mut() {
+                        pk[i] = a as u8;
+                    }
+                }
+            }
+        }
+        if let (Some(rec), Some(pk)) = (rec, picked) {
+            rec.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(node_idx, pk);
+        }
+    }
+
+    /// A decision of `p`'s where the hands play the average strategy, or the
+    /// lock there. `below` and `out` as in `best_at`.
+    pub(crate) fn average_at(
+        &self,
+        node_idx: u32,
+        p: usize,
+        free: bool,
+        out: &mut [f32],
+        below: impl FnMut(u32, &mut [f32]),
+    ) {
+        let node = &self.spot.tree.nodes[node_idx as usize];
+        let nh = self.spot.hands[p].len();
+        let mut sigma = Buf::for_overwrite(node.num_children as usize * nh);
+        self.average_strategy_view(node_idx, node, &mut sigma, free);
+        self.mixed_at(node, &sigma, out, below);
+    }
+
+    fn mixed_at(
+        &self,
+        node: &Node,
+        sigma: &[f32],
+        out: &mut [f32],
+        mut below: impl FnMut(u32, &mut [f32]),
+    ) {
+        let mut vals = Buf::for_overwrite(out.len());
+        out.fill(0.0);
+        for (&child, sigma) in
+            (self.spot.tree.children_of(node).iter()).zip(sigma.chunks(out.len()))
+        {
+            below(child, &mut vals);
+            for ((out, sigma), val) in out.iter_mut().zip(sigma).zip(&*vals) {
+                *out += sigma * val;
+            }
         }
     }
 
@@ -630,16 +691,19 @@ impl Solver {
                     |s, c, _rp, ro, d, o| s.avg_into(c, p, ro, d, free, policy, o),
                 );
             }
+            // (a reply leaves out actions nobody takes: its endings come in
+            // another order)
+            KIND_ACTION if policy.is_none() && self.river_at_once(node_idx) => {
+                let way = self.way(node_idx, p, reach_o, false, |at, node, sigma| {
+                    self.average_strategy_view(at, node, sigma, free)
+                });
+                self.river_avg(node_idx, p, &way.pays(spot, p, &dealt), free, out);
+            }
             KIND_ACTION => {
                 let na = node.num_children as usize;
-                if na == 1 && self.lock_view(node_idx, free).is_none() {
-                    let child = spot.tree.children[node.children_start as usize];
-                    self.avg_into(child, p, reach_o, dealt, free, policy, out);
-                    return;
-                }
                 if node.player as usize == p {
-                    let mut vals = Buf::for_overwrite(nh);
                     if let Some(picked) = policy.and_then(|pol| pol.nodes.get(&node_idx)) {
+                        let mut vals = Buf::for_overwrite(nh);
                         // every hand takes its one written-down action; an
                         // action no hand takes is not walked
                         for a in 0..na {
@@ -657,17 +721,10 @@ impl Solver {
                         }
                         return;
                     }
-                    let mut sigma = Buf::for_overwrite(na * nh);
-                    self.average_strategy_view(node_idx, node, &mut sigma, free);
-                    for a in 0..na {
-                        let child = spot.tree.children[node.children_start as usize + a];
+                    self.average_at(node_idx, p, free, out, |child, vals| {
                         vals.fill(0.0);
-                        self.avg_into(child, p, reach_o, dealt, free, policy, &mut vals);
-                        let sig = &sigma[a * nh..(a + 1) * nh];
-                        for i in 0..nh {
-                            out[i] += sig[i] * vals[i];
-                        }
-                    }
+                        self.avg_into(child, p, reach_o, dealt, free, policy, vals)
+                    });
                 } else {
                     let o_pl = 1 - p;
                     let nh_o = spot.hands[o_pl].len();
@@ -690,6 +747,30 @@ impl Solver {
                 }
             }
             _ => unreachable!(),
+        }
+    }
+
+    /// `avg_into` below a decision on the river, whose endings are worked out.
+    /// `out` is written over.
+    pub(crate) fn river_avg(
+        &self,
+        node_idx: u32,
+        p: usize,
+        river: &River,
+        free: bool,
+        out: &mut [f32],
+    ) {
+        let node = &self.spot.tree.nodes[node_idx as usize];
+        if node.kind != KIND_ACTION {
+            river.ending(out);
+        } else if node.player as usize == p {
+            self.average_at(node_idx, p, free, out, |child, vals| {
+                self.river_avg(child, p, river, free, vals)
+            });
+        } else {
+            river.theirs(self.spot.tree.children_of(node), out, |child, out| {
+                self.river_avg(child, p, river, free, out)
+            });
         }
     }
 
@@ -755,9 +836,9 @@ impl Solver {
                     .sum::<f64>()
                     / denom;
             }
-            ((br[0] - v[0]) + (br[1] - v[1])) / 2.0
+            left_to_gain(((br[0] - v[0]) + (br[1] - v[1])) / 2.0)
         } else {
-            (br[0] + br[1]) / 2.0
+            left_to_gain((br[0] + br[1]) / 2.0)
         }
     }
 
@@ -766,6 +847,18 @@ impl Solver {
     /// Returns NaN for hands with no compatible opponent holdings/runouts.
     pub fn equity(&self, p: usize, reach_o: &[f32], dealt: Dealt) -> Vec<f32> {
         equity_for_spot(&self.spot, p, reach_o, dealt)
+    }
+}
+
+/// What a best response gains, without what rounding makes of nothing: a play
+/// nobody can improve on, as where every decision is locked, measured a
+/// millionth under zero. The server says "stopped" with a number under zero.
+pub(crate) fn left_to_gain(gain: f64) -> f64 {
+    // (`max` would make a zero of NaN, a spot without two hands that fit)
+    if gain < 0.0 {
+        0.0
+    } else {
+        gain
     }
 }
 

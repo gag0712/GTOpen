@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { setTimeout as tick } from 'node:timers/promises';
 import { api, ApiError, isMultiway, isThreeWay, spotPlayerCount, spotPlayers, setSpotPlayers, hasFourPlayers } from '../web/js/api.js';
 import { Browser } from '../web/js/browse.js';
-import { createSeatSizing, fourDeadCards, fourEstimateText, fourTreeText, watchFourEstimate, renderFourResults } from '../web/js/four_players.js';
+import { createFourSizing, fourDeadCards, fourEstimateText, fourTreeText, watchFourEstimate, renderFourResults } from '../web/js/four_players.js';
 import { icmFingerprint, spotBounties, spotBountyFields } from '../web/js/postflop_icm.js';
+import { NEEDS_SERVER_LEVEL } from '../web/js/version.js';
 
 const seats = ['SB', 'BB', 'CO', 'BTN'];
 const spot = {
@@ -38,7 +39,7 @@ assert.equal(fourDeadCards('As, X'), 'AsX', 'invalid cards must not disappear');
   const body = { querySelectorAll: () => [row('bet'), row('raise')], appendChild: r => copies.push(r) };
   const toggle = { checked: false, addEventListener(event, fn) { this[event] = fn; } };
   const names = [...seats];
-  const sizes = createSeatSizing(body, toggle, () => names, 4);
+  const sizes = createFourSizing(body, toggle, () => names);
   assert.deepEqual(sizes.read(), spot.sizes);
   assert.ok(copies.every(r => r.classList.hidden));
   toggle.checked = true;
@@ -287,21 +288,22 @@ try {
   assert.deepEqual(segPlayer.children.map(b => b.textContent), seats);
   assert.ok(segPlayer.children[3].classList.contains('active'));
   assert.equal(why.style.display, 'none');
-  // WHY is there for three players and not for four
-  assert.match(browse.whyBlock(), /two and three players only/);
-  const three = Object.assign(Object.create(Browser.prototype), browse, {
-    seats: seats.slice(0, 3), player: 2,
-    view: { ...browse.view, player: 2, players: browse.view.players.slice(0, 3), live: [true, true, true] },
-  });
-  three.syncSegs();
-  assert.equal(why.style.display, '');
-  browse.syncSegs();
-  assert.equal(why.style.display, 'none');
   assert.equal(browse.oppLabel(3), 'SB, BB and CO');
   assert.equal(browse.canPickHands(), true);
-  browse.serverLevel = 46;
-  assert.equal(browse.canPickHands(), false);
-  browse.serverLevel = 48;
+  // what is for two and three players only is not offered
+  assert.equal(browse.canSolveOn, false);
+  assert.match(browse.whyBlock(), /two and three players only/);
+  browse.keepBtn = element();
+  browse.keptNote = Object.assign(element(), { contains: () => false });
+  browse.solveInfo = () => ({ solved: true, running: false });
+  browse.serverLevel = NEEDS_SERVER_LEVEL;
+  for (const [n, shown] of [[4, 'none'], [3, ''], [2, '']]) {
+    const { players } = browse.view;
+    browse.view.players = players.slice(0, n);
+    browse.renderKeptNote();
+    browse.view.players = players;
+    assert.equal(browse.keepBtn.style.display, shown, `KEEP with ${n} players`);
+  }
   browse.view.live[3] = false;
   assert.equal(browse.exploitUnavailable(), true);
   browse.view.live[3] = true;
@@ -316,7 +318,7 @@ try {
   for (const html of [eqStats.innerHTML, compare.innerHTML]) {
     assert.doesNotMatch(html, /<img/i);
     assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
-    assert.equal(new Set([...html.matchAll(/background:(#[a-f0-9]+)/ig)].map(m => m[1])).size, 4);
+    assert.equal(new Set([...html.matchAll(/background:(var\(--p-\w+\))/g)].map(m => m[1])).size, 4);
   }
   assert.equal((eqStats.innerHTML.match(/class="eqstat"/g) || []).length, 4);
   assert.match(compare.innerHTML, /40\.0%/);

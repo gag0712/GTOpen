@@ -86,7 +86,7 @@ const shown = el => !!el && el.getClientRects().length > 0;
 export function fitTiles(tipEl) {
   const tiles = tipEl.querySelector('.hand-tiles.cols3');
   if (!tiles) return;
-  const cut = [...tiles.querySelectorAll('.hth, .hand-line')].some(line => line.scrollWidth > line.clientWidth + 1);
+  const cut = [...tiles.querySelectorAll('.hand-line')].some(line => line.scrollWidth > line.clientWidth + 1);
   if (cut) tiles.classList.remove('cols3');
 }
 

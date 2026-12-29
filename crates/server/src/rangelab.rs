@@ -800,10 +800,10 @@ impl<'a> Walk<'a> {
             return (Point::Flop, None);
         };
         let hist = self.hist.join("-");
-        if let Some(&id) = self.lib.by_line.get(&self.key(&hist)) {
-            if self.lib.records[id].hero == p as i64 {
-                return (Point::Chart(id), Some(p));
-            }
+        if let Some(&id) = self.lib.by_line.get(&self.key(&hist))
+            && self.lib.records[id].hero == p as i64
+        {
+            return (Point::Chart(id), Some(p));
         }
         let fold = if hist.is_empty() {
             "F".to_string()
@@ -1159,10 +1159,10 @@ pub fn library() -> Arc<Library> {
         .get_or_init(|| Mutex::new(None))
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    if let Some((s, lib)) = guard.as_ref() {
-        if *s == stamp {
-            return lib.clone();
-        }
+    if let Some((s, lib)) = guard.as_ref()
+        && *s == stamp
+    {
+        return lib.clone();
     }
     let lib = Arc::new(Library::load(&dirs, &stamp));
     *guard = Some((stamp, lib.clone()));

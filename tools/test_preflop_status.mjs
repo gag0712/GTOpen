@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { statusChips, engineChip, isStopping, runningLabel, endedLabel } from '../web/js/preflop_status.js';
+import { readFileSync } from 'node:fs';
+import { statusChips, engineChip, isStopping, runningLabel, endedLabel, noChart } from '../web/js/preflop_status.js';
 
 const labels = (st, opts) => statusChips(st, opts).map(c => c.label);
 const gpuPlan = { engine: 'gpu', reason: '' };
@@ -46,13 +47,13 @@ assert.match(chips[1].tip, /^Measured at iteration 600; the strategy shown is fr
 assert.match(statusChips(done, seats)[1].tip, /^Best-response gap/);
 // the screen is behind the solver only when a final copy failed: then it says so
 assert.deepEqual(labels({ ...stopped, published_iteration: 600 }, { ...seats, formEngine: 'gpu' }).slice(2), ['showing iter 600']);
-// an opened game has no measured gap yet (an older server does not say that it was opened)
-const opened = { state: 'stopped', opened: true, iteration: 74, published_iteration: 74, accuracy_iteration: null, gaps: [], plan: gpuPlan };
-chips = statusChips(opened, { formEngine: 'gpu' });
-assert.deepEqual(chips.map(c => c.label), ['opened · iter 74']);
-assert.match(chips[0].tip, /^Opened from a save\./);
-assert.deepEqual(labels({ ...opened, opened: undefined }, { formEngine: 'gpu' }), ['stopped · iter 74']);
-assert.deepEqual(labels({ ...opened, locks_moved: true }, { formEngine: 'gpu' }), ['OLD SOLVE · iter 74']);
+// a loaded game has no measured gap yet
+const loaded = { state: 'stopped', opened: true, stop_reason: 'loaded', iteration: 74, published_iteration: 74, accuracy_iteration: null, gaps: [], plan: gpuPlan };
+assert.deepEqual(labels(loaded, { formEngine: 'gpu' }), ['opened · iter 74']);
+// one that was saved with its accuracy brings along how its solve ended
+assert.deepEqual(labels({ ...loaded, stop_reason: 'target_reached' }, { formEngine: 'gpu' }), ['opened · iter 74']);
+// an older server does not say that it was opened
+assert.deepEqual(labels({ ...loaded, opened: undefined, stop_reason: '' }, { formEngine: 'gpu' }), ['stopped · iter 74']);
 
 // the engine chip stays after a solve only when it is not what the size line names
 assert.equal(engineChip(done, 'gpu'), null);
@@ -105,4 +106,26 @@ assert.equal(endedLabel(stoppedNow, '0:42'), 'stopped · iter 647 · 0:42');
 assert.equal(endedLabel(done, '3:10'), 'done · Target gap reached · 3:10');
 assert.equal(endedLabel({ state: 'done', stop_reason: 'iteration_limit', iteration: 3000 }, '9:00'),
   'done · Iteration limit reached · target not reached · 9:00');
+
+// the chart's place while there is no chart: what to do next
+assert.match(noChart().text, /^Pick a scenario, or .* press SOLVE\./);
+assert.equal(noChart({ built: true }).title, 'Not solved yet');
+assert.equal(noChart({ built: true, running: true }).title, 'Solving…');
+// pre-solved charts: a word only when this computer has none (null: not read yet)
+// the page's game was closed: by a restart, which can be made good from a save, or by another window
+assert.deepEqual(noChart({ gone: { by: 'restart', had: true } }), { title: 'GTOpen was started again', button: '',
+  text: 'The game that was here is closed. Its setup is still on the left. Press SOLVE to build and solve it again.' });
+const saved = noChart({ gone: { by: 'restart', had: true, locks: true, saved: 'mine' } });
+assert.match(saved.text, /is closed, and its locks are gone\. .* again, or open your save “mine”\.$/);
+assert.equal(saved.button, 'OPEN THE SAVE');
+assert.match(noChart({ gone: { by: 'window', had: true } }).title, /^Another window opened a game$/);
+assert.match(noChart({ gone: { by: 'window', had: false } }).title, /^Another window has a game open$/);
+assert.equal(noChart({ canonical: true, gone: { by: 'restart', had: true } }), null);
+assert.equal(noChart({ canonical: true }), null);
+assert.equal(noChart({ canonical: true, charts: 12, running: true }), null);
+assert.match(noChart({ canonical: true, charts: 0 }).text, /note under .*Ranges from/);
+// Browse has its own, and both start hidden: the page does not flash them while it asks the server
+const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+for (const id of ['browse-empty', 'pfl-empty']) assert.match(html, new RegExp(`id="${id}" class="[^"]*\\bhidden\\b`), id);
+
 console.log('preflop status chips: ok');

@@ -114,7 +114,7 @@ pub struct FirstPass {
 impl FirstPass {
     /// Set it up beside `solver`, which stays as it is until `hand_over`.
     pub fn new(solver: &Solver, plan: Plan, budget_bytes: u64) -> Result<FirstPass, String> {
-        crate::gpu::ensure_cuda()?;
+        crate::gpu::ensure_nvrtc()?;
         let (spot, iso) = (solver.spot.clone(), solver.use_isomorphism);
         let next = std::thread::spawn(move || GpuReady::of_spot(&spot, iso));
         Ok(FirstPass {
@@ -162,7 +162,7 @@ impl MwFirstPass {
         plan: Plan,
         budget_bytes: Option<u64>,
     ) -> Result<MwFirstPass, String> {
-        crate::gpu::ensure_cuda()?;
+        crate::gpu::ensure_nvrtc()?;
         let options = MwGpuOptions {
             // the real game goes on from a copy of this one, in the numbers
             // the user's solver keeps
@@ -240,6 +240,8 @@ mod tests {
 
         assert_eq!(Plan::of(&solver("Ks7h2d", 100.0), 0.3), None, "small");
         assert_eq!(Plan::of(&solver("Ks7h2d5c", 970.0), 0.3), None, "a turn");
+        let bare = Solver::without_arenas(solver("Ks7h2d", 970.0).spot);
+        assert_eq!(Plan::of(&bare, 0.3), None, "no host arenas to hand over to");
     }
 
     #[test]

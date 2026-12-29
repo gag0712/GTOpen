@@ -13,9 +13,6 @@ use crate::multiway_api::{board_spot, MwSpotRequest};
 pub(crate) struct Ready<'a> {
     // before `_room`: the memory is free before the claim on it is
     solver: MwSolver,
-    /// There is memory here for the card's answer in full numbers.
-    #[cfg_attr(not(feature = "card"), allow(dead_code))]
-    full: bool,
     seconds: f64,
     _room: Option<pipeline::Claim<'a>>,
 }
@@ -40,10 +37,9 @@ pub(crate) fn set_up<'a>(
     }
     let cap_mb = job.cap_mb;
     let built = board_spot(spot, board).map_err(|e| BoardErr::Failed(format!("{board}: {e}")))?;
-    let mb = |storage| built.arena_bytes(storage) as f64 / 1e6;
     // 16-bit numbers, as every three-player solve
     let storage = Storage::Compressed;
-    let arena_mb = mb(storage);
+    let arena_mb = built.arena_bytes(storage) as f64 / 1e6;
     if arena_mb > cap_mb {
         return Err(BoardErr::Failed(format!(
             "{board}: tree too large ({arena_mb:.0} MB of solver data, cap {cap_mb:.0} MB); \
@@ -52,16 +48,12 @@ pub(crate) fn set_up<'a>(
     }
     // the tree, and about as much again for the lists the card walks it by
     let tree_mb = 2.0 * built.tree.bytes() as f64 / 1e6;
-    let in_full = mb(Storage::F32) + tree_mb;
-    let full = in_full <= cap_mb;
-    let room = job.batch.map(|(room, _)| {
-        let need = if full { in_full } else { arena_mb + tree_mb };
-        room.claim(need, cap_mb)
-    });
+    let room = job
+        .batch
+        .map(|(room, _)| room.claim(arena_mb + tree_mb, cap_mb));
     let t0 = Instant::now();
     Ok(Ready {
         solver: MwSolver::new(Arc::new(built), storage),
-        full,
         seconds: t0.elapsed().as_secs_f64(),
         _room: room,
     })
@@ -70,12 +62,12 @@ pub(crate) fn set_up<'a>(
 pub(crate) fn play<'a>(job: &BoardJob<'a>, ready: Ready<'a>) -> Result<Played<'a>, BoardErr> {
     let Ready {
         solver,
-        full,
         seconds,
         _room,
     } = ready;
     let t0 = Instant::now();
-    let (solver, exploit_pct, engine) = solve(job, solver, full)?;
+    let _in_a_report = InAReport::begin();
+    let (solver, exploit_pct, engine) = solve(job, solver)?;
     Ok(Played {
         iterations: solver.iteration,
         solver,
@@ -87,105 +79,82 @@ pub(crate) fn play<'a>(job: &BoardJob<'a>, ready: Ready<'a>) -> Result<Played<'a
 }
 
 /// On the card when there is one that takes it, else on the processor.
-#[cfg_attr(not(feature = "card"), allow(unused_variables))]
-fn solve(
-    job: &BoardJob,
-    mut solver: MwSolver,
-    full: bool,
-) -> Result<(MwSolver, f64, &'static str), BoardErr> {
+fn solve(job: &BoardJob, solver: MwSolver) -> Result<(MwSolver, f64, &'static str), BoardErr> {
     #[cfg(feature = "card")]
-    if gpu_enabled() {
-        let spot = solver.spot.clone();
-        match on_card(job, solver, full) {
+    if gpu_there() {
+        match on_card(job, &solver) {
             Ok(Some((solver, pct))) => return Ok((solver, pct, "gpu")),
             Ok(None) => return Err(BoardErr::Stopped),
-            // said aloud, as for two players: a report on the processor is slow
-            Err(e) => println!(
-                "report: no GPU solve of {} ({e}); solving on CPU",
-                spot.config.board
-            ),
+            Err(e) => report_on_cpu(&solver.spot.config.board, &e),
         }
-        // from the beginning: what the card had is lost
-        solver = MwSolver::new(spot, Storage::Compressed);
     }
-    // a round of a big flop takes many seconds: STOP does not wait for its end
-    let quit = || job.stop.load(Ordering::Relaxed);
+    let mut solver = solver;
+    #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
+    if metal::tries_three(&solver.spot) {
+        match on_metal(job, &mut solver) {
+            Ok(Some(pct)) => return Ok((solver, pct, "gpu")),
+            Ok(None) => return Err(BoardErr::Stopped),
+            Err(e) => report_on_cpu(&solver.spot.config.board, &e),
+        }
+    }
     loop {
-        if quit() || !solver.iterate_until(&quit) {
+        if !solver.iterate_until(&|| job.stop.load(Ordering::Relaxed)) {
             return Err(BoardErr::Stopped);
         }
-        let it = solver.iteration;
-        if due(job, it) {
-            let Some(seen) = solver.progress_until(0.0, &quit) else {
-                return Err(BoardErr::Stopped);
-            };
-            if ends(job, it, seen.exploit_pct_pot) {
-                return Ok((solver, seen.exploit_pct_pot, "cpu"));
-            }
+        if let Some(pct) = checked(job, solver.iteration, || {
+            Ok(solver.progress(0.0).exploit_pct_pot)
+        })
+        .map_err(BoardErr::Failed)?
+        {
+            return Ok((solver, pct, "cpu"));
         }
     }
 }
 
-/// Why an AMD card does not solve three players, where that is so.
-pub(crate) fn refused() -> Option<String> {
-    #[cfg(feature = "card")]
-    if gpu_enabled() {
-        return solver::device::refused_three();
+/// The accuracy after round `it` when the solve ends there: measured every
+/// 20 rounds, as in the two-player reports.
+fn checked(
+    job: &BoardJob,
+    it: u32,
+    measure: impl FnOnce() -> Result<f64, String>,
+) -> Result<Option<f64>, String> {
+    let last = it >= job.max_iterations;
+    if !it.is_multiple_of(20) && !last {
+        return Ok(None);
     }
-    None
-}
-
-/// Whether the accuracy is measured after round `it`: every 20 rounds, as in
-/// the two-player reports.
-fn due(job: &BoardJob, it: u32) -> bool {
-    it.is_multiple_of(20) || it >= job.max_iterations
-}
-
-/// Whether the solve ends after round `it`, at `pct` of the pot.
-fn ends(job: &BoardJob, it: u32, pct: f64) -> bool {
-    pct <= job.target || it >= job.max_iterations
+    let pct = measure()?;
+    Ok((last || pct <= job.target).then_some(pct))
 }
 
 /// `None`: stopped by the user.
 #[cfg(feature = "card")]
-fn on_card(
-    job: &BoardJob,
-    solver: MwSolver,
-    full: bool,
-) -> Result<Option<(MwSolver, f64)>, String> {
-    use solver::multiway::gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers};
-    solver::gpu::ensure_cuda()?;
-    // (asked first: nothing is planned for a card that is not used)
-    solver::device::refused_three().map_or(Ok(()), Err)?;
-    let options = MwGpuOptions {
-        // the answer comes back in the card's numbers
-        storage: (!full).then_some(Storage::Compressed),
-        // only a cap set by hand: without one the solver reads the card itself
-        budget_bytes: gpu_manual_mb().map(|mb| mb.saturating_mul(1_000_000)),
-        // what does not fit otherwise is solved in smaller numbers, as in Browse
-        small: SmallNumbers::ToFit,
-        ..Default::default()
-    };
-    let mut gpu = MwGpuSolver::from_solver_with(&solver, &options)?;
-    // the answer comes back into a solver of its own, and `set_up` claimed
-    // room for one
-    drop(solver);
-    // STOP is heard between rounds, and within a long round or check
+fn on_card(job: &BoardJob, solver: &MwSolver) -> Result<Option<(MwSolver, f64)>, String> {
+    let mut gpu = solver::multiway::gpu::MwGpuSolver::from_solver_with(solver, &three_on_card())?;
     let quit = || job.stop.load(Ordering::Relaxed);
     loop {
         if quit() || !gpu.iterate_until(&quit)? {
             return Ok(None);
         }
         let it = gpu.iteration;
-        if due(job, it) {
-            let Some(seen) = gpu.progress_until(0.0, Some(&quit))? else {
-                return Ok(None);
-            };
-            if ends(job, it, seen.exploit_pct_pot) {
-                return Ok(Some((gpu.to_cpu()?, seen.exploit_pct_pot)));
-            }
+        if let Some(pct) = checked(job, it, || Ok(gpu.progress(0.0)?.exploit_pct_pot))? {
+            return Ok(Some((gpu.to_cpu()?, pct)));
         }
     }
+}
+
+/// `on_card` on a Mac's GPU: the accuracy of what `solver` then holds. After an
+/// `Err` it is as it was.
+#[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
+fn on_metal(job: &BoardJob, solver: &mut MwSolver) -> Result<Option<f64>, String> {
+    let mut gpu = solver::metal::three::MwMetalSolver::for_solve(solver)?;
+    while gpu.iterate_until(&|| job.stop.load(Ordering::Relaxed))? {
+        let it = gpu.iteration;
+        if let Some(pct) = checked(job, it, || Ok(gpu.progress(0.0)?.exploit_pct_pot))? {
+            gpu.sync_to_cpu(solver)?;
+            return Ok(Some(pct));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn read(job: &BoardJob, board: &str, played: Played) -> Result<BoardSolve, BoardErr> {

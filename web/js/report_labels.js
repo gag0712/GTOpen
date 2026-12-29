@@ -21,22 +21,31 @@ export function reportCardFacts(summary = {}) {
     summary.bb ? `${fmtNum(summary.bb)}bb` : '',
     summary.players ? `${summary.players}-max` : '',
     summary.rake_pct != null ? `${fmtNum(summary.rake_pct)}% rake` : '',
+    summary.prize ? `7-2 prize ${fmtNum(summary.prize)}` : summary.side_game ? 'side game' : '',
   ].filter(Boolean).join(' · ');
   const menu = side => (summary[`${side}_sizes`] || [])
     .map((s, i) => `${STREET[i] || i + 1} ${s}`).join(' · ');
-  // three players share one menu, or have one each, and have a stack each
-  const oop = menu('oop') || menu('shared'), ip = menu('ip') || menu('shared');
-  const sizes = !oop && !ip ? (summary.stacks?.length ? 'separate sizes for each player' : '') : oop === ip ? `sizes ${oop}` : `sizes OOP ${oop} · IP ${ip}`;
+  const oop = menu('oop'), ip = menu('ip');
+  const sizes = !oop && !ip ? '' : oop === ip ? `sizes ${oop}` : `sizes OOP ${oop} · IP ${ip}`;
+  // three players: a stack each, one menu for all or one each
   const stacks = [...new Set((summary.stacks || []).map(fmtNum))];
+  const menus = (summary.seat_sizes || []).map(rows => rows.map((s, i) => `${STREET[i] || i + 1} ${s}`).join(' · '));
   const detail = [
     summary.pot != null ? `pot ${fmtNum(summary.pot)}` : '',
     summary.stack != null ? `stack ${fmtNum(summary.stack)}` : '',
     stacks.length ? `stack${stacks.length > 1 ? 's' : ''} ${stacks.join('/')}` : '',
     sizes,
+    menus.length ? `sizes ${menus.join(' | ')}` : '',
     summary.sweep_sizes?.length ? `swept ${summary.sweep_sizes.map(fmtNum).join('/')}` : '',
     summary.target != null ? `target ${fmtNum(summary.target)}%` : '',
   ].filter(Boolean).join(' · ');
   return { context, detail };
+}
+
+/** This moment on the user's own clock, '2026-12-26 03:36', for a name. */
+export function clockText(d = new Date()) {
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 export function reportTimestamp(created) {

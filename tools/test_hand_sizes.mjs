@@ -1,7 +1,7 @@
 // My Hands, SIZES on the river (web/js/hand_sizes.js): what the block shows,
 // made from what the hands worker keeps on a decision (river_sizes.rs).
 import assert from 'node:assert/strict';
-import { sizesOf, sizeWords, lacksSizes, placeOf, KIND_ROWS } from '../web/js/hand_sizes.js';
+import { sizesOf, sizeWords, lacksSizes, placeOf, twoPrices, KIND_ROWS } from '../web/js/hand_sizes.js';
 import { MADE_ORDER, DRAW_ORDER } from '../web/js/classify.js';
 import { whoCell } from '../web/js/hand_who.js';
 import { SAME_HAND } from '../web/js/why.js';
@@ -83,6 +83,21 @@ assert.equal(head({ you: 2, check: 9 }), 'a check earns 2.0 bb more than your 50
   assert.ok(sizesOf(decision({ you: -1 }), QJ).cols.every(c => !c.you));
 }
 
+// ----- a play the solve hardly makes has another price above the block -----
+{
+  const said = (o, facts) => { const d = { ...decision(o), ...facts }; return twoPrices(d, sizesOf(d, QJ)); };
+  assert.match(said({ you: 1 }, { aside: true, loss: 7.7 }), /^Your bet has two prices here: it lost 7\.7 bb by the solve and gives up 2\.0 bb in SIZES\. The solve hardly ever bets here/);
+  assert.match(said({ check: 8 }, { aside: true, loss: 0.9 }), /^Your check has two prices here: it lost 0\.9 bb by the solve and gives up nothing in SIZES\. The solve hardly ever checks here/);
+  assert.equal(said({ you: 1 }, { aside: true, loss: 2.3 }), '', 'much the same');
+  // the solve plays these very cards this way now and then: the verdict above says "as the solve", 0 bb, and so does this
+  const mixed = { aside: true, loss: 1.3, chosen: 1, freqs: [0.98, 0.02], mine: [0.8, 0.2] };
+  assert.equal(said({ you: 3 }, mixed), '');
+  assert.match(said({ you: 1 }, mixed), /it lost nothing by the solve and gives up 2\.0 bb in SIZES/);
+  assert.equal(said({ you: 1 }, { aside: false, loss: 7.7 }), '', 'the solve makes this play itself');
+  assert.equal(said({ you: -1 }, { aside: true, loss: 7.7 }), '', 'no size of the user among them');
+  assert.equal(twoPrices(decision(), null), '');
+}
+
 // ----- what the other player does -----
 {
   const m = sizesOf(decision(), QJ);
@@ -129,6 +144,8 @@ assert.equal(lacksSizes({ ...decision(), sizes: undefined }), true);
 assert.equal(lacksSizes({ ...decision(), sizes: null }), false);
 assert.equal(lacksSizes(decision()), false);
 assert.equal(lacksSizes({ ...decision(), sizes: undefined, street: 1 }), false);
+// (three players took the flop: with two left on the river, not with all three)
+assert.deepEqual([2, 3].map(players => lacksSizes({ ...decision(), sizes: undefined, players })), [true, false]);
 assert.equal(lacksSizes({ ...decision(), sizes: undefined, actions: [{ kind: 'fold' }, { kind: 'call' }] }), false);
 
 console.log('hand sizes: ok');

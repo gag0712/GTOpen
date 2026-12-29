@@ -43,9 +43,7 @@ fn canonical_nodes(spot: &Spot) -> Vec<usize> {
     while let Some((i, dealt)) = todo.pop() {
         let n = &spot.tree.nodes[i as usize];
         if n.kind == KIND_ACTION {
-            if n.has_data() {
-                nodes.push(i as usize);
-            }
+            nodes.push(i as usize);
             for a in 0..n.num_children as usize {
                 todo.push((spot.tree.children[n.children_start as usize + a], dealt));
             }

@@ -297,11 +297,11 @@ fn publication_is_additive_to_existing_node_export_json() {
 }
 
 #[test]
-fn fresh_build_model_query_is_strict_and_defaults_to_reference() {
+fn fresh_build_model_query_is_strict_and_defaults_to_exact_pots_of_three() {
     let parse = |query: &str| {
         Query::<PfBuildOptions>::try_from_uri(&format!("/api/preflop/spot{query}").parse().unwrap())
     };
-    assert_eq!(parse("").unwrap().0.model().unwrap(), "coupled_deck_v1");
+    assert_eq!(parse("").unwrap().0.model().unwrap(), "three_way_table_v1");
     assert_eq!(
         parse("?multiway_model=coupled_deck_v1")
             .unwrap()
@@ -353,21 +353,19 @@ async fn rejected_model_does_not_even_access_session_or_stop_path() {
         ending: Mutex::new(()),
         discard_solve: AtomicBool::new(false),
         session: Mutex::new(None),
-        opened: Default::default(),
         status: Mutex::new(StatusInfo {
             state: "preserved".into(),
             ..Default::default()
         }),
         preflop: Mutex::new(None),
-        pf_test_dir: Default::default(),
         report: Mutex::new(ReportStatus::default()),
         report_stop: Arc::new(AtomicBool::new(false)),
         report_cache: Mutex::new(Vec::new()),
         report_queue: Default::default(),
         why: Default::default(),
         resize: Default::default(),
+        kept: Default::default(),
         hands: Default::default(),
-        flops: Default::default(),
         share: Default::default(),
     });
     // Any attempt to stop/join/build through the session path would panic.
@@ -390,7 +388,7 @@ async fn rejected_model_does_not_even_access_session_or_stop_path() {
             State(state.clone()),
             Query(PfBuildOptions {
                 multiway_model: Some(model.into()),
-                expected: None,
+                ..Default::default()
             }),
             Json(cfg.clone()),
         )
@@ -400,4 +398,55 @@ async fn rejected_model_does_not_even_access_session_or_stop_path() {
     assert_eq!(state.status.lock().unwrap().state, "preserved");
     assert!(!state.report_stop.load(Ordering::Relaxed));
     assert!(state.preflop.is_poisoned());
+}
+
+/// The Lab asks for the values of a decision on the side: they stand back for
+/// any other request, and every reply says what its values are measured from.
+#[tokio::test]
+async fn action_values_carry_their_zero_and_give_way_when_told_to() {
+    let mut s = publication_fixture();
+    s.iterate();
+    let state = Arc::new(AppState::default());
+    *state.preflop.lock().unwrap() = Some(PreflopSession {
+        solver: Arc::new(Mutex::new(s)),
+        stop: Arc::new(AtomicBool::new(false)),
+        abandon: Arc::new(AtomicBool::new(false)),
+        status: Default::default(),
+        worker: None,
+    });
+    let ask = |body: serde_json::Value| {
+        let request = serde_json::from_value::<PfEvsRequest>(body).unwrap();
+        pf_action_evs(State(state.clone()), Json(request))
+    };
+    let side = || ask(serde_json::json!({"path": [], "give_way": true}));
+    PF_WAITERS.fetch_add(1, Ordering::SeqCst);
+    let (gone, own) = (
+        side().await.unwrap().0,
+        ask(serde_json::json!({"path": []})).await,
+    );
+    // one that would give way itself does not count (a second window of the
+    // app). Other tests lock their games meanwhile, so ask again like the page.
+    PF_ASIDE.fetch_add(1, Ordering::SeqCst);
+    let second = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let out = side().await.unwrap().0;
+            if !out.is_null() {
+                return out;
+            }
+        }
+    });
+    let second = second.await.unwrap();
+    PF_ASIDE.fetch_sub(1, Ordering::SeqCst);
+    PF_WAITERS.fetch_sub(1, Ordering::SeqCst);
+    assert!(gone.is_null(), "another request is waiting");
+    let out = own.unwrap().0;
+    assert_eq!(second, out);
+    let (evs, zero) = (out["evs"].as_array().unwrap(), &out["zero"]);
+    assert_eq!(evs.len() % 169, 0);
+    assert_eq!(zero.as_array().unwrap()[..], evs[..169], "the fold");
+    assert!((zero[0].as_f64().unwrap() + 0.5).abs() < 1e-4);
+    // a solve that runs has no values to give
+    pf_session(&state).unwrap().2.lock().unwrap().state = "running".into();
+    let refused = ask(serde_json::json!({"path": []})).await.unwrap_err();
+    assert_eq!(refused.0, StatusCode::CONFLICT);
 }

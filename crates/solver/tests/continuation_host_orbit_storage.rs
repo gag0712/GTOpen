@@ -55,9 +55,6 @@ fn packed(source: &Solver, plan: &GpuPlan) -> [Vec<f32>; 4] {
     let mut copied = [0usize; 2];
     for &i in &plan.action_nodes {
         let n = &source.spot.tree.nodes[i as usize];
-        if !n.has_data() {
-            continue;
-        }
         let p = n.player as usize;
         let len = n.num_children as usize * source.spot.hands[p].len();
         let src = n.data_offset as usize;
@@ -78,9 +75,6 @@ fn restore(source: &Solver, plan: &GpuPlan, packed: &[Vec<f32>; 4]) -> Solver {
     restored.use_isomorphism = true;
     for &i in &plan.action_nodes {
         let n = &source.spot.tree.nodes[i as usize];
-        if !n.has_data() {
-            continue;
-        }
         let p = n.player as usize;
         let len = n.num_children as usize * source.spot.hands[p].len();
         let dst = n.data_offset as usize;

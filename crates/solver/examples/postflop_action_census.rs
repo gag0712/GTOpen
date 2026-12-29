@@ -3,18 +3,18 @@
 //! The gpu feature exposes GpuPlan; this example never initializes CUDA, builds
 //! a GPU solver, compiles kernels, allocates device memory, or solves a game.
 
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(feature = "card"))]
 fn main() {
     eprintln!("postflop_action_census requires --features gpu to expose the CPU planner");
     std::process::exit(2);
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 fn main() {
     census::run();
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 mod census {
     use std::{
         collections::BTreeMap,

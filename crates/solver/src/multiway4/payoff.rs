@@ -101,6 +101,13 @@ fn settle(table: &Table, rank: [u8; NP]) -> ([f64; NP], [u32; NP]) {
     (net, last)
 }
 
+/// What everybody ends with when seat w takes the whole pot at `node` now.
+fn taken((pricer, reference): &(IcmPricer, [f64; NP]), node: &Node, w: usize) -> Vec<f64> {
+    let mut after: [f64; NP] = std::array::from_fn(|i| reference[i] - node.put[i]);
+    after[w] += node.put.iter().sum::<f64>();
+    pricer.value(&after, |_| 1 << w)
+}
+
 impl Payoffs {
     pub fn new(cfg: &Mw4TreeConfig, tree: &Tree) -> Result<Self, String> {
         let reference = cfg.stacks.map(|s| s + cfg.root_put());
@@ -201,18 +208,23 @@ impl Payoffs {
     /// live opponent in turn takes the whole pot now, with equal weight.
     /// A bet nobody has called yet is part of the pot p gives up.
     pub fn given_up(&self, node: &Node, live: u8, p: usize) -> f64 {
-        let Some((pricer, reference)) = &self.icm else {
+        let Some(icm) = &self.icm else {
             return -node.put[p];
         };
-        let pot = node.put.iter().sum::<f64>();
         let lost: Vec<f64> = (0..NP)
             .filter(|&w| w != p && live & (1 << w) != 0)
-            .map(|w| {
-                let mut after: [f64; NP] = std::array::from_fn(|i| reference[i] - node.put[i]);
-                after[w] += pot;
-                pricer.value(&after, |_| 1 << w)[p]
-            })
+            .map(|w| taken(icm, node, w)[p])
             .collect();
         lost.iter().sum::<f64>() / lost.len() as f64
+    }
+
+    /// With prizes: what the whole pot at `node` is worth to each seat, in the
+    /// units of the EVs (winning it as it lies there less giving it up). In
+    /// chips that is the pot itself.
+    pub fn pot_worth(&self, node: &Node, live: u8) -> Option<[f64; NP]> {
+        let icm = self.icm.as_ref()?;
+        Some(std::array::from_fn(|p| {
+            taken(icm, node, p)[p] - self.given_up(node, live, p)
+        }))
     }
 }

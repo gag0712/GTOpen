@@ -6,8 +6,9 @@ import { readHistory } from '../web/js/hand_history.js';
 import {
   classIndex, className, gameFit, gameNotes, walkPreflop, atTheFlop, flopJob, lossOf,
   handScore, sessionSummary, mistakeKind, bestAction, bbText, counted, inTheMix, mixOf, ADDED_WEIGHT, NOISE_BB,
-  browseMenus, browsePath, roomFor, BROWSE_MENUS, CPU_ROOM,
+  browseMenus, browsePath, roomFor, BROWSE_MENUS, CPU_ROOM, withSideGame,
 } from '../web/js/hand_check.js';
+import { moneyAt } from '../web/js/hand_odds.js';
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} vs ${b}`);
 
@@ -155,6 +156,23 @@ const [river, turn, fold, limped, tourney] = hands;
   // the steps end with the user's last decision
   assert.deepEqual(job.steps.at(-1), { kind: 'action', who: 0, action: 'fold' });
   assert.equal(job.steps.filter(s => s.kind === 'card').length, 2);
+
+  // a side game goes along with the flop as the Lab priced it, and ODDS gets it by the hand's own seats
+  const gains = [[1.5, -0.25], [-0.5, 2.5]];
+  const rounds = flopJob(river, { ...exp, side_gains: gains }, { held: pre.end.held });
+  assert.deepEqual(rounds, { ...job, spot: { ...job.spot, side_gains: gains } });
+  assert.equal('side_gains' in job.spot, false);
+  assert.equal(withSideGame(river, job), river);
+  const { sideGains } = withSideGame(river, rounds);
+  assert.deepEqual([sideGains[5][5], sideGains[5][3], sideGains[3][5], sideGains[3][3]], [1.5, -0.25, -0.5, 2.5]);   // [who wins][who gets it]
+  assert.deepEqual([moneyAt(withSideGame(river, rounds), 1).side, moneyAt(withSideGame(river, rounds), 1).theirs], [2, 2.75]);
+  // so does the prize for 7-2, which ODDS counts only for a user who holds it
+  const seven_deuce = { gain: 25, pay: 5, suited: false };
+  const paid = flopJob(river, { ...exp, seven_deuce }, { held: pre.end.held });
+  assert.deepEqual(paid, { ...job, spot: { ...job.spot, seven_deuce } });
+  assert.equal(withSideGame(river, paid), river);
+  assert.equal(moneyAt(withSideGame({ ...river, cards: ['2h', '7s'] }, paid), 1).side, 25);
+  assert.equal(moneyAt(withSideGame({ ...river, cards: ['2h', '7h'] }, paid), 1).side, 0);
 
   // cards the range does not hold are added at a small weight
   const out = flopJob(river, exp, { held: [0, 0, 0, 0.4, 0, 0.001], offset: 0 });
@@ -374,6 +392,14 @@ const [river, turn, fold, limped, tourney] = hands;
   // four players in the six-seat game; a cash game with rake
   assert.deepEqual(gameFit(gg, { ...six, stack: 12 }), { ok: true, offset: 2 });
   assert.equal(gameFit(full, { ...six, rake_pct: 0.05 }).why, 'a tournament hand, the game takes rake');
+  // nobody plays a side game in a tournament; at a cash table every hand is checked with the game's own
+  const rounds = { ...six, ante: 0, stack: 100, side_game: { kind: 'stand_up', amount: 1, standing: [true, true, true, true, true, true] } };
+  assert.equal(gameFit(full, { ...rounds, ante: 0.12, stack: 20 }).why, 'a tournament hand, the game has a side game');
+  assert.equal(gameFit(river, rounds).ok, true);
+  // a round has as many players as the table: with fewer it is another round, which the note says
+  assert.deepEqual(gameNotes(river, { seats: 6, stack: 100, sideGame: true }), []);
+  assert.deepEqual(gameNotes(river, { seats: 8, stack: 100, sideGame: true }), ['the game’s side game counts 8 players, the hand had 6']);
+  assert.deepEqual(gameNotes(river, { seats: 8, stack: 100 }), []);
   // the note on another depth is a cash hand's: here every seat was compared
   assert.deepEqual(gameNotes(full, { stack: 60, ante: 0.12, payouts: true }), []);
   // checked for chips when the game has no payouts

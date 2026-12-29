@@ -2,6 +2,7 @@
 // pays the change in Malmuth–Harville prize equity, in bb equivalents.
 
 import { holdRakeBoxes, releaseRakeBoxes } from './icm_rake.js';
+import { formatStacks, isStackList, parseStacks } from './postflop_icm.js';
 import { NET_3P_PRIZES_LEVEL } from './preflop_leafnet.js';
 import {
   BOUNTY_KINDS, PRESET_START_BOUNTY, bountiesConfig, bountiesFromConfig, knockoutText, usualBounty,
@@ -44,6 +45,32 @@ const parseList = text => String(text || '').split(/[\s,]+/).filter(Boolean).map
 export const STACK_OFF = 0.4;
 export const STACK_OFF_3P = 0.2;
 
+const playersIn = stacks =>
+  (stacks.field || []).length + (stacks.field_groups || []).reduce((n, g) => n + g.count, 0);
+
+/** Every stack typed for the players at other tables ("35, 22, 144x25"), in
+ *  the engine's words, or null when the box holds one number or nothing. */
+export function typedStacks(text) {
+  if (!isStackList(text)) return null;
+  const { others, field_groups } = parseStacks(text);
+  return { ...(others.length ? { field: others } : {}), ...(field_groups.length ? { field_groups } : {}) };
+}
+
+/** The players at other tables: so many at one stack (none typed: this
+ *  table's), or each with the stack typed for them. */
+function otherTables(state, tableStack) {
+  const count = Math.round(Number(state.fieldCount) || 0);
+  if (count < 0) throw new Error('Players at other tables must be 0 or more.');
+  const typed = typedStacks(state.fieldStack);
+  if (typed) {
+    if (playersIn(typed) === count) return typed;
+    throw new Error(`Players at other tables says ${count}, but there are ${playersIn(typed)} stacks for them.`);
+  }
+  const [stack = tableStack] = parseList(state.fieldStack);
+  if (count > 0 && !(stack > 0)) throw new Error('Other tables need a positive average stack.');
+  return count > 0 ? { field_groups: [{ stack, count }] } : {};
+}
+
 /** The engine's `icm` object from the panel's fields, or null when off. With
  *  bounties it needs the table's `positions`, and `seatBounties` for the ones
  *  typed by hand. `three`: a new game gets a rate for three-player flops,
@@ -55,17 +82,14 @@ export function icmConfig(state, tableStack, positions = [], seatBounties = {}, 
   if (!payouts.length || payouts.some(p => !Number.isFinite(p) || p < 0)) {
     throw new Error('ICM payouts must be a list of non-negative prizes, first place first.');
   }
-  const count = Math.round(Number(state.fieldCount) || 0);
-  if (count < 0) throw new Error('Players at other tables must be 0 or more.');
-  const stack = String(state.fieldStack ?? '').trim() ? Number(state.fieldStack) : tableStack;
-  if (count > 0 && !(stack > 0)) throw new Error('Other tables need a positive average stack.');
+  const others = otherTables(state, tableStack);
   const stackOff = String(state.stackOff ?? '').trim() ? Number(state.stackOff) : null;
   if (stackOff !== null && !(stackOff >= 0)) throw new Error('Stack-off rate must be 0 or more.');
   const rate3 = state.stackOff3 !== undefined ? state.stackOff3
     : three ? +((stackOff ?? STACK_OFF) * STACK_OFF_3P / STACK_OFF).toFixed(4) : null;
-  const bounties = bountiesConfig(state, positions, seatBounties, count, payouts.length);
+  const bounties = bountiesConfig(state, positions, seatBounties, playersIn(others), payouts.length);
   return {
-    payouts, ...(count > 0 ? { field_groups: [{ stack, count }] } : {}),
+    payouts, ...others,
     ...(stackOff !== null ? { stack_off: stackOff } : {}),
     ...(rate3 !== null ? { stack_off_3p: rate3 } : {}),
     ...(bounties ? { bounties } : {}),
@@ -94,12 +118,12 @@ export function icmFromConfig(cfg) {
   const { bounty, startBounty, avgBounty } = bountiesFromConfig(cfg);
   const bounties = { bounty, startBounty, avgBounty };
   if (!icm) return { on: false, payouts: '', fieldCount: '', fieldStack: '', stage: '', stackOff: '', edited: false, ...bounties };
-  const groups = [...(icm.field_groups || []), ...(icm.field || []).map(stack => ({ stack, count: 1 }))];
-  const count = groups.reduce((a, g) => a + g.count, 0);
-  const avg = count ? groups.reduce((a, g) => a + g.stack * g.count, 0) / count : '';
+  const count = playersIn(icm);
+  const stacks = new Set([...(icm.field || []), ...(icm.field_groups || []).map(g => g.stack)]);
   return {
     on: true, payouts: icm.payouts.join(', '), stage: '', edited: false,
-    fieldCount: count ? String(count) : '', fieldStack: count ? String(+avg.toFixed(3)) : '',
+    fieldCount: count ? String(count) : '',
+    fieldStack: stacks.size === 1 ? String(+[...stacks][0].toFixed(3)) : formatStacks({ ...icm, others: icm.field }),
     stackOff: icm.stack_off === undefined ? '' : String(icm.stack_off),
     // a game from before the learned flop values is built again as a new one, with the net and its rate
     stackOff3: icm.stack_off_3p ?? (cfg.realization === 'leafnet' ? null : undefined),
@@ -180,10 +204,12 @@ export function createIcmControls(els, positionsFor, changed, seatStacks = null,
   countLabel.dataset.tip = 'How many players are still in at the other tables.';
   countLabel.append('Players at other tables ', fieldCount);
   const fieldStack = document.createElement('input');
-  fieldStack.type = 'number'; fieldStack.min = '0.5'; fieldStack.step = '0.5';
+  fieldStack.type = 'text';
   const stackLabel = document.createElement('label');
-  stackLabel.dataset.tip = 'The average stack at the other tables. Leave empty to use this table’s stack.';
-  stackLabel.append('Their stack (bb) ', fieldStack);
+  stackLabel.className = 'pfl-icm-pay';
+  stackLabel.dataset.tip = 'The average stack at the other tables, or every stack there: 35, 22, 3x18 is five players, '
+    + 'three of them with 18 bb. Leave empty to use this table’s stack.';
+  stackLabel.append('Their stacks (bb): the average, or each one ', fieldStack);
   const stackOff = document.createElement('input');
   stackOff.type = 'number'; stackOff.min = '0'; stackOff.step = '0.25'; stackOff.placeholder = '0.4';
   const offLabel = document.createElement('label');
@@ -312,7 +338,18 @@ export function createIcmControls(els, positionsFor, changed, seatStacks = null,
   });
   payouts.addEventListener('input', () => { state.payouts = payouts.value; presetEdited(); changed(); });
   fieldCount.addEventListener('input', () => { state.fieldCount = fieldCount.value; presetEdited(); changed(); });
-  fieldStack.addEventListener('input', () => { state.fieldStack = fieldStack.value; changed(); });
+  fieldStack.addEventListener('input', () => {
+    state.fieldStack = fieldStack.value;
+    // a list of stacks says how many players there are
+    try {
+      const typed = typedStacks(state.fieldStack);
+      if (typed) {
+        state.fieldCount = fieldCount.value = String(playersIn(typed));
+        presetEdited();
+      }
+    } catch { /* not all of it is typed yet */ }
+    changed();
+  });
   stackOff.addEventListener('input', () => {
     state.stackOff = stackOff.value; delete state.stackOff3; presetEdited(); changed();
   });
@@ -331,6 +368,21 @@ export function createIcmControls(els, positionsFor, changed, seatStacks = null,
       return icm ? { icm } : {};
     },
     scenario: () => (state.on ? icmScenario(state, state.rakePct, state.rakeCap) : {}),
+    /** Whether a scenario has the tournament on the form, or neither has one.
+     *  A loaded game has no stage, writes out what a scenario leaves empty and
+     *  keeps its own rate for three players. */
+    same: scenario => {
+      const settings = (icm, stack, players, bounties) => {
+        if (!icm?.on) return null;
+        const { stack_off = STACK_OFF, ...rest } = icmConfig({ ...NO_BOUNTIES, ...icm, stackOff3: null },
+          stack || 100, positionsFor(players), bounties);
+        return { stack_off, ...rest };
+      };
+      try {
+        return JSON.stringify(settings(scenario.icm, scenario.stack, scenario.players, scenario.seatBounties))
+          === JSON.stringify(settings(state, +els.stack.value, +els.players.value, seatStacks?.bounties()));
+      } catch { return false; } // a box cannot be read
+    },
     restore: value => {
       state = value?.icm ? { ...NO_BOUNTIES, ...value.icm, edited: !!value.icm.edited, rakePct: '', rakeCap: '' }
         : { ...state, on: false, stackOff3: undefined }; // (a loaded game's rate goes with that game)

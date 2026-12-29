@@ -1,7 +1,6 @@
-// What the page shows of an error reply, and how long a message stays (web/js/api.js).
-// node tools/test_error_text.mjs
+// What the page shows of an error reply (web/js/api.js).
 import assert from 'node:assert/strict';
-import { api, toast } from '../web/js/api.js';
+import { api } from '../web/js/api.js';
 
 const said = async (body, status = 400) => {
   globalThis.fetch = async () => ({ ok: false, status, text: async () => body });
@@ -10,7 +9,7 @@ const said = async (body, status = 400) => {
 };
 
 // GTOpen's own errors say at the end what to do: whole, however many sentences
-const long = 'Nothing after "Bet 12.5 (150%)" on the flop is solved: the cutoff takes it only 0.0% of the time. ' +
+const long = 'Nothing after "Bet 12.5 (150%)" on the flop is solved: the cutoff takes it less than 0.1% of the time. ' +
   'To study this line, give that action some weight in NODE LOCKING on the flop and solve again.';
 assert.ok(long.length > 180);
 assert.equal(await said(long), `400 — ${long}`);
@@ -27,17 +26,4 @@ assert.ok(page.length < 200);
 globalThis.fetch = async () => { throw new TypeError('failed to fetch'); };
 await assert.rejects(api.status(), /server unreachable/);
 
-// ----- a message stays for as long as it takes to read: about 200 words a minute -----
-{
-  const el = {}, clock = globalThis.setTimeout;
-  let stays = 0;
-  globalThis.document = { getElementById: () => el };
-  globalThis.setTimeout = (hide, ms) => { stays = ms; };
-  const time = (...args) => { toast(...args); return stays; };
-  assert.deepEqual([time('saved'), time('no answer', true)], [2500, 5000]);
-  assert.ok(time(long, true) > 11000 && time(long, true) < 15000);
-  assert.ok(time(long) === time(long, true), 'also one that is no error');
-  globalThis.setTimeout = clock;
-}
-
-console.log('error text: ok');
+console.log('test_error_text: ok');

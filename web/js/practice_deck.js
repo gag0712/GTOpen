@@ -15,18 +15,19 @@
 
 import { inTheMix, lossOf, counted, NOISE_BB } from './hand_check.js';
 import { factsOf, contexts, leakKey } from './hand_leaks.js';
-import { mdfOf, moneyAt } from './hand_odds.js';
 import { replayFrames, rankWords } from './hand_replay.js';
+import { moneyAt, mdfAt, inChips } from './hand_odds.js';
+import { prizeMode } from './postflop_ev.js';
 import { told, num, timeline } from './hand_words.js';
 import { placeOf } from './hand_sizes.js';
 import { RARE_STEP } from './preflop_reach.js';
-import { gameHand } from './practice_flops.js';
 import { seatNames } from './seat_names.js';
+import { gainsBySeat, prizeWith } from './preflop_side_game.js';
 
 /** Hands in a round. */
 export const ROUND = 20;
-/** A postflop solve that is further from done than this (% of the pot) gets a
- *  tag: Setup calls 0.5% a quick look. */
+/** A postflop solve further from done than this (% of the pot) is too rough to
+ *  learn from without a word: Setup calls 0.5 a quick look. */
 export const ROUGH_PCT = 1;
 /** After the flop an action counts as solved from this share of the range. */
 const PLAYED = 0.05;
@@ -34,12 +35,12 @@ const playedOf = d => (d.street === 'pre' ? RARE_STEP : PLAYED);
 const STREETS = ['pre', 'flop', 'turn', 'river'];
 const KEY = { pre: 'pre', 0: 'flop', 1: 'turn', 2: 'river' };
 
-/** The tag of a postflop solve that is far from done ('' for one that is
- *  close, or that was not measured). `pct`: what a perfect opponent could still
- *  win from it, in % of the pot. */
+/** The tag of a postflop solve that was stopped early ('' for one that was
+ *  solved well, or that was never measured). `pct`: what a perfect opponent
+ *  could still win from it, in % of the pot. */
 export function roughSolve(pct) {
   if (!(pct > ROUGH_PCT)) return '';
-  return ` <span class="mh-tag warn" data-tip="This spot is only roughly solved: a perfect opponent could still win ${pct.toFixed(1)}% of the pot, and for study it should be 0.3% or less. So its answers are rough. Solve this spot again in Setup with a target of 0.3%, then practice against it.">rough solve</span>`;
+  return ` <span class="mh-tag warn" data-tip="This solve was stopped early: a perfect opponent could still win ${pct.toFixed(1)}% of the pot from it, and 0.3% is good for study. So the answers it gives are rough. Solve it on in Setup before you practice against it.">rough solve</span>`;
 }
 
 // --------------------------------------------------------------- the hand --
@@ -103,7 +104,8 @@ export function graded(d, i) {
     loss: off ? null : lossOf(d.evs, d.freqs, i, playedOf(d), d.actions),
     rough: same && !!d.rough, aside: same && !!d.aside,
   };
-  if (!same) delete out.why;
+  // (`three`: no WHY was kept, whatever the answer)
+  if (!same && d.why?.none !== 'three') delete out.why;
   if (!same && d.sizes?.rows) out.sizes = { ...d.sizes, you: placeOf(d.sizes, d.actions[i]) };
   if (Array.isArray(d.whys)) out.whys = d.whys.filter(w => w.base === i || w.target === i);
   return out;
@@ -239,28 +241,47 @@ export function storyOf(lead) {
     .filter(x => x.street !== 'pre' || x.words || x.now);
 }
 
+/** The money in front of the user before they act (`moneyAt`). */
+const moneyNow = lead => {
+  const f = replayFrames(lead).at(-1), key = KEY[f.street];
+  const asked = { ...lead, [key]: [...lead[key], { p: lead.hero, a: 'fold' }] };
+  return moneyAt(asked, timeline(asked).length - 1);
+};
+
 /** The pot odds before the answer, without a hint of what the solve does:
- *  sentences, or [] where there is nothing to work out. */
-export function plainOdds(lead, d) {
+ *  sentences, or [] where there is nothing to work out. `spot`: what the
+ *  decision was solved as. With tournament payouts what a call or a bluff
+ *  needs is counted in prize money (`d.prices`, hand_odds.js), and where that
+ *  was not kept the sums say that they are chips. */
+export function plainOdds(lead, d, spot) {
   const f = replayFrames(lead).at(-1), me = lead.hero;
   const top = Math.max(...f.put), cap = f.put[me] + f.stacks[me];
   const call = Math.min(top, cap) - f.put[me];
   const pot = f.pot + f.put.reduce((a, b) => a + Math.min(b, cap), 0);
   const pct = x => `${Math.round(x * 100)}%`;
-  const asked = answered(lead, d, 0), m = moneyAt(asked, timeline(asked).length - 1);
+  const m = moneyNow(lead), side = m?.side || 0;   // (in a side game the pot is worth more than its chips)
+  const plus = Math.abs(side) > 0.005;
+  const need = price => (price?.[0] > 0 && price[1] > 0 ? price[0] / price[1] : null);
+  const chips = prizeMode(spot) && !d.prices ? ' in chips' : '';
   if (call > 0.005) {
-    const out = [`Pot odds ${pct(call / (pot + call))}: ${num(call)} to call ÷ ${num(pot + call)}, the pot after your call.`];
-    // as ODDS has it after the answer: a raise counts whole, and a bet into two players has none
-    const range = mdfOf(d, m);
-    if (range) out.push(`MDF ${pct(range.mdf)}: how much of your range has to go on.`);
+    const total = pot + side + call, sum = `${num(call)} to call ÷ ${num(total)}, the pot after your call${plus ? ` and ${num(side)} for the side game` : ''}`;
+    const costs = need(d.prices?.actions?.[d.actions.findIndex(a => a.kind === 'call')]);
+    const out = [costs == null ? `Pot odds ${pct(call / total)}${chips}: ${sum}.`
+      : `A call has to win ${pct(costs)}: ${sum}, is ${inChips(call / total, costs)}.`];
+    // a raise: all of it, against the pot before it
+    if (d.street !== 'pre' && f.live.filter(Boolean).length === 2 && m.against < 2 && m.before > 0) {
+      const lost = need(d.prices?.faced), mdf = lost == null ? mdfAt(m) : 1 - lost;
+      out.push(`MDF ${pct(mdf)}${chips}: how much of your range has to go on${lost == null ? '' : ` (${inChips(mdfAt(m), mdf)})`}.`);
+    }
     return out;
   }
   if (d.street === 'pre' || m.stuck) return [];
-  const folds = m.players > 2 ? 'needs both players to fold' : 'has to get a fold';
+  const folds = f.live.filter(Boolean).length > 2 ? 'needs both players to fold' : 'has to get a fold';
   return buttonsOf(lead, d).filter(b => b.kind === 'raise' || b.kind === 'jam').map(b => {
     const risk = Math.min(b.kind === 'jam' ? cap : d.actions[b.i].amount, cap);
-    return `${b.kind === 'jam' ? 'All-in' : 'Bet'} ${num(risk)}: a bluff ${folds} ${pct(risk / (risk + pot))} of the time.`;
-  });
+    const plain = risk / (risk + pot + side), costs = need(d.prices?.actions?.[b.i]);
+    return `${b.kind === 'jam' ? 'All-in' : 'Bet'} ${num(risk)}: a bluff ${folds} ${pct(costs ?? plain)} of the time${costs != null ? ` (${inChips(plain, costs)})` : chips && `,${chips}`}.`;
+  }).concat(plus ? [`Winning this pot is worth ${num(side)} more to you than its chips: the side game is counted in.`] : []);
 }
 
 // ------------------------------------------------- hands from the solves --
@@ -278,7 +299,8 @@ export const solveNames = (positions, n) => {
  * what it added): two or three seats, the pot of the spot paid in equal parts.
  * The seat that acts last after the flop is seat 0, then the others as they
  * act: round the table, and as in a hand between two players.
- * `deal`: `{ hero, cards, positions, stack (three players: stacks), start }`;
+ * `deal`: `{ hero, cards, positions, stack (three players: stacks), start,
+ * side_gains, seven_deuce (the spot's, of a side game) }`;
  * `steps`: the solver's history of the line; `board`: all the cards on the table.
  */
 export function solveHand(deal, steps, board) {
@@ -286,11 +308,14 @@ export function solveHand(deal, steps, board) {
   const names = solveNames(deal.positions, n), order = names.map((_, i) => (i + n - 1) % n);
   const stacks = deal.stacks || names.map(() => deal.stack);
   const btn = names.indexOf('BTN');
+  const prize = prizeWith(deal.seven_deuce, CARDS(deal.cards[deal.hero]));
   const hand = {
     id: '', n, hero: seat(deal.hero), cards: CARDS(deal.cards[deal.hero]), bb: 1,
     seats: order.map(p => ({ pos: names[p], stack: stacks[p] + part })),
     button: btn < 0 ? -1 : seat(btn),
     ante: part, posts: names.map(() => 0), board: [...board], pre: [], flop: [], turn: [], river: [], end: null,
+    ...(deal.side_gains ? { sideGains: gainsBySeat(deal.side_gains, names.map((_, p) => seat(p)), n) } : {}),
+    ...(prize ? { prize } : {}),
   };
   const left = [...stacks], put = names.map(() => 0);
   let street = null;
@@ -329,10 +354,33 @@ export function solveTurn(deal, steps, d) {
 /** A decision before the flop dealt from the game in the Preflop Lab
  *  (`/api/practice/preflop`), as a hand cut off at it. */
 export function preflopHand(deal) {
-  const cfg = deal.config;
-  const steps = deal.history.filter(h => h.kind === 'action' && h.chosen != null)
-    .map(h => ({ seat: cfg.positions.indexOf(h.actor_pos), ...h.actions[h.chosen] }));
-  return { ...gameHand(cfg, steps), hero: deal.seat, cards: CARDS(deal.cards) };
+  const cfg = deal.config, names = seatNames(cfg.positions), n = names.length;
+  // antes and money the house adds are paid on top of the stacks: one share a seat
+  const dead = ((+cfg.ante || 0) * n + (+cfg.bb_ante || 0) + (+cfg.splash || 0)) / n;
+  const stack = i => +(cfg.stacks?.[i] ?? cfg.stack);
+  // what 7-2 wins, where everyone dealt in pays (else it takes who will stay in to know)
+  const g = cfg.side_game, pays = g?.kind === 'seven_deuce' && g.everyone !== false ? { gain: g.amount * (n - 1), suited: g.suited } : null;
+  const prize = prizeWith(pays, CARDS(deal.cards));
+  const hand = {
+    id: '', n, hero: deal.seat, cards: CARDS(deal.cards), bb: 1,
+    seats: names.map((pos, i) => ({ pos, stack: stack(i) + dead })),
+    ante: dead, posts: cfg.posts.map(Number), board: [], pre: [], flop: [], turn: [], river: [], end: null,
+    ...(deal.side_gains ? { sideGains: deal.side_gains } : {}),
+    ...(prize ? { prize } : {}),
+  };
+  const put = [...hand.posts];
+  for (const h of deal.history) {
+    if (h.kind !== 'action' || h.chosen == null) continue;
+    const a = h.actions[h.chosen], p = cfg.positions.indexOf(h.actor_pos);
+    const kind = a.kind === 'jam' ? 'raise' : a.kind, s = { p, a: kind };
+    if (kind === 'call' || kind === 'raise') {
+      s.to = Math.min(kind === 'call' ? Math.max(...put) : a.to, stack(p));
+      put[p] = s.to;
+      if (s.to >= stack(p) - 0.005) s.allin = true;
+    }
+    hand.pre.push(s);
+  }
+  return hand;
 }
 
 /**
@@ -350,19 +398,23 @@ export function endingOf(hand, deal, answer, reply) {
   const last = replayFrames(hand).at(-1);
   const pot = last.pot + 2 * Math.min(...last.put) - (reply.rake || 0);
   const cards = CARDS(deal.cards[1 - deal.hero]);
+  // the winner's 7-2 is paid on top of the pot, a part of it by the other player
+  const seven = end.winner == null ? 0 : prizeWith(deal.seven_deuce, CARDS(deal.cards[end.winner]));
+  const yours = seven && end.winner !== deal.hero && +deal.seven_deuce.pay ? `, ${num(+deal.seven_deuce.pay)} of it yours` : '';
+  const prize = seven ? ` and ${num(seven)} bb for 7-2${yours}` : '';
   const won = [0, 0];
   if (end.winner == null) won[0] = won[1] = pot / 2;
   else won[seat(end.winner)] = pot;
   const ended = { ...hand, end: { shown: them === 0 ? [cards, null] : [null, cards], won, runs: [] } };
   if (end.kind === 'fold') {
     const mine = end.who === deal.hero;
-    return { text: mine ? `${who} takes the pot, ${num(pot)} bb. ${who} had` : `${who} folds and you win ${num(pot)} bb. ${who} had`, cards, rank: '', hand: ended };
+    return { text: mine ? `${who} takes the pot, ${num(pot)} bb${prize}. ${who} had` : `${who} folds and you win ${num(pot)} bb${prize}. ${who} had`, cards, rank: '', hand: ended };
   }
   // what the other player did after the answer: "BB calls."
   const said = STREETS.flatMap(key => hand[key].slice((answer[key] || []).length)).filter(s => s.p === them);
   const more = said.length ? `${told(said, hand)}. ` : '';
   const result = end.winner == null ? `You share the pot of ${num(pot)} bb` : end.winner === deal.hero ? `You win ${num(pot)} bb` : `${who} wins ${num(pot)} bb`;
-  return { text: `${more}${result}. ${who} had`, cards, rank: rankWords(end.ranks?.[1 - deal.hero]), hand: ended };
+  return { text: `${more}${result}${prize}. ${who} had`, cards, rank: rankWords(end.ranks?.[1 - deal.hero]), hand: ended };
 }
 
 // The same with three players: `more` is the other opponent's cards, `{ who,

@@ -287,9 +287,7 @@ pub(crate) mod neon {
     /// For every hero class `h`: `start` plus `r * t[row + h]` over `rows`, in
     /// their order. Each row is (where it starts in `t`, r).
     pub(crate) fn class_sums(rows: &[(usize, f32)], t: &[f32], start: f32, out: &mut [f32; N]) {
-        assert!(rows
-            .iter()
-            .all(|&(row, _)| t.get(row..).is_some_and(|r| r.len() >= N)));
+        assert!(rows.iter().all(|&(row, _)| row + N <= t.len()));
         let (blocks, last) = out.as_chunks_mut::<{ 4 * F32_BLOCK }>();
         for (b, block) in blocks.iter_mut().enumerate() {
             let h = b * 4 * F32_BLOCK;
@@ -375,8 +373,10 @@ pub(crate) mod neon {
     /// `p` must be good for reading four values.
     #[inline(always)]
     unsafe fn widened(p: *const f32) -> [float64x2_t; 2] {
-        let v = vld1q_f32(p);
-        [vcvt_f64_f32(vget_low_f32(v)), vcvt_high_f64_f32(v)]
+        unsafe {
+            let v = vld1q_f32(p);
+            [vcvt_f64_f32(vget_low_f32(v)), vcvt_high_f64_f32(v)]
+        }
     }
 }
 

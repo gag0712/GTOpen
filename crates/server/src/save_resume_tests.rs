@@ -175,19 +175,6 @@ fn peek_rejects_missing_iteration() {
 }
 
 #[test]
-fn peek_rejects_bad_player_models_before_losing_the_open_solve() {
-    for (tag, player, fold) in [("bad-aggressor", 2, 60), ("bad-fold", 0, 110)] {
-        assert_bad_header_rejected_before_load(tag, |h| {
-            h["model"] = serde_json::json!({
-                "aggressor": player,
-                "stats": {"cbet": [60, 50, 40], "fold_to_bet": [50, 45, 50],
-                          "fold_to_pot": fold}
-            });
-        });
-    }
-}
-
-#[test]
 fn peek_rejects_malformed_lock_labels() {
     assert_bad_header_rejected_before_load("bad-labels", |h| {
         h["lock_labels"] = serde_json::json!([[0, {"not": "a label string"}]]);
@@ -204,19 +191,20 @@ fn peek_rejects_out_of_range_and_unlocked_lock_labels() {
     });
 }
 
-/// SAVE and LOAD as the page asks for them, in a folder of their own (the
-/// saves folder is found from the working directory).
+/// SAVE and LOAD as the page asks for them.
 #[test]
 fn save_and_load_over_the_api() {
-    let dir = std::env::temp_dir().join(format!("gtopen-saves-{}", std::process::id()));
+    in_its_own_folder("save_resume_tests::save_and_load_child");
+}
+
+/// Run an ignored test in a folder of its own: the saves folder is found from
+/// the working directory.
+pub(crate) fn in_its_own_folder(child: &str) {
+    let name = child.rsplit("::").next().unwrap();
+    let dir = std::env::temp_dir().join(format!("gtopen-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "save_resume_tests::save_and_load_child",
-            "--ignored",
-            "--nocapture",
-        ])
+        .args(["--exact", child, "--ignored", "--nocapture"])
         .current_dir(&dir)
         .env("GTO_SAVES_CHILD", "1")
         .env("SOLVER_GPU", "0")
@@ -266,7 +254,10 @@ async fn save_and_load_child() {
             state: "done".into(),
             iteration: 50,
             exploit_pct: pct,
-            history: vec![HistoryPoint::now(50, pct)],
+            history: vec![HistoryPoint {
+                iteration: 50,
+                exploit_pct: pct,
+            }],
             ..Default::default()
         },
     );

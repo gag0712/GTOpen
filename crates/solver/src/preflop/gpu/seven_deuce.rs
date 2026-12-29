@@ -36,26 +36,11 @@ impl SevenDeuceGpu {
         ctx: &Arc<CudaContext>,
         stream: &Arc<CudaStream>,
         s: &PreflopSolver,
-        arch: &'static str,
     ) -> Result<Option<Self>, String> {
         let Some(game) = s.seven_deuce.as_ref().filter(|g| !g.stakes.is_empty()) else {
             return Ok(None);
         };
-        static PTX: std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        let ptx = PTX
-            .get_or_init(|| {
-                crate::device::nvrtc::compile_ptx_with_opts(
-                    include_str!("seven_deuce.cu"),
-                    crate::device::nvrtc::CompileOptions {
-                        arch: Some(arch),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)
-            })
-            .clone()?;
-        let module = ctx.load_module(ptx).map_err(e)?;
+        let module = crate::gpu::programs::module(ctx, include_str!("seven_deuce.cu"))?;
         let classes: Vec<i32> = game.classes.iter().map(|&k| k as i32).collect();
         let weight: Vec<f32> = if s.cfg.card_removal {
             let w = crate::preflop::removal::weights();

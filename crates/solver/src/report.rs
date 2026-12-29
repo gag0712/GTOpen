@@ -422,6 +422,8 @@ pub(crate) struct PAcc {
     wev: f64,
     weq: f64,
     has_eq: bool,
+    /// What the whole pot is worth to the player (`Seat::worth`), by weight.
+    wworth: f64,
     cats: Option<[Vec<Acc1>; 3]>,
 }
 
@@ -439,7 +441,7 @@ struct TurnAcc<const N: usize> {
 pub(crate) struct LineAcc<const N: usize> {
     kind: &'static str,
     street: u8,
-    pot: f64,
+    pub(crate) pot: f64,
     actor: Option<u8>,
     actions: Vec<String>,
     kinds: Vec<String>,
@@ -455,8 +457,10 @@ pub(crate) struct Seat<'a> {
     pub(crate) reach: &'a [f32],
     /// Per hand, the opponents' mass it can meet.
     pub(crate) valid: &'a [f64],
-    /// A hand's EV, as Browse shows it; asked where the hand can be here.
+    /// Its EV as Browse shows it, for a hand with such a mass.
     pub(crate) ev: &'a dyn Fn(usize) -> f64,
+    /// What the whole pot is worth to the player, in the units of the EVs.
+    pub(crate) worth: f64,
     pub(crate) eq: Option<&'a [f32]>,
     /// (made, draw) per hand, where the node keeps hand classes.
     pub(crate) cats: Option<&'a [(u8, u8)]>,
@@ -540,6 +544,8 @@ impl<const N: usize> LineAcc<N> {
                 }
             }
         }
+        let pa = &mut self.players[p];
+        pa.wworth += pa.w * seat.worth;
     }
 
     /// The node's numbers again under each thing the turn `card` did to the
@@ -611,6 +617,7 @@ fn merge_line<const N: usize>(a: &mut LineAcc<N>, b: &LineAcc<N>) {
         pa.w += pb.w;
         pa.wev += pb.wev;
         pa.weq += pb.weq;
+        pa.wworth += pb.wworth;
         pa.has_eq |= pb.has_eq;
         match (&mut pa.cats, &pb.cats) {
             (Some(ca), Some(cb)) => {
@@ -652,10 +659,7 @@ fn r4(x: f64) -> f32 {
     ((x * 1e4).round() / 1e4) as f32
 }
 
-pub(crate) fn finish<const N: usize>(acc: LineAcc<N>, chip_ev: bool) -> LineSummary {
-    // The least equity that gets an EQR. Three players' lines read as Browse
-    // does (`rangeStats` in web/js/range_compare.js), two keep their own.
-    let least_eq = if N == 2 { 0.02 } else { 1e-9 };
+pub(crate) fn finish<const N: usize>(acc: LineAcc<N>) -> LineSummary {
     let players = if acc.kind == "action" || acc.kind == "chance" {
         acc.players
             .iter()
@@ -666,9 +670,8 @@ pub(crate) fn finish<const N: usize>(acc: LineAcc<N>, chip_ev: bool) -> LineSumm
                 } else {
                     None
                 };
-                let eqr = eq
-                    .filter(|&e| chip_ev && e > least_eq)
-                    .map(|e| ev / (acc.pot * e));
+                let worth = pa.wworth / pa.w;
+                let eqr = eq.filter(|&e| e > 0.02).map(|e| ev / (worth * e));
                 let cats = pa.cats.as_ref().map(|c| {
                     let conv = |v: &Vec<Acc1>| -> Vec<CatStat> {
                         v.iter()
@@ -776,10 +779,7 @@ impl Solver {
             &cache,
             &mut out,
         );
-        let chip_ev = spot.tree.config.chip_ev();
-        out.into_iter()
-            .map(|(k, v)| (k, finish(v, chip_ev)))
-            .collect()
+        out.into_iter().map(|(k, v)| (k, finish(v))).collect()
     }
 
     fn board_cats(&self, dealt: Dealt) -> BoardCats {
@@ -814,9 +814,8 @@ impl Solver {
     }
 
     /// Both players' counterfactual values below `node_idx` under the average
-    /// strategies, recording summaries on the way. As in Browse, display EV
-    /// normalizes by valid mass and subtracts the value of giving up the pot.
-    /// Line keys use `a<i>` per action step and `c` per chance step.
+    /// strategies, recording summaries on the way, with the EVs of Browse
+    /// (`display_ev`). Line keys: `a<i>` per action step, `c` per chance step.
     #[allow(clippy::too_many_arguments)]
     fn sweep(
         &self,
@@ -939,15 +938,17 @@ impl Solver {
                 if record {
                     // EV going INTO the street, for the ribbon
                     let mut acc = LineAcc::new("chance", node.street, pot);
+                    let worth = spot.pot_worth(node, reach).unwrap_or([pot; 2]);
                     for p in 0..2 {
                         let valid = self.valid_opp_sum(p, reach[1 - p]);
-                        let display = self.display_ev(node_idx, p, reach[1 - p]);
+                        let ev = self.display_ev(node_idx, p, reach[1 - p]);
                         acc.note(
                             p,
                             &Seat {
                                 reach: reach[p],
                                 valid: &valid,
-                                ev: &|i| display(cfv[p][i], i, valid[i]),
+                                ev: &|i| ev(cfv[p][i], i, valid[i]),
+                                worth: worth[p],
                                 eq: None,
                                 cats: None,
                             },
@@ -1001,16 +1002,18 @@ impl Solver {
                         views.iter().map(|v| v.label.clone()).collect(),
                         views.iter().map(|v| v.kind.clone()).collect(),
                     );
+                    let worth = spot.pot_worth(node, reach).unwrap_or([pot; 2]);
                     for p in 0..2 {
-                        let valid = self.valid_opp_sum(p, reach[1 - p]);
-                        let display = self.display_ev(node_idx, p, reach[1 - p]);
                         let eq = full.then(|| self.equity(p, reach[1 - p], dealt));
+                        let valid = self.valid_opp_sum(p, reach[1 - p]);
+                        let ev = self.display_ev(node_idx, p, reach[1 - p]);
                         acc.note(
                             p,
                             &Seat {
                                 reach: reach[p],
                                 valid: &valid,
-                                ev: &|i| display(cfv[p][i], i, valid[i]),
+                                ev: &|i| ev(cfv[p][i], i, valid[i]),
+                                worth: worth[p],
                                 eq: eq.as_deref(),
                                 cats: full.then_some(&cats.cats[p][..]),
                             },

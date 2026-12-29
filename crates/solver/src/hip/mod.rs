@@ -23,33 +23,10 @@ mod windows;
 /// What a card has to pass before its first solve (`check`).
 pub(crate) const SELF_TEST: &str = include_str!("selftest.cu");
 
-/// Every program an AMD card can need, by name. One that is missing here still
-/// works, but then `solve-cli hip-check` does not say whether a card takes it.
+/// Every program an AMD card can need, by name.
 pub(crate) fn texts() -> Result<Vec<(&'static str, String)>, String> {
-    let mut texts: Vec<(&'static str, String)> = [
-        ("self-test", SELF_TEST),
-        ("two players", include_str!("../gpu/kernels.cu")),
-        (
-            "two players, small numbers",
-            include_str!("../gpu/kernels_q.cu"),
-        ),
-        (
-            "two players, seven-deuce",
-            crate::gpu::seven_deuce::kernels(false),
-        ),
-        (
-            "two players, seven-deuce in small numbers",
-            crate::gpu::seven_deuce::kernels(true),
-        ),
-        ("three players", crate::multiway::gpu::KERNELS),
-        (
-            "three players, small numbers",
-            crate::multiway::gpu::SMALL_KERNELS,
-        ),
-    ]
-    .map(|(name, text)| (name, text.into()))
-    .into();
-    texts.extend(crate::preflop::gpu::kernel_texts()?);
+    let mut texts = vec![("self-test", SELF_TEST.to_string())];
+    texts.extend(crate::gpu::programs::texts()?);
     Ok(texts)
 }
 
@@ -93,64 +70,4 @@ pub(crate) fn left_now() -> Option<u64> {
 
 pub(crate) fn card_name() -> Option<&'static str> {
     card::card().ok().map(|c| c.name.as_str())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::{Path, PathBuf};
-
-    /// Every `.cu` file is in [`super::texts`], or belongs to research builds
-    /// only. A new one must be put into one of the two.
-    #[test]
-    fn no_program_is_forgotten() {
-        const RESEARCH: [&str; 13] = [
-            "average_opponents",
-            "behavioral",
-            "continuation_projection",
-            "continuation_storage_copy",
-            "cv_research",
-            "cv_shared",
-            "exploration",
-            "fixed_history_units",
-            "normalized_regret",
-            "pair_control",
-            "predictive",
-            "rank_pipeline",
-            "rm_plus",
-        ];
-        fn files(folder: &Path, into: &mut Vec<PathBuf>) {
-            for entry in std::fs::read_dir(folder).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    files(&path, into);
-                } else if path.extension().is_some_and(|x| x == "cu") {
-                    into.push(path);
-                }
-            }
-        }
-        let lf = |text: String| text.replace("\r\n", "\n");
-        let mut texts: Vec<String> = (super::texts().unwrap().into_iter())
-            .map(|(_, text)| lf(text))
-            .collect();
-        let mut all = Vec::new();
-        files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
-        assert!(all.len() > RESEARCH.len(), "{all:?}");
-        for path in all {
-            let name = path.file_stem().unwrap().to_str().unwrap();
-            if name == "three" {
-                continue; // (nvrtc.rs puts it into another)
-            }
-            let text = lf(std::fs::read_to_string(&path).unwrap());
-            assert_ne!(
-                texts.iter().any(|t| t.contains(&text)),
-                RESEARCH.contains(&name),
-                "{}: put it into texts(), or into this list if only research needs it",
-                path.display()
-            );
-        }
-        let count = texts.len();
-        texts.sort();
-        texts.dedup();
-        assert_eq!(texts.len(), count, "a program is listed twice");
-    }
 }

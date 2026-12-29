@@ -8,7 +8,7 @@
 //! without double-subtracting memory our previous solve already freed back to
 //! the pool.
 
-#[cfg(any(all(feature = "gpu", windows), test))]
+#[cfg(any(windows, test))]
 fn effective_free_bytes(
     cu_free: u64,
     nvml_free: u64,
@@ -21,7 +21,7 @@ fn effective_free_bytes(
     cu_free.min(phys_free)
 }
 
-#[cfg(any(all(feature = "gpu", windows), test))]
+#[cfg(any(windows, test))]
 fn fallback_free_bytes(cu_free: u64, cu_total: u64) -> u64 {
     cu_free.min(cu_total.saturating_sub(cu_total / 8))
 }
@@ -132,7 +132,7 @@ mod nvml {
     }
 
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn LoadLibraryA(name: *const c_char) -> HModule;
         fn GetProcAddress(module: HModule, proc_name: *const c_char) -> FarProc;
         fn FreeLibrary(module: HModule) -> c_int;

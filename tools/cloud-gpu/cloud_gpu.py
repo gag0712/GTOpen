@@ -32,7 +32,7 @@ REPO = HERE.parent.parent
 CACHE = Path(os.environ.get("GTOPEN_CLOUD_CACHE", Path.home() / ".cache" / "gtopen-cloud-gpu"))
 COLAB_CLI = "google-colab-cli==0.8.1"
 # Used when this machine's Rust is older than the solver needs.
-FALLBACK_RUST = "1.100.1"
+FALLBACK_RUST = "1.101.0"
 # Every Colab host has these instructions; `native` would tie the program to
 # the machine that built it.
 TARGET_CPU = "x86-64-v3"

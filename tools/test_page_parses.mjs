@@ -21,7 +21,7 @@ const files = readdirSync(DIR).filter(f => f.endsWith('.js'));
 assert.ok(files.includes('app.js'));
 const wrong = [];
 while (files.length) {
-  await Promise.all(files.splice(0, 8).map(async f => {
+  await Promise.all(files.splice(0, 1).map(async f => {
     const said = await fault(readFileSync(new URL(f, DIR), 'utf8'));
     if (said) wrong.push(`${f}: ${said}`);
   }));

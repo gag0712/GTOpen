@@ -1,7 +1,10 @@
 //! device.rs for a program with both makes built in: every type is one of the
 //! two, every call goes to the same call of the one it is.
 
-use std::{fmt, sync::OnceLock};
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 /// Whether this computer has an NVIDIA card: asked once, and of the driver
 /// only, so a card that is busy or full for a moment still counts.
@@ -16,6 +19,26 @@ pub fn nvidia() -> bool {
         })
         .unwrap_or(false)
     })
+}
+
+/// See `device::cuda`.
+#[allow(clippy::type_complexity)]
+pub(crate) fn cuda(
+    context: &Arc<driver::CudaContext>,
+    stream: &Arc<driver::CudaStream>,
+) -> Result<
+    (
+        Arc<cudarc::driver::CudaContext>,
+        Arc<cudarc::driver::CudaStream>,
+    ),
+    String,
+> {
+    match (&**context, &**stream) {
+        (driver::CudaContext::Nvidia(c), driver::CudaStream::Nvidia(s)) => {
+            Ok((c.clone(), s.clone()))
+        }
+        _ => Err(super::NVIDIA_ONLY.into()),
+    }
 }
 
 macro_rules! either_error {

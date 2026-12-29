@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { El, reply, until, wait, words } from './mini_dom.mjs';
+import { saveLine } from '../web/js/saves_list.js';
 
 const lost = [];   // rejections nobody caught
 process.on('unhandledRejection', e => lost.push(e));
@@ -23,11 +24,11 @@ const gone = name => `"${name}" is not there any more`;
   let disk = [{ name: 'a', players: 2 }, { name: 'b', players: 2 }, { name: 'a', players: 3 }], fails = gone('a'), retry;
   const told = [], asked = [];
   const page = {
-    $: () => select, document: { createElement: () => ({}) }, state: {}, syncRunState() {}, syncSolveActions() {}, browser: { renderEmptyState() {} }, confirm: () => true,
+    $: () => select, document: { createElement: () => ({}) }, state: {}, confirm: () => true,
     api: { saves: async () => disk, load: async (name, players) => { asked.push([name, players]); throw new Error(fails); } },
-    reportError: (e, again) => { told.push(e.message); retry = again; },
+    reportError: (e, again) => { told.push(e.message); retry = again; }, refreshSession() {}, saveLine, syncDelete() {},
   };
-  const { refreshSaves, loadSolve } = new Function('page', `with (page) { ${part('let savedSolves')} ${part('async function whileBusy')} ${part('async function loadSolve')} ${part('async function whileOpening')} ${part('async function loadPicked')} ${part('async function mayGo')} ${part('async function showOpened')} return { refreshSaves, loadSolve }; }`)(page);
+  const { refreshSaves, loadSolve } = new Function('page', `with (page) { ${part('let savedSolves')} ${['whileBusy', 'loadSolve', 'loadPicked'].map(f => part(`async function ${f}`)).join(' ')} return { refreshSaves, loadSolve }; }`)(page);
   await refreshSaves();
   const list = () => select.options.map(o => o.textContent).slice(1);
   assert.deepEqual(list(), ['a', 'b', 'a · 3 players']);
@@ -78,6 +79,7 @@ const told = [];
   games = ['two'];
   els.savedSel.value = 'one';
   await els.savedSel.fire('change');
+  await els.loadGame.click();
   await until('the list without it', () => list().length === 1);
   assert.deepEqual([told.splice(0), list()], [[`400 — ${gone('one')}`], ['two']]);
 }

@@ -59,7 +59,8 @@ function weighted(items, value, weight) {
  * The lines for one decision. `rows`: the report's flops at that decision
  * ({board, weight, strat: {actor, actions, kinds, freqs, w}, players: [{ev, w,
  * cats}], pot}); flops with no strategy are skipped. `names`: the two
- * players' names. Returns null when no flop has a decision here.
+ * players' names, `chipEv`: whether an EV is a share of the pot (not with
+ * payouts or a side game). Returns null when no flop has a decision here.
  */
 export function inShort(rows, { names = ['OOP', 'IP'], chipEv = true } = {}) {
   const live = rows.filter(r => r.strat && r.strat.freqs?.length);
@@ -180,7 +181,7 @@ export function inShort(rows, { names = ['OOP', 'IP'], chipEv = true } = {}) {
     }
   }
 
-  // Prizes and side games change what winning a pot is worth.
+  // ----- where the money is -----
   if (chipEv) {
     const share = set => weighted(set, r => (r.pot > 0 ? (r.players?.[actor]?.ev || 0) / r.pot : 0), wp);
     const e = same.every(r => r.pot > 0) ? extremes(share, 0.03) : null;

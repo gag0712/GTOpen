@@ -17,7 +17,8 @@ export const COSTS = ['lost', 'pays', 'bloat', 'raised'];
 /** Every part: what the sums and rows go over. */
 const ALL_PARTS = [...GAINS, ...COSTS];
 
-export const WHY_COLORS = { value: '#c24345', bluff: '#7a5cc9', later: '#9d80dc', denial: '#b8691f', draw: '#1e96a6', block: '#3a7046', split: '#8a8f3a' };
+/** The colour of each gain, by its name in app.css (`--why-value`...). */
+export const WHY_COLORS = Object.fromEntries(GAINS.map(n => [n, `var(--why-${n})`]));
 WHY_COLORS.pot = WHY_COLORS.bluff;
 /** The part of a hand that does not bet, and a bet whose reasons are not in yet. */
 export const WHY_REST = '#262d27';
@@ -28,7 +29,7 @@ export const WHY_COST = '#5a5a5a';
  *  it could not be told apart (Matt, 2026-12-23). One colour for every cost,
  *  since a chart shows one line; a blue that is no gain's colour and carries
  *  the chart's white letters. */
-export const WHO_COST = '#4f86d9';
+export const WHO_COST = 'var(--who-cost)';
 
 /** The names of the parts. A gain from a better hand that stays in is one of
  *  three, by how it comes about (the server tells them apart by how the pot
@@ -950,28 +951,19 @@ export const MIXES = 0.03;
  *  the other player does (factsText). */
 export function popFoot(agg, hand, verbs) {
   const facts = factsText(agg.kinds, { they: verbs.other || null, you: hand });
-  const text = balanceText(agg.bet, { ...netOf(agg.parts), fold: agg.fold }, hand, verbs);
+  const text = balanceText(agg.bet, netOf(agg.parts), hand, verbs);
   return facts ? `${text} ${facts}` : text;
 }
 
-/** Two actions that earn a hand the same, near enough: a small part of what
- *  the gains and costs come to, and never more than a hundredth of the pot
- *  (`pot`; a raise's gains run to many times that). */
-export const evens = ({ gains, net }, pot = Infinity) => Math.abs(net) <= Math.max(0.01, Math.min(0.06 * gains, 0.01 * pot));
+/** Two actions that earn a hand the same, near enough. */
+export const evens = ({ gains, net }) => Math.abs(net) <= Math.max(0.01, 0.06 * gains);
 
 /** Which of the two earns more. `bet`: how often the hand bets; `verbs.other`:
- *  the other player's name, `verbs.pot`: the pot. A hand that does both earns
- *  the same either way; how often it bets is what balance decides.
- *  `sums.fold`: how often it folds. A hand that always does has no use for
- *  either, so neither is called better. */
+ *  the other player's name. A hand that does both earns the same either way;
+ *  how often it bets is what balance decides. */
 export function balanceText(bet, sums, hand, verbs) {
   const upper = t => t[0].toUpperCase() + t.slice(1);
-  if (sums.fold >= 1 - MIXES) {
-    const [less, more] = sums.net > 0 ? [verbs.doing, verbs.basing] : [verbs.basing, verbs.doing];
-    return `Folding is best, so ${hand} always folds. ${evens(sums, verbs.pot) ? `${upper(verbs.doing)} and ${verbs.basing} are about equally bad.`
-      : `${upper(less)} is less bad than ${more}.`}`;
-  }
-  if (evens(sums, verbs.pot)) {
+  if (evens(sums)) {
     return bet > MIXES && bet < 1 - MIXES
       ? `${upper(verbs.doing)} and ${verbs.basing} earn ${hand} the same, so it does both. ` +
         `Balance sets how often: it ${verbs.does} just often enough that ${verbs.other || 'the other player'} cannot gain by answering differently.`

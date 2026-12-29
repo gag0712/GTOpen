@@ -509,7 +509,7 @@ impl PreflopSolver {
         }
         let (mut hash, mut any) = (DefaultHasher::new(), false);
         let (mut at, mut decision) = (0, 0);
-        for a in self.path_to_node(node).expect("every node has a path") {
+        for a in self.path_to(node) {
             if self.nodes[at].actor == seat {
                 if let Some(lock) = self.point_locks.get(&(at as u32)) {
                     any = true;
@@ -535,11 +535,11 @@ impl PreflopSolver {
     fn range_at(&self, node: usize) -> Vec<f64> {
         let mut range: Vec<f64> = (0..NUM_CLASSES).map(|h| class_combos(h) as f64).collect();
         let mut at = 0;
-        let path = self.path_to_node(node).expect("every node has a path");
-        for a in path {
+        for a in self.path_to(node) {
             let nd = &self.nodes[at];
-            let own = nd.actor == self.nodes[node].actor;
-            if let Some(sigma) = own.then(|| self.forced_sigma(at)).flatten() {
+            if nd.actor == self.nodes[node].actor
+                && let Some(sigma) = self.forced_sigma(at)
+            {
                 // a model raises the same hands to every size, and those it puts
                 // all-in have nothing left to decide; a lock goes size by size
                 let locked = self.point_locks.contains_key(&(at as u32));
@@ -917,8 +917,7 @@ mod tests {
 
     fn each_its_own_answer(s: &PreflopSolver, alone: &PreflopSolver) {
         let line = |node: usize| {
-            let path = s.path_to_node(node).unwrap();
-            let steps = s.node_view(&path).unwrap().history;
+            let steps = s.line_history(&s.path_to(node)).unwrap().history;
             let step =
                 |h: &PfHistoryStep| Some(format!("{} {}", h.actor_pos, h.actions[h.chosen?].label));
             steps.iter().filter_map(step).collect::<Vec<_>>().join(", ")

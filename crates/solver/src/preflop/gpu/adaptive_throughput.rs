@@ -67,6 +67,13 @@ fn choose<T>(
     ))
 }
 
+/// What the card has free now.
+fn free_bytes(ctx: &CudaContext) -> Result<usize, String> {
+    let (free, _) =
+        crate::device::memory(ctx).ok_or("the graphics card's memory could not be read")?;
+    Ok(usize::try_from(free).unwrap_or(usize::MAX))
+}
+
 impl PreflopGpu {
     /// The fastest plan this card has room for: shared evaluation of the
     /// whole tree, else the normal plan, else the tree in parts (large-game
@@ -75,7 +82,6 @@ impl PreflopGpu {
         s: &PreflopSolver,
         budget_mb: u64,
     ) -> Result<(Self, ThroughputSelection), String> {
-        crate::gpu::ensure_cuda()?;
         allowed(s)?;
         let left = crate::gpu::left_by_others(budget_mb.saturating_mul(1_000_000));
         let modest = left.and_then(|left| Self::throughput_within(s, left / 1_000_000).ok());
@@ -87,9 +93,11 @@ impl PreflopGpu {
         s: &PreflopSolver,
         budget_mb: u64,
     ) -> Result<(Self, ThroughputSelection), String> {
-        // ICM games (and side games) keep the normal plan, whose terminal kernels read the
-        // per-traverser ICM coefficients; so does the trust dial, whose
-        // passes swap the seat modes those kernels read.
+        // Shared evaluation has one value for every seat that looks at the same
+        // ranges. With payouts or a side game each seat has money of its own
+        // there, and the passes of the trust dial swap the seat modes: those
+        // keep the normal plan. Packed tables are about the ranges alone, so
+        // they have them too.
         let normal = if s.pays_beyond_chips() {
             Some("ICM games and side games use the normal GPU plan")
         } else if s.rnr_active().is_some() {
@@ -98,36 +106,35 @@ impl PreflopGpu {
             None
         };
         if let Some(reason) = normal {
-            // The packed sample tables read the same money as the plain ones,
-            // so a game with payouts or a side game takes them too.
-            let (g, static_error) = if s.rnr_active().is_none() {
-                Self::packed(s, budget_mb, false)?
-            } else {
-                (Self::new(s, budget_mb)?, None)
+            let normal = || Self::new(s, budget_mb);
+            let (g, not_packed) = match s.rnr_active() {
+                None => Self::packed(s, budget_mb, normal()?, normal)?,
+                Some(_) => (normal()?, None),
             };
-            let selection = ThroughputSelection {
-                mode: "normal_gpu",
-                configured_budget_mb: budget_mb,
-                cohort_limit_mb: None,
-                fallback_reason: Some(reason.into()),
-                narrow_offsets: false,
-                static_cdf: g.static_cdf.is_some(),
-                static_cdf_fallback_reason: static_error,
-            };
-            return Ok((g, selection));
+            let static_cdf = g.static_cdf.is_some();
+            return Ok((
+                g,
+                ThroughputSelection {
+                    mode: "normal_gpu",
+                    configured_budget_mb: budget_mb,
+                    cohort_limit_mb: None,
+                    fallback_reason: Some(reason.into()),
+                    narrow_offsets: false,
+                    static_cdf,
+                    static_cdf_fallback_reason: not_packed,
+                },
+            ));
         }
         // Keep the primary context alive while the selected constructor acquires it.
         // Dropping the probe first tears it down and repeats CUDA initialization.
-        let probe = CudaContext::new(0);
+        let probe = crate::gpu::context();
         #[cfg(feature = "rocm")]
         if let (Err(why), true) = (&probe, crate::hip::lost()) {
-            return Err(e(why));
+            return Err(why.clone());
         }
         let free = match &probe {
-            Ok(ctx) => crate::device::memory(ctx)
-                .map(|(free, _)| usize::try_from(free).unwrap_or(usize::MAX))
-                .ok_or_else(|| "the graphics card's memory could not be read".to_string()),
-            Err(error) => Err(e(error)),
+            Ok(ctx) => free_bytes(ctx),
+            Err(error) => Err(error.clone()),
         };
         let result = Self::in_one_piece_or_parts(s, budget_mb, free, probe.is_ok());
         drop(probe);
@@ -141,11 +148,8 @@ impl PreflopGpu {
         s: &PreflopSolver,
         budget_mb: u64,
     ) -> Result<(Self, ThroughputSelection), String> {
-        crate::gpu::ensure_cuda()?;
-        let probe = CudaContext::new(0).map_err(e)?;
-        let free = crate::device::memory(&probe)
-            .map(|(free, _)| usize::try_from(free).unwrap_or(usize::MAX))
-            .ok_or_else(|| "the graphics card's memory could not be read".to_string());
+        let probe = crate::gpu::context()?;
+        let free = free_bytes(&probe);
         Self::adaptive_with_offsets(s, budget_mb, free, true, false)
     }
 
@@ -194,50 +198,6 @@ impl PreflopGpu {
         Self::new_throughput(s, budget_mb)
     }
 
-    /// The normal plan on packed sample tables where it can take them
-    /// (static_cdf/ordinary.rs): the same digits in less time. `again` builds
-    /// the plan anew when the packing failed halfway, and why it did comes
-    /// back with it.
-    fn packed(
-        s: &PreflopSolver,
-        budget_mb: u64,
-        or_parts: bool,
-    ) -> Result<(Self, Option<String>), String> {
-        let again = || {
-            if or_parts {
-                Self::before_packing(s, budget_mb, true)
-            } else {
-                Self::new(s, budget_mb)
-            }
-        };
-        // A side-pot plan can fail while allocating shared ICM rows or
-        // loading its specialized program, before promote() even runs.
-        let g = match Self::before_packing(s, budget_mb, or_parts) {
-            Ok(g) => g,
-            Err(error) if !or_parts && s.nodes.iter().any(|nd| !nd.side_pots.is_empty()) => {
-                return Ok((again()?, Some(error)));
-            }
-            Err(error) => return Err(error),
-        };
-        // Packed rows cannot rotate the samples unless the batches divide the
-        // rotation's steps, and the rotation is worth more than the packing.
-        if !sample_rotation::whole_batches(g.mw_batch as usize)
-            || !static_cdf::ordinary::compatible(&g)
-        {
-            // A side-pot construction can leave allocation to promote().
-            // Never hand that unfinished engine to a caller.
-            if g.d_mw_cdf.is_empty() {
-                drop(g);
-                return Ok((again()?, Some("incompatible side-pot packing".into())));
-            }
-            return Ok((g, None));
-        }
-        match static_cdf::ordinary::promote(g, s, budget_mb) {
-            Ok(g) => Ok((g, None)),
-            Err(error) => Ok((again()?, Some(error))),
-        }
-    }
-
     /// The normal plan on packed tables, for the check of AMD cards
     /// (hip/check/lab.rs): the app takes it where a game leaves little room,
     /// which the check's small games never do.
@@ -267,8 +227,29 @@ impl PreflopGpu {
         Self::new_with_kernel_offsets(s, budget_mb, true, false, true, true, limit, true)
     }
 
+    /// The normal plan `g` with packed tables where they fit, else as it is
+    /// (`again` builds it once more) and why. Packed rows cannot rotate the
+    /// samples unless the batches divide the rotation's steps, and the rotation
+    /// is worth more than the packing.
+    pub(super) fn packed(
+        s: &PreflopSolver,
+        budget_mb: u64,
+        g: Self,
+        again: impl FnOnce() -> Result<Self, String>,
+    ) -> Result<(Self, Option<String>), String> {
+        if !sample_rotation::whole_batches(g.mw_batch as usize)
+            || !static_cdf::ordinary::compatible(&g)
+        {
+            return Ok((g, None));
+        }
+        match static_cdf::ordinary::promote(g, s, budget_mb) {
+            Ok(g) => Ok((g, None)),
+            Err(why) => Ok((again()?, Some(why))),
+        }
+    }
+
     /// The whole tree at once: shared evaluation, else the normal plan (with
-    /// `or_parts`, declining the whole tree when the parts are faster).
+    /// `or_parts`, `new_or_parts`).
     fn adaptive_with_offsets(
         s: &PreflopSolver,
         budget_mb: u64,
@@ -277,14 +258,14 @@ impl PreflopGpu {
         or_parts: bool,
     ) -> Result<(Self, ThroughputSelection), String> {
         let normal = || {
-            if narrow {
-                Self::packed(s, budget_mb, or_parts)
+            if or_parts {
+                Self::new_or_parts(s, budget_mb)
             } else {
-                Ok((Self::new(s, budget_mb)?, None))
+                Self::new(s, budget_mb)
             }
         };
         let mut static_error = None;
-        let ((g, error), mut report) = choose(
+        let (mut g, mut report) = choose(
             budget_mb,
             free,
             |limit| {
@@ -302,23 +283,28 @@ impl PreflopGpu {
                 };
                 let g = construct()?;
                 if !g.throughput_narrow {
-                    return Ok((g, None));
+                    return Ok(g);
                 }
                 match static_cdf::promote(g, s, limit) {
-                    Ok(g) => Ok((g, None)),
+                    Ok(g) => Ok(g),
                     Err(error) => {
                         // The failed private engine has been dropped. Rebuild the
                         // retained layout; choose() still supplies normal fallback.
                         static_error = Some(error);
-                        Ok((construct()?, None))
+                        construct()
                     }
                 }
             },
             normal,
         )?;
+        if narrow && report.mode == "normal_gpu" {
+            let (packed, why) = Self::packed(s, budget_mb, g, normal)?;
+            g = packed;
+            static_error = why.or(static_error);
+        }
         report.narrow_offsets = g.throughput_narrow;
         report.static_cdf = g.static_cdf.is_some();
-        report.static_cdf_fallback_reason = error.or(static_error);
+        report.static_cdf_fallback_reason = static_error;
         Ok((g, report))
     }
 

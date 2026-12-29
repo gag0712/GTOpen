@@ -1,26 +1,26 @@
-// About how long something still takes, in words.
+// About how long a running solve still takes, in words.
+// The server works it out at each accuracy check, from how fast the solve goes
+// and how fast its number falls (`CheckPlan::ends`), and counts down in
+// between. It is a guess, so the words are round.
 
-/** About how long is left, in words. */
-export function timeLeft(seconds) {
-  if (!(seconds > 0)) return '';
-  if (seconds < 90) return 'about a minute left';
-  if (seconds < 3600 * 1.5) return `about ${Math.round(seconds / 60)} min left`;
-  return `about ${(seconds / 3600).toFixed(1)} hours left`;
+/** "about 3 min left" for a status reply of a running solve, '' while nobody
+ *  can say, when it is nearly done or when it is being stopped. */
+export function solveLeft(st, stopping = false) {
+  const s = st?.left_secs;
+  if (st?.state !== 'running' || stopping || !(s >= 10)) return '';
+  if (s < 45) return 'less than a minute left';
+  if (s < 90) return 'about a minute left';
+  const min = s / 60;
+  if (min < 10) return `about ${Math.round(min)} min left`;
+  if (min < 57.5) return `about ${5 * Math.round(min / 5)} min left`;
+  const hours = min / 60;
+  if (hours < 1.25) return 'about an hour left';
+  if (hours < 9.75) return `about ${Math.round(hours * 2) / 2} hours left`;
+  return hours < 48 ? `about ${Math.round(hours)} hours left` : 'days left';
 }
 
-/** The tip where a running solve says it. */
-export const LEFT_TIP = 'About how long until the solve ends by itself: a guess from how it has gone so far. ' +
-  'It can be wrong by a third or more, and changes when the computer gets busier.';
-
-/** The same for a running solve, from its status; '' while nobody can say
- *  (the first accuracy checks, a solve that is being stopped, an older
- *  server). The server guesses it from how the solve went so far
- *  (crates/server/src/time_left.rs), so from ten minutes on it is given in
- *  steps of five minutes, and from an hour on in half hours. */
-export function solveLeft(st, stopping = false) {
-  if (st?.state !== 'running' || stopping || !Number.isFinite(st.left_secs)) return '';
-  if (st.left_secs < 50) return 'under a minute left';
-  const min = st.left_secs / 60;
-  const step = min < 10 ? 1 : min < 57.5 ? 5 : 30;
-  return timeLeft(60 * Math.max(step * Math.round(min / step), 1));
+/** The same behind a line of other facts. */
+export function andLeft(st, stopping = false) {
+  const text = solveLeft(st, stopping);
+  return text && ` · ${text}`;
 }

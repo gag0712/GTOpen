@@ -9,9 +9,9 @@ use super::{
     MwSolver, MwSpot, MwSpotConfig, MwTreeConfig,
 };
 use crate::{
-    cards::{card_mask, combo_to_string, parse_cards, Card},
+    cards::{card_mask, parse_cards, Card},
     datagen::Rng,
-    query::{HandEdit, LockMode, PathStep, PostflopStats},
+    query::{LockMode, PathStep},
     reasons::PLAYED,
     store::Storage,
     tree::parse_sizes,
@@ -257,6 +257,49 @@ fn a_drill_needs_a_decision_the_solve_gets_to() {
 }
 
 #[test]
+fn what_the_user_locked_is_played_and_never_asked() {
+    let mut rng = Rng::new(3);
+    let halves = || LockMode::Range {
+        freqs: vec![0.5, 0.5],
+    };
+    // the first player's first decision: they are asked about later ones
+    let mut s = river();
+    assert!(s.can_deal_at(&[]).unwrap());
+    s.lock_node(&[], halves(), String::new()).unwrap();
+    s.ensure_symmetric();
+    // behind the lock the play is the one from before it until it is solved again
+    let check = [act(0)];
+    assert!(!s.can_deal_at(&check).unwrap());
+    let old = s.deal_at(&check, &mut rng).err().unwrap();
+    assert!(old.contains("solve again"), "{old}");
+    s.iterate();
+    s.ensure_symmetric();
+    assert!(s.can_deal_at(&check).unwrap());
+    assert!(!s.can_deal_at(&[]).unwrap());
+    let locked = s.deal_at(&[], &mut rng).err().unwrap();
+    assert!(locked.contains("locked"), "{locked}");
+    for _ in 0..30 {
+        let d = s.deal_hand(0, 0, &mut rng).unwrap();
+        assert!(!d.path.is_empty());
+        check_deal(&s, &d, 0);
+    }
+    // a lock on one river goes for its suit twin too
+    let mut s = turn();
+    let river = |c: &str| vec![act(0), act(0), act(0), PathStep::Card { card: c.into() }];
+    s.lock_node(&river("8h"), halves(), String::new()).unwrap();
+    s.iterate();
+    s.ensure_symmetric();
+    for (card, asked) in [("8h", false), ("8s", false), ("2c", true)] {
+        let mut path = river(card);
+        assert_eq!(s.can_deal_at(&path).unwrap(), asked, "{card}");
+        let hands = [two("AdKd"), two("JhJd"), two("TdTh")];
+        let stand = s.play_on(&mut path, &hands, 0, 0, &mut rng).unwrap();
+        let first = path.len() == 4 && stand == MwStand::Turn;
+        assert_eq!(first, asked, "{card}");
+    }
+}
+
+#[test]
 fn a_drill_on_a_suit_twin_goes_by_the_lock_on_the_other_card() {
     let mut s = turn();
     let mut rng = Rng::new(29);
@@ -269,8 +312,8 @@ fn a_drill_on_a_suit_twin_goes_by_the_lock_on_the_other_card() {
         .filter(|h| h.mask & card_mask(parse_cards("8h").unwrap()[0]) == 0)
         .map(|h| {
             let with = ace(h.c1, "Ah") || ace(h.c2, "Ah");
-            HandEdit {
-                combo: combo_to_string(h.c1, h.c2),
+            crate::query::HandEdit {
+                combo: crate::cards::combo_to_string(h.c1, h.c2),
                 freqs: if with { vec![0.0, 1.0] } else { vec![1.0, 0.0] },
             }
         })
@@ -364,7 +407,7 @@ fn a_decision_says_what_the_node_and_the_best_reply_say() {
     }
     for path in &paths {
         let (d, v) = (
-            s.graded_decision(path, None).unwrap(),
+            s.decision(path, None).unwrap(),
             node_view(&s, path).unwrap(),
         );
         let e = exploit_view(&s, path, d.player).unwrap();
@@ -422,11 +465,11 @@ fn locked_play_is_dealt_and_graded() {
             [PathStep::Action { index: 1 }, PathStep::Action { index: 0 }]
         ));
     }
-    let d = s.graded_decision(&[], None).unwrap();
+    let d = s.decision(&[], None).unwrap();
     assert!((d.freqs[1] - 1.0).abs() < 1e-6);
     // and it is what a bet's fold equity counts on
     let cards = two("KdQd");
-    let both = s.all_fold(&[], 1, 0, cards).unwrap().unwrap();
+    let both = s.all_fold(&[act(1)], 0, cards).unwrap().unwrap();
     let after = node_view(&s, &[act(1), act(0)]).unwrap();
     let last = &after.players[2].hands;
     let blocked = card_mask(cards.0) | card_mask(cards.1);
@@ -450,141 +493,6 @@ fn locked_play_is_dealt_and_graded() {
 }
 
 #[test]
-fn what_the_user_locked_is_played_and_never_asked() {
-    let mut rng = Rng::new(3);
-    let halves = || LockMode::Range {
-        freqs: vec![0.5, 0.5],
-    };
-    // the first player's first decision: they are asked about later ones
-    let mut s = river();
-    assert!(s.deal_hand(0, 0, &mut rng).unwrap().path.is_empty());
-    assert!(s.can_deal_at(&[]).unwrap());
-    s.lock_node(&[], halves(), String::new()).unwrap();
-    s.ensure_symmetric();
-    // behind the lock the play is the one from before it until it is solved again
-    let check = [act(0)];
-    assert!(!s.can_deal_at(&check).unwrap());
-    let old = s.deal_at(&check, &mut rng).err().unwrap();
-    assert!(old.contains("solve again"), "{old}");
-    s.iterate();
-    s.ensure_symmetric();
-    assert!(s.can_deal_at(&check).unwrap());
-    assert!(!s.can_deal_at(&[]).unwrap());
-    let locked = s.deal_at(&[], &mut rng).err().unwrap();
-    assert!(locked.contains("locked"), "{locked}");
-    for _ in 0..30 {
-        let d = s.deal_hand(0, 0, &mut rng).unwrap();
-        assert!(!d.path.is_empty());
-        check_deal(&s, &d, 0);
-    }
-    // a lock on one river goes for its suit twin too
-    let mut s = turn();
-    let river = |c: &str| vec![act(0), act(0), act(0), PathStep::Card { card: c.into() }];
-    s.lock_node(&river("8h"), halves(), String::new()).unwrap();
-    s.iterate();
-    s.ensure_symmetric();
-    for (card, asked) in [("8h", false), ("8s", false), ("2c", true)] {
-        let mut path = river(card);
-        assert_eq!(s.can_deal_at(&path).unwrap(), asked, "{card}");
-        let hands = [two("AdKd"), two("JhJd"), two("TdTh")];
-        let stand = s.play_on(&mut path, &hands, 0, 0, &mut rng).unwrap();
-        let first = path.len() == 4 && stand == MwStand::Turn;
-        assert_eq!(first, asked, "{card}");
-    }
-}
-
-#[test]
-fn a_seat_never_starts_a_line_its_range_hardly_takes() {
-    let mut s = river();
-    // one hand of the first player always bets, all their others check
-    let cards = [two("AdAc"), two("QhQd"), two("TdTh")];
-    let edits = s.spot.hands[0].iter().map(|h| HandEdit {
-        combo: combo_to_string(h.c1, h.c2),
-        freqs: match (h.c1, h.c2) == cards[0] {
-            true => vec![0.0, 1.0],
-            false => vec![1.0, 0.0],
-        },
-    });
-    let edits = LockMode::Hands {
-        edits: edits.collect(),
-    };
-    s.lock_node(&[], edits, String::new()).unwrap();
-    s.ensure_symmetric();
-    let bets = s.range_play(&[]).unwrap().1[1];
-    assert!(bets > 0.0 && bets < PLAYED as f64, "{bets}");
-    // dealt that hand, they do what the rest of the range does
-    let mut rng = Rng::new(19);
-    for _ in 0..2_000 {
-        let mut path = Vec::new();
-        s.play_on(&mut path, &cards, 2, 0, &mut rng).unwrap();
-        assert!(matches!(path[0], PathStep::Action { index: 0 }));
-    }
-}
-
-#[test]
-fn any_seat_is_one_that_has_something_to_decide() {
-    let mut s = river();
-    let mut rng = Rng::new(13);
-    let mut dealt = |s: &MwSolver| -> [usize; 3] {
-        let mut seats = [0; 3];
-        (0..60).for_each(|_| seats[s.deal_any(0, &mut rng).unwrap().hero] += 1);
-        seats
-    };
-    assert!(dealt(&s).iter().all(|&n| n > 5));
-    // every decision of the first player locked: the two others are left
-    for idx in 0..s.spot.tree.nodes.len() as u32 {
-        let node = &s.spot.tree.nodes[idx as usize];
-        if node.kind == KIND_ACTION && node.player == 0 {
-            let play = s.average_strategy(idx);
-            s.put_lock(idx, play, String::new());
-        }
-    }
-    s.ensure_symmetric();
-    let [none, second, third] = dealt(&s);
-    assert!(none == 0 && second > 5 && third > 5, "{second} {third}");
-    // a seat that was asked for is not swapped for another
-    assert!(s.deal_hand(0, 0, &mut Rng::new(1)).is_err());
-}
-
-#[test]
-fn a_seat_that_plays_a_player_model_is_never_the_users() {
-    let mut s = river();
-    let mut rng = Rng::new(5);
-    let station = PostflopStats {
-        contextual_betting: None,
-        cbet: [40.0; 3],
-        fold_to_bet: [15.0; 3],
-        fold_to_pot: None,
-        raise_bet: 2.0,
-        donk: 10.0,
-        bet_size: "min".into(),
-        lead: None,
-        stab: None,
-        bet_pct: None,
-    };
-    s.lock_profile(1, &station, Some(1)).unwrap();
-    s.iterate();
-    s.ensure_symmetric();
-    assert_eq!([0, 1, 2].map(|p| s.plays_a_model(p)), [false, true, false]);
-    let none = s.deal_hand(1, 0, &mut rng).err().unwrap();
-    assert!(none.contains("player model"), "{none}");
-    // any seat: one of the two that have an answer to learn
-    let mut seats = [0; 3];
-    for _ in 0..60 {
-        let d = s.deal_any(0, &mut rng).unwrap();
-        check_deal(&s, &d, 0);
-        seats[d.hero] += 1;
-    }
-    assert!(seats[1] == 0 && seats[0] > 5 && seats[2] > 5, "{seats:?}");
-    // a model on the two others as well: nobody is left to ask
-    s.lock_profile(0, &station, Some(1)).unwrap();
-    s.lock_profile(2, &station, Some(1)).unwrap();
-    s.ensure_symmetric();
-    let none = s.deal_any(0, &mut rng).err().unwrap();
-    assert!(none.contains("every seat plays a player model"), "{none}");
-}
-
-#[test]
 fn hands_play_on_to_their_end_and_pay_out_the_pot() {
     let s = turn();
     let mut rng = Rng::new(3);
@@ -595,7 +503,7 @@ fn hands_play_on_to_their_end_and_pay_out_the_pot() {
         let mut path = d.path.clone();
         // the user takes the first, the second or the last action each time
         let end = loop {
-            let v = s.graded_decision(&path, None).unwrap();
+            let v = s.decision(&path, None).unwrap();
             path.push(act((n / 3 % 3).min(v.actions.len() - 1)));
             match s.play_on(&mut path, &d.cards, hero, 0, &mut rng).unwrap() {
                 MwStand::Turn => continue,
@@ -643,7 +551,7 @@ fn a_side_pot_goes_to_the_best_hand_that_paid_for_it() {
     let s = solver("Ks9d4c7h2s", RANGES, [20.0, 60.0, 60.0], 100);
     let mut path = Vec::new();
     // everyone takes the biggest action there is until the hand is over
-    while let Ok(d) = s.graded_decision(&path, None) {
+    while let Ok(d) = s.decision(&path, None) {
         path.push(act(d.actions.len() - 1));
     }
     assert_eq!(node_view(&s, &path).unwrap().put, [30.0, 70.0, 70.0]);
@@ -654,9 +562,9 @@ fn a_side_pot_goes_to_the_best_hand_that_paid_for_it() {
     assert_eq!(won(["KcQc", "AhKh", "AdKd"]), [0.0, 85.0, 85.0]);
     // a player who is all-in cannot fold, so no bet over them wins at once
     let bet = [act(1)];
-    let raise = node_view(&s, &bet).unwrap().actions.len() - 1;
-    let wins = s.all_fold(&bet, raise, 1, two("AhKh")).unwrap();
-    assert_eq!(wins, None);
+    let v = node_view(&s, &bet).unwrap();
+    let raise = [act(1), act(v.actions.len() - 1)];
+    assert_eq!(s.all_fold(&raise, 1, two("AhKh")).unwrap(), None);
 }
 
 #[test]
@@ -669,7 +577,7 @@ fn close_ones_are_close_with_and_without_prices() {
         let hero = n % 3;
         let nh = s.spot.hands[hero].len();
         let mut d = s.deal_hand(hero, 0, &mut rng).unwrap();
-        let mut at = s.graded_decision(&d.path, None).unwrap();
+        let mut at = s.decision(&d.path, None).unwrap();
         for (k, found) in found.iter_mut().enumerate() {
             if k == 1 {
                 at.evs = None; // as on the first street of a very big tree

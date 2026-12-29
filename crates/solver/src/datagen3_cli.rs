@@ -499,7 +499,7 @@ pub fn leaves3(o: &Opts) {
     let eq = Arc::new(EquityTable::standard());
     let s = PreflopSolver::load_game(game, eq).unwrap_or_else(|e| fail(format!("{game}: {e}")));
     // Only a plain solve's ranges are the game's own (the rule of `share_situation`).
-    if !s.is_plain_solve() {
+    if s.has_overrides() || s.hero.is_some() || s.locks_moved() {
         fail(format!(
             "{game}: not a plain solve (it has a player model, a hero or a lock)"
         ));
@@ -507,6 +507,7 @@ pub fn leaves3(o: &Opts) {
     if s.cfg.icm.is_some() {
         fail(format!("{game}: the game pays tournament prizes"));
     }
+    super::no_side_game(game, &s);
     let mut all = s.three_way_flop_leaves();
     let in_game = all.len();
     let total: f64 = all.iter().map(|l| l.reach * l.pot_bb).sum();
@@ -669,13 +670,13 @@ pub fn solve3(o: &Opts) {
     let mut done = std::collections::HashSet::new();
     let old = std::fs::read_to_string(&out).unwrap_or_default();
     for line in old.lines() {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-            if v["type"] == "example" || v["type"] == "skipped" {
-                done.insert((
-                    v["job"].as_u64().unwrap_or(0),
-                    v["index"].as_u64().unwrap_or(0),
-                ));
-            }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line)
+            && (v["type"] == "example" || v["type"] == "skipped")
+        {
+            done.insert((
+                v["job"].as_u64().unwrap_or(0),
+                v["index"].as_u64().unwrap_or(0),
+            ));
         }
     }
     let all: Vec<Inputs3> = text

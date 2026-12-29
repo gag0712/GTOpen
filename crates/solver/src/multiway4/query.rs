@@ -3,18 +3,18 @@
 
 use super::{
     eval,
-    solver::Mw4Solver,
+    solver::{Exit, Mw4Solver},
     tree::{Kind, NP},
 };
 use crate::{
     cards::{card_from_str, card_mask, card_to_string, combo_to_string, parse_cards},
-    exit::Exit,
     query::{
         normalize_freqs, rake_to_target, ActionView, ExploitHandView, ExploitView, HandView,
         LockMode, PathStep, PlayerView,
     },
     tree::Action,
 };
+use rayon::prelude::*;
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize)]
@@ -23,6 +23,10 @@ pub struct Mw4NodeView {
     pub street: u8,
     pub board: Vec<String>,
     pub pot: f64,
+    /// With prizes: what the whole pot is worth to each player, in the units
+    /// of the EVs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worth: Option<[f64; NP]>,
     pub put: [f64; NP],
     pub live: [bool; NP],
     pub player: Option<u8>,
@@ -308,6 +312,11 @@ impl Mw4Solver {
         Ok(lock.map(Vec::as_slice))
     }
 
+    /// Another text for any other play locked (`LocksView::print`).
+    pub fn locks_print(&self) -> String {
+        format!("{:x}", crate::locks_print(self.locks.par_iter()))
+    }
+
     pub fn node_view(&self, path: &[PathStep]) -> Result<Mw4NodeView, String> {
         Ok(self.node_view_until(path, &|| false)?.unwrap())
     }
@@ -365,6 +374,7 @@ impl Mw4Solver {
             players,
             street: node.street,
             pot: node.put.iter().sum(),
+            worth: spot.payoffs.pot_worth(node, l.rivals),
             put: node.put,
             board: spot
                 .board
@@ -444,7 +454,7 @@ impl Mw4Solver {
                 }
             })
             .collect();
-        let avg = |x: f64| (total > 0.0).then(|| (x / total) as f32);
+        let avg = |x: f64| (total > 0.0).then_some((x / total) as f32);
         Ok(Some(ExploitView {
             node_type,
             player,

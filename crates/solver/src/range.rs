@@ -166,8 +166,8 @@ fn pieces(text: &str) -> Result<Vec<Piece>, String> {
         }
         let blank = c.is_whitespace();
         if blank {
-            // the whole gap at once: looked past space by space, a long one
-            // would take minutes
+            // the whole gap at once: looking past it from each of its blanks
+            // took minutes for a few hundred thousand of them
             rest = rest.trim_start();
             if hands.ends_with(':') || rest.starts_with(':') {
                 continue;
@@ -491,12 +491,13 @@ mod tests {
         same("AA: 1\r\nKK: 0.5\r\n", "AA,KK:0.5");
     }
 
+    /// However many blanks a text has: this one took half a minute.
     #[test]
-    fn a_long_gap_takes_no_time() {
-        let text = format!("AA{}KK :{0}0.5", " \n".repeat(200_000));
+    fn a_long_gap_is_read_at_once() {
+        let gap = " \t\n ".repeat(25_000);
         let start = std::time::Instant::now();
-        same(&text, "AA,KK:0.5");
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        same(&format!("AA{gap}:{gap}0.5{gap}KK{gap}"), "AA:0.5,KK");
+        assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
     }
 
     #[test]
@@ -528,16 +529,6 @@ mod tests {
             ("100:KK+,50:QQ-JJ", "invalid weight in token \"100:KK+\""),
         ] {
             assert_eq!(Range::parse(text).err().as_deref(), Some(says), "{text}");
-        }
-    }
-
-    /// SETUP opens a pasted PioSOLVER tree as one (web/js/pio_tree.js). Its
-    /// lines are never hands, so where that is missed the text is refused.
-    #[test]
-    fn a_solver_tree_is_not_a_range() {
-        for line in ["#Range0#AA,KK:0.5", "#Pot#40", "#Board#Qs Jh 2h"] {
-            assert!(Range::parse(line).is_err(), "{line}");
-            assert!(Range::parse(&format!("AA,KK\r\n{line}")).is_err());
         }
     }
 

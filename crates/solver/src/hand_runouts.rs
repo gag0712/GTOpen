@@ -527,7 +527,7 @@ impl<'a> Sweep<'a> {
     /// Chips the hand puts in with its action at `node`, on average.
     fn chips_now(&self, node: &Node, play: &[f32]) -> f64 {
         (play.iter().enumerate())
-            .filter(|(_, &p)| p > 0.0)
+            .filter(|&(_, &p)| p > 0.0)
             .map(|(a, &p)| {
                 p as f64 * (self.node(self.child(node, a)).put[self.me] - node.put[self.me])
             })
@@ -630,10 +630,6 @@ impl<'a> Sweep<'a> {
             }
             return play;
         }
-        if na == 1 || !node.has_data() {
-            play.fill(1.0);
-            return play;
-        }
         match self.solver.arenas(self.me, false).1 {
             Store::F32(b) => {
                 let strat = unsafe { b.slice(node.data_offset, na * nh) };
@@ -668,10 +664,6 @@ impl<'a> Sweep<'a> {
             for ((o, &w), &x) in out.iter_mut().zip(v).zip(&lock[a * v.len()..]) {
                 *o = w * x;
             }
-            return total(out);
-        }
-        if na == 1 || !node.has_data() {
-            out.copy_from_slice(v);
             return total(out);
         }
         match self.solver.arenas(1 - self.me, false).1 {

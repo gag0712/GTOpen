@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use solver::{
     tree::{parse_sizes, StreetSizing, TreeConfig},
-    Solver, Spot, SpotConfig,
+    LockMode, PathStep, Solver, Spot, SpotConfig, Storage,
 };
 
 fn sizing(bet: &str, raise: &str) -> StreetSizing {
@@ -96,4 +96,61 @@ fn pre_fix_save_with_raise_multiple_in_bet_list_still_loads() {
     assert_eq!(vetted.tree.nodes.len(), loaded.spot.tree.nodes.len());
 
     std::fs::remove_file(path).ok();
+}
+
+/// A river in tournament chips, 7.2 million in the pot, saved when a rounding
+/// error could still be raised over an all-in (`TreeBuilder::eps`). The spot
+/// has another tree today, and both kinds of save keep the one they were
+/// solved on.
+#[test]
+fn a_save_in_chips_with_a_raise_over_an_all_in_still_loads() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/small_save_chips.bin"
+    );
+    let mut old = Solver::load(file).expect("the old save must keep loading");
+    let nodes = old.spot.tree.nodes.len();
+    let now = Spot::new(old.spot.config.clone()).unwrap();
+    assert_eq!((nodes, now.tree.nodes.len()), (15, 12));
+    let gap = old.exploitability();
+    assert!(gap < 0.002 * old.spot.config.tree.starting_pot, "{gap}");
+
+    let path = std::env::temp_dir().join(format!("gto_test_chips_{}.gto", std::process::id()));
+    let name = path.to_str().unwrap();
+    old.save_small(name, None).unwrap();
+    let small = Solver::load(name).unwrap();
+    old.save(name).unwrap();
+    let full = Solver::load(name).unwrap();
+    std::fs::remove_file(&path).ok();
+    for again in [small, full] {
+        assert_eq!(again.spot.tree.nodes.len(), nodes);
+        assert!((again.exploitability() - gap).abs() < 1e-3 * gap);
+    }
+}
+
+/// Other sizes in such a save are solved on its tree too, so a lock behind
+/// them stands where it stood.
+#[test]
+fn other_sizes_in_a_save_in_chips_keep_its_tree() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/small_save_chips.bin"
+    );
+    let mut old = Solver::load(file).unwrap();
+    // check, bet, all-in: the answer has the raise that is none
+    let line = [0, 1, 2].map(|index| PathStep::Action { index });
+    let freqs = vec![0.2, 0.3, 0.5];
+    old.lock_node(&line, LockMode::Range { freqs }, "to the all-in".into())
+        .unwrap();
+    let branch = Arc::new(old.branch_at(&line[..1]).unwrap());
+    for sizes in [None, Some(parse_sizes("33 50").unwrap())] {
+        let spot = branch.spot(sizes.as_deref(), None).unwrap();
+        let mut other = branch.solver(spot, Storage::F32);
+        for _ in 0..20 {
+            other.solver.iterate();
+        }
+        let (_, plays) = other.solver.action_shares(&line[1..], &[]).unwrap();
+        assert_eq!(plays.len(), 3);
+        assert!((plays[2] - 0.5).abs() < 0.05, "{plays:?}");
+    }
 }

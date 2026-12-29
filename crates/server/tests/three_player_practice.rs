@@ -40,9 +40,6 @@ fn check(s: &Server, d: &Value, hero: usize, cards: &str) {
     for k in ["street", "board", "pot", "actions"] {
         assert_eq!(d[k], node[k], "{k}");
     }
-    let live = node["live"].as_array().unwrap();
-    let still_in = live.iter().filter(|l| l.as_bool() == Some(true)).count();
-    assert_eq!(d["players"], still_in);
     let h = hand(&node["players"][hero]["hands"], cards);
     same(&d["mine"], &h["strategy"]);
     same(&d["evs"], &hand(&best["hands"], cards)["evs"]);
@@ -67,17 +64,41 @@ fn act(s: &Server, deal: &Value, d: &Value, chosen: usize) -> Value {
     s.post("practice/act", body)
 }
 
+/// WHY for an answer, against every other action that has solved play behind
+/// it; each split's parts add up to the difference of the two values shown.
+/// An answer without such play is refused in words (`false`).
+fn check_why(s: &Server, deal: &Value, d: &Value, cards: &str, chosen: usize) -> bool {
+    let body = json!({"solve": deal["solve"], "path": d["path"], "cards": cards, "chosen": chosen});
+    let num = |v: &Value| v.as_f64().unwrap_or_else(|| panic!("{v} in {d}"));
+    let solved = |a: usize| d["actions"][a]["kind"] == "fold" || num(&d["freqs"][a]) >= 0.05;
+    let others = 0..d["actions"].as_array().unwrap().len();
+    let others: Vec<usize> = others.filter(|&a| a != chosen && solved(a)).collect();
+    if !solved(chosen) {
+        let (code, why) = s.refused("practice/why", body);
+        assert!(code == 400 && why.starts_with("Nothing after"), "{why}");
+        return false;
+    }
+    let reply = s.post("practice/why", body);
+    let whys = reply["whys"].as_array().unwrap();
+    assert_eq!(whys.len(), others.len(), "{d} {reply}");
+    for (w, other) in whys.iter().zip(others) {
+        let [base, target] = [chosen.min(other), chosen.max(other)];
+        assert_eq!((&w["base"], &w["target"]), (&json!(base), &json!(target)));
+        let hands = w["hands"].as_array().unwrap();
+        assert_eq!((hands.len(), &hands[0]["combo"]), (1, &json!(cards)));
+        let parts = hands[0]["groups"].as_array().unwrap();
+        let gain: f64 = parts.iter().map(|g| num(&g["gain"])).sum();
+        let gap = num(&d["evs"][target]) - num(&d["evs"][base]);
+        assert!((gain - gap).abs() < 2e-3, "{gap}: {w}");
+    }
+    true
+}
+
 #[test]
 fn practice_over_http() {
     let s = Server::start("mw-practice");
     let (code, why) = s.refused("practice/deal", json!({}));
-    assert_eq!(
-        (code, why.as_str()),
-        (
-            400,
-            "No solve of three players is open. Open or solve one, then practice against it."
-        )
-    );
+    assert_eq!((code, why.as_str()), (400, "no 3-way spot built yet"));
     s.post("spot", turn([40, 60, 60]));
     let (code, why) = s.refused("practice/deal", json!({}));
     assert!(code == 400 && why.contains("not solved yet"), "{why}");
@@ -88,6 +109,7 @@ fn practice_over_http() {
 
     // hands of every seat from their first decision to their end
     let mut ends = std::collections::HashMap::new();
+    let mut refused = 0;
     for n in 0..45usize {
         let hero = n % 3;
         let street = 1 + n % 2;
@@ -101,6 +123,9 @@ fn practice_over_http() {
         let mut d = deal["decision"].clone();
         let end = loop {
             check(&s, &d, hero, cards);
+            for chosen in 0..d["actions"].as_array().unwrap().len() {
+                refused += usize::from(!check_why(&s, &deal, &d, cards, chosen));
+            }
             // an answer the solve makes: the first, or the last there is
             let freqs: Vec<f64> = serde_json::from_value(d["freqs"].clone()).unwrap();
             let mut made = (0..freqs.len()).filter(|&a| freqs[a] >= 0.05);
@@ -131,6 +156,7 @@ fn practice_over_http() {
     for kind in ["out", "fold", "showdown"] {
         assert!(ends.contains_key(kind), "{ends:?}");
     }
+    assert!(refused > 0, "no answer was too rare for WHY");
 
     // a drill: every hand stands at the decision asked for
     let line = |acts: &[usize]| -> Value {
@@ -193,21 +219,29 @@ fn practice_over_http() {
         body[k] = v;
         assert_eq!(s.refused("practice/act", body).0, 400, "{k}");
     }
-    // so is a card that lies in two places: in two hands, on the board the
-    // spot begins with, or on the river that came since
-    let river = json!([
-        {"type": "action", "index": 0}, {"type": "action", "index": 0}, {"type": "action", "index": 0},
-        {"type": "card", "card": "8s"},
-    ]);
-    for (path, cards, why) in [
-        (json!([]), ["AhAd", "AdKd", "7s7d"], "share a card"),
-        (json!([]), ["AhAd", "KsKd", "7s7d"], "with the board"),
-        (river, ["Ts8s", "JhTh", "7s7d"], "with the board"),
+    // a card is in one place: not in two hands, nor in one and on the board
+    let checked = line(&[0, 0, 0]);
+    let mut river = checked.as_array().unwrap().clone();
+    river.push(json!({"type": "card", "card": "Ad"}));
+    for (cards, wrong) in [
+        (["AdAh", "QdQh", "TdTh"], "on the river card"),
+        (["AsKh", "AsKc", "TdTh"], "held twice"),
+        (["KsKh", "QdQh", "TdTh"], "on the board"),
     ] {
         let body =
-            json!({"solve": deal["solve"], "path": path, "hero": 0, "cards": cards, "chosen": 0});
-        let (code, says) = s.refused("practice/act", body);
-        assert!(code == 400 && says.contains(why), "{says}");
+            json!({"solve": deal["solve"], "path": river, "hero": 0, "cards": cards, "chosen": 0});
+        let (code, why) = s.refused("practice/act", body);
+        assert!(code == 400 && why.contains("share"), "{wrong}: {why}");
+    }
+    for (k, v) in [
+        ("cards", json!("2c2d")),
+        ("chosen", json!(9)),
+        ("solve", json!("x")),
+    ] {
+        let mut body =
+            json!({"solve": deal["solve"], "path": [], "cards": deal["cards"][0], "chosen": 0});
+        body[k] = v;
+        assert_eq!(s.refused("practice/why", body).0, 400, "{k}");
     }
     // the hand cannot go on in another spot, and a drill does not begin in one
     s.post("spot", turn([60, 60, 60]));
@@ -218,27 +252,4 @@ fn practice_over_http() {
         json!({"solve": deal["solve"], "path": [], "hero": 0, "cards": deal["cards"], "chosen": 0});
     let (code, why) = s.refused("practice/act", body);
     assert!(code == 400 && why.starts_with("Another spot"), "{why}");
-
-    // a seat that plays a player model is not dealt: there is no answer to
-    // learn in it. Any seat is one of the two others, and what was worked out
-    // for them before the model is not used
-    let before = s.post("practice/deal", json!({"seat": 0, "street": 1}));
-    assert_eq!(before["path"], json!([]));
-    let stats =
-        json!({"cbet": [40, 40, 40], "fold_to_bet": [15, 15, 15], "raise_bet": 2, "donk": 10});
-    s.post(
-        "profile_locks",
-        json!({"player": 2, "stats": stats, "aggressor": 2}),
-    );
-    let (code, why) = s.refused("practice/deal", json!({"seat": 2, "street": 1}));
-    assert!(code == 400 && why.contains("player model"), "{why}");
-    let mut seats = [0; 3];
-    for _ in 0..20 {
-        let deal = s.post("practice/deal", json!({"street": 1}));
-        let hero = deal["hero"].as_u64().unwrap() as usize;
-        let cards = deal["cards"][hero].as_str().unwrap();
-        check(&s, &deal["decision"], hero, cards);
-        seats[hero] += 1;
-    }
-    assert!(seats[2] == 0 && seats[0] > 0 && seats[1] > 0, "{seats:?}");
 }

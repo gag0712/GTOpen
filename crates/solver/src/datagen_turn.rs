@@ -49,7 +49,7 @@ use crate::{
     evaluator::evaluate7,
     preflop::equity::class_index,
     tree::{Action, Tree, TreeBuilder, TreeConfig, KIND_ACTION, KIND_CHANCE},
-    PathStep, Solver, SpotConfig,
+    Algorithm, PathStep, Solver, SpotConfig,
 };
 
 /// Format name written in the header of a turn job file.
@@ -873,6 +873,14 @@ fn flop_betting(config: &TreeConfig, board: &[Card]) -> Result<Tree, String> {
     TreeBuilder::build(&c, board, [1, 1])
 }
 
+/// What solves the flop of a reached deal, where `algo` solves the turns. The
+/// pool's check solves the flop again with the original GTOpen and compares
+/// the ranges after as many rounds. Our own DCFR forgets its first rounds
+/// sooner than the original's, so stopped halfway it plays other ranges.
+pub fn flop_algorithm(algo: Algorithm) -> Algorithm {
+    algo.published()
+}
+
 /// Read a reached spot's ranges off the flop solve `solver`, after the
 /// flop `actions` and the spot's own turn card. A player whose hands never
 /// take the line at all (a strategy can put an exact zero on an action) keeps
@@ -990,53 +998,24 @@ pub struct TurnRecord {
     pub seconds: f64,
 }
 
-/// A hand this far off between two solves of one spot (a fraction of the pot)
-/// counts as far off in [`TurnGap::far`].
-pub const FAR_OFF: f64 = 0.06;
-
-/// How far apart two solves of one spot are, in fractions of the pot.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct TurnGap {
-    /// The average over both ranges, each hand by its weight.
-    pub mean: f64,
-    /// The largest among hands with at least 5% of their range's largest
-    /// weight. Says little by itself: a solve stops when nobody can win more
-    /// than a sliver of the pot, and one hand is so small a part of a range
-    /// that two good solves can price it very differently.
-    pub max: f64,
-    /// The part of a range that is more than [`FAR_OFF`] apart, by weight, of
-    /// the player where it is larger.
-    pub far: f64,
-}
-
-/// How far apart the values `a` and `b` of one spot are.
-pub fn compare_turn_values(range: &[Vec<u16>; 2], a: &TurnValues, b: &TurnValues) -> TurnGap {
-    let mut gap = TurnGap::default();
-    let (mut sum, mut mass) = (0f64, 0f64);
+/// Mean and largest difference between two solves of one spot, in fractions
+/// of the pot: the mean weighted by the ranges, the largest among hands with
+/// at least 5% of their range's largest weight.
+pub fn compare_turn_values(range: &[Vec<u16>; 2], a: &TurnValues, b: &TurnValues) -> (f64, f64) {
+    let (mut sum, mut mass, mut max) = (0f64, 0f64, 0f64);
     for (p, range) in range.iter().enumerate() {
-        let (mut far, mut held) = (0f64, 0f64);
         for (i, &w) in range.iter().enumerate() {
             if let (Some(x), Some(y)) = (a.get(p, i), b.get(p, i)) {
-                let (d, w) = ((x - y).abs(), w as f64);
-                sum += w * d;
-                held += w;
-                if d > FAR_OFF {
-                    far += w;
-                }
-                if w >= (FULL / 20) as f64 {
-                    gap.max = gap.max.max(d);
+                let d = (x - y).abs();
+                sum += w as f64 * d;
+                mass += w as f64;
+                if w >= FULL / 20 {
+                    max = max.max(d);
                 }
             }
         }
-        mass += held;
-        if held > 0.0 {
-            gap.far = gap.far.max(far / held);
-        }
     }
-    if mass > 0.0 {
-        gap.mean = sum / mass;
-    }
-    gap
+    (if mass > 0.0 { sum / mass } else { 0.0 }, max)
 }
 
 /// What both ranges' average values add up to, as a fraction of the pot: 1
@@ -1143,19 +1122,19 @@ mod tests {
     use super::*;
     use crate::{RunOptions, Spot, Storage};
 
+    /// The classes of `flop`'s two ranges.
+    const CLASSES: [&str; 2] = [
+        "AA,QQ,TT,88,AKs,KQs,JTs,87s,65s",
+        "KK,JJ,99,77,AQs,KJs,T9s,98s,A5s",
+    ];
+
     /// A short-stacked flop with narrow ranges: a tree small enough for a test.
     fn flop() -> ExampleInputs {
         let mut range = [
             vec![0f32; crate::preflop::equity::NUM_CLASSES],
             vec![0f32; crate::preflop::equity::NUM_CLASSES],
         ];
-        for (p, text) in [
-            "AA,QQ,TT,88,AKs,KQs,JTs,87s,65s",
-            "KK,JJ,99,77,AQs,KJs,T9s,98s,A5s",
-        ]
-        .iter()
-        .enumerate()
-        {
+        for (p, text) in CLASSES.iter().enumerate() {
             for (i, &w) in crate::range::Range::parse(text)
                 .unwrap()
                 .weights
@@ -1193,6 +1172,17 @@ mod tests {
         s.run(&opts, &AtomicBool::new(false), |_| {});
         s.ensure_symmetric();
         s
+    }
+
+    /// The share of a range's weight on each of the classes, in thousandths.
+    fn shares(range: &[u16], classes: &str) -> Vec<f64> {
+        let on = |text: &str| -> f64 {
+            let class = crate::range::Range::parse(text).unwrap().weights;
+            let hands = range.iter().zip(&class).filter(|(_, w)| **w > 0.0);
+            hands.map(|(&x, _)| x as f64).sum()
+        };
+        let all: f64 = range.iter().map(|&x| x as f64).sum();
+        classes.split(',').map(|c| 1000.0 * on(c) / all).collect()
     }
 
     fn plan() -> TurnPlan {
@@ -1374,6 +1364,63 @@ mod tests {
         assert!(compared >= 2, "{compared} of the three lines are taken");
     }
 
+    /// The pool's check solves the flop again with the original GTOpen and
+    /// compares the ranges, so ours must be the same after as many rounds.
+    /// These are the original's, of its 1.73.12: the share of each class in
+    /// thousandths. At our own pace they are 22 to 50 of them away.
+    #[test]
+    fn a_flop_gives_the_ranges_the_original_finds() {
+        let theirs = [
+            (
+                "Js7d2c2d",
+                "bc",
+                [
+                    [217, 152, 190, 50, 94, 124, 96, 70, 3],
+                    [94, 115, 145, 102, 124, 108, 139, 128, 43],
+                ],
+            ),
+            (
+                "Js7d2cTh",
+                "xx",
+                [
+                    [81, 143, 52, 242, 102, 74, 34, 77, 191],
+                    [21, 138, 271, 1, 81, 129, 120, 137, 97],
+                ],
+            ),
+            (
+                "Js7d2c2s",
+                "xbc",
+                [
+                    [68, 184, 293, 0, 297, 0, 47, 100, 0],
+                    [250, 45, 93, 131, 124, 50, 98, 90, 114],
+                ],
+            ),
+        ];
+        let ex = flop();
+        let mut spots = reached_spots(&mut Rng::new(3), &plan(), 0, 0, &ex, 0).unwrap();
+        let rounds = spots[0].0.flop.as_ref().unwrap().rounds;
+        assert_eq!(rounds, 43);
+        let spot = Arc::new(Spot::new(ex.spot_config()).unwrap());
+        let mut s = Solver::with_storage(spot, Storage::F32);
+        s.algo = flop_algorithm(Algorithm::Dcfr);
+        (0..rounds).for_each(|_| s.iterate());
+        s.ensure_symmetric();
+        for (board, line, theirs) in theirs {
+            let of = |x: &TurnInputs| x.board == board && x.flop.as_ref().unwrap().line == line;
+            let (spot, actions) = spots.iter_mut().find(|(x, _)| of(x)).unwrap();
+            fill_ranges(spot, actions, &s).unwrap();
+            for p in 0..2 {
+                let ours = shares(&spot.range[p], CLASSES[p]);
+                let apart = ours
+                    .iter()
+                    .zip(theirs[p])
+                    .map(|(x, y)| (x - y as f64).abs());
+                let apart = apart.sum::<f64>() / 2.0;
+                assert!(apart < 10.0, "{board} {line}, player {p}: {apart:.1}");
+            }
+        }
+    }
+
     #[test]
     fn a_record_is_checked_for_what_cannot_be() {
         let ex = flop();
@@ -1409,26 +1456,8 @@ mod tests {
         assert_eq!(back.inputs, rec.inputs);
         assert_eq!(
             compare_turn_values(&rec.inputs.range, &back.values, &rec.values),
-            TurnGap::default()
+            (0.0, 0.0)
         );
-        // one rare hand far off shows as such and hardly moves the rest; a
-        // player's whole range far off is a wrong solve
-        let mut odd = rec.values.clone();
-        let hands: Vec<usize> = (0..NUM_COMBOS)
-            .filter(|&i| rec.inputs.range[0][i] >= FULL / 2 && odd.get(0, i).is_some())
-            .collect();
-        let shift = |v: &mut TurnValues, i: usize| {
-            let by = (0.2 / v.scale[0] * i16::MAX as f64).round() as i32;
-            let x = v.value[0][i] as i32;
-            v.value[0][i] = (if x > 0 { x - by } else { x + by }) as i16;
-        };
-        shift(&mut odd, hands[0]);
-        let gap = compare_turn_values(&rec.inputs.range, &odd, &rec.values);
-        assert!((gap.max - 0.2).abs() < 0.01 && gap.mean < 0.01, "{gap:?}");
-        assert!(gap.far > 0.0 && gap.far < 0.1, "{gap:?}");
-        hands[1..].iter().for_each(|&i| shift(&mut odd, i));
-        let gap = compare_turn_values(&rec.inputs.range, &odd, &rec.values);
-        assert!(gap.far > 0.5 && gap.mean > 0.05, "{gap:?}");
         let live = (0..NUM_COMBOS)
             .find(|&i| rec.inputs.range[0][i] > 0)
             .unwrap();

@@ -241,59 +241,43 @@ types take the right one. How often each type goes on, in percent:
 | Nit | 7 | 9 | 59 |
 | TAG | 13 | 16 | 53 |
 | Tight-passive | 13 | 17 | 57 |
-| LAG | 22 | 25 | 64 |
+| LAG | 25 | 24 | 64 |
 | Loose-passive fish | 25 | 29 | 61 |
-| Whale | 47 | 51 | 68 |
-| Maniac | 49 | 52 | 60 |
-
-*Correction (2026-12-29).* About one hand in ten (821,900 of 8,090,204) was dealt
-to two players, and there each player posts the other entry of the blinds list.
-`analyze_phh.py` took the two for each other: a big blind who checked was a
-limper, and a button who limped had done nothing. (Who acts first shows which way
-round it is, in every one of these hands. In 3,968 of them the big blind is listed
-first.)
-
-With the blinds right, 417 of the 579 maniacs still had most of their hands at
-two-player tables, 72% of all the maniac's hands; the LAG had 18% there and the
-whale 15%, the others 2% or less. Such a player raises far more first in than
-anybody does at a full table. So a player's numbers now come from hands dealt to
-three or more; hands of two are in the pool tables only. First in, in percent,
-raises / limps:
-
-| type | before | blinds right | three or more players (now) | players before | blinds right | now |
-|---|---|---|---|---|---|---|
-| Nit | 10 / 2 | 10 / 2 | 10 / 2 | 3,287 | 3,299 | 3,352 |
-| Tight-passive | 10 / 10 | 10 / 10 | 10 / 10 | 4,115 | 4,101 | 4,147 |
-| TAG | 20 / 1 | 20 / 1 | 20 / 1 | 4,408 | 4,436 | 4,475 |
-| Loose-passive fish | 14 / 25 | 14 / 24 | 14 / 24 | 9,861 | 9,661 | 9,440 |
-| LAG | 29 / 6 | 35 / 2 | 30 / 2 | 1,566 | 1,673 | 1,245 |
-| Whale | 16 / 52 | 17 / 51 | 15 / 50 | 2,284 | 2,515 | 2,140 |
-| Maniac | 33 / 55 | 60 / 13 | 47 / 17 | 743 | 579 | 141 |
-
-The maniac 3-bets 10%, not 14%. At the eight-seat table of READ THE PLAYER the new
-maniac plays 58% of the hands and raises 31%, close to the 57 and 33% counted; with
-two-player hands in it was 60 and 36% against 56 and 38%.
-
-The table above for continuing against a raise uses the new count. The reports in
-section 3.1 are by table size, use different groups and have not been rerun.
+| Whale | 49 | 51 | 68 |
+| Maniac | 54 | 47 | 60 |
 
 *The same for "fold to 3-bet".* The tables above count everybody who had money in
 when the 3-bet came, players who had only called or limped too, and those fold
 more: 39% of the raisers, 51% of the callers and 83% of the limpers in this pool.
 A tracker's number and the engine's are for the raiser. `analyze_phh.py` now tells
-them apart (`pre_came`), but the types in `cache/archetypes.json` were counted before
-that and still hold the mixed number. Folds in percent, with every 3-bet their players
-faced added up:
+them apart (`pre_came`), and the types hold the raiser's number, with every 3-bet
+their players faced added up. Folds in percent:
 
-| type | folds as the raiser | what the types hold |
+| type | folds as the raiser | what the types held |
 |---|---|---|
 | Nit | 45 | 46 |
 | TAG | 55 | 56 |
 | Tight-passive | 39 | 50 |
-| LAG | 47 | 49 |
+| LAG | 46 | 49 |
 | Loose-passive fish | 31 | 47 |
-| Whale | 18 | 40 |
-| Maniac | 37 | 38 |
+| Whale | 19 | 40 |
+| Maniac | 36 | 38 |
+
+*Heads-up hands.* About one hand in 25 of this pool was dealt to two players. The
+files list the blinds small one first even then, though the second player is the
+button and posts the small one, so `analyze_phh.py` took the two for each other: a
+big blind who checked was a limper, and a button who limped had done nothing. That
+hardly shows in the tables above, which are by table size, but the types pool every
+size, heads-up tables too. First in, in percent:
+
+| type | raises / limps | what the types held |
+|---|---|---|
+| Maniac | 60 / 13 | 33 / 55 |
+| LAG | 35 / 2 | 29 / 6 |
+| Whale | 17 / 51 | 16 / 52 |
+
+The other types moved by a point at most, and some players changed type: 579 maniacs
+instead of 743, 2,513 whales instead of 2,284.
 
 *Caveat that matters:* this is online play from July 2009. Live $2/2 in
 2026 is looser and stickier still (more limping, fewer 3-bets, less

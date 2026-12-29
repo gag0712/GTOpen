@@ -6,7 +6,8 @@ use super::*;
 use crate::{
     cfr::Solver,
     game::{Spot, SpotConfig},
-    query::PathStep,
+    icm::{icm_after_hand, malmuth_harville_groups},
+    query::{HandView, PathStep},
     tree::{BetSize, StreetSizing, TreeConfig, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN},
 };
 
@@ -167,9 +168,10 @@ fn browse_icm_final_table_first_bet_and_after_investing_sixteen_and_a_half() {
     for (path, old) in [(vec![act(1)], 1.36), (vec![act(0), act(1), act(2)], 8.07)] {
         let v = s.node_view(&path).unwrap();
         let ex = s.exploit_view(&path, 1).unwrap();
-        let idx = s.walk_path(&path).unwrap().node_idx;
+        let idx = s.walk_path(&path).unwrap().node_idx as usize;
         // Verify the fixture exercises the old chip offset from issue 346.
-        assert!((s.given_up(idx, 1) + v.put[1] - old).abs() < 0.005);
+        let given_up = s.spot.given_up(&s.spot.tree.nodes[idx], 1);
+        assert!((given_up + v.put[1] - old).abs() < 0.005);
         assert_eq!(v.players[1].hands[0].evs.as_ref().unwrap()[0], Some(0.0));
         assert_eq!(ex.hands[0].evs.as_ref().unwrap()[0], Some(0.0));
     }
@@ -209,8 +211,113 @@ fn browse_icm_pko_uses_the_fold_without_a_knockout() {
     }
     let lines = s.report_lines();
     assert!((lines["a1"].players[1].ev as f64 - 0.5 * call).abs() < 1e-4);
-    assert_eq!(lines[""].players[1].eq, Some(1.0));
-    assert!(lines[""].players[1].eqr.is_none());
+    let root = (&lines[""].players[1], s.node_view(&[]).unwrap());
+    assert_eq!(root.0.eq, Some(1.0));
+    let eqr = root.0.ev as f64 / root.1.worth.unwrap()[1];
+    let is = root.0.eqr.unwrap() as f64;
+    assert!((is - eqr).abs() < 1e-3, "{is} and {eqr}");
+}
+
+/// A call that wins a share `w` of the time and a bluff that gets a fold as
+/// often are worth `w` times the pot less what their chips cost, so they break
+/// even at cost over worth. The player who faces a bet reads what it meant to
+/// the one who made it. With one prize that is the sum in chips.
+#[test]
+fn prices_say_what_a_call_and_a_bluff_have_to_win() {
+    let act = |index| PathStep::Action { index };
+    let bounties = Bounties {
+        seats: vec![30.0, 5.0],
+        elsewhere: 5.0,
+        paid: 0.5,
+        start: 0.0,
+    };
+    let covered = PostflopIcm {
+        behind: Some(vec![10.0, 37.0]),
+        bounties: Some(bounties),
+        ..satellite(30.0)
+    };
+    let mut needed = Vec::new();
+    for icm in [satellite(30.0), covered] {
+        let tree = TreeConfig {
+            starting_pot: 10.0,
+            effective_stack: 10.0,
+            oop: sizing(&[100.0], &[]),
+            ip: sizing(&[], &[]),
+            icm: Some(icm),
+            ..TreeConfig::default()
+        };
+        // Queens beat the jacks and lose to the aces. The jacks beat nothing.
+        let ranges = ("AsAd,JsJd", "QhQc,KsQs:0.8");
+        let mut s = Solver::new(spot("2c3d7h8sKh", ranges.0, ranges.1, tree));
+        for _ in 0..25 {
+            s.iterate();
+        }
+        let root = s.prices(&[]).unwrap().unwrap();
+        assert_eq!((root.actions.len(), root.faced), (2, None));
+        assert_eq!(root.actions[0], None, "a check puts nothing in");
+        let bet = root.actions[1].unwrap();
+        let faced = s.prices(&[act(1)]).unwrap().unwrap();
+        assert_eq!(faced.faced, Some(bet));
+        assert_eq!(faced.actions[0], None, "a fold puts nothing in");
+        let call = faced.actions[1].unwrap();
+        let ev = |[cost, worth]: [f32; 2], w: f64| w * worth as f64 - cost as f64;
+        let v = s.node_view(&[act(1)]).unwrap();
+        let mut some = 0;
+        for h in v.players[1].hands.iter().filter(|h| h.reach > 0.0) {
+            let is = h.evs.as_ref().unwrap()[1].unwrap() as f64;
+            let by = ev(call, h.eq.unwrap() as f64);
+            assert!((is - by).abs() < 1e-4, "{}: {is} and {by}", h.combo);
+            some += (h.eq.unwrap() > 0.0 && h.eq.unwrap() < 1.0) as usize;
+        }
+        assert!(some > 0, "no hand that wins and loses");
+        let v = s.node_view(&[]).unwrap();
+        let jacks = v.players[0].hands.iter().find(|h| h.eq == Some(0.0));
+        let jacks = jacks.unwrap();
+        let (_, shares) = s.action_shares(&[act(1)], &[jacks.c1, jacks.c2]).unwrap();
+        let is = jacks.evs.as_ref().unwrap()[1].unwrap() as f64;
+        let by = ev(bet, shares[0]);
+        assert!((is - by).abs() < 1e-4, "{is} and {by}, folds {shares:?}");
+        // a check says nothing about a bet, and nobody acts after the call
+        assert_eq!(s.prices(&[act(0)]).unwrap().unwrap().faced, None);
+        assert_eq!(s.prices(&[act(1), act(1)]).unwrap(), None);
+        needed.push([call, bet].map(|[cost, worth]| cost as f64 / worth as f64));
+    }
+    // in chips both need a third: 10 to win 20 more
+    let [plain, bounty] = needed[..] else {
+        unreachable!()
+    };
+    assert!(plain[0] > 0.36 && plain[1] > 0.36, "{plain:?}");
+    assert!(
+        bounty[0] < 1.0 / 3.0,
+        "a bounty makes the call cheap: {bounty:?}"
+    );
+
+    let tree = |icm| TreeConfig {
+        starting_pot: 10.0,
+        effective_stack: 30.0,
+        oop: sizing(&[100.0], &[]),
+        icm,
+        ..TreeConfig::default()
+    };
+    let one = PostflopIcm {
+        payouts: vec![100.0, 0.0],
+        ..satellite(30.0)
+    };
+    for icm in [None, Some(one)] {
+        let s = Solver::new(spot("2c3d7h8sKh", "AsAd", "QhQc", tree(icm)));
+        assert_eq!(s.prices(&[act(1)]).unwrap(), None);
+        let nodes = &s.spot.tree.nodes;
+        let at = |path: &[PathStep]| &nodes[s.walk_path(path).unwrap().node_idx as usize];
+        let (root, bet, call) = (at(&[]), at(&[act(1)]), at(&[act(1), act(1)]));
+        for (got, want) in [
+            (s.spot.price(root, bet, 0), [10.0, 20.0]),
+            (s.spot.price(bet, call, 1), [10.0, 30.0]),
+        ] {
+            for (x, y) in got.iter().zip(want) {
+                assert!((x - y).abs() < 1e-5, "{got:?} and {want:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -247,8 +354,15 @@ fn browse_icm_check_only_runouts_reports_and_trust_use_the_same_loss() {
         let ev = root.players[p].hands[0].ev.unwrap();
         assert_eq!(chance.players[p].hands[0].ev, Some(ev));
         for key in ["", "a0,a0"] {
-            assert!((lines[key].players[p].ev - ev).abs() < 1e-4);
-            assert!(lines[key].players[p].eqr.is_none());
+            let line = &lines[key].players[p];
+            assert!((line.ev - ev).abs() < 1e-4);
+            // held against what winning the pot is worth, not its chips
+            let worth = root.worth.unwrap()[p];
+            assert!(worth > 1.0 && worth < 9.9, "{worth}");
+            if let (Some(eq), Some(is)) = (line.eq, line.eqr) {
+                let eqr = (ev / eq) as f64 / worth;
+                assert!((is as f64 - eqr).abs() < 1e-3, "{key}: {is} and {eqr}");
+            }
         }
     }
 
@@ -342,8 +456,11 @@ fn browse_side_game_fold_is_zero_and_only_the_chips_are_raked() {
             assert_eq!(v.players[1].hands[0].evs.as_ref().unwrap(), &want);
             assert_eq!(ex.hands[0].evs.as_ref().unwrap(), &want);
             let lines = s.report_lines();
-            assert_eq!(lines[""].players[1].eq, Some(1.0));
-            assert_eq!(lines[""].players[1].eqr.is_none(), side);
+            let root = &lines[""].players[1];
+            assert_eq!(root.eq, Some(1.0));
+            // (winning the side game is part of what the pot is worth)
+            let (is, eqr) = (root.eqr.unwrap(), root.ev / (10.0 + 2.0 * prize));
+            assert!((is - eqr).abs() < 1e-3, "{is} and {eqr}");
             assert_eq!(s.realization_observations().is_err(), side);
             assert_eq!(lines["a1"].players[1].ev, want[1].unwrap() * 0.5);
             let why = s.bet_reasons(&path, Some(0), Some(1), &[0]).unwrap();
@@ -530,6 +647,134 @@ fn winner_take_all_pays_chips() {
     assert!(folds > 3 && shows > 3, "{folds} folds, {shows} showdowns");
     // Bigger stacks hold more of a winner-take-all prize.
     assert!(icm.start_equity[1] > icm.start_equity[0]);
+}
+
+/// With one prize the prizes are chips, and so is what Browse, the best
+/// reply, the runouts and the reports say.
+#[test]
+fn one_prize_shows_what_chips_show() {
+    let solved = |icm: Option<PostflopIcm>| {
+        let tree = TreeConfig {
+            starting_pot: 12.0,
+            effective_stack: 30.0,
+            oop: sizing(&[50.0], &[100.0]),
+            ip: sizing(&[75.0], &[100.0]),
+            max_raises: 2,
+            icm,
+            ..TreeConfig::default()
+        };
+        let mut s = Solver::new(spot("Ks7d2c4h", "AA,KQ,76s", "QQ,AK,98s", tree));
+        (0..30).for_each(|_| s.iterate());
+        s
+    };
+    let chips = solved(None);
+    let mut one = solved(Some(PostflopIcm {
+        payouts: vec![100.0],
+        behind: Some(vec![30.0, 47.5]),
+        others: vec![20.0, 15.0],
+        field_groups: vec![],
+        bounties: None,
+    }));
+    let act = |index: usize| PathStep::Action { index };
+    let paths = [
+        vec![],
+        vec![act(1)],
+        vec![act(0), act(1)],
+        vec![act(0), act(0)],
+    ];
+    let shown = |s: &Solver| {
+        let views = paths.each_ref().map(|path| s.node_view(path).unwrap());
+        let best = [0, 1, 2].map(|k| {
+            let who = views[k].player.unwrap() as usize;
+            s.exploit_view(&paths[k], who).unwrap().hands
+        });
+        (views, best, s.report_lines())
+    };
+    let (views, best, lines) = shown(&chips);
+    // (the same play in both)
+    (one.regrets, one.strat) = (chips.regrets, chips.strat);
+    let (views_one, best_one, lines_one) = shown(&one);
+    let near = |a: Option<f32>, b: Option<f32>, what: &str| {
+        let far = (a.unwrap_or(0.0) - b.unwrap_or(0.0)).abs();
+        assert!(
+            a.is_some() == b.is_some() && far < 2e-3,
+            "{what}: {a:?} {b:?}"
+        );
+    };
+    for (a, b) in views.iter().zip(&views_one) {
+        assert!(a.worth.is_none());
+        for p in 0..2 {
+            assert!((b.worth.unwrap()[p] - a.pot).abs() < 1e-4, "{:?}", b.worth);
+            for (x, y) in a.players[p].hands.iter().zip(&b.players[p].hands) {
+                near(x.ev, y.ev, "EV");
+                let evs = |h: &HandView| h.evs.clone().unwrap_or_default();
+                assert_eq!(evs(x).len(), evs(y).len());
+                let pairs = evs(x).into_iter().zip(evs(y));
+                pairs.for_each(|(x, y)| near(x, y, "an action"));
+            }
+        }
+    }
+    for (x, y) in best.iter().flatten().zip(best_one.iter().flatten()) {
+        near(x.br_ev, y.br_ev, "the best reply");
+        near(x.cur_ev, y.cur_ev, "as played");
+    }
+    assert!(lines.len() > 10 && lines.len() == lines_one.len());
+    for (key, a) in &lines {
+        for (x, y) in a.players.iter().zip(&lines_one[key].players) {
+            near(Some(x.ev), Some(y.ev), key);
+            near(x.eqr, y.eqr, key);
+        }
+    }
+}
+
+/// The original's issue 346: what has been put in came back in chips where the
+/// EVs are prizes, so a fold was not 0.
+#[test]
+fn a_fold_is_zero_with_prizes() {
+    let bubble = |others: f64| PostflopIcm {
+        payouts: vec![50.0, 50.0],
+        behind: None,
+        others: vec![others],
+        field_groups: vec![],
+        bounties: None,
+    };
+    // stacks, the third player's, the bet; what giving up 5 costs, and what
+    // the pot with the bet in it is worth to the player who faces it
+    let cases = [
+        (20.0, 30.0, 150.0, 81.0 / 22.0, Some(15.5)),
+        (5.0, 40.0, 50.0, 23.0 / 3.0, None),
+    ];
+    for (stack, other, bet, lost, worth) in cases {
+        let tree = TreeConfig {
+            starting_pot: 10.0,
+            effective_stack: stack,
+            oop: sizing(&[bet], &[]),
+            ip: sizing(&[], &[]),
+            icm: Some(bubble(other)),
+            ..TreeConfig::default()
+        };
+        let s = spot("AsKd7c4h2s", "AA,KK,QJs,JTs,T9s", "AQ,AJ,KQ", tree);
+        let mut solver = Solver::new(s.clone());
+        (0..200).for_each(|_| solver.iterate());
+        let path = [PathStep::Action { index: 1 }];
+        let view = solver.node_view(&path).unwrap();
+        assert_eq!((view.player, &view.actions[0].kind[..]), (Some(1), "fold"));
+        let icm = s.icm.as_ref().unwrap();
+        assert!((icm.given_up(1, view.put) + lost).abs() < 1e-5);
+        if let Some(worth) = worth {
+            let got = view.worth.unwrap()[1];
+            assert!((got - worth).abs() < 1e-5, "{got}");
+        }
+        let best = solver.exploit_view(&path, 1).unwrap();
+        let shown = view.players[1].hands.iter().filter_map(|h| h.evs.as_ref());
+        let best = best.hands.iter().filter_map(|h| h.evs.as_ref());
+        let mut hands = 0;
+        for evs in shown.chain(best) {
+            assert!(evs[0].is_none_or(|ev| ev.abs() < 1e-6), "{evs:?}");
+            hands += evs[0].is_some() as usize;
+        }
+        assert!(hands > 40, "{hands}");
+    }
 }
 
 #[test]

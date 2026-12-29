@@ -1,9 +1,8 @@
 //! Line summaries of a solved three-player board: what a flop report keeps of
 //! each flop. The same keys, depths and weighting as the two-player
 //! `crate::report`, with a number per seat. A player who folded on the way is
-//! marked `out` and has no numbers. EVs count from giving up the pot, as in
-//! Browse (`query::display_ev`): in chips, without rake, those of the players
-//! still in it add up to the pot.
+//! marked `out` and has no numbers; the others' EVs add up to the pot (less
+//! rake).
 
 use std::{collections::BTreeMap, sync::OnceLock};
 
@@ -11,7 +10,7 @@ use rayon::prelude::*;
 
 use super::{
     eval::{compatible_mass, showdown_equity, terminal_cfv},
-    query::{action_views, display_ev},
+    query::{action_views, folds_for_prizes},
     solver::{Dealt, MwSolver},
     tree::{MwNode, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, NP},
 };
@@ -60,10 +59,7 @@ impl MwSolver {
             depth: 0,
         };
         self.lines_below(at, &cache, &mut out);
-        let chip_ev = spot.tree.config.chip_ev();
-        out.into_iter()
-            .map(|(k, v)| (k, finish(v, chip_ev)))
-            .collect()
+        out.into_iter().map(|(k, v)| (k, finish(v))).collect()
     }
 
     fn line_cats<'a>(&self, cache: &'a [OnceLock<Cats>], dealt: Dealt) -> &'a Cats {
@@ -110,8 +106,7 @@ impl MwSolver {
             KIND_TERM_FOLD | KIND_TERM_SHOWDOWN => {
                 if !dead {
                     for (p, v) in cfv.iter_mut().enumerate() {
-                        let dealt = at.dealt.as_slice();
-                        terminal_cfv::<f64>(spot, node, dealt, p, at.reach, v, None);
+                        terminal_cfv::<f64>(spot, node, at.dealt.as_slice(), p, at.reach, v, None);
                     }
                 }
                 if record {
@@ -178,16 +173,16 @@ impl MwSolver {
                 if record {
                     // EV going INTO the street, for the ribbon
                     let mut acc = LineAcc::new("chance", node.street, pot);
-                    self.note_seats(&mut acc, node, at, &cfv, dead, None, None, &[]);
+                    self.note_seats(&mut acc, node, at, &cfv, dead, None, None, None);
                     merge_into(out, at.key, acc);
                 }
             }
             KIND_ACTION => {
                 let q = node.player as usize;
                 let (na, nh) = (node.num_children as usize, spot.hands[q].len());
+                let folds = folds_for_prizes(spot, node, q);
+                let mut fold = None;
                 let sigma = self.average_strategy(at.node);
-                // with prizes or a side game the actor's EVs count from a fold
-                let mut each = Vec::new();
                 let mut mine = vec![0f32; nh];
                 for (a, play) in sigma.chunks_exact(nh).enumerate() {
                     for (x, (r, s)) in mine.iter_mut().zip(at.reach[q].iter().zip(play)) {
@@ -208,8 +203,8 @@ impl MwSolver {
                             *x += if p == q { play[i] * y } else { *y };
                         }
                     }
-                    if spot.icm.is_some() {
-                        each.extend(v.into_iter().nth(q));
+                    if folds == Some(a) {
+                        fold = v.into_iter().nth(q);
                     }
                 }
                 if record {
@@ -222,7 +217,7 @@ impl MwSolver {
                     let full = at.depth <= FULL_DEPTH[street.min(2)];
                     let cats = full.then(|| self.line_cats(cache, at.dealt));
                     let play = Some((&sigma[..], na));
-                    self.note_seats(&mut acc, node, at, &cfv, dead, cats, play, &each);
+                    self.note_seats(&mut acc, node, at, &cfv, dead, cats, play, fold.as_deref());
                     // a flop board's turn decision: the same numbers again
                     // under each thing this turn card did to the flop
                     if let ([card], 3, true) = (at.dealt.as_slice(), spot.board.len(), full) {
@@ -237,8 +232,8 @@ impl MwSolver {
     }
 
     /// Notes the seats still in the hand; equities and hand classes where
-    /// there are `cats`, the strategy where somebody acts (`play`), with the
-    /// values of `each` action where `display_ev` asks for them.
+    /// there are `cats`, the strategy where somebody acts (`play`), whose EVs
+    /// are counted from its `fold` where that is given.
     #[allow(clippy::too_many_arguments)]
     fn note_seats(
         &self,
@@ -249,9 +244,10 @@ impl MwSolver {
         dead: bool,
         cats: Option<&Cats>,
         play: Option<(&[f32], usize)>,
-        each: &[Vec<f32>],
+        fold: Option<&[f32]>,
     ) {
         let spot = &*self.spot;
+        let worth = spot.pot_worth(node).unwrap_or([acc.pot; NP]);
         for p in 0..NP {
             if node.live & (1 << p) == 0 {
                 acc.players[p].out = true;
@@ -268,19 +264,24 @@ impl MwSolver {
                     eq = Some(e);
                 }
             }
-            let acts = play.is_some() && p == node.player as usize;
-            let each = if acts { each } else { &[] };
-            let ev = display_ev(self, node, node.live, p, &mass, each);
+            // counted from giving up, as in Browse (`query::zeros`)
+            let given_up = spot.given_up(node, p);
+            let fold = fold.filter(|_| p == node.player as usize);
+            let valid: Vec<f64> = mass.iter().map(|&m| m as f64).collect();
             acc.note(
                 p,
                 &Seat {
                     reach: at.reach[p],
-                    valid: &mass.iter().map(|&m| m as f64).collect::<Vec<_>>(),
-                    ev: &|i| ev(cfv[p][i], i).unwrap_or(0.0) as f64,
+                    valid: &valid,
+                    ev: &|i| {
+                        let zero = fold.map_or(given_up, |f| f[i] as f64 / valid[i]);
+                        cfv[p][i] as f64 / valid[i] - zero
+                    },
+                    worth: worth[p],
                     eq: eq.as_deref(),
                     cats: cats.map(|c| &c[p][..]),
                 },
-                play.filter(|_| acts),
+                play.filter(|_| p == node.player as usize),
             );
         }
     }

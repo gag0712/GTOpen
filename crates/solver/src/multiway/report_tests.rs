@@ -19,18 +19,13 @@ fn act(index: usize) -> PathStep {
 }
 
 fn solved(isomorphism: bool, lock: Option<&[PathStep]>) -> MwSolver {
-    solved_for(|_| (), isomorphism, lock)
+    solved_for(None, isomorphism, lock)
 }
 
-/// `game` says what the pots are played for: chips when it changes nothing.
-fn solved_for(
-    game: impl Fn(&mut MwTreeConfig),
-    isomorphism: bool,
-    lock: Option<&[PathStep]>,
-) -> MwSolver {
+fn solved_for(prizes: Option<&str>, isomorphism: bool, lock: Option<&[PathStep]>) -> MwSolver {
     let bets = parse_sizes("75").unwrap();
     let mut tree = MwTreeConfig::uniform(30.0, 60.0, &bets, &[]);
-    game(&mut tree);
+    tree.icm = prizes.map(|p| serde_json::from_str(p).unwrap());
     let spot = MwSpot::new(MwSpotConfig {
         board: "AhKhQh".into(),
         ranges: ["JJ,AKs", "JJ,AKs,TT", "AA,JJ"].map(String::from),
@@ -95,7 +90,6 @@ fn check(s: &MwSolver, key: &str, line: &LineSummary) {
         let (want, _) = mean(who, &|h| h.strategy.as_ref().map(|x| x[a]));
         assert!((f as f64 - want).abs() < 1e-3, "{key} {f} {want}");
     }
-    let chips = s.spot.tree.config.chip_ev();
     let mut evs = 0.0;
     for p in 0..NP {
         let there = &line.players[p];
@@ -109,20 +103,20 @@ fn check(s: &MwSolver, key: &str, line: &LineSummary) {
         assert!((there.w as f64 - mass).abs() < 1e-3 * mass.max(1.0));
         evs += there.ev as f64;
         if let Some(eq) = there.eq {
-            let (want, _) = mean(p, &|h| h.eq);
-            assert!((eq as f64 - want).abs() < 1e-3, "{key}");
-            // how much of its share of the pot it gets, where EVs are chips
-            assert_eq!(there.eqr.is_some(), chips && want > 1e-9, "{key}");
-            let got = |eqr: f32| eqr as f64 * line.pot * want;
-            assert!(there.eqr.is_none_or(|x| (got(x) - ev).abs() < 5e-3));
+            assert!((eq as f64 - mean(p, &|h| h.eq).0).abs() < 1e-3, "{key}");
+            // how much of its share of the pot it gets, or of what that is worth
+            let worth = views[0].worth.map_or(line.pot, |w| w[p]);
+            let eqr = there.ev as f64 / (worth * eq as f64);
+            assert!((there.eqr.unwrap() as f64 - eqr).abs() < 5e-3, "{key}");
         }
         if let Some(cats) = &there.cats {
             let made: f32 = cats.made.iter().map(|c| c.w).sum();
             assert!((made - there.w).abs() < 1e-2 * there.w.max(1.0));
         }
     }
-    // chips without rake: the EVs share the pot
-    assert!(!chips || (evs - line.pot).abs() < 0.05, "{key} {evs}");
+    // no rake: the EVs share the pot (prizes change with who loses it, too)
+    let prizes = s.spot.icm.is_some();
+    assert!(prizes || (evs - line.pot).abs() < 0.05, "{key} {evs}");
 }
 
 /// Everybody checks the flop; a bet and one fold; and a river.
@@ -169,64 +163,16 @@ fn a_line_is_what_browse_shows_there() {
     }
 }
 
-/// With prizes and with a side game too, where EVs count from giving up the
-/// pot and there is no EQR.
+/// With prizes too, where a player who can fold is counted from that.
 #[test]
-fn a_line_is_what_browse_shows_with_prizes_and_a_side_game() {
-    let icm: crate::icm::postflop::PostflopIcm =
-        serde_json::from_str(r#"{"payouts":[50,30],"others":[45.0]}"#).unwrap();
-    let gains = vec![
-        vec![8.0, -4.0, -4.0],
-        vec![-2.0, 3.0, -1.0],
-        vec![-3.0, -3.0, 6.0],
-    ];
-    let prizes = solved_for(|t| t.icm = Some(icm.clone()), true, None);
-    let side = solved_for(|t| t.side_gains = Some(gains.clone()), true, None);
-    for s in [prizes, side] {
-        assert!(!s.spot.tree.config.chip_ev());
-        let lines = s.report_lines();
-        for key in &LINES[..6] {
-            check(&s, key, &lines[*key]);
-        }
-        // the ribbon's EV where a card comes
-        let next = &lines["a0,a0,a0"];
-        let views = views(&s, "a0,a0,a0");
-        for p in 0..NP {
-            let hands = &views[0].players[p].hands;
-            let w = |h: &crate::query::HandView| h.reach as f64 * h.valid as f64;
-            let mass: f64 = hands.iter().map(w).sum();
-            let ev: f64 = hands
-                .iter()
-                .map(|h| w(h) * h.ev.unwrap_or(0.0) as f64)
-                .sum::<f64>()
-                / mass;
-            assert!((next.players[p].ev as f64 - ev).abs() < 5e-3);
-        }
-    }
-}
-
-/// Two players' reports give no EQR under 2% equity. Browse gives three
-/// players one, and so does their report.
-#[test]
-fn a_seat_with_hardly_any_equity_has_its_eqr() {
-    let bets = parse_sizes("75").unwrap();
-    let spot = MwSpot::new(MwSpotConfig {
-        board: "Ks7h3d".into(),
-        // the first player needs the last two deuces
-        ranges: ["22", "77", "KK"].map(String::from),
-        tree: MwTreeConfig::uniform(30.0, 60.0, &bets, &[]),
-        seats: None,
-    });
-    let mut s = MwSolver::new(Arc::new(spot.unwrap()), Storage::F32);
-    (0..12).for_each(|_| s.iterate());
-    s.ensure_symmetric();
+fn with_prizes_a_line_is_what_browse_shows_there() {
+    let prizes = r#"{"payouts":[50,30],"others":[45.0]}"#;
+    let s = solved_for(Some(prizes), true, None);
     let lines = s.report_lines();
-    for key in ["", "a0", "a1"] {
-        check(&s, key, &lines[key]);
-        let seat = &lines[key].players[0];
-        assert!(seat.eq.is_some_and(|eq| eq > 0.0 && eq < 0.02), "{seat:?}");
-        assert!(seat.eqr.is_some(), "{key}");
+    for key in &LINES[..6] {
+        check(&s, key, &lines[*key]);
     }
+    assert!(node_view(&s, &[act(1)]).unwrap().worth.is_some());
 }
 
 #[test]

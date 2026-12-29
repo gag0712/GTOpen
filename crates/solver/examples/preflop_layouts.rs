@@ -138,14 +138,22 @@ fn time_layout(s: &mut PreflopSolver, layout: &str) -> Result<serde_json::Value,
 
 fn main() {
     // rounds only: no refresh of the learned flop values falls in the run
-    std::env::set_var("PREFLOP_LEAF_REFRESH", "1000000");
+    // SAFETY: no other thread runs yet.
+    unsafe { std::env::set_var("PREFLOP_LEAF_REFRESH", "1000000") };
     let games: Vec<String> = std::env::args().skip(1).collect();
     if games.is_empty() {
         eprintln!("usage: preflop_layouts config.json ...");
         std::process::exit(2);
     }
     let layouts = std::env::var("LAYOUTS").unwrap_or_else(|_| "whole,large".into());
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cache/preflop_eq169.bin");
+    // (the working folder's first: the program may run on another computer)
+    let here = "cache/preflop_eq169.bin";
+    let checkout = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cache/preflop_eq169.bin");
+    let path = if std::path::Path::new(here).exists() {
+        here
+    } else {
+        checkout
+    };
     let data = std::fs::read(path).expect("equity table");
     let eq = Arc::new(EquityTable::load_or_build(
         path,

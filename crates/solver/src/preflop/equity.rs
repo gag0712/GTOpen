@@ -141,7 +141,7 @@ fn deal_class(class: usize, used: u64, rng: &mut Rng) -> Option<(Card, Card)> {
 
 /// The 134,459 five-card boards that differ by more than a renaming of the
 /// suits, each with the number of boards it stands for (2,598,960 in all).
-fn distinct_boards() -> Vec<([Card; 5], u32)> {
+pub(super) fn distinct_boards() -> Vec<([Card; 5], u32)> {
     let mut renamings: Vec<[u8; 4]> = Vec::with_capacity(24);
     for code in 0..256u32 {
         let pm = [0, 2, 4, 6].map(|shift| (code >> shift & 3) as u8);
@@ -266,7 +266,7 @@ fn counted_over_boards(weigh: [u16; 2]) -> Vec<u32> {
 
 /// How often two hands split the pot, for every pair of classes: exact, and
 /// symmetric. A split counts as half a win in `EquityTable`, which is right
-/// for chips; a bounty is not paid in one, so those games need it apart.
+/// for chips; nobody goes out in one, so games with prizes need it apart.
 pub struct TieTable {
     /// t[i * 169 + j]
     pub t: Vec<f32>,
@@ -396,7 +396,7 @@ impl EquityTable {
             Some(samples) if samples != EXACT => {
                 Self::load_or_build("cache/preflop_eq169.bin", samples)
             }
-            _ => Self::load_or_build_exact(&crate::files::shipped(EXACT_PATH).to_string_lossy()),
+            _ => Self::load_or_build_exact(EXACT_PATH),
         }
     }
 
@@ -421,8 +421,10 @@ impl EquityTable {
         t
     }
 
+    /// The table that ships with GTOpen, else the one this computer stored.
     fn try_load(path: &str, samples: u32) -> Option<Self> {
-        let t = Self::values(&std::fs::read(path).ok()?, samples)?;
+        let read = |p: &std::path::Path| Self::values(&std::fs::read(p).ok()?, samples);
+        let t = read(&crate::assets::shipped(path)).or_else(|| read(path.as_ref()))?;
         Some(EquityTable::from_values(t, samples))
     }
 

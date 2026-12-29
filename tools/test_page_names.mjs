@@ -27,6 +27,6 @@ for (const { f, imports, code } of pages) {
     if (called && !own) missing.push(`${f}: ${name} (${from})`);
   }
 }
-assert.ok(pages.length > 70 && home.size > 600, `${pages.length} files, ${home.size} names`);
+assert.ok(pages.length > 90 && home.size > 800, `${pages.length} files, ${home.size} names`);
 assert.deepEqual(missing, []);
 console.log('page names: ok');

@@ -20,7 +20,7 @@ export const DEFAULT_NET_3P = 'v1';
 export const NET_3P_LEVEL = 29;
 /** The first one that takes it in a tournament game, and the stack-off rate
  *  that goes with it (preflop_icm.js): older ones refuse such a game. */
-export const NET_3P_PRIZES_LEVEL = 55;
+export const NET_3P_PRIZES_LEVEL = 60;
 
 /** The payout net a new tournament game uses (cache/leaf_net_icm_v1.bin). */
 export const DEFAULT_NET_ICM = 'v1';
@@ -38,8 +38,8 @@ export function valueTip(model, icm, three = false, prizes = false) {
   if (model === 'leafnet') {
     return 'Each hand is valued by how it plays after the flop, using the leaf net: a neural net trained on many thousands of real flop solves. ' +
       (three
-        ? 'It covers flops with two players, and a second net trained on solved three-player flops covers flops with three. Flops with four or more players and all-in pots use a simpler estimate. '
-        : 'It covers flops with two players. Bigger pots and all-in pots use a simpler estimate. ') +
+        ? 'It covers flops with two players, and a second net trained on solved three-player flops covers flops with three. Flops with four or more players are valued as if everyone checked to showdown. '
+        : 'It covers flops with two players. Flops with more players are valued as if everyone checked to showdown. ') +
       'Close decisions are the least reliable.' +
       (!icm ? ''
         : prizes
@@ -93,11 +93,6 @@ export function createLeafNet() {
     }),
     // whether the game on the form has the three-player net, where the server takes it
     three: () => !!net3,
-    // whether a new game of this kind would be valued by the same nets
-    // (heads-up there is no flop with three players)
-    today: (players, icm = null) => net === DEFAULT_NET
-      && (players < 3 || !(icm ? known3Icm : known3) || net3 === DEFAULT_NET_3P)
-      && (!icm || !knownIcm || netIcm === DEFAULT_NET_ICM),
     // a loaded game keeps its nets; no game (a fresh scenario) goes back to the defaults
     load(cfg) {
       net = netOf(cfg);

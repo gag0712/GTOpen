@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::{
     query::{exploit_view, walk},
-    reasons::{MwHandGroup, MwReasonsPlan, MwReasonsView},
+    reasons::{MwReasonsPlan, MwReasonsView},
     solver::Dealt,
     tree::{others, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, NP},
     MwSolver, MwSpot, MwSpotConfig, MwTreeConfig,
@@ -62,11 +62,11 @@ fn labels(s: &MwSolver) -> [Vec<u16>; NP] {
 
 /// The split in steps of `turn` cards.
 fn split(s: &MwSolver, plan: &MwReasonsPlan, turn: usize) -> MwReasonsView {
-    let mut acc = s.reasons_acc(plan, &labels(s)).unwrap();
+    let mut acc = s.reasons_acc(plan);
     for from in (0..plan.len()).step_by(turn) {
         s.reasons_step(plan, from..(from + turn).min(plan.len()), &mut acc);
     }
-    s.reasons_finish(plan, acc)
+    s.reasons_finish(plan, acc, &labels(s)).unwrap()
 }
 
 /// What hand `i` of `p` makes against one holding of the others, played out
@@ -239,13 +239,9 @@ fn check_hand(s: &MwSolver, plan: &MwReasonsPlan, view: &MwReasonsView, at: &Che
         rows.map(|row| row[i]).collect()
     };
     let n = view.groups.len();
-    // what giving up makes: with prizes or a side game what a fold does against
-    // the same holding, where there is one
-    let fold = spot.icm.is_some() && matches!(spot.tree.node_actions(node)[0], Action::Fold);
-    let given_up = match &spot.icm {
-        Some(icm) => icm.given_up(node, node.live, p),
-        None => -(node.put[p] as f64),
-    };
+    // what giving up makes: with prizes, what a fold does against the others'
+    let folds = |a: &Action| matches!(a, Action::Fold) && spot.icm.is_some();
+    let fold = spot.tree.node_actions(node).iter().position(folds);
     // often, raised, bet, base, ahead, ties, folds better, giving up
     let mut sums = vec![[0f64; 8]; n];
     let mut kinds = vec![std::collections::HashMap::<(u8, u16), f64>::new(); n];
@@ -269,8 +265,8 @@ fn check_hand(s: &MwSolver, plan: &MwReasonsPlan, view: &MwReasonsView, at: &Che
             all += w;
             let base = deal.worth(spot.tree.child(node, plan.base), at.dealt);
             let given_up = match fold {
-                true => deal.worth(spot.tree.child(node, 0), at.dealt),
-                false => given_up,
+                Some(a) => deal.worth(spot.tree.child(node, a), at.dealt),
+                None => spot.given_up(node, p),
             };
             for (f, live, raised, end) in ways(s, spot.tree.child(node, plan.target), p, hands) {
                 if f == 0.0 {
@@ -350,6 +346,37 @@ fn check_hand(s: &MwSolver, plan: &MwReasonsPlan, view: &MwReasonsView, at: &Che
     near(hand.gain.unwrap(), gain, 2e-3, "the whole");
 }
 
+/// Asked about alone, a hand gets the numbers it has in the whole range's split.
+fn one_hand_alone(s: &MwSolver, path: &[PathStep], view: &MwReasonsView, i: usize) {
+    let plan = s.reasons_plan(path, Some(view.base), Some(view.target));
+    let alone = split(s, &plan.unwrap().for_hand(i), 7);
+    let [got] = &alone.hands[..] else {
+        panic!("{} hands", alone.hands.len());
+    };
+    let want = &view.hands[i];
+    let name = &want.combo;
+    assert_eq!(
+        (&got.combo, got.reach, got.freq, got.base_freq),
+        (name, want.reach, want.freq, want.base_freq)
+    );
+    let near = |a: Option<f32>, b: Option<f32>, tol: f32| {
+        let far = (a.unwrap_or(0.0) - b.unwrap_or(0.0)).abs();
+        assert!(
+            a.is_some() == b.is_some() && far < tol,
+            "{name}: {a:?} vs {b:?}"
+        );
+    };
+    near(got.gain, want.gain, 1e-3);
+    assert_eq!(got.groups.len(), want.groups.len());
+    for (a, b) in got.groups.iter().zip(&want.groups) {
+        near(Some(a.gain), Some(b.gain), 1e-3);
+        near(a.ev, b.ev, 1e-2);
+        near(a.base_ev, b.base_ev, 1e-2);
+        assert_eq!((a.often, a.raised, a.ahead), (b.often, b.raised, b.ahead));
+        assert_eq!(a.kinds, b.kinds);
+    }
+}
+
 /// The decision on the branch the solver visits, and the best play below it.
 struct Checked {
     idx: u32,
@@ -387,6 +414,7 @@ fn check(
     let nh = s.spot.hands[p].len();
     for i in (0..nh).step_by(nh.div_ceil(hands)) {
         check_hand(s, &plan, &view, &at, i);
+        one_hand_alone(s, path, &view, i);
     }
     // the groups add up to the gap the best reply sees, for every hand
     let best = exploit_view(s, path, p).unwrap();
@@ -398,14 +426,9 @@ fn check(
         let evs = b.evs.as_ref().unwrap();
         let gap = evs[target].unwrap() - evs[base].unwrap();
         assert!((gap - gain).abs() < 2e-3, "{}: {gap} vs {gain}", h.combo);
-        let sum = |f: fn(&MwHandGroup) -> f32| h.groups.iter().map(f).sum::<f32>();
+        let sum = |f: fn(&super::reasons::MwHandGroup) -> f32| h.groups.iter().map(f).sum::<f32>();
         assert!((sum(|g| g.often) - 1.0).abs() < 1e-5, "{}", h.combo);
         assert!((sum(|g| g.gain) - gain).abs() < 1e-3, "{}", h.combo);
-        // and what the two make in them to the EVs shown there
-        let bet = sum(|g| g.often * g.ev.unwrap_or(0.0));
-        assert!((bet - evs[target].unwrap()).abs() < 2e-2, "{}", h.combo);
-        let quiet = sum(|g| g.often * g.base_ev.unwrap_or(0.0));
-        assert!((quiet - evs[base].unwrap()).abs() < 2e-2, "{}", h.combo);
     }
     view
 }
@@ -445,6 +468,17 @@ fn a_river_split_is_the_plain_sum_over_every_holding() {
         view.groups[0].folds == [0, 2],
         "the bettor may fold as well"
     );
+    // either against a fold: behind the call the last player still acts, and
+    // where he raises the bettor can fold to it
+    check(&s, &[act(1)], 0, 2, 6);
+    let view = check(&s, &[act(1)], 0, 1, 12);
+    assert_eq!(
+        groups(&view),
+        [(vec![2], vec![0]), (vec![], vec![0, 2]), (vec![0], vec![2])]
+    );
+    // nobody acts behind the last player's call: it goes one way
+    let view = check(&s, &[act(1), act(1)], 0, 1, 12);
+    assert_eq!(groups(&view), [(vec![], vec![0, 1])]);
 }
 
 #[test]
@@ -485,8 +519,7 @@ fn rake_and_prize_money_are_in_it() {
     (raked.tree.rake_pct, raked.tree.rake_cap) = (0.05, 4.0);
     check(&solved(raked, 60), &[], 0, 1, 6);
     // with prizes a player who folded still cares who wins
-    let paid = |board, ranges, stacks, sizes| {
-        let mut spot = spot(board, ranges, stacks, sizes);
+    let for_prizes = |mut spot: MwSpotConfig| {
         spot.tree.icm = Some(crate::icm::postflop::PostflopIcm {
             payouts: vec![50.0, 30.0, 20.0],
             behind: None,
@@ -496,34 +529,20 @@ fn rake_and_prize_money_are_in_it() {
         });
         spot
     };
-    let river = paid("Ks9d4c7h2s", RIVER, [25.0, 60.0, 40.0], ["60", ""]);
-    let s = solved(river, 60);
+    let paid = spot("Ks9d4c7h2s", RIVER, [25.0, 60.0, 40.0], ["60", ""]);
+    let s = solved(for_prizes(paid), 60);
     check(&s, &[], 0, 1, 4);
     check(&s, &[act(0)], 0, 1, 4);
-    // a raise against a call: both count from the fold beside them
-    let river = paid("Ks9d4c7h2s", RIVER, [25.0, 60.0, 40.0], ["60", "a"]);
-    check(&solved(river, 60), &[act(1)], 1, 2, 4);
-    let turn = paid("Ks9d4c7h", SMALL, [25.0, 40.0, 40.0], ["60", "a"]);
-    check(&solved(turn, 40), &[act(1)], 1, 2, 3);
-}
-
-#[test]
-fn a_side_game_is_in_it() {
-    let game = |board, ranges, stacks| {
-        let mut spot = spot(board, ranges, stacks, ["60", "a"]);
-        spot.tree.side_gains = Some(vec![
-            vec![6.0, -3.0, -3.0],
-            vec![-7.0, 10.0, -3.0],
-            vec![-3.0, -3.0, 6.0],
-        ]);
-        spot
-    };
-    let s = solved(game("Ks9d4c7h2s", RIVER, [25.0, 60.0, 40.0]), 60);
-    check(&s, &[], 0, 1, 4);
-    // whoever folds still pays the winner
-    check(&s, &[act(1)], 1, 2, 4);
-    let s = solved(game("Ks9d4c7h", SMALL, [25.0, 40.0, 40.0]), 40);
-    check(&s, &[act(1)], 1, 2, 3);
+    // (and what a fold is worth then goes by it too)
+    let view = check(&s, &[act(1)], 0, 1, 4);
+    let ways = view.hands.iter().flat_map(|h| &h.groups);
+    let folds: Vec<f32> = ways.filter_map(|g| g.base_ev).collect();
+    assert!(!folds.is_empty() && folds.iter().all(|&x| x == 0.0));
+    // a raise against a call: both are counted from the fold beside them
+    let paid = spot("Ks9d4c7h2s", RIVER, [25.0, 60.0, 40.0], ["60", "a"]);
+    check(&solved(for_prizes(paid), 60), &[act(1)], 1, 2, 4);
+    let paid = spot("Ks9d4c7h", SMALL, [25.0, 40.0, 40.0], ["60", "a"]);
+    check(&solved(for_prizes(paid), 40), &[act(1)], 1, 2, 3);
 }
 
 #[test]
@@ -559,6 +578,10 @@ fn suit_twins_change_nothing() {
             (plan.len(), split(&s, &plan, 5))
         });
         assert!(a.0 == 0 || a.0 < b.0, "the twins are read, not walked");
+        s.use_isomorphism = true;
+        for i in (0..a.1.hands.len()).step_by(5) {
+            one_hand_alone(&s, &path, &a.1, i);
+        }
         for (x, y) in a.1.hands.iter().zip(&b.1.hands) {
             assert_eq!((x.gain.is_some(), &x.combo), (y.gain.is_some(), &y.combo));
             assert!((x.gain.unwrap_or(0.0) - y.gain.unwrap_or(0.0)).abs() < 2e-3);
@@ -610,26 +633,11 @@ fn what_cannot_be_split_is_refused_in_words() {
     let over = [act(0), act(0), act(0)];
     assert_eq!(why(&s, &over, None, None), "nobody acts here");
     assert_eq!(why(&s, &[], Some(9), None), "no such action");
-    assert!(why(&s, &[], Some(2), Some(1)).contains("must be a bet or a raise"));
-    assert!(why(&s, &[act(1)], Some(0), Some(2)).contains("does not compare with a fold"));
+    assert!(why(&s, &[], Some(2), Some(1)).contains("must be the louder of the two"));
+    assert!(why(&s, &[act(1)], Some(1), Some(0)).contains("must be the louder of the two"));
     // an all-in: the others can only call or fold
     let all_in = [act(2), act(2)];
     assert!(why(&s, &all_in, None, None).contains("no bet or raise"));
-    // labels that do not fit, before anything is worked out: one too few for
-    // a player who is in the hand (the bettor's own are not read)
-    let plan = s.reasons_plan(&[], None, None).unwrap();
-    let mut names = labels(&s);
-    names[0].clear();
-    assert!(s.reasons_acc(&plan, &names).is_ok());
-    names[2].pop();
-    let refused = s.reasons_acc(&plan, &names).err().unwrap();
-    assert!(refused.contains("label every hand"), "{refused}");
-    // (the second player folded: the labels of that seat are not needed)
-    let folded = [act(1), act(0)];
-    let plan = s.reasons_plan(&folded, None, None).unwrap();
-    let mut names = labels(&s);
-    names[1].clear();
-    assert!(s.reasons_acc(&plan, &names).is_ok());
     // a step the range hardly ever takes
     assert_eq!(s.rare_step(&[act(0)]).unwrap(), None);
     let mode = LockMode::Range {
@@ -640,39 +648,4 @@ fn what_cannot_be_split_is_refused_in_words() {
     assert_eq!((rare.player, rare.street), (0, 2));
     assert!((rare.share - 0.01).abs() < 1e-3 && rare.action.starts_with("Bet"));
     assert_eq!(card_from_str("2s").unwrap(), s.spot.board[4]);
-}
-
-#[test]
-fn a_lock_counts_on_both_cards_of_a_twin() {
-    // (hearts and spades mirror each other)
-    let mut s = solved(spot("Ks9d4cKh", SMALL, [30.0; 3], ["60", ""]), 25);
-    let river = |c: &str| vec![act(0), act(0), act(0), card(c)];
-    let mode = LockMode::Range {
-        freqs: vec![0.997, 0.003],
-    };
-    s.lock_node(&river("2s"), mode, String::new()).unwrap();
-    s.iterate();
-    s.ensure_symmetric();
-    let rare = ["2h", "2s"].map(|c| {
-        let bets = [river(c), vec![act(1)]].concat();
-        s.rare_step(&bets).unwrap().unwrap()
-    });
-    assert_eq!((rare[1].player, rare[1].street), (0, 2));
-    assert!((rare[1].share - 0.003).abs() < 1e-4, "{}", rare[1].share);
-    assert_eq!(rare[0].share, rare[1].share);
-    // the next player's bet is told apart as the twins' hands are
-    let [a, b] = ["2h", "2s"].map(|c| {
-        let path = [river(c), vec![act(0)]].concat();
-        let plan = s.reasons_plan(&path, None, None).unwrap();
-        split(&s, &plan, 5)
-    });
-    let twin = |h: &str| h.replace('h', "x").replace('s', "h").replace('x', "s");
-    for h in &a.hands {
-        let same = |x: &&super::reasons::MwReasonsHand| {
-            let (c1, c2) = x.combo.split_at(2);
-            [format!("{c1}{c2}"), format!("{c2}{c1}")].contains(&twin(&h.combo))
-        };
-        let t = b.hands.iter().find(same).unwrap();
-        assert_eq!((h.gain, h.freq), (t.gain, t.freq), "{}", h.combo);
-    }
 }

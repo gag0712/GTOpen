@@ -85,8 +85,13 @@ pub fn shipped(name: &str) -> Option<&'static ShippedNet> {
 
 /// Where a shipped net's file is, if this build has it.
 pub fn shipped_path(net: &ShippedNet) -> Option<PathBuf> {
-    let path = crate::files::shipped(&format!("cache/{}", net.file));
-    path.is_file().then_some(path)
+    // the server runs from the repo root; tests run from crates/solver
+    [
+        crate::assets::shipped(&format!("cache/{}", net.file)),
+        Path::new("../../cache").join(net.file),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
 }
 
 fn repo_roots() -> Vec<PathBuf> {
@@ -437,7 +442,9 @@ mod tests {
         )
         .unwrap();
         // LEAFNET_WORK is process-wide: this is the only test that sets it
-        std::env::set_var("LEAFNET_WORK", &work);
+        // SAFETY: only Rust code reads the environment in these tests, and the
+        // standard library puts reads and writes behind one lock.
+        unsafe { std::env::set_var("LEAFNET_WORK", &work) };
         let out = list();
         let ids: Vec<&str> = out["nets"]
             .as_array()
@@ -504,7 +511,8 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.contains("snap-1k/r1"), "{err}");
-        std::env::remove_var("LEAFNET_WORK");
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("LEAFNET_WORK") };
         let _ = std::fs::remove_dir_all(&work);
     }
 }
