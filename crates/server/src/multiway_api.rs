@@ -128,6 +128,10 @@ pub struct MwStatus {
     /// one ran since a lock was set (the iteration count restarts with it).
     pub solves: u32,
     pub iteration: u32,
+    /// STOP left a round in the middle, and no check has measured since what
+    /// that part of it changed.
+    #[serde(skip)]
+    part_of_round: bool,
     pub exploit_pct: f64,
     /// How accurate the strategies Browse reads are while a solve runs (as in
     /// the two-player status): None until this solve has some to show, and
@@ -819,6 +823,7 @@ fn forget_accuracy(status: &Mutex<MwStatus>, base: u32) {
 fn record(status: &Mutex<MwStatus>, pr: &solver::multiway::MwProgress, base_iter: u32, gpu: bool) {
     let mut st = lock_unpoisoned(status);
     st.iteration = pr.iteration;
+    st.part_of_round = false;
     st.exploit_pct = pr.exploit_pct_pot;
     st.gaps = pr.gaps;
     st.evs = pr.evs;
@@ -973,6 +978,7 @@ fn on_metal(
         let round = Instant::now();
         if !gpu.iterate_until(&|| ending.asked())? {
             part = gpu.iteration > 0;
+            lock_unpoisoned(status).part_of_round = part;
             break;
         }
         if check.is_zero() {
@@ -1186,6 +1192,7 @@ fn on_card(
         };
         if !g.iterate_until(&enough)? {
             part = g.iteration > 0;
+            lock_unpoisoned(status).part_of_round = part;
             break;
         }
         synced = false;
@@ -1362,6 +1369,7 @@ fn on_cpu(
         };
         if !s.iterate_until(&enough) {
             part = s.iteration > 0;
+            lock_unpoisoned(status).part_of_round = part;
             break;
         }
         bare = false;
@@ -1681,11 +1689,18 @@ pub(crate) fn save_path(name: &str) -> Result<std::path::PathBuf, ApiError> {
     crate::named_file(SAVE_DIR, &name, "gtomw").map_err(bad_request)
 }
 
-/// The last accuracy the loaded spot was measured at (percent of the pot), and
-/// after how many rounds.
+impl MwStatus {
+    /// The last accuracy the spot was measured at (percent of the pot), and
+    /// after how many rounds. None once a part of the next round came on top.
+    fn measured(&self) -> Option<(u32, f64)> {
+        let last = self.history.last().filter(|_| !self.part_of_round);
+        last.map(|h| (h.iteration, h.exploit_pct))
+    }
+}
+
+/// `MwStatus::measured` of the loaded spot.
 pub(crate) fn measured() -> Option<(u32, f64)> {
-    let st = lock_unpoisoned(&MW.status);
-    st.history.last().map(|h| (h.iteration, h.exploit_pct))
+    lock_unpoisoned(&MW.status).measured()
 }
 
 #[derive(Deserialize)]
@@ -2193,6 +2208,75 @@ mod ending_tests {
         assert!(!e.overdue());
         e.stop.store(true, Ordering::Relaxed);
         assert!(e.overdue());
+    }
+
+    /// STOP comes in a round after a check, with no time for another. The
+    /// accuracy on show is from before that round, and a save has none.
+    #[test]
+    fn a_part_of_a_round_nobody_measured_has_no_accuracy() {
+        let bets = solver::tree::parse_sizes("66").unwrap();
+        let ranges = [
+            "22+,A2s+,KTs+,QJo",
+            "77+,A8s+,KQo,J9s+",
+            "TT+,ATo+,T8s+,65s",
+        ];
+        let spot = MwSpot::new(MwSpotConfig {
+            board: "Ks9d4c7h".into(),
+            ranges: ranges.map(String::from),
+            tree: MwTreeConfig::uniform(30.0, 90.0, &bets, &bets),
+            seats: None,
+        });
+        let solver = MwSolver::new(Arc::new(spot.unwrap()), Storage::Compressed);
+        let solver = Mutex::new(solver);
+        let req = SolveRequest {
+            max_iterations: 100_000_000,
+            target_exploit_pct: 0.0,
+            check_every: Some(1),
+            engine: None,
+            algorithm: None,
+        };
+        let mut parts = 0;
+        for later in 0..60 {
+            let (status, e) = (Mutex::default(), ending());
+            e.since.set(Instant::now() - LAST_WORDS).unwrap();
+            let begun = Begun {
+                base: lock_unpoisoned(&solver).iteration,
+                moved: false,
+                start: Instant::now(),
+                warm: false,
+            };
+            std::thread::scope(|scope| {
+                let solve = scope.spawn(|| on_cpu(&solver, &e, &status, &req, &begun));
+                while lock_unpoisoned(&status).history.is_empty() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                std::thread::sleep(Duration::from_millis(7 * later));
+                e.stop.store(true, Ordering::Relaxed);
+                assert_eq!(solve.join().unwrap(), "stopped");
+            });
+            let solver = lock_unpoisoned(&solver);
+            let real = solver.progress(0.0);
+            let of_it = |st: &MwStatus| {
+                let last = st.measured().filter(|m| m.0 == solver.iteration);
+                last.map(|m| m.1)
+            };
+            let st: MwStatus = lock_unpoisoned(&status).clone();
+            let last = st.history.last().unwrap();
+            if let Some(pct) = of_it(&st) {
+                assert!((pct - real.exploit_pct_pot).abs() < 1e-6, "{pct}");
+            } else if last.iteration == solver.iteration {
+                assert_ne!(last.exploit_pct, real.exploit_pct_pot);
+                parts += 1;
+            }
+            // measured after all
+            record(&status, &real, 0, false);
+            let now = of_it(&lock_unpoisoned(&status));
+            assert_eq!(now, Some(real.exploit_pct_pot));
+            if parts == 3 {
+                return;
+            }
+        }
+        panic!("STOP came in the middle of a round {parts} times");
     }
 
     #[test]
