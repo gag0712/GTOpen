@@ -357,7 +357,7 @@ pub(crate) enum Shown {
 impl Game {
     fn mb(&self) -> f64 {
         match self {
-            Self::Two(r) => mb_of(&r.solver),
+            Self::Two(r) => mb_of(&r.solver) + r.branch_lock_bytes() as f64 / 1e6,
             Self::Three(r) => mw_mb(&r.solver),
         }
     }
@@ -438,7 +438,9 @@ fn build(branch: &Decision, sizes: Option<&[BetSize]>, room: f64) -> Result<Buil
         Decision::Two(b) => {
             let spot = b.spot(sizes, limit).map_err(error)?;
             let b = b.clone();
-            let need = |storage| (b.solve_bytes(&spot, storage) + spot.tree_bytes()) as f64 / 1e6;
+            let need = |storage| {
+                (b.solve_bytes(&spot, storage) + b.lock_bytes() + spot.tree_bytes()) as f64 / 1e6
+            };
             // A model moves only mixed hands. Rounding a small share to
             // zero can change the read even when the baseline EV agrees.
             let storage = match policy {

@@ -297,6 +297,11 @@ impl Branch {
         self.read.is_some()
     }
 
+    /// The branch retains its locks when the new solver takes its own copy.
+    pub fn lock_bytes(&self) -> u64 {
+        self.locks.bytes()
+    }
+
     /// The arenas, manual locks, and an upper bound for a model's locks
     /// and second villain. The tree itself is counted separately.
     pub fn solve_bytes(&self, spot: &Spot, storage: Storage) -> u64 {
@@ -357,6 +362,10 @@ impl Branch {
 }
 
 impl Resized {
+    pub fn branch_lock_bytes(&self) -> u64 {
+        self.branch.lock_bytes()
+    }
+
     /// The baseline strategy of a player model is still being learned.
     pub fn preparing_model(&self) -> bool {
         self.branch.has_model() && self.solver.read_villain().is_none()
