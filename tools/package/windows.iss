@@ -19,7 +19,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-; The running server holds this mark (crates/server/src/quit.rs). Setup and
+; The running server holds this mark (crates/server/src/main.rs). Setup and
 ; uninstaller then ask the user to quit GTOpen; they never end it themselves,
 ; since it may be solving.
 AppMutex=GTOpenServerRunning

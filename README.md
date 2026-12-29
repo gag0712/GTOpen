@@ -34,7 +34,7 @@ Get the file for your computer from the [releases page](https://github.com/Matth
 
 These warnings are about the missing certificate, not about something found in the file. Only click past them for a file from the releases page above. `SHA256SUMS.txt` there lists the checksum of each file.
 
-GTOpen opens in your browser at **http://127.0.0.1:3737** and answers only your own computer. Closing the page leaves it running; open the app again to get the page back. **QUIT**, at the right of the top bar, ends it and asks first when something is still being solved.
+GTOpen opens in your browser at **http://127.0.0.1:3737** and answers only your own computer. Closing the page leaves it running; open the app again to get the page back. To stop it, wait for saves to finish, then end `gto-server` in Activity Monitor on Mac or `gto-server.exe` (on older PCs, `gto-server-older-pc.exe`) in Task Manager on Windows.
 
 Your work is not in the program's folder:
 
@@ -43,7 +43,7 @@ Your work is not in the program's folder:
 | Mac | `~/Library/Application Support/GTOpen` |
 | Windows | `%LOCALAPPDATA%\GTOpen` |
 
-To update, save, press QUIT and install the newer file over the old one. GTOpen does not look for new versions by itself. Removing the app leaves that folder alone; delete it yourself if you no longer want it. To bring saves from a source build, quit GTOpen and copy the contents of its `saves` folder into the `saves` folder there.
+To update, save, stop the server as described above and install the newer file over the old one. GTOpen does not look for new versions by itself. Removing the app leaves that folder alone; delete it yourself if you no longer want it. To bring saves from a source build, quit GTOpen and copy the contents of its `saves` folder into the `saves` folder there.
 
 ### Build it from the source
 

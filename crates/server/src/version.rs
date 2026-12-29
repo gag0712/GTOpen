@@ -149,7 +149,7 @@ fn replaced(started_as: Option<&Option<Release>>, now: &Option<Release>) -> bool
 /// `version` and `date` are null when no change log is found, `commit`
 /// outside a git checkout. `server_level` is this program's own, not the
 /// checkout's. `packaged` is true for an installed GTOpen (the macOS app, the
-/// Windows setup), which has no checkout to pull and quits from the page;
+/// Windows setup), which has no checkout to pull;
 /// `replaced` when another version was put over it since it started.
 pub fn version_info(repo: &Path) -> serde_json::Value {
     let release = release_of(repo);

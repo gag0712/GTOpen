@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.134.3 - 2026-12-29
+
+- The installed app no longer has a QUIT button in the browser. Wait for saves to finish, then stop gto-server in Activity Monitor on Mac or Task Manager on Windows.
+
 ## 1.134.2 - 2026-12-29
 
 - Three and four players: when you press STOP on a large flop, there may be no time to measure the accuracy once more. A save made then no longer comes with the accuracy from just before, which was not quite that of the play in it. It says none, and SOLVE measures it again.

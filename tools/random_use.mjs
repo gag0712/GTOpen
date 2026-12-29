@@ -408,7 +408,7 @@ const fence = () => page(() => {
 /** In the page: does one thing somebody could do there, and says what. */
 function anything(r, words) {
   const seen = e => e.offsetParent && e.getBoundingClientRect().width > 1 && getComputedStyle(e).visibility !== 'hidden';
-  const no = e => e.disabled || e.closest('#app-quit, #share-item, #share-panel, .version, [type=file]');
+  const no = e => e.disabled || e.closest('#share-item, #share-panel, .version, [type=file]');
   const windows = [...document.querySelectorAll('dialog[open], [role=dialog]')].filter(seen);
   const all = (selector, more = () => true) => [...(r[5] < 0.7 && windows.at(-1) || document).querySelectorAll(selector)].filter(e => seen(e) && !no(e) && more(e));
   const kinds = [['button, [role=button], summary, .cell, td, th, li, [tabindex]', 0.7], ['select', 0.1], ['input:not([type=checkbox], [type=range]), textarea', 0.12],

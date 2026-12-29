@@ -96,9 +96,8 @@ The reason stands under SOLVE (see above). The likely ones:
 A report says above its table how many boards the processor solved, and why. My
 Hands leaves such hands out if you tick **GPU only**, and says why there too.
 
-After a new driver stop GTOpen before you start it again: **QUIT** at the top
-right in the installed app, and from the source code `gto-server.exe` in Windows'
-Task Manager. Save first.
+After a new driver, wait for saves to finish, then stop `gto-server.exe` or
+`gto-server-older-pc.exe` in Windows' Task Manager and start GTOpen again.
 
 ## The check
 

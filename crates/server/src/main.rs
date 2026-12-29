@@ -53,7 +53,6 @@ mod pipeline;
 mod practice;
 mod practice_three;
 mod preflop_game;
-mod quit;
 mod rangelab;
 mod report_card;
 mod report_queue;
@@ -8145,6 +8144,23 @@ fn try_amd_card_apart() {
     solver::hip::apart::try_first(WORD, "cache/amd_card_tried.txt".into());
 }
 
+/// Keep the installer and uninstaller from replacing a running server.
+#[cfg(windows)]
+fn hold_running_mark() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(
+            attributes: *const std::ffi::c_void,
+            owner: i32,
+            name: *const u16,
+        ) -> *mut std::ffi::c_void;
+    }
+    let name: Vec<u16> = "GTOpenServerRunning\0".encode_utf16().collect();
+    // SAFETY: the name is nul-terminated and lives through the call. Windows
+    // closes the handle when the process exits.
+    unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+}
+
 #[tokio::main]
 async fn main() {
     #[cfg(feature = "gpu")]
@@ -8178,7 +8194,6 @@ async fn main() {
 
     let app = Router::new()
         .route("/api/version", get(version::get_version))
-        .route("/api/quit", post(quit::quit))
         .route("/api/spot", post(build_spot))
         .route("/api/spot/positions", post(set_positions))
         .route("/api/solve", post(start_solve))
@@ -8378,12 +8393,12 @@ async fn main() {
         }
     };
     println!("GTO solver running at http://{shown}");
-    let served = if solver::assets::package_dir().is_some() {
-        quit::serve_until_quit(listener, app).await
-    } else {
-        axum::serve(listener, app).await
-    };
-    if let Err(error) = served {
+    if solver::assets::package_dir().is_some() {
+        #[cfg(windows)]
+        hold_running_mark();
+        version::started();
+    }
+    if let Err(error) = axum::serve(listener, app).await {
         eprintln!("server error: {error}");
         std::process::exit(1);
     }

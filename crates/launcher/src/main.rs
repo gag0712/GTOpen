@@ -5,8 +5,7 @@
 //! (see `crates/solver/src/assets.rs`), opens the browser and ends. When
 //! GTOpen already runs it only opens the page. It ends right away on purpose:
 //! macOS sends a second click on an app that is still open to the running
-//! program, and only a new launcher can open the page again. The page's QUIT
-//! button ends the server.
+//! program, and only a new launcher can open the page again.
 //!
 //! For tests: `GTOPEN_DATA` names another data folder, `PORT` another port,
 //! and `GTOPEN_NO_BROWSER=1` prints what would be opened or shown.

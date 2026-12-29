@@ -19,7 +19,7 @@ export const RESTART_TIP = 'This page is newer than the GTOpen program that is r
 
 /** The same for an installed GTOpen (the Mac app, the Windows setup): there is nothing to rebuild. */
 export const RESTART_TIP_INSTALLED = 'This page is newer than the GTOpen program that is running, so some things will be missing or wrong. ' +
-  'Save your work, press QUIT, then open GTOpen again.';
+  'Wait for saves to finish, stop gto-server in Activity Monitor or Task Manager, then open GTOpen again.';
 
 /** Where an installed GTOpen's new versions are. Nothing looks there by itself. */
 export const RELEASES_URL = 'https://github.com/MatthewPDingle/GTOpen/releases';

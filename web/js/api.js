@@ -160,8 +160,6 @@ export const api = {
   stop: () => req('POST', postflop('stop')),
   status: () => players === 3 ? req('GET', postflop('status')).then(mwStatus) : req('GET', postflop('status')),
   version: () => req('GET', '/api/version'),
-  /** End an installed GTOpen; 409 names what is running unless `force`. */
-  quit: force => req('POST', '/api/quit', { force }),
   /** Name the two players of the loaded two-player spot (labels only, no rebuild). */
   setPositions: positions => req('POST', '/api/spot/positions', { positions }),
   // `light`: only the strategy is wanted. A three-player node can then leave
