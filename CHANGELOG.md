@@ -6,6 +6,8 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 
 - Three and four players: when you press STOP on a large flop, there may be no time to measure the accuracy once more. A save made then no longer comes with the accuracy from just before, which was not quite that of the play in it. It says none, and SOLVE measures it again.
 - Browse: SOLVE CLOSER and OTHER BET SIZES stay under a memory limit you set yourself (`SOLVER_MEM_MB`) against a player model too. Its locks are in memory three times then, and were counted once.
+- Preflop Lab, node locking against a player model: with one of the model's decisions locked, it folded a wrong share of its hands to the next raise. Its "fold to" numbers are now shares of the hands the lock left it. Before, they counted the hands the model would have had without the lock.
+- The same goes for a model you painted some all-in hands into. Those have nothing left to decide, and no longer count among the hands that fold to a 3-bet or call it.
 - This arrives the next time GTOpen is restarted (it rebuilds itself).
 
 ## 1.134.1 - 2026-12-29
