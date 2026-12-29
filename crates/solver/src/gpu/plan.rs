@@ -1306,7 +1306,7 @@ impl GpuPlan {
         let mut local: Vec<[usize; 2]> = vec![[0; 2]; groups.len()];
         for ni in 0..n {
             let node = &spot.tree.nodes[ni];
-            if node.kind != KIND_ACTION || layout.level[ni] == u32::MAX {
+            if !node.has_data() || layout.level[ni] == u32::MAX {
                 self.node_data_off[ni] = u64::MAX;
                 continue;
             }
@@ -1730,7 +1730,9 @@ impl HuLayout {
                 added = children.len();
                 let p = plan.node_player[ni] as usize;
                 owners[s][p] += added;
-                elements[s][p] += added * plan.nh[p];
+                if plan.node_data_off[ni] != NO_DATA {
+                    elements[s][p] += added * plan.nh[p];
+                }
             } else {
                 for (card, &child) in children.iter().enumerate() {
                     if child == SENTINEL || plan.cfv_slot[child as usize] == u32::MAX {
@@ -2225,7 +2227,7 @@ mod tests {
                             for ni in 0..plan.num_nodes {
                                 let node = &spot.tree.nodes[ni];
                                 let reached = layout.level[ni] != u32::MAX;
-                                if node.kind != KIND_ACTION || node.player as usize != p {
+                                if !node.has_data() || node.player as usize != p {
                                     continue;
                                 }
                                 if !reached {
