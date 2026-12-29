@@ -15,6 +15,7 @@
 //! (`branch_gpu`), else on the processor.
 
 use std::{
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, Weak,
@@ -297,7 +298,14 @@ pub(crate) fn room_mb(session_mb: f64) -> f64 {
     }
 }
 
-/// Build one menu's tree if it fits in memory.
+/// What the locks of a solve take: those of a model on every decision of a
+/// player are about half as much as the solve itself.
+fn bytes_of(locks: &HashMap<u32, Vec<f32>>) -> u64 {
+    locks.values().map(|sigma| sigma.len() as u64 * 4).sum()
+}
+
+/// Build one menu's tree if it fits in memory; it comes with the MB its solve
+/// will take.
 fn build(branch: &Decision, sizes: Option<&[BetSize]>, room: f64) -> Result<(Tree, f64), String> {
     let too_big = || {
         format!(
@@ -421,7 +429,7 @@ pub(crate) async fn loaded(
 struct Read {
     branch: Decision,
     from: From,
-    /// MB the solve itself takes up.
+    /// MB the solve itself takes up, and the branch with its copy of the locks.
     held: f64,
     /// `ResizeStatus::hands`.
     hands: String,
@@ -470,7 +478,7 @@ fn read(
             let step = s.step_under(&path, LEFTOVERS, false).map_err(bad_request)?;
             (
                 Of::Two(Arc::new(s.branch_at(&path).map_err(bad_request)?)),
-                s.arena_bytes() + s.spot.tree_bytes(),
+                s.arena_bytes() + s.spot.tree_bytes() + bytes_of(&s.locks),
                 step.map(|x| leftover_hands(&name_of(&s, x.player), &x)),
                 Of::Two(Arc::downgrade(solver)),
             )
@@ -488,12 +496,13 @@ fn read(
             let step = s.step_under(&path, LEFTOVERS, false).map_err(bad_request)?;
             (
                 Of::Three(Arc::new(s.branch_at(&path).map_err(bad_request)?)),
-                s.arena_bytes() + s.spot.tree.bytes(),
+                s.arena_bytes() + s.spot.tree.bytes() + bytes_of(&s.locks),
                 step.map(|x| leftover_hands(&who(x.player), &x)),
                 Of::Three(Arc::downgrade(solver)),
             )
         }
     };
+    let held = held + both!(&branch, b => b.lock_bytes());
     Ok(Read {
         branch,
         held: held as f64 / 1e6,
@@ -1108,6 +1117,38 @@ mod tests {
 
     /// A lock behind an action the sizes have too comes along. One that a
     /// size leaves behind is said before anything starts, whichever size.
+    /// Locks that come along are there three times: in the open solve, in what
+    /// was read out of it and in the solve of that.
+    #[test]
+    fn locks_count_as_memory() {
+        let (_, solver) = session(100);
+        let bare = {
+            let mut s = lock_unpoisoned(&solver);
+            let freqs = vec![0.75, 0.25];
+            s.lock_node(&[act(0)], LockMode::Range { freqs }, "IP".into())
+                .unwrap();
+            s.iterate();
+            s.arena_bytes() + s.spot.tree_bytes()
+        };
+        let open = Of::Two(solver.clone());
+        let read = read(&open, Arc::default(), vec![act(0)], true).unwrap();
+        let locks = both!(&read.branch, b => b.lock_bytes());
+        let theirs = bytes_of(&lock_unpoisoned(&solver).locks);
+        assert!(locks > 0 && theirs > 0);
+        let held = (bare + theirs + locks) as f64 / 1e6;
+        assert!((read.held - held).abs() < 1e-9, "{} for {held}", read.held);
+        let (tree, mb) = build(&read.branch, None, 1000.0).unwrap();
+        let Of::Two(again) = solver_of(tree) else {
+            panic!("two players are in this spot")
+        };
+        let s = &again.solver;
+        let takes = s.arena_bytes() + s.spot.tree_bytes() + bytes_of(&s.locks);
+        assert!(
+            (mb - takes as f64 / 1e6).abs() < 1e-9,
+            "{mb} MB for {takes}"
+        );
+    }
+
     #[tokio::test]
     async fn sizes_take_the_locks_behind_them_along() {
         let (state, solver) = session(100);
