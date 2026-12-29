@@ -216,12 +216,12 @@ fn split(
             if let Some(rare) = s.rare_step(&line).map_err(bad_request)? {
                 // (the page shows no more than 180 characters)
                 return Err(bad_request(format!(
-                    "Nothing after \"{}\" on the {} is solved: {} takes it only {:.1}% of the time. \
+                    "Nothing after \"{}\" on the {} is solved: {} takes it {} of the time. \
                      WHY needs that play: give it some weight in NODE LOCKING there and solve again.",
                     rare.action,
                     streets[rare.street as usize],
                     s.spot.seat_name(rare.player as usize),
-                    rare.share * 100.0
+                    crate::why::how_seldom(rare.share)
                 )));
             }
         }

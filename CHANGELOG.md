@@ -2,6 +2,10 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.134.4 - 2026-12-30
+
+- With three players, WHY now says “less than 0.1%” when a play is so rare that its frequency could round to 0.0%.
+
 ## 1.134.3 - 2026-12-29
 
 - The installed app no longer has a QUIT button in the browser. Wait for saves to finish, then stop gto-server in Activity Monitor on Mac or Task Manager on Windows.

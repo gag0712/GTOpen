@@ -361,12 +361,15 @@ pub(crate) fn name_of(solver: &Solver, player: u8) -> String {
 /// often.
 fn seldom(rare: &RareStep) -> (&'static str, String) {
     let street = ["flop", "turn", "river"][(rare.street as usize).min(2)];
-    let often = if rare.share < 0.001 {
+    (street, how_seldom(rare.share))
+}
+
+pub(crate) fn how_seldom(share: f32) -> String {
+    if share < 0.001 {
         "less than 0.1%".to_string()
     } else {
-        format!("only {:.1}%", rare.share * 100.0)
-    };
-    (street, often)
+        format!("only {:.1}%", share * 100.0)
+    }
 }
 
 /// Words for a decision that sits behind a step of `who` nobody was trained
@@ -537,6 +540,13 @@ fn line_copy(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rare_actions_do_not_round_down_to_zero() {
+        assert_eq!(super::how_seldom(0.00001), "less than 0.1%");
+        assert_eq!(super::how_seldom(0.00099), "less than 0.1%");
+        assert_eq!(super::how_seldom(0.001), "only 0.1%");
+    }
+
     use super::*;
     use crate::{install_session, Session, StatusInfo};
     use solver::{Spot, SpotConfig};
