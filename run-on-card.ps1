@@ -19,7 +19,7 @@ param(
 )
 
 $Repository = 'https://github.com/gag0712/GTOpen.git'
-$Branch = 'amd-cards-upstream'
+$Branch = 'amd-test-920faec8'
 # a step that takes longer than this hangs, and the next one gets its turn
 $LongestMinutes = 60
 
@@ -150,7 +150,7 @@ if ($code -ne 0) {
     Stop-Here 'Git could not get the code: the lines above say why.'
 }
 $null = New-Item -ItemType Directory -Force -Path $Logs
-if ((& git -C $Folder rev-parse HEAD) -ne '09a75d82b1edf96ea42f64ec4541f77d3d898520') {
+if ((& git -C $Folder rev-parse HEAD) -ne '920faec8061250969155c67bb8c9d3a418bb21e5') {
     Stop-Here 'The branch changed since this test was prepared. Please check the revision.'
 }
 
