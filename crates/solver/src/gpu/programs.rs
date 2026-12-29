@@ -175,7 +175,7 @@ mod tests {
         assert_ne!(file_name("a\nb\n", 86), file_name("a\nb\n", 89));
     }
 
-    /// Every `.cu` file is in [`texts`], or belongs to research builds only.
+    /// Every NVIDIA `.cu` file is in [`texts`], or belongs to research builds only.
     /// A new one must be put into one of the two.
     #[test]
     fn no_program_is_forgotten() {
@@ -198,7 +198,10 @@ mod tests {
             for entry in std::fs::read_dir(folder).unwrap().flatten() {
                 let path = entry.path();
                 if path.is_dir() {
-                    files(&path, into);
+                    // HIP has AMD-only kernels and self-tests.
+                    if entry.file_name() != "hip" {
+                        files(&path, into);
+                    }
                 } else if path.extension().is_some_and(|x| x == "cu") {
                     into.push(path);
                 }
