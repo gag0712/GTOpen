@@ -76,7 +76,8 @@ node tools/compare_solver/compare.mjs                 # all of them; the flops t
 node tools/compare_solver/compare.mjs river turn      # some of them
 ```
 
-Other spots can be added to the list at the top of `compare.mjs`.
+Other spots can be added to the list at the top of `compare.mjs`. It ends with an error where the two did not get the
+same thing: other bets at the start, other hands, or hands that come up more often in one of them.
 
 For push or fold, get `holdemresources_hu_equilibrium.zip` from the page above, unpack it into a folder and give that
 folder to the script:
