@@ -750,6 +750,7 @@ fn two_left(spot: &MwSpot, at: &At, board: &[u8]) -> Option<([usize; 2], SpotCon
         add_allin: false,
         // the menu's own bound keeps a tree of three players small
         max_raises: default_max_raises(),
+        single_action_rows: None,
         carry_aggressor_through_checks: None,
         icm,
         side_gains: gains.map(|g| two.map(|w| two.map(|p| g[w][p]).to_vec()).to_vec()),

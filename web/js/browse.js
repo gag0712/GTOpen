@@ -5,6 +5,7 @@ import { RunoutMap, runoutMapShows } from './hand_runouts.js';
 import { cellInfo, cellCombos, comboIndex, comboName, cardToString, cardFromString,
          rank, suit, RANKS, SUIT_GLYPH, SUITS } from './cards.js';
 import { api, toast } from './api.js';
+import { Subgame } from './subgame.js';
 import { cleanName, cleanPositions, positionLabel, samePositions } from './positions.js';
 import { fitTiles, placeGridTip } from './tip_place.js';
 import { paintGridText, remeasureGridText, textOn, BLACK } from './cell_text.js';
@@ -330,9 +331,15 @@ export class Browser {
     this.lockDraft = null;      // { at, vals }: typed numbers survive re-renders
     this.lockScope = 'range';   // with filters on and nothing picked: 'range' | 'filtered'
     this.locksView = null;      // GET /api/locks/list; null against an older server
+    if (els.subgame?.querySelector('.sg-go')) this.subgame = new Subgame(els.subgame, changed => {
+      this.onSubgameChange?.(changed);
+      if (changed) this.refresh();
+    });
     this.serverLevel = null;    // what the running server can do (see version.js)
     api.version().then(v => {
       this.serverLevel = v?.server_level ?? 0;
+      if (this.view && this.multiway) this.renderVillainLocks();
+      if (this.view && this.viewPath && !this.loadingNode && !this.sizes) this.subgame?.node(this.view, this.viewPath, this.serverLevel, this.currentSpot?.());
       if (this.view) this.renderHandsPanel(); // the RUNOUTS tab needs a server that has the map
       if (this.serverLevel >= KEPT_LEVEL) this.loadKept(); // it outlives a page refresh
       // a three-player decision drawn before this was known gets its lock box
@@ -714,6 +721,7 @@ export class Browser {
   /** Record a lock/fit edit: the displayed strategy is stale until the next
    *  solve, and the list of locks says so until one has run. */
   noteLockEdit() {
+    this.subgame?.reset();
     this.pendingLockEdits += 1;
     // the last status is from before this lock and says nothing of what is read next
     const st = this.live.st;
@@ -768,18 +776,17 @@ export class Browser {
     const lv = this.locksView;
     const labels = this.lockLabels || [];
     const profile = lv?.profile || [0, 0];
-    const count = lv ? lv.locks.length + (profile[0] ? 1 : 0) + (profile[1] ? 1 : 0) : labels.length;
+    const count = lv ? lv.locks.length + profile.filter(Boolean).length : labels.length;
     const pending = this.pendingLockEdits > 0;
     const solve = this.solveInfo?.() || { label: 'RE-SOLVE', drift: false, running: false };
     const shown = !!this.view && (count > 0 || pending);
     // the line stays in view while the page scrolls, as long as it carries locks
     this.browseTop?.classList.toggle('has-locks', shown);
     // a model that is on is the chip here, not a second button beside it
-    const modelChip = shown && lv && this.villainLocked !== null && profile[this.villainLocked] ? this.villainLocked : null;
-    // its name comes from the Preflop Lab: after LOAD or a restart nobody may know it
-    const model = p => this.preflop?.villains?.[p === 0 ? 'oop' : 'ip'];
-    if (modelChip !== this._modelChipFor) {
-      this._modelChipFor = modelChip;
+    const modelChip = !this.multiway && shown && lv && this.villainLocked !== null && profile[this.villainLocked] ? this.villainLocked : null;
+    const models = profile.map((n, p) => shown && n && this.modelOn(p) ? this.seatModel(p) : null);
+    if (String(models.map(Boolean)) !== String(this._modelChips)) {
+      this._modelChips = models.map(Boolean);
       this.renderVillainLocks();
     }
     if (!shown) {
@@ -792,7 +799,7 @@ export class Browser {
     // repaint only on a real change: this runs on every status poll, and a
     // rebuilt bar would drop the tooltip or the focus the user has on it
     const key = JSON.stringify([lv, lv ? null : labels, pending, solve, this.path, this.player,
-      this.villainLocked, modelChip !== null && model(modelChip)?.name, dial?.label, [...this.lockCells].map(([at, cells]) => [at, cells.size])]);
+      this.villainLocked, models.map(m => m?.name), dial?.label, [...this.lockCells].map(([at, cells]) => [at, cells.size])]);
     // open or closed is set on the chip as it stands: a chip rebuilt under
     // the pointer would leave its tooltip behind
     const syncModelChip = () => {
@@ -817,11 +824,11 @@ export class Browser {
       profile.forEach((n, p) => {
         if (!n) return;
         const who = this.posLabel(p);
-        const v = model(p);
-        const remove = () => (v && this.villainLocked === p ? this.toggleVillainLock(p, v) : this.clearProfileLocks());
+        const v = models[p];
+        const remove = () => (v ? this.toggleVillainLock(p, v) : this.clearProfileLocks(this.multiway ? p : null));
         const removeTip = `Remove the player model from ${who}. Your own locks stay.`;
         // its chip also opens trust the read
-        const on = modelChip === p, opens = on ? dial : null;
+        const on = modelChip === p || !!v, opens = modelChip === p ? dial : null;
         const text = on && v ? `\u{1F512} ${who} = ${v.name}` : `${who} · every decision · plays like a player model`;
         const tip = on && v
           ? `Every ${who} decision after the flop is locked to ${v.name}: ${n} decisions, at the model's bet, fold and raise rates.`
@@ -890,10 +897,11 @@ export class Browser {
   }
 
   /** Is the solve on screen older than the locks? True from a lock change
-   *  until a solve has finished after it. EXPLOIT is never stale: it is worked
-   *  out against the locks as they stand. */
+   *  until a solve has finished after it, or until the line on screen was solved
+   *  further with them. EXPLOIT is never stale: it is worked out against the
+   *  locks as they stand. */
   staleSolve() {
-    return !!this.view && this.pendingLockEdits > 0 && this.mode !== 'exploit';
+    return !!this.view && this.pendingLockEdits > 0 && this.mode !== 'exploit' && !this.subgame?.covers(this.viewPath);
   }
 
   /** Say at the grid itself that it shows the solve from before the last
@@ -919,7 +927,9 @@ export class Browser {
     note.style.display = on ? 'flex' : 'none';
     if (!on) { note.innerHTML = ''; return; }
     let text;
-    if (solve.running) {
+    if (solve.refining) {
+      text = `Solving one line further with your locks in place. Press <b>${solve.label}</b> afterwards for the whole spot.`;
+    } else if (solve.running) {
       text = 'Solving again with your locks in place. The grid updates as it goes.';
     } else if (solve.drift) {
       text = 'This is from before your last lock change. Setup has changed too, so solving would build a new tree and drop the locks. ' +
@@ -934,9 +944,9 @@ export class Browser {
   }
 
   /** Drop a player model's locks when this page does not know which model made them. */
-  async clearProfileLocks() {
+  async clearProfileLocks(player = null) {
     try {
-      const out = await api.profileLocksClear();
+      const out = await api.profileLocksClear(player);
       this.setLockHistory(out.history);
       this.syncVillainLocked(out.history);
       this.noteLockEdit();
@@ -1439,7 +1449,7 @@ export class Browser {
     let gen = still ? this._refreshGen : ++this._refreshGen;
     const read = live.read = {}, { path } = this;
     const late = () => gen !== this._refreshGen || read !== live.read;
-    if (!still) this.loadingNode = true;
+    if (!still) { this.loadingNode = true; this.subgame?.loading(); }
     this.renderEmptyState();
     const locksP = api.locks().catch(() => this.lockLabels || []);
     const listP = api.locksList().catch(() => null); // an older server has no list
@@ -1471,6 +1481,7 @@ export class Browser {
       this.fail(e, () => this.refresh());
       if (this.path.length) { this.path = []; this.line = []; this.lineHistory = null; return this.refresh(); }
       this.view = null;
+    this.subgame?.reset();
       this.renderLocksBar();
       if (this.els.matrix) this.els.matrix.style.opacity = '';
       if (this.els.pot) this.els.pot.textContent = '—';
@@ -1571,6 +1582,8 @@ export class Browser {
     this.renderHistory();
     this.renderVillainLocks();
     this.renderActions();
+    if (this.sizes) this.subgame?.hide();
+    else this.subgame?.node(view, path, this.serverLevel, this.currentSpot?.());
     this.onNodeChange?.(this.view, this.path); // e.g. Browse "find best size"
     this.renderMatrix();
     this.renderLegend();
@@ -1633,6 +1646,7 @@ export class Browser {
 
   /** Reset the line + cursor (call when a new spot is built/loaded). */
   reset() {
+    this.subgame?.reset();
     this._refreshGen++; // a decision still being read is one of the solve before: its answer is not taken over
     this.sizes = null;
     this.was = null;
@@ -2537,6 +2551,11 @@ export class Browser {
   /** Undo/redo can add or remove a villain's profile locks: keep the
    *  villain-lock toggle in step with what the server holds. */
   syncVillainLocked(h) {
+    if (this.multiway) {
+      this.villainLocked = null;
+      this.villainLockEvidence = null;
+      return;
+    }
     const players = h?.profile_players || [];
     if (this.villainLocked !== null && !players.includes(this.villainLocked)) {
       this.villainLocked = null;
@@ -3847,6 +3866,18 @@ export class Browser {
     if (this.view && this.view.node_type === 'action') this.renderActions();
   }
 
+  /** The player model that the Preflop Lab hand of this spot gives player p. */
+  seatModel(p) {
+    const models = this.preflop?.villains;
+    return (Array.isArray(models) ? models[p] : !this.multiway && models?.[p === 0 ? 'oop' : 'ip']) || null;
+  }
+
+  /** Whether player p plays as a model. Of two players only one does, and trust
+   *  the read is about that one. Of three each can have a model of their own. */
+  modelOn(p) {
+    return this.multiway ? !!this.locksView?.profile?.[p] : this.villainLocked === p;
+  }
+
   /** Villain-profile locks: when the spot came from the Preflop Lab with a
    *  modeled seat, one click compiles that player's postflop stats into node
    *  locks across his whole tree (equilibrium distortion via Range rakes). */
@@ -3857,25 +3888,27 @@ export class Browser {
     box.innerHTML = '';
     const task = this.villainLockTask;
     box.setAttribute('aria-busy', task ? 'true' : 'false');
-    const pf = this.preflop;
-    if (!pf || !pf.villains) return;
+    // with three players since server level 80
+    if (this.multiway && (!this.threeWay || (this.serverLevel ?? 0) < 80)) return;
     // a model that is on shows as its chip in LOCKS, with the x that removes
     // it; here are the models that can be turned on (and one that is changing)
-    const asChip = p => this._modelChipFor === p && this.villainLocked === p && !task;
-    if ([['oop', 0], ['ip', 1]].some(([side, p]) => pf.villains[side] && !asChip(p))) {
+    const asChip = p => this._modelChips?.[p] && this.modelOn(p) && task?.player !== p;
+    const players = [...Array(this.np).keys()].filter(p => this.seatModel(p) && !asChip(p));
+    if (players.length) {
       // a caption says what the buttons are: "LOCK BB TO <name>" on its own
       // read as a second way to do what the lock box does
       const cap = document.createElement('span');
       cap.className = 'seg-cap';
       cap.textContent = 'PLAY AS MODEL';
       cap.dataset.tip = 'Make a player play like a saved player model at every decision after the flop: its bet, fold and raise rates. ' +
-        'This is separate from the lock box, which sets one decision. Nothing is locked until you press a button. A model that is on moves into LOCKS, where a click on it opens trust the read.';
+        'This is separate from the lock box, which sets one decision. Nothing is locked until you press a button. A model that is on moves into LOCKS' +
+        (this.multiway ? '. Each player can have one: the others then find their best play against it when you solve again.'
+          : ', where a click on it opens trust the read.');
       box.appendChild(cap);
     }
-    for (const [side, p] of [['oop', 0], ['ip', 1]]) {
-      const v = pf.villains[side];
-      if (!v || asChip(p)) continue;
-      const on = this.villainLocked === p;
+    for (const p of players) {
+      const v = this.seatModel(p);
+      const on = this.modelOn(p);
       const who = this.posLabel(p);
       const b = document.createElement('button');
       b.className = 'btn ghost sm vlock' + (on ? ' on' : '');
@@ -3885,7 +3918,8 @@ export class Browser {
         : `${who} = ${v.name}`;
       b.disabled = !!task;
       if (task?.player === p) b.textContent = `${task.clearing ? 'UNLOCKING' : 'LOCKING'} ${who}…`;
-      const bigger = v.stats.fold_to_pot == null ? 'less to a small one and more to a big one' : `to a pot-size one ${v.stats.fold_to_pot}`;
+      const bigger = (v.stats.fold_to_pot == null ? 'less to a small one and more to a big one' : `to a pot-size one ${v.stats.fold_to_pot}`) +
+        (this.multiway ? ', and more while all three are in' : '');
       const what = hasContextualBetting(v.stats)
         ? `${v.name}'s betting estimates and other postflop tendencies. Where the evidence is thin, ${who} stays closer to the solved play.`
         : `${v.name}'s postflop rates (c-bet ${v.stats.cbet.join('/')} \u00b7 fold to a usual bet ${v.stats.fold_to_bet.join('/')}, ${bigger} \u00b7 raise ${v.stats.raise_bet}%).`;
@@ -3933,7 +3967,7 @@ export class Browser {
 
   async toggleVillainLock(p, v) {
     if (this.villainLockTask) return; // one tree-wide change at a time
-    const clearing = this.villainLocked === p;
+    const clearing = this.modelOn(p);
     this.villainLockTask = {
       player: p, clearing, startedAt: performance.now(),
       phase: clearing ? 'Clearing profile locks…' : `Applying ${v.name} across the tree…`,
@@ -3942,7 +3976,7 @@ export class Browser {
     const timer = setInterval(() => this.updateVillainLockElapsed(), 250);
     try {
       if (clearing) {
-        const out = await api.profileLocksClear();
+        const out = await api.profileLocksClear(this.multiway ? p : null);
         this.setLockHistory(out.history); this.noteLockEdit();
         this.villainLocked = null;
         this.villainLockEvidence = null;
@@ -3951,8 +3985,10 @@ export class Browser {
         const out = await api.profileLocks(p, v.stats,
           this.preflop ? this.preflop.aggressor : null, this.preflop?.pot_type ?? null, v.name);
         this.setLockHistory(out.history); this.noteLockEdit();
-        this.villainLocked = p;
-        this.villainLockEvidence = out.root_evidence || null;
+        if (!this.multiway) {
+          this.villainLocked = p;
+          this.villainLockEvidence = out.root_evidence || null;
+        }
         const worst = (out.rows || []).reduce((w, r) =>
           !w || Math.abs(r.achieved - r.target) > Math.abs(w.achieved - w.target) ? r : w, null);
         toast(`${out.locked} nodes locked to ${v.name}` +

@@ -27,8 +27,8 @@
 //! starts from the middle of the octave. The play is the same without it, but a
 //! player model multiplies the shares it finds (`rake_to_target`): a hand that
 //! folds once in 10,000 times can be made to fold, one that never does cannot.
-//! Files for three players are without it (`Holds::traces`): they have no such
-//! models. So are those of two players from before there were traces.
+//! Three-player files with models include traces. Older files and three-player
+//! saves without models omit them (`Holds::traces`).
 //!
 //! Only the branches the solver walks are written; the suits that mirror
 //! them are filled in when they are looked at, as after a solve.

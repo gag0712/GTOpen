@@ -1,8 +1,9 @@
 //! Practice: hands dealt from the solves that are open, played one decision
 //! at a time, and what came of the rounds.
 //!
-//! - `deal`: a hand from the postflop solve open in Browse, played by the
-//!   solve to the user's first decision. The reply carries that decision as
+//! - `deal`: a hand from the postflop solve open in Browse, or on the next flop
+//!   of a round that has a new one every hand (`practice_flops.rs`), played by
+//!   the solve to the user's first decision. The reply carries that decision as
 //!   My Hands keeps one (`hands.rs`): the actions, how often the range and the
 //!   user's cards take each, what each is worth to the cards. The page grades
 //!   the answer with it at once.
@@ -12,6 +13,8 @@
 //!   for them while the grade is already on the screen.
 //! - `preflop`: one decision before the flop from the game open in the
 //!   Preflop Lab.
+//! - `lines`: the lines of that game on which two players see a flop, for
+//!   hands on a new flop each.
 //! - `rounds` / `keep_round`: the last rounds, one small file, so the desk and
 //!   the phone show the same list.
 //!
@@ -29,7 +32,11 @@ use solver::{
     reasons::PLAYED,
 };
 
+use super::practice_flops::{Flop, Turn};
 use super::*;
+use solver::query::NodeView;
+const LINE_SHARE: f64 = 0.0015;
+const LINES: usize = 24;
 
 /// Rounds kept, newest last.
 const ROUNDS: usize = 200;
@@ -106,17 +113,6 @@ pub(crate) fn no_card_twice(hands: &[Cards], board: &[u8], dealt: &[u8]) -> Resu
     Ok(())
 }
 
-/// The open postflop solve, if it can be practiced against now.
-fn open_solve(state: &AppState) -> Result<Arc<Mutex<Solver>>, ApiError> {
-    if lock_unpoisoned(&state.status).state == "running" {
-        return Err((
-            StatusCode::CONFLICT,
-            "A solve is running. Practice can deal from it when it has stopped.".into(),
-        ));
-    }
-    Ok(session_solver(state)?.0)
-}
-
 /// The name of the open solve, which no other solve ever has: a hand, and a
 /// decision Browse shows, belong to it.
 pub(crate) fn solve_name(solver: &Arc<Mutex<Solver>>) -> String {
@@ -127,32 +123,97 @@ pub(crate) fn solve_name(solver: &Arc<Mutex<Solver>>) -> String {
 /// What a hand or a drill of a solve that is no longer open is told.
 pub(crate) const MOVED: &str = "Another spot was opened in the meantime.";
 
-/// Run `f` with the open solve locked, off the async threads. `f` also gets
-/// the name of this solve, which a deal hands to the page: a hand goes on only
-/// in the solve it was dealt from (`dealt_from`), and a drill deals in the one
-/// Browse shows, since their steps mean something else in another one.
+/// When GTOpen was started, for names: a page left open knows some from before.
+pub(crate) fn started() -> u128 {
+    static STARTED: std::sync::LazyLock<u128> = std::sync::LazyLock::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis())
+    });
+    *STARTED
+}
+
+fn named_solve(state: &AppState) -> Result<(Arc<Mutex<Solver>>, String), ApiError> {
+    let (solver, _) = session_solver(state)?;
+    let name = solve_name(&solver);
+    Ok((solver, name))
+}
+/// The solve a hand was dealt from: a flop of the round that is played, or the
+/// open one, which has to be at rest. Without a name the open one is meant.
+fn solve_of(state: &AppState, name: Option<String>) -> Result<Flop, ApiError> {
+    if let Some(flop) = name.as_deref().and_then(|n| state.flops.find(n)) {
+        return flop;
+    }
+    at_rest(state)?;
+    let (solver, open) = named_solve(state)?;
+    if name.is_some_and(|n| n != open) {
+        return Err(bad_request(MOVED));
+    }
+    Ok(Flop::opened(open, solver))
+}
+
+fn at_rest(state: &AppState) -> Result<(), ApiError> {
+    if !lock_unpoisoned(&state.status).busy() {
+        return Ok(());
+    }
+    let why = "A solve is running. Practice can deal from it when it has stopped.";
+    Err((StatusCode::CONFLICT, why.into()))
+}
+
+/// Run `f` with a solve locked, off the async threads.
 async fn with_solve<T: Send + 'static>(
-    state: &AppState,
-    dealt_from: Option<String>,
-    f: impl FnOnce(&mut Solver, String) -> Result<T, String> + Send + 'static,
+    state: &Arc<AppState>,
+    solve: Flop,
+    f: impl FnOnce(&mut Solver, &Flop) -> Result<T, String> + Send + 'static,
 ) -> Result<T, ApiError> {
-    let solver = open_solve(state)?;
+    let app = state.clone();
     tokio::task::spawn_blocking(move || {
-        let name = solve_name(&solver);
-        // (a solve may have begun just now: it lets this in between two rounds)
-        let mut s = browse_lock(&solver);
-        if dealt_from.is_some_and(|d| d != name) {
-            return Err(MOVED.into());
+        let mut s = browse_lock(&solve.solver);
+        if solve.open {
+            at_rest(&app)?;
         }
         if s.iteration == 0 {
-            return Err("The open spot is not solved yet.".into());
+            return Err(bad_request("The open spot is not solved yet."));
         }
         s.ensure_symmetric();
-        f(&mut s, name)
+        f(&mut s, &solve).map_err(bad_request)
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
-    .map_err(bad_request)
+}
+
+/// A decision as the solve plays it, and what each action is worth to every
+/// hand of the player who decides.
+pub(crate) struct Look {
+    view: NodeView,
+    worth: Vec<Option<Vec<Option<f32>>>>,
+}
+
+/// Look at the decision at `path`, where `seat` acts. On the flop that reads
+/// the whole solve, seconds for a big one, so a flop of a round keeps what it
+/// has seen of its flop decisions: many hands come to the same few.
+pub(crate) fn look(
+    s: &Solver,
+    flop: &Flop,
+    path: &[PathStep],
+    seat: usize,
+) -> Result<Arc<Look>, String> {
+    let key = format!("{seat} {path:?}");
+    // (one that is open in Browse can be locked and solved on)
+    if !flop.open {
+        if let Some(seen) = lock_unpoisoned(&flop.seen).get(&key) {
+            return Ok(seen.clone());
+        }
+    }
+    let worth = s.exploit_view(path, seat)?.hands.into_iter();
+    let look = Arc::new(Look {
+        worth: worth.map(|h| h.evs).collect(),
+        view: s.node_view(path)?,
+    });
+    if !flop.open && look.view.street == 0 {
+        lock_unpoisoned(&flop.seen).insert(key, look.clone());
+    }
+    Ok(look)
 }
 
 /// The decision at the end of `path` for these cards, with no action chosen
@@ -214,17 +275,35 @@ pub(crate) struct DealRequest {
     /// (Browse's DRILL HERE); `seat` and `street` then do not count.
     #[serde(default)]
     path: Option<Vec<PathStep>>,
-    /// The solve `path` was read from (`solve` of `/api/node`), or dealt from
-    /// before: it means something else in another one.
+    /// The solve `path` was read from (`solve` of `/api/node`): it means
+    /// something else in another one.
     #[serde(default)]
     solve: Option<String>,
+    /// A round with a new flop every hand: deal on its next one.
+    #[serde(default)]
+    round: Option<String>,
 }
 
 pub(crate) async fn deal(
     State(state): State<Arc<AppState>>,
     Json(req): Json<DealRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let out = with_solve(&state, req.solve.clone(), move |s, name| {
+    let (solve, next) = match req.round.clone() {
+        Some(round) => {
+            let seats: &[usize] = match req.seat {
+                _ if req.street > 0 => &[],
+                Some(0) => &[0],
+                Some(_) => &[1],
+                None => &[0, 1],
+            };
+            match state.flops.turn(&round, seats)? {
+                Turn::Wait(first) => return Ok(Json(serde_json::json!({ "wait": first }))),
+                Turn::Deal { flop, next } => (flop, next),
+            }
+        }
+        None => (solve_of(&state, req.solve.clone())?, None),
+    };
+    let out = with_solve(&state, solve, move |s, flop| {
         if req.street > 2 || req.seat.is_some_and(|p| p > 1) {
             return Err("no such seat or street".into());
         }
@@ -243,20 +322,19 @@ pub(crate) async fn deal(
             }
         };
         let seat = d.hero;
-        let view = s.node_view(&d.path)?;
-        let worth: Vec<_> = s
-            .exploit_view(&d.path, seat)?
-            .hands
-            .into_iter()
-            .map(|h| h.evs)
-            .collect();
+        let look = look(s, flop, &d.path, seat)?;
+        let view = &look.view;
         if req.close {
-            let freqs = hands::range_freqs(&view);
-            s.deal_close(&mut d, &view, &worth, &freqs, &mut rng);
+            let freqs = hands::range_freqs(view);
+            s.deal_close(&mut d, view, &look.worth, &freqs, &mut rng);
         }
-        let evs = evs_of(&view, &worth, &d);
+        let evs = evs_of(&look, &d);
         Ok(serde_json::json!({
-            "solve": name,
+            // the hand goes on only in this solve (`solve_of`): its steps mean
+            // something else in another one
+            "solve": flop.name,
+            // the hand is on the same flop as the last one: how far the next is
+            "next": next,
             "hero": d.hero,
             "cards": [combo_to_string(d.cards[0].0, d.cards[0].1), combo_to_string(d.cards[1].0, d.cards[1].1)],
             "positions": s.positions,
@@ -264,7 +342,7 @@ pub(crate) async fn deal(
             "start": s.spot.config.tree.starting_pot,
             "path": d.path,
             "history": view.history,
-            "decision": decision(s, &d.path, &view, evs, d.hero, d.cards[d.hero])?,
+            "decision": decision(s, &d.path, view, evs, d.hero, d.cards[d.hero])?,
         }))
     })
     .await?;
@@ -272,16 +350,12 @@ pub(crate) async fn deal(
 }
 
 /// The value of each action to the dealt cards.
-fn evs_of(
-    view: &solver::query::NodeView,
-    worth: &[Option<Vec<Option<f32>>>],
-    d: &Dealt,
-) -> Vec<Option<f32>> {
-    view.players[d.hero]
+fn evs_of(look: &Look, d: &Dealt) -> Vec<Option<f32>> {
+    look.view.players[d.hero]
         .hands
         .iter()
         .position(|h| hands::same_combo((h.c1, h.c2), d.cards[d.hero]))
-        .and_then(|i| worth.get(i).cloned().flatten())
+        .and_then(|i| look.worth.get(i).cloned().flatten())
         .unwrap_or_default()
 }
 
@@ -301,7 +375,8 @@ pub(crate) async fn act(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ActRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let out = with_solve(&state, Some(req.solve), move |s, _| {
+    let solve = solve_of(&state, Some(req.solve))?;
+    let out = with_solve(&state, solve, move |s, flop| {
         let cards = [two_cards(&req.cards[0])?, two_cards(&req.cards[1])?];
         if req.hero > 1 {
             return Err("no such seat".into());
@@ -324,19 +399,14 @@ pub(crate) async fn act(
         }
         let stand = s.play_on(&mut path, cards, req.hero, 0, &mut fresh_rng())?;
         if stand == Stand::Turn {
-            let view = s.node_view(&path)?;
-            let worth: Vec<_> = s
-                .exploit_view(&path, req.hero)?
-                .hands
-                .into_iter()
-                .map(|h| h.evs)
-                .collect();
+            let look = look(s, flop, &path, req.hero)?;
+            let view = &look.view;
             let d = Dealt { cards, hero: req.hero, path };
-            let evs = evs_of(&view, &worth, &d);
+            let evs = evs_of(&look, &d);
             return Ok(serde_json::json!({
                 "path": d.path,
                 "history": view.history,
-                "decision": decision(s, &d.path, &view, evs, d.hero, cards[d.hero])?,
+                "decision": decision(s, &d.path, view, evs, d.hero, cards[d.hero])?,
             }));
         }
         let walk = s.walk_path(&path)?;
@@ -392,15 +462,19 @@ pub(crate) async fn why(
     State(state): State<Arc<AppState>>,
     Json(req): Json<WhyRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let out = with_solve(&state, Some(req.solve), move |s, _| {
+    let solve = solve_of(&state, Some(req.solve))?;
+    let out = with_solve(&state, solve, move |s, flop| {
         let want = two_cards(&req.cards)?;
-        let view = s.node_view(&req.path)?;
+        let node = s.walk_path(&req.path)?.node_idx as usize;
+        let seat = s.spot.tree.nodes[node].player.min(1);
+        let look = look(s, flop, &req.path, seat as usize)?;
+        let view = &look.view;
         let who = view.player.ok_or("nobody acts there")? as usize;
         if req.chosen >= view.actions.len() {
             return Err("no such action".into());
         }
         Ok(hands::answer_whys(
-            s, &req.path, &view, who, want, req.chosen,
+            s, &req.path, view, who, want, req.chosen,
         ))
     })
     .await?;
@@ -471,6 +545,30 @@ pub(crate) async fn preflop(
                 "evs": row(&d.evs),
                 "path": d.path,
             },
+        })))
+    })
+    .await
+    .map_err(|e| bad_request(e.to_string()))?
+}
+
+/// The two-player flops of the game in the Preflop Lab, most common first.
+pub(crate) async fn lines(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (solver, _, status) = pf_session(&state)?;
+    tokio::task::spawn_blocking(move || {
+        let s = pf_solver_lock(&solver);
+        let publication = {
+            let st = lock_unpoisoned(&status);
+            if st.state == "running" {
+                return Err((StatusCode::CONFLICT, "The Preflop Lab is solving.".into()));
+            }
+            st.publication()
+        };
+        let mut lines = s.flop_lines(LINE_SHARE);
+        lines.truncate(LINES);
+        Ok(Json(serde_json::json!({
+            "lines": lines, "config": s.cfg, "publication": publication,
         })))
     })
     .await

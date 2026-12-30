@@ -215,6 +215,7 @@ impl Settings {
         self.tree = config.tree.clone();
         // the shape of trees from before September 2026, not for new ones
         self.tree.carry_aggressor_through_checks = None;
+        self.tree.single_action_rows = None;
         self.algo = solver.algo;
     }
 

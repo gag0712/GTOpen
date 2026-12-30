@@ -94,3 +94,7 @@ export function rereadDue({ pct, shown, now, last, took, reading, gpu }) {
   const old = shown == null || shown >= (gpu ? 2 : 4) * pct;
   return now - last >= Math.max(3000, (!old ? 20 : gpu ? 2 : 8) * (took || 0));
 }
+
+export function neverSolved(st) {
+  return !!st?.tree && st.state !== 'running' && !(st.iteration > 0);
+}

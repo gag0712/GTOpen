@@ -367,6 +367,7 @@ async fn rejected_model_does_not_even_access_session_or_stop_path() {
         kept: Default::default(),
         hands: Default::default(),
         share: Default::default(),
+        flops: Default::default(),
     });
     // Any attempt to stop/join/build through the session path would panic.
     // Validation must return before accessing it, with no cache or solver work.

@@ -460,6 +460,28 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
     let dealt_mask = dealt.as_slice().iter().fold(0u64, |m, &c| m | (1u64 << c));
     let mut skipped_actor = false;
     let mut skipped_others = false;
+    // The compressed copy on a mirrored branch can round a lock. Read
+    // the original frequencies in the suits of the requested board.
+    let mirrored = if actor.is_some()
+        && !s.locks.is_empty()
+        && !s.locks.contains_key(&idx)
+        && s.use_isomorphism
+    {
+        let (canon, perm) = s.canonical_path_with_perm(path);
+        if perm == [0, 1, 2, 3] {
+            None
+        } else {
+            let source = walk(s, &canon)?.0;
+            let k = spot
+                .suit_perms
+                .iter()
+                .position(|&pm| pm == perm)
+                .ok_or("invalid suit permutation")?;
+            s.locks.get(&source).map(|lock| (lock, k))
+        }
+    } else {
+        None
+    };
     let players: [PlayerView; NP] = std::array::from_fn(|p| {
         let nh = spot.hands[p].len();
         let live = node.live & (1 << p) != 0;
@@ -479,7 +501,12 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
         let mut evs: Option<Vec<Vec<Option<f32>>>> = None;
         let mut sigma: Option<Vec<f32>> = None;
         if actor == Some(p) {
-            let sg = s.average_strategy(idx);
+            let mut sg = s.average_strategy(idx);
+            if let Some((lock, k)) = mirrored {
+                for (i, x) in sg.iter_mut().enumerate() {
+                    *x = lock[i / nh * nh + spot.hand_perm[p][k][i % nh] as usize];
+                }
+            }
             if ev_actor {
                 let mut per = vec![vec![None; na]; nh];
                 let mut total = vec![0f64; nh];
@@ -552,7 +579,7 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
             .collect(),
         available_cards,
         players,
-        locked: s.is_locked_at(path),
+        locked: mirrored.is_some() || s.locks.contains_key(&idx),
         history: build_history(s, path)?,
         ev_skipped: if skipped_actor {
             Some("all")

@@ -1639,7 +1639,7 @@ pub(crate) async fn run(
         let marking = Arc::new(AtomicBool::new(true));
         let mark = keep_mark(app.clone(), marking.clone());
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            app.share.stand_down();
+            crate::share::make_way(&app);
             let out = flops_path(&doc);
             let mut results = read_results(&doc);
             let cap_mb = mem_cap_mb();

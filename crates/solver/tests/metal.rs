@@ -743,3 +743,38 @@ fn refuses_what_it_does_not_cover() {
     let s = fresh();
     assert!(MetalSolver::with_budget(&s, 1_000_000).is_err());
 }
+
+/// A decision with one action stores nothing, and a street on which nobody can
+/// bet is not built. Both play as they did when they were stored.
+#[test]
+fn a_decision_with_one_action_needs_no_storage() {
+    let usual = config("Th9h2c", OOP, IP, 200.0);
+    let mut first = usual.clone();
+    first.tree.oop[0].bet = vec![];
+    let mut later = usual;
+    for side in [&mut later.tree.oop, &mut later.tree.ip] {
+        side[1] = sizing("", "");
+        side[2] = sizing("", "");
+    }
+    for (name, cfg) in [
+        ("first check forced", first),
+        ("turn, river checked", later),
+    ] {
+        compare(name, cfg.clone(), true, Algorithm::Dcfr, 100);
+        let gap = |rows: bool, lock: bool| {
+            let mut cfg = cfg.clone();
+            cfg.tree.single_action_rows = Some(rows);
+            let mut host = solver(cfg);
+            if lock {
+                host.lock_node(&[], LockMode::Freeze, "root".into())
+                    .unwrap();
+            }
+            play(&mut host, 60);
+            play(&mut host, 40)
+        };
+        for lock in [false, true] {
+            let (without, with) = (gap(false, lock), gap(true, lock));
+            assert!((without - with).abs() < 1e-3, "{name}: {without}%, {with}%");
+        }
+    }
+}

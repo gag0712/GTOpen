@@ -853,6 +853,7 @@ fn table(kind: usize) -> CoupledDeck {
 }
 
 pub(super) struct Packed {
+    pub side_pots: Option<CudaFunction>,
     pub prefix: CudaSlice<u32>,
     pub hand: CudaSlice<u32>,
     pub offsets: CudaSlice<u32>,
@@ -989,6 +990,7 @@ pub(super) fn promote(
         }
     }
     g.static_cdf = Some(Packed {
+        side_pots: None,
         prefix,
         hand,
         offsets,

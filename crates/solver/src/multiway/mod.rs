@@ -15,6 +15,7 @@ pub mod icm;
 mod lock_tests;
 pub mod locks;
 mod pairs;
+pub mod profile;
 pub mod query;
 pub mod reasons;
 #[cfg(test)]

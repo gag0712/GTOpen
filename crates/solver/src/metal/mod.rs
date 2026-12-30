@@ -36,7 +36,7 @@ use crate::{
     game::Spot,
     seven_deuce::HandPrize,
     store::Store,
-    tree::KIND_ACTION,
+    tree::{KIND_ACTION, NO_DATA},
 };
 
 const SOURCE: &str = include_str!("kernels.metal");
@@ -481,7 +481,13 @@ impl MetalSolver {
             }
         }
 
-        let active: Vec<u32> = plan.action_nodes.clone();
+        // a decision with one action has no entries in the arenas
+        let active: Vec<u32> = plan
+            .action_nodes
+            .iter()
+            .copied()
+            .filter(|&n| plan.node_data_off[n as usize] != NO_DATA)
+            .collect();
         let arena = |p: usize, stores: &[Store; 2]| -> Result<Buf, String> {
             let buf = device.zeroed::<f32>(plan.arena_elements[p])?;
             read_arena(solver, &stores[p], p, &active, &plan.node_data_off, &buf);
@@ -682,7 +688,7 @@ impl MetalSolver {
                     }
                     let len = node.num_children as usize * nh;
                     let from = self.data_off[n as usize] as usize;
-                    // SAFETY: every node has entries of its own.
+                    // SAFETY: every node in `active` has entries of its own.
                     unsafe { store.write_f32(n, node.data_offset, len, &data[from..from + len]) };
                 });
             }
@@ -912,7 +918,7 @@ fn read_arena(solver: &Solver, store: &Store, p: usize, nodes: &[u32], off: &[u6
             return;
         }
         let len = node.num_children as usize * nh;
-        // SAFETY: every node has entries of its own in both.
+        // SAFETY: every node in `nodes` has entries of its own in both.
         unsafe {
             let out = to.part::<f32>(off[n as usize] as usize, len);
             store.read_f32(n, node.data_offset, len, out);

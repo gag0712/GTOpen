@@ -507,3 +507,35 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
 - `SOLVER_GPU_LEFT_GB` says how much is left, for tests, on any card.
   `-p server card_lock` with `SOLVER_GPU_LEFT_GB=1.2` runs the lock tests in
   groups.
+
+## Refining a heads-up line in Browse
+
+Server level 80 adds `/api/subgame/{look,solve,status,stop,undo}`. `look`
+belongs to a specific solve, lock revision and path. A worker solves a copy
+of the selected subtree, starting over behind rare actions. Applying the
+result also updates suit twins. Keep the last undo until another refinement
+is applied or the parent changes. Refuse conflicting edits and saves during
+refinement. Tests: `cargo test --release -p solver --lib subgame`,
+`cargo test --release -p server --bin gto-server subgame` and
+`node tools/test_subgame.mjs`.
+
+## Decisions with one action
+
+A player who can only check has nothing to learn, so with two players such a
+decision has no entries in the arenas: its `data_offset` is `NO_DATA`
+(`tree.rs`). It is still a decision with one child, which Browse shows and which
+can be locked. Everything that reads or writes arenas by node, on the processor
+or on any card, asks `Node::has_data()` first and passes reach and value straight
+through. In a kernel that is `node_na[n] == 1`; the plan's `node_data_off` holds
+`u64::MAX` there. A new engine that forgets it writes over another decision.
+
+After a street that ends where nobody can bet any more, the rest of the board is
+dealt as after an all-in call (`any_bet_possible_from`), so Browse goes on to the
+next card without showing Check, Check. Saves from before 1.136.0 keep the shape
+they were made with (`TreeConfig::single_action_rows`), and so does the data
+pool's memory estimate, which decides what a job draws. Programs before 1.136.0
+refuse newer saves ("does not fit its tree"). With 16-bit numbers on the card the
+two shapes round differently, because the rounding is drawn by node number.
+
+Tests: `tests/single_action_nodes.rs`,
+and `tests/metal.rs` on a Mac.

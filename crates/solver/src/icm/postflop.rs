@@ -332,7 +332,7 @@ pub struct HuIcmPayoffs {
     pub start_equity: Vec<f64>,
     /// What both players end with when one gives up, by who does and by the
     /// chips it has put in (their bits).
-    given_up: [HashMap<u64, [f64; 2]>; 2],
+    pub(crate) given_up: [HashMap<u64, [f64; 2]>; 2],
 }
 
 impl HuIcmPayoffs {

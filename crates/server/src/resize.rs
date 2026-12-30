@@ -128,7 +128,7 @@ pub(crate) fn open(app: &AppState) -> Result<(Loaded, Arc<AtomicU64>), ApiError>
 /// True while the loaded spot itself is being solved. Never call this with the
 /// session locked.
 pub(crate) fn solving(app: &AppState) -> bool {
-    let running = lock_unpoisoned(&app.status).state == "running";
+    let running = lock_unpoisoned(&app.status).busy();
     // (the same order as in `open`)
     running
         || (lock_unpoisoned(&app.session).is_none()
@@ -636,7 +636,7 @@ fn begin(
         };
         let work = std::panic::AssertUnwindSafe(|| {
             if wanted {
-                app.share.stand_down();
+                crate::share::make_way(&app);
             }
             run(&app, &begun, &branch, &menus, held)
         });
@@ -1317,4 +1317,13 @@ mod tests {
         assert!(st.id > 0);
         assert_eq!(ended(&state).await.rows.len(), 1);
     }
+}
+
+pub(crate) fn standing(app: &AppState) -> Option<String> {
+    let session = lock_unpoisoned(&app.session);
+    let open = session.as_ref()?;
+    let name = crate::practice::solve_name(&open.solver);
+    let locks = open.lock_gen.load(Ordering::Relaxed);
+    let solves = lock_unpoisoned(&app.status).solves;
+    Some(format!("{name}/{solves}/{locks}"))
 }

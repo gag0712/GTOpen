@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.136.0 - 2026-12-30
+
+- In Browse, solve a heads-up line more closely, preview its accuracy and undo the result.
+- With three players, apply a separate model to each seat and keep your own locked decisions.
+- Practice a heads-up spot or a line from the Preflop Lab on fresh flops.
+- New heads-up solves use less memory when only one action is possible.
+- The Preflop Lab can process several side pots together on supported graphics cards.
+
 ## 1.135.0 - 2026-12-30
 
 - In the Preflop Lab, set how often a player folds to a 4-bet separately from a 3-bet. The player adjusts to the raise size, even with antes.

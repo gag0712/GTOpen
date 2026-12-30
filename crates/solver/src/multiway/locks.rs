@@ -312,7 +312,7 @@ impl MwSolver {
         self.set_lock(idx, Some((sigma, label)));
     }
 
-    fn take_lock(&mut self, idx: u32) -> bool {
+    pub(super) fn take_lock(&mut self, idx: u32) -> bool {
         let was_locked = self.locks.contains_key(&idx);
         self.set_lock(idx, None);
         was_locked
@@ -422,7 +422,12 @@ impl MwSolver {
         LockHistoryView {
             undo: labels(&self.lock_history.undo),
             redo: labels(&self.lock_history.redo),
-            profile_players: Vec::new(),
+            profile_players: self
+                .profile_lock_counts()
+                .iter()
+                .enumerate()
+                .filter_map(|(p, &n)| (n > 0).then_some(p))
+                .collect(),
             locked_nodes: self.locks.len(),
             locks_moved: self.locks_moved,
         }
@@ -435,13 +440,18 @@ impl MwSolver {
         v
     }
 
-    /// Every lock in tree order: where it is, whose decision, and how often
+    /// Every manual lock in tree order: where it is, whose decision, and how often
     /// the locked range takes each action.
-    pub fn locks_view(&self) -> LocksView {
+    pub(crate) fn manual_lock_views(&self) -> Vec<LockView> {
         let spot = &*self.spot;
-        let mut nodes: Vec<u32> = self.locks.keys().copied().collect();
+        let mut nodes: Vec<u32> = self
+            .locks
+            .keys()
+            .copied()
+            .filter(|&i| !self.is_profile_lock(i))
+            .collect();
         nodes.sort_unstable();
-        let locks = nodes
+        nodes
             .into_iter()
             .map(|idx| {
                 let node = &spot.tree.nodes[idx as usize];
@@ -490,10 +500,13 @@ impl MwSolver {
                     freqs,
                 }
             })
-            .collect();
+            .collect()
+    }
+    pub fn locks_view(&self) -> LocksView {
+        let counts = self.profile_lock_counts();
         LocksView {
-            locks,
-            profile: [0; 2],
+            locks: self.manual_lock_views(),
+            profile: [counts[0], counts[1]],
             print: format!("{:x}", locks_print(self.locks.par_iter())),
         }
     }

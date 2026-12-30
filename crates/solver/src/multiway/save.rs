@@ -9,9 +9,9 @@
 //! Locks are in the header of both.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,7 @@ const MAGIC_LOCKS: &str = "GTOMW4";
 /// the other for another kind.
 const MAGIC_FULL: &str = "GTOMWF";
 /// Small saves, whatever is in them.
+const MAGIC_MODELS: &str = "GTOMWK";
 const MAGIC_SMALL: &str = "GTOMWP";
 /// Small and full saves of a cash game with a side game, whatever else is in
 /// them: older binaries would drop it and go on for the chips alone.
@@ -70,6 +71,8 @@ pub struct MwSaveHeader {
     // locks keeps the header it always had.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locks: Vec<(u32, Vec<f32>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    models: Option<ModelLocks>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lock_labels: Vec<(u32, String)>,
     /// `true` when the locks changed after the last round, so that the next
@@ -169,18 +172,109 @@ pub fn validate_locks(spot: &MwSpot, hdr: &MwSaveHeader) -> Result<(), String> {
             dealt = dealt.push(c);
         }
     }
+    if let Some(models) = &hdr.models {
+        models.check(spot, &hdr.locks)?;
+    }
     match hdr.lock_labels.iter().find(|(idx, _)| !seen.contains(idx)) {
         Some((idx, _)) => Err(format!("bad lock section: node {idx} has no lock")),
         None => Ok(()),
     }
 }
 
-fn header(s: &MwSolver, exploit_pct_pot: Option<f64>) -> MwSaveHeader {
+/// Estimate expanded matrices, labels and map entries after `check` validates the header.
+pub fn lock_bytes(hdr: &MwSaveHeader, spot: &MwSpot) -> u64 {
+    let own: u64 = hdr
+        .locks
+        .iter()
+        .map(|(_, v)| 256 + 4 * v.len() as u64)
+        .sum();
+    let labels: u64 = hdr
+        .lock_labels
+        .iter()
+        .map(|(_, label)| label.len() as u64)
+        .sum();
+    let mut total = own + labels;
+    if let Some(models) = &hdr.models {
+        for &(idx, label) in &models.at {
+            let node = &spot.tree.nodes[idx as usize];
+            let hands = spot.hands[node.player as usize].len() as u64;
+            total += 128
+                + models.labels[label as usize].len() as u64
+                + 4 * hands * node.num_children as u64;
+        }
+    }
+    total
+}
+
+/// The decisions that player models hold: tens of thousands on a turn, which
+/// as text would take hundreds of megabytes.
+#[derive(Default, Serialize, Deserialize)]
+struct ModelLocks {
+    labels: Vec<String>,
+    /// Each node with the number of its label, in tree order.
+    at: Vec<(u32, u32)>,
+}
+
+impl ModelLocks {
+    fn of(s: &MwSolver) -> Option<ModelLocks> {
+        let mut nodes: Vec<u32> = (s.locks.keys().copied())
+            .filter(|&idx| s.is_profile_lock(idx))
+            .collect();
+        if nodes.is_empty() {
+            return None;
+        }
+        nodes.sort_unstable();
+        let mut models = ModelLocks::default();
+        let mut known = HashMap::new();
+        for idx in nodes {
+            let label = &s.lock_labels[&idx];
+            let number = *known.entry(label).or_insert_with(|| {
+                models.labels.push(label.clone());
+                models.labels.len() as u32 - 1
+            });
+            models.at.push((idx, number));
+        }
+        Some(models)
+    }
+
+    /// Whether these are decisions of `spot`, each once and with a label, and
+    /// none of them among the user's `locks`.
+    fn check(&self, spot: &MwSpot, locks: &[(u32, Vec<f32>)]) -> Result<(), String> {
+        let own: HashSet<u32> = locks.iter().map(|(idx, _)| *idx).collect();
+        let in_order = self.at.is_sorted_by(|a, b| a.0 < b.0);
+        let fits = |&(idx, label): &(u32, u32)| {
+            let node = spot.tree.nodes.get(idx as usize);
+            node.is_some_and(|n| n.kind == KIND_ACTION)
+                && (label as usize) < self.labels.len()
+                && !own.contains(&idx)
+        };
+        let named = self
+            .labels
+            .iter()
+            .all(|l| l.starts_with(crate::query::PROFILE_LABEL));
+        match named && !self.at.is_empty() && in_order && self.at.iter().all(fits) {
+            true => Ok(()),
+            false => Err("bad player models in the save".into()),
+        }
+    }
+}
+
+fn header(s: &MwSolver, exploit_pct_pot: Option<f64>, models: Option<ModelLocks>) -> MwSaveHeader {
+    let keep = |idx: &u32| models.is_none() || !s.is_profile_lock(*idx);
     // by node, so the same solve always writes the same bytes
-    let mut locks: Vec<(u32, Vec<f32>)> = s.locks.iter().map(|(k, v)| (*k, v.clone())).collect();
+    let mut locks: Vec<(u32, Vec<f32>)> = s
+        .locks
+        .iter()
+        .filter(|(k, _)| keep(k))
+        .map(|(k, v)| (*k, v.clone()))
+        .collect();
     locks.sort_unstable_by_key(|l| l.0);
-    let mut lock_labels: Vec<(u32, String)> =
-        s.lock_labels.iter().map(|(k, v)| (*k, v.clone())).collect();
+    let mut lock_labels: Vec<(u32, String)> = s
+        .lock_labels
+        .iter()
+        .filter(|(k, _)| keep(k))
+        .map(|(k, v)| (*k, v.clone()))
+        .collect();
     lock_labels.sort_unstable_by_key(|l| l.0);
     MwSaveHeader {
         config: s.spot.config.clone(),
@@ -189,6 +283,7 @@ fn header(s: &MwSolver, exploit_pct_pot: Option<f64>) -> MwSaveHeader {
         exploit_pct_pot,
         locks,
         lock_labels,
+        models,
         locks_moved: s.locks_moved().then_some(true),
         use_isomorphism: (!s.use_isomorphism).then_some(false),
         shape: None,
@@ -211,15 +306,19 @@ pub fn save_small(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> 
     let hdr = MwSaveHeader {
         shape: Some(shape(&s.spot)),
         regret_sizes: Some(true),
-        ..header(s, exploit_pct_pot)
+        ..header(s, exploit_pct_pot, ModelLocks::of(s))
     };
     let magic = match s.spot.config.tree.side_gains {
+        _ if hdr.models.is_some() => MAGIC_MODELS,
         Some(_) => MAGIC_SIDE_GAME_SMALL,
         None => MAGIC_SMALL,
     };
     write_head(&mut w, magic, &hdr)?;
-    // without traces (`pack.rs`): there are no player models for three
-    pack::write(s, s.algo, s.iteration, false, &mut w)?;
+    if let Some(models) = &hdr.models {
+        ModelPlay::new(s, models).save(&mut w)?;
+    }
+    // A model can give weight to a rare action when it is applied again.
+    pack::write(s, s.algo, s.iteration, hdr.models.is_some(), &mut w)?;
     w.flush().map_err(|e| e.to_string())
 }
 
@@ -238,7 +337,7 @@ pub fn save(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> Result
     } else {
         MAGIC
     };
-    write_head(&mut w, magic, &header(s, exploit_pct_pot))?;
+    write_head(&mut w, magic, &header(s, exploit_pct_pot, None))?;
     let spot = &*s.spot;
     let mut buf = Vec::new();
     for p in 0..NP {
@@ -266,9 +365,10 @@ fn read_head(r: &mut impl BufRead) -> Result<Head, String> {
     r.take(32)
         .read_until(b'\n', &mut line)
         .map_err(|e| e.to_string())?;
-    let small = match std::str::from_utf8(&line).unwrap_or("").trim_end() {
+    let magic = std::str::from_utf8(&line).unwrap_or("").trim_end();
+    let small = match magic {
         MAGIC | MAGIC_ICM | MAGIC_LOCKS | MAGIC_FULL | MAGIC_SIDE_GAME => false,
-        MAGIC_SMALL | MAGIC_SIDE_GAME_SMALL => true,
+        MAGIC_SMALL | MAGIC_SIDE_GAME_SMALL | MAGIC_MODELS => true,
         magic if MAGICS_FULL_BEFORE.contains(&magic) => false,
         magic if MAGICS_SMALL_BEFORE.contains(&magic) => true,
         _ => return Err("not a three-player save".into()),
@@ -279,6 +379,9 @@ fn read_head(r: &mut impl BufRead) -> Result<Head, String> {
         .map_err(|e| e.to_string())?;
     let bad = |e: serde_json::Error| format!("bad save header: {e}");
     let header: MwSaveHeader = serde_json::from_str(&line).map_err(bad)?;
+    if header.models.is_some() != (magic == MAGIC_MODELS) {
+        return Err("bad player model header".into());
+    }
     let rules = match header.rules {
         Some(rules) => vec![rules],
         None => {
@@ -329,7 +432,7 @@ pub fn check(
     let spot = spot_of(&mut r, &head, max_nodes)?;
     validate_locks(&spot, &head.header)?;
     if head.small {
-        pack::check(&mut r, 1)?;
+        pack::check(&mut r, 1 + usize::from(head.header.models.is_some()))?;
     }
     Ok((head.header, spot))
 }
@@ -381,8 +484,21 @@ pub fn load(r: impl Read + Seek, storage: Storage) -> Result<(MwSolver, MwSaveHe
         }
     }
     if small {
+        let traces = hdr.models.is_some();
+        if let Some(models) = hdr.models.take() {
+            let mut play = ModelPlay::new(&s, &models).load(&mut r)?;
+            for (idx, label) in models.at {
+                let mut sigma = (play.remove(&idx)).ok_or("the save does not fit its tree")?;
+                let node = &spot.tree.nodes[idx as usize];
+                let (p, na) = (node.player as usize, node.num_children as usize);
+                s.symmetrize_lock(p, spot.dealt_to(idx), na, &mut sigma);
+                s.locks.insert(idx, sigma);
+                let label = models.labels[label as usize].clone();
+                s.lock_labels.insert(idx, label);
+            }
+        }
         let holds = pack::Holds {
-            traces: false,
+            traces,
             sizes: hdr.regret_sizes.unwrap_or(false),
         };
         pack::read(&s, s.algo, s.iteration, holds, &mut r)?;
@@ -487,6 +603,123 @@ impl PackedSolve for MwSolver {
     }
 
     fn lock(&self, node: u32) -> Option<&[f32]> {
-        self.locks.get(&node).map(Vec::as_slice)
+        self.locks
+            .get(&node)
+            .filter(|_| !self.is_profile_lock(node))
+            .map(Vec::as_slice)
+    }
+}
+
+/// The play of the player models that are on, packed like a solve of its own.
+struct ModelPlay<'a> {
+    solver: &'a MwSolver,
+    /// The decisions they hold, and whose those are.
+    held: HashSet<u32>,
+    players: [bool; NP],
+    /// What was read of them.
+    found: Mutex<Vec<(u32, Vec<f32>)>>,
+}
+
+impl<'a> ModelPlay<'a> {
+    /// It has no rounds of its own: one stands for them.
+    const ALGO: Algorithm = Algorithm::Dcfr;
+    const ROUNDS: u32 = 1;
+
+    fn new(solver: &'a MwSolver, models: &ModelLocks) -> ModelPlay<'a> {
+        let held: HashSet<u32> = models.at.iter().map(|&(idx, _)| idx).collect();
+        let mut players = [false; NP];
+        for &idx in &held {
+            players[solver.spot.tree.nodes[idx as usize].player as usize] = true;
+        }
+        ModelPlay {
+            solver,
+            held,
+            players,
+            found: Mutex::default(),
+        }
+    }
+
+    fn save(&self, w: &mut impl Write) -> Result<(), String> {
+        pack::write(self, Self::ALGO, Self::ROUNDS, false, w)
+    }
+
+    /// The locks in a file, by node.
+    fn load(self, r: &mut impl Read) -> Result<HashMap<u32, Vec<f32>>, String> {
+        let holds = pack::Holds {
+            traces: false,
+            sizes: true,
+        };
+        pack::read(&self, Self::ALGO, Self::ROUNDS, holds, r)?;
+        let found = self.found.into_inner();
+        Ok(found
+            .unwrap_or_else(PoisonError::into_inner)
+            .into_iter()
+            .collect())
+    }
+}
+
+impl PackedSolve for ModelPlay<'_> {
+    fn hands(&self) -> &[Vec<HandInfo>] {
+        PackedSolve::hands(self.solver)
+    }
+
+    fn weights(&self) -> &[Vec<f32>] {
+        PackedSolve::weights(self.solver)
+    }
+
+    fn step(&self, node: u32) -> Step {
+        self.solver.step(node)
+    }
+
+    fn after(&self, node: u32, a: usize) -> u32 {
+        self.solver.after(node, a)
+    }
+
+    fn deals(&self, node: u32, dealt: &[u8]) -> Vec<(u8, u32)> {
+        self.solver.deals(node, dealt)
+    }
+
+    fn to_come(&self) -> usize {
+        self.solver.to_come()
+    }
+
+    fn packs(&self, player: usize) -> bool {
+        self.players[player]
+    }
+
+    fn read(&self, node: u32, shares: &mut [f32], _regrets: &mut [f32]) {
+        match self.held.contains(&node) {
+            true => shares.copy_from_slice(&self.solver.locks[&node]),
+            // not theirs: every hand goes every way, so that what they do
+            // further down is in the file whatever is played here
+            false => {
+                let actions = self.solver.spot.tree.nodes[node as usize].num_children;
+                shares.fill(1.0 / actions as f32);
+            }
+        }
+    }
+
+    fn write(&self, node: u32, sums: &[f32], _regrets: &[f32]) {
+        if !self.held.contains(&node) {
+            return;
+        }
+        let actions = self.solver.spot.tree.nodes[node as usize].num_children as usize;
+        let hands = sums.len() / actions;
+        let mut lock = vec![1.0 / actions as f32; sums.len()];
+        for h in 0..hands {
+            let all: f32 = (h..sums.len()).step_by(hands).map(|i| sums[i]).sum();
+            // (a hand that a dealt card rules out has no sums)
+            if all > 0.0 {
+                for i in (h..sums.len()).step_by(hands) {
+                    lock[i] = sums[i] / all;
+                }
+            }
+        }
+        let mut found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+        found.push((node, lock));
+    }
+
+    fn lock(&self, _node: u32) -> Option<&[f32]> {
+        None
     }
 }

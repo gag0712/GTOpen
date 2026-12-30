@@ -51,6 +51,7 @@ mod other_sites;
 mod page_files;
 mod pipeline;
 mod practice;
+mod practice_flops;
 mod practice_three;
 mod preflop_game;
 mod rangelab;
@@ -60,8 +61,10 @@ mod resize;
 mod river_sizes;
 mod saves;
 mod share;
+mod subgame_api;
 mod sweep;
 mod three_reports;
+mod time_left;
 mod version;
 mod why;
 mod why_three;
@@ -321,6 +324,7 @@ struct AppState {
     hands: hands::HandsState,
     /// SHARE SOLVES: the opt-in gift of studied flops to the public pool.
     share: share::ShareState,
+    flops: practice_flops::FlopsState,
 }
 
 /// A report's per-board line summaries (see solver::report), in memory.
@@ -795,8 +799,17 @@ struct TreeInfo {
     board: String,
 }
 
+impl StatusInfo {
+    fn busy(&self) -> bool {
+        self.refining || self.state == "running"
+    }
+}
+
 #[derive(Clone, Serialize, Default)]
 struct StatusInfo {
+    refining: bool,
+    #[serde(skip)]
+    subgame: subgame_api::Job,
     /// idle | ready | running | done | stopped
     state: String,
     /// True while the current/last solve ran on the GPU.
@@ -1092,6 +1105,7 @@ impl SpotRequest {
                 add_allin: self.add_allin,
                 max_raises: self.max_raises,
                 carry_aggressor_through_checks: None, // new build: Spot records Some(false)
+                single_action_rows: None,             // new build: Spot records Some(false)
                 icm: self.icm.clone(),
                 side_gains: self.side_gains.clone(),
                 seven_deuce: self.seven_deuce,
@@ -1379,7 +1393,7 @@ fn old_arena_credit_mb(state: &AppState) -> f64 {
         .map(|t| t.arena_mb)
         .unwrap_or(0.0);
     // the cap is 80% of MemAvailable, so freed memory is credited at 80% too
-    0.8 * old
+    0.8 * (old + state.flops.held_mb())
 }
 
 /// Tree-node budget for `Spot::new_with_limit`, derived from the arena
@@ -1445,6 +1459,17 @@ const TREE_BYTES_PER_NODE: f64 = 100.0;
 /// blocking task, even if the request is cancelled while waiting for the old
 /// worker.
 async fn replace_postflop<T: Send + 'static>(
+    app: Arc<AppState>,
+    install: impl FnOnce(&Arc<AppState>, Option<Session>) -> Result<T, String> + Send + 'static,
+) -> Result<Json<T>, ApiError> {
+    replace_postflop_beside(app, move |app, old| {
+        app.flops.forget();
+        install(app, old)
+    })
+    .await
+}
+
+async fn replace_postflop_beside<T: Send + 'static>(
     app: Arc<AppState>,
     install: impl FnOnce(&Arc<AppState>, Option<Session>) -> Result<T, String> + Send + 'static,
 ) -> Result<Json<T>, ApiError> {
@@ -1595,7 +1620,7 @@ async fn start_solve(
     Json(req): Json<SolveRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (asked, _) = session_solver(&state)?;
-    if lock_unpoisoned(&state.status).state != "running" {
+    if !lock_unpoisoned(&state.status).busy() {
         // SAVE has the solver until its file is written. That is waited for
         // here and not with the session in hand, which every request needs.
         let solver = asked.clone();
@@ -1610,7 +1635,7 @@ async fn start_solve(
 
     {
         let status = lock_unpoisoned(&state.status);
-        if status.state == "running" {
+        if status.busy() {
             return Err((StatusCode::CONFLICT, "already running".to_string()));
         }
     }
@@ -1721,6 +1746,7 @@ async fn start_solve(
     state.resize.forget();
     {
         let mut status = lock_unpoisoned(&state.status);
+        status.subgame = Default::default();
         status.state = "running".to_string();
         status.solves += 1;
         (status.gpu, status.cpu) = (false, false);
@@ -1753,7 +1779,7 @@ async fn start_solve(
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // (here and not in the request: with no lock held that the pool's
             // solve asks for before it lets go)
-            app.share.stand_down();
+            crate::share::make_way(&app);
             // Per-run iteration budget: the solver's counter is CUMULATIVE
             // (it survives stop/resume and save/load — DCFR discounting
             // needs it), so this run measures itself against max_iterations
@@ -2630,6 +2656,7 @@ struct NodeRequest {
 /// A node as Browse shows it.
 #[derive(Serialize)]
 struct NodeReply {
+    state: Option<String>,
     #[serde(flatten)]
     view: solver::query::NodeView,
     /// PRACTICE can deal hands at this decision (`Solver::can_deal_at`).
@@ -2649,11 +2676,13 @@ async fn get_node(
             .map(|s| s.solver.clone())
             .ok_or_else(|| bad_request("no spot built yet"))?
     };
+    let standing = resize::standing(&state);
     let solve = practice::solve_name(&solver);
     let view = tokio::task::spawn_blocking(move || {
         let mut s = browse_lock(&solver);
         s.ensure_symmetric();
         Ok::<_, String>(NodeReply {
+            state: standing,
             view: s.node_view(&req.path)?,
             drill: s.can_deal_at(&req.path)?,
             solve,
@@ -3014,6 +3043,7 @@ fn pf_finish_preflop(
 
 #[derive(Clone, Serialize)]
 struct PfPublication {
+    game: String,
     multiway_model: String,
     published_iteration: u32,
     accuracy_iteration: Option<u32>,
@@ -3024,6 +3054,7 @@ struct PfPublication {
 impl PreflopStatus {
     fn publication(&self) -> PfPublication {
         PfPublication {
+            game: self.game.clone(),
             multiway_model: self.multiway_equity_model.clone(),
             published_iteration: self.published_iteration,
             accuracy_iteration: self.accuracy_iteration,
@@ -3234,7 +3265,7 @@ async fn pf_solve(
         // instant too: even a panicked worker's last act is setting a
         // non-"running" state.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            app.share.stand_down();
+            crate::share::make_way(&app);
             let max = req.iterations.max(1);
             let mut done = 0u32;
             // cooperative stop: the CPU traversal polls this at its fan-out
@@ -4204,8 +4235,7 @@ async fn profile_locks(
     Json(req): Json<ProfileLocksRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (solver, lock_gen) = session_solver(&state)?;
-    let (summary, history) = tokio::task::spawn_blocking(move || {
-        let mut s = browse_lock(&solver);
+    let (summary, history) = subgame_api::edit(&state, solver, move |s| {
         let who = if req.player == 0 { "OOP" } else { "IP" };
         let label = match req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             Some(name) => format!("Profile locks · {who} = {name}"),
@@ -4219,9 +4249,7 @@ async fn profile_locks(
         })?;
         Ok::<_, String>((summary, s.lock_history()))
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))?
-    .map_err(bad_request)?;
+    .await?;
     locks_changed(&state, &lock_gen, clear_trust_readout)?;
     let mut out = serde_json::json!(summary);
     out["history"] = serde_json::json!(history);
@@ -4232,16 +4260,13 @@ async fn profile_locks_clear(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (solver, lock_gen) = session_solver(&state)?;
-    let (n, history) = tokio::task::spawn_blocking(move || {
-        let mut s = browse_lock(&solver);
+    let (n, history) = subgame_api::edit(&state, solver, move |s| {
         let n = s.record_lock_edit(|s| {
             Ok((s.clear_profile_locks(), "Clear profile locks".to_string()))
         })?;
         Ok::<_, String>((n, s.lock_history()))
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))?
-    .map_err(bad_request)?;
+    .await?;
     locks_changed(&state, &lock_gen, clear_trust_readout)?;
     Ok(Json(serde_json::json!({"cleared": n, "history": history})))
 }
@@ -4272,8 +4297,7 @@ async fn set_trust(
         ));
     }
     let (solver, lock_gen) = session_solver(&state)?;
-    let villain = tokio::task::spawn_blocking(move || {
-        let mut s = browse_lock(&solver);
+    let villain = subgame_api::edit(&state, solver, move |s| {
         let moved = s.locks_moved();
         s.set_trust(req.trust)?;
         if moved {
@@ -4282,9 +4306,7 @@ async fn set_trust(
         }
         Ok::<_, String>(s.read_villain())
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))?
-    .map_err(bad_request)?;
+    .await?;
     // the GPU loop re-reads the dial with the locks
     locks_changed(&state, &lock_gen, |st| {
         st.trust = req.trust;
@@ -5030,7 +5052,7 @@ fn claim_report_with_variants(
         ..Default::default()
     };
     drop(r);
-    state.share.stand_down();
+    crate::share::make_way(state);
     state.kept.let_go();
     Ok(())
 }
@@ -7281,8 +7303,7 @@ async fn lock_node(
     Json(req): Json<LockRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (solver, lock_gen) = session_solver(&state)?;
-    let (frozen, history) = tokio::task::spawn_blocking(move || {
-        let mut s = browse_lock(&solver);
+    let (frozen, history) = subgame_api::edit(&state, solver, move |s| {
         let at = if req.label.is_empty() {
             s.path_description(&req.path)?
         } else {
@@ -7300,9 +7321,7 @@ async fn lock_node(
         })?;
         Ok::<_, String>((frozen, s.lock_history()))
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))?
-    .map_err(bad_request)?;
+    .await?;
     locks_changed(&state, &lock_gen, clear_trust_readout)?;
     Ok(Json(
         serde_json::json!({"ok": true, "frozen": frozen, "history": history}),
@@ -7333,8 +7352,7 @@ async fn start_fit(
     Json(req): Json<FitRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (solver, lock_gen) = session_solver(&state)?;
-    let (frozen, fits, history) = tokio::task::spawn_blocking(move || {
-        let mut s = browse_lock(&solver);
+    let (frozen, fits, history) = subgame_api::edit(&state, solver, move |s| {
         let at = if req.label.is_empty() {
             s.path_description(&req.path)?
         } else {
@@ -7359,9 +7377,7 @@ async fn start_fit(
         })?;
         Ok::<_, String>((frozen, s.fits_view(), s.lock_history()))
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))?
-    .map_err(bad_request)?;
+    .await?;
     locks_changed(&state, &lock_gen, |st| st.fits = fits.clone())?;
     Ok(Json(
         serde_json::json!({"ok": true, "frozen": frozen, "fits": fits, "history": history}),
@@ -7381,17 +7397,14 @@ async fn cancel_fit(
     Json(req): Json<FitCancelRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (solver, lock_gen) = session_solver(&state)?;
-    let (removed, fits) = tokio::task::spawn_blocking(move || {
-        let mut s = browse_lock(&solver);
+    let (removed, fits) = subgame_api::edit(&state, solver, move |s| {
         let removed = match &req.path {
             Some(p) => s.remove_fit(p)? as usize,
             None => s.clear_fits(),
         };
         Ok::<_, String>((removed, s.fits_view()))
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))?
-    .map_err(bad_request)?;
+    .await?;
     locks_changed(&state, &lock_gen, |st| st.fits = fits.clone())?;
     Ok(Json(
         serde_json::json!({"ok": true, "removed": removed, "fits": fits}),
@@ -7413,15 +7426,12 @@ async fn unlock_node(
     Json(req): Json<NodeRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (solver, lock_gen) = session_solver(&state)?;
-    let (removed, history) = tokio::task::spawn_blocking(move || {
-        let mut s = browse_lock(&solver);
+    let (removed, history) = subgame_api::edit(&state, solver, move |s| {
         let label = format!("Unlock · {}", s.path_description(&req.path)?);
         let removed = s.record_lock_edit(|s| Ok((s.unlock_node(&req.path)?, label)))?;
         Ok::<_, String>((removed, s.lock_history()))
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))?
-    .map_err(bad_request)?;
+    .await?;
     locks_changed(&state, &lock_gen, clear_trust_readout)?;
     Ok(Json(
         serde_json::json!({"ok": true, "removed": removed, "history": history}),
@@ -7445,21 +7455,16 @@ async fn lock_history_step(
     undo: bool,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (solver, lock_gen) = session_solver(&state)?;
-    let (label, history) = tokio::task::spawn_blocking(move || {
-        let mut s = browse_lock(&solver);
+    let (label, history) = subgame_api::edit_if_changed(&state, solver, move |s| {
         let label = if undo {
-            s.undo_lock_edit()
+            s.undo_lock_edit()?
         } else {
-            s.redo_lock_edit()
+            s.redo_lock_edit()?
         };
-        // a refused step may have cleared the history: report it either way
-        label
-            .map(|l| (l, s.lock_history()))
-            .map_err(|e| (e, s.lock_history()))
+        let changed = label.is_some();
+        Ok(((label, s.lock_history()), changed))
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))?
-    .map_err(|(e, _)| bad_request(e))?;
+    .await?;
     if label.is_some() {
         locks_changed(&state, &lock_gen, clear_trust_readout)?;
     }
@@ -7497,15 +7502,12 @@ async fn clear_locks(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (solver, lock_gen) = session_solver(&state)?;
-    let (removed, fits, history) = tokio::task::spawn_blocking(move || {
-        let mut s = browse_lock(&solver);
+    let (removed, fits, history) = subgame_api::edit(&state, solver, move |s| {
         let removed =
             s.record_lock_edit(|s| Ok((s.clear_all_locks(), "Clear all locks".to_string())))?;
         Ok::<_, String>((removed, s.fits_view(), s.lock_history()))
     })
-    .await
-    .map_err(|e| bad_request(e.to_string()))?
-    .map_err(bad_request)?;
+    .await?;
     locks_changed(&state, &lock_gen, |st| {
         st.fits = fits;
         clear_trust_readout(st);
@@ -7691,7 +7693,7 @@ async fn save_solve(
     // While a GPU solve is running, the CPU-side arenas hold the last full
     // checkpoint (they refresh every 4th check), so a save now would
     // checkpoint stale data. Stop first to force a final sync.
-    if lock_unpoisoned(&state.status).state == "running" {
+    if lock_unpoisoned(&state.status).busy() {
         return Err((StatusCode::CONFLICT, SAVE_WHILE_SOLVING.into()));
     }
     let path = solve_path(&sanitize_name(&req.name)?)?;
@@ -7716,7 +7718,7 @@ async fn save_solve(
     tokio::task::spawn_blocking(move || {
         let _writing = writing;
         let s = browse_lock(&solver);
-        if lock_unpoisoned(&state.status).state == "running" {
+        if lock_unpoisoned(&state.status).busy() {
             // (SOLVE came first after all)
             return Err((StatusCode::CONFLICT, SAVE_WHILE_SOLVING.into()));
         }
@@ -8015,6 +8017,46 @@ async fn load_solve(
     .await
 }
 
+fn install_solved(
+    app: &Arc<AppState>,
+    solver: Arc<Mutex<Solver>>,
+    exploit_pct: Option<f64>,
+) -> TreeInfo {
+    app.kept.settled(&resize::Of::Two(solver.clone()));
+    let s = lock_unpoisoned(&solver);
+    let info = tree_info(&s);
+    let iteration = s.iteration;
+    let mut spot_request = spot_request_from_config(&s.spot.config);
+    if let Some(req) = spot_request.as_mut() {
+        req.positions = s.positions.clone();
+    }
+    let status = StatusInfo {
+        state: "done".into(),
+        iteration,
+        exploit_pct: exploit_pct.unwrap_or_default(),
+        exploit_chips: exploit_pct.unwrap_or_default() / 100.0 * s.spot.tree.config.starting_pot,
+        history: exploit_pct
+            .map(|exploit_pct| HistoryPoint {
+                iteration,
+                exploit_pct,
+            })
+            .into_iter()
+            .collect(),
+        tree: Some(info.clone()),
+        spot_request,
+        ..Default::default()
+    };
+    drop(s);
+    let session = Session {
+        solver,
+        stop: Default::default(),
+        worker: None,
+        lock_gen: Default::default(),
+    };
+    install_session(app, session, status);
+    info
+}
+
 fn sizes_to_string(sizes: &[solver::tree::BetSize]) -> String {
     sizes
         .iter()
@@ -8230,6 +8272,7 @@ async fn main() {
         kept: Default::default(),
         hands: Default::default(),
         share: Default::default(),
+        flops: Default::default(),
     });
     share::start(state.clone());
 
@@ -8306,6 +8349,10 @@ async fn main() {
             "/api/practice",
             get(practice::rounds).post(practice::keep_round),
         )
+        .route("/api/practice/lines", get(practice::lines))
+        .route("/api/practice/flops", post(practice_flops::start))
+        .route("/api/practice/flops/end", post(practice_flops::end))
+        .route("/api/practice/flops/open", post(practice_flops::open))
         .route("/api/practice/deal", post(practice::deal))
         .route("/api/practice/act", post(practice::act))
         .route("/api/practice/why", post(practice::why))
@@ -8397,6 +8444,7 @@ async fn main() {
             "/docs",
             tower_http::services::ServeDir::new(solver::assets::shipped("docs")),
         )
+        .merge(subgame_api::routes())
         .merge(multiway_api::routes())
         .merge(multiway4_api::routes())
         .fallback_service(serve_dir)

@@ -150,7 +150,7 @@ async fn why_split(
     Json(req): Json<WhyRequest>,
 ) -> Result<Arc<ReasonsView>, ApiError> {
     let (solver, lock_gen) = crate::session_solver(&state)?;
-    if lock_unpoisoned(&state.status).state == "running" {
+    if lock_unpoisoned(&state.status).busy() {
         return Err(conflict(SOLVING));
     }
     let me = {
@@ -424,7 +424,7 @@ fn line_copy(
 ) -> Result<Arc<Solver>, ApiError> {
     // A short solve can finish before the watcher gets its first timeslice.
     // Check synchronously too, including before caching an old session's copy.
-    let cancelled = || !newest() || moved() || lock_unpoisoned(&app.status).state == "running";
+    let cancelled = || !newest() || moved() || lock_unpoisoned(&app.status).busy();
     let conflict_reason = || conflict(if newest() { MOVED } else { SUPERSEDED });
     if cancelled() {
         return Err(conflict_reason());
@@ -445,7 +445,7 @@ fn line_copy(
             Arc::ptr_eq(&s.solver, solver) && s.lock_gen.load(Ordering::Relaxed) == locks
         });
         let status = lock_unpoisoned(&app.status);
-        if !same || status.state == "running" || status.solves != runs {
+        if !same || status.busy() || status.solves != runs {
             return Err(conflict(MOVED));
         }
         Ok(session)
@@ -504,7 +504,7 @@ fn line_copy(
     if cancelled() {
         return Err(conflict_reason());
     }
-    app.share.stand_down();
+    crate::share::make_way(&app);
     let (stop, over) = (AtomicBool::new(false), AtomicBool::new(false));
     std::thread::scope(|sc| {
         // the solve only looks at the flag: something has to raise it

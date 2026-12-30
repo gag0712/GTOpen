@@ -767,7 +767,7 @@ impl Session {
             .name("four-player".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    app.share.stand_down();
+                    crate::share::make_way(&app);
                     session.run(req)
                 }));
                 let mut st = lock_unpoisoned(&session.status);

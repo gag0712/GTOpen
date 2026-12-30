@@ -2624,9 +2624,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         <label data-tip="How often they bet the flop as the preflop raiser when nobody has bet yet.">c-bet flop % <input id="pfe-cb0" type="number" min="0" max="100"></label>
         <label data-tip="How often they bet the turn when they still have the initiative and nobody has bet: after their flop bet was called, or after the flop was checked through.">turn barrel % <input id="pfe-cb1" type="number" min="0" max="100"></label>
         <label data-tip="How often they bet the river when they still have the initiative and nobody has bet.">river barrel % <input id="pfe-cb2" type="number" min="0" max="100"></label>
-        <label data-tip="How often they fold to a bet of the usual size on the flop, about 40% of the pot. They fold more to a bigger bet and less to a smaller one. An all-in counts as half its size, a raise of their own bet as about a quarter of it.">fold vs bet flop % <input id="pfe-fb0" type="number" min="0" max="100"></label>
-        <label data-tip="How often they fold to a bet of the usual size on the turn, about 55% of the pot. They fold more to a bigger bet and less to a smaller one. An all-in counts as half its size, a raise of their own bet as about a quarter of it.">fold vs bet turn % <input id="pfe-fb1" type="number" min="0" max="100"></label>
-        <label data-tip="How often they fold to a bet of the usual size on the river, about half the pot. They fold more to a bigger bet and less to a smaller one. An all-in counts as half its size, a raise of their own bet as about a quarter of it.">fold vs bet river % <input id="pfe-fb2" type="number" min="0" max="100"></label>
+        <label data-tip="How often they fold to a bet of the usual size on the flop, about 40% of the pot. They fold more to a bigger bet and less to a smaller one, and more while three players are in. An all-in counts as half its size, a raise of their own bet as about a quarter of it.">fold vs bet flop % <input id="pfe-fb0" type="number" min="0" max="100"></label>
+        <label data-tip="How often they fold to a bet of the usual size on the turn, about 55% of the pot. They fold more to a bigger bet and less to a smaller one, and more while three players are in. An all-in counts as half its size, a raise of their own bet as about a quarter of it.">fold vs bet turn % <input id="pfe-fb1" type="number" min="0" max="100"></label>
+        <label data-tip="How often they fold to a bet of the usual size on the river, about half the pot. They fold more to a bigger bet and less to a smaller one, and more while three players are in. An all-in counts as half its size, a raise of their own bet as about a quarter of it.">fold vs bet river % <input id="pfe-fb2" type="number" min="0" max="100"></label>
         <label data-tip="How often they fold to a bet as big as the pot, all streets together. It says how much they mind the size: the same number as above for a player who does not look at it, a much higher one for a player who only pays off small bets. Leave empty to react like most players.">fold vs pot-size bet % <input id="pfe-fbp" type="number" min="0" max="100"><span class="pfe-derived dim" style="font-size:9px;margin-left:3px" hidden>derived</span></label>
         <label data-tip="How often they raise a bet of the usual size, on any street. Of the hands they go on with, the same part raises against every size. Their strongest hands raise first.">raise vs bet % <input id="pfe-rvb" type="number" min="0" max="100" step="0.5"></label>
         <label data-tip="How often they bet first into the player who made the last bet or raise, before that player has checked. One number for all streets.">lead % <input id="pfe-lead" type="number" min="0" max="100"></label>
@@ -3861,6 +3861,14 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   }
 
   els.exportBtn.addEventListener('click', async () => {
+    const profFor = pos => {
+      if (canon.on) return null;
+      const k = S.positions.indexOf(pos);
+      const sm = k >= 0 && S.model ? S.model.seats[k] : null;
+      return sm && sm.mode === 'ruled' && sm.postflop
+        ? { name: sm.label, stats: sm.postflop } : null;
+    };
+
     if (S.view && S.view.exportable3 && !canon.on) {
       try {
         const ex = await api.pfExport3(S.cursor, S.game);
@@ -3868,6 +3876,10 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         ex.positions = ex.positions.map(pos => seatNameAt(S.positions, pos));
         const steps = takenSteps(S.cursor.length);
         ex.segments = labSegments(steps, seatShown());
+        ex.villains = ex.positions.map(profFor);
+        const raiser = steps.findLast(st => st.kind === 'raise' || st.kind === 'jam')?.pos;
+        const seat = ex.positions.indexOf(raiser);
+        ex.aggressor = seat < 0 ? null : seat;
         await onExport3?.(ex, steps.map(s => `${s.pos} ${s.label}`).join(' · ') || 'root');
       } catch (e) { failed(e, e.message); }
       return;
@@ -3888,13 +3900,6 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       ex.segments = labSegments(steps, shown);
       // carry each flop player's postflop profile (if the seat is modeled)
       // and who arrives with the initiative, for villain locks in Browse
-      const profFor = pos => {
-        if (canon.on) return null;
-        const k = S.positions.indexOf(pos);
-        const sm = k >= 0 && S.model ? S.model.seats[k] : null;
-        return sm && sm.mode === 'ruled' && sm.postflop
-          ? { name: sm.label, stats: sm.postflop } : null;
-      };
       ex.villains = { oop: profFor(ex.oop_pos), ip: profFor(ex.ip_pos) };
       let lastAggr = null;
       steps.forEach(st => { if (st.kind === 'raise' || st.kind === 'jam') lastAggr = st.pos; });

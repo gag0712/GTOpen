@@ -53,6 +53,9 @@ for (const [fn, url] of [
   [() => api.locksList(), 'GET /api/mw/locks/list'],
   [() => api.locksClear(), 'POST /api/mw/locks/clear'],
   [() => api.lockHistory(), 'GET /api/mw/locks/history'],
+  [() => api.profileLocks(2, {}, 1, null, 'Nit'), 'POST /api/mw/profile_locks'],
+  [() => api.profileLocksClear(2), 'DELETE /api/mw/profile_locks?player=2'],
+  [() => api.profileLocksClear(), 'DELETE /api/mw/profile_locks'],
   [() => api.lockUndo(), 'POST /api/mw/locks/undo'],
   [() => api.lockRedo(), 'POST /api/mw/locks/redo'],
   [() => api.practiceDeal({}), 'POST /api/mw/practice/deal'],
@@ -119,8 +122,13 @@ assert.deepEqual(await api.status(), replies['/api/mw/status']);
   const prevDoc = globalThis.document;
   globalThis.matchMedia ??= () => ({ matches: false }); // no phone
   const mkEl = tag => ({
-    tag, className: '', innerHTML: '', textContent: '', dataset: {},
-    style: {}, children: [],
+    tag, className: '', _html: '', textContent: '', dataset: {}, attrs: {},
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = v; if (!v) this.children = []; },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    style: {}, children: [], _listeners: {},
+    addEventListener(k, f) { this._listeners[k] = f; },
+    append(...nodes) { this.children.push(...nodes); },
     classList: {
       _s: new Set(),
       toggle(k, v) {
@@ -136,6 +144,7 @@ assert.deepEqual(await api.status(), replies['/api/mw/status']);
     querySelectorAll() { return []; },
   });
   globalThis.document = {
+    getElementById: id => id === 'toast' ? mkEl('div') : null,
     activeElement: null,
     createElement: mkEl,
   };
@@ -292,6 +301,104 @@ assert.deepEqual(await api.status(), replies['/api/mw/status']);
       },
     });
     assert.equal(hu.exploitUnavailable(), false);
+
+    // 3-way LOCKS bar renders seat 2 models cleanly, never shows HU trust dial,
+    // and removes a single player's model via DELETE /api/mw/profile_locks?player=2.
+    setSpotPlayers(3);
+    const bar3 = mkEl('div');
+    const barTop = mkEl('div');
+    let dialCalled = 0;
+    const barBrowser = mkBrowser({
+      locksBar: bar3,
+      browseTop: barTop,
+      staleNote: null,
+      locksView: { locks: [], profile: [0, 0, 12] },
+      lockLabels: [],
+      lockCells: new Map(),
+      pendingLockEdits: 0,
+      path: [],
+      player: 0,
+      villainLocked: null,
+      modelDial: () => { dialCalled++; return { label: 'trust 100%', open: false }; },
+      renderStaleNote: () => {},
+      renderVillainLocks: () => {},
+      setLockHistory: () => {},
+      noteLockEdit: () => {},
+      refresh: async () => {},
+      fail: e => { throw e; },
+      view: {
+        node_type: 'action',
+        player: 0,
+        pot: 10,
+        board: ['Ks', '7h', '2d'],
+        actions: [{ kind: 'check', label: 'Check' }],
+        players: [{ hands: emptyHands }, { hands: emptyHands }, { hands: emptyHands }],
+        live: [true, true, true],
+        history: [],
+      },
+    });
+    barBrowser.syncVillainLocked({ profile_players: [2] });
+    assert.equal(barBrowser.villainLocked, null, '3-way never arms HU villainLocked');
+    barBrowser.renderLocksBar();
+    assert.equal(bar3.style.display, 'flex', 'seat 2 profile alone keeps LOCKS bar visible');
+    assert.equal(dialCalled, 0, '3-way never opens HU trust dial');
+    const chips3 = bar3.children.filter(c => c.className.includes('lb-chip'));
+    assert.equal(chips3.length, 1);
+    assert.match(chips3[0].children[0].textContent, /^BTN · every decision/);
+    assert.ok(!bar3.children.some(c => c.className === 'lb-note' && c.textContent === 'none'), 'no bogus none badge');
+    // Removing P3 model calls 3-way endpoint with ?player=2
+    replies = { '/api/mw/profile_locks?player=2': { cleared: 12, history: { undo: [], redo: [], profile_players: [] } } };
+    const xBtn = chips3[0].children.find(c => c.className === 'lb-x');
+    assert.ok(xBtn);
+    await xBtn._listeners.click();
+    assert.equal(last(), 'DELETE /api/mw/profile_locks?player=2');
+    // Two models (P1 + P3) count as 2 and show clear all
+    barBrowser.locksView = { locks: [], profile: [8, 0, 12] };
+    barBrowser.renderLocksBar();
+    assert.equal(bar3.children.filter(c => c.className.includes('lb-chip')).length, 2);
+    assert.ok(bar3.children.some(c => c.textContent === 'clear all'), 'clear all shown for two 3-way models');
+
+    // The models the Preflop Lab hand brings along: a button for each player
+    // that has one, and a chip with its name while it is on.
+    const box = mkEl('div');
+    const prevById = globalThis.document.getElementById;
+    globalThis.document.getElementById = id => (id === 'villain-locks' ? box : prevById?.(id) ?? null);
+    const stats = { cbet: [50, 45, 40], fold_to_bet: [40, 45, 50], raise_bet: 8 };
+    delete barBrowser.renderVillainLocks;
+    Object.assign(barBrowser, { serverLevel: 80, villainLockTask: null, onVillainLocksChange: null, updateVillainLockElapsed: () => {},
+      preflop: { villains: [{ name: 'Nit', stats }, null, { name: 'Whale', stats }], aggressor: 2, pot_type: 'single_raised' },
+      locksView: { locks: [], profile: [0, 0, 12] } });
+    const buttons = () => box.children.filter(c => c.className.includes('vlock')).map(c => c.textContent);
+    barBrowser.renderLocksBar();
+    assert.deepEqual(buttons(), ['BB = Nit'], 'the model that is on is a chip, not a button');
+    const whale = bar3.children.find(c => c.className.includes('lb-chip'));
+    assert.match(whale.children[0].textContent, /BTN = Whale$/);
+    assert.match(box.children[0].dataset.tip, /Each player can have one/);
+    assert.match(box.children[1].dataset.tip, /more while all three are in/);
+    // on: with the seat, who raised last and the kind of pot
+    let sent;
+    const wasFetch = globalThis.fetch;
+    globalThis.fetch = (url, opts) => { sent = JSON.parse(opts?.body || 'null'); return wasFetch(url, opts); };
+    replies = { '/api/mw/profile_locks': { locked: 7, rows: [], history: { undo: [], redo: [], profile_players: [0, 2] } } };
+    barBrowser.refresh = async () => { barBrowser.locksView = { locks: [], profile: [7, 0, 12] }; barBrowser.renderLocksBar(); };
+    await box.children[1]._listeners.click();
+    assert.equal(last(), 'POST /api/mw/profile_locks');
+    assert.deepEqual([sent.player, sent.aggressor, sent.pot_type, sent.name], [0, 2, 'single_raised', 'Nit']);
+    assert.deepEqual(buttons(), []);
+    assert.equal(barBrowser.villainLocked, null, 'trust the read stays for two players');
+    // off: that player's alone
+    replies = { '/api/mw/profile_locks?player=2': { cleared: 12, history: { undo: [], redo: [], profile_players: [0] } } };
+    barBrowser.refresh = async () => { barBrowser.locksView = { locks: [], profile: [7, 0, 0] }; barBrowser.renderLocksBar(); };
+    await bar3.children.filter(c => c.className.includes('lb-chip'))[1].children.find(c => c.className === 'lb-x')._listeners.click();
+    assert.equal(last(), 'DELETE /api/mw/profile_locks?player=2');
+    assert.deepEqual(buttons(), ['BTN = Whale']);
+    // an older server has no models for three
+    barBrowser.serverLevel = 79;
+    barBrowser.renderVillainLocks();
+    assert.deepEqual(box.children, []);
+    globalThis.fetch = wasFetch;
+    globalThis.document.getElementById = prevById;
+
   } finally {
     if (prevDoc === undefined) delete globalThis.document;
     else globalThis.document = prevDoc;

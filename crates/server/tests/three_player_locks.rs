@@ -158,6 +158,33 @@ fn three_player_locks_over_http() {
     assert_eq!(st["exploit_pct"], 0.0, "{st}");
     assert!(moved(), "the save says that it is from before the lock");
 
+    // Individual models survive a small save alongside a manual lock.
+    for player in [1, 2] {
+        let out = s.post("profile_locks", json!({
+            "player":player, "aggressor":2, "name":"Reader",
+            "stats":{"cbet":[70,60,50],"fold_to_bet":[60,55,50],"raise_bet":8,"donk":10,"bet_size":"min"}
+        }));
+        assert!(out["locked"].as_u64().unwrap() > 0);
+    }
+    let list = s.get("locks/list");
+    assert_eq!(list["locks"].as_array().unwrap().len(), 1);
+    assert_eq!(s.get("locks/history")["profile_players"], json!([1, 2]));
+    s.post("save", json!({"name":"models"}));
+    s.post("locks/clear", Value::Null);
+    assert_eq!(s.get("locks/list")["profile"], json!([0, 0, 0]));
+    s.post("load", json!({"name":"models"}));
+    assert_eq!(s.get("locks/list")["profile"], list["profile"]);
+    let (code, _) = s.call("DELETE", "profile_locks?player=2", &json!({"player":1}));
+    assert_eq!(code, 400);
+    let (code, reply) = s.call("DELETE", "profile_locks?player=2", &Value::Null);
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(s.get("locks/history")["profile_players"], json!([1]));
+    s.post("locks/undo", Value::Null);
+    assert_eq!(s.get("locks/list")["profile"], list["profile"]);
+    s.post("locks/redo", Value::Null);
+    assert_eq!(s.get("locks/history")["profile_players"], json!([1]));
+    assert_eq!(s.get("locks/list")["locks"].as_array().unwrap().len(), 1);
+
     // nor does the screen when the solve that takes the lock up is stopped at
     // once (on a turn that is before its first round)
     let row = json!({"bet": "66", "raise": "60"});

@@ -38,6 +38,7 @@ fn programs_go_together_whatever_ends_the_lines_of_their_parts() {
     }
     // the packed tables are cut out of the first of the two at its line ends
     static_cdf::ordinary::kernel_source().unwrap();
+    static_cdf::ordinary::side_pot_source().unwrap();
 }
 
 const BLOCK: u32 = 256; // narrow per-node launches; reach totals always use 128 threads
@@ -3244,7 +3245,12 @@ impl PreflopGpu {
         sample_count: u32,
         samples: u32,
     ) -> Result<(), String> {
-        if self.sp_ncoupled == 0 {
+        if self.sp_ncoupled == 0
+            || self
+                .static_cdf
+                .as_ref()
+                .is_some_and(|k| k.side_pots.is_some())
+        {
             return Ok(());
         }
         let not_packed = self.stream.null::<u32>().map_err(e)?;

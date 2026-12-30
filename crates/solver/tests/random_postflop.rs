@@ -232,6 +232,7 @@ fn spot(number: u64, d: &mut Dice) -> Result<Spot, String> {
         allin_threshold: d.pick(&[0.4, 0.67, 0.85, 1.0]),
         add_allin: d.chance(0.3),
         max_raises: 1 + d.below(if cards == 3 { 2 } else { 4 }) as u8,
+        single_action_rows: None,
         carry_aggressor_through_checks: d.chance(0.1).then_some(true),
         ..Default::default()
     };

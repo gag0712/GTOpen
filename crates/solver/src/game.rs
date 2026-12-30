@@ -155,10 +155,11 @@ impl Spot {
     /// an all-in (`TreeBuilder::eps`). A save from then belongs to the tree
     /// with that raise, which is built where the file does not fit today's.
     pub fn of_save(
-        config: SpotConfig,
+        mut config: SpotConfig,
         max_nodes: Option<usize>,
         numbers: Option<u64>,
     ) -> Result<Spot, String> {
+        config.tree.single_action_rows.get_or_insert(true);
         let spot = Spot::new_lenient_with_limit(config.clone(), max_nodes)?;
         let fits = |s: &Spot| numbers.is_none_or(|n| n == s.tree.data_size[0]);
         if fits(&spot) {
@@ -180,6 +181,7 @@ impl Spot {
             .tree
             .carry_aggressor_through_checks
             .get_or_insert(false);
+        config.tree.single_action_rows.get_or_insert(false);
         // fraction-vs-percent confusion charges the full cap on every pot;
         // NaN/inf fail finiteness before any range comparison
         if !config.tree.rake_pct.is_finite() {

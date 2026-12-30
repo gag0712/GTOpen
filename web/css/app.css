@@ -3983,3 +3983,19 @@ button.lh-step:hover { border-color: var(--accent); }
 [data-colors="2"] .purple:is(.mh-dot, .mh-mk, .mh-mynote) { color: #7e52a6; }
 [data-colors="2"] .pink:is(.mh-dot, .mh-mk, .mh-mynote) { color: #dc9cc0; }
 [data-colors="2"] .teal:is(.mh-dot, .mh-mk, .mh-mynote) { color: #2f8a80; }
+
+/* Solve further: one row in the action panel, its layout is that of Find best size (subgame.js) */
+.sg-box .bs-browse-head { flex-wrap: wrap; margin-bottom: 0; }
+.sg-summary { flex: 1; min-width: 0; color: var(--ink-dim); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sg-error:empty { display: none; }
+@media (max-width: 640px) {
+  .sg-summary { order: 1; flex-basis: 100%; }
+  .sg-summary:empty { display: none; }
+  .sg-title + .info-dot { margin-right: auto; }
+}
+.pfl-reach-warning, .sg-hands { display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: none; cursor: help; color: #c9b27a; }
+.pfl-reach-warning.unsolved, .sg-hands { color: #e0a43a; }
+.pfl-reach-warning:hover, .sg-hands:hover { background: #e0a43a26; }
+.pfl-reach-warning:focus-visible, .sg-hands:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.pr-bar { width: min(260px, 70vw); accent-color: var(--accent); }

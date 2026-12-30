@@ -158,6 +158,11 @@ export const api = {
     ...(players > 2 && algorithm ? { algorithm } : {}),
   }),
   stop: () => req('POST', postflop('stop')),
+  subgameSolve: opts => req('POST', '/api/subgame/solve', opts),
+  subgameLook: (path, signal) => req('POST', '/api/subgame/look', { path }, { signal, priority: 'low' }),
+  subgameStatus: () => req('GET', '/api/subgame/status'),
+  subgameStop: () => req('POST', '/api/subgame/stop'),
+  subgameUndo: () => req('POST', '/api/subgame/undo'),
   status: () => players === 3 ? req('GET', postflop('status')).then(mwStatus) : req('GET', postflop('status')),
   version: () => req('GET', '/api/version'),
   /** Name the two players of the loaded two-player spot (labels only, no rebuild). */
@@ -218,7 +223,17 @@ export const api = {
   // Practice: hands dealt from the open solves, and the rounds played
   practiceRounds: () => req('GET', '/api/practice'),
   practiceKeep: round => req('POST', '/api/practice', { round }),
-  practiceDeal: body => req('POST', mw() ? '/api/mw/practice/deal' : '/api/practice/deal', body),
+  /** The two-player flops of the Preflop Lab's game, and rounds with a new flop
+   *  every hand: start one, end it, open a hand's flop in Browse (server level 80). */
+  practiceLines: () => req('GET', '/api/practice/lines'),
+  practiceFlops: spot => req('POST', '/api/practice/flops', { spot }),
+  practiceFlopsEnd: round => req('POST', '/api/practice/flops/end', { round }),
+  async practiceFlopsOpen(solve) {
+    const out = await req('POST', '/api/practice/flops/open', { solve });
+    setSpotPlayers(2);
+    return out;
+  },
+  practiceDeal: body => req('POST', !body.round && mw() ? '/api/mw/practice/deal' : '/api/practice/deal', body),
   // a hand goes on in the kind of solve it was dealt from
   practiceAct: body => req('POST', body.cards.length === 3 ? '/api/mw/practice/act' : '/api/practice/act', body),
   practiceWhy: ({ hero, cards, ...body }) => req('POST', cards.length === 3 ? '/api/mw/practice/why' : '/api/practice/why', { ...body, cards: cards[hero] }),
@@ -266,8 +281,9 @@ export const api = {
   lockUndo: () => req('POST', postflop('locks/undo')),
   lockRedo: () => req('POST', postflop('locks/redo')),
   profileLocks: (player, stats, aggressor, pot_type = null, name = null) =>
-    req('POST', '/api/profile_locks', { player, stats, aggressor, pot_type, name }),
-  profileLocksClear: () => req('DELETE', '/api/profile_locks'),
+    req('POST', postflop('profile_locks'), { player, stats, aggressor, pot_type, name }),
+  profileLocksClear: (player = null) =>
+    req('DELETE', postflop('profile_locks') + (player != null ? `?player=${player}` : '')),
   trust: trust => req('POST', '/api/trust', { trust }),
   reportsRun: body => req('POST', '/api/reports/run', body),
   // run now, or wait in line while another report runs (server level 14)

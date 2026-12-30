@@ -1409,9 +1409,9 @@ const USUAL_BET: [f64; 3] = [0.4, 0.55, 0.5];
 const SIZE_SENSE: f64 = 1.0;
 /// A raise of the player's own bet counts as a bet this much smaller: who has
 /// bet holds more to go on with than who has only checked.
-const RAISE_COUNTS: f64 = 0.27;
+pub(crate) const RAISE_COUNTS: f64 = 0.27;
 /// So does a bet for the last chips: nothing more can be lost by calling it.
-const ALL_IN_COUNTS: f64 = 0.5;
+pub(crate) const ALL_IN_COUNTS: f64 = 0.5;
 
 fn log_odds(p: f64) -> f64 {
     (p / (1.0 - p)).ln()
@@ -1419,7 +1419,7 @@ fn log_odds(p: f64) -> f64 {
 
 impl PostflopStats {
     /// What `log_odds` of a fold gains per ln of the size faced.
-    fn size_sense(&self) -> f64 {
+    pub(crate) fn size_sense(&self) -> f64 {
         let Some(pot) = self.fold_to_pot else {
             return SIZE_SENSE;
         };
@@ -1431,7 +1431,7 @@ impl PostflopStats {
 
     /// The share of the range folded on `street` to a bet or raise that counts
     /// as `size` times the pot (`ProfileWalk::counts_as`).
-    fn fold_at(&self, street: usize, size: f64) -> f64 {
+    pub(crate) fn fold_at(&self, street: usize, size: f64) -> f64 {
         let usual = (self.fold_to_bet[street] as f64 / 100.0).clamp(0.0, 1.0);
         let sense = self.size_sense();
         if usual <= 0.0 || usual >= 1.0 || size <= 0.0 || sense == 0.0 {
@@ -1443,7 +1443,7 @@ impl PostflopStats {
 
     /// The share that raises it: of the hands that stay in the same part at
     /// every size, as players do.
-    fn raise_at(&self, street: usize, size: f64) -> f64 {
+    pub(crate) fn raise_at(&self, street: usize, size: f64) -> f64 {
         let raise = (self.raise_bet as f64 / 100.0).clamp(0.0, 1.0);
         let usual = 1.0 - (self.fold_to_bet[street] as f64 / 100.0).clamp(0.0, 1.0);
         let stay = 1.0 - self.fold_at(street, size);
@@ -1455,6 +1455,20 @@ impl PostflopStats {
 
     /// The rates must be percents and the usual bet a size that exists.
     pub fn validate(&self) -> Result<(), String> {
+        let check_pct = |name: &str, v: f32| -> Result<(), String> {
+            if !v.is_finite() || !(0.0..=100.0).contains(&v) {
+                return Err(format!("{name} must be between 0 and 100, got {v}"));
+            }
+            Ok(())
+        };
+        for (i, &v) in self.cbet.iter().enumerate() {
+            check_pct(&format!("cbet[{i}]"), v)?;
+        }
+        for (i, &v) in self.fold_to_bet.iter().enumerate() {
+            check_pct(&format!("fold_to_bet[{i}]"), v)?;
+        }
+        check_pct("raise_bet", self.raise_bet)?;
+        check_pct("donk", self.donk)?;
         if let Some(data) = &self.contextual_betting {
             data.validate()?;
         }
@@ -1481,13 +1495,13 @@ impl PostflopStats {
 
     /// How often the player bets without the initiative: `lead` into a
     /// player who still holds it, `stab` otherwise.
-    fn no_initiative_pct(&self, leading: bool) -> f32 {
+    pub(crate) fn no_initiative_pct(&self, leading: bool) -> f32 {
         if leading { self.lead } else { self.stab }.unwrap_or(self.donk)
     }
 
     /// Which of a node's bets or raises takes the aggressive mass.
     /// `sizes` holds (action index, size in percent of the pot).
-    fn preferred_size(&self, sizes: &[(usize, f64)]) -> Option<usize> {
+    pub(crate) fn preferred_size(&self, sizes: &[(usize, f64)]) -> Option<usize> {
         let by = |f: &dyn Fn(f64) -> f64| {
             // the first of equals: the menu is ascending, so a tie between
             // two sizes goes to the smaller one

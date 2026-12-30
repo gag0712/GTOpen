@@ -437,6 +437,30 @@ fn repeat_and_resume(config: MwSpotConfig) {
 /// is bound by them too. A solve that goes on for them starts with the old
 /// answer behind it, on both engines alike.
 #[test]
+fn models_resume_on_metal() {
+    let spot = spot(config("Ks9d4c7h", [60.0; NP], "75", "a"));
+    let mut s = solver(&spot, true, Algorithm::Dcfr);
+    cpu_rounds(&mut s, WARM_CLOCK + 10);
+    let stats = serde_json::from_value(serde_json::json!({
+        "cbet":[80,60,40], "fold_to_bet":[65,60,55], "raise_bet":8, "donk":10, "bet_size":"min"
+    }))
+    .unwrap();
+    for p in [0, 2] {
+        assert!(s.lock_profile(p, &stats, Some(2)).unwrap().locked > 0);
+    }
+    let mut bytes = Vec::new();
+    solver::multiway::save::save_small(&s, None, &mut bytes).unwrap();
+    let load = || {
+        let (mut opened, _) =
+            solver::multiway::save::load(std::io::Cursor::new(&bytes), Storage::F32).unwrap();
+        assert_eq!(opened.lock_labels, s.lock_labels);
+        opened.restart_after_locks();
+        opened
+    };
+    as_far("two player models", load(), load(), 60);
+}
+
+#[test]
 fn locks_hold() {
     let spots = [
         config("Ks9d4c7h", [60.0; NP], "75", "a"),

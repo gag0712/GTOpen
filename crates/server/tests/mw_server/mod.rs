@@ -86,7 +86,7 @@ impl Server {
     }
 
     /// `path` is one of the three-player calls, or a whole path ("/api/...").
-    fn call(&self, method: &str, path: &str, body: &Value) -> (u16, String) {
+    pub(super) fn call(&self, method: &str, path: &str, body: &Value) -> (u16, String) {
         let path = match path.strip_prefix('/') {
             Some(whole) => whole.to_string(),
             None => format!("api/mw/{path}"),

@@ -203,3 +203,19 @@ hand goes on in the kind of solve it came from. The user's seat is its own pick
 - Tests: `cargo test --release -p solver --lib multiway::deal_tests`,
   `cargo test --release -p server --test three_player_practice`,
   `node tools/test_practice.mjs`.
+
+## Fresh flops (server level 80)
+
+`practice_flops.rs` keeps one heads-up round. The user can start from a
+flop spot in Browse or pick a line returned by `/api/practice/lines`. Check
+the Lab game and published iteration again when exporting that line.
+`practice_flops.js` restores the preflop seats and actions for replay.
+Three-player practice still uses the open board.
+
+`share::make_way` interrupts work on the next flop before a user solve.
+An ordinary session replacement ends the round. Opening a practice hand
+uses `replace_postflop_beside`, which keeps the round and installs its solver
+as an unsaved spot. An expired round answers with HTTP 410.
+
+Run `cargo test --release -p server --bin gto-server practice_flops`,
+`node tools/test_practice.mjs` and `node tools/test_page_solves.mjs`.

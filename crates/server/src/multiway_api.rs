@@ -175,6 +175,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/mw/locks", get(list_locks))
         .route("/api/mw/locks/list", get(list_locks_detail))
         .route("/api/mw/locks/clear", post(clear_locks))
+        .route(
+            "/api/mw/profile_locks",
+            post(profile_locks).delete(profile_locks_clear),
+        )
         .route("/api/mw/locks/history", get(lock_history))
         .route("/api/mw/locks/undo", post(lock_undo))
         .route("/api/mw/locks/redo", post(lock_redo))
@@ -441,7 +445,10 @@ fn tree_info(spot: &MwSpot, build_secs: f64) -> MwTreeInfo {
 
 /// GPU memory (MB) a solve of the tree may use now: more than before, once the
 /// spot that was open is gone and this one has its memory.
-#[cfg_attr(not(feature = "metal"), allow(unused_variables))]
+#[cfg_attr(
+    not(all(feature = "metal", target_os = "macos", not(feature = "card"))),
+    allow(unused_variables)
+)]
 fn gpu_cap_mb(info: &MwTreeInfo, solver: &MwSolver) -> u64 {
     #[cfg(all(feature = "metal", target_os = "macos", not(feature = "card")))]
     if info.gpu_available {
@@ -723,7 +730,7 @@ async fn solve(
     sess.worker = Some(std::thread::spawn(move || {
         let st2 = status.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            app.share.stand_down(); // (as in `start_solve`)
+            crate::share::make_way(&app); // (as in `start_solve`)
             run(solver, ending, status, req, engine)
         }));
         if let Ok(Ok(_)) = r {
@@ -1678,8 +1685,113 @@ async fn list_locks() -> Result<Json<Vec<String>>, ApiError> {
     read_locks(|s| s.list_locks()).await
 }
 
-async fn list_locks_detail() -> Result<Json<solver::LocksView>, ApiError> {
-    read_locks(|s| s.locks_view()).await
+use axum::{body::Bytes, extract::Query};
+use solver::query::{PostflopPotType, PostflopStats};
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MwProfileLocksRequest {
+    /// The player to model: 0, 1 or 2 in acting order.
+    player: usize,
+    stats: PostflopStats,
+    /// Who arrives with the initiative (the last preflop raiser), if any of
+    /// the three does.
+    #[serde(default)]
+    aggressor: Option<usize>,
+    #[serde(default)]
+    pot_type: Option<PostflopPotType>,
+    /// Profile name for the undo history ("Profile locks · BTN = Whale").
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// Whether there is memory for a player model: a number for each of the
+/// player's hands and actions at every decision (about a third of what the
+/// solve takes), and as much again for the copy that takes it back.
+fn room_for_model(s: &MwSolver, player: usize) -> Result<(), String> {
+    let entries = s.spot.tree.data_size.get(player).copied().unwrap_or(0);
+    let need = 2.0 * 4.0 * entries as f64 / 1e9;
+    let free = ram_cap_mb() / 1e3;
+    if need > free {
+        return Err(format!(
+            "a player model needs {need:.1} GB of memory here and {free:.1} GB are free: \
+             use fewer bet sizes or a later street"
+        ));
+    }
+    Ok(())
+}
+
+/// Compile a postflop stat profile into locks on every decision of one player,
+/// as heads-up `/api/profile_locks`. The models of the other two stay on.
+/// Returns {locked, rows: [{label, target, achieved}], root_evidence, history}.
+async fn profile_locks(
+    Json(req): Json<MwProfileLocksRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let out = edit_locks(move |s| {
+        room_for_model(s, req.player)?;
+        let summary = s.record_lock_edit(|s| {
+            let summary =
+                s.lock_profile_context(req.player, &req.stats, req.aggressor, req.pot_type)?;
+            let who = s.seat_name(req.player);
+            let name = req.name.as_deref().unwrap_or_default().trim();
+            let label = if name.is_empty() {
+                format!("Profile locks · {who}")
+            } else {
+                format!("Profile locks · {who} = {name}")
+            };
+            Ok((summary, label))
+        })?;
+        let mut out = serde_json::json!(summary);
+        out["history"] = serde_json::json!(s.lock_history());
+        Ok(out)
+    })
+    .await?;
+    Ok(Json(out))
+}
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClearProfileRequest {
+    #[serde(default)]
+    player: Option<usize>,
+}
+
+/// Take player models off: that of `player`, named in the query or in a JSON
+/// body, or all of them when neither names one. Locks the user set stay.
+async fn profile_locks_clear(
+    Query(query): Query<ClearProfileRequest>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // What cannot be read is an error, and not a request to clear them all.
+    // (Serde would take [] for a request without a player: hence the map.)
+    let body = match body.trim_ascii() {
+        [] => ClearProfileRequest::default(),
+        text => serde_json::from_slice::<serde_json::Map<_, _>>(text)
+            .and_then(|map| serde_json::from_value(map.into()))
+            .map_err(|e| bad_request(e.to_string()))?,
+    };
+    let player = match (query.player, body.player) {
+        (Some(a), Some(b)) if a != b => {
+            return Err(bad_request("the query and the body name different players"));
+        }
+        (a, b) => a.or(b),
+    };
+    let (cleared, history) = edit_locks(move |s| {
+        let n = s.record_lock_edit(|s| match player {
+            Some(p) => Ok((
+                s.clear_profile_locks_for(p)?,
+                format!("Clear profile locks · {}", s.seat_name(p)),
+            )),
+            None => Ok((s.clear_profile_locks(), "Clear profile locks".into())),
+        })?;
+        Ok((n, s.lock_history()))
+    })
+    .await?;
+    Ok(Json(
+        serde_json::json!({"cleared":cleared,"history":history}),
+    ))
+}
+
+async fn list_locks_detail() -> Result<Json<solver::multiway::profile::MwLocksView>, ApiError> {
+    read_locks(|s| s.locks_view_by_seat()).await
 }
 
 /// The file of a save. Its name is made as with two players, which is also
@@ -1766,8 +1878,14 @@ async fn load(
     tokio::task::spawn_blocking(move || {
         let f = std::fs::File::open(&probe)
             .map_err(|e| bad_request(format!("{}: {e}", probe.display())))?;
-        let (_, spot) = solver::multiway::save::check(f, Some(MAX_NODES)).map_err(bad_request)?;
-        fits_in_memory(&spot, room_mb, "this save", "")
+        let (hdr, spot) = solver::multiway::save::check(f, Some(MAX_NODES)).map_err(bad_request)?;
+        let locks_mb = solver::multiway::save::lock_bytes(&hdr, &spot) as f64 / 1e6;
+        fits_in_memory(
+            &spot,
+            (room_mb - locks_mb).max(0.0),
+            "this save",
+            " after allowing for locks",
+        )
     })
     .await
     .map_err(|e| bad_request(e.to_string()))??;

@@ -10,7 +10,13 @@ const older = { name: 'BB vs CO · old', oop_pos: 'BB', ip_pos: 'CO', pot_bb: 5.
   villains: { oop: null, ip: { name: 'Maniac Alt', stats: {} } }, aggressor: 1, pot_type: 'srp' };
 const newer = { ...older, name: 'BB vs CO · new', villains: { oop: null, ip: { name: 'Nit', stats: {} } } };
 const other = { ...older, name: 'other', range_ip: 'jj' };
-const three = { name: '3 players', positions: ['SB', 'BB', 'CO'], pot_bb: 5.5, eff_stack_bb: 97.5 }; // from before their line was kept
+const three = { name: '3 players', positions: ['SB', 'BB', 'CO'], ranges: ['aa', 'kk', 'qq'], pot_bb: 8.004, stacks_bb: [97.5, 97.5, 40.126],
+  villains: [null, { name: 'Nit', stats: {} }, null], aggressor: 2, pot_type: 'single_raised' };
+const modelReq = { ranges: ['AA', 'KK', 'QQ'], starting_pot: 8, stacks: [97.5, 97.5, 40.13] };
+// pot and stack narrow the list, and so does the number of players
+assert.deepEqual(labCandidates([older, three], modelReq), [three]);
+assert.deepEqual(labCandidates([three], { ...modelReq, stacks: [97.5, 97.5, 40] }), []);
+assert.deepEqual(labCandidates([three], { ...modelReq, ranges: ['AA', 'KK', 'QQ', 'JJ'], stacks: [97.5, 97.5, 40.13, 40] }), []);
 const bad = { ...older, name: 'bad', range_oop: 'bad' };
 const req = { range_oop: 'AA,KK', range_ip: 'QQ', starting_pot: 5.5000000001, effective_stack: 97.5 };
 
@@ -27,10 +33,14 @@ assert.equal((await findLabExport([bad, other, newer, older], req, setupText)).n
 assert.equal(await findLabExport([other, three], req, setupText), null);
 assert.equal(await findLabExport([older], { ...req, range_ip: 'QQ,JJ' }, setupText), null);
 assert.equal(await findLabExport([], req, setupText), null);
+assert.equal(await findLabExport([older, { ...three, ranges: ['aa', 'kk', 'jj'] }, three], modelReq, setupText), three);
 
-// Browse gets the line and the models, not the ranges
+// Browse gets the line and the models, not the ranges. An export from before
+// 1.104 names the models of two players oop and ip.
 assert.deepEqual(labBrowseContext(older), { potBb: 5.5, effStackBb: 97.5,
-  segments: older.segments, villains: older.villains, aggressor: 1, pot_type: 'srp' });
+  segments: older.segments, villains: [null, older.villains.ip], aggressor: 1, pot_type: 'srp' });
+assert.deepEqual(labBrowseContext(three).villains, three.villains);
+assert.equal(labBrowseContext(three).aggressor, 2);
 assert.deepEqual(labBrowseContext({ pot_bb: 3, eff_stack_bb: 50 }),
   { potBb: 3, effStackBb: 50, segments: [], villains: null, aggressor: null, pot_type: null });
 

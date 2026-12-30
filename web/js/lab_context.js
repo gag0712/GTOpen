@@ -7,7 +7,7 @@
 // app restart or a loaded save, not only right after the export.
 
 const num = x => Math.round(+x * 1e6) / 1e6; // absorb float round-trips
-const cents = x => Math.round(+x * 100) / 100; // SETUP writes three players' money this way
+export const cents = x => +(+x).toFixed(2); // SETUP writes three players' money this way
 
 /** The exports for as many players whose pot and stacks are the spot's. */
 export function labCandidates(spots, req) {
@@ -54,7 +54,7 @@ export function labBrowseContext(ex) {
     potBb: ex.pot_bb,
     effStackBb: ex.eff_stack_bb,
     segments: ex.segments || [],
-    villains: ex.villains || null,
+    villains: ex.villains && !Array.isArray(ex.villains) ? [ex.villains.oop, ex.villains.ip] : ex.villains || null,
     aggressor: ex.aggressor ?? null,
     pot_type: ex.pot_type ?? null,
   };

@@ -769,9 +769,19 @@ pub(crate) fn offer_hand(share: &ShareState, lab: &LabRef) {
 
 // --------------------------------------------------------------- worker --
 
-/// True while anything the user started wants the solver.
-fn busy(app: &AppState) -> bool {
-    if lock_unpoisoned(&app.status).state == "running" || lock_unpoisoned(&app.report).running {
+/// Stop background solves before taking the solver for a user request.
+pub(crate) fn make_way(app: &AppState) {
+    app.share.stand_down();
+    app.flops.stand_down();
+}
+
+pub(crate) fn busy(app: &AppState) -> bool {
+    asked_for(app) || app.flops.running()
+}
+
+/// Foreground work takes priority over both Practice and Share.
+pub(crate) fn asked_for(app: &AppState) -> bool {
+    if lock_unpoisoned(&app.status).busy() || lock_unpoisoned(&app.report).running {
         return true;
     }
     let lab = lock_unpoisoned(&app.preflop)

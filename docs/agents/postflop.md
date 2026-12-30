@@ -239,7 +239,15 @@ fixed strategy, learns nothing, and a best response may not leave it.
   one without them costs nothing more. Such a solve has to visit the cards the
   CPU visits: neither the smaller game of a first pass nor `no_isomorphism` on a
   board with like suits takes a lock.
-- Not there: the least exploitable fit (`/api/fit`), player models and the
+- At server level 80, `POST /api/mw/profile_locks` takes a player index,
+  stats and optional aggressor, pot type and name. `DELETE` with `?player=2`
+  removes only the third player's model. Without a player it removes all
+  models. Manual decisions take precedence and survive either operation.
+  `locks/list` counts models by seat and lists manual locks separately.
+  A small save with models (`GTOMWK`) also keeps traces of rare actions for
+  reapplying a model. Test `--test multiway_profile` and, on a Mac,
+  `--features metal --test metal_three models_resume_on_metal`.
+- Not there: the least exploitable fit (`/api/fit`) and the
   trust dial. "Least EV loss" (`kind: "fit"`) is refused where the EVs are too
   much work (`ev_budget`).
 - A full save with locks starts with `GTOMW4` and has the original's header, so
