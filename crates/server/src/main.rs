@@ -1813,6 +1813,9 @@ async fn start_solve(
                 return;
             }
             let _ = &lock_gen;
+            // Publish memory before the CPU loop signals that it has started.
+            // A live reader can hold status until the first iteration finishes.
+            solve_in_full(&mut lock_unpoisoned(&solver), &app);
             cpu_solve_loop(&solver, &stop, &app, &req, base);
         }));
         if let Err(p) = result {
@@ -2057,7 +2060,6 @@ fn cpu_solve_loop(
     lock_unpoisoned(&app.status).cpu = true;
     let (pot, mut seen_epoch) = {
         let mut s = lock_unpoisoned(solver);
-        solve_in_full(&mut s, app);
         let pot = s.spot.tree.config.starting_pot;
         let stopping = stop.load(Ordering::Relaxed);
         if !stopping && s.iteration > solver::warm::WARM_CLOCK && s.locks_moved() {
