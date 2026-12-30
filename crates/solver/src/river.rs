@@ -508,7 +508,19 @@ mod tests {
                     read.villain_best_response_ev,
                 )
             });
-            assert!(solved[0] == solved[1] && solved[0] == solved[2], "{board}");
+            for (other, limit) in solved[1..].iter().zip([0, 12]) {
+                let case = format!("{board} {algo:?} {storage:?} limit={limit}");
+                assert_eq!(solved[0].0.len(), other.0.len(), "{case}");
+                for (i, ((a, x), (b, y))) in solved[0].0.iter().zip(&other.0).enumerate() {
+                    assert_eq!(a.len(), b.len(), "{case} stage={i}");
+                    if let Some(at) = a.iter().zip(b).position(|(x, y)| x != y) {
+                        panic!("{case} stage={i} entry={at}: {} vs {}", a[at], b[at]);
+                    }
+                    assert_eq!(x, y, "{case} stage={i} exploitability");
+                }
+                assert_eq!(solved[0].1, other.1, "{case} hero");
+                assert_eq!(solved[0].2, other.2, "{case} villain");
+            }
         }
     }
 

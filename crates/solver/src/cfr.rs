@@ -730,6 +730,11 @@ impl Solver {
             }
             return;
         }
+        // The batched river walk also visits forced decisions without arenas.
+        if node.num_children == 1 || !node.has_data() {
+            sigma.fill(1.0);
+            return;
+        }
         let p = node.player as usize;
         let nh = self.spot.hands[p].len();
         let na = node.num_children as usize;
