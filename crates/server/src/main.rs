@@ -1245,7 +1245,7 @@ fn mem_cap_mb() -> f64 {
     }
 }
 
-/// Arena storage for new/loaded interactive solves: compressed unless SOLVER_COMPRESS=0.
+/// Initial format for building a spot or probing a save before exact sizing.
 fn storage_from_env() -> Storage {
     match std::env::var("SOLVER_COMPRESS").as_deref() {
         Ok("0") => Storage::F32,
@@ -7971,6 +7971,16 @@ async fn load_solve(
         .await
         .map_err(|e| bad_request(e.to_string()))?
         .map_err(bad_request)?;
+    // Decode directly into full precision when the load and the WHY copy
+    // both fit. Converting after LOAD cannot recover a rounded rare action.
+    let full_mb = probe.arena_bytes(Storage::F32) as f64 / 1e6;
+    let storage = if batch_storage_policy() == StoragePolicy::Auto
+        && full_mb + full_mb.max(probe.staging_mb) + probe.spot.tree_bytes() as f64 / 1e6 <= cap_mb
+    {
+        Storage::F32
+    } else {
+        storage
+    };
     let probe_arena_mb = probe.arena_bytes(storage) as f64 / 1e6;
     // Gate on the loader's true PEAK, not the steady-state arena size:
     // load_with_storage allocates all the arenas up front, then decodes each
