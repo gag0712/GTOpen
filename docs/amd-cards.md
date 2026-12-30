@@ -2,9 +2,9 @@
 
 GTOpen solves on AMD graphics cards: spots after the flop with two or three
 players, those of reports, My Hands and SOLVE CLOSER among them, and Preflop Lab
-games. The card's driver is all it needs. Start GTOpen as the
-[README](../README.md#get-started) says; it finds the card by itself. In a
-computer with an NVIDIA card too, that one solves.
+games. On Windows the card's driver is all it needs, on [Linux](#on-linux) AMD's
+ROCm. Start GTOpen as the [README](../README.md#get-started) says; it finds the
+card by itself. In a computer with an NVIDIA card too, that one solves.
 
 **One card has been tried so far**, a Radeon RX 9070 XT (16 GB) on Windows 11
 with the driver of December 2026. What the card runs also compiles for every
@@ -12,8 +12,10 @@ other Radeon from the RX 5000 series on, with the compiler in AMD's newest drive
 and with the older one in its drivers for the RX 5000 and 6000 series. The RX
 9070 XT gets everything right with either of them. So the other cards may work
 too, and GTOpen finds out by itself (see
-[below](#how-gtopen-knows-the-card-is-right)). On Linux with AMD's ROCm it is
-untried.
+[below](#how-gtopen-knows-the-card-is-right)). On Linux this version is untried.
+The original GTOpen passed [the check](#the-check) there on an RX 9070, and on
+Windows on an RX 6800 XT, an RX 6800 and an RX 5700 XT too
+([issue 483](https://github.com/MatthewPDingle/GTOpen/issues/483)).
 
 ## How fast it is
 
@@ -28,6 +30,21 @@ The RX 9070 XT, in a PC with a Ryzen 7 9800X3D:
 
 A three-player flop too big for the card is solved in parts, in numbers that take
 less room.
+
+## On Linux
+
+GTOpen needs AMD's ROCm there. `./start.sh` finds it where AMD or your Linux
+installs it. If yours is somewhere else, for example unpacked from an archive, name
+its folder, the one that has `lib` in it:
+
+```sh
+HIP_PATH=/folder/of/rocm ./start.sh
+```
+
+`ROCM_PATH` does as well. If you see "building CPU-only", it was not found. Without
+`start.sh`, set `LD_LIBRARY_PATH` to that `lib` folder instead: ROCm's libraries need
+one another, and Linux does not always look for them there by itself. It was tried
+with ROCm 7.1 and 7.2.
 
 ## What solves on the card
 
@@ -91,7 +108,8 @@ The reason stands under SOLVE (see above). The likely ones:
   driver from AMD's website may do better. GTOpen tries again after every start.
 - **No word of a card, with GTOpen from the source code.** The launcher builds it
   without the AMD part when it does not find the driver (`amdhip64_7.dll`, or
-  `amdhip64_6.dll` in the ones for older cards). Install the newest one.
+  `amdhip64_6.dll` in the ones for older cards). Install the newest one. On Linux
+  it did not find ROCm: see [above](#on-linux).
 
 A report says above its table how many boards the processor solved, and why. My
 Hands leaves such hands out if you tick **GPU only**, and says why there too.
@@ -107,6 +125,12 @@ PowerShell:
 
 ```powershell
 cmd /c "cargo run --release -p solver --features rocm --bin solve-cli -- hip-check 2>&1" | Tee-Object hip-check.log
+```
+
+On Linux:
+
+```sh
+cargo run --release -p solver --features rocm --bin solve-cli -- hip-check 2>&1 | tee hip-check.log
 ```
 
 It shows the libraries and the card, compiles the programs, runs small tests on

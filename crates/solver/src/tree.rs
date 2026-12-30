@@ -5,6 +5,12 @@
 
 use serde::{Deserialize, Serialize};
 
+mod lines;
+
+pub use lines::TreeLines;
+pub(crate) use lines::{validate_line, MAX_LINES, MAX_LINE_STEPS};
+use lines::{Changes, LineWalk, Lines};
+
 pub const OOP: u8 = 0;
 pub const IP: u8 = 1;
 pub const SENTINEL: u32 = u32::MAX;
@@ -188,6 +194,22 @@ pub struct TreeConfig {
     /// top of the chips, never raked. Not with `icm`. The tree is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seven_deuce: Option<crate::seven_deuce::SevenDeucePrize>,
+    /// Custom betting lines added on top of (or instead of) the size menus,
+    /// each given as cumulative chips from the root (`add_line` in UPI).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lines::deserialize_lines"
+    )]
+    pub add_lines: Vec<Vec<f64>>,
+    /// Betting lines whose final aggressive branch is removed from the tree
+    /// (`remove_line` in UPI).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lines::deserialize_lines"
+    )]
+    pub remove_lines: Vec<Vec<f64>>,
 }
 
 fn default_allin_threshold() -> f64 {
@@ -232,6 +254,8 @@ impl Default for TreeConfig {
             icm: None,
             side_gains: None,
             seven_deuce: None,
+            add_lines: Vec::new(),
+            remove_lines: Vec::new(),
         }
     }
 }
@@ -358,17 +382,23 @@ pub struct Tree {
     pub data_size: [u64; 2],
     /// Chips under this were none when it was built (`TreeBuilder::eps`).
     pub(crate) eps: f64,
+    /// The removals of the config that found no bet to take away. Known only
+    /// right after a build of the whole tree.
+    #[serde(skip)]
+    pub idle_removals: Vec<Vec<f64>>,
 }
 
 /// A decision of a finished tree as the builder sees it, to build only what
 /// comes after it ([`TreeBuilder::build_from`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Start {
     state: BuildState,
     /// The street the whole tree began on: a bet is a donk bet only after it.
     first_street: u8,
     /// The tree's `eps`, so that what comes after is the tree's own.
     eps: f64,
+    /// Two paths can have the same pot and stacks but different bets to come.
+    path: Vec<Action>,
 }
 
 impl Start {
@@ -378,7 +408,12 @@ impl Start {
         let (street, first) = (self.state.street, self.first_street);
         let mut builder = TreeBuilder::new(config, street, first, &[], [0; 2], None);
         builder.eps = self.eps;
-        builder.legal_actions(&self.state, Some(sizes))
+        let stack_me = if config.has_lines() {
+            LineWalk::replay_stack(config, &self.path, self.state.to_act as usize)
+        } else {
+            ().remaining_stack(&self.state, config)
+        };
+        builder.legal_actions(&self.state, stack_me, Some(sizes))
     }
 }
 
@@ -454,11 +489,15 @@ impl Tree {
         let mut st = BuildState::first(&self.config, self.root_street);
         let mut node = &self.nodes[0];
         let mut dealt_after = None; // the street that begins with the next card
+        let mut path = Vec::new();
         for step in steps {
             let from = node.children_start as usize;
             let child = match (node.kind, step) {
                 (KIND_ACTION, Some(a)) if a < node.num_children as usize => {
                     let action = self.actions[node.actions_start as usize + a];
+                    if self.config.has_lines() {
+                        path.push(action);
+                    }
                     match action {
                         Action::Call(_) => dealt_after = Some(Some(st.to_act ^ 1)),
                         Action::Check if st.checked => {
@@ -485,6 +524,7 @@ impl Tree {
             state: st,
             first_street: self.root_street,
             eps: self.eps,
+            path,
         })
     }
 }
@@ -538,7 +578,8 @@ pub struct TreeBuilder<'a> {
     first_sizes: Option<Vec<BetSize>>,
     /// Chips under this are none. It grows with the amounts, as with three
     /// players: what rounding leaves over in a spot in millions of chips is
-    /// more than `SAME_AMOUNT`, and would be raised over an all-in.
+    /// more than `SAME_AMOUNT`, and would be raised over an all-in. (Not with
+    /// `add_lines`: `LineWalk` leaves nothing over.)
     eps: f64,
     /// Number of hands per player; used to compute data offsets.
     num_hands: [u64; 2],
@@ -700,8 +741,7 @@ impl<'a> TreeBuilder<'a> {
         if strictness == Strictness::FixedLimit {
             builder.eps = FIXED_LIMIT;
         }
-        builder.action_node(BuildState::first(config, root_street))?;
-        Ok(builder.finish())
+        builder.run(BuildState::first(config, root_street), &[])
     }
 
     /// Build only what comes after a decision of a tree of this same config:
@@ -734,8 +774,7 @@ impl<'a> TreeBuilder<'a> {
         let mut builder = TreeBuilder::new(config, root_street, first, board, num_hands, max_nodes);
         builder.eps = start.eps;
         builder.first_sizes = sizes.map(<[BetSize]>::to_vec);
-        builder.action_node(start.state)?;
-        Ok(builder.finish())
+        builder.run(start.state, &start.path)
     }
 
     fn new(
@@ -746,6 +785,7 @@ impl<'a> TreeBuilder<'a> {
         num_hands: [usize; 2],
         max_nodes: Option<usize>,
     ) -> Self {
+        let rounding = 1e-12 * config.starting_pot + 2e-12 * config.effective_stack;
         TreeBuilder {
             config,
             root_street,
@@ -753,7 +793,10 @@ impl<'a> TreeBuilder<'a> {
             max_nodes,
             first_street,
             first_sizes: None,
-            eps: SAME_AMOUNT.max(1e-12 * config.starting_pot + 2e-12 * config.effective_stack),
+            eps: match config.has_lines() {
+                true => SAME_AMOUNT,
+                false => SAME_AMOUNT.max(rounding),
+            },
             nodes: Vec::new(),
             children: Vec::new(),
             actions: Vec::new(),
@@ -762,8 +805,18 @@ impl<'a> TreeBuilder<'a> {
         }
     }
 
-    fn finish(self) -> Tree {
-        Tree {
+    /// The tree of everything from `state` on.
+    fn run(mut self, state: BuildState, path: &[Action]) -> Result<Tree, String> {
+        let mut idle_removals = Vec::new();
+        if self.config.has_lines() {
+            let lines = Lines::new(self.config, self.first_street)?;
+            let walk = LineWalk::from_path(self.config, Some(&lines), path);
+            self.action_node(state, walk)?;
+            lines.idle_removals(&mut Vec::new(), &mut idle_removals);
+        } else {
+            self.action_node(state, ())?;
+        }
+        Ok(Tree {
             config: self.config.clone(),
             root_street: self.root_street,
             nodes: self.nodes,
@@ -771,7 +824,8 @@ impl<'a> TreeBuilder<'a> {
             actions: self.actions,
             data_size: self.data_size,
             eps: self.eps,
-        }
+            idle_removals,
+        })
     }
 
     fn push_node(&mut self, node: Node) -> u32 {
@@ -803,10 +857,14 @@ impl<'a> TreeBuilder<'a> {
 
     /// Generate the list of legal actions for the given state.
     /// `only`: these sizes in place of the config's (and of its all-in).
-    fn legal_actions(&self, st: &BuildState, only: Option<&[BetSize]>) -> Vec<Action> {
+    fn legal_actions(
+        &self,
+        st: &BuildState,
+        stack_me: f64,
+        only: Option<&[BetSize]>,
+    ) -> Vec<Action> {
         let me = st.to_act as usize;
         let opp = 1 - me;
-        let stack_me = self.config.effective_stack - (st.put[me] - self.config.starting_pot / 2.0);
         let mut actions = Vec::new();
 
         let facing = st.street_bet[opp] - st.street_bet[me];
@@ -926,13 +984,20 @@ impl<'a> TreeBuilder<'a> {
         }
     }
 
-    fn action_node(&mut self, st: BuildState) -> Result<u32, String> {
+    fn action_node(&mut self, st: BuildState, lines: impl Changes) -> Result<u32, String> {
         self.check_budget()?;
         let only = self.first_sizes.take();
-        let actions = self.legal_actions(&st, only.as_deref());
+        let mut actions = self.legal_actions(
+            &st,
+            lines.remaining_stack(&st, self.config),
+            only.as_deref(),
+        );
+        if only.is_none() {
+            lines.edit(&mut actions);
+        }
         let n = actions.len();
         if n == 0 || n > 250 {
-            return Err(format!("invalid action count {n} during tree build"));
+            return Err(format!("a decision needs 1 to 250 actions, got {n}"));
         }
 
         let actions_start = self.actions.len() as u32;
@@ -965,7 +1030,7 @@ impl<'a> TreeBuilder<'a> {
 
         let mut child_indices = Vec::with_capacity(n);
         for action in &actions {
-            let child = self.apply_action(&st, *action)?;
+            let child = self.apply_action(&st, *action, lines)?;
             child_indices.push(child);
         }
         let children_start = self.children.len() as u32;
@@ -974,9 +1039,13 @@ impl<'a> TreeBuilder<'a> {
         Ok(node_idx)
     }
 
-    fn apply_action(&mut self, st: &BuildState, action: Action) -> Result<u32, String> {
+    fn apply_action(
+        &mut self,
+        st: &BuildState,
+        action: Action,
+        lines: impl Changes,
+    ) -> Result<u32, String> {
         let me = st.to_act as usize;
-        let opp = 1 - me;
         match action {
             Action::Fold => {
                 // Folder loses what they've put in beyond the start... net loss is
@@ -1001,32 +1070,30 @@ impl<'a> TreeBuilder<'a> {
                 }))
             }
             Action::Check => {
+                let next_lines = lines.after_check();
                 if st.checked {
                     // Second check: street is over (see check_behind).
-                    self.check_behind(st)
+                    self.check_behind(st, next_lines)
                 } else {
                     // First check: pass action to the other player.
-                    self.action_node(st.after(action))
+                    self.action_node(st.after(action), next_lines)
                 }
             }
             Action::Call(to) => {
-                let mut put = st.put;
-                put[me] += to - st.street_bet[me];
-                let stack_after =
-                    self.config.effective_stack - (put[me] - self.config.starting_pot / 2.0);
-                let opp_stack_after =
-                    self.config.effective_stack - (put[opp] - self.config.starting_pot / 2.0);
-                let allin = stack_after <= self.eps || opp_stack_after <= self.eps;
+                let (put, allin, next_lines) = lines.called(st, to, self.config, self.eps);
                 let aggressor = Some(st.to_act ^ 1);
-                self.street_end(st.street, put, aggressor, allin)
+                self.street_end(st.street, put, aggressor, allin, next_lines)
             }
-            Action::Bet(_) | Action::Raise(_) => self.action_node(st.after(action)),
+            Action::Bet(_) | Action::Raise(_) => {
+                let (next_st, next_lines) = lines.bet_state(st, action);
+                self.action_node(next_st, next_lines)
+            }
         }
     }
 
     /// Handle the second check of a street (called from action_node when the
     /// IP player checks behind, or check-check ends the street).
-    fn check_behind(&mut self, st: &BuildState) -> Result<u32, String> {
+    fn check_behind(&mut self, st: &BuildState, lines: impl Changes) -> Result<u32, String> {
         // A check-through street clears the initiative: nobody bet, so on the
         // next street OOP leads with its normal bet sizes (a "donk" is a lead
         // INTO the previous street's aggressor). Legacy trees carried the
@@ -1034,7 +1101,7 @@ impl<'a> TreeBuilder<'a> {
         // after flop bet/call + turn check/check the default tree gave OOP a
         // lone Check on the river.
         let aggressor = st.initiative_after_checks(self.config);
-        self.street_end(st.street, st.put, aggressor, false)
+        self.street_end(st.street, st.put, aggressor, false, lines)
     }
 
     /// Whether either player has any betting option on `start_street..=2`.
@@ -1044,11 +1111,21 @@ impl<'a> TreeBuilder<'a> {
         &self,
         start_street: u8,
         put: [f64; 2],
-        mut aggressor: Option<u8>,
+        aggressor: Option<u8>,
     ) -> bool {
         let half = self.config.starting_pot / 2.0;
         let stack = (self.config.effective_stack - (put[0] - half))
             .min(self.config.effective_stack - (put[1] - half));
+        self.any_bet_possible_with_stack(start_street, put, stack, aggressor)
+    }
+
+    fn any_bet_possible_with_stack(
+        &self,
+        start_street: u8,
+        put: [f64; 2],
+        stack: f64,
+        mut aggressor: Option<u8>,
+    ) -> bool {
         if stack <= 1e-9 {
             return false;
         }
@@ -1093,12 +1170,14 @@ impl<'a> TreeBuilder<'a> {
         put: [f64; 2],
         aggressor: Option<u8>,
         allin: bool,
+        lines: impl Changes,
     ) -> Result<u32, String> {
         if street == 2 {
             return Ok(self.showdown_node(2, put));
         }
         let keep_single = self.config.single_action_rows.unwrap_or(false);
-        if allin || (!keep_single && !self.any_bet_possible_from(street + 1, put, aggressor)) {
+        let next = BuildState::of_street(street + 1, put, aggressor);
+        if allin || (!keep_single && !lines.can_bet(self, next)) {
             // Runout: chance chain with no action until showdown.
             return self.runout_chance(street, put);
         }
@@ -1129,7 +1208,7 @@ impl<'a> TreeBuilder<'a> {
             if self.board_mask & (1 << card) != 0 {
                 continue;
             }
-            let child = self.action_node(BuildState::of_street(next_street, put, aggressor))?;
+            let child = self.action_node(next, lines)?;
             child_indices[card as usize] = child;
         }
         let children_start = self.children.len() as u32;

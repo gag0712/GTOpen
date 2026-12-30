@@ -240,10 +240,10 @@ impl Store {
         blocks.for_each_init(Vec::new, |numbers, (node, offset, len)| {
             // SAFETY: no two decisions share numbers.
             unsafe {
-                if let Store::I16 { scale, .. } | Store::U16 { scale, .. } = from {
-                    if scale.read_at(node as usize) == 0.0 {
-                        return; // nothing learned here: a new store says the same
-                    }
+                if let Store::I16 { scale, .. } | Store::U16 { scale, .. } = from
+                    && scale.read_at(node as usize) == 0.0
+                {
+                    return; // nothing learned here: a new store says the same
                 }
                 numbers.resize(len, 0.0);
                 from.read_f32(node, offset, len, numbers);

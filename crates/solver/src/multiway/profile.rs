@@ -508,10 +508,10 @@ impl ProfileWalk<'_> {
     fn lock_node(&self, idx: u32, reach: &[f32], line: Line, found: &mut ProfileLocks) -> Vec<f32> {
         let (solver, villain, stats) = (self.solver, self.villain, self.stats);
         // the user's own lock wins (point read > profile), as heads-up
-        if let Some(own) = solver.locks.get(&idx) {
-            if !solver.is_profile_lock(idx) {
-                return own.clone();
-            }
+        if let Some(own) = solver.locks.get(&idx)
+            && !solver.is_profile_lock(idx)
+        {
+            return own.clone();
         }
         let tree = &solver.spot.tree;
         let node = &tree.nodes[idx as usize];

@@ -49,6 +49,10 @@ const MAGIC_SIDE_GAME: &[u8] = b"GTOSOLVE4\n";
 const MAGIC_TRUST: &[u8] = b"GTOSOLVE5\n";
 /// Full saves with the seven-deuce prize, whatever else they have.
 const MAGIC_SEVEN_DEUCE: &[u8] = b"GTOSOLVE6\n";
+/// Full saves with custom betting lines (`add_line` / `remove_line`), whatever
+/// else they have: older binaries would ignore the lines and build the wrong
+/// tree.
+const MAGIC_LINES: &[u8] = b"GTOSOLVE7\n";
 /// Small saves of a solve without the dial, with or without payouts or a side
 /// game. The original GTOpen goes on counting its lines: with a letter neither
 /// program takes a save of the other for another kind.
@@ -59,6 +63,8 @@ const MAGIC_TRUST_SMALL: &[u8] = b"GTOSOLVEV\n";
 const MAGIC_TRUST_SIDE_GAME_SMALL: &[u8] = b"GTOSOLVEW\n";
 /// Small saves with the seven-deuce prize, whatever else they have.
 const MAGIC_SEVEN_DEUCE_SMALL: &[u8] = b"GTOSOLVEX\n";
+/// Small saves with custom betting lines, whatever else they have.
+const MAGIC_LINES_SMALL: &[u8] = b"GTOSOLVEY\n";
 /// The same from before there were traces of what a hand hardly ever does
 /// (`pack.rs`). Read, never written.
 const MAGIC_SMALL_BEFORE: &[u8] = b"GTOSOLVEP\n";
@@ -92,8 +98,10 @@ fn kinds(magic: &[u8]) -> &'static [(bool, Option<bool>, Option<bool>)] {
         MAGIC_SIDE_GAME_SMALL_BEFORE => &[(true, None, YES)],
         MAGIC_TRUST_BEFORE => &[(false, YES, NO)],
         MAGIC_SIDE_GAME_BEFORE => &[(false, None, YES)],
-        MAGIC_SEVEN_DEUCE => &[(false, None, None)],
-        MAGIC_SEVEN_DEUCE_SMALL | MAGIC_SEVEN_DEUCE_SMALL_BEFORE => &[(true, None, None)],
+        MAGIC_SEVEN_DEUCE | MAGIC_LINES => &[(false, None, None)],
+        MAGIC_SEVEN_DEUCE_SMALL | MAGIC_SEVEN_DEUCE_SMALL_BEFORE | MAGIC_LINES_SMALL => {
+            &[(true, None, None)]
+        }
         _ => &[],
     }
 }
@@ -106,6 +114,7 @@ fn has_traces(magic: &[u8]) -> bool {
         MAGIC_TRUST_SMALL,
         MAGIC_TRUST_SIDE_GAME_SMALL,
         MAGIC_SEVEN_DEUCE_SMALL,
+        MAGIC_LINES_SMALL,
     ]
     .contains(&magic)
 }
@@ -143,7 +152,12 @@ impl Kind {
             MAGIC_SEVEN_DEUCE_SMALL_BEFORE,
         ]
         .contains(&magic);
-        if prize != tree.seven_deuce.is_some() {
+        // (one with lines may have the prize too)
+        let lines = [MAGIC_LINES, MAGIC_LINES_SMALL].contains(&magic);
+        if lines != tree.has_lines() {
+            return Err("bad header: its betting lines do not fit this kind of save".into());
+        }
+        if !lines && prize != tree.seven_deuce.is_some() {
             return Err("bad header: its seven-deuce prize does not fit this kind of save".into());
         }
         Ok(Kind {
@@ -464,6 +478,7 @@ impl Solver {
         let dial = self.rnr_active();
         let tree = &self.spot.config.tree;
         let magic = match dial {
+            _ if tree.has_lines() => MAGIC_LINES_SMALL,
             _ if tree.seven_deuce.is_some() => MAGIC_SEVEN_DEUCE_SMALL,
             None => MAGIC_SMALL,
             Some(_) if tree.side_gains.is_some() => MAGIC_TRUST_SIDE_GAME_SMALL,
@@ -543,7 +558,9 @@ impl Solver {
     }
 
     fn write_full(&self, w: &mut BufWriter<std::fs::File>) -> Result<(), String> {
-        let magic = if self.spot.config.tree.seven_deuce.is_some() {
+        let magic = if self.spot.config.tree.has_lines() {
+            MAGIC_LINES
+        } else if self.spot.config.tree.seven_deuce.is_some() {
             MAGIC_SEVEN_DEUCE
         } else if self.rnr_active().is_some() {
             MAGIC_TRUST

@@ -2,6 +2,15 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.138.0 - 2026-12-30
+
+- Browse with two players answers about twice as fast on big flops, with exactly the same numbers.
+- EXPLOIT in Browse takes half as long with three players, with the same numbers.
+- Linux with an AMD card: `./start.sh` finds AMD's ROCm in more places, where its newest versions install it and wherever `HIP_PATH`, `ROCM_PATH` or `LD_LIBRARY_PATH` point. A copy you unpacked by hand works with `HIP_PATH` alone, and if it cannot be loaded, the page says what is wrong with it. The notes on AMD cards (docs/amd-cards.md) say how to set it up.
+- Scripts can set single bets in trees for two players, with `add_line`, `remove_line` and `clear_lines` ([docs/upi.md](docs/upi.md)). A save with such bets opens in the app like any other, and the line under SOLVE says that a rebuild leaves them out. GTOpen before this version cannot open such a save.
+- On a graphics card, a time limit in a script (`go 10 seconds`) now counts from when the card is ready to solve.
+- This arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.137.0 - 2026-12-30
 
 - Two- and three-player CPU solves keep rare actions in full precision when memory allows, improving player model EVs. For older solves, rebuild and solve the spot before applying the model again.

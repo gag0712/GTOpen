@@ -226,6 +226,15 @@ refresh of the page keeps the tab it was on (kept in `sessionStorage`, read
 with the navigation type `reload`), and a `/#line=...` link opens Browse.
 Do not send a fresh open to another tab because a solve is finished.
 
+## Where Browse's numbers come from
+
+With two players a decision, the list of next cards and the best answer to a
+player are worked out by `Solver::values` (`crates/solver/src/values.rs`): both
+players and every action in one walk, eight pots at a time. It has its own copy
+of the solver's showdown and fold sums (`game.rs`), so a change to those goes
+into both. `cargo test --release -p solver --lib values::` compares it to the
+last bit with the plain walks of `best_response.rs`.
+
 ## Browse while a solve runs
 
 Browse opens by itself once per solve, when the solve is within 1.5% of the

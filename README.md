@@ -83,7 +83,7 @@ Install a C/C++ build toolchain, then run:
 ./start.sh
 ```
 
-Open **http://127.0.0.1:3737** in your browser. The launcher builds for the GPU when it finds NVIDIA support or AMD's ROCm, and for the CPU otherwise. To use an NVIDIA GPU without a full CUDA toolkit:
+Open **http://127.0.0.1:3737** in your browser. The launcher builds for the GPU when it finds NVIDIA support or AMD's ROCm ([where it looks](docs/amd-cards.md#on-linux)), and for the CPU otherwise. To use an NVIDIA GPU without a full CUDA toolkit:
 
 ```sh
 python3 -m pip install --target ~/.local/cuda-nvrtc nvidia-cuda-nvrtc-cu12

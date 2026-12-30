@@ -153,6 +153,7 @@ impl Span {
             actions,
             data_size: self.size,
             eps: parent.eps,
+            idle_removals: Vec::new(),
         }
     }
 
@@ -608,15 +609,15 @@ impl Subgame {
         // Start their discount clock only in this private game.
         work.carried = parent.carried;
         work.begin_carried();
-        if parent.algo == Algorithm::PcfrPlus {
-            if let Some(preds) = &mut parent.preds {
-                let mut local = span.size.map(|len| match parent.storage {
-                    Storage::F32 => Store::f32(len),
-                    Storage::Compressed => Store::i16(len, span.nodes.len()),
-                });
-                Transfer::Read.pair(&span, &mut local, preds);
-                work.preds = Some(Box::new(local));
-            }
+        if parent.algo == Algorithm::PcfrPlus
+            && let Some(preds) = &mut parent.preds
+        {
+            let mut local = span.size.map(|len| match parent.storage {
+                Storage::F32 => Store::f32(len),
+                Storage::Compressed => Store::i16(len, span.nodes.len()),
+            });
+            Transfer::Read.pair(&span, &mut local, preds);
+            work.preds = Some(Box::new(local));
         }
         work.locks_moved = parent.locks_moved;
         Ok(Self {

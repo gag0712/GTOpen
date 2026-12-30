@@ -200,10 +200,10 @@ pub(crate) fn look(
 ) -> Result<Arc<Look>, String> {
     let key = format!("{seat} {path:?}");
     // (one that is open in Browse can be locked and solved on)
-    if !flop.open {
-        if let Some(seen) = lock_unpoisoned(&flop.seen).get(&key) {
-            return Ok(seen.clone());
-        }
+    if !flop.open
+        && let Some(seen) = lock_unpoisoned(&flop.seen).get(&key)
+    {
+        return Ok(seen.clone());
     }
     let worth = s.exploit_view(path, seat)?.hands.into_iter();
     let look = Arc::new(Look {

@@ -912,6 +912,15 @@ pub(crate) async fn node(
     Ok(Json(view))
 }
 
+pub(crate) fn standing(app: &AppState) -> Option<String> {
+    let session = lock_unpoisoned(&app.session);
+    let open = session.as_ref()?;
+    let name = crate::practice::solve_name(&open.solver);
+    let locks = open.lock_gen.load(Ordering::Relaxed);
+    let solves = lock_unpoisoned(&app.status).solves;
+    Some(format!("{name}/{solves}/{locks}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1317,13 +1326,4 @@ mod tests {
         assert!(st.id > 0);
         assert_eq!(ended(&state).await.rows.len(), 1);
     }
-}
-
-pub(crate) fn standing(app: &AppState) -> Option<String> {
-    let session = lock_unpoisoned(&app.session);
-    let open = session.as_ref()?;
-    let name = crate::practice::solve_name(&open.solver);
-    let locks = open.lock_gen.load(Ordering::Relaxed);
-    let solves = lock_unpoisoned(&app.status).solves;
-    Some(format!("{name}/{solves}/{locks}"))
 }

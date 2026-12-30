@@ -47,10 +47,27 @@ profile without prices has the same answer to every raise.
   Use the fork's ICM integrator for off-table groups.
 - The three-player GPU download still replaces the session only after a
   successful copy. Budget both copies; this differs from upstream #585.
-- #612 (ROCm discovery in the Linux launcher and runtime) and #613 (turn
-  net research notes) remain separate.
+
+## 1.138.0 (upstream reviewed through `8e094affd`, 1.127.0)
+
+- #612 and #626: ROCm discovery. `sdk_folders` and `start.sh` look in the same
+  places.
+- #624: single bets of a script (`tree/lines.rs`). A tree with such lines keeps
+  upstream's fixed limit of a millionth of a chip (`TreeBuilder::eps`), so saves
+  of both programs build the same tree. Their magic lines are upstream's too.
+- #625: EXPLOIT with three players in one walk.
+- #619: `Solver::values` for Browse. It reads strategies through
+  `strategy_from`, so decisions without rows of their own are covered.
+- #614 needs no port: the fork never goes back to 16 bits for a second try.
+  Its test, a solve in two goes against one in one go, is kept.
+- #613 and #621 (turn net research notes) are taken over as they are.
 
 ## Still separate
 
 - `9cd3a102b`: upstream desktop release pipeline. The fork builds its own
   packages. Do not enable two release workflows for the same tag.
+- #620 (upstream 1.126.13): what a thread keeps of the ranges it has just priced
+  in a tournament game, and the shorter terminal programs of `gpu/icm.cu`. Same
+  answers, less time there. The fork prices prizes with `icm::Race`, keeps a
+  range's sums in `preflop/reach.rs` and takes fewer samples for small pots, so
+  most of it has no place to go. Measure on a card before porting the rest.

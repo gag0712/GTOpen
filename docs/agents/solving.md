@@ -351,6 +351,9 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
   run time (`device_either.rs`). What the two share is behind feature `card`.
   The kernels are one text for both, with `hip/prelude.h` in front on AMD and,
   for three players, two kernels more behind (`hip/three.cu`, below).
+- On Linux `start.sh` chooses the build and `sdk_folders` in `hip/library.rs`
+  loads the libraries. Both have to look in the same places. ROCm 10 installs to
+  `/opt/rocm/core-10.2` and leaves nothing in `/opt/rocm/lib`, as its users say.
 - One card has run them, a Radeon RX 9070 XT on Windows (December 2026): every
   check and test, at the speeds in [amd-cards.md](../amd-cards.md).
   `hip::check::passed` makes a card prove itself before its first solve, once for

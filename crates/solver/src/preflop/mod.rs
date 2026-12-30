@@ -1906,10 +1906,10 @@ impl PreflopSolver {
             {
                 // Only prior raisers use this range. Cold seats and players
                 // who only called never entered through a raising range.
-                if nd.raised_vs_4bet() {
-                    if let Some(pol) = prof.response.as_ref().and_then(|r| r.vs_4bet.as_ref()) {
-                        return Some(self.raise_sigma(node, prof, "vs_4bet", None, pol));
-                    }
+                if nd.raised_vs_4bet()
+                    && let Some(pol) = prof.response.as_ref().and_then(|r| r.vs_4bet.as_ref())
+                {
+                    return Some(self.raise_sigma(node, prof, "vs_4bet", None, pol));
                 }
                 // VS 3-BET+ is written for a player who RAISED and now faces a
                 // re-raise ("1 - fold-to-3bet" of the hands he raised with).

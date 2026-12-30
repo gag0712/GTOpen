@@ -755,6 +755,8 @@ fn two_left(spot: &MwSpot, at: &At, board: &[u8]) -> Option<([usize; 2], SpotCon
         icm,
         side_gains: gains.map(|g| two.map(|w| two.map(|p| g[w][p]).to_vec()).to_vec()),
         seven_deuce: None,
+        add_lines: Vec::new(),
+        remove_lines: Vec::new(),
     };
     let folded: Vec<(u64, f64)> = spot.hands[gone]
         .iter()

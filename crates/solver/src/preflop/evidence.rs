@@ -984,13 +984,13 @@ impl PreflopSolver {
         else {
             return Some(solver_evidence(self.seat_frozen[seat], false));
         };
-        if nd.raised_vs_4bet() {
-            if let Some(p) = response.and_then(|r| r.vs_4bet.as_ref()) {
-                return Some(with_fallback(
-                    fixed(&self.cfg, seat, profile, p, "vs_4bet", false),
-                    fallback,
-                ));
-            }
+        if nd.raised_vs_4bet()
+            && let Some(p) = response.and_then(|r| r.vs_4bet.as_ref())
+        {
+            return Some(with_fallback(
+                fixed(&self.cfg, seat, profile, p, "vs_4bet", false),
+                fallback,
+            ));
         }
         let mut policy_key = key(nd.bucket);
         if nd.bucket == BUCKET_VS_3BET && self.is_cold(nd) {
