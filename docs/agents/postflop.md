@@ -310,8 +310,11 @@ on to the last bit.
   file unreadable: give it a new magic and keep the old walk for old files.
 - With two players the walk also packs how rare an action is that comes to no
   step (`trace`). A player model needs it: it multiplies the shares it finds, so
-  a 0 stays a 0. Files for three players go without it, and so do two-player
-  files from before 1.129.0, which have lines of their own (`has_traces`).
+  a 0 stays a 0. Three-player saves with models (`GTOMWK`) also keep traces.
+  Upstream `GTOMWT` and `GTOMWM` include them even without models. Older
+  two-player files from before 1.129.0 omit them (`has_traces`).
+  Run `cargo test --release -p solver --test pack_parity` to compare the
+  packed bytes and both decoded formats against the previous writers.
 - It also packs how large each hand's regrets are (`Street::sizes`; the header
   says `regret_sizes`). With one size for all hands that play alike, as in files
   from before 1.133.0, a solve gets worse before it gets better: up to 3.7 times

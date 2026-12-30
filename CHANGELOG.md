@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.137.0 - 2026-12-30
+
+- Two- and three-player CPU solves keep rare actions in full precision when memory allows, improving player model EVs. For older solves, rebuild and solve the spot before applying the model again.
+- Scripts can build, solve, save and open three-player spots using UPI.
+- Faster hand ranking, restarts after editing a spot, two-player WHY and four-player CPU solves.
+- Faster small saves and loads after the flop.
+- Two-player solves on supported graphics cards use faster kernels, and three-player solves check for room to copy the answer back.
+
 ## 1.136.0 - 2026-12-30
 
 - In Browse, solve a heads-up line more closely, preview its accuracy and undo the result.

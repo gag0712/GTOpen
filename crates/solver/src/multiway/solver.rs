@@ -171,7 +171,44 @@ pub struct MwSolver {
     sym_dirty: bool,
 }
 
+fn new_store(spot: &MwSpot, storage: Storage, p: usize, signed: bool) -> Store {
+    let len = spot.tree.data_size[p];
+    match storage {
+        Storage::F32 => Store::f32(len),
+        Storage::Compressed if signed => Store::i16(len, spot.tree.nodes.len()),
+        Storage::Compressed => Store::u16(len, spot.tree.nodes.len()),
+    }
+}
+
 impl MwSolver {
+    /// Convert learned arenas without restarting the solve.
+    pub fn keep_in(&mut self, storage: Storage) {
+        if storage == self.storage {
+            return;
+        }
+        let spot = self.spot.clone();
+        let change = |stores: &mut [Store; NP], signed: bool| {
+            for (p, store) in stores.iter_mut().enumerate() {
+                let new = new_store(&spot, storage, p, signed);
+                let nodes = spot.tree.nodes.par_iter().enumerate();
+                let blocks = nodes
+                    .filter(|(_, n)| n.kind == KIND_ACTION && n.player as usize == p)
+                    .map(|(i, n)| {
+                        let len = n.num_children as usize * spot.hands[p].len();
+                        (i as u32, n.data_offset, len)
+                    });
+                new.take_over(store, blocks);
+                *store = new;
+            }
+        };
+        change(&mut self.regrets, true);
+        change(&mut self.strat, false);
+        if let Some(preds) = &mut self.preds {
+            change(preds, true);
+        }
+        self.storage = storage;
+    }
+
     pub fn new(spot: Arc<MwSpot>, storage: Storage) -> MwSolver {
         let nn = spot.tree.nodes.len();
         let ds = spot.tree.data_size;

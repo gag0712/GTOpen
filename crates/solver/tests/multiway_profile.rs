@@ -4,6 +4,7 @@
 use std::{io::Cursor, sync::Arc};
 
 use solver::{
+    cfr::Algorithm,
     multiway::{
         query::{node_view, walk},
         save,
@@ -1211,4 +1212,54 @@ fn invalid_stats_all_in_pruning_and_readonly_views() {
     assert_eq!(r1.as_deref(), Some("Model P2 (agg 2)"));
     let r2 = s.step_lock_history(false).expect("redo label-only edit");
     assert_eq!(r2.as_deref(), Some("Model P2 (agg 1)"));
+}
+
+/// A solve goes over to full numbers with what it has learned, and from there
+/// on learns how rare a rare action is, so that a model meets its percentage.
+#[test]
+fn a_solve_goes_on_in_full_numbers() {
+    for algo in [Algorithm::Dcfr, Algorithm::PcfrPlus] {
+        let mut s = MwSolver::new(
+            Arc::new(MwSpot::new(river_config()).unwrap()),
+            Storage::Compressed,
+        );
+        s.algo = algo;
+        play(&mut s, 20);
+        let held = |s: &MwSolver| -> Vec<Vec<f32>> {
+            let mut all = Vec::new();
+            for (i, n) in s.spot.tree.nodes.iter().enumerate() {
+                if n.kind != KIND_ACTION {
+                    continue;
+                }
+                let p = n.player as usize;
+                let stores = [&s.regrets[p], &s.strat[p]];
+                for store in stores.into_iter().chain(s.preds.as_ref().map(|x| &x[p])) {
+                    let mut block = vec![0.0; n.num_children as usize * s.spot.hands[p].len()];
+                    // SAFETY: nobody solves meanwhile.
+                    unsafe { store.read_f32(i as u32, n.data_offset, block.len(), &mut block) };
+                    all.push(block);
+                }
+            }
+            all
+        };
+        let (before, small) = (held(&s), s.arena_bytes());
+        s.keep_in(Storage::F32);
+        assert!(before == held(&s), "{algo:?}");
+        let arenas = if s.preds.is_some() { 3 } else { 2 };
+        let full = s.spot.arena_bytes(Storage::F32) / 2 * arenas;
+        assert_eq!((s.storage, s.arena_bytes()), (Storage::F32, full));
+        // and back, as for a card with less room than the last time
+        s.keep_in(Storage::Compressed);
+        assert!(before == held(&s), "{algo:?}");
+        assert_eq!((s.storage, s.arena_bytes()), (Storage::Compressed, small));
+        s.keep_in(Storage::F32);
+
+        play(&mut s, 580);
+        let out = s.lock_profile(2, &nit(), Some(1)).unwrap();
+        let (target, achieved) = row(&out, "river fold vs bet");
+        assert!(
+            (target - achieved).abs() < 1.0,
+            "{algo:?}: {achieved} of {target}"
+        );
+    }
 }

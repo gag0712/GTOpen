@@ -35,6 +35,21 @@ profile without prices has the same answer to every raise.
   User solves take priority. Replacing Browse drops the round unless the
   player is opening one of its flops.
 
+## 1.137.0 (upstream reviewed through `39c0233bd`)
+
+- #590 and #596: switch host arenas to F32 at solve time where memory
+  permits, including Metal readback. Old compressed solves cannot recover
+  shares already rounded to zero. Rebuild before reapplying a model.
+- #594: three-player UPI uses `MwRules`, the fork's bounded save reader
+  and its lock journal. Test `upi` and `upi_multiway` together.
+- #589, #604, #606, #608 and #609: two-player card kernels, WHY, hand
+  ranking and warm starts, four-player evaluation and small save packing.
+  Use the fork's ICM integrator for off-table groups.
+- The three-player GPU download still replaces the session only after a
+  successful copy. Budget both copies; this differs from upstream #585.
+- #612 (ROCm discovery in the Linux launcher and runtime) and #613 (turn
+  net research notes) remain separate.
+
 ## Still separate
 
 - `9cd3a102b`: upstream desktop release pipeline. The fork builds its own

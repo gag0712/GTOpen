@@ -139,6 +139,7 @@ fn solve_loop(
             // (too young for a restart)
             s.accept_locks();
         }
+        crate::solve_in_full(&mut s, app);
         (gpu, pot)
     };
     let mut epoch = lock_unpoisoned(solver).average_epoch;

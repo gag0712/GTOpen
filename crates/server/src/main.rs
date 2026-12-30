@@ -1253,12 +1253,8 @@ fn storage_from_env() -> Storage {
     }
 }
 
-/// Arena storage policy for batch solves (reports, size sweeps, My Hands):
-/// full-precision `F32` when the solve goes to the graphics card and the tree
-/// and its working copies fit under `cap_mb`; 16-bit `Compressed` otherwise
-/// (tight host RAM, or a solve on the processor, where `F32` is a little
-/// slower). Setting `SOLVER_COMPRESS=0` or `SOLVER_COMPRESS=1` forces a
-/// fixed format.
+/// Preserve rare actions in full precision when the working copies fit.
+/// SOLVER_COMPRESS=0 or 1 forces a fixed format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StoragePolicy {
     Auto,
@@ -1288,8 +1284,8 @@ impl StoragePolicy {
     }
 
     /// Pick arena storage for `spot` under `cap_mb`. In `Auto` mode
-    /// `Storage::F32` needs a graphics card whose budget (`card_mb`, MB; `None`
-    /// when no card is usable) takes the whole solve, and room for
+    /// `Storage::F32` needs the whole solve to fit on any card in use
+    /// (`None` means CPU), and room for
     /// `f32_factor` copies of the arenas (plus `tree_mb`) under `cap_mb`.
     ///
     /// Returns `Ok((storage, arena_mb))` when the chosen storage fits under
@@ -1306,9 +1302,9 @@ impl StoragePolicy {
             StoragePolicy::Auto => {
                 let f32_mb = spot.arena_bytes_for(Storage::F32) as f64 / 1e6;
                 let tree_mb = spot.tree_bytes() as f64 / 1e6;
-                let on_card =
-                    card_mb.is_some_and(|card| spot.vram_estimate_bytes() as f64 / 1e6 <= card);
-                if on_card && f32_mb * f32_factor + tree_mb <= cap_mb {
+                let fits =
+                    card_mb.is_none_or(|card| spot.vram_estimate_bytes() as f64 / 1e6 <= card);
+                if fits && f32_mb * f32_factor + tree_mb <= cap_mb {
                     Storage::F32
                 } else {
                     Storage::Compressed
@@ -2020,10 +2016,35 @@ fn restart_for_locks(s: &mut Solver, pct: f64, target: f64, stop: &AtomicBool) -
     s.average_epoch != epoch
 }
 
-/// CPU solve loop. `base` is the solver's cumulative iteration at the start
-/// of THIS run: termination compares (iteration - base) against the request's
-/// max_iterations (per-run semantics, like report_solve), while the status
-/// keeps reporting the cumulative counter the UI expects.
+/// Preserve rare actions when there is room for the full working set.
+fn solve_in_full(s: &mut Solver, app: &AppState) {
+    // Reserve the WHY copy and PCFR+ predictions, including retained ones.
+    let copies = if s.has_preds() || s.algo == Algorithm::PcfrPlus {
+        3.0
+    } else {
+        2.0
+    };
+    if s.storage == Storage::Compressed
+        && batch_storage_policy() == StoragePolicy::Auto
+        && matches!(
+            StoragePolicy::Auto.choose(&s.spot, mem_cap_mb(), copies, None),
+            Ok((Storage::F32, _))
+        )
+    {
+        s.keep_in(Storage::F32);
+    }
+    if let Some(tree) = lock_unpoisoned(&app.status).tree.as_mut() {
+        let extra = if s.has_preds() {
+            0
+        } else {
+            s.spot.pred_bytes_for(s.storage, s.algo)
+        };
+        tree.arena_mb = (s.arena_bytes() + extra) as f64 / 1e6;
+    }
+}
+
+/// `base` is the cumulative iteration at the start of this run. The request
+/// limits additional iterations; the UI shows the cumulative count.
 fn cpu_solve_loop(
     solver: &Arc<Mutex<Solver>>,
     stop: &AtomicBool,
@@ -2036,6 +2057,7 @@ fn cpu_solve_loop(
     lock_unpoisoned(&app.status).cpu = true;
     let (pot, mut seen_epoch) = {
         let mut s = lock_unpoisoned(solver);
+        solve_in_full(&mut s, app);
         let pot = s.spot.tree.config.starting_pot;
         let stopping = stop.load(Ordering::Relaxed);
         if !stopping && s.iteration > solver::warm::WARM_CLOCK && s.locks_moved() {
@@ -2232,6 +2254,9 @@ fn gpu_solve_loop(
         } else if !stop.load(Ordering::Relaxed) {
             // (too young for a restart)
             s.accept_locks();
+        }
+        if gpu.small_numbers().is_none() {
+            solve_in_full(&mut s, app);
         }
         (gpu, pot)
     };
@@ -9363,6 +9388,27 @@ mod batch_storage_tests {
     }
 
     #[test]
+    fn a_resumed_cpu_solve_keeps_predictions_in_full_precision() {
+        let mut solver = Solver::with_storage(Arc::new(tiny_spot()), Storage::Compressed);
+        solver.algo = Algorithm::PcfrPlus;
+        solver.iterate();
+        let before = solver.exploitability();
+        solve_in_full(&mut solver, &AppState::default());
+        if batch_storage_policy() == StoragePolicy::Auto {
+            assert_eq!(solver.storage, Storage::F32);
+        }
+        assert_eq!(solver.iteration, 1);
+        assert!(solver.has_preds());
+        // The compressed path normalizes integer sums directly. Decoding
+        // them first can change the final f32 rounding of a strategy.
+        assert!(
+            (before - solver.exploitability()).abs() < 1e-6 * solver.spot.tree.config.starting_pot
+        );
+        solver.iterate();
+        assert_eq!(solver.iteration, 2);
+    }
+
+    #[test]
     fn env_override_controls_batch_storage_policy() {
         assert_eq!(batch_storage_policy_from(None), StoragePolicy::Auto);
         assert_eq!(batch_storage_policy_from(Some("auto")), StoragePolicy::Auto);
@@ -9428,15 +9474,14 @@ mod batch_storage_tests {
             Storage::Compressed
         );
 
-        // Without a usable card, or with one too small for the whole solve,
-        // the solve runs on the processor, where F32 is slower: Compressed.
+        // CPU solves can use full precision; a small card still needs compression.
         let roomy = f32_mb * 10.0 + tree_mb;
         assert_eq!(
             StoragePolicy::Auto
                 .choose(&spot, roomy, 1.0, None)
                 .unwrap()
                 .0,
-            Storage::Compressed
+            Storage::F32
         );
         let vram_mb = spot.vram_estimate_bytes() as f64 / 1e6;
         assert_eq!(

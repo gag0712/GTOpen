@@ -44,6 +44,8 @@ const MAGIC_LOCKS: &str = "GTOMW4";
 const MAGIC_FULL: &str = "GTOMWF";
 /// Small saves, whatever is in them.
 const MAGIC_MODELS: &str = "GTOMWK";
+// Upstream writes traces even when no player model has been applied yet.
+const UPSTREAM_TRACES: [&str; 2] = ["GTOMWT", "GTOMWM"];
 const MAGIC_SMALL: &str = "GTOMWP";
 /// Small and full saves of a cash game with a side game, whatever else is in
 /// them: older binaries would drop it and go on for the chips alone.
@@ -118,6 +120,7 @@ struct TheirTree {
 /// The two lines a save starts with.
 struct Head {
     small: bool,
+    traces: bool,
     header: MwSaveHeader,
     /// The rules its tree can have, the likely ones first.
     rules: Vec<MwRules>,
@@ -359,6 +362,21 @@ pub fn save(s: &MwSolver, exploit_pct_pot: Option<f64>, w: impl Write) -> Result
     w.flush().map_err(io)
 }
 
+pub(crate) fn known_magic(line: &str) -> bool {
+    small_format(line.trim_end()).is_some()
+}
+
+fn small_format(magic: &str) -> Option<bool> {
+    Some(match magic {
+        MAGIC | MAGIC_ICM | MAGIC_LOCKS | MAGIC_FULL | MAGIC_SIDE_GAME | "GTOMW9" => false,
+        magic if UPSTREAM_TRACES.contains(&magic) => true,
+        MAGIC_SMALL | MAGIC_SIDE_GAME_SMALL | MAGIC_MODELS => true,
+        magic if MAGICS_FULL_BEFORE.contains(&magic) => false,
+        magic if MAGICS_SMALL_BEFORE.contains(&magic) => true,
+        _ => return None,
+    })
+}
+
 fn read_head(r: &mut impl BufRead) -> Result<Head, String> {
     let mut line = Vec::new();
     // no save starts with a longer line, and another file may hold none
@@ -366,20 +384,15 @@ fn read_head(r: &mut impl BufRead) -> Result<Head, String> {
         .read_until(b'\n', &mut line)
         .map_err(|e| e.to_string())?;
     let magic = std::str::from_utf8(&line).unwrap_or("").trim_end();
-    let small = match magic {
-        MAGIC | MAGIC_ICM | MAGIC_LOCKS | MAGIC_FULL | MAGIC_SIDE_GAME => false,
-        MAGIC_SMALL | MAGIC_SIDE_GAME_SMALL | MAGIC_MODELS => true,
-        magic if MAGICS_FULL_BEFORE.contains(&magic) => false,
-        magic if MAGICS_SMALL_BEFORE.contains(&magic) => true,
-        _ => return Err("not a three-player save".into()),
-    };
+    let small = small_format(magic).ok_or("not a three-player save")?;
     let mut line = String::new();
     r.take(MAX_HEADER)
         .read_line(&mut line)
         .map_err(|e| e.to_string())?;
     let bad = |e: serde_json::Error| format!("bad save header: {e}");
     let header: MwSaveHeader = serde_json::from_str(&line).map_err(bad)?;
-    if header.models.is_some() != (magic == MAGIC_MODELS) {
+    let traces = magic == MAGIC_MODELS || UPSTREAM_TRACES.contains(&magic);
+    if (header.models.is_some() && !traces) || (magic == MAGIC_MODELS && header.models.is_none()) {
         return Err("bad player model header".into());
     }
     let rules = match header.rules {
@@ -403,6 +416,7 @@ fn read_head(r: &mut impl BufRead) -> Result<Head, String> {
     };
     Ok(Head {
         small,
+        traces,
         header,
         rules,
     })
@@ -462,10 +476,18 @@ fn spot_of(
 }
 
 pub fn load(r: impl Read + Seek, storage: Storage) -> Result<(MwSolver, MwSaveHeader), String> {
+    load_with_limit(r, storage, None)
+}
+
+pub(crate) fn load_with_limit(
+    r: impl Read + Seek,
+    storage: Storage,
+    max_nodes: Option<usize>,
+) -> Result<(MwSolver, MwSaveHeader), String> {
     let mut r = BufReader::new(r);
     let head = read_head(&mut r)?;
     let algo = algo_of(&head.header)?;
-    let spot = Arc::new(spot_of(&mut r, &head, None)?);
+    let spot = Arc::new(spot_of(&mut r, &head, max_nodes)?);
     let (small, mut hdr) = (head.small, head.header);
     validate_locks(&spot, &hdr)?;
     let mut s = MwSolver::new(spot.clone(), storage);
@@ -484,7 +506,7 @@ pub fn load(r: impl Read + Seek, storage: Storage) -> Result<(MwSolver, MwSaveHe
         }
     }
     if small {
-        let traces = hdr.models.is_some();
+        let traces = head.traces;
         if let Some(models) = hdr.models.take() {
             let mut play = ModelPlay::new(&s, &models).load(&mut r)?;
             for (idx, label) in models.at {

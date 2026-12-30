@@ -715,8 +715,15 @@ async fn solve(
     if let Some(w) = sess.worker.take() {
         let _ = w.join();
     }
-    if let Some(algo) = algo {
-        lock_unpoisoned(&sess.solver).algo = algo;
+    {
+        let mut s = lock_unpoisoned(&sess.solver);
+        let algo = algo.unwrap_or(s.algo);
+        if algo == Algorithm::PcfrPlus && s.preds.is_none() && !fits_format(&s, algo, s.storage) {
+            return Err(bad_request(
+                "PCFR+ needs more memory for predictions. Try DCFR.",
+            ));
+        }
+        s.algo = algo;
     }
     sess.stop.store(false, Ordering::Relaxed);
     app.resize.forget();
@@ -965,6 +972,7 @@ fn on_metal(
     } = *begun;
     let _card = crate::card::take(&ending.stop, || {});
     let mut gpu = MwMetalSolver::for_solve(&lock_unpoisoned(solver))?;
+    ready_host(&mut lock_unpoisoned(solver), status);
     println!(
         "solving on the GPU (Metal), {:.1} GB",
         gpu.bytes() as f64 / 1e9
@@ -1105,7 +1113,7 @@ fn on_card(
 ) -> Result<&'static str, String> {
     use solver::{check_plan::CopyPace, multiway::gpu::MwGpuSolver};
     let _card = crate::card::take(&ending.stop, || {});
-    let options = crate::three_on_card();
+    let mut options = crate::three_on_card();
     begun.start = Instant::now();
     let not_taken = |why: String| format!("the GPU could not take it ({why})");
     // (asked first: no first pass is planned for a card that is not used)
@@ -1142,6 +1150,22 @@ fn on_card(
         begun.base = s.iteration;
         if let Some(why) = refused {
             return Err(not_taken(why));
+        }
+        // Downloads build a fresh solver before replacing the last good copy.
+        // Keep room for both even when the card itself can hold full numbers.
+        let cap = ram_cap_mb();
+        let fits = |storage| {
+            let mb = arena_mb_for(&s, s.algo, storage);
+            let old = s.arena_bytes() as f64 / 1e6;
+            mb + old.max(mb) + s.spot.tree.bytes() as f64 / 1e6 <= cap
+        };
+        if !fits(Storage::F32) {
+            if !fits(Storage::Compressed) {
+                return Err(not_taken(
+                    "not enough RAM for a safe copy of this solve".into(),
+                ));
+            }
+            options.storage = Some(Storage::Compressed);
         }
         let make = |s: &MwSolver, ready| {
             MwGpuSolver::from_solver_ready(s, &options, ready).map_err(not_taken)
@@ -1228,8 +1252,12 @@ fn on_card(
         }
         if done || k >= req.max_iterations || copies.due_to_read() {
             let s = copies.copied(|| g.to_cpu())?;
+            let mb = s.arena_bytes() as f64 / 1e6;
             replace_solver(solver, s);
             let mut st = lock_unpoisoned(status);
+            if let Some(tree) = &mut st.tree {
+                tree.arena_mb = mb;
+            }
             st.shown_pct = st.history.last().map(|h| h.exploit_pct);
             synced = true;
         }
@@ -1251,7 +1279,12 @@ fn on_card(
             }
         }
         if !synced || part {
-            replace_solver(solver, g.to_cpu()?);
+            let s = g.to_cpu()?;
+            let mb = s.arena_bytes() as f64 / 1e6;
+            replace_solver(solver, s);
+            if let Some(tree) = &mut lock_unpoisoned(status).tree {
+                tree.arena_mb = mb;
+            }
         }
     }
     Ok(if done || !ending.asked() {
@@ -1334,6 +1367,33 @@ fn run(
     Ok(on_cpu(&solver, &ending, &status, &req, &begun))
 }
 
+fn arena_mb_for(s: &MwSolver, algo: Algorithm, storage: Storage) -> f64 {
+    let factor = if algo == Algorithm::PcfrPlus || s.preds.is_some() {
+        1.5
+    } else {
+        1.0
+    };
+    factor * s.spot.arena_bytes(storage) as f64 / 1e6
+}
+
+fn fits_format(s: &MwSolver, algo: Algorithm, storage: Storage) -> bool {
+    let held = if s.iteration > 0 && !crate::mem_cap_is_manual() && storage == s.storage {
+        0.8 * s.arena_bytes() as f64 / 1e6
+    } else {
+        0.0
+    };
+    arena_mb_for(s, algo, storage) + s.spot.tree.bytes() as f64 / 1e6 <= ram_cap_mb() + held
+}
+
+fn ready_host(s: &mut MwSolver, status: &Mutex<MwStatus>) {
+    if s.storage == Storage::Compressed && fits_format(s, s.algo, Storage::F32) {
+        s.keep_in(Storage::F32);
+    }
+    if let Some(tree) = &mut lock_unpoisoned(status).tree {
+        tree.arena_mb = arena_mb_for(s, s.algo, s.storage);
+    }
+}
+
 /// The solve on the CPU, or the rest of one a GPU gave up. Returns the final
 /// state name.
 fn on_cpu(
@@ -1347,6 +1407,7 @@ fn on_cpu(
         base, moved, start, ..
     } = *begun;
     lock_unpoisoned(status).cpu = true;
+    ready_host(&mut lock_unpoisoned(solver), status);
     let from = lock_unpoisoned(solver).iteration;
     let mut bare = begun.warm && from == base;
     let mut done = false;
@@ -2553,6 +2614,7 @@ mod live_tests {
         let st = lock_unpoisoned(&status).clone();
         assert_eq!((end, st.iteration, st.exploit_pct), ("done", 40, real()));
         assert_eq!(lock_unpoisoned(&solver).iteration, 40);
+        assert_eq!(lock_unpoisoned(&solver).storage, Storage::F32);
     }
 
     /// STOP in the round after a check: that round does not count, but what it

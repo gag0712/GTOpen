@@ -430,16 +430,29 @@ pub(super) fn ev_budget(s: &MwSolver, node: &MwNode) -> (bool, bool) {
 /// equity and EV; the player to act also gets the strategy and an EV per
 /// action. A folded player has no equity and no EV.
 pub fn node_view(s: &MwSolver, path: &[PathStep]) -> Result<MwNodeView, String> {
-    view(s, path, true)
+    view(s, path, Values::Budget)
+}
+
+/// What a node view works out besides the strategy, the reach and `valid`: the
+/// equities and EVs, which take nearly all of its time.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Values {
+    Nothing,
+    /// Every equity, and the EVs that `ev_budget` allows.
+    Budget,
+    /// Everything, however long it takes.
+    All,
+    /// Everything of this player and nothing of the others.
+    Only(usize),
 }
 
 /// `node_view` with the strategy, reach and `valid` only: no equities and no
 /// EVs, which take nearly all of the time.
 pub fn strategy_view(s: &MwSolver, path: &[PathStep]) -> Result<MwNodeView, String> {
-    view(s, path, false)
+    view(s, path, Values::Nothing)
 }
 
-fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, String> {
+pub(crate) fn view(s: &MwSolver, path: &[PathStep], values: Values) -> Result<MwNodeView, String> {
     let spot = &*s.spot;
     let (idx, reach, dealt) = walk(s, path)?;
     let node = &spot.tree.nodes[idx as usize];
@@ -447,10 +460,10 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
     board.extend(dealt.as_slice().iter().map(|&c| card_to_string(c)));
     let put = node.put.map(|x| x as f64);
     let rr = [&reach[0][..], &reach[1][..], &reach[2][..]];
-    let (ev_actor, ev_others) = if values {
-        ev_budget(s, node)
-    } else {
-        (false, false)
+    let (ev_actor, ev_others) = match values {
+        Values::Nothing => (false, false),
+        Values::Budget => ev_budget(s, node),
+        Values::All | Values::Only(_) => (true, true),
     };
     let actor = (node.kind == KIND_ACTION).then_some(node.player as usize);
     let na = node.num_children as usize;
@@ -492,7 +505,12 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
                 *m = 0.0;
             }
         }
-        let eq = if values {
+        let asked = match values {
+            Values::Nothing => false,
+            Values::Budget | Values::All => true,
+            Values::Only(q) => q == p,
+        };
+        let eq = if asked {
             showdown_equity(spot, node.live, dealt.as_slice(), p, rr, &mass)
         } else {
             vec![f32::NAN; nh]
@@ -507,7 +525,7 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
                     *x = lock[i / nh * nh + spot.hand_perm[p][k][i % nh] as usize];
                 }
             }
-            if ev_actor {
+            if asked && ev_actor {
                 let mut per = vec![vec![None; na]; nh];
                 let mut total = vec![0f64; nh];
                 let cfv: Vec<Vec<f32>> = (0..na)
@@ -531,7 +549,7 @@ fn view(s: &MwSolver, path: &[PathStep], values: bool) -> Result<MwNodeView, Str
             sigma = Some(sg);
         } else if live {
             let over = matches!(node.kind, KIND_TERM_FOLD | KIND_TERM_SHOWDOWN);
-            if ev_others || (values && over) {
+            if asked && (ev_others || over) {
                 let cfv = s.node_values(idx, p, rr, dealt, false);
                 let zero = spot.given_up(node, p);
                 for i in (0..nh).filter(|&i| mass[i] > 0.0) {
