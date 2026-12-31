@@ -381,4 +381,28 @@ mod on_the_card {
             );
         }
     }
+
+    #[test]
+    fn a_tight_tournament_with_reads_goes_in_parts() {
+        let opens = [2.0, 2.25, 2.5, 3.0, 4.0];
+        let s = game("icm+unequal+dial, exact", true, &opens, &[2.0, 2.5, 3.0], 4);
+        let (whole, parts) = (minimum_need_mb(&s), large_need_mb(&s));
+        println!(
+            "{} nodes: in one piece {whole:.0} MB, in parts {parts:.0} MB",
+            s.nodes.len()
+        );
+        assert!(
+            parts + 4.0 < whole,
+            "the fixture must leave a gap between the two modes"
+        );
+        let budget = parts.ceil() as u64;
+        assert!(PreflopGpu::new(&s, budget).is_err());
+        let (mut g, choice) = PreflopGpu::new_throughput(&s, budget).unwrap();
+        assert_eq!(choice.mode, "large_game");
+        assert!(choice.static_cdf);
+        assert!(g.large_game().unwrap().need_mb <= budget as f64);
+        let mut iteration = s.iteration;
+        assert!(g.try_iterate_counter(&mut iteration, None).unwrap());
+        assert_eq!(measured(&mut g).len(), 2 * s.n + 3);
+    }
 }
