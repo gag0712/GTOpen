@@ -203,10 +203,24 @@ static inline unsigned int __ballot_sync(unsigned int mask, int predicate)
     unsigned int t = gto_number, first = t - t % GTO_WAVE, threads = blockDim.x * blockDim.y;
     b->lane[t] = predicate != 0;
     __syncwarp();
-    unsigned int yes = 0;
-    for (unsigned int i = first; i < first + GTO_WAVE && i < threads; i++) yes |= (unsigned int)b->lane[i] << (i - first);
+    unsigned int all = 0;
+    for (unsigned int i = first; i < first + GTO_WAVE && i < threads; i++) all |= (unsigned int)(b->lane[i] != 0) << (i - first);
     __syncwarp();
-    return yes;
+    return all;
+}
+static inline int __ffsll(long long x) { return __builtin_ffsll(x); }
+static inline int __any_sync(unsigned int mask, int predicate) { return __ballot_sync(mask, predicate) != 0; }
+// The whole block votes. A thread that has ended takes no part any more.
+static inline int __syncthreads_or(int predicate)
+{
+    gto_block* b = gto_now;
+    unsigned int threads = blockDim.x * blockDim.y;
+    b->lane[gto_number] = predicate != 0;
+    __syncthreads();
+    int any = 0;
+    for (unsigned int i = 0; i < threads; i++) any |= b->stop[i] != GTO_DONE && b->lane[i];
+    __syncthreads();
+    return any;
 }
 // (these on the card's memory, where blocks meet that run at the same time)
 static inline unsigned int atomicExch(unsigned int* at, unsigned int value)
@@ -218,6 +232,7 @@ static inline unsigned int atomicCAS(unsigned int* at, unsigned int old, unsigne
     __atomic_compare_exchange_n(at, &old, value, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
     return old;
 }
+static inline float __fsqrt_rn(float x) { return sqrtf(x); }
 static inline int __popc(unsigned int u) { return __builtin_popcount(u); }
 static inline int __ffs(int i) { return __builtin_ffs(i); }
 static inline int __clz(int i) { return i ? __builtin_clz((unsigned int)i) : 32; }

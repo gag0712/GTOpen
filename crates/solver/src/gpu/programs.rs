@@ -120,14 +120,6 @@ pub fn texts() -> Result<Vec<(&'static str, String)>, String> {
             "three players, small numbers",
             crate::multiway::gpu::SMALL_KERNELS,
         ),
-        (
-            "three players, 16 bits with locks",
-            crate::multiway::gpu::LOCKED_KERNELS,
-        ),
-        (
-            "three players, small numbers with locks",
-            crate::multiway::gpu::SMALL_LOCKED_KERNELS,
-        ),
     ]
     .map(|(name, text)| (name, text.into()))
     .into();
@@ -323,7 +315,7 @@ mod tests {
         assert!(all.len() > 12, "{all:?}");
         for path in all {
             let name = path.file_stem().unwrap().to_str().unwrap();
-            if ["selftest", "three"].contains(&name) {
+            if name == "selftest" {
                 continue; // for AMD cards alone (crate::hip)
             }
             let text = std::fs::read_to_string(&path).unwrap();

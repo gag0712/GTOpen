@@ -255,6 +255,32 @@ rounds, 168 and 13; a flop of 467M entries, 1 round and its check, 1,319 and
 110. `/usr/bin/time -l` counts cycles, which hold on a busy machine where
 seconds do not.
 
+## Three players on a graphics card
+
+The same work is in `multiway/kernels.cu` (dealt cards and decisions) and
+`multiway/ends.cu` (folds, showdowns and, with prizes, the order of the
+opponents). `multiway/gpu.rs` lays the tree out for them (`Plan`): what a kernel
+is told of a node lies in one record (`Act`, `End`, `Deal`), and the showdowns of
+one board are worked out one after another by the same block.
+`plan_leads_every_node_to_its_own` plays that plan without a card.
+
+- A decision that is held fixed (a lock, a player model) has its strategy in a
+  table of its own, whatever the arenas are stored in (`Act::lock`). A lock
+  restarts the solve on the processor (`settle_locks`), which then makes a new
+  one for the card.
+- A check is one walk per player there too (`up_both`): the values of his average
+  lie in his own reach buffer meanwhile, which nothing reads while he is priced,
+  and his reaches are worked out again after it. `gpu_one_walk_checks_like_two`
+  compares it with a walk for each.
+- A block of ends.cu works out up to four ends of one board in a row
+  (`ENDS_IN_A_ROW`) and keeps the board's tables meanwhile. A thread takes four
+  of the opponents' hands, or eight where they have more than 512 together
+  (`mw_quick_*_wide`).
+- A solve that starts on from a decision after a fold has two players who decide
+  (`who`), and who folded is worth nothing.
+- After a change here time wide ranges too, a turn and a flop: a look-up that was
+  fine on narrow ones made wide turns 15 to 20% slower once.
+
 ## Re-solves and edited spots
 
 Re-solves and edited spots go on from the last answer (same file, `warm.rs`):
@@ -373,8 +399,7 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
   not to cudarc. With feature `gpu` alone that IS cudarc; `rocm` puts AMD's HIP
   behind the same names (`hip/`); with both, the card that is there decides at
   run time (`device_either.rs`). What the two share is behind feature `card`.
-  The kernels are one text for both, with `hip/prelude.h` in front on AMD and,
-  for three players, two kernels more behind (`hip/three.cu`, below).
+  The kernels are one text for both, with `hip/prelude.h` in front on AMD.
 - On Linux `start.sh` chooses the build and `sdk_folders` in `hip/library.rs`
   loads the libraries. Both have to look in the same places. ROCm 10 installs to
   `/opt/rocm/core-10.2` and leaves nothing in `/opt/rocm/lib`, as its users say.
@@ -394,18 +419,18 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
   well. `solve-cli` and the tests go without it, but for `tests/hip_apart.rs`.
 - The kernels need waves of 32 threads. A card or a build with 64 is refused in
   words, for every engine.
-- An AMD card gives a block 64 KB of shared memory, NVIDIA's newer ones more.
-  Three players with very wide ranges run in the slower "lean" showdown layout,
-  and with tournament prizes on top such a spot can need more than there is:
-  the CPU solves it and the note says why. A 20-series card does the same. The
-  Preflop Lab needs at most 10 KB.
-- Three players have kernels of their own on AMD, `hip/three.cu`. They come
-  after `multiway/kernels.cu` in the text the compiler gets (`program_text` in
-  `hip/nvrtc.rs`), take the same arguments and give the same numbers, which
-  `gpu_kernels_that_stand_in_agree` compares. A round takes a third to a quarter
-  of the time with them. What made the others slow on the RX 9070 XT:
-  - Reads of an address that can lie in shared memory or not. `mw_up_show` chose
-    its layout while it ran, so nearly all of its reads were of that kind.
+- An AMD card gives a block 64 KB of shared memory, NVIDIA's newer ones more and
+  its GTX 900 and 1000 series 48 KB. Three players with any two cards each need
+  47 KB for a showdown and 56 KB with tournament prizes
+  (`plan_blocks_fit_the_shared_memory`). A spot that needs more than the card has
+  is solved on the CPU and the note says why. The Preflop Lab needs at most
+  10 KB.
+- The ends of a three-player hand are in `multiway/ends.cu`, which comes after
+  `multiway/kernels.cu` in the text the compiler gets. Until January 2027 AMD
+  cards had kernels of their own in the same place. What makes such kernels slow
+  on the RX 9070 XT:
+  - Reads of an address that can lie in shared memory or not. A kernel that
+    chooses its layout while it runs has nearly all of its reads of that kind.
   - Searches, where every number is waited for before the next one is asked for.
   - Much shared memory for a block: fewer blocks run at the same time.
 - Tried there and left out: 128 threads instead of 256 for a showdown (slower),

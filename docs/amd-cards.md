@@ -28,6 +28,10 @@ The RX 9070 XT, in a PC with a Ryzen 7 9800X3D:
 | Three players, a flop that takes 8.3 GB on the card | 0.29 s a round | RTX 5090 0.35 s with GTOpen 1.60, which has become about a third faster there since |
 | Preflop Lab, six players, 145,590 spots | 28 ms a round | |
 
+The rows with three players are from December 2026. That part of the program was
+rewritten in January 2027. It passes every test on this card, but these times are
+from before.
+
 A three-player flop too big for the card is solved in parts, in numbers that take
 less room.
 
@@ -52,9 +56,6 @@ The same as on an NVIDIA card. These go to the processor:
 
 - A spot or game that does not fit the card's memory in any of the smaller
   forms GTOpen has. SOLVE says so before it starts.
-- Three players with very wide ranges in a tournament with prizes: such a spot
-  can need more of the card's fast shared memory than AMD cards have (64 KB for
-  a block of threads).
 - Everything, when the only AMD graphics are a small unit inside the processor.
   It would be slower than the processor itself, so GTOpen works as in a computer
   without a graphics card.

@@ -182,8 +182,8 @@ fn what_the_card_cannot_do_is_said() {
     let said = GpuSolver::with_options(&host, &small).err().unwrap();
     assert!(said.contains("compressed"), "{said}");
 
-    // Three players who may hold any two cards, for prizes: more shared memory
-    // than a block gets. HIP would start that kernel without a word.
+    // Three players who may hold any two cards, for prizes: nothing needs more
+    // shared memory, and a block of an AMD card has room for it.
     let mut tree = MwTreeConfig::uniform(POT, 100.0, &parse_sizes("75").unwrap(), &[]);
     tree.icm = Some(PostflopIcm {
         payouts: vec![50.0, 30.0, 20.0],
@@ -200,7 +200,5 @@ fn what_the_card_cannot_do_is_said() {
         seats: None,
     })
     .unwrap();
-    let said = MwGpuSolver::new(Arc::new(spot), Algorithm::Dcfr);
-    let said = said.err().unwrap();
-    assert!(said.contains("bytes of shared memory"), "{said}");
+    MwGpuSolver::new(Arc::new(spot), Algorithm::Dcfr).unwrap();
 }

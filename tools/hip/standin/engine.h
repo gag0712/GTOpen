@@ -121,6 +121,14 @@ inline std::string compile(std::string source, std::string& said)
         said = "no temporary folder";
         return "";
     }
+    // Parts of a program can be switched off (#ifdef): clang says what is left.
+    std::ofstream(base + "/text.cpp") << source;
+    if (system(("clang++ -E -w " + base + "/text.cpp > " + base + "/left.cpp 2> " + base + "/log").c_str()) == 0) {
+        std::ifstream left(base + "/left.cpp");
+        std::stringstream text;
+        text << left.rdbuf();
+        source = text.str();
+    }
     std::vector<std::string> kernels;
     std::regex head("extern\\s+\"C\"\\s+__global__\\s+void\\s+(?:__launch_bounds__\\(\\d+\\)\\s+)?(\\w+)");
     for (std::sregex_iterator i(source.begin(), source.end(), head), end; i != end; ++i)

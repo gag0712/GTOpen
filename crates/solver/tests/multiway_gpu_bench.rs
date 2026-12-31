@@ -8,6 +8,9 @@
 //! MW_BENCH_POOL=N takes the first N examples the pool generator would draw
 //! (mix 4) for a card cap of MW_BENCH_CAP_GB (default 8) instead of the named
 //! boards. MW_BENCH_ROUNDS (default 60) rounds are run each way.
+//!
+//! `bench_mw_profile` says what each kernel takes of a round and of a check, on the
+//! flop MW_BENCH_BOARD (default 7c7d7h).
 
 use std::{sync::Arc, time::Instant};
 
@@ -42,10 +45,15 @@ struct Measured {
 fn measure(spot: &Arc<MwSpot>, no_isomorphism: bool, rounds: u32) -> Result<Measured, String> {
     // The generator's share of the card: a plan that fills it further may
     // spill into system memory, and the larger tree would look slower still.
-    let (free, total) = solver::gpu::vram_info_mb().ok_or("no graphics card answers")?;
+    let budget_bytes = if std::env::var_os("SOLVER_GPU_MEM_GB").is_some() {
+        None
+    } else {
+        let (free, total) = solver::gpu::vram_info_mb().ok_or("no graphics card answers")?;
+        Some(datagen3::plan_budget(free, total, 0.0))
+    };
     let opts = MwGpuOptions {
         no_isomorphism,
-        budget_bytes: Some(datagen3::plan_budget(free, total, 0.0)),
+        budget_bytes,
         ..Default::default()
     };
     let mut g = MwGpuSolver::with_options(spot.clone(), Algorithm::Dcfr, &opts)?;
@@ -135,4 +143,83 @@ fn bench_suit_isomorphism() {
         after += iso.ms;
     }
     println!("all spots: {:.2} times faster", before / after);
+}
+
+#[test]
+#[ignore = "profile: needs a CUDA device to itself"]
+fn bench_mw_profile() {
+    let board = std::env::var("MW_BENCH_BOARD").unwrap_or_else(|_| "7c7d7h".into());
+    let config = MwSpotConfig {
+        board: board.clone(),
+        ranges: [R0, R1, R2].map(String::from),
+        tree: datagen3::menu_tree3(9.0, 97.0, 0.05, 3.0),
+        seats: None,
+    };
+    let spot = Arc::new(MwSpot::new(config).unwrap());
+    let _turn = solver::gpu_turn::take();
+    let mut g = MwGpuSolver::with_options(spot, Algorithm::Dcfr, &MwGpuOptions::default())
+        .expect("build multiway GPU solver");
+    println!("{board}: {}", g.describe());
+
+    // 2 warm/capture rounds + 5 async CUDA-graph rounds for true ms/round.
+    for _ in 0..2 {
+        g.iterate().unwrap();
+        g.synchronize().unwrap();
+    }
+    let t = Instant::now();
+    for _ in 0..5 {
+        g.iterate().unwrap();
+    }
+    g.synchronize().unwrap();
+    println!(
+        "async CUDA-graph: {:.1} ms/round",
+        t.elapsed().as_secs_f64() * 1e3 / 5.0
+    );
+
+    // 1 warm + 1 capture + 3 graphed exploitability checks.
+    let _ = g.exploitability().unwrap();
+    let _ = g.exploitability().unwrap();
+    let t = Instant::now();
+    for _ in 0..3 {
+        let _ = g.exploitability().unwrap();
+    }
+    println!(
+        "exploitability ({}, graphed): {:.1} ms/check",
+        g.eval_mode_label(),
+        t.elapsed().as_secs_f64() * 1e3 / 3.0
+    );
+
+    // 1 sync-per-launch profiled exploitability check.
+    g.set_profiling(true);
+    let _ = g.exploitability().unwrap();
+    g.synchronize().unwrap();
+    let eprof = g.profile();
+    let etotal: f64 = eprof.iter().map(|x| x.1).sum();
+    println!("--- exploitability kernel profile (1 check, sync-per-launch) ---");
+    for (name, secs, launches) in eprof {
+        println!(
+            "{name:>14}: {:7.1} ms ({:4.1}%)  {:5} launches",
+            secs * 1e3,
+            secs / etotal * 100.0,
+            launches
+        );
+    }
+
+    // 3 sync-per-launch profiled rounds for kernel proportions.
+    g.set_profiling(true);
+    for _ in 0..3 {
+        g.iterate().unwrap();
+    }
+    g.synchronize().unwrap();
+    let prof = g.profile();
+    let total: f64 = prof.iter().map(|x| x.1).sum();
+    println!("--- kernel profile (3 rounds, sync-per-launch) ---");
+    for (name, secs, launches) in prof {
+        println!(
+            "{name:>14}: {:7.1} ms ({:4.1}%)  {:5} launches",
+            secs * 1e3,
+            secs / total * 100.0,
+            launches
+        );
+    }
 }

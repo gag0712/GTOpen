@@ -1196,3 +1196,72 @@ fn locked_resident_terminals_match_level_by_level() {
         }
     }
 }
+
+#[test]
+fn three_way_showdown_matches_enumeration_across_both_card_masks() {
+    use solver::{
+        gpu::RiverMode,
+        multiway::{
+            eval::{compatible_mass, terminal_cfv_brute},
+            gpu::{MwGpuOptions, MwGpuSolver, SmallNumbers},
+            tree::KIND_TERM_SHOWDOWN,
+            MwSpot, MwSpotConfig, MwTreeConfig, NP,
+        },
+        Algorithm, Storage,
+    };
+
+    // Exercise cards 0, 31, 32 and 51, sparse lists and a tie spanning
+    // the whole sorted range. With no bets each hand reaches showdown.
+    for (board, ranges) in [
+        ("Kc7h3d4c6h", ["22+,T9s,AKs"; NP]),
+        ("Kc7h3d4c6h", ["22,44,AA,T9s", "99+,A2s", "22,99,TT,AA,AKo"]),
+        ("TsJsQsKsAs", ["22+,AKo"; NP]),
+    ] {
+        let spot = Arc::new(
+            MwSpot::new(MwSpotConfig {
+                board: board.into(),
+                ranges: ranges.map(String::from),
+                tree: MwTreeConfig::uniform(30., 60., &[], &[]),
+                seats: None,
+            })
+            .unwrap(),
+        );
+        let show = spot
+            .tree
+            .nodes
+            .iter()
+            .find(|n| n.kind == KIND_TERM_SHOWDOWN)
+            .unwrap();
+        let reach = spot.weights.each_ref().map(Vec::as_slice);
+        for (storage, small) in [
+            (Storage::F32, SmallNumbers::Never),
+            (Storage::Compressed, SmallNumbers::Never),
+            (
+                Storage::Compressed,
+                SmallNumbers::Always(RiverMode::CompactU8Sqrt),
+            ),
+        ] {
+            let opts = MwGpuOptions {
+                storage: Some(storage),
+                small,
+                ..Default::default()
+            };
+            let mut gpu = MwGpuSolver::with_options(spot.clone(), Algorithm::Dcfr, &opts).unwrap();
+            let (best, avg) = gpu.root_values_all().unwrap();
+            for p in 0..NP {
+                let expected = terminal_cfv_brute(&spot, show, &[], p, reach);
+                let mut mass = vec![0.; expected.len()];
+                compatible_mass(&spot, p, reach, &mut mass);
+                assert_eq!(best[p], avg[p]);
+                assert_eq!(avg[p].len(), expected.len());
+                for (i, &ev) in expected.iter().enumerate() {
+                    let err = (avg[p][i] as f64 - ev).abs();
+                    assert!(
+                        err <= 1e-5 * 30. * mass[i] as f64,
+                        "{board} {ranges:?}, player {p}, hand {i}, {storage:?} {small:?}: {err}"
+                    );
+                }
+            }
+        }
+    }
+}
