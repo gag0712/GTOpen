@@ -463,7 +463,8 @@ colors and the kept values: `web/js/preflop_ev.js`; drawing: `drawChart` in
   giving the hand up here leaves) and `iteration`; 409 while a solve runs. The
   page shows `evs - zero`, so a fold is 0 as on Browse. Where the seat can check
   instead of folding, `zero` is losing what it has in the pot, with payouts in
-  prize money (`give_up_values`), and the legend says "0 = giving the hand up".
+  prize money, and in a seven-deuce game the prize too, as often as whoever takes
+  the pot holds 7-2 (`give_up_values`). The legend says "0 = giving the hand up".
   Everything is in bb; with payouts that is bb of prize money, and the legend
   says so.
 - A cell is the hand as it plays here: its mix times the actions' EV. After the

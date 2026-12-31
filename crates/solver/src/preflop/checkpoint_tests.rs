@@ -779,3 +779,31 @@ fn giving_up_is_the_fold_or_what_is_in_the_pot() {
         assert!((zero.unwrap()[0].unwrap() - want).abs() < 1e-5);
     }
 }
+
+#[test]
+fn giving_up_pays_for_seven_deuce_as_a_fold_does() {
+    for card_removal in [false, true] {
+        let mut cfg = fixture(2, false).cfg.clone();
+        let game = serde_json::json!({"kind": "seven_deuce", "amount": 2.0});
+        cfg.side_game = Some(serde_json::from_value(game).unwrap());
+        cfg.card_removal = card_removal;
+        let s = PreflopSolver::new(cfg, table()).unwrap();
+        // the small blind limps and raises every hand alike often, so it holds 7-2 as often
+        // behind its limp, where the big blind has no fold, as behind its raise
+        unsafe { s.strat_sum.slice_mut() }.fill(1.0);
+        let zero = |kind: &str| {
+            let actions = &s.nodes[0].actions;
+            let path = [actions.iter().position(|a| a.kind == kind).unwrap()];
+            let zero = s.give_up_values(&path, &s.action_values(&path).unwrap());
+            zero.unwrap()
+                .into_iter()
+                .map(Option::unwrap)
+                .collect::<Vec<_>>()
+        };
+        let (limp, raise) = (zero("call"), zero("raise"));
+        for (h, (up, fold)) in limp.iter().zip(&raise).enumerate() {
+            assert!((up - fold).abs() < 1e-5, "class {h}: {up} vs {fold}");
+        }
+        assert!(limp[NUM_CLASSES - 1] < -1.01, "{}", limp[NUM_CLASSES - 1]);
+    }
+}

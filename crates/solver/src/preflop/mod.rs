@@ -6425,24 +6425,30 @@ impl PreflopSolver {
     /// (its `action_values`): the zero for a player who reads them from the decision on. That is
     /// the fold where there is one. A seat that can check for free gives up what it has put in;
     /// with payouts that costs prize money, by who takes the pot (each of the others alike), and
-    /// the pot is the one everybody behind checks as well.
+    /// the pot is the one nobody behind puts more in. Where 7-2 wins a prize the seat pays that
+    /// too, as often as whoever takes the pot holds it.
     pub fn give_up_values(
         &self,
         path: &[usize],
         values: &[Option<f32>],
     ) -> Result<Vec<Option<f32>>, String> {
-        let (node, _) = self.walk(path)?;
+        let (node, reaches) = self.walk(path)?;
         let nd = &self.nodes[node];
         let p = nd.actor as usize;
-        if let Some(fold) = nd.actions.iter().position(|a| a.kind == "fold") {
+        let find = |node: usize, kind: &str| {
+            let actions = &self.nodes[node].actions;
+            actions.iter().position(|a| a.kind == kind)
+        };
+        if let Some(fold) = find(node, "fold") {
             return Ok(values[fold * NUM_CLASSES..][..NUM_CLASSES].to_vec());
         }
         let mut end = node;
-        while let Some(a) = (self.nodes[end].actions.iter()).position(|a| a.kind == "check") {
+        while let Some(a) = find(end, "check").or_else(|| find(end, "fold")) {
             end = self.child(end, a);
         }
         let left = self.icm_pot_lost(end, p).unwrap_or(-nd.invested[p] as f32);
-        Ok(vec![Some(left); NUM_CLASSES])
+        let paid = self.seven_deuce_given_up(end, p, &reaches);
+        Ok(paid.iter().map(|paid| Some(left - paid)).collect())
     }
 
     /// `action_values_until`, and the chance of the other seats' hands beside
