@@ -56,11 +56,17 @@ impl Card {
                 (PreflopGpu::new_throughput(s, least)?.0, "in little memory")
             }
             3 => (PreflopGpu::new(s, ROOM)?, "plain"),
-            _ => match PreflopGpu::new_large_pinned(s, ROOM, Some(1 + d.below(6)), None) {
-                Ok(gpu) => (gpu, "in parts"),
-                // (prizes, uneven stacks and the trust dial have none)
-                Err(_) => (PreflopGpu::new(s, ROOM)?, "plain"),
-            },
+            _ => {
+                let parts = Some(1 + d.below(6));
+                match s.multiway_equity_model() {
+                    // (an old save's product is for one piece only)
+                    "legacy_product" => (PreflopGpu::new(s, ROOM)?, "plain"),
+                    _ => {
+                        let gpu = PreflopGpu::new_large_pinned(s, ROOM, parts, None)?;
+                        (gpu, "in parts")
+                    }
+                }
+            }
         };
         Ok((Card(gpu), plan))
     }

@@ -76,6 +76,26 @@ fn encode_writer(maps: &mut Maps, deck: &CoupledDeck, batch: usize) {
     }
 }
 
+/// Whether side pots have a reader of their own on the packed tables of this
+/// engine. The exact three-way engine prices some of these layers separately:
+/// it keeps its existing reader, so that no layer is paid twice.
+pub(crate) fn packs_side_pots(g: &PreflopGpu) -> bool {
+    g.sp_ncoupled > 0
+        && g.three_way.is_none()
+        && g.np <= 9
+        && sample_rotation::whole_batches(g.mw_batch as usize)
+}
+
+/// `host_tables` for that reader and its writer.
+pub(crate) fn side_pot_tables(
+    deck: &CoupledDeck,
+    batch: usize,
+) -> (Vec<u32>, Vec<u32>, Vec<u32>, u32) {
+    let mut maps = Maps::with_batch(deck, batch);
+    encode_writer(&mut maps, deck, batch);
+    (maps.prefix, maps.hand, maps.offsets, maps.stride)
+}
+
 #[test]
 fn encoded_writer_covers_each_rank_boundary_in_every_batch() {
     let deck = CoupledDeck::shared();
@@ -155,12 +175,7 @@ pub(crate) fn promote(
     if g.d_mw_cdf.len() != expected {
         return Err("C24 CDF allocation must match its unchanged batch".into());
     }
-    // The exact three-way engine prices some of these layers separately.
-    // Keep its existing reader so that no layer is paid twice.
-    let sides = g.sp_ncoupled > 0
-        && g.three_way.is_none()
-        && g.np <= 9
-        && sample_rotation::whole_batches(g.mw_batch as usize);
+    let sides = packs_side_pots(&g);
     let deck = s.multiway.as_ref().ok_or("C24 fixed ranks missing")?;
     let mut maps = Maps::with_batch(deck, g.mw_batch as usize);
     if sides {

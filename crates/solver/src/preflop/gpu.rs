@@ -496,6 +496,7 @@ struct EquityCachePlan {
 /// Side-pot terminals flattened for the GPU, priced as side_pot_value() on
 /// the CPU. Terminals the coupled kernels price (coupled_terminal) come first
 /// when the coupled model is on; `coupled` counts them.
+#[derive(Default)]
 struct SidePots {
     terms: Vec<u32>,
     start: Vec<u32>,
@@ -740,6 +741,11 @@ impl MultiwayCompactPlan {
         }
     }
     fn build(plan: &EquityCachePlan, np: usize) -> Result<Self, String> {
+        Self::build_for(plan, np, false)
+    }
+    /// `required`: also where the map takes more than it saves, for a reader
+    /// that knows no other way to find a slot.
+    fn build_for(plan: &EquityCachePlan, np: usize, required: bool) -> Result<Self, String> {
         let union = plan.blocks.len();
         if union == 0 {
             return Ok(Self::union(0));
@@ -761,7 +767,7 @@ impl MultiwayCompactPlan {
         let saved_minimum = (union - capacity)
             .checked_mul((NUM_CLASSES + 1) * 4)
             .ok_or_else(|| "multiway compact cache overflow".to_string())?;
-        if bytes >= saved_minimum {
+        if !required && bytes >= saved_minimum {
             return Ok(Self::union(union));
         }
         let mut map = vec![u32::MAX; len];
@@ -1282,9 +1288,9 @@ pub fn tree_need_mb(s: &PreflopSolver) -> f64 {
 /// `minimum_need_mb` for a game that is not built yet, from the counts of
 /// the size walk (`estimate_tree`): a fresh game, with no locked strategies
 /// or trust dial, whose pots of three go by the exact table. It leaves out the
-/// tables of a game with payouts or a side game, which the walk does not count,
-/// and the three-player net's corrections when only the research switch
-/// LEAF_NET_3P turns them on.
+/// tables of a game with payouts or a side game (`large_need_of` has them), and
+/// the three-player net's corrections when only the research switch LEAF_NET_3P
+/// turns them on.
 pub fn minimum_need_of(cfg: &super::PreflopConfig, est: &super::TreeEstimate) -> f64 {
     let (nc, np) = (NUM_CLASSES as f64, cfg.positions.len() as f64);
     let (n, arena, g) = (est.nodes as f64, est.arena_len as f64, &est.gpu);
@@ -1559,7 +1565,8 @@ fn multiway_terminal_key_stats(s: &PreflopSolver, sources: &[u32], terms: &[u32]
 /// memory has cut to smaller batches, or that has no room for the heads-up
 /// cache, loses more the bigger the game. From timings on an RTX 5090 of ten
 /// games of 205,000 to 5.8M nodes, with the whole card and with limits of
-/// 1,500 to 8,200 MB (examples/preflop_layouts.rs).
+/// 1,500 to 8,200 MB (examples/preflop_layouts.rs). Games with prizes or
+/// different stacks gain as much (six of 217,000 to 944,000 nodes on a T4).
 fn slower_than_parts(nodes: usize, mw_batch: usize, hu_cache_left_out: bool) -> Option<String> {
     let parts_from = match mw_batch {
         32.. if !hu_cache_left_out => 2_000_000,
@@ -1719,17 +1726,17 @@ impl PreflopGpu {
             );
         }
         // ICM (and a side game) rewrites or adds to the terminal money per
-        // traverser, which only the normal plan does.
+        // traverser, which seats that share an evaluation cannot do.
         if s.pays_beyond_chips() && (cohorts || unrolled || _narrow) {
             return Err("ICM games and side games use the normal GPU plan".into());
         }
-        // Side-pot terminals (unequal stacks) have their own kernels in the
-        // normal plan only; the shared-CDF throughput variants decline them.
+        // Side-pot terminals (unequal stacks) have their own kernels, which
+        // the shared-CDF throughput variants do not run.
         if (cohorts || _narrow) && s.nodes.iter().any(|nd| !nd.side_pots.is_empty()) {
             return Err("side pots use the normal GPU plan".into());
         }
-        // The trust dial swaps seat modes per pass, which only the normal
-        // plan's kernels read.
+        // The trust dial swaps seat modes per pass, so no evaluation can be
+        // for all seats.
         if s.rnr_active().is_some() && (cohorts || unrolled || _narrow) {
             return Err("the trust dial uses the normal GPU plan".into());
         }
@@ -1904,7 +1911,9 @@ impl PreflopGpu {
         let rnr_plan = if s.rnr_active().is_some() {
             let plan = rnr::Plan::build(s, act_nodes, &spans, &off, &src, &foff, forced.len())?;
             forced.resize(forced.len() + plan.mix_len, 0.0);
-            need += rnr::bytes(s) as f64 / 1e6;
+            if large.is_none() {
+                need += rnr::bytes(s) as f64 / 1e6;
+            }
             if need > budget_mb as f64 {
                 return Err(format!(
                     "needs ~{need:.0} MB VRAM with the trust dial (budget {budget_mb} MB)"
@@ -1931,7 +1940,10 @@ impl PreflopGpu {
             .map(|(i, _)| i as u32)
             .collect();
         let use_multiway = !mw_terms.is_empty();
-        let sp = SidePots::build(s, use_multiway);
+        let sp = match large.as_mut() {
+            Some(l) => std::mem::take(&mut l.side_pots),
+            None => SidePots::build(s, use_multiway),
+        };
         // learned terminals start from the host's corrections (zero before
         // the first refresh, which prices exactly balanced)
         let (leaf_terms, leaf_seats, leaf_corr) = match s.leaf_terminals() {
@@ -1949,13 +1961,15 @@ impl PreflopGpu {
             ),
             None => (&[][..], vec![0i32; 2], vec![0f32; 1]),
         };
-        let icm_gpu =
-            icm::IcmGpu::new(&ctx, &stream, s, &reach_src, &sp.terms, &sp.start, sp.count)?;
+        let prizes = large.as_mut().and_then(|l| l.plan.take_prize_rows());
+        let icm_gpu = icm::IcmGpu::new(
+            &ctx, &stream, s, &reach_src, &sp.terms, &sp.start, sp.count, &terms, prizes,
+        )?;
         if large.is_none() {
             need += three_way::bytes(s, &sp) as f64 / 1e6;
-        }
-        if sp.count > 0 {
-            need += sp.bytes() as f64 / 1e6;
+            if sp.count > 0 {
+                need += sp.bytes() as f64 / 1e6;
+            }
         }
         // Side-pot terminals keep their CDF slots in the plans below, but the
         // ordinary coupled kernel skips them: pf_side_pot_multiway prices them.
@@ -1999,6 +2013,7 @@ impl PreflopGpu {
         // Scratch the multiway kernels write per CDF slot and per terminal.
         let mut mw_active_len = 0usize;
         let mut mw_prob_len = mw_ordinary.len().max(1);
+        let mut sp_prob_len = sp.coupled.max(1);
         if let Some(l) = large.as_ref() {
             mw_reference_source = "large_game";
             mw_batch = l.fit.batch;
@@ -2007,6 +2022,7 @@ impl PreflopGpu {
             mw_normalized_len = (l.plan.mw_capacity_max * NUM_CLASSES).max(1);
             mw_active_len = l.plan.mw_union_max.max(1);
             mw_prob_len = l.plan.mw_terms_max.max(1);
+            sp_prob_len = l.plan.sp_terms_max.max(1);
         } else if use_multiway {
             let mut fixed = mw_plan.metadata_bytes()
                 + mw_terms.len() * 8
@@ -2515,7 +2531,7 @@ impl PreflopGpu {
             d_sp_amount: stream.clone_htod(&sp.amount).map_err(e)?,
             d_sp_mask: stream.clone_htod(&sp.mask).map_err(e)?,
             d_sp_bal: stream.clone_htod(&sp.bal).map_err(e)?,
-            d_sp_prob: stream.alloc_zeros::<f32>(sp.coupled.max(1)).map_err(e)?,
+            d_sp_prob: stream.alloc_zeros::<f32>(sp_prob_len).map_err(e)?,
             sp_nterms: sp.count as u32,
             sp_ncoupled: sp.coupled as u32,
             d_leaf_terms: stream
@@ -2928,9 +2944,9 @@ impl PreflopGpu {
     }
 
     fn terminals_masked(&mut self, p: i32, gate: i32) -> Result<(), String> {
-        self.icm_prepare(p)?;
+        self.icm_prepare(p, 0)?;
         self.ordinary_terminals(p)?;
-        self.icm_split(p)?;
+        self.icm_split(p, 0)?;
         #[cfg(feature = "preflop-research")]
         self.learned_terminals(p)?;
         #[cfg(feature = "preflop-research")]

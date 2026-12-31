@@ -206,7 +206,7 @@ game). Config shape (see `PreflopConfig` in
   `s.icm` is set in a cash game too: ask `cfg.icm` when you mean tournament
   prizes. Rake and the three-player leaf net work with it, ICM does not. The
   leaf nets see `felt_pot`, the pot plus what winning it is worth. Never on
-  the shared-CDF or large-game GPU plans. A flop export carries `side_gains`,
+  the shared-CDF GPU plans. A flop export carries `side_gains`,
   and every page path that copies an export's `icm` to a spot copies that too.
   Never hand a flop of such a game on as an ordinary one: the pool
   (`share_situation`) and `datagen leaves` / `leaves3` refuse the game.

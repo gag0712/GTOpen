@@ -6,11 +6,14 @@
 //! out before it what each range does against every hand. Then
 //! `pf_icm_split` adds what split pots of two all-in players are worth beyond
 //! half a win and half a loss; a game where that is nothing never runs it.
+use std::ops::Range;
+
 use super::*;
 use crate::preflop::icm::IcmTables;
 
 /// The ranges that others meet, by reach block: a row of 169 numbers for each.
-struct Rows {
+/// Of the whole tree, or of one part of it (large_game.rs).
+pub(super) struct Rows {
     /// The block of each row.
     blocks: Vec<u32>,
     /// The row of a block, for wins and for splits (`NONE`: nobody reads it).
@@ -24,8 +27,15 @@ struct Rows {
 const NONE: u32 = u32::MAX;
 
 impl Rows {
-    fn new(s: &PreflopSolver, tables: &IcmTables, reach_src: &[u32]) -> Rows {
-        let reach_blocks = s.nodes.len() + s.n - 1;
+    /// What these terminals (in tree order) read; their ranges lie in the
+    /// first `reach_blocks` blocks.
+    pub(super) fn new(
+        s: &PreflopSolver,
+        tables: &IcmTables,
+        reach_src: &[u32],
+        terms: &[u32],
+        reach_blocks: usize,
+    ) -> Rows {
         let split_blocks = if tables.has_splits() { reach_blocks } else { 0 };
         let mut rows = Rows {
             blocks: Vec::new(),
@@ -37,7 +47,8 @@ impl Rows {
             let mut read = |splits: bool| {
                 let first = rows.read.len();
                 let mut has = vec![false; reach_blocks];
-                for (node, nd) in s.nodes.iter().enumerate() {
+                for node in terms.iter().map(|&t| t as usize) {
+                    let nd = &s.nodes[node];
                     let others = nd.live & !(1 << p);
                     let looks = if splits {
                         others == nd.live && tables.splits(node)
@@ -69,9 +80,52 @@ impl Rows {
         rows
     }
 
-    fn bytes(&self) -> usize {
-        let lists = self.of[0].len() + self.of[1].len() + self.read.len();
-        (self.blocks.len() * (NUM_CLASSES + 1) + lists) * 4
+    /// The blocks whose rows seat `p` reads, for wins (0) or for splits (1), by
+    /// the way it finds them.
+    #[cfg(test)]
+    pub(super) fn read_by(&self, p: usize, splits: usize) -> impl Iterator<Item = usize> {
+        let (first, count) = self.spans[p][splits];
+        let rows = &self.read[first as usize..(first + count) as usize];
+        rows.iter().map(move |&row| {
+            let block = self.blocks[row as usize] as usize;
+            assert_eq!(self.of[splits][block], row);
+            block
+        })
+    }
+
+    /// Device bytes of the lists of all these parts, and of the rows of the one
+    /// with the most: they take turns.
+    pub(super) fn bytes_of<'a>(parts: impl Iterator<Item = &'a Rows>) -> usize {
+        let (mut lists, mut most) = (0, 0);
+        for r in parts {
+            lists += r.of[0].len() + r.of[1].len() + r.read.len() + r.blocks.len();
+            most = most.max(r.blocks.len());
+        }
+        (lists + most * NUM_CLASSES) * 4
+    }
+}
+
+/// One part of the tree (large_game.rs), or all of it: which entries of the
+/// lists below are its own.
+struct Part {
+    /// Its terminals.
+    terms: Range<usize>,
+    /// Those of them whose split pots count apart, in `d_split_terms`.
+    splits: Range<usize>,
+    /// Its `Rows`, whose numbers count from the start of each of these.
+    read: Range<usize>,
+    blocks: Range<usize>,
+    of: [Range<usize>; 2],
+    /// `Rows::spans`, by seat.
+    spans: Vec<[(u32, u32); 2]>,
+}
+
+/// A list nobody reads still has an entry to point at.
+fn some(r: &Range<usize>) -> Range<usize> {
+    if r.is_empty() {
+        0..1
+    } else {
+        r.clone()
     }
 }
 
@@ -79,7 +133,8 @@ pub(super) struct IcmGpu {
     f_rows: CudaFunction,
     f_prepare: CudaFunction,
     f_split: CudaFunction,
-    count: u32,
+    /// In tree order.
+    parts: Vec<Part>,
     d_nodes: CudaSlice<u32>,
     d_kinds: CudaSlice<i32>,
     d_pot_start: CudaSlice<u32>,
@@ -88,8 +143,8 @@ pub(super) struct IcmGpu {
     d_out_start: CudaSlice<u32>,
     d_winners: CudaSlice<u32>,
     d_values: CudaSlice<f32>,
-    /// `Rows::spans`, by seat.
-    row_spans: Vec<[(u32, u32); 2]>,
+    /// The `Rows` of every part, one after the other; `d_rows` holds those of
+    /// the part that is being priced.
     d_row_read: CudaSlice<u32>,
     d_row_blocks: CudaSlice<u32>,
     d_row_of: CudaSlice<u32>,
@@ -109,7 +164,7 @@ pub(super) struct IcmGpu {
     d_commit: CudaSlice<f32>,
     d_wins: CudaSlice<f32>,
     d_needs_odds: CudaSlice<u32>,
-    /// All-ins between two players whose split pots count apart.
+    /// All-ins between two players whose split pots count apart, in the whole tree.
     pub(super) split_count: u32,
     d_split_terms: CudaSlice<u32>,
     d_split: CudaSlice<f32>,
@@ -124,21 +179,36 @@ impl IcmGpu {
     /// Device bytes the tables need, for the VRAM estimate.
     pub(super) fn bytes(s: &PreflopSolver) -> usize {
         let Some(t) = s.icm.as_ref() else { return 0 };
-        let terms = t.terminal_count();
-        terms * (44 + 8 * s.n)
-            + t.outcomes() * (4 + 4 * s.n)
+        let terms: Vec<u32> = (0..s.nodes.len() as u32)
+            .filter(|&i| s.nodes[i as usize].kind != KIND_ACTION)
+            .collect();
+        let rows = Rows::new(s, t, &reach_sources(s), &terms, s.nodes.len() + s.n - 1);
+        Self::table_bytes(s) + Rows::bytes_of(std::iter::once(&rows))
+    }
+
+    /// `bytes` without the `Rows`, which hang on how the tree is cut.
+    pub(super) fn table_bytes(s: &PreflopSolver) -> usize {
+        let Some(t) = s.icm.as_ref() else { return 0 };
+        Self::table_bytes_of(s.n, t.terminal_count(), t.outcomes(), t.has_splits())
+    }
+
+    pub(super) fn table_bytes_of(n: usize, terms: usize, outcomes: usize, splits: bool) -> usize {
+        terms * (44 + 8 * n)
+            + outcomes * (4 + 4 * n)
             + terms * 16 * 4
             + NUM_CLASSES * NUM_CLASSES * 4
-            + Rows::new(s, t, &reach_sources(s)).bytes()
-            + if t.has_splits() {
-                terms * 4 * (s.n + 1) + 3 * NUM_CLASSES * NUM_CLASSES * 4
+            + if splits {
+                terms * 4 * (n + 1) + 3 * NUM_CLASSES * NUM_CLASSES * 4
             } else {
                 0
             }
     }
 
     /// `sp_terms`/`sp_start` are the side-pot list as uploaded, so each
-    /// side-pot terminal knows where its amounts start.
+    /// side-pot terminal knows where its amounts start. `cut`: the terminals of
+    /// each part of the tree, by their place among all of them (`terms`), and
+    /// its rows; None for the whole tree at once.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         ctx: &Arc<CudaContext>,
         stream: &Arc<CudaStream>,
@@ -147,6 +217,8 @@ impl IcmGpu {
         sp_terms: &[u32],
         sp_start: &[u32],
         sp_count: usize,
+        terms: &[u32],
+        cut: Option<Vec<(Range<usize>, Rows)>>,
     ) -> Result<Option<Self>, String> {
         let Some(tables) = s.icm.as_ref() else {
             return Ok(None);
@@ -154,6 +226,9 @@ impl IcmGpu {
         let flat = tables
             .flat(s)
             .ok_or("an ICM terminal has more than eight pots")?;
+        if flat.nodes != terms {
+            return Err("the prizes are not in the order of the tree's terminals".into());
+        }
         let mut sp_pos = std::collections::HashMap::new();
         for i in 0..sp_count {
             sp_pos.insert(sp_terms[i], sp_start[i]);
@@ -182,20 +257,45 @@ impl IcmGpu {
             };
             tied = ties.iter().zip(&deals).map(|(t, d)| t * d).collect();
         }
-        let rows = Rows::new(s, tables, reach_src);
+        let cut = cut.unwrap_or_else(|| {
+            let blocks = s.nodes.len() + s.n - 1;
+            vec![(
+                0..terms.len(),
+                Rows::new(s, tables, reach_src, terms, blocks),
+            )]
+        });
+        let mut parts = Vec::with_capacity(cut.len());
+        let (mut read, mut blocks, mut of) = (Vec::new(), Vec::new(), [Vec::new(), Vec::new()]);
+        let mut most_rows = 1;
+        for (terms, rows) in cut {
+            fn add(all: &mut Vec<u32>, own: &[u32]) -> Range<usize> {
+                all.extend_from_slice(own);
+                all.len() - own.len()..all.len()
+            }
+            let split = |t: usize| flat.split_terms.partition_point(|&x| (x as usize) < t);
+            most_rows = most_rows.max(rows.blocks.len());
+            parts.push(Part {
+                splits: split(terms.start)..split(terms.end),
+                terms,
+                read: add(&mut read, &rows.read),
+                blocks: add(&mut blocks, &rows.blocks),
+                of: std::array::from_fn(|splits| add(&mut of[splits], &rows.of[splits])),
+                spans: rows.spans,
+            });
+        }
         let by_winner: Vec<f32> = (0..flat.bal.len())
             .map(|i| flat.bal[i % NUM_CLASSES * NUM_CLASSES + i / NUM_CLASSES])
             .collect();
         Ok(Some(Self {
             f_rows: module.load_function("pf_icm_rows").map_err(e)?,
-            d_row_read: stream.clone_htod(&nonempty(&rows.read)).map_err(e)?,
-            d_row_blocks: stream.clone_htod(&nonempty(&rows.blocks)).map_err(e)?,
-            d_row_of: stream.clone_htod(&rows.of[0]).map_err(e)?,
-            d_tie_row_of: stream.clone_htod(&nonempty(&rows.of[1])).map_err(e)?,
+            d_row_read: stream.clone_htod(&nonempty(&read)).map_err(e)?,
+            d_row_blocks: stream.clone_htod(&nonempty(&blocks)).map_err(e)?,
+            d_row_of: stream.clone_htod(&nonempty(&of[0])).map_err(e)?,
+            d_tie_row_of: stream.clone_htod(&nonempty(&of[1])).map_err(e)?,
             d_rows: stream
-                .alloc_zeros::<f32>(rows.blocks.len().max(1) * NUM_CLASSES)
+                .alloc_zeros::<f32>(most_rows * NUM_CLASSES)
                 .map_err(e)?,
-            row_spans: rows.spans,
+            parts,
             f_split: module.load_function("pf_icm_split").map_err(e)?,
             split_count: flat.split_terms.len() as u32,
             d_split_terms: stream.clone_htod(&nonempty(&flat.split_terms)).map_err(e)?,
@@ -204,7 +304,6 @@ impl IcmGpu {
             d_deals: stream.clone_htod(&deals).map_err(e)?,
             d_tied: stream.clone_htod(&tied).map_err(e)?,
             f_prepare: module.load_function("pf_icm_prepare").map_err(e)?,
-            count: flat.nodes.len() as u32,
             d_nodes: stream.clone_htod(&nonempty(&flat.nodes)).map_err(e)?,
             d_kinds: stream
                 .clone_htod(if flat.kinds.is_empty() {
@@ -242,24 +341,28 @@ impl IcmGpu {
 }
 
 impl PreflopGpu {
-    /// Point traverser p's terminal money at its ICM coefficients.
-    pub(super) fn icm_prepare(&mut self, p: i32) -> Result<(), String> {
+    /// Point traverser p's terminal money at its ICM coefficients, at the
+    /// terminals of one part of the tree (0: the whole tree is one part).
+    pub(super) fn icm_prepare(&mut self, p: i32, part: usize) -> Result<(), String> {
         let Some(icm) = &mut self.icm else {
             return Ok(());
         };
-        if icm.count == 0 {
+        let own = icm.parts.get(part).ok_or("no such part of the prizes")?;
+        if own.terms.is_empty() {
             return Ok(());
         }
         for ((first, count), table) in
-            (icm.row_spans[p as usize].into_iter()).zip([&icm.d_bal, &icm.d_ties])
+            (own.spans[p as usize].into_iter()).zip([&icm.d_bal, &icm.d_ties])
         {
             if count > 0 {
+                let read = icm.d_row_read.slice(own.read.clone());
+                let blocks = icm.d_row_blocks.slice(own.blocks.clone());
                 unsafe {
                     self.stream
                         .launch_builder(&icm.f_rows)
-                        .arg(&icm.d_row_read)
+                        .arg(&read)
                         .arg(&first)
-                        .arg(&icm.d_row_blocks)
+                        .arg(&blocks)
                         .arg(table)
                         .arg(&self.d_reach)
                         .arg(&self.d_reach_mass)
@@ -269,47 +372,71 @@ impl PreflopGpu {
                 }
             }
         }
+        // The kernel counts terminals from the first of the part. What it finds
+        // through them (pots, winners, values, side pots) is in lists that stay
+        // whole.
+        let count = own.terms.len() as u32;
         let has_split = (icm.split_count > 0) as i32;
+        let np = self.np as usize;
+        let each = own.terms.clone();
+        let starts = each.start..each.end + 1;
+        let seats = each.start * np..each.end * np;
+        let nodes = icm.d_nodes.slice(each.clone());
+        let kinds = icm.d_kinds.slice(each.clone());
+        let pot_start = icm.d_pot_start.slice(starts.clone());
+        let sp_base = icm.d_sp_base.slice(each.clone());
+        let out_start = icm.d_out_start.slice(starts.clone());
+        let row_of = icm.d_row_of.slice(some(&own.of[0]));
+        let a_pot_start = icm.d_a_pot_start.slice(starts.clone());
+        let a_out_start = icm.d_a_out_start.slice(starts);
+        let weight = icm.d_weight.slice(each.clone());
+        let pot = icm.d_pot.slice(each.clone());
+        let commit = icm.d_commit.slice(seats.clone());
+        let wins = icm.d_wins.slice(seats.clone());
+        let split = (icm.d_split).slice(if has_split != 0 { seats } else { 0..1 });
+        let tie_row_of = icm.d_tie_row_of.slice(some(&own.of[1]));
+        let gross = icm.d_gross.slice(each.clone());
+        let needs_odds = icm.d_needs_odds.slice(each);
         unsafe {
             self.stream
                 .launch_builder(&icm.f_prepare)
-                .arg(&icm.count)
+                .arg(&count)
                 .arg(&p)
                 .arg(&self.np)
-                .arg(&icm.d_nodes)
-                .arg(&icm.d_kinds)
-                .arg(&icm.d_pot_start)
+                .arg(&nodes)
+                .arg(&kinds)
+                .arg(&pot_start)
                 .arg(&icm.d_masks)
-                .arg(&icm.d_sp_base)
-                .arg(&icm.d_out_start)
+                .arg(&sp_base)
+                .arg(&out_start)
                 .arg(&icm.d_winners)
                 .arg(&icm.d_values)
-                .arg(&icm.d_row_of)
+                .arg(&row_of)
                 .arg(&icm.d_rows)
                 .arg(&self.d_live)
                 .arg(&self.d_reach_src)
                 .arg(&self.d_reach)
                 .arg(&self.d_reach_mass)
-                .arg(&icm.d_a_pot_start)
+                .arg(&a_pot_start)
                 .arg(&icm.d_a_masks)
-                .arg(&icm.d_a_out_start)
+                .arg(&a_out_start)
                 .arg(&icm.d_a_winners)
                 .arg(&icm.d_a_values)
-                .arg(&icm.d_weight)
-                .arg(&icm.d_pot)
-                .arg(&icm.d_commit)
-                .arg(&icm.d_wins)
+                .arg(&weight)
+                .arg(&pot)
+                .arg(&commit)
+                .arg(&wins)
                 .arg(&has_split)
-                .arg(&icm.d_split)
-                .arg(&icm.d_tie_row_of)
-                .arg(&icm.d_gross)
-                .arg(&icm.d_needs_odds)
+                .arg(&split)
+                .arg(&tie_row_of)
+                .arg(&gross)
+                .arg(&needs_odds)
                 .arg(&mut self.d_pots)
                 .arg(&mut self.d_potg)
                 .arg(&mut self.d_inv)
                 .arg(&mut self.d_sp_amount)
                 .launch(LaunchConfig {
-                    grid_dim: (icm.count, 1, 1),
+                    grid_dim: (count, 1, 1),
                     block_dim: (64, 1, 1),
                     shared_mem_bytes: 0,
                 })
@@ -320,16 +447,19 @@ impl PreflopGpu {
 
     /// Add what split pots of all-ins are worth to traverser p beyond half a
     /// win and half a loss. After the showdown kernels, before blockers rescale.
-    pub(super) fn icm_split(&mut self, p: i32) -> Result<(), String> {
+    pub(super) fn icm_split(&mut self, p: i32, part: usize) -> Result<(), String> {
         let Some(icm) = &self.icm else { return Ok(()) };
-        if icm.split_count == 0 {
+        let own = icm.parts.get(part).ok_or("no such part of the prizes")?;
+        if own.splits.is_empty() {
             return Ok(());
         }
-        let count = icm.split_count as i32;
+        let count = own.splits.len() as i32;
+        // these name a terminal by its place in the whole tree's lists
+        let terms = icm.d_split_terms.slice(own.splits.clone());
         unsafe {
             self.stream
                 .launch_builder(&icm.f_split)
-                .arg(&icm.d_split_terms)
+                .arg(&terms)
                 .arg(&count)
                 .arg(&p)
                 .arg(&self.np)
@@ -344,7 +474,7 @@ impl PreflopGpu {
                 .arg(&self.d_val_slot)
                 .arg(&mut self.d_val)
                 .launch(LaunchConfig {
-                    grid_dim: (icm.split_count, 1, 1),
+                    grid_dim: (count as u32, 1, 1),
                     block_dim: (192, 1, 1),
                     shared_mem_bytes: 0,
                 })

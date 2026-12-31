@@ -85,7 +85,7 @@ There is no switch for any of this. The small tag under **4 · MODEL** says what
 
 ### Memory, GPU and CPU
 
-Before you build, the lab shows how much RAM and GPU memory the game needs and whether it will solve on the GPU or the CPU. On an NVIDIA or AMD card a game too big for it all at once is solved there a part at a time (large-game mode), with the same answer. The CPU solves games that are still too big, the kinds of game this mode does not cover (tournament payouts, side games, different stacks, trust below 100%), and on a Mac every game too big for its GPU.
+Before you build, the lab shows how much RAM and GPU memory the game needs and whether it will solve on the GPU or the CPU. On an NVIDIA or AMD card a game too big for it all at once is solved there a part at a time (large-game mode), with the same answer: a tournament, a side game, different stacks and trust below 100% too. The CPU solves games that are still too big, and on a Mac every game too big for its GPU.
 
 ### Tournament payouts (ICM)
 

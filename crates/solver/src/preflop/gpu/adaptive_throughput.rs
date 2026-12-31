@@ -93,38 +93,6 @@ impl PreflopGpu {
         s: &PreflopSolver,
         budget_mb: u64,
     ) -> Result<(Self, ThroughputSelection), String> {
-        // Shared evaluation has one value for every seat that looks at the same
-        // ranges. With payouts or a side game each seat has money of its own
-        // there, and the passes of the trust dial swap the seat modes: those
-        // keep the normal plan. Packed tables are about the ranges alone, so
-        // they have them too.
-        let normal = if s.pays_beyond_chips() {
-            Some("ICM games and side games use the normal GPU plan")
-        } else if s.rnr_active().is_some() {
-            Some("the trust dial uses the normal GPU plan")
-        } else {
-            None
-        };
-        if let Some(reason) = normal {
-            let normal = || Self::new(s, budget_mb);
-            let (g, not_packed) = match s.rnr_active() {
-                None => Self::packed(s, budget_mb, normal()?, normal)?,
-                Some(_) => (normal()?, None),
-            };
-            let static_cdf = g.static_cdf.is_some();
-            return Ok((
-                g,
-                ThroughputSelection {
-                    mode: "normal_gpu",
-                    configured_budget_mb: budget_mb,
-                    cohort_limit_mb: None,
-                    fallback_reason: Some(reason.into()),
-                    narrow_offsets: false,
-                    static_cdf,
-                    static_cdf_fallback_reason: not_packed,
-                },
-            ));
-        }
         // Keep the primary context alive while the selected constructor acquires it.
         // Dropping the probe first tears it down and repeats CUDA initialization.
         let probe = crate::gpu::context();
@@ -159,25 +127,24 @@ impl PreflopGpu {
         free: Result<usize, String>,
         card: bool,
     ) -> Result<(Self, ThroughputSelection), String> {
-        let parts = card && large_game::supported(s).is_ok();
+        // (the trust dial was not timed in parts: it goes there only for room)
+        let parts = card && large_game::supported(s).is_ok() && s.rnr_active().is_none();
         let whole = match Self::adaptive_with_offsets(s, budget_mb, free.clone(), true, parts) {
             Err(whole) if card => whole,
             other => return other,
         };
         let large = match Self::new_large(s, budget_mb) {
             Ok(g) => {
-                return Ok((
-                    g,
-                    ThroughputSelection {
-                        mode: "large_game",
-                        configured_budget_mb: budget_mb,
-                        cohort_limit_mb: None,
-                        fallback_reason: Some(whole),
-                        narrow_offsets: false,
-                        static_cdf: false,
-                        static_cdf_fallback_reason: None,
-                    },
-                ))
+                let selection = ThroughputSelection {
+                    mode: "large_game",
+                    configured_budget_mb: budget_mb,
+                    cohort_limit_mb: None,
+                    fallback_reason: Some(whole),
+                    narrow_offsets: false,
+                    static_cdf: g.static_cdf.is_some(),
+                    static_cdf_fallback_reason: None,
+                };
+                return Ok((g, selection));
             }
             Err(large) => large,
         };
@@ -264,40 +231,62 @@ impl PreflopGpu {
                 Self::new(s, budget_mb)
             }
         };
+        // Shared evaluation has one value for every seat that looks at the same
+        // ranges. With payouts or a side game each seat has money of its own
+        // there, and the passes of the trust dial swap the seat modes: those
+        // keep the normal plan.
+        let reason = if s.pays_beyond_chips() {
+            Some("ICM games and side games use the normal GPU plan")
+        } else if s.rnr_active().is_some() {
+            Some("the trust dial uses the normal GPU plan")
+        } else {
+            None
+        };
         let mut static_error = None;
-        let (mut g, mut report) = choose(
-            budget_mb,
-            free,
-            |limit| {
-                let construct = || {
-                    Self::new_with_kernel_offsets(
-                        s,
-                        budget_mb,
-                        true,
-                        false,
-                        true,
-                        true,
-                        Some(limit),
-                        narrow,
-                    )
+        let shared = |limit| {
+            let construct = || {
+                Self::new_with_kernel_offsets(
+                    s,
+                    budget_mb,
+                    true,
+                    false,
+                    true,
+                    true,
+                    Some(limit),
+                    narrow,
+                )
+            };
+            let g = construct()?;
+            if !g.throughput_narrow {
+                return Ok(g);
+            }
+            match static_cdf::promote(g, s, limit) {
+                Ok(g) => Ok(g),
+                Err(error) => {
+                    // The failed private engine has been dropped. Rebuild the
+                    // retained layout; choose() still supplies normal fallback.
+                    static_error = Some(error);
+                    construct()
+                }
+            }
+        };
+        let (mut g, mut report) = match reason {
+            None => choose(budget_mb, free, shared, normal)?,
+            Some(reason) => {
+                let report = ThroughputSelection {
+                    mode: "normal_gpu",
+                    configured_budget_mb: budget_mb,
+                    cohort_limit_mb: None,
+                    fallback_reason: Some(reason.into()),
+                    narrow_offsets: false,
+                    static_cdf: false,
+                    static_cdf_fallback_reason: None,
                 };
-                let g = construct()?;
-                if !g.throughput_narrow {
-                    return Ok(g);
-                }
-                match static_cdf::promote(g, s, limit) {
-                    Ok(g) => Ok(g),
-                    Err(error) => {
-                        // The failed private engine has been dropped. Rebuild the
-                        // retained layout; choose() still supplies normal fallback.
-                        static_error = Some(error);
-                        construct()
-                    }
-                }
-            },
-            normal,
-        )?;
-        if narrow && report.mode == "normal_gpu" {
+                (normal()?, report)
+            }
+        };
+        // (packed tables are about the ranges alone, whatever the money is)
+        if narrow && report.mode == "normal_gpu" && s.rnr_active().is_none() {
             let (packed, why) = Self::packed(s, budget_mb, g, normal)?;
             g = packed;
             static_error = why.or(static_error);

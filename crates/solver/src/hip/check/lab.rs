@@ -107,6 +107,14 @@ impl Case {
             "bounties": {"start": 1, "seats": [4, 1, 2], "elsewhere": 9, "paid": 0.5}}}"#,
         ..Case::PLAIN
     };
+    const SIDE_GAME: Case = Case {
+        name: "a side game with side pots, rake and learned flop values",
+        settings: learned!(
+            r#""leaf_net_3p": "v1", "stacks": [20, 6, 14], "no_flop_no_drop": false,
+            "side_game": {"kind": "squid", "amount": 2, "held": [0, 1, 0]}"#
+        ),
+        ..Case::PLAIN
+    };
     /// (Blockers and both nets, whose corrections it reads.)
     pub const SEVEN_DEUCE: Case = Case {
         name: "a prize for winning with 7-2",
@@ -141,7 +149,7 @@ impl Case {
     /// Every raise at most once: few spots for many seats.
     const ONE_RAISE: &str =
         r#"{"stack": 6, "open_raises": [2], "max_raises": 1, "add_allin": false, "limp": false}"#;
-    pub const ALL: [Case; 21] = [
+    pub const ALL: [Case; 26] = [
         Case {
             name: "two players",
             seats: 2,
@@ -196,15 +204,35 @@ impl Case {
         Case::BLOCKERS,
         Case::PRIZES,
         Case {
-            name: "a side game with side pots, rake and learned flop values",
-            settings: learned!(
-                r#""leaf_net_3p": "v1", "stacks": [20, 6, 14], "no_flop_no_drop": false,
-                "side_game": {"kind": "squid", "amount": 2, "held": [0, 1, 0]}"#
-            ),
-            ..Case::PLAIN
+            name: "tournament prizes and bounties, a part of the game at a time",
+            plan: Plan::Parts,
+            ..Case::PRIZES
+        },
+        // (the sample deals have a reader for side pots that the exact table does without)
+        Case {
+            name: "tournament prizes and bounties by sample deals, a part of the game at a time",
+            many: multiway::MODEL,
+            plan: Plan::Parts,
+            ..Case::PRIZES
+        },
+        Case::SIDE_GAME,
+        Case {
+            name: "a side game, a part of the game at a time",
+            plan: Plan::Parts,
+            ..Case::SIDE_GAME
         },
         Case::SEVEN_DEUCE,
+        Case {
+            name: "a prize for winning with 7-2, a part of the game at a time",
+            plan: Plan::Parts,
+            ..Case::SEVEN_DEUCE
+        },
         Case::TRUST,
+        Case {
+            name: "trusting a read, a part of the game at a time",
+            plan: Plan::Parts,
+            ..Case::TRUST
+        },
         Case::NET,
         Case::THREE_WAY_NET,
         Case::PAYOUT_NET,

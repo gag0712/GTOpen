@@ -10,7 +10,7 @@ use super::{
 };
 
 /// The node, the seats that can win the pot, and which of the side pots it is.
-type Job = [u32; NUMBERS];
+pub(super) type Job = [u32; NUMBERS];
 const NUMBERS: usize = 3;
 /// The terminal's only pot.
 const ONLY_POT: u32 = u32::MAX;
@@ -26,7 +26,7 @@ pub(super) struct ThreeWayGpu {
 }
 
 /// Every pot that exactly three seats can win, in tree order.
-fn jobs(s: &PreflopSolver, side_pots: &SidePots) -> Vec<Job> {
+pub(super) fn jobs(s: &PreflopSolver, side_pots: &SidePots) -> Vec<Job> {
     let mut jobs: Vec<Job> = only_pots(s)
         .map(|node| [node, s.nodes[node as usize].live, ONLY_POT])
         .collect();
@@ -45,7 +45,7 @@ fn jobs(s: &PreflopSolver, side_pots: &SidePots) -> Vec<Job> {
 }
 
 /// The terminals whose only pot the table prices, in tree order.
-pub(super) fn only_pots(s: &PreflopSolver) -> impl Iterator<Item = u32> {
+fn only_pots(s: &PreflopSolver) -> impl Iterator<Item = u32> {
     let nodes = s.nodes.iter().enumerate();
     nodes
         .filter(|(_, nd)| exact_terminal(s, nd) && nd.side_pots.is_empty())

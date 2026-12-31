@@ -387,6 +387,55 @@ fn enumerate(pots: &[(f64, u32)], k: usize, cur: &mut Vec<u8>, out: &mut Vec<Vec
     }
 }
 
+/// How many assignments `enumerate` finds. The seats of each pot are among those
+/// of the pot before it.
+fn ways(pots: &[(f64, u32)]) -> u64 {
+    let Some(((_, last), before)) = pots.split_last() else {
+        return 1;
+    };
+    // the winner of a pot is out of the next one, or takes that as well
+    let out = |k: usize| u64::from((before[k].1 & !pots[k + 1].1).count_ones());
+    (0..before.len()).fold(u64::from(last.count_ones()), |ways, k| ways * (out(k) + 1))
+}
+
+/// The outcomes that `IcmTables` keeps for a pot that `live` seats see, before
+/// the game is built: `invested` and `pots` as in its node (`PNode`). With
+/// payouts, those of the all-in that a flop can turn into are among them.
+pub(super) fn outcomes_of(
+    cfg: &PreflopConfig,
+    live: u32,
+    invested: &[f64],
+    pots: &[(f64, u32)],
+) -> u64 {
+    if !pots.is_empty() {
+        return ways(pots);
+    }
+    let one_pot = u64::from(live.count_ones());
+    let Some(icm) = &cfg.icm else { return one_pot };
+    let left = |q: usize| {
+        let is_live = live & (1 << q) != 0;
+        is_live.then(|| cfg.left(q, invested[q]).max(0.0))
+    };
+    let mut behind: Vec<f64> = (0..invested.len()).filter_map(left).collect();
+    behind.sort_by(|a, b| b.total_cmp(a));
+    let cover = behind[1];
+    let rate = match icm.stack_off_3p {
+        Some(k) if behind.get(2).is_some_and(|&left| left > 1e-9) => k,
+        _ => icm.stack_off,
+    };
+    if cover <= 1e-9 || rate <= 0.0 || super::pot_of(cfg, invested) <= 0.0 {
+        return one_pot;
+    }
+    let paid: Vec<f64> = (invested.iter().enumerate())
+        .map(|(q, chips)| chips + left(q).map_or(0.0, |left| left.min(cover)))
+        .collect();
+    let all_in = match super::settle_pots(cfg, &paid, live) {
+        Some((_, pots)) if !pots.is_empty() => ways(&pots),
+        _ => one_pot,
+    };
+    one_pot + all_in
+}
+
 impl IcmTables {
     pub(super) fn build(s: &PreflopSolver, icm: &IcmConfig) -> IcmTables {
         let n = s.n;

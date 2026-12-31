@@ -1,4 +1,5 @@
-//! "Trust the read" (preflop/rnr.rs) on the GPU, normal plan only.
+//! "Trust the read" (preflop/rnr.rs) on the GPU: on the normal plan, or with
+//! the tree in parts (large_game.rs).
 //!
 //! A ruled seat is its read with probability t and its free type otherwise.
 //! When it does not traverse, it plays the behavioral mixture of its two
@@ -552,7 +553,8 @@ impl PreflopGpu {
         Ok(true)
     }
 
-    fn root_dot(&self) -> Result<f64, String> {
+    /// The value at the root over all hands.
+    pub(super) fn root_dot(&self) -> Result<f64, String> {
         let v: Vec<f32> = self
             .stream
             .clone_dtoh(&self.d_val.slice(0..NUM_CLASSES))
@@ -572,6 +574,9 @@ impl PreflopGpu {
         ps: &[(i32, i32)],
     ) -> Result<Vec<(f64, f64)>, String> {
         self.rnr_with_role(r, role, |g| {
+            if g.large.is_some() {
+                return g.large_role(ps);
+            }
             g.down(1, -1)?;
             let mut out = Vec::with_capacity(ps.len());
             for &(p, br_mode) in ps {

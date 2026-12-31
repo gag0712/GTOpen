@@ -5696,6 +5696,11 @@ pub struct GpuCounts {
     pub multiway_tables: u64,
     pub multiway_seat_tables: u64,
     pub multiway_max_seat_tables: u64,
+    /// With payouts, or a side game that goes by who wins the pot: every way
+    /// the pots of the terminals can fall, as `IcmTables` keeps them, and at
+    /// most how often a seat looks at how two others do against each other.
+    pub prize_outcomes: u64,
+    pub prize_looks: u64,
     /// The most actions any node has.
     pub most_actions: u64,
 }
@@ -5710,10 +5715,12 @@ pub fn estimate_tree(cfg: &PreflopConfig) -> Result<TreeEstimate, String> {
     let cap = limit_nodes()
         .saturating_add(limit_nodes() / 10)
         .max(3_000_000);
+    let by_winner = |game: &SideGame| game.gains(n).is_some();
     let mut walk = CountWalk {
         cfg,
         n,
         cap,
+        prizes: cfg.icm.is_some() || cfg.side_game.as_ref().is_some_and(by_winner),
         est: TreeEstimate {
             nodes: 0,
             action_nodes: 0,
@@ -5759,6 +5766,8 @@ struct CountWalk<'a> {
     cfg: &'a PreflopConfig,
     n: usize,
     cap: u64,
+    /// Whether the game has `IcmTables`.
+    prizes: bool,
     est: TreeEstimate,
     /// Action nodes per depth.
     levels: Vec<u64>,
@@ -5780,6 +5789,7 @@ impl CountWalk<'_> {
         let n = self.n;
         let live = ((1u32 << n) - 1) & !st.folded;
         if live.count_ones() == 1 {
+            self.est.gpu.prize_outcomes += u64::from(self.prizes);
             return; // fold-win terminal
         }
         let Some(actor) = next_actor_of(self.cfg, n, &st) else {
@@ -5811,6 +5821,22 @@ impl CountWalk<'_> {
         } else {
             None
         };
+        if self.prizes {
+            let (invested, pots): (&[f64], &[(f64, u32)]) = match &settled {
+                Some((invested, pots)) => (invested, pots),
+                None => (&st.invested, &[]),
+            };
+            gpu.prize_outcomes += icm::outcomes_of(cfg, live, invested, pots);
+            // Who is in the pot sees the others in it, who folded all of them,
+            // and of those anybody sees the last one goes without (gpu/icm.rs).
+            // Of two who are all in, what a split pot is worth is looked up too.
+            let seats = u64::from(live.count_ones());
+            let folded = n as u64 - seats;
+            gpu.prize_looks += match seats {
+                2 => 2 * folded,
+                _ => folded * (seats - 1) + seats * (seats - 2),
+            };
+        }
         let pots = settled.as_ref().map_or(0, |(_, pots)| pots.len());
         let multiway = live.count_ones() >= 3;
         let three = live.count_ones() == 3;

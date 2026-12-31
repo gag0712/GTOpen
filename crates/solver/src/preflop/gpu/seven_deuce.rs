@@ -28,8 +28,12 @@ impl SevenDeuceGpu {
     /// Device bytes, for the VRAM estimate.
     pub(super) fn bytes(s: &PreflopSolver) -> usize {
         s.seven_deuce.as_ref().map_or(0, |g: &Arc<SevenDeuce>| {
-            g.stakes.len() * (40 + 4 * s.n) + g.classes.len() * (4 + 2 * NUM_CLASSES * 4)
+            Self::bytes_of(s.n, g.stakes.len(), g.classes.len())
         })
+    }
+
+    pub(super) fn bytes_of(n: usize, stakes: usize, classes: usize) -> usize {
+        stakes * (40 + 4 * n) + classes * (4 + 2 * NUM_CLASSES * 4)
     }
 
     pub(super) fn new(
@@ -103,9 +107,31 @@ impl PreflopGpu {
     /// Add what the prize is worth to traverser p at every terminal. Runs
     /// after the kernels that price chips, before blockers rescale.
     pub(super) fn seven_deuce_terminals(&mut self, p: i32) -> Result<(), String> {
-        let Some(g) = &self.seven_deuce else {
+        let count = self.seven_deuce.as_ref().map_or(0, |g| g.count as usize);
+        self.seven_deuce_terminals_in(p, 0, count)
+    }
+
+    /// The same at the stakes `first..first + count`, one part's on the
+    /// large-game plan (`SevenDeuce::stakes` is in tree order).
+    pub(super) fn seven_deuce_terminals_in(
+        &mut self,
+        p: i32,
+        first: usize,
+        count: usize,
+    ) -> Result<(), String> {
+        let Some(g) = self.seven_deuce.as_ref().filter(|_| count > 0) else {
             return Ok(());
         };
+        let (each, np) = (first..first + count, self.np as usize);
+        let nodes = g.d_nodes.slice(each.clone());
+        let decided = g.d_decided.slice(each.clone());
+        let live = g.d_live.slice(each.clone());
+        let payers = g.d_payers.slice(each.clone());
+        let corr_at = g.d_corr_at.slice(each.start * np..each.end * np);
+        let gain = g.d_gain.slice(each.clone());
+        let play = g.d_play.slice(each.start * 4..each.end * 4);
+        let pot = g.d_pot.slice(each);
+        let count = count as u32;
         let blockers = self.removal.is_some() as i32;
         // without blockers nothing reads the masses per rank: any buffer will do
         let rank_mass = match &self.removal {
@@ -120,7 +146,7 @@ impl PreflopGpu {
         unsafe {
             self.stream
                 .launch_builder(&g.f_prize)
-                .arg(&g.count)
+                .arg(&count)
                 .arg(&p)
                 .arg(&self.np)
                 .arg(&g.amount)
@@ -129,16 +155,16 @@ impl PreflopGpu {
                 .arg(&g.d_classes)
                 .arg(&g.d_beats)
                 .arg(&g.d_weight)
-                .arg(&g.d_nodes)
-                .arg(&g.d_decided)
-                .arg(&g.d_live)
-                .arg(&g.d_payers)
-                .arg(&g.d_corr_at)
+                .arg(&nodes)
+                .arg(&decided)
+                .arg(&live)
+                .arg(&payers)
+                .arg(&corr_at)
                 .arg(&self.d_leaf_corr)
                 .arg(corr3)
-                .arg(&g.d_gain)
-                .arg(&g.d_pot)
-                .arg(&g.d_play)
+                .arg(&gain)
+                .arg(&pot)
+                .arg(&play)
                 .arg(&self.d_inv)
                 .arg(&self.d_reach_src)
                 .arg(&self.d_reach)
@@ -147,7 +173,7 @@ impl PreflopGpu {
                 .arg(&self.d_val_slot)
                 .arg(&mut self.d_val)
                 .launch(LaunchConfig {
-                    grid_dim: (g.count, 1, 1),
+                    grid_dim: (count, 1, 1),
                     block_dim: (192, 1, 1),
                     shared_mem_bytes: 0,
                 })
