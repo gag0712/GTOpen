@@ -38,6 +38,9 @@ Page only, from what the report stores, so old reports have it too.
   page: equity and EQR are kept at every flop decision, but on the turn only
   for the first decision and the replies to it, on the river only for the
   first, and never where a card is still to come (`hasEq`).
+- Two sizes less than a hundredth apart have the same label. `apart` numbers
+  the larger one ("Bet 3.33 (33%) #2"), in all four files: never look an action
+  up by its bare label.
 - No button in Compare, which shows two reports, or where the hand is over,
   where a report keeps no numbers. Size comparisons and turn and river reports
   have views of their own, without one.
