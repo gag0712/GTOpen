@@ -392,10 +392,9 @@ block is as tall as two or three WHY blocks, which share the column beside it
 (`.mh-whys .col`). A hand checked before level 74 has no `sizes` (`null` is a
 decision with no bet to make): a SIZES button under the hand runs its job
 again, as WHY's does (`lacksSizes`). Practice shows the block with YOU on the
-answer given there (`placeOf`), or on none when that size has no column. Its
-colors follow the second set (`replyColors`, `chartColors`; the test for them is
-in `tools/test_palette.mjs`). Not built: sizes of a raise over a river bet, flop
-and turn sizes, and the user's sizing habits over a session.
+answer given there (`placeOf`), or on none when that size has no column. Not
+built: sizes of a raise over a river bet, flop and turn sizes, and the user's
+sizing habits over a session.
 
 ## Layout
 

@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.138.1 - 2026-12-31
+
+- The second set of colors, for red-green color blindness, is no longer in the display menu of Browse and the Preflop Lab. Every page shows the usual colors, also in a browser where you had picked the other set.
+- Refresh the page to get this.
+
 ## 1.138.0 - 2026-12-30
 
 - Browse with two players answers about twice as fast on big flops, with exactly the same numbers.

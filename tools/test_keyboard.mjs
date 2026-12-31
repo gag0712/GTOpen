@@ -10,19 +10,21 @@ const app = web('js/app.js'), $ = id => document.getElementById(id);
 /** A piece of app.js, from its first words to its last. */
 const piece = (from, to) => { const at = app.indexOf(from), end = app.indexOf(to, at) + to.length; assert.ok(at > 0 && end > at + to.length, from); return app.slice(at, end); };
 
-// the "display" menus of Browse and the Preflop Lab close on Escape, and Browse keeps the hand that is picked
-let browse = 0;
+// Browse's "display" menu closes on Escape, and Browse keeps the hand that is picked
+let browse = 0, drawn = 0;
 document.addEventListener('keydown', () => { browse++; });
-new Function('$', 'browser', 'colorSet', 'setColors', piece('const displayMenus = ', '\nsyncDisplayMenus();\n'))($, {}, () => '1', () => {});
-for (const [button, menu] of [['view-menu-btn', 'view-menu'], ['pfl-display-btn', 'pfl-display']]) {
-  const shut = () => $(menu).classList.contains('hidden');
-  await $(button).click();
-  assert.equal(shut(), false);
-  const item = $(menu).querySelector('[data-colors="1"]');
-  item.focus();
-  item.fire('keydown', { key: 'Escape' });
-  assert.deepEqual([shut(), document.activeElement.id, browse], [true, button, 0], button);
-}
+const browser = { fillMode: 'range', comboRows: true, renderMatrix() { drawn++; } };
+new Function('$', 'browser', piece("const viewMenu = $('view-menu');", '\nsyncViewMenu();\n'))($, browser);
+const shut = () => $('view-menu').classList.contains('hidden');
+await $('view-menu-btn').click();
+assert.equal(shut(), false);
+const item = $('view-menu').querySelector('[data-orient="horizontal"]');
+await item.click();
+assert.deepEqual([browser.comboRows, browser.fillMode, drawn, shut()], [false, 'range', 1, false]);
+assert.deepEqual([...$('view-menu').querySelectorAll('.vm-item.sel')].map(b => b.dataset.fill || b.dataset.orient), ['range', 'horizontal']);
+item.focus();
+item.fire('keydown', { key: 'Escape' });
+assert.deepEqual([shut(), document.activeElement.id, browse], [true, 'view-menu-btn', 0]);
 $('view-menu-btn').fire('keydown', { key: 'Escape' });
 assert.equal(browse, 1, 'with the menu closed the key is for the page again');
 

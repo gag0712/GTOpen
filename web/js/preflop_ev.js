@@ -8,7 +8,6 @@
 // No page elements in here (node tools/test_preflop_ev.mjs); preflop_lab.js draws.
 
 import { RARE_STEP } from './preflop_reach.js';
-import { either } from './palette.js';
 
 /** The first server level that sends `zero` with the values. */
 export const EV_LEVEL = 58;
@@ -55,14 +54,12 @@ export function bestText(actions, acts, name) {
 
 /** The colour of an EV: grey for nothing, lime to green the more a hand makes, orange to red the
  *  more it loses, and pale while it is little. `most` is the largest EV on the chart. By its root,
- *  so that the hands that make a little still differ beside aces. In the second set of colors
- *  (palette.js) dark to light blue, and brown to orange. */
+ *  so that the hands that make a little still differ beside aces. */
 export function evColor(ev, most) {
   if (Math.abs(ev) < NOTHING) return '#3d434a';
   const t = Math.sqrt(Math.min(1, Math.abs(ev) / most)), full = Math.min(1, 7 * t);
-  const hue = either(ev > 0 ? 70 + 62 * t : 28 - 28 * t, ev > 0 ? 207 : 29);
-  const light = 27 + either(23 * full, ev > 0 ? 10 * full + 34 * t : 8 * full + 10 * t);
-  return `hsl(${Math.round(hue)} ${Math.round(10 + 60 * full)}% ${Math.round(light)}%)`;
+  const hue = ev > 0 ? 70 + 62 * t : 28 - 28 * t;
+  return `hsl(${Math.round(hue)} ${Math.round(10 + 60 * full)}% ${Math.round(27 + 23 * full)}%)`;
 }
 
 /** The legend of the EV view, as [colour or null, words]. `hands` is what `handEv` gave for each.
