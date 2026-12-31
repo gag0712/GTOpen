@@ -1160,30 +1160,51 @@ fn bucket_of(st: &BuildState) -> u8 {
 /// sound because concurrently-processed subtrees are disjoint: every action
 /// node belongs to exactly one subtree of the parallel fan-out, so its
 /// regret/strategy block is touched by exactly one thread, and reads never
-/// cross into a sibling's subtree during the parallel section.
-pub(crate) struct Arena(UnsafeCell<Vec<f32>>);
+/// cross into a sibling's subtree during the parallel section. There a thread
+/// takes its own block only (`part`, `part_mut`, `rows`, `add`): a reference to
+/// the whole would claim what the other threads write.
+pub(crate) struct Arena(Box<[UnsafeCell<f32>]>);
 unsafe impl Sync for Arena {}
 impl Arena {
     fn new(n: usize) -> Self {
-        Arena(UnsafeCell::new(vec![0.0; n]))
+        let zeros = Box::into_raw(vec![0f32; n].into_boxed_slice());
+        // SAFETY: a cell is laid out as the number in it
+        Arena(unsafe { Box::from_raw(zeros as *mut [UnsafeCell<f32>]) })
+    }
+    /// `len` numbers from `at` on.
+    #[inline]
+    unsafe fn part(&self, at: usize, len: usize) -> &[f32] {
+        let cells = &self.0[at..][..len];
+        unsafe { std::slice::from_raw_parts(UnsafeCell::raw_get(cells.as_ptr()), len) }
+    }
+    #[allow(clippy::mut_from_ref)]
+    #[inline]
+    unsafe fn part_mut(&self, at: usize, len: usize) -> &mut [f32] {
+        let cells = &self.0[at..][..len];
+        unsafe { std::slice::from_raw_parts_mut(UnsafeCell::raw_get(cells.as_ptr()), len) }
     }
     #[inline]
     unsafe fn slice(&self) -> &[f32] {
-        unsafe { &*self.0.get() }
+        unsafe { self.part(0, self.0.len()) }
     }
     #[allow(clippy::mut_from_ref)]
     #[inline]
     unsafe fn slice_mut(&self) -> &mut [f32] {
-        unsafe { &mut *self.0.get() }
+        unsafe { self.part_mut(0, self.0.len()) }
     }
     #[inline]
     unsafe fn add(&self, i: usize, v: f32) {
-        unsafe { (&mut *self.0.get())[i] += v };
+        unsafe { *self.0[i].get() += v };
+    }
+    /// The numbers, once nobody works on them any more.
+    fn into_vec(self) -> Vec<f32> {
+        let cells = self.0.into_vec().into_iter();
+        cells.map(UnsafeCell::into_inner).collect()
     }
     /// The `rows` rows of hand classes from `from` on, a node's block.
     #[allow(clippy::mut_from_ref)]
     unsafe fn rows(&self, from: usize, rows: usize) -> &mut [[f32; NUM_CLASSES]] {
-        let block = unsafe { &mut (&mut *self.0.get())[from..][..rows * NUM_CLASSES] };
+        let block = unsafe { self.part_mut(from, rows * NUM_CLASSES) };
         block.as_chunks_mut().0
     }
 }
@@ -1828,7 +1849,7 @@ impl PreflopSolver {
     fn current_strategy(&self, node: usize, sigma: &mut [f32]) {
         let nd = &self.nodes[node];
         // SAFETY: read-only view; concurrent writers only touch other subtrees
-        let regrets = unsafe { &self.regrets.slice()[nd.data_off..][..sigma.len()] };
+        let regrets = unsafe { self.regrets.part(nd.data_off, sigma.len()) };
         for (s, r) in sigma.iter_mut().zip(regrets) {
             *s = r.max(0.0);
         }
@@ -2828,8 +2849,8 @@ impl PreflopSolver {
     fn summed_average(&self, node: usize) -> Vec<f32> {
         let nd = &self.nodes[node];
         // SAFETY: read-only view; concurrent writers only touch other subtrees
-        let strat_sum = unsafe { &self.strat_sum.slice()[nd.data_off..] };
-        let mut out = strat_sum[..nd.actions.len() * NUM_CLASSES].to_vec();
+        let len = nd.actions.len() * NUM_CLASSES;
+        let mut out = unsafe { self.strat_sum.part(nd.data_off, len) }.to_vec();
         normalize_actions(&mut out);
         out
     }

@@ -284,10 +284,10 @@ impl PreflopSolver {
     /// wiped, and it was settled when that happened.
     fn newcomers(&self, node: usize) -> impl Iterator<Item = usize> + use<'_> {
         let nd = &self.nodes[node];
-        let block = nd.data_off..nd.data_off + nd.actions.len() * NUM_CLASSES;
+        let len = nd.actions.len() * NUM_CLASSES;
         // SAFETY: read-only; callers hold the solver
-        let sums = unsafe { &self.strat_sum.slice()[block.clone()] };
-        let regrets = unsafe { &self.regrets.slice()[block] };
+        let sums = unsafe { self.strat_sum.part(nd.data_off, len) };
+        let regrets = unsafe { self.regrets.part(nd.data_off, len) };
         let most = (0..NUM_CLASSES)
             .map(|h| weight(sums, h))
             .fold(0.0, f32::max);
@@ -326,7 +326,7 @@ impl PreflopSolver {
             let play = self.settled_average(node);
             // SAFETY: &mut self, no traversal is running, and every decision
             // has a block of its own
-            let sums = unsafe { &mut self.strat_sum.slice_mut()[nd.data_off..][..play.len()] };
+            let sums = unsafe { self.strat_sum.part_mut(nd.data_off, play.len()) };
             let most = sums.iter().fold(0.0, |m: f32, &v| m.max(v));
             let little = (1e-6 * most).max(1e-9);
             for h in new {
@@ -341,11 +341,10 @@ impl PreflopSolver {
     /// Whether anything was ever learned at a decision.
     pub(super) fn has_sums(&self, node: usize) -> bool {
         let nd = &self.nodes[node];
+        let len = nd.actions.len() * NUM_CLASSES;
         // SAFETY: read-only; callers hold the solver
-        let sums = unsafe { self.strat_sum.slice() };
-        sums[nd.data_off..nd.data_off + nd.actions.len() * NUM_CLASSES]
-            .iter()
-            .any(|v| *v > 0.0)
+        let sums = unsafe { self.strat_sum.part(nd.data_off, len) };
+        sums.iter().any(|v| *v > 0.0)
     }
 
     pub(super) fn put_point_lock(&mut self, node: usize, sigma: Vec<f32>, note: LockNote) {
@@ -590,7 +589,7 @@ impl PreflopSolver {
         // SAFETY: the arena is ours alone until the walk below
         unsafe { out.slice_mut().fill(f32::NAN) };
         self.freqs_below(0, &self.root_reaches(), 1.0, 0, &out);
-        out.0.into_inner()
+        out.into_vec()
     }
 
     /// `chance`: how often the line to `node` comes up.
@@ -610,7 +609,7 @@ impl PreflopSolver {
                 .collect();
             let share = taken.iter().sum::<f32>() / total;
             // SAFETY: one task writes this node's entries (see Arena)
-            unsafe { out.slice_mut()[nd.data_off / NUM_CLASSES + a] = share };
+            unsafe { out.part_mut(nd.data_off / NUM_CLASSES + a, 1)[0] = share };
             let chance = chance * share;
             if share >= RARE_STEP && chance >= UNSOLVED_LINE {
                 let mut below = reaches.to_vec();
