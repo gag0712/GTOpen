@@ -17,6 +17,7 @@ What changed in GTOpen, newest first, in plain words. The version you are runnin
 - Postflop Reports: the files for a spreadsheet say what the page says, with the average on their first line. The arrow beside FLOPS AS CSV has two more. COMBOS AS CSV has a line for every exact hand of both players on each flop, PIO-STYLE CSV has the columns of PioViewer's report.
 - The installed app solves preflop games with different stacks on the graphics card again. Since 1.136.0 it lacked the program for them.
 - When a graphics card measures an accuracy that cannot be, GTOpen takes that for a failure of the card and no longer shows it.
+- Browse: locking a whole range with **Least exploitable** where that player has only one play no longer moves the solve from the graphics card to the processor. It did since 1.136.0.
 - In a seven-deuce game the EVs beside the hand grid also count, for a seat that can check for free, what it pays when somebody else wins with 7-2.
 - A skill in the folder `skills/gtopen` teaches AI agents to use GTOpen for you ([the skill](skills/gtopen/SKILL.md)).
 - Where nothing else is said, the answers are the same, and saves open and go on as before.

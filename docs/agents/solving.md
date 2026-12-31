@@ -593,6 +593,8 @@ can be locked. Everything that reads or writes arenas by node, on the processor
 or on any card, asks `Node::has_data()` first and passes reach and value straight
 through. In a kernel that is `node_na[n] == 1`; the plan's `node_data_off` holds
 `u64::MAX` there. A new engine that forgets it writes over another decision.
+A fit there (LEAST EXPLOITABLE) has nothing to do, so the card gets none
+(`GpuSolver::update_fits`): until 1.139.0 it refused the whole solve.
 
 After a street that ends where nobody can bet any more, the rest of the board is
 dealt as after an all-in call (`any_bet_possible_from`), so Browse goes on to the
@@ -602,5 +604,5 @@ pool's memory estimate, which decides what a job draws. Programs before 1.136.0
 refuse newer saves ("does not fit its tree"). With 16-bit numbers on the card the
 two shapes round differently, because the rounding is drawn by node number.
 
-Tests: `tests/single_action_nodes.rs`,
-and `tests/metal.rs` on a Mac.
+Tests: `tests/single_action_nodes.rs`, `tests/metal.rs` on a Mac, and
+`a_fit_where_there_is_one_action_changes_nothing` on a card.
