@@ -65,6 +65,9 @@ and keeps its limit.
 
 The RX 9070 XT against the eight cores of a Ryzen 7 9800X3D, everything on the clock
 as in the next table. A raise size is 2.5x, a bet size half the pot. Middle of 3 runs.
+A game was most likely running on that PC: while the card worked, more than half of the
+processor was busy, and the solver needs about an eighth of it for that. On a quiet PC
+the processor would be faster, by an estimate up to half as fast again.
 
 | Spot (hands a seat, rounds) | Card ms | Eight cores ms | The card is |
 |---|---:|---:|---:|
@@ -72,6 +75,7 @@ as in the next table. A raise size is 2.5x, a bet size half the pot. Middle of 3
 | River prizes, 16 to 64 (20) | 49 to 92 | 6 to 48 | 0.1 to 0.6x |
 | River prizes, 100 / 200 (20) | 89 / 239 | 80 / 258 | 0.9x / 1.1x |
 | River prizes, 100, with a raise (20) | 134 | 148 | 1.1x |
+| Turn cash, 4 to 32, nobody can bet (10) | 8 to 12 | 1 to 5 | 0.1 to 0.4x |
 | Turn cash, 20 / 50 / 100, with a raise (20) | 247 / 1412 / 3135 | 873 / 2660 / 6128 | 3.5x / 1.9x / 2.0x |
 | Turn cash, 150 / 250, with a raise (10) | 3261 / 9263 | 6718 / 11782 | 2.1x / 1.3x |
 | Turn cash, 156/467/249/197, one bet (10) | 3053 | 4238 | 1.4x |
@@ -80,18 +84,26 @@ as in the next table. A raise size is 2.5x, a bet size half the pot. Middle of 3
 | Turn prizes, 156/467/249/197, nobody can bet (4) | 98 | 299 | 3.1x |
 | Flop cash, 6 / 20, one bet (10) | 1196 / 3784 | 4942 / 17754 | 4.1x / 4.7x |
 
-So Auto has a rule of its own for AMD cards (`worth_upload_amd` in `engine.rs`):
+So Auto has a rule of its own for AMD cards (`worth_upload_amd` in `engine.rs`). It
+takes the card where that was at least 1.5 times as fast, which leaves room for the game.
+The smallest trees timed with a bet had 37,248 entries for prizes and 3.3 million for
+cash, so smaller ones stay on the CPU. (With 36 to 160 hands the smallest had 8.2
+million: 3 million is a guess there.)
 
-- Rivers stay on the CPU. For prizes the card gained a tenth at best.
-- Turns and flops for prizes go to the card from 32,000 entries on.
-- Turns and flops for chips go there from 1 million entries on, and from 5 million
-  when the second smallest range has more than 160 hands.
-- A processor with more cores catches up. The card gets nothing beyond 16 cores for
-  prizes. For chips it is 24 cores up to 35 hands, 14 up to 160, and 10 above. That
-  counts each core as one of those eight, which few are.
+| Turns and flops | From entries | Up to cores |
+|---|---:|---:|
+| Prizes | 37,000 | 12 |
+| Cash, the second smallest range up to 35 hands | 3 million | 18 |
+| Cash, up to 160 hands | 3 million | 10 |
+| Cash, wider | 3 million | 6 |
 
-No other AMD card has been timed. A small one beside a fast processor can be the
-slower one where the rule takes it: "Solve on" is there for that.
+Rivers stay on the CPU. Each core counts as one of those eight, which few are. The turn
+of `hip-check` agrees about wide ranges (194 to 255 hands, 3.9 million entries): the card
+takes 107 ms a round and four of the cores 164, so about six keep up with it.
+
+No other AMD card has been timed, and no flop with more than 20 hands a seat. A small card
+beside a fast processor can be the slower one where the rule takes it: "Solve on" is
+there for that.
 
 ## RTX 5090 against a 16-core CPU
 

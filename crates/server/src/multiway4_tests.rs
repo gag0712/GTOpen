@@ -1160,10 +1160,11 @@ async fn auto_uses_a_warm_card_for_a_turn() {
     spot["board"] = json!("Ks9d4c2h");
     spot["ranges"] = json!(["TT+,AK", "TT+,AK", "TT+,AK", "TT+,AK"]);
     if solver::device::is_amd() {
-        // Without a bet on the turn, or with many cores, Auto has the
-        // processor solve (`worth_upload_amd`).
+        // Auto has the processor solve a tree as small as that, and this
+        // larger one too when it has many cores (`worth_upload_amd`).
+        spot["ranges"] = json!(["77+,AT+,KQ", "77+,AT+,KQ", "77+,AT+,KQ", "77+,AT+,KQ"]);
         spot["sizes"][1]["bet"] = json!("50");
-        if rayon::current_num_threads() > 14 {
+        if rayon::current_num_threads() > 10 {
             return;
         }
     }

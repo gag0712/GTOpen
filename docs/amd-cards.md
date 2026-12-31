@@ -27,7 +27,7 @@ The RX 9070 XT, in a PC with a Ryzen 7 9800X3D:
 | Two players, a flop of 1.35 million nodes (`bench_spot.json`) | 50 ms a round, 0.3% of the pot after 8 seconds | RTX 3090 about 52 ms, the PC's processor 0.26 s |
 | Three players, a turn (`bench/multiway/turn_srp.json`) | 13 ms a round | |
 | Three players, a flop that takes 8.3 GB on the card | 0.29 s a round | RTX 5090 0.35 s with GTOpen 1.60, which has become about a third faster there since |
-| Four players, a turn with 100 hands each | 3.1 seconds for 20 rounds | the PC's processor 6.1 seconds |
+| Four players, a turn with 100 hands each | 3.1 seconds for 20 rounds | the PC's processor 6.1 seconds, most likely beside a game |
 | Preflop Lab, six players, 145,590 spots | 28 ms a round | |
 
 The rows with three players are from December 2026. That part of the program was
@@ -59,7 +59,8 @@ The same as on an NVIDIA card. These go to the processor:
 - A spot or game that does not fit the card's memory in any of the smaller
   forms GTOpen has. SOLVE says so before it starts.
 - Four players, where the processor is done first: every river, small trees, and
-  wide ranges when it has many cores. **Solve on** in Setup says otherwise.
+  in cash games wide ranges when it has more than six cores. **Solve on** in Setup
+  says otherwise.
 - Everything, when the only AMD graphics are a small unit inside the processor.
   It would be slower than the processor itself, so GTOpen works as in a computer
   without a graphics card.

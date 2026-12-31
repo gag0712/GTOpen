@@ -96,8 +96,8 @@ fn worth_upload(
 }
 
 /// The same for an AMD card, as timed with an RX 9070 XT beside the eight cores of
-/// a Ryzen 7 9800X3D (docs/four-way-gpu.md). There the card gains a tenth on a river
-/// for prizes at best, so all rivers stay on the processor.
+/// a Ryzen 7 9800X3D (docs/four-way-gpu.md). A game most likely slowed that
+/// processor down, so the card has to be half as fast again. On rivers it is not.
 fn worth_upload_amd(
     street: u8,
     mut hands: [usize; 4],
@@ -106,13 +106,12 @@ fn worth_upload_amd(
     workers: usize,
 ) -> bool {
     hands.sort_unstable();
-    // Up to how many cores the card is the first one done, and from which size on:
-    // a small tree does not make up for its start.
+    // Up to how many cores that is so, and the smallest tree with bets that was timed.
     let (cores, least) = match (prizes, hands[1]) {
-        (true, _) => (16, 32_000),          // 2.3 to 5.3 times as fast as eight
-        (false, ..=35) => (24, 1_000_000),  // 3.5 to 4.7
-        (false, ..=160) => (14, 1_000_000), // 1.9 to 2.1
-        (false, _) => (10, 5_000_000),      // 1.3 to 1.4
+        (true, _) => (12, 37_000),
+        (false, ..=35) => (18, 3_000_000),
+        (false, ..=160) => (10, 3_000_000),
+        (false, _) => (6, 3_000_000),
     };
     street < 2 && workers <= cores && entries >= least
 }
@@ -328,7 +327,8 @@ mod tests {
         assert!(!worth_upload(1, [1, 2, 150, 600], 90_000, true, 10, 32));
     }
 
-    /// What an RX 9070 XT and the eight cores of a Ryzen 7 9800X3D took.
+    /// What an RX 9070 XT and the eight cores of a Ryzen 7 9800X3D took. The times
+    /// of the processor may be half too long.
     #[test]
     fn auto_takes_an_amd_card_where_it_is_faster() {
         for (street, hands, entries, prizes, card_ms, cores_ms) in [
@@ -350,15 +350,16 @@ mod tests {
             (0, [20; 4], 63_912_960, false, 3784.3, 17753.8),
         ] {
             let on = |workers| worth_upload_amd(street, hands, entries, prizes, workers);
-            assert_eq!(on(8), card_ms < cores_ms, "{hands:?} {entries}");
-            // More cores of that kind, each as good as one of the eight.
-            for workers in 9..=64 {
-                let keeps_up = cores_ms * 8. / workers as f64;
-                assert!(!on(workers) || card_ms < keeps_up, "{hands:?} {workers}");
+            // This many of those cores are as fast as the card.
+            let even = 8. * cores_ms / 1.5 / card_ms;
+            assert_eq!(on(8), even > 8., "{hands:?} {entries}: {even}");
+            for workers in 1..=64 {
+                assert!(!on(workers) || even > workers as f64, "{hands:?}: {even}");
             }
         }
-        // The gain of a tenth.
-        assert!(!worth_upload_amd(2, [200; 4], 12_800, true, 8));
+        // The turn that hip-check times: 107 ms a round, and 164 on four cores.
+        let wide = |workers| worth_upload_amd(1, [194, 203, 236, 255], 3_894_144, false, workers);
+        assert!(wide(4) && !wide(8));
     }
 
     #[test]
