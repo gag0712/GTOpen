@@ -28,6 +28,8 @@ solve on the CPU.
   `crates/solver/src/metal/mod.rs` (nodes times the hands of both ranges) and in
   `metal/three/mod.rs` (entries a round walks). Most rivers stay on the CPU.
 - Needs an M1 or newer and macOS 13. Tested on one machine: M1 Max, 64 GB.
+  Upstream collects reports from other Macs in
+  [issue 648](https://github.com/MatthewPDingle/GTOpen/issues/648).
 
 ## How it works
 
@@ -137,6 +139,11 @@ program had the GPU that day).
 A solve on the GPU takes 0.02 s more to start on a turn, 0.2 s on the flop of
 150 chips and 0.7 s on the bench flop, which holds 5.9 GB of GPU buffers beside
 the CPU solver's copy.
+
+Upstream's 1.126.12 was measured on the same Mac on 2026-12-30, each run once the
+processor was at least 92% idle: the GPU's rounds were 3 to 9% shorter from the
+small turn up (bench flop 102 to 103 ms). After the same rounds the GPU was as
+close to equilibrium as the CPU, or a little closer, in all eight spots.
 
 An M1 with 8 GPU cores has a quarter of these and a little more than half of
 the processor. Flops should still gain there, but less, and small turns with two
