@@ -424,6 +424,8 @@ SOLVER_RANDOM=1000 cargo test --release -p solver --features metal --test random
   A new cudarc call in one of the engines needs its twin in `hip/driver.rs` and
   `device_either.rs`.
 - Tests: `tests/hip.rs` and, on the card, `tests/gpu.rs`, `gpu_fit.rs`,
+  `gpu_kernel_parity.rs` (the first to run after a change of `gpu/kernels.cu`),
+  `gpu_kernels_q_parity.rs` (the same for `gpu/kernels_q.cu`, small numbers),
   `gpu_rnr.rs`, `first_pass.rs`, `river_games.rs`, `river_oracle.rs`,
   `preflop_gpu.rs`, `preflop_gpu_rnr.rs`, `--lib gpu::` and
   `--lib multiway -- --ignored`, with `--features rocm` and `--test-threads=1`;
