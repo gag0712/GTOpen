@@ -1519,7 +1519,7 @@ impl GpuSolver {
         let mut host_off = compact_host.then(|| {
             (0..plan.num_nodes)
                 .map(|i| {
-                    let action = solver.spot.tree.nodes[i].kind == crate::tree::KIND_ACTION;
+                    let action = solver.spot.tree.nodes[i].has_data();
                     if action && plan.cfv_slot[i] != u32::MAX {
                         plan.node_data_off[i]
                     } else {
@@ -6235,6 +6235,9 @@ mod tests {
                     for level in &sweep.levels {
                         let sp = level.action;
                         for &ni in &plan.action_nodes[sp.start as usize..][..sp.count as usize] {
+                            if !spot.tree.nodes[ni as usize].has_data() {
+                                continue;
+                            }
                             let (p, data) = block(ni as usize);
                             let at = plan.node_data_off[ni as usize] as usize;
                             let there = &mut dev[p][at..at + data.len()];

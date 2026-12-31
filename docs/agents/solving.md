@@ -304,6 +304,7 @@ for it to stay opt-in and out of the app.
 - It is f32 only: paging small numbers would need a window for each of their
   three parts (scales, 16-bit numbers, the river's own).
 - Tests without a card (`--features gpu`): `plan_page_layout`,
+  `paged_offsets_fit_the_compact_store` (decisions with one action),
   `estimate_compact_host_layout_pages`, `paged_layout_moves`,
   `compact_host_refuses`, and those in `compact.rs`. With one:
   `gpu_paged_groups_match_resident`, `gpu_paged_abandoned_sweep_recovers`,
