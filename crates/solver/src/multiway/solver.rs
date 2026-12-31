@@ -280,6 +280,17 @@ struct Round<'a> {
     disc: Discounts,
     /// Asked at every node: a river has no cards to ask before.
     exit: Exit<'a>,
+    /// Some decision has learned from it.
+    learned: AtomicBool,
+}
+
+impl Round<'_> {
+    /// (written once, for all threads read it at every decision)
+    fn note_learned(&self) {
+        if !self.learned.load(Ordering::Relaxed) {
+            self.learned.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 pub struct MwSolver {
@@ -303,6 +314,8 @@ pub struct MwSolver {
     /// A lock was set, changed or removed since the last round: the next
     /// solve restarts for it (`restart_after_locks`).
     pub(crate) locks_moved: bool,
+    /// The last round was given up when some decisions had learned from it.
+    part_learned: bool,
     sym_dirty: bool,
     shelves: Vec<Shelf>,
 }
@@ -370,6 +383,7 @@ impl MwSolver {
             lock_labels: Default::default(),
             lock_history: Default::default(),
             locks_moved: false,
+            part_learned: false,
             sym_dirty: false,
             shelves: (0..SHELVES).map(|_| Shelf::default()).collect(),
         }
@@ -428,6 +442,13 @@ impl MwSolver {
         self.learn(std::array::from_fn(|p| self.plays(p)), quit)
     }
 
+    /// Whether the last round was given up partway and has changed something
+    /// all the same. Given up before its first decision was done with, it has
+    /// not, and what was measured before it still holds.
+    pub fn part_learned(&self) -> bool {
+        self.part_learned
+    }
+
     /// A round in which only the players in `who` learn.
     pub(super) fn learn(&mut self, who: [bool; NP], quit: Quit) -> bool {
         if self.algo == Algorithm::PcfrPlus {
@@ -440,6 +461,7 @@ impl MwSolver {
             disc: Discounts::for_solve(self.algo, self.spot.board.len(), self.iteration)
                 .regrets_ahead(self.algo, self.iteration, self.regrets_ahead),
             exit: Exit::when(quit),
+            learned: AtomicBool::new(false),
         };
         let at = self.part_from(0);
         self.on_few(at, || {
@@ -447,6 +469,7 @@ impl MwSolver {
             learn.for_each(|p| self.sweep(at, p, &round));
         });
         let done = !round.exit.left();
+        self.part_learned = !done && round.learned.into_inner();
         if !done {
             self.iteration -= 1;
             self.locks_moved = moved;
@@ -860,6 +883,7 @@ impl MwSolver {
                     if !self.locks.contains_key(&at.node) {
                         let (own, disc) = (reach[p], &round.disc);
                         self.update_node(at.node, node, p, sigma, vals, out, own, disc, spare);
+                        round.note_learned();
                     }
                 }
                 spare.put_back(room);
@@ -933,6 +957,7 @@ impl MwSolver {
                     let (vals, out) = zeros.split_at(na * nh);
                     let disc = &round.disc;
                     self.update_node(at.node, node, p, sigma, vals, out, own, disc, spare);
+                    round.note_learned();
                 }
                 spare.put_back(room);
             }

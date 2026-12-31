@@ -1436,8 +1436,9 @@ fn on_cpu(
             }
         };
         if !s.iterate_until(&enough) {
-            part = s.iteration > 0;
-            lock_unpoisoned(status).part_of_round = part;
+            let mut st = lock_unpoisoned(status);
+            st.part_of_round |= s.iteration > 0 && s.part_learned();
+            part = st.part_of_round;
             break;
         }
         bare = false;
