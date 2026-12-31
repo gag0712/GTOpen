@@ -142,7 +142,7 @@ pub struct Mw4Solver {
     pub(super) pred: Option<Store>,
     pub(super) locks: HashMap<u32, Vec<f32>>,
     iso: bool,
-    dirty: bool,
+    pub(super) dirty: bool,
 }
 
 impl Mw4Solver {
@@ -353,12 +353,7 @@ impl Mw4Solver {
             self.pred = None;
         }
         self.dirty = self.iso && self.spot.group.len() > 1;
-        // Regrets fade at the published pace here. The growing one, which
-        // saves two and three players up to a fifth of the iterations
-        // (`Discounts::for_iteration`), costs four some: 7 turns took 14, 6
-        // and 11% more of them to 0.5, 0.3 and 0.1% of the pot (2026-12-28;
-        // from 15% fewer to 44% more).
-        let disc = Discounts::for_solve(self.algo.published(), self.spot.board.len(), next);
+        let disc = discounts(self.algo, &self.spot, next);
         for p in 0..NP {
             // Average conditional on holding each hand. Its prior cancels
             // as well, leaving only this player's action probabilities.
@@ -809,6 +804,12 @@ impl Mw4Solver {
     /// Materialize all ordered runouts without requantizing compressed blocks.
     /// Queries can read through the suit maps even before this call.
     pub fn ensure_symmetric(&mut self) {
+        // A failed device download can mark even an unreduced tree dirty.
+        // Its suit-related boards are independent (e.g. asymmetric locks).
+        if !self.iso {
+            self.dirty = false;
+            return;
+        }
         if !self.dirty {
             return;
         }
@@ -835,6 +836,18 @@ impl Mw4Solver {
         }
         self.dirty = false;
     }
+}
+
+/// How much of what was learned before iteration `next` still counts in it, on
+/// the processor and on a graphics card.
+///
+/// Regrets fade at the published pace here. The growing one, which saves two
+/// and three players up to a fifth of the iterations
+/// (`Discounts::for_iteration`), costs four some: 7 turns took 14, 6 and 11%
+/// more of them to 0.5, 0.3 and 0.1% of the pot (2026-12-28; from 15% fewer to
+/// 44% more).
+pub(super) fn discounts(algo: Algorithm, spot: &Mw4Spot, next: u32) -> Discounts {
+    Discounts::for_solve(algo.published(), spot.board.len(), next)
 }
 
 fn times(reach: &[f64], sigma: &[f32]) -> Vec<f64> {

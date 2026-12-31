@@ -394,7 +394,7 @@ fold reads 0.00 in every kind of spot (issue 346). What the numbers mean:
 
 ## Four players
 
-`crates/server/src/multiway4_api.rs` connects [the exact CPU solver](../../crates/solver/src/multiway4/README.md)
+`crates/server/src/multiway4_api.rs` connects [the exact solver](../../crates/solver/src/multiway4/README.md)
 to Setup and Browse. The page offers 4 when GET `/api/mw4/status` answers
 (`detectSpot` in `web/js/api.js`). The loaded spot and the form can differ
 until a build or load succeeds.
@@ -412,6 +412,26 @@ until a build or load succeeds.
   plus an allowance for retained tree data, in decimal MB. Thread scratch
   is separate. Build chooses F32, then compressed if needed. Try turns,
   rivers or short stacks first. A deep flop can exceed RAM even compressed.
+- With an NVIDIA card four players are solved there too
+  (`crates/solver/src/multiway4/gpu.rs`, the choice in
+  `crates/server/src/multiway4_api/engine.rs`). `engine` in POST `/api/mw4/solve`
+  is `auto` (as when it is left out), `gpu` or `cpu`. Auto goes by the memory, the
+  street, the ranges, the size of the tree, the rounds and the solver's threads
+  (`worth_upload`); a river for chips stays on the CPU. `gpu` on a spot that
+  cannot start there is a 400 before background work is stopped and before the
+  algorithm, the rounds, the locks or the last measurement change. A running solve
+  keeps its engine.
+- Setup shows "Solve on" under Advanced only when the status says
+  `gpu_available` (`enableFourEngine` in `web/js/four_players.js`). A server from
+  before does not say it, and one without such a card says no: the page then sends
+  no `engine` and speaks of no GPU.
+- `gpu_available`, `gpu_mb` (decimal MB of the solve's buffers), `gpu_fits`, `gpu`
+  and `gpu_note` are in the replies to `estimate`, `spot` and `status`. In the
+  status they are those of the solve that runs or ran last, in its `tree` those of
+  the memory it would take now: a lock can need more boards. Free memory is asked
+  for again after compiling, before anything is allocated, with the limits
+  `SOLVER_GPU_MEM_GB` and `SOLVER_GPU_MEM_MB`. How it works, timings and checks:
+  [four-way-gpu.md](../four-way-gpu.md).
 - `solve`, `stop`, `status`, `node`, `exploit` and the lock routes follow the
   three-player shapes. Player indices are 0 through 3. Use the actual card
   on a path: a lock holds for that card alone, not for its suit twins, which is
@@ -422,6 +442,10 @@ until a build or load succeeds.
   pot) or ICM EV in chip equivalents. The four gaps are unilateral best
   response gains. Divide their arithmetic mean by the starting pot and
   multiply by 100 for `exploit_pct`. Editing locks clears that measurement.
+  A failed copy from the card can change the numbers of a solve and not its
+  round. So the solver counts as changed from before the copy on, an error of the
+  worker sets `partial_round`, and the last measurement is then not saved as that
+  of the solve, although its round is the same.
 - `save` and `load` use `saves/<name>.gto4` (`GTO4PF01`, as in the original).
   Optional UI labels live inside the config; files of the solver alone can lack
   them. Load rechecks tree, memory and the full checkpoint before replacing the
@@ -433,6 +457,13 @@ until a build or load succeeds.
   first round that is left leaves the spot as built. Browse lets go of the
   game when the page hangs up (`fourNode` in `web/js/api.js` does so when the
   user goes on to another decision) or another spot replaces it.
+- On the card STOP is asked for between batches of a round and between levels.
+  What the round had done comes back to the processor's solver, as after every
+  round, so Browse, locks and saves are the same with both. After STOP the last
+  check gets 100 ms on the card, and is left out when the one before took longer
+  or Browse has the game just then. `partial_round` says that the play changed
+  after the last check although the round is the same: its point stays in the
+  chart, and it is not saved as the solve's accuracy.
 - Not there: WHY, best size, `/api/resize` and `/api/kept` (they answer that it
   works with two and three players only, `resize::NOT_FOUR`), runouts, reports
   and Practice. A page part that reads `players` has to say what it does with four.
@@ -445,7 +476,8 @@ Run `cargo test -p server --bin gto-server --release -- multiway4_tests::`,
 `cargo test -p solver --release --test mw4_eval_oracle` (every deal counted by
 hand), the same with `--test mw4_cpu_solver_parity` (the same bits with any
 number of threads) and
-`node tools/test_four_players.mjs`. Also run the three-player tests and
+`node tools/test_four_players.mjs`. With an NVIDIA card run the first two with
+`--features gpu` and `--test-threads=1` as well. Also run the three-player tests and
 the full server suite after changing session replacement. A test that builds or
 loads through the routes takes `multiway_api::MW_TEST_LOCK`: the spots of three
 and four players are one for the whole program.

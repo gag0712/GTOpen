@@ -826,9 +826,9 @@ the bodies and replies of the two-player calls; a change is refused (409) while
 a solve runs. With two players and with three, `locks_moved` in the history says
 that the solve is from before the last change of its locks, and a lock or a
 SOLVE is refused (409) when another spot was opened before it could be done.
-Four players: the same under `/api/mw4/`, on the CPU, plus `estimate` (the
-memory a spot needs) and without `runouts`, `why` and `practice`
-([details](agents/postflop.md#four-players)).
+Four players: the same under `/api/mw4/` (`engine`: an NVIDIA card or the CPU,
+[timings](four-way-gpu.md)), plus `estimate` (the memory a spot needs) and without
+`runouts`, `why` and `practice` ([details](agents/postflop.md#four-players)).
 The server holds one postflop spot at a time, so building or loading one
 drops the other.
 

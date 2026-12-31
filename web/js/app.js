@@ -1,8 +1,8 @@
 import { layoutConvergence, nearestCheckPoint, formatCheckExploit, placeCallout } from './convergence_chart.js';
 // App bootstrap: tabs, the Setup/Solve Postflop page, browser wiring.
 
-import { api, toast, normalizeError, spotPlayers, isThreeWay, spotPlayerCount, isMultiway, hasFourPlayers } from './api.js';
-import { createFourSizing, fourDeadCards, fourTreeText, watchFourEstimate, renderFourResults } from './four_players.js';
+import { api, toast, normalizeError, spotPlayers, isThreeWay, spotPlayerCount, isMultiway, hasFourPlayers, hasFourGpu } from './api.js';
+import { createFourSizing, fourDeadCards, fourTreeText, fourComputeText, watchFourEstimate, renderFourResults, enableFourEngine } from './four_players.js';
 import { RangeEditor } from './range_editor.js';
 import { initRangeCopy } from './range_copy.js';
 import { Browser, cardChip } from './browse.js';
@@ -815,6 +815,7 @@ const startsGpu = st => st.state === 'running' && !st.gpu && st.cpu === false &&
 // has actually started this session; until then the estimate line carries the plan.
 function computeText(st) {
   if (!st.tree) return '';
+  if (st.tree.hands?.length === 4) return fourComputeText(st);
   if (st.gpu) return st.state === 'running' ? '⚡ computing on GPU' : '⚡ solved on GPU';
   if (st.gpu_note) return `△ ${st.gpu_note}`;
   if (st.state === 'running') return startsGpu(st) ? 'starting GPU…' : 'computing on CPU';
@@ -1105,6 +1106,9 @@ function renderStrip() {
 function accuracyText(st) {
   if (!(st?.exploit_pct > 0 || st?.history?.length)) return '';
   const at = st.history?.at(-1)?.iteration;
+  if (st.partial_round && at === st.iteration) {
+    return ` · ${st.exploit_pct.toFixed(2)}% before ${st.error ? 'the error' : 'STOP'}`;
+  }
   const earlier = st.state !== 'running' && at != null && at !== st.iteration;
   return ` · ${st.exploit_pct.toFixed(2)}%${earlier ? ` at iter ${at.toLocaleString()}` : ''}`;
 }
@@ -1112,7 +1116,7 @@ function accuracyText(st) {
 function engineToken(st) {
   if (!st?.tree) return '';
   if (st.gpu) return 'GPU · ';
-  if (st.state === 'running' || st.gpu_note) return 'CPU · ';
+  if (st.state === 'running' || st.gpu_note || (st.tree.hands?.length === 4 && st.solves)) return 'CPU · ';
   return '';
 }
 
@@ -1427,10 +1431,11 @@ async function startSolve() {
     if (!await buildTree()) return;
   }
   try {
+    const engine = $(spotPlayers() === 4 ? 'run-four-engine' : 'run-engine');
     await api.solve({
       max_iterations: +$('run-iters').value,
       target_exploit_pct: +$('run-target').value,
-      engine: $('run-engine').value,
+      engine: engine && !engine.disabled ? engine.value : undefined,
       algorithm: $(spotPlayers() === 4 ? 'run-four-algo' : 'run-algo').value,
     });
     clearError();
@@ -2421,6 +2426,7 @@ if (lastSpot) applySpotToSetup(lastSpot, { ranges: false }).catch(() => {});
 // On refresh the loaded spot wins over local preferences, even mid-solve.
 (async () => {
   let want = await api.detectSpot(await serverLevel);
+  enableFourEngine($('run-four-engine'), hasFourGpu());
   $('players-four').disabled = !hasFourPlayers();
   $('players-four').classList.toggle('hidden', !hasFourPlayers());
   const st = await api.status().catch(() => null);

@@ -120,6 +120,7 @@ pub fn texts() -> Result<Vec<(&'static str, String)>, String> {
             "three players, small numbers",
             crate::multiway::gpu::SMALL_KERNELS,
         ),
+        ("four players", include_str!("../multiway4/kernels.cu")),
     ]
     .map(|(name, text)| (name, text.into()))
     .into();
