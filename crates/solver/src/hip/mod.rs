@@ -27,8 +27,6 @@ pub(crate) const SELF_TEST: &str = include_str!("selftest.cu");
 pub(crate) fn texts() -> Result<Vec<(&'static str, String)>, String> {
     let mut texts = vec![("self-test", SELF_TEST.to_string())];
     texts.extend(crate::gpu::programs::texts()?);
-    // (four players have an NVIDIA card or the processor)
-    texts.retain(|(name, _)| *name != "four players");
     Ok(texts)
 }
 

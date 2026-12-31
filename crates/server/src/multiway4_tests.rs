@@ -1082,7 +1082,7 @@ async fn gpu_refusal_preserves_trained_spot_and_auto_falls_back() {
         assert_eq!(reply["gpu_note"], "");
         assert!(reply["gpu_mb"].as_f64().unwrap() > 0.);
         assert_eq!(reply["gpu_mb"], quote["gpu_mb"]);
-        #[cfg(not(feature = "gpu"))]
+        #[cfg(not(feature = "card"))]
         assert_eq!(reply["gpu_available"], false);
     }
     send(
@@ -1114,7 +1114,7 @@ async fn gpu_refusal_preserves_trained_spot_and_auto_falls_back() {
     if built["gpu_available"] == true {
         assert!(err.contains("GPU memory"), "{err}");
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     assert!(
         err.contains("NVIDIA") && !err.contains("--features"),
         "{err}"
@@ -1144,7 +1144,7 @@ async fn gpu_refusal_preserves_trained_spot_and_auto_falls_back() {
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn auto_uses_a_warm_card_for_a_turn() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
@@ -1159,6 +1159,14 @@ async fn auto_uses_a_warm_card_for_a_turn() {
     let mut spot = river();
     spot["board"] = json!("Ks9d4c2h");
     spot["ranges"] = json!(["TT+,AK", "TT+,AK", "TT+,AK", "TT+,AK"]);
+    if solver::device::is_amd() {
+        // Without a bet on the turn, or with many cores, Auto has the
+        // processor solve (`worth_upload_amd`).
+        spot["sizes"][1]["bet"] = json!("50");
+        if rayon::current_num_threads() > 14 {
+            return;
+        }
+    }
     let setup = Instant::now();
     let built = send(&r, "/api/mw4/spot", spot).await;
     assert_eq!(built["gpu_fits"], true);
@@ -1214,7 +1222,7 @@ async fn auto_uses_a_warm_card_for_a_turn() {
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn gpu_auto_explicit_and_cpu_resume_match_browse_and_exploit_after_lock_edits() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
@@ -1278,21 +1286,21 @@ async fn gpu_auto_explicit_and_cpu_resume_match_browse_and_exploit_after_lock_ed
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 #[ignore = "run in a separate process with CUDA_VISIBLE_DEVICES=-1"]
 async fn no_visible_cuda_card_preserves_spot_and_explains_fallback() {
     unavailable_gpu(false).await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 #[ignore = "run in a separate process with a visible card and SOLVER_GPU_MEM_MB=0"]
 async fn zero_vram_limit_preserves_spot_and_explains_fallback() {
     unavailable_gpu(true).await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 async fn unavailable_gpu(visible: bool) {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
     close().await;
@@ -1324,7 +1332,7 @@ async fn unavailable_gpu(visible: bool) {
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn pko_browse_and_exploit_keep_fold_at_zero_after_gpu_training() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
@@ -1376,7 +1384,7 @@ async fn pko_browse_and_exploit_keep_fold_at_zero_after_gpu_training() {
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn gpu_checkpoint_continues_on_either_engine_with_the_same_four_seats() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
@@ -1446,7 +1454,7 @@ async fn gpu_checkpoint_continues_on_either_engine_with_the_same_four_seats() {
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn gpu_stop_does_not_wait_for_a_browse_reader_between_rounds() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
@@ -1477,7 +1485,7 @@ async fn gpu_stop_does_not_wait_for_a_browse_reader_between_rounds() {
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn gpu_stop_during_a_flop_keeps_completed_rounds_without_waiting_for_a_full_check() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;

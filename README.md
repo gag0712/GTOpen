@@ -147,7 +147,7 @@ Paint the ranges or paste them as text (`AA,KQs:0.5,A5s-A2s,AhKh`, or as copied 
 - **Runouts** in Browse shows a pinned hand's most common line on each remaining turn and river in heads-up play.
 - For scripts, [solve-cli upi](docs/upi.md) reads commands on standard input and writes replies on standard output.
 - **Three players (beta).** One range and one stack per seat, side pots and ICM, a raise cap, and bet and raise sizes that the three seats share or that each seat has for itself. The solve runs on the GPU when the tree fits, on an NVIDIA or AMD card a part at a time when it nearly fits, and on the CPU otherwise.
-- **Four players (beta).** The same form with a fourth range and stack, solved on an NVIDIA graphics card where that is faster, otherwise on the CPU. Rivers take seconds and turns seconds to minutes. A flop grows quickly with the stacks and the number of sizes: the page shows the memory it needs before you solve.
+- **Four players (beta).** The same form with a fourth range and stack, solved on an NVIDIA or AMD graphics card where that is faster, otherwise on the CPU. Rivers take seconds and turns seconds to minutes. A flop grows quickly with the stacks and the number of sizes: the page shows the memory it needs before you solve.
 
 ![Setup/Solve Postflop with Players on 3: three ranges, a stack per seat and one size menu](docs/screenshots/three-way.png)
 

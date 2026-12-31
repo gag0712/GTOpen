@@ -57,6 +57,8 @@ For the NVIDIA side set `DYLD_LIBRARY_PATH=/some/folder/cuda` instead of
   up to ten minutes: `auto_uses_a_warm_card_for_a_turn`,
   `stop_leaves_a_long_round` and
   `gpu_stop_during_a_flop_keeps_completed_rounds_without_waiting_for_a_full_check`.
+  As an AMD card it does not get four players past the first check of a server: the
+  seven small spots take longer than the five minutes a server waits.
 - The Preflop Lab's tests `preflop_gpu` and `preflop_gpu_rnr` play up to 300
   rounds, hours with three players and more. A copy with 10 to 25 ends within an
   hour and passes. With all its rounds `gpu_matches_cpu` misses its limit here

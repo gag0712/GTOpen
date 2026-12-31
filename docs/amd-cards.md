@@ -1,6 +1,6 @@
 # GTOpen on an AMD card
 
-GTOpen solves on AMD graphics cards: spots after the flop with two or three
+GTOpen solves on AMD graphics cards: spots after the flop with two, three or four
 players, those of reports, My Hands and SOLVE CLOSER among them, and Preflop Lab
 games. On Windows the card's driver is all it needs, on [Linux](#on-linux) AMD's
 ROCm. Start GTOpen as the [README](../README.md#get-started) says; it finds the
@@ -10,8 +10,9 @@ card by itself. In a computer with an NVIDIA card too, that one solves.
 with the driver of December 2026. What the card runs also compiles for every
 other Radeon from the RX 5000 series on, with the compiler in AMD's newest driver
 and with the older one in its drivers for the RX 5000 and 6000 series. The RX
-9070 XT gets everything right with either of them. So the other cards may work
-too, and GTOpen finds out by itself (see
+9070 XT gets everything right with either of them. (Four players were compiled for
+the others with clang only, which AMD's compiler is made from.) So the other cards may
+work too, and GTOpen finds out by itself (see
 [below](#how-gtopen-knows-the-card-is-right)). On Linux this version is untried.
 The original GTOpen passed [the check](#the-check) there on an RX 9070, and on
 Windows on an RX 6800 XT, an RX 6800 and an RX 5700 XT too
@@ -26,6 +27,7 @@ The RX 9070 XT, in a PC with a Ryzen 7 9800X3D:
 | Two players, a flop of 1.35 million nodes (`bench_spot.json`) | 50 ms a round, 0.3% of the pot after 8 seconds | RTX 3090 about 52 ms, the PC's processor 0.26 s |
 | Three players, a turn (`bench/multiway/turn_srp.json`) | 13 ms a round | |
 | Three players, a flop that takes 8.3 GB on the card | 0.29 s a round | RTX 5090 0.35 s with GTOpen 1.60, which has become about a third faster there since |
+| Four players, a turn with 100 hands each | 3.1 seconds for 20 rounds | the PC's processor 6.1 seconds |
 | Preflop Lab, six players, 145,590 spots | 28 ms a round | |
 
 The rows with three players are from December 2026. That part of the program was
@@ -56,6 +58,8 @@ The same as on an NVIDIA card. These go to the processor:
 
 - A spot or game that does not fit the card's memory in any of the smaller
   forms GTOpen has. SOLVE says so before it starts.
+- Four players, where the processor is done first: every river, small trees, and
+  wide ranges when it has many cores. **Solve on** in Setup says otherwise.
 - Everything, when the only AMD graphics are a small unit inside the processor.
   It would be slower than the processor itself, so GTOpen works as in a computer
   without a graphics card.
@@ -136,9 +140,10 @@ cargo run --release -p solver --features rocm --bin solve-cli -- hip-check 2>&1 
 
 It shows the libraries and the card, compiles the programs, runs small tests on
 the card and solves small spots on both the processor and the card: seventeen
-with two players, fourteen with three, and 27 Preflop Lab games. It also
-measures how fast the card is. The RX 9070 XT needs under a minute. Near the
-end, `engines:` says for each of the three whether it works, and the last line
+with two players, fourteen with three, thirteen with four, and 27 Preflop Lab
+games. It also measures how fast the card is. The RX 9070 XT needs about a minute
+the first time and half of one after that. Near the end, `engines:` says for each of
+the four whether it works, and the last line
 is `RESULT: PASS` or `RESULT: FAIL` with a reason. The screen may stutter while
 it runs. Lines such as `preflop gpu: …` are notes of the engines.
 
@@ -153,6 +158,7 @@ The tests, for more:
 ```powershell
 cmd /c "cargo test --release -p solver --features rocm --test hip --test hip_apart --test gpu --test gpu_fit --test gpu_rnr --test first_pass --test preflop_gpu --test preflop_gpu_rnr --no-fail-fast -- --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests.log
 cmd /c "cargo test --release -p solver --features rocm --lib multiway -- --ignored --skip write_the_first_small_save --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests-three.log
+cmd /c "cargo test --release -p solver --features rocm --lib multiway4::gpu -- --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests-four.log
 ```
 
 ## If the screen goes black for a moment

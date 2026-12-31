@@ -1,10 +1,10 @@
 # Four players on the graphics card
 
-Exact four-player postflop CFR on an NVIDIA card (`crates/solver/src/multiway4/gpu.rs`
+Exact four-player postflop CFR on an NVIDIA or [AMD](#on-an-amd-card) card
+(`crates/solver/src/multiway4/gpu.rs`
 and the folder `gpu/` beside it), behind `/api/mw4/*`
 (`crates/server/src/multiway4_api/engine.rs`) and Setup. It came with the
-original's pull request 652. All timings on this page were measured there, on
-NVIDIA cards.
+original's pull request 652, and all timings on NVIDIA cards are from there.
 
 ## How it works
 
@@ -33,7 +33,8 @@ hand edits).
 - **The program for the card** goes through `gpu/programs.rs` like all others: the
   copy that was shipped, or the compiler on the computer.
 - **Auto engine (`worth_upload` in `engine.rs`):** chooses the card where it
-  finishes first with the upload, the copies back and the checks counted.
+  finishes first with the upload, the copies back and the checks counted. The
+  numbers here are for NVIDIA cards, [AMD's](#on-an-amd-card) are others.
   - Rivers for chips stay on the CPU. It shares their bets among its cores
     and needs a few milliseconds a round, whatever the ranges.
   - Rivers for prizes (ICM/PKO) go to the card from 40 hands in the second
@@ -43,6 +44,54 @@ hand edits).
   - The card program is loaded when a four-player spot is set up. Until it is
     ready a small tree starts on the CPU. A large one (`street < 2`,
     `entries >= 200,000`) waits rather than run for minutes on the CPU.
+
+## On an AMD card
+
+The original has four players on NVIDIA cards only. Here an AMD card gets the same
+kernels, with `hip/prelude.h` in front ([how](agents/solving.md#amd-cards)). It has
+to get seven small spots right first (`hip/check/four.rs`), which between them start
+every kernel. That runs beside Setup, and until it is done a small spot goes to the
+processor. A card that gets one wrong is not offered in "Solve on".
+
+A Radeon RX 9070 XT runs it (Windows 11, 1 January 2027): `solve-cli hip-check`
+([how](amd-cards.md#the-check)) passes, and so do the server's 27 tests.
+Of the 39 card tests in the solver 38 pass. `convergence_and_suit_modes_all_streets`
+stops at its flop with PCFR+: after 50 rounds card and processor are 0.0105 apart
+in one hand's first decision, and it allows 0.01. That is rounding, which grows from
+round to round. The processor ends up to 0.0135 away from itself there when the pot
+moves by less than one part in a million, and the card's solution is as close to
+equilibrium (0.378% of the pot, the processor's 0.394%). The test is the original's
+and keeps its limit.
+
+The RX 9070 XT against the eight cores of a Ryzen 7 9800X3D, everything on the clock
+as in the next table. A raise size is 2.5x, a bet size half the pot. Middle of 3 runs.
+
+| Spot (hands a seat, rounds) | Card ms | Eight cores ms | The card is |
+|---|---:|---:|---:|
+| River cash, 24 to 490 (20) | 32 to 450 | 5 to 80 | 0.2 to 0.4x |
+| River prizes, 16 to 64 (20) | 49 to 92 | 6 to 48 | 0.1 to 0.6x |
+| River prizes, 100 / 200 (20) | 89 / 239 | 80 / 258 | 0.9x / 1.1x |
+| River prizes, 100, with a raise (20) | 134 | 148 | 1.1x |
+| Turn cash, 20 / 50 / 100, with a raise (20) | 247 / 1412 / 3135 | 873 / 2660 / 6128 | 3.5x / 1.9x / 2.0x |
+| Turn cash, 150 / 250, with a raise (10) | 3261 / 9263 | 6718 / 11782 | 2.1x / 1.3x |
+| Turn cash, 156/467/249/197, one bet (10) | 3053 | 4238 | 1.4x |
+| Turn cash, the same ranges, nobody can bet (10) | 94 | 69 | 0.7x |
+| Turn prizes, 6 / 12 / 30 / 50, one bet (10) | 45 / 58 / 198 / 801 | 104 / 259 / 1045 / 2474 | 2.3x / 4.5x / 5.3x / 3.1x |
+| Turn prizes, 156/467/249/197, nobody can bet (4) | 98 | 299 | 3.1x |
+| Flop cash, 6 / 20, one bet (10) | 1196 / 3784 | 4942 / 17754 | 4.1x / 4.7x |
+
+So Auto has a rule of its own for AMD cards (`worth_upload_amd` in `engine.rs`):
+
+- Rivers stay on the CPU. For prizes the card gained a tenth at best.
+- Turns and flops for prizes go to the card from 32,000 entries on.
+- Turns and flops for chips go there from 1 million entries on, and from 5 million
+  when the second smallest range has more than 160 hands.
+- A processor with more cores catches up. The card gets nothing beyond 16 cores for
+  prizes. For chips it is 24 cores up to 35 hands, 14 up to 160, and 10 above. That
+  counts each core as one of those eight, which few are.
+
+No other AMD card has been timed. A small one beside a fast processor can be the
+slower one where the rule takes it: "Solve on" is there for that.
 
 ## RTX 5090 against a 16-core CPU
 

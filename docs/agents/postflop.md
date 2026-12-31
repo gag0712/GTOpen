@@ -412,12 +412,13 @@ until a build or load succeeds.
   plus an allowance for retained tree data, in decimal MB. Thread scratch
   is separate. Build chooses F32, then compressed if needed. Try turns,
   rivers or short stacks first. A deep flop can exceed RAM even compressed.
-- With an NVIDIA card four players are solved there too
+- With an NVIDIA or AMD card four players are solved there too
   (`crates/solver/src/multiway4/gpu.rs`, the choice in
   `crates/server/src/multiway4_api/engine.rs`). `engine` in POST `/api/mw4/solve`
   is `auto` (as when it is left out), `gpu` or `cpu`. Auto goes by the memory, the
   street, the ranges, the size of the tree, the rounds and the solver's threads
-  (`worth_upload`); a river for chips stays on the CPU. `gpu` on a spot that
+  (`worth_upload`, for an AMD card `worth_upload_amd`). A river for chips stays on
+  the CPU, and beside an AMD card every river. `gpu` on a spot that
   cannot start there is a 400 before background work is stopped and before the
   algorithm, the rounds, the locks or the last measurement change. A running solve
   keeps its engine.
@@ -476,8 +477,8 @@ Run `cargo test -p server --bin gto-server --release -- multiway4_tests::`,
 `cargo test -p solver --release --test mw4_eval_oracle` (every deal counted by
 hand), the same with `--test mw4_cpu_solver_parity` (the same bits with any
 number of threads) and
-`node tools/test_four_players.mjs`. With an NVIDIA card run the first two with
-`--features gpu` and `--test-threads=1` as well. Also run the three-player tests and
+`node tools/test_four_players.mjs`. With a card run the first two with
+`--features gpu` (NVIDIA) or `rocm` (AMD) and `--test-threads=1` as well. Also run the three-player tests and
 the full server suite after changing session replacement. A test that builds or
 loads through the routes takes `multiway_api::MW_TEST_LOCK`: the spots of three
 and four players are one for the whole program.
