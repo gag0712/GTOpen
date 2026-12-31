@@ -3,10 +3,11 @@
 // built from, also a tournament's, whose settings an opened game writes in
 // another way. A cash game of the same numbers is not that tournament. The seats
 // that may limp or cold call are part of it, and go to the engine as they are lit.
+// So is a table where nobody posts a blind.
 // node tools/test_lab_scenarios.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { reply, wait } from './mini_dom.mjs';
+import { reply, wait, words } from './mini_dom.mjs';
 
 const lost = [];   // rejections nobody caught, and errors the page told of
 process.on('unhandledRejection', e => lost.push(e));
@@ -149,6 +150,98 @@ await tick(els.limps, false);
 assert.ok(perLimper.disabled);
 await tick(els.limps, true);
 assert.ok(!perLimper.disabled);
+
+// ----- nobody posts a blind and everyone pays an ante: both blinds at 0 -----
+const lines = () => [els.anteBy.value, els.straddleType.value, lit(els.limpSeats), lit(els.coldCallSeats)];
+await pickScenario(six);
+await set(els.ante, '1');
+await set(els.anteBy, 'bb');
+await tick(els.limps, false);
+await seat(els.limpSeats, 'SB').click();
+await tick(els.coldCalls, false);
+await seat(els.coldCallSeats, 'BB').click();
+// one blind at 0 changes nothing yet, and BUILD says what is missing
+await set(els.smallBlind, '0');
+assert.deepEqual(lines(), ['bb', 'none', 'SB', 'BB']);
+await els.build.click();
+assert.match(lost.pop(), /set both blinds to 0/);
+await set(els.bigBlind, '0');
+// everyone pays the ante, no seat has anything to limp for, and there is no big blind to call
+assert.deepEqual(lines(), ['each', 'none', '', '']);
+assert.ok([els.anteBy, els.limps, els.straddleType].every(e => e.disabled) && !els.coldCalls.disabled);
+assert.equal(els.limpSeats.querySelectorAll('span').length, 6);
+const grey = () => els.anteBy.closest('label').classList.contains('pfl-off');
+assert.ok(grey(), 'nobody to choose');
+// the lists of stacks and of sizes by seat have the other names too
+const lists = () => ['pfl-position-sizes pfl-seat-stacks', 'pfl-position-sizes'].map(c => {
+  const text = ` ${words([...document.querySelectorAll('.pfl-position-sizes')].find(e => e.className === c))} `;
+  return [' UTG1 ', ' SB '].map(name => text.includes(name));
+});
+assert.deepEqual(lists(), [[true, false], [true, false]]);
+// the small blind first and then the big one: all is as it was, and the box is 1 whatever is typed
+await set(els.smallBlind, '0.5');
+await set(els.bigBlind, '2');
+assert.deepEqual([els.bigBlind.value, ...lines()].map(String), ['1', 'bb', 'none', 'SB', 'BB']);
+assert.ok(![els.anteBy, els.limps, els.straddleType].some(e => e.disabled) && !grey());
+assert.deepEqual(lists(), [[false, true], [false, true]]);
+
+await set(els.smallBlind, '0');
+await set(els.bigBlind, '0');
+await tick(els.coldCalls, true);
+await save('boot game');
+assert.equal(named(), 'boot game');
+await again();
+assert.deepEqual([built.positions, built.posts, built.ante], [['UTG', 'UTG1', 'LJ', 'HJ', 'CO', 'BTN'], [0, 0, 0, 0, 0, 0], 1]);
+assert.deepEqual([built.limp, built.bb_ante, built.limper_extra, built.utg_straddle, built.no_cold_call_seats], [false, undefined, undefined, undefined, undefined]);
+assert.deepEqual([named(), els.smallBlind.value, els.bigBlind.value].map(String), ['boot game', '0', '0']);
+assert.ok(els.anteBy.disabled && els.limps.disabled);
+// a seat that only this table has counts too
+await seat(els.coldCallSeats, 'UTG1').click();
+await again();
+assert.deepEqual([built.no_cold_call_seats, /^Current game/.test(named())], [[1], true]);
+await seat(els.coldCallSeats, 'UTG1').click();
+await again();
+assert.equal(named(), 'boot game');
+// another scenario has its blinds, and this one has none again
+await pickScenario('HU 25bb: limp, raise, jam');
+assert.deepEqual([els.smallBlind.value, els.bigBlind.value].map(Number), [0.5, 1]);
+assert.ok(!els.limps.disabled);
+await again();
+assert.equal(named(), 'HU 25bb: limp, raise, jam');
+// (who paid the ante before is of that table, not of the one picked now)
+await set(els.anteBy, 'bb');
+await set(els.smallBlind, '0');
+await set(els.bigBlind, '0');
+await pickScenario('boot game');
+assert.deepEqual([els.smallBlind.value, els.bigBlind.value].map(Number), [0, 0]);
+await set(els.bigBlind, '1');
+await set(els.smallBlind, '0.5');
+assert.equal(els.anteBy.value, 'each');
+await pickScenario('boot game');
+assert.deepEqual(names(els.coldCallSeats), 'UTG1 LJ HJ CO BTN');
+// what is set for one seat is for the seat of that name at this table: a side game's, and a tournament's bounties
+await set(els.sideGame, 'seat_prize');
+await set(els.sideGameBox.querySelector('select'), 'UTG1');
+await again();
+assert.equal(built.side_game.seat, 1);
+await set(els.sideGame, '');
+await prizes(true);
+await pick(1, 'pko');
+await set(document.querySelector('.pfl-seat-stacks').querySelectorAll('tbody tr')[1].querySelectorAll('input').at(-1), '3');
+await again();
+assert.equal(built.icm.bounties.seats[1], 0.3, 'three starting bounties');
+await prizes(false);
+// the same table with another small blind is another game
+await pickScenario(six);
+await set(els.smallBlind, '0.4');
+await again();
+assert.match(named(), /^Current game/);
+// two players always have blinds
+await set(els.smallBlind, '0');
+await set(els.bigBlind, '0');
+await set(els.players, '2');
+await els.build.click();
+assert.match(lost.pop(), /3 or more players/);
 
 assert.deepEqual(lost, []);
 console.log('lab scenarios: ok');
