@@ -25,7 +25,7 @@ import { inShort } from './report_short.js';
 import { spotLine, estimateLine, cardWarning, queueLine, timeLeft, canQueue } from './report_form.js';
 import { poolTurns, turnsShort } from './report_turns.js';
 import { poolWhy } from './report_why.js';
-import { flopsCsv, classesCsv, csvName } from './report_csv.js';
+import { flopsCsv, classesCsv, combosCsv, pioCsv, csvName } from './report_csv.js';
 import { GAINS, WHY_COLORS, gainsKey, partLabel, betType, typeLabel } from './why.js';
 import { initBestSizeView } from './best_size.js';
 import { isThreeWay } from './api.js';
@@ -612,7 +612,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
         actor: s.actor, actions: s.actions, kinds: s.kinds, freqs: s.freqs,
         w: players[s.actor].w,
       } : null;
-      return { board: r.board, weight: r.weight, exploit_pct: r.exploit_pct, players, strat, kind: s.kind, pot: s.pot, street: s.street,
+      return { board: r.board, weight: r.weight, rootW: r.root_w, exploit_pct: r.exploit_pct, players, strat, kind: s.kind, pot: s.pot, street: s.street,
         turns: s.turns || null, why: s.why || null };
     });
   }
@@ -1164,7 +1164,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     const rep = S.report;
     els.viewer.classList.toggle('hidden', !rep);
     paintEmptyState();
-    if (!rep) return;
+    if (!rep) { paintCsv([]); return; }
     const summary = summaryOf(metaOf(rep.name));
     const facts = reportCardFacts(summary);
     els.title.innerHTML = cardsHtml(summary.title || rep.name);
@@ -1282,7 +1282,10 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
   // ----- as CSV: the flops on the screen, at this point of the hand, as a file -----
 
   const csvEl = document.getElementById('rep-csv');
-  let csvFile = null;   // makes the file, [text, name], of what was painted last
+  const csvTools = document.getElementById('rep-csv-tools'), more = document.getElementById('rep-csv-more');
+  const combos = document.getElementById('rep-csv-combos'), pio = document.getElementById('rep-csv-pio');
+  let csvFile, comboFile, pioFile;   // make the files of what was painted last
+  let saving = false;
   /** The actions up to the point being read: "BB Check, BTN Bet 3.3 (33%)". */
   function lineWords(names) {
     if (S.mode !== 'lines') return S.node === 'root' ? '' : `${names[0]} Check`;
@@ -1298,7 +1301,8 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     if (!csvEl) return;
     const some = rows.length > 0 && S.display !== 'compare' && !/^terminal/.test(rows[0].kind || '');
     csvEl.classList.toggle('hidden', !some);
-    if (!some) return;
+    csvTools.classList.toggle('hidden', !some);
+    if (!some) { more.open = false; csvFile = comboFile = pioFile = null; return; }
     const rep = S.report, mode = evMode(rep.spot), lines = S.mode === 'lines';
     const classes = S.display === 'hands' && rows.some(r => r.players.some(p => p.cats));
     csvEl.textContent = classes ? 'HAND CLASSES AS CSV' : 'FLOPS AS CSV';
@@ -1329,14 +1333,70 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       all.players.forEach((p, i) => { p.cats = Object.fromEntries(CLASS_DIMS.map(([dim]) => [dim, poolClasses(rows, i, dim)])); });
       return [classesCsv([all, ...shown], what), csvName(title, line, `hand classes${kind && ` on ${kind} flops`}`)];
     };
+
+    const key = S.line, history = S.lineData?.history;
+    const flop = lines && !three() && shown.every(r => r.street === 0 && r.strat);
+    const tag = !key ? 'root' : /^a\d+$/.test(key) && history?.[0]?.kinds?.[+key.slice(1)] === 'check' ? 'vs_check' : null;
+    // The server started giving root_w and serving the saved hands together.
+    const current = shown.every(r => Number.isFinite(r.rootW));
+    if (flop && tag) {
+      const ids = new Map(rep.flops.map(r => [r.board, r[tag]?.combos]));
+      for (const r of shown) r.combos = ids.get(r.board);
+    }
+    const suffix = kind && ` on ${kind} flops`;
+    comboFile = current && shown.every(r => r.combos) ? async () => {
+      let done = 0;
+      const file = await combosCsv(shown, what, async ids => {
+        const data = await api.reportsCombos(rep.name, ids);
+        done += ids.length;
+        combos.textContent = `SAVING ${done} / ${shown.length}…`;
+        return data;
+      });
+      return [file, csvName(title, line, 'combos' + suffix)];
+    } : null;
+    combos.disabled = saving || !comboFile;
+    document.getElementById('rep-combo-note').textContent = comboFile
+      ? 'Both ranges, one row per hand and flop, with suits, EV and actions.'
+      : three() || (lines && (!flop || !tag)) ? 'For two players at the start of the flop or after the first check.'
+      : lines && !current ? 'Restart GTOpen to read or save combos.'
+      : 'This report has no saved combos. Run it again to include them.';
+
+    // An older server already gives us the root mass at the root itself.
+    if (flop && !key) for (const r of shown) r.rootW ??= r.players[0].w;
+    pioFile = flop && !mode && (current || !key) ? () => [
+      pioCsv([all, ...shown], { name: rep.name, history, line: key }), csvName(title, line, 'Pio' + suffix),
+    ] : null;
+    pio.disabled = !pioFile;
+    document.getElementById('rep-pio-note').textContent = pioFile
+      ? 'One row per flop in PioViewer order, with the average last.'
+      : three() || mode || (lines && !flop) ? 'For two players at a flop decision with EV in chips.'
+      : lines ? 'Restart GTOpen for the chance of reaching this line.' : 'Run this report again to include line summaries.';
   }
-  csvEl?.addEventListener('click', () => {
-    const [text, name] = csvFile();
+  function download([text, name]) {
+    more.open = false;
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+    link.href = URL.createObjectURL(text instanceof Blob ? text : new Blob([text], { type: 'text/csv;charset=utf-8' }));
     link.download = name;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60_000);   // the browser reads it after the click
+  }
+  csvEl?.addEventListener('click', () => { if (csvFile) download(csvFile()); });
+  pio?.addEventListener('click', () => { if (pioFile) download(pioFile()); });
+  combos?.addEventListener('click', async () => {
+    if (!comboFile || saving) return;
+    saving = combos.disabled = true;
+    combos.textContent = 'SAVING COMBOS…';
+    try { download(await comboFile()); }
+    catch (e) { fail(e); }
+    finally {
+      saving = false;
+      combos.disabled = !comboFile;
+      combos.textContent = 'COMBOS AS CSV';
+    }
+  });
+  document.addEventListener('click', e => { if (more?.open && !more.contains(e.target)) more.open = false; });
+  more?.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { more.open = false; more.querySelector('summary').focus(); }
   });
 
   // ----- In short: the report's main points at this decision, in words -----

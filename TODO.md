@@ -503,9 +503,6 @@ same exploitability, before keeping any of them.
 - **Read PioSOLVER's files, the rest.** Setup reads ranges copied as text
   (1.78.0) and tree files (1.90.0). Missing: a folder of ranges with one
   file per action, named by its line, into the Preflop Lab as a range set.
-- **Report export, the rest.** A report downloads as CSV per flop and per
-  hand class (1.76.0). Missing: per combo (a report does not keep combos),
-  and the layout other tools already read.
 - **A text interface for scripts, the rest.** `solve-cli upi`
   (`docs/upi.md`) covers two and three players, trees given line by line
   (`add_line`) with two. Open: the tool in the installers.

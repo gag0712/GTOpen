@@ -44,6 +44,33 @@ Page only, from what the report stores, so old reports have it too.
 - People type names. `field` puts an apostrophe before text that a spreadsheet
   would run as a formula.
 
+The arrow beside that button has two more tables, for flop reports of two
+players. The two files above stay there for older reports and servers.
+
+- `combosCsv` reads the two `node_view` results that `board_read` needs anyway
+  (the root and after a check). `crates/server/src/report_combos.rs` saves only
+  hands with reach and compatible opponents. The optional `combos` key on
+  `root` or `vs_check` names a `.combos` file in the `.lines` folder of the
+  report, beside the summaries. The key is a check of the content, so a report
+  that was run again cannot hand out another run's hands. Leave hands out of
+  `LoadedReport`: a click asks `/api/reports/combos` for up to eight files at a
+  time. Keep the little-endian GTC1 writer and its reader `comboLines` in step.
+  Each decision takes 10 bytes, 16 per live hand, and 6 per action for each
+  hand of the player to act. Reach, opposing mass and EV are the solver's `f32`
+  values, equity and frequencies are rounded to 0.01 percentage points. A
+  hand's share of the range is proportional to `reach * valid`. Run
+  `cargo test -p server --bin gto-server report_combos` and the page test above.
+- `pioCsv` follows a [PioViewer 3 report.csv](https://github.com/bkushigian/Pious/blob/main/src/pious/pio/resources/aggregation/Root/CHECK/report.csv).
+  Keep the three physical lines before the header, the fixed names OOP and IP,
+  amounts in chips, percentages, and the average last with two spaces for its
+  name. `Global %` divides the line's matchup mass by `root_w` from
+  `/api/reports/lines`. The average weighs the flops in both sums, and pools EV
+  and equity before it divides them for the EQR. The player who faces a bet has
+  the matched pot. EVs in chips only: with prizes or a side game the button is
+  off. It is one table and has no tree in it.
+- Both need a server that gives `root_w`. On an older one the page says so
+  under the buttons.
+
 ## Queue and time estimate
 
 The report queue and time estimate (`crates/server/src/report_queue.rs`,
