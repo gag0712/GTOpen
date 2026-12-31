@@ -64,3 +64,7 @@ assert.deepEqual(unsupportedPreflopFeatures(null, allFeatures), [
   'the new raise sizes', 'a big blind ante', 'a splash pot', 'GG Network rake',
 ]);
 assert.deepEqual(unsupportedPreflopFeatures(null, {}), []);
+// an older server would drop these without a word and build another tree
+const seatRules = { coldCalls: true, limpSeats: true };
+assert.deepEqual(unsupportedPreflopFeatures({ server_level: 86 }, seatRules), ['the cold call setting', 'limps for some seats only']);
+assert.deepEqual(unsupportedPreflopFeatures({ server_level: 87 }, seatRules), []);
