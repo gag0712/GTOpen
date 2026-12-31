@@ -51,7 +51,8 @@ game). Config shape (see `PreflopConfig` in
   of the splash v10), which older binaries refuse; the page asks for a restart
   before building one (`unsupportedPreflopFeatures` in `web/js/version.js`:
   GG Network rake alone needs server level 21, the new raise sizes and a big
-  blind ante need 8, a splash pot 12, a side game 66 and seven-deuce 69), never sends `rake_threebet` with
+  blind ante need 8, a splash pot 12, a side game 66 and seven-deuce 69, limps
+  and cold calls by seat the level they came with), never sends `rake_threebet` with
   `no_flop_no_drop: false`, and with rake 0 (including ICM's forced zero)
   sends the plain No Flop, No Drop game, which needs neither the restart nor
   the `GTOPREFLOPB` format.
@@ -80,6 +81,35 @@ game). Config shape (see `PreflopConfig` in
 - Per-seat overrides: `open_raises_by_seat`/`raise_mults_by_seat` (len-6 lists
   of lists; empty inner list = use global). Lets one seat explore a size menu
   while others stay pinned. `call_only_seats` bans raising for listed seats.
+- Limps: `limp` allows them, and `no_limp_seats` (the form's Limps line) takes
+  them from the listed seats, which then raise or fold with no raise in. A
+  stack no bigger than the blind keeps its all-in call. The page offers only
+  seats that owe something, sends `limp: false` when all of those are off, and
+  finds the small blind by its seat name (heads-up it is the button). Saves as
+  `GTOPREFLOPI` (v18), never offered to the pool. See "Limps by seat" in
+  `docs/technical_reference.md`; tests in
+  `crates/solver/src/preflop/limp_tests.rs` and
+  `node tools/test_preflop_limps.mjs`. Limps and cold calls share one control
+  (`web/js/preflop_seat_list.js`): a tick box for everyone or nobody and every
+  seat in view, a dash where a seat has no such choice. The original's owner
+  picked it on 2026-12-30 over two drop-down lists. Keep the two alike. "Only
+  the small blind" and "only the big blind" are kept as such (`sb`, `bb`), so
+  they still hold when the number of players changes.
+- Cold calls: `no_cold_call_seats` (the form's Cold calls line) takes the call
+  from the listed seats where they face a raise before they have acted, the
+  blinds included. The rule is one line at the end of `legal_actions_of`
+  (`cold_call_barred`), which the builder and the size estimate share. A seat
+  keeps the call against an all-in, or without a raise of its own to make: do
+  not drop that, or aces fold to a shove. The page never offers it to the first
+  seat to act. Saves as `GTOPREFLOPH` (v17), never offered to the pool. See
+  "Cold calls by seat" in `docs/technical_reference.md`; tests in
+  `crates/solver/src/preflop/cold_call_tests.rs` and
+  `node tools/test_preflop_cold_calls.mjs`.
+- A program from before these two ignores them and builds the game with every
+  call in it, without a word: the page has to ask for a newer one first
+  (`usedBy` in `web/js/preflop_lab.js`, `unsupportedPreflopFeatures`). The list
+  of scenarios knows them too (`sameLimps`, `sameColdCalls`,
+  `node tools/test_lab_scenarios.mjs`).
 - `realization`: new UI scenarios use "leafnet" with `leaf_net: "v4"`
   ("learned flop values", on by default since 2026-11): the balanced model
   plus a net's correction at heads-up flop leaves, trained on exact flop

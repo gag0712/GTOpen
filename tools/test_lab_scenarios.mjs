@@ -1,7 +1,8 @@
 // Which scenario the Preflop Lab's list names (web/js/preflop_lab.js) on the
 // page's own index.html against a small server made up here: the one a game was
 // built from, also a tournament's, whose settings an opened game writes in
-// another way. A cash game of the same numbers is not that tournament.
+// another way. A cash game of the same numbers is not that tournament. The seats
+// that may limp or cold call are part of it, and go to the engine as they are lit.
 // node tools/test_lab_scenarios.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -53,8 +54,9 @@ const prizes = async on => { box.checked = on; await box.fire('change'); };
 const pick = async (list, id) => set(panel.querySelectorAll('select')[list], id);
 const named = () => els.preset.options.find(o => o.value === els.preset.value)?.textContent;
 const save = async name => { globalThis.prompt = () => name; await els.scnSave.click(); await wait(20); };
+const load = async () => { await set(els.savedSel, 'a game'); await els.loadGame.click(); await wait(20); };
 /** BUILD GAME, then the page as a refresh or an opened save leaves it. */
-const again = async () => { await els.build.click(); await wait(20); await set(els.savedSel, 'a game'); await els.loadGame.click(); await wait(20); };
+const again = async () => { await els.build.click(); await wait(20); await load(); };
 
 // ----- a tournament -----
 await again(); // (some game is there: the list goes by it from now on)
@@ -87,6 +89,66 @@ assert.match(named(), /^Current game/, 'no tournament');
 await save('cash');
 await again();
 assert.equal(named(), 'cash');
+
+// ----- the seats that may limp or call a raise cold -----
+const six = '6-max 100bb low-stakes: limps + 5% rake';
+const pickScenario = name => set(els.preset, els.preset.options.find(o => o.textContent === name).value);
+const seat = (row, name) => row.querySelectorAll('button').find(b => b.textContent === name);
+const lit = row => row.querySelectorAll('button').filter(b => b.classList.contains('active')).map(b => b.textContent).join(' ');
+/** A click on a tick box, which ends the dash of "some of them" too. */
+const tick = async (e, on) => { Object.assign(e, { checked: on, indeterminate: false }); await e.fire('change'); };
+await pickScenario(six);
+await again();
+assert.equal(named(), six);
+assert.deepEqual([built.limp, built.no_limp_seats, built.no_cold_call_seats, built.limper_extra], [true, undefined, undefined, 1]);
+await tick(els.limps, false);
+for (const name of ['HJ', 'CO']) await seat(els.coldCallSeats, name).click();
+await save('nobody limps');
+assert.equal(named(), 'nobody limps');
+await again();
+assert.deepEqual([built.limp, built.no_limp_seats, built.no_cold_call_seats, built.limper_extra], [false, undefined, [1, 2], undefined]);
+assert.equal(named(), 'nobody limps', 'what a raise over a limper adds does not count without limps');
+await seat(els.limpSeats, 'SB').click();
+await save('only the small blind limps');
+await again();
+assert.deepEqual([built.limp, built.no_limp_seats, built.no_cold_call_seats], [true, [0, 1, 2, 3], [1, 2]]);
+assert.equal(named(), 'only the small blind limps');
+// the form says what the opened game has, whatever was lit before
+await seat(els.limpSeats, 'BTN').click();
+await seat(els.coldCallSeats, 'CO').click();
+assert.deepEqual([lit(els.limpSeats), lit(els.coldCallSeats)], ['BTN SB', 'CO BTN SB BB']);
+await load();
+assert.deepEqual([lit(els.limpSeats), lit(els.coldCallSeats)], ['SB', 'BTN SB BB']);
+assert.equal(named(), 'only the small blind limps');
+// so does a scenario that is picked, one from before the seats too
+await pickScenario(six);
+assert.deepEqual([lit(els.limpSeats), lit(els.coldCallSeats)], ['UTG HJ CO BTN SB', 'HJ CO BTN SB BB']);
+await pickScenario('only the small blind limps');
+assert.deepEqual([lit(els.limpSeats), lit(els.coldCallSeats)], ['SB', 'BTN SB BB']);
+for (const row of [els.limpSeats, els.coldCallSeats]) {
+  await seat(row, 'CO').click();
+  await again();
+  assert.match(named(), /^Current game/, 'another seat may call');
+  await seat(row, 'CO').click();
+  await again();
+  assert.equal(named(), 'only the small blind limps');
+}
+
+// who can at all follows the blinds and a straddle as they are typed
+const names = row => row.querySelectorAll('button').map(b => b.textContent).join(' ');
+await set(els.smallBlind, '1');
+assert.equal(names(els.limpSeats), 'UTG HJ CO BTN', 'a small blind of 1 bb has nothing to call');
+await set(els.smallBlind, '0.5');
+await set(els.straddleType, 'utg');
+assert.deepEqual([names(els.limpSeats), names(els.coldCallSeats)], ['HJ CO BTN SB BB', 'UTG CO BTN SB BB']);
+await set(els.straddleType, 'none');
+assert.deepEqual([names(els.limpSeats), names(els.coldCallSeats)], ['UTG HJ CO BTN SB', 'HJ CO BTN SB BB']);
+// no limps, no limpers: the box with what a raise over one adds is grey
+const perLimper = document.querySelectorAll('input').find(e => /for each limper/.test(e.getAttribute('aria-label')));
+await tick(els.limps, false);
+assert.ok(perLimper.disabled);
+await tick(els.limps, true);
+assert.ok(!perLimper.disabled);
 
 assert.deepEqual(lost, []);
 console.log('lab scenarios: ok');

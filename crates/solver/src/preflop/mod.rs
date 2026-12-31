@@ -159,6 +159,12 @@ pub struct PreflopConfig {
     /// Allow open-limps / limps behind (calls with no raise pending).
     #[serde(default)]
     pub limp: bool,
+    /// Seats that may not limp in a game with limps: with no raise in, they
+    /// raise or fold. A stack no bigger than the biggest blind keeps its
+    /// all-in call, as without limps, and a raise is called as ever. Empty
+    /// (the default, and every older save) leaves the tree exactly as it was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_limp_seats: Vec<usize>,
     /// First-raise TO-amounts in bb (e.g. [2.5] or [2.0, 2.5, 3.0]).
     pub open_raises: Vec<f64>,
     /// Re-raise TO-amount as multiples of the current bet (e.g. [3.0]).
@@ -220,6 +226,13 @@ pub struct PreflopConfig {
     /// studies). Other seats' menus are unaffected.
     #[serde(default)]
     pub call_only_seats: Vec<usize>,
+    /// Seats that may not cold call: facing a raise before they have acted,
+    /// they raise or fold. Everything else stays a call: an all-in, a raise
+    /// nobody can raise again (or aces would have to fold to it), and any
+    /// raise after a limp or a raise of their own. Empty (the default, and
+    /// every older save) leaves the tree exactly as it was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_cold_call_seats: Vec<usize>,
     /// Per-seat size-menu overrides (len n when present; an empty inner list
     /// means "use the global menu"). Lets one seat explore a wide sizing menu
     /// while modeled opponents stay pinned to their observed sizes.
@@ -458,6 +471,10 @@ impl PreflopConfig {
     }
     fn posted_blind(&self, seat: usize) -> bool {
         self.posts[seat] > 0.0 && !self.straddle_seats().contains(&seat)
+    }
+    /// Whether the rules of the game let `actor` limp.
+    fn may_limp(&self, actor: usize) -> bool {
+        self.limp && !self.no_limp_seats.contains(&actor)
     }
     fn opens_of(&self, actor: usize) -> &[f64] {
         match &self.open_raises_by_seat {
@@ -5129,10 +5146,14 @@ fn validate(cfg: &PreflopConfig) -> Result<usize, String> {
     if cfg.max_stack() <= biggest_post {
         return Err("stack must exceed the biggest blind".into());
     }
-    if let Some(&s) = cfg.call_only_seats.iter().find(|&&s| s >= n) {
-        return Err(format!(
-            "call_only_seats index {s} out of range for {n} seats"
-        ));
+    for (name, seats) in [
+        ("call_only_seats", &cfg.call_only_seats),
+        ("no_cold_call_seats", &cfg.no_cold_call_seats),
+        ("no_limp_seats", &cfg.no_limp_seats),
+    ] {
+        if let Some(s) = seats.iter().find(|&&s| s >= n) {
+            return Err(format!("{name} index {s} out of range for {n} seats"));
+        }
     }
     for (name, per) in [
         ("open_raises_by_seat", &cfg.open_raises_by_seat),
@@ -5160,7 +5181,12 @@ fn validate(cfg: &PreflopConfig) -> Result<usize, String> {
             }
         }
     }
-    if cfg.call_only_seats.len() == n && !cfg.limp {
+    // A list that leaves the limp only to seats with nothing to call (the big
+    // blind) is a game without limps.
+    let has_limp = cfg.limp
+        && (cfg.no_limp_seats.is_empty()
+            || (0..n).any(|seat| cfg.may_limp(seat) && cfg.posts[seat] < biggest_post - 1e-9));
+    if cfg.call_only_seats.len() == n && !has_limp {
         return Err("all seats call-only with no limp leaves no way to enter a pot".into());
     }
     for &o in &cfg.open_raises {
@@ -5226,7 +5252,7 @@ fn validate(cfg: &PreflopConfig) -> Result<usize, String> {
             !cfg.call_only_seats.contains(&seat)
                 && (cfg.add_allin || cfg.opens_of(seat).iter().any(|&o| o > biggest_post + 1e-9))
         });
-    if !cfg.limp && !has_open {
+    if !has_limp && !has_open {
         return Err(
             "no legal opening actions: enable limp, all-in or an open raise above the biggest blind"
                 .into(),
@@ -5302,9 +5328,10 @@ fn legal_actions_of(cfg: &PreflopConfig, st: &BuildState, actor: usize) -> Vec<P
         // bet can always call all-in: it has no raise to make instead.
         let short = own < st.to_call - 1e-9;
         let allin_call = own <= st.to_call + 1e-9;
-        if st.raises > 0 || cfg.limp || allin_call {
+        let limp = cfg.may_limp(actor);
+        if st.raises > 0 || limp || allin_call {
             let to = st.to_call.min(own);
-            let label = if short || (st.raises == 0 && !cfg.limp) {
+            let label = if short || (st.raises == 0 && !limp) {
                 format!("Call all-in {}", trim(to))
             } else if st.raises == 0 {
                 format!("Limp {}", trim(to))
@@ -5382,7 +5409,20 @@ fn legal_actions_of(cfg: &PreflopConfig, st: &BuildState, actor: usize) -> Vec<P
             });
         }
     }
+    if cold_call_barred(cfg, st, actor) && acts.iter().any(|a| a.kind == "raise" || a.kind == "jam")
+    {
+        acts.retain(|a| a.kind != "call");
+    }
     acts
+}
+
+/// Whether the settings take the call away from `actor` here, as long as it
+/// has a raise (`no_cold_call_seats`).
+fn cold_call_barred(cfg: &PreflopConfig, st: &BuildState, actor: usize) -> bool {
+    cfg.no_cold_call_seats.contains(&actor)
+        && st.raises > 0
+        && st.acted[actor] < 0.0
+        && st.allin & (1 << st.aggressor) == 0
 }
 
 /// State after `actor` takes `a` — shared by builder and estimator.
@@ -6423,7 +6463,11 @@ mod bb_ante_tests;
 #[cfg(test)]
 mod checkpoint_tests;
 #[cfg(test)]
+mod cold_call_tests;
+#[cfg(test)]
 mod equity_invariant_tests;
+#[cfg(test)]
+mod limp_tests;
 #[cfg(test)]
 mod rake_tests;
 #[cfg(test)]

@@ -24,6 +24,16 @@ The details behind the [README](../README.md)'s tour: units, preflop sizes and v
 
 **Straddle.** Pick one in the **Straddle** list and enter its size (default **2 bb**, tables of 3 to 9 players): the first seat (UTG), two or three straddles in a row from UTG, the button with the small blind acting first, the button with UTG acting first, or another seat. The line under the list says who posts, who acts first and the smallest legal open, and opens to change who posts, who acts first and each amount. The last straddler acts last before the flop and keeps the final check/raise option. All sizes stay in the original big blind: a 2 bb straddle needs an ordinary opening raise of at least 4 bb. [Straddle types, rules and limits](straddles.md).
 
+### Limps and cold calls
+
+Two lines under the raise settings show every seat. A lit seat may do it: click a seat to change it, or the box in front for everyone or nobody. A dash marks a seat that never has the choice.
+
+**Limps** says who may call the big blind, or a straddle, without raising. A seat that may not limp raises or folds when nobody has raised, and can still call a raise. In tournaments often only the small blind limps. That game is 3 to 5 times smaller than one with limps for everyone.
+
+**Cold calls** says who may call a raise before having acted. A call from the blinds counts too. A seat that may not raises or folds there, and the solve finds which hands raise. It still calls an all-in, or a raise that comes after its own limp or raise. Fewer callers also make the game smaller, so it needs less memory and solves faster.
+
+**SAVE SCENARIO** keeps both choices with the rest of the setup.
+
 ### Node locking
 
 Follow the action strip to a decision and press **node locking** above the chart. The box opens beside the chart, on a phone under it. Type how often the player takes each action and press **LOCK WHOLE RANGE**, then **RE-SOLVE**. Everyone else adjusts to the lock, and the strip shows how often each action is taken now and how often it was.

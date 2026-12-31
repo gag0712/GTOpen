@@ -218,6 +218,22 @@ fn dead_money_rake_and_straddles() {
     }
 }
 
+/// Seats that may not limp or cold call have raise-or-fold decisions among ones
+/// with a call: only the tree changes, and the GPU must follow it.
+#[test]
+fn calls_off_by_seat() {
+    let kind = json!({"no_limp_seats": [0], "no_cold_call_seats": [1], "add_allin": true});
+    let calls = |changes: &Value, line: &[usize]| {
+        let s = game(seats(3, changes.clone()));
+        let (node, _) = s.walk(line).unwrap();
+        s.nodes[node].actions.iter().any(|a| a.kind == "call")
+    };
+    // the first seat's limp and the second one's call of its raise
+    assert!(!calls(&kind, &[]) && !calls(&kind, &[1]));
+    assert!(calls(&json!({}), &[]) && calls(&json!({}), &[2]));
+    same_solve(|| game(seats(3, kind.clone())), 60);
+}
+
 /// Everything the Lab turns on for a new cash game.
 #[test]
 fn leaf_nets_and_blockers() {

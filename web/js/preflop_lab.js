@@ -23,6 +23,8 @@ import { AT_READS, EV_WAIT, bestText, createEvStore, evColor, evLegend, evSigned
 import { actionText, formatPreflopView } from './preflop_actions.js';
 import { blindSizes, blindPosts, smallBlindBb, unraisedWinner } from './preflop_blinds.js';
 import { createStraddle, preflopOrder, straddleConfig, straddleSeats } from './preflop_straddle.js';
+import { createLimps, limpConfig, sameLimps, usesLimpSeats } from './preflop_limps.js';
+import { coldCallConfig, createColdCalls, sameColdCalls, usesColdCalls } from './preflop_cold_calls.js';
 import { renderModelEvidence, renderEvidenceLink } from './model_evidence.js';
 import { editPostflopBoxes, hasContextualBetting, postflopBoxes, usualFoldToPot } from './postflop_context.js';
 import { defaultGame } from './rangelab_ref.js';
@@ -126,7 +128,15 @@ const PRESETS = [
 export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   const positionSizing = createPositionSizing(els, positionsFor, () => estSoon());
   const seatStacks = createSeatStacks(els, positionsFor, () => estSoon());
-  const straddle = createStraddle(els, positionsFor, () => estSoon());
+  const straddle = createStraddle(els, positionsFor, () => { limps.render(); coldCalls.render(); estSoon(); });
+  // who may limp and who may cold call: the blinds and the straddle decide who can
+  const table = () => ({
+    positions: positionsFor(+els.players.value),
+    scenario: { smallBlind: +els.smallBlind.value, bigBlind: 1, ...straddle.scenario() },
+  });
+  const limps = createLimps({ all: els.limps, box: els.limpSeats, players: els.players }, table, () => estSoon());
+  const coldCalls = createColdCalls({ all: els.coldCalls, box: els.coldCallSeats, players: els.players }, table, () => estSoon());
+  els.smallBlind.addEventListener('input', limps.render);
   localStorage.removeItem(OLD_LEARNED_STORE);
   // The splash box and the side game give way to tournament payouts: a tournament has neither.
   const splashBox = createSplashBox(els.splash);
@@ -685,7 +695,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     positionSizing.restore(p);
     seatStacks.restore(p);
     els.maxRaises.value = p.maxRaises;
-    els.limp.checked = p.limp;
+    limps.restore(p);
+    coldCalls.restore(p);
     els.allin.checked = p.allin;
     els.jamPct.value = scenarioJamPct(p);
     els.ante.value = p.ante;
@@ -716,7 +727,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     opens: els.opens.value.trim(), mult: els.mult.value.trim(),
     ...positionSizing.scenario(),
     ...seatStacks.scenario(),
-    maxRaises: +els.maxRaises.value, limp: els.limp.checked, allin: els.allin.checked,
+    maxRaises: +els.maxRaises.value, allin: els.allin.checked,
+    ...limps.scenario(),
+    ...coldCalls.scenario(),
     jamPct: jamPct(els.jamPct.value) ?? '',
     ante: +els.ante.value, anteBy: anteBy(els.anteBy.value), rakePct: +els.rakePct.value, rakeCap: +els.rakeCap.value,
     rakeType: els.rakeType.value,
@@ -735,19 +748,22 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     .map(([k, v]) => [k, bare(v)]).filter(([, v]) => v).sort());
   const laterSizes = s => `${bare(s.laterMult) || bare(s.mult)} ${bare(s.laterOop) || (bare(s.laterMult) ? '' : bare(s.multOop))}`;
   function syncScenarioSelection() {
-    const cur = currentScenario();
+    const cur = currentScenario(), positions = positionsFor(cur.players);
     const same = s => icmControls.same(s) && Object.entries(cur).every(([k, v]) =>
       k === 'icm' || (cur.icm && k.startsWith('rake')) ? true : // (a tournament has no rake)
       k === 'smallBlind' || k === 'bigBlind' ? Math.abs(blindSizes(s).smallBlind / blindSizes(s).bigBlind - cur.smallBlind / cur.bigBlind) < 1e-9 :
       k === 'positionSizes' || k === 'seatStacks' || k === 'seatBounties' ? filledIn(s[k]) === filledIn(v) :
       k === 'laterMult' || k === 'laterOop' ? laterSizes(s) === laterSizes(cur) :
+      k === 'limp' || k === 'limpSeats' || k === 'noLimp' ? sameLimps(s, cur, positions) :
+      k === 'coldCalls' || k === 'noColdCall' ? sameColdCalls(s, cur, positions) :
+      k === 'limperExtra' && !cur.limp ? true : // (nobody limps: what a raise over a limper adds does not matter)
       k === 'limperExtra' || k === 'multOop' ? String(s[k] || '') === String(v) :
       k === 'callerMoney' ? !!s[k] === v :
       k === 'jamPct' ? sameJam(s, cur) :
       k === 'rakeType' ? sameRakeType(s, cur) :
       k === 'ante' || k === 'anteBy' ? sameAnte(s, cur) :
       k === 'splash' ? sameSplash(s, cur) :
-      k === 'sideGame' ? sameSideGame(s, cur, positionsFor(cur.players)) :
+      k === 'sideGame' ? sameSideGame(s, cur, positions) :
       k === 'straddle' ? Number(s.straddle || 0) === v :
       k === 'straddleType' || k === 'straddleSeat' || k === 'straddleFirst' || k === 'straddleAmounts' ? String(s[k] || '') === v :
       k === 'opens' || k === 'mult' ? bare(s[k]) === bare(v) : s[k] === v);
@@ -848,6 +864,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     sideGame: usesSideGame(cfg),
     sevenDeuce: usesSevenDeuce(cfg),
     threeBetRake: usesThreeBetRake(cfg),
+    coldCalls: usesColdCalls(cfg),
+    limpSeats: usesLimpSeats(cfg),
   });
 
   // ----- live tree-size estimate -----
@@ -921,7 +939,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   els.rakeType.addEventListener('change', syncRakeTypeTip);
   syncRakeTypeTip();
   [els.players, els.stack, els.smallBlind, els.bigBlind, els.opens, els.mult, els.maxRaises,
-   els.ante, els.anteBy, els.splash, els.limp, els.allin, els.jamPct].forEach(el => {
+   els.ante, els.anteBy, els.splash, els.allin, els.jamPct].forEach(el => {
     el.addEventListener('input', estSoon);
     el.addEventListener('change', estSoon);
   });
@@ -931,6 +949,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     const n = +els.players.value;
     const positions = positionsFor(n);
     const posts = blindPosts(positions, currentScenario());
+    const limping = limpConfig(positions, currentScenario());
     const nums = s => s.split(',').map(x => parseFloat(x)).filter(x => x > 0);
     const rakePct = +els.rakePct.value || 0;
     // With no rake nothing is charged, and ICM forces it to 0: the type has
@@ -945,10 +964,11 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       ...anteConfig(els.ante.value, els.anteBy.value),
       ...splashBox.config(),
       ...sideGame.config(),
-      limp: els.limp.checked,
+      ...limping,
+      ...coldCallConfig(positions, currentScenario()),
       open_raises: nums(els.opens.value),
       raise_mults: nums(els.mult.value),
-      ...positionSizing.config(),
+      ...positionSizing.config(limping.limp),
       ...seatStacks.config(),
       ...icmControls.config(),
       max_raises: +els.maxRaises.value || 1,
@@ -1383,7 +1403,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     positionSizing.load(cfg);
     seatStacks.load(cfg);
     els.maxRaises.value = cfg.max_raises;
-    els.limp.checked = !!cfg.limp;
+    limps.load(cfg);
+    coldCalls.load(cfg);
     els.allin.checked = !!cfg.add_allin;
     els.jamPct.value = jamPctOf(cfg);
     const ante = anteOf(cfg);

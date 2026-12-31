@@ -91,6 +91,15 @@ pub(super) const MAGIC_TRUST: &[u8] = b"GTOPREFLOPG\n";
 // second one of a game with a side game.
 const MAGIC_TRUST_BEFORE: &[u8] = b"GTOPREFLOPT\n";
 const MAGIC_TRUST_SIDE_GAME_BEFORE: &[u8] = b"GTOPREFLOPU\n";
+// Seats without a cold call have a smaller tree: an older binary would drop
+// `no_cold_call_seats`, rebuild the whole one and misread the arenas, so it
+// must refuse. Version 17, written "H", as in the original GTOpen: each opens
+// the other's. A superset of v16 (each earlier feature may be present or not).
+pub(super) const MAGIC_COLD_CALLS: &[u8] = b"GTOPREFLOPH\n";
+// So have seats that may not limp (`no_limp_seats`). Version 18, written "I",
+// as in the original GTOpen. A superset of v17 (each earlier feature may be
+// present or not).
+pub(super) const MAGIC_LIMPS: &[u8] = b"GTOPREFLOPI\n";
 
 fn legacy_multiway_equity_model() -> String {
     "legacy_product".into()
@@ -288,7 +297,10 @@ fn read_sums(r: &mut BufReader<std::fs::File>, into: &mut [f32]) -> Result<(), S
 /// `actions.len() x NUM_CLASSES` buffer and `average_strategy` returns it
 /// as one â€” so a malformed entry that reached a live solver would panic at
 /// the first query or solve step, under the server's session mutex.
-fn validate_header(s: &PreflopSolver, header: &Header, dial: bool) -> Result<(), String> {
+///
+/// `dial` is whether the format says that the trust dial shapes the solve, or
+/// None where it leaves that open.
+fn validate_header(s: &PreflopSolver, header: &Header, dial: Option<bool>) -> Result<(), String> {
     super::validate_profiles(&header.seat_profiles)?;
     if header.seat_frozen.len() != s.n || header.seat_profiles.len() != s.n {
         return Err("save is inconsistent (seat count mismatch)".to_string());
@@ -328,7 +340,7 @@ fn validate_header(s: &PreflopSolver, header: &Header, dial: bool) -> Result<(),
         .filter(|&i| header.hero != Some(i) && header.seat_profiles[i].is_some())
         .collect();
     let acts = level.is_some() && header.hero.is_some() && !ruled.is_empty();
-    if acts != dial {
+    if dial.is_some_and(|dial| acts != dial) {
         return Err(
             "saves of a game with the trust dial require the format for it and its level".into(),
         );
@@ -489,7 +501,11 @@ impl PreflopSolver {
     fn write_game(&self, path: &str, measured: Option<Measured>) -> Result<(), String> {
         let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
         let mut w = BufWriter::new(file);
-        let magic = if self.rnr_active().is_some() {
+        let magic = if !self.cfg.no_limp_seats.is_empty() {
+            MAGIC_LIMPS
+        } else if !self.cfg.no_cold_call_seats.is_empty() {
+            MAGIC_COLD_CALLS
+        } else if self.rnr_active().is_some() {
             MAGIC_TRUST
         } else if self.cfg.side_game.is_some() {
             MAGIC_SIDE_GAME
@@ -582,16 +598,24 @@ impl PreflopSolver {
             && magic != MAGIC_TRUST
             && magic != MAGIC_TRUST_BEFORE
             && magic != MAGIC_TRUST_SIDE_GAME_BEFORE
+            && magic != MAGIC_COLD_CALLS
+            && magic != MAGIC_LIMPS
         {
             return Err("not a preflop game save".to_string());
         }
+        let limps = magic == MAGIC_LIMPS;
+        // from v18 on cold calls are off or not, like the rest
+        let cold_calls = magic == MAGIC_COLD_CALLS || limps;
+        // from v16 on a side game is present or not, like the rest, and from
+        // v17 on so is the trust dial
+        let side_game_open = magic == MAGIC_TRUST || cold_calls;
         let side_game = magic == MAGIC_SIDE_GAME || magic == MAGIC_TRUST_SIDE_GAME_BEFORE;
         let trust = magic == MAGIC_TRUST
             || magic == MAGIC_TRUST_BEFORE
             || magic == MAGIC_TRUST_SIDE_GAME_BEFORE;
-        // with a side game or the trust dial the payout net is present or not,
-        // like the rest
-        let leaf_icm = magic == MAGIC_LEAF_ICM || trust || side_game;
+        // with a side game, the trust dial or a format after them the payout net
+        // is present or not, like the rest
+        let leaf_icm = magic == MAGIC_LEAF_ICM || trust || side_game || cold_calls;
         // from v14 on bounties are present or not, like the rest
         let bounties = magic == MAGIC_BOUNTIES || leaf_icm;
         // from v13 on the three-player net is present or not, like the rest
@@ -637,14 +661,25 @@ impl PreflopSolver {
             return Err("preflop v4 save is missing its heads-up realization model".into());
         }
         let header: Header = serde_json::from_value(raw_header).map_err(|e| e.to_string())?;
-        // (`MAGIC_TRUST` leaves it open, like the rest)
-        if magic != MAGIC_TRUST && side_game != header.config.side_game.is_some() {
+        if limps == header.config.no_limp_seats.is_empty() {
+            return Err(
+                "saves of a game with limps off for some seats require preflop v18 format and those seats"
+                    .into(),
+            );
+        }
+        if !limps && cold_calls == header.config.no_cold_call_seats.is_empty() {
+            return Err(
+                "saves of a game with cold calls off require preflop v17 format and its seats"
+                    .into(),
+            );
+        }
+        if !side_game_open && side_game != header.config.side_game.is_some() {
             return Err(
                 "saves of a game with a side game require preflop v15 format and its settings"
                     .into(),
             );
         }
-        if !trust && !side_game && leaf_icm != header.config.leaf_net_icm.is_some() {
+        if !trust && !side_game && !cold_calls && leaf_icm != header.config.leaf_net_icm.is_some() {
             return Err(
                 "saves of a game with the payout net require preflop v14 format and the net's name"
                     .into(),
@@ -703,7 +738,7 @@ impl PreflopSolver {
         s.set_multiway_equity_model(&header.multiway_equity_model)?;
         // Refuse malformed session state here, while nothing depends on it:
         // installed unchecked it would panic at the first query instead.
-        validate_header(&s, &header, trust)?;
+        validate_header(&s, &header, (!cold_calls).then_some(trust))?;
         // SAFETY: `s` is exclusively ours; nothing else touches its arenas
         unsafe {
             read_slice(&mut r, s.regrets.slice_mut())?;
@@ -818,6 +853,8 @@ mod tests {
             rake_threebet: false,
             realization: "raw".into(),
             call_only_seats: vec![],
+            no_cold_call_seats: vec![],
+            no_limp_seats: vec![],
             open_raises_by_seat: None,
             fourbet_mults: None,
             fourbet_mults_by_seat: None,

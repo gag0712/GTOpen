@@ -269,6 +269,16 @@ fn lab_side_game(number: u64, seats: usize) -> Option<SideGame> {
     })
 }
 
+/// The seats of game `number` that may not limp and those that may not cold
+/// call, thrown apart like the side game.
+fn calls_off(number: u64, seats: usize) -> [Vec<usize>; 2] {
+    let mut d = Dice::new(number ^ 73 << 40);
+    [0, 1].map(|_| match d.chance(0.3) {
+        true => (0..seats).filter(|_| d.chance(0.5)).collect(),
+        false => Vec::new(),
+    })
+}
+
 fn policy(d: &mut Dice) -> BucketPolicy {
     let mut hands = |most: f64| -> Vec<f32> {
         let level = most * d.share();
@@ -422,7 +432,7 @@ fn learners(s: &PreflopSolver) -> Vec<f32> {
 fn play(number: u64) -> Result<String, String> {
     let mut d = Dice::new(number);
     // one that the CPU does a round of in a moment
-    let game = loop {
+    let mut game = loop {
         let mut game = settings(&mut d);
         let seats = game["posts"].as_array().unwrap().len();
         if let (None, Some(side)) = (game.get("icm"), lab_side_game(number, seats)) {
@@ -436,6 +446,19 @@ fn play(number: u64) -> Result<String, String> {
             break game;
         }
     };
+    // without some of its calls the tree is a smaller one, or none at all
+    let [limps, cold] = calls_off(number, game["posts"].as_array().unwrap().len());
+    let mut fewer = game.clone();
+    fewer["no_limp_seats"] = json!(limps);
+    fewer["no_cold_call_seats"] = json!(cold);
+    let nodes = |game: &Value| {
+        let tree = estimate_tree(&serde_json::from_value(game.clone()).unwrap());
+        tree.map_or(0, |tree| tree.nodes)
+    };
+    let calls = (3..nodes(&game)).contains(&nodes(&fewer));
+    if calls {
+        game = fewer;
+    }
     let mut many = d.pick(&[
         "three_way_table_v1",
         "three_way_table_v1",
@@ -530,8 +553,9 @@ fn play(number: u64) -> Result<String, String> {
         None => String::new(),
     };
     Ok(format!(
-        "{side_game}{} seats, {} spots, {many}, {plan}: one round {regrets:.1e} and {sums:.1e} \
+        "{side_game}{}{} seats, {} spots, {many}, {plan}: one round {regrets:.1e} and {sums:.1e} \
          apart, measured {measured:.1e}{nets}; {done}",
+        if calls { "calls off by seat, " } else { "" },
         cpu.cfg.positions.len(),
         cpu.nodes.len()
     ))
