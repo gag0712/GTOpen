@@ -351,8 +351,8 @@ impl SelfTest {
     /// Waves of 32, and shuffles and votes inside them.
     fn warp(&self) -> Checked {
         let kernel = self.module.load_function("st_warp").map_err(failed)?;
-        let out: CudaSlice<u32> = self.stream.alloc_zeros(11 * 128).map_err(failed)?;
-        // SAFETY: eleven words for each of 128 threads.
+        let out: CudaSlice<u32> = self.stream.alloc_zeros(12 * 128).map_err(failed)?;
+        // SAFETY: twelve words for each of 128 threads.
         unsafe {
             self.stream
                 .launch_builder(&kernel)
@@ -465,9 +465,17 @@ impl SelfTest {
     }
 }
 
+/// The lanes that say yes to the third vote of `st_warp`, a bit each, in the
+/// wave that begins with thread `first`.
+fn voters(first: u32) -> u32 {
+    (0..32).fold(0, |yes, lane| {
+        yes | (((first + lane + 1) % 3 == 0) as u32) << lane
+    })
+}
+
 /// What `st_warp` wrote: see there.
 fn check_warp(words: &[u32]) -> Result<(), String> {
-    for (t, w) in words.chunks(11).enumerate() {
+    for (t, w) in words.chunks(12).enumerate() {
         if w[0] != 32 {
             return Err(format!(
                 "the kernels run in waves of {} threads; they are written for 32",
@@ -504,6 +512,13 @@ fn check_warp(words: &[u32]) -> Result<(), String> {
             return Err(format!(
                 "thread {t} saw its wave vote {}, not {votes}",
                 w[10]
+            ));
+        }
+        let yes = voters((t - lane) as u32);
+        if w[11] != yes {
+            return Err(format!(
+                "thread {t} saw the lanes {:#x} of its wave say yes, not {yes:#x}",
+                w[11]
             ));
         }
     }
@@ -1068,7 +1083,8 @@ mod tests {
                     first + 31,
                     first,
                 ];
-                [vec![width, lane], number.map(|t| t + 1).into(), vec![votes]].concat()
+                let votes = vec![votes, voters(first)];
+                [vec![width, lane], number.map(|t| t + 1).into(), votes].concat()
             })
             .collect()
     }
@@ -1080,9 +1096,9 @@ mod tests {
         assert!(check_warp(&warp_words(64)).unwrap_err().contains("64"));
         // every word counts, in the first thread as in the last
         for thread in [0, 40, 127] {
-            for word in 0..11 {
+            for word in 0..12 {
                 let mut wrong = right.clone();
-                wrong[11 * thread + word] += 1;
+                wrong[12 * thread + word] += 1;
                 let said = check_warp(&wrong).unwrap_err();
                 assert!(word == 0 || said.contains(&format!("thread {thread} ")));
             }

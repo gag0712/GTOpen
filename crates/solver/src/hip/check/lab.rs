@@ -149,13 +149,22 @@ impl Case {
     /// Every raise at most once: few spots for many seats.
     const ONE_RAISE: &str =
         r#"{"stack": 6, "open_raises": [2], "max_raises": 1, "add_allin": false, "limp": false}"#;
-    pub const ALL: [Case; 26] = [
+    /// The kernels go other ways where a decision has more than four actions, and
+    /// where many of them lie side by side (`cfg` in preflop/gpu.rs).
+    const MANY_SIZES: Case = Case {
+        name: "three players, many sizes",
+        settings: r#"{"stack": 40, "open_raises": [2, 2.25, 2.5, 2.75, 3, 3.5, 4, 5],
+            "raise_mults": [2.25, 2.5, 3, 3.5, 4, 5]}"#,
+        ..Case::PLAIN
+    };
+    pub const ALL: [Case; 27] = [
         Case {
             name: "two players",
             seats: 2,
             ..Case::PLAIN
         },
         Case::PLAIN,
+        Case::MANY_SIZES,
         Case::DEALS,
         Case::PACKED,
         Case {
@@ -427,6 +436,7 @@ pub(super) fn speed() -> Checked<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preflop::estimate_tree;
 
     #[test]
     fn every_game_of_the_check_builds_and_the_cpu_solves_it() {
@@ -438,5 +448,14 @@ mod tests {
             let numbers = gaps.iter().chain(&evs);
             assert!(numbers.clone().all(|x| x.is_finite()), "{}", case.name);
         }
+    }
+
+    #[test]
+    fn a_game_of_the_check_has_many_actions_and_wide_levels() {
+        let s = Case::MANY_SIZES.game().unwrap();
+        let tree = estimate_tree(&s.cfg).unwrap().gpu;
+        println!("{} spots, {tree:?}", s.nodes.len());
+        assert!(tree.most_actions > 4);
+        assert!(tree.level_widths.iter().all(|&wide| wide >= 256));
     }
 }

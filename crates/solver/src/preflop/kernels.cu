@@ -15,6 +15,11 @@
 typedef unsigned int u32;
 #define NC 169
 #define MAX_NA 16
+// The lanes of a block when a launch has many of them (`cfg` in gpu.rs; when it
+// has few, every hand class gets a lane). Lane h then has the classes h, h + 64
+// and, below 41, h + 128, and the kernels that read the most take the three at
+// once: they wait for memory together and not one after the other.
+#define PF_WIDE 64
 
 // sigma for one (node, hand) from regrets (mode 0: max(r,0)/sum) or from
 // strategy sums (modes 1/2), uniform when the sum vanishes — identical to
@@ -64,6 +69,37 @@ extern "C" __global__ void pf_init_root(
     for (int k = i; k < tot; k += stride) reach[k] = cprob[k % NC];
 }
 
+// Runtime action counts (outside the common 2, 3 and 4). Keeping a
+// per-thread MAX_NA array here also costs the small cases registers and
+// scratch. Stream the row instead, in the same order as node_sigma.
+struct PfPolicy {
+    const float* row;
+    int count;
+    bool fixed, positive;
+    float sum;
+
+    __device__ __forceinline__ float weight(int a) const {
+        float v = row[(u32)a * NC];
+        return positive && !(v > 0.f) ? 0.f : v;
+    }
+    __device__ __forceinline__ float sigma(int a) const {
+        if (fixed) return weight(a);
+        return sum > 1e-12f ? weight(a) / sum : 1.f / (float)count;
+    }
+};
+
+__device__ __forceinline__ PfPolicy pf_policy(
+    int src, int mode, int na, u32 nd, u32 off, u32 h,
+    const u32* foff, const float* forced, const float* regrets, const float* strat)
+{
+    bool positive = src == 0 && mode == 0;
+    const float* row = src == 2 ? forced + foff[nd] : (positive ? regrets : strat) + off;
+    PfPolicy policy = {row + h, na, src == 2, positive, 0.f};
+    if (!policy.fixed)
+        for (int a = 0; a < na; a++) policy.sum += policy.weight(a);
+    return policy;
+}
+
 // Per-node reach/value blocks are addressed in 64-bit (size_t): n * np * 169
 // floats passes 2^32 on 40 GB cards long before the VRAM budget refuses the
 // tree. Arena offsets stay u32 (the host refuses arenas beyond 2^32 entries).
@@ -75,37 +111,53 @@ extern "C" __global__ void pf_init_root(
 // play), 2 = forced sigma (point lock / profile) read from forced[foff..].
 template<int NA>
 __device__ __forceinline__ void pf_down_impl(
-    const u32* __restrict__ nodes, int start, int count,
-    const int* __restrict__ actor_arr, const int* __restrict__ na_arr,
-    const u32* __restrict__ off_arr, const u32* __restrict__ cstart_arr,
+    u32 nd, int act, int runtime_na, u32 off, u32 cs, int src,
     const u32* __restrict__ children,
     const float* __restrict__ regrets, const float* __restrict__ strat,
-    const int* __restrict__ src_arr, const u32* __restrict__ foff_arr,
-    const float* __restrict__ forced,
+    const u32* __restrict__ foff_arr, const float* __restrict__ forced,
     const u32* __restrict__ reach_src,
     float* reach, int np, int mode)
 {
-    if (blockIdx.x >= (u32)count) return;
-    u32 nd = nodes[start + blockIdx.x];
-    int act = actor_arr[nd];
-    const int na = NA == 0 ? na_arr[nd] : NA;
-    u32 off = off_arr[nd];
-    u32 cs = cstart_arr[nd];
-    int src = src_arr[nd];
-    for (int h = threadIdx.x; h < NC; h += blockDim.x) {
-        float sig[NA == 0 ? MAX_NA : NA];
-        if (src == 2) {
-            u32 fo = foff_arr[nd];
-            for (int a = 0; a < na; a++) sig[a] = forced[fo + (u32)a * NC + h];
-        } else if (src == 1 || mode != 0) {
-            node_sigma(strat, off, na, h, sig);
-        } else {
-            node_sigma_regret(regrets, off, na, h, sig);
+    const int na = NA == 0 ? runtime_na : NA;
+    // The actor's reach here, and the blocks its reach at the children goes to.
+    size_t own = (size_t)reach_src[(size_t)nd * np + act] * NC;
+    if (NA == 0) {
+        __shared__ u32 dest[MAX_NA];
+        if (threadIdx.x < (u32)na)
+            dest[threadIdx.x] = reach_src[(size_t)children[cs + threadIdx.x] * np + act];
+        __syncthreads();
+        for (u32 h = threadIdx.x; h < NC; h += blockDim.x) {
+            float r = reach[own + h];
+            if (r == 0.f) {
+                for (int a = 0; a < na; a++) reach[(size_t)dest[a] * NC + h] = r;
+            } else {
+                PfPolicy policy = pf_policy(src, mode, na, nd, off, h, foff_arr, forced, regrets, strat);
+                for (int a = 0; a < na; a++)
+                    reach[(size_t)dest[a] * NC + h] = r * policy.sigma(a);
+            }
         }
-        for (int a = 0; a < na; a++) {
-            u32 c = children[cs + a];
-            float r = reach[(size_t)reach_src[(size_t)nd * np + act] * NC + h];
-            reach[(size_t)reach_src[(size_t)c * np + act] * NC + h] = r * sig[a];
+    } else {
+        u32 to[NA == 0 ? 1 : NA];
+        for (int a = 0; a < na; a++) to[a] = reach_src[(size_t)children[cs + a] * np + act];
+        for (int h = threadIdx.x; h < NC; h += blockDim.x) {
+            float r = reach[own + h];
+            float sig[NA == 0 ? 1 : NA];
+            // A zero reach stays zero (including its sign) without reading
+            // a policy. Both paths use the same coalesced child stores.
+            if (r == 0.f) {
+                for (int a = 0; a < na; a++) sig[a] = r;
+            } else {
+                if (src == 2) {
+                    u32 fo = foff_arr[nd];
+                    for (int a = 0; a < na; a++) sig[a] = forced[fo + (u32)a * NC + h];
+                } else if (src == 1 || mode != 0) {
+                    node_sigma(strat, off, na, h, sig);
+                } else {
+                    node_sigma_regret(regrets, off, na, h, sig);
+                }
+                for (int a = 0; a < na; a++) sig[a] = r * sig[a];
+            }
+            for (int a = 0; a < na; a++) reach[(size_t)to[a] * NC + h] = sig[a];
         }
     }
 }
@@ -122,35 +174,48 @@ extern "C" __global__ void pf_down(
     float* reach, int np, int mode)
 {
     if (blockIdx.x >= (u32)count) return;
-    const int na = na_arr[nodes[start + blockIdx.x]];
-    if (na == 2) pf_down_impl<2>(nodes, start, count, actor_arr, na_arr, off_arr, cstart_arr, children, regrets, strat, src_arr, foff_arr, forced, reach_src, reach, np, mode);
-    else if (na == 3) pf_down_impl<3>(nodes, start, count, actor_arr, na_arr, off_arr, cstart_arr, children, regrets, strat, src_arr, foff_arr, forced, reach_src, reach, np, mode);
-    else if (na == 4) pf_down_impl<4>(nodes, start, count, actor_arr, na_arr, off_arr, cstart_arr, children, regrets, strat, src_arr, foff_arr, forced, reach_src, reach, np, mode);
-    else pf_down_impl<0>(nodes, start, count, actor_arr, na_arr, off_arr, cstart_arr, children, regrets, strat, src_arr, foff_arr, forced, reach_src, reach, np, mode);
+    // Everything about the node is read before the branch on its actions.
+    u32 nd = nodes[start + blockIdx.x];
+    int act = actor_arr[nd], na = na_arr[nd], src = src_arr[nd];
+    u32 off = off_arr[nd], cs = cstart_arr[nd];
+    if (na == 2) pf_down_impl<2>(nd, act, na, off, cs, src, children, regrets, strat, foff_arr, forced, reach_src, reach, np, mode);
+    else if (na == 3) pf_down_impl<3>(nd, act, na, off, cs, src, children, regrets, strat, foff_arr, forced, reach_src, reach, np, mode);
+    else if (na == 4) pf_down_impl<4>(nd, act, na, off, cs, src, children, regrets, strat, foff_arr, forced, reach_src, reach, np, mode);
+    else pf_down_impl<0>(nd, act, na, off, cs, src, children, regrets, strat, foff_arr, forced, reach_src, reach, np, mode);
 }
 
-// Compute each reach total using the original 256-lane addition tree.
-// Only 169 inputs exist: 128 threads reproduce the first 128 pair sums,
-// then perform exactly the same 64/32/.../1 reductions. Launch with 128 lanes.
+// Compute each reach total using the original 256-lane addition tree. Only 169
+// inputs exist, so one warp does it without barriers: the tree's first three
+// steps (128, 64 and 32 lanes apart) join up to six inputs of a lane, and
+// shuffles are the steps 16/8/4/2/1. Launch with 128 lanes: the other three
+// warps leave at once.
 extern "C" __global__ void pf_reach_mass(
     const float* __restrict__ reach, float* mass)
 {
-    __shared__ float smem[128];
     u32 h = threadIdx.x;
-    float lo = 0.f, hi = 0.f;
-    lo += reach[(size_t)blockIdx.x * NC + h];
-    if (h + 128 < NC) hi += reach[(size_t)blockIdx.x * NC + h + 128];
-    smem[h] = lo + hi;
-    __syncthreads();
-    for (int step = 64; step > 0; step >>= 1) {
-        if (h < (u32)step) smem[h] += smem[h + step];
-        __syncthreads();
+    if (h >= 32) return;
+    const float* r = reach + (size_t)blockIdx.x * NC + h;
+    float last = 0.f;
+    if (h + 160 < NC) last += r[160];
+    // (0.f + x is the tree's own first step: it turns a negative zero positive)
+    float a = (0.f + r[0]) + (0.f + r[128]), b = (0.f + r[32]) + last;
+    float c = 0.f + r[64], d = 0.f + r[96];
+    float sum = (a + c) + (b + d);
+    #pragma unroll
+    for (int step = 16; step > 0; step >>= 1) {
+        float add = __shfl_down_sync(0xffffffff, sum, step);
+        if (h < (u32)step) sum += add;
     }
-    if (h == 0) mass[blockIdx.x] = smem[0];
+    if (h == 0) mass[blockIdx.x] = sum;
 }
 
 // One normalized equity vector per distinct required opponent reach block.
 // Each hero dot product keeps the original opponent-class accumulation order.
+//
+// Classes the opponent does not hold would add zero. In a launch of many blocks
+// the first warp lists the others and the products run over the list, as
+// strategies that are being learned leave most classes out of most ranges. In a
+// launch of few the card has lanes to spare, and the list would only cost time.
 extern "C" __global__ void pf_equities(
     const u32* __restrict__ work, u32 start,
     const u32* __restrict__ blocks, const float* __restrict__ eqtab,
@@ -159,19 +224,57 @@ extern "C" __global__ void pf_equities(
 {
     u32 slot = work[start + blockIdx.x];
     u32 block = blocks[slot];
-    __shared__ float rq[NC];
-    for (int j = threadIdx.x; j < NC; j += blockDim.x)
-        rq[j] = reach[(size_t)block * NC + j];
-    __syncthreads();
-    for (int h = threadIdx.x; h < NC; h += blockDim.x) {
-        float value = 0.f;
-        if (mass[block] > 0.f) {
-            float d = 0.f;
-            for (int j = 0; j < NC; j++) d += eqtab[(u32)j * NC + h] * rq[j];
-            value = d / mass[block];
-        }
-        cache[(size_t)slot * NC + h] = value;
+    float total = mass[block];
+    float* out = cache + (size_t)slot * NC;
+    if (!(total > 0.f)) {
+        for (u32 h = threadIdx.x; h < NC; h += blockDim.x) out[h] = 0.f;
+        return;
     }
+    __shared__ float rq[NC];
+    u32 h = threadIdx.x;
+    if (blockDim.x != PF_WIDE) {
+        for (u32 j = h; j < NC; j += blockDim.x) rq[j] = reach[(size_t)block * NC + j];
+        __syncthreads();
+        for (; h < NC; h += blockDim.x) {
+            float d = 0.f;
+            #pragma unroll 8
+            for (u32 j = 0; j < NC; j++) d += eqtab[j * NC + h] * rq[j];
+            out[h] = d / total;
+        }
+        return;
+    }
+    // The classes held, in order: their reach and their row in the table.
+    __shared__ u32 row[NC];
+    __shared__ u32 held;
+    if (h < 32) {
+        u32 before = 0;
+        for (u32 tile = 0; tile < NC; tile += 32) {
+            u32 j = tile + h;
+            float r = j < NC ? reach[(size_t)block * NC + j] : 0.f;
+            u32 bits = __ballot_sync(0xffffffff, r != 0.f);
+            if (r != 0.f) {
+                u32 index = before + __popc(bits & ((1u << h) - 1));
+                rq[index] = r;
+                row[index] = j * NC;
+            }
+            before += __popc(bits);
+        }
+        if (h == 0) held = before;
+    }
+    __syncthreads();
+    const bool third = h + 2 * PF_WIDE < NC;
+    float d = 0.f, d1 = 0.f, d2 = 0.f;
+    #pragma unroll 8
+    for (u32 i = 0; i < held; i++) {
+        const float* line = eqtab + row[i] + h;
+        float r = rq[i];
+        d += line[0] * r;
+        d1 += line[PF_WIDE] * r;
+        if (third) d2 += line[2 * PF_WIDE] * r;
+    }
+    out[h] = d / total;
+    out[h + PF_WIDE] = d1 / total;
+    if (third) out[h + 2 * PF_WIDE] = d2 / total;
 }
 
 // Reset the scratch before each traverser. No host readback or dynamic launch.
@@ -179,6 +282,27 @@ extern "C" __global__ void pf_multiway_clear_active(u32* active, u32 count)
 {
     u32 slot = blockIdx.x * blockDim.x + threadIdx.x;
     if (slot < count) active[slot] = 0;
+}
+
+// The first warp fetches all other seats in parallel. Multiply their
+// masses in ascending seat order, including folded seats.
+__device__ __forceinline__ float pf_block_mass(
+    u32 nd, int p, int np, const u32* reach_src, const float* reach_mass,
+    float* by_seat = nullptr)
+{
+    __shared__ float prob;
+    int lane = threadIdx.x;
+    if (lane < 32) {
+        float m = lane < np && lane != p
+            ? reach_mass[reach_src[(size_t)nd * np + lane]] : 1.f;
+        if (by_seat && lane < np) by_seat[lane] = m;
+        float value = 1.f;
+        for (int q = 0; q < np; q++)
+            if (q != p) value *= __shfl_sync(0xffffffff, m, q);
+        if (lane == 0) prob = value;
+    }
+    __syncthreads();
+    return prob;
 }
 
 // Counterfactual probability excludes p, but includes folded opponents.
@@ -311,6 +435,49 @@ __constant__ float PF_MW_W3[3] = {0.277777777777778f, 0.444444444444444f, 0.2777
 __constant__ float PF_MW_T4[4] = {0.069431844202974f, 0.330009478207572f, 0.669990521792428f, 0.930568155797026f};
 __constant__ float PF_MW_W4[4] = {0.173927422568727f, 0.326072577431273f, 0.326072577431273f, 0.173927422568727f};
 
+// Shared by the plain and packed side-pot readers. settle_pots emits one
+// pot per distinct live investment level (at most nine), in ascending
+// order. A seat can only leave the masks. Look up its CDF row once and
+// give each pot its own list, so no barrier is needed between pots.
+template<typename Offset>
+__device__ __forceinline__ void pf_pot_rows(
+    u32 q, u32 own, u32 first, u32 end, const int* mask,
+    Offset base, Offset rows[][8])
+{
+    for (u32 k = first; k < end; k++) {
+        u32 opponents = (u32)mask[k] & ~own;
+        if (!((opponents >> q) & 1)) break;
+        rows[k - first][__popc(opponents & ((1u << q) - 1))] = base;
+    }
+}
+
+// Gather both endpoints for all opponents before the multiply chains.
+// Flattening this small, fully unrolled rectangle lets the compiler issue
+// the independent loads together even with eight opponents. Each point
+// still multiplies in seat order, and the sum still advances in point order.
+template<int Points, int Opponents>
+__device__ __forceinline__ float pf_integrate_sample(
+    float total, const float* less, const float* tied)
+{
+    float product[Points];
+    #pragma unroll
+    for (int t = 0; t < Points; t++) product[t] = 1.f;
+    #pragma unroll
+    for (int term = 0; term < Points * Opponents; term++) {
+        int t = term / Opponents, q = term % Opponents;
+        float point = Points == 2 ? PF_MW_T2[t] : Points == 3 ? PF_MW_T3[t]
+                    : Points == 4 ? PF_MW_T4[t] : PF_MW_T[t];
+        product[t] *= less[q] + point * tied[q];
+    }
+    #pragma unroll
+    for (int t = 0; t < Points; t++) {
+        float weight = Points == 2 ? PF_MW_W2[t] : Points == 3 ? PF_MW_W3[t]
+                     : Points == 4 ? PF_MW_W4[t] : PF_MW_W[t];
+        total += weight * product[t];
+    }
+    return total;
+}
+
 template<int Q, int O>
 __device__ __forceinline__ float pf_multiway_sum(
     u32 h, const size_t* opponent_bases, const float* cdf,
@@ -321,25 +488,23 @@ __device__ __forceinline__ float pf_multiway_sum(
     for (u32 local = 0; local < sample_count; local++) {
         size_t hand = (size_t)(sample_start + local) * NC + h;
         u32 lo = lower[hand], hi = upper[hand];
-        float product[Q];
-        #pragma unroll
-        for (int t = 0; t < Q; t++) product[t] = 1.f;
+        float less[O], tied[O];
         #pragma unroll
         for (int q = 0; q < O; q++) {
             size_t base = opponent_bases[q] + (size_t)local * (NC + 1);
-            float less = cdf[base + lo];
-            float equal = fmaxf(0.f, cdf[base + hi] - less);
-            #pragma unroll
-            for (int t = 0; t < Q; t++) {
-                float point = Q == 2 ? PF_MW_T2[t] : Q == 3 ? PF_MW_T3[t] : Q == 4 ? PF_MW_T4[t] : PF_MW_T[t];
-                product[t] *= less + point * equal;
+            // Keep seven or eight opponents from pinning 14 or 16
+            // registers across the CUDA loop. The narrow and
+            // packed readers use the generated expression above.
+            #ifdef __CUDACC_RTC__
+            if (O >= 7 && sizeof(*opponent_bases) == 8) {
+                const volatile auto* rows = opponent_bases;
+                base = rows[q] + local * (NC + 1);
             }
+            #endif
+            less[q] = cdf[base + lo];
+            tied[q] = fmaxf(0.f, cdf[base + hi] - less[q]);
         }
-        #pragma unroll
-        for (int t = 0; t < Q; t++) {
-            float weight = Q == 2 ? PF_MW_W2[t] : Q == 3 ? PF_MW_W3[t] : Q == 4 ? PF_MW_W4[t] : PF_MW_W[t];
-            sum += weight * product[t];
-        }
+        sum = pf_integrate_sample<Q, O>(sum, less, tied);
     }
     return sum;
 }
@@ -355,31 +520,38 @@ extern "C" __global__ void pf_multiway_terminal(
     u32 sample_start, u32 sample_count, u32 batch_capacity, u32 samples,
     const u32* __restrict__ val_slot, float* val)
 {
+    float prob = terminal_prob[blockIdx.x];
+    if (sample_start != 0 && prob <= 0.f) return;
     u32 nd = terms[blockIdx.x];
     int lv = live[nd];
     if (!((lv >> p) & 1)) return; // already handled by the ordinary terminal
-    __shared__ float prob;
-    __shared__ size_t opponent_bases[9];
-    __shared__ int nopponents;
-    if (threadIdx.x == 0) {
-        prob = terminal_prob[blockIdx.x];
-        nopponents = 0;
-        if (!(prob <= 0.f)) {
-            for (int q = 0; q < np; q++) {
-                if (q == p || !((lv >> q) & 1)) continue;
+    // All terminal launches use 192 lanes. A live zero-mass terminal
+    // needs just one clear, and folded seats keep their previous value.
+    u32 h = threadIdx.x;
+    if (prob <= 0.f) {
+        if (h < NC) val[(size_t)val_slot[nd] * NC + h] = 0.f;
+    } else {
+        // Fetch the independent slot chains in parallel. The number of
+        // earlier live opponents gives each seat its original product order.
+        u32 opponents = (u32)lv & ~(1u << p);
+        __shared__ size_t opponent_bases[9];
+        if (h < (u32)np) {
+            int q = h;
+            if ((opponents >> q) & 1) {
+                int index = __popc(opponents & ((1u << q) - 1));
                 u32 source = reach_src[(size_t)nd * np + q];
                 u32 global_slot = slots[source];
                 u32 cdf_slot = compact
                     ? compact_slots[(size_t)p * union_slots + global_slot] : global_slot;
+                // The generators of the other programs look for this line.
                 // Cast before multiplying: large CDF caches exceed 32-bit offsets.
-                opponent_bases[nopponents++] = (size_t)cdf_slot * batch_capacity * (NC + 1);
+                opponent_bases[index] = (size_t)cdf_slot * batch_capacity * (NC + 1);
             }
         }
-    }
-    __syncthreads();
-    for (u32 h = threadIdx.x; h < NC; h += blockDim.x) {
+        __syncthreads();
+        if (h >= NC) return;
+        int nopponents = __popc(opponents);
         size_t at = (size_t)val_slot[nd] * NC + h;
-        if (prob <= 0.f) { if (sample_start == 0) val[at] = 0.f; continue; }
         // Q-point Gauss is exact through degree 2Q-1. The degree here is the
         // number of opponents, so common 3/4-player pots need only two points.
         // Live multiway terminals have exactly 2..8 opponents. The switch
@@ -417,34 +589,29 @@ extern "C" __global__ void pf_multiway_terminal_minimal(
     u32 nd = terms[blockIdx.x];
     int lv = live[nd];
     if (!((lv >> p) & 1)) return; // already handled by the ordinary terminal
-    __shared__ float prob;
+    float prob = pf_block_mass(nd, p, np, reach_src, reach_mass);
     __shared__ size_t opponent_bases[9];
-    __shared__ int nopponents;
-    if (threadIdx.x == 0) {
-        // Same ascending opponent order as original/prepared probability.
-        // Includes folded opponents, never own reach; refreshed every batch.
-        prob = 1.f;
-        for (int q = 0; q < np; q++) {
-            if (q == p) continue;
-            prob *= reach_mass[reach_src[(size_t)nd * np + q]];
+    u32 opponents = (u32)lv & ~(1u << p);
+    if (!(prob <= 0.f)) {
+        int q = threadIdx.x;
+        if (q < np && ((opponents >> q) & 1)) {
+            int index = __popc(opponents & ((1u << q) - 1));
+            u32 source = reach_src[(size_t)nd * np + q];
+            u32 global_slot = slots[source];
+            u32 cdf_slot = compact
+                ? compact_slots[(size_t)p * union_slots + global_slot] : global_slot;
+            opponent_bases[index] = (size_t)cdf_slot * batch_capacity * (NC + 1);
         }
-        nopponents = 0;
-        if (!(prob <= 0.f)) {
-            for (int q = 0; q < np; q++) {
-                if (q == p || !((lv >> q) & 1)) continue;
-                u32 source = reach_src[(size_t)nd * np + q];
-                u32 global_slot = slots[source];
-                u32 cdf_slot = compact
-                    ? compact_slots[(size_t)p * union_slots + global_slot] : global_slot;
-                // Cast before multiplying: large CDF caches exceed 32-bit offsets.
-                opponent_bases[nopponents++] = (size_t)cdf_slot * batch_capacity * (NC + 1);
-            }
-        }
+        __syncthreads();
     }
-    __syncthreads();
-    for (u32 h = threadIdx.x; h < NC; h += blockDim.x) {
+    int nopponents = __popc(opponents);
+    u32 h = threadIdx.x;
+    if (h < NC) {
         size_t at = (size_t)val_slot[nd] * NC + h;
-        if (prob <= 0.f) { if (sample_start == 0) val[at] = 0.f; continue; }
+        if (prob <= 0.f) {
+            if (sample_start == 0) val[at] = 0.f;
+            return;
+        }
         // Q-point Gauss is exact through degree 2Q-1. The degree here is the
         // number of opponents, so common 3/4-player pots need only two points.
         // Live multiway terminals have exactly 2..8 opponents. The switch
@@ -489,6 +656,7 @@ __device__ __forceinline__ void pf_terminal_impl(
     const u32* __restrict__ eq_slots, const float* __restrict__ eq_cache,
     int use_eq_cache, unsigned long long eq_cache_stride, int use_multiway, const u32* __restrict__ val_slot, float* val)
 {
+    const u32 width = blockDim.x;
     const int np = NP == 0 ? runtime_np : NP;
     if (blockIdx.x >= (u32)count) return;
     u32 nd = terms[blockIdx.x];
@@ -500,87 +668,93 @@ __device__ __forceinline__ void pf_terminal_impl(
     if ((use_multiway & 1) && k == 2 && __popc((u32)lv) >= 3 && ((lv >> p) & 1)) return;
     if ((use_multiway & 2) && k == 2 && __popc((u32)lv) == 2 && ((lv >> p) & 1)) return;
     if ((use_multiway & 4) && k == 2 && __popc((u32)lv) == 3 && ((lv >> p) & 1)) return;
-    // Generic seat counts otherwise spill dynamically indexed masses.
-    // Keep the faster direct-register path for the specialized 2/6/8 kernels.
-    __shared__ float block_mass[10];
-    __shared__ float block_prob;
-    float private_mass[NP == 0 ? 1 : NP];
-    float* mass = NP == 0 ? block_mass : private_mass;
+    // Load each seat in one lane. The common constant terminals only
+    // need the ordered product. The equity path looks up live seats below.
+    __shared__ float mass[10];
     float prob;
     if (NP == 0) {
-        if (threadIdx.x == 0) {
-            for (int q = 0; q < np; q++)
-                if (q != p) mass[q] = reach_mass[reach_src[(size_t)nd * np + q]];
-            float value = 1.f;
-            for (int q = 0; q < np; q++)
-                if (q != p) value *= mass[q];
-            block_prob = value;
-        }
-        __syncthreads();
-        prob = block_prob;
+        prob = pf_block_mass(nd, p, np, reach_src, reach_mass, mass);
+    } else if (NP == 2) {
+        prob = reach_mass[reach_src[(size_t)nd * np + (1 - p)]];
     } else {
-        for (int q = 0; q < np; q++)
-            if (q != p) mass[q] = reach_mass[reach_src[(size_t)nd * np + q]];
+        int lane = threadIdx.x & 31;
+        float m = lane < np && lane != p ? reach_mass[reach_src[(size_t)nd * np + lane]] : 1.f;
         prob = 1.f;
         for (int q = 0; q < np; q++)
-            if (q != p) prob *= mass[q];
+            if (q != p) prob *= __shfl_sync(0xffffffff, m, q);
     }
     float invp = inv[(size_t)nd * np + p];
-    for (int h = threadIdx.x; h < NC; h += blockDim.x) {
+    if (prob <= 0.f || k == 1 || !((lv >> p) & 1)) {
         float v;
-        if (prob <= 0.f) {
-            v = 0.f;
-        } else if (k == 1) {
-            v = prob * ((winner_arr[nd] == p) ? (potf[nd] - invp) : -invp);
-        } else if (!((lv >> p) & 1)) {
-            v = prob * (-invp);
+        if (prob <= 0.f) v = 0.f;
+        else if (k == 1) v = prob * ((winner_arr[nd] == p) ? (potf[nd] - invp) : -invp);
+        else v = prob * (-invp);
+        float* row = val + (size_t)val_slot[nd] * NC;
+        if (width == PF_WIDE) {
+            u32 h = threadIdx.x;
+            row[h] = v;
+            row[h + PF_WIDE] = v;
+            if (h + 2 * PF_WIDE < NC) row[h + 2 * PF_WIDE] = v;
         } else {
-            float eqp = 1.f;
-            for (int q = 0; q < np; q++) {
-                if (q == p || !((lv >> q) & 1) || mass[q] <= 0.f) continue;
-                u32 block = reach_src[(size_t)nd * np + q];
-                float equity;
-                if (use_eq_cache) {
-                    equity = eq_cache[(size_t)eq_slots[block] * NC + h];
-                } else {
-                    const float* rq = reach + (size_t)block * NC;
-                    float d = 0.f;
-                    for (int j = 0; j < NC; j++) d += eqtab[(u32)j * NC + h] * rq[j];
-                    equity = d / mass[q];
-                }
-                if (calib[nd] == 2) {
-                    float w = rw[(size_t)nd * np + p];
-                    int channel = w < 1.f ? 1 : 2;
-                    float relative;
-                    if (use_eq_cache) {
-                        relative = eq_cache[(size_t)channel*eq_cache_stride + (size_t)eq_slots[block]*NC+h];
-                    } else {
-                        const float* rq = reach + (size_t)block*NC;
-                        const float* table = eqtab + channel*NC*NC;
-                        float d=0.f;
-                        for (int j=0;j<NC;j++) d += table[j*NC+h]*rq[j];
-                        relative=d/mass[q];
-                    }
-                    float blend=fminf(fabsf(w-1.f)/0.08f,1.f);
-                    equity += blend*(relative-equity);
-                }
-                eqp *= equity;
-            }
-            float w = rw[(size_t)nd * np + p];
-            float share;
-            if (calib[nd] == 2) {
-                share = pots[nd] * eqp;
-            } else if (calib[nd]) {
-                float r = cbase[h] * w;
-                r = r < clip_lo ? clip_lo : (r > clip_hi ? clip_hi : r);
-                share = potg[nd] * eqp * r;
-            } else {
-                float pe = pots[nd];
-                share = pe * eqp * w;
-                if (share > pe) share = pe;
-            }
-            v = prob * (share - invp);
+            for (int h = threadIdx.x; h < NC; h += width) row[h] = v;
         }
+        return;
+    }
+    float w = rw[(size_t)nd * np + p];
+    bool adjust = calib[nd] == 2;
+    int channel = w < 1.f ? 1 : 2;
+    for (int h = threadIdx.x; h < NC; h += width) {
+        float eqp = 1.f;
+        for (int q = 0; q < np; q++) {
+            if (q == p || !((lv >> q) & 1)) continue;
+            u32 block = reach_src[(size_t)nd * np + q];
+            float mq = NP == 0 ? mass[q] : NP == 2 ? prob : reach_mass[block];
+            if (mq <= 0.f) continue;
+            float equity, relative = 0.f;
+            if (use_eq_cache) {
+                size_t at = (size_t)eq_slots[block] * NC + h;
+                equity = eq_cache[at];
+                if (adjust) relative = eq_cache[channel * eq_cache_stride + at];
+            } else {
+                const float* rq = reach + (size_t)block * NC;
+                float d = 0.f;
+                // In the direct path, fetch reach once for both dot
+                // products. 13 divides NC exactly. Each accumulator
+                // still advances in class order and divides only at the end.
+                if (adjust) {
+                    const float* table = eqtab + channel * NC * NC;
+                    #pragma unroll 13
+                    for (int j = 0; j < NC; j++) {
+                        float r = rq[j];
+                        d += eqtab[j * NC + h] * r;
+                        relative += table[j * NC + h] * r;
+                    }
+                } else {
+                    #pragma unroll 13
+                    for (int j = 0; j < NC; j++) d += eqtab[j * NC + h] * rq[j];
+                }
+                equity = d / mq;
+                if (adjust) relative /= mq;
+            }
+            if (adjust) {
+                float blend = fminf(fabsf(w - 1.f) / 0.08f, 1.f);
+                equity += blend * (relative - equity);
+            }
+            eqp *= equity;
+        }
+        float share;
+        if (adjust) {
+            share = pots[nd] * eqp;
+        } else if (calib[nd]) {
+            float r = cbase[h] * w;
+            r = r < clip_lo ? clip_lo : (r > clip_hi ? clip_hi : r);
+            share = potg[nd] * eqp * r;
+        } else {
+            float pe = pots[nd];
+            share = pe * eqp * w;
+            if (share > pe) share = pe;
+        }
+        float v = prob * (share - invp);
         val[(size_t)val_slot[nd] * NC + h] = v;
     }
 }
@@ -674,6 +848,7 @@ __device__ __forceinline__ void pf_up_impl(
     const float* __restrict__ reach,
     float* regrets, float* strat, const u32* __restrict__ val_slot, float* val)
 {
+    const u32 width = blockDim.x;
     if (blockIdx.x >= (u32)count) return;
     u32 nd = nodes[start + blockIdx.x];
     int act = actor_arr[nd];
@@ -682,45 +857,90 @@ __device__ __forceinline__ void pf_up_impl(
     u32 cs = cstart_arr[nd];
     int src = src_arr[nd];
     int learning = src == 0;
-    for (int h = threadIdx.x; h < NC; h += blockDim.x) {
+    // Only the runtime-width path shares the indirect child lookups.
+    // The small specializations keep their fixed-size arrays in registers.
+    __shared__ u32 child_slots[MAX_NA];
+    if (NA == 0) {
+        if (threadIdx.x < (u32)na) child_slots[threadIdx.x] = val_slot[children[cs + threadIdx.x]];
+        __syncthreads();
+    }
+    if (act != p && width == PF_WIDE) {
+        // Another seat decides. Sum the children once for all of this lane's classes.
+        u32 h = threadIdx.x;
+        bool third = h + 2 * PF_WIDE < NC;
+        float a0 = 0.f, a1 = 0.f, a2 = 0.f;
+        for (int a = 0; a < na; a++) {
+            u32 slot = NA == 0 ? child_slots[a] : val_slot[children[cs + a]];
+            const float* child = val + (size_t)slot * NC + h;
+            a0 += child[0];
+            a1 += child[width];
+            if (third) a2 += child[width * 2];
+        }
+        float* v = val + (size_t)val_slot[nd] * NC + h;
+        v[0] = a0;
+        v[width] = a1;
+        if (third) v[width * 2] = a2;
+        return;
+    }
+    for (int h = threadIdx.x; h < NC; h += width) {
         float out;
-        if (act == p) {
-            if (mode == 2 || (mode == 3 && learning)) {
-                out = -3.0e38f;
+        if (act != p) {
+            out = 0.f;
+            for (int a = 0; a < na; a++) {
+                u32 slot = NA == 0 ? child_slots[a] : val_slot[children[cs + a]];
+                out += val[(size_t)slot * NC + h];
+            }
+        } else if (mode == 2 || (mode == 3 && learning)) {
+            out = -3.0e38f;
+            for (int a = 0; a < na; a++) {
+                u32 slot = NA == 0 ? child_slots[a] : val_slot[children[cs + a]];
+                float v = val[(size_t)slot * NC + h];
+                if (v > out) out = v;
+            }
+        } else if (NA == 0) {
+            // At a learning node the row uses regrets. Accumulate strategy
+            // sums while sigma is live, before updating any of the regrets.
+            PfPolicy policy = pf_policy(src, mode, na, nd, off, h, foff_arr, forced, regrets, strat);
+            const bool update = mode == 0 && learning;
+            float rp = update ? reach[(size_t)reach_src[(size_t)nd * np + p] * NC + h] : 0.f;
+            out = 0.f;
+            for (int a = 0; a < na; a++) {
+                float v = val[(size_t)child_slots[a] * NC + h];
+                float sigma = policy.sigma(a);
+                out += sigma * v;
+                if (rp != 0.f) strat[off + (u32)a * NC + h] += rp * sigma;
+            }
+            if (update) {
                 for (int a = 0; a < na; a++) {
-                    float v = val[(size_t)val_slot[children[cs + a]] * NC + h];
-                    if (v > out) out = v;
-                }
-            } else {
-                // This node's arenas have not been updated yet in the up
-                // sweep. Recompute the exact down-sweep probabilities here
-                // instead of storing a full arena at every player's sweep.
-                float sig[NA == 0 ? MAX_NA : NA];
-                if (src == 2) {
-                    u32 fo = foff_arr[nd];
-                    for (int a = 0; a < na; a++) sig[a] = forced[fo + (u32)a * NC + h];
-                } else if (src == 1 || mode != 0) {
-                    node_sigma(strat, off, na, h, sig);
-                } else {
-                    node_sigma_regret(regrets, off, na, h, sig);
-                }
-                out = 0.f;
-                for (int a = 0; a < na; a++)
-                    out += sig[a] *
-                           val[(size_t)val_slot[children[cs + a]] * NC + h];
-                if (mode == 0 && learning) {
-                    float rp = reach[(size_t)reach_src[(size_t)nd * np + p] * NC + h];
-                    for (int a = 0; a < na; a++) {
-                        u32 ix = off + (u32)a * NC + h;
-                        regrets[ix] += val[(size_t)val_slot[children[cs + a]] * NC + h] - out;
-                        strat[ix] += rp * sig[a];
-                    }
+                    u32 idx = off + (u32)a * NC + h;
+                    regrets[idx] += val[(size_t)child_slots[a] * NC + h] - out;
                 }
             }
         } else {
-            out = 0.f;
+            // This node's arenas have not been updated yet in the up
+            // sweep. Recompute the exact down-sweep probabilities here
+            // instead of storing a full arena at every player's sweep.
+            float sig[NA == 0 ? 1 : NA];
+            if (src == 2) {
+                u32 fo = foff_arr[nd];
+                for (int a = 0; a < na; a++) sig[a] = forced[fo + (u32)a * NC + h];
+            } else if (src == 1 || mode != 0) {
+                node_sigma(strat, off, na, h, sig);
+            } else {
+                node_sigma_regret(regrets, off, na, h, sig);
+            }
+            float v[NA == 0 ? 1 : NA];
             for (int a = 0; a < na; a++)
-                out += val[(size_t)val_slot[children[cs + a]] * NC + h];
+                v[a] = val[(size_t)val_slot[children[cs + a]] * NC + h];
+            out = 0.f;
+            for (int a = 0; a < na; a++) out += sig[a] * v[a];
+            if (mode == 0 && learning) {
+                float rp = reach[(size_t)reach_src[(size_t)nd * np + p] * NC + h];
+                for (int a = 0; a < na; a++) regrets[off + (u32)a * NC + h] += v[a] - out;
+                // A hand that does not get here adds nothing to its sums.
+                if (rp != 0.f)
+                    for (int a = 0; a < na; a++) strat[off + (u32)a * NC + h] += rp * sig[a];
+            }
         }
         val[(size_t)val_slot[nd] * NC + h] = out;
     }
@@ -761,10 +981,26 @@ extern "C" __global__ void pf_discount_nodes(
     int len = na_arr[nd] * NC;
     u32 off = off_arr[nd];
     int frozen = (src_arr[nd] == 1) || (((frozen_mask >> actor_arr[nd]) & 1u) != 0);
-    for (int k = threadIdx.x; k < len; k += blockDim.x) {
-        float r = regrets[off + k];
-        regrets[off + k] = r * (r > 0.f ? pos : neg);
-        if (!frozen) strat[off + k] *= sd;
+    // Issue two independent rows of coalesced loads before the stores.
+    const int width = 2;
+    for (int k = threadIdx.x; k < len; k += width * blockDim.x) {
+        float r[width], v[width];
+        #pragma unroll
+        for (int i = 0; i < width; i++) {
+            int j = k + i * blockDim.x;
+            if (j < len) {
+                r[i] = regrets[off + j];
+                if (!frozen) v[i] = strat[off + j];
+            }
+        }
+        #pragma unroll
+        for (int i = 0; i < width; i++) {
+            int j = k + i * blockDim.x;
+            if (j < len) {
+                regrets[off + j] = r[i] * (r[i] > 0.f ? pos : neg);
+                if (!frozen) strat[off + j] = v[i] * sd;
+            }
+        }
     }
 }
 
@@ -813,15 +1049,8 @@ extern "C" __global__ void pf_side_pot_terminal(
     int coupled, int table, const u32* __restrict__ val_slot, float* val)
 {
     u32 nd = terms[blockIdx.x];
-    __shared__ float prob;
     __shared__ float s_won[NC];
-    if (threadIdx.x == 0) {
-        float value = 1.f;
-        for (int q = 0; q < np; q++)
-            if (q != p) value *= reach_mass[reach_src[(size_t)nd * np + q]];
-        prob = value;
-    }
-    __syncthreads();
+    float prob = pf_block_mass(nd, p, np, reach_src, reach_mass);
     int lv = live[nd];
     float invp = invested[(size_t)nd * np + p];
     if (prob <= 0.f) {
@@ -865,37 +1094,27 @@ extern "C" __global__ void pf_side_pot_terminal(
 
 // One coupled-model pot: sum over this batch's particles of the Gauss-Legendre
 // tie-sharing integral, the same formula as pf_multiway_sum. In packed tables
-// (`offsets`, see static_cdf.rs) a particle has a place for each group of
-// classes that tie and no more: `lower` is the group, the next place its end.
+// (see static_cdf.rs) a particle has a place for each group of classes that tie
+// and no more: `lower` is the group, the next place its end, and `begin` says
+// where each particle of the batch has its places.
 template<int Q, int O>
 __device__ __forceinline__ float pf_side_pot_sum(
     u32 h, const size_t* pot_bases, const float* cdf, const u32* lower, const u32* upper,
-    const u32* offsets, u32 sample_start, u32 sample_count)
+    bool packed, const u32* begin, u32 sample_start, u32 sample_count)
 {
     float total = 0.f;
     for (u32 i = 0; i < sample_count; i++) {
         size_t hand = (size_t)(sample_start + i) * NC + h;
-        u32 lo = lower[hand], hi = offsets ? lo + 1 : upper[hand];
-        size_t local = offsets ? offsets[sample_start + i] - offsets[sample_start] : (size_t)i * (NC + 1);
-        float product[Q];
-        #pragma unroll
-        for (int t = 0; t < Q; t++) product[t] = 1.f;
+        u32 lo = lower[hand], hi = packed ? lo + 1 : upper[hand];
+        size_t local = packed ? begin[i] : (size_t)i * (NC + 1);
+        float less[O], tied[O];
         #pragma unroll
         for (int q = 0; q < O; q++) {
             size_t row = pot_bases[q] + local;
-            float less = cdf[row + lo];
-            float equal = fmaxf(0.f, cdf[row + hi] - less);
-            #pragma unroll
-            for (int t = 0; t < Q; t++) {
-                float point = Q == 2 ? PF_MW_T2[t] : Q == 3 ? PF_MW_T3[t] : Q == 4 ? PF_MW_T4[t] : PF_MW_T[t];
-                product[t] *= less + point * equal;
-            }
+            less[q] = cdf[row + lo];
+            tied[q] = fmaxf(0.f, cdf[row + hi] - less[q]);
         }
-        #pragma unroll
-        for (int t = 0; t < Q; t++) {
-            float weight = Q == 2 ? PF_MW_W2[t] : Q == 3 ? PF_MW_W3[t] : Q == 4 ? PF_MW_W4[t] : PF_MW_W[t];
-            total += weight * product[t];
-        }
+        total = pf_integrate_sample<Q, O>(total, less, tied);
     }
     return total;
 }
@@ -917,46 +1136,48 @@ extern "C" __global__ void pf_side_pot_multiway(
 {
     u32 nd = terms[blockIdx.x];
     if (!((live[nd] >> p) & 1)) return;
-    __shared__ float prob;
-    __shared__ size_t pot_bases[9];
-    __shared__ int pot_opponents;
-    if (threadIdx.x == 0) {
-        float value = 1.f;
-        for (int q = 0; q < np; q++)
-            if (q != p) value *= reach_mass[reach_src[(size_t)nd * np + q]];
-        prob = value;
-    }
-    __syncthreads();
+    u32 h = threadIdx.x;
+    float prob = pf_block_mass(nd, p, np, reach_src, reach_mass);
     if (prob <= 0.f) return;
-    for (u32 k = start[blockIdx.x]; k < start[blockIdx.x + 1]; k++) {
-        int m = mask[k];
-        if (!((m >> p) & 1) || __popc((u32)m) < 3 || (table && __popc((u32)m) == 3)) continue;
-        __syncthreads(); // the previous pot's readers are done with pot_bases
-        if (threadIdx.x == 0) {
-            int c = 0;
-            for (int q = 0; q < np; q++) {
-                if (q == p || !((m >> q) & 1)) continue;
-                u32 global_slot = slots[reach_src[(size_t)nd * np + q]];
-                u32 cdf_slot = compact
-                    ? compact_slots[(size_t)p * union_slots + global_slot] : global_slot;
-                pot_bases[c++] = (size_t)cdf_slot * row_stride;
-            }
-            pot_opponents = c;
-        }
-        __syncthreads();
-        float scale = prob * amount[k];
-        for (u32 h = threadIdx.x; h < NC; h += blockDim.x) {
-            float sum;
-            switch (pot_opponents) {
-                case 2: sum = pf_side_pot_sum<2, 2>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
-                case 3: sum = pf_side_pot_sum<2, 3>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
-                case 4: sum = pf_side_pot_sum<3, 4>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
-                case 5: sum = pf_side_pot_sum<3, 5>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
-                case 6: sum = pf_side_pot_sum<4, 6>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
-                case 7: sum = pf_side_pot_sum<4, 7>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
-                default: sum = pf_side_pot_sum<5, 8>(h, pot_bases, cdf, lower, upper, offsets, sample_start, sample_count); break;
-            }
-            val[(size_t)val_slot[nd] * NC + h] += scale * sum / (float)samples;
-        }
+    u32 first = start[blockIdx.x], end = start[blockIdx.x + 1];
+    u32 own = 1u << p;
+    if (first == end || !(mask[first] & own)) return;
+    u32 opponents = (u32)mask[first] & ~own;
+    u32 minimum = table ? 3u : 2u;
+    if ((u32)__popc(opponents) < minimum) return;
+    __shared__ size_t rows[9][8];
+    if (h < (u32)np && ((opponents >> h) & 1)) {
+        u32 slot = slots[reach_src[(size_t)nd * np + h]];
+        u32 idx = compact ? compact_slots[(size_t)p * union_slots + slot] : slot;
+        pf_pot_rows(h, own, first, end, mask, (size_t)idx * row_stride, rows);
     }
+    // Packed tables come in batches of 32 particles at most. The second warp
+    // looks up where they begin while the first follows the seats to their rows.
+    const bool packed = offsets != nullptr;
+    __shared__ u32 begin[32];
+    u32 j = h - 32;
+    if (packed && j < sample_count)
+        begin[j] = offsets[sample_start + j] - offsets[sample_start];
+    __syncthreads();
+    if (h >= NC) return;
+    size_t at = (size_t)val_slot[nd] * NC + h;
+    float value = val[at];
+    for (u32 k = first; k < end; k++) {
+        u32 pot_opponents = (u32)__popc((u32)mask[k] & ~own);
+        if (!(mask[k] & own) || pot_opponents < minimum) break;
+        const size_t* pot_bases = rows[k - first];
+        float scale = prob * amount[k];
+        float sum;
+        switch (pot_opponents) {
+            case 2: sum = pf_side_pot_sum<2, 2>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+            case 3: sum = pf_side_pot_sum<2, 3>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+            case 4: sum = pf_side_pot_sum<3, 4>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+            case 5: sum = pf_side_pot_sum<3, 5>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+            case 6: sum = pf_side_pot_sum<4, 6>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+            case 7: sum = pf_side_pot_sum<4, 7>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+            default: sum = pf_side_pot_sum<5, 8>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+        }
+        value += scale * sum / (float)samples;
+    }
+    val[at] = value;
 }

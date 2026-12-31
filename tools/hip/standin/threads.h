@@ -196,6 +196,18 @@ static inline int __all_sync(unsigned int mask, int predicate)
     __syncwarp();
     return all;
 }
+static inline unsigned int __ballot_sync(unsigned int mask, int predicate)
+{
+    gto_whole(mask);
+    gto_block* b = gto_now;
+    unsigned int t = gto_number, first = t - t % GTO_WAVE, threads = blockDim.x * blockDim.y;
+    b->lane[t] = predicate != 0;
+    __syncwarp();
+    unsigned int yes = 0;
+    for (unsigned int i = first; i < first + GTO_WAVE && i < threads; i++) yes |= (unsigned int)b->lane[i] << (i - first);
+    __syncwarp();
+    return yes;
+}
 // (these on the card's memory, where blocks meet that run at the same time)
 static inline unsigned int atomicExch(unsigned int* at, unsigned int value)
 {
