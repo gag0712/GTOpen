@@ -877,6 +877,39 @@ pub(crate) fn left_to_gain(gain: f64) -> f64 {
     }
 }
 
+/// [`left_to_gain`] of what a card has measured in a spot. A number far under
+/// zero, or none at all, is no accuracy: the card fails, and the processor has
+/// to go on. What rounding does grows with the chips that change hands.
+#[cfg(any(feature = "card", all(feature = "metal", target_os = "macos"), test))]
+pub(crate) fn left_to_gain_by_card(
+    gain: f64,
+    config: &crate::tree::TreeConfig,
+) -> Result<f64, String> {
+    let chips = config.starting_pot + 2.0 * config.effective_stack;
+    if gain >= -1e-5 * chips {
+        Ok(left_to_gain(gain))
+    } else {
+        Err("it measured an accuracy that cannot be".into())
+    }
+}
+
+#[test]
+fn an_accuracy_that_cannot_be_is_a_failure_of_the_card() {
+    let config = crate::tree::TreeConfig {
+        starting_pot: 10.0,
+        effective_stack: 95.0,
+        ..Default::default()
+    };
+    let says = |gain| left_to_gain_by_card(gain, &config);
+    assert_eq!(says(0.02), Ok(0.02));
+    assert_eq!(says(0.0), Ok(0.0));
+    assert_eq!(says(-0.0001), Ok(0.0)); // rounding
+    assert!(says(-0.01).is_err());
+    assert!(says(-20.0).is_err());
+    assert!(says(f64::NAN).is_err());
+    assert!(says(f64::NEG_INFINITY).is_err());
+}
+
 /// One hand of `p` against EACH hand of the opponent, over every way the
 /// board can still run out: `[runouts the hand wins, runouts tied, runouts
 /// the two hands can both be in]` per opponent hand. `equity_for_spot` for

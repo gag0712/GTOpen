@@ -45,7 +45,7 @@ use rayon::prelude::*;
 use small::Small;
 
 use crate::{
-    best_response::left_to_gain,
+    best_response::left_to_gain_by_card,
     cfr::{Algorithm, Discounts, Solver},
     clusters::{self, Branch, Clusters},
     store::Store,
@@ -2100,12 +2100,14 @@ impl GpuSolver {
                 v[p] = dot(&roots[off..off + self.nh[p] as usize], p);
             }
         }
-        if solver.spot.tree.config.general_sum() {
+        let config = &solver.spot.tree.config;
+        let gain = if config.general_sum() {
             // With rake the game is not zero-sum: compare against actual EVs.
-            Ok(left_to_gain(((br[0] - v[0]) + (br[1] - v[1])) / 2.0))
+            ((br[0] - v[0]) + (br[1] - v[1])) / 2.0
         } else {
-            Ok(left_to_gain((br[0] + br[1]) / 2.0))
-        }
+            (br[0] + br[1]) / 2.0
+        };
+        left_to_gain_by_card(gain, config)
     }
 
     fn queue_evaluation(&mut self, raked: bool) -> Result<(), String> {
