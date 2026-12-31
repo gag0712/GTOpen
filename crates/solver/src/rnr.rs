@@ -473,16 +473,9 @@ impl Solver {
                 spot.showdown_values(node_idx, node, &dealt, p, &ro, out);
             }
             KIND_CHANCE => {
-                let dummy = Buf::filled(nh, 1.0);
-                self.chance_node(
-                    node,
-                    p,
-                    &dummy,
-                    reach_o2,
-                    dealt,
-                    out,
-                    |s, c, _rp, ro, d, o| s.eval_mix_into(c, p, ro, d, best, trust, o),
-                );
+                self.chance_node(node, p, &[], reach_o2, dealt, out, |s, c, _rp, ro, d, o| {
+                    s.eval_mix_into(c, p, ro, d, best, trust, o)
+                });
             }
             KIND_ACTION if self.river_at_once(node_idx) => {
                 let way = self.way(node_idx, p, reach_o2, false, |at, node, sigma| {

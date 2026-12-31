@@ -128,7 +128,8 @@ impl Solver {
         free: bool,
     ) -> Vec<f32> {
         let mut out = vec![0f32; self.spot.hands[p].len()];
-        self.br_into(node_idx, p, reach_o, dealt, free, None, &mut out);
+        self.sweep_at(node_idx)
+            .run(|| self.br_into(node_idx, p, reach_o, dealt, free, None, &mut out));
         out
     }
 
@@ -483,16 +484,9 @@ impl Solver {
                 spot.showdown_values(node_idx, node, &dealt, p, reach_o, out);
             }
             KIND_CHANCE => {
-                let reach_p_dummy = Buf::filled(nh, 1.0);
-                self.chance_node(
-                    node,
-                    p,
-                    &reach_p_dummy,
-                    reach_o,
-                    dealt,
-                    out,
-                    |s, c, _rp, ro, d, o| s.br_into(c, p, ro, d, free, rec, o),
-                );
+                self.chance_node(node, p, &[], reach_o, dealt, out, |s, c, _rp, ro, d, o| {
+                    s.br_into(c, p, ro, d, free, rec, o)
+                });
             }
             KIND_ACTION if self.river_at_once(node_idx) => {
                 let way = self.way(node_idx, p, reach_o, false, |at, node, sigma| {
@@ -666,7 +660,8 @@ impl Solver {
         free: bool,
     ) -> Vec<f32> {
         let mut out = vec![0f32; self.spot.hands[p].len()];
-        self.avg_into(node_idx, p, reach_o, dealt, free, None, &mut out);
+        self.sweep_at(node_idx)
+            .run(|| self.avg_into(node_idx, p, reach_o, dealt, free, None, &mut out));
         out
     }
 
@@ -698,16 +693,9 @@ impl Solver {
                 spot.showdown_values(node_idx, node, &dealt, p, reach_o, out);
             }
             KIND_CHANCE => {
-                let reach_p_dummy = Buf::filled(nh, 1.0);
-                self.chance_node(
-                    node,
-                    p,
-                    &reach_p_dummy,
-                    reach_o,
-                    dealt,
-                    out,
-                    |s, c, _rp, ro, d, o| s.avg_into(c, p, ro, d, free, policy, o),
-                );
+                self.chance_node(node, p, &[], reach_o, dealt, out, |s, c, _rp, ro, d, o| {
+                    s.avg_into(c, p, ro, d, free, policy, o)
+                });
             }
             // (a reply leaves out actions nobody takes: its endings come in
             // another order)
@@ -828,6 +816,10 @@ impl Solver {
     /// Exploitability of the current average strategy profile, in chips
     /// (average of both players' best-response gains).
     pub fn exploitability(&self) -> f64 {
+        self.sweep_at(0).run(|| self.exploitability_inner())
+    }
+
+    fn exploitability_inner(&self) -> f64 {
         if let Some(r) = self.rnr_active() {
             // "trust the read": convergence of the trust game (rnr.rs)
             return self.rnr_exploitability(&r);
