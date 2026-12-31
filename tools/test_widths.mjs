@@ -37,6 +37,13 @@ assert.equal(says(481, '.why-row .t', 'grid-column'), undefined, 'beside the bar
 // BLOCKERS with four sizes in a laptop's window: "Bet 2.15 (33%)" takes two lines, and the arrow is still there
 for (const width of [390, 1280, 1440]) assert.notEqual(says(width, '.bk-head', 'white-space'), 'nowrap', `at ${width} px`);
 
+// the row over the Preflop Lab's chart: its buttons take a line of their own where they do not fit beside the
+// rest, and one below the other on the narrowest phones
+for (const width of [320, 390, 1280, 1920]) {
+  assert.equal(says(width, '.pfl-nodetools', 'flex-wrap'), 'wrap', `at ${width} px`);
+  assert.equal(says(width, '.pfl-main > .pfl-nodehead', 'flex-wrap'), 'wrap', `at ${width} px`);
+}
+
 // the Preflop Lab's "Sizes by seat": its boxes are 90 px wide like the others of that side, where a phone has less
 assert.equal(says(360, '.pfl-position-sizes input', 'max-width'), '100%');
 

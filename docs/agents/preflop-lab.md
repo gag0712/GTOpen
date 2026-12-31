@@ -363,6 +363,30 @@ squeezes enabled. Older engines silently discard the new range on `table`, so
 the page gates it. Run `preflop_fold_to_4bet` with and without the `gpu` feature
 and `node tools/test_model_editor.mjs`.
 
+## The row above the chart
+
+One row, as wide as the grid (asked for on 2026-12-30 about the bars that stood
+there: "the stuff in between looks sloppily arranged"). `pixel_grid.js` writes
+the grid's width into `--grid-width` on the panel (`data-grid-width`), and the
+row, the study steps and the list of locks end there. Tests:
+`node tools/test_lab_row.mjs`, `node tools/test_widths.mjs`.
+
+- Left, what the grid shows and how far to trust it: STRAT / EV, a state tag, the
+  "not solved" warning with its steps, Evidence. Right, what can be done with it:
+  node locking, copy range. A new control goes into one of the two groups.
+- A state is one word (`.pfl-state`), its tip the rest: PREVIEW (`previewTip`), or
+  after a change of the locks OLD SOLVE with RE-SOLVE beside it, and RE-SOLVING
+  while that runs (`staleTag`). One of them at a time, and no bar over the grid: it
+  would move the grid each time a solve starts or ends. The tag must not be made
+  anew at every poll, or its tip closes under the mouse.
+- The locks have a line of their own, only while there are locks or a step to undo.
+- Over the row stands who acts on what and what each seat has in the pot
+  (`.pfl-who`). The original took that line away in its 1.115.3, because the strip
+  says it too; ours kept it.
+- While the lock box is open beside the grid, the grid can be narrower. The row and
+  the locks keep the width they had, or the button that opened the box would slip
+  from under the mouse.
+
 ## EV on the chart
 
 STRAT / EV above the chart colors it by what each hand makes at the decision on
@@ -436,7 +460,7 @@ colors and the kept values: `web/js/preflop_ev.js`; drawing: `drawChart` in
 A lock fixes how the seat to act plays ONE decision: that exact line, and none
 of the seat's other decisions (asked for in issue 312). Engine:
 `crates/solver/src/preflop/lock.rs` around `PreflopSolver::point_locks`; page:
-NODE LOCKING beside the chart (`web/js/preflop_lock.js`). Tests: `cargo test
+"node locking" above the chart (`web/js/preflop_lock.js`). Tests: `cargo test
 --release -p solver --test preflop_locks`, `cargo test --release -p server
 preflop_lock`, `node tools/test_preflop_lock.mjs`,
 `node tools/test_preflop_lock_box.mjs` (what is typed in the box goes with the
@@ -520,9 +544,12 @@ half filled in: `config()` throws then, so nothing that draws may call it bare).
 - The number boxes and the chips of the list are Browse's (`freqEditor`,
   `readFreqs`, `lockChip` in `web/js/browse.js`): a change there shows on both
   tabs, and so do the undo buttons and their keys. The box needs `locks` in the
-  reply, so the ready-made charts and an older server have none. Folded it is a
-  line above the chart, open a column beside it, on a phone it sits under the
-  chart.
+  reply, so the ready-made charts and an older server have none.
+- The button `#pfl-lock-open` in the row above the chart opens the box and closes
+  it, as the box's own heading does. Open it is a column beside the chart, on a
+  phone it is under the chart and the button scrolls to it. It is closed until the
+  player opens it, on both tabs together (`gtopen.lockOpen`). A pick in the chart
+  never opens it: the button names the pick.
 
 ## Pre-solved GTO charts (Range Lab data)
 
@@ -573,7 +600,7 @@ ranges are not solved (two solves of one game differ by tens of points there);
 below 1e-4 they are rough. The UI marks these spots (`web/js/preflop_reach.js`,
 `node tools/test_preflop_reach.mjs`). To study such a line, rule the seat with
 a profile or lock that takes the action and solve again. The UI's "How to study
-this line" steps (beside the title of a spot that is not solved;
+this line" steps (above the chart of a spot that is not solved;
 `web/js/preflop_study.js`, `node tools/test_preflop_study.mjs`) name both: the
 quick way locks the hands that should take the action at that one decision (a
 button goes there and opens the lock box), the long way is a player model, with

@@ -1,6 +1,6 @@
 // The words and numbers of the Preflop Lab's lock box and list of locks (web/js/preflop_lock.js).
 import assert from 'node:assert/strict';
-import { pathOf, lockAt, lockSpot, lockDoes, lockHow, lockMiss, playOf, wasText, staleText } from '../web/js/preflop_lock.js';
+import { pathOf, lockAt, lockSpot, lockDoes, lockHow, lockMiss, playOf, wasText, staleText, staleTag } from '../web/js/preflop_lock.js';
 import { formatPreflopView } from '../web/js/preflop_actions.js';
 
 // 3-handed 40 bb as the server sends it: BTN opens, SB folds, BB is locked to fold 70%
@@ -84,5 +84,13 @@ assert.match(staleText(view, { ...solve, drift: true }), /<b>RE-SOLVE<\/b> would
 assert.equal(staleText(view, { ...solve, running: true }), '', 'the solve that runs is adjusting');
 assert.equal(staleText(show(facingOpen, { locks_moved: false }), solve), '');
 assert.equal(staleText(null, solve), '');
+// one word above the chart, and that line is its tip
+assert.deepEqual(staleTag(view, solve), { word: 'OLD SOLVE', tip: staleText(view, solve) });
+assert.equal(staleTag(show(facingOpen, { locks_moved: false }), solve), null);
+assert.equal(staleTag(show(facingOpen, { locks_moved: false }), { ...solve, running: true }), null, 'a solve that has nothing to do with the locks');
+assert.equal(staleTag(null, { ...solve, running: true }), null);
+const again = staleTag(view, { ...solve, running: true, drift: true });
+assert.equal(again.word, 'RE-SOLVING');
+assert.match(again.tip, /with your locks as they are now\. The chart changes as soon as/);
 
 console.log('test_preflop_lock: ok');

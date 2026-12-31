@@ -680,8 +680,7 @@ textarea {
 .vm-item:disabled { background: none; color: var(--ink-dim); cursor: default; }
 /* the menu of "copy range": a range and its combos on each line */
 .copy-menu { white-space: nowrap; }
-.pfl-gridbar .copy-menu, .copy-menu.flip { right: auto; left: 0; }
-.pfl-gridbar .copy-menu.flip { right: 0; left: auto; }
+.copy-menu.flip { right: auto; left: 0; }   /* where there is no room to the left */
 .copy-menu .seg { margin: 4px 6px 2px; }
 .copy-menu .seg button { flex: 1; }
 .copy-menu .vm-cap { padding: 5px 10px 3px; font-size: 10px; text-align: right; color: var(--ink-dim); }
@@ -1881,53 +1880,67 @@ button.lb-go:hover { background: var(--panel2); }
 #pfl-ribbon .hist-chip { padding: 2px 4px; }
 #pfl-ribbon .hist-chip.has-frequency { gap: 8px; }
 .pfl-nodehead { display: flex; justify-content: space-between; align-items: baseline; margin: 4px 0; }
+/* who acts on what, and what each seat has in the pot */
+.pfl-who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0 0 8px; }
+.pfl-who > :empty { display: none; }
 #pfl-nodetitle { font-size: 13px; color: var(--ink); font-weight: 600; }
-#pfl-seats { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 10px; }
+#pfl-seats { display: flex; gap: 6px; flex-wrap: wrap; }
 .pfl-seat { font-size: 10px; padding: 2px 7px; border-radius: 3px;
   background: var(--panel2); color: var(--ink-dim); border: 1px solid var(--line2); }
 .pfl-seat.dead { opacity: .35; text-decoration: line-through; }
 .pfl-seat.cur { border-color: var(--accent); color: var(--ink); }
-/* The chart, sized like the Browse matrix panel (cells ~70px on a 1600px window), and the lock box
-   (web/js/preflop_lock.js): folded it is a line above the chart, open a column beside it. */
+/* One row between that line and the chart, as wide as the chart (pixel_grid.js sets --grid-width):
+   on the left what the chart shows and how far to trust it, on the right what can be done with it. */
+.pfl-main > .pfl-nodehead, #pfl-locks, .pfl-study { max-width: var(--grid-width, 940px); box-sizing: border-box; }
+.pfl-main > .pfl-nodehead { flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px 10px; margin: 0 0 8px; }
+.pfl-nodetools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-left: auto; }
+.pfl-gridbar .seg button, .pfl-nodehead .view-menu-btn { padding: 4px 12px; line-height: 15px; }
+#pfl-lock-open { display: inline-flex; align-items: center; gap: 6px; }
+#pfl-lock-open .lock-badge { margin: -3px 0; line-height: 13px; } /* the row stays as high as without it */
+/* drawn, because the arrow of a font comes out in another size here than on "copy range" */
+#pfl-lock-open .lock-caret { border: 3px solid transparent; border-top: 4px solid; border-bottom: 0; }
+#pfl-lock-open.open .lock-caret { transform: rotate(180deg); }
+/* a word on the state of the numbers; its tooltip says the rest */
+.pfl-state { flex: none; padding: 3px 7px; border-radius: 3px; background: #bd985126; color: #dac89e; cursor: help;
+  font-family: var(--font-disp); font-size: 10px; font-weight: 700; letter-spacing: .1em; line-height: 15px; }
+.pfl-state.old { background: rgba(245,197,66,.14); color: #f5c542; }
+.pfl-state:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+#pfl-stale { display: flex; align-items: center; gap: 6px; }
+#pfl-stale .btn { font-size: 11px; padding: 4px 10px; line-height: 15px; }
+/* The chart, sized like the Browse matrix panel (cells ~70px on a 1600px window), and beside it the
+   lock box while it is open (web/js/preflop_lock.js). */
 .pfl-board { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: 14px; }
 .pfl-chart { flex: 1 1 0; min-width: 0; max-width: 940px; }
 #pfl-lock { flex: 0 0 300px; }
 #pfl-lock .lock-panel { margin: 0; padding: 0; border: 0; }
 #pfl-lock .lock-head { flex-wrap: wrap; white-space: nowrap; }
 #pfl-lock .lock-unlock { margin-left: auto; }
-/* (its content is as wide as the chart, not the box: a box under 100% shares its line and leaves the chart what is over) */
-#pfl-lock.folded { flex: 1 0 100%; order: -1; margin-bottom: 6px; }
-#pfl-lock.folded > * { max-width: 940px; }
-#pfl-lock.folded .lock-head { justify-content: flex-end; }
-#pfl-lock.folded .lock-unlock { margin-left: 0; }
-/* a window with room for both keeps the folded box beside the chart */
-@media (min-width: 1790px) {
-  #pfl-lock.folded { flex: 0 0 300px; order: 0; }
-  #pfl-lock.folded .lock-head { justify-content: flex-start; }
-}
-/* beside the open box the chart can be small: the letters follow its width */
+/* beside the open box the chart can be small: the letters follow its width. The row above keeps the width
+   it had, or the button that opened the box would slip from under the mouse */
 @media (min-width: 761px) {
-  .pfl-board:has(> #pfl-lock:not(.folded):not(.hidden)) .matrix { container-type: inline-size; }
-  .pfl-board:has(> #pfl-lock:not(.folded):not(.hidden)) .cell .tag { padding: min(3px, .5cqw) min(5px, .8cqw); font-size: min(14px, 2.9cqw); }
-  .pfl-board:has(> #pfl-lock:not(.folded):not(.hidden)) .cell .sub { padding: min(2px, .3cqw) min(5px, .8cqw); font-size: min(11px, 2.2cqw); }
+  .pfl-main:has(#pfl-lock:not(.hidden)) > :is(.pfl-nodehead, #pfl-locks) { max-width: 940px; }
+  .pfl-board:has(> #pfl-lock:not(.hidden)) .matrix { container-type: inline-size; }
+  .pfl-board:has(> #pfl-lock:not(.hidden)) .cell .tag { padding: min(3px, .5cqw) min(5px, .8cqw); font-size: min(14px, 2.9cqw); }
+  .pfl-board:has(> #pfl-lock:not(.hidden)) .cell .sub { padding: min(2px, .3cqw) min(5px, .8cqw); font-size: min(11px, 2.2cqw); }
 }
-/* a phone has it under the chart */
+/* a phone has it under the chart, as low as it can be */
 @media (max-width: 760px) {
-  #pfl-lock, #pfl-lock.folded { flex: 1 0 100%; order: 0; margin: 12px 0 0; }
-  #pfl-lock.folded .lock-head { justify-content: flex-start; }
+  #pfl-lock { flex: 1 0 100%; margin: 12px 0 0; }
+  #pfl-lock .lk-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 6px 22px; }
 }
 /* a hand that a lock sets by itself */
 .pfl-chart .cell.hand-set::after { content: ''; position: absolute; top: 3px; right: 4px; z-index: 4;
   width: 6px; height: 6px; border-radius: 50%; background: #f5c542; box-shadow: 0 0 0 1px #000a; pointer-events: none; }
-.pfl-locks { display: flex; margin: 0 0 8px; }
-.pfl-stale { display: flex; }
+/* the locks have a line of their own, only while there are any or a change of them to take back */
+#pfl-locks { display: flex; margin: 0 0 8px; }
 /* a decision that is locked, and how its actions were played before the locks */
 #pfl-ribbon .hist-lock { margin: 0 auto 0 0; color: #f5c542; letter-spacing: .04em; }
 #pfl-ribbon .hist-frequency small { display: inline-block; min-width: 5.6em; font-size: 9px; color: var(--ink-faint); }
 #pfl-ribbon .hist-chip.taken .hist-frequency small { color: inherit; opacity: .75; }
-.pfl-gridbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 6px; }
+.pfl-gridbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #pfl-rangeseg:empty { display: none; }
 #pfl-evnote { font-size: 11px; }
+#pfl-evnote:empty { margin-left: -8px; } /* no gap for it; hiding it would silence its first words */
 @media (max-width: 760px) {
   .pfl-chart .cell.hand-set::after { top: 2px; right: 1px; width: 4px; height: 4px; }
 }
@@ -2108,11 +2121,7 @@ button.lb-go:hover { background: var(--panel2); }
 
 /* Early strategy snapshots retain visible provenance through preflop export. */
 .pfl-preview-note { margin: 6px 0; padding: 7px 9px; border-left: 3px solid #bd9851; background: #bd985112; color: #dac89e; font-size: 11px; line-height: 1.4; }
-#pfl-publication { margin: 4px 0 6px; padding: 5px 8px; }
-.pfl-main > .pfl-nodehead { gap: 8px; flex-wrap: wrap; align-items: center; }
-/* title, then the study link; the evidence link keeps the right end of the row */
-.pfl-main #pfl-nodetitle { flex: 0 1 auto; }
-.pfl-main #pfl-node-evidence { flex: none; margin-left: auto; }
+#pfl-node-evidence { flex: none; }
 /* The node's evidence, shrunk to a link: its tooltip holds the text. */
 .model-evidence-link { padding: 2px 4px; border: 0; border-radius: 3px; background: none; cursor: help;
   font: inherit; font-size: 11px; color: var(--ink-faint); text-decoration: underline dotted; text-underline-offset: 3px; }
@@ -2149,18 +2158,18 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
 
 /* Flag rare branches without adding a separate study workflow. */
 /* A line the solution (almost) never plays is not solved (web/js/preflop_reach.js). */
-/* A warning icon before the node title; its tooltip holds the explanation. */
+/* A warning icon in the row above the chart; its tooltip holds the explanation. */
 .pfl-reach-warning { display: inline-flex; align-items: center; justify-content: center; flex: none;
   width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: none; cursor: help; color: #c9b27a; }
 .pfl-reach-warning.unsolved { color: #e0a43a; }
 .pfl-reach-warning:hover { background: #e0a43a26; }
 .pfl-reach-warning:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
-/* "How to study this line": a link beside the title opens the by-hand steps under it. */
+/* "How to study this line": a link beside it opens the by-hand steps under the row. */
 .pfl-study-open { flex: none; padding: 2px 7px; border: 1px solid #74603d; border-radius: 3px; background: #e0a43a14;
   color: #efca80; font: inherit; font-size: 11px; cursor: pointer; }
 .pfl-study-open:hover, .pfl-study-open[aria-expanded="true"] { background: #e0a43a2e; }
 .pfl-study-open:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-.pfl-study { margin: 2px 0 10px; padding: 9px 12px 8px; max-width: 760px; border: 1px solid #74603d; border-left: 3px solid #e0a43a;
+.pfl-study { margin: 0 0 8px; padding: 9px 12px 8px; border: 1px solid #74603d; border-left: 3px solid #e0a43a;
   border-radius: 4px; background: #28251e; font-size: 12px; line-height: 1.5; color: #dcd6c9; }
 .pfl-study-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 2px; }
 .pfl-study-head strong { font-size: 13px; color: #efca80; }

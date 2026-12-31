@@ -26,13 +26,13 @@ The details behind the [README](../README.md)'s tour: units, preflop sizes and v
 
 ### Node locking
 
-Follow the action strip to a decision and open **NODE LOCKING**, beside the chart in a wide window and above it in a narrower one. Type how often the player takes each action and press **LOCK WHOLE RANGE**, then **RE-SOLVE**. Everyone else adjusts to the lock, and the strip shows how often each action is taken now and how often it was.
+Follow the action strip to a decision and press **node locking** above the chart. The box opens beside the chart, on a phone under it. Type how often the player takes each action and press **LOCK WHOLE RANGE**, then **RE-SOLVE**. Everyone else adjusts to the lock, and the strip shows how often each action is taken now and how often it was.
 
 - **Whole range or single hands.** Click hands in the chart, or drag over several, to lock only those. `Esc` drops them.
 - **Which hands change.** **Least EV loss** moves the hands that lose the least by it. **Scale** changes every hand in proportion, so it does little where most hands always play the same way.
 - **LOCK AS SOLVED** keeps a decision exactly as it is played now.
 - **Your locks** are listed above the chart: click one to go there, × to take it off. **Undo**, **Redo** (`Ctrl+Z`, `Ctrl+Shift+Z`) and **clear all** are there too. A saved game keeps its locks, but not the steps to undo.
-- **OLD SOLVE** means the numbers on screen are from before your last change. Press **RE-SOLVE**, or undo the change.
+- **OLD SOLVE** means the numbers on screen are from before your last change. Press **RE-SOLVE** beside it, or undo the change. **PREVIEW** means a solve has not reached its target yet, so the numbers can still move.
 
 A lock holds at that one decision, on that exact line. For a player who is off everywhere, use a player model.
 
@@ -86,7 +86,7 @@ With a hero seat chosen, the **trust** slider sets how far to trust your read on
 
 The solver works on a spot in proportion to how often hands reach it. The ranges behind an action the solution almost never takes (shown as `<0.1%` in the action strip) are not a strategy, and two solves of the same game can disagree completely there. The Preflop Lab marks these spots and says which action led off the solution.
 
-To study such a line, make that seat take the action, then solve again. **How to study this line**, beside the title of such a spot, lists the steps for that exact action. The quick way is to lock that one decision in NODE LOCKING. The long way is a player type that takes the action, for all of the hand. The result is how to play against that player, not the equilibrium of the original game.
+To study such a line, make that seat take the action, then solve again. **How to study this line**, above the chart of such a spot, lists the steps for that exact action. The quick way is to lock that one decision with **node locking**. The long way is a player type that takes the action, for all of the hand. The result is how to play against that player, not the equilibrium of the original game.
 
 ## Setup/Solve Postflop
 

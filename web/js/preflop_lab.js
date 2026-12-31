@@ -14,7 +14,7 @@ import { createIcmControls } from './preflop_icm.js';
 import { RARE_STEP, HOW_LABEL, frequencyText, frequencyDetail, lineStatus, lineNote, lineNoteText, segmentLevels } from './preflop_reach.js';
 import { studyTarget, studyGuide, studyEditorHint } from './preflop_study.js';
 import { createPreflopLock, lockAt, lockDoes, pathOf, wasText } from './preflop_lock.js';
-import { publishedIteration, publicationKey, publicationLabel, showsPublicationBanner, supportsEarlyPreview, earlyPreviewRequest } from './preflop_preview.js';
+import { publishedIteration, publicationKey, isPreview, previewTip, supportsEarlyPreview, earlyPreviewRequest } from './preflop_preview.js';
 import { labSegments } from './lab_context.js';
 import { cellInfo } from './cards.js';
 import { initRangeCopy, classEntries } from './range_copy.js';
@@ -171,14 +171,8 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   // Range source: this game's solve, or the pre-solved GTO charts walked
   // as a tree (no build or solve). Each source keeps its own line.
   const canon = { on: false, summary: null, tag: null, variant: null, depth: null, lines: {} };
-  const previewBanner = document.createElement('div');
-  previewBanner.id = 'pfl-publication';
-  previewBanner.className = 'pfl-preview-note hidden';
-  previewBanner.setAttribute('role', 'status');
-  // Publication owns a full row; actor and evidence keep their existing row.
-  els.nodeTitle.parentElement.before(previewBanner);
   // Early strategy previews are always on (a learned strategy after 2
-  // iterations, then every 10): the banner above the grid marks a preview,
+  // iterations, then every 10): the PREVIEW tag above the grid marks them,
   // so there is no switch. An older server without them shows the first
   // strategy at its accuracy checkpoint.
   let earlyPreviews = false;
@@ -186,7 +180,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     earlyPreviews = supportsEarlyPreview(caps);
     return earlyPreviews;
   }).catch(() => false);
-  // A line that is not solved gets a small warning icon before the node title;
+  // A line that is not solved gets a small warning icon in the row above the chart;
   // its tooltip holds the explanation (hover, focus, click or tap).
   const reachWarning = document.createElement('button');
   reachWarning.type = 'button';
@@ -196,27 +190,22 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     '<path d="M8 1.8 14.8 13.8H1.2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>' +
     '<path d="M8 6.2v3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>' +
     '<circle cx="8" cy="11.7" r=".85" fill="currentColor"/></svg>';
-  els.nodeTitle.before(reachWarning);
   let refreshCopyMenu = () => {}; // an open "copy range" menu follows the chart
-  const nodeEvidence = document.createElement('div');
-  nodeEvidence.id = 'pfl-node-evidence';
-  nodeEvidence.className = 'hidden';
-  els.nodeTitle.after(nodeEvidence);
-  // "How to study this line": a link beside the title of a spot that is not solved opens the
-  // by-hand steps under it (web/js/preflop_study.js writes the words; the user does the steps).
+  // "How to study this line": a link beside that icon opens the by-hand steps under the row
+  // (web/js/preflop_study.js writes the words; the user does the steps).
   const studyOpen = document.createElement('button');
   studyOpen.type = 'button';
   studyOpen.className = 'pfl-study-open hidden';
   studyOpen.textContent = HOW_LABEL;
   studyOpen.setAttribute('aria-expanded', 'false');
   studyOpen.setAttribute('aria-controls', 'pfl-study');
-  els.nodeTitle.after(studyOpen);
+  els.nodeEvidence.before(reachWarning, studyOpen);
   const studyPanel = document.createElement('div');
   studyPanel.id = 'pfl-study';
   studyPanel.className = 'pfl-study hidden';
   studyPanel.setAttribute('role', 'region');
   studyPanel.setAttribute('aria-label', HOW_LABEL);
-  els.nodeTitle.parentElement.after(studyPanel);
+  els.nodeEvidence.parentElement.after(studyPanel);
   const S = {
     built: false,
     game: null,     // the name of the game that is open, as far as this page knows (server level 68)
@@ -659,9 +648,9 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     S.cursor = path.slice();
     refresh(true);
   }
-  // The lock box beside the chart, the list of locks and the line for a solve older than they are.
+  // The lock box beside the chart, its button, the list of locks and the tag of a solve older than they are.
   const lockBox = createPreflopLock({
-    grid: els.grid, cells: S.cells, box: els.lock, game: () => S.game,
+    grid: els.grid, cells: S.cells, box: els.lock, toggle: els.lockOpen, bar: els.locks, stale: els.stale, game: () => S.game,
     seatName: pos => seatShown()(pos),
     solve: () => {
       let drift = true;   // a box that is half filled in is not the built game either
@@ -678,7 +667,6 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     },
     fail: failed,
   });
-  els.nodeTitle.parentElement.before(lockBox.bar, lockBox.note);
 
   // ----- config -----
   // Scenarios: the built-in PRESETS plus the user's saved ones
@@ -1706,7 +1694,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   });
 
   function clearRightPanel() {
-    previewBanner.classList.add('hidden');
+    els.preview.classList.add('hidden');
     reachWarning.className = 'pfl-reach-warning hidden';
     delete reachWarning.dataset.tip;
     delete reachWarning.dataset.tipHtml;
@@ -1714,7 +1702,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     ribbonCursor = null;
     updateRibbonScroll();
     els.nodeTitle.textContent = '';
-    renderEvidenceLink(nodeEvidence, null);
+    renderEvidenceLink(els.nodeEvidence, null);
     els.seats.innerHTML = '';
     S.view = null;
     lockBox.show(null);
@@ -1889,7 +1877,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
           if (h.strategy_note) chip.dataset.tip = h.strategy_note;
           else if (h.forced) chip.dataset.tip = autoFoldTip(h.actor_pos);
           else if (a.freq === 0) chip.dataset.tip += ' Never played here, so the spots after it may not be solved.';
-          else if (rare) chip.dataset.tip += ` The solution has all but dropped this action, so the spots after it are not solved. To study them, take this action and click "${HOW_LABEL}" beside the title.`;
+          else if (rare) chip.dataset.tip += ` The solution has all but dropped this action, so the spots after it are not solved. To study them, take this action and click "${HOW_LABEL}" above the chart.`;
           if (was) chip.dataset.tip += ` It was ${frequencyDetail(a.was)} before your locks.`;
           if (a.sizingHint) chip.dataset.tip += ` ${a.sizingHint}`;
           if (keys[k]) chip.dataset.tip += ` Its key is ${keys[k]}.`;
@@ -1944,8 +1932,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
   function renderNode() {
     const v = S.view;
     renderNoChart();
-    previewBanner.textContent = publicationLabel(v.publication);
-    // a line the solution (almost) never plays is not solved: a warning icon by the title says so, in words
+    // a line the solution (almost) never plays is not solved: a warning icon above the chart says so, in words
     const lineWarning = canon.on || v.strategy_note ? null : lineNote(lineStatus(v));
     reachWarning.className = `pfl-reach-warning ${lineWarning ? lineWarning.level : 'hidden'}`;
     if (lineWarning) {
@@ -1958,10 +1945,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       delete reachWarning.dataset.tipHtml;
     }
     for (const el of [els.grid, els.legend]) el.classList.toggle('pfl-unsolved', lineWarning?.level === 'unsolved');
-    // (the locks' own line takes its place while nobody has adjusted to them)
-    previewBanner.classList.toggle('hidden', !!v.locks_moved || !showsPublicationBanner(v.publication));
+    // (after a lock change OLD SOLVE or RE-SOLVING stands there instead)
+    const preview = !v.locks_moved && isPreview(v.publication);
+    els.preview.classList.toggle('hidden', !preview);
+    if (preview) els.preview.dataset.tip = previewTip(v.publication);
     lockBox.show(v, v.kind === 'action' ? actionColors(v.actions) : []);
-    renderEvidenceLink(nodeEvidence, v.model_evidence);
+    renderEvidenceLink(els.nodeEvidence, v.model_evidence);
     renderStudy();
 
     const shown = seatShown();
@@ -1993,8 +1982,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       els.nodeTitle.textContent = `${shown(v.actor_pos)} to act${facing}`;
       S.colors = colors;
       els.rangeSeg.innerHTML = '';
-      els.grid.classList.remove('hidden');
-      els.fillSeg.classList.remove('hidden');
+      showGrid();
       drawChart();
       els.gridCap.innerHTML =
         `Showing <b>${esc(shown(v.actor_pos))}</b>. Point at a hand, or tap it, for exact numbers.`;
@@ -2018,8 +2006,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
       // still worth seeing: the range the winner got through with
       S.rangeSeat = wi;
       els.rangeSeg.innerHTML = '';
-      els.grid.classList.remove('hidden');
-      els.fillSeg.classList.remove('hidden');
+      showGrid();
       drawChart();
       els.legend.innerHTML =
         `<span class="key"><i style="background:#f28c26"></i>${esc(shown(v.positions[wi]))}'s range when everyone folds. Bar height = how much of each hand gets here</span>`;
@@ -2046,8 +2033,7 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
         });
         els.rangeSeg.appendChild(b);
       });
-      els.grid.classList.remove('hidden');
-      els.fillSeg.classList.remove('hidden');
+      showGrid();
       drawChart();
       els.legend.innerHTML =
         `<span class="key"><i style="background:#f28c26"></i>${esc(shown(v.positions[S.rangeSeat]))}'s range at the flop. Bar height = how much of each hand gets here</span>`;
@@ -3909,9 +3895,12 @@ export function initPreflopLab({ els, onExport, onExport3, toast, gotoSetup }) {
     } catch (e) { failed(e, e.message); }
   });
 
+  /** The chart, and what stands above it for it alone: STRAT / EV before, "copy range" at the end of the row. */
+  function showGrid(on = true) {
+    for (const el of [els.grid, els.fillSeg, els.copyRange]) el.classList.toggle('hidden', !on);
+  }
   function hideGrid() {
-    els.grid.classList.add('hidden');
-    els.fillSeg.classList.add('hidden');
+    showGrid(false);
     refreshCopyMenu();
     els.rangeSeg.innerHTML = '';
     els.legend.innerHTML = '';

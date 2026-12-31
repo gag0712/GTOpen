@@ -78,7 +78,7 @@ export function wasText({ freq, was }) {
   return frequencyText(was) === frequencyText(freq) ? '' : frequencyText(was);
 }
 
-/** The line above the chart while the solve is older than the locks; '' when it is not. */
+/** What OLD SOLVE above the chart means: the solve is older than the locks. '' when it is not. */
 export function staleText(view, solve) {
   if (!view?.locks_moved || solve.running) return '';
   const press = `Press <b>${solve.label}</b>`;
@@ -96,6 +96,14 @@ export function stepText(dir, was, now, seatName) {
   if (changed.length !== 1) return changed.length ? `${said}: ${changed.length} locks` : `nothing to ${dir}`;
   const [l] = changed, here = lockAt(now, l.path);
   return `${said}: ${seatName(l.history.at(-1).actor_pos)} · ${lockSpot(l, seatName)} · ${here ? `locked, ${lockDoes(here)}` : 'unlocked'}`;
+}
+
+/** The tag above the chart while the locks and the numbers do not go together: { word, tip }, or null.
+ *  While a solve runs with them, the chart keeps the old numbers until there are new ones. */
+export function staleTag(view, solve) {
+  if (view?.locks_moved && solve.running) return { word: 'RE-SOLVING', tip: 'Solving again with your locks as they are now. The chart changes as soon as there is something new to show.' };
+  const tip = staleText(view, solve);
+  return tip ? { word: 'OLD SOLVE', tip } : null;
 }
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -116,17 +124,22 @@ const WAYS = [
   ['fit', 'quick', 'Least EV loss', 'The hands that lose the least by switching do the switching. This can also bring in an action the solve never takes.'],
 ];
 
+const ABOUT = 'Change how a player acts at this decision: type how often they take each action, lock it, then solve again so the others adjust. Opens and closes the lock box.';
+
 /**
- * The box (drawn into `box`), the list of locks (`bar`) and the line for an old solve (`note`).
+ * The box (drawn into `box`), the button above the chart that opens it (`toggle`), the list of locks
+ * (`bar`) and the tag of an old solve (in `stale`).
  * `grid`, `cells`: the hand chart, where hands are picked. `game()` names the game on the page (api.js).
  * `solve()` tells {label, running, drift} of
  * the lab's solve button and `resolve()` presses it. `go(path)` shows a decision, `changed()` follows
  * a change of the locks, `fail(error)` says what went wrong.
  */
-export function createPreflopLock({ grid, cells, box, game, seatName, solve, resolve, go, changed, fail }) {
-  const bar = el('div', 'locks-bar pfl-locks hidden');
-  const note = el('div', 'stale-note pfl-stale hidden');
-  note.setAttribute('role', 'status');
+export function createPreflopLock({ grid, cells, box, toggle, bar, stale, game, seatName, solve, resolve, go, changed, fail }) {
+  // one tag for good, or its tip would close under the mouse whenever a solve draws the rest again
+  const tag = el('span', 'pfl-state old');
+  tag.setAttribute('role', 'status');
+  tag.tabIndex = 0;
+  stale.replaceChildren(tag);
 
   let view = null, colors = [];
   const picked = new Set(); // cells picked in the chart
@@ -167,10 +180,26 @@ export function createPreflopLock({ grid, cells, box, game, seatName, solve, res
     stepping = false;
   }
 
-  function drawBar({ label, running, drift }) {
+  /** OLD SOLVE with the button that brings the solve up to date, or RE-SOLVING. */
+  function drawTag(state) {
+    const now = staleTag(view, state);
+    stale.classList.toggle('hidden', !now);
+    stale.querySelector('button')?.remove();
+    if (!now) return;
+    tag.textContent = now.word;
+    tag.dataset.tip = now.tip.replace(/<\/?b>/g, '');
+    tag.dataset.tipHtml = now.tip;
+    if (state.running) return;
+    stale.append(button(`btn sm ${state.drift ? 'ghost' : 'due'}`, state.label, state.drift
+      ? 'The setup no longer matches this game, so solving builds a new one and drops these locks.'
+      : 'Solve again with the locks as they are now, so the others can adjust to them.', resolve));
+  }
+
+  /** The locks have a line of their own while there are any, or a change of them to take back. */
+  function drawBar({ running }) {
     const locks = view?.locks || [];
     const steps = !!(view?.can_undo || view?.can_redo);
-    bar.classList.toggle('hidden', !locks.length && !view?.locks_moved && !steps);
+    bar.classList.toggle('hidden', !locks.length && !steps);
     bar.replaceChildren(el('span', 'lb-head', 'LOCKS'));
     for (const l of locks) {
       const who = seatName(l.history.at(-1).actor_pos);
@@ -197,38 +226,57 @@ export function createPreflopLock({ grid, cells, box, game, seatName, solve, res
       bar.append(button('btn ghost xs', 'clear all', `Remove every lock.${'can_undo' in view ? ' One Undo brings them all back.' : ''}`,
         () => edit(api.pfClearLocks(game()), () => 'all locks removed')));
     }
-    if (view?.locks_moved) {
-      bar.append(button(`btn sm ${drift ? 'ghost' : 'due'}`, label, drift
-        ? 'The setup no longer matches this game, so solving builds a new one and drops these locks.'
-        : 'Solve again with the locks as they are now, so the others can adjust to them.', resolve));
-    }
+  }
+
+  function setOpen(on) {
+    open = on;
+    store('gtopen.lockOpen', open ? '1' : '0');
+    render();
+  }
+  toggle.addEventListener('click', () => {
+    setOpen(!open);
+    if (open) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); // on a phone it is under the chart
+  });
+
+  /** The button that opens and closes the box. It says what is locked here, and of a closed box which
+   *  hands are picked: a pick in the chart opens nothing. */
+  function drawToggle() {
+    toggle.classList.toggle('hidden', !lockable());
+    if (!lockable()) return;
+    const here = lockAt(view.locks, pathOf(view));
+    toggle.classList.toggle('open', open);
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.dataset.tip = here ? `${seatName(view.actor_pos)} is locked here: ${lockDoes(here)}.\n${ABOUT}` : ABOUT;
+    toggle.replaceChildren('node locking');
+    if (!open && picked.size) toggle.append(el('span', 'lock-badge lock-picked', `${picked.size > 1 ? `${picked.size} hands` : handAt([...picked][0]).label} picked`));
+    else if (here) toggle.append(el('span', 'lock-badge', 'locked'));
+    toggle.append(el('i', 'lock-caret'));
   }
 
   function drawBox({ running }) {
-    box.classList.toggle('hidden', !lockable());
-    box.classList.toggle('folded', !open);
-    if (!lockable()) { box.replaceChildren(); return; }
+    box.classList.toggle('hidden', !lockable() || !open);
+    if (!lockable() || !open) { box.replaceChildren(); return; }
     const who = esc(seatName(view.actor_pos)), at = JSON.stringify(pathOf(view));
     const here = lockAt(view.locks, pathOf(view));
     const hands = [...picked].sort((a, b) => a - b);
     const names = hands.map(k => handAt(k).label);
 
-    const wrap = el('div', 'lock-panel' + (open ? '' : ' collapsed'));
+    const wrap = el('div', 'lock-panel');
     wrap.innerHTML = `
-      <div class="lock-head"><button type="button" class="lock-toggle" aria-expanded="${open}" data-tip="Show or hide the lock box."><span class="lock-caret" aria-hidden="true">▸</span>NODE LOCKING</button> <button type="button" class="info-dot" aria-label="How node locking works" data-tip="A lock fixes how ${who} plays at this decision until you remove it. It counts here only: ${who}'s other decisions stay free. After a lock, solve again, so the others can adjust to it.">?</button></div>
+      <div class="lock-head"><button type="button" class="lock-toggle" aria-expanded="true" data-tip="Close the lock box."><span class="lock-caret" aria-hidden="true">▸</span>NODE LOCKING</button> <button type="button" class="info-dot" aria-label="How node locking works" data-tip="A lock fixes how ${who} plays at this decision until you remove it. It counts here only: ${who}'s other decisions stay free. After a lock, solve again, so the others can adjust to it.">?</button></div>
       <div class="lk-for"></div>
       <div class="lock-body"></div>`;
     const [head, forWhom, body] = wrap.children;
-    const badge = (className, text, tip) => { const b = el('span', className, text); b.dataset.tip = tip; head.append(b); };
-    if (here) badge('lock-badge', { freeze: 'as solved', range: 'whole range', fit: 'whole range', hands: `${here.hands?.length} hand${here.hands?.length === 1 ? '' : 's'}` }[here.kind] || 'locked', 'What is locked at this decision now.');
-    if (names.length) badge('lock-badge lock-picked', names.length === 1 ? `${names[0]} picked` : `${names.length} hands picked`, 'Picked in the chart for the lock box. Click to open it.');
+    if (here) {
+      const badge = el('span', 'lock-badge', { freeze: 'as solved', range: 'whole range', fit: 'whole range', hands: `${here.hands?.length} hand${here.hands?.length === 1 ? '' : 's'}` }[here.kind] || 'locked');
+      badge.dataset.tip = 'What is locked at this decision now.';
+      head.append(badge);
+    }
     if (here && !running) head.append(button('btn ghost xs lock-unlock', 'unlock this decision', 'Remove the lock at this decision. Locks elsewhere stay.', () => unlock(here.path)));
     head.addEventListener('click', e => {
       if (e.target.closest('button') && !e.target.closest('.lock-toggle')) return;
-      open = !open;
-      store('gtopen.lockOpen', open ? '1' : '0');
-      render();
-      box.querySelector('.lock-toggle').focus();
+      setOpen(false);
+      toggle.focus();
     });
     box.replaceChildren(wrap);
     if (running) {
@@ -298,10 +346,9 @@ export function createPreflopLock({ grid, cells, box, game, seatName, solve, res
       cell.classList.toggle('hand-set', set.includes(handAt(k).label));
       cell.setAttribute('aria-pressed', String(picked.has(k)));
     });
+    drawTag(state);
     drawBar(state);
-    const stale = staleText(view, state);
-    note.classList.toggle('hidden', !stale);
-    note.innerHTML = stale && `<b class="sn-tag">OLD SOLVE</b><span>${stale}</span>`;
+    drawToggle();
     drawBox(state);
   }
 
@@ -359,7 +406,7 @@ export function createPreflopLock({ grid, cells, box, game, seatName, solve, res
   });
 
   return {
-    bar, note, render,
+    render,
     /** The spot on screen; null when there is none, or when another game is about to be shown:
      *  hands picked and numbers typed for the last one mean nothing there. */
     show(next, nextColors = []) {
