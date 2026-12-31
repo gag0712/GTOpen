@@ -2,6 +2,26 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.139.0 - 2027-01-01
+
+- Preflop Lab: new games count the cards of players who folded. Players mostly fold low cards, so the ones still to act hold high cards more often, and a late raise gets called more often. It matters most for the blinds with short stacks: with eight players, 10 bb each and only all-in or fold, the small blind goes all in with 67% of its hands after everyone folds, not 71%. The tag under 4 · MODEL says what a game counts. A saved game keeps its answers: press BUILD GAME for one with folded cards.
+- Preflop Lab: open a folder of your own preflop ranges, as PioSOLVER keeps them, one `.txt` file per action. Pick **PioSOLVER folder…** under "Ranges from", then follow the hand action by action, as with a solve. **copy range** takes a range to Setup with every single combo.
+- Preflop Lab: set who may limp and who may cold call by clicking the seats, right under the raise settings.
+- Preflop Lab: games where nobody posts a blind and everyone pays the same ante. Set the small and the big blind to 0 and the ante to what everyone pays. For 3 to 9 players.
+- Preflop Lab: one row above the hand grid, as wide as the grid, holds Strategy or EV, how far to trust the numbers, **node locking** and **copy range**. The grid no longer moves when a solve starts or ends.
+- Preflop Lab: on an NVIDIA or AMD card, big tournament and side games, games with different stacks and games where you trust a read on a player are solved a part at a time when they do not fit in its memory. Until now they went to the processor. On the AMD card we tried, rounds of six-handed games are about 6% faster.
+- Four players after the flop: solves can run on an NVIDIA or AMD graphics card, by themselves where the card finishes first. "Solve on" in Setup lets you pick. On the processor they are faster too, because all its cores share the bets of the first street.
+- Three players after the flop: faster on a graphics card and on the processor, also on a river. On the same AMD card, spots with tournament prizes or a side game and rivers with very wide ranges take a quarter to a third of the time, and small spots as long as before. On a few flops the accuracy improves less evenly from check to check, and such a flop can need some more rounds. Flops build faster and in less memory, and one over the size limit is refused at once.
+- Two players after the flop: faster on the processor, turns most of all. On a graphics card a big flop that does not fit in one piece starts sooner, and one that is too big for the card in full detail solves faster.
+- WHY in Browse: rest the pointer on a hand, and a small chart shows which of the other player's hands each reason comes from (two players). The key of the colors is a small table now.
+- Postflop Reports: the files for a spreadsheet say what the page says, with the average on their first line. The arrow beside FLOPS AS CSV has two more. COMBOS AS CSV has a line for every exact hand of both players on each flop, PIO-STYLE CSV has the columns of PioViewer's report.
+- The installed app solves preflop games with different stacks on the graphics card again. Since 1.136.0 it lacked the program for them.
+- When a graphics card measures an accuracy that cannot be, GTOpen takes that for a failure of the card and no longer shows it.
+- In a seven-deuce game the EVs beside the hand grid also count, for a seat that can check for free, what it pays when somebody else wins with 7-2.
+- A skill in the folder `skills/gtopen` teaches AI agents to use GTOpen for you ([the skill](skills/gtopen/SKILL.md)).
+- Where nothing else is said, the answers are the same, and saves open and go on as before.
+- This arrives the next time GTOpen is restarted (it rebuilds itself). Most of it was built by Atatapupu for the original GTOpen.
+
 ## 1.138.1 - 2026-12-31
 
 - The second set of colors, for red-green color blindness, is no longer in the display menu of Browse and the Preflop Lab. Every page shows the usual colors, also in a browser where you had picked the other set.
