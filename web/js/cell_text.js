@@ -17,6 +17,8 @@
 // the four grids need no drawing code of their own for this: they call
 // `paintGridText(grid)` after painting, or `paintCellText(cell)` for one cell.
 
+import { onColors, real } from './palette.js';
+
 export const WHITE = '#fff';
 export const BLACK = '#000';
 
@@ -35,10 +37,11 @@ const WHOLE = 0.85;
 
 // ----------------------------- colours ---------------------------------
 
-/** `#rgb`, `#rrggbb`, `rgb()`, `rgba()` or `hsl()` -> [r, g, b, a], or null. */
+/** `#rgb`, `#rrggbb`, `rgb()`, `rgba()`, `hsl()` or one of the page's colors
+ *  by its name (`var(--c-fold)`) -> [r, g, b, a], or null. */
 export function parseColor(s) {
   if (!s) return null;
-  s = String(s).trim();
+  s = String(real(s)).trim();
   let m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
   if (m) {
     const h = m[1].length === 3 ? [...m[1]].map(c => c + c).join('') : m[1];
@@ -175,6 +178,8 @@ export function splitBackground({ split, rest }) {
 
 // --------------------------- reading a cell -----------------------------
 
+// (a `background` with a variable in it leaves `backgroundColor` empty)
+const paintOf = el => el.style.backgroundColor || el.style.background;
 const frac = s => (s && String(s).trim().endsWith('%') ? parseFloat(s) / 100 : null);
 
 /**
@@ -211,18 +216,18 @@ export function cellRegions(cell, { fillColor = '#2fc26e', base = BASE } = {}) {
           let y = top;
           for (const seg of col.children) {
             const sh = h * (frac(seg.style.height) ?? 0);
-            paint(x, x + w, y, y + sh, seg.style.backgroundColor, op);
+            paint(x, x + w, y, y + sh, paintOf(seg), op);
             y += sh;
           }
         } else {
-          paint(x, x + w, top, 1, col.style.backgroundColor, op);
+          paint(x, x + w, top, 1, paintOf(col), op);
         }
         x += w;
       }
     } else if (el.classList.contains('fill')) {
       const h = frac(el.style.height) ?? 0;
       const op = opacityOf(el, FILL_OPACITY);
-      if (h > 0 && op > 0) paint(0, 1, 1 - h, 1, el.style.backgroundColor || fillColor, op);
+      if (h > 0 && op > 0) paint(0, 1, 1 - h, 1, paintOf(el) || fillColor, op);
     }
   }
   return out;
@@ -358,6 +363,9 @@ export function paintCellText(cell, opts) {
   const grid = cell?.parentElement;
   if (grid) paintCell(cell, gridState(grid, opts));
 }
+
+// Another set of colors: what reads best on a bar may be the other one.
+onColors(() => { for (const grid of watched) if (grid.isConnected) paintGridText(grid); });
 
 // The web font has other letter sizes than the stand-in drawn before it
 // loads, and a weight loads only when it is first used: measure again and

@@ -110,9 +110,10 @@ f32 it drifted in the fourth digit. `tests/reasons.rs` keeps the plain way
 (`split_piece_by_piece`) and holds the two together on turns, rivers and
 flops with and without suit symmetry; keep that test when touching either.
 What is still slow is a RANGE BET: the private copy has to be solved first
-(next sentences), and that is a solve, not a split. The page's words, hand-type lines
-and colours are in `web/js/why.js` (`node tools/test_why.mjs`); the bars draw
-the gains in `GAINS`' order because red beside orange is hard to tell apart
+(next sentences), and that is a solve, not a split. The page's words and hand-type
+lines are in `web/js/why.js` (`node tools/test_why.mjs`), the colours in
+`app.css` (`--why-*`, twice: [two sets of colors](browse-and-page.md)); the bars
+draw the gains in `GAINS`' order because red beside orange is hard to tell apart
 for colour-blind readers. The words the user asked for (2026-12-05): the part
 `denial` reads "Equity denial"; `draw` reads "Draw" for a hand that is drawing
 and "Improves" for any other (ace high that can pair up; the user, 2026-12-18:

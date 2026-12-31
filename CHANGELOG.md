@@ -2,6 +2,11 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.139.0 - 2026-12-31
+
+- The second set of colors, for red-green color blindness, is back: pick it in the display menu above the grid in Browse or above the Preflop Lab's chart. It counts for every page, and this browser remembers it.
+- Refresh the page to get this.
+
 ## 1.138.1 - 2026-12-31
 
 - The second set of colors, for red-green color blindness, is no longer in the display menu of Browse and the Preflop Lab. Every page shows the usual colors, also in a browser where you had picked the other set.

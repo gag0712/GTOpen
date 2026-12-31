@@ -19,12 +19,12 @@ const STREETS = ['Flop', 'Turn', 'River'];
 // yellow. Picked so that any two can be told apart, also by a reader who
 // mixes up red and green.
 const SHADES = {
-  fold: ['#4a78c8', '#80b3fc'],
-  check: ['#5ca75f', '#a3f5ad', '#437126'],
+  fold: ['var(--c-fold)', '#80b3fc'],
+  check: ['var(--c-check)', '#a3f5ad', '#437126'],
   call: ['#f0cf5a', '#a57f18'],
-  bet: ['#c24345', '#e59c98', '#7c3134', '#d16ca6'],
+  bet: ['var(--c-bet2)', '#e59c98', 'var(--c-bet4)', '#d16ca6'],
   raise: ['#f09c14', '#d16ca6'],
-  allin: ['#7c3134', '#d16ca6'],
+  allin: ['var(--c-bet4)', '#d16ca6'],
   none: ['#8a8a8a'],
 };
 /** Lines past the first few, together (and hatched: see .hr-rest in app.css). */

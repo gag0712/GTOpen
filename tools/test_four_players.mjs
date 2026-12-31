@@ -318,7 +318,7 @@ try {
   for (const html of [eqStats.innerHTML, compare.innerHTML]) {
     assert.doesNotMatch(html, /<img/i);
     assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
-    assert.equal(new Set([...html.matchAll(/background:(#[a-f0-9]+)/ig)].map(m => m[1])).size, 4);
+    assert.equal(new Set([...html.matchAll(/background:(var\(--p-\w+\))/g)].map(m => m[1])).size, 4);
   }
   assert.equal((eqStats.innerHTML.match(/class="eqstat"/g) || []).length, 4);
   assert.match(compare.innerHTML, /40\.0%/);
