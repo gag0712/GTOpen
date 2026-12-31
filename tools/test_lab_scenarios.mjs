@@ -102,6 +102,8 @@ await pickScenario(six);
 await again();
 assert.equal(named(), six);
 assert.deepEqual([built.limp, built.no_limp_seats, built.no_cold_call_seats, built.limper_extra], [true, undefined, undefined, 1]);
+const blockers = () => [built.card_removal, built.folded_cards, words(document.getElementById('pfl-model-strip')).match(/(no )?blockers( \+ folded cards)?/)?.[0]];
+assert.deepEqual(blockers(), [true, true, 'blockers + folded cards']);
 await tick(els.limps, false);
 for (const name of ['HJ', 'CO']) await seat(els.coldCallSeats, name).click();
 await save('nobody limps');
@@ -208,6 +210,7 @@ assert.deepEqual([els.smallBlind.value, els.bigBlind.value].map(Number), [0.5, 1
 assert.ok(!els.limps.disabled);
 await again();
 assert.equal(named(), 'HU 25bb: limp, raise, jam');
+assert.deepEqual(blockers(), [true, undefined, 'blockers'], 'nobody but the two of them');
 // (who paid the ante before is of that table, not of the one picked now)
 await set(els.anteBy, 'bb');
 await set(els.smallBlind, '0');
