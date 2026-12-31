@@ -230,3 +230,50 @@ fn the_lab_with_the_trust_dial_and_a_side_game() {
         (0..20).for_each(|_| s.iterate());
     }
 }
+
+/// A game of 6 bb with calls off by seat, saved by the original's 1.132.3: the
+/// button may not limp, the small blind not call a raise cold.
+#[test]
+fn the_lab_with_seats_that_may_not_call() {
+    let file = fixture("calls_lab");
+    let table = Arc::new(EquityTable::build(200));
+    let mut s = PreflopSolver::load_game(&file, table).unwrap();
+    assert_eq!(s.cfg.no_limp_seats, vec![0]);
+    assert_eq!(s.cfg.no_cold_call_seats, vec![1]);
+    let menu = |node: usize| -> Vec<&str> {
+        let actions = s.nodes[node].actions.iter();
+        actions.map(|a| a.kind.as_str()).collect()
+    };
+    let open = s.child(0, 1);
+    assert_eq!(menu(0), ["fold", "raise"]);
+    assert_eq!(menu(open), ["fold", "jam"]);
+    assert_eq!(menu(s.child(open, 0)), ["fold", "call", "jam"]);
+    assert!(s.cfg.side_game.is_some());
+    assert_eq!((s.trust(), s.trust_seats()), (Some(0.6), vec![2]));
+    let saved = again("calls_lab", |path| s.save_game(path));
+    let line = |file: &[u8]| file[..12].to_vec();
+    let theirs = std::fs::read(&file).unwrap();
+    assert_eq!(line(&saved), line(&theirs));
+    for (evs, readout, by) in [
+        (
+            [0.664458749440267, 0.23952762871478225, -0.8905910984349389],
+            [0.7242341496517806, 0.664458749440267, 0.5747974254311539],
+            1e-5,
+        ),
+        (
+            [0.6647989281995459, 0.2397573141323413, -0.8911490584700534],
+            [0.7245857453955404, 0.6647989281995459, 0.5751179342543453],
+            1e-4,
+        ),
+    ] {
+        near(&s.gaps_and_evs().1, &evs, by);
+        let r = s.trust_readout().unwrap();
+        let is = [
+            r.hero_ev_vs_read,
+            r.hero_ev_vs_mixture,
+            r.hero_ev_vs_adapting,
+        ];
+        near(&is, &readout, by);
+        (0..20).for_each(|_| s.iterate());
+    }
+}

@@ -648,7 +648,7 @@ research/** linguist-detectable=false
 web/research/** linguist-detectable=false
 
 # A saved solve is read back byte for byte.
-crates/solver/tests/fixtures/small_save*.bin binary
+crates/solver/tests/fixtures/*.bin binary
 
 # The CUDA sources are compiled into the program as they are, and some are
 # rewritten by matching several lines at once: they need LF on Windows too.
