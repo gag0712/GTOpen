@@ -1,6 +1,6 @@
 # Reports
 
-In short, the queue and time estimate, overlapped flops, turn cards, WHY, turn and river reports, flop reports of three players. Size comparisons are in [solving.md](solving.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
+In short, as CSV, the queue and time estimate, overlapped flops, turn cards, WHY, turn and river reports, flop reports of three players. Size comparisons are in [solving.md](solving.md). Part of the notes for agents; the rules for every change are in [AGENTS.md](../../AGENTS.md).
 
 ## In short
 
@@ -19,16 +19,30 @@ OOP / IP): never write OOP or IP into a Reports label.
 
 ## As CSV
 
-FLOPS AS CSV / HAND CLASSES AS CSV (`web/js/report_csv.js`, `paintCsv` in
-`reports.js`, `node tools/test_report_csv.mjs`): the flops on show at the
-ribbon's decision as a file, a line per flop, or per kind of hand in the Hand
-classes view. Page only, from what the report stores, so old reports work too.
-The first lines are the flops pooled with the page's own weights. A number the
-report does not have is an empty field, never a 0, and "—" on the page: equity
-and EQR are kept at every flop decision, but on the turn only for the first
-decision and the replies to it, on the river only for the first, and never
-where a card is still to come (`hasEq`). Not for size sweeps or turn and river
-reports, which open in views of their own.
+FLOPS AS CSV / HAND CLASSES AS CSV beside the title of an open report
+(`web/js/report_csv.js`, `paintCsv` in `reports.js`,
+`node tools/test_report_csv.mjs`): the flops on show at the ribbon's point as a
+file, a line per flop, or per player and kind of hand in the Hand classes view.
+Page only, from what the report stores, so old reports have it too.
+
+- The file says what the page says. Its first line is the page's own average
+  (`aggregate`, `poolClasses`), and a click saves what was painted last, not a
+  point that is still on its way.
+- "Weight %" is what a flop counts for in that line: its weight in the report,
+  times how often the hand gets to this point there.
+- An EV that is not in chips says so in its heading (`evMode`). The EQR stays
+  then, as on the page: it is measured against what the pot is worth. (The
+  original leaves it out in both places.) The last columns say which report,
+  which line and whose model.
+- What a report does not have is an empty field, never a 0, and "—" on the
+  page: equity and EQR are kept at every flop decision, but on the turn only
+  for the first decision and the replies to it, on the river only for the
+  first, and never where a card is still to come (`hasEq`).
+- No button in Compare, which shows two reports, or where the hand is over,
+  where a report keeps no numbers. Size comparisons and turn and river reports
+  have views of their own, without one.
+- People type names. `field` puts an apostrophe before text that a spreadsheet
+  would run as a formula.
 
 ## Queue and time estimate
 

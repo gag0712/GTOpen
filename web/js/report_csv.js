@@ -1,127 +1,94 @@
-// REPORTS "as CSV": the decision being read as a table for a spreadsheet.
-// No DOM here; tools/test_report_csv.mjs.
+// REPORTS "as CSV": the point of the hand on the screen as a table for a
+// spreadsheet, a line per flop or a line per kind of hand on each flop (the
+// Hand classes view). No DOM here; tools/test_report_csv.mjs.
 //
-// Two tables, both from numbers the report already holds:
-//   flopsCsv    a line per flop: equity, EV and EQR of both players, how often
-//               each action is taken
-//   classesCsv  a line per kind of hand (the Hand classes view), on every flop
-// Both begin with the flops taken together, pooled as the page pools them: a
-// flop by how often it comes, a player by how much of the range gets here.
+// Nothing is worked out here. The first line, all flops together, is the page's
+// own average, so the file cannot say something else than the page does.
 //
-// Percentages are written as numbers from 0 to 100 and an EV in the pot's
-// units. A number the report does not have is an empty field, never a 0.
+// Percentages are numbers from 0 to 100, an EV is in the units of the pot or
+// in those its heading names. A number the report does not have is an empty
+// field, not a 0.
 
 import { MADE_LABELS, DRAW_LABELS, EQA_LABELS } from './classify.js';
 
-const KINDS = [['made', 'Made hands', MADE_LABELS], ['draw', 'Draws', DRAW_LABELS], ['eqa', 'Equity', EQA_LABELS]];
+const GROUPINGS = [['made', 'Made hands', MADE_LABELS], ['draw', 'Draws', DRAW_LABELS], ['eqa', 'Equity', EQA_LABELS]];
 
-const field = x => {
-  const text = x == null ? '' : String(x);
+/** A field. A spreadsheet runs text that begins like a formula (some also in
+ *  wide letters), and people type names: it gets an apostrophe in front. */
+function field(x) {
+  if (typeof x === 'number') return String(x);
+  const text = String(x ?? '').replace(/^\s*[=+\-@\uff1d\uff0b\uff0d\uff20]/, "'$&");
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-};
-const csv = lines => lines.map(line => line.map(field).join(',') + '\r\n').join('');
-const round = (x, digits) => (Number.isFinite(x) ? +x.toFixed(digits) : null);
-const pct = x => round(100 * x, 2);
-const ev = x => round(x, 4);
-/** "Ks8h4d" as "Ks 8h 4d". */
-const cards = board => String(board).replace(/..(?=.)/g, '$& ');
-
-/** Every action named on any of the flops, the largest bet first as on the page. */
-function actionsOf(rows) {
-  const out = [];
-  for (const r of rows) for (const a of r.strat?.actions || []) if (!out.includes(a)) out.push(a);
-  return out.reverse();
 }
-const freqOf = (strat, action) => {
-  const i = strat ? strat.actions.indexOf(action) : -1;
-  return i < 0 ? null : strat.freqs[i];
-};
 
-/** A running weighted mean that skips what is not there. */
-function mean() {
-  let sum = 0, weight = 0;
-  return {
-    add(x, w) { if (Number.isFinite(x) && w > 0) { sum += x * w; weight += w; } },
-    get value() { return weight > 0 ? sum / weight : null; },
-  };
+/** Excel takes a file for the computer's old alphabet unless a mark in front
+ *  says it is not. Plain English letters need none. */
+function csv(lines) {
+  const text = lines.map(line => line.map(field).join(',') + '\r\n').join('');
+  return /[^ -~\r\n]/.test(text) ? `\ufeff${text}` : text;
+}
+
+const num = (x, digits, times = 1) => (Number.isFinite(x) ? +(x * times).toFixed(digits) : null);
+const pct = x => num(x, 2, 100);
+/** "Ks8h4d" as "Ks 8h 4d". */
+const flop = r => r.label ?? r.board.replace(/..(?=.)/g, '$& ');
+
+/** Every action on these flops, the largest bet first as on the page. */
+function actionsOf(rows) {
+  return [...new Set(rows.flatMap(r => r.strat?.actions || []))].reverse();
+}
+/** How often each of `actions` is taken; nothing where the hand never gets to this point. */
+function shares(actions, strat, freqs = strat?.freqs) {
+  const played = freqs?.some(f => f > 0);
+  return actions.map(a => (played ? pct(freqs[strat.actions.indexOf(a)]) : null));
 }
 
 /**
- * `rows`: the flops as the page holds them: `{ board, weight, pot,
- * exploit_pct, strat: { actor, actions, freqs, w } | null, players: [{ ev, eq,
- * eqr, w, hasEq }, ...] }`. `names`: the two players, first to act first.
+ * A line per flop. `rows`: all flops together (`label`), then each flop
+ * (`board`), as `{ share, pot, exploit_pct, strat: { actor, actions, freqs } | null,
+ * players: [{ ev, eq, eqr, w, hasEq, cats }, ...] }`. `names`: the players,
+ * first to act first. `ev`: the name of the EV. `eqr`: false where there is
+ * none. `when`: said after a player's numbers if they are of another point than
+ * the actions. `about`: [heading, text] for what is the same on every line.
  */
-export function flopsCsv(rows, names) {
+export function flopsCsv(rows, { names, ev, eqr, when = '', about }) {
+  const actions = actionsOf(rows), who = names[rows.find(r => r.strat)?.strat.actor];
+  const head = ['Flop', 'Weight %', 'Pot',
+    ...names.flatMap(n => [`${n} equity %`, `${n} ${ev}`, ...(eqr ? [`${n} EQR %`] : [])].map(h => h + when)),
+    ...actions.map(a => `${who} ${a} freq %`), 'Solved to % of pot', ...about.map(([h]) => h)];
+  const player = p => {
+    const never = p.w === 0 && p.ev === 0, hasEq = !never && p.hasEq !== false;
+    return [hasEq ? pct(p.eq) : null, never ? null : num(p.ev, 4), ...(eqr ? [hasEq ? pct(p.eqr) : null] : [])];
+  };
+  return csv([head, ...rows.map(r => [flop(r), num(r.share, 4, 100), num(r.pot, 4), ...r.players.flatMap(player),
+    ...shares(actions, r.strat), num(r.exploit_pct, 3), ...about.map(([, text]) => text)])]);
+}
+
+/** A line per flop, player and kind of hand. A hand is in one line of each
+ *  `Grouping`. `rows` and the rest as in flopsCsv. */
+export function classesCsv(rows, { names, ev, about }) {
   const actions = actionsOf(rows);
-  const head = ['Flop', 'Weight', 'Pot', ...names.flatMap(n => [`${n} equity %`, `${n} EV`, `${n} EQR %`]),
-    ...actions.map(a => `${a} freq %`), 'Solved to % of pot'];
-  const eq = p => (p.hasEq === false ? null : p.eq), eqr = p => (p.hasEq === false ? null : p.eqr);
-  const all = names.map(() => ({ eq: mean(), ev: mean(), eqr: mean() })), freqs = actions.map(mean);
-  let weight = 0;
-  const pot = mean();
-  const lines = rows.map(r => {
-    const w = r.weight || 1;
-    weight += w;
-    if (r.pot > 0) pot.add(r.pot, w);
-    r.players.forEach((p, i) => {
-      if (p.out) return;   // folded by then, with three players
-      const reach = w * (p.w ?? 1);
-      all[i].eq.add(eq(p), reach); all[i].ev.add(p.ev, reach); all[i].eqr.add(eqr(p), reach);
-    });
-    actions.forEach((a, i) => freqs[i].add(freqOf(r.strat, a), w * (r.strat?.w ?? 1)));
-    return [cards(r.board), w, r.pot > 0 ? round(r.pot, 4) : null, ...r.players.flatMap(p => (p.out ? [null, null, null] : [pct(eq(p) ?? NaN), ev(p.ev), pct(eqr(p) ?? NaN)])),
-      ...actions.map(a => pct(freqOf(r.strat, a) ?? NaN)), round(r.exploit_pct ?? NaN, 3)];
+  const head = ['Flop', 'Weight %', 'Pot', 'Player', 'Grouping', 'Hand class', 'Share of range %', ev, 'Equity %',
+    ...actions.map(a => `${a} freq %`), ...about.map(([h]) => h)];
+  const lines = [head];
+  for (const r of rows) r.players.forEach((p, i) => {
+    for (const [key, title, labels] of GROUPINGS) {
+      const list = p.cats?.[key] || [], total = list.reduce((sum, c) => sum + c.w, 0);
+      Object.values(labels).forEach((label, k) => {
+        const c = list[k];
+        if (!(c?.w > 0)) return;
+        lines.push([flop(r), num(r.share, 4, 100), num(r.pot, 4), names[i], title, label, pct(c.w / total), num(c.ev, 4), pct(c.eq),
+          ...shares(actions, r.strat, r.strat?.actor === i ? c.freqs : null), ...about.map(([, text]) => text)]);
+      });
+    }
   });
-  const total = [`All ${rows.length} flops`, weight, round(pot.value ?? NaN, 4),
-    ...all.flatMap(p => [pct(p.eq.value ?? NaN), ev(p.ev.value ?? NaN), pct(p.eqr.value ?? NaN)]), ...freqs.map(f => pct(f.value ?? NaN)), null];
-  return csv([head, total, ...lines]);
+  return csv(lines);
 }
 
-/** True when these flops carry the Hand classes view's numbers. */
-export const hasClasses = rows => rows.some(r => r.players.some(p => p.cats));
-
-/** A line per flop, player and kind of hand. The same hand is in one line of
- *  each `Grouping`, so filter on one of them before adding lines up. */
-export function classesCsv(rows, names) {
-  const actions = actionsOf(rows);
-  const head = ['Flop', 'Weight', 'Player', 'Grouping', 'Hand class', 'Share of range %', 'EV', 'Equity %', ...actions.map(a => `${a} freq %`)];
-  const lines = [], pooled = new Map();
-  let weight = 0;
-  for (const r of rows) {
-    const w = r.weight || 1;
-    weight += w;
-    r.players.forEach((p, i) => {
-      const acts = r.strat && r.strat.actor === i ? r.strat : null;
-      for (const [kind, title, labels] of KINDS) {
-        const list = p.cats?.[kind] || [];
-        const total = list.reduce((sum, c) => sum + c.w, 0);
-        Object.values(labels).forEach((label, k) => {
-          const c = list[k];
-          if (!(c?.w > 0)) return;
-          const freqs = actions.map(a => (acts && c.freqs ? freqOf({ actions: acts.actions, freqs: c.freqs }, a) : null));
-          lines.push([cards(r.board), w, names[i], title, label, pct(c.w / total), ev(c.ev), pct(c.eq), ...freqs.map(f => pct(f ?? NaN))]);
-          const key = `${i} ${kind} ${k}`;
-          if (!pooled.has(key)) pooled.set(key, { i, kind, title, label, k, w: 0, ev: mean(), eq: mean(), freqs: actions.map(mean) });
-          const sum = pooled.get(key), reach = w * c.w;
-          sum.w += reach; sum.ev.add(c.ev, reach); sum.eq.add(c.eq, reach);
-          freqs.forEach((f, n) => sum.freqs[n].add(f, reach));
-        });
-      }
-    });
-  }
-  const order = KINDS.map(k => k[0]);
-  const all = [...pooled.values()].sort((a, b) => a.i - b.i || order.indexOf(a.kind) - order.indexOf(b.kind) || a.k - b.k);
-  const whole = new Map();
-  for (const c of all) whole.set(`${c.i} ${c.kind}`, (whole.get(`${c.i} ${c.kind}`) || 0) + c.w);
-  return csv([head, ...all.map(c => [`All ${rows.length} flops`, weight, names[c.i], c.title, c.label, pct(c.w / whole.get(`${c.i} ${c.kind}`)),
-    ev(c.ev.value ?? NaN), pct(c.eq.value ?? NaN), ...c.freqs.map(f => pct(f.value ?? NaN))]), ...lines]);
-}
-
-/** A file name from the report's title, the line taken and what is in it:
- *  "BTN vs BB SRP - Check, Bet 3.3 33% - flops.csv". */
+/** "BTN vs BB SRP - BB Check, BTN Bet 3.3 (33%) - flops.csv". Of a long line
+ *  the end is kept: that is what tells two files of a report apart. */
 export function csvName(title, line, what) {
-  const clean = s => String(s || '').replace(/[()]/g, '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim();
-  // room for a long name on every system, with the part that tells files apart kept
-  const parts = [clean(title).slice(0, 80).trim() || 'report', clean(line).slice(0, 80).trim(), what].filter(Boolean);
-  return `${parts.join(' - ')}.csv`;
+  const clean = s => [...String(s ?? '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim()];
+  const name = clean(title).slice(0, 80).join('').trim() || 'report', at = clean(line);
+  return `${[name, at.length > 80 ? `..${at.slice(-78).join('')}` : at.join(''), what].filter(Boolean).join(' - ')}.csv`;
 }
