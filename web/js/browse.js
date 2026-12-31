@@ -12,9 +12,10 @@ import { paintGridText, remeasureGridText, textOn, BLACK } from './cell_text.js'
 import { GAINS, WHY_COLORS, WHY_REST, WHY_PENDING, WHY_COST, gainsKey, keyHtml,
          GROUPS, storyGroup, kindKey, readWhy, cellStory, handTypeRows, rangeStory, popRows,
          popFoot, verbsOf, netOf, comboStories, comboKinds, subsetWords, rareLines, sideNote, howRarely,
-         betType, typeLabel, sortOfGroups, rangeBet, rangeBetText, signed, MIXES } from './why.js';
+         betType, typeLabel, sortOfGroups, rangeBet, rangeBetText, signed, MIXES, weighing } from './why.js';
 import { WAY_COLORS, amount, readSplit, splitStory, splitRows, splitCombos, splitTip, wayWord, waysHtml, waysKey,
          lastLine, oftenText, unsolvedNote } from './why_three.js';
+import { AGAINST_LEVEL, whoChart, chartHtml } from './why_against.js';
 import { hasContextualBetting, rootBettingEvidence } from './postflop_context.js';
 import { PHONE } from './live_page.js';
 import { rangeStats, compareRows, eqrTip, evWorthTip, potWorth } from './range_compare.js';
@@ -52,6 +53,8 @@ const everybody = np => (np === 4 ? 'all four' : np === 3 ? 'all three' : 'both'
 /** "BB", "BB and CO": names in a sentence. */
 const joinNames = names => names.length <= 1 ? (names[0] || '')
   : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+/** The pointer rests on a hand this long (ms) before the chart of its popup is asked for. */
+const AGAINST_WAIT = 120;
 /** The colours of WHY's bars: the reasons, and with three players who stays in. */
 const WHY_FILL = { ...WHY_COLORS, ...WAY_COLORS };
 // Equity chart margins (CSS px); the roomier left/bottom hold axis titles.
@@ -373,6 +376,7 @@ export class Browser {
     this.fillMode = 'normalized'; // 'normalized' | 'range' | 'full'
     this.selectedCell = null; // pinned by click
     this.hoverCell = null;    // transient mouse-over
+    this.popCell = null;      // the cell whose popup is on the page
     this.handsTab = 'hands';
     this.runouts = new RunoutMap({ ask: api.handRunouts, go: path => this.navigate(path) });
     // Filters tab state (persists across navigation)
@@ -2914,6 +2918,9 @@ export class Browser {
         const why = this.threeWay ? readSplit(reply, p => this.posLabel(p)) : readWhy(reply);
         why.key = key;
         why.own = own;
+        // what the chart of a hand's popup asks the server with (whyChartHtml)
+        why.ask = { path, target, groups };
+        why.against = new Map();
         why.verbs = verbsOf(acts[target], acts[why.base]);
         why.verbs.other = this.oppLabel(actor);
         // gains this close count as the same either way: half a percent of the pot
@@ -3213,7 +3220,8 @@ export class Browser {
     const ownOf = h => why.own[why.byCombo.get(comboIndex(h.c1, h.c2))];
     // a reason that is only some combos' says so (Q8s on a spade flop: only
     // Q♠8♠, the flush, is called by worse)
-    const body = this.whyPartRows(popRows(agg, { own, sort, base: v.base, river: why.river, told: why.told, hands: hs }));
+    const rows = popRows(agg, { own, sort, base: v.base, river: why.river, told: why.told, hands: hs });
+    const body = this.whyPartRows(rows);
     // the kind of bet: the hand's, or when its combos make different kinds,
     // the kind most of them make and then the others by name
     const kinds = agg.bet > MIXES ? comboKinds(hs, { base: v.base, size: v.size, river: why.river, told: why.told, ownOf }) : null;
@@ -3225,7 +3233,54 @@ export class Browser {
     return head(type) +
       (body || `<div class="pf">Nothing to gain or lose either way.</div>`) +
       (body ? `<div class="pr pr-net"><span class="l">${v.act} − ${v.base}</span><span class="v">${this.whyNum(net)}</span></div>` : '') +
-      (body ? `<div class="pf">${popFoot(agg, name, v)}</div>` : '') + list + `</div>`;
+      (body ? `<div class="pf">${popFoot(agg, name, v)}</div>` : '') +
+      (body ? this.whyChartHtml(i, j, hs, rows) : '') + list + `</div>`;
+  }
+
+  /** The popup of a hand has the small chart of the other player's range
+   *  (why_against.js): two players, a server that knows the question, and
+   *  not a phone, whose screen the popup would fill. */
+  whyChartOn() {
+    return !this.threeWay && (this.serverLevel ?? 0) >= AGAINST_LEVEL && !matchMedia(PHONE).matches;
+  }
+
+  /** The chart under the lines of a hand's popup: which of the other player's
+   *  hands each line is about. `hs`: the hand's combos, `rows`: its lines.
+   *  The numbers of a combo are asked for once and kept with the split. */
+  whyChartHtml(i, j, hs, rows) {
+    if (!this.whyChartOn()) return '';
+    const why = this.why, who = this.oppLabel(this.view.player);
+    const { live, weight } = weighing(hs);
+    // a combo's lists, null when the server has none for it, 'asked' until it
+    // has answered, undefined before that
+    const got = h => why.against.get(comboIndex(h.c1, h.c2));
+    const missing = live.filter(h => got(h) === undefined);
+    if (missing.length) this.askWhyAgainst(i, j, missing);
+    if (missing.length || live.some(h => got(h) === 'asked')) {
+      return chartHtml(null, who, `Working out which of ${who}’s hands each line is about…`);
+    }
+    const chart = whoChart(live.map(h => ({ ...got(h), weight: weight(h) })), rows);
+    return chartHtml(chart, who, 'Which hands these are could not be worked out here.');
+  }
+
+  /** Ask the server which hands the lines of some combos are about, and draw
+   *  the popup again when the answer is in and the popup still shows them. */
+  askWhyAgainst(i, j, hands) {
+    const why = this.why, cellEl = this.cells[i * 13 + j];
+    const keep = lists => hands.forEach((h, n) => why.against.set(comboIndex(h.c1, h.c2), lists(n)));
+    const here = () => this.why === why && this.popCell === cellEl;
+    clearTimeout(this._againstTimer);
+    // the pointer crosses many hands on its way: only the one it rests on is asked about
+    this._againstTimer = setTimeout(async () => {
+      if (!here()) return;
+      keep(() => 'asked');
+      let list = null;
+      try {
+        list = (await api.whyAgainst(why.ask.path, why.ask.target, hands.map(h => [h.c1, h.c2]), why.ask.groups))?.hands;
+      } catch { /* the chart says that there is nothing to show */ }
+      keep(n => list?.[n] ?? null);
+      if (here()) this.showHandPop(i, j, cellEl);
+    }, AGAINST_WAIT);
   }
 
   /** One line per combo of the popup: how often it bets, where its gain comes
@@ -4156,12 +4211,29 @@ export class Browser {
     // WHY: the hand's gains and costs instead of its combo tiles
     const why = this.mode === 'why' && this.whyShows() && this.whyReady();
     pop.classList.toggle('why', why);
+    pop.classList.toggle('vs', why && this.whyChartOn());
+    pop.classList.remove('side', 'bare');
+    this.popCell = cellEl;
     if (why) {
       const html = this.whyPopHtml(i, j);
       if (!html) return this.hideHandPop();
       pop.innerHTML = html;
       pop.classList.remove('hidden');
       placeGridTip(cellEl, pop);
+      // a window too short for the chart under the lines: beside them, and
+      // where the grid's panel is too narrow for that, or the lines alone
+      // are too tall in the room they have left, no chart
+      const cut = () => { const r = pop.getBoundingClientRect(); return r.top < 0 || r.bottom > document.documentElement.clientHeight; };
+      if (pop.classList.contains('vs') && cut()) {
+        pop.classList.add('side');
+        placeGridTip(cellEl, pop);
+        const panel = cellEl.closest('.panel') || cellEl.closest('.matrix');
+        if (pop.offsetWidth > panel.clientWidth - 4 || cut()) {
+          pop.classList.remove('side');
+          pop.classList.add('bare');
+          placeGridTip(cellEl, pop);
+        }
+      }
       return;
     }
     const d = this.cellHandData(i, j, { reply: true });
@@ -4178,6 +4250,7 @@ export class Browser {
   }
 
   hideHandPop() {
+    this.popCell = null;
     if (this.handPop) this.handPop.classList.add('hidden');
   }
 

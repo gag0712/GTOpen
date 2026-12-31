@@ -14,7 +14,7 @@ import { cardsHtml as cards } from './hand_table.js';
 import { RARE_STEP } from './preflop_reach.js';
 import { decisionWhys, lacksWhy, whyNote, oldNote, leftOutNote } from './hand_why.js';
 import { oddsOf, oddsNote, oddsLevel } from './hand_odds.js';
-import { WHO_LEVEL, whoAbout, sharePct, oftenPct, bbSigned, replyVerb } from './hand_who.js';
+import { WHO_LEVEL, whoAbout, sharePct, oftenPct, bbSigned, replyVerb, blockHeight } from './hand_who.js';
 import { sizesOf, twoPrices } from './hand_sizes.js';
 import { WHY_COLORS, WHY_COST, WHO_COST } from './why.js';
 import { amount, splitTip, waysHtml } from './why_three.js';
@@ -279,7 +279,7 @@ export function handPanel({ level, fold }) {
       (m.rest ? line({ ...m.rest, often: null }, m.rest.kinds === 1 ? 'One more kind of hand' : `${m.rest.kinds} more kinds of hand`, false) : '');
     const head = ['', r.amount > 0 ? 'GAIN, BB' : 'COST, BB', `OF ${who.toUpperCase()}’S RANGE`, ...(m.reply ? [m.reply.toUpperCase()] : [])].map(t => `<b>${esc(t)}</b>`).join('');
     const chart = m.cells.map(c => (c.held > 0
-      ? `<i style="--h:${Math.round(14 + 86 * c.tall)};--w:${Math.round(100 * c.part / c.held)}">${c.label}</i>`
+      ? `<i style="--h:${blockHeight(c)};--w:${Math.round(100 * c.part / c.held)}">${c.label}</i>`
       : `<i class="no">${c.label}</i>`)).join('');
     const html = `<div class="rep-tip-heading"><b><i class="rep-tip-swatch" style="background:${color}"></i>${esc(r.label)} ${signed(r.amount)} bb</b>` +
       `<span class="dim">${esc(about)} · ${esc(share)}</span></div>` +

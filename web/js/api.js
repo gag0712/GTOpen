@@ -177,6 +177,9 @@ export const api = {
    *  labels the other player's hands, with three players every player's. */
   why: (path, target, groups) => req('POST', mw() ? '/api/mw/why' : '/api/why', { path, target, groups }),
   whyProgress: () => req('GET', mw() ? '/api/mw/why/progress' : '/api/why/progress'),
+  /** Which of the other player's hands each part of some hands' splits comes
+   *  from (two players); `groups` as they were sent to `why`. */
+  whyAgainst: (path, target, hands, groups) => req('POST', '/api/why/against', { path, target, hands, groups }),
   /** Solve on from a decision with other sizes, one solve per menu ("33 75");
    *  `itself`: the page asks unasked, so only what takes a moment starts. */
   resize: (path, menus, itself = false) => req('POST', '/api/resize', { path, menus, by_itself: itself }),
