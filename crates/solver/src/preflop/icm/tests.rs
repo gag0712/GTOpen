@@ -66,7 +66,7 @@ fn winner_take_all_reproduces_chip_ev() {
         })),
     ];
     let blockers = games.clone().map(|mut c| {
-        c.card_removal = true;
+        (c.card_removal, c.folded_cards) = (true, true);
         c
     });
     for c in games.into_iter().chain(blockers) {
@@ -454,7 +454,7 @@ fn aces_against_aces_on_the_bubble() {
         for (p, hand, want) in [(0, other, 0.2173), (1, aces, -0.1087), (2, aces, -0.1087)] {
             let mut chance = [1f64; NUM_CLASSES];
             if blockers {
-                removal::reach_chances(p, &ranges, &mut chance);
+                s.reach_chances(p, &ranges, &mut chance);
             } else {
                 let others = (0..3).filter(|&q| q != p);
                 chance.fill(others.map(|q| reach_mass(&ranges[q]) as f64).product());
@@ -767,7 +767,7 @@ fn final_table_game_solves() {
         &[],
     );
     for blockers in [false, true] {
-        c.card_removal = blockers;
+        (c.card_removal, c.folded_cards) = (blockers, blockers);
         let mut s = PreflopSolver::new(c.clone(), table()).unwrap();
         let mut first = None;
         for i in 0..60 {

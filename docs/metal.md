@@ -178,10 +178,10 @@ and the same accuracy check. The server's side is
 `crates/server/src/metal_preflop.rs`.
 
 Covered is every game the page builds, with two to nine seats: side pots, antes,
-straddles, splash pots, rake, blockers, the learned flop values, payouts and
-bounties, side games, and the older ways to value a flop or a pot of three that
-saved games still name. So are frozen seats, player models, locks, HERO and
-"trust the read" at any percentage. Seven-deuce has a kernel of its own
+straddles, splash pots, rake, blockers and folded cards, the learned flop values,
+payouts and bounties, side games, and the older ways to value a flop or a pot of
+three that saved games still name. So are frozen seats, player models, locks,
+HERO and "trust the read" at any percentage. Seven-deuce has a kernel of its own
 (`seven_deuce.metal`), which adds the prize to the chips at each ending.
 
 The CPU solves, and the page says so before the solve:
@@ -219,6 +219,11 @@ How it works:
   64 of the samples until the solve is nearly done, a check all of them
   (`preflop/sample_share.rs`; the CPU engine reads the very same ones after
   `learn_on`, by which the tests compare the two).
+- How well the cards of the other seats go together, those that folded too
+  (`folded_cards`), is one number for each ending of a seat, the same for all its
+  hands. `fits` works it out before the pots are priced, and for each decision
+  where the seat can fold. `chance` multiplies by it wherever a kernel asks how
+  likely the others get here.
 - With payouts a seat's value is linear in its chances of the pots. `prizes`
   works out what each pot is worth before the pots are priced. Where it changes
   nothing for a seat which of the others win, that is done once for the whole

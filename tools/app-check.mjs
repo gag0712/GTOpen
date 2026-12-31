@@ -110,7 +110,7 @@ const lab = more => ({
   positions: ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'], stack: 100, posts: [0, 0, 0, 0, 0.5, 1], ante: 0, limp: true, open_raises: [2.5], raise_mults: [3],
   open_raises_by_seat: null, raise_mults_by_seat: null, fourbet_mults: [2.3], limper_extra: 1, caller_extra: 1, raise_mults_oop: [4], fourbet_mults_oop: [2.7],
   max_raises: 3, add_allin: false, allin_threshold: 0.3, rake_pct: 5, rake_cap: 3, no_flop_no_drop: true, realization: 'leafnet', leaf_net: 'v4', leaf_net_3p: 'v1',
-  card_removal: true, ...more,
+  card_removal: true, folded_cards: true, ...more,
 });
 const check = { type: 'action', index: 0 };
 

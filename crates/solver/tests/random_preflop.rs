@@ -438,6 +438,10 @@ fn play(number: u64) -> Result<String, String> {
         if let (None, Some(side)) = (game.get("icm"), lab_side_game(number, seats)) {
             game["side_game"] = json!(side);
         }
+        // (thrown apart as well: the games keep their numbers)
+        if game["card_removal"] == true && Dice::new(number ^ 73 << 40).chance(0.6) {
+            game["folded_cards"] = json!(true);
+        }
         let Ok(tree) = estimate_tree(&serde_json::from_value(game.clone()).unwrap()) else {
             continue;
         };

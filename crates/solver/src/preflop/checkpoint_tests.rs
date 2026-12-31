@@ -227,7 +227,10 @@ fn paired_checkpoint_matches_full_roots_dense_sparse_and_learning() {
 
 /// A folded seat's result is written down where it folds. Playing the rest of
 /// the hand out, terminal by terminal, comes to the same. In a seven-deuce game
-/// it still pays the prize to whoever wins it, so there it is played out.
+/// that everyone pays in it still pays the prize to whoever wins it, so there it
+/// is played out. With folded cards the chances of what a seat does add up to
+/// that of getting to it, but only roughly for a seat that acts again after
+/// others.
 #[test]
 fn a_folded_seat_is_worth_the_same_played_out_to_the_end() {
     fn played_out(s: &PreflopSolver, node: usize, p: usize, reaches: &[Vec<f32>]) -> Vec<f64> {
@@ -249,18 +252,28 @@ fn a_folded_seat_is_worth_the_same_played_out_to_the_end() {
         }
         sum
     }
-    fn visit(s: &PreflopSolver, node: usize, reaches: &[Vec<f32>], checked: &mut usize) {
+    fn visit(
+        s: &PreflopSolver,
+        node: usize,
+        reaches: &[Vec<f32>],
+        settles: bool,
+        checked: &mut usize,
+    ) {
         let nd = &s.nodes[node];
         if nd.kind != KIND_ACTION {
             return;
         }
+        let near = match s.cfg.folded_cards && settles {
+            true => 0.03,
+            false => 1e-5,
+        };
         for p in (0..s.n).filter(|&p| nd.live & (1 << p) == 0) {
-            assert_eq!(s.settled(nd, p), s.cfg.side_game.is_none());
+            assert_eq!(s.settled(nd, p), settles);
             let full = played_out(s, node, p, reaches);
             let short = s.traverse(node, p, &mut held(reaches), 1, PAR_DEPTH);
             for (h, (a, b)) in short.iter().zip(&full).enumerate() {
                 assert!(
-                    (*a as f64 - b).abs() < 1e-5 * b.abs().max(1e-3),
+                    (*a as f64 - b).abs() < near * b.abs().max(1e-3),
                     "node {node}, seat {p}, hand {h}: {a} vs {b}"
                 );
                 *checked += (*b != 0.0) as usize;
@@ -272,22 +285,32 @@ fn a_folded_seat_is_worth_the_same_played_out_to_the_end() {
             for h in 0..NUM_CLASSES {
                 r[nd.actor as usize][h] *= sigma[a * NUM_CLASSES + h];
             }
-            visit(s, s.child(node, a), &r, checked);
+            visit(s, s.child(node, a), &r, settles, checked);
         }
     }
-    for (card_removal, prize) in [(false, false), (true, false), (true, true)] {
+    // who pays for 7-2: everyone, or only those still in
+    let prize = |everyone| crate::side_game::SideGame::SevenDeuce {
+        amount: 5.0,
+        suited: true,
+        everyone,
+    };
+    for (card_removal, folded_cards, side_game, settles) in [
+        (false, false, None, true),
+        (true, false, None, true),
+        (true, false, Some(prize(true)), false),
+        (true, false, Some(prize(false)), false),
+        (true, true, None, true),
+        (true, true, Some(prize(true)), false),
+        (true, true, Some(prize(false)), true),
+    ] {
         let mut cfg = fixture(4, false).cfg.clone();
-        cfg.card_removal = card_removal;
+        (cfg.card_removal, cfg.folded_cards) = (card_removal, folded_cards);
         cfg.ante = 0.25;
-        cfg.side_game = prize.then_some(crate::side_game::SideGame::SevenDeuce {
-            amount: 5.0,
-            suited: true,
-            everyone: true,
-        });
+        cfg.side_game = side_game;
         let mut s = PreflopSolver::new(cfg, table()).unwrap();
         seed(&mut s, true);
         let mut checked = 0;
-        visit(&s, 0, &s.root_reaches(), &mut checked);
+        visit(&s, 0, &s.root_reaches(), settles, &mut checked);
         assert!(checked > 5_000, "{checked}");
     }
 }
@@ -598,7 +621,7 @@ fn paired_checkpoint_all_fold_frontier_stress() {
 fn action_values_add_up_to_the_best_reply_and_a_fold_costs_what_is_in() {
     for (removal, payouts) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut s = fixture(3, false);
-        s.cfg.card_removal = removal;
+        (s.cfg.card_removal, s.cfg.folded_cards) = (removal, removal);
         if payouts {
             let mut cfg = s.cfg.clone();
             cfg.rake_pct = 0.0;

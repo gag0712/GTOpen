@@ -241,8 +241,8 @@ fn leaf_nets_and_blockers() {
         let s = game(seats(
             3,
             json!({"stack": 100.0, "realization": "leafnet", "leaf_net": "v4",
-                "leaf_net_3p": "v1", "card_removal": true, "caller_extra": 1.0,
-                "raise_mults_oop": [4.0], "rake_pct": 4.5, "rake_cap": 8.0}),
+                "leaf_net_3p": "v1", "card_removal": true, "folded_cards": true,
+                "caller_extra": 1.0, "raise_mults_oop": [4.0], "rake_pct": 4.5, "rake_cap": 8.0}),
         ));
         assert!(s.leaf3_terminals().unwrap() > 0);
         with_nets(s)
@@ -272,7 +272,7 @@ fn pots_of_many() {
         5,
     );
     let nine = json!({"stack": 6.0, "limp": false, "open_raises": [], "max_raises": 1,
-        "add_allin": true, "card_removal": true, "ante": 0.2});
+        "add_allin": true, "card_removal": true, "folded_cards": true, "ante": 0.2});
     let s = game(seats(9, nine.clone()));
     assert!(s
         .nodes
@@ -410,14 +410,16 @@ fn payouts_and_bounties() {
         ),
     ];
     for (n, kind) in games {
-        for (blockers, model) in [
-            (true, "coupled_deck_v1"),
-            (false, "coupled_deck_v1"),
-            (false, "legacy_product"),
+        for (blockers, folded_cards, model) in [
+            (true, true, "coupled_deck_v1"),
+            (true, false, "coupled_deck_v1"),
+            (false, false, "coupled_deck_v1"),
+            (false, false, "legacy_product"),
         ] {
-            println!("{n} seats, blockers {blockers}, {model}");
+            println!("{n} seats, blockers {blockers}, folded cards {folded_cards}, {model}");
             let mut kind = kind.clone();
             kind["card_removal"] = json!(blockers);
+            kind["folded_cards"] = json!(folded_cards);
             let build = || {
                 let mut s = game(seats(n, kind.clone()));
                 s.set_multiway_equity_model(model).unwrap();
@@ -488,16 +490,19 @@ fn side_games() {
     }
 }
 
-/// The same solve with blockers and without, and by the older way to price a pot
-/// of three, of a side game that makes a difference of `least` bb to somebody.
+/// The same solve with blockers, folded cards too or not, and without, and by the
+/// older way to price a pot of three, of a side game that makes a difference of
+/// `least` bb to somebody.
 fn same_with_a_side_game(kind: Value, least: f64) {
-    for (blockers, model) in [
-        (true, "coupled_deck_v1"),
-        (false, "coupled_deck_v1"),
-        (false, "legacy_product"),
+    for (blockers, folded_cards, model) in [
+        (true, true, "coupled_deck_v1"),
+        (true, false, "coupled_deck_v1"),
+        (false, false, "coupled_deck_v1"),
+        (false, false, "legacy_product"),
     ] {
         let mut kind = kind.clone();
         kind["card_removal"] = json!(blockers);
+        kind["folded_cards"] = json!(folded_cards);
         if kind.get("leaf_net_3p").is_some() && model == "legacy_product" {
             continue; // (the three-player net has no such games)
         }
@@ -576,7 +581,7 @@ fn seven_deuce() {
     }
     // nine who jam or fold
     let nine = json!({"stack": 6.0, "limp": false, "open_raises": [], "max_raises": 1,
-        "add_allin": true, "card_removal": true, "ante": 0.2});
+        "add_allin": true, "card_removal": true, "folded_cards": true, "ante": 0.2});
     same_solve(|| game(with(9, nine.clone(), (2.0, true, true))), 5);
 }
 
@@ -590,6 +595,7 @@ fn a_tournament_with_its_nets() {
         "icm": {"payouts": [50.0, 30.0, 20.0], "field": [25.0, 25.0],
             "bounties": {"seats": [10.0, 5.0, 20.0], "elsewhere": 5.0, "paid": 0.5}}});
     let mut new = old.clone();
+    new["folded_cards"] = json!(true);
     new["leaf_net_3p"] = json!("v1");
     new["icm"]["stack_off_3p"] = json!(0.2);
     for kind in [new, old] {
@@ -656,6 +662,7 @@ fn three_players_exactly() {
         nets[key] = json!(value);
     }
     nets["card_removal"] = json!(true);
+    nets["folded_cards"] = json!(true);
     let mut payouts = all_in.clone();
     payouts["rake_pct"] = json!(0.0);
     payouts["icm"] = json!({"payouts": [50.0, 30.0, 20.0]});
@@ -809,7 +816,7 @@ fn dialed(kind: &Value, trust: f32) -> PreflopSolver {
 #[test]
 fn a_dial_for_trust_in_the_models() {
     let games = [
-        json!({"card_removal": true, "stack": 20.0}),
+        json!({"card_removal": true, "folded_cards": true, "stack": 20.0}),
         json!({"stack": 25.0, "stacks": [25.0, 6.0, 14.0], "add_allin": true}),
         json!({"stack": 40.0, "realization": "leafnet", "leaf_net": "v4", "leaf_net_3p": "v1"}),
         json!({"stack": 25.0, "stacks": [25.0, 6.0, 14.0], "add_allin": true, "rake_pct": 0.0,
@@ -819,7 +826,8 @@ fn a_dial_for_trust_in_the_models() {
             "side_game": {"kind": "stand_up", "amount": 4.0, "standing": [true, true, false]}}),
         // (a prize for 7-2 goes by the seat's own range too, the learner's or its model's)
         json!({"stack": 40.0, "realization": "leafnet", "leaf_net": "v4", "leaf_net_3p": "v1",
-            "card_removal": true, "side_game": prize_for_seven_deuce(10.0, true, true)}),
+            "card_removal": true, "folded_cards": true,
+            "side_game": prize_for_seven_deuce(10.0, true, true)}),
         json!({"stack": 25.0, "stacks": [25.0, 6.0, 25.0], "add_allin": true,
             "side_game": prize_for_seven_deuce(10.0, true, false)}),
     ];
@@ -1016,6 +1024,10 @@ fn the_memory_is_known_before_the_game_is_built() {
         json!({}),
         seats(3, json!({"max_raises": 3, "card_removal": true})),
         seats(
+            4,
+            json!({"max_raises": 3, "card_removal": true, "folded_cards": true}),
+        ),
+        seats(
             5,
             json!({"realization": "leafnet", "leaf_net_3p": "v1", "card_removal": true}),
         ),
@@ -1060,7 +1072,7 @@ fn the_memory_is_known_before_the_game_is_built() {
         seats(
             6,
             json!({"side_game": prize_for_seven_deuce(5.0, true, true), "card_removal": true,
-                "limp": false}),
+                "folded_cards": true, "limp": false}),
         ),
     ];
     let taken = |s: &PreflopSolver| MetalPreflop::new(s).unwrap().bytes();

@@ -261,6 +261,12 @@ pub struct PreflopConfig {
     /// every older save's payoffs. With ICM payouts too since 1.66.0.
     #[serde(default, skip_serializing_if = "is_false")]
     pub card_removal: bool,
+    /// Blockers between the other seats too, those that folded included: what
+    /// they hold makes the hands of the seats still in more or less likely
+    /// (removal.rs). Goes with `card_removal`. Off keeps the payoffs of
+    /// every save from before there was such a setting.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub folded_cards: bool,
     /// Sizes that follow the action so far (all off by default, which keeps
     /// every older tree). Each spot keeps the same number of raise sizes;
     /// only the amounts change.
@@ -371,6 +377,17 @@ impl PreflopConfig {
             Some(v) => v.iter().cloned().fold(f64::MIN, f64::max),
             None => self.stack,
         }
+    }
+
+    /// Whether a seat that folds has nothing more to win or lose: no prize money,
+    /// and no side game but a prize for 7-2 that only the players still in pay.
+    pub(crate) fn folding_ends_it(&self) -> bool {
+        self.icm.is_none()
+            && match self.side_game {
+                None => true,
+                Some(SideGame::SevenDeuce { everyone, .. }) => !everyone,
+                Some(_) => false,
+            }
     }
 
     /// A tournament game that counts bounties.
@@ -2883,7 +2900,7 @@ impl PreflopSolver {
     /// the plain product.
     fn others_reach(&self, p: usize, reaches: &[impl Reach], prob: &mut [f64; NUM_CLASSES]) -> f64 {
         if self.cfg.card_removal {
-            return removal::reach_chances(p, reaches, prob);
+            return self.reach_chances(p, reaches, prob);
         }
         let mut plain = 1f64;
         for (_, reach) in reaches.iter().enumerate().filter(|&(q, _)| q != p) {
@@ -2897,8 +2914,15 @@ impl PreflopSolver {
     /// further: it has lost what it put in, and the chances of everything the
     /// others may still do add up to the chance of being here. Prize money and a
     /// side game still depend on who wins, so with them the hand is played out.
+    /// (A prize for 7-2 that only the players still in pay does not, and is played
+    /// out all the same: older games keep their digits. With folded cards the two
+    /// ways are a little apart, and every engine has to take the same one.)
     fn settled(&self, nd: &PNode, p: usize) -> bool {
-        !self.pays_beyond_chips() && nd.live & (1 << p) == 0
+        let done = match self.cfg.folded_cards {
+            true => self.cfg.folding_ends_it(),
+            false => !self.pays_beyond_chips(),
+        };
+        done && nd.live & (1 << p) == 0
     }
 
     /// Terminal chip deltas for traverser p (per class), times the product of
@@ -5181,6 +5205,9 @@ fn validate(cfg: &PreflopConfig) -> Result<usize, String> {
             }
         }
     }
+    if cfg.folded_cards && !cfg.card_removal {
+        return Err("folded_cards needs card_removal".into());
+    }
     // A list that leaves the limp only to seats with nothing to call (the big
     // blind) is a game without limps.
     let has_limp = cfg.limp
@@ -6435,7 +6462,7 @@ impl PreflopSolver {
         // (see terminal_value): one number, or one per class with card removal
         let mut mass = [1f64; NUM_CLASSES];
         if self.cfg.card_removal {
-            removal::reach_chances(p, &reaches, &mut mass);
+            self.reach_chances(p, &reaches, &mut mass);
         } else {
             let mut plain = 1f64;
             for q in (0..self.n).filter(|&q| q != p) {

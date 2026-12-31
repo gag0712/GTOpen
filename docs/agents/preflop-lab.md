@@ -217,6 +217,25 @@ game). Config shape (see `PreflopConfig` in
   `crates/solver/tests/side_game.rs`, `side_game_rounds.rs` and
   `side_game_saves.rs`, `crates/server/tests/side_games.rs` and
   `node tools/test_preflop_side_game.mjs`.
+- Folded cards: `folded_cards` (the page sends it with `card_removal` for every
+  new game of three or more players, no switch) counts what the cards of the
+  other seats do to each other, folded seats included. It is one factor per
+  terminal and traverser in `reach_chances` (`CardsOut` in
+  `preflop/removal.rs`; on a card `pf_removal_scale`; on a Mac's GPU `fits` in
+  `metal/preflop/kernels.metal`): a change of one is a change of all three. So
+  is where a folded seat's result is known (`settled`, `fit_nodes` in
+  `gpu/removal.rs`, `chips` in `metal/preflop/plan.rs`): the factors of the
+  terminals behind a fold add up to the fold's own only within about 0.1%.
+  Matt's rule for it (2026-12-31): it must not make solves slower. So the ranges
+  of the seats still in are not reweighted: that doubled the time of a game with
+  payouts. Read chances through `PreflopSolver::reach_chances`, never by
+  multiplying `conditioned_mass` yourself. Saves as `GTOPREFLOPJ` (v19), as in
+  the original GTOpen. The tag under 4 · MODEL says what a game counts
+  (`blockersTag` in `web/js/preflop_blockers.js`). See "Folded cards" in
+  `docs/technical_reference.md`; tests in `preflop/removal.rs`,
+  `preflop/removal_tests.rs`, `gpu::removal_tests`, `tests/preflop_metal.rs`,
+  `tests/preflop_rnr.rs` (saves with the dial) and
+  `node tools/test_preflop_blockers.mjs`.
 - Seven-deuce (`side_game` kind `seven_deuce`) is the one side game that goes
   with the winner's cards. It has no `gains` (`SideGame::gains` is `None`,
   `s.side` and `s.icm` stay `None`): terminals price chips as in the plain

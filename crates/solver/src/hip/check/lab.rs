@@ -96,8 +96,8 @@ impl Case {
     /// table most games are for.
     pub const SELF_CHECK: [Case; 3] = [Case::PLAIN, Case::PACKED, Case::SIX];
     pub const BLOCKERS: Case = Case {
-        name: "blockers",
-        settings: r#"{"card_removal": true}"#,
+        name: "blockers and folded cards",
+        settings: r#"{"card_removal": true, "folded_cards": true}"#,
         ..Case::PLAIN
     };
     pub const PRIZES: Case = Case {

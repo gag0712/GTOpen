@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use super::{equity::NUM_CLASSES, reach_mass, removal::conditioned_mass};
+use super::{equity::NUM_CLASSES, reach_mass, removal::conditioned_mass_and_ranks};
 
 /// How likely a seat gets here with each hand class.
 pub(super) trait Reach: Sync {
@@ -26,11 +26,12 @@ pub(super) trait Reach: Sync {
     }
 
     /// Multiplies each number of `chance` by the weight that is left once another seat holds the
-    /// class's two cards ([`conditioned_mass`]).
-    fn thin(&self, chance: &mut [f64; NUM_CLASSES]) {
+    /// class's two cards. Returns which cards the range holds ([`conditioned_mass_and_ranks`]).
+    fn thin(&self, chance: &mut [f64; NUM_CLASSES]) -> (f64, [f64; 13]) {
         let mut left = [0.0; NUM_CLASSES];
-        conditioned_mass(self.weights(), &mut left);
+        let cards = conditioned_mass_and_ranks(self.weights(), &mut left);
         chance.iter_mut().zip(&left).for_each(|(c, l)| *c *= l);
+        cards
     }
 }
 
@@ -48,7 +49,13 @@ struct Answers {
     weights: Vec<f32>,
     mass: OnceLock<f32>,
     dist: OnceLock<Vec<f32>>,
-    left: OnceLock<Box<[f64; NUM_CLASSES]>>,
+    left: OnceLock<Box<Left>>,
+}
+
+/// What [`Reach::thin`] multiplies by, and what it returns.
+struct Left {
+    by_class: [f64; NUM_CLASSES],
+    cards: (f64, [f64; 13]),
 }
 
 impl From<Vec<f32>> for Held {
@@ -92,15 +99,19 @@ impl Reach for Held {
         dist.into()
     }
 
-    fn thin(&self, chance: &mut [f64; NUM_CLASSES]) {
+    fn thin(&self, chance: &mut [f64; NUM_CLASSES]) -> (f64, [f64; 13]) {
         let left = self.0.left.get_or_init(|| {
-            let mut left = Box::new([0.0; NUM_CLASSES]);
-            conditioned_mass(&self.0.weights, &mut left);
+            let mut left = Box::new(Left {
+                by_class: [0.0; NUM_CLASSES],
+                cards: (0.0, [0.0; 13]),
+            });
+            left.cards = conditioned_mass_and_ranks(&self.0.weights, &mut left.by_class);
             left
         });
         chance
             .iter_mut()
-            .zip(left.iter())
+            .zip(&left.by_class)
             .for_each(|(c, l)| *c *= l);
+        left.cards
     }
 }

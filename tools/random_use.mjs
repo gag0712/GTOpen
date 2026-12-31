@@ -335,13 +335,14 @@ const sideGame = (n, amount = pick([0.5, 3, 20])) => pick([
   { kind: 'seven_deuce', amount, suited: chance(0.5), everyone: chance(0.5) },
 ]);
 async function game() {
-  const n = pick([2, 2, 3, 3, 4]), payouts = chance(0.3), net = chance(0.7);
+  const n = pick([2, 2, 3, 3, 4]), payouts = chance(0.3), net = chance(0.7), blockers = chance(0.8);
   const config = {
     positions: SEATS[n], stack: pick([10, 25, 60, 100]), posts: [...Array(n - 2).fill(0), 0.5, 1], ante: chance(0.3) ? 0.125 : 0, limp: chance(0.5),
     open_raises: pick([[2.5], [2, 3], [], [2.2]]), raise_mults: [3], raise_mults_oop: [4], fourbet_mults: [2.3], fourbet_mults_oop: [2.7],
     limper_extra: 1, caller_extra: 1, max_raises: 1 + int(4), add_allin: chance(0.4), allin_threshold: 0.3,
     rake_pct: payouts ? 0 : pick([0, 5]), rake_cap: 3, realization: net ? 'leafnet' : 'balanced', ...net && { leaf_net: 'v4', leaf_net_3p: 'v1' },
-    card_removal: chance(0.8), ...payouts ? { icm: { payouts: [50, 30, 20], field: pick([[], [40, 80]]) } } : chance(0.35) && { side_game: sideGame(n) },
+    card_removal: blockers, folded_cards: blockers && n > 2 && chance(0.7),
+    ...payouts ? { icm: { payouts: [50, 30, 20], field: pick([[], [40, 80]]) } } : chance(0.35) && { side_game: sideGame(n) },
   };
   if (chance(0.3)) await post('/api/preflop/estimate', config);
   if ((await post('/api/preflop/spot', config)).ok) seats = n;

@@ -33,7 +33,7 @@ fn game(
         "positions": (0..n).map(|p| format!("P{p}")).collect::<Vec<_>>(), "stack": 30.0,
         "posts": posts, "limp": true, "open_raises": opens, "raise_mults": [3.0], "max_raises": max_raises,
         "add_allin": true, "rake_pct": 5.0, "rake_cap": 2.0, "realization": realization,
-        "card_removal": blockers,
+        "card_removal": blockers, "folded_cards": blockers,
     })).unwrap();
     let mut s = PreflopSolver::new(cfg, table()).unwrap();
     if realization == "leafnet" {
@@ -64,6 +64,8 @@ struct Model<'a> {
     plan: &'a Plan,
     lists: &'a Lists,
     normal_src: Vec<u32>,
+    /// `RemovalGpu::d_fit_at`
+    fit_at: Vec<u32>,
     reach: Vec<(u32, u32)>,
     mass: Vec<(u32, u32)>,
     val: Vec<(u32, u32)>,
@@ -87,6 +89,7 @@ impl<'a> Model<'a> {
             plan,
             lists,
             normal_src: reach_sources(s),
+            fit_at: removal::fit_nodes(s),
             reach: vec![NONE; plan.reach_blocks],
             mass: vec![NONE; plan.reach_blocks],
             val: vec![NONE; plan.value_blocks],
@@ -271,11 +274,17 @@ impl<'a> Steps for Model<'a> {
         {
             return Err("a part's scratch is larger than the plan's".into());
         }
-        for &nd in terms {
+        for (i, &nd) in terms.iter().enumerate() {
             let nd = nd as usize;
             let node = &s.nodes[nd];
             for q in 0..np {
                 self.range_ok(nd, q, "terminal")?;
+            }
+            // how the others' cards go together, where this seat's result was known
+            if let Some(&at) = self.fit_at.get((t0 as usize + i) * np + pu) {
+                for q in (0..np).filter(|&q| q != pu) {
+                    self.range_ok(at as usize, q, "folded cards")?;
+                }
             }
             let showdown = node.kind == KIND_POT_SHARE && !exact_terminal(s, node);
             if showdown && (node.live >> pu) & 1 != 0 {
@@ -621,6 +630,15 @@ fn the_model_catches_a_wrong_block_or_slot() {
     let mut model = Model::new(&s, &plan, &lists);
     let failed = (0..np as i32).any(|p| run_sweep(&plan, &mut model, np, p, 0).is_err());
     assert!(failed);
+    // folded cards looked up in another part, whose ranges are gone by then
+    let [first, last] = [&good.chunks[0], good.chunks.last().unwrap()].map(|c| c.terms.0 as usize);
+    let failed = (0..np).any(|p| {
+        let mut model = Model::new(&s, &good, &lists);
+        assert!(run_sweep(&good, &mut model, np, p as i32, 0).is_ok());
+        model.fit_at[last * np + p] = lists.terms[first];
+        run_sweep(&good, &mut model, np, p as i32, 0).is_err()
+    });
+    assert!(failed);
 }
 
 #[test]
@@ -734,6 +752,15 @@ fn the_size_walk_estimate_is_close_and_never_under() {
             before <= built * 1.05 + 25.0,
             "{name}: estimate {before} far over the built game's {built}"
         );
+        // what folded cards take would be lost in the room to spare
+        let mut older = s.cfg.clone();
+        older.folded_cards = false;
+        let (more, list) = (
+            before - large_need_of(&older, &est),
+            removal::fit_nodes_len(&s) as f64 * 4e-6,
+        );
+        assert_eq!(list > 0.0, s.cfg.folded_cards, "{name}");
+        assert!((more - list).abs() < 1e-9 * before, "{name}: {more} {list}");
     }
 }
 

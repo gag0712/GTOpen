@@ -1315,6 +1315,10 @@ pub fn minimum_need_of(cfg: &super::PreflopConfig, est: &super::TreeEstimate) ->
         bytes += reach_blocks * 13.0 * 4.0
             + eq_channels * nc * nc * 4.0
             + g.heads_up_terminals as f64 * 4.0;
+        if cfg.folded_cards && cfg.folding_ends_it() {
+            // where each seat's result is known (removal::fit_nodes)
+            bytes += (est.nodes - est.action_nodes) as f64 * np * 4.0;
+        }
     }
     bytes += 4.0; // the placeholder for locked strategies
     if g.side_pot_terminals > 0 {

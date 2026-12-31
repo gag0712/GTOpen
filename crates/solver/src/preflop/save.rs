@@ -100,6 +100,11 @@ pub(super) const MAGIC_COLD_CALLS: &[u8] = b"GTOPREFLOPH\n";
 // as in the original GTOpen. A superset of v17 (each earlier feature may be
 // present or not).
 pub(super) const MAGIC_LIMPS: &[u8] = b"GTOPREFLOPI\n";
+// Folded players' cards (`folded_cards`) change what every hand is worth: an
+// older binary would drop them and go on solving another game, so it must
+// refuse. Version 19, written "J", as in the original GTOpen. A superset of
+// v18 (each earlier feature may be present or not).
+pub(super) const MAGIC_FOLDED_CARDS: &[u8] = b"GTOPREFLOPJ\n";
 
 fn legacy_multiway_equity_model() -> String {
     "legacy_product".into()
@@ -501,7 +506,9 @@ impl PreflopSolver {
     fn write_game(&self, path: &str, measured: Option<Measured>) -> Result<(), String> {
         let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
         let mut w = BufWriter::new(file);
-        let magic = if !self.cfg.no_limp_seats.is_empty() {
+        let magic = if self.cfg.folded_cards {
+            MAGIC_FOLDED_CARDS
+        } else if !self.cfg.no_limp_seats.is_empty() {
             MAGIC_LIMPS
         } else if !self.cfg.no_cold_call_seats.is_empty() {
             MAGIC_COLD_CALLS
@@ -600,10 +607,13 @@ impl PreflopSolver {
             && magic != MAGIC_TRUST_SIDE_GAME_BEFORE
             && magic != MAGIC_COLD_CALLS
             && magic != MAGIC_LIMPS
+            && magic != MAGIC_FOLDED_CARDS
         {
             return Err("not a preflop game save".to_string());
         }
-        let limps = magic == MAGIC_LIMPS;
+        let folded_cards = magic == MAGIC_FOLDED_CARDS;
+        // from v19 on limps are off for some seats or not, like the rest
+        let limps = magic == MAGIC_LIMPS || folded_cards;
         // from v18 on cold calls are off or not, like the rest
         let cold_calls = magic == MAGIC_COLD_CALLS || limps;
         // from v16 on a side game is present or not, like the rest, and from
@@ -661,7 +671,13 @@ impl PreflopSolver {
             return Err("preflop v4 save is missing its heads-up realization model".into());
         }
         let header: Header = serde_json::from_value(raw_header).map_err(|e| e.to_string())?;
-        if limps == header.config.no_limp_seats.is_empty() {
+        if folded_cards != header.config.folded_cards {
+            return Err(
+                "saves of a game that counts folded cards require preflop v19 format and its setting"
+                    .into(),
+            );
+        }
+        if !folded_cards && limps == header.config.no_limp_seats.is_empty() {
             return Err(
                 "saves of a game with limps off for some seats require preflop v18 format and those seats"
                     .into(),
@@ -830,6 +846,7 @@ mod tests {
             leaf_net_3p: None,
             leaf_net_icm: None,
             card_removal: false,
+            folded_cards: false,
             limper_extra: 0.0,
             caller_extra: 0.0,
             raise_mults_oop: None,

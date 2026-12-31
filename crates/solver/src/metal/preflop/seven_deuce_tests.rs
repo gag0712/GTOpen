@@ -60,6 +60,7 @@ fn same_terminals(name: &str, s: &PreflopSolver, plain: &PreflopSolver) {
     let schedule = |prize: bool| Schedule {
         plan: &plan,
         blockers: s.cfg.card_removal,
+        folded_cards: s.cfg.folded_cards,
         prize,
     };
     let seats = plan.by_seat.iter().map(|seat| seat.blocks);
@@ -157,12 +158,13 @@ fn a_prize_for_seven_deuce_at_every_terminal() {
     for (n, suited, everyone, mut changes) in games {
         let prize = json!({"kind": "seven_deuce", "amount": 6.0, "suited": suited,
             "everyone": everyone});
-        for (blockers, model) in [
-            (true, "three_way_table_v1"),
-            (false, "three_way_table_v1"),
-            (true, "coupled_deck_v1"),
-            (true, "legacy_product"),
-            (false, "legacy_product"),
+        for (blockers, folded_cards, model) in [
+            (true, true, "three_way_table_v1"),
+            (true, false, "three_way_table_v1"),
+            (false, false, "three_way_table_v1"),
+            (true, true, "coupled_deck_v1"),
+            (true, false, "legacy_product"),
+            (false, false, "legacy_product"),
         ] {
             // (these tell pots of three apart, and the last does without that net)
             let three_net = changes.get("leaf_net_3p").is_some();
@@ -170,6 +172,7 @@ fn a_prize_for_seven_deuce_at_every_terminal() {
                 continue;
             }
             changes["card_removal"] = json!(blockers);
+            changes["folded_cards"] = json!(folded_cards);
             let [s, plain] = [&prize, &Value::Null].map(|prize| game(n, prize, &changes, model));
             let name = format!("{n} seats, {prize}, {changes}, {model}");
             same_terminals(&name, &s, &plain);

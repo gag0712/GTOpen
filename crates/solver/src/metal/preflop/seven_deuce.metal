@@ -85,7 +85,7 @@ kernel void seven_deuce(constant Tables& t [[buffer(0)]],
     if (flop) {
         float2 sum = 0.f;
         for (uint h = lane; h < NC; h += 32) {
-            const float c = chance(t, src, p, h);
+            const float c = chance(t, leaf.node, p, h);
             if (c > 0.f) sum += own[h] * float2(share_of(leaf, v[h], c), 1.f);
         }
         sum = simd_sum(sum);
@@ -95,7 +95,7 @@ kernel void seven_deuce(constant Tables& t [[buffer(0)]],
     const float payers = (float)popcount(seven.payers) - 1.f; // for each winner
     const float rest = plays ? 1.f - payers / ((float)players - 1.f) : 1.f;
     for (uint h = lane; h < NC; h += 32) {
-        const float c = chance(t, src, p, h);
+        const float c = chance(t, leaf.node, p, h);
         if (!(c > 0.f)) continue;
         const float edge = flop ? share_of(leaf, v[h], c) - mean : 0.f;
         float won = 0.f;

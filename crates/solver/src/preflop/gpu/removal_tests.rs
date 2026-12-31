@@ -25,12 +25,26 @@ fn game(n: usize, realization: &str, stacks: Option<Vec<f64>>) -> PreflopConfig 
         "positions": (0..n).map(|p| format!("P{p}")).collect::<Vec<_>>(), "stack": 30.0,
         "posts": posts, "limp": true, "open_raises": [2.5], "raise_mults": [3.0], "max_raises": 3,
         "add_allin": true, "rake_pct": 5.0, "rake_cap": 2.0, "realization": realization,
-        "card_removal": true,
+        "card_removal": true, "folded_cards": true,
     });
     if let Some(stacks) = stacks {
         v["stacks"] = serde_json::json!(stacks);
     }
     serde_json::from_value(v).unwrap()
+}
+
+/// `game` as it was built before folded cards counted.
+fn older(mut cfg: PreflopConfig) -> PreflopConfig {
+    cfg.folded_cards = false;
+    cfg
+}
+
+/// As many opponents as there can be (OTHERS in removal.cu).
+fn all_in_or_fold(n: usize) -> PreflopConfig {
+    let mut cfg = game(n, "balanced", None);
+    (cfg.stack, cfg.limp, cfg.max_raises) = (8.0, false, 1);
+    cfg.open_raises.clear();
+    cfg
 }
 
 /// `game` with tournament payouts (and so no rake).
@@ -228,6 +242,30 @@ fn blockers_match_the_cpu() {
     );
 }
 
+/// Where the CPU stops for a seat: at every terminal, or already where the seat
+/// folds and its result is known. With each the terminals behind it, itself if
+/// it is one: what the card finds there adds up to the same.
+fn stops(s: &PreflopSolver, p: usize) -> Vec<(usize, Vec<usize>)> {
+    fn ends(s: &PreflopSolver, node: usize) -> Vec<usize> {
+        let nd = &s.nodes[node];
+        if nd.kind != KIND_ACTION {
+            return vec![node];
+        }
+        let next = (0..nd.actions.len()).map(|a| s.child(node, a));
+        next.flat_map(|c| ends(s, c)).collect()
+    }
+    let (mut all, mut open) = (Vec::new(), vec![0]);
+    while let Some(node) = open.pop() {
+        let nd = &s.nodes[node];
+        if nd.kind != KIND_ACTION || s.settled(nd, p) {
+            all.push((node, ends(s, node)));
+        } else {
+            open.extend((0..nd.actions.len()).map(|a| s.child(node, a)));
+        }
+    }
+    all
+}
+
 #[test]
 fn blockers_terminal_values_match_the_cpu_class_by_class() {
     for (name, cfg) in [
@@ -237,6 +275,10 @@ fn blockers_terminal_values_match_the_cpu_class_by_class() {
             "4 seats, side pots",
             game(4, "static", Some(vec![12.0, 30.0, 6.0, 20.0])),
         ),
+        // 14,000 terminals: enough for blocks of 12 (pf_removal_take)
+        ("5 seats balanced", game(5, "balanced", None)),
+        ("4 seats, an older game", older(game(4, "balanced", None))),
+        ("9 seats, all-in or fold", all_in_or_fold(9)),
     ] {
         let mut s = PreflopSolver::new(cfg, table()).unwrap();
         for _ in 0..15 {
@@ -261,10 +303,7 @@ fn blockers_terminal_values_match_the_cpu_class_by_class() {
                 let slots: Vec<u32> = g.stream.clone_dtoh(&g.d_val_slot).unwrap();
                 let val: Vec<f32> = g.stream.clone_dtoh(&g.d_val).unwrap();
                 let mut worst = 0f32;
-                for (node, nd) in s.nodes.iter().enumerate() {
-                    if nd.kind == KIND_ACTION {
-                        continue;
-                    }
+                for (node, ends) in stops(&s, p) {
                     let local: Vec<Vec<f32>> = (0..np)
                         .map(|q| {
                             reach[src[node * np + q] as usize * NUM_CLASSES..][..NUM_CLASSES]
@@ -274,7 +313,8 @@ fn blockers_terminal_values_match_the_cpu_class_by_class() {
                     let mut expected = vec![0f32; NUM_CLASSES];
                     s.terminal_value(node, p, &local, &mut expected);
                     for h in 0..NUM_CLASSES {
-                        let got = val[slots[node] as usize * NUM_CLASSES + h];
+                        let at = |&end: &usize| val[slots[end] as usize * NUM_CLASSES + h];
+                        let got: f32 = ends.iter().map(at).sum();
                         let err = (got - expected[h]).abs() / expected[h].abs().max(1e-3);
                         worst = worst.max(err);
                         assert!(

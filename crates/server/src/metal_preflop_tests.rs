@@ -32,7 +32,7 @@ fn build(changes: serde_json::Value) -> Arc<AppState> {
         "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 40.0, "limp": true,
         "open_raises": [2.5], "raise_mults": [3.0], "max_raises": 3, "allin_threshold": 0.3,
         "add_allin": true, "rake_pct": 5.0, "rake_cap": 3.0, "realization": "leafnet",
-        "leaf_net": "v4", "leaf_net_3p": "v1", "card_removal": true
+        "leaf_net": "v4", "leaf_net_3p": "v1", "card_removal": true, "folded_cards": true
     });
     for (key, value) in changes.as_object().unwrap() {
         config[key] = value.clone();

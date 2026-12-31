@@ -558,6 +558,7 @@ impl Plan {
         words += self.eq_slots.len() + self.eq_blocks.len() + self.eq_work.len();
         if s.cfg.card_removal {
             words += self.reach_blocks * 13 + eq_channels * nc * nc + lists.hu.len().max(1);
+            words += removal::fit_nodes_len(s).max(1);
         }
         if !lists.leaf.is_empty() {
             words += lists.leaf.len() * (1 + 2 + 2 * nc);
@@ -818,6 +819,9 @@ pub fn large_need_of(cfg: &super::super::PreflopConfig, est: &super::super::Tree
     words += 1.01 * n + eq_blocks + (eq_blocks + 2.0 * hu);
     if cfg.card_removal {
         words += part * 13.0 + channels * nc * nc + hu.max(1.0);
+        if cfg.folded_cards && cfg.folding_ends_it() {
+            words += (n - actions) * np; // where each seat's result is known (removal::fit_nodes)
+        }
     }
     if cfg.realization == "leafnet" {
         words += g.leaf_terminals as f64 * (3.0 + 2.0 * nc);
@@ -1672,6 +1676,12 @@ impl PreflopGpu {
         self.leaf3_terminals_in(p, chunk.leaf3.0 as usize, chunk.leaf3.1 as usize)?;
         if let Some(r) = &self.removal {
             let terms = self.d_terms.slice(t0..t0 + tn);
+            // (a row of seats for each terminal, or nothing but a place holder)
+            let np = self.np as usize;
+            let fit_at = match r.folded_cards {
+                2 => r.d_fit_at.slice(t0 * np..(t0 + tn) * np),
+                _ => r.d_fit_at.slice(0..1),
+            };
             unsafe {
                 self.stream
                     .launch_builder(&r.f_scale)
@@ -1683,6 +1693,8 @@ impl PreflopGpu {
                     .arg(&self.d_reach)
                     .arg(&self.d_reach_mass)
                     .arg(&r.d_rank_mass)
+                    .arg(&r.folded_cards)
+                    .arg(&fit_at)
                     .arg(&self.d_val_slot)
                     .arg(&mut self.d_val)
                     .launch(LaunchConfig {

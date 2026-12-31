@@ -317,3 +317,147 @@ fn heads_up_game_with_blockers_is_unexploitable_card_by_card() {
     // Without them the real-card gap is larger than the solver believes.
     assert!(cards_p > own_p, "{cards_p} vs {own_p}");
 }
+
+/// `pf_removal_over` in gpu/removal.cu: x / by, where 1 / by is known already.
+fn over(x: f32, by: f32) -> f32 {
+    let per = 1.0 / by;
+    let q = x * per;
+    (-by).mul_add(q, x).mul_add(per, q)
+}
+
+/// The kernels divide this way and must get what a division gives, to the bit.
+#[test]
+fn dividing_by_a_known_inverse_is_exact() {
+    let check = |x: f32, by: f32| {
+        assert_eq!(over(x, by).to_bits(), (x / by).to_bits(), "{x:e} / {by:e}");
+    };
+    // A reach by the combos of its class. The smallest can come out one float
+    // off, but the kernels divide this way only at a mass of 1e-12 and more, and
+    // add it to what the hero's two cards leave of that: at least the half.
+    let (end, one, left) = (4.8e-38f32.to_bits(), 1f32.to_bits(), 0.5e-12f32);
+    for by in [4.0, 6.0, 12.0] {
+        for small in (0..end).step_by(97).map(f32::from_bits) {
+            assert_eq!(left + over(small, by), left + small / by);
+        }
+        check(0.0, by);
+        (end..=one)
+            .step_by(997)
+            .for_each(|x| check(f32::from_bits(x), by));
+    }
+    // By any mass only a quotient next to the middle of two floats could be
+    // rounded the wrong way. So take whole numbers of 24 bits for the divisor and
+    // find the x that lead there: 2^m x = by * middle - rest.
+    let mut middles = 0;
+    for by in (1i64 << 23 | 1..1 << 24).step_by(2 * 211) {
+        let mut inverse = by; // of `by`, modulo 2^64: each step doubles its right bits
+        for _ in 0..5 {
+            inverse = inverse.wrapping_mul(2i64.wrapping_sub(by.wrapping_mul(inverse)));
+        }
+        for (m, top) in [(25, 0), (24, 1 << 24)] {
+            for rest in (-15i64..=15).step_by(2) {
+                let middle = rest.wrapping_mul(inverse) & ((1 << m) - 1) | top;
+                let x = (by * middle - rest) >> m;
+                if middle >= 1 << 24 && (1 << 23..1 << 24).contains(&x) {
+                    // the size of a mass: from 1e-12 to 1
+                    let size = 0.5f32.powi(24 + (by / 422 % 39) as i32);
+                    check(x as f32 * size, by as f32 * size);
+                    middles += 1;
+                }
+            }
+        }
+    }
+    assert!(middles > 150_000, "{middles}");
+}
+
+fn three_handed(extra: serde_json::Value) -> PreflopConfig {
+    let mut v = serde_json::json!({
+        "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 12.0,
+        "open_raises": [2.0], "raise_mults": [2.5], "max_raises": 3, "add_allin": true,
+        "realization": "raw", "card_removal": true, "folded_cards": true
+    });
+    for (k, x) in extra.as_object().unwrap() {
+        v[k] = x.clone();
+    }
+    cfg(v)
+}
+
+/// Behind a button that folds only low cards, the big blind calls a small
+/// blind's shove more often than out of a full deck.
+#[test]
+fn a_fold_leaves_high_cards_for_the_seats_behind() {
+    let calls = |folded_cards: bool| {
+        let c = three_handed(serde_json::json!({
+            "open_raises": [], "raise_mults": [], "max_raises": 1, "limp": false,
+            "folded_cards": folded_cards
+        }));
+        let s = PreflopSolver::new(c, table()).unwrap();
+        // the button folds every hand without a high card; the big blind calls with one
+        let good = |h: usize| equity::class_parts(h).0 >= 10;
+        let hands = |keep: &dyn Fn(usize) -> bool| -> Vec<f32> {
+            (0..NUM_CLASSES)
+                .map(|h| if keep(h) { class_prob(h) } else { 0.0 })
+                .collect()
+        };
+        let chance = |bb: Vec<f32>| {
+            let reaches = [hands(&|h| !good(h)), hands(&|_| true), bb];
+            let mut out = [0f64; NUM_CLASSES];
+            s.reach_chances(1, &reaches, &mut out);
+            out
+        };
+        let (call, fold) = (chance(hands(&good)), chance(hands(&|h| !good(h))));
+        let h = class_index(5, 3, false);
+        call[h] / (call[h] + fold[h])
+    };
+    let (today, counted) = (calls(false), calls(true));
+    assert!(
+        counted > today * 1.03 && counted < today * 1.10,
+        "{today} {counted}"
+    );
+}
+
+#[test]
+fn folded_cards_go_with_blockers_and_are_saved() {
+    let err = PreflopSolver::new(
+        three_handed(serde_json::json!({"card_removal": false})),
+        table(),
+    );
+    assert!(err.err().unwrap().contains("card_removal"));
+
+    let path = std::env::temp_dir().join(format!("gtopen-folded-{}.gtop", std::process::id()));
+    let name = path.to_str().unwrap();
+    let saved = |c: PreflopConfig| {
+        let mut s = PreflopSolver::new(c, table()).unwrap();
+        s.iterate();
+        s.save_game(name).unwrap();
+        (s, std::fs::read(&path).unwrap())
+    };
+    // with limps off for a seat and with a side game as well or not
+    let squid = serde_json::json!({"kind": "squid", "amount": 2.0, "held": [0, 1, 0]});
+    let no_game = serde_json::Value::Null;
+    for (no_limp_seats, side_game) in [(vec![], &no_game), (vec![0], &no_game), (vec![0], &squid)] {
+        let extra = serde_json::json!({ "no_limp_seats": no_limp_seats, "side_game": side_game });
+        let (mut s, bytes) = saved(three_handed(extra));
+        assert!(
+            bytes.starts_with(save::MAGIC_FOLDED_CARDS),
+            "older versions refuse"
+        );
+        let mut back = PreflopSolver::load_game(name, table()).unwrap();
+        assert!(back.cfg.folded_cards);
+        assert_eq!(back.cfg.no_limp_seats, no_limp_seats);
+        assert_eq!(back.cfg.side_game, s.cfg.side_game);
+        s.iterate();
+        back.iterate();
+        assert_eq!(s.arena_snapshot(), back.arena_snapshot());
+        // the same bytes under an older format's name are refused
+        let mut older = bytes;
+        older[10] = b'I';
+        std::fs::write(&path, older).unwrap();
+        let err = PreflopSolver::load_game(name, table()).err().unwrap();
+        assert!(err.contains("v19"), "{err}");
+    }
+    // without them: the file is the one it always was
+    let (_, bytes) = saved(three_handed(serde_json::json!({"folded_cards": false})));
+    assert!(!bytes.starts_with(save::MAGIC_FOLDED_CARDS));
+    assert!(!String::from_utf8_lossy(&bytes[..2000]).contains("folded"));
+    std::fs::remove_file(path).unwrap();
+}

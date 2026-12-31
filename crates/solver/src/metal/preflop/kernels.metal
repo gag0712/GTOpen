@@ -100,9 +100,11 @@ struct Tables {
     device const struct Seven* sevens;
     device const float2* beats;
     device const uint* own_rows;
+    device float* fits; // of each node, how the hands beside the traverser's go together
     float low, high; // limits of the calibrated realization
     uint seats;
     uint blockers;
+    uint folded;   // whether the cards of the seats that folded count (`fits`)
     uint blocks;   // reach blocks that others see
     float trust;   // how likely a seat is the player it was read as
     uint arena;    // where the learners' arenas start, behind the game's own
@@ -224,10 +226,42 @@ inline float combos(uint h)
     return hi == lo ? 6.f : hi > lo ? 4.f : 12.f;
 }
 
-// The chance that the other seats hold hands that come this far, for class h
-// of seat p: with blockers each range less the hands p's own cards rule out.
-inline float chance(constant Tables& t, device const uint* src, uint p, uint h)
+// How well the hands of the seats beside p go together at a node, those that
+// folded too: seat by seat, how much likelier it is to hold its range than if the
+// seats before it held any two cards (CardsOut in removal.rs). One thread for each
+// leaf of p, or with g.mode 1 for each node where it acts.
+kernel void fits(EACH)
 {
+    if (i >= g.count) return;
+    const uint id = g.mode ? t.lists[g.first + i] : t.leaves[g.first + i].node;
+    device const uint* src = t.sources + id * t.seats;
+    float held[13] = {}; // of each rank, how likely one given card is out
+    float fit = 1.f, before = 0.f;
+    for (uint q = 0; q < t.seats; q++) {
+        if (q == g.p) continue;
+        const float mass = t.mass[src[q]];
+        if (!(mass > 0.f)) {
+            fit = 0.f;
+            break;
+        }
+        device const float* r = t.ranks + src[q] * 13;
+        float met = 0.f;
+        for (uint k = 0; k < 13; k++) {
+            const float holds = r[k] / mass;
+            met += held[k] * holds;
+            held[k] += holds;
+        }
+        fit *= max(0.f, 1.f + 2.f * (before - 52.f * met) / (25.f - before));
+        before += 1.f;
+    }
+    t.fits[id] = fit;
+}
+
+// The chance that the other seats hold hands that come to a node, for class h
+// of seat p: with blockers each range less the hands p's own cards rule out.
+inline float chance(constant Tables& t, uint node, uint p, uint h)
+{
+    device const uint* src = t.sources + node * t.seats;
     const uint hi = h / 13, lo = h % 13;
     const float hands = combos(h);
     float c = 1.f;
@@ -242,7 +276,7 @@ inline float chance(constant Tables& t, device const uint* src, uint p, uint h)
         }
         c *= m;
     }
-    return c;
+    return t.folded ? c * t.fits[node] : c;
 }
 
 // Whether another seat never comes this far: then nothing here counts.
@@ -1014,7 +1048,7 @@ kernel void leaves(EACH)
     ENTRY
     const Leaf leaf = t.leaves[e];
     device float& v = t.values[(leaf.slot & ~FOLDED) * NC + h];
-    const float c = chance(t, t.sources + leaf.node * t.seats, g.p, h);
+    const float c = chance(t, leaf.node, g.p, h);
     float won = leaf.slot & FOLDED ? 0.f : v;
     if (leaf.corr != NONE) won += leaf.chips * t.corrections[leaf.corr * NC + h];
     v = c > 0.f ? c * (won - leaf.cost) : 0.f;
@@ -1037,8 +1071,7 @@ inline void own(constant Tables& t, constant Args& g, uint id, Node n, uint h, u
     float v[N];
     for (uint a = 0; a < na; a++) {
         const uint slot = t.kid_slots[n.kids + a];
-        v[a] = slot & FOLDED ? -n.paid * chance(t, t.sources + id * t.seats, g.p, h)
-                             : t.values[slot * NC + h];
+        v[a] = slot & FOLDED ? -n.paid * chance(t, id, g.p, h) : t.values[slot * NC + h];
     }
     float out;
     if (g.mode == 2 || (g.mode == 3 && n.source == LEARNS)) {

@@ -143,10 +143,12 @@ struct Tables {
     sevens: u64,
     beats: u64,
     own_rows: u64,
+    fits: u64,
     low: f32,
     high: f32,
     seats: u32,
     blockers: u32,
+    folded: u32,
     blocks: u32,
     trust: f32,
     arena: u32,
@@ -181,6 +183,8 @@ enum Which {
     Masses,
     Ranks,
     Matchups,
+    /// What the cards of the other seats do to each other, those that folded too.
+    Fits,
     Prizes,
     HeadsUp,
     Product,
@@ -205,11 +209,12 @@ enum Which {
 }
 
 impl Which {
-    const ALL: [Which; 28] = [
+    const ALL: [Which; 29] = [
         Which::Down,
         Which::Masses,
         Which::Ranks,
         Which::Matchups,
+        Which::Fits,
         Which::Prizes,
         Which::HeadsUp,
         Which::Product,
@@ -252,6 +257,7 @@ impl Which {
             Which::Masses => "masses",
             Which::Ranks => "ranks",
             Which::Matchups => "matchups",
+            Which::Fits => "fits",
             Which::Prizes => "prizes",
             Which::HeadsUp => "heads_up",
             Which::Product => "product",
@@ -288,7 +294,7 @@ impl Which {
     /// Threads for each entry of the work list.
     fn threads(self, args: &Args) -> usize {
         match self {
-            Which::Masses => 1,
+            Which::Masses | Which::Fits => 1,
             Which::Ranks => 13,
             Which::Deck(_) => DECK_GROUP,
             Which::Prizes | Which::SevenDeuce => PRIZE_GROUP,
@@ -553,6 +559,7 @@ impl MetalPreflop {
         let ranks = device.zeroed::<f32>(ranks_of(s, plan))?;
         let matchups = device.zeroed::<f32>(matchups_of(s, plan))?;
         let values = device.zeroed::<f32>(plan.value_blocks * NUM_CLASSES)?;
+        let fits = device.zeroed::<f32>(fits_of(s, plan))?;
         let rows = device.zeroed::<f32>(nets.rows)?;
         let items = device.upload(&plan.items)?;
         let leaves = device.upload(&plan.leaves)?;
@@ -610,10 +617,12 @@ impl MetalPreflop {
             stakes: put(device.upload(&nets.stakes))?,
             cards: put(device.upload(&nets.cards))?,
             rows: rows.address(),
+            fits: fits.address(),
             low: eq.clip.0,
             high: eq.clip.1,
             seats: plan.seats as u32,
             blockers: s.cfg.card_removal as u32,
+            folded: s.cfg.folded_cards as u32,
             blocks: plan.reach_blocks as u32,
             trust: trust.map_or(1.0, |t| t.trust),
             arena: arena_len as u32,
@@ -634,6 +643,7 @@ impl MetalPreflop {
         let schedule = Schedule {
             plan,
             blockers: s.cfg.card_removal,
+            folded_cards: s.cfg.folded_cards,
             prize: prize.is_some(),
         };
         let learners: Vec<usize> = match trust {
@@ -648,7 +658,7 @@ impl MetalPreflop {
             corrections,
             mass,
             roots,
-            work: vec![reach, ranks, matchups, values, items, leaves, rows],
+            work: vec![reach, ranks, matchups, values, items, leaves, rows, fits],
             tables,
             rooms: deck.rooms,
             seats: plan.seats,
@@ -1128,6 +1138,14 @@ fn ranks_of(s: &PreflopSolver, plan: &Plan) -> usize {
     }
 }
 
+fn fits_of(s: &PreflopSolver, plan: &Plan) -> usize {
+    if s.cfg.folded_cards {
+        plan.nodes.len()
+    } else {
+        0
+    }
+}
+
 /// With payouts or a side game: a row for each reach block, then the rows for
 /// splits.
 fn matchups_of(s: &PreflopSolver, plan: &Plan) -> usize {
@@ -1145,6 +1163,7 @@ fn bytes_of(s: &PreflopSolver, plan: &Plan) -> u64 {
         + blocks * NUM_CLASSES
         + plan.reach_blocks
         + ranks_of(s, plan)
+        + fits_of(s, plan)
         + matchups_of(s, plan)
         + plan.forced.len()
         + plan.sources.len()
@@ -1192,6 +1211,7 @@ fn end(ops: &mut [Op]) {
 struct Schedule<'a> {
     plan: &'a Plan,
     blockers: bool,
+    folded_cards: bool,
     /// Whether 7-2 wins one.
     prize: bool,
 }
@@ -1312,6 +1332,12 @@ impl Schedule<'_> {
     fn price(&self, p: usize, as_read: bool, ops: &mut Vec<Op>) {
         let seat = &self.plan.by_seat[p];
         push(ops, op(Which::Prizes, seat.prizes, p, 0));
+        if self.folded_cards {
+            push(ops, op(Which::Fits, seat.leaves, p, 0));
+            for level in &seat.levels {
+                push(ops, op(Which::Fits, level.own, p, 1)); // (for its folds in `up_own`)
+            }
+        }
         end(ops);
         for rank in seat.groups.chunk_by(|a, b| a.rank == b.rank) {
             for group in rank {

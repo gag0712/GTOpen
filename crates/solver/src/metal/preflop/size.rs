@@ -75,7 +75,8 @@ pub fn need_of(cfg: &PreflopConfig, est: &TreeEstimate) -> u64 {
     let ties = if splits && seats > 2 { all_ins } else { 0 };
     // all in numbers of four bytes
     let blocks = NC * (reaches * (1 + payouts) + ties + values + corrections);
-    let weights = reaches * (1 + 13 * cfg.card_removal as u64);
+    let weights =
+        reaches * (1 + 13 * cfg.card_removal as u64) + est.nodes * cfg.folded_cards as u64;
     let tree = est.nodes * (8 + seats) + edges * (2 + payouts) + est.action_nodes * (1 + seats);
     // terminals as each seat sees them: a pot of several has half of the
     // seats that could be in it

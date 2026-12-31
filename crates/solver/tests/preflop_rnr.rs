@@ -23,6 +23,7 @@ fn config() -> PreflopConfig {
         leaf_net_3p: None,
         leaf_net_icm: None,
         card_removal: false,
+        folded_cards: false,
         limper_extra: 0.0,
         caller_extra: 0.0,
         raise_mults_oop: None,
@@ -508,6 +509,47 @@ fn a_dialed_game_with_learned_flop_values_goes_on_from_there() {
     }
     assert_eq!(t.trust_readout().unwrap(), s.trust_readout().unwrap());
     assert!(file.save(&s) == file.save(&t), "solving on went elsewhere");
+}
+
+/// A game that counts folded cards has a format of its own, with the dial in it
+/// or not. It opens with what the free types learned and goes on to the last
+/// bit, and what does not fit together is refused there too.
+#[test]
+fn a_dialed_game_that_counts_folded_cards_goes_on_from_there() {
+    let config = PreflopConfig {
+        card_removal: true,
+        folded_cards: true,
+        ..config()
+    };
+    let new = PreflopSolver::new(config, table()).unwrap();
+    let mut s = with_hero(new, &[(2, "Calling station")], 40);
+    let file = File::new("folded");
+    assert!(file.save(&s).starts_with(b"GTOPREFLOPJ\n"));
+    assert_eq!(file.open().0.trust(), None);
+    s.set_trust(Some(0.5)).unwrap();
+    solve(&mut s, 40);
+    let whole = file.save(&s);
+    assert!(whole.starts_with(b"GTOPREFLOPJ\n"));
+    let (mut t, _) = file.open();
+    assert!(t.cfg.folded_cards);
+    assert_eq!((t.trust(), t.trust_seats()), (Some(0.5), s.trust_seats()));
+    assert_eq!(t.trust_readout().unwrap(), s.trust_readout().unwrap());
+    for x in [&mut s, &mut t] {
+        solve(x, 40);
+    }
+    assert!(file.save(&s) == file.save(&t), "solving on went elsewhere");
+
+    let magic = &whole[..MAGIC];
+    for (field, value) in [
+        ("trust", 1.5.into()),
+        ("trust", serde_json::Value::Null), // (their tables are still there)
+        ("free_seats", serde_json::json!([1])),
+    ] {
+        file.refused(&edited(&whole, magic, |h| h[field] = value));
+    }
+    file.refused(&whole[..whole.len() - 1]);
+    let err = file.refused(&edited(&whole, b"GTOPREFLOPG\n", |_| ()));
+    assert!(err.contains("folded cards"), "{err}");
 }
 
 /// The dial has a level in few digits, what was measured has it in all of
