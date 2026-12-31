@@ -51,11 +51,12 @@ const RICHER_SHARE: f64 = 0.5;
 /// then it also counts which of two opponents wins (measured with prizes, 1.27
 /// to 1.38 on that Mac).
 const PRIZES: f64 = 1.3;
-/// Largest tree tried, in nodes (0.75 GB of tree).
+/// Largest tree tried, in nodes (0.7 GB of tree).
 const MAX_NODES: usize = 16_000_000;
 /// The most a node of the tree takes, and beside it in 16-bit arenas, bytes:
-/// itself 40, its scales 16, its place under its parent 4 and its action 16.
-const NODE_BYTES: f64 = 76.0;
+/// itself 40, its scales 16, its place under its parent 4, and a little for the
+/// cards that cannot come and the menus, which all the cards of a deal share.
+const NODE_BYTES: f64 = 62.0;
 /// How many times as long a number of three players takes as one of two, on a
 /// graphics card (the original's owner timed an RTX 5090) and without one.
 const AS_TWO: [f64; 2] = [10.0, 5.0];

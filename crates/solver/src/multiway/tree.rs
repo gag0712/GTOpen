@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::tree::{geometric, Action, BetSize, StreetSizing, FIXED_LIMIT, SAME_AMOUNT, SENTINEL};
 
 pub const NP: usize = 3;
+/// A bit for every card.
+const CARDS: u64 = (1 << 52) - 1;
 
 pub const KIND_ACTION: u8 = 0;
 pub const KIND_CHANCE: u8 = 1;
@@ -183,6 +185,8 @@ pub struct MwTree {
     pub nodes: Vec<MwNode>,
     /// Action nodes: one entry per action. Chance nodes: 52 slots by card.
     pub children: Vec<u32>,
+    /// One menu for each history of the betting. The cards that were dealt
+    /// change nothing about it, so the decisions of all runouts share it.
     pub actions: Vec<Action>,
     /// Arena elements per player (sum of actions x hands over its nodes).
     pub data_size: [u64; NP],
@@ -321,6 +325,35 @@ pub struct MwTreeBuilder<'a> {
     /// Deal one card at each chance node, for `measure`: which card comes
     /// changes nothing about the betting after it.
     one_card: bool,
+    omitted: Omitted,
+    /// Children found so far of the decisions `expand` is at.
+    pending: Vec<u32>,
+}
+
+/// The betting is played out for the first card of every deal only. What the
+/// other cards add is counted on the way, so that the budget goes by the whole
+/// tree, and copied at the end (`MwTreeBuilder::expand`).
+#[derive(Default)]
+struct Omitted {
+    nodes: usize,
+    children: usize,
+    /// How many nodes there were, with these, when the budget was last asked.
+    checked: usize,
+}
+
+/// A tree with one card at every deal.
+struct Plan {
+    nodes: Vec<MwNode>,
+    children: Vec<u32>,
+}
+
+/// The cards of a set of bits, lowest first.
+fn cards(mut set: u64) -> impl Iterator<Item = u32> {
+    std::iter::from_fn(move || {
+        let card = (set != 0).then(|| set.trailing_zeros());
+        set &= set.wrapping_sub(1);
+        card
+    })
 }
 
 fn validate_sizes(list: &[BetSize], what: &str) -> Result<(), String> {
@@ -469,13 +502,31 @@ impl<'a> MwTreeBuilder<'a> {
             num_hands: num_hands.map(|n| n as u64),
             data_size: [0; NP],
             one_card: false,
+            omitted: Omitted::default(),
+            pending: Vec::new(),
         }
     }
 
     /// The tree that begins with `st`.
     fn tree(mut self, st: St) -> Result<MwTree, String> {
-        let root_street = st.street;
+        let (root_street, gone) = (st.street, self.board_mask | st.dealt);
         self.action_node(st)?;
+        self.actions.shrink_to_fit();
+        if self.omitted.nodes > 0 {
+            let nodes = self.nodes.len() + self.omitted.nodes;
+            let children = self.children.len() + self.omitted.children;
+            let plan = Plan {
+                nodes: std::mem::replace(&mut self.nodes, Vec::with_capacity(nodes)),
+                children: std::mem::replace(&mut self.children, Vec::with_capacity(children)),
+            };
+            self.data_size = [0; NP];
+            self.expand(&plan, 0, gone);
+            debug_assert_eq!(self.nodes.len(), nodes);
+            debug_assert_eq!(self.children.len(), children);
+        } else {
+            self.nodes.shrink_to_fit();
+            self.children.shrink_to_fit();
+        }
         Ok(MwTree {
             config: self.cfg.clone(),
             root_street,
@@ -487,9 +538,93 @@ impl<'a> MwTreeBuilder<'a> {
         })
     }
 
-    fn check_budget(&self) -> Result<(), String> {
+    /// Lays out `plan` from its node `at` on with every card dealt; the cards
+    /// of `gone` cannot come. All of it lies where it would if each card had
+    /// been played out by itself: a node before what is below it, its list of
+    /// children after theirs.
+    fn expand(&mut self, plan: &Plan, at: u32, gone: u64) -> u32 {
+        let mut node = plan.nodes[at as usize].clone();
+        let (kind, street, me) = (node.kind, node.street, node.player as usize);
+        let slots = node.children_start as usize..;
+        let slots = &plan.children[slots][..node.num_children as usize];
+        if kind == KIND_ACTION {
+            node.data_offset = self.data_size[me];
+            self.data_size[me] += slots.len() as u64 * self.num_hands[me];
+        }
+        let idx = self.push(node);
+        if kind == KIND_ACTION {
+            let base = self.pending.len();
+            for &child in slots {
+                let child = self.expand(plan, child, gone);
+                self.pending.push(child);
+            }
+            self.nodes[idx as usize].children_start = self.children.len() as u32;
+            self.children.extend_from_slice(&self.pending[base..]);
+            self.pending.truncate(base);
+        } else if kind == KIND_CHANCE {
+            let mut kids = [SENTINEL; 52];
+            let mut free = cards(CARDS & !gone);
+            while let Some(card) = free.next() {
+                let (slots, data) = (self.children.len(), self.data_size);
+                // (the plan's one card lies right behind its deal)
+                let first = self.expand(plan, at + 1, gone | 1 << card);
+                kids[card as usize] = first;
+                if street == 2 {
+                    self.copy_river(first as usize, slots, data, free.by_ref(), &mut kids);
+                }
+            }
+            self.nodes[idx as usize].children_start = self.children.len() as u32;
+            self.children.extend(kids);
+        }
+        idx
+    }
+
+    /// Nothing is dealt after the river, so what follows its first card is
+    /// copied as it lies for the `others`: the nodes from `first` on, their
+    /// children from `slots` on and the players' numbers from `data` on.
+    fn copy_river(
+        &mut self,
+        first: usize,
+        slots: usize,
+        data: [u64; NP],
+        others: impl Iterator<Item = u32>,
+        kids: &mut [u32; 52],
+    ) {
+        let (end, end_slots) = (self.nodes.len(), self.children.len());
+        let size: [u64; NP] = std::array::from_fn(|p| self.data_size[p] - data[p]);
+        for card in others {
+            kids[card as usize] = self.nodes.len() as u32;
+            let by_nodes = (self.nodes.len() - first) as u32;
+            let by_slots = (self.children.len() - slots) as u32;
+            let by_data: [u64; NP] = std::array::from_fn(|p| self.data_size[p] - data[p]);
+            for i in first..end {
+                let mut node = self.nodes[i].clone();
+                if node.kind == KIND_ACTION {
+                    node.children_start += by_slots;
+                    node.data_offset += by_data[node.player as usize];
+                }
+                self.nodes.push(node);
+            }
+            let start = self.children.len();
+            self.children.extend_from_within(slots..end_slots);
+            self.children[start..]
+                .iter_mut()
+                .for_each(|child| *child += by_nodes);
+            for (all, size) in self.data_size.iter_mut().zip(size) {
+                *all += size;
+            }
+        }
+    }
+
+    /// Asked before every decision and every deal.
+    fn check_budget(&mut self) -> Result<(), String> {
+        self.within_budget(self.nodes.len() + self.omitted.nodes)
+    }
+
+    fn within_budget(&mut self, count: usize) -> Result<(), String> {
+        self.omitted.checked = count;
         match self.max_nodes {
-            Some(cap) if self.nodes.len() >= cap => Err(format!(
+            Some(cap) if count >= cap => Err(format!(
                 "tree too large: over the budget of {cap} nodes; reduce sizes, raises or streets"
             )),
             _ => Ok(()),
@@ -772,20 +907,30 @@ impl<'a> MwTreeBuilder<'a> {
             data_offset: 0,
             put: st.put.map(|x| x as f32),
         });
-        let mut kids = vec![SENTINEL; 52];
-        for card in 0..52u8 {
-            if (self.board_mask | st.dealt) & 1u64 << card != 0 {
-                continue;
-            }
-            let (cs, acts) = self.deal(&st, card);
+        let mut kids = [SENTINEL; 52];
+        let mut free = cards(CARDS & !(self.board_mask | st.dealt));
+        if let Some(card) = free.next() {
+            let nodes = self.nodes.len() + self.omitted.nodes;
+            let children = self.children.len() + self.omitted.children;
+            let (cs, acts) = self.deal(&st, card as u8);
             kids[card as usize] = if acts {
                 self.action_node(cs)?
             } else {
                 // All-in runout: no more decisions.
                 self.street_end(cs)?
             };
-            if self.one_card {
-                break;
+            if !self.one_card {
+                let others = free.count();
+                let more = others * (self.nodes.len() + self.omitted.nodes - nodes);
+                self.omitted.nodes += more;
+                self.omitted.children +=
+                    others * (self.children.len() + self.omitted.children - children);
+                // The last card's branch is asked about where the first one's
+                // was last. (The ends of the hand are not asked about: a run of
+                // them may take the tree over its budget.)
+                if self.omitted.checked >= nodes {
+                    self.within_budget(self.omitted.checked + more)?;
+                }
             }
         }
         let start = self.children.len() as u32;
@@ -919,3 +1064,36 @@ pub fn others(p: usize) -> (usize, usize) {
 #[cfg(test)]
 #[path = "rules_tests.rs"]
 mod rules_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// From the original GTOpen (pull request 644).
+    #[test]
+    fn one_card_budget_and_last_unchecked_terminal() {
+        let cfg = MwTreeConfig::uniform(30.0, 90.0, &[], &[]);
+        let one = |cap| {
+            let mut b = MwTreeBuilder::new(MwRules::NOW, &cfg, 7, [1, 2, 3], Some(cap));
+            b.one_card = true;
+            b.whole(0)
+        };
+        let tree = one(11).unwrap();
+        assert_eq!(tree.nodes.len(), 12);
+        assert!(one(10).is_err());
+        for (i, card) in [(3, 3), (7, 4)] {
+            let chance = &tree.nodes[i];
+            assert_eq!(chance.kind, KIND_CHANCE);
+            for c in 0..52 {
+                assert_eq!(
+                    tree.child(chance, c),
+                    if c == card { i as u32 + 1 } else { SENTINEL }
+                );
+            }
+        }
+        assert_eq!(
+            MwTreeBuilder::measure(&cfg, 7, 0, [1, 2, 3], Some(11)).unwrap(),
+            [(4, 6); 3]
+        );
+    }
+}
