@@ -594,6 +594,7 @@ impl Solver {
     /// learned (16 bits round it). What it had comes back, for `swap_arenas`:
     /// both are held until that is dropped. None: they were kept so already.
     pub fn keep_in(&mut self, storage: Storage) -> Option<Arenas> {
+        assert!(self.has_arenas(), "keep_in needs host arenas");
         if storage == self.storage {
             return None;
         }
@@ -610,6 +611,7 @@ impl Solver {
     /// Puts `arenas`, made for this spot, in the place of its own, which come
     /// back. What it has learned is in those: the caller fills the new ones.
     pub fn swap_arenas(&mut self, arenas: Arenas) -> Arenas {
+        assert!(self.has_arenas(), "swap_arenas needs host arenas");
         let (spot, storage) = (self.spot.clone(), arenas.storage);
         // (what else it keeps goes over with its numbers)
         let change = |store: &mut Store, p: usize, signed: bool| {

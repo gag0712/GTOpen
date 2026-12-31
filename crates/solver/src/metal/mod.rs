@@ -305,6 +305,8 @@ impl MetalSolver {
             Some("least-exploitable locks are worked out on the CPU")
         } else if solver.rnr_active().is_some() {
             Some("trust in a player model below 100% runs on the CPU")
+        } else if !solver.has_arenas() {
+            Some("the strategies have to come back into host arenas")
         } else {
             not_covered(&solver.spot)
         }

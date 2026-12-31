@@ -16,8 +16,9 @@
 //! A `Solver` built with [`crate::Solver::without_arenas`] holds no arenas
 //! of its own; a GPU solve fills it with [`crate::Solver::attach_compact`].
 //! Such a solver supports the read-only queries (strategies, average and
-//! best-response traversals, exploitability, equity), not CPU iterations,
-//! saves, locks or fits.
+//! best-response traversals, exploitability, equity, what Browse, WHY and the
+//! flop report show), not CPU iterations, saves, locks, fits, a line solved
+//! further or a hand's map of runouts.
 
 use crate::cards::permute_card;
 use crate::game::{Dealt, Spot};
@@ -353,17 +354,19 @@ impl CompactStrategy {
         &part.data.as_f32()[s..s + len]
     }
 
-    /// Normalized cumulative strategy of action node `node_idx` (na × nh,
-    /// action-major), bit-identical to `Solver::average_strategy` on the
-    /// symmetrized full f32 store.
+    /// Normalized cumulative strategy of action node `node_idx`, a row per
+    /// action, bit-identical to `Solver::average_strategy` on the symmetrized
+    /// full f32 store. A row of `sigma` may be longer than the hands, as in
+    /// `Solver::strategy_from`: what is past them means nothing.
     pub fn strategy_into(&self, spot: &Spot, node_idx: u32, node: &Node, sigma: &mut [f32]) {
         let p = node.player as usize;
         let nh = spot.hands[p].len();
         let na = node.num_children as usize;
+        let row = sigma.len() / na;
         let off = self.off[node_idx as usize];
         if off == u64::MAX {
             // a dead node: the full store's zero block, i.e. uniform
-            sigma[..na * nh].fill(1.0 / na as f32);
+            sigma.fill(1.0 / na as f32);
             return;
         }
         let strat = self.block(p, off, na * nh);
@@ -379,12 +382,12 @@ impl CompactStrategy {
             }
             if sum > 1e-12 {
                 for a in 0..na {
-                    sigma[a * nh + i] = (strat[a * nh + j].max(0.0) as f64 / sum) as f32;
+                    sigma[a * row + i] = (strat[a * nh + j].max(0.0) as f64 / sum) as f32;
                 }
             } else {
                 let u = 1.0 / na as f32;
                 for a in 0..na {
-                    sigma[a * nh + i] = u;
+                    sigma[a * row + i] = u;
                 }
             }
         }
@@ -415,7 +418,7 @@ impl CompactStrategy {
 mod tests {
     use super::*;
     use crate::store::Store;
-    use crate::{parse_sizes, Solver, SpotConfig, StreetSizing, TreeConfig};
+    use crate::{parse_sizes, PathStep, Solver, SpotConfig, StreetSizing, TreeConfig};
     use std::sync::Arc;
 
     fn spot(board: &str, stack: f64) -> Arc<Spot> {
@@ -585,6 +588,51 @@ mod tests {
         }
     }
 
+    /// Browse, WHY and the flop report read the strategies in walks of their
+    /// own: what they show from a compact store is what the full one shows,
+    /// also on a runout that reads another card's block.
+    #[test]
+    fn a_compact_store_shows_what_the_full_one_shows() {
+        fn json(x: &impl serde::Serialize) -> String {
+            serde_json::to_string(x).unwrap()
+        }
+        let act = |index| PathStep::Action { index };
+        // (the card is not the one of its suits that is walked)
+        for (board, stack, card) in [("Td9d6h", 40.0, "2s"), ("KsQs2dJd", 40.0, "5h")] {
+            let sp = spot(board, stack);
+            let mut full = Solver::new(sp.clone());
+            for _ in 0..12 {
+                full.iterate();
+            }
+            let (off, parts) = compact_from_full(&full);
+            full.ensure_symmetric();
+            let mut compact = Solver::without_arenas(sp.clone());
+            compact.iteration = full.iteration;
+            compact.attach_compact(CompactStrategy::new(&sp, true, &off, parts).unwrap());
+
+            let mut dealt = vec![act(0), act(0)];
+            let runouts = [&full, &compact].map(|s| json(&s.runouts(&dealt).unwrap()));
+            assert!(runouts[0] == runouts[1], "{board}: runouts");
+            dealt.push(PathStep::Card { card: card.into() });
+            for path in [vec![], vec![act(0)], vec![act(1)], dealt] {
+                let label = format!("{board}: {path:?}");
+                let views = [&full, &compact].map(|s| json(&s.node_view(&path).unwrap()));
+                assert!(views[0] == views[1], "{label}");
+                for p in 0..2 {
+                    let views = [&full, &compact].map(|s| json(&s.exploit_view(&path, p).unwrap()));
+                    assert!(views[0] == views[1], "{label}: exploit {p}");
+                }
+                let actor = full.node_view(&path).unwrap().player.unwrap() as usize;
+                let groups = vec![0; sp.hands[1 - actor].len()];
+                let why = [&full, &compact]
+                    .map(|s| json(&s.bet_reasons(&path, None, None, &groups).unwrap()));
+                assert!(why[0] == why[1], "{label}: why");
+            }
+            let lines = [&full, &compact].map(|s| json(&s.report_lines()));
+            assert!(lines[0] == lines[1], "{board}: report");
+        }
+    }
+
     /// What needs host arenas says so on a solver without them, also what the
     /// engine gained after the compact store was written. A hand lock would
     /// otherwise take, and be missing on the runouts alike by suit: they read
@@ -592,6 +640,7 @@ mod tests {
     #[test]
     fn a_compact_solver_refuses_what_needs_arenas() {
         use crate::query::{HandEdit, PostflopStats};
+        use crate::subgame::{Look, Subgame};
         use crate::{warm::WARM_CLOCK, LockMode};
         let sp = spot("Td9d6h", 40.0);
         let mut full = Solver::new(sp.clone());
@@ -633,6 +682,10 @@ mod tests {
         said.push(c.fork().err().unwrap());
         said.push(c.save("never.gto").unwrap_err());
         said.push(c.save_small("never.gto", None).unwrap_err());
+        said.push(c.hand_runouts(&[], 0, "AcKc").unwrap_err());
+        let line = [PathStep::Action { index: 0 }];
+        said.push(Look::new(&c, &line).err().unwrap());
+        said.push(Subgame::new(&mut c, &line, u64::MAX).err().unwrap());
         for err in said {
             assert!(err.contains("no host arenas"), "{err}");
         }

@@ -497,6 +497,7 @@ fn twins(
 /// `path` on the branch of its suit group that is solved, and what gets there.
 /// Refused where there is nothing to solve further, or no fixed ranges for it.
 fn line_at(parent: &Solver, path: &[PathStep]) -> Result<(Vec<PathStep>, Walk), String> {
+    parent.require_arenas()?;
     if path.is_empty() {
         return Err("choose a node below the root, or re-solve the whole spot".into());
     }

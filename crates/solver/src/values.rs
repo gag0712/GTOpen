@@ -697,6 +697,9 @@ impl Walk<'_> {
             }
             return;
         }
+        if !self.solver.has_arenas() {
+            return self.solver.average_strategy_into(idx, node, rows);
+        }
         let kept = self.solver.arenas(p, false).1;
         self.solver.strategy_from(kept, node, rows);
     }
