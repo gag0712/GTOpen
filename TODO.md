@@ -500,9 +500,6 @@ same exploitability, before keeping any of them.
 
 ### Working with other tools
 
-- **Read PioSOLVER's files, the rest.** Setup reads ranges copied as text
-  (1.78.0) and tree files (1.90.0). Missing: a folder of ranges with one
-  file per action, named by its line, into the Preflop Lab as a range set.
 - **A text interface for scripts, the rest.** `solve-cli upi`
   (`docs/upi.md`) covers two and three players, trees given line by line
   (`add_line`) with two. Open: the tool in the installers.
