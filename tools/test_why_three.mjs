@@ -200,6 +200,13 @@ const clean = html => assert.ok(!/undefined|null|NaN|\[object/.test(html), html)
   clean(combos);
   assert.ok(words(combos).includes('Heads-up with BB 30% −1.00 3.00 −1.20 Ahead 3% of the time, level 12%.'), words(combos));
 
+  // the key under the grid: these ways in their own colours, then the hands that do not bet
+  const legend = { innerHTML: '' };
+  page.renderWhyLegend(legend);
+  assert.deepEqual(legend.innerHTML.split('<span class="why-key').slice(1).map(line => words(line.slice(line.indexOf('>') + 1)).trim()),
+    ['Both fold the pot is won at once', 'Heads-up one of them stays in', 'Three-way both stay in', 'checks']);
+  for (const part of WAYS) assert.ok(legend.innerHTML.includes(`background:${WAY_COLORS[part]}`), part);
+
   const content = { innerHTML: '', firstElementChild: null, querySelector: () => null };
   page.renderWhyPanel(content);
   clean(content.innerHTML);

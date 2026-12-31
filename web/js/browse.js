@@ -9,7 +9,7 @@ import { Subgame } from './subgame.js';
 import { cleanName, cleanPositions, positionLabel, samePositions } from './positions.js';
 import { fitTiles, placeGridTip } from './tip_place.js';
 import { paintGridText, remeasureGridText, textOn, BLACK } from './cell_text.js';
-import { GAINS, WHY_COLORS, WHY_REST, WHY_PENDING, WHY_COST, gainsKey,
+import { GAINS, WHY_COLORS, WHY_REST, WHY_PENDING, WHY_COST, gainsKey, keyHtml,
          GROUPS, storyGroup, kindKey, readWhy, cellStory, handTypeRows, rangeStory, popRows,
          popFoot, verbsOf, netOf, comboStories, comboKinds, subsetWords, rareLines, sideNote, howRarely,
          betType, typeLabel, sortOfGroups, rangeBet, rangeBetText, signed, MIXES } from './why.js';
@@ -3067,9 +3067,7 @@ export class Browser {
     // the river has no card to come: nothing to draw to, no free card to deny
     const { told, river } = this.why;
     const key = this.threeWay ? waysKey(this.why) : gainsKey({ told, river, base: this.why.verbs.base });
-    el.innerHTML = key.map(k =>
-      `<span class="key why-key"><i style="background:${WHY_FILL[k.part]}"></i><b>${k.label}</b>${k.note}</span>`).join('') +
-      `<span class="key why-key"><i style="background:${WHY_REST};border:1px solid #3e3e3e"></i>${rest}</span>`;
+    el.innerHTML = keyHtml(key, { colors: WHY_FILL, rest });
   }
 
   /** The WHY tab: where the gain of all the bets comes from, then one line

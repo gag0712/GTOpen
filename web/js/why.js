@@ -148,6 +148,29 @@ export function gainsKey({ told = true, river = false, base = 'check' } = {}) {
     .map(n => ({ part: n, label: partLabel(n, { told, river }), note: note(n) }));
 }
 
+/** Where each of the key's `count` lines stands when the key is two halves
+ *  side by side: it reads down the first half, then down the second, and the
+ *  first half has the line more when the count is odd. */
+export function keyPlaces(count) {
+  const half = Math.ceil(count / 2);
+  return Array.from({ length: count }, (_, k) => ({ second: k >= half, line: k % half + 1 }));
+}
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** The key of the colours as every WHY view shows it (`.why-keys` in
+ *  app.css): a line per colour, with the colour, its name and what it means
+ *  each in a column. `key`: gainsKey()'s lines, or three players' waysKey();
+ *  `colors`: a colour per part; `rest`: the words for the part of a hand that
+ *  does not make the bet, where the view draws it. */
+export function keyHtml(key, { colors = WHY_COLORS, rest = '' } = {}) {
+  const lines = key.map(k => `<i style="background:${colors[k.part]}"></i><b>${esc(k.label)}</b><span>${esc(k.note)}</span>`);
+  if (rest) lines.push(`<i class="rest" style="background:${WHY_REST}"></i><span class="why-rest">${esc(rest)}</span>`);
+  const place = keyPlaces(lines.length);
+  return '<div class="why-keybox"><div class="why-keys">' + lines.map((body, k) =>
+    `<span class="why-key${place[k].second ? ' why-key2' : ''}" style="--line:${place[k].line}">${body}</span>`).join('') + '</div></div>';
+}
+
 /** The story group of a classified hand ({made, draw} from classify.js), as
  *  an index into GROUPS: its made hand, or its draw when it has nothing else. */
 export function storyGroup(cat) {

@@ -13,7 +13,7 @@ import { api } from './api.js';
 import { RANKS, SUIT_GLYPH, cardFromString, cardToString, cardHtml, cardsHtml } from './cards.js';
 import { positionLabel, spotSeats } from './positions.js';
 import { classify } from './classify.js';
-import { GAINS, WHY_COLORS, WHY_REST, gainsKey, partLabel, storyGroup } from './why.js';
+import { GAINS, WHY_COLORS, WHY_REST, gainsKey, keyHtml as whyKeyHtml, partLabel, storyGroup } from './why.js';
 import * as SR from './street_report.js';
 import { reportTimestamp } from './report_labels.js';
 import { eqrTip, potWorth } from './range_compare.js';
@@ -943,8 +943,7 @@ export function initStreetReports(el, ctx) {
     };
     const key = S.mode === 'strategy' ? keyHtml(lvl)
       : S.mode === 'change' ? `<div class="sr-key"><span><i style="background:rgba(232,72,76,.9)"></i>${lead.verb} more than on the average card</span><span><i style="background:rgba(74,120,200,.9)"></i>${lead.verb} less</span><span><i style="background:#2a2a2a"></i>about the same</span><span>the number is the change in points</span></div>`
-      : S.mode === 'why' ? `<div class="sr-key">` + gainsKey({ told, river: board.length === 4 }).map(k => `<span><i style="background:${WHY_COLORS[k.part]}"></i>${esc(k.label)}: ${esc(k.note)}</span>`).join('') +
-        `<span><i style="background:${WHY_REST}"></i>does not make this bet</span>` +
+      : S.mode === 'why' ? `<div class="sr-key">` + whyKeyHtml(gainsKey({ told, river: board.length === 4 }), { rest: 'does not make this bet' }) +
         (left ? `<span>${left} card${left === 1 ? '' : 's'} left out <button type="button" class="info-dot" data-tip-click data-tip="On those cards ${esc(pos(lvl.actor))} makes this bet (or the check) less than 5% of the time, so the solve has too little there to say why.">?</button></span>` : '') + `</div>`
       : `<div class="sr-key"><span>${esc(pos(lvl.actor))}'s EV of each hand in bb, pooled over the cards of the grid; greener is more of the pot</span></div>`;
     body.innerHTML = `<div class="sr-ctl"><span>One grid per</span>` + seg('sr-by', BY_OPTIONS, S.by) +

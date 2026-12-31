@@ -187,6 +187,10 @@ async function report(line = [0, 0]) {
   await r.back();
   await until('the first one is worked out to its end', () => whys.includes('0 0 5d'));
   assert.deepEqual(whys.slice().sort(), ['0 0 5d', '0 0 5d 0', '0 0 Ks', '0 0 Ks 0'], 'each card of each decision once, and none in place of another');
+  // the key of the colours is the one that every WHY view has
+  const key = r.el.querySelectorAll('.sr-key .why-keys .why-key').map(words);
+  assert.equal(key[0], 'Value worse hands put money in');
+  assert.deepEqual([key.length > 4, key.at(-1)], [true, 'does not make this bet']);
 }
 
 // ----- a card of a report is opened in Browse only while its own solve is open -----
