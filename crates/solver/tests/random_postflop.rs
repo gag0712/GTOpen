@@ -24,7 +24,7 @@ use solver::metal::MetalSolver;
 use solver::{
     query::{HandEdit, PostflopStats},
     seven_deuce::SevenDeucePrize,
-    tree::{parse_sizes, StreetSizing, TreeConfig, KIND_ACTION, KIND_CHANCE},
+    tree::{parse_sizes, StreetSizing, TreeConfig, KIND_CHANCE},
     warm::WARM_CLOCK,
     Algorithm, LockMode, PathStep, Solver, Spot, SpotConfig, Storage,
 };
@@ -148,7 +148,8 @@ fn learned(s: &Solver) -> Vec<Learned<'_>> {
     let dealt = dealt(ways, &tree.children);
     let of = |p: usize, regrets, sums| {
         let own = tree.nodes.iter().zip(&dealt).enumerate();
-        let own = own.filter(|(_, (n, _))| n.kind == KIND_ACTION && n.player as usize == p);
+        // (a decision with one action has no numbers)
+        let own = own.filter(|(_, (n, _))| n.has_data() && n.player as usize == p);
         Learned {
             hands: s.spot.hands[p].iter().map(|h| h.mask).collect(),
             decisions: own
