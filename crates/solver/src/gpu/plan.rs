@@ -1000,7 +1000,7 @@ impl GpuPlan {
         let mut local: Vec<[usize; 2]> = vec![[0; 2]; groups.len()];
         for ni in 0..n {
             let node = &spot.tree.nodes[ni];
-            if node.kind != KIND_ACTION || layout.level[ni] == u32::MAX {
+            if !node.has_data() || layout.level[ni] == u32::MAX {
                 self.node_data_off[ni] = u64::MAX;
                 continue;
             }
@@ -1382,7 +1382,7 @@ impl HuLayout {
             }
             let (s, l) = (seg[ni] as usize, level[ni] as usize);
             let node = &tree.nodes[ni];
-            if node.kind == KIND_ACTION {
+            if node.has_data() {
                 let p = node.player as usize;
                 let e = node.num_children as usize * plan.nh[p];
                 if s == 0 {
@@ -1823,6 +1823,52 @@ mod tests {
         }
     }
 
+    /// A decision with one action has no place in a paged layout either: the
+    /// average strategy of a host-paged solve is made from `host_off` once it
+    /// is done, and refuses blocks no decision owns.
+    #[test]
+    fn paged_offsets_fit_the_compact_store() {
+        let mut cfg = group_spot("KsQs2d", 40.0).config.clone();
+        cfg.tree.oop[0] = StreetSizing {
+            bet: vec![],
+            raise: vec![],
+            donk: vec![],
+        };
+        let spot = Spot::new(cfg).unwrap();
+        let only_checks = |n: &crate::tree::Node| n.kind == KIND_ACTION && !n.has_data();
+        assert!(only_checks(&spot.tree.nodes[0]));
+        for iso in [false, true] {
+            let options = PlanOptions {
+                terminal_scratch: true,
+                ..Default::default()
+            };
+            let resident = GpuPlan::build_with(&spot, iso, &options);
+            let layout = HuLayout::from_plan(&spot, &resident);
+            let groups = layout.chunks(3);
+            for every in [1, 2] {
+                let label = format!("iso={iso}, every {every}. group paged");
+                let paged: Vec<bool> = (0..groups.len()).map(|g| g % every == 0).collect();
+                let mut plan = GpuPlan::build_grouped(&spot, iso, &options, &groups).unwrap();
+                let pl = plan.page(&spot, &layout, &paged).unwrap();
+                for (ni, node) in spot.tree.nodes.iter().enumerate() {
+                    if only_checks(node) {
+                        let off = (plan.node_data_off[ni], pl.host_off[ni]);
+                        assert_eq!(off, (u64::MAX, u64::MAX), "{label}: node {ni}");
+                    }
+                }
+                let a = pl.arenas;
+                let parts = [0, 1].map(|p| {
+                    vec![crate::compact::ArenaPart {
+                        start: 0,
+                        data: Box::new(vec![0f32; a.resident[p] + a.paged[p]]),
+                    }]
+                });
+                let made = crate::compact::CompactStrategy::new(&spot, iso, &pl.host_off, parts);
+                assert!(made.is_ok(), "{label}: {}", made.err().unwrap());
+            }
+        }
+    }
+
     /// Host-paged layouts (no device): device blocks of the resident region
     /// and of each window are disjoint, paged groups alternate windows, host
     /// blocks partition the compact host layout, resident blocks keep their
@@ -1882,7 +1928,7 @@ mod tests {
                             for ni in 0..plan.num_nodes {
                                 let node = &spot.tree.nodes[ni];
                                 let reached = layout.level[ni] != u32::MAX;
-                                if node.kind != KIND_ACTION || node.player as usize != p {
+                                if !node.has_data() || node.player as usize != p {
                                     continue;
                                 }
                                 if !reached {
