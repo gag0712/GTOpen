@@ -48,9 +48,10 @@ fn river(card: &str) -> Vec<PathStep> {
     vec![check.clone(), check, PathStep::Card { card: card.into() }]
 }
 
-/// Solve the spot to 0.2%, looking at three nodes all the while or not at all:
+/// Solve the spot to 0.05%, looking at three nodes all the while or not at all:
 /// the status and every number of the nodes at the end, and the statuses seen
-/// while it ran. With `lock` it is a RE-SOLVE after two locks.
+/// while it ran. (To 0.2% a fast PC under Windows is done after three looks: a
+/// pause of 1 ms takes 15 there.) With `lock` it is a RE-SOLVE after two locks.
 async fn solved(look: bool, lock: bool) -> (StatusInfo, Vec<String>, Vec<StatusInfo>) {
     let state = Arc::new(AppState::default());
     let _ = build_spot(State(state.clone()), Json(spot()))
@@ -97,7 +98,7 @@ async fn solved(look: bool, lock: bool) -> (StatusInfo, Vec<String>, Vec<StatusI
             serde_json::to_string(&view).unwrap()
         }
     };
-    let _ = start_solve(State(state.clone()), Json(request(0.2)))
+    let _ = start_solve(State(state.clone()), Json(request(0.05)))
         .await
         .unwrap();
     let mut seen = Vec::new();
