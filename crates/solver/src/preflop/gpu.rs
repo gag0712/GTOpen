@@ -163,6 +163,10 @@ pub(crate) fn kernel_texts() -> Result<Vec<(&'static str, String)>, String> {
             "preflop, packed tables for any game",
             static_cdf::ordinary::kernel_source()?,
         ),
+        (
+            "preflop, packed tables for different stacks",
+            static_cdf::ordinary::side_pot_source()?,
+        ),
         ("preflop, blockers", include_str!("gpu/removal.cu").into()),
         ("preflop, tournaments", include_str!("gpu/icm.cu").into()),
         (

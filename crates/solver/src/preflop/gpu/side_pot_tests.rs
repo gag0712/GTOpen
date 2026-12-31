@@ -93,10 +93,11 @@ fn side_pot_terminals_match_cpu() {
                     })
                     .unwrap();
             }
-            let batches: &[u32] = if gpu.use_multiway != 0 {
-                &[32, 7]
-            } else {
-                &[0]
+            let batches: &[u32] = match (gpu.use_multiway != 0, packed) {
+                (true, false) => &[32, 7],
+                // packed tables are laid out for the batch they were made with
+                (true, true) => &[gpu.mw_batch],
+                (false, _) => &[0],
             };
             for &batch in batches {
                 if batch != 0 {
