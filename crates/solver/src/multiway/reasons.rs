@@ -49,14 +49,15 @@ use super::{
     eval::{compatible_mass, folded_cfv, standing_mass, terminal_cfv},
     game::MwRiverEval,
     query::{action_views, ev_budget, folds_for_prizes, walk},
-    solver::{opponents_dead, possible_cards, Dealt, MwSolver, Reaches},
+    solver::{
+        add, opponents_dead, possible_cards, taking, Dealt, Exit, MwSolver, Part, Reaches, Spare,
+    },
     tree::{others, MwNode, KIND_ACTION, KIND_CHANCE, NP},
 };
 use crate::{
     cards::combo_to_string,
     query::PathStep,
     reasons::{RareStep, PLAYED},
-    scratch::Buf,
     tree::Action,
 };
 
@@ -219,13 +220,14 @@ impl BestReply<'_> {
     /// the line it picked; what `out` has for the others means nothing.
     fn walk(
         &self,
-        idx: u32,
+        at: Part,
         reach: Reaches,
         dealt: Dealt,
         hands: Option<&[bool]>,
         out: &mut [f32],
+        spare: &mut Spare,
     ) {
-        let (s, p) = (self.s, self.p);
+        let (s, p, idx) = (self.s, self.p, at.node);
         if reach.iter().all(|r| opponents_dead(p, r)) {
             return;
         }
@@ -248,36 +250,50 @@ impl BestReply<'_> {
                     return out.copy_from_slice(values);
                 }
                 let hands = hands.map(|h| self.with_twins(node, dealt, h));
-                s.chance_node(node, p, reach, dealt, out, &|_, c, r, d, o| {
-                    self.walk(c, r, d, hands.as_deref(), o)
-                });
+                // (a split is left between its steps, never inside a walk)
+                let exit = Exit::when(&|| false);
+                let below = |c: Part, r: Reaches, d, out: &mut [f32], spare: &mut Spare| {
+                    self.walk(c, r, d, hands.as_deref(), out, spare)
+                };
+                s.chance_node(at, p, reach, dealt, &exit, out, spare, &below);
             }
             KIND_ACTION => {
                 let actor = node.player as usize;
                 let nh_a = spot.hands[actor].len();
-                let mut sigma = Buf::for_overwrite(node.num_children as usize * nh_a);
-                s.average_strategy_into(idx, node, &mut sigma);
-                let mut vals = Buf::for_overwrite(out.len());
+                let na = node.num_children as usize;
+                let will_fork = s.will_fork(at);
+                // (on one thread the actions take turns with one row)
+                let rows = if will_fork { na } else { 1 };
+                let mut room = spare.take(na * nh_a + rows * out.len());
+                let (sigma, rest) = room.split_at_mut(na * nh_a);
+                let vals = &mut rest[..rows * out.len()];
+                s.average_strategy_into(idx, node, sigma);
                 if actor == p {
-                    self.own_play(idx, &sigma, reach, dealt, hands, &mut vals, out);
-                    return;
+                    self.own_play(at, will_fork, sigma, reach, dealt, hands, vals, out, spare);
+                    return spare.put_back(room);
                 }
-                for (a, sig) in sigma.chunks_exact(nh_a).enumerate() {
-                    let taken = |r: &Row| {
-                        let mut b = Buf::for_overwrite(nh_a);
-                        let of = r[actor].iter().zip(sig);
-                        b.iter_mut().zip(of).for_each(|(b, (x, s))| *b = x * s);
-                        b
-                    };
-                    let bufs: Vec<Buf> = reach.iter().map(taken).collect();
-                    let mut below = reach.to_vec();
-                    for (r, b) in below.iter_mut().zip(&bufs) {
-                        r[actor] = b;
+                let value = |a: usize, below: Part, vals: &mut [f32], spare: &mut Spare| {
+                    let mut room = spare.take(reach.len() * nh_a);
+                    let mut next = reach.to_vec();
+                    for (r, taken) in next.iter_mut().zip(room.chunks_exact_mut(nh_a)) {
+                        taking(r[actor], &sigma[a * nh_a..][..nh_a], taken);
+                        r[actor] = taken;
                     }
                     vals.fill(0.0);
-                    self.walk(spot.tree.child(node, a), &below, dealt, hands, &mut vals);
-                    out.iter_mut().zip(vals.iter()).for_each(|(o, v)| *o += v);
+                    self.walk(below, &next, dealt, hands, vals, spare);
+                    spare.put_back(room);
+                };
+                if will_fork {
+                    s.each_action(at, vals, spare, &value);
+                    let rows = vals.chunks_exact(out.len());
+                    rows.for_each(|vals| add(out, vals));
+                } else {
+                    for a in 0..na {
+                        value(a, s.below(at, a), vals, spare);
+                        add(out, vals);
+                    }
                 }
+                spare.put_back(room);
             }
             _ => rows(out, &|r, out| {
                 terminal_cfv::<f64>(spot, node, dealt.as_slice(), p, r, out, None)
@@ -289,36 +305,49 @@ impl BestReply<'_> {
     #[allow(clippy::too_many_arguments)]
     fn own_play(
         &self,
-        idx: u32,
+        at: Part,
+        will_fork: bool,
         sigma: &[f32],
         reach: Reaches,
         dealt: Dealt,
         hands: Option<&[bool]>,
         vals: &mut [f32],
         out: &mut [f32],
+        spare: &mut Spare,
     ) {
-        let node = self.s.node(idx);
+        let idx = at.node;
         let nh = self.s.spot.hands[self.p].len();
+        let na = sigma.len() / nh;
         let locked = self.s.locks.contains_key(&idx);
         let known = match hands {
             Some(_) if !locked => Some(self.picks.lock().unwrap()[&idx].clone()),
             _ => None,
         };
-        let mut picks = vec![0u8; nh];
-        for (a, sig) in sigma.chunks_exact(nh).enumerate() {
-            let takes = |i: usize| match &known {
-                Some(picks) => picks[i] as usize == a,
-                None => sig[i] > 0.0,
-            };
-            let on: Option<Vec<bool>> = hands.map(|h| (0..nh).map(|i| h[i] && takes(i)).collect());
-            if on.as_ref().is_some_and(|on| !on.contains(&true)) {
-                continue;
+        // the hands of `hands` that take each action
+        let on: Vec<Option<Vec<bool>>> = (0..na)
+            .map(|a| {
+                let takes = |i: usize| match &known {
+                    Some(picks) => picks[i] as usize == a,
+                    None => sigma[a * nh + i] > 0.0,
+                };
+                hands.map(|h| (0..nh).map(|i| h[i] && takes(i)).collect())
+            })
+            .collect();
+        let nobody = |a: usize| on[a].as_ref().is_some_and(|on| !on.contains(&true));
+        let value = |a: usize, below: Part, vals: &mut [f32], spare: &mut Spare| {
+            if !nobody(a) {
+                vals.fill(0.0);
+                self.walk(below, reach, dealt, on[a].as_deref(), vals, spare);
             }
-            vals.fill(0.0);
-            let child = self.s.spot.tree.child(node, a);
-            self.walk(child, reach, dealt, on.as_deref(), vals);
+        };
+        let len = out.len();
+        let mut picks = vec![0u8; nh];
+        let mut take_up = |a: usize, vals: &[f32]| {
+            if nobody(a) {
+                return;
+            }
             for i in 0..nh {
-                let plays = match &on {
+                let plays = match &on[a] {
                     Some(on) => on[i],
                     None => a == 0 || vals[i] > out[i],
                 };
@@ -326,13 +355,23 @@ impl BestReply<'_> {
                     continue;
                 }
                 picks[i] = a as u8;
-                for k in (i..out.len()).step_by(nh) {
+                for k in (i..len).step_by(nh) {
                     out[k] = if locked {
-                        out[k] + sig[i] * vals[k]
+                        out[k] + sigma[a * nh + i] * vals[k]
                     } else {
                         vals[k]
                     };
                 }
+            }
+        };
+        if will_fork {
+            self.s.each_action(at, vals, spare, &value);
+            let rows = vals.chunks_exact(len).enumerate();
+            rows.for_each(|(a, vals)| take_up(a, vals));
+        } else {
+            for a in 0..na {
+                value(a, self.s.below(at, a), vals, spare);
+                take_up(a, vals);
             }
         }
         if hands.is_none() && !locked {
@@ -466,7 +505,8 @@ impl MwSolver {
         let folds = fold.is_some_and(|a| a != base);
         places.extend(fold.filter(|_| folds).map(below));
         let mut deals = Vec::new();
-        for at in &places {
+        // (nothing comes after the river)
+        for at in places.iter().filter(|_| node.street < 2) {
             self.deals_below(at.node, p, at.reach.clone(), &mut deals);
         }
         let mut steps = Vec::new();
@@ -580,32 +620,36 @@ impl MwSolver {
         let asked: Vec<bool> = (0..nh)
             .map(|i| only.is_none_or(|h| h as usize == i))
             .collect();
-        let value = |&(k, card): &(usize, u8)| {
+        let par = steps.len() > 1 && rayon::current_num_threads() > 1;
+        let value = |spare: &mut Spare, &(k, card): &(usize, u8)| {
             let at = &plan.deals[k];
-            let node = self.node(at.node);
             let reach: Vec<_> = at.reach.iter().map(row).collect();
             let reply = self.best_reply(p, HashMap::new());
-            let below = |rows: Reaches, hands: Option<&[bool]>| {
-                self.card_values(
-                    node,
-                    p,
-                    rows,
-                    plan.dealt,
-                    card,
-                    rows.len() * nh,
-                    &|_, c, r, d, o| reply.walk(c, r, d, hands, o),
-                )
+            let part = self.part_from(at.node);
+            let part = if par { part.unforked() } else { part };
+            let mut below = |rows: Reaches, hands: Option<&[bool]>, out: &mut [f32]| {
+                let walk = |c: Part, r: Reaches, d, out: &mut [f32], spare: &mut Spare| {
+                    reply.walk(c, r, d, hands, out, spare)
+                };
+                self.card_values(part, rows, plan.dealt, card, out, spare, &walk)
             };
             // the play is picked against the whole ranges; for the parts of
             // them every hand then only goes down its own line
-            let mut out = below(&reach[..1], None).to_vec();
-            if reach.len() > 1 {
-                let asked = reply.with_twins(node, plan.dealt, &asked);
-                out.extend_from_slice(&below(&reach[1..], Some(&asked)));
+            let mut out = vec![0f32; reach.len() * nh];
+            let (whole, parts) = out.split_at_mut(nh);
+            below(&reach[..1], None, whole);
+            if !parts.is_empty() {
+                let asked = reply.with_twins(self.node(at.node), plan.dealt, &asked);
+                below(&reach[1..], Some(&asked), parts);
             }
             out
         };
-        let values: Vec<Vec<f32>> = steps.par_iter().map(value).collect();
+        let values: Vec<Vec<f32>> = if par {
+            steps.par_iter().map_init(|| self.spare(), value).collect()
+        } else {
+            let spare = &mut self.spare();
+            steps.iter().map(|step| value(spare, step)).collect()
+        };
         for (&(k, card), values) in steps.iter().zip(&values) {
             let cards = self.next_cards(self.node(plan.deals[k].node), plan.dealt);
             for next in cards.iter().filter(|n| n.stands == card) {
@@ -620,6 +664,20 @@ impl MwSolver {
     /// The split from the finished sums. `labels`: the caller's label of every
     /// hand of the other players, in the order of `/node`.
     pub fn reasons_finish(
+        &self,
+        plan: &MwReasonsPlan,
+        acc: MwReasonsAcc,
+        labels: &[Vec<u16>; NP],
+    ) -> Result<MwReasonsView, String> {
+        if plan.deals.is_empty() {
+            let at = self.part_from(plan.node);
+            self.on_few(at, || self.finish(plan, acc, labels))
+        } else {
+            self.finish(plan, acc, labels)
+        }
+    }
+
+    fn finish(
         &self,
         plan: &MwReasonsPlan,
         acc: MwReasonsAcc,
@@ -646,13 +704,30 @@ impl MwSolver {
             known.insert(at.node, sums);
         }
         let reply = self.best_reply(p, known);
-        let value = |at: &Place| {
-            let rows: Vec<_> = at.reach.iter().map(row).collect();
+        // (with cards to come every chance node below this street is `known`,
+        // and only this street's short betting is walked)
+        let at = self.part_from(plan.node);
+        let apart = plan.deals.is_empty() && self.forks(at) && plan.places.len() > 1;
+        let value = |spare: &mut Spare, place: &Place| {
+            let rows: Vec<_> = place.reach.iter().map(row).collect();
             let mut out = vec![0f32; rows.len() * nh];
-            reply.walk(at.node, &rows, plan.dealt, None, &mut out);
+            let mut part = self.part_from(place.node);
+            if !plan.deals.is_empty() {
+                part = part.unforked();
+            } else if apart {
+                part = part.next_fork();
+            }
+            reply.walk(part, &rows, plan.dealt, None, &mut out, spare);
             out
         };
-        let values: Vec<Vec<f32>> = plan.places.iter().map(value).collect();
+        let values: Vec<Vec<f32>> = if apart {
+            let places = plan.places.par_iter().with_min_len(1).with_max_len(1);
+            places.map_init(|| self.spare(), value).collect()
+        } else {
+            let spare = &mut self.spare();
+            let places = plan.places.iter();
+            places.map(|place| value(spare, place)).collect()
+        };
         let (base, ends) = values.split_first().unwrap();
         let add = |to: &mut [f64], x: &[f32], sign: f64| {
             to.iter_mut()
@@ -703,62 +778,68 @@ impl MwSolver {
                 own_labels[o][at as usize] = labels[o][j];
             }
         }
-        let stats: Vec<GroupStats> = plan
-            .groups
-            .iter()
-            .map(|&live| {
-                let folds = node.live & !live & !(1 << p);
-                let holdings: Vec<&Reach> = plan
-                    .products
-                    .iter()
-                    .filter(|x| x.0 == live)
-                    .map(|x| &x.1)
-                    .collect();
-                let sum = |f: &dyn Fn(&Reach) -> Vec<f32>| {
-                    let mut out = vec![0f64; nh];
-                    holdings.iter().for_each(|r| add(&mut out, &f(r), 1.0));
+        let group_stats = |&live: &u8| {
+            let folds = node.live & !live & !(1 << p);
+            let holdings: Vec<&Reach> = plan
+                .products
+                .iter()
+                .filter(|x| x.0 == live)
+                .map(|x| &x.1)
+                .collect();
+            let sum = |f: &dyn Fn(&Reach) -> Vec<f32>| {
+                let mut out = vec![0f64; nh];
+                holdings.iter().for_each(|r| add(&mut out, &f(r), 1.0));
+                out
+            };
+            // the best hand of the players in `of` against the bettor's:
+            // 0 weaker, 1 tied, 2 stronger
+            let best = |of: u8, x: usize, y: usize| {
+                let is = |o: usize, x: usize| if of & (1 << o) != 0 { x } else { 0 };
+                is(q, x).max(is(r, y))
+            };
+            let stands = |of: u8, how: usize| {
+                sum(&|r| {
+                    let mut out = vec![0f32; nh];
+                    let counts = |x, y| best(of, x, y) == how;
+                    standing_mass(&strength, p, row(r), counts, &mut out);
                     out
-                };
-                // the best hand of the players in `of` against the bettor's:
-                // 0 weaker, 1 tied, 2 stronger
-                let best = |of: u8, x: usize, y: usize| {
-                    let is = |o: usize, x: usize| if of & (1 << o) != 0 { x } else { 0 };
-                    is(q, x).max(is(r, y))
-                };
-                let stands = |of: u8, how: usize| {
-                    sum(&|r| {
-                        let mut out = vec![0f32; nh];
-                        let counts = |x, y| best(of, x, y) == how;
-                        standing_mass(&strength, p, row(r), counts, &mut out);
-                        out
-                    })
-                };
-                let against = if live == 0 { folds } else { live };
-                let mut kinds = Vec::new();
-                for o in [q, r].into_iter().filter(|&o| in_hand(o)) {
-                    let mut names = own_labels[o].clone();
-                    names.sort_unstable();
-                    names.dedup();
-                    for name in names {
-                        let of_kind = sum(&|r| {
-                            let mut only = r.clone();
-                            for (x, &l) in only[o].iter_mut().zip(&own_labels[o]) {
-                                *x *= (l == name) as u8 as f32;
-                            }
-                            mass(&only)
-                        });
-                        kinds.push((o as u8, name, of_kind));
-                    }
+                })
+            };
+            let against = if live == 0 { folds } else { live };
+            let mut kinds = Vec::new();
+            for o in [q, r].into_iter().filter(|&o| in_hand(o)) {
+                let mut names = own_labels[o].clone();
+                names.sort_unstable();
+                names.dedup();
+                for name in names {
+                    let of_kind = sum(&|r| {
+                        let mut only = r.clone();
+                        for (x, &l) in only[o].iter_mut().zip(&own_labels[o]) {
+                            *x *= (l == name) as u8 as f32;
+                        }
+                        mass(&only)
+                    });
+                    kinds.push((o as u8, name, of_kind));
                 }
-                GroupStats {
-                    often: sum(&mass),
-                    ahead: stands(against, 0),
-                    ties: stands(against, 1),
-                    folds_better: stands(folds, 2),
-                    kinds,
-                }
-            })
-            .collect();
+            }
+            GroupStats {
+                often: sum(&mass),
+                ahead: stands(against, 0),
+                ties: stands(against, 1),
+                folds_better: stands(folds, 2),
+                kinds,
+            }
+        };
+        let hands: usize = spot.hands.iter().map(Vec::len).sum();
+        let apart = plan.groups.len() > 1
+            && rayon::current_num_threads() > 1
+            && hands * plan.products.len().max(1) >= 2_000;
+        let stats: Vec<GroupStats> = if apart {
+            let groups = plan.groups.par_iter().with_min_len(1);
+            groups.map(group_stats).collect()
+        } else {
+            plan.groups.iter().map(group_stats).collect()
+        };
 
         let sigma = self.average_strategy(plan.node);
         let given_up = spot.given_up(node, p);

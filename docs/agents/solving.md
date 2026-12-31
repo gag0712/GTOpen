@@ -223,8 +223,16 @@ there too; `leaves_are_worth_what_the_cpu_says` and
   the others still do. Not with ICM, where it matters who wins the chips.
 - The accuracy check prices the best response and the average strategy in one
   walk per player (`EvalMode::Both`).
-- Threads share out the cards of a chance node and nothing smaller, so a river
-  spot runs on one.
+- Threads share out the cards of a chance node and, near the top of a walk, the
+  actions of a decision where two of them or more are work enough for a thread
+  (`each_action`, at most two such splits below each other, three on a river).
+  So a wide river and a turn use several cores. A walk of little work stays on
+  four threads at most. Those are a pool of their own (`FEW`), also on a small
+  processor: among the threads of a big flop that solved beside it, a river
+  waited up to a second for its turn.
+- However the work is shared out, the answers are the same to the last bit:
+  `tests/mw3_reasons_solver_parity.rs` compares them with a walk through the
+  tree branch by branch on one thread.
 - With two players the cards and the bets of a turn are shared out, and a river
   runs on one thread. `Sweep` in `scratch.rs` limits the threads by the size of
   the spot: 4 for a small turn, 16 for the others, all of them for a flop. On a
