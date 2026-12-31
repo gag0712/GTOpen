@@ -6,22 +6,18 @@
 //! `play_on` goes on from the action they chose. As with two players only
 //! solved play is dealt: a seat never takes an action its range takes under
 //! `PLAYED` of the time. And only solved play is asked for: a decision the
-//! user locked is played as they said, not put to them as an answer to learn,
-//! and a seat that plays a player model (`profile.rs`) is never the user's.
+//! user locked is played as they said, not put to them as an answer to learn.
 //!
-//! `graded_decision` is what an answer is graded with. It works out what each
-//! action is worth for the player to act alone, one walk of the tree below the
-//! decision (`played.rs` does so for the one hand a check asks about). Where
-//! even that is too much to wait for (`ev_budget`, the first street of a very
-//! big tree) `evs` is `None`, and the caller has to say so.
+//! `decision` is what an answer is graded with. It works out what each action
+//! is worth for the player to act alone, one walk of the tree below the
+//! decision. Where even that is too much to wait for (`ev_budget`, the first
+//! street of a very big tree) `evs` is `None`, and the caller has to say so.
 
 use std::sync::Arc;
 
 use super::{
     eval::{compatible_mass, showdown_equity},
-    query::{
-        action_views, build_history, display_ev, ev_budget, perm_index, walk, walk_for_view, Walk,
-    },
+    query::{action_views, build_history, ev_budget, walk, zeros},
     solver::{Dealt, MwSolver},
     tree::{others, payoff_table, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, NP},
 };
@@ -30,7 +26,7 @@ use crate::{
     datagen::Rng,
     deal::{close_call, draw, draw_played, CLOSE, TRIES},
     evaluator::evaluate7,
-    query::{ActionView, HistoryStep, PathStep, PROFILE_LABEL},
+    query::{ActionView, HistoryStep, PathStep},
     reasons::PLAYED,
     tree::SENTINEL,
 };
@@ -75,8 +71,6 @@ pub struct MwDealt {
 /// follow the player's hands in the spot.
 pub struct MwDecision {
     pub player: usize,
-    /// How many are still in the hand, the player to act among them.
-    pub players: u32,
     pub street: u8,
     pub board: Vec<String>,
     pub pot: f64,
@@ -171,7 +165,7 @@ impl MwSolver {
 
     /// Where every step of `path` was taken and what could be done there.
     pub fn path_history(&self, path: &[PathStep]) -> Result<Vec<HistoryStep>, String> {
-        Ok(build_history(self, path)?.0)
+        build_history(self, path)
     }
 
     /// True when nobody acts again after `path` (see `Solver::betting_over`).
@@ -195,18 +189,8 @@ impl MwSolver {
         }
     }
 
-    /// True when `seat` plays a player model in this solve: every decision of
-    /// it is locked, and none is an answer to learn (`Solver::plays_a_model`).
-    pub fn plays_a_model(&self, seat: usize) -> bool {
-        let nodes = &self.spot.tree.nodes;
-        self.lock_labels.iter().any(|(&n, l)| {
-            l.starts_with(PROFILE_LABEL) && nodes[n as usize].player as usize == seat
-        })
-    }
-
-    /// True when the user locked how the decision at `path` is played, by
-    /// hand or with a player model. A lock sits on the branch the solver
-    /// visits, so suit twins agree.
+    /// True when the user locked how the decision at `path` is played. A lock
+    /// sits on the branch the solver visits, so suit twins agree.
     fn settled(&self, path: &[PathStep]) -> Result<bool, String> {
         if self.locks.is_empty() {
             return Ok(false);
@@ -277,9 +261,6 @@ impl MwSolver {
     /// Deal a hand and play it to `hero`'s first decision on street `from`
     /// or later. Hands that end before that are thrown away and dealt again.
     pub fn deal_hand(&self, hero: usize, from: u8, rng: &mut Rng) -> Result<MwDealt, String> {
-        if self.plays_a_model(hero) {
-            return Err("that seat plays a player model in this solve, so there is no answer to learn in it: take another one".into());
-        }
         for _ in 0..TRIES {
             let cards = self.draw_cards(&self.spot.weights, rng)?;
             let mut path = Vec::new();
@@ -294,30 +275,12 @@ impl MwSolver {
         })
     }
 
-    /// `deal_hand` for a seat drawn at random, or for the next one where that
-    /// seat has no decision left to ask about (it plays a player model, the
-    /// user locked all of them, or it is all-in before that street).
-    pub fn deal_any(&self, from: u8, rng: &mut Rng) -> Result<MwDealt, String> {
-        // the three seats in any of their six orders
-        let (first, step) = (rng.below(NP as u64) as usize, 1 + rng.below(2) as usize);
-        let seats = (0..NP).map(|k| (first + k * step) % NP);
-        let mut why =
-            "every seat plays a player model in this solve, so there is no answer to learn in it"
-                .to_string();
-        for seat in seats.filter(|&p| !self.plays_a_model(p)) {
-            match self.deal_hand(seat, from, rng) {
-                Ok(dealt) => return Ok(dealt),
-                Err(e) => why = e,
-            }
-        }
-        Err(why)
-    }
-
     /// True when the decision at `path` can be practiced (see
     /// `Solver::can_deal_at`): solved since the locks last changed, something to
     /// decide, not locked, and no step on the way that the acting range takes
-    /// under `PLAYED` of the time. Read on the branch the solver visits, where
-    /// the locks are, so suit twins agree.
+    /// under `PLAYED` of the time.
+    /// Read on the branch the solver visits, where the locks are, so suit twins
+    /// agree.
     pub fn can_deal_at(&self, path: &[PathStep]) -> Result<bool, String> {
         let path = self.canonical_path_with_perm(path).0;
         let at = walk(self, &path)?.0;
@@ -331,10 +294,10 @@ impl MwSolver {
             return Ok(false);
         }
         for (n, step) in path.iter().enumerate() {
-            if let PathStep::Action { index } = step {
-                if self.range_play(&path[..n])?.1[*index] < PLAYED as f64 {
-                    return Ok(false);
-                }
+            if let PathStep::Action { index } = step
+                && self.range_play(&path[..n])?.1[*index] < PLAYED as f64
+            {
+                return Ok(false);
             }
         }
         Ok(true)
@@ -398,7 +361,7 @@ impl MwSolver {
 
     /// The decision at the end of `path`. `known`: its `evs` from before, for
     /// a caller that keeps them (nothing may have been solved or locked since).
-    pub fn graded_decision(
+    pub fn decision(
         &self,
         path: &[PathStep],
         known: Option<ActionEvs>,
@@ -424,18 +387,17 @@ impl MwSolver {
         }
         Ok(MwDecision {
             player: p,
-            players: node.live.count_ones(),
             street: node.street,
             board: self.board_with(dealt),
             pot: node.put.iter().map(|&x| x as f64).sum(),
             actions,
-            history: build_history(self, path)?.0,
+            history: build_history(self, path)?,
             freqs: shares(&sigma, &reach[p], na),
             sigma,
             eq: showdown_equity(spot, node.live, dealt.as_slice(), p, rr, &mass),
             reach: reach[p].clone(),
             evs: match known {
-                None if ev_budget(self, node).0 => Some(Arc::new(self.range_evs(path)?)),
+                None if ev_budget(self, node).0 => Some(Arc::new(self.action_evs(path)?)),
                 known => known,
             },
             ends,
@@ -450,37 +412,70 @@ impl MwSolver {
     /// `evs` of `exploit_view` for the player to act, without the rest of
     /// that view. Worked out on the branch the solver visits, where the locks
     /// are, and read back through the suit swap.
-    fn range_evs(&self, path: &[PathStep]) -> Result<Vec<Vec<Option<f32>>>, String> {
+    fn action_evs(&self, path: &[PathStep]) -> Result<Vec<Vec<Option<f32>>>, String> {
         let spot = &*self.spot;
         let (canon, perm) = self.canonical_path_with_perm(path);
-        let Walk {
-            idx,
-            reach,
-            dealt,
-            ev_live,
-        } = walk_for_view(self, &canon)?;
+        let (idx, reach, dealt) = walk(self, &canon)?;
         let node = &spot.tree.nodes[idx as usize];
         let p = node.player as usize;
         let rr = [&reach[0][..], &reach[1][..], &reach[2][..]];
         let mut mass = vec![0f32; spot.hands[p].len()];
         compatible_mass(spot, p, rr, &mut mass);
-        let board = dealt.as_slice().iter().fold(0, |m, &c| m | card_mask(c));
-        for (m, h) in mass.iter_mut().zip(&spot.hands[p]) {
-            if h.mask & board != 0 {
-                *m = 0.0;
-            }
-        }
         let cfv: Vec<Vec<f32>> = (0..node.num_children as usize)
             .map(|a| self.node_values(spot.tree.child(node, a), p, rr, dealt, true))
             .collect();
-        let ev_of = display_ev(self, node, ev_live, p, &mass, &cfv);
+        let swap = spot.suit_perms.iter().position(|pm| *pm == perm);
+        let zero = zeros(spot, node, p, &mass, &cfv);
+        let board = dealt.as_slice().iter().fold(0, |m, &c| m | card_mask(c));
         let worth = |&i: &u16| {
-            cfv.iter()
-                .map(|v| ev_of(v[i as usize], i as usize))
-                .collect()
+            let i = i as usize;
+            // (nobody holds a card that lies on the board)
+            let held = spot.hands[p][i].mask & board == 0 && mass[i] > 0.0;
+            let ev = |v: &Vec<f32>| held.then(|| (v[i] as f64 / mass[i] as f64 - zero[i]) as f32);
+            cfv.iter().map(ev).collect()
         };
-        let hands = &spot.hand_perm[p][perm_index(spot, &perm)?];
-        Ok(hands.iter().map(worth).collect())
+        Ok(spot.hand_perm[p][swap.unwrap_or(0)]
+            .iter()
+            .map(worth)
+            .collect())
+    }
+
+    /// How often a bet or raise wins the pot at once: every other player left
+    /// folds to it, as the solve replies to someone holding `cards`. `path`
+    /// ends with the bet. `None` when a player in it cannot fold (all-in).
+    pub fn all_fold(
+        &self,
+        path: &[PathStep],
+        player: usize,
+        cards: Cards,
+    ) -> Result<Option<f64>, String> {
+        let spot = &*self.spot;
+        let want = card_mask(cards.0) | card_mask(cards.1);
+        let i = spot.hands[player]
+            .iter()
+            .position(|h| h.mask == want)
+            .ok_or("these cards are not in that player's range")?;
+        let mut line = path.to_vec();
+        let mut start = None;
+        loop {
+            let (idx, reach, _) = walk(self, &line)?;
+            let rr = [&reach[0][..], &reach[1][..], &reach[2][..]];
+            let mut mass = vec![0f32; spot.hands[player].len()];
+            compatible_mass(spot, player, rr, &mut mass);
+            let start = *start.get_or_insert(mass[i] as f64);
+            let node = &spot.tree.nodes[idx as usize];
+            if node.kind == KIND_TERM_FOLD {
+                return Ok((start > 0.0).then(|| mass[i] as f64 / start));
+            }
+            if node.kind != KIND_ACTION {
+                return Ok(None);
+            }
+            let folds = action_views(self, idx)
+                .iter()
+                .position(|a| a.kind == "fold");
+            let Some(index) = folds else { return Ok(None) };
+            line.push(PathStep::Action { index });
+        }
     }
 
     /// Give the user other cards for the same decision: ones the solve also

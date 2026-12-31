@@ -887,10 +887,3 @@ extern "C" __global__ void mw_up_action_q_both(
     s.kr = s.kp = 0.f;
     both_rows(s, d, d.off, own, sigma, c, ca, out, avg_out, h);
 }
-
-// Multiply a float buffer by `k` in place (used for lock-restart scaling of
-// strategy arenas or per-node scales).
-extern "C" __global__ void mw_scale(float* x, u64 n, float k) {
-    for (u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (u64)gridDim.x * blockDim.x)
-        x[i] *= k;
-}

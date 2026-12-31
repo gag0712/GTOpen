@@ -527,7 +527,7 @@ impl<'a> Sweep<'a> {
     /// Chips the hand puts in with its action at `node`, on average.
     fn chips_now(&self, node: &Node, play: &[f32]) -> f64 {
         (play.iter().enumerate())
-            .filter(|(_, &p)| p > 0.0)
+            .filter(|&(_, &p)| p > 0.0)
             .map(|(a, &p)| {
                 p as f64 * (self.node(self.child(node, a)).put[self.me] - node.put[self.me])
             })

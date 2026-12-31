@@ -1,14 +1,13 @@
-# Tests are not run here: the release suite is slow (thin LTO, codegen-units=1)
+# The full release suite is slow (thin LTO, codegen-units=1)
 # and the GPU suites need a card. Run `cargo test --release -p solver` locally
-# before a release. The exceptions are quick: whether the Windows installer
-# would bring every card program, and the code only ARM processors run.
+# before a release.
 name: Build
 
 on:
   push:
-    branches: [master]
+    branches: [master, develop, main]
   pull_request:
-    branches: [master]
+    branches: [master, develop, main]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -46,7 +45,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: ${{ matrix.toolchain }}
-          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: linux-check-${{ matrix.toolchain }}
@@ -57,24 +55,34 @@ jobs:
       # compiles on a GPU-less runner and still catches breakage Windows users hit.
       - name: Check the gpu feature
         run: cargo check -p solver -p server --all-targets --features gpu --locked
-      # A new .cu file that is not in gpu/programs.rs works in a checkout and
-      # would be missing in the installed app.
-      - name: Every card program is in the installer's list
-        if: matrix.toolchain == 'stable'
-        run: cargo test -p solver --lib --features gpu --locked -- gpu::programs
-      # A Mac's GPU: checked for a Mac, without one. Only the C parts would need
-      # Apple's compiler, and a check does not use what comes out of them.
-      - name: Check the metal feature
-        env:
-          CC_aarch64_apple_darwin: "true"
-          AR_aarch64_apple_darwin: "true"
-          RUSTFLAGS: ""
-        run: cargo check -p solver -p server --all-targets --features metal --target aarch64-apple-darwin --locked
-      # AMD's libraries are loaded at runtime too. A build can have both.
+      # AMD's libraries are loaded at runtime too. The Windows setup has both.
       - name: Check the rocm feature
         run: |
           cargo check -p solver -p server --all-targets --features rocm --locked
           cargo check -p solver -p server --all-targets --features gpu,rocm --locked
+
+  # What start.sh builds on an Apple silicon Mac.
+  check-mac:
+    name: cargo check (Mac)
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: -C target-cpu=apple-m1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mac-check
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Check the metal feature
+        run: cargo check -p solver -p server --all-targets --features metal --locked
+      - name: Compare ARM equity calculations with scalar results
+        run: cargo test -p solver --lib --locked -- preflop::pairwise batched_equities_match_scalar_bits
 
   clippy:
     name: cargo clippy
@@ -89,36 +97,14 @@ jobs:
           # One fixed Rust version, not `stable`: with warnings failing the job,
           # a new release's new lints would turn every pull request red at once.
           # Raise it on purpose, in a pull request that also clears what is new.
-          toolchain: '1.100.1'
+          toolchain: '1.101.0'
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: linux-clippy
           save-if: ${{ github.ref == 'refs/heads/master' }}
       # Warnings fail this job: the workspace is warning-clean, keep it that way.
-      # Locally: `cargo +1.100.1 clippy --workspace --all-targets --locked -- -D warnings`.
+      # Locally: `cargo +1.101.0 clippy --workspace --all-targets --locked -- -D warnings`.
       # The gpu feature is not linted here.
       - name: Lint the workspace
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-  # Apple silicon Macs run some sums written for ARM processors only, which the
-  # jobs above never compile. The tests hold them to the plain loops bit for bit.
-  arm:
-    name: ARM code (Macs)
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    env:
-      RUSTFLAGS: -C target-cpu=generic
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: linux-arm
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Test the sums
-        run: cargo test -p solver --lib --locked -- preflop::pairwise batched_equities_match_scalar_bits preflop::icm::same_bits

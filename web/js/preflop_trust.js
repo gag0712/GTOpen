@@ -13,6 +13,8 @@
 // players an adapting seat maximizes its own EV, so it is not a strict
 // worst case).
 
+import { api } from './api.js';
+
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pct = t => `${Math.round(t * 100)}%`;
@@ -26,37 +28,24 @@ const TIP = 'How far to trust your reads on the other players. At 100% you explo
  * @param {object} o
  * @param {(msg: string, err?: boolean) => void} o.toast
  * @param {() => string[]} o.positions  seat names
- * @param {(trust: number, requiredStamp?: string|null) => Promise<void>} o.applyTrust  guarded write for this game
+ * @param {() => ?string} o.game  the name of the game on the page
+ * @param {(error: Error) => void} o.fail  says what went wrong
  */
-export function initPreflopTrust(panel, { toast, positions, applyTrust }) {
-  const S = { st: null, busy: false, stamp: '', draft: null, draftCtx: '' };
+export function initPreflopTrust(panel, { toast, positions, game, fail }) {
+  const S = { st: null, busy: false, stamp: '', draft: null };
 
-  const ctxKey = st => (st
-    ? JSON.stringify([st.session_id ?? null, st.revision ?? null, st.hero ?? null,
-      Array.isArray(st.trust_seats) ? st.trust_seats : []])
-    : '');
-  const stateStamp = st => (st && st.session_id != null && st.revision != null
-    ? `${st.session_id}.${st.revision}` : null);
-
-  async function setTrust(t, expectedCtx, requiredStamp) {
+  async function setTrust(t) {
     if (S.busy) return;
-    if (ctxKey(S.st) !== expectedCtx) {
-      S.draft = null;
-      S.draftCtx = '';
-      render(true);
-      return;
-    }
     S.busy = true;
     try {
-      await applyTrust(t, requiredStamp);
+      await api.pfTrust(t, game());
       if (S.st) { S.st.trust = t; S.st.trust_readout = null; }
       toast(`trust the read: ${pct(t)} — RE-SOLVE to adapt`);
     } catch (e) {
-      toast(e.message, true);
+      fail(e);
     } finally {
       S.busy = false;
       S.draft = null;
-      S.draftCtx = '';
       render(true);
     }
   }
@@ -81,22 +70,13 @@ export function initPreflopTrust(panel, { toast, positions, applyTrust }) {
       panel.classList.add('hidden');
       panel.innerHTML = '';
       S.stamp = '';
-      S.draft = null;
-      S.draftCtx = '';
       return;
     }
-    const ctx = ctxKey(st);
-    if (S.draft != null && S.draftCtx !== ctx) {
-      // HERO, revision, session, or trust seats changed mid-drag: discard stale draft.
-      S.draft = null;
-      S.draftCtx = '';
-      force = true;
-    }
     const running = st.state === 'running';
-    if (!force && S.draft != null) return; // mid-drag in same context: keep the slider
+    if (!force && S.draft != null) return; // mid-drag: keep the slider
     // a null level is the max exploit, shown as 100% on the slider
     const t = st.trust == null ? 1 : st.trust;
-    const stamp = JSON.stringify([ctx, st.trust, running, st.trust_readout, S.busy]);
+    const stamp = JSON.stringify([st.trust, running, seats, st.trust_readout, S.busy]);
     if (!force && stamp === S.stamp) return;
     S.stamp = stamp;
     panel.classList.remove('hidden');
@@ -113,11 +93,8 @@ export function initPreflopTrust(panel, { toast, positions, applyTrust }) {
       <div class="trust-row"><span class="trust-readout">${readoutHtml(st)}</span></div>`;
     const slider = panel.querySelector('.trust-slider');
     const val = panel.querySelector('.trust-val');
-    const startStamp = stateStamp(st);
-    slider.addEventListener('input', () => { S.draft = +slider.value / 100; S.draftCtx = ctx; val.textContent = pct(S.draft); });
-    slider.addEventListener('change', () => {
-      if (panel.contains(slider) && !slider.disabled) setTrust(+slider.value / 100, ctx, startStamp);
-    });
+    slider.addEventListener('input', () => { S.draft = +slider.value / 100; val.textContent = pct(S.draft); });
+    slider.addEventListener('change', () => setTrust(+slider.value / 100));
   }
 
   return {

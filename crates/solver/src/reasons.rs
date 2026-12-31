@@ -1005,7 +1005,7 @@ impl Solver {
             inv_perm: inv_perm_idx,
             reply_children,
             reply_kind,
-            given_up: self.given_up(walk.node_idx, p),
+            given_up: spot.given_up(node, p),
             strong: [
                 strengths(&spot.hands[p], &board),
                 strengths(&spot.hands[o], &board),
@@ -1482,7 +1482,7 @@ impl Solver {
             reach: plan.reach_p[browsed],
             freq: plan.sigma_p[plan.target * nh + browsed],
             base_freq: plan.sigma_p[plan.base * nh + browsed],
-            gain: live.then(|| ((row.target - row.base) / v) as f32),
+            gain: live.then_some(((row.target - row.base) / v) as f32),
             parts: live.then_some(parts),
             who,
             how,
@@ -1557,6 +1557,7 @@ impl Solver {
         locked: bool,
     ) -> Result<Option<RareStep>, String> {
         let spot = &*self.spot;
+        // (the branch that is solved, where locks sit too)
         let canon = self.canonical_path(path);
         for (at, step) in canon.iter().enumerate() {
             let PathStep::Action { index } = step else {
@@ -1577,8 +1578,10 @@ impl Solver {
                 takes += r * sigma[index * nh + i] as f64;
             }
             let share = if all > 0.0 { (takes / all) as f32 } else { 0.0 };
-            // (a lock sits on the branch of its suit group that is walked here)
-            if share < limit && (locked || !self.locks.contains_key(&walk.node_idx)) {
+            if share < limit {
+                if !locked && self.locks.contains_key(&walk.node_idx) {
+                    continue;
+                }
                 return Ok(Some(RareStep {
                     player: p as u8,
                     street: node.street,
@@ -1598,6 +1601,7 @@ impl Solver {
     /// private copy (`fork`) that is then solved on so both players learn
     /// the lines after those actions.
     pub fn play_sometimes(&mut self, path: &[PathStep], actions: &[usize]) -> Result<(), String> {
+        self.require_arenas()?;
         // the branch the solver visits, as lock_node does
         let canon = self.canonical_path(path);
         let walk = self.walk_path(&canon)?;

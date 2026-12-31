@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use super::{
     eval::{compatible_mass, showdown_equity},
+    game::MwSpot,
     solver::{Dealt, MwSolver},
     tree::{MwNode, KIND_ACTION, KIND_CHANCE, KIND_TERM_FOLD, KIND_TERM_SHOWDOWN, NP},
 };
@@ -13,6 +14,7 @@ use crate::{
     cards::*,
     query::{
         ActionView, ExploitHandView, ExploitView, HandView, HistoryStep, PathStep, PlayerView,
+        Prices,
     },
     tree::{Action, SENTINEL},
 };
@@ -24,6 +26,13 @@ pub struct MwNodeView {
     pub street: u8,
     pub board: Vec<String>,
     pub pot: f64,
+    /// With prizes or a side game: what the whole pot is worth to each
+    /// player, in the units of the EVs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worth: Option<[f64; NP]>,
+    /// It is a side game's money that makes it so, not prizes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub side_game: bool,
     pub put: [f64; NP],
     /// Players who have not folded.
     pub live: [bool; NP],
@@ -43,9 +52,102 @@ pub struct MwNodeView {
     pub ev_skipped: Option<&'static str>,
 }
 
+/// One card of a `MwRunoutsReport`: the node after it, each range summed up.
+#[derive(Debug, Clone, Serialize)]
+pub struct MwRunoutRow {
+    pub card: String,
+    /// How often the player to act takes each action (empty when the money
+    /// is in and nobody acts).
+    pub freqs: Vec<f32>,
+    /// Equity and EV of each range, `None` for a player who folded.
+    pub eq: [Option<f32>; NP],
+    pub ev: [Option<f32>; NP],
+}
+
+/// Every card that can come at a chance node, the heads-up `RunoutsReport`
+/// for three players.
+#[derive(Debug, Clone, Serialize)]
+pub struct MwRunoutsReport {
+    pub actions: Vec<ActionView>,
+    pub player: Option<u8>,
+    pub pot: f64,
+    pub rows: Vec<MwRunoutRow>,
+}
+
+impl MwRunoutsReport {
+    /// Add the row of `card`, whose node is `v`. (Cards come in the order of
+    /// `runout_cards`.)
+    pub fn add(&mut self, card: &str, v: &MwNodeView) {
+        self.actions.clone_from(&v.actions);
+        self.player = v.player;
+        self.pot = v.pot;
+        // A hand counts by how often it is there: its reach times what the
+        // others can hold beside it. Only then do the EVs add up to the pot.
+        let mean = |p: usize, of: &dyn Fn(&HandView) -> Option<f32>| {
+            let (mut sum, mut mass) = (0f64, 0f64);
+            for h in &v.players[p].hands {
+                if let Some(x) = of(h) {
+                    let w = h.reach as f64 * h.valid as f64;
+                    sum += w * x as f64;
+                    mass += w;
+                }
+            }
+            (mass > 0.0).then_some((sum / mass) as f32)
+        };
+        let freqs = v.player.map_or_else(Vec::new, |p| {
+            (0..v.actions.len())
+                .map(|a| {
+                    mean(p as usize, &|h| h.strategy.as_ref().map(|s| s[a])).unwrap_or_default()
+                })
+                .collect()
+        });
+        self.rows.push(MwRunoutRow {
+            card: card.to_string(),
+            freqs,
+            eq: std::array::from_fn(|p| mean(p, &|h| h.eq)),
+            ev: std::array::from_fn(|p| mean(p, &|h| h.ev)),
+        });
+    }
+
+    pub fn new() -> Self {
+        MwRunoutsReport {
+            actions: Vec::new(),
+            player: None,
+            pot: 0.0,
+            rows: Vec::new(),
+        }
+    }
+}
+
+impl Default for MwRunoutsReport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The cards that can come at the chance node `path` leads to, high to low.
+pub fn runout_cards(s: &MwSolver, path: &[PathStep]) -> Result<Vec<String>, String> {
+    let (idx, _, dealt) = walk(s, path)?;
+    let node = &s.spot.tree.nodes[idx as usize];
+    if node.kind != KIND_CHANCE {
+        return Err("runouts report requires a chance (card) node".to_string());
+    }
+    let mut cards = next_cards(s, node, dealt);
+    cards.reverse();
+    Ok(cards)
+}
+
+fn next_cards(s: &MwSolver, node: &MwNode, dealt: Dealt) -> Vec<String> {
+    let child = |c: u8| s.spot.tree.children[node.children_start as usize + c as usize];
+    (0..52u8)
+        .filter(|&c| child(c) != SENTINEL && !dealt.contains(c))
+        .map(card_to_string)
+        .collect()
+}
+
 /// Arena entries above which root-street EVs are skipped while browsing (one
-/// pass over this many takes several seconds). One pass gives one player's
-/// EVs, so all three players get theirs up to a third of this.
+/// pass over this many takes some 4 seconds on an M1 Max). One pass gives one
+/// player's EVs, so all three players get theirs up to a third of this.
 const EV_MAX_ENTRIES: u64 = 1_200_000_000;
 
 /// Index 0..169 of a combo's hand class: pairs on the diagonal, suited above
@@ -78,28 +180,12 @@ pub fn class_label(k: usize) -> String {
 
 /// Reach of every player and the dealt cards after `path`.
 pub fn walk(s: &MwSolver, path: &[PathStep]) -> Result<(u32, [Vec<f32>; NP], Dealt), String> {
-    let w = walk_for_view(s, path)?;
-    Ok((w.idx, w.reach, w.dealt))
-}
-
-pub(super) struct Walk {
-    pub(super) idx: u32,
-    pub(super) reach: [Vec<f32>; NP],
-    pub(super) dealt: Dealt,
-    /// At a fold terminal include the winner's last opponent for the
-    /// hypothetical give-up. Earlier folds stay out.
-    pub(super) ev_live: u8,
-}
-
-pub(super) fn walk_for_view(s: &MwSolver, path: &[PathStep]) -> Result<Walk, String> {
-    let mut previous_live = 0;
     let spot = &*s.spot;
     let mut reach: [Vec<f32>; NP] = spot.weights.clone();
     let mut dealt = Dealt::default();
     let mut idx = 0u32;
     for (i, step) in path.iter().enumerate() {
         let node = &spot.tree.nodes[idx as usize];
-        previous_live = node.live;
         match (node.kind, step) {
             (KIND_ACTION, PathStep::Action { index: a }) => {
                 let na = node.num_children as usize;
@@ -139,18 +225,7 @@ pub(super) fn walk_for_view(s: &MwSolver, path: &[PathStep]) -> Result<Walk, Str
             }
         }
     }
-    let node = &spot.tree.nodes[idx as usize];
-    let ev_live = if node.kind == KIND_TERM_FOLD {
-        previous_live
-    } else {
-        node.live
-    };
-    Ok(Walk {
-        idx,
-        reach,
-        dealt,
-        ev_live,
-    })
+    Ok((idx, reach, dealt))
 }
 
 fn node_type(node: &MwNode) -> String {
@@ -165,7 +240,7 @@ fn node_type(node: &MwNode) -> String {
 }
 
 /// The node's actions, labelled like the heads-up solver's.
-pub(crate) fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
+pub fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
     let spot = &*s.spot;
     let node = &spot.tree.nodes[node_idx as usize];
     if node.kind != KIND_ACTION {
@@ -201,12 +276,8 @@ pub(crate) fn action_views(s: &MwSolver, node_idx: u32) -> Vec<ActionView> {
         .collect()
 }
 
-/// One HistoryStep per node along the path, plus the current node, along with
-/// the browsed node index and dealt cards (structural tree walk only).
-pub(super) fn build_history(
-    s: &MwSolver,
-    path: &[PathStep],
-) -> Result<(Vec<HistoryStep>, u32, Dealt), String> {
+/// One HistoryStep per node along the path, plus the current node.
+pub fn build_history(s: &MwSolver, path: &[PathStep]) -> Result<Vec<HistoryStep>, String> {
     let spot = &*s.spot;
     let cfg = &spot.tree.config;
     let stack_of =
@@ -214,17 +285,10 @@ pub(super) fn build_history(
     let pot_of = |node: &MwNode| node.put.iter().map(|&x| x as f64).sum::<f64>();
     let mut history = Vec::with_capacity(path.len() + 1);
     let mut idx = 0u32;
-    let mut dealt = Dealt::default();
     for step in path {
         let node = &spot.tree.nodes[idx as usize];
         match (node.kind, step) {
             (KIND_ACTION, PathStep::Action { index }) => {
-                if *index >= node.num_children as usize {
-                    return Err(format!(
-                        "action {index} out of range ({} actions)",
-                        node.num_children
-                    ));
-                }
                 history.push(HistoryStep {
                     kind: "action".to_string(),
                     player: Some(node.player),
@@ -239,10 +303,6 @@ pub(super) fn build_history(
             }
             (KIND_CHANCE, PathStep::Card { card }) => {
                 let c = card_from_str(card)?;
-                let ch = spot.tree.children[node.children_start as usize + c as usize];
-                if ch == SENTINEL || dealt.contains(c) {
-                    return Err(format!("card {card} cannot be dealt here"));
-                }
                 history.push(HistoryStep {
                     kind: "card".to_string(),
                     player: None,
@@ -253,8 +313,7 @@ pub(super) fn build_history(
                     chosen: None,
                     card: Some(card_to_string(c)),
                 });
-                dealt = dealt.push(c);
-                idx = ch;
+                idx = spot.tree.children[node.children_start as usize + c as usize];
             }
             _ => return Err("path step does not match node type".to_string()),
         }
@@ -280,20 +339,81 @@ pub(super) fn build_history(
         chosen: None,
         card: None,
     });
-    Ok((history, idx, dealt))
+    Ok(history)
 }
 
-pub(super) fn perm_index(spot: &super::game::MwSpot, perm: &[u8; 4]) -> Result<usize, String> {
-    spot.suit_perms
-        .iter()
-        .position(|pm| pm == perm)
-        .ok_or_else(|| "suit permutation is not in the spot symmetry group".to_string())
+/// Which of player `p`'s actions at `node` is a fold, in a game with prizes.
+pub(super) fn folds_for_prizes(spot: &MwSpot, node: &MwNode, p: usize) -> Option<usize> {
+    if spot.icm.is_none() || node.kind != KIND_ACTION || node.player as usize != p {
+        return None;
+    }
+    let mut actions = spot.tree.node_actions(node).iter();
+    actions.position(|a| matches!(a, Action::Fold))
+}
+
+/// What the EVs of player `p`'s hands at `node` are counted from: giving up
+/// there, so a fold is 0. In chips that is what the player has put in. With
+/// prizes it also counts who gets those chips, and after a fold the others'
+/// play decides it. So where the player can fold, the fold's own value is
+/// taken: `values` has those of all actions, not yet divided by `mass`.
+pub fn zeros(
+    spot: &MwSpot,
+    node: &MwNode,
+    p: usize,
+    mass: &[f32],
+    values: &[Vec<f32>],
+) -> Vec<f64> {
+    let given_up = spot.given_up(node, p);
+    let fold = folds_for_prizes(spot, node, p).and_then(|a| values.get(a));
+    let mut zero = vec![given_up; mass.len()];
+    if let Some(fold) = fold {
+        for (i, zero) in zero.iter_mut().enumerate().filter(|(i, _)| mass[*i] > 0.0) {
+            *zero = fold[i] as f64 / mass[i] as f64;
+        }
+    }
+    zero
+}
+
+/// `Prices` at the decision at `path`, with tournament payouts only
+/// (`crate::Solver::prices`). The bet or raise faced is told where the player
+/// to act answers it alone and at once: it was the last action.
+pub fn prices(s: &MwSolver, path: &[PathStep]) -> Result<Option<Prices>, String> {
+    let spot = &*s.spot;
+    let tree = &spot.tree;
+    let icm = tree.config.icm.as_ref();
+    if icm.is_none_or(|icm| icm.winner_take_all()) {
+        return Ok(None);
+    }
+    let at = |path: &[PathStep]| Ok::<_, String>(&tree.nodes[walk(s, path)?.0 as usize]);
+    let node = at(path)?;
+    if node.kind != KIND_ACTION {
+        return Ok(None);
+    }
+    let price = |from: &MwNode, to: &MwNode, p: usize| spot.price(from, to, p).map(|x| x as f32);
+    let faced = match path.split_last() {
+        Some((PathStep::Action { .. }, before)) => {
+            let from = at(before)?;
+            let p = from.player as usize;
+            // (a check or a call puts in no more than somebody has)
+            let most = from.put.iter().fold(0.0f32, |m, &x| m.max(x));
+            (node.put[p] > most).then(|| price(from, node, p))
+        }
+        _ => None,
+    };
+    let p = node.player as usize;
+    let actions = (0..node.num_children as usize)
+        .map(|a| {
+            let child = &tree.nodes[tree.child(node, a) as usize];
+            (child.put[p] > node.put[p]).then(|| price(node, child, p))
+        })
+        .collect();
+    Ok(Some(Prices { actions, faced }))
 }
 
 /// Which EVs a node view may work out: (the player to act, the others).
 /// Below the root street a pass is cheap; on it, one pass per player is a
 /// third of an iteration's work each.
-pub(crate) fn ev_budget(s: &MwSolver, node: &MwNode) -> (bool, bool) {
+pub(super) fn ev_budget(s: &MwSolver, node: &MwNode) -> (bool, bool) {
     let tree = &s.spot.tree;
     let first_street = node.street == tree.root_street
         || (node.kind == KIND_CHANCE && node.street == tree.root_street + 1);
@@ -305,57 +425,10 @@ pub(crate) fn ev_budget(s: &MwSolver, node: &MwNode) -> (bool, bool) {
     }
 }
 
-/// After p folds the other players can still play, and p's cards block
-/// different parts of their ranges. Use the already computed fold CFV for
-/// each hand. The average and best reply coincide once p is out.
-pub(super) fn display_ev<'a>(
-    s: &MwSolver,
-    node: &MwNode,
-    live: u8,
-    p: usize,
-    mass: &'a [f32],
-    actions: &'a [Vec<f32>],
-) -> impl Fn(f32, usize) -> Option<f32> + 'a {
-    let fold = if s.spot.icm.is_some() && !actions.is_empty() {
-        s.spot
-            .tree
-            .node_actions(node)
-            .iter()
-            .position(|a| matches!(a, Action::Fold))
-            .map(|a| &actions[a])
-    } else {
-        None
-    };
-    // Winner-take-all needs neither hypothetical prize calculation.
-    let wta = s
-        .spot
-        .tree
-        .config
-        .icm
-        .as_ref()
-        .is_some_and(|x| x.winner_take_all());
-    let loss = match (&s.spot.icm, fold) {
-        (Some(pay), None) if !wta => pay.given_up(node, live, p),
-        _ => -(node.put[p] as f64),
-    };
-    move |cfv, i| {
-        let m = mass[i] as f64;
-        (m > 0.0).then(|| match fold {
-            Some(f) => ((cfv as f64 - f[i] as f64) / m) as f32,
-            None => (cfv as f64 / m - loss) as f32,
-        })
-    }
-}
-
 /// Summarize the node reached by `path` for the Browse page: every
 /// player's hands with reach, the card-removal mass (`valid`), showdown
 /// equity and EV; the player to act also gets the strategy and an EV per
 /// action. A folded player has no equity and no EV.
-///
-/// Reaches, strategies, and EVs are evaluated on the canonical suit-orbit
-/// branch and mapped back to the browsed branch's combos, so mirrored runouts
-/// read exact f32 node locks (matching `exploit_view`) without u16
-/// re-quantization drift and with a single `walk()`.
 pub fn node_view(s: &MwSolver, path: &[PathStep]) -> Result<MwNodeView, String> {
     view(s, path, Values::Budget)
 }
@@ -381,19 +454,10 @@ pub fn strategy_view(s: &MwSolver, path: &[PathStep]) -> Result<MwNodeView, Stri
 
 pub(crate) fn view(s: &MwSolver, path: &[PathStep], values: Values) -> Result<MwNodeView, String> {
     let spot = &*s.spot;
-    let (history, browsed_idx, browsed_dealt) = build_history(s, path)?;
-    let (canon, perm) = s.canonical_path_with_perm(path);
-    let Walk {
-        idx,
-        reach,
-        dealt,
-        ev_live,
-    } = walk_for_view(s, &canon)?;
-    let perm_k = perm_index(spot, &perm)?;
+    let (idx, reach, dealt) = walk(s, path)?;
     let node = &spot.tree.nodes[idx as usize];
-    let browsed_node = &spot.tree.nodes[browsed_idx as usize];
     let mut board: Vec<String> = spot.board.iter().map(|&c| card_to_string(c)).collect();
-    board.extend(browsed_dealt.as_slice().iter().map(|&c| card_to_string(c)));
+    board.extend(dealt.as_slice().iter().map(|&c| card_to_string(c)));
     let put = node.put.map(|x| x as f64);
     let rr = [&reach[0][..], &reach[1][..], &reach[2][..]];
     let (ev_actor, ev_others) = match values {
@@ -404,22 +468,35 @@ pub(crate) fn view(s: &MwSolver, path: &[PathStep], values: Values) -> Result<Mw
     let actor = (node.kind == KIND_ACTION).then_some(node.player as usize);
     let na = node.num_children as usize;
 
-    let available_cards = (browsed_node.kind == KIND_CHANCE).then(|| {
-        (0..52u8)
-            .filter(|&c| {
-                spot.tree.children[browsed_node.children_start as usize + c as usize] != SENTINEL
-                    && !browsed_dealt.contains(c)
-            })
-            .map(card_to_string)
-            .collect::<Vec<_>>()
-    });
+    let available_cards = (node.kind == KIND_CHANCE).then(|| next_cards(s, node, dealt));
 
     let dealt_mask = dealt.as_slice().iter().fold(0u64, |m, &c| m | (1u64 << c));
     let mut skipped_actor = false;
     let mut skipped_others = false;
+    // The compressed copy on a mirrored branch can round a lock. Read
+    // the original frequencies in the suits of the requested board.
+    let mirrored = if actor.is_some()
+        && !s.locks.is_empty()
+        && !s.locks.contains_key(&idx)
+        && s.use_isomorphism
+    {
+        let (canon, perm) = s.canonical_path_with_perm(path);
+        if perm == [0, 1, 2, 3] {
+            None
+        } else {
+            let source = walk(s, &canon)?.0;
+            let k = spot
+                .suit_perms
+                .iter()
+                .position(|&pm| pm == perm)
+                .ok_or("invalid suit permutation")?;
+            s.locks.get(&source).map(|lock| (lock, k))
+        }
+    } else {
+        None
+    };
     let players: [PlayerView; NP] = std::array::from_fn(|p| {
         let nh = spot.hands[p].len();
-        let tbl = &spot.hand_perm[p][perm_k];
         let live = node.live & (1 << p) != 0;
         let mut mass = vec![0f32; nh];
         compatible_mass(spot, p, rr, &mut mass);
@@ -442,20 +519,24 @@ pub(crate) fn view(s: &MwSolver, path: &[PathStep], values: Values) -> Result<Mw
         let mut evs: Option<Vec<Vec<Option<f32>>>> = None;
         let mut sigma: Option<Vec<f32>> = None;
         if actor == Some(p) {
-            let sg = s.average_strategy(idx);
+            let mut sg = s.average_strategy(idx);
+            if let Some((lock, k)) = mirrored {
+                for (i, x) in sg.iter_mut().enumerate() {
+                    *x = lock[i / nh * nh + spot.hand_perm[p][k][i % nh] as usize];
+                }
+            }
             if asked && ev_actor {
                 let mut per = vec![vec![None; na]; nh];
                 let mut total = vec![0f64; nh];
-                let values: Vec<_> = (0..na)
+                let cfv: Vec<Vec<f32>> = (0..na)
                     .map(|a| s.node_values(spot.tree.child(node, a), p, rr, dealt, false))
                     .collect();
-                let ev_of = display_ev(s, node, ev_live, p, &mass, &values);
-                for (a, cfv) in values.iter().enumerate() {
-                    for i in 0..nh {
-                        if let Some(e) = ev_of(cfv[i], i) {
-                            per[i][a] = Some(e);
-                            total[i] += sg[a * nh + i] as f64 * e as f64;
-                        }
+                let zero = zeros(spot, node, p, &mass, &cfv);
+                for i in (0..nh).filter(|&i| mass[i] > 0.0) {
+                    for a in 0..na {
+                        let e = (cfv[a][i] as f64 / mass[i] as f64 - zero[i]) as f32;
+                        per[i][a] = Some(e);
+                        total[i] += sg[a * nh + i] as f64 * e as f64;
                     }
                 }
                 for i in 0..nh {
@@ -470,9 +551,9 @@ pub(crate) fn view(s: &MwSolver, path: &[PathStep], values: Values) -> Result<Mw
             let over = matches!(node.kind, KIND_TERM_FOLD | KIND_TERM_SHOWDOWN);
             if asked && (ev_others || over) {
                 let cfv = s.node_values(idx, p, rr, dealt, false);
-                let ev_of = display_ev(s, node, ev_live, p, &mass, &[]);
-                for i in 0..nh {
-                    ev[i] = ev_of(cfv[i], i);
+                let zero = spot.given_up(node, p);
+                for i in (0..nh).filter(|&i| mass[i] > 0.0) {
+                    ev[i] = Some((cfv[i] as f64 / mass[i] as f64 - zero) as f32);
                 }
             } else {
                 skipped_others = true;
@@ -481,20 +562,19 @@ pub(crate) fn view(s: &MwSolver, path: &[PathStep], values: Values) -> Result<Mw
         let hands = (0..nh)
             .map(|i| {
                 let h = &spot.hands[p][i];
-                let j = tbl[i] as usize;
                 HandView {
                     combo: combo_to_string(h.c1, h.c2),
                     c1: h.c1,
                     c2: h.c2,
                     weight: h.weight,
-                    reach: reach[p][j],
-                    valid: mass[j],
-                    eq: (!eq[j].is_nan()).then_some(eq[j]),
-                    ev: ev[j],
+                    reach: reach[p][i],
+                    valid: mass[i],
+                    eq: (!eq[i].is_nan()).then_some(eq[i]),
+                    ev: ev[i],
                     strategy: sigma
                         .as_ref()
-                        .map(|sg| (0..na).map(|a| sg[a * nh + j]).collect()),
-                    evs: evs.as_ref().map(|e| e[j].clone()),
+                        .map(|sg| (0..na).map(|a| sg[a * nh + i]).collect()),
+                    evs: evs.as_ref().map(|e| e[i].clone()),
                 }
             })
             .collect();
@@ -506,6 +586,8 @@ pub(crate) fn view(s: &MwSolver, path: &[PathStep], values: Values) -> Result<Mw
         street: node.street,
         board,
         pot: put.iter().sum(),
+        worth: spot.pot_worth(node),
+        side_game: spot.tree.config.side_gains.is_some(),
         put,
         live: std::array::from_fn(|k| node.live & (1 << k) != 0),
         player: actor.map(|k| k as u8),
@@ -515,8 +597,8 @@ pub(crate) fn view(s: &MwSolver, path: &[PathStep], values: Values) -> Result<Mw
             .collect(),
         available_cards,
         players,
-        locked: s.locks.contains_key(&idx),
-        history,
+        locked: mirrored.is_some() || s.locks.contains_key(&idx),
+        history: build_history(s, path)?,
         ev_skipped: if skipped_actor {
             Some("all")
         } else if skipped_others {
@@ -528,23 +610,21 @@ pub(crate) fn view(s: &MwSolver, path: &[PathStep], values: Values) -> Result<Mw
 }
 
 /// Best response of player `p` from the node reached by `path`, against
-/// the other two players' solved strategies (locks included): what each of
-/// p's hands makes by playing perfectly from here on, next to what the solved
-/// strategy makes. The path is canonicalized and per-hand results mapped back
-/// through the suit permutation so mirrored runouts honor locks and report
-/// the browsed branch's own combos. Same shape as the heads-up `ExploitView`.
+/// the other two players' solved strategies: what each of p's hands makes
+/// by playing perfectly from here on, next to what the solved strategy
+/// makes. Same shape as the heads-up `ExploitView`.
 pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<ExploitView, String> {
     if p >= NP {
         return Err("exploiter must be 0, 1 or 2".to_string());
     }
     let spot = &*s.spot;
+    // Worked out on the branch the solver visits, where the locks are, and
+    // read back through the suit swap: `at[i]` is hand i of the board on
+    // screen as that branch holds it.
     let (canon, perm) = s.canonical_path_with_perm(path);
-    let Walk {
-        idx,
-        reach,
-        dealt,
-        ev_live,
-    } = walk_for_view(s, &canon)?;
+    let (idx, reach, dealt) = walk(s, &canon)?;
+    let k = spot.suit_perms.iter().position(|pm| *pm == perm);
+    let at = &spot.hand_perm[p][k.unwrap_or(0)];
     let node = &spot.tree.nodes[idx as usize];
     let (ev_actor, ev_others) = ev_budget(s, node);
     if !(ev_actor && ev_others) {
@@ -563,9 +643,6 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
             *m = 0.0;
         }
     }
-    let k = perm_index(spot, &perm)?;
-    let tbl = &spot.hand_perm[p][k];
-
     let is_actor = node.kind == KIND_ACTION && node.player as usize == p;
     let na = if node.kind == KIND_ACTION {
         node.num_children as usize
@@ -575,10 +652,10 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
     let lock = s.locks.get(&idx);
 
     let mut acfv: Vec<Vec<f32>> = Vec::new();
-    let [br_cfv, cur_cfv] = if is_actor {
+    let (br_cfv, cur_cfv) = if is_actor {
         let mut cur = vec![0f32; nh];
         for (a, play) in s.average_strategy(idx).chunks_exact(nh).enumerate() {
-            let [best, solved] = s.best_and_solved_values(spot.tree.child(node, a), p, rr, dealt);
+            let (best, solved) = s.best_and_played(spot.tree.child(node, a), p, rr, dealt);
             let sums = cur.iter_mut().zip(play).zip(solved);
             sums.for_each(|((x, s), v)| *x += s * v);
             acfv.push(best);
@@ -591,35 +668,31 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
                     .fold(f32::NEG_INFINITY, f32::max),
             })
             .collect();
-        [br, cur]
+        (br, cur)
     } else {
-        s.best_and_solved_values(idx, p, rr, dealt)
+        s.best_and_played(idx, p, rr, dealt)
     };
-    let ev_of = display_ev(s, node, ev_live, p, &mass, &acfv);
+    let zero = zeros(spot, node, p, &mass, &acfv);
+    let ev_of = |cfv: f32, i: usize| {
+        (mass[i] > 0.0).then(|| (cfv as f64 / mass[i] as f64 - zero[i]) as f32)
+    };
 
     let hands: Vec<ExploitHandView> = (0..nh)
         .map(|i| {
             let h = &spot.hands[p][i];
-            let j = tbl[i] as usize;
-            let br_ev = ev_of(br_cfv[j], j);
-            let cur_ev = ev_of(cur_cfv[j], j);
+            let i = at[i] as usize;
+            let br_ev = ev_of(br_cfv[i], i);
+            let cur_ev = ev_of(cur_cfv[i], i);
             let (br_strategy, evs) = if is_actor {
                 let strat: Vec<f32> = match lock {
-                    Some(l) => (0..na).map(|a| l[a * nh + j]).collect(),
+                    Some(l) => (0..na).map(|a| l[a * nh + i]).collect(),
                     None => {
-                        // Compare normalized EVs (chips) when mass > 0 so tiny
-                        // opponent reaches cannot collapse large EV gaps below
-                        // the tie threshold.
-                        let norm = |a: usize| -> f64 {
-                            if mass[j] > 0.0 {
-                                acfv[a][j] as f64 / mass[j] as f64
-                            } else {
-                                acfv[a][j] as f64
-                            }
-                        };
-                        let m = (0..na).map(norm).fold(f64::NEG_INFINITY, f64::max);
-                        let eps = (m.abs() * 1e-5).max(1e-5);
-                        let win: Vec<bool> = (0..na).map(|a| m - norm(a) <= eps).collect();
+                        let m = (0..na)
+                            .map(|a| acfv[a][i])
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        // (of the chips a hand has there, however rarely)
+                        let eps = (m.abs() * 1e-5).max(1e-5 * mass[i]);
+                        let win: Vec<bool> = (0..na).map(|a| m - acfv[a][i] <= eps).collect();
                         let w = win.iter().filter(|&&x| x).count().max(1) as f32;
                         (0..na)
                             .map(|a| if win[a] { 1.0 / w } else { 0.0 })
@@ -628,7 +701,7 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
                 };
                 (
                     Some(strat),
-                    Some((0..na).map(|a| ev_of(acfv[a][j], j)).collect()),
+                    Some((0..na).map(|a| ev_of(acfv[a][i], i)).collect()),
                 )
             } else {
                 (None, None)
@@ -638,8 +711,8 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
                 c1: h.c1,
                 c2: h.c2,
                 weight: h.weight,
-                reach: reach[p][j],
-                valid: mass[j],
+                reach: reach[p][i],
+                valid: mass[i],
                 br_ev,
                 cur_ev,
                 gain: br_ev.zip(cur_ev).map(|(b, c)| b - c),
@@ -662,7 +735,7 @@ pub fn exploit_view(s: &MwSolver, path: &[PathStep], p: usize) -> Result<Exploit
             }
         }
     }
-    let avg = |x: f64| (wsum > 1e-12).then(|| (x / wsum) as f32);
+    let avg = |x: f64| (wsum > 1e-12).then_some((x / wsum) as f32);
     Ok(ExploitView {
         node_type: node_type(node),
         exploiter: p as u8,

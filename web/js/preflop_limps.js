@@ -30,6 +30,13 @@ export function limpConfig(positions, scenario) {
   return { limp: true, ...(off.length ? { no_limp_seats: off.map(p => positions.indexOf(p)) } : {}) };
 }
 
+/** Whether a saved scenario lets the same seats limp as the form (`cur`). */
+export function sameLimps(scenario, cur, positions) {
+  // (while a blind is being typed there is no table to read)
+  const text = s => { try { return JSON.stringify(limpConfig(positions, s)); } catch { return ''; } };
+  return text(scenario) === text(cur);
+}
+
 /** Whether a game needs a GTOpen program that knows limps by seat. */
 export const usesLimpSeats = cfg => !!cfg?.no_limp_seats?.length;
 

@@ -5,6 +5,8 @@
 
 #![cfg(feature = "card")]
 
+mod all_locked;
+
 use std::sync::Arc;
 
 use solver::{
@@ -176,6 +178,11 @@ fn gpu_exploitability_matches_cpu() {
             "GPU exploitability should match CPU (rake={raked}): {e_gpu} vs {e_cpu} ({diff_pct}% pot apart)"
         );
     }
+}
+
+#[test]
+fn gpu_leaves_nothing_to_gain_where_every_decision_is_locked() {
+    all_locked::leave_nothing_to_gain(|s| GpuSolver::new(s).unwrap().exploitability(s).unwrap());
 }
 
 /// Compressed CPU storage works through the GPU path: arenas decode on
@@ -1099,6 +1106,8 @@ fn gpu_double_restart_still_zeroes_hero_regrets() {
     );
 }
 
+/// A turn or river spot that fits whole prices all its endings in one go. Level
+/// by level, as a spot does that is short of memory, it comes to the same.
 #[test]
 fn locked_resident_terminals_match_level_by_level() {
     use solver::{

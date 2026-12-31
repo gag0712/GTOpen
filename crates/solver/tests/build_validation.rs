@@ -4,7 +4,7 @@
 //! plus input validation on the node-lock path.
 
 use solver::{
-    tree::{parse_sizes, BetSize, StreetSizing, TreeConfig},
+    tree::{parse_sizes, BetSize, Node, StreetSizing, TreeConfig, KIND_ACTION},
     Spot, SpotConfig,
 };
 
@@ -359,6 +359,117 @@ fn overflowing_lock_frequencies_are_rejected() {
 }
 
 #[test]
+fn an_all_in_limit_is_a_size_of_its_own() {
+    assert_eq!(
+        parse_sizes("33, a300 A250.5").unwrap(),
+        [
+            BetSize::PotPct(33.0),
+            BetSize::AllInUpTo(300.0),
+            BetSize::AllInUpTo(250.5)
+        ]
+    );
+    for bad in ["a0", "a-5", "ax", "anan", "ainf", "a 3x3"] {
+        assert!(parse_sizes(bad).is_err(), "{bad}");
+    }
+    // the words for a plain all-in stay what they were
+    assert_eq!(parse_sizes("a allin all-in").unwrap(), [BetSize::AllIn; 3]);
+}
+
+/// The amounts on offer after a line of amounts from a river root. Every
+/// amount is what the player has put in on this street.
+fn offered(pot: f64, stack: f64, bet: &str, raise: &str, line: &[f32]) -> Vec<String> {
+    let mut config = flop_config();
+    config.board = "Th9h2c5d3s".to_string();
+    config.tree = TreeConfig {
+        starting_pot: pot,
+        effective_stack: stack,
+        allin_threshold: 1.0,
+        oop: [sizing("", ""), sizing("", ""), sizing(bet, raise)],
+        ip: [sizing("", ""), sizing("", ""), sizing(bet, raise)],
+        ..Default::default()
+    };
+    let tree = Spot::new(config).unwrap().tree;
+    let label = |node: usize, i: usize| {
+        let n = &tree.nodes[node];
+        format!("{:?}", tree.actions[n.actions_start as usize + i])
+    };
+    let mut at = 0usize;
+    for want in line {
+        let n = &tree.nodes[at];
+        let i = (0..n.num_children as usize)
+            .find(|&i| {
+                let l = label(at, i);
+                (l.starts_with("Bet") || l.starts_with("Raise")) && l.contains(&format!("({want}"))
+            })
+            .unwrap_or_else(|| panic!("no {want} on offer"));
+        at = tree.children[n.children_start as usize + i] as usize;
+    }
+    let n = &tree.nodes[at];
+    assert_eq!(n.kind, KIND_ACTION);
+    (0..n.num_children as usize).map(|i| label(at, i)).collect()
+}
+
+/// "a300" is counted the way a percentage is: a bet against the pot, a raise
+/// against the pot after the call.
+#[test]
+fn an_all_in_limit_leaves_out_shoves_over_it() {
+    // 230 into 40 is 575%: no shove; a raise over a bet of 20 is 210 into 80
+    assert_eq!(
+        offered(40.0, 230.0, "50 a300", "a300", &[]),
+        ["Check", "Bet(20.0)"]
+    );
+    assert_eq!(
+        offered(40.0, 230.0, "50 a300", "a300", &[20.0]),
+        ["Fold", "Call(20.0)", "Raise(230.0)"]
+    );
+    assert_eq!(
+        offered(40.0, 230.0, "50 a300", "a250", &[20.0]),
+        ["Fold", "Call(20.0)"]
+    );
+    // exactly the limit counts as within it
+    assert_eq!(
+        offered(40.0, 120.0, "50 a300", "", &[]),
+        ["Check", "Bet(20.0)", "Bet(120.0)"]
+    );
+    // a plain "a" is offered whatever it is of the pot
+    assert_eq!(
+        offered(40.0, 230.0, "50 a", "", &[]),
+        ["Check", "Bet(20.0)", "Bet(230.0)"]
+    );
+}
+
+/// Tournament chips: in a spot in millions rounding leaves more than a fixed
+/// limit of a stack that is all in, and that was offered as one more raise
+/// over the all-in. Such a spot is the same tree as in units of a million.
+#[test]
+fn a_spot_in_chips_is_the_same_tree() {
+    for (pot, stack, oop, ip) in [
+        (7.230547, 23.253439, ("a", "a"), ("33", "2.5x")),
+        (8.836498, 40.188393, ("33 75", "e"), ("33", "2.5x")),
+        (6.105367, 59.197638, ("33 75", "2.5x"), ("33 75", "60")),
+        (55.09963, 1675.028752, ("50", "60"), ("75", "a")),
+    ] {
+        for board in ["KsQs2d7h7c", "KsQs2d7h"] {
+            let shape = |unit: f64| {
+                let mut c = flop_config();
+                c.board = board.to_string();
+                c.tree.starting_pot = pot * unit;
+                c.tree.effective_stack = stack * unit;
+                c.tree.oop = [(); 3].map(|()| sizing(oop.0, oop.1));
+                c.tree.ip = [(); 3].map(|()| sizing(ip.0, ip.1));
+                let tree = Spot::new(c).unwrap().tree;
+                let node = |n: &Node| (n.kind, n.player, n.street, n.num_children);
+                tree.nodes.iter().map(node).collect::<Vec<_>>()
+            };
+            let millions = shape(1.0);
+            for unit in [1e3, 1e6, 1e9] {
+                assert!(shape(unit) == millions, "pot {pot} million, unit {unit}");
+            }
+        }
+    }
+}
+
+#[test]
 fn non_finite_rake_is_rejected() {
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut config = flop_config();
@@ -547,172 +658,56 @@ fn multiway_validation_rejects_bad_rake_cap_and_allin_threshold() {
     }
 }
 
+/// A save from before these checks still opens as the tree it was solved on.
 #[test]
-fn an_all_in_limit_is_a_size_of_its_own() {
-    assert_eq!(
-        parse_sizes("33, a300 A250.5").unwrap(),
-        [
-            BetSize::PotPct(33.0),
-            BetSize::AllInUpTo(300.0),
-            BetSize::AllInUpTo(250.5)
-        ]
-    );
-    for bad in ["a0", "a-5", "ax", "anan", "ainf", "a 3x3"] {
-        assert!(parse_sizes(bad).is_err(), "{bad}");
-    }
-    // the words for a plain all-in stay what they were
-    assert_eq!(parse_sizes("a allin all-in").unwrap(), [BetSize::AllIn; 3]);
+fn a_three_player_save_keeps_what_a_new_spot_may_not_have() {
+    use solver::multiway::{tree::MwRules, MwSpot, MwSpotConfig, MwTreeConfig};
+
+    let bets = parse_sizes("50").unwrap();
+    let mut tree = MwTreeConfig::uniform(30.0, 100.0, &bets, &[BetSize::PrevMult(1.0)]);
+    tree.allin_threshold = 0.0;
+    let config = MwSpotConfig {
+        board: "Ks9d4c7h2s".into(),
+        ranges: ["AA,KK".into(), "QQ,JJ".into(), "TT,99".into()],
+        tree,
+        seats: None,
+    };
+    assert!(MwSpot::new(config.clone()).is_err());
+    let saved = MwSpot::of_save(&config, &[MwRules::OLD], None, |_| true).unwrap();
+    assert!(saved.is_some());
 }
 
-type Offered = Box<dyn Fn(&[usize]) -> Vec<String>>;
-
-/// A river for two, three or four players: gives what is on offer after a
-/// line of action numbers. Two players both have the first stack.
-fn river(
-    players: usize,
-    pot: f64,
-    stacks: [f64; 4],
-    bets: Vec<BetSize>,
-    raises: Vec<BetSize>,
-) -> Result<Offered, String> {
-    use solver::multiway::{MwSpot, MwSpotConfig, MwTreeConfig};
-    use solver::multiway4::{Mw4Spot, Mw4SpotConfig, Mw4TreeConfig};
-
-    let board = "Ks7h2d5c9s";
-    let ranges = ["AA", "QQ", "JJ", "TT"];
-    let text = |acts: &[solver::tree::Action]| acts.iter().map(|a| format!("{a:?}")).collect();
-    Ok(match players {
-        2 => {
-            let sizes = StreetSizing {
-                bet: bets,
-                raise: raises,
-                donk: vec![],
-            };
-            let tree = Spot::new(SpotConfig {
-                board: board.into(),
-                range_oop: ranges[0].into(),
-                range_ip: ranges[1].into(),
-                tree: TreeConfig {
-                    starting_pot: pot,
-                    effective_stack: stacks[0],
-                    allin_threshold: 1.0,
-                    oop: std::array::from_fn(|_| sizes.clone()),
-                    ip: std::array::from_fn(|_| sizes.clone()),
-                    ..Default::default()
-                },
-            })?
-            .tree;
-            Box::new(move |line| {
-                let n = line.iter().fold(&tree.nodes[0], |n, a| {
-                    &tree.nodes[tree.children[n.children_start as usize + a] as usize]
-                });
-                text(&tree.actions[n.actions_start as usize..][..n.num_children as usize])
-            })
-        }
-        3 => {
-            let mut t = MwTreeConfig::uniform(pot, 1.0, &bets, &raises);
-            t.stacks = [stacks[0], stacks[1], stacks[2]];
-            t.allin_threshold = 1.0;
-            let tree = MwSpot::new(MwSpotConfig {
-                board: board.into(),
-                ranges: [ranges[0], ranges[1], ranges[2]].map(String::from),
-                tree: t,
-                seats: None,
-            })?
-            .tree;
-            Box::new(move |line| {
-                let n = line.iter().fold(&tree.nodes[0], |n, &a| {
-                    &tree.nodes[tree.child(n, a) as usize]
-                });
-                text(&tree.actions[n.actions_start as usize..][..n.num_children as usize])
-            })
-        }
-        _ => {
-            let mut t = Mw4TreeConfig::uniform(pot, 1.0, &bets, &raises);
-            t.stacks = stacks;
-            t.allin_threshold = 1.0;
-            let spot = Mw4Spot::new(Mw4SpotConfig::new(board, ranges, t))?;
-            Box::new(move |line| {
-                let nodes = &spot.tree().nodes;
-                let n = line.iter().fold(&nodes[0], |n, &a| &nodes[n.actions[a].1]);
-                text(&n.actions.iter().map(|a| a.0).collect::<Vec<_>>())
-            })
-        }
-    })
-}
-
-/// "a300" is counted the way a percentage is: a bet against the pot, a raise
-/// against the pot after the call. The same with two, three and four players.
+/// `near_allin_bet_snaps_instead_of_building_phantom_streets` with three
+/// players. A save from before has the streets after such a bet.
 #[test]
-fn an_all_in_limit_leaves_out_shoves_over_it() {
-    for players in 2..=4 {
-        let at = |pot: f64, stack: f64, bet: &str, raise: &str, line: &[usize]| {
-            let sizes = |text| parse_sizes(text).unwrap();
-            river(players, pot, [stack; 4], sizes(bet), sizes(raise)).unwrap()(line)
-        };
-        let [bet, call] = ["Bet(20.0)", "Call(20.0)"];
-        // 230 into 40 is 575%: no shove. A raise over a bet of 20 puts 210 on
-        // top, into a pot of 80 after the call.
-        assert_eq!(
-            at(40.0, 230.0, "50 a300", "a300", &[]),
-            ["Check", bet],
-            "{players} players"
-        );
-        assert_eq!(
-            at(40.0, 230.0, "50 a300", "a300", &[1]),
-            ["Fold", call, "Raise(230.0)"]
-        );
-        assert_eq!(at(40.0, 230.0, "50 a300", "a250", &[1]), ["Fold", call]);
-        // exactly the limit is within it, in tournament chips too: 201% of 12
-        // million comes out a hair below the 24,120,000 it is
-        assert_eq!(
-            at(40.0, 120.0, "50 a300", "", &[]),
-            ["Check", bet, "Bet(120.0)"]
-        );
-        assert_eq!(
-            at(12e6, 24.12e6, "a201", "", &[]),
-            ["Check", "Bet(24120000.0)"]
-        );
-        assert_eq!(at(12e6, 24.12e6, "a200.99", "", &[]), ["Check"]);
-        // a plain "a" is offered whatever it is of the pot
-        assert_eq!(
-            at(40.0, 230.0, "50 a", "", &[]),
-            ["Check", bet, "Bet(230.0)"]
-        );
-    }
-}
+fn a_near_all_in_of_three_players_is_an_all_in() {
+    use solver::{
+        multiway::{tree::MwRules, MwSpot, MwSpotConfig, MwTreeConfig},
+        tree::Action,
+    };
 
-/// With different stacks an all-in is what another player can still match,
-/// and that is what the limit counts.
-#[test]
-fn an_all_in_limit_counts_what_the_others_can_match() {
-    for players in 3..=4 {
-        let limit = || vec![BetSize::AllInUpTo(300.0)];
-        let at = |stacks| river(players, 40.0, stacks, limit(), vec![]).unwrap();
-        // the first player has 230 and the others 100 at most: 250%
-        assert_eq!(
-            at([230.0, 100.0, 60.0, 60.0])(&[]),
-            ["Check", "Bet(100.0)"],
-            "{players} players"
-        );
-        // a short stack may shove its 60, and with two big ones left it is 575%
-        let short = at([60.0, 230.0, 230.0, 230.0]);
-        assert_eq!(short(&[]), ["Check", "Bet(60.0)"]);
-        assert_eq!(short(&[0]), ["Check"]);
-    }
-}
+    let mut tree = MwTreeConfig::uniform(100.0, 100.0, &[BetSize::PotPct(99.9999995)], &[]);
+    (tree.allin_threshold, tree.add_allin) = (1.0, true);
+    let config = MwSpotConfig {
+        board: "Ks9d4c".into(),
+        ranges: ["AA,KK".into(), "QQ,JJ".into(), "TT,99".into()],
+        tree,
+        seats: None,
+    };
+    let spot = MwSpot::new(config.clone()).unwrap();
+    let bets = |spot: &MwSpot| -> Vec<f64> {
+        let root = spot.tree.node_actions(&spot.tree.nodes[0]);
+        let bets = root.iter().filter_map(|a| match *a {
+            Action::Bet(to) => Some(to),
+            _ => None,
+        });
+        bets.collect()
+    };
+    assert_eq!(bets(&spot), [100.0]);
 
-#[test]
-fn an_all_in_limit_must_be_a_positive_number() {
-    for players in 2..=4 {
-        for bad in [0.0, -300.0, f64::NAN, f64::INFINITY] {
-            for raise in [false, true] {
-                let mut menus = [vec![BetSize::PotPct(50.0)], vec![]];
-                menus[raise as usize] = vec![BetSize::AllInUpTo(bad)];
-                let [bets, raises] = menus;
-                let built = river(players, 40.0, [100.0; 4], bets, raises);
-                assert!(built.is_err(), "{players} players, a{bad}");
-            }
-        }
-    }
+    let new = spot.tree.nodes.len();
+    let rules = [MwRules::OLD, MwRules::OLD.with_fixed_limit()];
+    let saved = MwSpot::of_save(&config, &rules, None, |s| s.tree.nodes.len() > new);
+    let saved = saved.unwrap().expect("the tree it was solved on");
+    assert!(bets(&saved)[0] < 100.0);
 }

@@ -3,7 +3,7 @@
 // the Browse side: what is asked, what is drawn and what cannot be split.
 import assert from 'node:assert/strict';
 import { WAYS, WAY_COLORS, readSplit, waysKey, wayWord, splitStory, wayText, wayRows, splitCombos, splitRows,
-  amount, lastLine, lockNote, oftenText, unsolvedNote } from '../web/js/why_three.js';
+  amount, lastLine, oftenText, unsolvedNote } from '../web/js/why_three.js';
 import { GROUPS, storyGroup, verbsOf, percents } from '../web/js/why.js';
 import { classify } from '../web/js/classify.js';
 import { cardFromString, comboIndex, cellInfo } from '../web/js/cards.js';
@@ -121,23 +121,7 @@ assert.equal(percents([0.335, 0.335, 0.33]).reduce((s, n) => s + n, 0), 100);
   assert.ok(line(0.4, 1, 0.01).startsWith('Betting and checking earn JTo the same, so it does both.'));
   assert.equal(line(0.02, 1, -0.5), 'Checking is better, so JTo checks.');
   assert.equal(line(0.17, 0.3, -0.12), 'Checking is better by 0.12, though JTo bets 17% of the time.');
-  // a gap that is a small part of a raise's gains can still be a lot of the pot
-  const raise = { ...verbsOf({ label: 'Raise 80', kind: 'raise' }, { label: 'Call 13.5', kind: 'call' }), other: 'BB', pot: 30 };
-  assert.equal(lastLine({ bet: 0.17, gains: 20, net: 1.19 }, 'T9s', raise), 'Raising is better for the T9s combos that do it.');
-  assert.ok(lastLine({ bet: 0.17, gains: 20, net: 0.2 }, 'T9s', raise).startsWith('Raising and calling earn T9s the same'));
-  // a hand that always folds has no use for either
-  const folds = net => lastLine({ bet: 0.01, gains: 20, net, fold: 0.99 }, 'J9s', raise);
-  assert.equal(folds(11), 'Folding is best, so J9s always folds. Raising is less bad than calling.');
-  assert.equal(folds(-4), 'Folding is best, so J9s always folds. Calling is less bad than raising.');
-  assert.equal(folds(0.1), 'Folding is best, so J9s always folds. Raising and calling are about equally bad.');
   assert.deepEqual([0.31, -0.31, -0.004, 0.004].map(amount), ['+0.31', '−0.31', '0.00', '0.00']);
-  // a locked decision (a player model has one everywhere): the lock says how
-  // often, so no line may put that down to balance or to what earns more
-  const locked = (bet, gains, net) => lastLine({ bet, gains, net }, 'JTo', v, true);
-  assert.equal(locked(1, 1, 0.5), `Betting is better by 0.50. ${lockNote(v)}`);
-  assert.equal(locked(0.4, 1, 0.01), `Betting and checking earn JTo about the same. ${lockNote(v)}`);
-  assert.equal(locked(0.02, 1, -0.5), `Checking is better by 0.50. ${lockNote(v)}`);
-  assert.equal(lockNote(v), 'This decision is locked, so the lock sets how often a hand bets.');
 }
 
 // ----- one line per combo and per kind of hand -----
@@ -163,11 +147,10 @@ assert.equal(percents([0.335, 0.335, 0.33]).reduce((s, n) => s + n, 0), 100);
     'BTN bets only 0.4% of the time here, so there is no bet to explain.');
   const picked = unsolvedNote([{ action: 1, share: 0.004 }], 0, 'BTN', v, true);
   assert.ok(picked.startsWith('BTN makes this bet only 0.4% of the time here, so the solve never learned the play after it.'), picked);
-  assert.ok(picked.endsWith('With three players WHY cannot explain this bet yet.'), picked);
-  assert.ok(!/lock/i.test(picked), 'no lock is asked for');
+  assert.ok(picked.includes('give the bet some weight in NODE LOCKING and solve again'), picked);
   const r = verbsOf({ label: 'Raise 12', kind: 'raise' }, { label: 'Call 4', kind: 'call' });
   const call = unsolvedNote([{ action: 1, share: 0.02 }], 1, 'BB', r, false);
-  assert.ok(call.startsWith('BB calls only 2% of the time here') && call.endsWith('cannot explain the raise yet.'), call);
+  assert.ok(call.startsWith('BB calls only 2% of the time here') && call.includes('give the call some weight'), call);
 }
 
 // ----- Browse: asked, drawn, refused -----
@@ -217,21 +200,17 @@ const clean = html => assert.ok(!/undefined|null|NaN|\[object/.test(html), html)
   clean(combos);
   assert.ok(words(combos).includes('Heads-up with BB 30% −1.00 3.00 −1.20 Ahead 3% of the time, level 12%.'), words(combos));
 
+  // the key under the grid: these ways in their own colours, then the hands that do not bet
+  const legend = { innerHTML: '' };
+  page.renderWhyLegend(legend);
+  assert.deepEqual(legend.innerHTML.split('<span class="why-key').slice(1).map(line => words(line.slice(line.indexOf('>') + 1)).trim()),
+    ['Both fold the pot is won at once', 'Heads-up one of them stays in', 'Three-way both stay in', 'checks']);
+  for (const part of WAYS) assert.ok(legend.innerHTML.includes(`background:${WAY_COLORS[part]}`), part);
+
   const content = { innerHTML: '', firstElementChild: null, querySelector: () => null };
   page.renderWhyPanel(content);
   clean(content.innerHTML);
   assert.ok(words(content.innerHTML).includes('one stays in'), words(content.innerHTML));
-  assert.ok(content.innerHTML.includes('balance sets how often it bets'));
-
-  // BTN is locked here (or plays as a model): nothing puts the bet down to balance
-  page.view.locked = true;
-  page.renderWhyPanel(content);
-  assert.ok(content.innerHTML.includes(lockNote(page.why.verbs)) && !/[Bb]alance/.test(content.innerHTML), content.innerHTML);
-  for (const hand of ['44', '65s']) {
-    const said = words(page.whyPopHtml(...cell(hand)));
-    assert.ok(said.includes(lockNote(page.why.verbs)) && !/[Bb]alance|, so \w+ always/.test(said), said);
-  }
-  page.view.locked = false;
 
   // what the server cannot split is said as it says it, and not asked again
   const refuse = async (status, text) => {

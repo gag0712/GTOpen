@@ -1,94 +1,88 @@
-//! Practice against the open THREE-player postflop solve: `/api/mw/practice/deal`
-//! and `/act`, with the bodies and replies of `practice.rs`. What differs:
-//! three hands of `cards`, `stacks` for `stack`, and the end of a hand says
-//! what each seat takes (`won`), since there can be side pots.
+//! Practice against the open THREE-player postflop solve:
+//! `/api/mw/practice/deal`, `/act` and `/why`, with the bodies and replies of
+//! `practice.rs`. What differs: three hands of `cards`, `stacks` for `stack`,
+//! the end of a hand says what each seat takes (`won`), since there can be
+//! side pots, and WHY goes by what the two others do (why_three.rs).
 //!
 //! On the first street of a very big tree the price of an action takes too
 //! long to wait for (`ev_budget`). The decision then has `unpriced: true` and
-//! no `evs`; the page judges the answer by how often the solve makes the play.
-//!
-//! There is no WHY here: the split is for one opponent (docs/agents/why.md).
-//! And no new flop for every hand (`practice_flops.rs`): those are solved for
-//! two players.
+//! no `evs`; the page judges the answer by how often the solve makes the play,
+//! and WHY is refused, as in Browse.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Weak,
+};
 
 use solver::{
     cards::combo_to_string,
     evaluator::category_name,
     multiway::{
         deal::{ActionEvs, MwDealt, MwDecision, MwSettled, MwStand, HELD},
-        query::walk,
+        query::{prices, walk},
         MwSolver, NP,
     },
     reasons::PLAYED,
 };
 
 use super::*;
-use crate::practice::{fresh_rng, no_card_twice, two_cards, MOVED};
+use crate::{
+    practice::{fresh_rng, no_card_twice, two_cards, SolveNames, WhyRequest, MOVED},
+    why_three,
+};
 
 type Cards = (u8, u8);
 
-const NOT_OPEN: &str =
-    "No solve of three players is open. Open or solve one, then practice against it.";
-const RUNNING: &str = "A solve is running. Practice can deal from it when it has stopped.";
-
-/// A name for a solve that no other one ever has, like `practice::solve_name`.
-pub(crate) fn solve_name(number: u64) -> String {
-    format!("3-{}", crate::practice::solve_name(number))
-}
-
-/// The open solve and its name: a hand belongs to it.
-pub(crate) fn named_solve() -> Result<(Arc<Mutex<MwSolver>>, String), ApiError> {
-    let (solver, number) = multiway_api::session_solver_with_gen()?;
-    Ok((solver, solve_name(number)))
+/// The name of the open solve (`practice::solve_name`).
+pub(crate) fn solve_name(solver: &Arc<Mutex<MwSolver>>) -> String {
+    static NAMES: SolveNames<Mutex<MwSolver>> = SolveNames::new();
+    format!("3-{}", NAMES.of(solver))
 }
 
 /// Run `f` with the open solve locked, off the async threads, as
-/// `practice::with_solve` does. `dealt_from`: the solve a hand was dealt from,
-/// which goes on in no other one.
+/// `practice::with_solve` does.
 async fn with_solve<T: Send + 'static>(
     dealt_from: Option<String>,
-    f: impl FnOnce(&Open) -> Result<T, String> + Send + 'static,
+    f: impl FnOnce(&Open, String) -> Result<T, String> + Send + 'static,
 ) -> Result<T, ApiError> {
-    let Ok((solver, name)) = named_solve() else {
-        return Err(bad_request(match dealt_from {
-            Some(_) => MOVED,
-            None => NOT_OPEN,
-        }));
-    };
-    if dealt_from.is_some_and(|d| d != name) {
-        return Err(bad_request(MOVED));
+    if multiway_api::running() {
+        return Err((
+            StatusCode::CONFLICT,
+            "A solve is running. Practice can deal from it when it has stopped.".into(),
+        ));
     }
-    let at_rest = || match multiway_api::running() {
-        true => Err((StatusCode::CONFLICT, RUNNING.to_string())),
-        false => Ok(()),
+    let solver = match multiway_api::session_solver() {
+        Err(_) if dealt_from.is_some() => return Err(bad_request(MOVED)),
+        found => found?,
     };
-    at_rest()?;
     tokio::task::spawn_blocking(move || {
+        let name = solve_name(&solver);
         let mut s = multiway_api::handler_lock(&solver);
-        // (a solve may have begun while this waited for the solver)
-        at_rest()?;
+        if dealt_from.is_some_and(|d| d != name) {
+            return Err(MOVED.into());
+        }
         if s.iteration == 0 {
-            return Err(bad_request("The open spot is not solved yet."));
+            return Err("The open spot is not solved yet.".into());
         }
         s.ensure_symmetric();
-        f(&Open { s: &s, name }).map_err(bad_request)
+        let from = Arc::downgrade(&solver);
+        f(&Open { s: &s, from }, name)
     })
     .await
     .map_err(|e| bad_request(e.to_string()))?
+    .map_err(bad_request)
 }
 
-/// The open solve while it is held, and its name.
+/// The open solve while it is held.
 struct Open<'a> {
     s: &'a MwSolver,
-    name: String,
+    from: Weak<Mutex<MwSolver>>,
 }
 
 /// What the actions of one decision were worth, and in which state of which
 /// solve.
 struct Kept {
-    solve: String,
+    from: Weak<Mutex<MwSolver>>,
     state: u64,
     evs: ActionEvs,
 }
@@ -99,18 +93,15 @@ const KEPT: usize = 12;
 static PRICES: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
 impl Open<'_> {
-    /// `MwSolver::graded_decision`, with the prices of a decision on the first
+    /// `MwSolver::decision`, with the prices of a decision on the first
     /// street kept: they take a walk of the whole tree, some seconds on a big
-    /// one, and are the same for every hand dealt there. They are kept until
-    /// the spot is solved on or a lock or a player model changes
-    /// (`multiway_api::answer_state`; the solve is held meanwhile, so neither
-    /// can happen under a hand).
+    /// one, and are the same for every hand dealt there.
     fn decision(&self, path: &[PathStep]) -> Result<MwDecision, String> {
         if path.iter().any(|x| matches!(x, PathStep::Card { .. })) {
-            return self.s.graded_decision(path, None);
+            return self.s.decision(path, None);
         }
         let mut state = DefaultHasher::new();
-        (multiway_api::answer_state(), self.s.iteration).hash(&mut state);
+        multiway_api::answer_id(self.s).hash(&mut state);
         for step in path {
             if let PathStep::Action { index } = step {
                 index.hash(&mut state);
@@ -119,25 +110,33 @@ impl Open<'_> {
         let state = state.finish();
         let known = {
             let mut kept = lock_unpoisoned(&PRICES);
-            kept.retain(|k| k.solve == self.name);
+            kept.retain(|k| k.from.ptr_eq(&self.from));
             let one = kept.iter().find(|k| k.state == state);
             one.map(|k| k.evs.clone())
         };
         let new = known.is_none();
-        let d = self.s.graded_decision(path, known)?;
+        let d = self.s.decision(path, known)?;
         if let (true, Some(evs)) = (new, &d.evs) {
             let mut kept = lock_unpoisoned(&PRICES);
             if kept.len() == KEPT {
                 kept.remove(0);
             }
             kept.push(Kept {
-                solve: self.name.clone(),
+                from: self.from.clone(),
                 state,
                 evs: evs.clone(),
             });
         }
         Ok(d)
     }
+}
+
+/// Where `want` is in the range of `player`.
+fn place(s: &MwSolver, player: usize, want: Cards) -> Result<usize, String> {
+    s.spot.hands[player]
+        .iter()
+        .position(|h| hands::same_combo((h.c1, h.c2), want))
+        .ok_or_else(|| "your cards are not in that seat's range".into())
 }
 
 /// The user's cards at a decision, by their place in the range.
@@ -150,16 +149,9 @@ struct Mine<'a> {
 
 impl<'a> Mine<'a> {
     fn new(s: &MwSolver, d: &'a MwDecision, want: Cards) -> Result<Self, String> {
-        let i = s.spot.hands[d.player]
-            .iter()
-            .position(|h| hands::same_combo((h.c1, h.c2), want))
-            .ok_or("your cards are not in that seat's range")?;
+        let i = place(s, d.player, want)?;
         let weight = s.spot.weights[d.player][i];
-        let held = if weight > 0.0 {
-            (d.reach[i] / weight) as f64
-        } else {
-            0.0
-        };
+        let held = (d.reach[i] / weight) as f64;
         Ok(Mine { d, i, held, want })
     }
 
@@ -169,21 +161,21 @@ impl<'a> Mine<'a> {
         let Mine { d, i, held, want } = *self;
         let nh = d.reach.len();
         let mine: Vec<f32> = (0..d.actions.len()).map(|a| d.sigma[a * nh + i]).collect();
+        let mut line = path.to_vec();
         let mut folds = Vec::new();
         for (a, action) in d.actions.iter().enumerate() {
             let bets = matches!(action.kind.as_str(), "bet" | "raise");
+            line.push(PathStep::Action { index: a });
             folds.push(match bets && d.freqs[a] >= PLAYED as f64 {
-                true => s.all_fold(path, a, d.player, want)?,
+                true => s.all_fold(&line, d.player, want)?,
                 false => None,
             });
+            line.pop();
         }
         Ok(serde_json::json!({
             "street": d.street,
             "board": d.board,
             "pot": d.pot,
-            // as a decision of My Hands in a pot of three: the page then says
-            // beside the answer how exact a solve of three is
-            "players": d.players,
             "actions": d.actions,
             "freqs": d.freqs,
             "mine": mine,
@@ -192,6 +184,7 @@ impl<'a> Mine<'a> {
             "unpriced": d.evs.is_none(),
             "eq": (!d.eq[i].is_nan()).then_some(d.eq[i]),
             "folds": folds,
+            "prices": prices(s, path)?,
             "ends": d.ends,
             "path": path,
         }))
@@ -223,7 +216,7 @@ pub(crate) struct DealRequest {
 pub(crate) async fn deal(
     Json(req): Json<DealRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let out = with_solve(req.solve.clone(), move |open| {
+    let out = with_solve(req.solve.clone(), move |open, name| {
         let s = open.s;
         if req.street > 2 || req.seat.is_some_and(|p| p >= NP) {
             return Err("no such seat or street".into());
@@ -232,12 +225,10 @@ pub(crate) async fn deal(
         let mut dealt = match &req.path {
             Some(path) => s.deal_at(path, &mut rng)?,
             None => {
+                let seat = req.seat.unwrap_or_else(|| rng.below(NP as u64) as usize);
                 // a spot that begins on the turn or river has no earlier street
                 let street = req.street.max(s.spot.tree.root_street);
-                match req.seat {
-                    Some(seat) => s.deal_hand(seat, street, &mut rng)?,
-                    None => s.deal_any(street, &mut rng)?,
-                }
+                s.deal_hand(seat, street, &mut rng)?
             }
         };
         let d = open.decision(&dealt.path)?;
@@ -247,7 +238,7 @@ pub(crate) async fn deal(
         let MwDealt { cards, hero, path } = dealt;
         let tree = &s.spot.config.tree;
         Ok(serde_json::json!({
-            "solve": open.name,
+            "solve": name,
             "hero": hero,
             "cards": cards.map(|c| combo_to_string(c.0, c.1)),
             "positions": s.spot.config.seats,
@@ -275,7 +266,7 @@ pub(crate) struct ActRequest {
 }
 
 pub(crate) async fn act(Json(req): Json<ActRequest>) -> Result<Json<serde_json::Value>, ApiError> {
-    let out = with_solve(Some(req.solve), move |open| {
+    let out = with_solve(Some(req.solve), move |open, _| {
         let s = open.s;
         let [a, b, c] = &req.cards;
         let cards = [two_cards(a)?, two_cards(b)?, two_cards(c)?];
@@ -337,4 +328,25 @@ pub(crate) async fn act(Json(req): Json<ActRequest>) -> Result<Json<serde_json::
     })
     .await?;
     Ok(Json(out))
+}
+
+/// WHY for an answer: the chosen action against every other solved choice.
+pub(crate) async fn why(Json(req): Json<WhyRequest>) -> Result<Json<serde_json::Value>, ApiError> {
+    let path = req.path.clone();
+    let (from, splits, kinds, hand) = with_solve(Some(req.solve), move |open, _| {
+        let s = open.s;
+        let want = two_cards(&req.cards)?;
+        let (player, freqs, actions) = s.range_play(&req.path)?;
+        let hand = place(s, player, want)?;
+        if req.chosen >= actions.len() {
+            return Err("no such action".into());
+        }
+        let splits = why_three::against_others(&actions, &freqs, req.chosen);
+        let kinds = why_three::kinds(s, &req.path)?;
+        Ok((open.from.clone(), splits, kinds, hand))
+    })
+    .await?;
+    let solver = from.upgrade().ok_or_else(|| bad_request(MOVED))?;
+    let whys = why_three::of_answer(solver, path, splits, kinds, hand).await?;
+    Ok(Json(serde_json::json!({ "whys": whys })))
 }

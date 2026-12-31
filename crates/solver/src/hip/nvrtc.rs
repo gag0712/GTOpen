@@ -89,7 +89,7 @@ pub fn compile_ptx_with_opts<S: AsRef<str>>(
         return Err(format!("AMD's driver does not say which kind of card the {name} is").into());
     }
     let compiler = card::compiler()?;
-    let number = number(source);
+    let number = crate::gpu::programs::number(source);
     {
         let mut in_vain = in_vain();
         if let Some(at) = in_vain.iter().position(|(n, _)| *n == number) {
@@ -107,13 +107,6 @@ pub fn compile_ptx_with_opts<S: AsRef<str>>(
         let refused = CompileError { why, log };
         in_vain().push((number, refused.clone()));
         refused
-    })
-}
-
-/// A number made of a program's text (FNV-1a).
-fn number(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
     })
 }
 

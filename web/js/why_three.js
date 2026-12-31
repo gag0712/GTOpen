@@ -7,9 +7,11 @@
 // crates/solver/src/multiway/reasons.rs): both fold, one stays, both stay. For
 // each it says how often it happens, what the bet makes then and what a check
 // would have made against the same hands. This file turns that into rows,
-// colours and words. No DOM here; tools/test_why_three.mjs.
+// colours and words. An opened hand of My Hands and practice show the same
+// for the user's own two cards (hand_why.js). No DOM here;
+// tools/test_why_three.mjs.
 
-import { GROUPS, MIXES, QUIET, WHY_COLORS, balanceText, evens, howRarely, kindsOf, listOf, percents, signed, weighing } from './why.js';
+import { GROUPS, MIXES, QUIET, WHY_COLORS, WHY_COST, balanceText, evens, howRarely, kindsOf, listOf, percents, signed, weighing } from './why.js';
 
 /** The ways it can go, by how many stay in, in the order the bars draw them. */
 export const WAYS = ['folds', 'one', 'both'];
@@ -26,7 +28,8 @@ export function readSplit(reply, nameOf) {
   const groups = reply?.groups || [];
   const others = groups.length ? [...groups[0].folds, ...groups[0].stays] : [];
   // one of the two was out before the bet: only the other is left to name
-  const last = others.length === 1 ? nameOf(others[0]) : null;
+  // (a call nobody acts behind goes one way: heads-up with him, or three-way)
+  const last = others.length === 1 && groups.length > 1 ? nameOf(others[0]) : null;
   const names = last ? { folds: `${last} folds`, one: `${last} stays` } : { folds: 'Both fold', one: 'Heads-up', both: 'Three-way' };
   const ways = groups.map(({ folds, stays }) => {
     const part = WAYS[stays.length];
@@ -136,6 +139,21 @@ export function wayRows(story, nameOf) {
     .map(w => ({ ...w, width: Math.abs(w.gain) / max, text: wayText(w, nameOf) }));
 }
 
+/** The rows as a table (HTML): how often it goes each way, what the bet and
+ *  the check make then and what that adds, with the words below, and all of it
+ *  together where there is more than one. `v`: verbsOf() of the two actions. */
+export function waysHtml(story, nameOf, v) {
+  const rows = wayRows(story, nameOf), ev = x => amount(x).replace('+', '');
+  const row = (label, often, x, gain, bar) => `<b class="l">${label}</b><span>${often}</span><span>${ev(x.ev)}</span><span>${ev(x.base_ev)}</span>` +
+    `<b class="v${gain < 0 ? ' cost' : ''}">${amount(gain)}</b>${bar}`;
+  return `<div class="ways"><span class="h l">after the ${v.act}</span><span class="h">happens</span><span class="h">${v.act} makes</span>` +
+    `<span class="h">${v.base} makes</span><span class="h">adds</span><span></span>` +
+    rows.map(r => row(r.label, `${Math.round(r.often * 100)}%`, r, r.gain,
+      `<span class="bar"><i style="width:${(r.width * 100).toFixed(0)}%;background:${r.gain > 0 ? WAY_COLORS[r.part] : WHY_COST}"></i></span>`) +
+      `<span class="w">${r.text}</span>`).join('') +
+    (rows.length > 1 ? `<i class="sum"></i>` + row('Together', '', story, story.net, '') : '') + `</div>`;
+}
+
 /** One entry per combo, as comboStories() gives them for two players. */
 export function splitCombos(hands, why) {
   const all = hands.filter(h => h.parts).map(h => ({ hand: h, ...splitStory([h], why) }));
@@ -159,21 +177,11 @@ export function splitRows(hands, groupOf, why) {
 }
 
 /** The last line of the popup: which of the two earns the hand more. A lock,
- *  or a solve that was stopped early, can leave a hand betting at a loss.
- *  `locked`: the decision is locked (by hand, or the player plays as a model),
- *  so it is the lock and no balance that says how often the hand bets. */
-export function lastLine(story, hand, v, locked = false) {
-  if (locked) {
-    const which = evens(story, v.pot) ? `${upper(v.doing)} and ${v.basing} earn ${hand} about the same.`
-      : `${upper(story.net > 0 ? v.doing : v.basing)} is better by ${Math.abs(story.net).toFixed(2)}.`;
-    return `${which} ${lockNote(v)}`;
-  }
-  if (story.net >= 0 || story.bet <= MIXES || evens(story, v.pot)) return balanceText(story.bet, story, hand, v);
+ *  or a solve that was stopped early, can leave a hand betting at a loss. */
+export function lastLine(story, hand, v) {
+  if (story.net >= 0 || story.bet <= MIXES || evens(story)) return balanceText(story.bet, story, hand, v);
   return `${upper(v.basing)} is better by ${Math.abs(story.net).toFixed(2)}, though ${hand} ${v.does} ${Math.round(100 * story.bet)}% of the time.`;
 }
-
-/** A locked decision: what sets how often a hand bets there. */
-export const lockNote = v => `This decision is locked, so the lock sets how often a hand ${v.does}.`;
 
 /** How often it goes each way, over all the bets of `story`. */
 export function oftenText(story, why, act) {
@@ -196,5 +204,5 @@ export function unsolvedNote(rare, base, who, v, picked) {
   const bet = rare.find(r => r.action !== base);
   if (bet && !picked) return `${who} ${v.does} ${howRarely(bet.share)} here, so there is no ${v.act} to explain.`;
   return `${who} ${bet ? `makes this ${v.act}` : `${v.base}s`} ${howRarely((bet || rare[0]).share)} here, so the solve never learned the play after it. ` +
-    `With three players WHY cannot explain ${bet ? `this ${v.act}` : `the ${v.act}`} yet.`;
+    `WHY needs that play: give the ${bet ? v.act : v.base} some weight in NODE LOCKING and solve again.`;
 }

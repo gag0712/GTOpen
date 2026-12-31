@@ -152,6 +152,7 @@ impl Span {
             children,
             actions,
             data_size: self.size,
+            eps: parent.eps,
             idle_removals: Vec::new(),
         }
     }
@@ -179,6 +180,7 @@ impl Span {
         let copy = |r: &RiverBoardEval| {
             Box::new(RiverBoardEval {
                 sorted: r.sorted.clone(),
+                cards: r.cards.clone(),
             })
         };
         let entries = match root_street {
@@ -206,6 +208,7 @@ impl Span {
                 tie: cut(&pay.tie),
                 scale: pay.scale,
                 start_equity: pay.start_equity.clone(),
+                given_up: pay.given_up.clone(),
             })
         });
         let prize = config
@@ -221,7 +224,11 @@ impl Span {
             hands,
             weights,
             same_combo: src.same_combo.clone(),
-            river: RiverTable::new(root_street, entries),
+            holding: src.holding.clone(),
+            river: RiverTable {
+                root_street,
+                entries,
+            },
             suit_perms: perms.iter().map(|&k| src.suit_perms[k]).collect(),
             hand_perm: [0, 1].map(|p| perms.iter().map(|&k| src.hand_perm[p][k].clone()).collect()),
             icm,
@@ -497,6 +504,9 @@ fn twins(
 /// `path` on the branch of its suit group that is solved, and what gets there.
 /// Refused where there is nothing to solve further, or no fixed ranges for it.
 fn line_at(parent: &Solver, path: &[PathStep]) -> Result<(Vec<PathStep>, Walk), String> {
+    if !parent.has_arenas() {
+        return Err("refining a line needs the full solve in memory".into());
+    }
     if path.is_empty() {
         return Err("choose a node below the root, or re-solve the whole spot".into());
     }
@@ -599,15 +609,15 @@ impl Subgame {
         // Start their discount clock only in this private game.
         work.carried = parent.carried;
         work.begin_carried();
-        if parent.algo == Algorithm::PcfrPlus {
-            if let Some(preds) = &mut parent.preds {
-                let mut local = span.size.map(|len| match parent.storage {
-                    Storage::F32 => Store::f32(len),
-                    Storage::Compressed => Store::i16(len, span.nodes.len()),
-                });
-                Transfer::Read.pair(&span, &mut local, preds);
-                work.preds = Some(Box::new(local));
-            }
+        if parent.algo == Algorithm::PcfrPlus
+            && let Some(preds) = &mut parent.preds
+        {
+            let mut local = span.size.map(|len| match parent.storage {
+                Storage::F32 => Store::f32(len),
+                Storage::Compressed => Store::i16(len, span.nodes.len()),
+            });
+            Transfer::Read.pair(&span, &mut local, preds);
+            work.preds = Some(Box::new(local));
         }
         work.locks_moved = parent.locks_moved;
         Ok(Self {
@@ -1219,7 +1229,10 @@ mod tests {
                     );
                 }
                 for player in 0..2 {
-                    assert_eq!(g.given_up(i as u32, player), s.given_up(j, player));
+                    assert_eq!(
+                        g.spot.given_up(&g.spot.tree.nodes[i], player),
+                        s.spot.given_up(&s.spot.tree.nodes[j as usize], player)
+                    );
                     match n.kind {
                         KIND_TERM_FOLD => {
                             leaves[0] += 1;

@@ -108,10 +108,25 @@ export const usesSideGame = cfg => !!cfg?.side_game;
 /** Whether it needs one that knows seven-deuce, which came later. */
 export const usesSevenDeuce = cfg => cfg?.side_game?.kind === 'seven_deuce';
 
+/** Whether a saved scenario's side game is the form's (`cur` is the form). */
+export const sameSideGame = (scenario, cur, positions) =>
+  JSON.stringify(sideGameOf(scenario?.sideGame, positions)) === JSON.stringify(sideGameOf(cur?.sideGame, positions));
+
 /** The game's name for a line of text, or '' without one. */
 export const sideGameName = cfg => ({
   stand_up: 'stand-up game', squid: 'squid game', seat_prize: 'a prize for one seat', seven_deuce: 'seven-deuce game',
 }[cfg?.side_game?.kind] || '');
+
+/** The same for what goes on after the flop, where three players are not paid for 7-2. */
+export const sideGamePlayed = cfg => sideGameName(cfg) + (usesSevenDeuce(cfg) ? ' (not on flops of three players)' : '');
+
+/** What taking a pot alone with these two cards ("7h", "2c") brings of a
+ *  seven-deuce prize, `{ gain, suited }`. 0 with other cards or no prize. */
+export function prizeWith(prize, cards) {
+  if (!(+prize?.gain > 0) || cards?.length !== 2) return 0;
+  const [[a, x], [b, y]] = cards;
+  return [a, b].sort().join('') === '27' && (prize.suited !== false || x !== y) ? +prize.gain : 0;
+}
 
 /** What winning the pot is worth to each player over not winning it, from
  *  `gains[winner][player]`: not winning is the average of the others' wins. */
@@ -119,6 +134,22 @@ export const sideWorth = gains => gains.map((row, p) => {
   const others = gains.filter((_, w) => w !== p);
   return row[p] - others.reduce((a, r) => a + r[p], 0) / Math.max(1, others.length);
 });
+
+/** The gains of the players on a flop by the seats of the whole table
+ *  (`seats[p]`: the seat of player p); a seat that is not there gains nothing. */
+export function gainsBySeat(gains, seats, n) {
+  const out = Array.from({ length: n }, () => new Array(n).fill(0));
+  gains.forEach((row, w) => row.forEach((x, p) => { out[seats[w]][seats[p]] = x; }));
+  return out;
+}
+
+/** What taking the pot brings seat `p` on top of the pot, over one of the
+ *  others still in (`live`, by seat) taking it: their average, exact with two
+ *  players left. 0 without a side game (`gains` by seat). */
+export function sideExtra(gains, live, p) {
+  const others = live.flatMap((on, i) => (on && i !== p ? [i] : []));
+  return Array.isArray(gains) && others.length ? gains[p][p] - others.reduce((a, o) => a + gains[o][p], 0) / others.length : 0;
+}
 
 const list = names => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 const bb = x => String(+x.toFixed(2));

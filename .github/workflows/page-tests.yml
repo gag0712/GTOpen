@@ -2,9 +2,9 @@ name: Page tests
 
 on:
   push:
-    branches: [master]
+    branches: [master, develop, main]
   pull_request:
-    branches: [master]
+    branches: [master, develop, main]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:

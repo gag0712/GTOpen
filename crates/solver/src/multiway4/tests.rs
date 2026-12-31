@@ -2,13 +2,13 @@ use super::*;
 use crate::{
     cards::*,
     evaluator::evaluate7,
-    exit::Exit,
     icm::{
         bounty::Bounties,
         postflop::{IcmPricer, PostflopIcm},
     },
     parse_sizes,
 };
+use solver::Exit;
 use tree::{Kind, Node};
 
 fn spot_config(board: &str, ranges: [&str; 4], bets: &str, raises: &str) -> Mw4SpotConfig {
@@ -1061,6 +1061,34 @@ fn after(n: usize) -> impl Fn() -> bool + Sync {
     move || asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= n
 }
 
+/// Behind an opponent who never comes a decision can have only a fold and an all-in
+/// before it. No card is dealt there on which somebody acts, so it has to ask by itself
+/// whether to stop. The lines of the first street are walked side by side: it was learned
+/// when no other line had an answer yet.
+#[test]
+fn a_stop_from_before_the_round_changes_nothing() {
+    let mut cfg = spot_config("Ks9d4c2h", RANGES, "a", "");
+    cfg.tree.stacks = [12., 18., 32., 32.];
+    cfg.tree.icm = Some(tournament());
+    let mut s = Mw4Solver::new(Arc::new(Mw4Spot::new(cfg).unwrap()), Storage::F32);
+    // After a check the second seat always checks too: its all-in never comes.
+    let freqs = vec![1., 0.];
+    let lock = crate::LockMode::Range { freqs };
+    s.lock_node(&[PathStep::Action { index: 0 }], lock).unwrap();
+    for _ in 0..3 {
+        s.iterate();
+    }
+    let mut saved = [vec![], vec![]];
+    s.save(&mut saved[0]).unwrap();
+    // Whoever asks first waits for the answer, and the others go on.
+    assert!(!s.iterate_until(&|| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        true
+    }));
+    s.save(&mut saved[1]).unwrap();
+    assert!(saved[0] == saved[1]);
+}
+
 #[test]
 fn a_long_round_can_be_left_and_taken_up_again() {
     let bytes = |s: &mut Mw4Solver| {
@@ -1857,11 +1885,25 @@ fn browse_with_payouts_measures_from_a_fold() {
     let aces = &root.players[0].hands[0];
     let net = prizes.progress().evs[0];
     assert!((f64::from(aces.ev.unwrap()) - (net - zero)).abs() < 1e-5);
+    // and what the pot is worth goes from there to taking it, with prizes only
+    let took = {
+        let share = 3.0;
+        let mut after = cfg.tree.stacks;
+        after[0] += 4.0 * share;
+        let icm = serde_json::from_value(serde_json::json!({ "payouts": [50.0, 30.0, 20.0] }));
+        let all = cfg.tree.stacks.map(|s| s + share).to_vec();
+        IcmPricer::new(&icm.unwrap(), all).value(&after, |_| 1)[0]
+    };
+    let worth = root.worth.unwrap();
+    assert!((worth[0] - (took - zero)).abs() < 1e-9, "{worth:?}");
+    assert!(worth.iter().all(|w| (0.1..12.0).contains(w)), "{worth:?}");
 
     let chips = solve(None);
     let first = solve(Some(&[100.0]));
     for path in [vec![], vec![act(1)], vec![act(0)], vec![act(1), act(0)]] {
         let [a, b] = [&chips, &first].map(|s| s.node_view(&path).unwrap());
+        assert!(a.worth.is_none());
+        assert!(b.worth.unwrap().iter().all(|w| (w - b.pot).abs() < 1e-9));
         for p in 0..NP {
             for (x, y) in a.players[p].hands.iter().zip(&b.players[p].hands) {
                 assert_eq!(x.ev.is_some(), a.live[p] && x.valid > 0.0);
@@ -1880,4 +1922,6 @@ fn browse_with_payouts_measures_from_a_fold() {
     assert_eq!(v.live, [true, false, false, false]);
     let won = v.players[0].hands[0].ev.unwrap();
     assert!(won.is_finite() && won > 0.0);
+    let worth = v.worth.unwrap()[0];
+    assert!((f64::from(won) - worth).abs() < 1e-5, "{won} of {worth}");
 }

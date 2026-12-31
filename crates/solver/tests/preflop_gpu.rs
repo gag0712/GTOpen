@@ -89,10 +89,6 @@ fn gpu_matches_cpu_side_pots() {
 fn gpu_matches_cpu_three_way_table() {
     // three_way_table_v1: single-pot 3-way terminals, 3-seat side pots, and
     // coupled 4-way pots next to the table.
-    static T: OnceLock<Arc<solver::preflop::three_way::ThreeWayTable>> = OnceLock::new();
-    let tw = T
-        .get_or_init(|| Arc::new(solver::preflop::three_way::ThreeWayTable::build(64)))
-        .clone();
     let mut equal = hu25();
     equal.positions = vec!["BTN".into(), "SB".into(), "BB".into()];
     equal.posts = vec![0.0, 0.5, 1.0];
@@ -112,8 +108,10 @@ fn gpu_matches_cpu_three_way_table() {
     for cfg in [equal, short, four] {
         let mut cpu = PreflopSolver::new(cfg.clone(), table()).unwrap();
         let mut gs = PreflopSolver::new(cfg, table()).unwrap();
-        cpu.set_three_way_table(tw.clone()).unwrap();
-        gs.set_three_way_table(tw.clone()).unwrap();
+        for s in [&mut cpu, &mut gs] {
+            s.set_multiway_equity_model(solver::preflop::three_way::MODEL)
+                .unwrap();
+        }
         cpu.prune = false;
         gs.prune = false;
         run_side_pot_equivalence(cpu, gs);
@@ -544,47 +542,112 @@ fn gpu_matches_cpu_frozen_hero() {
     run_equivalence(cpu, gs);
 }
 
-/// After a point lock the card scales the averages it holds exactly as the
-/// host does, goes on from there as an engine built from the host's would, and
-/// measures the locked seat as the host does.
+/// A seat that is held does not learn. Where a lock covers one of its spots,
+/// its own play there is kept for when the lock goes, however long the others
+/// are solved against it.
 #[test]
-fn gpu_lock_change_restarts_the_averages_in_place() {
-    let game = || {
+fn gpu_keeps_the_play_of_a_held_seat_under_a_lock() {
+    for (held, trust) in [
+        ("by the table", None),
+        ("for a hero", None),
+        ("in part", Some(0.6)),
+    ] {
         let mut s = legacy_solver(hu25(), table()).unwrap();
-        s.prune = false;
-        for _ in 0..200 {
+        if trust.is_some() {
+            // the dial is for seats with a player model
+            let mut buckets: Vec<Option<BucketPolicy>> = vec![None; NUM_BUCKETS];
+            buckets[BUCKET_VS_RAISE as usize] = Some(flat_policy(0.5, 0.1));
+            let station = SeatProfile {
+                name: "station".into(),
+                buckets,
+                vs_raise_bands: None,
+                postflop: None,
+                limp_defense: None,
+                response: None,
+            };
+            s.set_table(vec![false; 2], vec![None, Some(station)])
+                .unwrap();
+        }
+        for _ in 0..40 {
             s.iterate();
         }
-        let raise = s.nodes[0].actions.iter().position(|a| a.kind == "raise");
-        s.lock_point(&[raise.unwrap()], Some(flat_policy(0.12, 0.03)))
-            .unwrap();
-        s
-    };
-    // in place: the card has the averages before the host restarts
-    let mut a = game();
-    let mut ga = PreflopGpu::new(&a, 8_000).expect("gpu init");
-    let keep = a.restart_after_locks().expect("the lock changed");
-    ga.scale_averages(keep).unwrap();
-    let host = a.arena_snapshot();
-    ga.sync_to_cpu(&mut a).unwrap();
-    assert!(host == a.arena_snapshot(), "host and card scale alike");
-    // built from the restarted host
-    let mut b = game();
-    b.restart_after_locks().expect("the lock changed");
-    let mut gb = PreflopGpu::new(&b, 8_000).expect("gpu init");
-    for _ in 0..300 {
-        ga.iterate(&mut a).unwrap();
-        gb.iterate(&mut b).unwrap();
+        if held == "by the table" {
+            s.set_table(vec![false, true], vec![None, None]).unwrap();
+        } else {
+            s.set_hero(Some(0)).unwrap();
+            s.set_trust(trust).unwrap();
+        }
+        assert!(s.seat_frozen[1], "{held}");
+        // the big blind after a limp
+        let limp = s.nodes[0].actions.iter().position(|a| a.kind == "call");
+        let path = [limp.unwrap()];
+        s.lock_point(&path, Some(flat_policy(0.5, 0.2))).unwrap();
+        let spot = &s.nodes[s.walk(&path).unwrap().0];
+        let block = spot.data_off..spot.data_off + spot.actions.len() * NUM_CLASSES;
+        let own = |s: &PreflopSolver| s.arena_snapshot().1[block.clone()].to_vec();
+        let before = own(&s);
+        assert!(before.iter().any(|v| *v > 0.0), "{held}");
+        let mut g = PreflopGpu::new(&s, 8_000).expect("gpu init");
+        for _ in 0..10 {
+            g.iterate(&mut s).unwrap();
+        }
+        g.sync_to_cpu(&mut s).unwrap();
+        assert!(
+            own(&s) == before,
+            "held {held}: after ten rounds on the card"
+        );
+        s.iterate();
+        assert!(own(&s) == before, "held {held}: after one more on the CPU");
     }
-    ga.sync_to_cpu(&mut a).unwrap();
-    gb.sync_to_cpu(&mut b).unwrap();
-    assert_eq!((a.iteration, b.iteration), (320, 320));
-    assert!(a.arena_snapshot() == b.arena_snapshot());
-    let (on_card, on_host) = (ga.gaps_and_evs().unwrap().0, a.br_gaps());
+}
+
+/// After a point lock the host restarts its averages and the card goes on from
+/// them. It measures the locked seat as the host does.
+#[test]
+fn gpu_goes_on_after_a_lock_and_measures_the_locked_seat_as_the_cpu() {
+    let mut s = legacy_solver(hu25(), table()).unwrap();
+    s.prune = false;
+    for _ in 0..200 {
+        s.iterate();
+    }
+    let raise = s.nodes[0].actions.iter().position(|a| a.kind == "raise");
+    s.lock_point(&[raise.unwrap()], Some(flat_policy(0.12, 0.03)))
+        .unwrap();
+    assert!(s.restart_after_locks());
+    let mut g = PreflopGpu::new(&s, 8_000).expect("gpu init");
+    for _ in 0..300 {
+        g.iterate(&mut s).unwrap();
+    }
+    g.sync_to_cpu(&mut s).unwrap();
+    assert_eq!(s.iteration, 320);
+    let (on_card, on_host) = (g.gaps_and_evs().unwrap().0, s.br_gaps());
     for (x, y) in on_card.iter().zip(&on_host) {
         assert!((x - y).abs() < 1e-3, "{on_card:?} vs {on_host:?}");
     }
     assert!(on_card.iter().sum::<f64>() < 0.02, "{on_card:?}");
+}
+
+/// How often a hand gets to each node.
+fn arrivals(s: &PreflopSolver) -> Vec<f64> {
+    let mut often = vec![0.0; s.nodes.len()];
+    let mut open = vec![s.walk(&[]).unwrap()];
+    while let Some((i, reaches)) = open.pop() {
+        let seats = reaches.iter().map(|r| r.iter().sum::<f32>() as f64);
+        often[i] = seats.product();
+        if s.nodes[i].kind != 0 {
+            continue;
+        }
+        let sigma = s.average_strategy(i);
+        for a in 0..s.nodes[i].actions.len() {
+            let mut next = reaches.clone();
+            for (h, r) in next[s.nodes[i].actor as usize].iter_mut().enumerate() {
+                *r *= sigma[a * NUM_CLASSES + h];
+            }
+            open.push((s.child(i, a), next));
+        }
+    }
+    let all = often[0];
+    often.iter().map(|x| x / all).collect()
 }
 
 fn run_equivalence(mut cpu: PreflopSolver, mut gs: PreflopSolver) {
@@ -619,33 +682,18 @@ fn run_equivalence(mut cpu: PreflopSolver, mut gs: PreflopSolver) {
     g.sync_to_cpu(&mut gs).unwrap();
     assert_eq!(cpu.iteration, gs.iteration);
 
-    // A hand that all but never gets to a decision has next to nothing at
-    // stake there, and float noise alone can turn its play around: only hands
-    // that arrive at least a thousandth as often as the most played one count.
-    let (_, sums) = cpu.arena_snapshot();
-    let arrivals = |i: usize| -> Vec<f32> {
-        let nd = &cpu.nodes[i];
-        (0..NUM_CLASSES)
-            .map(|h| {
-                (0..nd.actions.len())
-                    .map(|a| sums[nd.data_off + a * NUM_CLASSES + h])
-                    .sum()
-            })
-            .collect()
-    };
-    let actions = (0..cpu.nodes.len()).filter(|&i| cpu.nodes[i].kind == 0);
-    let most = actions.clone().flat_map(arrivals).fold(0f32, f32::max);
+    // Only where hands get to. Elsewhere either play is as good, and the last
+    // digit of a number decides which one a solve ends with: two solves on the
+    // CPU differ there too when the equities do in that digit.
+    let often = arrivals(&cpu);
     let (mut decisive, mut clash) = (0u32, 0u32);
-    for i in actions {
-        let arrive = arrivals(i);
-        // (a ruled or locked seat adds up nothing: there every hand counts)
-        let ruled = arrive.iter().all(|&x| x == 0.0);
+    for i in 0..cpu.nodes.len() {
+        if cpu.nodes[i].kind != 0 || often[i] < 1e-3 {
+            continue;
+        }
         let a = cpu.average_strategy(i);
         let b = gs.average_strategy(i);
-        for (k, (x, y)) in a.iter().zip(b.iter()).enumerate() {
-            if !ruled && arrive[k % NUM_CLASSES] < 1e-3 * most {
-                continue;
-            }
+        for (x, y) in a.iter().zip(b.iter()) {
             if *x > 0.9 || *x < 0.1 {
                 decisive += 1;
                 if (x - y).abs() > 0.1 {
@@ -1109,24 +1157,18 @@ fn gpu_frozen_seat_with_point_lock_preserves_strat_sum() {
     );
     assert_eq!(block(&gs, bb_plain), orig_plain);
 
-    // 2. Restarting averages via `scale_averages`: host and card scale
-    //    bit-identically and leave the frozen locked node's sums untouched.
+    // 2. The restart after one more lock leaves the frozen seat's sums alone,
+    //    and so does the card that goes on from it.
     let mut a = gs;
     a.lock_point(&[], Some(flat_policy(0.2, 0.4))).unwrap();
+    assert!(a.restart_after_locks(), "lock changed");
     let mut ga = PreflopGpu::new(&a, 8_000).expect("gpu init");
-    let keep = a.restart_after_locks().expect("lock changed");
-    ga.scale_averages(keep).unwrap();
-    let host = a.arena_snapshot();
-    ga.sync_to_cpu(&mut a).unwrap();
-    assert_eq!(
-        host,
-        a.arena_snapshot(),
-        "scale_averages must match CPU bit-for-bit"
-    );
-    assert_eq!(
-        block(&a, bb_locked),
-        orig_locked,
-        "GPU scale_averages must not scale frozen seat's point-locked strat_sum"
-    );
-    assert_eq!(block(&a, bb_plain), orig_plain);
+    for rounds in [0, 3] {
+        for _ in 0..rounds {
+            ga.iterate(&mut a).unwrap();
+        }
+        ga.sync_to_cpu(&mut a).unwrap();
+        assert_eq!(block(&a, bb_locked), orig_locked, "{rounds} rounds later");
+        assert_eq!(block(&a, bb_plain), orig_plain, "{rounds} rounds later");
+    }
 }

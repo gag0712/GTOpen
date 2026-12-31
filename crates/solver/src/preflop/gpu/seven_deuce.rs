@@ -28,34 +28,23 @@ impl SevenDeuceGpu {
     /// Device bytes, for the VRAM estimate.
     pub(super) fn bytes(s: &PreflopSolver) -> usize {
         s.seven_deuce.as_ref().map_or(0, |g: &Arc<SevenDeuce>| {
-            g.stakes.len() * (40 + 4 * s.n) + g.classes.len() * (4 + 2 * NUM_CLASSES * 4)
+            Self::bytes_of(s.n, g.stakes.len(), g.classes.len())
         })
+    }
+
+    pub(super) fn bytes_of(n: usize, stakes: usize, classes: usize) -> usize {
+        stakes * (40 + 4 * n) + classes * (4 + 2 * NUM_CLASSES * 4)
     }
 
     pub(super) fn new(
         ctx: &Arc<CudaContext>,
         stream: &Arc<CudaStream>,
         s: &PreflopSolver,
-        arch: &'static str,
     ) -> Result<Option<Self>, String> {
         let Some(game) = s.seven_deuce.as_ref().filter(|g| !g.stakes.is_empty()) else {
             return Ok(None);
         };
-        static PTX: std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        let ptx = PTX
-            .get_or_init(|| {
-                crate::device::nvrtc::compile_ptx_with_opts(
-                    include_str!("seven_deuce.cu"),
-                    crate::device::nvrtc::CompileOptions {
-                        arch: Some(arch),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)
-            })
-            .clone()?;
-        let module = ctx.load_module(ptx).map_err(e)?;
+        let module = crate::gpu::programs::module(ctx, include_str!("seven_deuce.cu"))?;
         let classes: Vec<i32> = game.classes.iter().map(|&k| k as i32).collect();
         let weight: Vec<f32> = if s.cfg.card_removal {
             let w = crate::preflop::removal::weights();
@@ -118,21 +107,31 @@ impl PreflopGpu {
     /// Add what the prize is worth to traverser p at every terminal. Runs
     /// after the kernels that price chips, before blockers rescale.
     pub(super) fn seven_deuce_terminals(&mut self, p: i32) -> Result<(), String> {
-        let count = self.seven_deuce.as_ref().map_or(0, |g| g.count);
+        let count = self.seven_deuce.as_ref().map_or(0, |g| g.count as usize);
         self.seven_deuce_terminals_in(p, 0, count)
     }
 
-    /// The same for `count` terminals of the prize's list from `first` on.
+    /// The same at the stakes `first..first + count`, one part's on the
+    /// large-game plan (`SevenDeuce::stakes` is in tree order).
     pub(super) fn seven_deuce_terminals_in(
         &mut self,
         p: i32,
-        first: u32,
-        count: u32,
+        first: usize,
+        count: usize,
     ) -> Result<(), String> {
-        let Some(g) = self.seven_deuce.as_ref().filter(|_| count != 0) else {
+        let Some(g) = self.seven_deuce.as_ref().filter(|_| count > 0) else {
             return Ok(());
         };
-        let (np, some) = (self.np as usize, first as usize..(first + count) as usize);
+        let (each, np) = (first..first + count, self.np as usize);
+        let nodes = g.d_nodes.slice(each.clone());
+        let decided = g.d_decided.slice(each.clone());
+        let live = g.d_live.slice(each.clone());
+        let payers = g.d_payers.slice(each.clone());
+        let corr_at = g.d_corr_at.slice(each.start * np..each.end * np);
+        let gain = g.d_gain.slice(each.clone());
+        let play = g.d_play.slice(each.start * 4..each.end * 4);
+        let pot = g.d_pot.slice(each);
+        let count = count as u32;
         let blockers = self.removal.is_some() as i32;
         // without blockers nothing reads the masses per rank: any buffer will do
         let rank_mass = match &self.removal {
@@ -156,16 +155,16 @@ impl PreflopGpu {
                 .arg(&g.d_classes)
                 .arg(&g.d_beats)
                 .arg(&g.d_weight)
-                .arg(&g.d_nodes.slice(some.clone()))
-                .arg(&g.d_decided.slice(some.clone()))
-                .arg(&g.d_live.slice(some.clone()))
-                .arg(&g.d_payers.slice(some.clone()))
-                .arg(&g.d_corr_at.slice(some.start * np..some.end * np))
+                .arg(&nodes)
+                .arg(&decided)
+                .arg(&live)
+                .arg(&payers)
+                .arg(&corr_at)
                 .arg(&self.d_leaf_corr)
                 .arg(corr3)
-                .arg(&g.d_gain.slice(some.clone()))
-                .arg(&g.d_pot.slice(some.clone()))
-                .arg(&g.d_play.slice(4 * some.start..4 * some.end))
+                .arg(&gain)
+                .arg(&pot)
+                .arg(&play)
                 .arg(&self.d_inv)
                 .arg(&self.d_reach_src)
                 .arg(&self.d_reach)

@@ -1,11 +1,14 @@
-//! Two-player postflop solves on an Apple silicon GPU (`solver::metal`), for
-//! builds with the `metal` feature: Solve Postflop, reports, size comparisons,
-//! My Hands and WHY. Preflop, more than two players and SHARE SOLVES stay on
-//! the CPU.
+//! Postflop solves on an Apple silicon GPU (`solver::metal`), for builds with
+//! the `metal` feature: Solve Postflop, reports, size comparisons and My Hands.
+//! SOLVE CLOSER and OTHER BET SIZES have branch_gpu.rs, the Preflop Lab has
+//! metal_preflop.rs; SHARE SOLVES stay on the CPU.
 //!
 //! Whether a solve goes to the GPU is decided here, by the size of its tree
 //! and the memory free at the time; `SOLVER_GPU=0` keeps every solve on the
 //! CPU. Whatever the GPU does not cover goes on, or starts, on the CPU.
+//!
+//! The solves of two players are here too. Those of three (`metal::three`) are
+//! run where the CPU's are: `multiway_api`, `three_reports`, `hands_three`.
 
 use std::{
     sync::{
@@ -17,27 +20,66 @@ use std::{
 
 use solver::{
     check_plan::{CheckPlan, CopyPace},
-    metal::{budget, copy_to_come, not_covered, worthwhile, MetalSolver},
-    Solver,
+    metal::{budget, copy_to_come, three, worthwhile, MetalSolver},
+    multiway::{MwSize, MwSolver, MwSpot},
+    Solver, Storage,
 };
 
 use crate::{
-    end_sweep, finish_level, lock_unpoisoned, measure_at_stop, rate, record_last_measurement,
-    restart_for_locks, solve_in_full, AppState, HistoryPoint, SolveRequest,
+    end_sweep, finish_level, is_bare, lock_unpoisoned, measure_at_stop, record_last_measurement,
+    report_on_cpu, restart_for_locks, yield_to_browse, AppState, HistoryPoint, SolveRequest,
 };
 
-fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     std::env::var("SOLVER_GPU").as_deref() != Ok("0")
+}
+
+/// Whether the GPU is tried for a solve that nobody watches from the solve
+/// bar: it is the faster engine for this tree, and covers it.
+pub(crate) fn tries(solver: &Solver) -> bool {
+    enabled() && worthwhile(&solver.spot) && MetalSolver::unsupported(solver).is_none()
 }
 
 /// GPU memory (MB) a solve of this tree may use, when it would run there: what
 /// the CPU's copy, in the same memory, leaves of it.
 pub(crate) fn plan_mb(solver: &Solver) -> Option<u64> {
-    let spot = &solver.spot;
-    let there = enabled() && worthwhile(spot) && not_covered(spot).is_none();
-    let room = budget().filter(|_| there)?;
-    let room = room.saturating_sub(copy_to_come(solver));
-    (spot.vram_estimate_bytes() <= room).then_some(room / 1_000_000)
+    let room = budget().filter(|_| enabled() && worthwhile(&solver.spot))?;
+    let room = room.saturating_sub(copy_to_come(&solver.regrets, &solver.strat));
+    (solver.spot.vram_estimate_bytes() <= room).then_some(room / 1_000_000)
+}
+
+/// Whether a solve of three players tries the GPU: small trees are the CPU's.
+pub(crate) fn tries_three(spot: &MwSpot) -> bool {
+    enabled() && three::worthwhile(spot)
+}
+
+/// Whether the GPU may have room for a spot of three players of this size
+/// (`MwSpot::measure`): `takes_three` says it for sure, of a spot that is built.
+pub(crate) fn may_take_three(size: &MwSize) -> bool {
+    enabled() && three::may_fit(size)
+}
+
+/// Whether the GPU solves this spot of three players now: it covers it, and has
+/// room for it beside the CPU's copy.
+pub(crate) fn takes_three(spot: &MwSpot) -> bool {
+    let copy = spot.arena_bytes(Storage::Compressed);
+    tries_three(spot) && three::fits(spot, copy)
+}
+
+/// GPU memory (MB) a solve of three players takes, when the GPU covers it, and
+/// what it may use now beside the CPU's copy of `arena_mb`.
+pub(crate) fn plan_three_mb(spot: &MwSpot, arena_mb: f64) -> Option<(f64, u64)> {
+    if !tries_three(spot) {
+        return None;
+    }
+    let room = budget()?.saturating_sub((arena_mb * 1e6) as u64);
+    Some((three::estimate(spot) as f64 / 1e6, room / 1_000_000))
+}
+
+/// GPU memory (MB) a solve of three players may use now that its solver is made.
+pub(crate) fn room_three_mb(solver: &MwSolver) -> Option<u64> {
+    let room = budget()?.saturating_sub(copy_to_come(&solver.regrets, &solver.strat));
+    Some(room / 1_000_000)
 }
 
 /// Run a solve on the GPU. False when the CPU has to run it, or the rest of
@@ -50,9 +92,8 @@ pub(crate) fn solve(
     req: &SolveRequest,
     base: u32,
 ) -> bool {
-    // small trees are the CPU's, and so is all on a Mac without a GPU for this:
-    // nothing to tell the user
-    if !enabled() || budget().is_none() || !worthwhile(&lock_unpoisoned(solver).spot) {
+    // small trees are the CPU's: nothing to tell the user
+    if !enabled() || !worthwhile(&lock_unpoisoned(solver).spot) {
         return false;
     }
     match solve_loop(solver, stop, lock_gen, app, req, base) {
@@ -65,10 +106,6 @@ pub(crate) fn solve(
             st.gpu_note = format!("Solving on the CPU: {why}");
             st.iteration = round;
             st.history.retain(|h| h.iteration <= round);
-            if round == 0 {
-                // (a new trust level emptied the averages that Browse reads)
-                st.shown_pct = None;
-            }
             false
         }
     }
@@ -87,13 +124,13 @@ fn solve_loop(
     let _card = crate::card::take(stop, || {});
     let start = Instant::now();
     let mut seen_gen = lock_gen.load(Ordering::Relaxed);
-    let (mut gpu, mut epoch, pot) = {
+    let (mut gpu, pot) = {
         let mut s = lock_unpoisoned(solver);
         let pot = s.spot.tree.config.starting_pot;
         let mut gpu = MetalSolver::for_solve(&s)?;
         if s.iteration > solver::warm::WARM_CLOCK && s.locks_moved() {
             let pct = gpu.exploitability(&s)? / pot * 100.0;
-            if restart_for_locks(&mut s, pct, req.target_exploit_pct) {
+            if restart_for_locks(&mut s, pct, req.target_exploit_pct, stop) {
                 base = s.iteration;
                 drop(gpu);
                 gpu = MetalSolver::for_solve(&s)?;
@@ -102,10 +139,10 @@ fn solve_loop(
             // (too young for a restart)
             s.accept_locks();
         }
-        // (before the first copy comes back)
-        solve_in_full(&mut s, app);
-        (gpu, s.average_epoch, pot)
+        crate::solve_in_full(&mut s, app);
+        (gpu, pot)
     };
+    let mut epoch = lock_unpoisoned(solver).average_epoch;
     lock_unpoisoned(&app.status).gpu = true;
     println!(
         "solving on the GPU (Metal), {:.1} GB",
@@ -119,16 +156,15 @@ fn solve_loop(
         // locks that changed come before STOP: the accuracy on show for a
         // stopped solve is that of the spot with them
         let stopping = stop.load(Ordering::Relaxed);
-        let mut restarted = false;
-        let gen = lock_gen.load(Ordering::Relaxed);
-        if gen != seen_gen {
-            seen_gen = gen;
+        let now_gen = lock_gen.load(Ordering::Relaxed);
+        if now_gen != seen_gen {
+            seen_gen = now_gen;
             let mut s = lock_unpoisoned(solver);
-            let emptied = s.average_epoch != epoch;
+            let restarted = s.average_epoch != epoch;
             gpu.sync_to_cpu(&mut s)?;
-            if emptied {
-                // a new trust level had emptied the CPU's averages: those that
-                // came back are from before it
+            if restarted {
+                // a new trust level emptied the CPU's copy (the averages that
+                // came back are those from before)
                 s.restart_averages_again();
             }
             if let Some(why) = MetalSolver::unsupported(&s) {
@@ -151,17 +187,14 @@ fn solve_loop(
                 let mut st = lock_unpoisoned(&app.status);
                 st.history.clear();
                 st.shown_pct = None;
-                restarted = true;
+                st.ends = None;
             } else if stopping {
                 // an accuracy measured in this very round is without the locks
                 let mut st = lock_unpoisoned(&app.status);
                 st.history.pop_if(|h| h.iteration == gpu.iteration);
             }
         }
-        // a warm start has no strategy to show before its first round, nor has
-        // a solve whose averages were just restarted
-        let bare = restarted || (base == solver::warm::WARM_CLOCK && gpu.iteration == base);
-        if stopping && !bare {
+        if stopping && !is_bare(solver, base, gpu.iteration) {
             let mut s = lock_unpoisoned(solver);
             // the number shown for a stopped solve belongs to what it leaves
             let last = if measure_at_stop(app, gpu.iteration) {
@@ -186,18 +219,27 @@ fn solve_loop(
         if plan.due(it) || run_it >= req.max_iterations {
             let mut s = lock_unpoisoned(solver);
             // locks or a trust level that changed meanwhile come first
-            if lock_gen.load(Ordering::Relaxed) != seen_gen
-                || s.locks_moved()
-                || s.average_epoch != epoch
-            {
+            if lock_gen.load(Ordering::Relaxed) != seen_gen || s.average_epoch != epoch {
                 continue;
             }
             let e = gpu.exploitability(&s)?;
             let pct = e / pot * 100.0;
             plan.measured(it, pct);
             copies.measured(pct);
+            let ends = plan.ends(base.saturating_add(req.max_iterations));
             let finished = pct <= req.target_exploit_pct || run_it >= req.max_iterations;
             if finished {
+                // (whoever has waited since the check began comes first, as on
+                // the processor)
+                drop(s);
+                yield_to_browse();
+                s = lock_unpoisoned(solver);
+                if lock_gen.load(Ordering::Relaxed) != seen_gen
+                    || s.locks_moved()
+                    || s.average_epoch != epoch
+                {
+                    continue;
+                }
                 gpu.sync_to_cpu(&mut s)?;
                 let readout = s.trust_readout().ok();
                 let seconds = level_start.elapsed().as_secs_f64();
@@ -207,15 +249,17 @@ fn solve_loop(
                 }
                 s.ensure_symmetric();
             }
-            // (the solver is held until the end is on show: the next lock
-            // finds a solve that is over)
+            drop(s);
             let mut st = lock_unpoisoned(&app.status);
+            st.ends = ends;
             st.iteration = it;
             st.exploit_chips = e;
             st.exploit_pct = pct;
             st.elapsed_secs = start.elapsed().as_secs_f64();
-            st.iters_per_sec = rate(run_it, level_start);
-            st.history.push(HistoryPoint::now(it, pct));
+            st.history.push(HistoryPoint {
+                iteration: it,
+                exploit_pct: pct,
+            });
             if finished {
                 st.shown_pct = Some(pct);
                 st.state = "done".to_string();
@@ -238,7 +282,6 @@ fn solve_loop(
             }
             st.iteration = it;
             st.elapsed_secs = start.elapsed().as_secs_f64();
-            st.iters_per_sec = rate(run_it, level_start);
         }
     }
 }
@@ -253,11 +296,7 @@ pub(crate) fn report_solve(
     stop: &AtomicBool,
     seen: &dyn Fn(u32, f64),
 ) -> Option<(u32, f64, &'static str)> {
-    if !enabled()
-        || budget().is_none()
-        || !worthwhile(&solver.spot)
-        || MetalSolver::unsupported(solver).is_some()
-    {
+    if !tries(solver) {
         return None;
     }
     let mut run = || -> Result<(u32, f64), String> {
@@ -285,10 +324,7 @@ pub(crate) fn report_solve(
     match run() {
         Ok((rounds, pct)) => Some((rounds, pct, "gpu")),
         Err(why) => {
-            println!(
-                "report: no GPU solve of {} ({why}); solving on CPU",
-                solver.spot.config.board
-            );
+            report_on_cpu(&solver.spot.config.board, &why);
             None
         }
     }

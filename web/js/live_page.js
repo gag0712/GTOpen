@@ -359,8 +359,11 @@ export function initLivePage({ root, save, sessions, status, dayText, close }) {
       draw();
       flash('Saved. The button has moved on one seat for the next hand.');
     } catch (e) {
-      S.saving = false; drawFoot();
-      flash(e?.message || 'The hand could not be saved.');
+      S.saving = false;
+      // its session was deleted in another window: the hand stays here, for a new one
+      if (e?.gone) { Object.assign(S, { session: null, replaces: null, title: titleFor(S.d.game) }); keep(); draw(); }
+      else drawFoot();
+      flash(`${e?.message || 'The hand could not be saved.'}${e?.gone ? ' Save the hand once more and it goes into a new one.' : ''}`);
     }
   }
 
@@ -470,9 +473,9 @@ export function initLivePage({ root, save, sessions, status, dayText, close }) {
     if (k === 'f' && c.fold) { e.preventDefault(); doAct('fold'); }
     else if (k === 'c' || k === 'x') { e.preventDefault(); doAct(c.check ? 'check' : 'call'); }
     else if (k === 'a' && c.raise) { e.preventDefault(); doRaiseTo(c.maxTo); }
-    else if (/^[\d.]$/.test(e.key) && c.raise) { // (as it is written: the field takes the rest of it)
+    else if (/^[\d.]$/.test(k) && c.raise) {
       const field = root.querySelector('[data-l="amount"] input');
-      if (field) { e.preventDefault(); field.focus(); field.value = e.key; S.amount = e.key; }
+      if (field) { e.preventDefault(); field.focus(); field.value = k; S.amount = k; }
     }
   });
   phone.addEventListener?.('change', () => draw());

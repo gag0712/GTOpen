@@ -102,6 +102,24 @@ the kept numbers cannot be split again. Browse's WHY still
 explains bets and raises only; WHY for every action there is scoped, not
 built.
 
+A FLOP THREE PLAYERS TOOK (server level `THREE_WHY_LEVEL`) is split by what
+the two others do ([why.md](why.md#three-players)), after a fold on the way too,
+then by whether the last one folds or stays. `Mine::whys` in `hands_three.rs`
+keeps `whys` with a split per comparison, `{base, target, groups, hands: [the
+user's]}`, and `why: null`; everything that reads a two-player split goes by its
+`parts` and passes these by. The page draws Browse's table (`waysBlock` in
+`hand_panel.js`) under the same headings and verdict (`compared` in
+`hand_why.js`), and names the seats itself: `flopSeats` has them in the solve's
+order. Two bet sizes, a raise and a fold, a call and a fold are compared like the
+rest. A choice the range hardly makes is left out and the decision says which
+(`leftOutNote`); the user's own was solved on (`play_sometimes`) and always has
+its WHY. A result from before has `why: {none: "three"}` and empty `whys`: it gets
+the WHY button (`lacksWhy`, `whyLevel`), which solves that flop again.
+TIME, on 3 threads of a busy M1 Max: a flop of 563 million entries was solved in
+250 to 315 s; WHY added 2.7 to 3.7 s at the first decision, 0.4 s later on the
+flop and next to nothing from the turn on. A split is 1 to 2.5 KB of the results
+file.
+
 ## Odds
 
 ODDS IN THE OPENED HAND (Pan, 2026-12-18: "see my pot odds when facing a
@@ -117,7 +135,7 @@ hand's own amounts. The amounts come from the played hand (`moneyAt`, off
 can call it), the values from the decision. Facing a bet: pot odds = call ÷
 (pot + call); equity = `d.eq`, the cards' showdown equity against the range
 the other player brings to the decision (`HandView::eq`, kept by the worker);
-with chip EV the call is worth `got × (pot +
+EQR is defined so that the three close: the call is worth `got × (pot +
 call) − call`, so `got = (EV call − EV fold + call) ÷ (pot + call)` and EQR =
 `got ÷ equity`, and the net row's "you get less you need" times the pot is
 exactly the gap between call and fold in the list above it. This is NOT
@@ -130,13 +148,12 @@ river shove: "Keep it called EQR, just make the description clarify that in
 spots like these it's less than 100% due to rake"): with rake in the hand's
 spot and under 100% the sum reads "40% equity × 97% after rake = 39% of the
 pot", and the tip says no betting is left and about how many bb of the pot
-the rake takes ((1 − EQR) × the pot with the call in it). For a [payout or side-game solve](postflop.md#browse-ev-with-payouts-or-a-side-game)
-My Hands and Practice keep the call minus fold difference and the cards'
-equity. They omit EQR and the inferred fraction of the pot returned by
-calling. Chip odds, MDF and bluff thresholds stay labelled as chip figures
-without a break-even marker, including when a bet ended the check.
-Read the spot that priced the hand, even in a saved check.
-MDF = pot before the bet ÷ (that pot + the bet), beside
+the rake takes ((1 − EQR) × the pot with the call in it). With a side game or
+the prize for 7-2 that money is in it as well (a fold pays the other player's
+7-2, a call that beats it does not), so it can be more than 100% and the row
+keeps its usual words. With tournament payouts all of it is
+worked out in prize money (below). MDF = pot before the bet ÷ (that pot + the
+bet), beside
 `1 − freqs[fold]`, what the solve continues of the user's RANGE. A bluff:
 for the user's own bet or raise, and for each one the solve makes with their
 cards (the best action, or 5% of the mix), when its WHY split against the
@@ -152,24 +169,56 @@ that need neither show at once, and the button under the hand (it reads ODDS
 when the hand has its WHY already) runs the one job again as WHY's does.
 Colours: the bars are grey-blue on purpose; green, yellow and red mean a
 decision against the solve in this panel. Not before the flop (no equity is
-kept there). WITH THREE PLAYERS IN there is no MDF, nor against a bet made into
-two of which one has folded since (`moneyAt(...).into`: the two defend together,
-so the sum says nothing about one range), the equity is against
-both ranges and the row names both, a bluff has to get two folds and
-`d.folds[a]` is how often both do, a hand with no pair counts as a bluff
-under a third of the equity, and EQR claims "no betting left" only on the
-river with nobody behind (`moneyAt(...).behind`) and no opponent all-in for
-less (`sidePot`): equity against both players does not price the side pot,
-so EQR is over 100% before rake and has a tip of its own (`TIPS.eqrSide`).
-Before the river the betting to come stays the reason given.
+kept there). With three players still in, the equity is against both others and a
+bluff needs both to fold. EQR is there (as in the original since 1.81.0) and can
+be well under or over 100%, because one of them can still fold or call behind the
+user (`moneyAt(...).behind`), or fold later on, or is all-in for less than the
+call, which leaves a side pot without them (`short`): its tip says which, and
+"after rake" is said only on the river where none of that is so. A bet made into two players has no MDF,
+checked or not and not even once one of them has folded (`against`): the two
+share the defending.
+
+IN A SIDE GAME (stand-up, squid, a prize for one seat) taking the pot brings more
+than its chips, and the solve's values count that. So every sum has it as a part
+of the pot, or the rows would not close: pot odds, EQR, "call − fold" and the
+folds a bluff needs with what the pot is worth on top to the USER (`side` in
+`moneyAt`), MDF with what it is worth to the player who BET (`theirs`). The sum
+names it ("+ 1.2 side game") and the tooltip says why. The amounts are the gains
+the flop was solved with, by the hand's seats (`hand.sideGains`, set by
+`withSideGame` in `hand_check.js` from the job, by Practice from its spot);
+`sideExtra` in `preflop_side_game.js` makes one number of them. With three in the
+pot it is winning against the average of the two others winning. A prize for 7-2
+is a part of the pot only for a user who holds it (`hand.prize`, from
+`prizeWith`): nobody knows the other player's cards, so MDF leaves it out.
+
+IN A TOURNAMENT (`prizeMode` of the spot that priced the hand, in a saved check
+too) the values are prize money and the pot is chips, so sums in chips do not
+close. The worker keeps with each decision what chips mean in prize money
+(`prices`, server level 72, `PRICES_LEVEL`; `Solver::prices` and
+`multiway::query::prices`, read off the tree by `Spot::price`): for each action
+that puts chips in, what they cost when they are lost and what winning the pot
+they are in is worth over losing it, and in `faced` the same for the bet faced,
+to the player who made it (with three players only where it was the last action).
+What a call or a bluff has to win is the first over the second, MDF is 1 less
+that of the bet faced, and a call gets back (gain + cost) ÷ worth. In chips the
+two are the call and the pot, so the rows close here as they do there, and EQR
+means the same. A bounty is in the worth of a pot that busts somebody: it brings
+the price of a call down, not that of a bluff that nobody calls. The row of the
+call reads "Call needs", and the line of each sum ends with what it is in chips
+and what the prizes make of it (`inChips`; players call that the risk premium).
+Where a bet that the solve hardly makes ended the check, the cut keeps them
+(`cut.prices`). At other decisions without a solve, and in a hand checked before
+level 72, the sums are in chips and say so, with no line at the number they would
+be read against and no EQR (`chipsOnly`); the ODDS button under the hand adds the
+rest (`lacksOdds`, `oddsLevel`).
 
 ODDS ON A DECISION THAT WAS NOT CHECKED (Matt, 2026-12-24, of a fold to an
 all-in the solve makes 0% of the time: "I still would have liked to see my
 odds here to make this all-in call"; `bareOdds` in `hand_odds.js`, server
 level 40, `CUT_EQ_LEVEL`). The price of a bet needs no solve, so every
 unchecked decision after the flop that faces one gets the block: pot odds
-always, MDF against a bet into the user alone (the sum alone: there is no solve to set
-beside it). The equity is shown ONLY where the walk was cut at the very bet
+always, MDF of a bet made into the user alone (the sum alone: there is no
+solve to set beside it). The equity is shown ONLY where the walk was cut at the very bet
 faced (`cut.who == "other"`; `rowsOf` puts the cut on the first unchecked
 entry of that street, `e.cut`): no solved range makes that bet, so the worker
 keeps the user's cards against the WHOLE range the other player had before
@@ -283,7 +332,7 @@ SIZES IN THE OPENED HAND (Matt, 2026-12-28, of a checked river that lost
 best bet size that I should make, especially on rivers?"; of the four ideas
 he took "1&2. Also interested in 3", saw them drawn and tapped "Build it like
 this" over a version that also counts a wrong size as lost bb: SIZES never
-changes the list; server level 49, `SIZES_LEVEL`). At every river decision
+changes the list; server level 74, `SIZES_LEVEL`). At every river decision
 where the user could bet (a check is among the choices, more than one size
 fits the stack) the worker keeps `sizes` (`river_sizes::compare`,
 `crates/server/src/river_sizes.rs`, its `cargo test -p server river_sizes`),
@@ -317,6 +366,18 @@ How the numbers come about, and why so:
   0.8 bb in a pot of 9 between two sizes that both earned nothing more.
 - Rake, payouts, bounties, side games and the seven-deuce prize carry over;
   with payouts `behind` loses the chips that went in since the flop.
+- On a flop three players took it is there once two are left on the river
+  (`two_left` in `hands_three.rs`, `compare_from`): the solve of all three
+  gives the two ranges, the smaller stack and the pot. The one who folded took
+  two cards along, which a solve of two players cannot know, so every hand is
+  weighed by how much of the folded range is left beside it. Without that a bet
+  worth 0.26 bb came out at −0.39; with it 0.22
+  (`a_river_of_two_is_compared_with_other_sizes`). With all three in, `sizes`
+  is `null`.
+- A play the solve hardly makes (`aside`) has two prices on the page: the
+  list's, from the solve where every hand of the range makes it half the time,
+  and the one in SIZES. When they are more than a little apart a line under the
+  block says so (`twoPrices`).
 - The columns are 25, 50, 75, 100, 150% and all-in (a size over 85% of the
   stack is left out). The user's own size takes the nearest one's place, or
   a column of its own when it is far off the menu.
@@ -328,11 +389,12 @@ here", "go bigger: all-in earns 2.1 bb more than your 30%"). At most eight
 kinds of the other player's hands get a row, picked by their share of the range
 or of what stays in, so the few hands that call are never the ones dropped. The
 block is as tall as two or three WHY blocks, which share the column beside it
-(`.mh-whys .col`). A hand checked before level 49 has no `sizes` (`null` is a
+(`.mh-whys .col`). A hand checked before level 74 has no `sizes` (`null` is a
 decision with no bet to make): a SIZES button under the hand runs its job
 again, as WHY's does (`lacksSizes`). Practice shows the block with YOU on the
-answer given there (`placeOf`), or on none when that size has no column. Not built: sizes of a raise over a river
-bet, flop and turn sizes, and the user's sizing habits over a session.
+answer given there (`placeOf`), or on none when that size has no column. Not
+built: sizes of a raise over a river bet, flop and turn sizes, and the user's
+sizing habits over a session.
 
 ## Layout
 
@@ -410,4 +472,6 @@ is then not the check's, so a decision's stored `path` (action indices in the
 check's tree) is not used: `browsePath` walks the job's own steps down the
 tree that was built (an action by kind, a bet or raise by the nearest amount,
 as `pick_action` does). The check itself keeps its small menus: it solves a
-session's worth of flops.
+session's worth of flops. A flop three players took opens on the check's own
+menu, and there the `path` is used, but only of a result that names its `rules`:
+an older one had another tree where the stacks differ.

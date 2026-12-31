@@ -4,13 +4,11 @@ const smaller = 'Try a turn or river, shorter stacks or fewer bet and raise size
 const mb = n => n >= 1000 ? `${(n / 1000).toFixed(2)} GB`
   : n > 0 && n < 0.01 ? `${+(n * 1000).toFixed(1)} kB` : `${+n.toFixed(2)} MB`;
 
-/** The first server that solves four players on a card (SERVER_LEVEL in version.rs). */
-export const FOUR_ENGINE_SERVER_LEVEL = 85;
-
-/** Older servers and machines without a supported card solve on the CPU quietly. */
-export function enableFourEngine(select, level, available = true) {
+/** `available`: the server says that a card here can solve four players. Older servers do not say it, and those
+ *  and machines without such a card solve on the CPU quietly. */
+export function enableFourEngine(select, available) {
   if (!select) return; // the tab can still have the previous Setup markup
-  select.disabled = !(level >= FOUR_ENGINE_SERVER_LEVEL && available);
+  select.disabled = !available;
   select.closest?.('label')?.classList.toggle('hidden', select.disabled);
 }
 
@@ -27,7 +25,7 @@ export function fourComputeText(st) {
 
 function graphicsMemory(info) {
   // The run's fallback note already explains why this one uses the CPU.
-  // Stay quiet on machines without a supported NVIDIA card.
+  // Stay quiet on machines without a card that can take four players.
   if (!(info.gpu_mb > 0) || info.gpu_note || !info.gpu_available) return '';
   const need = mb(info.gpu_mb);
   return info.gpu_fits === false ? ` · ${need} exceeds available GPU memory` : ` · ${need} of GPU memory`;
@@ -46,21 +44,20 @@ export function fourDeadCards(value) {
     (_, rank, suit) => rank.toUpperCase() + suit.toLowerCase());
 }
 
-/** The bet sizes of three or four players (`n`): the same menu for all by
- *  default. A native checkpoint may already give every seat its own sizes.
- *  Keep both drafts when switching modes. */
-export function createSeatSizing(body, toggle, names, n) {
+/** The same menu for all four by default. A native checkpoint may already
+ *  give every seat its own sizes. Keep both drafts when switching modes. */
+export function createFourSizing(body, toggle, names) {
   const menu = rows => ({ rows, fields: rows.flatMap(r => [...r.querySelectorAll('input')]) });
-  const shared = menu([...body.querySelectorAll(`tr.only-${n}`)]);
-  const seats = Array.from({ length: n }, (_, i) => {
+  const shared = menu([...body.querySelectorAll('tr.only-4')]);
+  const seats = Array.from({ length: 4 }, (_, i) => {
     const rows = shared.rows.map(row => {
       const copy = row.cloneNode(true);
-      copy.classList.add('own-size-row');
+      copy.classList.add('four-seat-row');
       body.appendChild(copy);
       return copy;
     });
     const m = menu(rows);
-    for (const field of m.fields) field.dataset.who = `seat-${i}-of-${n}`;
+    for (const field of m.fields) field.dataset.who = `four-${i}`;
     return m;
   });
   const read = m => {
@@ -75,11 +72,7 @@ export function createSeatSizing(body, toggle, names, n) {
     const labels = names();
     seats.forEach((m, i) => {
       m.rows.forEach((row, k) => {
-        const cell = row.firstElementChild;
-        cell.textContent = labels[i] + (k === 0 ? ' bet' : ' raise');
-        // the tip of the shared row is about "any player"
-        const tip = shared.rows[k].firstElementChild.dataset?.tip;
-        if (tip) cell.dataset.tip = tip.replace('any player', labels[i]);
+        row.firstElementChild.textContent = labels[i] + (k === 0 ? ' bet' : ' raise');
       });
       for (const field of m.fields) {
         const street = ['Flop', 'Turn', 'River'][field.dataset.street];

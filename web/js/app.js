@@ -1,9 +1,10 @@
+import { layoutConvergence, nearestCheckPoint, formatCheckExploit, placeCallout } from './convergence_chart.js';
 // App bootstrap: tabs, the Setup/Solve Postflop page, browser wiring.
 
 import { api, toast, normalizeError, spotPlayers, isThreeWay, spotPlayerCount, isMultiway, hasFourPlayers, hasFourGpu } from './api.js';
-import { createSeatSizing, fourDeadCards, fourTreeText, fourComputeText, watchFourEstimate, renderFourResults, enableFourEngine } from './four_players.js';
+import { createFourSizing, fourDeadCards, fourTreeText, fourComputeText, watchFourEstimate, renderFourResults, enableFourEngine } from './four_players.js';
 import { RangeEditor } from './range_editor.js';
-import { initRangeCopy, toRoom } from './range_copy.js';
+import { initRangeCopy } from './range_copy.js';
 import { Browser, cardChip } from './browse.js';
 import { RANKS, SUITS, SUIT_GLYPH, cardToString, weightsToText } from './cards.js';
 import { initTooltips } from './tooltip.js';
@@ -15,33 +16,31 @@ import { initMyHands } from './my_hands.js';
 import { initPractice } from './practice.js';
 import { browsePath, browseCell, roomFor } from './hand_check.js';
 import { initBrowseBestSize } from './best_size.js';
-import { initResize, canResize } from './resize.js';
+import { initResize } from './resize.js';
 import { initTrust } from './trust.js';
 import { allinThresholdPercent, allinThresholdRequest } from './threshold.js';
-import { createPostflopIcm, icmFingerprint } from './postflop_icm.js';
-import { createPostflopSideGame, sideFingerprint } from './postflop_side_game.js';
-import { extraLabel } from './postflop_ev.js';
+import { createPostflopIcm, icmFingerprint, payoutsText } from './postflop_icm.js';
+import { createPostflopSideGame, sideFingerprint, sideLabel } from './postflop_side_game.js';
 import { initPixelGrids } from './pixel_grid.js';
-import { writtenOver } from './file_name.js';
-import { initUpdate, initVersion } from './version.js';
+import { fileKey, writtenOver } from './file_name.js';
+import { andLeft } from './time_left.js';
+import { initVersion } from './version.js';
 import { initShare, SHARE_LEVEL } from './share.js';
-import { cleanName, cleanPositions, sidesText, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
-import { SEAT_SIZES_LEVEL, menusDiffer, seatMenus, sizeFields } from './seat_sizes.js';
+import { cleanName, cleanPositions, seatLabels, sidesText, spotSeats, tabLabel, withPositions, THREE_SEATS as SEAT_DEFAULTS } from './positions.js';
+import { SEAT_SIZES_LEVEL, menusDiffer, multiwaySummary, seatMenus, sizeFields } from './seat_sizes.js';
 import { startTab, DEFAULT_TAB, TAB_STORE } from './start_tab.js';
 import { openBrowse, HANDS_OFF } from './live_solve.js';
-import { solveLeft, LEFT_TIP } from './time_left.js';
+import { KEPT_LEVEL } from './kept.js';
+import { DELETE_SAVES_LEVEL, deleteQuestion, deletedText, saveLine } from './saves_list.js';
 import { isPioTree } from './pio_tree.js';
 import { pioImport } from './pio_import.js';
-import { layoutConvergence, nearestCheckPoint, formatCheckExploit, placeCallout } from './convergence_chart.js';
+import { averageSpeed, speedText } from './solve_speed.js';
 
 const $ = id => document.getElementById(id);
 initTooltips();
 initPixelGrids();
 const versionInfo = api.version().catch(() => null); // an older server has no /api/version
-initVersion($('app-version'), () => versionInfo, $('app-restart')).then(async () => {
-  // (a phone on a tunnel cannot install anything on the computer GTOpen runs on)
-  if (['127.0.0.1', 'localhost'].includes(location.hostname)) initUpdate($('app-restart'), await versionInfo);
-});
+initVersion($('app-version'), () => versionInfo, $('app-restart'));
 /** True once the running server is known to keep position names with a spot
  *  (server level 9). An older one refuses a spot request that carries them,
  *  so until then the names stay on this page only. */
@@ -53,21 +52,13 @@ const positionsReady = versionInfo.then(info => {
 const serverLevel = versionInfo.then(info => info?.server_level ?? 0);
 let serverShares = false;
 serverLevel.then(lv => { serverShares = lv >= SHARE_LEVEL; });
-const SEAT_SIZES_OLD = 'Separate sizes for three players need the newest GTOpen. Close GTOpen and start it again (it rebuilds itself), then refresh this page.';
-// A server that is older has no sizes per player: the box cannot be ticked
-// there. A spot from this browser may have ticked it, and then it can still be
-// unticked.
-let seatSizesOld = false;
-function lockSeatSizes() {
-  const box = $('three-seat-sizes');
-  box.disabled = seatSizesOld && !box.checked;
-}
-$('three-seat-sizes').addEventListener('change', lockSeatSizes);
+// a menu of bet sizes per seat, with three players (seat_sizes.js)
+let serverSeatSizes = false;
 serverLevel.then(lv => {
-  seatSizesOld = lv < SEAT_SIZES_LEVEL;
-  if (!seatSizesOld) return;
-  $('three-seat-sizes').parentElement.dataset.tip = SEAT_SIZES_OLD;
-  lockSeatSizes();
+  serverSeatSizes = lv >= SEAT_SIZES_LEVEL;
+  const each = document.querySelector('#seg-sizes [data-v="apart"]');
+  each.disabled = !serverSeatSizes;
+  if (!serverSeatSizes) each.dataset.tip = SEAT_SIZES_OLD;
 });
 initShare({
   els: {
@@ -105,14 +96,13 @@ function showTab(name) {
   // gate on built, not solved: a built tree is browsable even mid-solve (the
   // server keeps mid-solve browse data fresh) — gating on solved showed the
   // PREVIOUS tree's solution until the first solve finished
-  if (name === 'browse') {
-    if (state.built) browser.refresh();
-    else browser.waiting = true; // for a solve that is on its way, or that the page was not told of yet
-  }
+  // (before the first status nobody knows whether a solve is open: it says so)
+  if (name === 'browse') { if (state.built) browser.refresh(); else if (!firstPoll) browser.renderEmptyState(); }
   if (name === 'setup') {
     drawChart(chartHistory); // canvas can't size/draw while hidden
     recheckFour();
   }
+  if (name === 'preflop') preflopLab.shown();
   if (name === 'hands') myHands.show();
   if (name === 'practice') practice.show();
   else if (was === 'practice') practice.hide();
@@ -124,6 +114,7 @@ const state = {
   built: false,
   solved: false,
   saved: false,         // current solve persisted via save/load (gates discard confirms)
+  savedAs: null,        // { name, players } of the save it is in, while `saved`
   running: false,       // last /api/status was "running" (gates discard confirms)
   stopping: false,      // STOP clicked and the solve has not ended yet
   building: false,      // a BUILD request is in flight
@@ -203,20 +194,28 @@ const THREE_RANGES = [
   '22-JJ,A2s-AJs,K9s+,Q9s+,J9s+,T8s+,97s+,87s,76s,65s,ATo-AJo,KJo+,QJo',
   '22-QQ,A2s-AQs,K7s+,Q8s+,J8s+,T8s+,97s+,86s+,75s+,65s,54s,A9o-AQo,KTo+,QTo+,JTo',
 ];
-// A short-stacked demo keeps the initial flop small. Each range is editable.
+// Short stacks and narrow ranges, so that the first flop is a small one.
 const FOUR_RANGES = ['77,22,KJs,76s', '99,88,KTs,87s', 'QQ,JJ,AQs,KQs', 'AA,TT,AKs,JTs'];
-const seatDefaults = n => n === 4 ? ['SB', 'BB', 'CO', 'BTN'] : SEAT_DEFAULTS;
-const cleanSeats = (names, n) => seatDefaults(n).map((name, i) => cleanName(names?.[i]) || name);
+/** A field of the seats: `seat-0`, `stack-2`, `maxraises`. Each count of players has its own. */
 const seatField = (key, n = setupPlayers) => $(`cfg-${n === 4 ? 'four-' : ''}${key}`);
-const seatNames = (n = setupPlayers) => cleanSeats(seatDefaults(n).map((_, i) => seatField(`seat-${i}`, n).value), n);
-const stacks = () => seatDefaults(setupPlayers).map((_, i) => +seatField(`stack-${i}`).value);
+const seatFields = (key, n) => Array.from({ length: n }, (_, i) => seatField(`${key}-${i}`, n));
+const seatNames = (n = setupPlayers) => seatLabels(seatFields('seat', n).map(el => el.value), n);
+const stacks = () => seatFields('stack', setupPlayers).map(el => +el.value);
 
 function syncSeatNames() {
   if (setupPlayers > 2) seatNames().forEach((name, i) => {
     const tab = document.querySelector(`.rtab[data-player="${firstSlot(setupPlayers) + i}"]`);
     if (tab && tab.textContent !== name) tab.textContent = name;
   });
-  if (setupPlayers > 2) seatSizing[setupPlayers].showNames();
+  // ... and so do the rows of their bet sizes
+  const three = seatNames(3);
+  document.querySelectorAll('#sizes-body tr[data-seat]').forEach(tr => {
+    const label = `${three[+tr.dataset.seat]} ${tr.dataset.kind}`;
+    tr.cells[0].textContent = label;
+    tr.querySelectorAll('input').forEach((input, st) =>
+      input.setAttribute('aria-label', `${['Flop', 'Turn', 'River'][st]} ${label}`));
+  });
+  if (setupPlayers === 4) fourSizing.showNames();
   postflopIcm.showNames();
   postflopSide.refresh();
 }
@@ -284,17 +283,18 @@ for (const p of [0, 1]) {
 const REPORT_RUN_TIP = $('rep-run').dataset.tip || '';
 /** The server level that came with flop reports for three players; an older
  *  one refuses them. */
-const THREE_REPORT_LEVEL = 77;
+const THREE_REPORT_LEVEL = 52;
 let serverThreeReports = false;
 serverLevel.then(lv => { serverThreeReports = lv >= THREE_REPORT_LEVEL; gateReports(); });
-/** Whether the flop reports can run what SETUP holds, and if not why. */
 function gateReports() {
-  const why = setupPlayers > 3 ? 'Reports are for two and three players only for now. Set Players to 2 or 3 on the Setup/Solve Postflop page to run one.'
+  const why = setupPlayers === 4 ? 'Reports are for two and three players for now. Set Players to 2 or 3 on the Setup/Solve Postflop page to run one.'
     : setupPlayers === 3 && !serverThreeReports ? 'Restart GTOpen to run a report with three players.' : '';
   $('rep-run').disabled = !!why;
   $('rep-run').dataset.tip = why || REPORT_RUN_TIP;
 }
-/** Switching the draft never changes the loaded solve. */
+/** Switch the form between two, three and four players. Each count keeps its
+ *  own ranges, stacks and sizes, so switching back loses nothing, and the
+ *  solve that is open stays as it is. */
 function setSetupPlayers(n) {
   const refreshDeck = setupPlayers === 4 || n === 4;
   setupPlayers = n === 4 && hasFourPlayers() ? 4 : n === 3 ? 3 : 2;
@@ -312,18 +312,16 @@ function setSetupPlayers(n) {
   gateReports();
   try { localStorage.setItem('gtopen-setup-players', String(setupPlayers)); } catch { /* storage off */ }
 }
-$('seg-players').addEventListener('click', async e => {
+$('seg-players').addEventListener('click', e => {
   const b = e.target.closest('button');
   if (!b || b.disabled || +b.dataset.v === setupPlayers) return;
   setSetupPlayers(+b.dataset.v);
-  if (setupPlayers === 4) await fillFourRanges().catch(reportError);
   refreshSession();
 });
 $('range-clear').addEventListener('click', () => editor.clear());
 $('range-all').addEventListener('click', () => editor.fillAll());
 $('range-apply-text').addEventListener('click', async () => {
-  const text = $('range-text').value;
-  if (isPioTree(text)) return void pio.take(text);
+  if (isPioTree($('range-text').value)) return void pio.take($('range-text').value);
   await editor.applyText();
   refreshSession();
 });
@@ -335,9 +333,7 @@ $('range-text').addEventListener('paste', e => {
   pio.take(text);
 });
 const pio = pioImport({
-  // the ranges this page starts with may still be on their way
-  apply: async spot => { await rangesReady.catch(() => {}); await applySpotToSetup(spot, { from: 'the PioSOLVER tree' }); },
-  parseRange: text => api.parseRange(text), panel: $('panel-ranges'), toast,
+  apply: spot => applySpotToSetup(spot, { from: 'the PioSOLVER tree' }), parseRange: text => api.parseRange(text), panel: $('panel-ranges'), toast,
 });
 
 // Range presets are Preflop Lab exports: each one restores both ranges,
@@ -378,27 +374,32 @@ $('preset-select').addEventListener('change', async () => {
   const sp = pflSpots()[+v.slice(4)];
   if (!sp) return;
   const put = () => (Array.isArray(sp.positions) ? applyExportedThreeWay(sp) : applyExportedSpot(sp));
-  await put().catch(e => reportError(e, put));
+  try { await put(); } catch (e) { reportError(e, put); }
 });
 
 /** Fingerprint of the SETUP fields a Preflop Lab export pins down (ranges,
- *  pot, stacks) — compared at build time so a build that no longer matches the
+ *  pot, stack) — compared at build time so a build that no longer matches the
  *  export doesn't inherit its ribbon/positions/villain profiles. */
-function preflopKey() {
-  return JSON.stringify([Array.from({ length: setupPlayers }, (_, i) => rangeFor(i)),
-    +$('cfg-pot').value, setupPlayers > 2 ? stacks() : +$('cfg-stack').value]);
+function preflopKey(three = false) {
+  if (three) {
+    return JSON.stringify([[0, 1, 2].map(i => editor.textFor(THREE_SLOT + i)),
+      +$('cfg-pot').value, [0, 1, 2].map(i => +$(`cfg-stack-${i}`).value)]);
+  }
+  return JSON.stringify([editor.textFor(0), editor.textFor(1),
+    +$('cfg-pot').value, +$('cfg-stack').value]);
 }
 
-/** The ranges of a spot into the editor, the first one into slot `first`. With
- *  one that cannot be read it rejects and leaves all of them empty: the ones
- *  of the spot before must not be solved under the new pot and board. `from`
- *  names the spot, and undo can then take each range back; without it they are
- *  the ranges the page starts with. */
-async function putRanges(first, texts, { saved, from } = {}) {
+/** The ranges of a spot into the editor, the first one into slot `first`, whose
+ *  tab is then the open one (`show`). With one that cannot be read it rejects
+ *  and leaves all of them empty: the ones of the spot before must not be solved
+ *  under the new pot and board. `from` names the spot, and undo can then take
+ *  each range back; without it they are the ranges the page starts with. */
+async function putRanges(first, texts, { saved, from, show = true } = {}) {
   const read = await Promise.allSettled(texts.map(text => editor.weightsOf(text)));
   const failed = read.find(r => r.status === 'rejected');
   read.forEach(({ value }, i) => editor.setRange(first + i, failed ? new Float32Array(1326) : value,
     { saved: saved && !failed, text: texts[i] || '', from }));
+  if (show) selectRangeTab(first);
   if (failed) throw failed.reason;
 }
 
@@ -431,19 +432,6 @@ async function restoreLabContext() {
   if ($('view-browse').classList.contains('active')) browser.refresh();
 }
 
-/** An export put into SETUP may be of the very spot that is open: the same
- *  hand sent again, or sent from this browser for the first time. SETUP then
- *  describes that spot, SOLVE builds no tree, and Browse gets the hand here. */
-async function labContextOfOpenSpot(ex) {
-  const fp = state.builtFingerprint, req = state.builtSpot;
-  if (!state.built || !fp || !req) return;
-  const same = await findLabExport([ex], req, setupTextOf).catch(() => null);
-  if (!same || state.builtFingerprint !== fp) return;
-  if (!ex.segments && browser.preflop) return; // an entry from before three players had a line
-  browser.preflop = labBrowseContext(ex);
-  if ($('view-browse').classList.contains('active')) browser.refresh();
-}
-
 /** Load a preflop-lab export into SETUP: both ranges, pot, stack, tab labels.
  *  Also remembered so BUILD TREE hands the preflop line to Browse's ribbon. */
 async function applyExportedSpot(ex) {
@@ -462,23 +450,19 @@ async function applyExportedSpot(ex) {
   // the positions from the lab: the range tabs read "BB · OOP" / "UTG · IP"
   // and Browse names the players by them
   setPositionFields([ex.oop_pos, ex.ip_pos]);
-  selectRangeTab(0);
   showTab('setup');
   refreshSession();
-  labContextOfOpenSpot(ex);
 }
 
-/** Under the ranges: how far the preflop solve was that they come from. It
- *  stands with those ranges only: not while Players is on another number, and
- *  every other way a spot gets into SETUP takes it away. */
+/** Under the ranges: how far the preflop solve was that they come from. */
 function showExportNote(ex) {
   let note = $('setup-preflop-preview');
   if (!note) {
     note = document.createElement('div');
     note.id = 'setup-preflop-preview';
+    note.className = 'pfl-preview-note';
     $('panel-ranges').appendChild(note);
   }
-  note.className = `pfl-preview-note only-${Array.isArray(ex.positions) ? 3 : 2}`;
   note.textContent = exportPublicationLabel(ex.publication);
   note.classList.toggle('hidden', !ex.publication);
 }
@@ -497,94 +481,62 @@ async function applyExportedThreeWay(ex) {
   if (ex.rake_cap != null) $('cfg-rakecap').value = ex.rake_cap;
   postflopIcm.set(ex.icm || null);
   postflopSide.set(ex);
-  await putRanges(THREE_SLOT, ex.ranges, { from: 'the Preflop Lab spot' });
   syncSeatNames();
-  selectRangeTab(THREE_SLOT);
+  await putRanges(THREE_SLOT, ex.ranges, { from: 'the Preflop Lab spot' });
   showExportNote(ex);
   state.pendingPreflop = ex;
-  state.pendingPreflopKey = preflopKey();
+  state.pendingPreflopKey = preflopKey(true);
   showTab('setup');
   refreshSession();
-  labContextOfOpenSpot(ex);
 }
 
-/** The cards of a spot's board. A program may write them with spaces, commas
- *  or in other letters ("Ks, 7H 2d"): the server takes all of these. */
-const boardCards = text => fourDeadCards(text || '').match(/.{2}/g) || [];
+/** What a field starts on. The server uses the same values for the two that a
+ *  three-player request may leave out. */
+const startsOn = id => $(id).defaultValue;
 
-/** Restore the fields that belong only to this player count. */
+/** The fields that only this count of players has: names, stacks, sizes. */
 function fillSeatFields(spot) {
   const n = spotPlayerCount(spot);
-  cleanSeats(spot.seats, n).forEach((name, i) => {
+  spotSeats(spot).forEach((name, i) => {
     seatField(`seat-${i}`, n).value = name;
     if (spot.stacks?.[i] != null) seatField(`stack-${i}`, n).value = spot.stacks[i];
   });
-  if (spot.max_raises != null) seatField('maxraises', n).value = spot.max_raises;
+  const raises = seatField('maxraises', n);
+  raises.value = spot.max_raises ?? raises.defaultValue;
   if (n === 4) {
     $('cfg-dead').value = spot.dead || '';
     $('run-four-algo').value = spot.algorithm === 'pcfr+' ? 'pcfr+' : 'dcfr';
-    seatSizing[4].set(spot.sizes || []);
+    if (spot.sizes) fourSizing.set(spot.sizes);
     return;
   }
-  if (spot.seat_sizes || spot.sizes?.length) {
-    const menus = seatMenus(spot);
-    seatSizing[3].set(menusDiffer(spot) ? menus : menus[0]);
-    lockSeatSizes();
-  }
+  if (!spot.sizes && !spot.seat_sizes) return;
+  const apart = menusDiffer(spot);
+  const menus = seatMenus(spot);
+  if (apart) menus.forEach((rows, i) => fillSizes(`seat${i}`, rows));
+  else fillSizes('all', menus[0]);
+  seatSizesOwn = apart;
+  setSizesApart(apart);
 }
 
-// A checkpoint can have exact combo weights or use a different shorthand.
-// Retain its original range while the corresponding grid is unchanged.
-let restoredFour = [];
-let fourRangesReady;
-// Parse four ranges only on first use or on LOAD. A slower response for
-// the starter ranges must never overwrite a newly opened solve.
-function fillFourRanges(spot, from) {
-  if (!spot && fourRangesReady) return fourRangesReady;
-  const raw = spot?.ranges || lastSpot4?.ranges || FOUR_RANGES;
-  const prev = fourRangesReady;
-  const job = (async () => {
-    try {
-      await prev?.catch(() => {});
-      await putRanges(FOUR_SLOT, raw, { from });
-      restoredFour = raw.map((range, i) => ({ raw: range, text: editor.textFor(FOUR_SLOT + i) }));
-    } catch (e) {
-      if (fourRangesReady === job) fourRangesReady = null;
-      throw e;
-    }
-  })();
-  fourRangesReady = job;
-  return job;
-}
-
-function rangeFor(i) {
-  const text = editor.textFor(firstSlot(setupPlayers) + i);
-  const held = setupPlayers === 4 && restoredFour[i];
-  return held && held.text === text ? held.raw : text;
-}
-
-/** `ranges` and `from` as in applySpotToSetup. */
+/** Fill the form from a spot request for three or four players. `ranges` and
+ *  `from` as in applySpotToSetup. */
 async function fillMultiwayForm(spot, { ranges = true, from } = {}) {
-  $('setup-preflop-preview')?.classList.add('hidden');
-  pio.hideNotes();
   const n = spotPlayerCount(spot);
   fillSeatFields(spot);
   if (spot.starting_pot != null) $('cfg-pot').value = spot.starting_pot;
   if (spot.rake_pct != null) $('cfg-rake').value = spot.rake_pct;
   if (spot.rake_cap != null) $('cfg-rakecap').value = spot.rake_cap;
-  if (spot.allin_threshold != null) $('cfg-allinthr').value = +spot.allin_threshold;
+  $('cfg-allinthr').value = +(spot.allin_threshold ?? startsOn('cfg-allinthr'));
   if (spot.add_allin != null) $('cfg-addallin').checked = !!spot.add_allin;
   postflopIcm.set(spot.icm || null);
   postflopSide.set(spot);
   if (spot.board) {
-    state.board = boardCards(spot.board);
+    state.board = spot.board.match(/.{2}/g) || state.board;
     renderBoardInput(); renderDeckPicker();
   }
   syncSeatNames();
   if (ranges) {
-    if (n === 4) await fillFourRanges(spot, from);
-    else await putRanges(firstSlot(n), Array.from({ length: n }, (_, i) => spot.ranges?.[i]), { saved: true, from });
-    if (setupPlayers === n) selectRangeTab(firstSlot(n));
+    await putRanges(firstSlot(n), Array.from({ length: n }, (_, i) => spot.ranges?.[i]), { saved: true, from });
   }
 }
 
@@ -613,7 +565,7 @@ async function applySpotToSetup(spot, { ranges = true, from } = {}) {
   postflopIcm.set(spot.icm || null);
   postflopSide.set(spot);
   if (spot.board) {
-    state.board = boardCards(spot.board);
+    state.board = spot.board.match(/.{2}/g) || state.board;
     renderBoardInput(); renderDeckPicker();
   }
   for (const who of ['oop', 'ip']) {
@@ -627,7 +579,6 @@ async function applySpotToSetup(spot, { ranges = true, from } = {}) {
   }
   if (ranges) {
     await putRanges(0, [spot.range_oop, spot.range_ip], { saved: true, from });
-    selectRangeTab(0);
   }
   refreshSession();
 }
@@ -648,19 +599,15 @@ const lastSpot4 = lastBuilt(4);
 // reload must solve what the user configured, not the demo — else demo
 // defaults so the app is usable immediately
 const rangesReady = (async () => {
-  // Parse each spot as a unit. A broken range must not leave a mixture of
-  // saved and demo hands or prevent another table size from loading.
-  const failed = [];
-  const restore = (n, texts, saved) => putRanges(firstSlot(n), texts, { saved }).catch(error => failed.push({ n, error }));
+  // (with one that cannot be read, that spot's tabs are empty)
+  const put = (n, last, demo) => putRanges(firstSlot(n), last || demo, { saved: !!last, show: false }).catch(() => {});
   await Promise.all([
-    restore(2, lastSpot ? [lastSpot.range_oop, lastSpot.range_ip] : [
+    put(2, lastSpot?.range_oop && [lastSpot.range_oop, lastSpot.range_ip], [
       '55-22,A8s-A2s,K9s-K6s,Q9s-Q6s,J9s-J7s,T8s+,97s+,86s+,75s+,64s+,54s,AJo-A8o,KTo-K9o,QTo+,JTo,T9o,98o',
-      '22+,A2s+,K6s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A8o+,KTo+,QTo+,JTo',
-    ], !!lastSpot),
-    restore(3, lastSpot3 ? Array.from({ length: 3 }, (_, i) => lastSpot3.ranges?.[i]) : THREE_RANGES, !!lastSpot3),
+      '22+,A2s+,K6s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,A8o+,KTo+,QTo+,JTo']),
+    put(3, lastSpot3?.ranges, THREE_RANGES),
+    put(4, lastSpot4?.ranges, FOUR_RANGES),
   ]);
-  // one message for all of them, because the error bar shows only the last one
-  if (failed.length) reportError(failed[0].error, null, `Could not restore the ranges for ${failed.map(f => f.n).sort().join(' and ')} players`);
   if (setupPlayers > 2 && editor.player < THREE_SLOT) selectRangeTab(firstSlot(setupPlayers));
   refreshSession();
 })();
@@ -712,7 +659,9 @@ function renderDeckPicker() {
         const i = state.board.indexOf(cs);
         if (i >= 0) state.board.splice(i, 1);
         else if (state.board.length < 5) state.board.push(cs);
+        const at = [...el.children].indexOf(b);
         renderBoardInput(); renderDeckPicker();
+        el.children[at].focus({ preventScroll: true }); // drawn anew: the keyboard goes on from this card
       });
       el.appendChild(b);
     }
@@ -734,8 +683,11 @@ renderDeckPicker();
 const SIZE_ROWS = [
   ['OOP bet', 'oop', 'bet'], ['OOP raise', 'oop', 'raise'], ['OOP donk', 'oop', 'donk'],
   ['IP bet', 'ip', 'bet'], ['IP raise', 'ip', 'raise'],
-  // Multiway seats share a menu, separate for each player count.
+  // three players share one menu, or have one each (syncSeatNames puts the
+  // seat's name on the row)
   ['Bet', 'all', 'bet'], ['Raise', 'all', 'raise'],
+  ...[0, 1, 2].flatMap(i => [[`Seat ${i + 1} bet`, `seat${i}`, 'bet'], [`Seat ${i + 1} raise`, `seat${i}`, 'raise']]),
+  // so do four, with rows of their own (createFourSizing makes the seats')
   ['Bet', 'four', 'bet'], ['Raise', 'four', 'raise'],
 ];
 const SIZE_TIPS = {
@@ -745,7 +697,11 @@ const SIZE_TIPS = {
   'IP bet': 'Sizes IP may bet when checked to (or betting first after a check-through).',
   'IP raise': 'Sizes IP may raise when facing a bet or donk: % of pot after a call, or a 2.5x multiple.',
   'Bet': 'Sizes any player may bet when no one has bet yet this street.',
-  'Raise': 'Sizes any player may raise when facing a bet: % of pot after a call, a 2.5x multiple, a for all-in or e for geometric.',
+  'Raise': 'Sizes any player may raise when facing a bet: % of pot after a call, a 2.5x multiple, or a for all-in.',
+};
+const SEAT_SIZE_TIPS = {
+  bet: 'Sizes this player may bet when no one has bet yet this street. Empty: this player never bets here (unless add all-in is ticked).',
+  raise: 'Sizes this player may raise when facing a bet: % of pot after a call, a 2.5x multiple, or a for all-in. Empty: this player only calls or folds (unless add all-in is ticked).',
 };
 const DEFAULT_SIZES = {
   oop: { bet: ['33', '75', '75'], raise: ['60', '60', '60'], donk: ['', '', ''] },
@@ -759,22 +715,60 @@ function buildSizesTable() {
   tbody.innerHTML = '';
   for (const [label, who, kind] of SIZE_ROWS) {
     const tr = document.createElement('tr');
-    tr.className = who === 'four' ? 'only-4' : who === 'all' ? 'only-3' : 'only-2';
-    tr.innerHTML = `<td data-tip="${SIZE_TIPS[label]}" tabindex="0">${label}</td>` + [0, 1, 2].map(st =>
+    const seat = /^seat(\d)$/.exec(who)?.[1];
+    tr.className = seat ? 'only-3 sizes-seat' : who === 'all' ? 'only-3 sizes-all' : who === 'four' ? 'only-4' : 'only-2';
+    if (seat) { tr.dataset.seat = seat; tr.dataset.kind = kind; }
+    tr.innerHTML = `<td data-tip="${SIZE_TIPS[label] || SEAT_SIZE_TIPS[kind]}" tabindex="0">${label}</td>` + [0, 1, 2].map(st =>
       `<td><input type="text" data-who="${who}" data-kind="${kind}" data-street="${st}"
         aria-label="${['Flop', 'Turn', 'River'][st]} ${label}"
-        value="${DEFAULT_SIZES[who][kind][st]}"
+        value="${DEFAULT_SIZES[seat ? 'all' : who][kind][st]}"
         ${kind === 'donk' && st === 0 ? 'disabled placeholder="—"' : ''}></td>`).join('');
     tbody.appendChild(tr);
   }
 }
 buildSizesTable();
-const seatSizing = {
-  3: createSeatSizing($('sizes-body'), $('three-seat-sizes'), () => seatNames(3), 3),
-  4: createSeatSizing($('sizes-body'), $('four-seat-sizes'), () => seatNames(4), 4),
-};
+const fourSizing = createFourSizing($('sizes-body'), $('four-seat-sizes'), () => seatNames(4));
+
+/** Put a menu's rows (one per street) into its boxes. */
+function fillSizes(who, rows) {
+  rows.forEach((sz, st) => {
+    for (const kind of ['bet', 'raise']) {
+      const input = document.querySelector(
+        `#sizes-body input[data-who="${who}"][data-kind="${kind}"][data-street="${st}"]`);
+      if (input && sz[kind] != null) input.value = sz[kind];
+    }
+  });
+}
+
+const SEAT_SIZES_OLD = 'Sizes for each seat need the newest GTOpen. Close GTOpen and start it again (it rebuilds itself), then refresh this page.';
+/** Three players: true while each seat has its own rows of sizes. */
+let sizesApart = false;
+/** True once the seats' rows hold sizes of their own. Until then they start
+ *  as a copy of the shared ones. */
+let seatSizesOwn = false;
+function setSizesApart(on) {
+  sizesApart = !!on;
+  $('panel-sizes').classList.toggle('apart', sizesApart);
+  $('seg-sizes').querySelectorAll('button').forEach(b => {
+    const active = (b.dataset.v === 'apart') === sizesApart;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+$('seg-sizes').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || (b.dataset.v === 'apart') === sizesApart) return;
+  if (!sizesApart && !seatSizesOwn) for (const i of [0, 1, 2]) fillSizes(`seat${i}`, collectSizes('all'));
+  setSizesApart(!sizesApart);
+});
+$('sizes-body').addEventListener('input', e => {
+  if (e.target.closest('tr[data-seat]')) seatSizesOwn = true;
+});
+syncSeatNames();
+
 /** The size fields of a request for three or four players. */
-const multiwaySizes = () => (setupPlayers === 4 ? { sizes: seatSizing[4].read() } : sizeFields(seatSizing[3].read()));
+const multiwaySizes = () => (setupPlayers === 4 ? { sizes: fourSizing.read() }
+  : sizeFields([0, 1, 2].map(i => collectSizes(sizesApart ? `seat${i}` : 'all'))));
 
 function collectSizes(who) {
   const out = [];
@@ -815,6 +809,8 @@ function memSummary(info) {
   const plan = gpuPlanText(info);
   return `${ram}${vram}${plan ? ' · ' + plan : ''}`;
 }
+/** Whether a solve is still on its way to the GPU. (`cpu` is not in the replies of a server before 1.116.0.) */
+const startsGpu = st => st.state === 'running' && !st.gpu && st.cpu === false && !st.gpu_note && !!st.tree?.gpu_available;
 // live compute indicator from a poll status. Only asserts GPU/CPU once a solve
 // has actually started this session; until then the estimate line carries the plan.
 function computeText(st) {
@@ -822,7 +818,7 @@ function computeText(st) {
   if (st.tree.hands?.length === 4) return fourComputeText(st);
   if (st.gpu) return st.state === 'running' ? '⚡ computing on GPU' : '⚡ solved on GPU';
   if (st.gpu_note) return `△ ${st.gpu_note}`;
-  if (st.state === 'running') return st.tree.gpu_available ? 'starting GPU…' : 'computing on CPU';
+  if (st.state === 'running') return startsGpu(st) ? 'starting GPU…' : 'computing on CPU';
   return ''; // built/loaded, not solved: the estimate line already covers it
 }
 
@@ -835,17 +831,6 @@ function detailLine(info, st) {
   const lines = info.script_lines ? 'some bets were set by a script: SETUP does not show them, a rebuild leaves them out · ' : '';
   return `${info.action_nodes.toLocaleString()} decisions · hands ${hands} · ${lines}` +
     `${memSummary(info)}${compute ? ` · ${compute}` : ''}`;
-}
-
-/** SETUP's bet sizing for two players, as a SpotRequest has it. */
-function betSizing() {
-  return {
-    allin_threshold: allinThresholdRequest(+$('cfg-allinthr').value),
-    add_allin: $('cfg-addallin').checked,
-    max_raises: 10,
-    oop: collectSizes('oop'),
-    ip: collectSizes('ip'),
-  };
 }
 
 /** The SETUP page's current spot as a SpotRequest (shared by BUILD and
@@ -866,7 +851,7 @@ function currentSpotRequest({ quiet = false } = {}) {
         dead: fourDeadCards($('cfg-dead').value),
         algorithm: $('run-four-algo').value,
       } : {}),
-      ranges: Array.from({ length: setupPlayers }, (_, i) => rangeFor(i)),
+      ranges: Array.from({ length: setupPlayers }, (_, i) => editor.textFor(firstSlot(setupPlayers) + i)),
       starting_pot: +$('cfg-pot').value,
       stacks: stacks(),
       ...multiwaySizes(),
@@ -888,7 +873,11 @@ function currentSpotRequest({ quiet = false } = {}) {
     effective_stack: +$('cfg-stack').value,
     rake_pct: +$('cfg-rake').value,
     rake_cap: +$('cfg-rakecap').value,
-    ...betSizing(),
+    allin_threshold: allinThresholdRequest(+$('cfg-allinthr').value),
+    add_allin: $('cfg-addallin').checked,
+    max_raises: 10,
+    oop: collectSizes('oop'),
+    ip: collectSizes('ip'),
     ...(icm ? { icm } : {}),
     ...sideGame,
     // labels only (not part of the fingerprint below): BB, BTN, …
@@ -896,7 +885,7 @@ function currentSpotRequest({ quiet = false } = {}) {
   };
   // SETUP has no raise cap for two players. A spot that solve-cli saved can
   // have another one: keep it for as long as nothing else was edited.
-  const cap = state.built && !isThreeWay(state.builtSpot) ? state.builtSpot?.max_raises : null;
+  const cap = state.built && !isMultiway(state.builtSpot) ? state.builtSpot?.max_raises : null;
   if (cap != null && cap !== request.max_raises) {
     const held = { ...request, max_raises: cap };
     if (spotFingerprint(held) === state.builtFingerprint) return held;
@@ -914,28 +903,25 @@ function spotFingerprint(req) {
   const num = x => Math.round(+x * 1e6) / 1e6; // absorb float round-trips
   const sizes = a => (a || []).map(s =>
     [(s.bet || '').trim(), (s.raise || '').trim(), (s.donk || '').trim()]);
-  const board = boardCards(req.board).join('');
   if (isMultiway(req)) {
+    const n = req.ranges.length;
     return JSON.stringify([
-      req.ranges.length, board, req.dead || '', req.ranges,
+      n, req.board, req.dead || '', req.ranges,
       num(req.starting_pot), (req.stacks || []).map(num),
       num(req.rake_pct || 0), num(req.rake_cap || 0),
-      num(req.allin_threshold), !!req.add_allin, +req.max_raises,
-      seatMenus(req).map(sizes),
-      cleanSeats(req.seats, req.ranges.length),
+      num(req.allin_threshold ?? startsOn('cfg-allinthr')), !!req.add_allin,
+      +(req.max_raises ?? seatField('maxraises', n).defaultValue),
+      seatMenus(req).map(sizes), spotSeats(req),
       icmFingerprint(req.icm), sideFingerprint(req),
     ]);
   }
-  // The tree has no lead on the flop and none for IP. SETUP has no field for
-  // them, so a request that names sizes there is still what SETUP shows.
-  const leads = (rows, some) => rows.map(([bet, raise, donk], st) => [bet, raise, some && st ? donk : '']);
   return JSON.stringify([
-    board, req.range_oop, req.range_ip,
+    req.board, req.range_oop, req.range_ip,
     num(req.starting_pot), num(req.effective_stack),
     num(req.rake_pct), num(req.rake_cap),
     num(allinThresholdPercent(req.allin_threshold)),
     !!req.add_allin, +req.max_raises,
-    leads(sizes(req.oop), true), leads(sizes(req.ip), false),
+    sizes(req.oop), sizes(req.ip),
     icmFingerprint(req.icm), sideFingerprint(req),
   ]);
 }
@@ -1042,13 +1028,7 @@ function sizeSeq(rows, kind) {
 
 function sizeSummary(spot) {
   if (isMultiway(spot)) {
-    const separate = menusDiffer(spot);
-    const [menu] = seatMenus(spot);
-    const bets = !separate && sizeSeq(menu, 'bet');
-    const raises = !separate && sizeSeq(menu, 'raise');
-    const n = +spot.max_raises;
-    return [separate && 'sizes by seat', bets && `bet ${bets}`, raises && `raise ${raises}`,
-      Number.isFinite(n) && `max ${n} raise${n === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
+    return multiwaySummary(spot, spotSeats(spot), sizeSeq);
   }
   const parts = [];
   for (const who of ['oop', 'ip']) {
@@ -1068,7 +1048,7 @@ function sizeSummary(spot) {
 function renderStripBoard(board) {
   const el = $('ss-board');
   el.replaceChildren();
-  const cards = boardCards(board);
+  const cards = (board || '').match(/.{2}/g) || [];
   if (!cards.length) {
     el.textContent = 'no board';
     return;
@@ -1086,7 +1066,7 @@ function renderStrip() {
   renderStripBoard(spot.board);
   const multi = Array.isArray(spot.ranges);
   // two players as Browse names them; SETUP's own names are those of the next spot, once it has changed
-  $('ss-pos').textContent = multi ? cleanSeats(spot.seats, spot.ranges.length).join(' · ')
+  $('ss-pos').textContent = multi ? spotSeats(spot).join(' · ')
     : sidesText(state.built && state.builtSpot ? browser.positions : positionNames());
   const amount = x => Number.isFinite(+x) ? +x : '—';
   const stacks = spot.stacks || [];
@@ -1097,7 +1077,8 @@ function renderStrip() {
   if (+spot.rake_pct > 0) {
     money.push(`rake ${+spot.rake_pct}%${+spot.rake_cap > 0 ? ` cap ${+spot.rake_cap}` : ''}`);
   }
-  if (extraLabel(spot)) money.push(extraLabel(spot));
+  if (spot.icm) money.push(payoutsText(spot.icm));
+  if (sideLabel(spot)) money.push(sideLabel(spot));
   if (spot.dead) money.push(`dead ${spot.dead}`);
   $('ss-money').textContent = money.join(' · ');
   $('ss-sizes').textContent = sizeSummary(spot);
@@ -1132,12 +1113,6 @@ function accuracyText(st) {
   return ` · ${st.exploit_pct.toFixed(2)}%${earlier ? ` at iter ${at.toLocaleString()}` : ''}`;
 }
 
-/** " · about 5 min left" (on one line), or nothing while nobody can say. */
-function andLeft(st) {
-  const left = solveLeft(st, state.stopping);
-  return left && ` · ${left.replaceAll(' ', '\u00a0')}`;
-}
-
 function engineToken(st) {
   if (!st?.tree) return '';
   if (st.gpu) return 'GPU · ';
@@ -1160,6 +1135,7 @@ function stripStateInfo() {
   const fits = st?.fits?.length ? ` · fitting ${st.fits.length}` : '';
   if (st?.state === 'running') {
     if (state.stopping) return { text: `stopping · iter ${iter.toLocaleString()}${pct}`, tone: 'live', target: 'solve', phase: 'stopping' };
+    if (startsGpu(st)) return { text: 'starting GPU…', tone: 'live', target: 'solve', phase: 'running' };
     return { text: `${engineToken(st)}iter ${iter.toLocaleString()}${pct}${andLeft(st)}`, tone: 'live', target: 'solve', phase: 'running' };
   }
   if (iter > 0) {
@@ -1200,8 +1176,8 @@ const RUN_TIPS = {
   loading: 'The save is being opened. It takes the place of what is open now.',
   drift: 'The setup on this page no longer matches the tree that was built. BUILD TREE or SOLVE builds it again from what is on the page now.',
   unbuilt: 'No tree yet. SOLVE builds one from the setup on this page, then solves it.',
-  running: 'The solve is running. The % compares what a perfect opponent could still gain with the starting pot in chips. The time left is a guess from how the solve has gone so far.',
-  ended: 'How the last solve ended. The % compares what a perfect opponent could still gain with the starting pot in chips.',
+  running: 'The solve is running. The % is how much a perfect opponent could still gain, as a share of the starting pot in chips. The time left is a guess from how fast it has gone so far.',
+  ended: 'How the last solve ended. The % is how much a perfect opponent could still gain, as a share of the starting pot in chips.',
   built: 'The tree is built. Press SOLVE to solve it.',
 };
 
@@ -1223,7 +1199,7 @@ function syncRunState() {
   else if (!state.built) { text = 'not built'; tone = 'warn'; tip = RUN_TIPS.unbuilt; }
   else if (running) {
     const pct = accuracyText(st);
-    text = `${state.stopping ? 'stopping · ' : engineToken(st)}iter ${st.iteration.toLocaleString()}${pct}${andLeft(st)}`;
+    text = `${state.stopping ? 'stopping · ' : engineToken(st)}iter ${st.iteration.toLocaleString()}${pct}${andLeft(st, state.stopping)}`;
     tone = 'live'; tip = RUN_TIPS.running;
   } else if ((st?.iteration || 0) > 0) {
     const pct = accuracyText(st);
@@ -1300,15 +1276,16 @@ for (const ev of ['input', 'change', 'click']) {
 }
 window.addEventListener('mouseup', scheduleSessionRefresh);
 
+/** For the questions before the open solve goes: the kept one does not. */
+const keptNote = () => (browser.kept ? ' What you kept to compare stays.' : '');
+
 /** Build the tree from SETUP. Resolves true when the build landed — shared by
  *  the BUILD TREE button, SOLVE's auto-rebuild on a changed SETUP, and the
  *  reports' OPEN IN BROWSE build-then-solve. */
 /** `sure`: do not ask before discarding what is open (the caller's earlier
  *  build asked). `quiet`: a build the server refuses returns null and shows
- *  no error (the caller has another spot to try), and no toast on success.
- *  `solving`: a solve follows, and the caller reads Browse once it has started
- *  (the solve would wait for that read, which can take as long as a round). */
-async function buildTree({ quiet = false, sure = false, solving = false } = {}) {
+ *  no error (the caller has another spot to try), and no toast on success. */
+async function buildTree({ quiet = false, sure = false } = {}) {
   if (state.building || state.loading) return false;
   await positionsReady; // whether the request may carry the position names
   const cfg = currentSpotRequest();
@@ -1320,7 +1297,7 @@ async function buildTree({ quiet = false, sure = false, solving = false } = {}) 
   if (multi) {
     const empty = cfg.ranges.findIndex(r => !r);
     if (empty >= 0) { reportError(new Error(`${cfg.seats[empty]} range is empty`)); return false; }
-    if (cfg.seat_sizes && await serverLevel < SEAT_SIZES_LEVEL) { reportError(new Error(SEAT_SIZES_OLD)); return false; }
+    if (cfg.seat_sizes && !serverSeatSizes) { reportError(new Error(SEAT_SIZES_OLD)); return false; }
   } else {
     if (!cfg.range_oop) { reportError(new Error('OOP range is empty')); return false; }
     if (!cfg.range_ip) { reportError(new Error('IP range is empty')); return false; }
@@ -1336,11 +1313,11 @@ async function buildTree({ quiet = false, sure = false, solving = false } = {}) 
     : locks.length
       ? ` It also throws away your ${locks.length} locked decision${locks.length > 1 ? 's' : ''}.` : '';
   if (!sure && state.running &&
-      !confirm(`A solve is RUNNING. Building a new tree stops and discards it.${lockNote} Continue?`)) {
+      !confirm(`A solve is RUNNING. Building a new tree stops and discards it.${lockNote}${keptNote()} Continue?`)) {
     return false;
   }
   if (!sure && state.solved && !state.saved &&
-      !confirm(`The current solve has not been saved. Building a new tree discards it.${lockNote} Continue?`)) {
+      !confirm(`The current solve has not been saved. Building a new tree discards it.${lockNote}${keptNote()} Continue?`)) {
     return false;
   }
   if (!sure && (locks === null || locks.length) && !state.running && !(state.solved && !state.saved) && !confirm(
@@ -1372,14 +1349,17 @@ async function buildTree({ quiet = false, sure = false, solving = false } = {}) 
     state.builtFingerprint = spotFingerprint(cfg); // what the tree now solves
     state.builtSpot = cfg;
     const players = spotPlayerCount(cfg);
-    editor.settle(firstSlot(players), players); // only the ranges used by this tree
+    editor.settle(firstSlot(players), players); // a range that undo brought back belongs to this spot now
     browser.reset(); // new tree: drop any stale browse line
     // Preflop context for Browse (position labels + ribbon prefix) comes from
     // the last Preflop Lab export — but only while SETUP still matches it. A
     // build with edited ranges/pot/stack is a different spot: drop the stale
     // lab context (ribbon, villain profiles) for good. The position names
     // are SETUP's own fields now, so they stay until they are changed there.
-    if (state.pendingPreflop && preflopKey() !== state.pendingPreflopKey) {
+    // An export for another number of players waits for its own build.
+    const sent = state.pendingPreflop;
+    const sentFits = !!sent && (Array.isArray(sent.positions) ? 3 : 2) === spotPlayerCount(cfg);
+    if (sentFits && preflopKey(multi) !== state.pendingPreflopKey) {
       state.pendingPreflop = null;
       state.pendingPreflopKey = null;
     }
@@ -1387,7 +1367,7 @@ async function buildTree({ quiet = false, sure = false, solving = false } = {}) 
     browser.setPositions(multi ? null : positionNames());
     // (With no export on the page, e.g. after a refresh, the status poll
     // below looks the spot up among the exports this browser kept.)
-    browser.preflop = state.pendingPreflop ? labBrowseContext(state.pendingPreflop) : null;
+    browser.preflop = sentFits && state.pendingPreflop ? labBrowseContext(state.pendingPreflop) : null;
     labCheckedFor = null;
     try { localStorage.setItem(multi ? `gtopen-last-spot-${cfg.ranges.length}` : 'gtopen-last-spot', JSON.stringify(cfg)); } catch { /* storage full: the tree is built all the same */ }
     // the server reset its status to "ready" (iteration 0, no history): resync
@@ -1398,7 +1378,7 @@ async function buildTree({ quiet = false, sure = false, solving = false } = {}) 
     updateIps({ state: 'ready' }); // not left to the status: SOLVE can start before it is back, and it is dropped then
     pollStatus();
     // an open Browse page still shows a decision of the tree that is gone
-    if (!solving && $('view-browse').classList.contains('active')) browser.refresh();
+    if ($('view-browse').classList.contains('active')) browser.refresh();
     if (!quiet) toast('tree built');
     // building used to jump to the Solve tab; SOLVE is now on this page, so
     // only make sure it is in view (and leave Browse or Reports alone)
@@ -1447,8 +1427,9 @@ async function startSolve() {
   // SOLVE rebuilds first — buildTree carries the discard confirms — and a
   // refused or failed build aborts the solve.
   const cur = currentSpotRequest({ quiet: true });
-  const rebuild = !state.built || !cur || spotFingerprint(cur) !== state.builtFingerprint;
-  if (rebuild && !await buildTree({ solving: true })) return;
+  if (!state.built || !cur || spotFingerprint(cur) !== state.builtFingerprint) {
+    if (!await buildTree()) return;
+  }
   try {
     const engine = $(spotPlayers() === 4 ? 'run-four-engine' : 'run-engine');
     await api.solve({
@@ -1471,8 +1452,6 @@ async function startSolve() {
   } catch (e) {
     reportError(e, startSolve);
   }
-  // SOLVE in the top bar, with Browse open: that is a decision of the tree that is gone
-  if (rebuild && $('view-browse').classList.contains('active')) browser.refresh();
 }
 $('btn-solve').addEventListener('click', startSolve);
 
@@ -1516,7 +1495,6 @@ for (const ev of ['pointerdown', 'pointerup', 'pointercancel', 'keydown', 'input
 }
 function busyOnSetup() {
   return pointerDown || Date.now() - lastTouch < HANDS_OFF || state.drift || state.building ||
-    !!document.querySelector('dialog[open]') || // the window for a PioSOLVER tree
     /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
 }
 function maybeOpenBrowse(st) {
@@ -1534,22 +1512,20 @@ function maybeOpenBrowse(st) {
 function updateIps(st) {
   const el = $('ips-now');
   if (!el) return;
-  const text = rate => (rate >= 10 ? rate.toFixed(0) : rate.toFixed(1));
   if (st.state !== 'running') {
     ipsPrev = null; ipsEma = null;
-    // a tree that has not been solved (just built or loaded) has no speed, so
-    // do not leave the old one up
+    // a finished solve keeps its last speed on show; a tree that has not been
+    // solved (just built or loaded) has none, so do not leave the old one up
     if (!st.iteration || !(st.elapsed_secs > 0)) el.textContent = '—';
-    // the server's own count over the solve: a river is done before the page
-    // has looked twice, and a page that was opened later has not looked at all
-    else if (st.iters_per_sec > 0) el.textContent = text(st.iters_per_sec);
+    // done before the page could look twice, or before it was opened
+    else if (el.textContent === '—' && averageSpeed(st)) el.textContent = speedText(averageSpeed(st));
     return;
   }
   const now = performance.now();
   if (ipsPrev && st.iteration > ipsPrev.iter) {
     const inst = (st.iteration - ipsPrev.iter) / ((now - ipsPrev.t) / 1000);
     ipsEma = ipsEma == null ? inst : 0.7 * ipsEma + 0.3 * inst;
-    el.textContent = text(ipsEma);
+    el.textContent = speedText(ipsEma);
   }
   if (!ipsPrev || st.iteration !== ipsPrev.iter) ipsPrev = { iter: st.iteration, t: now };
 }
@@ -1605,12 +1581,7 @@ async function pollStatus(epoch = statusPollEpoch) {
     pill.classList.add('running');
     $('status-text').textContent = hands;
     pill.dataset.tip = 'My Hands is checking your hands: each flop you played is solved on its own, which keeps the GPU busy. Click to see how far it is, or to stop it.';
-  } else {
-    // (the line itself has no room for it on a small window)
-    const left = solveLeft(st, state.stopping);
-    if (left) pill.dataset.tip = `${left[0].toUpperCase()}${left.slice(1)}. ${LEFT_TIP}`;
-    else delete pill.dataset.tip;
-  }
+  } else delete pill.dataset.tip;
 
   $('iter-now').textContent = st.iteration;
   $('elapsed-now').textContent = `${Math.round(st.elapsed_secs)}s`;
@@ -1629,10 +1600,17 @@ async function pollStatus(epoch = statusPollEpoch) {
     state.builtSpot = st.spot_request;
   }
   state.running = busy;
-  browser.followSolve(st, solveTarget); // before anything is read below: it counts as this accurate
   browser.subgame?.main(st);
+  // a solve that another window started, seen here by a single look, as after
+  // a lock: followed to its end from now on
+  if (state.running && state.polling === null) {
+    state.solved = false;
+    startPolling();
+  }
+  browser.followSolve(st, solveTarget); // before anything is read below: it counts as this accurate
   $('mem-info').textContent = st.tree ? detailLine(st.tree, st) : '';
-  browser.seats = isMultiway(st.spot_request) ? cleanSeats(st.spot_request.seats, spotPlayers()) : null;
+  // Browse names three and four players by their seats (also after a page reload)
+  browser.seats = isMultiway(st.spot_request) ? spotSeats(st.spot_request) : null;
   renderFourResults($('four-results'), st, browser.seats);
   // ... and two players by their positions; the server keeps those with the
   // spot, so they are there after a reload and on a loaded save. (An older
@@ -1648,18 +1626,20 @@ async function pollStatus(epoch = statusPollEpoch) {
     solveErrorShown = st.error;
     reportError(new Error(st.error), null, 'solve');
   }
-  if (st.state === 'error' && state.polling !== null) stopPolling(epoch);
   // solve completion: toast once per run, and refresh an open Browse view so
   // the lock → re-solve → inspect loop shows the adapted strategies (the view
   // renders from a cached node payload until refreshed)
-  if (!st.refining && (st.state === 'done' || st.state === 'stopped')) {
-    if (!state.solved && st.iteration > 0) {
+  if (!st.refining && (st.state === 'done' || st.state === 'stopped' || st.state === 'error')) {
+    const news = !state.solved && st.iteration > 0 && st.state !== 'error', followed = state.polling !== null;
+    if (news) {
       state.solved = true;
-      const measured = st.exploit_pct > 0 || st.history?.length ? `exploitability ${st.exploit_pct.toFixed(3)}% pot` : 'accuracy not measured yet';
+      const measured = st.exploit_pct > 0 || st.history?.length ? `exploitability ${st.exploit_pct.toFixed(3)}% pot` : 'its accuracy was not measured';
       toast(`solve ${st.state} — ${measured}${st.fit_note ? ` · ${st.fit_note}` : ''}`);
-      if ($('view-browse').classList.contains('active')) browser.reread();
     }
-    if (state.polling !== null) stopPolling(epoch);
+    if (followed) stopPolling(epoch);
+    // (also after a solve that ended before its first round, or with an error:
+    // what Browse shows still says that one is running)
+    if ((news || followed) && $('view-browse').classList.contains('active')) browser.reread();
   }
   maybeOpenBrowse(st);
   // first poll after the page loads: the page opens on the Preflop Lab
@@ -1685,10 +1665,10 @@ async function pollStatus(epoch = statusPollEpoch) {
       showTab('browse');
     } else if (!tabShown && tab !== DEFAULT_TAB) {
       showTab(tab);
+    } else if ($('view-browse').classList.contains('active') && !browser.view && !browser.loadingNode) {
+      showTab('browse'); // picked before it was known what is open
     }
   }
-  // Browse was opened before its solve was there, or before the page knew of it
-  if (browser.waiting && browser.onScreen() && state.built && !state.building && !state.loading) browser.refresh();
 }
 
 let chartHistory = []; // last drawn data, for redraws on tab switch / resize
@@ -1845,7 +1825,7 @@ $('run-target').addEventListener('input', () => drawChart(chartHistory));
 // Save / load
 // ---------------------------------------------------------------------------
 
-let savedSolves = []; // [{ name, players }], for the list and the overwrite confirm
+let savedSolves = []; // [{ name, players, bytes, saved }], for the list and the overwrite confirm
 async function refreshSaves() {
   try {
     const now = await api.saves();
@@ -1855,12 +1835,16 @@ async function refreshSaves() {
     savedSolves.forEach((sv, i) => {
       const o = document.createElement('option');
       o.value = String(i);
-      o.textContent = sv.players > 2 ? `${sv.name} · ${sv.players} players` : sv.name;
-      o.selected = !!picked && sv.name === picked.name && sv.players === picked.players;
+      o.textContent = saveLine(sv);
+      o.selected = sv.name === picked?.name && sv.players === picked.players;
       sel.appendChild(o);
     });
+    syncDelete();
   } catch {}
 }
+/** DELETE is there for a save that is picked. */
+function syncDelete() { $('btn-delete').disabled = $('load-select').value === ''; }
+$('load-select').addEventListener('change', syncDelete);
 refreshSaves();
 
 // The server strips filename-hostile characters before writing (main.rs
@@ -1887,14 +1871,18 @@ async function saveSolve() {
   if (!name) return reportError(new Error('enter a save name (letters, digits, - _ . space)'));
   // Saves are separate by player count, so only a save of the
   // loaded spot's kind can be overwritten
-  const there = writtenOver(savedSolves.filter(sv => sv.players === spotPlayers()).map(sv => sv.name), name);
+  const players = spotPlayers();
+  const there = writtenOver(savedSolves.filter(sv => sv.players === players).map(sv => sv.name), name);
   if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
   const spot = state.builtFingerprint;
   try {
     await whileBusy($('btn-save'), 'saving…', () => api.save(name));
     clearError();
-    // (another spot can be built and solved before a big one is written)
-    if (state.builtFingerprint === spot) state.saved = true;
+    // (another spot can be built, or this one solved on, before a big one is written)
+    if (state.builtFingerprint === spot && !state.running) {
+      state.saved = true;
+      state.savedAs = { name, players };
+    }
     toast('saved');
     refreshSaves();
   } catch (e) { reportError(e, saveSolve); }
@@ -1903,30 +1891,17 @@ $('btn-save').addEventListener('click', saveSolve);
 
 async function loadSolve() {
   if (state.building || state.loading) return;
-  await whileOpening(() => whileBusy($('btn-load'), 'loading…', loadPicked));
-}
-/** `work` puts another solve in the place of the open one. */
-async function whileOpening(work) {
-  const opening = on => { state.loading = on; syncRunState(); syncSolveActions(); browser.renderEmptyState(); };
-  opening(true);
-  try { return await work(); } finally { opening(false); }
-}
-async function loadPicked() {
-  const pick = savedSolves[+$('load-select').value];
-  if ($('load-select').value === '' || !pick) return reportError(new Error('pick a save'));
-  const name = pick.name;
-  if (!await mayGo('loading a save')) return;
-  try {
-    await api.load(name, pick.players);
-    await showOpened(pick.players, { saved: true, from: 'the loaded solve' }); // it IS the on-disk copy
-    toast('loaded — go to BROWSE');
-  } catch (e) {
-    refreshSaves();   // the save may be gone: the list lets go of it
-    reportError(e, loadSolve);
+  state.loading = true;
+  refreshSession();
+  try { await whileBusy($('btn-load'), 'loading…', loadPicked); } finally {
+    state.loading = false;
+    refreshSession();
   }
 }
-/** Ask before the open solve goes. `what` would drop it: "loading a save". */
-async function mayGo(what) {
+async function loadPicked(flop = null) {
+  const pick = flop ? { players: 2 } : savedSolves[+$('load-select').value];
+  if (!flop && ($('load-select').value === '' || !pick)) return reportError(new Error('pick a save'));
+  const name = pick.name;
   // a running solve is stopped and dropped by the session swap — confirm it
   // (state.solved is false mid-run, so the unsaved check below can't fire).
   // Node locks go with it, also those set before the first iteration;
@@ -1936,43 +1911,94 @@ async function mayGo(what) {
     ? ' Node locks could not be checked and will be discarded if any exist.'
     : locks.length
       ? ` It also throws away your ${locks.length} locked decision${locks.length > 1 ? 's' : ''}.` : '';
-  if (state.running) return confirm(`A solve is RUNNING — ${what} stops and discards it.${lockNote} Continue?`);
-  if (state.solved && !state.saved) return confirm(`The current solve has not been saved — ${what} discards it.${lockNote} Continue?`);
-  if (locks === null) return confirm(`Could not check whether the current spot has node locks — ${what} discards any locks on it. Continue?`);
-  return !locks.length || confirm(`The current spot has ${locks.length} node lock${locks.length > 1 ? 's' : ''} — ${what} discards them. Continue?`);
-}
-/** The page after the server opened a finished solve of `players`: `saved` when
- *  it is on disk, `from` what undo calls its ranges in SETUP. */
-async function showOpened(players, { saved, from }) {
-  clearError();
-  state.built = true; state.solved = true;
-  state.running = false; // the opened session is settled, not running
-  state.saved = saved;
-  browser.reset(); // different solve: drop any stale browse line
-  labCheckedFor = null; // ... and look its Preflop Lab hand up again
-  // SETUP must describe the opened solve: SOLVE compares SETUP's
-  // fingerprint against the session's and rebuilds on a mismatch. Left
-  // holding the previous spot, that would throw the opened solve (and its
-  // node locks) away and re-solve a different spot from scratch.
+  if (state.running &&
+      !confirm(`A solve is RUNNING — loading a save stops and discards it.${lockNote}${keptNote()} Continue?`)) return;
+  if (state.solved && !state.saved &&
+      !confirm(`The current solve has not been saved — loading discards it.${lockNote}${keptNote()} Continue?`)) return;
+  if ((locks === null || locks.length) && !state.running && !(state.solved && !state.saved) && !confirm(
+    locks === null
+      ? 'Could not check whether the current spot has node locks — loading a save discards any locks on it. Continue?'
+      : `The current spot has ${locks.length} node lock${locks.length > 1 ? 's' : ''} — loading a save discards them. Continue?`)) {
+    return;
+  }
   try {
-    const st = await api.status();
-    if (st && st.spot_request) {
-      browser.setPositions(players > 2 ? null : st.spot_request.positions);
-      // a page refresh restores SETUP from this key: left on the last BUILT
-      // spot, the refreshed page would call the opened solve "SETUP changed"
-      // and offer to rebuild it
-      try {
-        localStorage.setItem(players > 2 ? `gtopen-last-spot-${players}` : 'gtopen-last-spot',
-          JSON.stringify(st.spot_request));
-      } catch { /* storage full */ }
-      await applySpotToSetup(st.spot_request, { from });
-    }
-  } catch (e) { reportError(e, null, 'SETUP not updated'); }
-  await pollStatus(); // also refreshes the memory line under SOLVE from the new session
-  // gone to BROWSE before it was open: the page still shows a decision of the solve that is gone
-  if ($('view-browse').classList.contains('active')) browser.refresh();
+    if (flop) await api.practiceFlopsOpen(flop.solve);
+    else await api.load(name, pick.players);
+    clearError();
+    state.built = true; state.solved = true;
+    state.running = false; // the loaded session is settled, not running
+    state.saved = !flop;
+    state.savedAs = flop ? null : pick;
+    browser.reset(); // different solve: drop any stale browse line
+    labCheckedFor = null; // ... and look its Preflop Lab hand up again
+    // SETUP must describe the loaded solve: SOLVE compares SETUP's
+    // fingerprint against the session's and rebuilds on a mismatch. Left
+    // holding the previous spot, that would throw the loaded solve (and its
+    // node locks) away and re-solve a different spot from scratch.
+    try {
+      const st = await api.status();
+      if (st && st.spot_request) {
+        browser.setPositions(pick.players > 2 ? null : st.spot_request.positions);
+        // a page refresh restores SETUP from this key: left on the last BUILT
+        // spot, the refreshed page would call the loaded solve "SETUP changed"
+        // and offer to rebuild it
+        try {
+          localStorage.setItem(pick.players > 2 ? `gtopen-last-spot-${pick.players}` : 'gtopen-last-spot',
+            JSON.stringify(st.spot_request));
+        } catch { /* storage full */ }
+        await applySpotToSetup(st.spot_request, { from: 'the loaded solve' });
+      }
+    } catch (e) { reportError(e, null, 'SETUP not updated'); }
+    if (!flop) toast('loaded — go to BROWSE');
+    await pollStatus(); // also refreshes the memory line under SOLVE from the new session, and names the seats
+    // gone to BROWSE before the save was open: the page still shows a decision of the solve that is gone
+    if ($('view-browse').classList.contains('active')) browser.refresh();
+    return true;
+  } catch (e) {
+    if (flop) return reportError(e);
+    refreshSaves();   // another window may have deleted it
+    reportError(e, loadSolve);
+  }
 }
 $('btn-load').addEventListener('click', loadSolve);
+
+/** A save beside the solve that is open: Browse shows what is different. */
+async function compareSave() {
+  const pick = savedSolves[+$('load-select').value];
+  if ($('load-select').value === '' || !pick) return reportError(new Error('pick a save'));
+  if (browser.kept && !browser.kept.save &&
+      !confirm('The solve you kept to compare is in memory only, and this save takes its place. Continue?')) return;
+  try {
+    await whileBusy($('btn-compare'), 'reading…', () => browser.keep({ save: pick.name, players: pick.players }));
+    clearError();
+    toast(state.built ? 'kept beside the open solve — go to BROWSE' : 'kept — now solve or load the spot to compare it with');
+  } catch (e) {
+    refreshSaves();
+    reportError(e, compareSave);
+  }
+}
+$('btn-compare').addEventListener('click', compareSave);
+serverLevel.then(lv => $('btn-compare').classList.toggle('hidden', lv < KEPT_LEVEL));
+
+/** Deletes the picked save. The solve that is open stays: it is in memory. */
+async function deleteSave() {
+  const pick = savedSolves[+$('load-select').value];
+  if ($('load-select').value === '' || !pick) return reportError(new Error('pick a save'));
+  const isOpen = () => state.saved && state.savedAs?.players === pick.players && fileKey(state.savedAs.name) === fileKey(pick.name);
+  if (!confirm(deleteQuestion(pick, 'solve', isOpen()))) return;
+  $('load-select').disabled = true; // until it is read again
+  try {
+    const { freed } = await whileBusy($('btn-delete'), 'deleting…', () =>
+      api.deleteSave(pick.name, pick.players).finally(refreshSaves)); // (also when another window was first)
+    clearError();
+    if (isOpen()) state.saved = false;
+    toast(deletedText(pick.name, freed));
+  } catch (e) { reportError(e, deleteSave); }
+  $('load-select').disabled = false;
+  syncDelete();
+}
+$('btn-delete').addEventListener('click', deleteSave);
+serverLevel.then(lv => $('btn-delete').classList.toggle('hidden', lv < DELETE_SAVES_LEVEL));
 
 // ---------------------------------------------------------------------------
 // Browser
@@ -1997,33 +2023,29 @@ const browser = new Browser({
   segPlayer: $('seg-player'),
   segMode: $('seg-mode'),
   empty: $('browse-empty'),
-}, {
-  onError: reportError,
-  currentSpot: () => state.builtSpot,
-  // nothing to browse: the server said so, and no solve is on its way
-  nothingOpen: () => !!state.status && !state.built && !state.building && !state.loading,
-  // a decision could not be read: ask what the server holds (it may have been restarted)
-  recheck: () => startPolling(),
-});
+}, { onError: reportError });
 // expose for console debugging / tooling
 window.browser = browser;
 browser.onGrid = initRangeCopy($('copy-range'), () => browser.copyRanges());
 // the list of locks offers the solve button by its current name, and says so
 // when that button would rebuild the tree (and drop the locks)
-browser.solveInfo = () => ({
-  label: $('btn-solve-top').textContent,
-  drift: !!state.drift,
-  running: !!state.running,
-  refining: !!state.status?.refining,
-});
-state.onSessionRefresh = () => { browser.renderLocksBar(); browser.renderEmptyState(); browseSizes.sync(); };
+browser.currentSpot = () => state.builtSpot;
 browser.onSubgameChange = changed => {
   if (changed) {
     state.saved = false;
+    solveEpoch++;
     toast(browser.subgame.info.applied ? 'this line is solved further' : 'the play from before is back');
   }
-  startPolling(); // invalidate any outstanding read of the previous whole-spot accuracy
+  startPolling();
 };
+browser.solveInfo = () => ({
+  refining: !!state.status?.refining,
+  label: $('btn-solve-top').textContent,
+  drift: !!state.drift,
+  running: !!state.running,
+  solved: !!state.solved,
+});
+state.onSessionRefresh = () => { browser.renderLocksBar(); browseSizes.sync(); };
 // Trust the read: the exploit dial under a villain profile lock
 const trustDial = initTrust($('trust-panel'), {
   toast,
@@ -2035,8 +2057,6 @@ const trustDial = initTrust($('trust-panel'), {
   onChange: () => browser.renderLocksBar(),
   onTrustEdit: () => {
     browser.subgame?.clear();
-    if (browser.sizes) browser.backToSolve();
-    else browser.reread();
     state.saved = false;
     pollStatus();
   },
@@ -2062,8 +2082,9 @@ browser.onVillainLocksChange = () => trustDial.refresh();
 browser.modelDial = () => trustDial.chip();
 browser.onModelChip = () => trustDial.toggle();
 browser.onLocksBar = () => trustDial.place();
-// lock edits mark the session unsaved and resync the server's trust readout
-browser.onLockEdit = () => { state.saved = false; pollStatus(); };
+// lock edits mark the session unsaved, clear the server's trust readout (resync
+// once) and make what was compared old
+browser.onLockEdit = () => { state.saved = false; solveEpoch++; pollStatus(); };
 // Browse "find best size": a one-board size sweep of the bet at this node
 const browseBestSize = initBrowseBestSize($('bestsize-browse'), {
   toast,
@@ -2078,30 +2099,24 @@ const browseBestSize = initBrowseBestSize($('bestsize-browse'), {
   refreshReports: () => reports.refreshLibrary(),
   openReport: name => reports.openReport(name),
 });
-// Browse "other bet sizes": solve on from the decision on screen
+// Browse "closer from here" and "other bet sizes": solve on from the decision on
+// screen
+let solveEpoch = 0; // another solve, or other locks: what was compared is old
+browser.onReset = () => { solveEpoch++; };
 const browseSizes = initResize($('resize-browse'), {
   posLabel: p => browser.posLabel(p),
-  level: () => sizesLevel,
   running: () => !!state.running,
   onScreen: () => $('view-browse').classList.contains('active'),
+  solve: () => `${solveEpoch}|${state.status?.solves ?? ''}`,
   show: at => browser.showSizes(at),
   back: () => browser.backToSolve(),
-  reread: () => browser.reread(),
 });
-let sizesLevel = 0;
-serverLevel.then(lv => {
-  sizesLevel = lv;
-  if (browser.view) browser.onReread(browser.view, browser.viewPath); // it was there first
-});
-browser.onReread = (view, path) => {
-  const at = browser.sizes;
-  browseSizes.showing(at ? at.i : null, !!at && path.length > at.path.length);
-  if (!at) browseSizes.update(canResize(spotPlayers(), sizesLevel) ? view : null, path);
-};
-// Find best size sweeps the two-player solver.
 browser.onNodeChange = (view, path) => {
-  browseBestSize.update(spotPlayers() > 2 || browser.sizes ? null : view, path);
-  browser.onReread(view, path);
+  const at = browser.sizes;
+  // find best size sweeps the two-player solver: a multiway spot has none
+  browseBestSize.update(at || spotPlayers() > 2 ? null : view, path);
+  browseSizes.showing(at ? at.row : null, !!at && path.length > at.path.length);
+  if (!at) browseSizes.update(browser.canSolveOn ? view : null, path);
 };
 
 // HANDS OF has a button per player, so listen on the group
@@ -2127,29 +2142,32 @@ $('seg-mode').querySelectorAll('button').forEach(b =>
 const viewMenu = $('view-menu');
 const viewMenuBtn = $('view-menu-btn');
 function syncViewMenu() {
-  viewMenu.querySelectorAll('[data-fill]').forEach(b =>
-    b.classList.toggle('sel', b.dataset.fill === browser.fillMode));
-  viewMenu.querySelectorAll('[data-orient]').forEach(b =>
-    b.classList.toggle('sel', (b.dataset.orient === 'vertical') === browser.comboRows));
-}
-viewMenuBtn.addEventListener('click', () => {
-  const open = viewMenu.classList.toggle('hidden') === false;
-  viewMenuBtn.classList.toggle('open', open);
-  if (open) { syncViewMenu(); toRoom(viewMenu); }
-});
-viewMenu.querySelectorAll('.vm-item').forEach(b =>
-  b.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (b.dataset.fill) browser.fillMode = b.dataset.fill;
-    else browser.comboRows = b.dataset.orient === 'vertical';
-    syncViewMenu();
-    browser.renderMatrix();
-  }));
-document.addEventListener('click', (e) => {
-  if (!viewMenu.classList.contains('hidden') && !viewMenu.parentElement.contains(e.target)) {
-    viewMenu.classList.add('hidden');
-    viewMenuBtn.classList.remove('open');
+  for (const b of viewMenu.querySelectorAll('.vm-item')) {
+    const { fill, orient } = b.dataset;
+    const on = fill ? fill === browser.fillMode : (orient === 'vertical') === browser.comboRows;
+    b.classList.toggle('sel', on);
+    b.setAttribute('aria-pressed', on);
   }
+}
+function openViewMenu(on) {
+  viewMenu.classList.toggle('hidden', !on);
+  viewMenuBtn.classList.toggle('open', on);
+  viewMenuBtn.setAttribute('aria-expanded', on);
+}
+viewMenuBtn.addEventListener('click', () => openViewMenu(viewMenu.classList.contains('hidden')));
+viewMenu.addEventListener('click', e => {
+  const { fill, orient } = e.target.closest('.vm-item')?.dataset || {};
+  if (fill) browser.fillMode = fill;
+  if (orient) browser.comboRows = orient === 'vertical';
+  if (fill || orient) browser.renderMatrix();
+  syncViewMenu();
+});
+document.addEventListener('click', e => { if (!viewMenuBtn.parentElement.contains(e.target)) openViewMenu(false); });
+viewMenuBtn.parentElement.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || viewMenu.classList.contains('hidden')) return;
+  e.stopPropagation(); // Browse would let go of the hand that is picked
+  openViewMenu(false);
+  viewMenuBtn.focus();
 });
 syncViewMenu();
 
@@ -2168,24 +2186,24 @@ const preflopLab = initPreflopLab({
     opens: $('pfl-opens'), mult: $('pfl-mult'), maxRaises: $('pfl-maxraises'),
     ante: $('pfl-ante'), anteBy: $('pfl-ante-by'), splash: $('pfl-splash'),
     sideGame: $('pfl-side-game'), sideGameBox: $('pfl-side-game-box'), rakeType: $('pfl-raketype'), rakePct: $('pfl-rakepct'), rakeCap: $('pfl-rakecap'),
-    limps: $('pfl-limps'), limpSeats: $('pfl-limp-seats'), coldCalls: $('pfl-cold-calls'), coldCallSeats: $('pfl-cold-call-seats'), allin: $('pfl-allin'), jamPct: $('pfl-jampct'), eq3: $('pfl-eq3'),
+    limps: $('pfl-limps'), limpSeats: $('pfl-limp-seats'), coldCalls: $('pfl-cold-calls'), coldCallSeats: $('pfl-cold-call-seats'),
+    allin: $('pfl-allin'), jamPct: $('pfl-jampct'),
     build: $('pfl-build'), solve: $('pfl-solve'), stop: $('pfl-stopbtn'),
     prog: $('pfl-prog'),
     buildInfo: $('pfl-buildinfo'), status: $('pfl-status'),
     ribbon: $('pfl-ribbon'), nodeTitle: $('pfl-nodetitle'), nodeEvidence: $('pfl-node-evidence'), preview: $('pfl-publication'),
     ribbonLeft: $('pfl-ribbon-left'), ribbonRight: $('pfl-ribbon-right'),
-    rangeSeg: $('pfl-rangeseg'), grid: $('pfl-grid'),
-    lockPanel: $('pfl-lock-panel'), lockOpen: $('pfl-lock-open'), locks: $('pfl-locks'), stale: $('pfl-stale'),
-    legend: $('pfl-legend'), gridCap: $('pfl-gridcap'), empty: $('pfl-empty'), exportBtn: $('pfl-export'), exportState: $('pfl-export-state'),
+    seats: $('pfl-seats'), rangeSeg: $('pfl-rangeseg'), grid: $('pfl-grid'),
+    legend: $('pfl-legend'), gridCap: $('pfl-gridcap'), lock: $('pfl-lock'), lockOpen: $('pfl-lock-open'), locks: $('pfl-locks'), stale: $('pfl-stale'), empty: $('pfl-empty'), exportBtn: $('pfl-export'), exportState: $('pfl-export-state'),
     source: $('pfl-source'), sourceHint: $('pfl-source-hint'), canonBox: $('pfl-canon'), canonGame: $('pfl-canon-game'),
     pioBox: $('pfl-pio'), pioWalk: $('pfl-pio-walk'),
     canonVariant: $('pfl-canon-variant'), canonDepth: $('pfl-canon-depth'),
     canonRakePct: $('pfl-canon-rakepct'), canonRakeCap: $('pfl-canon-rakecap'), canonNote: $('pfl-canon-note'),
     solveSetup: $('pfl-solve-setup'), solveSaved: $('pfl-solve-saved'), step5: $('pfl-step5'),
-    fillSeg: $('pfl-fillseg'), copyRange: $('pfl-copy-range'), estimate: $('pfl-estimate'),
+    fillSeg: $('pfl-fillseg'), modeSeg: $('pfl-mode'), evNote: $('pfl-evnote'), copyRange: $('pfl-copy-range'), estimate: $('pfl-estimate'),
     modelBox: $('pfl-model'), editor: $('pfl-editor'),
     hero: $('pfl-hero'), applyBtn: $('pfl-apply'), trust: $('pfl-trust'),
-    savedSel: $('pfl-savedsel'), saveGame: $('pfl-savegame'),
+    savedSel: $('pfl-savedsel'), loadGame: $('pfl-loadgame'), deleteGame: $('pfl-deletegame'), saveGame: $('pfl-savegame'),
   },
   toast,
   gotoSetup: () => showTab('setup'),
@@ -2217,9 +2235,9 @@ const preflopLab = initPreflopLab({
 // `ranges: false` leaves the range editor alone (the same spot again with
 // other sizes); `from` is what undo calls the spot (putRanges).
 async function applySpot(spot, board, { ranges = true, from } = {}) {
-  $('setup-preflop-preview')?.classList.add('hidden');
-  pio.hideNotes();
+  // a report's flop, or a hand of My Hands three players took to the flop
   if (isMultiway(spot)) return applySpotToSetup({ ...spot, board }, { ranges, from });
+  pio.hideNotes();
   setSetupPlayers(2);
   setPositionFields(spot.positions);
   $('cfg-pot').value = spot.starting_pot;
@@ -2242,22 +2260,20 @@ async function applySpot(spot, board, { ranges = true, from } = {}) {
       }
     });
   }
-  if (!ranges) return;
-  await putRanges(0, [spot.range_oop, spot.range_ip], { from });
-  selectRangeTab(0);
+  if (ranges) await putRanges(0, [spot.range_oop, spot.range_ip], { from });
 }
 
 /** Apply a report's spot + a chosen board into SETUP, then build and solve.
- *  `steps` is where Browse lands: action indices up to the first card. `from`
- *  is what undo calls the spot, `sure`: the open solve may go without asking. */
-async function openReportSpot(spot, board, steps = [], { from = "the report's spot", sure = false } = {}) {
-  try { await applySpot(spot, board, { from }); } catch (e) { return reportError(e, () => openReportSpot(spot, board, steps, { from, sure })); }
+ *  `steps` is where Browse lands: action indices up to the first card. */
+async function openReportSpot(spot, board, steps = []) {
+  // the server reads the ranges, and that can fail
+  try { await applySpot(spot, board, { from: "the report's spot" }); } catch (e) { reportError(e, () => openReportSpot(spot, board, steps)); return; }
   showTab('setup');
   refreshSession();
-  toast(`spot loaded on ${board} — building…`);
+  toast(`report spot loaded on ${board} — building…`);
   // await the build directly (polling a client flag raced against in-flight
   // builds), then solve, then land in Browse
-  if (!await buildTree({ solving: true, sure })) return;
+  if (!await buildTree()) return;
   startSolve();
   // land at the report's line on this flop (its action steps up to the
   // first card; the tree is browsable mid-solve)
@@ -2270,32 +2286,30 @@ async function openReportSpot(spot, board, steps = [], { from = "the report's sp
  *  the check solved it; `menus` are wider Bet sizing for it, widest first
  *  (`browseMenus`): the first one the machine has room for is kept, and with
  *  room for none the check's own sizes. `steps` are the hand's own steps to
- *  the decision, found again in the tree that was built (`browsePath`). */
+ *  the decision, found again in the tree that was built (`browsePath`), and
+ *  `path` is that place where it is known (three players). */
 async function openHandSpot(hand) {
-  // what fails on the way is said: the click has nobody else to tell
+  // what fails on the way is said, not lost: the click has nobody to tell
   try { await handSpot(hand); } catch (e) { reportError(e, () => openHandSpot(hand)); }
 }
-async function handSpot({ spot, board, menus = [], steps = [], player, cell }) {
+async function handSpot({ spot, board, menus = [], steps = [], path: known = null, player, cell }) {
   const tries = [...menus.map(m => ({ ...spot, ...m })), spot];
   const from = 'the hand from My Hands';
   showTab('setup');
   toast(`hand loaded on ${board} — building…`);
   let built = false;
   for (let i = 0; i < tries.length && !built; i++) {
-    if (isMultiway(spot)) {
-      setSetupPlayers(spotPlayerCount(spot)); // a flop that three players saw
-      await fillMultiwayForm(tries[i], { ranges: i === 0, from });
-    } else await applySpot(tries[i], board, { ranges: i === 0, from });
+    await applySpot(tries[i], board, { ranges: i === 0, from });
     refreshSession();
     const last = i === tries.length - 1;
     // a wider tree the server refuses (not enough memory) is no error: the
     // next one down is tried; only the first build asks before it discards
-    const ok = await buildTree({ quiet: !last, sure: i > 0, solving: true });
+    const ok = await buildTree({ quiet: !last, sure: i > 0 });
     if (ok === false) return;
     built = ok && (last || roomFor(state.treeInfo));
   }
   // the hand's line in this tree, read before the solve takes the machine
-  const path = await browsePath(steps, p => api.node(p));
+  const path = known || await browsePath(steps, p => api.node(p, true));
   startSolve();
   browser.path = path;
   browser.player = player;
@@ -2316,14 +2330,16 @@ const reports = initReports({
   },
   toast,
   onError: reportError,
-  currentSpot: opts => (setupPlayers > 3 ? null : currentSpotRequest(opts)),
+  currentSpot: opts => (setupPlayers === 4 ? null : currentSpotRequest(opts)),
   villains: () => {
     const pf = browser.preflop;
-    // reports are for two players: the models of three belong to another spot
-    const p = pf?.villains?.length === 2 ? pf.villains.findIndex(Boolean) : -1;
-    if (p < 0) return null;
-    const { name, stats } = pf.villains[p];
-    return { player: p, name, stats, aggressor: pf.aggressor, pot_type: pf.pot_type ?? null };
+    if (!pf?.villains || pf.villains.length > 2) return null;
+    for (const [side, p] of [['oop', 0], ['ip', 1]]) {
+      const v = pf.villains[p] ?? pf.villains[side];
+      if (v) return { player: p, name: v.name, stats: v.stats, aggressor: pf.aggressor,
+        pot_type: pf.pot_type ?? null };
+    }
+    return null;
   },
   openInBrowse: openReportSpot,
   // a card of a turn or river report: the open solve at that line
@@ -2346,39 +2362,32 @@ const myHands = initMyHands({
 });
 handsBusy = myHands.busy;
 $('status-pill').addEventListener('click', () => { if (handsBusy()) showTab('hands'); });
-/** A decision of the open solve in Browse, with these two cards picked. */
-function showLine(path, player, hand) {
-  browser.leaveSizes();
-  browser.path = path;
-  browser.player = player;
-  browser.selectedCell = browseCell(hand);
-  showTab('browse');
-}
-/** A flop that Practice solved for one hand, in Browse at a decision of it. */
-async function openPracticeFlop(solve, spot, path, player, hand) {
-  if (state.building || state.loading || !await mayGo('opening this flop')) return;
-  const from = 'the flop from Practice';
-  try {
-    await whileOpening(async () => {
-      await api.practiceFlopsOpen(solve);
-      await showOpened(2, { saved: false, from });
-    });
-  } catch (e) {
-    if (e.status !== 410) return reportError(e);
-    // the round is over or goes on with another flop: this one is solved again
-    await openReportSpot(spot, spot.board, path, { from, sure: true });
-    if (!state.built) return;
-  }
-  showLine(path, player, hand);
-}
 // PRACTICE: hands dealt again from the user's leaks and the open solves
 const practice = initPractice({
+  sizes: () => ({ allin_threshold: allinThresholdRequest(+$('cfg-allinthr').value), add_allin: $('cfg-addallin').checked,
+    max_raises: 10, oop: collectSizes('oop'), ip: collectSizes('ip') }),
+  openFlop: async (solve, spot, path, player, hand) => {
+    if (state.building || state.loading) return;
+    state.loading = true;
+    refreshSession();
+    try {
+      if (!await loadPicked({solve})) return;
+      browser.path = path;
+      browser.player = player;
+      browser.selectedCell = browseCell(hand);
+      showTab('browse');
+    } finally { state.loading = false; refreshSession(); }
+  },
   el: $('practice'),
   toast,
   openInMyHands: (session, id, k) => { showTab('hands'); myHands.openAt(session, id, k); },
-  openLine: showLine,
-  openFlop: openPracticeFlop,
-  sizes: betSizing,
+  openLine: (path, player, hand) => {
+    browser.leaveSizes();
+    browser.path = path;
+    browser.player = player;
+    browser.selectedCell = browseCell(hand);
+    showTab('browse');
+  },
   goTab: showTab,
 });
 // Browse's TURN REPORT / RIVER REPORT button at the card picker
@@ -2414,33 +2423,35 @@ if (lastSpot3) fillSeatFields(lastSpot3);
 if (lastSpot4) fillSeatFields(lastSpot4);
 if (lastSpot) applySpotToSetup(lastSpot, { ranges: false }).catch(() => {});
 
-// On refresh the loaded spot wins over local preferences, even mid-solve and
-// whoever built it: this browser, another one or a program.
+// On refresh the loaded spot wins over local preferences, even mid-solve.
 (async () => {
   let want = await api.detectSpot(await serverLevel);
-  enableFourEngine($('run-four-engine'), await serverLevel, hasFourGpu());
+  enableFourEngine($('run-four-engine'), hasFourGpu());
   $('players-four').disabled = !hasFourPlayers();
   $('players-four').classList.toggle('hidden', !hasFourPlayers());
   const st = await api.status().catch(() => null);
   if (want === 2 && !st?.tree) want = lastPlayers === 4 && !hasFourPlayers() ? 2 : lastPlayers;
-  if (want !== setupPlayers) setSetupPlayers(want);
-  const held = st?.tree && spotPlayerCount(st.spot_request) === want ? st.spot_request : null;
+  // a spot the server holds is what the form shows, even in a browser that
+  // never built it; otherwise the last one built here
+  const last = want === 4 ? lastSpot4 : want === 3 ? lastSpot3 : lastSpot;
+  const held = st?.spot_request && spotPlayerCount(st.spot_request) === want ? st.spot_request : null;
   if (want > 2) {
-    const saved = want === 4 ? lastSpot4 : lastSpot3;
-    await rangesReady.catch(() => {});
-    if (held || saved) {
-      const ranges = want === 4 || (!!held && spotFingerprint(held) !== spotFingerprint(saved));
-      await fillMultiwayForm(held || saved, { ranges }).catch(e => reportError(e, null, 'SETUP not updated'));
-      if (held && want === 4 && st.algorithm) $('run-four-algo').value = st.algorithm;
-    } else if (want === 4) await fillFourRanges().catch(reportError);
+    if (held && spotFingerprint(held) !== spotFingerprint(last)) {
+      await rangesReady.catch(() => {}); // the starting ranges must not land on top
+      await fillMultiwayForm(held).catch(() => {});
+    } else if (last) {
+      await fillMultiwayForm(last, { ranges: false }).catch(() => {});
+    }
+    if (held && st.algorithm && want === 4) $('run-four-algo').value = st.algorithm;
   }
+  if (want !== setupPlayers) setSetupPlayers(want);
   await positionsReady;
-  if (want === 2 && held && spotFingerprint(held) !== spotFingerprint(lastSpot)) {
-    await rangesReady.catch(() => {}); // the starting ranges must not land on top
-    await applySpotToSetup(held).catch(e => reportError(e, null, 'SETUP not updated'));
-  } else if (want === 2 && held && serverKeepsPositions) {
-    // the server's names for the spot win over the ones this browser
-    // remembered (they may have been typed somewhere else)
+  if (want === 2 && held && spotFingerprint(held) !== spotFingerprint(last)) {
+    await rangesReady.catch(() => {});
+    await applySpotToSetup(held).catch(() => {});
+  } else if (want === 2 && serverKeepsPositions && held) {
+    // the server's names for the two-player spot it holds win over the ones
+    // this browser remembered (they may have been typed somewhere else)
     setPositionFields(held.positions);
   }
   refreshSession();

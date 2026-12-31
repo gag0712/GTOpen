@@ -16,8 +16,7 @@ use crate::{
         equity::EquityTable,
         leaf3::{constant_net3, OUTPUTS3},
         leafnet::constant_net,
-        three_way::tests::small,
-        PreflopConfig,
+        three_way, PreflopConfig,
     },
     side_game::SideGame,
 };
@@ -60,13 +59,13 @@ fn game_with(n: usize, blockers: bool, exact: bool, side_game: Option<SideGame>)
     cfg.side_game = side_game;
     let mut s = PreflopSolver::new(cfg, table()).unwrap();
     if exact {
-        s.set_three_way_table(small()).unwrap();
+        s.set_multiway_equity_model(three_way::MODEL).unwrap();
     }
     with_nets(s)
 }
 
-/// The three-player net, and the heads-up net too, held still: both
-/// corrections are on at once.
+/// The three-player net and the heads-up net, both corrections on at once.
+/// They stay as they are until a test refreshes them.
 fn with_nets(mut s: PreflopSolver) -> PreflopSolver {
     let heads_up: Vec<f32> = (0..2 * NUM_CLASSES)
         .map(|k| 0.03 * (((k * 5) % 7) as f32 - 3.0) / 3.0)
@@ -76,6 +75,7 @@ fn with_nets(mut s: PreflopSolver) -> PreflopSolver {
     s.set_leaf_schedule(u32::MAX, Some(1.0));
     s.install_leaf3_net(Arc::new(constant_net3(&pattern(0.04, 0.01))))
         .unwrap();
+    s.leaf_refresh_every(u32::MAX);
     s
 }
 
@@ -206,10 +206,10 @@ fn three_player_corrections_match_the_cpu() {
     }
 }
 
-/// What the test above leans on, held without a card: in each of its games
-/// both nets move a gap or a value by far more than the tolerance it compares
-/// to. The rounds here are the processor's; the device's leave the same
-/// strategies (`learning_with_the_three_player_net_mirrors_the_cpu`).
+/// What the test above and the one with payouts lean on, held without a card:
+/// in each of their games the nets move a gap or a value by far more than the
+/// tolerance they compare to. The rounds here are the processor's; the device's
+/// leave the same strategies (`learning_with_the_three_player_net_mirrors_the_cpu`).
 #[test]
 fn the_test_nets_move_the_values() {
     for (n, blockers, exact) in GAMES {
@@ -448,7 +448,7 @@ fn a_refresh_on_the_card_matches_the_host_refresh() {
         }
         let round = s.iteration;
         assert_eq!(g.large_game().is_some(), plan == "large", "{at}");
-        assert!(g.can_refresh_leaf3_gpu(&s), "{at}");
+        assert!(g.can_refresh_leaf3_gpu(&s) && g.runs_the_nets(&s), "{at}");
         let before = s.leaf3.as_ref().unwrap().corr.clone();
         assert!(g.refresh_leaf3_on_gpu(&mut s, round).unwrap(), "{at}");
         // the host's copy is one refresh behind until a snapshot is published

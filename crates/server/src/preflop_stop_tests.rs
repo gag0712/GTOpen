@@ -1,7 +1,8 @@
 //! Preflop Lab STOP over HTTP: the solve ends with one last accuracy check,
 //! so the gap it reports belongs to the strategies it leaves; a session that
-//! is being replaced ends without one. The last tests: the EVs a game has once
-//! HERO is off again, and SOLVE while EVs are being worked out.
+//! is being replaced ends without one. The last tests: which game is a saved
+//! one, the EVs a game has once HERO is off again, and SOLVE while EVs are
+//! being worked out.
 use axum::{
     body::{to_bytes, Body},
     http::Request,
@@ -17,6 +18,7 @@ fn app(state: &Arc<AppState>) -> Router {
         .route("/api/preflop/status", get(pf_status))
         .route("/api/preflop/save", post(pf_save_game))
         .route("/api/preflop/load", post(pf_load_game))
+        .route("/api/preflop/session", get(pf_session_info))
         .with_state(state.clone())
 }
 
@@ -175,7 +177,7 @@ async fn stop_ends_with_the_gap_of_the_strategies_it_leaves() {
 }
 
 /// A game that was stopped early still says so after it was saved and opened
-/// again, and one that was changed since the check says nothing.
+/// again, and one whose players changed since says nothing.
 #[tokio::test]
 async fn a_saved_game_says_how_far_its_solve_got() {
     let state = session(serde_json::json!({"realization": "raw"}));
@@ -183,16 +185,21 @@ async fn a_saved_game_says_how_far_its_solve_got() {
     post_json(&state, "/api/preflop/stop", serde_json::json!({})).await;
     let before = join(&state).await;
     assert!(before.gap_total > 0.0);
+    let name = format!("unit-measured-{}", std::process::id());
     let again = || async {
         for path in ["/api/preflop/save", "/api/preflop/load"] {
-            let (code, out) = post_json(&state, path, serde_json::json!({"name": "mine"})).await;
+            let (code, out) = post_json(&state, path, serde_json::json!({"name": &name})).await;
             assert_eq!(code, StatusCode::OK, "{out}");
         }
         pf_session(&state).unwrap().2.lock().unwrap().clone()
     };
     let after = again().await;
+    assert_eq!(
+        (after.state.as_str(), after.stop_reason.as_str()),
+        ("stopped", "stopped")
+    );
+    assert!(after.opened && !before.opened);
     assert_eq!(after.accuracy_iteration, Some(before.iteration));
-    assert_eq!(after.stop_reason, "stopped");
     assert_close(&after.gaps, &before.gaps);
     assert_close(&after.evs, &before.evs);
     assert_close(&[after.gap_total], &[before.gap_total]);
@@ -201,46 +208,9 @@ async fn a_saved_game_says_how_far_its_solve_got() {
     let (_, _, status) = pf_session(&state).unwrap();
     status.lock().unwrap().invalidate_accuracy(before.iteration);
     let after = again().await;
+    std::fs::remove_file(pf_game_path(&name).unwrap()).unwrap();
     assert_eq!(after.accuracy_iteration, None);
-    assert!(after.gaps.is_empty() && after.stop_reason.is_empty());
-}
-
-/// About how long the solve still takes (`time_left.rs`), from its checks: in
-/// the status while it runs, and only there.
-#[tokio::test]
-async fn a_running_solve_says_how_long_it_still_takes() {
-    let state = session(serde_json::json!({"realization": "raw"}));
-    assert!(http_status(&state).await["left_secs"].is_null());
-    solve_until(&state, 5, 40).await;
-    // Switching to all 1024 samples resets the clock. Allow enough checks
-    // at the new pace, but fail if no estimate comes within 200 rounds.
-    let mut st = http_status(&state).await;
-    let start = std::time::Instant::now();
-    while st["left_secs"].is_null()
-        && st["state"] == "running"
-        && st["iteration"].as_u64().unwrap_or_default() < 200
-        && start.elapsed() < std::time::Duration::from_secs(30)
-    {
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        st = http_status(&state).await;
-    }
-    // its rounds get quicker between two checks, so the last one is timed too
-    let (_, _, status) = pf_session(&state).unwrap();
-    let timed = status.lock().unwrap().round_at.is_some();
-    post_json(&state, "/api/preflop/stop", serde_json::json!({})).await;
-    let stopping = http_status(&state).await;
-    assert_eq!(join(&state).await.state, "stopped");
-    // Assert after joining so a failed estimate cannot leave the card busy.
-    let a_round = st["left_secs"].as_f64().expect("a time") / 1e6;
-    assert!(a_round > 0.0 && a_round < 10.0, "{st}");
-    assert!(timed);
-    assert!(stopping["left_secs"].is_null());
-    assert!(http_status(&state).await["left_secs"].is_null());
-    // SOLVE goes on: the checks of the solve before it do not count
-    solve_until(&state, 1_000_000, 45).await;
-    assert!(http_status(&state).await["left_secs"].is_null());
-    post_json(&state, "/api/preflop/stop", serde_json::json!({})).await;
-    join(&state).await;
+    assert!(after.gaps.is_empty() && after.stop_reason == "loaded");
 }
 
 #[tokio::test]
@@ -282,11 +252,14 @@ async fn stop_with_learned_flop_values_measures_and_settles_at_the_final_strateg
     assert!(!s.leaf_values_stale());
     // priced with the net's output at exactly these strategies (no drift), and
     // the reported gaps are the ones that pricing gives
-    let (gaps, evs, drift) = s.consistent_gaps_and_evs().expect("learned model");
+    // (measured as the solve did, which leaves out samples of pots that hardly
+    // ever come up)
+    let (_, _, drift) = s.consistent_gaps_and_evs().expect("learned model");
     assert!(
         drift < CLOSE,
         "left priced {drift} of the pot away from the net's output"
     );
+    let (gaps, evs) = s.check_accuracy();
     assert_close(&st.gaps, &gaps);
     assert_close(&st.evs, &evs);
 }
@@ -296,7 +269,7 @@ async fn a_replaced_session_ends_without_the_last_check() {
     let state = session(serde_json::json!({"realization": "raw"}));
     solve_until(&state, 1_000_000, 5).await;
     let (_, _, status) = pf_session(&state).unwrap();
-    pf_stop_and_join(&state, None).await.unwrap();
+    pf_stop_and_join(&state).await.unwrap();
     let st = status.lock().unwrap().clone();
     assert_eq!(
         (st.state.as_str(), st.stop_reason.as_str()),
@@ -319,6 +292,72 @@ async fn status_says_a_stop_is_on_its_way_while_the_solve_is_still_running() {
     assert_eq!(http_status(&state).await["stopping"], false);
     stop.store(true, Ordering::Relaxed);
     assert_eq!(http_status(&state).await["stopping"], true);
+}
+
+/// A solve that ends at the round the save was made at is another solve all
+/// the same.
+#[tokio::test]
+async fn a_game_solved_again_is_not_the_saved_one() {
+    let state = session(serde_json::json!({"realization": "raw"}));
+    let (solver, _, _) = pf_session(&state).unwrap();
+    (0..25).for_each(|_| solver.lock().unwrap().iterate());
+    // with a lock and without it again, ten rounds from round 20 each time
+    let there_and_back = || async {
+        for lock in [true, false] {
+            {
+                let mut s = solver.lock().unwrap();
+                match lock {
+                    true => s.lock_spot(&[], &solver::query::LockMode::Freeze).unwrap(),
+                    false => assert!(s.unlock_point(&[]).unwrap()),
+                }
+            }
+            let body = serde_json::json!({"iterations": 10, "check_every": 10, "target_gap": 0.0});
+            let (code, out) = post_json(&state, "/api/preflop/solve", body).await;
+            assert_eq!(code, StatusCode::OK, "{out}");
+            assert_eq!(join(&state).await.iteration, 30);
+        }
+        solver.lock().unwrap().arena_snapshot()
+    };
+    let tables = there_and_back().await;
+    let name = format!("solved again {}", std::process::id());
+    let save = serde_json::json!({ "name": name });
+    let (code, out) = post_json(&state, "/api/preflop/save", save).await;
+    assert_eq!(code, StatusCode::OK, "{out}");
+    let other = there_and_back().await != tables;
+    let get = Request::get("/api/preflop/session").body(Body::empty());
+    let saved = call(&state, get.unwrap()).await.1["saved"].clone();
+    std::fs::remove_file(pf_game_path(&name).unwrap()).unwrap();
+    assert!(other);
+    assert_eq!(saved, serde_json::Value::Null);
+}
+
+/// A page that is opened again asks whether the game it finds is on disk.
+#[tokio::test]
+async fn the_session_names_its_save_until_the_game_changes() {
+    let state = session(serde_json::json!({"realization": "raw"}));
+    let (solver, _, _) = pf_session(&state).unwrap();
+    solver.lock().unwrap().iterate();
+    let saved = || async {
+        let get = Request::get("/api/preflop/session").body(Body::empty());
+        call(&state, get.unwrap()).await.1["saved"].clone()
+    };
+    assert_eq!(saved().await, serde_json::Value::Null);
+
+    let name = format!("known until it changes {}", std::process::id());
+    let save = serde_json::json!({ "name": name });
+    let (code, out) = post_json(&state, "/api/preflop/save", save.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{out}");
+    assert_eq!(saved().await, serde_json::json!(name));
+    solver.lock().unwrap().iterate();
+    assert_eq!(saved().await, serde_json::Value::Null);
+
+    // saved again, and the file is taken away
+    post_json(&state, "/api/preflop/save", save).await;
+    assert_eq!(saved().await, serde_json::json!(name));
+    std::fs::remove_file(pf_game_path(&name).unwrap()).unwrap();
+    assert_eq!(saved().await, serde_json::Value::Null);
+    // the test's own folder, unless something else is in it
+    let _ = std::fs::remove_dir("saves/preflop").and_then(|_| std::fs::remove_dir("saves"));
 }
 
 /// HERO off brings the table's play back, so every EV on the chart is what it

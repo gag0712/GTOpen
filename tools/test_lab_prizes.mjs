@@ -21,7 +21,7 @@ const acts = [{ kind: 'fold', label: 'Fold', freq: 0.8 }, { kind: 'raise', label
 const first = { kind: 'action', actor: 0, actor_pos: 'CO', pot: 1.5, actions: acts };
 const view = {
   ...first, positions: SEATS, live: SEATS.map(() => true), invested: [0, 0, 0.5, 1], reach: Array(169).fill(1), reach_prob: 1,
-  strategy: acts.flatMap(a => Array(169).fill(a.freq)), locks: [], locks_moved: false,
+  strategy: acts.flatMap(a => Array(169).fill(a.freq)), locks: [], locks_moved: false, publication: { state: 'final', iteration: 0 },
   history: [{ ...first, chosen: null }],
 };
 const chips = {
@@ -36,19 +36,16 @@ const files = {
   'with both': { ...chips, icm: { ...icm, stack_off_3p: 0.3 }, leaf_net_3p: 'v1' },
 };
 const built = [];
-let level = NET_3P_PRIZES_LEVEL, games = 0;
-const stamp = () => ({ session_id: `game ${games}`, revision: 0, lock_count: 0, locks_moved: false });
+let level = 99;
 const lists = ['archetypes', 'profiles', 'scenarios'].map(x => `/api/preflop/${x}`);
 globalThis.fetch = async (url, opt = {}) => {
   const path = String(url).split('?')[0], sent = opt.body ? JSON.parse(opt.body) : null;
   if (path === '/api/version') return reply(200, { version: '1', server_level: level });
-  if (path === '/api/preflop/session') return { ok: false, status: 400, text: async () => 'no preflop game built yet' };
-  if (path === '/api/preflop/status') return reply(200, { state: 'idle', iteration: 0, ...stamp() });
+  if (path === '/api/preflop/status') return reply(200, { state: 'idle', iteration: 0 });
   if (path === '/api/preflop/estimate') return reply(200, { ok: true, nodes: 1000, mem_bytes: 1e6 });
-  if (path === '/api/preflop/spot') { games++; built.push(sent); return reply(200, { nodes: 1000, lock_state: stamp() }); }
-  if (path === '/api/preflop/node') return reply(200, { ...view, publication: { state: 'final', iteration: 0, ...stamp() } });
-  if (path === '/api/preflop/locks') return reply(200, { locks: [], lock_state: stamp() });
-  if (path === '/api/preflop/load') { games++; return reply(200, { config: files[sent.name], seats: SEATS.map(() => ({})), iteration: 0, lock_state: stamp() }); }
+  if (path === '/api/preflop/spot') { built.push(sent); return reply(200, { nodes: 1000 }); }
+  if (path === '/api/preflop/node') return reply(200, view);
+  if (path === '/api/preflop/load') return reply(200, { config: files[sent.name], seats: SEATS.map(() => ({})), iteration: 0 });
   if (path === '/api/preflop/saves') return reply(200, Object.keys(files));
   if (path === '/api/preflop/capabilities') return reply(200, {});
   if (lists.includes(path)) return reply(200, []);
@@ -70,7 +67,7 @@ const box = panel.querySelectorAll('input').find(e => e.type === 'checkbox');
 const prizes = async on => { box.checked = on; await box.fire('change'); };
 const stage = id => set(panel.querySelector('select'), id);
 const rate = panel.querySelectorAll('input').find(e => e.placeholder === '0.4');
-const load = async name => { await set(els.savedSel, name); await wait(20); };
+const load = async name => { await set(els.savedSel, name); await els.loadGame.click(); await wait(20); };
 /** BUILD GAME, and what it sent of the two: the rate and the net. */
 const build = async () => {
   built.length = 0;
@@ -119,7 +116,7 @@ await stage('t2');
 assert.deepEqual(await build(), BOTH, 'or another stage is picked');
 
 // ----- a server from before the two -----
-level--;
+level = NET_3P_PRIZES_LEVEL - 1;
 await set(els.preset, els.preset.options.find(o => /6-max/i.test(o.textContent)).value);
 assert.deepEqual(await build(), [undefined, 'v1'], 'a cash game has the net as before');
 await prizes(true);

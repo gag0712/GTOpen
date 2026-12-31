@@ -4,7 +4,9 @@
 //! traversal carries the traverser's reach and both opponents' reaches;
 //! terminals use the exact three-player evaluators in `eval`. Chance nodes
 //! parallelize over cards and fold suit-isomorphic cards onto one
-//! representative, as the heads-up solver does.
+//! representative, as the heads-up solver does. Big branches of the betting go
+//! to several threads as well (`each_action`); how the work is shared out
+//! changes no digit of the answers.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -21,7 +23,6 @@ use super::{
 };
 use crate::{
     cfr::{regret_match, regret_match_inplace, regret_match_q, Algorithm, Discounts, RunOptions},
-    exit::Exit,
     scratch::Buf,
     store::{Storage, Store},
     tree::SENTINEL,
@@ -30,8 +31,6 @@ use crate::{
 /// The three players' reaches, once or several times over: a walk gives a row
 /// of values for each (`EvalMode::Both` gives two rows for one).
 pub(super) type Reaches<'a> = &'a [[&'a [f32]; NP]];
-/// The player model put on each of the three, if any.
-pub(super) type Models = [Option<Arc<crate::query::PlayerModel>>; NP];
 /// The walk that goes on below a dealt card.
 type Below<'a> = &'a (dyn Fn(Part, Reaches, Dealt, &mut [f32], &mut Spare) + Sync);
 
@@ -207,6 +206,27 @@ pub struct MwProgress {
     pub elapsed_secs: f64,
 }
 
+impl MwProgress {
+    /// From each player's value and gain in chips.
+    pub(crate) fn new(
+        iteration: u32,
+        evs: [f64; NP],
+        gaps: [f64; NP],
+        pot: f64,
+        elapsed_secs: f64,
+    ) -> MwProgress {
+        let mean = gaps.iter().sum::<f64>() / NP as f64;
+        MwProgress {
+            iteration,
+            gaps,
+            evs,
+            exploit_chips: mean,
+            exploit_pct_pot: mean / pot * 100.0,
+            elapsed_secs,
+        }
+    }
+}
+
 /// What a player's hands play in a read-only traversal.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EvalMode {
@@ -220,6 +240,56 @@ enum EvalMode {
 impl EvalMode {
     fn rows(self) -> usize {
         1 + (self == EvalMode::Both) as usize
+    }
+}
+
+/// Asked in the middle of a round or an accuracy check: whether to give it up.
+pub type Quit<'a> = &'a (dyn Fn() -> bool + Sync);
+
+/// Lets a walk be given up before its end.
+pub(super) struct Exit<'a> {
+    quit: Quit<'a>,
+    /// `quit` said yes: the rest of the walk is left out.
+    left: AtomicBool,
+}
+
+impl<'a> Exit<'a> {
+    pub(super) fn when(quit: Quit<'a>) -> Exit<'a> {
+        let left = AtomicBool::new(false);
+        Exit { quit, left }
+    }
+
+    /// Whether something was left out, so that what the nodes above it add up
+    /// is not whole. Once this is true it stays true, and no decision learns
+    /// from it.
+    fn left(&self) -> bool {
+        self.left.load(Ordering::Relaxed)
+    }
+
+    /// The same, with `quit` asked first.
+    fn now(&self) -> bool {
+        if !self.left() && (self.quit)() {
+            self.left.store(true, Ordering::Relaxed);
+        }
+        self.left()
+    }
+}
+
+/// One round as its walks see it.
+struct Round<'a> {
+    disc: Discounts,
+    /// Asked at every node: a river has no cards to ask before.
+    exit: Exit<'a>,
+    /// Some decision has learned from it.
+    learned: AtomicBool,
+}
+
+impl Round<'_> {
+    /// (written once, for all threads read it at every decision)
+    fn note_learned(&self) {
+        if !self.learned.load(Ordering::Relaxed) {
+            self.learned.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -237,20 +307,19 @@ pub struct MwSolver {
     pub use_isomorphism: bool,
     /// Fixed strategies by node (na*nh, action-major).
     pub locks: std::collections::HashMap<u32, Vec<f32>>,
-    /// Human-readable label per locked node (shown in the Browse lock list).
+    /// Display labels of the locked nodes (path descriptions).
     pub lock_labels: std::collections::HashMap<u32, String>,
-    /// The model put on each player, read through `MwSolver::model_of`.
-    pub(super) models: Models,
-    /// Undo/redo journal for UI/API lock edits (session-only, not saved).
-    pub(crate) lock_history: crate::lock_history::LockHistory<Models>,
-    /// A lock was set, changed or removed since the last solve step: what the
-    /// averages hold answers another game (`restart_after_locks`).
+    /// Undo/redo of lock edits (session only, never saved).
+    pub(crate) lock_history: crate::lock_history::LockHistory,
+    /// A lock was set, changed or removed since the last round: the next
+    /// solve restarts for it (`restart_after_locks`).
     pub(crate) locks_moved: bool,
+    /// The last round was given up when some decisions had learned from it.
+    part_learned: bool,
     sym_dirty: bool,
     shelves: Vec<Shelf>,
 }
 
-/// A new array of player `p`: regrets or predictions (`signed`), or sums.
 fn new_store(spot: &MwSpot, storage: Storage, p: usize, signed: bool) -> Store {
     let len = spot.tree.data_size[p];
     match storage {
@@ -261,11 +330,48 @@ fn new_store(spot: &MwSpot, storage: Storage, p: usize, signed: bool) -> Store {
 }
 
 impl MwSolver {
+    /// Convert learned arenas without restarting the solve.
+    pub fn keep_in(&mut self, storage: Storage) {
+        if storage == self.storage {
+            return;
+        }
+        let spot = self.spot.clone();
+        let change = |stores: &mut [Store; NP], signed: bool| {
+            for (p, store) in stores.iter_mut().enumerate() {
+                let new = new_store(&spot, storage, p, signed);
+                let nodes = spot.tree.nodes.par_iter().enumerate();
+                let blocks = nodes
+                    .filter(|(_, n)| n.kind == KIND_ACTION && n.player as usize == p)
+                    .map(|(i, n)| {
+                        let len = n.num_children as usize * spot.hands[p].len();
+                        (i as u32, n.data_offset, len)
+                    });
+                new.take_over(store, blocks);
+                *store = new;
+            }
+        };
+        change(&mut self.regrets, true);
+        change(&mut self.strat, false);
+        if let Some(preds) = &mut self.preds {
+            change(preds, true);
+        }
+        self.storage = storage;
+    }
+
     pub fn new(spot: Arc<MwSpot>, storage: Storage) -> MwSolver {
-        let new = |signed| std::array::from_fn(|p| new_store(&spot, storage, p, signed));
+        let nn = spot.tree.nodes.len();
+        let ds = spot.tree.data_size;
+        let signed = |len: u64| match storage {
+            Storage::F32 => Store::f32(len),
+            Storage::Compressed => Store::i16(len, nn),
+        };
+        let unsigned = |len: u64| match storage {
+            Storage::F32 => Store::f32(len),
+            Storage::Compressed => Store::u16(len, nn),
+        };
         MwSolver {
-            regrets: new(true),
-            strat: new(false),
+            regrets: std::array::from_fn(|p| signed(ds[p])),
+            strat: std::array::from_fn(|p| unsigned(ds[p])),
             preds: None,
             spot,
             storage,
@@ -275,9 +381,9 @@ impl MwSolver {
             use_isomorphism: true,
             locks: Default::default(),
             lock_labels: Default::default(),
-            models: Default::default(),
             lock_history: Default::default(),
             locks_moved: false,
+            part_learned: false,
             sym_dirty: false,
             shelves: (0..SHELVES).map(|_| Shelf::default()).collect(),
         }
@@ -300,8 +406,13 @@ impl MwSolver {
         if self.preds.is_some() {
             return;
         }
-        let new = |p| new_store(&self.spot, self.storage, p, true);
-        self.preds = Some(Box::new(std::array::from_fn(new)));
+        let nn = self.spot.tree.nodes.len();
+        let ds = self.spot.tree.data_size;
+        let mk = |len: u64| match self.storage {
+            Storage::F32 => Store::f32(len),
+            Storage::Compressed => Store::i16(len, nn),
+        };
+        self.preds = Some(Box::new(std::array::from_fn(|p| mk(ds[p]))));
     }
 
     #[inline]
@@ -314,39 +425,67 @@ impl MwSolver {
         node.live & (1 << p) == 0 && self.spot.icm.is_none()
     }
 
+    /// Player `p` is in where this tree begins: a branch (`resize`) can begin
+    /// after a fold, and then `p` decides nothing in it.
+    fn plays(&self, p: usize) -> bool {
+        self.node(0).live & (1 << p) != 0
+    }
+
     pub fn iterate(&mut self) {
         self.iterate_until(&|| false);
     }
 
-    /// One round that is left as soon as `quit` says so. Returns whether it
-    /// was completed. The decisions it had finished keep what they learned
-    /// and the others stay as they were, which a later round evens out, so it
-    /// does not count as a round. A first round that is left goes back to the
-    /// untouched spot: it has nothing worth showing yet.
-    pub fn iterate_until(&mut self, quit: &(dyn Fn() -> bool + Sync)) -> bool {
-        let exit = Exit::when(quit);
+    /// `iterate`, given up as soon as `quit` says so: false when it was. Such
+    /// a round is not counted. The decisions it was done with keep what they
+    /// learned and learn it again in the next round, which does no harm.
+    pub fn iterate_until(&mut self, quit: Quit) -> bool {
+        self.learn(std::array::from_fn(|p| self.plays(p)), quit)
+    }
+
+    /// Whether the last round was given up partway and has changed something
+    /// all the same. Given up before its first decision was done with, it has
+    /// not, and what was measured before it still holds.
+    pub fn part_learned(&self) -> bool {
+        self.part_learned
+    }
+
+    /// A round in which only the players in `who` learn.
+    pub(super) fn learn(&mut self, who: [bool; NP], quit: Quit) -> bool {
         if self.algo == Algorithm::PcfrPlus {
             self.ensure_preds();
         }
         self.sym_dirty = true;
         let moved = std::mem::take(&mut self.locks_moved);
         self.iteration += 1;
-        let ahead = self.regrets_ahead;
-        let disc = Discounts::multiway(self.algo, self.spot.board.len(), self.iteration, ahead);
-        let done = self.on_few(self.part_from(0), || {
-            (0..NP).all(|p| {
-                self.sweep(p, &disc, &exit);
-                !exit.left()
-            })
+        let round = Round {
+            disc: Discounts::for_solve(self.algo, self.spot.board.len(), self.iteration)
+                .regrets_ahead(self.algo, self.iteration, self.regrets_ahead),
+            exit: Exit::when(quit),
+            learned: AtomicBool::new(false),
+        };
+        let at = self.part_from(0);
+        self.on_few(at, || {
+            let learn = (0..NP).filter(|&p| who[p]);
+            learn.for_each(|p| self.sweep(at, p, &round));
         });
+        let done = !round.exit.left();
+        self.part_learned = !done && round.learned.into_inner();
         if !done {
             self.iteration -= 1;
             self.locks_moved = moved;
-            if self.iteration == 0 {
-                self.reset_arenas();
-            }
         }
         done
+    }
+
+    /// Player p's part of a round.
+    fn sweep(&self, at: Part, p: usize, round: &Round) {
+        let reach = self.spot.weights.each_ref().map(|w| &w[..]);
+        let (dealt, spare) = (Dealt::default(), &mut self.spare());
+        if opponents_dead(p, &reach) {
+            return self.fade(at, p, reach[p], dealt, round, spare);
+        }
+        let mut out = vec![0f32; reach[p].len()];
+        self.cfr(at, p, reach, dealt, round, &mut out, spare);
     }
 
     /// Buffers for a walk on this thread, back on their shelf once it is done.
@@ -359,23 +498,6 @@ impl MwSolver {
         }
     }
 
-    /// Player p's part of a round.
-    fn sweep(&self, p: usize, disc: &Discounts, exit: &Exit<'_>) {
-        let reach = self.spot.weights.each_ref().map(|w| &w[..]);
-        let mut out = vec![0f32; reach[p].len()];
-        let (dealt, spare) = (Dealt::default(), &mut self.spare());
-        self.cfr(
-            self.part_from(0),
-            p,
-            reach,
-            dealt,
-            disc,
-            exit,
-            &mut out,
-            spare,
-        );
-    }
-
     /// Does `walk`, which goes through `at`, with the `FEW` where that is little
     /// work. A thread that is in a pool already stays there.
     pub(super) fn on_few<T: Send>(&self, at: Part, walk: impl FnOnce() -> T + Send) -> T {
@@ -385,16 +507,6 @@ impl MwSolver {
             Some(few) => few.install(walk),
             None => walk(),
         }
-    }
-
-    /// The part of a round in which player p learns, and nobody else.
-    #[cfg(all(test, feature = "card"))]
-    pub(super) fn learn(&mut self, p: usize) {
-        self.sym_dirty = true;
-        self.iteration += 1;
-        let ahead = self.regrets_ahead;
-        let disc = Discounts::multiway(self.algo, self.spot.board.len(), self.iteration, ahead);
-        self.sweep(p, &disc, &Exit::when(&|| false));
     }
 
     /// The children of `node`: by action, or by card with `SENTINEL` for none.
@@ -546,6 +658,8 @@ impl MwSolver {
         let na = node.num_children as usize;
         let n = na * nh;
         let off = node.data_offset;
+        // Copied out of `disc` for speed: see `Solver::update_node`.
+        let (pos, neg, fade) = (disc.pos, disc.neg, disc.strat);
         let preds = if self.algo == Algorithm::PcfrPlus {
             self.preds.as_deref()
         } else {
@@ -565,10 +679,9 @@ impl MwSolver {
                     let base = a * nh;
                     for i in 0..nh {
                         let r = regrets[base + i];
-                        let d = if r > 0.0 { disc.pos } else { disc.neg };
+                        let d = if r > 0.0 { pos } else { neg };
                         regrets[base + i] = r * d + (vals[base + i] - out[i]);
-                        strat[base + i] =
-                            strat[base + i] * disc.strat + reach_p[i] * sigma[base + i];
+                        strat[base + i] = strat[base + i] * fade + reach_p[i] * sigma[base + i];
                     }
                 }
                 if let Some(pr) = preds {
@@ -601,7 +714,7 @@ impl MwSolver {
                 let rq = unsafe { rq.slice(off, n) };
                 let sq = unsafe { sq.slice(off, n) };
                 let kr = unsafe { rscale.read_at(node_idx as usize) } / 32767.0;
-                let kss = unsafe { sscale.read_at(node_idx as usize) } / 65535.0 * disc.strat;
+                let kss = unsafe { sscale.read_at(node_idx as usize) } / 65535.0 * fade;
                 let mut room = spare.take(2 * n);
                 let (rbuf, sbuf) = room[..2 * n].split_at_mut(n);
                 let (mut rmax, mut smax) = (0f32, 0f32);
@@ -609,7 +722,7 @@ impl MwSolver {
                     let base = a * nh;
                     for i in 0..nh {
                         let qv = rq[base + i];
-                        let d = if qv > 0 { disc.pos } else { disc.neg };
+                        let d = if qv > 0 { pos } else { neg };
                         let nr = qv as f32 * kr * d + (vals[base + i] - out[i]);
                         rbuf[base + i] = nr;
                         rmax = rmax.max(nr.abs());
@@ -659,8 +772,8 @@ impl MwSolver {
     }
 
     /// Vector CFR traversal for traverser `p`. Both opponents have hands left
-    /// (`fade` is for where one has none), and `out` must be zeroed. Once
-    /// `exit` was taken `out` is not whole: nothing is learned from it and the
+    /// (`fade` is for where one has none), and `out` must be zeroed. Once the
+    /// round is given up `out` is not whole: nothing is learned from it and the
     /// caller throws it away.
     #[allow(clippy::too_many_arguments)]
     fn cfr(
@@ -669,12 +782,11 @@ impl MwSolver {
         p: usize,
         reach: [&[f32]; NP],
         dealt: Dealt,
-        disc: &Discounts,
-        exit: &Exit<'_>,
+        round: &Round,
         out: &mut [f32],
         spare: &mut Spare,
     ) {
-        if exit.left() {
+        if round.exit.now() {
             return;
         }
         let node = self.node(at.node);
@@ -701,12 +813,12 @@ impl MwSolver {
             KIND_CHANCE => {
                 let below = |c: Part, r: Reaches, d, out: &mut [f32], spare: &mut Spare| {
                     if opponents_dead(p, &r[0]) {
-                        self.fade(c, p, r[0][p], d, disc, exit, spare);
+                        self.fade(c, p, r[0][p], d, round, spare);
                     } else {
-                        self.cfr(c, p, r[0], d, disc, exit, out, spare);
+                        self.cfr(c, p, r[0], d, round, out, spare);
                     }
                 };
-                self.chance_node(at, p, &[reach], dealt, exit, out, spare, &below);
+                self.chance_node(at, p, &[reach], dealt, &round.exit, out, spare, &below);
                 mirror(out);
             }
             KIND_ACTION => {
@@ -748,16 +860,16 @@ impl MwSolver {
                     taking(reach[actor], sig(a), taken);
                     vals.fill(0.0);
                     if actor != p && gone(taken) {
-                        self.fade(below, p, reach[p], dealt, disc, exit, spare);
+                        self.fade(below, p, reach[p], dealt, round, spare);
                     } else {
                         let mut r = reach;
                         r[actor] = taken;
-                        self.cfr(below, p, r, dealt, disc, exit, vals, spare);
+                        self.cfr(below, p, r, dealt, round, vals, spare);
                     }
                     spare.put_back(room);
                 };
                 self.each_action(at, vals, spare, &value);
-                if exit.left() {
+                if round.exit.left() {
                     return;
                 }
                 let rows = sigma.chunks_exact(nh_a).zip(vals.chunks_exact(nh));
@@ -769,8 +881,9 @@ impl MwSolver {
                         hands.for_each(|((o, s), v)| *o += s * v);
                     }
                     if !self.locks.contains_key(&at.node) {
-                        let own = reach[p];
+                        let (own, disc) = (reach[p], &round.disc);
                         self.update_node(at.node, node, p, sigma, vals, out, own, disc, spare);
+                        round.note_learned();
                     }
                 }
                 spare.put_back(room);
@@ -781,44 +894,36 @@ impl MwSolver {
 
     /// `cfr` where an opponent has no hand left: nothing is won or lost any
     /// more, and p's decisions only go through what a round does to them all.
-    #[allow(clippy::too_many_arguments)]
     fn fade(
         &self,
         at: Part,
         p: usize,
         own: &[f32],
         dealt: Dealt,
-        disc: &Discounts,
-        exit: &Exit<'_>,
+        round: &Round,
         spare: &mut Spare,
     ) {
         let node = self.node(at.node);
-        if node.live & (1 << p) == 0 || exit.left() {
+        if node.live & (1 << p) == 0 || round.exit.now() {
             return; // (who has folded decides nothing)
         }
         let (na, nh) = (node.num_children as usize, own.len());
         match node.kind {
             KIND_CHANCE => {
-                let reps: Vec<u8> = self
-                    .next_cards(node, dealt)
-                    .into_iter()
+                let cards = self.next_cards(node, dealt);
+                let reps: Vec<u8> = cards
+                    .iter()
                     .filter(|n| n.card == n.stands)
                     .map(|n| n.card)
                     .collect();
-                let card = reps
-                    .first()
-                    .map_or(1, |&c| self.work(self.below(at, c as usize)));
-                let min_len = (APART / card).max(1);
+                let min_len = self.cards_at_a_time(at, &reps);
                 let par = reps.len() > min_len && rayon::current_num_threads() > 1;
                 let child_at = if par { at.unforked() } else { at };
                 let walk = |spare: &mut Spare, c: u8| {
-                    if exit.now() {
-                        return;
-                    }
                     let mut room = spare.take(nh);
                     self.without(p, c, own, &mut room[..nh]);
                     let (below, dealt) = (self.below(child_at, c as usize), dealt.push(c));
-                    self.fade(below, p, &room[..nh], dealt, disc, exit, spare);
+                    self.fade(below, p, &room[..nh], dealt, round, spare);
                     spare.put_back(room);
                 };
                 if par {
@@ -826,14 +931,12 @@ impl MwSolver {
                         .with_min_len(min_len)
                         .for_each_init(|| self.spare(), |spare, &c| walk(spare, c));
                 } else {
-                    for c in reps {
-                        walk(spare, c);
-                    }
+                    reps.iter().for_each(|&c| walk(spare, c));
                 }
             }
             KIND_ACTION if node.player as usize != p => {
                 for a in 0..na {
-                    self.fade(self.below(at, a), p, own, dealt, disc, exit, spare);
+                    self.fade(self.below(at, a), p, own, dealt, round, spare);
                 }
             }
             KIND_ACTION => {
@@ -843,16 +946,18 @@ impl MwSolver {
                 for (a, sig) in sigma.chunks_exact(nh).enumerate() {
                     let taken = &mut zeros[..nh];
                     taking(own, sig, taken);
-                    self.fade(self.below(at, a), p, taken, dealt, disc, exit, spare);
+                    self.fade(self.below(at, a), p, taken, dealt, round, spare);
                 }
-                if exit.left() {
+                if round.exit.left() {
                     return;
                 }
                 if !self.locks.contains_key(&at.node) {
                     let zeros = &mut zeros[..(na + 1) * nh];
                     zeros.fill(0.0);
                     let (vals, out) = zeros.split_at(na * nh);
+                    let disc = &round.disc;
                     self.update_node(at.node, node, p, sigma, vals, out, own, disc, spare);
+                    round.note_learned();
                 }
                 spare.put_back(room);
             }
@@ -878,6 +983,13 @@ impl MwSolver {
                 NextCard { card, stands, swap }
             })
             .collect()
+    }
+
+    /// How many of the cards `reps` below `at` go to a thread at a time:
+    /// several where each is little work.
+    fn cards_at_a_time(&self, at: Part, reps: &[u8]) -> usize {
+        let one = |&c: &u8| self.work(self.below(at, c as usize));
+        (APART / reps.first().map_or(1, one)).max(1)
     }
 
     /// What of player o's `reach` is left once card `c` has come.
@@ -940,7 +1052,8 @@ impl MwSolver {
     /// Chance node shared by all traversals: zero hands holding the dealt
     /// card, recurse once per suit orbit, synthesize the rest by permuting
     /// hand indices, then divide by the number of possible cards. `out` may
-    /// hold several rows of values, and stays as it is once `exit` was taken.
+    /// hold several rows of values, and stays as it is once the walk is given
+    /// up.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn chance_node(
         &self,
@@ -948,7 +1061,7 @@ impl MwSolver {
         p: usize,
         reach: Reaches,
         dealt: Dealt,
-        exit: &Exit<'_>,
+        exit: &Exit,
         out: &mut [f32],
         spare: &mut Spare,
         below: Below,
@@ -963,29 +1076,21 @@ impl MwSolver {
         let len = out.len();
         let mut room = spare.take(reps.len() * len);
         let values = &mut room[..reps.len() * len];
-        // (several small cards to a thread at a time)
-        let card = reps
-            .first()
-            .map_or(1, |&c| self.work(self.below(at, c as usize)));
-        let min_len = (APART / card).max(1);
-        if reps.len() > min_len && rayon::current_num_threads() > 1 {
-            let child_at = at.unforked();
-            let rows = values
-                .par_chunks_exact_mut(len)
-                .zip(&reps)
-                .with_min_len(min_len);
-            let value = |spare: &mut Spare, (values, &c): (&mut [f32], &u8)| {
-                if !exit.now() {
-                    self.card_values(child_at, reach, dealt, c, values, spare, below);
-                }
-            };
-            rows.for_each_init(|| self.spare(), value);
-        } else {
-            for (values, &c) in values.chunks_exact_mut(len).zip(&reps) {
-                if !exit.now() {
-                    self.card_values(at, reach, dealt, c, values, spare, below);
-                }
+        let min_len = self.cards_at_a_time(at, &reps);
+        let par = reps.len() > min_len && rayon::current_num_threads() > 1;
+        let child_at = if par { at.unforked() } else { at };
+        let value = |spare: &mut Spare, (values, &c): (&mut [f32], &u8)| {
+            if !exit.now() {
+                self.card_values(child_at, reach, dealt, c, values, spare, below);
             }
+        };
+        if par {
+            let rows = values.par_chunks_exact_mut(len).zip(&reps);
+            rows.with_min_len(min_len)
+                .for_each_init(|| self.spare(), value);
+        } else {
+            let rows = values.chunks_exact_mut(len).zip(&reps);
+            rows.for_each(|row| value(spare, row));
         }
         if exit.left() {
             return;
@@ -1005,19 +1110,22 @@ impl MwSolver {
         spare.put_back(room);
     }
 
-    /// Normalized cumulative strategy from the strategy arena, IGNORING any
-    /// lock on the node. Internal helper taking a verified node index from
-    /// this solver's tree so external offsets cannot reach unsafe reads.
-    pub(super) fn solved_strategy_into(&self, node_idx: u32, sigma: &mut [f32]) {
-        let node = self.node(node_idx);
-        assert_eq!(
-            node.kind, KIND_ACTION,
-            "solved_strategy_into on non-action node"
-        );
+    /// Normalized cumulative strategy (or the lock) for an action node.
+    pub fn average_strategy_into(&self, node_idx: u32, node: &MwNode, sigma: &mut [f32]) {
+        if let Some(lock) = self.locks.get(&node_idx) {
+            sigma.copy_from_slice(lock);
+            return;
+        }
+        self.solved_strategy_into(node_idx, node, sigma);
+    }
+
+    /// The solved average of a node, whether it is locked or not: a locked
+    /// node keeps the average it had, so a new lock starts from the solve and
+    /// never from the lock before it.
+    pub fn solved_strategy_into(&self, node_idx: u32, node: &MwNode, sigma: &mut [f32]) {
         let p = node.player as usize;
         let nh = self.spot.hands[p].len();
         let na = node.num_children as usize;
-        assert_eq!(sigma.len(), na * nh, "sigma length mismatch");
         unsafe { self.strat[p].read_f32(node_idx, node.data_offset, na * nh, sigma) };
         // Action by action over a block of hands, as `regret_match` goes: that
         // compiles to vector code.
@@ -1038,15 +1146,6 @@ impl MwSolver {
         }
     }
 
-    /// Normalized cumulative strategy (or the lock) for an action node.
-    pub fn average_strategy_into(&self, node_idx: u32, _node: &MwNode, sigma: &mut [f32]) {
-        if let Some(lock) = self.locks.get(&node_idx) {
-            sigma.copy_from_slice(lock);
-            return;
-        }
-        self.solved_strategy_into(node_idx, sigma);
-    }
-
     pub fn average_strategy(&self, node_idx: u32) -> Vec<f32> {
         let node = self.node(node_idx);
         let n = node.num_children as usize * self.spot.hands[node.player as usize].len();
@@ -1057,8 +1156,8 @@ impl MwSolver {
 
     /// Read-only traversal: player `p` plays as `mode` says, the others play
     /// their average strategies. `out` holds a row of values per
-    /// `EvalMode::rows` and must be zeroed; once `exit` was taken they are not
-    /// whole.
+    /// `EvalMode::rows` and must be zeroed; once the walk is given up they are
+    /// not whole.
     #[allow(clippy::too_many_arguments)]
     fn eval_into<R: Precision>(
         &self,
@@ -1067,7 +1166,7 @@ impl MwSolver {
         reach: [&[f32]; NP],
         dealt: Dealt,
         mode: EvalMode,
-        exit: &Exit<'_>,
+        exit: &Exit,
         out: &mut [f32],
         spare: &mut Spare,
     ) {
@@ -1156,38 +1255,43 @@ impl MwSolver {
         dealt: Dealt,
         best_response: bool,
     ) -> Vec<f32> {
-        let mut out = vec![0f32; self.spot.hands[p].len()];
         let mode = if best_response {
             EvalMode::BestResponse
         } else {
             EvalMode::Average
         };
-        let (at, exit) = (self.part_from(node_idx), Exit::when(&|| false));
-        self.on_few(at, || {
-            let spare = &mut self.spare();
-            self.eval_into::<f64>(at, p, reach, dealt, mode, &exit, &mut out, spare);
-        });
-        out
+        self.values::<f64>(node_idx, p, reach, dealt, mode)
     }
 
-    /// `node_values` of `p`'s best response and of its average strategy, in one
-    /// walk.
-    pub(super) fn best_and_solved_values(
+    /// `node_values` by the best response and as played, for not much more
+    /// than the price of one.
+    pub(super) fn best_and_played(
         &self,
         node_idx: u32,
         p: usize,
         reach: [&[f32]; NP],
         dealt: Dealt,
-    ) -> [Vec<f32>; 2] {
-        let nh = self.spot.hands[p].len();
-        let mut best = vec![0f32; EvalMode::Both.rows() * nh];
+    ) -> (Vec<f32>, Vec<f32>) {
+        let mut best = self.values::<f64>(node_idx, p, reach, dealt, EvalMode::Both);
+        let plays = best.split_off(self.spot.hands[p].len());
+        (best, plays)
+    }
+
+    fn values<R: Precision>(
+        &self,
+        node_idx: u32,
+        p: usize,
+        reach: [&[f32]; NP],
+        dealt: Dealt,
+        mode: EvalMode,
+    ) -> Vec<f32> {
+        let mut out = vec![0f32; mode.rows() * self.spot.hands[p].len()];
         let (at, exit) = (self.part_from(node_idx), Exit::when(&|| false));
         self.on_few(at, || {
             let spare = &mut self.spare();
-            self.eval_into::<f64>(at, p, reach, dealt, EvalMode::Both, &exit, &mut best, spare);
+            self.eval_into::<R>(at, p, reach, dealt, mode, &exit, &mut out, spare);
         });
-        let solved = best.split_off(nh);
-        [best, solved]
+        out
     }
 
     /// Root EVs and best-response gaps for all three players, in chips.
@@ -1195,15 +1299,18 @@ impl MwSolver {
         self.exploitability_until(&|| false).unwrap()
     }
 
-    fn exploitability_until(
-        &self,
-        quit: &(dyn Fn() -> bool + Sync),
-    ) -> Option<([f64; NP], [f64; NP])> {
+    /// `exploitability`, asking `quit` before each player's part of it and
+    /// before every card: None when it said so.
+    fn exploitability_until(&self, quit: Quit) -> Option<([f64; NP], [f64; NP])> {
         let exit = Exit::when(quit);
         let w = &self.spot.weights;
-        let reach = [&w[0][..], &w[1][..], &w[2][..]];
+        let reach = w.each_ref().map(|w| &w[..]);
         let denom = self.spot.root_triple_mass();
-        let walk = |p: usize, at: Part| {
+        // what the best response makes, and what the average does
+        let worth = |p: usize, at: Part| {
+            if !self.plays(p) || exit.now() {
+                return [0.0; 2];
+            }
             let dot = |v: &[f32]| {
                 w[p].iter()
                     .zip(v)
@@ -1212,9 +1319,8 @@ impl MwSolver {
                     / denom
             };
             let nh = w[p].len();
-            let mut vals = vec![0f32; EvalMode::Both.rows() * nh];
             let (dealt, mode) = (Dealt::default(), EvalMode::Both);
-            let spare = &mut self.spare();
+            let (mut vals, spare) = (vec![0f32; mode.rows() * nh], &mut self.spare());
             self.eval_into::<f32>(at, p, reach, dealt, mode, &exit, &mut vals, spare);
             [dot(&vals[..nh]), dot(&vals[nh..])]
         };
@@ -1224,14 +1330,11 @@ impl MwSolver {
         self.on_few(at, || {
             if self.work(at) >= APART && rayon::current_num_threads() > 1 {
                 let child_at = at.next_fork();
-                of.par_iter_mut()
-                    .with_min_len(1)
-                    .enumerate()
-                    .for_each(|(p, of)| *of = walk(p, child_at));
+                let of = of.par_iter_mut().with_min_len(1).enumerate();
+                of.for_each(|(p, of)| *of = worth(p, child_at));
             } else {
-                for (p, of) in of.iter_mut().enumerate() {
-                    *of = walk(p, at);
-                }
+                let of = of.iter_mut().enumerate();
+                of.for_each(|(p, of)| *of = worth(p, at));
             }
         });
         if exit.left() {
@@ -1245,22 +1348,11 @@ impl MwSolver {
         self.progress_until(elapsed, &|| false).unwrap()
     }
 
-    /// `progress`, or None when `quit` said so before it was done.
-    pub fn progress_until(
-        &self,
-        elapsed: f64,
-        quit: &(dyn Fn() -> bool + Sync),
-    ) -> Option<MwProgress> {
+    /// `progress`, given up when `quit` says so (None then).
+    pub fn progress_until(&self, elapsed: f64, quit: Quit) -> Option<MwProgress> {
         let (evs, gaps) = self.exploitability_until(quit)?;
-        let mean = gaps.iter().sum::<f64>() / NP as f64;
-        Some(MwProgress {
-            iteration: self.iteration,
-            gaps,
-            evs,
-            exploit_chips: mean,
-            exploit_pct_pot: mean / self.spot.tree.config.starting_pot * 100.0,
-            elapsed_secs: elapsed,
-        })
+        let pot = self.spot.tree.config.starting_pot;
+        Some(MwProgress::new(self.iteration, evs, gaps, pot, elapsed))
     }
 
     pub fn run(
@@ -1304,163 +1396,22 @@ impl MwSolver {
         self.sym_dirty = true;
     }
 
-    /// Multiply the sums behind every average strategy by `k` (> 0): the
-    /// averages stay as they are, later rounds outweigh them sooner.
-    pub fn scale_averages(&mut self, k: f32) {
-        for store in &mut self.strat {
-            store.scale_by(k);
-        }
-    }
-
-    /// Whether a lock was set, changed or removed since the last solve step.
-    pub fn locks_moved(&self) -> bool {
-        self.locks_moved
-    }
-
-    /// The change of the locks needs no restart: the solve goes on as it is.
-    pub fn accept_locks(&mut self) {
-        self.locks_moved = false;
-    }
-
-    /// Mark locks as pending a restart.
-    pub fn mark_locks_moved(&mut self) {
-        self.locks_moved = true;
-    }
-
-    /// Go on after locks changed: the regrets stay, the averages are scaled so
-    /// that the old answer counts as `WARM_CLOCK` rounds, and the discount clock
-    /// goes back to there (as heads-up `Solver::restart_after_locks`).
-    /// Leaves `locks_moved` set until the first adapted iteration completes
-    /// (`iterate()`), so an interrupted restart never prematurely clears the
-    /// stale-solve state. Returns true if the solve restarted.
-    pub fn restart_after_locks(&mut self, rounds: u32) -> bool {
-        if rounds > crate::warm::WARM_CLOCK && self.algo == Algorithm::Dcfr {
-            self.scale_averages(crate::warm::WARM_CLOCK as f32 / rounds as f32);
-            self.iteration = crate::warm::WARM_CLOCK;
-            self.regrets_ahead = 0;
-            self.mark_sym_dirty();
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Replace solve arenas and counters from a freshly downloaded GPU solver
-    /// of the SAME spot. Preserves session `lock_labels` and `lock_history`
-    /// when both hold the same active lock set; if the GPU solved a different
-    /// lock set, adopts the GPU's locks and clears stale edit history so
-    /// arenas and lock rules stay coherent.
-    pub fn adopt_from_gpu(&mut self, fresh: MwSolver) -> Result<(), String> {
-        if !Arc::ptr_eq(&self.spot, &fresh.spot) {
-            return Err("cannot adopt GPU solve from a different spot".into());
-        }
-        self.storage = fresh.storage;
-        self.regrets = fresh.regrets;
-        self.strat = fresh.strat;
-        self.preds = fresh.preds;
-        self.iteration = fresh.iteration;
-        self.regrets_ahead = fresh.regrets_ahead;
-        self.algo = fresh.algo;
-        self.locks_moved = fresh.locks_moved;
-        self.adopt_locks(
-            &fresh.locks,
-            &fresh.lock_labels,
-            &fresh.models,
-            fresh.use_isomorphism,
-        );
-        if fresh.sym_dirty || !self.locks.is_empty() {
-            self.sym_dirty = true;
-        }
-        Ok(())
-    }
-
-    /// Take over the locks and the symmetry mode the card solved with. Labels,
-    /// player models and edit history stay where they still fit.
-    pub(super) fn adopt_locks(
-        &mut self,
-        locks: &std::collections::HashMap<u32, Vec<f32>>,
-        labels: &std::collections::HashMap<u32, String>,
-        models: &Models,
-        use_isomorphism: bool,
-    ) {
-        if self.locks != *locks {
-            self.locks = locks.clone();
-            self.lock_labels = labels.clone();
-            self.models = models.clone();
-            self.lock_history.clear();
-        } else if self.use_isomorphism != use_isomorphism {
-            // Undo/redo entries store canonical node indices for the previous
-            // symmetry mode and cannot safely replay under a different mode.
-            self.lock_history.clear();
-        }
-        self.use_isomorphism = use_isomorphism;
-    }
-
-    /// Goes on from here with its numbers kept in `storage`, with all it has
-    /// learned (16 bits round it). One array after the other: only one is there
-    /// twice at a time.
-    pub fn keep_in(&mut self, storage: Storage) {
-        if storage == self.storage {
-            return;
-        }
-        let spot = self.spot.clone();
-        let change = |stores: &mut [Store; NP], signed: bool| {
-            for (p, store) in stores.iter_mut().enumerate() {
-                let new = new_store(&spot, storage, p, signed);
-                let nodes = spot.tree.nodes.par_iter().enumerate();
-                let blocks = nodes
-                    .filter(|(_, n)| n.kind == KIND_ACTION && n.player as usize == p)
-                    .map(|(i, n)| {
-                        let len = n.num_children as usize * spot.hands[p].len();
-                        (i as u32, n.data_offset, len)
-                    });
-                new.take_over(store, blocks);
-                *store = new;
-            }
-        };
-        change(&mut self.regrets, true);
-        change(&mut self.strat, false);
-        if let Some(preds) = &mut self.preds {
-            change(preds, true);
-        }
-        self.storage = storage;
-    }
-
-    /// Clear learned arenas back to iteration 0 while preserving session locks
-    /// and history (used when an interrupted warm start produces zero rounds).
-    pub fn reset_arenas(&mut self) {
-        for s in self.regrets.iter_mut().chain(self.strat.iter_mut()) {
-            s.clear();
-        }
-        if let Some(p) = &mut self.preds {
-            for s in p.iter_mut() {
-                s.clear();
-            }
-        }
-        self.iteration = 0;
-        self.regrets_ahead = 0;
-        self.sym_dirty = !self.locks.is_empty();
-    }
-
     fn symmetrize(&self, at: Part, dealt: Dealt) {
         let spot = &*self.spot;
         let node = self.node(at.node);
         // how many of the branches go to a thread at a time
         let apart = |branches: usize| (branches * COPIES).div_ceil(self.work(at));
+        let several = rayon::current_num_threads() > 1;
         match node.kind {
             KIND_ACTION => {
                 let na = node.num_children as usize;
                 let min = apart(na);
-                if at.forks > 0 && min < na && rayon::current_num_threads() > 1 {
+                if at.forks > 0 && min < na && several {
                     let child_at = at.next_fork();
-                    (0..na)
-                        .into_par_iter()
-                        .with_min_len(min)
-                        .for_each(|a| self.symmetrize(self.below(child_at, a), dealt));
+                    let actions = (0..na).into_par_iter().with_min_len(min);
+                    actions.for_each(|a| self.symmetrize(self.below(child_at, a), dealt));
                 } else {
-                    for a in 0..na {
-                        self.symmetrize(self.below(at, a), dealt);
-                    }
+                    (0..na).for_each(|a| self.symmetrize(self.below(at, a), dealt));
                 }
             }
             KIND_CHANCE => {
@@ -1483,22 +1434,19 @@ impl MwSolver {
                 // Different branches share no node and no arena range, so all
                 // of it runs in parallel.
                 let min = apart(reps.len() + copies.len());
-                let par = rayon::current_num_threads() > 1;
-                if node.street < 2 {
-                    if par && min < reps.len() {
-                        let child_at = at.unforked();
-                        reps.par_iter().with_min_len(min).for_each(|&c| {
-                            self.symmetrize(self.below(child_at, c as usize), dealt.push(c))
-                        });
-                    } else {
-                        for &c in &reps {
-                            self.symmetrize(self.below(at, c as usize), dealt.push(c));
-                        }
-                    }
+                let own = |at: Part, c: u8| {
+                    self.symmetrize(self.below(at, c as usize), dealt.push(c));
+                };
+                if node.street < 2 && several && min < reps.len() {
+                    let child_at = at.unforked();
+                    let reps = reps.par_iter().with_min_len(min);
+                    reps.for_each(|&c| own(child_at, c));
+                } else if node.street < 2 {
+                    reps.iter().for_each(|&c| own(at, c));
                 }
                 let copy =
                     |&(c, rep, k): &(u8, u8, usize)| self.copy_branch(child(rep), child(c), k);
-                if par && min < copies.len() {
+                if several && min < copies.len() {
                     copies.par_iter().with_min_len(min).for_each(copy);
                 } else {
                     copies.iter().for_each(copy);
@@ -1530,15 +1478,15 @@ impl MwSolver {
             }
         }
         match store {
-            Store::F32(b) => permute(b.read_slice(src_off, n), b.slice(dst_off, n), tbl),
-            Store::I16 { q, scale } => {
+            Store::F32(b) => unsafe { permute(b.read_slice(src_off, n), b.slice(dst_off, n), tbl) },
+            Store::I16 { q, scale } => unsafe {
                 permute(q.read_slice(src_off, n), q.slice(dst_off, n), tbl);
                 scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize));
-            }
-            Store::U16 { q, scale } => {
+            },
+            Store::U16 { q, scale } => unsafe {
                 permute(q.read_slice(src_off, n), q.slice(dst_off, n), tbl);
                 scale.write_at(dst_idx as usize, scale.read_at(src_idx as usize));
-            }
+            },
         }
     }
 
@@ -1595,7 +1543,7 @@ impl MwSolver {
 
 /// How many cards can come at a chance node once three hands are out: 52
 /// less the board and six hole cards, 43 for the turn and 42 for the river.
-pub(super) fn possible_cards(node: &MwNode) -> f32 {
+pub(crate) fn possible_cards(node: &MwNode) -> f32 {
     (44 - node.street as i32) as f32
 }
 

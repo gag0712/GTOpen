@@ -301,6 +301,7 @@ const $ = id => document.getElementById(id);
 const hidden = el => el.classList.contains('hidden');
 const change = (el, value) => { el.value = value; return el.fire('change'); };
 async function lab(t) {
+  document.on.keydown = document.on.visibilitychange = [];   // the page of the last test is closed
   const web = f => readFileSync(new URL(`../web/${f}`, import.meta.url), 'utf8');
   document.body.innerHTML = web('index.html').replace(/^[\s\S]*<body[^>]*>|<\/body>[\s\S]*$|<script[\s\S]*?<\/script>/g, '');
   const app = web('js/app.js'), from = app.indexOf('initPreflopLab({');
@@ -314,6 +315,7 @@ async function lab(t) {
   const blank = { call: Array(169).fill(0), raise: Array(169).fill(0), jam: Array(169).fill(0) };
   const requests = [], errors = [];
   const out = {};
+  const solved = (state, n) => { Object.assign(game, { state, iteration: n }); stamp.published_iteration = n; };
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText(text) { out.copied = text; } } } });
   t.mock.method(globalThis, 'fetch', async (url, opt) => {
     const what = url.split('?')[0].replace('/api/preflop/', ''), data = opt.body && JSON.parse(opt.body);
@@ -321,10 +323,11 @@ async function lab(t) {
     if (what === '/api/range/parse') {
       try { return reply(200, await parse(data.text)); } catch { return reply(400, { error: 'invalid range' }); }
     }
-    if (what === 'spot') return new Promise(ok => { out.finishBuild = () => ok(reply(200, { nodes: 101, lock_state: stamp })); });
+    if (what === 'spot') return new Promise(ok => { out.finishBuild = () => { solved('idle', 0); ok(reply(200, { nodes: 101, lock_state: stamp })); }; });
+    if (what === 'solve') { solved('done', 90); return reply(200, { ok: true }); }
+    if (what === 'status' && out.gone) return reply(200, { state: '', game: '' });
     if (what === 'profiles/save') { out.saved = data; return reply(200, { ok: true }); }
     const answer = {
-      solve: { ok: true },
       '/api/version': { server_level: 80 }, status: { ...game, ...stamp }, session: { ...game, config, seats: [{}, {}], locks: [], lock_state: stamp },
       node: { ...step, history: [step], positions: config.positions, live: [true, true], invested: config.posts,
         publication: stamp, reach: Array(169).fill(1), strategy: Array(169).fill(1) },
@@ -385,7 +388,8 @@ test('preview, cancel, walk, copy a range, then paste a chart and save the playe
   await open.click();
   assert.equal(els.source.value, 'pio');
   assert.match(tip(AA), /Open  50\.0%/);
-  assert.ok([els.lockPanel, $('pfl-export-card'), els.exportState, $('pfl-valueseg')].every(hidden));
+  assert.ok([els.lock, els.lockOpen, $('pfl-export-card'), els.exportState, els.modeSeg].every(hidden));
+  assert.deepEqual([words(els.nodeTitle), words(els.seats)], ['UTG', ''], 'a folder says nothing about the chips');
   await els.ribbon.querySelector('.current').querySelectorAll('.hist-chip')[1].click();
   assert.match(tip(AKs), /3-bet  18\.8%/);
   await els.copyRange.children[0].click();
@@ -393,7 +397,7 @@ test('preview, cancel, walk, copy a range, then paste a chart and save the playe
   assert.equal(out.copied, 'AhKh:0.25');
   await els.pioWalk.querySelector('button').click();
   await els.ribbon.querySelector('.current').querySelectorAll('.hist-chip')[1].click();
-  assert.match(words(els.gridCap), /UTG open · BTN call/);
+  assert.equal(words(els.nodeTitle), 'UTG open · BTN call');
   assert.ok(hidden(els.pioWalk.querySelector('button')));
   await els.copyRange.children[0].click();
   assert.match(words(els.copyRange), /all of BTN's hands here/);
@@ -418,6 +422,8 @@ test('preview, cancel, walk, copy a range, then paste a chart and save the playe
   assert.match(words(dlg), /part of the range/);
   await open.click();
   assert.match(words(els.gridCap), /Only some hands/);
+  // the charts before this one are not in the folder, so the strip cannot say what was played
+  assert.equal(words(els.nodeTitle), 'UTG open · BTN 3-bet · UTG');
   assert.equal(els.ribbon.querySelectorAll('.hist-seg').length, 1);
   assert.ok(hidden(els.pioWalk.querySelector('button')));
   await source('solve');
@@ -469,5 +475,33 @@ test('finishing a build and starting a solve leaves the folder on its own line',
   assert.match(tip(AA), /Call  25\.0%/);
   await els.ribbon.querySelector('.hist-seg').click();
   assert.match(tip(AA), /Open  100\.0%/);
+  assert.deepEqual(errors, []);
+});
+
+test('GTOpen started again behind an open folder: its charts stay and the keys walk them', async t => {
+  const { els, source, pick, open, tip, out, errors } = await lab(t);
+  await source('pio');
+  await pick([file('UTG_open.txt', 'AA'), file('BTN_vs_UTG_call.txt', 'AhKh:0.25')]);
+  await open.click();
+  const press = key => document.fire('keydown', { key });
+  await press('r');
+  assert.equal(words(els.nodeTitle), 'UTG open · BTN');
+  out.gone = true;
+  document.fire('visibilitychange');
+  await until('the page knows', () => words(els.solve) === 'SOLVE');
+  assert.match(tip(AKs), /Call  6\.3%/);
+  await press('c');
+  assert.equal(words(els.nodeTitle), 'UTG open · BTN call');
+  await press('Backspace');
+  assert.equal(words(els.nodeTitle), 'UTG open · BTN');
+  // another folder starts at its own first decision, wherever the first one was left
+  await els.pioBox.querySelector('button').click();
+  await pick([file('CO_open.txt', 'AA:0.5')]);
+  await open.click();
+  assert.equal(words(els.nodeTitle), 'CO');
+  assert.match(tip(AA), /Open  50\.0%/);
+  assert.ok(hidden(els.empty));
+  await source('solve');
+  await until('what became of the game', () => /GTOpen was started again/.test(words(els.empty)));
   assert.deepEqual(errors, []);
 });

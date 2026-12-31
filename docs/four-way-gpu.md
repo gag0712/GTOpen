@@ -1,7 +1,10 @@
-# Four-Player CUDA GPU Solver
+# Four players on the graphics card
 
-Exact four-player postflop CFR on NVIDIA GPUs (`crates/solver/src/multiway4/gpu/`),
-wired into `/api/mw4/*` (`crates/server/src/multiway4_api/engine.rs`) and Setup.
+Exact four-player postflop CFR on an NVIDIA or [AMD](#on-an-amd-card) card
+(`crates/solver/src/multiway4/gpu.rs`
+and the folder `gpu/` beside it), behind `/api/mw4/*`
+(`crates/server/src/multiway4_api/engine.rs`) and Setup. It came with the
+original's pull request 652, and all timings on NVIDIA cards are from there.
 
 ## How it works
 
@@ -20,12 +23,18 @@ hand edits).
   exact free-hand recount when cancellation approaches `float` precision or
   when a third seat is fully/nearly blocked. `mw4_prizes` evaluates all 75
   weak orders (`<= 64` threads/block, `__launch_bounds__(64, 2)`).
-- **Session isolation (`engine.rs`):** `Engine::preflight` checks explicit
-  `engine: "gpu"` requests against the GPU memory cap before standing down
-  background work. Between rounds, `sync_to_cpu` keeps the session's
-  `Mw4Solver` ready for Browse, locks, and saves without blocking readers.
+- **The same solve on both:** the card starts from the processor's numbers and
+  gives them back after every round (`sync_to_cpu`), so Browse, locks and saves
+  read the session's `Mw4Solver` and never the card. How fast old rounds fade is
+  one function for both (`discounts` in `solver.rs`).
+- **Before a solve starts (`engine.rs`):** `Engine::preflight` holds a request for
+  `engine: "gpu"` against the card's memory and the limits before anything in the
+  background is stopped.
+- **The program for the card** goes through `gpu/programs.rs` like all others: the
+  copy that was shipped, or the compiler on the computer.
 - **Auto engine (`worth_upload` in `engine.rs`):** chooses the card where it
-  finishes first with the upload, the copies back and the checks counted.
+  finishes first with the upload, the copies back and the checks counted. The
+  numbers here are for NVIDIA cards, [AMD's](#on-an-amd-card) are others.
   - Rivers for chips stay on the CPU. It shares their bets among its cores
     and needs a few milliseconds a round, whatever the ranges.
   - Rivers for prizes (ICM/PKO) go to the card from 40 hands in the second
@@ -35,6 +44,66 @@ hand edits).
   - The card program is loaded when a four-player spot is set up. Until it is
     ready a small tree starts on the CPU. A large one (`street < 2`,
     `entries >= 200,000`) waits rather than run for minutes on the CPU.
+
+## On an AMD card
+
+The original has four players on NVIDIA cards only. Here an AMD card gets the same
+kernels, with `hip/prelude.h` in front ([how](agents/solving.md#amd-cards)). It has
+to get seven small spots right first (`hip/check/four.rs`), which between them start
+every kernel. That runs beside Setup, and until it is done a small spot goes to the
+processor. A card that gets one wrong is not offered in "Solve on".
+
+A Radeon RX 9070 XT runs it (Windows 11, 1 January 2027): `solve-cli hip-check`
+([how](amd-cards.md#the-check)) passes, and so do the server's 27 tests and the
+solver's 39, one of them with more room than on NVIDIA. In
+`convergence_and_suit_modes_all_streets` card and processor are 0.0105 apart in one
+hand's first decision, on the flop with PCFR+ after 50 rounds, and the original allows
+0.01. That is rounding, which grows from round to round. The processor ends up to 0.0135
+away from itself there when the pot moves by less than one part in a million, and the
+card's solution is as close to equilibrium (0.378% of the pot, the processor's 0.394%).
+An AMD card may be 0.02 away.
+
+The RX 9070 XT against the eight cores of a Ryzen 7 9800X3D, everything on the clock
+as in the next table. A raise size is 2.5x, a bet size half the pot. Middle of 3 runs.
+A game was most likely running on that PC: while the card worked, more than half of the
+processor was busy, and the solver needs about an eighth of it for that. On a quiet PC
+the processor would be faster, by an estimate up to half as fast again.
+
+| Spot (hands a seat, rounds) | Card ms | Eight cores ms | The card is |
+|---|---:|---:|---:|
+| River cash, 24 to 490 (20) | 32 to 450 | 5 to 80 | 0.2 to 0.4x |
+| River prizes, 16 to 64 (20) | 49 to 92 | 6 to 48 | 0.1 to 0.6x |
+| River prizes, 100 / 200 (20) | 89 / 239 | 80 / 258 | 0.9x / 1.1x |
+| River prizes, 100, with a raise (20) | 134 | 148 | 1.1x |
+| Turn cash, 4 to 32, nobody can bet (10) | 8 to 12 | 1 to 5 | 0.1 to 0.4x |
+| Turn cash, 20 / 50 / 100, with a raise (20) | 247 / 1412 / 3135 | 873 / 2660 / 6128 | 3.5x / 1.9x / 2.0x |
+| Turn cash, 150 / 250, with a raise (10) | 3261 / 9263 | 6718 / 11782 | 2.1x / 1.3x |
+| Turn cash, 156/467/249/197, one bet (10) | 3053 | 4238 | 1.4x |
+| Turn cash, the same ranges, nobody can bet (10) | 94 | 69 | 0.7x |
+| Turn prizes, 6 / 12 / 30 / 50, one bet (10) | 45 / 58 / 198 / 801 | 104 / 259 / 1045 / 2474 | 2.3x / 4.5x / 5.3x / 3.1x |
+| Turn prizes, 156/467/249/197, nobody can bet (4) | 98 | 299 | 3.1x |
+| Flop cash, 6 / 20, one bet (10) | 1196 / 3784 | 4942 / 17754 | 4.1x / 4.7x |
+
+So Auto has a rule of its own for AMD cards (`worth_upload_amd` in `engine.rs`). It
+takes the card where that was at least 1.5 times as fast, which leaves room for the game.
+The smallest trees timed with a bet had 37,248 entries for prizes and 3.3 million for
+cash, so smaller ones stay on the CPU. (With 36 to 160 hands the smallest had 8.2
+million: 3 million is a guess there.)
+
+| Turns and flops | From entries | Up to cores |
+|---|---:|---:|
+| Prizes | 37,000 | 12 |
+| Cash, the second smallest range up to 35 hands | 3 million | 18 |
+| Cash, up to 160 hands | 3 million | 10 |
+| Cash, wider | 3 million | 6 |
+
+Rivers stay on the CPU. Each core counts as one of those eight, which few are. The turn
+of `hip-check` agrees about wide ranges (194 to 255 hands, 3.9 million entries): the card
+takes 107 ms a round and four of the cores 164, so about six keep up with it.
+
+No other AMD card has been timed, and no flop with more than 20 hands a seat. A small card
+beside a fast processor can be the slower one where the rule takes it: "Solve on" is
+there for that.
 
 ## RTX 5090 against a 16-core CPU
 
@@ -85,7 +154,7 @@ RTX 5060 (NVRTC 12.9). Arithmetic mean `[min..max]` and sample `σ` in ms:
 | Turn PKO, 50h (10r) | 310,400 | 1665.6 `[1622.2..1696.7]` σ 28.0 | 404.4 `[401.0..409.6]` σ 3.3 | 4.12× | 5/5 | 1.51e-5 |
 | Flop cash, 20h (20r) | 3,074,560 | 10897.1 `[10074.0..11431.9]` σ 508.6 | 1408.7 `[1385.2..1430.7]` σ 21.2 | 7.74× | 5/5 | 1.40e-5 |
 
-## Verification
+## What the original checked
 
 - NVRTC 12.9 across `compute_50/61/75/89/120` (0 warnings, 0 `.f64` instructions)
   and `ptxas -O3 -v` across `sm_75/89/120` (0 warnings, 0 spills).
@@ -93,7 +162,4 @@ RTX 5060 (NVRTC 12.9). Arithmetic mean `[min..max]` and sample `σ` in ms:
   blocked/near-blocked tie regression, huge-pot scaling, all 75 weak orders,
   suit isomorphism, rake, ICM/PKO, and all three lock modes) plus
   `gpu::programs::tests::no_program_is_forgotten`.
-- `server` `multiway4` suite (27/27 passed on RTX 5060) plus 5/5 web JS test
-  suites (`test_four_players.mjs`, `test_setup_follows.mjs`,
-  `test_page_parses.mjs`, `test_page_names.mjs`, `test_version.mjs`).
-- Feature matrix: default, `gpu`, `rocm`, `gpu,rocm`, and `clippy -D warnings`.
+- `server` `multiway4` suite (27/27 passed on RTX 5060).

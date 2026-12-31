@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ALL_IN_COUNTS, answerTo, editPostflopBoxes, editPostflopStats, hasContextualBetting, postflopBoxes, rootBettingEvidence, usualFoldToPot } from '../web/js/postflop_context.js';
+import { editPostflopBoxes, editPostflopStats, hasContextualBetting, postflopBoxes, rootBettingEvidence, foldAt, usualFoldToPot } from '../web/js/postflop_context.js';
 import { api } from '../web/js/api.js';
 
 const stats = {
@@ -47,19 +47,15 @@ assert.equal('fold_to_pot' in editPostflopBoxes(measured, {}, { ...boxes, foldPo
 // what the empty box says is what the server plays: the same numbers
 const rust = readFileSync(new URL('../crates/solver/src/query.rs', import.meta.url), 'utf8');
 const page = readFileSync(new URL('../web/js/postflop_context.js', import.meta.url), 'utf8');
-const three = readFileSync(new URL('../crates/solver/src/multiway/profile.rs', import.meta.url), 'utf8');
-for (const name of ['USUAL_BET', 'SIZE_SENSE', 'RAISE_COUNTS', 'ALL_IN_COUNTS', 'THREE_LEFT']) {
-  const there = (name === 'THREE_LEFT' ? three : rust).match(new RegExp(`const ${name}: [^=]+ = ([^;]+);`)), here = page.match(new RegExp(`const ${name} = ([^;]+);`));
+for (const name of ['USUAL_BET', 'SIZE_SENSE', 'RAISE_COUNTS', 'ALL_IN_COUNTS']) {
+  const there = rust.match(new RegExp(`const ${name}: [^=]+ = ([^;]+);`)), here = page.match(new RegExp(`const ${name} = ([^;]+);`));
   assert.deepEqual(JSON.parse(here[1]), JSON.parse(there[1]), name);
 }
 assert.equal(Math.round(usualFoldToPot([45, 45, 45])), 63);
+// one bet of any size: the numbers of `a_bigger_bet_folds_more_hands` in crates/solver/tests/postflop_profile.rs
+for (const [size, want] of [[0.4, 0.45], [0.33, 0.403], [0.75, 0.605], [1, 0.672]]) assert.ok(Math.abs(foldAt(0.45, 0, size) - want) < 0.001, `${size}: ${foldAt(0.45, 0, size)}`);
+assert.deepEqual([foldAt(0, 1, 2), foldAt(1, 1, 0.1), foldAt(0.3, 1, 0.55)].map(x => +x.toFixed(9)), [0, 1, 0.3]);
 assert.ok(usualFoldToPot([0, 0, 0]) < 2);
-// who folds 45% to the usual flop bet folds 40% to 33% of the pot, 67% to the pot and 75% to an all-in of three times it (the change log's example)
-assert.deepEqual([0.33, 1, 3 * ALL_IN_COUNTS].map(size => Math.round(100 * answerTo(size, 0, 0.45, 0.1).fold)), [40, 67, 75]);
-// the usual bet: the player's own numbers. Of the hands that stay in, the same part raises at every size
-assert.deepEqual(Object.values(answerTo(0.55, 1, 0.45, 0.11)).map(x => Math.round(1e6 * x) / 1e6), [0.45, 0.11]);
-for (const size of [0.1, 1, 3]) { const a = answerTo(size, 2, 0.45, 0.11); assert.ok(Math.abs(a.raise / (1 - a.fold) - 0.2) < 1e-9); }
-assert.deepEqual([answerTo(1, 0, 0, 0.3), answerTo(1, 0, 1, 0.3), answerTo(1, 0, 0.5, 0.8).raise], [{ fold: 0, raise: 0.3 }, { fold: 1, raise: 0 }, 1 - answerTo(1, 0, 0.5, 0).fold]);
 // the measured evidence of a profile survives these edits too
 assert.deepEqual(editPostflopBoxes(stats, {}, { lead: '25.3', stab: '25.3', betPct: '50' }).contextual_betting, stats.contextual_betting);
 

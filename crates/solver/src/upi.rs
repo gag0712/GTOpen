@@ -39,7 +39,7 @@ use crate::{
     multiway::{self, MwSolver, MwSpot, MwSpotConfig, MwTreeConfig},
     query::{HandEdit, HandView, LockMode, PathStep},
     range::Range,
-    save::{is_small, known_magic, replace_file},
+    save::{known_magic, replace_file, Kind, SavedDial},
     store::Storage,
     sysmem,
     tree::{
@@ -343,8 +343,6 @@ impl Settings {
                 max_raises: self.effective_max_raises(),
                 icm: self.icm.clone(),
                 side_gains: self.side_gains.clone(),
-                old_unequal_stacks: None,
-                old_chip_limit: None,
             },
             seats: None,
         })
@@ -684,7 +682,7 @@ fn mean_gap(gaps: [f64; multiway::NP]) -> f64 {
 }
 
 macro_rules! host_solver {
-    ($solver:ty, $pays:expr, $gap:expr, $card:path) => {
+    ($solver:ty, $pays:expr, $gap:expr, $card:path, $restart:expr) => {
         impl HostSolver for $solver {
             const CARD_PAYS: CardPays = $pays;
             fn iteration(&self) -> u32 {
@@ -699,7 +697,8 @@ macro_rules! host_solver {
             }
             fn follow_locks(&mut self) {
                 if self.locks_moved() {
-                    self.restart_after_locks(self.iteration);
+                    let restart: fn(&mut $solver) = $restart;
+                    restart(self);
                 }
             }
             fn entries(&self) -> u64 {
@@ -729,12 +728,19 @@ macro_rules! host_solver {
         }
     };
 }
-host_solver!(Solver, CARD_PAYS_2, |s| s.exploitability(), try_gpu_hu);
+host_solver!(
+    Solver,
+    CARD_PAYS_2,
+    |s| s.exploitability(),
+    try_gpu_hu,
+    |s| s.restart_after_locks(s.iteration)
+);
 host_solver!(
     MwSolver,
     CARD_PAYS_3,
     |s| mean_gap(s.exploitability().1),
-    try_gpu_mw
+    try_gpu_mw,
+    MwSolver::restart_after_locks
 );
 
 /// Minimal interface of a GPU solve loop, factored so failure recovery is
@@ -784,7 +790,10 @@ impl OffloadDevice<MwSolver> for crate::multiway::gpu::MwGpuSolver {
         crate::multiway::gpu::MwGpuSolver::synchronize(self)
     }
     fn sync_to_cpu(&mut self, solver: &mut MwSolver) -> Result<(), String> {
-        crate::multiway::gpu::MwGpuSolver::sync_to_cpu(self, solver)
+        let mut next = self.to_cpu()?;
+        next.keep_lock_history(solver);
+        *solver = next;
+        Ok(())
     }
 }
 
@@ -1335,10 +1344,7 @@ impl UpiSession {
                 let tree = &s.spot.config.tree;
                 [tree.carry_aggressor_through_checks, tree.single_action_rows].contains(&Some(true))
             }
-            Engine::Mw(s) => {
-                let tree = &s.spot.config.tree;
-                [tree.old_unequal_stacks, tree.old_chip_limit].contains(&Some(true))
-            }
+            Engine::Mw(s) => s.spot.tree.rules != multiway::tree::MwRules::NOW,
         });
         if old_tree {
             out.push("# from an older version: build_tree may make another tree".to_string());
@@ -2360,7 +2366,8 @@ impl Place {
                 solved.is_ok_and(|w| solver.locks.contains_key(&w.node_idx))
             }
             Engine::Mw(solver) => {
-                let solved = multiway::query::walk(solver, &solver.canonical_path(&self.path));
+                let solved =
+                    multiway::query::walk(solver, &solver.canonical_path_with_perm(&self.path).0);
                 solved.is_ok_and(|(idx, _, _)| solver.locks.contains_key(&idx))
             }
         }
@@ -2513,10 +2520,8 @@ impl Place {
                 *x = (*x as f64 / sum) as f32;
             }
         }
-        if is_rows {
-            if let Some((swaps, hand_perm)) = mirror_swaps {
-                even_out_mirrors(&swaps, hand_perm, &mut play);
-            }
+        if is_rows && let Some((swaps, hand_perm)) = mirror_swaps {
+            even_out_mirrors(&swaps, hand_perm, &mut play);
         }
         let mut edits = Vec::new();
         for (hand, play) in hands.iter().zip(play) {
@@ -2719,6 +2724,11 @@ fn check_room_for_save(path: &str, storage: Storage) -> Result<(), String> {
         config: SpotConfig,
         #[serde(default)]
         free_villain: Option<usize>,
+        // Some old small and full saves share a magic line (save::kinds).
+        shape: Option<[u64; 3]>,
+        trust: Option<SavedDial>,
+        #[serde(default)]
+        lock_labels: Vec<(u32, String)>,
     }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut file = io::BufReader::new(file);
@@ -2730,28 +2740,50 @@ fn check_room_for_save(path: &str, storage: Storage) -> Result<(), String> {
     file.read_until(b'\n', &mut header)
         .map_err(|e| e.to_string())?;
     let header: Header = serde_json::from_slice(&header).map_err(|e| format!("bad header: {e}"))?;
+    let trust = SavedDial::acting(
+        header.trust.as_ref(),
+        header.free_villain,
+        &header.lock_labels,
+    );
+    let kind = Kind::of(
+        &magic,
+        header.shape.is_some(),
+        &header.config.tree,
+        trust.is_some(),
+    )?;
+    // Use the same tree layout as the loader, including legacy saves.
+    let numbers = if kind.small {
+        header.shape.map(|s| s[1])
+    } else {
+        let mut length = [0; 8];
+        file.read_exact(&mut length).map_err(|e| e.to_string())?;
+        Some(u64::from_le_bytes(length))
+    };
     let mut config = header.config;
     // as the loader takes a save from before this switch
     (config.tree.carry_aggressor_through_checks).get_or_insert(true);
-    (config.tree.single_action_rows).get_or_insert(true);
     let cap = memory_cap(0);
     let most = node_budget(cap, &[&config.range_oop, &config.range_ip], storage);
-    let spot = Spot::new_lenient_with_limit(config, Some(most))?;
+    let spot = Spot::of_save(config, Some(most), numbers)?;
     let entry_bytes: u64 = match storage {
         Storage::F32 => 8,
         Storage::Compressed => 4,
     };
-    let free_bytes = header
-        .free_villain
-        .filter(|&v| v < 2)
-        .map_or(0, |v| spot.tree.data_size[v] * entry_bytes);
+    // A small save can have an extra villain even without a free_villain field.
+    let free_bytes = if kind.trust || header.free_villain.is_some() {
+        spot.tree.data_size[0].max(spot.tree.data_size[1]) * entry_bytes
+    } else {
+        0
+    };
     // the loader reads a full save one player at a time, four bytes a number
-    let copy = match is_small(&magic) {
+    let copy = match kind.small {
         true => 0,
         false => spot.tree.data_size[0].max(spot.tree.data_size[1]) * 4,
     };
-    let need = need_hu(&spot, storage, Algorithm::Dcfr) + copy + free_bytes;
-    check_room(need, cap)
+    check_room(
+        need_hu(&spot, storage, Algorithm::Dcfr) + copy + free_bytes,
+        cap,
+    )
 }
 
 /// The app's version: the newest entry of the change log, which alone holds it.

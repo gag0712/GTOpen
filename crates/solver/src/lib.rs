@@ -10,6 +10,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(all(feature = "preflop-research", feature = "rocm"))]
 compile_error!("the research engines are written for CUDA only: build them without `rocm`");
 
+pub mod alike;
+pub mod assets;
 pub mod best_response;
 pub mod cards;
 pub mod cfr;
@@ -17,6 +19,7 @@ pub mod check_plan;
 #[cfg(any(feature = "card", all(feature = "metal", target_os = "macos")))]
 #[cfg_attr(not(feature = "card"), allow(dead_code))]
 pub mod clusters;
+pub mod compact;
 mod contextual_postflop;
 pub mod datagen;
 pub mod datagen3;
@@ -26,8 +29,6 @@ pub mod deal;
 #[cfg(feature = "card")]
 pub mod device;
 pub mod evaluator;
-mod exit;
-pub mod files;
 #[cfg(feature = "card")]
 pub mod first_pass;
 pub mod fit;
@@ -35,7 +36,7 @@ pub mod game;
 #[cfg(feature = "card")]
 pub mod gpu;
 pub mod gpu_turn;
-#[cfg(all(test, not(feature = "card")))]
+#[cfg(all(test, not(feature = "gpu")))]
 #[path = "gpu/wddm.rs"]
 mod gpu_wddm_tests;
 pub mod hand_runouts;
@@ -54,6 +55,7 @@ pub mod range;
 pub mod reasons;
 pub mod report;
 pub mod resize;
+mod river;
 pub mod rnr;
 pub mod save;
 pub mod scratch;
@@ -72,7 +74,7 @@ pub mod warm;
 pub use cards::*;
 pub use cfr::{Algorithm, Progress, RunOptions, Solver};
 pub use game::{Spot, SpotConfig};
-pub use lock_history::{LockHistoryView, LockView, LocksView};
+pub use lock_history::{locks_print, LockHistoryView, LockView, LocksView};
 pub use query::{LockMode, NodeView, PathStep};
 pub use range::Range;
 pub use store::Storage;

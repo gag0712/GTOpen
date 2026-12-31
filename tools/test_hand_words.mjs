@@ -216,7 +216,7 @@ assert.equal(timeline(byId('9003')).length, 1);
 
 // ----- the page's rows: each decision the check priced sits on the user's action it is about -----
 {
-  const { rowsOf, summaryOf, cleanName, daysText, dayText, whenText, dateKey, leftOutText, newHands, knownFrom, repeatsText, fillEnds, endsText, paceText, ranText, busyText, readOpts, readFold, secondsLeft, barShare, notePace, recentPace, noEnd } = await import('../web/js/my_hands.js');
+  const { rowsOf, summaryOf, cleanName, timeLeft, checkLeft, flopText, daysText, dayText, whenText, dateKey, leftOutText, newHands, knownFrom, repeatsText, fillEnds, endsText, paceText, ranText, busyText, readOpts, readFold, secondsLeft, barShare, notePace, recentPace, noEnd } = await import('../web/js/my_hands.js');
   const dec = (street, loss) => ({ street, loss, chosen: 0, actions: [{ kind: 'fold', label: 'Fold' }, { kind: 'call', label: 'Call' }], freqs: [0.5, 0.5], evs: [0, loss], mine: [0, 1], held: 1 });
   const h = byId('9001');
   const doc = {
@@ -258,6 +258,10 @@ assert.equal(timeline(byId('9003')).length, 1);
 
   assert.equal(cleanName('NL100 6 Dec 2026'), 'NL100 6 Dec 2026');
   assert.equal(cleanName('  a/b\\c: "d"  '), 'a b c d');
+  assert.equal(timeLeft(0), '');
+  assert.equal(timeLeft(50), 'about a minute left');
+  assert.equal(timeLeft(1000), 'about 17 min left');
+  assert.equal(timeLeft(3 * 3600), 'about 3.0 hours left');
   // a running check in words: the pace, how long it has run, and the top bar's line
   assert.equal(paceText(0), '');
   assert.equal(paceText(0.2), '0.2 s a flop');
@@ -278,10 +282,12 @@ assert.equal(timeline(byId('9003')).length, 1);
   assert.equal(daysText(['2026-12-06 20:15:01']), '6 Dec 2026');
   assert.equal(daysText(['2026-12-10 09:00', '2026-03-03 10:00', '']), '3 Mar to 10 Dec 2026');
   assert.equal(daysText(['2025-12-30', '2026-01-02']), '30 Dec 2025 to 2 Jan 2026');
-  // how the flops are solved: quickest first unless the file's order was picked
+  // how the flops are solved: quickest first unless the file's order was
+  // picked, those of three players with the others unless the tick was taken away
   assert.deepEqual(readOpts(null), { order: 'quickest', gpuOnly: false, three: true });
-  assert.deepEqual(readOpts('{"order":"file","gpuOnly":true,"three":false}'), { order: 'file', gpuOnly: true, three: false });
-  assert.deepEqual(readOpts('{"order":"biggest","gpuOnly":"yes"}'), { order: 'quickest', gpuOnly: false, three: true });
+  assert.deepEqual(readOpts('{"order":"file","gpuOnly":true}'), { order: 'file', gpuOnly: true, three: true });
+  assert.deepEqual(readOpts('{"order":"biggest","gpuOnly":"yes","three":"no"}'), { order: 'quickest', gpuOnly: false, three: true });
+  assert.deepEqual(readOpts('{"three":false}'), { order: 'quickest', gpuOnly: false, three: false });
   assert.deepEqual(readOpts('not json'), { order: 'quickest', gpuOnly: false, three: true });
   // the folded blocks of an opened hand: open unless the user folded them
   assert.deepEqual(readFold(null), { odds: false, why: false, sizes: false });
@@ -295,6 +301,20 @@ assert.equal(timeline(byId('9003')).length, 1);
   assert.equal(secondsLeft({ done: 5, total: 10, seconds: 100 }), 100);
   assert.equal(secondsLeft({ done: 5, total: 10, seconds: 100, work: 0.1 }), 900, 'half the flops, a tenth of the work');
   assert.equal(secondsLeft({ done: 10, total: 10, seconds: 100, work: 1 }), 0);
+  // the flop on the solver says when it will be done
+  assert.equal(checkLeft({ done: 5, total: 10, seconds: 100 }), 100, 'an older server says nothing');
+  assert.equal(checkLeft({ done: 0, total: 1, seconds: 0, flopLeft: 190 }), 190);
+  assert.equal(checkLeft({ done: 9, total: 10, seconds: 90, flopLeft: 300 }), 300, 'the last one is a big one');
+  assert.equal(checkLeft({ done: 9, total: 10, seconds: 9000, flopLeft: 0 }), 0);
+  assert.equal(checkLeft({ done: 5, total: 10, seconds: 100, flopLeft: 40 }), 100);
+  assert.equal(checkLeft({ done: 5, total: 10, seconds: 100, flopLeft: 400 }), 400);
+  assert.equal(checkLeft({ done: 0, total: 10, seconds: 0, flopLeft: 40 }), null, 'nine more, and nobody knows how long');
+  assert.equal(flopText({ done: 0, total: 1, slow: true, flopPct: 0.823, flopLeft: 190 }), '0.82% so far');
+  assert.equal(flopText({ done: 0, total: 10, slow: true, flopPct: 0.823, flopLeft: 190 }), '0.82% so far, about 3 min left for this flop');
+  assert.equal(flopText({ done: 0, total: 10, slow: true, flopPct: 2, flopLeft: null }), '2.00% so far');
+  assert.equal(flopText({ done: 0, total: 1, slow: true, flopPct: null, flopLeft: null }), '');
+  assert.equal(flopText({ done: 0, total: 1, slow: false, flopPct: 0.8, flopLeft: 5 }), '', 'a quick one');
+  assert.equal(flopText(null), '');
   // the bar goes by the number of flops, whatever their size
   assert.equal(barShare({ done: 216, total: 1395, seconds: 300, work: 0.026 }), 216 / 1395);
   assert.equal(barShare({ done: 5, total: 10 }), 0.5);
@@ -386,27 +406,23 @@ assert.equal(timeline(byId('9003')).length, 1);
     assert.equal(endsText(30, ['a', 'b']), '30 hands in 2 sessions now show how they ended, at the last step of the replay. What was checked is kept.');
   }
 }
-// ----- a preflop game that is far from solved gets a tag -----
+// ----- a preflop game that was stopped early is marked as rough -----
 {
   const { gameGap, roughTag, ROUGH_GAP } = await import('../web/js/my_hands.js');
-  const rough = { publication: { gap_total: 1.0877 }, seats: [{ profile: null, frozen: false }] };
-  const seat = (buckets, more = {}) => ({ ...rough, seats: [...rough.seats, { profile: { name: 'whale', buckets, ...more }, frozen: false }] });
-  assert.equal(gameGap(rough), 1.0877);
-  assert.match(roughTag(1.0877), /could still gain 1\.1 bb a hand .*RE-SOLVE.*>rough solve</);
+  const stopped = { publication: { converged: false, gap_total: 1.0877 }, seats: [{ profile: null, frozen: false }] };
+  assert.equal(gameGap(stopped), 1.0877);
+  assert.match(roughTag(gameGap(stopped)), /could still gain 1\.1 bb a hand .*RE-SOLVE.*>rough solve</);
   assert.match(roughTag(0.074), /could still gain 0\.07 bb/);
   // Practice says what it means there
-  assert.match(roughTag(1, 'So its answers are rough.'), /less than 0\.005\. So its answers are rough\.">rough solve</);
-  // close enough, not measured, or no word about it: nothing is said
-  for (const gap of [ROUGH_GAP, 0.0049, 0, null, undefined]) assert.equal(roughTag(gap), '');
-  assert.equal(gameGap({ ...rough, publication: { gap_total: null } }), 0);
+  assert.match(roughTag(1, 'So the answers are rough.'), /is at 0\.005\. So the answers are rough\.">rough solve</);
+  // close enough, done, not measured, or no word about it: nothing is said
+  assert.equal(roughTag(ROUGH_GAP), '');
+  assert.equal(gameGap({ ...stopped, publication: { converged: true, gap_total: 0.0049 } }), 0);
+  assert.equal(gameGap({ ...stopped, publication: { converged: false, gap_total: null } }), 0);
   assert.equal(gameGap({ config: {} }), 0);
-  // a player model or a frozen seat is not in the sum, so it does not hide a rough solve
-  assert.equal(gameGap(seat([{}, {}, {}, {}, {}])), 1.0877);
-  assert.equal(gameGap(seat([null, {}, {}, {}, {}], { response: { adaptive_from: 0.25 } })), 1.0877);
-  // one that rules only some of its seat's play is, with what the seat gives away there
-  assert.equal(gameGap(seat([null, {}, {}, {}, {}])), 0);
-  const held = seat([null, {}, {}, {}, {}]);
-  held.seats[1].frozen = true;
-  assert.equal(gameGap(held), 1.0877);
+  assert.equal(roughTag(undefined), '');
+  // a player model gives money away for as long as it is asked: no sign of a rough solve
+  assert.equal(gameGap({ ...stopped, seats: [{ profile: null, frozen: false }, { profile: { name: 'whale' } }] }), 0);
+  assert.equal(gameGap({ ...stopped, seats: [{ frozen: true }] }), 0);
 }
 console.log('hand words: ok');

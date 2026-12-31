@@ -48,9 +48,10 @@ fn river(card: &str) -> Vec<PathStep> {
     vec![check.clone(), check, PathStep::Card { card: card.into() }]
 }
 
-/// Solve the spot to 0.2%, looking at three nodes all the while or not at all:
+/// Solve the spot to 0.05%, looking at three nodes all the while or not at all:
 /// the status and every number of the nodes at the end, and the statuses seen
-/// while it ran. With `lock` it is a RE-SOLVE after two locks.
+/// while it ran. (To 0.2% a fast PC under Windows is done after three looks: a
+/// pause of 1 ms takes 15 there.) With `lock` it is a RE-SOLVE after two locks.
 async fn solved(look: bool, lock: bool) -> (StatusInfo, Vec<String>, Vec<StatusInfo>) {
     let state = Arc::new(AppState::default());
     let _ = build_spot(State(state.clone()), Json(spot()))
@@ -88,14 +89,16 @@ async fn solved(look: bool, lock: bool) -> (StatusInfo, Vec<String>, Vec<StatusI
     let node = |path: &Vec<PathStep>| {
         let (state, path) = (state.clone(), path.clone());
         async move {
+            // (not the name of the solve, which every one has its own of)
             let view = get_node(State(state), Json(NodeRequest { path }))
                 .await
                 .unwrap()
-                .0;
+                .0
+                .view;
             serde_json::to_string(&view).unwrap()
         }
     };
-    let _ = start_solve(State(state.clone()), Json(request(0.2)))
+    let _ = start_solve(State(state.clone()), Json(request(0.05)))
         .await
         .unwrap();
     let mut seen = Vec::new();
@@ -214,9 +217,8 @@ async fn a_solve_that_goes_on_shows_the_accuracy_it_goes_on_from() {
     let _ = stop_solve(State(state.clone())).await;
 }
 
-/// Browse gets in between a round and the accuracy check after it, too. A lock
-/// that comes there while the last check is made is not left out: the solve
-/// goes on until its answer has it.
+/// A lock that is asked for while the last check is made waits for the solver.
+/// It is not left out: the solve goes on until its answer has it.
 #[tokio::test]
 async fn a_lock_set_during_the_last_check_is_in_the_answer() {
     let state = Arc::new(AppState::default());
@@ -232,30 +234,57 @@ async fn a_lock_set_during_the_last_check_is_in_the_answer() {
         max_iterations: 1,
         ..request(0.0)
     };
-    for _ in 0..500 {
+    let stop = AtomicBool::new(false);
+    let mut tried = 0;
+    for _ in 0..100 {
         let solver = Arc::new(Mutex::new(Solver::new(spot.clone())));
-        lock_unpoisoned(&state.status).state = "running".into();
-        let in_time = std::thread::scope(|threads| {
-            threads.spawn(|| cpu_solve_loop(&solver, &AtomicBool::new(false), &state, &req, 0));
-            loop {
-                let Ok(mut s) = solver.try_lock() else {
-                    std::hint::spin_loop();
-                    continue;
-                };
-                if s.iteration > 0 {
-                    let mode = LockMode::Range {
-                        freqs: vec![1.0, 0.0],
-                    };
-                    s.lock_node(&[], mode, "x".into()).unwrap();
-                    break lock_unpoisoned(&state.status).state == "running";
-                }
+        let asked = AtomicBool::new(false);
+        let waited = std::thread::scope(|threads| {
+            // the solve begins, and gets no further than the end of its only
+            // check, where it wants to write into the status
+            let held = lock_unpoisoned(&solver);
+            threads.spawn(|| cpu_solve_loop(&solver, &stop, &state, &req, 0));
+            while !lock_unpoisoned(&state.status).cpu {
+                std::thread::yield_now();
             }
+            let mut status = lock_unpoisoned(&state.status);
+            (status.cpu, status.state) = (false, "running".into());
+            drop(held);
+            let held = loop {
+                let s = lock_unpoisoned(&solver);
+                if s.iteration > 0 {
+                    break s;
+                }
+                drop(s);
+                std::thread::yield_now();
+            };
+            let lock = threads.spawn(|| {
+                asked.store(true, Ordering::Relaxed);
+                let mut s = browse_lock(&solver);
+                let got = std::time::Instant::now();
+                let mode = LockMode::Range {
+                    freqs: vec![1.0, 0.0],
+                };
+                s.lock_node(&[], mode, "x".into()).unwrap();
+                got
+            });
+            while !asked.load(Ordering::Relaxed) || BROWSE_WAITERS.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            let free = std::time::Instant::now();
+            drop((held, status));
+            lock.join().unwrap() - free
         });
-        if in_time {
+        assert_eq!(lock_unpoisoned(&state.status).state, "done");
+        // (a solve gives way for 0.2 s: a busy computer may take longer)
+        if waited < std::time::Duration::from_millis(100) {
             let s = lock_unpoisoned(&solver);
-            assert!(!s.locks_moved() && s.iteration > 1);
+            assert!(!s.locks_moved() && s.iteration > 1, "after {waited:?}");
+            tried += 1;
+        }
+        if tried == 20 {
             return;
         }
     }
-    panic!("the lock always came after the end");
+    assert!(tried > 0, "this computer is too busy for the test");
 }

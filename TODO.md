@@ -29,9 +29,9 @@ vs 2.5x with textbook composition (vs static's junk-loving 94%).
   open rates. Initiative/range-equity are equilibrium correlates, not
   levers; they remain in the fit output for analysis, not in the engine.
   (Applies to M6 too.)
-- Remaining refinement (round 2 in the original plan): fixed-point refit
-  under calibrated exports, and per-context tables once multi-context
-  class coverage improves. Original design below for reference.
+- Remaining refinement: per-context tables once multi-context class coverage
+  improves. (Round 2, the refit under calibrated exports, was done on
+  2026-07-11, below.) Original design below for reference.
 
 ### (original M5 design — for reference)
 
@@ -185,22 +185,19 @@ lines — measures realization in the pots Matthew actually plays).
   vector. Phase B's batch solves can be sliced to measure posture vectors
   at no extra compute — fold this in if the calibrated-R validation shows
   posture exploits.
-- Optional round 2: re-export lab spots under calibrated R and refit once
-  (fixed-point loop; expected to settle immediately — R shifts thresholds
-  by ~1–2 equity points).
 
 **Effort.** ~2–3 sessions of engineering + overnight desktop compute.
 
 ---
 
-## 2. Preflop player profiles — SHIPPED (updated 2026-12-27)
+## 2. Preflop player profiles — DONE (updated 2026-12-25)
 
 P1–P4 are live and battle-tested (full design + phase history: git log
 2026-07-04..05 and the commit messages on `preflop/mod.rs`). In brief:
 seat modes live/frozen/ruled; five situation buckets (unopened / vs limps /
-vs raise / squeeze / vs 3-BET+, with an optional 4-bet response for prior raisers);
+vs raise / squeeze / vs 3-BET+, where 3-bet+ covers EVERY re-raise depth);
 stat-driven generation by equilibrium distortion (VPIP/PFR/3bet/
-fold-to-3bet/fold-to-4bet/squeeze, raise size min/max/jam); archetypes (Whale 60/8/2,
+fold-to-3bet+/squeeze, raise size min/max/jam); archetypes (Whale 60/8/2,
 Nit-OMC 12/1.5/1, Station, TAG, LAG, Maniac); inline sidebar editor with
 per-bucket painting grid; hero max-exploit mode; per-seat bleed readouts;
 profiles saved in saves/profiles/.
@@ -231,16 +228,16 @@ equivalence). E2E on the 8-max 843k-node calibrated game: whale-in-BB
 table solve on GPU 16 s/50 it (bleed 1.9 bb), hero-BTN re-solve 6 s/50 it.
 The calibrated realization model also runs on the GPU since 2026-09-06.
 
-Node locking beside the chart (issue 312, option A in pull request 314)
-sets a range or selected hands at one decision. A point lock takes precedence
-over a profile. See [Preflop Lab](docs/agents/preflop-lab.md) for the API,
-re-solve and history.
+**Locks on one spot — DONE 2026-12-25 (issue 312).** NODE LOCKING beside the
+chart: the whole range, single hands (each raise size on its own) or the
+decision as solved, with a list of the locks. Precedence point-lock > profile >
+solver. See "Locks on one spot" in docs/agents/preflop-lab.md.
 
 ## 2b. Postflop player profiles — DONE (2026-07-05)
 
 The same player continued past the flop, end to end:
 - `query::PostflopStats` (c-bet/barrel per street, fold-vs-bet per street —
-  by the size of the bet or raise since 1.86.0, raise-vs-bet, donk/stab,
+  by the size of the bet or raise since 1.97.0, raise-vs-bet, donk/stab,
   bet-size pref) —
   carried in `SeatProfile.postflop` (serde-defaulted; legacy saves load).
 - `Solver::lock_profile(villain, stats, aggressor)`: walks the
@@ -319,7 +316,7 @@ for a wide 100bb SRP — bigger menus make the GPU refuse the tree and the
 report crawl on CPU; the report now logs the refusal and each board
 records its engine). Deliberately NOT stored: per-hand strategies at
 report nodes (open the flop in Browse) and per-turn-card rows across
-flops (the single-flop RUNOUTS REPORT covers a specific runout).
+flops (Browse's TURN REPORT and RIVER REPORT cover every card on one flop).
 Side-by-side comparison of two reports shipped 2026-10-30 (REPORTS →
 Compare: the second report's line is matched step by step by label or
 pot-relative size). Follow-ups if wanted: profile-locked villain reports at the new node depth (the summaries already carry the
@@ -338,29 +335,24 @@ vs-villain reports via per-flop `lock_profile` + hero re-adapt — the
 Starter library generated on cloud A40s 2026-07-09 (saves/reports/,
 gitignored): "2-5 150bb BB defends vs UTG 3x" (95 flops), "NL10 BB
 defends vs CO 2.5x" (95), "NL10 BB is a WHALE vs CO 2.5x" (47 flops —
-the locked-villain hero re-adapt is CPU-bound; regenerate at 95 on the
-desktop or a high-vCPU pod when wanted). M5's realization extraction
-shares this pipeline as designed. The New report form warns before a run
-whose flops the card cannot hold (docs/agents/reports.md). Ops gotchas live
-in the memory file (SOLVER_THREADS).
+run it again at 95 when wanted, a card solves the hero's answer too). M5's realization extraction
+shares this pipeline as designed. The form warns before a report
+the card cannot hold (1.79.0); SOLVER_THREADS is in the memory file.
 
 ## 8. Smaller items
 
-- **Side pots in the GPU throughput variants**: side-pot trees run on the
-  normal GPU plan; retained cohorts and static CDFs decline them
+- **Side pots in shared evaluation**: side-pot trees run on the normal GPU
+  plan, since 1.119.1 with packed tables; retained cohorts still decline them
   (docs/technical_reference.md, "Per-seat stacks and side pots").
-- **3-way table as the default?** `three_way_table_v1` is opt-in; decide
-  after comparing it with `coupled_deck_v1` on standard 3-handed spots.
-- **Safe re-solving for "Solve further"**: solving one line further with both
-  ranges held fixed (`subgame.rs`) can make the whole spot a little easier to
-  beat. A maxmargin or resolving gadget prevents that. Tried in PR 542
-  (2026-12-29, not merged) on a small turn spot: from a solve at 1.25% of the
-  pot, one of five lines made the whole spot 0.3 to 0.4% worse without the
-  gadget and none did with it; from a solve at 0.08% it made no real
-  difference. It needs the opponent's best-response values at the decision
-  (his average-play values are not safe), one run per player and a GPU
-  version. Not for SEND TO POSTFLOP: a hand's preflop EV is an average over
-  flops, not a limit for one flop.
+- **Safe re-solve gadget for SEND TO POSTFLOP**: exporting a subgame and
+  solving it in isolation is "unsafe" subgame solving (fine for study);
+  add an optional maxmargin/reach-style resolve (Libratus lineage) that
+  constrains the flop solution so villain can't beat his preflop EV —
+  a correctness toggle for the purists.
+- **Action translation (pseudo-harmonic)**: Ganzfried & Sandholm's mapping
+  for off-tree bet sizes. My Hands could use it before the flop, where a real
+  raise takes the game's nearest one (`pickPre` in `web/js/hand_check.js`):
+  naive nearest-size rounding is exploitable.
 - **MCCFR sampling option for huge multiway preflop trees**: external-
   sampling blueprint pass (Pluribus-style) if 9-max configs ever outgrow
   the vectorized full traversal + RAM caps.
@@ -377,10 +369,6 @@ in the memory file (SOLVER_THREADS).
   with no money in who face a 3-bet (94% fold). What the seats add is the same
   for a whale and for a regular. A profile with its own numbers by size ("fold
   vs big raise") still jumps from one to the other at the border.
-  How fast the folds rise is from 2009; Ignition in 2025 looks less steep, a count
-  of the CoinPoker hands would tell. And the `Data ·` types of 25-50NL hold a fold to
-  3-bet with callers and limpers in it (fish 47%, the raisers alone 31%): count them
-  again with `pre_came`.
   The re-raise number also skips `gated_cont`'s equilibrium/naiveté blending.
 
 ## 9. Player-pool archetypes -> live read training -> per-type counters (Matthew's roadmap, 2026-09-06)
@@ -392,12 +380,12 @@ first step. Next, in order:
    live-poker hand-history corpora, tracked-HUD population exports, any limp-heavy low-stakes data.
    Re-run tools/phh/analyze_phh.py -> report_phh.py -> tools/derive_archetypes.py on each and ship
    the clusters as their own "Data - <type> (<pool>)" archetypes.
-2. **Live player-categorisation training**: DONE 2026-12-28 as READ THE PLAYER in PRACTICE
-   (`web/js/reads_deck.js`, docs/agents/practice.md). It shows what a player did at the table (limps,
-   raises, folds to a raise after limping, bets and folds after the flop, shown cards), asks which of
-   the seven types they are, prices a wrong read and names the cues that decided it. Still open: the
-   `station` / `folder` modifiers as a second question; a whole table at once (who of the seven is the
-   fish); bet sizes as a cue, once a dataset has them by type.
+2. **Live player-categorisation training** — DONE 2026-12-25: READ THE PLAYER in PRACTICE
+   (`web/js/reads_deck.js`, `web/js/reads.js`, docs/agents/practice.md) shows observable behaviour
+   (limp/raise habits, fold-to-raise after limping, c-bet / fold-to-bet, showdown hands), asks which
+   of the seven types the player is, prices a wrong read and names the cues that decided it. Left:
+   the `station` / `folder` modifiers as a second question; a whole table at once (who of the seven
+   is the fish); bet sizes as a cue, once a dataset has them by type.
 3. **Per-type counter-strategy study**: hero vs a table of one archetype and vs mixed tables; report
    the max-exploit deltas vs GTO per type (what to open, how to size, when to iso-raise limpers).
 
@@ -411,12 +399,8 @@ Archetypes are the seven-type scheme (Nit / Tight-passive / TAG / Loose-passive 
 Whale / Maniac) with `station` / `folder` postflop modifiers (docs/player_types.md). The
 cross-exploit study (tools/phh/xev_study.py; `keep_learned` table swaps + /api/preflop/evaluate)
 says: nits and maniacs are must-identify (80-460 bb/100 for a wrong read), the middle five
-collapse to the fish counter-strategy within ~12 bb/100.
-
-Fold to 4-bet now has its own optional stat and range, fitted to the player's
-3-bets and squeezes. A blank field preserves the old VS 3-BET+ response.
-Still open are postflop cross-exploit for the station/folder modifiers via
-the report engine and mixed-table studies.
+collapse to the fish counter-strategy within ~12 bb/100. Still open: postflop cross-exploit for the
+station/folder modifiers via the report engine; mixed-table studies.
 
 ## 10. Things to add or improve (notes, 2026-12-18)
 
@@ -428,26 +412,26 @@ method from the machine), and nothing ships that makes a solve slower.
 
 ### Getting it running
 
-- **Signed installers.** The weekly Windows and Mac installers
-  (docs/agents/releases.md) are not signed, so both systems warn before the
-  first start. A Mac needs Apple's developer program, Windows a certificate or
-  a signing service. Signed, the app could also update itself.
+- **An installer: what is left.** `.github/workflows/package.yml` builds an
+  app for Apple silicon and a Windows setup, and [docs/packages.md](docs/packages.md)
+  says how they work. Still open: publish the first release (the workflow
+  only makes drafts); trying the Windows setup on a computer with an NVIDIA
+  card; offering the next version when the app opens (it would have
+  to ask GitHub, so it is a choice about the network); and certificates
+  against the warnings of macOS and Windows. Running from a checkout stays
+  as it is, for contributors and the compute pool.
 
 ### Hardware
 
-- **AMD cards.** All three card engines run on a Radeon RX 9070 XT, an RX 6800 XT,
-  an RX 6800 and an RX 5700 XT (8 GB) with Windows, and on an RX 9070 and an
-  RX 6800S (8 GB, a laptop) with Linux (feature `rocm`,
-  `docs/amd-cards.md`). Not tried: any other card, above all a
-  slower one, and Linux with ROCm 10. The installed app has no AMD part yet
-  (`docs/agents/releases.md`). Games of the Preflop Lab with prizes or the trust
-  dial cannot be solved a part at a time, on no card.
-- **Graphics cards of other makes.** Apple silicon solves two-player turns
-  and flops on its GPU in a build from the source (`docs/metal.md`). Still open:
-  the downloaded Mac app, once a few people have run it on their own Macs
-  (asked for in issue 648); the Preflop Lab and three players. Intel cards solve
-  on the CPU. The kernels (`crates/solver/src/gpu/`, `preflop/kernels.cu`) are
-  close to plain C: keep the CPU-against-GPU equivalence tests as the gate.
+- **AMD cards.** All three card engines run on a Radeon RX 9070 XT with Windows
+  (feature `rocm`, `docs/amd-cards.md`). Not tried: any other card, above all a
+  slow one with little memory, Windows' usual two seconds for a driver to answer
+  (that PC allows 20), and Linux with ROCm. Games of the Preflop Lab with prizes
+  or the trust dial cannot be solved a part at a time, on no card.
+- **Apple and Intel graphics.** The GPU of a Mac with Apple silicon solves flops
+  and turns with two or three players and the Preflop Lab (`docs/metal.md`).
+  Intel cards have no GPU solving at all. Keep the CPU-against-GPU equivalence
+  tests as the gate.
 - **CPU and GPU on one solve.** A flop tree that does not fit the card is
   solved on the card a part at a time, or on the CPU. The turn subtrees
   of a flop tree do not depend on each other within a pass, so the card
@@ -465,17 +449,20 @@ Measure each on the bench flop and on small turn and river trees, to the
 same exploitability, before keeping any of them.
 
 - **Discount schedule.** Done for postflop (`Discounts` in `cfr.rs`): gamma
-  went from the published 2 to 4 in 1.66.1, and with two players alpha now
-  grows from 1.1 to 1.6 over the first 80 rounds instead of standing at 1.5:
-  to 0.3% of the pot 22% fewer rounds on 12 turns and 13% fewer on 3 flops of
+  went from the published 2 to 4 in 1.66.1, and alpha now grows from 1.1 to 1.6
+  over the first 80 rounds instead of standing at 1.5. Two players: to 0.3% of
+  the pot 22% fewer rounds on 12 turns and 13% fewer on 3 flops of
   single-raised pots with deep stacks, 9% fewer on 4 turns and 2% on 2 flops of
   3-bet pots, 7% fewer on 3 flops with short stacks, and as many as before with
-  the narrow ranges of a 4-bet pot. Solves that start on the river keep the
-  published 1.5 and 2 (`Discounts::for_solve`). Three and four players keep 1.5
-  too (`Discounts::multiway`): with three it saved nothing on seven turns and
-  cost a tenth more rounds after a lock. Tried with two and no better: a
-  constant 1.3 (10% fewer, but up to a third more on some), gamma 6 and up,
-  beta below 0 (as many rounds as with 0) and beta 0.5 (18% more). A warm start
+  the narrow ranges of a 4-bet pot. Three players: 6% fewer to 0.3% and 13 to
+  15% fewer to 0.1% on 7 turns and 7 flops, 14% fewer on flops after a first
+  pass. After a lock 5% fewer on flops and 4% more on turns, so there 1.5 would
+  do a little better (the original GTOpen keeps 1.5 for three players). Solves
+  that start on the river keep the published 1.5 and 2 (`Discounts::for_solve`),
+  and four players keep 1.5: the growing one took 6 to 14% more rounds on 7
+  turns. Tried with two and no better: a constant 1.3 (10% fewer, but up to a
+  third more on some), gamma 6 and up, beta below 0 (as many rounds as with 0)
+  and beta 0.5 (18% more). A warm start
   counts from round 20 (`WARM_CLOCK`) as before: 19 locks on five turns took
   1,030 rounds with it, 1,010 to 1,165 from 10, 30, 40 or 60, and 1,295 by
   going on.
@@ -485,8 +472,6 @@ same exploitability, before keeping any of them.
   places.
 - **When averaging starts.** Start the strategy average late, or restart
   it once, and see whether a target is reached in fewer rounds.
-- **Browse before the solve is done.** DONE 2026-12-28 for two and three
-  players (1.85.0, `web/js/live_solve.js`; docs/agents/browse-and-page.md).
 
 ### Study features
 
@@ -499,12 +484,13 @@ same exploitability, before keeping any of them.
   at the flop against the turn; and add a check that locks a solved
   preflop strategy into a larger game and reports what it gives up in
   bb/100.
-- **Other bet sizes with four players.** Extend Browse's two- and three-player
-  comparison at a decision to four players (`solver/src/resize.rs`,
-  `solver/src/multiway/resize.rs`, docs/agents/browse-and-page.md).
-- **Solve further from a node.** Done for heads-up play in Browse. Refine
-  the line on screen to a tighter target with the earlier play held fixed.
-  [Undo, locks and suit equivalents](docs/agents/postflop.md#solve-further-from-a-node).
+- **Solving on from a node: a lock on the decision itself.**
+  "Closer from here" and "Other bet sizes" work with two and three players
+  (`docs/agents/browse-and-page.md`). Other sizes are refused with a lock on the
+  decision or behind a bet they leave out: somebody has to say how the locked play goes
+  over to another size. With three players every size starts from nothing,
+  because only a two-player solve can start from another tree's answer
+  (`warm.rs`).
 - **A lock described in words.** "Folds 60% to this bet, weakest hands
   first" becomes a proposed lock the user can edit before locking. The
   model only writes a small description of the lock; the server checks

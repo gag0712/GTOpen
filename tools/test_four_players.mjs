@@ -4,8 +4,9 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as tick } from 'node:timers/promises';
 import { api, ApiError, isMultiway, isThreeWay, spotPlayerCount, spotPlayers, setSpotPlayers, hasFourPlayers, hasFourGpu } from '../web/js/api.js';
 import { Browser } from '../web/js/browse.js';
-import { createSeatSizing, fourDeadCards, fourEstimateText, fourTreeText, fourComputeText, watchFourEstimate, renderFourResults, enableFourEngine } from '../web/js/four_players.js';
+import { createFourSizing, fourDeadCards, fourEstimateText, fourTreeText, fourComputeText, watchFourEstimate, renderFourResults, enableFourEngine } from '../web/js/four_players.js';
 import { icmFingerprint, spotBounties, spotBountyFields } from '../web/js/postflop_icm.js';
+import { NEEDS_SERVER_LEVEL } from '../web/js/version.js';
 
 const seats = ['SB', 'BB', 'CO', 'BTN'];
 const spot = {
@@ -22,8 +23,8 @@ assert.equal(fourDeadCards(' aS, jh 7D'), 'AsJh7d');
 assert.equal(fourDeadCards('AsAs'), 'AsAs', 'the server checks duplicate cards');
 assert.equal(fourDeadCards('As, X'), 'AsX', 'invalid cards must not disappear');
 
-// Until the version request succeeds there must be no enabled GPU control.
-enableFourEngine(null, 85, true); // still running in a tab with the old Setup markup
+// Until the server says that a card can solve four players there must be no enabled GPU control.
+enableFourEngine(null, true); // still running in a tab with the old Setup markup
 {
   const running = { solves: 1, state: 'running', gpu_available: false, gpu_note: 'old build hint' };
   assert.equal(fourComputeText({ ...running, solves: 0 }), '');
@@ -57,7 +58,7 @@ assert.deepEqual([...engineMenu.matchAll(/<option value="(\w+)">([^<]+)<\/option
   const body = { querySelectorAll: () => [row('bet'), row('raise')], appendChild: r => copies.push(r) };
   const toggle = { checked: false, addEventListener(event, fn) { this[event] = fn; } };
   const names = [...seats];
-  const sizes = createSeatSizing(body, toggle, () => names, 4);
+  const sizes = createFourSizing(body, toggle, () => names);
   assert.deepEqual(sizes.read(), spot.sizes);
   assert.ok(copies.every(r => r.classList.hidden));
   toggle.checked = true;
@@ -113,12 +114,9 @@ try {
   }
   const label = { classList: { toggle(name, on) { this[name] = on; } } };
   const select = { closest: () => label, value: 'gpu' };
-  for (const [level, available, wantOn] of [
-    [undefined, true, false], [48, true, false], [83, true, false], [84, true, false],
-    [85, false, false], [85, true, true], [86, true, true],
-  ]) {
-    enableFourEngine(select, level, available);
-    assert.equal(select.disabled, !wantOn);
+  for (const available of [false, true, undefined]) {
+    enableFourEngine(select, available);
+    assert.equal(select.disabled, !available);
     assert.equal(label.classList.hidden, select.disabled);
     await request(() => api.solve({ ...solve, engine: select.disabled ? undefined : select.value }),
       'POST', 'solve', select.disabled ? solve : { ...solve, engine: 'gpu' });
@@ -330,21 +328,22 @@ try {
   assert.deepEqual(segPlayer.children.map(b => b.textContent), seats);
   assert.ok(segPlayer.children[3].classList.contains('active'));
   assert.equal(why.style.display, 'none');
-  // WHY is there for three players and not for four
-  assert.match(browse.whyBlock(), /two and three players only/);
-  const three = Object.assign(Object.create(Browser.prototype), browse, {
-    seats: seats.slice(0, 3), player: 2,
-    view: { ...browse.view, player: 2, players: browse.view.players.slice(0, 3), live: [true, true, true] },
-  });
-  three.syncSegs();
-  assert.equal(why.style.display, '');
-  browse.syncSegs();
-  assert.equal(why.style.display, 'none');
   assert.equal(browse.oppLabel(3), 'SB, BB and CO');
   assert.equal(browse.canPickHands(), true);
-  browse.serverLevel = 46;
-  assert.equal(browse.canPickHands(), false);
-  browse.serverLevel = 48;
+  // what is for two and three players only is not offered
+  assert.equal(browse.canSolveOn, false);
+  assert.match(browse.whyBlock(), /two and three players only/);
+  browse.keepBtn = element();
+  browse.keptNote = Object.assign(element(), { contains: () => false });
+  browse.solveInfo = () => ({ solved: true, running: false });
+  browse.serverLevel = NEEDS_SERVER_LEVEL;
+  for (const [n, shown] of [[4, 'none'], [3, ''], [2, '']]) {
+    const { players } = browse.view;
+    browse.view.players = players.slice(0, n);
+    browse.renderKeptNote();
+    browse.view.players = players;
+    assert.equal(browse.keepBtn.style.display, shown, `KEEP with ${n} players`);
+  }
   browse.view.live[3] = false;
   assert.equal(browse.exploitUnavailable(), true);
   browse.view.live[3] = true;
@@ -380,5 +379,41 @@ try {
 } finally {
   if (prev === undefined) delete globalThis.document;
   else globalThis.document = prev;
+}
+// ----- a page load (the last lines of web/js/app.js): "Solve on" shows with a card that takes such solves only, and
+// SETUP shows the spot the server holds, over the one this browser built last and the ranges the page starts on -----
+{
+  const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const from = app.indexOf('(async () => {\n  let want = await api.detectSpot('), to = app.indexOf('\n})();', from);
+  assert.ok(from > 0 && to > from);
+  const lines = `${app.slice(from, to)}\n})();`;
+  const load = async ({ players = 2, open = null, last = null, card = false, four = true }) => {
+    const did = [], shown = {};
+    const field = id => shown[id] ??= { disabled: true, value: '', classList: classes(), label: { classList: classes() }, closest() { return this.label; } };
+    const page = {
+      $: field, serverLevel: 80, enableFourEngine, spotPlayerCount, hasFourPlayers: () => four, hasFourGpu: () => card,
+      api: { detectSpot: async () => players, status: async () => (open ? { tree: {}, spot_request: open, algorithm: 'dcfr' } : { state: 'idle' }) },
+      lastPlayers: 2, setupPlayers: 2, setSetupPlayers: n => { page.setupPlayers = n; },
+      lastSpot: null, lastSpot3: null, lastSpot4: last, spotFingerprint: s => JSON.stringify(s ?? null),
+      rangesReady: tick(5).then(() => did.push('starting ranges')), positionsReady: null, serverKeepsPositions: true,
+      fillMultiwayForm: async (s, how) => { did.push([s, how?.ranges !== false]); },
+      refreshSession: () => did.push('compared'), startPolling: () => did.push('status'),
+    };
+    await new Function('page', `with (page) { return ${lines} }`)(page);
+    const menu = shown['run-four-engine'];
+    assert.equal(menu.label.classList.hidden, menu.disabled, 'shown when it can be used');
+    return { did, menu: !menu.disabled, setup: page.setupPlayers, algorithm: shown['run-four-algo']?.value, seat4: !shown['players-four'].disabled };
+  };
+  const classes = () => ({ toggle(name, on) { this[name] = on; } });
+  assert.deepEqual(await load({}), { did: ['compared', 'status'], menu: false, setup: 2, algorithm: undefined, seat4: true });
+  assert.equal((await load({ card: true })).menu, true, 'before there is a spot');
+  assert.equal((await load({ four: false })).seat4, false, 'a server from before four players');
+  const other = { ...spot, starting_pot: 90 };
+  for (const last of [null, other]) {
+    assert.deepEqual(await load({ players: 4, open: spot, last, card: true }),
+      { did: ['starting ranges', [spot, true], 'compared', 'status'], menu: true, setup: 4, algorithm: 'dcfr', seat4: true });
+  }
+  // the spot built here last: its ranges are there already
+  assert.deepEqual((await load({ players: 4, open: spot, last: spot })).did.filter(Array.isArray), [[spot, false]]);
 }
 console.log('four-player setup, browse, locks and saves: ok');

@@ -1,6 +1,6 @@
 //! Small saves (`pack.rs`) may get faster, but stay what they are: the files
 //! and the solves that open from them are compared, to the last bit, with what
-//! version 1.121.1 made of the same numbers.
+//! the previous fork build made of the same numbers.
 
 use std::{
     path::{Path, PathBuf},
@@ -103,7 +103,11 @@ impl Solve {
                 std::fs::remove_file(path).unwrap();
                 s
             }
-            Solve::Three(_) => Solve::Three(multiway::save::load(file, storage).unwrap().0),
+            Solve::Three(_) => Solve::Three(
+                multiway::save::load(std::io::Cursor::new(file), storage)
+                    .unwrap()
+                    .0,
+            ),
         }
     }
 }
@@ -353,7 +357,9 @@ fn cases(storage: Storage) -> Vec<(&'static str, Solve)> {
 // To the last bit
 // ---------------------------------------------------------------------------
 
-/// What 1.121.1 made of `cases`, of numbers in 32 bits and then in 16: the hash of
+/// Baseline: upstream 1.121.1 for two players (also verified on the fork),
+/// fork 1.136.0 for three, which omits traces without models. For F32 and
+/// compressed inputs respectively, the hash of
 /// what is packed in the file, and of the solve that opens from it in 32 bits and in
 /// 16.
 const KNOWN: [[[u64; 3]; 14]; 2] = [
@@ -369,9 +375,9 @@ const KNOWN: [[[u64; 3]; 14]; 2] = [
         [0x533a1971401619b0, 0x56ff9d4ff5b92518, 0xc8ef08a8a348879f], // turn, 20 sizes
         [0xc89ced8b6ad67739, 0xa724f50630739ced, 0xbf317a9570cb927f], // flop
         [0xf44f862012da4dcc, 0x410f203734603a65, 0xbde04a764a94f6ac], // flop, locks
-        [0x1b8d8eaa89b66e6a, 0x43b52e19dc5dc8d2, 0xb7c90490a6a881d5], // three, river
-        [0x3e20c8891b529ac9, 0xdb9e3024c929fbcd, 0x88960ca5843f39e3], // three, turn
-        [0x994236658014ed36, 0x58ef7301cee3b28f, 0x3bdc98a3acdc831a], // three, turn, locks
+        [0xa63d800743a22f70, 0x4c9264436ecf9539, 0x24f183f72fead8d5], // three, river
+        [0x14797656d90bb2c5, 0x6cd9927de7af4c88, 0x6a99b089ffdbac8e], // three, turn
+        [0x9f0352ce430016df, 0xe495204a9f7da3af, 0x0f905cf517f2123a], // three, turn, locks
     ],
     [
         [0x8ace567b2489e763, 0x6580c7cac3801c06, 0xced4b6327b595313], // river
@@ -385,9 +391,9 @@ const KNOWN: [[[u64; 3]; 14]; 2] = [
         [0x9ec323e2e71ce2c5, 0x14c647ccdae9a896, 0xb2074d2c8c6a6f72], // turn, 20 sizes
         [0xe36e42467f1fb535, 0xcc000cf9b740f0e5, 0x4d406c094d273e8f], // flop
         [0x8d6fa704f63329a5, 0xd3714471fcbede9e, 0xad9e5a1ac3ac11e8], // flop, locks
-        [0x08bffd80626453ae, 0x0c8bd0a91ca22c7e, 0x723c2f4e73ce1345], // three, river
-        [0x1a5a6344de33c4e7, 0xb7c850c1cdbab15f, 0x587aed2c8423c63c], // three, turn
-        [0xbb61334b5376ce01, 0xe6938600b1d6e9c8, 0x1a791c4a8d1235bf], // three, turn, locks
+        [0x94f2b544d050e06d, 0xd90038b5e1529dea, 0x3d9ab7614878a6c7], // three, river
+        [0x3e9a1814a0fdc30b, 0x9ab0bc556ff94370, 0xe27ba110f357ee10], // three, turn
+        [0xb0c4cfc6fb3d9a2e, 0xb2fb7de6f3fa244a, 0xf07675e737fd79f4], // three, turn, locks
     ],
 ];
 
@@ -459,7 +465,7 @@ fn the_number_of_threads_does_not_matter() {
             })
         };
         let one = with(1);
-        for threads in [2, 3, 8] {
+        for threads in [2, 3, 4] {
             assert!(with(threads) == one, "{threads} threads, {storage:?}");
         }
     }

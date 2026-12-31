@@ -1,6 +1,6 @@
 // Read the player: how the strangers are dealt, what is said about them and how
-// a guess is judged (web/js/reads_deck.js), a round on the page (reads.js), and
-// the start page of PRACTICE with it (practice.js): node tools/test_reads.mjs
+// a guess is judged (web/js/reads_deck.js), and a round on the page (reads.js):
+// node tools/test_reads.mjs
 //
 // Every random number here comes from a fixed start, so a run says the same as
 // the last one.
@@ -8,9 +8,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   TYPES, SAY, COST, COSTLY, costOf, typesOf, tableFor, mix, seeded, dealPlayer, evidence, judge, verdict, costWords, cuesFor, against,
-  handWords, madeWords, foldedWords, classOf, readsSum, readsRecord, mixedWords, wholeCost, recordCost, WATCH, WATCH_USUAL, PLAYERS_A_ROUND,
+  handWords, madeWords, foldedWords, classOf, readsSum, readsRecord, mixedWords, WATCH, WATCH_USUAL, PLAYERS_A_ROUND,
 } from '../web/js/reads_deck.js';
-import { El, reply, until, words } from './mini_dom.mjs';
 import { roundRecord } from '../web/js/practice_deck.js';
 import { cardFromString } from '../web/js/cards.js';
 import { classify } from '../web/js/classify.js';
@@ -28,8 +27,7 @@ assert.deepEqual(types.map(t => t.name), TYPES);
 const table = tableFor(types);
 
 // Nobody has a gender in this app; "they" has its own verb form, and one is one.
-const GENDER = /\b(he|his|him|himself|she|her|hers|herself)\b/i;
-const BAD = [GENDER, /\bthey (is|\w+s)\b/i, /\b(1|one) (times|chances|hands|bets|raises|limpers|players)\b/i];
+const BAD = [/\b(he|his|him|himself|she|her|hers|herself)\b/i, /\bthey (is|\w+s)\b/i, /\b(1|one) (times|chances|hands|bets|raises|limpers|players)\b/i];
 const wellSaid = text => {
   for (const bad of BAD) { const m = bad.exec(text); assert.ok(!m, m && `"${m[0]}" in: ${text.slice(Math.max(0, m.index - 80), m.index + 80)}`); }
 };
@@ -51,19 +49,13 @@ const wellSaid = text => {
   assert.equal(got.why.match(/how often they /g).length, 12, 'every number it needs is named');
   wellSaid(got.why);
   // what is not measured for everybody has a stand-in
-  got = typesOf(LIST.map(a => { const b = structuredClone(a); for (const k of ['cont_vs_raise_bands', 'cont_squeeze', 'squeeze', 'fourbet', 'flatten']) delete b.stats?.[k]; return b; }));
+  got = typesOf(LIST.map(a => { const b = structuredClone(a); for (const k of ['cont_vs_raise_bands', 'squeeze', 'fourbet', 'flatten']) delete b.stats?.[k]; return b; }));
   assert.equal(got.why, '');
-  assert.ok(got.types.every(t => t.called === t.cont[1] && t.squeeze === t.three), 'a called raise like the raise alone');
   const sheet = dealPlayer(tableFor(got.types), { hands: 200, rnd: seeded(1) });
   near(sum(evidence(tableFor(got.types), sheet).chance), 1, 1e-9, 'without the extras');
 }
 
 // ----------------------------------------------- the numbers at a decision --
-/** Folds of `pct` percent to the usual bet, against one that counts as `size` pots: with the server's own usual bet. */
-const USUAL = JSON.parse(/const USUAL_BET: \[f64; 3\] = (\[[^\]]+\])/.exec(read('../crates/solver/src/query.rs'))[1]);
-const foldsTo = (pct, st, size) => { const odds = pct / (100 - pct) * size / USUAL[st]; return 100 * odds / (1 + odds); };
-/** What a player can face after the flop, and what it counts as: a bet more when it is bigger, a raise of their own much less. */
-const FACED = [[{ f: 0 }, 1 / 3], [{ f: 1 }, 1 / 2], [{ f: 2 }, 2 / 3], [{ f: 3 }, 1], [{ f: -1 }, 1], [{ again: true }, 0.27], [{ f: 1, all: true }, 0.5], [{ again: true, all: true }, 0.135]];
 for (const [i, t] of types.entries()) {
   const { stats: s, postflop: f } = entry(t.name), what = t.name, eps = 1e-6;
   const is = (spot, a, want) => near(mix(table.types[i], spot)[a], want / 100, eps, `${what} ${JSON.stringify(spot)} ${a}`);
@@ -71,49 +63,24 @@ for (const [i, t] of types.entries()) {
   for (const [to, cont] of [[3, bands[0][1]], [4, s.cont_vs_raise], [6, bands.at(-1)[1]]]) {
     is({ k: 'cold', to, c: 0 }, 'raise', s.threebet);
     is({ k: 'cold', to, c: 0 }, 'fold', 100 - Math.max(cont, s.threebet));
-    // once it was called: the number for that, whatever the size
     is({ k: 'cold', to, c: 2 }, 'raise', s.squeeze);
-    is({ k: 'cold', to, c: 2 }, 'fold', 100 - s.cont_squeeze);
-    assert.notEqual(s.cont_squeeze, s.cont_vs_raise, 'the two are not the same number');
   }
-  // what the file says nothing about is the same for every type, and no evidence
-  is({ k: 'squeezed' }, 'call', 50);
-  is({ k: 'squeezed', limp: true }, 'call', 17);
   is({ k: 'option' }, 'raise', s.iso_raise);
   is({ k: 'limped' }, 'fold', 100 - s.cont_vs_raise_limped);
   is({ k: 'faced3' }, 'fold', s.fold_to_3bet);
   is({ k: 'faced3' }, 'raise', s.fourbet);
   for (const st of [0, 1, 2]) {
     is({ k: 'cbet', st }, 'bet', f.cbet[st]);
-    for (const [met, size] of FACED) {
-      const fold = foldsTo(f.fold_to_bet[st], st, size);
-      is({ k: 'facing', st, ...met }, 'fold', fold);
-      if (met.all) assert.equal(mix(t, { k: 'facing', st, ...met }).raise, undefined, 'nobody raises an all-in');
-      else is({ k: 'facing', st, ...met }, 'raise', f.raise_bet / (100 - f.fold_to_bet[st]) * (100 - fold));
-    }
+    // the file has the folds to a bet of 40, 55 and 50% of the pot; here the bets are a third of it to all of it
+    const odds = f.fold_to_bet[st] / (100 - f.fold_to_bet[st]) / [0.4, 0.55, 0.5][st];
+    is({ k: 'facing', st }, 'fold', sum([[1 / 3, 30], [1 / 2, 35], [2 / 3, 25], [1, 10]].map(([size, often]) => often * odds * size / (1 + odds * size))));
+    is({ k: 'facing', st }, 'raise', f.raise_bet);
     is({ k: 'lead', st }, 'bet', f.donk);
   }
 }
-// First in: the file's own numbers. By the types' own rule (report_phh.py) a maniac
-// raises half of the hands they play: a file whose heads-up hands were read with the
-// blinds the wrong way round had them limp more than raise.
-{
-  for (const [i, t] of types.entries()) assert.deepEqual([t.open.raise, t.open.limp], [entry(TYPES[i]).stats.open_raise / 100, entry(TYPES[i]).stats.open_limp / 100], t.name);
-  assert.ok(types[TYPES.indexOf('Whale')].open.limp > types[TYPES.indexOf('Whale')].open.raise, 'a whale does limp more than raise');
-  const m = TYPES.indexOf('Maniac');
-  assert.ok(table.raised[m] / table.plays[m] > 0.5, `raises ${pc(table.raised[m] / table.plays[m])}`);
-}
-/** A type's row in the table of player_types.md, section 1, the last column first: players met, folds to a flop bet, ... */
-const studied = name => read('../docs/player_types.md').split('## 1.')[1].split('\n').find(l => l.startsWith(`| ${name} |`)).split('|').slice(1, -1).reverse().map(x => x.trim());
-// the others at the table are the pool, each type as often as it was met
-{
-  const met = TYPES.map(name => +studied(name)[0].replace(/,/g, ''));
-  assert.ok(met.every(n => n > 0));
-  for (const key of ['three', 'called', 'limped', 'raises']) near(table.pool[key], sum(types.map((t, i) => met[i] * t[key])) / sum(met), 1e-9, `the pool, ${key}`);
-}
 // the actions of a decision add up to one, for every seat and every table
-const SPOTS = [{ k: 'option' }, { k: 'cold', to: 3, c: 0 }, { k: 'cold', to: 7, c: 3 }, { k: 'two' }, { k: 'limped' }, { k: 'faced3' }, { k: 'squeezed' }, { k: 'squeezed', limp: true },
-  ...[0, 1, 2].flatMap(st => [{ k: 'cbet', st }, { k: 'lead', st }, ...FACED.map(([met]) => ({ k: 'facing', st, ...met }))])];
+const SPOTS = [{ k: 'option' }, { k: 'cold', to: 3, c: 0 }, { k: 'cold', to: 7, c: 3 }, { k: 'two' }, { k: 'limped' }, { k: 'faced3' }, { k: 'squeezed' },
+  ...[0, 1, 2].flatMap(st => [{ k: 'cbet', st }, { k: 'lead', st }, { k: 'facing', st }, { k: 'facing', st, all: true }])];
 for (const n of [6, 7, 8, 9]) {
   const at = tableFor(types, n);
   assert.equal(at.names.length, n);
@@ -132,7 +99,7 @@ for (const n of [6, 7, 8, 9]) {
     }
   }
 }
-// at the drill's table each type plays and raises about as many hands as it was measured to
+// at the drill's table each type plays and raises about as many hands as he was measured to
 for (const [i, t] of types.entries()) {
   const { stats } = entry(t.name);
   near(100 * table.plays[i], stats.vpip, 4, `${t.name}: VPIP`);
@@ -148,12 +115,10 @@ for (const [i, t] of types.entries()) {
     const add = (k, a, n = 1) => { const x = by[k] ||= { n: 0 }; x.n += n; x[a] = (x[a] || 0) + n; };
     for (const k in sheet.folded) add(k, 'fold', sheet.folded[k]);
     for (const h of sheet.hands) {
-      // first decisions by their kind, the others by everything that counts there
-      for (const { k, a, limp } of h.pre) add(k === 'first' || k === 'over' || k === 'cold' ? k : JSON.stringify({ k, limp }), a);
-      for (const [j, s] of h.pre.entries()) if (s.k === 'squeezed') assert.equal(!!s.limp, h.pre[j - 1].a === 'limp', 'a limper who called the first raise is a caller');
-      for (const { k, st, a, f, again, all } of h.post) add(JSON.stringify(k === 'facing' ? { k, st, f: all ? undefined : f, again, all: all || undefined } : { k, st }), a);
+      for (const s of h.pre) add(s.k, s.a);
+      for (const s of h.post) add(`${s.k}${s.st}${s.all ? ' all' : ''}`, s.a);
     }
-    const free = by['{"k":"option"}']?.check || 0, played = sheet.hands.length - free;
+    const free = by.option?.check || 0, played = sheet.hands.length - free;
     const see = (k, n, p, what) => {
       const off = Math.abs(k - n * p) / Math.sqrt(Math.max(n * p * (1 - p), 1));
       checked++; worst = Math.max(worst, off);
@@ -163,19 +128,16 @@ for (const [i, t] of types.entries()) {
     for (const k of ['first', 'over', 'cold']) for (const a in at.rates[i][k]) see(by[k][a] || 0, by[k].n, at.rates[i][k][a], `${k} ${a}`);
     for (const k in by) {
       if (k === 'first' || k === 'over' || k === 'cold') continue;
-      const m = mix(t, JSON.parse(k));
-      for (const a in m) if (by[k].n * m[a] * (1 - m[a]) > 10) see(by[k][a] || 0, by[k].n, m[a], `${k} ${a}`);   // enough of them to tell
+      const [, kind, st, all] = /^([a-z]+3?)(\d)?( all)?$/.exec(k === 'faced3' ? 'faced3' : k) || [];
+      const m = mix(t, k === 'faced3' ? { k } : { k: kind, st: st && +st, all: !!all });
+      if (by[k].n > 60) for (const a in m) see(by[k][a] || 0, by[k].n, m[a], `${k} ${a}`);
     }
     return Object.keys(by);
   };
   const kinds = new Set();
   for (const [i, name] of TYPES.entries()) count(table, name, 40000, 100 + i).forEach(k => kinds.add(k));
   for (const n of [6, 9]) for (const name of ['TAG', 'Loose-passive fish']) count(tableFor(types, n), name, 15000, n);
-  for (const s of ['first', 'over', 'cold', { k: 'option' }, { k: 'limped' }, { k: 'faced3' }, { k: 'squeezed' }, { k: 'squeezed', limp: true }, ...[0, 1, 2].flatMap(st =>
-    [{ k: 'cbet', st }, { k: 'lead', st }, { k: 'facing', st, again: true }, { k: 'facing', st, all: true }, ...[-1, 0, 1, 2, 3].map(f => ({ k: 'facing', st, f }))])]) {
-    const k = typeof s === 'string' ? s : JSON.stringify(s);
-    assert.ok(kinds.has(k), `${k} was dealt`);
-  }
+  for (const k of ['first', 'over', 'cold', 'option', 'limped', 'faced3', 'squeezed', 'cbet0', 'cbet1', 'cbet2', 'lead0', 'facing0', 'facing1', 'facing2']) assert.ok(kinds.has(k), `${k} was dealt`);
   console.log(`dealt as measured: ${checked} frequencies checked, the furthest ${worst.toFixed(1)} standard errors off`);
 }
 
@@ -184,7 +146,7 @@ for (const [i, t] of types.entries()) {
   // by hand: five hands folded at once and one limp in the third seat
   const limp = { seat: 2, pre: [{ k: 'first', i: 2, to: 1, by: -1, a: 'limp' }], post: [{ k: 'lead', st: 0, a: 'check' }, { k: 'facing', st: 0, f: 1, a: 'fold' }], won: false, board: null, cards: null };
   const sheet = { is: 'Nit', watched: 6, folded: { first: 3, over: 0, cold: 2 }, hands: [limp] };
-  const p = table.types.map((t, i) => table.rates[i].first.fold ** 3 * table.rates[i].cold.fold ** 2 * t.first[2].limp * (1 - t.leads) * foldsTo(100 * t.folds[0], 0, 0.5) / 100);
+  const p = table.types.map((t, i) => table.rates[i].first.fold ** 3 * table.rates[i].cold.fold ** 2 * t.first[2].limp * (1 - t.leads) * t.folds[0]);
   const got = evidence(table, sheet).chance;
   got.forEach((x, i) => near(x, p[i] / sum(p), 1e-9, `${TYPES[i]} by hand`));
   // only what is on the page counts
@@ -210,11 +172,15 @@ for (const [hands, players] of [[12, 700], [25, 700], [60, 280], [150, 105]]) {
   share[hands] = sum(by) / players;
   console.log(`${String(hands).padStart(4)} hands watched: the best guess is right ${pc(share[hands])} of the time (${TYPES.map((t, i) => `${SAY[t].button.toLowerCase()} ${pc(by[i] * 7 / players)}`).join(', ')})`);
 }
+// the page promises these (TIPS.watch in reads.js)
+near(share[12], 0.57, 0.07, 'after 12 hands');
+near(share[25], 0.72, 0.07, 'after 25 hands');
+near(share[60], 0.88, 0.06, 'after 60 hands');
 assert.ok(share[12] < share[25] - 0.08 && share[25] < share[60] - 0.08, 'few hands say clearly less');
 assert.ok(share[150] > 0.93, 'after many hands it is nearly always the right one');
 for (const [n, said, came] of bins) if (n > 100) near(said / n, came / n, 4.2 * Math.sqrt(0.25 / n), 'as likely as it says');
 
-// -------------------------------------------------------- the cards they show --
+// ---------------------------------------------------------- the cards he shows --
 {
   const shown = Object.values(dealt).flat().flatMap(x => x.sheet.hands).filter(h => h.cards);
   assert.ok(shown.length > 500);
@@ -243,8 +209,6 @@ for (const [n, said, came] of bins) if (n > 100) near(said / n, came / n, 4.2 * 
 // ------------------------------------------------------------------ the cues --
 {
   const plain = x => x.steps.map(s => s.before + s.does + s.after).join(', ');
-  // cues whose two shares hang on the street and the size of the bet
-  const AFTER = { folds: ['facing', 'fold'], cbet: ['cbet', 'bet'] }, met = { folds: 0, cbet: 0 };
   let named = 0, wrong = 0, holds = 0;
   for (const { sheet, ev } of [...dealt[12].slice(0, 210), ...dealt[25].slice(0, 210), ...dealt[60].slice(0, 70)]) {
     const is = TYPES.indexOf(sheet.is), pre = sheet.hands.map(h => plain(handWords(h, table.names)[0])), counted = re => pre.filter(x => re.test(x)).length;
@@ -266,15 +230,8 @@ for (const [n, said, came] of bins) if (n > 100) near(said / n, came / n, 4.2 * 
         // it does make the one type more likely than the other
         if (c.key !== 'cards') {
           const clip = x => Math.min(1 - 1e-9, Math.max(1e-9, x)), tells = c.k * Math.log(clip(a) / clip(b)) + (c.n - c.k) * Math.log((1 - clip(a)) / (1 - clip(b)));
-          assert.ok((c.forIs ? tells >= 0.299 : tells <= -0.299) && Math.abs(a - b) >= 0.03, `${c.words} ${tells}`);
-        } else assert.ok((c.forIs ? a >= 1.499 * b : b >= 1.499 * a) && Math.max(a, b) >= 0.05, c.words);
-        // the shares are what the two types do in the very spots this player was in
-        if (AFTER[c.key]) {
-          const [k, does] = AFTER[c.key], there = sheet.hands.flatMap(h => h.post).filter(s => s.k === k);
-          assert.deepEqual([c.k, c.n], [there.filter(s => s.a === does).length, there.length]);
-          for (const [i, name] of [c.is, c.than].entries()) near(c.rates[i], sum(there.map(s => mix(table.types[TYPES.indexOf(name)], s)[does])) / there.length, 1e-9, c.words);
-          met[c.key]++;
-        }
+          assert.ok(c.forIs ? tells >= 0.299 : tells <= -0.299, `${c.words} ${tells}`);
+        } else assert.ok(c.forIs ? a > 1.2 * b : b > 1.2 * a, c.words);
         // what it counts can be counted on the page
         if (c.key === 'plays') assert.deepEqual([c.k, c.n], [pre.length - counted(/^checks/), sheet.watched]);
         if (/^They limped first in (\d|the one)/.test(c.words)) assert.deepEqual([c.k, c.n], [counted(/^limps first in/), sheet.folded.first + counted(/ first in/)]);
@@ -286,7 +243,6 @@ for (const [n, said, came] of bins) if (n > 100) near(said / n, came / n, 4.2 * 
   }
   console.log(`cues: ${named} named; after a wrong guess they hold ${pc(holds / wrong)} of what tells the two types apart`);
   assert.ok(named > 800 && holds / wrong > 0.7 && holds / wrong < 1.25);
-  assert.ok(Object.values(met).every(n => n > 20), JSON.stringify(met));
 }
 {
   // the words of one clear case
@@ -311,11 +267,9 @@ for (const [n, said, came] of bins) if (n > 100) near(said / n, came / n, 4.2 * 
 
 // ------------------------------------------------------- the guess is judged --
 {
-  // the costs are the study's, the right way round: rows the plan, columns who they are
+  // the costs are the study's, the right way round: rows the plan, columns who he is
   const doc = read('../docs/player_types.md').split('**8-max 200bb $2/5')[1].split('\n').filter(l => l.startsWith('|'));
   for (const name of TYPES) assert.deepEqual(doc.find(l => l.startsWith(`| ${name} |`)).split('|').slice(2, -1).map(Number), COST[name], `the costs of ${name}`);
-  const { ev_bb_per_hand: ev } = JSON.parse(read('../docs/phh_reports/xev_results.json'))['2-5'];
-  for (const said of TYPES) for (const is of TYPES) near(costOf(said, is), 100 * (ev[is][is] - ev[said][is]), 0.6, `the plan for ${said} against ${is}`);   // two of the table's are rounded up
   assert.equal(costOf('TAG', 'Nit'), 82);
   assert.equal(costOf('Nit', 'TAG'), 87);
   const five = TYPES.slice(1, 6);
@@ -331,7 +285,7 @@ for (const [n, said, came] of bins) if (n > 100) near(said / n, came / n, 4.2 * 
   assert.equal(costWords(j), 'The best plan against a nit gives up 87 bb/100 against this player.');
   j = judge(chance({ Nit: 0.02, TAG: 0.7, LAG: 0.28 }), 'LAG', 'TAG');
   assert.deepEqual([j.fair, j.counted, j.grade, verdict(j).label], [false, 5, 'sm', 'A SMALL MISTAKE']);
-  // a type the hands fit as well as the true one is no mistake, whoever they turn out to be
+  // a type the hands fit as well as the true one is no mistake, whoever he turns out to be
   j = judge(chance({ Nit: 0.45, TAG: 0.5, LAG: 0.05 }), 'Nit', 'TAG');
   assert.deepEqual([j.right, j.fair, j.cost, j.counted, j.grade, verdict(j).label], [false, true, 87, 0, 'ok', 'AS GOOD AS RIGHT']);
   assert.match(verdict(j).text, /These hands fit a nit about as well, so it is no mistake/);
@@ -340,10 +294,6 @@ for (const [n, said, came] of bins) if (n > 100) near(said / n, came / n, 4.2 * 
   assert.equal(verdict(judge(chance({ 'Tight-passive': 0.95, Nit: 0.05 }), 'Nit', 'Tight-passive')).text, 'This player is tight-passive, you said a nit.');
   assert.equal(verdict(judge(chance({ 'Tight-passive': 0.05, Nit: 0.95 }), 'Tight-passive', 'Nit')).text, 'This player is a nit, you said a tight-passive player.');
   assert.equal(judge(chance({ Nit: 0.04, TAG: 0.03, LAG: 0.93 }), 'Nit', 'TAG').fair, false, 'as unlikely as the true one is not good enough');
-  // no mistake, but the best guess was a third type: that is said
-  assert.equal(verdict(judge(chance({ Nit: 0.2, TAG: 0.2, 'Tight-passive': 0.6 }), 'Nit', 'TAG')).text,
-    'This player is a TAG, you said a nit. These hands fit a nit about as well, so it is no mistake. They fit a tight-passive player best.');
-  assert.doesNotMatch(verdict(judge(chance({ Nit: 0.4, TAG: 0.2, 'Tight-passive': 0.4 }), 'Nit', 'TAG')).text, /best/);
   // the best guess is never a mistake
   for (const { sheet, ev } of dealt[12]) assert.equal(judge(ev.chance, TYPES[ev.chance.indexOf(Math.max(...ev.chance))], sheet.is).counted, 0);
 }
@@ -352,22 +302,11 @@ for (const name of TYPES) {
   assert.ok(lines.length === 2 || lines.length === 3, name);
   assert.ok(lines.every(x => x.length < 175 && !/NaN|undefined|Infinity/.test(x)), lines.join('\n'));
   lines.forEach(wellSaid);
-  // section 3, point 5, by the folds to a flop bet of the study: a station, a folder or neither, with the file's own number
-  const text = lines.join(' '), flop = +studied(name)[1], says = `${Math.round(entry(name).postflop.fold_to_bet[0])}% of flop bets`;
-  assert.deepEqual([text.includes(`They fold to only ${says}: bet thinner`), text.includes(`They fold to ${says}: c-bet everything`)], [flop < 50, flop > 200 / 3], `${name}: ${text}`);
-  assert.equal(/flop bets/.test(text), flop < 50 || flop > 200 / 3, name);
 }
 assert.match(against(types, 'Nit').join(' '), /Do not pay off their raises.*c-bet everything.*80 to 134 bb\/100/);
 assert.match(against(types, 'Tight-passive').join(' '), /Raise their limps\. They limp about as often as they raise, and fold to a raise 5\d%.*gives up only 2 bb\/100 against a tight-passive player/);
-assert.match(against(types, 'Maniac').join(' '), /bet thinner for value.*the other types give up 29 to 65 bb\/100 against one, and the plan for a nit 184\..*28 to 64 bb\/100, and 134 against a nit/);
+assert.match(against(types, 'Maniac').join(' '), /bet thinner for value.*29 to 65 bb\/100, like a nit 184.*28 to 64 bb\/100, against a nit 134/);
 assert.match(against(types, 'Loose-passive fish').join(' '), /gives up 5 bb\/100 at most/);
-// and what the advice says beside its numbers is so in the file
-{
-  const s = name => entry(name).stats, limps = name => s(name).open_limp / s(name).open_raise;
-  assert.ok(TYPES.every(t => t === 'TAG' || s(t).fold_to_3bet < s('TAG').fold_to_3bet), 'a TAG folds to a 3-bet more than any other type');
-  assert.ok(limps('Tight-passive') > 0.75 && limps('Tight-passive') < 1.33, 'limps about as often as they raise');
-  assert.ok(limps('Loose-passive fish') > 1.5 && limps('Loose-passive fish') < 2.5, 'limps about twice as often as they raise');
-}
 
 // ---------------------------------------------------------------- the words --
 {
@@ -413,19 +352,12 @@ assert.match(against(types, 'Loose-passive fish').join(' '), /gives up 5 bb\/100
   for (const k in other) assert.ok(k in rec, `the rounds have ${k}`);
   assert.deepEqual([rec.kind, rec.title, rec.hands, rec.right, rec.fair, rec.small, rec.big, rec.was, rec.watch], ['reads', 'Read the player', 5, 1, 1, 1, 2, null, 25]);
   near(rec.lost / rec.hands, s.lost / 100, 1e-3, 'bb a hand');
-  // LATELY says the same whole number as the round did, whatever it came to
-  for (let done = 1; done <= PLAYERS_A_ROUND; done++) for (let lost = 0; lost <= 184 * done; lost++) {
-    const said = wholeCost(lost / done);
-    assert.equal(said, !lost ? 0 : lost / done < 0.5 ? '<1' : Math.round(lost / done), `${lost} in ${done} players`);
-    assert.equal(recordCost(readsRecord({}, { done, lost: lost / done })), said, `${lost} in ${done} players`);
-  }
   assert.ok(WATCH.some(w => w[0] === WATCH_USUAL));
 }
 
 // ------------------------------------------------- a round on the page itself --
 {
   let click = null, key = null, view = 'pick', html = '', rounds = [];
-  const whole = globalThis.document;
   globalThis.document = { addEventListener: (_, f) => { key = f; } };
   const el = { addEventListener: (_, f) => { click = f; } };
   const page = (list) => {
@@ -451,9 +383,6 @@ assert.match(against(types, 'Loose-passive fish').join(' '), /gives up 5 bb\/100
   const reads = page(async () => LIST);
   await reads.load();
   assert.match(html, /25 hands, about an hour/);
-  // the tip says how often the best guess is right: as it was above
-  const told = /right (\d+)% of the time after 12 hands, (\d+)% after 25 and (\d+)% after 60\./.exec(html);
-  [12, 25, 60].forEach((n, i) => near(share[n], told[i + 1] / 100, 0.05, `the tip, after ${n} hands`));
   press('watch', '12');
   assert.match(html, /12 hands, about half an hour/);
   press('start');
@@ -494,7 +423,7 @@ assert.match(against(types, 'Loose-passive fish').join(' '), /gives up 5 bb\/100
   // Every text the page can show, with its tips and labels, for a few hundred players
   // of all types, guessed right and wrong; the full stop stays with the shown cards.
   const words = () => [html.replace(/<[^>]*>/g, ' '), ...[...html.matchAll(/ (?:data-tip|aria-label)="([^"]*)"/g)].map(m => m[1])].join(' | ');
-  const random = Math.random, seen = new Set(), said = new Set();
+  const random = Math.random, seen = new Set();
   let players = 0, stops = 0;
   const next = (...to) => { press(...to); wellSaid(words()); };
   Math.random = seeded(72);
@@ -505,86 +434,23 @@ assert.match(against(types, 'Loose-passive fish').join(' '), /gives up 5 bb\/100
         next('start');
         for (let i = 0; i < PLAYERS_A_ROUND; i++) {
           next('guess', String((i + r) % 7));
-          const [, is, wrong] = /<p class="w">This player is ([^.,]+)(, you said)?/.exec(html);
-          seen.add(is + (wrong ? ', guessed wrong' : ', guessed right')); players++;
+          const [, is, said] = /<p class="w">This player is ([^.,]+)(, you said)?/.exec(html);
+          seen.add(is + (said ? ', guessed wrong' : ', guessed right')); players++;
           assert.equal((html.match(/>the answer</g) || []).length, 1);
-          for (const [, x] of html.matchAll(/<span class="n">([^<]+)<\/span><span class="m">/g)) said.add(x);
           assert.match(words().replace(/\s+/g, ' '), /MISTAKE<\/span>/.test(html) ? /WHAT DOES NOT FIT A [A-Z]/ : /WHAT GAVE IT AWAY|WHAT THE HANDS SAY/);
           stops += (html.match(/<\/span>\.<\/span> Of the hands/g) || []).length;
           assert.ok(!/<\/span><\/span>\s*\./.test(html), 'no full stop on its own');
           next('on');
         }
-        assert.doesNotMatch(html, /\b(0|100)% likely|guess 0%/);
         next('look', '2'); next('on'); next('leave');
       }
     }
   } finally { Math.random = random; }
   assert.equal(seen.size, 14, [...seen].join('; '));
   assert.ok(stops > 50, `${stops}`);
-  // a type at 0% could not be the answer, and now and then it is
-  assert.ok(said.has('&lt;1%') && said.has('&gt;99%') && said.size > 20 && !said.has('0%') && !said.has('100%'), [...said].join(' '));
   // and the words that hardly ever come up: the source without its comments
-  for (const file of ['reads_deck.js', 'reads.js']) {
-    const source = read(`../web/js/${file}`);
-    wellSaid(source.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, ''));
-    assert.doesNotMatch(source, GENDER, 'nor in the comments');
-  }
+  for (const file of ['reads_deck.js', 'reads.js']) wellSaid(read(`../web/js/${file}`).replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, ''));
   console.log(`words: every text of ${players} players read, nobody has a gender`);
-  globalThis.document = whole;
-}
-
-// ---------------------------- the start page of PRACTICE, with nothing solved --
-{
-  const played = { id: 'h', at: '2026-12-20T12:00:00Z', kind: 'solve', title: 'BTN vs BB', board: [], who: '', hands: 4, right: 3, small: 1, big: 0, lost: 2, was: null };
-  let list = null, asked = 0, rounds = [played];
-  const routes = {
-    '/api/version': () => ({ version: '1', server_level: 52 }), '/api/status': () => ({ state: 'idle' }), '/api/hands': () => ({ sessions: [] }),
-    '/api/practice': b => { if (b) rounds = [...rounds.filter(r => r.id !== b.round.id), b.round]; return { rounds }; },
-    '/api/preflop/archetypes': () => { asked++; return list; },
-  };
-  globalThis.fetch = async (url, { body } = {}) => { const got = routes[url]?.(body && JSON.parse(body)); return got ? reply(200, got) : reply(500, { error: 'the list cannot be read' }); };
-  const { initPractice } = await import('../web/js/practice.js'), { api } = await import('../web/js/api.js');
-  const view = new El('div'), el = new El('div');
-  view.className = 'view active';
-  view.append(el); document.body.append(view);
-  const app = initPractice({ el, toast() {}, openInMyHands() {}, openLine() {}, goTab() {} });
-  const button = rd => el.querySelector(`[data-rd="${rd}"]`), key = k => document.fire('keydown', { key: k });
-  const box = () => words(el.querySelectorAll('.pr-box').at(-1)), sheet = () => words(el.querySelector('.rd-sheet'));
-
-  // the list cannot be read: the box says so, and the tab asks again when it is opened again
-  await app.show();
-  await until('the box says what went wrong', () => box().includes('the list cannot be read'));
-  assert.match(box(), /^Read the player /);
-  assert.ok(!button('start'));
-  list = LIST;
-  app.hide();
-  await app.show();
-  await until('the types are there', () => button('start'));
-  assert.equal(asked, 2);
-  assert.equal((await api.pfArchetypes()).length, LIST.length);
-  assert.equal(asked, 2, 'the Preflop Lab and Practice load the list once');
-
-  // a look at another tab: the same stranger is still there, and a key pressed meanwhile was no answer
-  await button('start').click();
-  const stranger = sheet();
-  assert.match(words(el), /Player 1 of 10/);
-  app.hide(); view.className = 'view';
-  await key('3');
-  view.className = 'view active'; await app.show();
-  assert.equal(sheet(), stranger);
-  assert.ok(el.querySelector('.rd-ask') && !el.querySelector('.rd-say'), 'not answered yet');
-
-  // three players with the keys, and what the round leaves in LATELY
-  for (const k of ['1', '7', '4']) { await key(k); assert.ok(el.querySelector('.rd-say')); await key(' '); }
-  await button('stop').click();
-  const cost = /Cost per player (\S+) bb\/100/.exec(words(el))[1];
-  assert.notEqual(cost, '0', 'a nit, a maniac and a fish cannot all be right here');
-  await button('leave').click();
-  await until('the round is in the list', () => el.querySelectorAll('.pr-list tbody tr').length === 2);
-  const [mine, hands] = el.querySelectorAll('.pr-list tbody tr').map(tr => tr.querySelectorAll('td').map(words)), kept = rounds.at(-1);
-  assert.deepEqual([kept.kind, kept.hands], ['reads', 3]);
-  assert.deepEqual(mine.slice(1), ['Read the player 60 hands watched', '3 players', `${kept.right} right${kept.fair ? `, ${kept.fair} as good` : ''}`, `${cost} bb/100`, '']);
-  assert.deepEqual(hands.slice(1), ['BTN vs BB', '4', '3', '0.50', ''], 'a round of hands reads as before');
 }
 
 console.log('reads: ok');

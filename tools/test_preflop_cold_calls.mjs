@@ -3,10 +3,9 @@
 // node tools/test_preflop_cold_calls.mjs
 import assert from 'node:assert/strict';
 import { El } from './mini_dom.mjs';
-import { coldCallConfig, coldCallsFromConfig, createColdCalls, usesColdCalls } from '../web/js/preflop_cold_calls.js';
+import { coldCallConfig, coldCallsFromConfig, createColdCalls, sameColdCalls, usesColdCalls } from '../web/js/preflop_cold_calls.js';
 import { straddleConfig } from '../web/js/preflop_straddle.js';
 import { positionsFor } from '../web/js/seat_names.js';
-import { unsupportedPreflopFeatures } from '../web/js/version.js';
 
 const six = positionsFor(6); // UTG HJ CO BTN SB BB
 const seats = (scenario, positions = six) =>
@@ -102,6 +101,10 @@ assert.equal(ticked(), 'none');
 form.restore({ coldCalls: 'something newer' });
 assert.deepEqual(form.scenario(), { coldCalls: '', noColdCall: [] });
 
-// ----- a GTOpen program from before the setting would build the whole game -----
-assert.deepEqual(unsupportedPreflopFeatures({ server_level: 78 }, { coldCalls: true }), ['the cold call setting']);
-assert.deepEqual(unsupportedPreflopFeatures({ server_level: 79 }, { coldCalls: true }), []);
+// ----- the scenario of a game: the same seats may call, however they were picked -----
+const alike = (a, b) => sameColdCalls(a, b, six);
+assert.ok(alike({}, { coldCalls: '', noColdCall: [] }));
+assert.ok(alike({}, { coldCalls: 'pick', noColdCall: ['UTG'] }), 'the first to act faces no raise');
+assert.ok(alike({ coldCalls: 'bb' }, { coldCalls: 'pick', noColdCall: ['HJ', 'CO', 'BTN', 'SB'] }));
+assert.ok(!alike({ coldCalls: 'bb' }, {}) && !alike({ coldCalls: 'bb' }, { coldCalls: 'none' }));
+console.log('preflop cold calls: ok');

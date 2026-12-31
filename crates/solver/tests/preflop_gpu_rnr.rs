@@ -10,7 +10,10 @@
 use std::sync::{Arc, OnceLock};
 
 use solver::preflop::{
-    archetypes, equity::EquityTable, gpu::PreflopGpu, IcmConfig, PreflopConfig, PreflopSolver,
+    archetypes,
+    equity::EquityTable,
+    gpu::{PreflopGpu, LEARN_SEED},
+    IcmConfig, PreflopConfig, PreflopSolver,
 };
 
 fn table() -> Arc<EquityTable> {
@@ -76,10 +79,18 @@ fn worst(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0f32, |w, (x, y)| w.max((x - y).abs()))
 }
 
-fn run_equivalence(cfg: PreflopConfig, label: &str) {
+/// `samples`: what the rounds under the dial learn on (sample_share.rs).
+fn run_equivalence(cfg: PreflopConfig, label: &str, samples: u32) {
     let mut cpu = hero_vs(cfg.clone(), 0.6);
     let mut gs = hero_vs(cfg, 0.6);
     let mut g = PreflopGpu::new(&gs, 8_000).expect("gpu init");
+    // the free play has flops of its own: the processor runs the nets for it
+    assert!(!g.runs_the_nets(&gs), "{label}");
+    if samples < 1024 {
+        cpu.learn_on(samples).unwrap();
+        g.learn_on_samples(&gs, samples, LEARN_SEED).unwrap();
+        assert_eq!(g.learning_samples(), samples);
+    }
     for _ in 0..5 {
         cpu.iterate();
         g.iterate(&mut gs).unwrap();
@@ -167,19 +178,26 @@ fn run_equivalence(cfg: PreflopConfig, label: &str) {
 
 #[test]
 fn gpu_trust_dial_matches_cpu() {
-    run_equivalence(base(), "chip EV");
+    run_equivalence(base(), "chip EV", 1024);
+}
+
+/// Rounds on a share of the sample deals; the checks read all of them.
+#[test]
+fn gpu_trust_dial_matches_cpu_on_a_share_of_the_samples() {
+    run_equivalence(base(), "chip EV, 64 samples", 64);
+    run_equivalence(icm(), "ICM, 256 samples", 256);
 }
 
 #[test]
 fn gpu_trust_dial_matches_cpu_with_side_pots() {
     let s = PreflopSolver::new(side_pots(), table()).unwrap();
     assert!(s.nodes.iter().any(|n| !n.side_pots.is_empty()));
-    run_equivalence(side_pots(), "side pots");
+    run_equivalence(side_pots(), "side pots", 1024);
 }
 
 #[test]
 fn gpu_trust_dial_matches_cpu_in_icm_games() {
-    run_equivalence(icm(), "ICM");
+    run_equivalence(icm(), "ICM", 1024);
 }
 
 #[test]
@@ -208,33 +226,41 @@ fn gpu_trust_dial_takes_the_normal_plan_and_full_trust_anchors() {
     assert!(g.trust_readout().is_none());
 }
 
-/// A lock changed with the dial on: hero and free types restart alike on the
-/// host and on the card.
+/// A lock changed with the dial on: hero and the types that adapt start over
+/// on the host, and a card goes on from there as the host does.
 #[test]
-fn gpu_trust_dial_restarts_after_a_lock_as_the_host_does() {
-    let mut s = hero_vs(base(), 0.6);
-    let mut g = PreflopGpu::new(&s, 8_000).expect("gpu init");
-    for _ in 0..100 {
-        g.iterate(&mut s).unwrap();
-    }
-    g.sync_to_cpu(&mut s).unwrap();
-    s.lock_point(&[], None).unwrap();
-    let mut g = PreflopGpu::new(&s, 8_000).expect("gpu init");
-    let keep = s.restart_after_locks().expect("the lock changed");
-    g.scale_averages(keep).unwrap();
-    let play = |s: &PreflopSolver| -> Vec<(Vec<f32>, Option<Vec<f32>>)> {
+fn gpu_trust_dial_goes_on_after_a_lock_as_the_host_does() {
+    let ready = || {
+        let mut s = hero_vs(base(), 0.6);
+        for _ in 0..100 {
+            s.iterate();
+        }
+        s.lock_point(&[], None).unwrap();
+        assert!(s.restart_after_locks(), "the lock changed");
+        s
+    };
+    let (mut cpu, mut gs) = (ready(), ready());
+    let mut g = PreflopGpu::new(&gs, 8_000).expect("gpu init");
+    let adapted = |s: &PreflopSolver| -> Vec<Vec<f32>> {
         (0..s.nodes.len())
             .filter(|&i| s.nodes[i].kind == 0)
-            .map(|i| (s.average_strategy(i), s.free_strategy(i)))
+            .filter_map(|i| s.free_strategy(i))
             .collect()
     };
-    let host = play(&s);
-    g.sync_to_cpu(&mut s).unwrap();
-    for ((a, fa), (b, fb)) in host.iter().zip(&play(&s)) {
-        assert!(worst(a, b) < 1e-6);
-        assert_eq!(fa.is_some(), fb.is_some());
-        if let (Some(fa), Some(fb)) = (fa, fb) {
-            assert!(worst(fa, fb) < 1e-6);
+    for (rounds, limit) in [(0, 1e-6), (5, 1e-3)] {
+        for _ in 0..rounds {
+            cpu.iterate();
+            g.iterate(&mut gs).unwrap();
+        }
+        g.sync_to_cpu(&mut gs).unwrap();
+        assert_eq!(cpu.iteration, gs.iteration);
+        let ((cr, cs), (gr, gss)) = (cpu.arena_snapshot(), gs.arena_snapshot());
+        let (wr, ws) = (worst(&cr, &gr), worst(&cs, &gss));
+        assert!(wr < limit && ws < limit, "{rounds} rounds: {wr}, {ws}");
+        let (a, b) = (adapted(&cpu), adapted(&gs));
+        assert!(!a.is_empty() && a.len() == b.len());
+        for (a, b) in a.iter().zip(&b) {
+            assert!(worst(a, b) < limit, "{rounds} rounds: {}", worst(a, b));
         }
     }
 }

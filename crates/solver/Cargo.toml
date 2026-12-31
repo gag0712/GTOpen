@@ -1,7 +1,7 @@
 [package]
 name = "solver"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 rust-version = "1.98"
 license = "Apache-2.0"
 
@@ -50,6 +50,12 @@ objc2-metal = { version = "0.3", optional = true, default-features = false, feat
 name = "solve-cli"
 path = "src/bin/solve_cli.rs"
 
+# (has a main of its own: it is a program and its second run)
+[[test]]
+name = "hip_apart"
+harness = false
+required-features = ["rocm"]
+
 [features]
 # solve on NVIDIA cards (CUDA)
 gpu = ["dep:cudarc", "card"]
@@ -57,15 +63,10 @@ gpu = ["dep:cudarc", "card"]
 rocm = ["dep:libloading", "card"]
 # (set by the two above: what they share)
 card = []
-# Heads-up postflop solving on an Apple silicon GPU; does nothing on other systems.
+# Solving on an Apple silicon GPU; does nothing on other systems.
 metal = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-metal"]
 preflop-research = ["gpu"]
 continuation-transfer-research = ["preflop-research"]
-
-[[test]]
-name = "hip_apart"
-harness = false
-required-features = ["rocm"]
 
 [[example]]
 name = "learned_decisions"

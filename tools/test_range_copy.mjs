@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { wait } from './mini_dom.mjs';
-import { rangeText, classEntries, initRangeCopy, toRoom } from '../web/js/range_copy.js';
+import { rangeText, classEntries, initRangeCopy } from '../web/js/range_copy.js';
 import { Browser } from '../web/js/browse.js';
 import { cardFromString, comboIndex } from '../web/js/cards.js';
 
@@ -100,26 +100,20 @@ assert.equal(menu.classList.contains('hidden'), true);
 menu.classList.remove('hidden');
 follow();
 assert.deepEqual(lines(), ['BB: Check50.0%', 'BB: Bet 45 (75%)50.0%'], 'the lines of the decision on the grid now');
+// a solve that goes on: the lines stay where they are, or a click would miss them, and what they copy is the play as it is now
+const [check] = menu.querySelectorAll('.vm-item'), later = browser();
+later.view.players[0].hands[0].strategy = [0.5, 0.5];
+list = () => later.copyRanges();
+follow();
+assert.deepEqual(lines(), ['BB: Check66.7%', 'BB: Bet 45 (75%)33.3%']);
+assert.equal(menu.querySelectorAll('.vm-item')[0], check);
+await check.click();
+await wait(1);
+assert.equal(copied, 'AhKh:0.5,7d7c');
+await button.click();
 list = () => [];
 follow();
 assert.equal(menu.classList.contains('hidden'), true, 'nothing to copy any more');
-
-// ---- in a narrow window a menu opens to the side that has room; the display menu too ----
-{
-  const wide = document.documentElement.clientWidth;
-  document.documentElement.clientWidth = 390;
-  const box = document.createElement('div');
-  const opens = (left, right) => {
-    box.className = 'view-menu flip';
-    box.getBoundingClientRect = () => ({ left, right });
-    toRoom(box);
-    return box.classList.contains('flip') ? 'right' : 'left';
-  };
-  assert.equal(opens(40, 240), 'left', 'as in a wide window');
-  assert.equal(opens(-51, 109), 'right');
-  assert.equal(opens(230, 430), 'right');
-  document.documentElement.clientWidth = wide;
-}
 
 // ---- both pages have the button with its menu behind it ----
 const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');

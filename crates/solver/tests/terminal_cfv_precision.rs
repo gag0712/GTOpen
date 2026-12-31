@@ -28,8 +28,6 @@ fn terminals(
     showdown_cfv(
         s.river.get(&Dealt::default()),
         p,
-        own,
-        opp,
         reach,
         same,
         win,
@@ -170,8 +168,6 @@ fn showdown_cfv_reuses_thread_local_across_sizes_and_threads() {
         showdown_cfv(
             s.river.get(&Dealt::default()),
             p,
-            own,
-            opp,
             &reach,
             &s.same_combo[p],
             win,

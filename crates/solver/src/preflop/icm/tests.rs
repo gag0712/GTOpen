@@ -143,8 +143,9 @@ fn prizes_and_chips_weigh_the_others_alike() {
 
 /// With blockers, a heads-up terminal must pay a hand what a count over real
 /// cards gives: every opponent combo that shares no card with it, times the
-/// prize money of winning or losing the pot against that combo. A third
-/// player at another table keeps the prizes away from chips.
+/// prize money of winning or losing the pot against that combo, and of an
+/// all-in that is split. A third player at another table keeps the prizes away
+/// from chips.
 #[test]
 fn heads_up_prizes_with_blockers_match_a_count_over_real_cards() {
     let mut c = with_icm(
@@ -170,13 +171,17 @@ fn heads_up_prizes_with_blockers_match_a_count_over_real_cards() {
     let w = weights(2);
     let ties = &equity::TieTable::standard().t;
     let mut out = [0f32; NUM_CLASSES];
-    let (mut checked, mut moved) = (0, 0f64);
+    let (mut checked, mut moved, mut all_ins) = (0, 0f64, 0);
     for node in 0..s.nodes.len() {
         let nd = &s.nodes[node];
         if nd.kind == KIND_ACTION {
             continue;
         }
         let term = &tables.terms[tables.index[node] as usize];
+        // both all in: a split gives everybody back what they had
+        let all_in =
+            nd.kind == KIND_POT_SHARE && (0..2).all(|q| s.cfg.left(q, nd.invested[q]) < 1e-9);
+        all_ins += usize::from(all_in);
         for p in 0..2 {
             let q = 1 - p;
             let prize = |winner: usize| -> f64 {
@@ -196,14 +201,12 @@ fn heads_up_prizes_with_blockers_match_a_count_over_real_cards() {
                         term.outcomes[0].1[p] as f64
                     } else {
                         let e = s.eq.eq(h, o.0) as f64;
-                        let base = e * prize(p) + (1.0 - e) * prize(q);
-                        if term.split.is_some() {
-                            // Equal starting stacks: an all-in split returns both seats to start (0 prize change).
-                            let tied = ties[h * NUM_CLASSES + o.0] as f64;
-                            base + tied * (0.0 - 0.5 * (prize(p) + prize(q)))
+                        let tied = if all_in {
+                            ties[h * NUM_CLASSES + o.0] as f64
                         } else {
-                            base
-                        }
+                            0.0
+                        };
+                        (e - tied / 2.0) * prize(p) + (1.0 - e - tied / 2.0) * prize(q)
                     };
                     want += reach * value;
                     chance += reach;
@@ -218,7 +221,10 @@ fn heads_up_prizes_with_blockers_match_a_count_over_real_cards() {
             }
         }
     }
-    assert!(checked > 300 && moved > 0.01, "{checked} {moved}");
+    assert!(
+        checked > 300 && moved > 0.01 && all_ins > 0,
+        "{checked} {moved} {all_ins}"
+    );
 }
 
 /// Flop pots with chips behind carry the risk of the stacks behind: the
@@ -252,7 +258,7 @@ fn stack_off_raises_the_price_of_flop_calls() {
         let (bb, nd) = (3, &s.nodes[t]);
         let w = weights(4);
         let (mut chip, mut value) = ([0f32; NUM_CLASSES], [0f32; NUM_CLASSES]);
-        s.chip_terminal_value(t, bb, &w, &mut chip);
+        s.chip_terminal_value(t, bb, &w, 1.0, &mut chip);
         s.terminal_value(t, bb, &w, &mut value);
         // Value is linear in the chip share b: fit it across classes.
         let prob: f64 = (0..4)
@@ -335,18 +341,7 @@ fn three_player_flops_have_their_own_stack_off_rate() {
     }
     // Somebody all in for less than the two who called: only those two can still
     // go all in, and they do it at the rate of two.
-    let mut c = with_icm(
-        cfg(serde_json::json!({
-            "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 20.0,
-            "stacks": [8.0, 20.0, 20.0], "open_raises": [2.0], "raise_mults": [], "max_raises": 1,
-            "limp": false, "add_allin": true, "realization": "raw"
-        })),
-        &[50.0, 30.0, 20.0],
-        &[],
-    );
-    let icm = c.icm.as_mut().unwrap();
-    (icm.stack_off, icm.stack_off_3p) = (0.4, Some(0.1));
-    let s = PreflopSolver::new(c, table()).unwrap();
+    let s = PreflopSolver::new(short_all_in(), table()).unwrap();
     let called = |nd: &PNode| nd.kind == KIND_POT_SHARE && nd.invested == [8.0; 3];
     let node = s.nodes.iter().position(called).unwrap();
     let tables = s.icm.as_ref().unwrap();
@@ -362,7 +357,7 @@ fn three_player_flops_have_their_own_stack_off_rate() {
 }
 
 /// With equal stacks at a three-handed final table, a folded seat gains a
-/// guaranteed pay jump when the other two get all in.
+/// pay jump when the other two get all in, unless they split the pot.
 #[test]
 fn folded_seat_collects_the_ladder() {
     let c = with_icm(
@@ -397,33 +392,19 @@ fn folded_seat_collects_the_ladder() {
     let mut out = [0f32; NUM_CLASSES];
     s.terminal_value(t, 0, &w, &mut out);
     let prob: f64 = w[1].iter().sum::<f32>() as f64 * w[2].iter().sum::<f32>() as f64;
-    // After the hand: when one busts, BTN (10) vs winner (20) with loser 3rd (20)
-    // gives BTN 50/3 + 2/3*30 = 36.67 vs 33.33 before: +3.33 prize units,
-    // times 30 chips / 100 prize = +1.0 bb equivalent. When SB and BB split,
-    // nobody busts and BTN's equity change is 0.
     let ties = &equity::TieTable::standard().t;
-    let (m1, m2): (f64, f64) = (
-        w[1].iter().map(|&x| x as f64).sum(),
-        w[2].iter().map(|&x| x as f64).sum(),
-    );
-    let mut p_split = 0f64;
-    for j in 0..NUM_CLASSES {
-        for h in 0..NUM_CLASSES {
-            p_split +=
-                (w[1][h] as f64 / m1) * (w[2][j] as f64 / m2) * ties[j * NUM_CLASSES + h] as f64;
-        }
-    }
-    assert!(
-        p_split > 0.02,
-        "expected non-trivial tie rate, got {p_split}"
-    );
-    let want = 1.0 - p_split;
+    let tied: f64 = (0..NUM_CLASSES * NUM_CLASSES)
+        .map(|k| (w[1][k / NUM_CLASSES] * w[2][k % NUM_CLASSES] * ties[k]) as f64)
+        .sum::<f64>()
+        / prob;
+    assert!((0.01..0.1).contains(&tied), "{tied}");
+    // After the hand: BTN 10 vs the winner's 20, the loser takes 3rd (20).
+    // BTN's equity 50/3 + 2/3*30 = 36.67 vs 33.33 before: +3.33 prize units,
+    // times 30 chips / 100 prize = +1.0 bb equivalent. After a split all three
+    // have what they had.
     for v in out {
-        assert!(
-            (v as f64 / prob - want).abs() < 1e-4,
-            "{} vs {want}",
-            v as f64 / prob
-        );
+        let got = v as f64 / prob;
+        assert!((got - (1.0 - tied)).abs() < 1e-4, "{got}, {tied} split");
     }
     let summary = s.icm_summary().unwrap();
     assert!((summary.bb_per_prize - 0.3).abs() < 1e-12);
@@ -432,6 +413,170 @@ fn folded_seat_collects_the_ladder() {
         .iter()
         .all(|e| (e - 100.0 / 3.0).abs() < 1e-9));
     assert!(summary.field.is_empty());
+}
+
+/// The all-in of the last two seats, after every other one folded.
+fn last_two_all_in(s: &PreflopSolver) -> usize {
+    let act = |node: usize, kind: &str| {
+        let a = s.nodes[node].actions.iter().position(|a| a.kind == kind);
+        s.child(node, a.unwrap())
+    };
+    let jammer = (2..s.n).fold(0, |node, _| act(node, "fold"));
+    act(act(jammer, "jam"), "call")
+}
+
+/// Three are left and two get the same prize. Aces against aces are split 96
+/// times in a hundred, and then nobody is out: the two who are all in risk
+/// little, and the one who folded is seldom in the money (issue 345).
+#[test]
+fn aces_against_aces_on_the_bubble() {
+    let class = |label: &str| (0..NUM_CLASSES).position(|h| equity::class_label(h) == label);
+    let (aces, other) = (class("AA").unwrap(), class("72o").unwrap());
+    let mut held = vec![0f32; NUM_CLASSES];
+    held[aces] = class_prob(aces);
+    let deck: Vec<f32> = (0..NUM_CLASSES).map(class_prob).collect();
+    let ranges = [deck, held.clone(), held];
+    for blockers in [false, true] {
+        let mut c = with_icm(
+            cfg(serde_json::json!({
+                "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 10.0,
+                "open_raises": [], "raise_mults": [], "max_raises": 1, "add_allin": true,
+                "realization": "raw"
+            })),
+            &[50.0, 50.0],
+            &[],
+        );
+        c.card_removal = blockers;
+        let s = PreflopSolver::new(c, exact_table()).unwrap();
+        let end = last_two_all_in(&s);
+        let mut out = [0f32; NUM_CLASSES];
+        // a win pays 5 bb, a loss costs 10, and seeing one of them out pays 5
+        for (p, hand, want) in [(0, other, 0.2173), (1, aces, -0.1087), (2, aces, -0.1087)] {
+            let mut chance = [1f64; NUM_CLASSES];
+            if blockers {
+                s.reach_chances(p, &ranges, &mut chance);
+            } else {
+                let others = (0..3).filter(|&q| q != p);
+                chance.fill(others.map(|q| reach_mass(&ranges[q]) as f64).product());
+            }
+            s.terminal_value(end, p, &ranges, &mut out);
+            let got = out[hand] as f64 / chance[hand];
+            assert!(
+                (got - want).abs() < 1e-4,
+                "blockers {blockers}, seat {p}: {got}"
+            );
+        }
+        // what one loses another gets, whatever they hold
+        let ranges = weights(3);
+        let sum: f64 = (0..3)
+            .map(|p| {
+                s.terminal_value(end, p, &ranges, &mut out);
+                let worth = ranges[p].iter().zip(&out).map(|(w, v)| (w * v) as f64);
+                worth.sum::<f64>()
+            })
+            .sum();
+        assert!(blockers || sum.abs() < 1e-4, "{sum}");
+    }
+}
+
+/// Bounties of nothing are none: every price and every round of a solve is the
+/// same, to the last bit.
+#[test]
+fn bounties_of_nothing_change_nothing() {
+    let plain = with_icm(
+        cfg(serde_json::json!({
+            "positions": ["CO", "BTN", "SB", "BB"], "posts": [0.0, 0.0, 0.5, 1.0],
+            "stack": 20.0, "stacks": [20.0, 7.0, 12.0, 15.0], "ante": 0.125,
+            "open_raises": [2.0], "raise_mults": [], "max_raises": 2, "add_allin": true,
+            "realization": "balanced", "card_removal": true
+        })),
+        &[40.0, 25.0, 15.0, 10.0],
+        &[12.0],
+    );
+    let nothing = with_bounties(plain.clone(), &[0.0; 4], 0.0, 0.5);
+    let [mut a, mut b] = [plain, nothing].map(|c| PreflopSolver::new(c, table()).unwrap());
+    let w = weights(4);
+    let (mut x, mut y) = ([0f32; NUM_CLASSES], [0f32; NUM_CLASSES]);
+    for node in (0..a.nodes.len()).filter(|&i| a.nodes[i].kind != KIND_ACTION) {
+        for p in 0..4 {
+            a.terminal_value(node, p, &w, &mut x);
+            b.terminal_value(node, p, &w, &mut y);
+            assert_eq!(x, y, "node {node} seat {p}");
+        }
+    }
+    for _ in 0..5 {
+        a.iterate();
+        b.iterate();
+    }
+    assert_eq!(a.arena_snapshot(), b.arena_snapshot());
+    assert_eq!(a.gaps_and_evs(), b.gaps_and_evs());
+}
+
+/// Where prize money goes by chips a split is worth half a win and half a
+/// loss, and no all-in counts it apart. The settings alone say which games
+/// those are.
+#[test]
+fn split_pots_count_apart_unless_prizes_go_by_chips() {
+    let none: &[f64] = &[];
+    let heads = [9.0, 5.0, 7.0];
+    for (seats, payouts, field, bounties, by_chips) in [
+        (3, &[100.0][..], none, None, true),
+        (3, &[100.0, 0.0, 0.0, 0.0], &[25.0, 8.0], None, true),
+        // two are left in the whole tournament; everybody gets the same
+        (2, &[60.0, 40.0], none, None, true),
+        (3, &[40.0, 40.0, 40.0], none, None, true),
+        // bounties of nothing, and those not paid yet
+        (3, &[100.0], none, Some(([0.0; 3], 0.5)), true),
+        (3, &[100.0], none, Some((heads, 0.0)), true),
+        (3, &[100.0], none, Some((heads, 0.5)), false),
+        (3, &[100.0], &[25.0, 8.0], Some((heads, 1.0)), false),
+        (2, &[60.0, 40.0], &[20.0], None, false),
+        (3, &[50.0, 50.0], none, None, false),
+        (3, &[50.0, 30.0, 20.0], none, None, false),
+        (3, &[50.0, 30.0, 20.0], none, Some(([0.0; 3], 0.5)), false),
+        (3, &[40.0, 40.0, 40.0], &[25.0, 8.0], None, false),
+    ] {
+        let all = ["BTN", "SB", "BB"];
+        let (posts, stacks) = ([0.0, 0.5, 1.0], [12.0, 7.0, 10.0]);
+        let mut c = with_icm(
+            cfg(serde_json::json!({
+                "positions": all[3 - seats..], "posts": posts[3 - seats..], "stack": 12.0,
+                "stacks": stacks[..seats], "ante": 0.125, "open_raises": [2.0],
+                "raise_mults": [], "max_raises": 2, "add_allin": true, "limp": true,
+                "realization": "raw"
+            })),
+            payouts,
+            field,
+        );
+        if let Some((heads, paid)) = bounties {
+            c = with_bounties(c, &heads, 0.0, paid);
+        }
+        let said = format!("{seats} seats, {:?}", c.icm);
+        assert_eq!(c.icm.as_ref().unwrap().by_chips(seats), by_chips, "{said}");
+        let s = PreflopSolver::new(c, table()).unwrap();
+        let tables = s.icm.as_ref().unwrap();
+        assert_eq!(tables.has_splits(), !by_chips, "{said}");
+        let (mut all_ins, mut others) = (0, 0);
+        for (node, nd) in s.nodes.iter().enumerate() {
+            if nd.kind == KIND_ACTION {
+                continue;
+            }
+            let left = (0..seats).filter(|&q| nd.live & (1 << q) != 0);
+            let left = left.map(|q| s.cfg.left(q, nd.invested[q]));
+            let two = nd.kind == KIND_POT_SHARE && nd.live.count_ones() == 2;
+            // (who covers the other keeps chips and has nobody to play for them)
+            let all_in = two && left.fold(f64::MAX, f64::min) < 1e-9;
+            let apart = tables.terms[tables.index[node] as usize].split.is_some();
+            assert_eq!(apart, all_in && !by_chips, "node {node}, {said}");
+            *(if all_in { &mut all_ins } else { &mut others }) += 1;
+        }
+        assert!(all_ins > 0 && others > 0, "{said}");
+        // nothing of it goes to a card where it is nothing
+        let flat = tables.flat(&s).unwrap();
+        let counted = if by_chips { 0 } else { all_ins };
+        assert_eq!(flat.split_terms.len(), counted, "{said}");
+        assert_eq!(flat.split.is_empty(), by_chips, "{said}");
+    }
 }
 
 fn brute_icm(stacks: &[f64], payouts: &[f64]) -> Vec<f64> {
@@ -479,7 +624,8 @@ fn brute_icm(stacks: &[f64], payouts: &[f64]) -> Vec<f64> {
 
 /// Heads-up jam/fold at 10bb with a 20bb player at another table and
 /// 50/30/20 payouts: CFR must match an independent fictitious-play oracle
-/// on the same equity table and ICM prizes, and call tighter than chip EV.
+/// on the same equity table and ICM prizes, split pots counted apart, and
+/// call tighter than chip EV.
 #[test]
 fn icm_push_fold_matches_oracle() {
     let eq = table();
@@ -506,16 +652,13 @@ fn icm_push_fold_matches_oracle() {
     let bb_fold = u([11.0, 9.0, 20.0]);
     let sb_wins = u([20.0, 0.0, 20.0]);
     let bb_wins = u([0.0, 20.0, 20.0]);
-    let split = u([10.0, 10.0, 20.0]);
-    let split_extra = [
-        split[0] - 0.5 * (sb_wins[0] + bb_wins[0]),
-        split[1] - 0.5 * (sb_wins[1] + bb_wins[1]),
-    ];
+    // (a split leaves both with their 10 bb: nothing)
     let ties = &equity::TieTable::standard().t;
-    let tie_vs_dist = |h: usize, dist: &[f32]| -> f64 {
-        (0..NUM_CLASSES)
-            .map(|j| dist[j] as f64 * ties[h * NUM_CLASSES + j] as f64)
-            .sum()
+    let win_tie_lose = |h: usize, dist: &[f32]| -> (f64, f64, f64) {
+        let e = eq.eq_vs_dist(h, dist) as f64;
+        let row = &ties[h * NUM_CLASSES..(h + 1) * NUM_CLASSES];
+        let tied: f64 = row.iter().zip(dist).map(|(t, d)| (t * d) as f64).sum();
+        (e - tied / 2.0, tied, 1.0 - e - tied / 2.0)
     };
 
     let prob: Vec<f64> = (0..NUM_CLASSES).map(|h| class_prob(h) as f64).collect();
@@ -537,20 +680,16 @@ fn icm_push_fold_matches_oracle() {
         let dist = normalized(&jam_mix);
         let mut call_br = vec![0f64; NUM_CLASSES];
         for h in 0..NUM_CLASSES {
-            let e = eq.eq_vs_dist(h, &dist) as f64;
-            let p_tie = tie_vs_dist(h, &dist);
-            call_margin[h] =
-                e * bb_wins[1] + (1.0 - e) * sb_wins[1] + p_tie * split_extra[1] - bb_fold[1];
+            let (win, _, lose) = win_tie_lose(h, &dist);
+            call_margin[h] = win * bb_wins[1] + lose * sb_wins[1] - bb_fold[1];
             call_br[h] = f64::from(call_margin[h] > 0.0);
         }
         let p_call = (0..NUM_CLASSES).map(|j| prob[j] * call_mix[j]).sum::<f64>() / total;
         let cdist = normalized(&call_mix);
         let mut jam_br = vec![0f64; NUM_CLASSES];
         for h in 0..NUM_CLASSES {
-            let e = eq.eq_vs_dist(h, &cdist) as f64;
-            let p_tie = tie_vs_dist(h, &cdist);
-            let ev = (1.0 - p_call) * bb_fold[0]
-                + p_call * (e * sb_wins[0] + (1.0 - e) * bb_wins[0] + p_tie * split_extra[0]);
+            let (win, _, lose) = win_tie_lose(h, &cdist);
+            let ev = (1.0 - p_call) * bb_fold[0] + p_call * (win * sb_wins[0] + lose * bb_wins[0]);
             jam_margin[h] = ev - sb_fold[0];
             jam_br[h] = f64::from(jam_margin[h] > 0.0);
         }
@@ -689,6 +828,90 @@ fn icm_saves_use_v6_and_round_trip() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// Three players, two of them with chips left behind the all-in of the first, and
+/// a rate of its own for flops three players see.
+fn short_all_in() -> PreflopConfig {
+    let mut c = with_icm(
+        cfg(serde_json::json!({
+            "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 20.0,
+            "stacks": [8.0, 20.0, 20.0], "open_raises": [2.0], "raise_mults": [], "max_raises": 1,
+            "limp": false, "add_allin": true, "realization": "raw"
+        })),
+        &[50.0, 30.0, 20.0],
+        &[],
+    );
+    let icm = c.icm.as_mut().unwrap();
+    (icm.stack_off, icm.stack_off_3p) = (0.4, Some(0.1));
+    c
+}
+
+/// Without bounties split pots of all-ins have not always counted apart, and
+/// where a short stack is all in the two others played on at the rate of three.
+/// A game saved before that opens with all it held, but how accurate it was then
+/// says nothing about the prices of today. Where they are the same it still does.
+#[test]
+fn a_save_from_before_the_prices_changed_keeps_no_accuracy() {
+    let base = cfg(serde_json::json!({
+        "positions": ["BTN", "SB", "BB"], "posts": [0.0, 0.5, 1.0], "stack": 10.0,
+        "open_raises": [], "raise_mults": [], "max_raises": 1, "add_allin": true,
+        "realization": "raw"
+    }));
+    let bubble = with_icm(base.clone(), &[50.0, 50.0], &[]);
+    let path = std::env::temp_dir().join(format!("gtopen-split-save-{}.gtop", std::process::id()));
+    let path = path.to_str().unwrap();
+    let splits = &br#","split_pots":true"#[..];
+    let short = &br#","short_all_ins":true"#[..];
+    let bounties = with_bounties(bubble.clone(), &[5.0; 3], 0.0, 0.5);
+    let rates = |two: f64, three: Option<f64>| {
+        let mut c = short_all_in();
+        let icm = c.icm.as_mut().unwrap();
+        (icm.stack_off, icm.stack_off_3p) = (two, three);
+        c
+    };
+    let equal = PreflopConfig {
+        stacks: None,
+        ..short_all_in()
+    };
+    for (c, mark, marked, old_counts) in [
+        (bubble, splits, true, false),
+        // (bounties always counted them)
+        (bounties, splits, true, true),
+        (with_icm(base.clone(), &[100.0], &[]), splits, false, true),
+        (base, splits, false, true),
+        (rates(0.4, Some(0.1)), short, true, false),
+        (rates(0.4, None), short, false, true),
+        (rates(0.1, Some(0.1)), short, false, true),
+        (equal, short, false, true),
+    ] {
+        let mut s = PreflopSolver::new(c, table()).unwrap();
+        (0..5).for_each(|_| s.iterate());
+        let found = super::super::save::Measured {
+            iteration: 5,
+            gaps: vec![0.25, 0.1, 0.05],
+            gap_total: 0.4,
+            evs: vec![-0.1, 0.0, 0.1],
+            target_gap: None,
+            stop_reason: "stopped".into(),
+            trust: None,
+        };
+        s.save_measured(path, Some(found.clone())).unwrap();
+        let (_, kept) = PreflopSolver::load_measured(path, table()).unwrap();
+        assert_eq!(kept.as_ref(), Some(&found));
+        let mut bytes = std::fs::read(path).unwrap();
+        let at = bytes.windows(mark.len()).position(|w| w == mark);
+        assert_eq!(at.is_some(), marked);
+        if let Some(at) = at {
+            bytes.drain(at..at + mark.len());
+            std::fs::write(path, bytes).unwrap();
+        }
+        let (old, kept) = PreflopSolver::load_measured(path, table()).unwrap();
+        assert_eq!(kept, old_counts.then_some(found));
+        assert_eq!(old.arena_snapshot(), s.arena_snapshot());
+        assert_eq!((old.iteration, &old.cfg.icm), (5, &s.cfg.icm));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn icm_config_is_validated() {
     let base = cfg(serde_json::json!({
@@ -700,8 +923,8 @@ fn icm_config_is_validated() {
     raked.rake_pct = 5.0;
     assert!(err(raked).contains("rake"));
     assert!(err(with_icm(base.clone(), &[], &[])).contains("payout"));
-    let distinct: Vec<f64> = (1..=20).map(|k| k as f64).collect();
-    assert!(err(with_icm(base.clone(), &[1.0; 20], &distinct)).contains("too large"));
+    let distinct: Vec<f64> = (1..=60_000).map(|k| k as f64).collect();
+    assert!(err(with_icm(base.clone(), &[1.0; 9_000], &distinct)).contains("too large"));
     assert!(err(with_icm(base.clone(), &[1.0], &[0.0])).contains("field"));
     assert!(err(with_icm(base.clone(), &[-1.0], &[])).contains("negative"));
     let mut huge_count = with_icm(base.clone(), &[50.0, 30.0], &[]);

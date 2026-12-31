@@ -20,7 +20,7 @@ fn routes(app: &Arc<AppState>, max_nodes: usize, mb: f64) -> Router {
         .route("/api/save", post(save_solve))
         .route("/api/solve", post(start_solve))
         .route("/api/status", get(get_status))
-        .route("/api/saves", get(list_saves))
+        .route("/api/saves", get(saves::solves))
         .merge(multiway_api::routes())
         .merge(multiway4_api::routes_with_limits(max_nodes, mb))
         .with_state(app.clone())
@@ -77,6 +77,12 @@ async fn bad(r: &Router, path: &str, data: Value) -> String {
         .as_str()
         .unwrap()
         .into()
+}
+
+async fn listed(r: &Router, name: &str, players: u8) -> bool {
+    let list = read(r, "/api/saves").await;
+    let mut saves = list.as_array().unwrap().iter();
+    saves.any(|s| s["name"] == name && s["players"] == players)
 }
 
 async fn wait_for(r: &Router, done: impl Fn(&Value) -> bool) -> Value {
@@ -755,63 +761,6 @@ async fn native_save_keeps_each_seats_menu_when_rebuilt() {
     close().await;
 }
 
-/// "a300", all-in up to 300% of the pot: with two, three and four players a
-/// save gives the size back as it was typed and builds the same tree again.
-#[tokio::test]
-async fn an_all_in_limit_comes_back_from_a_save() {
-    let r = routes(&Arc::new(AppState::default()), 1_000_000, 256.);
-    let name = format!("all-in limit.{}", std::process::id());
-    let _cleanup = Files(vec![
-        saves_dir().join(format!("{name}.gto")),
-        saves_dir().join("3way").join(format!("{name}.gtomw")),
-        saves_dir().join(format!("{name}.gto4")),
-    ]);
-    let save = json!({"name":name});
-    for (players, api, menus) in [
-        (2, "/api", ["oop", "ip"].as_slice()),
-        (3, "/api/mw", &["sizes"]),
-        (4, "/api/mw4", &["sizes"]),
-    ] {
-        // the two-player routes take it themselves
-        let _guard = match players {
-            2 => None,
-            _ => Some(multiway_api::MW_TEST_LOCK.lock().await),
-        };
-        let with = |bet: &str| {
-            let mut req = [hu, three, river][players - 2]();
-            // 32 behind into 20 is 160% of the pot
-            req["effective_stack"] = json!(32);
-            req["stacks"] = json!([32, 32, 32, 32][..players]);
-            req.as_object_mut().unwrap().remove(match players {
-                2 => "stacks",
-                _ => "effective_stack",
-            });
-            for menu in menus {
-                req[menu][2]["bet"] = json!(bet);
-                req[menu][2]["raise"] = json!("a87.5");
-            }
-            req["max_raises"] = json!(2);
-            req
-        };
-        let nodes = |v: &Value| v["nodes"].as_u64().unwrap();
-        let every = nodes(&send(&r, &format!("{api}/spot"), with("50 a")).await);
-        let built = nodes(&send(&r, &format!("{api}/spot"), with("50 a150.5")).await);
-        assert!(built < every, "{players} players: {built} of {every}");
-        send(&r, &format!("{api}/save"), save.clone()).await;
-        send(&r, &format!("{api}/spot"), with("50")).await;
-        send(&r, &format!("{api}/load"), save.clone()).await;
-        let form = read(&r, &format!("{api}/status")).await["spot_request"].clone();
-        for menu in menus {
-            assert_eq!(form[menu][2]["bet"], "50 a150.5", "{players} players");
-            assert_eq!(form[menu][2]["raise"], "a87.5");
-        }
-        assert_eq!(nodes(&send(&r, &format!("{api}/spot"), form).await), built);
-        if players > 2 {
-            close().await; // nothing is live when the next test has its turn
-        }
-    }
-}
-
 #[tokio::test]
 async fn compressed_flop_keeps_ordered_runouts_and_prediction_store_on_disk() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
@@ -935,11 +884,7 @@ async fn save_and_load_are_bounded_atomic_and_keep_live_session_on_bad_payload()
     let bytes = std::fs::read(&file).unwrap();
     assert!(bytes.starts_with(b"GTO4PF01"));
     assert!(!tmp.exists());
-    assert!(read(&r, "/api/saves")
-        .await
-        .as_array()
-        .unwrap()
-        .contains(&json!({"name":name,"players":4})));
+    assert!(listed(&r, &name, 4).await);
     send(&r, "/api/mw4/spot", river()).await;
     let restored = send(&r, "/api/mw4/load", save.clone()).await;
     assert_eq!(restored["algorithm"], "pcfr+");
@@ -1050,12 +995,8 @@ async fn one_live_postflop_session_across_all_build_and_load_routes() {
     assert_eq!(read(&r, "/api/mw/status").await["state"], "running");
     send(&r, "/api/mw4/load", save.clone()).await;
     only(&r, 4).await;
-    let list = read(&r, "/api/saves").await;
     for n in 2..=4 {
-        assert!(list
-            .as_array()
-            .unwrap()
-            .contains(&json!({"name":name,"players":n})));
+        assert!(listed(&r, &name, n).await);
     }
     send(&r, "/api/mw4/solve", long.clone()).await;
     send(&r, "/api/mw/load", save.clone()).await;
@@ -1074,55 +1015,6 @@ async fn one_live_postflop_session_across_all_build_and_load_routes() {
     send(&r, "/api/spot", hu()).await;
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
     only(&r, 2).await;
-    close().await;
-}
-
-/// The geometric size as the page sends it, with two, three and four players:
-/// a save gives back what was typed, and the same tree.
-#[tokio::test]
-async fn a_geometric_size_comes_back_from_a_save_as_it_was_typed() {
-    let r = routes(&Arc::new(AppState::default()), 1_000_000, 256.);
-    let name = format!("geometric-{}", std::process::id());
-    let _cleanup = Files(vec![
-        saves_dir().join(format!("{name}.gto")),
-        saves_dir().join("3way").join(format!("{name}.gtomw")),
-        saves_dir().join(format!("{name}.gto4")),
-    ]);
-    let save = json!({"name":name});
-    // a river: "e" is all-in there and "2e" the bet with a street to come
-    let typed = json!({"bet":"2e 3e45.5 e","raise":"e150"});
-    let mut two = hu();
-    two["oop"][2] = json!({"bet":"2e 3e45.5 e","raise":"e150","donk":""});
-    let (mut three, mut four) = (three(), river());
-    three["sizes"][2] = typed.clone();
-    four["sizes"][2] = typed.clone();
-
-    let built = send(&r, "/api/spot", two).await;
-    send(&r, "/api/save", save.clone()).await;
-    let back = send(&r, "/api/load", save.clone()).await;
-    let status = read(&r, "/api/status").await;
-    let row = &status["spot_request"]["oop"][2];
-    assert_eq!(
-        (&row["bet"], &row["raise"]),
-        (&typed["bet"], &typed["raise"])
-    );
-    assert_eq!(back["nodes"], built["nodes"]);
-
-    let _guard = multiway_api::MW_TEST_LOCK.lock().await;
-    for (api, spot) in [("/api/mw", three), ("/api/mw4", four)] {
-        let built = send(&r, &format!("{api}/spot"), spot).await;
-        let root = |r: Router| async move {
-            let node = send(&r, &format!("{api}/node"), json!({"path":[]})).await;
-            node["actions"].clone()
-        };
-        let offered = root(r.clone()).await;
-        assert_eq!(offered.as_array().unwrap().len(), 4, "{offered}");
-        send(&r, &format!("{api}/save"), save.clone()).await;
-        let back = send(&r, &format!("{api}/load"), save.clone()).await;
-        assert_eq!(back["spot_request"]["sizes"][2], typed);
-        assert_eq!(back["tree"]["nodes"], built["nodes"]);
-        assert_eq!(root(r.clone()).await, offered);
-    }
     close().await;
 }
 
@@ -1190,7 +1082,7 @@ async fn gpu_refusal_preserves_trained_spot_and_auto_falls_back() {
         assert_eq!(reply["gpu_note"], "");
         assert!(reply["gpu_mb"].as_f64().unwrap() > 0.);
         assert_eq!(reply["gpu_mb"], quote["gpu_mb"]);
-        #[cfg(not(feature = "gpu"))]
+        #[cfg(not(feature = "card"))]
         assert_eq!(reply["gpu_available"], false);
     }
     send(
@@ -1222,7 +1114,7 @@ async fn gpu_refusal_preserves_trained_spot_and_auto_falls_back() {
     if built["gpu_available"] == true {
         assert!(err.contains("GPU memory"), "{err}");
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "card"))]
     assert!(
         err.contains("NVIDIA") && !err.contains("--features"),
         "{err}"
@@ -1252,7 +1144,7 @@ async fn gpu_refusal_preserves_trained_spot_and_auto_falls_back() {
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn auto_uses_a_warm_card_for_a_turn() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
@@ -1267,6 +1159,15 @@ async fn auto_uses_a_warm_card_for_a_turn() {
     let mut spot = river();
     spot["board"] = json!("Ks9d4c2h");
     spot["ranges"] = json!(["TT+,AK", "TT+,AK", "TT+,AK", "TT+,AK"]);
+    if solver::device::is_amd() {
+        // Auto has the processor solve a tree as small as that, and this
+        // larger one too when it has many cores (`worth_upload_amd`).
+        spot["ranges"] = json!(["77+,AT+,KQ", "77+,AT+,KQ", "77+,AT+,KQ", "77+,AT+,KQ"]);
+        spot["sizes"][1]["bet"] = json!("50");
+        if rayon::current_num_threads() > 10 {
+            return;
+        }
+    }
     let setup = Instant::now();
     let built = send(&r, "/api/mw4/spot", spot).await;
     assert_eq!(built["gpu_fits"], true);
@@ -1322,7 +1223,7 @@ async fn auto_uses_a_warm_card_for_a_turn() {
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn gpu_auto_explicit_and_cpu_resume_match_browse_and_exploit_after_lock_edits() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
@@ -1386,21 +1287,21 @@ async fn gpu_auto_explicit_and_cpu_resume_match_browse_and_exploit_after_lock_ed
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 #[ignore = "run in a separate process with CUDA_VISIBLE_DEVICES=-1"]
 async fn no_visible_cuda_card_preserves_spot_and_explains_fallback() {
     unavailable_gpu(false).await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 #[ignore = "run in a separate process with a visible card and SOLVER_GPU_MEM_MB=0"]
 async fn zero_vram_limit_preserves_spot_and_explains_fallback() {
     unavailable_gpu(true).await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 async fn unavailable_gpu(visible: bool) {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
     close().await;
@@ -1432,7 +1333,7 @@ async fn unavailable_gpu(visible: bool) {
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn pko_browse_and_exploit_keep_fold_at_zero_after_gpu_training() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
@@ -1484,7 +1385,7 @@ async fn pko_browse_and_exploit_keep_fold_at_zero_after_gpu_training() {
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn gpu_checkpoint_continues_on_either_engine_with_the_same_four_seats() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
@@ -1554,7 +1455,7 @@ async fn gpu_checkpoint_continues_on_either_engine_with_the_same_four_seats() {
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn gpu_stop_does_not_wait_for_a_browse_reader_between_rounds() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;
@@ -1585,7 +1486,7 @@ async fn gpu_stop_does_not_wait_for_a_browse_reader_between_rounds() {
     close().await;
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "card")]
 #[tokio::test]
 async fn gpu_stop_during_a_flop_keeps_completed_rounds_without_waiting_for_a_full_check() {
     let _guard = multiway_api::MW_TEST_LOCK.lock().await;

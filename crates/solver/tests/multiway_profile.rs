@@ -55,7 +55,7 @@ fn config(board: &str, stacks: [f64; NP], menus: [Menu; 3]) -> MwSpotConfig {
     }
 }
 
-/// In 16 bits a number, as Browse solves where memory is short.
+/// In 16 bits a number, as Browse solves.
 fn solve(config: MwSpotConfig, rounds: usize) -> MwSolver {
     solve_in(Storage::Compressed, config, rounds)
 }
@@ -135,7 +135,7 @@ fn over(first: &[usize], card: &str, then: &[usize]) -> Vec<PathStep> {
 /// How often the player to act after `path` takes each action, over the hands
 /// that get there.
 fn shares(s: &MwSolver, path: &[PathStep]) -> Vec<(Action, f64)> {
-    let (idx, reach, _) = walk(s, &s.canonical_path(path)).unwrap();
+    let (idx, reach, _) = walk(s, &s.canonical_path_with_perm(path).0).unwrap();
     let node = &s.spot.tree.nodes[idx as usize];
     let (reach, sigma) = (&reach[node.player as usize], s.average_strategy(idx));
     let all: f64 = reach.iter().map(|&w| w as f64).sum();
@@ -160,7 +160,7 @@ fn bets(s: &MwSolver, path: &[PathStep]) -> f64 {
 
 /// What the model that holds the decision after `path` was told there.
 fn told(s: &MwSolver, path: &[PathStep]) -> String {
-    let (idx, _, _) = walk(s, &s.canonical_path(path)).unwrap();
+    let (idx, _, _) = walk(s, &s.canonical_path_with_perm(path).0).unwrap();
     let label = s.lock_labels.get(&idx);
     label.unwrap_or_else(|| panic!("free: {path:?}")).clone()
 }
@@ -364,7 +364,8 @@ fn putting_a_model_on_again_changes_nothing() {
 
     // nor after the others answered it: it starts from the solve before the
     // locks, and what is solved stays valid
-    assert!(s.locks_moved() && s.restart_after_locks(s.iteration));
+    assert!(s.locks_moved());
+    s.restart_after_locks();
     play(&mut s, 20);
     let solved_on = s
         .record_lock_edit(|s| Ok((s.lock_profile(0, &stats(), Some(0))?, "again".into())))
@@ -442,7 +443,8 @@ fn the_others_gain_from_a_player_who_folds_too_much() {
             }
         }
         let (_, before) = s.exploitability();
-        assert!(s.restart_after_locks(s.iteration));
+        assert!(s.locks_moved());
+        s.restart_after_locks();
         play(&mut s, 600);
         let (ev, gaps) = s.exploitability();
         println!("{villains:?}: EVs {ev:.3?}, gaps {before:.3?} before, {gaps:.4?} after");
@@ -493,56 +495,6 @@ fn hands_that_play_one_way_keep_doing_so() {
     assert!(always > 0);
 }
 
-/// A solve goes over to full numbers with what it has learned, and from there
-/// on learns how rare a rare action is, so that a model meets its percentage.
-#[test]
-fn a_solve_goes_on_in_full_numbers() {
-    for algo in [Algorithm::Dcfr, Algorithm::PcfrPlus] {
-        let mut s = MwSolver::new(
-            Arc::new(MwSpot::new(river_config()).unwrap()),
-            Storage::Compressed,
-        );
-        s.algo = algo;
-        play(&mut s, 20);
-        let held = |s: &MwSolver| -> Vec<Vec<f32>> {
-            let mut all = Vec::new();
-            for (i, n) in s.spot.tree.nodes.iter().enumerate() {
-                if n.kind != KIND_ACTION {
-                    continue;
-                }
-                let p = n.player as usize;
-                let stores = [&s.regrets[p], &s.strat[p]];
-                for store in stores.into_iter().chain(s.preds.as_ref().map(|x| &x[p])) {
-                    let mut block = vec![0.0; n.num_children as usize * s.spot.hands[p].len()];
-                    // SAFETY: nobody solves meanwhile.
-                    unsafe { store.read_f32(i as u32, n.data_offset, block.len(), &mut block) };
-                    all.push(block);
-                }
-            }
-            all
-        };
-        let (before, small) = (held(&s), s.arena_bytes());
-        s.keep_in(Storage::F32);
-        assert!(before == held(&s), "{algo:?}");
-        let arenas = if s.preds.is_some() { 3 } else { 2 };
-        let full = s.spot.arena_bytes(Storage::F32) / 2 * arenas;
-        assert_eq!((s.storage, s.arena_bytes()), (Storage::F32, full));
-        // and back, as for a card with less room than the last time
-        s.keep_in(Storage::Compressed);
-        assert!(before == held(&s), "{algo:?}");
-        assert_eq!((s.storage, s.arena_bytes()), (Storage::Compressed, small));
-        s.keep_in(Storage::F32);
-
-        play(&mut s, 580);
-        let out = s.lock_profile(2, &nit(), Some(1)).unwrap();
-        let (target, achieved) = row(&out, "river fold vs bet");
-        assert!(
-            (target - achieved).abs() < 1.0,
-            "{algo:?}: {achieved} of {target}"
-        );
-    }
-}
-
 /// Runouts that are the same but for the names of the suits read the same,
 /// and the locks stand where the solver, the card and a save look for them.
 #[test]
@@ -551,8 +503,9 @@ fn a_model_plays_mirrored_runouts_alike() {
     let mut s = solve(spot(), 40);
     assert_eq!(s.spot.suit_perms.len(), 2);
     s.lock_profile(1, &stats(), Some(1)).unwrap();
-    let locks: Vec<(u32, Vec<f32>)> = s.locks.clone().into_iter().collect();
-    save::validate_locks(&s.spot, &locks, true).unwrap();
+    let mut bytes = Vec::new();
+    save::save(&s, None, &mut bytes).unwrap();
+    save::validate_locks(&s.spot, &save::peek(Cursor::new(bytes)).unwrap()).unwrap();
     s.ensure_symmetric();
 
     for then in [vec![0], vec![1]] {
@@ -983,7 +936,7 @@ fn a_save_keeps_the_models() {
             false => save::save(&s, None, &mut file).unwrap(),
         }
         save::check(Cursor::new(&file), None).unwrap();
-        let (mut opened, _) = save::load(&file[..], Storage::Compressed).unwrap();
+        let (mut opened, _) = save::load(Cursor::new(&file[..]), Storage::Compressed).unwrap();
         assert_eq!(opened.lock_labels, s.lock_labels);
         assert_eq!(opened.locks[&mine], s.locks[&mine]);
         // the play of a model is rounded in a small file
@@ -995,7 +948,7 @@ fn a_save_keeps_the_models() {
             save::save_small(&opened, None, &mut again).unwrap();
             assert!(file == again, "saving again changed the file");
             // a file that ends early or says more than it holds is refused
-            assert!(save::load(&file[..file.len() - 9], Storage::Compressed).is_err());
+            assert!(save::load(Cursor::new(&file[..file.len() - 9]), Storage::Compressed).is_err());
         }
         // and it is still known whose model is whose
         assert_eq!(opened.clear_profile_locks_for(0), Ok(first.locked));
@@ -1029,7 +982,7 @@ fn a_turn_with_models_makes_a_small_save() {
         free.len()
     );
     assert!(file.len() < free.len() + locks / 8);
-    let (opened, _) = save::load(&file[..], Storage::Compressed).unwrap();
+    let (opened, _) = save::load(Cursor::new(&file[..]), Storage::Compressed).unwrap();
     assert_eq!(opened.lock_labels, s.lock_labels);
     let most = apart(&s, &opened);
     assert!(most < 0.02, "{most}");
@@ -1067,7 +1020,8 @@ fn the_card_answers_the_models_as_the_processor_does() {
         }
     }
     let models = [0, 2].map(|p| model(&cpu, p));
-    assert!(cpu.restart_after_locks(cpu.iteration));
+    assert!(cpu.locks_moved());
+    cpu.restart_after_locks();
 
     let mut card = MwGpuSolver::from_solver(&cpu).unwrap();
     for _ in 0..100 {
@@ -1099,7 +1053,8 @@ fn the_card_answers_the_models_as_the_processor_does() {
     play(&mut cpu_q, 150);
     cpu_q.lock_profile(0, &nit(), Some(1)).unwrap();
     cpu_q.lock_profile(2, &station(), Some(1)).unwrap();
-    assert!(cpu_q.restart_after_locks(cpu_q.iteration));
+    assert!(cpu_q.locks_moved());
+    cpu_q.restart_after_locks();
     let mut card_q = MwGpuSolver::from_solver(&cpu_q).unwrap();
     for _ in 0..80 {
         card_q.iterate().unwrap();
@@ -1242,7 +1197,7 @@ fn invalid_stats_all_in_pruning_and_readonly_views() {
         "label-only reapply must not invalidate solved state"
     );
     let u1 = s
-        .undo_lock_edit()
+        .step_lock_history(true)
         .expect("undo after label-only reapply must not fail");
     assert_eq!(u1.as_deref(), Some("Model P2 (agg 1)"));
     assert!(
@@ -1250,11 +1205,61 @@ fn invalid_stats_all_in_pruning_and_readonly_views() {
         "undoing a label-only reapply must not invalidate solved state"
     );
     let u2 = s
-        .undo_lock_edit()
+        .step_lock_history(true)
         .expect("second undo must restore prior profile state");
     assert_eq!(u2.as_deref(), Some("Model P2 (agg 2)"));
-    let r1 = s.redo_lock_edit().expect("redo first edit");
+    let r1 = s.step_lock_history(false).expect("redo first edit");
     assert_eq!(r1.as_deref(), Some("Model P2 (agg 2)"));
-    let r2 = s.redo_lock_edit().expect("redo label-only edit");
+    let r2 = s.step_lock_history(false).expect("redo label-only edit");
     assert_eq!(r2.as_deref(), Some("Model P2 (agg 1)"));
+}
+
+/// A solve goes over to full numbers with what it has learned, and from there
+/// on learns how rare a rare action is, so that a model meets its percentage.
+#[test]
+fn a_solve_goes_on_in_full_numbers() {
+    for algo in [Algorithm::Dcfr, Algorithm::PcfrPlus] {
+        let mut s = MwSolver::new(
+            Arc::new(MwSpot::new(river_config()).unwrap()),
+            Storage::Compressed,
+        );
+        s.algo = algo;
+        play(&mut s, 20);
+        let held = |s: &MwSolver| -> Vec<Vec<f32>> {
+            let mut all = Vec::new();
+            for (i, n) in s.spot.tree.nodes.iter().enumerate() {
+                if n.kind != KIND_ACTION {
+                    continue;
+                }
+                let p = n.player as usize;
+                let stores = [&s.regrets[p], &s.strat[p]];
+                for store in stores.into_iter().chain(s.preds.as_ref().map(|x| &x[p])) {
+                    let mut block = vec![0.0; n.num_children as usize * s.spot.hands[p].len()];
+                    // SAFETY: nobody solves meanwhile.
+                    unsafe { store.read_f32(i as u32, n.data_offset, block.len(), &mut block) };
+                    all.push(block);
+                }
+            }
+            all
+        };
+        let (before, small) = (held(&s), s.arena_bytes());
+        s.keep_in(Storage::F32);
+        assert!(before == held(&s), "{algo:?}");
+        let arenas = if s.preds.is_some() { 3 } else { 2 };
+        let full = s.spot.arena_bytes(Storage::F32) / 2 * arenas;
+        assert_eq!((s.storage, s.arena_bytes()), (Storage::F32, full));
+        // and back, as for a card with less room than the last time
+        s.keep_in(Storage::Compressed);
+        assert!(before == held(&s), "{algo:?}");
+        assert_eq!((s.storage, s.arena_bytes()), (Storage::Compressed, small));
+        s.keep_in(Storage::F32);
+
+        play(&mut s, 580);
+        let out = s.lock_profile(2, &nit(), Some(1)).unwrap();
+        let (target, achieved) = row(&out, "river fold vs bet");
+        assert!(
+            (target - achieved).abs() < 1.0,
+            "{algo:?}: {achieved} of {target}"
+        );
+    }
 }

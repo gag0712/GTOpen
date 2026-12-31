@@ -30,6 +30,10 @@ export function coldCallConfig(positions, scenario) {
   return off.length ? { no_cold_call_seats: off.map(p => positions.indexOf(p)) } : {};
 }
 
+/** Whether a saved scenario lets the same seats cold call as the form (`cur`). */
+export const sameColdCalls = (scenario, cur, positions) =>
+  JSON.stringify(coldCallConfig(positions, scenario)) === JSON.stringify(coldCallConfig(positions, cur));
+
 /** Whether a game needs a GTOpen program that knows the setting. */
 export const usesColdCalls = cfg => !!cfg?.no_cold_call_seats?.length;
 

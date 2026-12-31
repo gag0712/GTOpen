@@ -38,17 +38,17 @@ globalThis.fetch = async (url, opts) => {
   if (name === 'undo') status = idle;
   return reply(200, status);
 };
-for (const [view, level] of [[action, undefined], [action, 65], [{ ...action, players: [{}, {}, {}] }, 66],
-  [{ ...action, players: [{}, {}, {}, {}] }, 66]]) {
+for (const [view, level] of [[action, undefined], [action, 65], [{ ...action, players: [{}, {}, {}] }, LOOK_LEVEL],
+  [{ ...action, players: [{}, {}, {}, {}] }, LOOK_LEVEL]]) {
   panel.node(view, turn, level, spot);
   assert(!visible(host));
 }
 assert.deepEqual(calls, []);
 for (const [view, path] of [[action, []], [{ ...action, node_type: 'terminal' }, turn], [{ ...chance, pot: 70 }, line]]) {
-  panel.node(view, path, 66, spot);
+  panel.node(view, path, LOOK_LEVEL, spot);
   assert(!visible(host));
 }
-panel.node(chance, line, 66, spot);
+panel.node(chance, line, LOOK_LEVEL, spot);
 assert(visible(host) && visible(panel.go) && !panel.go.disabled);
 assert.equal(host.querySelector('input'), null); // nothing to set: the server knows how far to go
 panel.main({ state: 'running' });
@@ -63,7 +63,7 @@ assert(visible(host));
 panel.loading();
 await panel.go.click();
 assert(!calls.some(c => c[0] === 'solve'));
-panel.node(action, turn, 66, spot);
+panel.node(action, turn, LOOK_LEVEL, spot);
 await panel.go.click();
 await until('first measurement', () => panel.running);
 assert.deepEqual(calls.find(c => c[0] === 'solve'), ['solve', 'POST',
@@ -75,13 +75,13 @@ status = { ...live, subtree_exploit_pct: 3.1 };
 await until('worse at first', () => panel.summary.textContent === '1.24% → … of the pot');
 status = live;
 await until('better again', () => panel.summary.textContent === '1.24% → 0.47% of the pot');
-panel.node(chance, line, 66, spot); // viewing a different line does not retarget the job
+panel.node(chance, line, LOOK_LEVEL, spot); // viewing a different line does not retarget the job
 assert(panel.summary.textContent.startsWith(label + ': '));
 assert.equal(host.querySelector('img'), null);
 status = done;
 await until('completion refresh', () => changes.at(-1) === true);
 assert.deepEqual(changes, [false, true]);
-panel.node(action, turn, 66, spot);
+panel.node(action, turn, LOOK_LEVEL, spot);
 assert.equal(panel.summary.textContent, 'off by 1.24% of the pot before, 0.05% now');
 // the line and all that follows it is newer than the locks, the rest is not
 assert(panel.covers(turn) && panel.covers([...turn, { type: 'action', index: 1 }]));
@@ -89,7 +89,7 @@ assert(!panel.covers(line) && !panel.covers([...line, { type: 'card', card: '9c'
 // another tree on the page (other bet sizes): this row is about the solve, and is back with it
 panel.hide();
 assert(!visible(host) && panel.go.disabled && panel.covers(turn));
-panel.node(action, turn, 66, spot);
+panel.node(action, turn, LOOK_LEVEL, spot);
 assert(visible(panel.undo) && !visible(panel.stop) && !panel.go.disabled);
 assert.equal(panel.undo.getAttribute('data-tip'), 'Puts back the play from before this was solved further: ' + label);
 await panel.undo.click();
@@ -99,14 +99,14 @@ assert.deepEqual(calls.at(-1), ['undo', 'POST', undefined]);
 assert(!visible(panel.undo) && !panel.covers(turn));
 await panel.go.click();
 await until('second run', () => panel.running);
-panel.node(action, [], 66, spot);
+panel.node(action, [], LOOK_LEVEL, spot);
 assert(visible(host) && visible(panel.stop) && !visible(panel.go));
 await panel.stop.click();
 await until('stop', () => !panel.running);
 assert.deepEqual(calls.at(-1), ['stop', 'POST', undefined]);
 assert(!visible(host));
 assert.deepEqual(changes.slice(-2), [false, false]);
-panel.node(action, turn, 66, spot);
+panel.node(action, turn, LOOK_LEVEL, spot);
 assert.equal(panel.summary.textContent, 'stopped, nothing changed');
 status = { ...done, iteration: 500, subtree_exploit_pct: 0.1 };
 await panel.request('read');
@@ -139,7 +139,7 @@ assert.equal(changes.length, 5);
   const last = new Subgame(host, () => {});
   const deeper = [...turn, { type: 'action', index: 1 }];
   const solve = async (path, end) => {
-    last.node(action, path, 66, spot);
+    last.node(action, path, LOOK_LEVEL, spot);
     await until('read', () => !last.reading);
     answer = name => reply(200, { ...(name === 'solve' ? live : end), path });
     await last.request('solve', { path });

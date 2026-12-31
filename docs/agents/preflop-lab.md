@@ -40,19 +40,6 @@ game). Config shape (see `PreflopConfig` in
   their rake: when one does, change its rows and say so in the change log.
   A table's own rules (an ante, a forced straddle) are best read off a
   screenshot of the lobby or table, not an old hand history.
-- Which scenario a game comes from (`syncScenarioSelection`, after a refresh and
-  LOAD): a game does not keep the name, and its settings come back written out (a
-  stack for every seat, the sizes an empty box stood for). So the games are
-  compared that two scenarios build (`scenarioGame` in
-  `web/js/preflop_scenarios.js`), not what is in their boxes. A new box of the form
-  goes into `scenarioConfig` as into `config()`. Some sites have tables with the
-  same numbers: then the list names the one picked or saved last on this browser
-  (`gtopen-pfl-scenario` in localStorage). A game with older flop values
-  reads "Older flop values: <scenario>" there, as an entry of its own: picking the
-  scenario is how to get today's values, and a list fires nothing for the entry
-  that is chosen already. `node tools/test_preflop_saved.mjs`
-  builds, saves and opens every built-in one, `node tools/test_preflop_scenarios.mjs`
-  has the rule.
 - Rake type (the form's "Rake type", `web/js/preflop_rake.js`,
   `node tools/test_preflop_rake.mjs`): No Flop, No Drop is the default
   (`no_flop_no_drop: true`); Full is `no_flop_no_drop: false` and rakes every
@@ -64,8 +51,8 @@ game). Config shape (see `PreflopConfig` in
   of the splash v10), which older binaries refuse; the page asks for a restart
   before building one (`unsupportedPreflopFeatures` in `web/js/version.js`:
   GG Network rake alone needs server level 21, the new raise sizes and a big
-  blind ante need 8, a splash pot 12, a side game 42, seven-deuce 45, cold calls 79 and limps by
-  seat 80), never sends `rake_threebet` with
+  blind ante need 8, a splash pot 12, a side game 66 and seven-deuce 69, limps
+  and cold calls by seat the level they came with), never sends `rake_threebet` with
   `no_flop_no_drop: false`, and with rake 0 (including ICM's forced zero)
   sends the plain No Flop, No Drop game, which needs neither the restart nor
   the `GTOPREFLOPB` format.
@@ -102,27 +89,32 @@ game). Config shape (see `PreflopConfig` in
   `GTOPREFLOPI` (v18), never offered to the pool. See "Limps by seat" in
   `docs/technical_reference.md`; tests in
   `crates/solver/src/preflop/limp_tests.rs` and
-  `node tools/test_preflop_limps.mjs`. Limps and cold calls share one
-  control (`web/js/preflop_seat_list.js`): a tick box for everyone or nobody
-  and every seat in view, a dash where a seat has no such choice. Matt picked
-  it on 2026-12-30 over the two drop-down lists it was before. Keep the two
-  alike. "Only the small blind" and "only the big blind" are kept as such
-  (`sb`, `bb`), so they still hold when the number of players changes.
+  `node tools/test_preflop_limps.mjs`. Limps and cold calls share one control
+  (`web/js/preflop_seat_list.js`): a tick box for everyone or nobody and every
+  seat in view, a dash where a seat has no such choice. The original's owner
+  picked it on 2026-12-30 over two drop-down lists. Keep the two alike. "Only
+  the small blind" and "only the big blind" are kept as such (`sb`, `bb`), so
+  they still hold when the number of players changes.
 - Cold calls: `no_cold_call_seats` (the form's Cold calls line) takes the call
   from the listed seats where they face a raise before they have acted, the
   blinds included. The rule is one line at the end of `legal_actions_of`
   (`cold_call_barred`), which the builder and the size estimate share. A seat
   keeps the call against an all-in, or without a raise of its own to make: do
   not drop that, or aces fold to a shove. The page never offers it to the first
-  seat to act. Saves as `GTOPREFLOPH` (v17), never offered to the pool. See "Cold
-  calls by seat" in `docs/technical_reference.md`; tests in
+  seat to act. Saves as `GTOPREFLOPH` (v17), never offered to the pool. See
+  "Cold calls by seat" in `docs/technical_reference.md`; tests in
   `crates/solver/src/preflop/cold_call_tests.rs` and
   `node tools/test_preflop_cold_calls.mjs`.
+- A program from before these two ignores them and builds the game with every
+  call in it, without a word: the page has to ask for a newer one first
+  (`usedBy` in `web/js/preflop_lab.js`, `unsupportedPreflopFeatures`). The list
+  of scenarios knows them too (`sameLimps`, `sameColdCalls`,
+  `node tools/test_lab_scenarios.mjs`).
 - `realization`: new UI scenarios use "leafnet" with `leaf_net: "v4"`
   ("learned flop values", on by default since 2026-11): the balanced model
   plus a net's correction at heads-up flop leaves, trained on exact flop
-  solves. Since 1.56.0 a new game (one with tournament payouts since 1.89.0,
-  server level 55) also names
+  solves. Since 1.56.0 a new game (one with tournament payouts since 1.106.0,
+  server level 60) also names
   `leaf_net_3p: "v1"`, the three-player leaf net (`preflop/leaf3.rs`,
   `tools/leafnet3`), which corrects the check-down value of flops three
   players see; such a game saves as `GTOPREFLOPC` (v12). The page sends it
@@ -134,8 +126,7 @@ game). Config shape (see `PreflopConfig` in
   (`preflop/leaf_icm.rs`, `gpu/leaf_icm.cu`, trained by
   `tools/leafnet/money.py`), which corrects two-player flops for what prizes
   and bounties change and is exactly zero for chips; such a game saves as
-  `GTOPREFLOPE` (v14) and needs a server of level 38. The card test is
-  `leaf_tests`; change the processor and the card code together.
+  `GTOPREFLOPE` (v14) and needs a server of level 38.
   Through the API a game can also use "balanced"
   (relative class priors, pot-conserving HU shares, explicit configured
   rake, charged once on the pot at the flop). Neither is a newly trained
@@ -145,6 +136,11 @@ game). Config shape (see `PreflopConfig` in
   `fourbet_mults_by_seat` split later raises from the 3-bet menu; omission
   retains the original all-round multiplier inheritance. These features
   save as v4, which older binaries refuse.
+- Three engines run these nets: the CPU's (`leaf_model.rs`, `leaf3.rs`,
+  `leaf_icm.rs`), the card's (`gpu/leafnet.cu`, `net.cu`, `leaf3.cu`,
+  `leaf_icm.cu`) and the Mac's (`metal/preflop/nets.metal`). Change what a net
+  is told, or what is made of its answer, in all three together. The tests are
+  `leaf_tests` and `leaf3_tests` for a card, `nets_tests` for a Mac.
 - Sizes that follow the action (all off unless set; the UI's built-in
   scenarios turn them on): `limper_extra` (bb added to every open per limper
   already in), `caller_extra` (1 = a re-raise adds what the callers of the
@@ -170,8 +166,9 @@ game). Config shape (see `PreflopConfig` in
   with nothing to call a seat checks. Without posts the seats act in the same
   order before and after the flop. Not for two players: `postflop_order` puts
   the first of them last after the flop, as for a small blind on the button.
-  Tests in `crates/solver/src/preflop/no_blinds_tests.rs` and
-  `node tools/test_preflop_no_blinds.mjs`.
+  Tests in `crates/solver/src/preflop/no_blinds_tests.rs`,
+  `node tools/test_preflop_no_blinds.mjs` and, for the form,
+  `node tools/test_lab_scenarios.mjs`.
 - Splash pots: `splash` (default 0, the form's Splash box) is money the card
   room adds to the pot before the deal. No seat pays it: it is in every
   node's `pot` and in no seat's `invested`, so never rebuild a pot by summing
@@ -181,6 +178,27 @@ game). Config shape (see `PreflopConfig` in
   `docs/technical_reference.md`; tests in
   `crates/solver/src/preflop/splash_tests.rs` and
   `node tools/test_preflop_splash.mjs`.
+- Tournament payouts: `icm.stack_off` (0.4) is how often a flop is played for
+  the stacks, `icm.stack_off_3p` the same for a flop three or more players
+  see with chips behind. A game without the second one uses the first for both,
+  as every game before it did, so keep it absent in a loaded game, and never
+  send it without `leaf_net_3p` (`createIcmControls` in
+  `web/js/preflop_icm.js`, `node tools/test_lab_prizes.mjs`). Only a game from
+  before the learned flop values (`realization` other than `leafnet`) is built
+  again as a new one, with both (`icmFromConfig`).
+  Only `IcmTables::build` reads them; the card gets the finished weights.
+  Measure a change with the examples `leafnet_icm_check` and
+  `leafnet_icm_check3` and the scripts in `tools/stack_off/`.
+- Split pots with prizes: `EquityTable` counts a tie as half a win, but nobody
+  goes out in a split and no bounty is paid. Two-player all-ins of every game
+  with prizes take the split apart with `TieTable`: on the CPU in
+  `icm_add_split`, on cards in `pf_icm_split`, on a Mac's GPU as
+  `Price::Split`. Any new kernel that prices an all-in must do the same. Ask
+  `IcmTables::has_splits` whether a game has any (none where prizes go by
+  chips), or `IcmConfig::by_chips` before it is built, never `has_bounties`.
+  Games without bounties have it since 27 December 2026: a save from before
+  has no `split_pots` in its header and opens without its accuracy
+  (`load_measured`).
 - Side games: `side_game` (the form's Side game list: stand-up, squid, a prize
   for one seat) is money that depends on who wins the pot and never on the
   cards. `SideGame::gains` turns it into `gains[winner][seat]`, and every
@@ -190,80 +208,107 @@ game). Config shape (see `PreflopConfig` in
   leaf nets see `felt_pot`, the pot plus what winning it is worth. Never on
   the shared-CDF GPU plans. A flop export carries `side_gains`,
   and every page path that copies an export's `icm` to a spot copies that too.
-  Saves as `GTOPREFLOPF` (v15). See "Side games" in
+  Never hand a flop of such a game on as an ordinary one: the pool
+  (`share_situation`) and `datagen leaves` / `leaves3` refuse the game.
+  Saves as `GTOPREFLOPF` (v15), with the trust dial on as `GTOPREFLOPG`
+  (v16). See "Side games" in
   `docs/technical_reference.md`; tests in `crates/solver/src/side_game.rs`,
   `crates/solver/src/preflop/side_game_tests.rs`,
-  `crates/solver/tests/side_game.rs` and `node tools/test_preflop_side_game.mjs`.
+  `crates/solver/tests/side_game.rs`, `side_game_rounds.rs` and
+  `side_game_saves.rs`, `crates/server/tests/side_games.rs` and
+  `node tools/test_preflop_side_game.mjs`.
 - Folded cards: `folded_cards` (the page sends it with `card_removal` for every
   new game of three or more players, no switch) counts what the cards of the
   other seats do to each other, folded seats included. It is one factor per
   terminal and traverser in `reach_chances` (`CardsOut` in
-  `preflop/removal.rs`; on the card `pf_removal_scale`): change the two together.
+  `preflop/removal.rs`; on a card `pf_removal_scale`; on a Mac's GPU `fits` in
+  `metal/preflop/kernels.metal`): a change of one is a change of all three. So
+  is where a folded seat's result is known (`settled`, `fit_nodes` in
+  `gpu/removal.rs`, `chips` in `metal/preflop/plan.rs`): the factors of the
+  terminals behind a fold add up to the fold's own only within about 0.1%.
   Matt's rule for it (2026-12-31): it must not make solves slower. So the ranges
   of the seats still in are not reweighted: that doubled the time of a game with
   payouts. Read chances through `PreflopSolver::reach_chances`, never by
-  multiplying `conditioned_mass` yourself. Saves as `GTOPREFLOPJ` (v19). The tag
-  under 4 · MODEL says what a game counts (`blockersTag` in
-  `web/js/preflop_blockers.js`). See "Folded cards" in
+  multiplying `conditioned_mass` yourself. Saves as `GTOPREFLOPJ` (v19), as in
+  the original GTOpen. The tag under 4 · MODEL says what a game counts
+  (`blockersTag` in `web/js/preflop_blockers.js`). See "Folded cards" in
   `docs/technical_reference.md`; tests in `preflop/removal.rs`,
-  `preflop/removal_tests.rs`, `gpu::removal_tests` and
+  `preflop/removal_tests.rs`, `gpu::removal_tests`, `tests/preflop_metal.rs`,
+  `tests/preflop_rnr.rs` (saves with the dial) and
   `node tools/test_preflop_blockers.mjs`.
 - Seven-deuce (`side_game` kind `seven_deuce`) is the one side game that goes
   with the winner's cards. It has no `gains` (`SideGame::gains` is `None`,
   `s.side` and `s.icm` stay `None`): terminals price chips as in the plain
   game, then `add_seven_deuce` (`preflop/seven_deuce.rs`; on the card
   `gpu/seven_deuce.cu`, after every chip kernel and before the blockers
-  rescale) adds the prize hand by hand. A flop with chips behind uses the
-  numbers of `FlopPlay`, fitted on solved flops. Ask `pays_beyond_chips()` for
-  "not chips alone", `has_side_game()` for "money moves to seats that
-  folded". A two-player export carries `seven_deuce` (see
-  `docs/agents/postflop.md`), a three-player one a `side_note` that the
-  postflop page shows, because that solver has no such prize. Tests: `seven_deuce_*` in `side_game_tests.rs` and
+  rescale; on a Mac's GPU `metal/preflop/seven_deuce.metal`, after `leaves`)
+  adds the prize hand by hand: a change of one is a change of all three. Under
+  the trust dial it goes by the range of the type that plays, never by the
+  mixture. A flop with chips behind uses the numbers of `FlopPlay`, fitted on
+  solved flops. Ask `pays_beyond_chips()` for "not chips alone",
+  `has_side_game()` for "money moves to seats that folded". A two-player export
+  carries `seven_deuce` (see [postflop.md](postflop.md#seven-deuce)), a
+  three-player one a `side_note` that the postflop page shows, because that
+  solver has no such prize. Tests: `seven_deuce_*` in `side_game_tests.rs` and
   the seven-deuce cases of the GPU suites.
-- Tournament payouts: `icm.stack_off` (0.4) is how often a flop is played for
-  the stacks, `icm.stack_off_3p` the same for a flop three or more players
-  see with chips behind. A game without the second one uses the first for
-  both, as every game before it did, so keep it absent in a loaded game, and
-  never send it without `leaf_net_3p` (`createIcmControls` in
-  `web/js/preflop_icm.js`, `node tools/test_lab_prizes.mjs`).
-  `IcmTables::build` turns them into weights and the card gets those.
-  Measure a change with the examples `leafnet_icm_check` and
-  `leafnet_icm_check3` and the scripts in `tools/stack_off/`.
 - Bounties: `icm.bounties` (`{seats, elsewhere, paid, start?}`, the payouts'
   unit; the form counts in starting bounties) adds the bounties taken and a
   chip share of the ones left to every ICM outcome (`icm/bounty.rs`,
-  `Endings` in `preflop/icm.rs`). `EquityTable` counts a tie as half a win,
-  which pays half a bounty that nobody won: two-player all-ins take the split
-  apart with `TieTable`, on the CPU in `icm_add_split`, on the GPU in
-  `pf_icm_split`. Payouts without bounties need it too, because nobody busts
-  in a split pot (issue 345); only payouts linear in chips, such as winner
-  takes all, go without. Any new kernel that prices an all-in must do the same.
-  Saves as `GTOPREFLOPD` (v13). After the flop `PostflopIcm.bounties` does
-  the same in `IcmPricer` for two and three players (`takers` says who won
-  the busted player's last chips). Not in My Hands yet.
+  `Endings` in `preflop/icm.rs`). Saves as `GTOPREFLOPD` (v13). After the
+  flop `PostflopIcm.bounties` does the same in `IcmPricer` for two and three
+  players (`takers` says who won the busted player's last chips), and My
+  Hands checks knockout hands with them ([my-hands.md](my-hands.md)).
   See "Bounties" in `docs/technical_reference.md`; tests in
   `crates/solver/src/preflop/icm/tests.rs` and
   `node tools/test_preflop_bounties.mjs`.
-- On the normal GPU plan, `PreflopGpu::packed` also covers coupled side
-  pots. Keep the sample windows on whole batches. The writer stores the
-  class and batch-relative prefix location together. For different stacks
-  the ICM pass can share the inner win and split sums by reach block.
-  Refresh every row for a check and the first learning seat, then only the
-  rows owned by the last seat that updated. Test with `gpu::icm_tests`,
-  `gpu::side_pot_tests` and `crates/solver/tests/preflop_side_pot_perf.rs`.
-- New games use `coupled_deck_v1` for 3+ live-player leaves: 1,024 deterministic
+- New games price a pot that three players can win with all three hands dealt
+  from one deck (`three_way_table_v1`, `preflop/three_way.rs`, since 1.122.0),
+  and pots of four and more by `coupled_deck_v1`: 1,024 deterministic
   latent-strength samples (seed 90210), whole-pot shares net configured rake,
-  no positional realization multiplier. This is not a shared physical deal;
-  overlapping premium ranges still expose large card-removal errors. Do not
-  claim full multiway postflop solving or exact equity. Legacy saves retain
-  `legacy_product`; RE-SOLVE preserves that model. Build a fresh game to change
-  models. V2 saves require model metadata and are refused by old binaries.
-- Nearly all of a preflop solve on the processor is spent in
-  `CoupledDeck::equities`. It goes through eight particles at a time and works
-  out each group of equal hands once, without branches. In the plain loops it
-  had before, groups with branches for ties and zeros gave the same strategies
-  and were slower: a round of a six-max game 0.72 to 1.13 s, 2026-12-27 (#360).
-  Time a six-max game before and after any change to it.
+  no positional realization multiplier. The samples are not a shared physical
+  deal; overlapping premium ranges still expose large card-removal errors there.
+  Do not claim full multiway postflop solving, or exact equity for four and
+  more. A save keeps the model it was solved with (`legacy_product`,
+  `coupled_deck_v1`), and so does RE-SOLVE. Build a fresh game to change models.
+  V2 saves require model metadata and are refused by old binaries.
+- The exact table itself (`cache/preflop_eq169x3_exact.bin`) is read by tests and
+  by `build_three_way_table`, which makes what a solve prices with from it, two
+  files compiled into the program: the short form (`preflop/three_way/short.bin`)
+  and the deals with a pair that both opponents hold most of the time
+  (`blocked.bin`: without them aces against two such ranges of aces were off by
+  more than half of the pot, up to 1.122.2). Run it from the repository's root
+  after a change of `three_way/squeeze.rs` or `three_way/blocked.rs`. All three
+  engines read both, so change their layout and the sums in all of them
+  (`gpu/three_way.cu`, `metal/preflop/kernels.metal`). Tests: `cargo test
+  --release -p solver --lib three_way`, on a card `--lib three_way_tests`, on a
+  Mac's GPU `--features metal --test preflop_metal three_players`.
+- A round learns on a share of the samples, 64 at first, another run of them
+  for every seat's update (`preflop/sample_share.rs`). The rule for how many is
+  `SharePlan`, and both loops of the server ask it at each check. Cards and a
+  Mac's GPU: 64 down to a gap of 0.003 bb, 256 down to 0.001, then all, the
+  same for every pot, and all in every check. The processor (`learn_by`): 64
+  down to 0.02, 256 down to 0.001, then all, but pots that hardly ever come up
+  read fewer, in a solve's checks too (`check_accuracy`). All as soon as the gap
+  stops falling; on the processor first for the pots that count, then for every
+  one. Whatever else is asked for, a hand's EVs for one, is priced on all.
+  `learn_on` lets the processor learn as the cards do: that is for the tests
+  that compare the engines. `GTOPEN_FULL_SAMPLES=1` learns on all of them from
+  the start, to compare. Measurements and tests in "Learning on a share of the
+  samples" in `docs/technical_reference.md`.
+- Three engines play the same rounds (but for the samples): the CPU's (`preflop/mod.rs`), CUDA's
+  (`preflop/kernels.cu`, which AMD cards run too) and the Mac's
+  (`metal/preflop/kernels.metal`, laid out by `plan.rs` beside it;
+  [metal.md](../metal.md#the-preflop-lab)). Change what a
+  round, an ending or the accuracy check does in all three, and run
+  `tests/preflop_gpu.rs`, `tests/preflop_metal.rs` and some hundred
+  [random games](solving.md#random-games-for-the-graphics-cards).
+- Nearly all of a preflop solve on the processor goes into pots of three
+  (`ThreeWay::shares_by`) and of four and more (`CoupledDeck::equities_on`). The
+  second goes through eight particles at a time and works
+  out each group of equal hands once, without branches. In the plain loops the
+  original still has, groups with branches for ties and zeros gave the same
+  strategies and were slower: a round of a six-max game 0.72 to 1.13 s,
+  2026-12-27 (its #360). Time a six-max game before and after any change to it.
 
 ## Endpoints
 
@@ -281,20 +326,38 @@ solve then ends with one last accuracy check, so `gaps` and
 "running", `status` has `stopping: true` and, during that check, `phase:
 "final_check"`; a build or load over a running solve skips the check; `phase:
 "waiting"` is a solve that waits for a stopped postflop solve to free the card,
-`"starting"` one whose AMD card is checked first),
+`"starting"` one whose card loads its programs and, an AMD card, is checked),
 `node` `{"path":[i,j,...]}` (action indices; returns actor, actions+freqs,
-`strategy` as na×169 action-major flat array, per-class reach), `action-evs` `{"path":[i,j,...]}` (plus optional `"hands": false` to skip the
-per-hand array, used by My Hands at server level ≥ 56; what each hand and action
-is worth at a decision, see "EV view of the grid"; 409 while a solve runs), `generate`
+`strategy` as na×169 action-major flat array, per-class reach), `action-evs`
+(what each action is worth to each class, see "EV on the chart"), `generate`
 `{"seat":i,"stats":{...},"name":"..."}` (stat-driven profile from the CURRENT
 solved equilibrium — solve a baseline first; returns `profile` + `implied`
 readback), `table` `{"seats":[{"frozen":bool,"profile":obj|null}...]}` (rule
 seats; a table where all non-hero seats are ruled makes a plain solve = hero
-max-exploit; 409 while running), `hero`, `lock`/`unlock`, `save`/`load`/`saves`
-(named baselines — save solved baselines, reloading beats re-solving; a save
-keeps the last accuracy check when it was taken at the game's last round,
-`Measured` in `preflop/save.rs`, an optional field that an older GTOpen skips),
+max-exploit; 409 while running), `hero`, `lock`/`unlock`/`locks/clear`/
+`locks/undo`/`locks/redo` (see "Locks on one spot"), `trust`
+`{"trust":p|null}` (HERO's "trust the read"
+dial, see the [technical reference](../technical_reference.md#trust-the-read-preflop-hero-mode)),
+`save`/`load`/`saves` (named baselines — save solved baselines, reloading beats
+re-solving; with the dial on a game saves as `GTOPREFLOPG`, the original's line
+too, with what the free types learned, and LOAD goes on from there; `saves`
+lists `{name, bytes, saved}`, the newest first, and `saves/delete` `{"name":"..."}`
+deletes one, see [Saves](postflop.md#saves)),
 `export` (send a HU flop node to the postflop solver).
+
+One game is open at a time, for every window of the page, and a restart closes
+it. So each game that is built or loaded gets a name: `game` in the replies of
+`spot`, `load`, `session` and `status` ("" while none is open). A request that
+says `?game=NAME` is refused with 410 while another game is open, and
+`?game=none` while any is (`crates/server/src/preflop_game.rs`); without it a
+request means the game that is open, which is right for a script. The Lab sends
+the name with everything. On a 410, and when a poll sees another name, it says in
+the chart's place what happened (`gameGone` in `preflop_lab.js`) and keeps the
+form and the seats' players: SOLVE builds the game again, or the player opens the
+other window's game or their save. It asks before it closes another window's
+game. My Hands and Practice send no name. Test: `node tools/test_lab_gone.mjs`.
+`table_frozen` in `session` and `load` is what the table froze; `frozen` has the
+seats HERO holds, too.
 
 `HudStats` for `generate`: `vpip, pfr, threebet, fold_to_3bet, fold_to_4bet?, squeeze,
 fourbet?, flatten` (naiveté 0..1), `raise_size` ("min"/"max"), and measured
@@ -302,204 +365,6 @@ overrides `cont_vs_raise?` / `cont_squeeze?` (use these — the VPIP-derived
 blend can't express sticky pools). Class order for 169-vectors: index
 `= hi*13+lo` for suited, `lo*13+hi` for offsuit, and `rank*14` for pairs; see
 `class_parts()` in `crates/solver/src/preflop/equity.rs`.
-
-`fold_to_4bet` is an optional percentage (0–100) of the player's 3-bets,
-including squeezes. Blank, missing or null keeps the entire old VS 3-BET+
-policy. A number creates `response.vs_4bet` alongside the five buckets. Only a
-prior raiser facing a 4-bet or later raise uses it. Cold and called-only seats
-keep their responses. The hands that stay are ranked by equity against the hands
-that 4-bet (`hands_that_4bet`), not against any two cards, or AK folds. Point
-locks, adaptive play and supported contextual predictions still take priority.
-CUDA uploads the same `forced_sigma` as CPU. In the editor choose **VS 3-BET+ →
-Vs 4-bet+ after raising**. Server level 69 understands this range and `vs_4bet:
-true` on `model-evidence`. The field stays editable with measured 3-bets and
-squeezes enabled. Older engines silently discard the new range on `table`, so
-the page gates it. Run `preflop_fold_to_4bet` with and without the `gpu` feature
-and `node tools/test_model_editor.mjs`.
-
-### The row above the chart
-
-One row, as wide as the grid (the user's wish, 2026-12-30, about the bars that
-stood there: "the stuff in between looks sloppily arranged"). `pixel_grid.js`
-writes the grid's width into `--grid-width` on the panel (`data-grid-width`), and
-the row, the locks, the study steps and the lock box above the grid end there.
-
-- Left, what the grid shows and how far to trust it: Strategy or EV, a state tag,
-  the "not solved" warning with its steps, Evidence. Right, what can be done with
-  it: node locking, copy range. A new control goes into one of the two groups.
-- A state is one word (`.pfl-state`), its tip the rest: PREVIEW (`previewTip`), or
-  after a lock change OLD SOLVE with RE-SOLVE beside it and RE-SOLVING while that
-  runs (`#pfl-stale`). One of them at a time, and no bar over the grid: it would
-  move the grid each time a solve starts or ends. The tag must not become `inert`
-  or be made anew at every poll, or its tip closes under the mouse.
-- The locks have a line of their own, only while there are locks or an undo.
-- The row says nothing about who acts or what they face: the ribbon does (the
-  user's wish, 2026-12-29, when "UTG to act" and a box per seat went).
-  `#pfl-nodetitle` has words only for what the ribbon cannot say: a flop's
-  players, pots and SPR, who wins when everyone folds, an error.
-
-### EV view of the grid
-
-The Strategy | EV switch above the grid. `web/js/preflop_ev_grid.js` holds all of
-it; the lab calls `show` when it has painted a decision and `leave` when a
-player's range is opened for painting. The EVs are
-`PreflopSolver::measured_node_evs_for` (`preflop/ev_view.rs`) through POST
-`action-evs`, which needs server level 56. They are asked for only while EV is
-on, one question at a time (each holds the solver), and kept by `publication`
-and line. The grid asks with `"give_way": true` (server level 80): when a click, a
-solve or another window waits for the game, the server breaks off (`chart_evs`) and
-the reply is null. That is no failure: the grid asks again (`ASK_AGAIN`), or when the
-player comes back to the decision. My Hands does not give way. For every non-seven-deuce game, `actions` and `hands` are computed in
-one paired `traverse_checkpoint` pass over the decision's children (sharing all
-terminal evaluations instead of traversing the subtree twice); only seven-deuce
-games run a separate `avg` pass when `hands` are needed, and My Hands passes
-`"hands": false` at server level ≥ 56 so it skips `avg` altogether.
-
-- The grid counts from a fold, as Browse does (`foldEvs` in the page): a fold is 0,
-  green beats folding. Counted from the deal, four in five of the hands the big blind
-  rightly defends against a button raise were red. The reply's `zero` (169, server
-  level 80) says what giving the hand up is worth: the fold where there is one, else
-  (checking is free) what the seat has in. With payouts or a side game that is what the
-  seat ends with when the hand is checked down and each of the others takes the pot alike
-  often (`give_up_values`), as Browse counts it after the flop. The line under the grid
-  says which zero it is. An older server sends none: `foldEvs`.
-- The server sends both numbers counted from the start of the hand, like `status.evs` and My Hands:
-  in a game for chips a fold is worth exactly minus what the seat has in (0 with
-  nothing in, -0.5 for the small blind, -1 for the big blind). Prizes and side
-  games also pay a folded seat by who wins, so there it is not. `diagnostic_action_evs`
-  counts from a fold = 0 instead.
-- `hand` (169) is the hand as the chart plays it, now and later: `traverse` mode 1
-  from this decision. Over the first seat's range at the first decision it averages
-  to that seat's EV as `evaluate` measures it. `status.evs` is measured just before
-  a solve that ends prices its three-player flops for the last time, so it is a
-  little off that while the gap is large. `evs` (na×169, `action_values`) is each
-  action with the best play after it, so the best action is worth a little more
-  than the hand. Never build `hand` from `evs` and the frequencies.
-- After a lock or a changed player, and before the next solve, the learned flop
-  values are worked out for the new ranges just for the answer (`evaluate` leaves
-  them in place). With the values of the last solve, a small blind who calls a tenth
-  more often put single hands off by up to 0.45 bb, one who always calls by 1.4
-  (three players, 40 bb). Of the three-player flops only those behind the decision are
-  priced again: in a 166,000-node game that made the first decision 6 s instead of 2,
-  the big blind's stayed at 0.03 s. The next solve is the same whether or not somebody
-  looked.
-- In a seven-deuce game the prize on a flop goes by the whole range that gets
-  there, and `evs` prices an action as if the whole range took it. So there a hand
-  can stand a little above its best action (0.009 bb at most in a 60 bb game of
-  three).
-- An EV that does not exist is null, never 0: the hand does not get here, it has no
-  strategy here, or the others never come. With Trust the read under 100% every
-  `hand` is null and `note` says why.
-- The unit is the built game's (`evUnit`): bb, ICM bb, or bb incl. side game. The
-  color scale is the same on both sides of 0 and goes by the square root.
-- Tests: `cargo test -p solver --lib --release --locked -- preflop::ev_view`,
-  `cargo test -p server --bin gto-server --release --locked -- preflop_ev` and
-  `node tools/test_preflop_ev_grid.mjs`.
-
-### Node locking beside the chart (issue 312)
-
-The box sits beside the chart only where a full-size chart leaves room (the
-chart area is at least `BESIDE_WIDTH` in web/js/preflop_locks.js, 1200 px, the
-same number as the container rule in app.css). Narrower, it goes above the
-chart, so the chart never shrinks for it. The button `#pfl-lock-open` in the row
-above the chart opens and closes it. Until the player presses that, it is open
-beside the chart and closed above it. Their choice is kept in localStorage
-(`gtopen.pflLockOpen`). A pick in the chart never opens a closed box; the button
-names the pick. A finger that picks a hand gets no tip over the
-chart but its numbers in the line under it
-([browse-and-page.md](browse-and-page.md#tips-and-a-finger)).
-
-In the solver tree, follow the strip to a decision. Leave the hands unpicked
-to set frequencies for the arriving range. Click cells or use arrows and
-Space/Enter to pick hand classes (← and → only while a cell has its ring, else
-they [go along the line](browse-and-page.md#the-keys-that-walk-a-line)). Esc
-drops the picks. Freeze keeps every hand's exact strategy, but for the hands
-that hardly ever came there (below). Click a lock to go there, × to remove it,
-or use Undo (Ctrl/Cmd+Z), Redo (Ctrl/Cmd+Shift+Z or Ctrl+Y) and Clear all.
-RE-SOLVE in this box solves the game on screen, even if the setup form has been
-edited. HERO, frozen seats and player models still constrain who can adjust.
-The pre-solved GTO charts and decisions with no strategy have no lock editor.
-
-- Under `/api/preflop`, POST `lock` with `{"path":[0,0,0,1,0],"target":{"method":"least_loss","freqs":[0.7,0.2,0.1]}}`
-  for BB facing a BTN raise when the menus are fold/open and fold/call/3-bet.
-  Follow the indices in `node.actions`, even when the box shows raises first.
-  Each size is a separate action. The box requires 100% and sends fractions.
-  The API normalizes finite nonnegative weights only when their sum is
-  greater than 1e-9 and at most 1e9 (after reading each weight as f32).
-  A path alone freezes a reachable decision. Unless the strategy is forced,
-  every arriving class needs accumulated play. Re-solve after widening an
-  earlier range if a newly arriving hand has none. The existing `policy` and
-  flat, action-major `strategy` forms still work. Send at most one of
-  `target`, `policy` and `strategy`.
-- `scale` rescales the current mix. Pure hands can make the target impossible
-  with multipliers alone, so excess mass then moves proportionally to actions
-  that are short. `least_loss` uses Browse's quick fit at current action EVs.
-  It respects downstream point locks, frozen seats and profile rules even
-  where the seat's reported bleed allows a free best response. It refuses
-  a fit without finite action values. With Trust the read active
-  (`rnr_active`, including a dial explicitly set to 100%), use Scale or Hands.
-  The adapting opponents and HERO both train in that mode.
-  Scale and Least EV loss use the acting seat's reach including 6/4/12 combos per class. These
-  are point strategies. If earlier play changes the arriving range, the
-  displayed percentages can move. `{"method":"hands","hands":[168,167],"freqs":[0,0,1]}`
-  edits AA and AKs. Like Browse, the decision holds every other hand at its
-  current play. Suits within a class share a strategy.
-- A seat that learns nothing more, with HERO on or frozen as solved, plays its
-  averages whatever a lock brings it, and a decision locked as solved plays the
-  lock. For a hand that hardly ever came to a decision the average is the play
-  of the first rounds, which was still random. So `settle_averages` (when a
-  seat is held) and `settled_average` (when a lock is made from the solve) in
-  `locks.rs` give such a hand the play the solve would make now, from its
-  regrets. "Hardly ever" is under 5% of the weight of the hand that came most
-  (`NEWCOMER`). It was measured with three seats, 100 bb and 500 rounds: the
-  button is made to open and faces a 3-bet, the others play as solved. What its
-  answer loses per hand: 1.68 bb before and 0.000 now for its usual 2.5 bb
-  open; for a 14 bb open the solve hardly uses 2.07 bb before, 1.92 at 0.1%,
-  0.17 at 1% and 0.035 at 5%. Without a lock no seat's EV moved by more than
-  0.00002 bb after 200 rounds. A held seat whose decision was locked all
-  through the solve keeps the lock's play there when the lock is taken off.
-- GET `locks` lists each path, line, actor, reachability, edited `hands` (when
-  present) and whole-range action frequencies. `hand_freqs` is the mix of the
-  edited hands if all of them play alike. POST `unlock` with a path, or
-  POST `locks/clear`, `locks/undo` or `locks/redo` with no body. A clear counts as
-  one edit. The game keeps up to 100 edits and 2,048 changed nodes, always
-  retaining the latest edit. Saves keep strategies, picks and pending changes.
-  A build or load starts a new history. Confirm before replacing locks.
-- The box requires server level 43 and a game stamp. `spot`, `load`, `session`,
-  `locks` and lock writes return `lock_state`. The same fields appear directly in
-  `status` and `node.publication`. Use `lock_count` at that revision for the
-  discard prompt while the list loads. Send `?expected=<session_id>.<revision>` on
-  lock edits, `stop` and `spot` (`empty` for the first build), or `expected` in the JSON
-  body of `solve`, `load`, `save`, `table`, `hero` and `trust`. The last three return
-  `lock_state` for the next operation. A stale stamp or an edit during a solve
-  gets 409. Older clients may omit the stamp. Only the explicit no-game
-  response means empty. A page that outlives its game (GTOpen restarted, or
-  another tab built one) says which it was and keeps the form, SOLVE, BUILD and
-  LOAD working. Each asks `status` first. Recheck a failed session read before
-  replacing a game. When another tab advances the revision, get the matching
-  `session` before sending the whole table again. `session` and `load` return
-  `table_frozen` for the table's own freezes. The effective `frozen` mask
-  includes HERO's temporary freezes. The save indicator and the lock list
-  each belong to their own revision, even when a model reset leaves zero
-  iterations.
-- SAVED OR NOT is the server's word (`crates/server/src/preflop_saved.rs`, server
-  level 63): `status` and `session` have `saved`, the name of the save that holds
-  the game exactly as it is now, or null. It goes by the revision, which every
-  solve, lock and change of the table moves on, not by the number of iterations: a
-  solve after a lock can end at the round the save was made at. And it goes by the
-  size and time of the file, so a save that was deleted or written over names no
-  game. `save` returns the name as the list has it ("a" over "A" is one file on
-  macOS and Windows). `status.opened` is true from `load` to the next solve. The
-  page takes the name from every status (`takeSaved`). It does not poll while
-  nothing runs, so it asks once when the user comes back to it (`lookAgain`).
-  Without the field (an older server) it goes by what it did itself.
-  `locks_moved` keeps OLD SOLVE
-  visible until a new answer is published. Strip comparisons use the line
-  visible before the first pending edit and last only on this page.
-- Checks include `node tools/test_preflop_locks.mjs`,
-  `cargo test -p solver --lib --release --locked -- preflop` and
-  `cargo test -p server --bin gto-server --release --locked` (includes the
-  session replacement and save isolation tests).
 
 Archetypes (GET `/api/preflop/archetypes`) include the built-in generated
 ones and the measured "Data · <type>" entries from `cache/archetypes.json`
@@ -528,14 +393,12 @@ A model's answer to a raise moves with what the call costs
 [raise_sizes.md](../raise_sizes.md)). The policies in a profile are for an
 ordinary raise. `ProfileResponse.usual_prices` says what that costs, by
 situation, and `generate_profile` writes it. A situation that is not listed
-answers every size alike: that is every profile saved before 1.121.0, so a
+answers every size alike: that is every profile saved before 2026-12-25, so a
 saved game keeps the answers it was solved with. A band by size
 (`cont_vs_raise_bands`) has a price of its own there (`raise_3.5`) and moves
 around it. Measured `raise_tilts` and `contextual_reraise` go first. The seats
 move the folds too (`PreflopSolver::seats`), not heads-up. `fold_to_3bet` is the
 raiser's own rate; who came in otherwise has `REBET`, `CALLED` or `LIMPED`.
-`fold_to_4bet` (`response.vs_4bet`) is the 3-bettor's and moves the same way.
-Antes and a splash are not in the price.
 The share is one of the hands the seat has left there: `range_at` plays the
 model through the line, every earlier decision at the price it had. Answers are
 kept by `PNode::past`, one number for all the model looked at on the way, so a
@@ -545,6 +408,209 @@ A lock on one of the seat's earlier decisions goes before the model there, and
 its key holds it too (`locks_above`).
 Hands painted in the editor are listed in `ProfileResponse.painted_hands` and
 stay as painted. Tests: `--test preflop_price`.
+
+`fold_to_4bet` is an optional percentage (0–100) of the player's 3-bets,
+including squeezes. Blank, missing or null keeps the entire old VS 3-BET+
+policy. A number creates `response.vs_4bet` alongside the five buckets. Only a
+prior raiser facing a 4-bet or later raise uses it. Cold and called-only seats
+keep their responses. The hands that stay are ranked by equity against the hands
+that 4-bet (`hands_that_4bet`), not against any two cards, or AK folds. Point
+locks, adaptive play and supported contextual predictions still take priority.
+CUDA uploads the same `forced_sigma` as CPU. In the editor choose **VS 3-BET+ →
+Vs 4-bet+ after raising**. Server level 79 understands this range and `vs_4bet:
+true` on `model-evidence`. The field stays editable with measured 3-bets and
+squeezes enabled. Older engines silently discard the new range on `table`, so
+the page gates it. Run `preflop_fold_to_4bet` with and without the `gpu` feature
+and `node tools/test_model_editor.mjs`.
+
+## The row above the chart
+
+One row, as wide as the grid (asked for on 2026-12-30 about the bars that stood
+there: "the stuff in between looks sloppily arranged"). `pixel_grid.js` writes
+the grid's width into `--grid-width` on the panel (`data-grid-width`), and the
+row, the study steps and the list of locks end there. Tests:
+`node tools/test_lab_row.mjs`, `node tools/test_widths.mjs`.
+
+- Left, what the grid shows and how far to trust it: STRAT / EV, a state tag, the
+  "not solved" warning with its steps, Evidence. Right, what can be done with it:
+  node locking, copy range. A new control goes into one of the two groups.
+- A state is one word (`.pfl-state`), its tip the rest: PREVIEW (`previewTip`), or
+  after a change of the locks OLD SOLVE with RE-SOLVE beside it, and RE-SOLVING
+  while that runs (`staleTag`). One of them at a time, and no bar over the grid: it
+  would move the grid each time a solve starts or ends. The tag must not be made
+  anew at every poll, or its tip closes under the mouse.
+- The locks have a line of their own, only while there are locks or a step to undo.
+- Over the row stands who acts on what and what each seat has in the pot
+  (`.pfl-who`). The original took that line away in its 1.115.3, because the strip
+  says it too; ours kept it.
+- While the lock box is open beside the grid, the grid can be narrower. The row and
+  the locks keep the width they had, or the button that opened the box would slip
+  from under the mouse.
+
+## EV on the chart
+
+STRAT / EV above the chart colors it by what each hand makes at the decision on
+screen, with the number in the cell. A hand's tip has every action's EV beside
+how often it is taken, in both views, and how close the best two are. Words,
+colors and the kept values: `web/js/preflop_ev.js`; drawing: `drawChart` in
+`preflop_lab.js`; engine: `PreflopSolver::action_values` over
+`crates/solver/src/preflop/reply.rs`. Tests: `cargo test --release -p solver
+--lib checkpoint_tests`, `cargo test --release -p server action_values`,
+`node tools/test_preflop_ev.mjs`.
+
+- `action-evs {"path":[...],"give_way"?}` answers `evs` (na×169, action-major,
+  over the whole hand: a fold is minus what the seat has in), `zero` (169: what
+  giving the hand up here leaves) and `iteration`; 409 while a solve runs. The
+  page shows `evs - zero`, so a fold is 0 as on Browse. Where the seat can check
+  instead of folding, `zero` is losing what it has in the pot, with payouts in
+  prize money, and in a seven-deuce game the prize too, as often as whoever takes
+  the pot holds 7-2 (`give_up_values`). The legend says "0 = giving the hand up".
+  Everything is in bb; with payouts that is bb of prize money, and the legend
+  says so.
+- A cell is the hand as it plays here: its mix times the actions' EV. After the
+  action the seat is taken to play its best and the others as solved. So for a
+  seat with a player model the tip shows what its habits give up, and the EV of
+  an action the range takes less than 1 in 1,000 (`RARE_STEP`) is rough: the tip
+  marks it "~" and leaves it out of "Raise 2 bb is best, 0.07 better than Limp
+  1 bb".
+- Speed: about 95% of the time goes into pots three or more seats see (three: the
+  exact table; four and more: 1,024 sample deals each, `multiway.rs`). `reply_values` leaves out the lines the others
+  take less than once in a million hands from the decision on, and lets their
+  other actions stand for them. Before the exact table, six players at 100 bb (223,096 nodes, 40 rounds)
+  on 3 threads of a busy Mac:
+
+  | Decision | Every line | Without the rare ones |
+  | --- | --- | --- |
+  | UTG, first to act | 25.6 s | 1.35 s |
+  | HJ after a fold | 4.2 s | 0.7 s |
+  | HJ facing a raise | 2.4 s | 0.7 s |
+  | CO facing a raise and a 3-bet | 0.9 s | 0.3 s |
+  | BTN after three folds | 0.05 s | 0.05 s |
+
+  The first decision took 4 s after 8 rounds and 2 s after 20: fewer lines are
+  rare before the play has settled. The largest error was 0.003 bb (aces), and
+  0.0008 bb for a hand as it plays. The largest scenario (eight players, 150 bb,
+  706,537 nodes) after only 8 rounds: 90 s before and 10 s now for the first
+  decision, 26 s and 5.5 s after a fold, 4 s and 2 s facing a raise. Aces, whose
+  EV still read 31 bb then, were up to 0.044 bb off, and a hand as it plays 0.002
+  bb. My Hands and the least EV loss lock use the same walk; the accuracy check
+  does not.
+- The page draws the chart, then asks, in both views, and keeps the last 12
+  decisions until the game changes: every `refresh()` that is not a plain move
+  drops them, and a decision that comes back from another solve or with other
+  locks does (another window's, `evGame`; `node tools/test_lab_ev.mjs`).
+  `give_way` makes the server break off and answer null as soon as
+  another request wants the game, so a click never waits: under 0.1 s while the
+  first decision of that game is worked out, 1.3 s without it. A solve that
+  starts counts as one (it takes the game through `pf_solver_lock`). The page asks
+  again if it is still there. Two that give way do not stop each other
+  (`PF_ASIDE`), or two windows of the app would never get an answer.
+- There is no switch at a flop, after the hand, on the ready-made charts and on
+  a server under level 58 (`EV_LEVEL`). While a solve runs and on a line that is
+  not solved (`lineStatus`) the chart keeps showing the play and a word beside
+  the switch says why.
+- With TRUST THE READ under 100% the values are against the reads as if they
+  were fully right (`action_values` knows no free types). The legend and the tip
+  say so, and the tip names no best action.
+- HERO off brings the table's play back, and `hero` runs the flop nets on it
+  again: with what the hero's solve left, an EV was up to 0.4 bb off. That takes
+  as long as one refresh of a solve.
+
+## Locks on one spot
+
+A lock fixes how the seat to act plays ONE decision: that exact line, and none
+of the seat's other decisions (asked for in issue 312). Engine:
+`crates/solver/src/preflop/lock.rs` around `PreflopSolver::point_locks`; page:
+"node locking" above the chart (`web/js/preflop_lock.js`). Tests: `cargo test
+--release -p solver --test preflop_locks`, `cargo test --release -p server
+preflop_lock`, `node tools/test_preflop_lock.mjs`,
+`node tools/test_preflop_lock_box.mjs` (what is typed in the box goes with the
+game: `show(null)` before another one is shown),
+`node tools/test_preflop_form.mjs` (the whole page while a box of the form is
+half filled in: `config()` throws then, so nothing that draws may call it bare).
+
+- `lock {"path":[1,0],"mode":{...}}` takes the modes of the postflop lock
+  (`LockMode`): `{"kind":"freeze"}` as solved, `{"kind":"range","freqs":[70,20,7,3]}`
+  every hand's mix scaled, `{"kind":"fit","freqs":[...]}` the hands that lose the
+  least moved, `{"kind":"hands","edits":[{"combo":"AKs","freqs":[...]}]}` single
+  hands. `policy` (hand by hand, the first way) still works; with neither, the
+  decision is locked as solved. `unlock {"path"}` takes one off, `locks/clear`
+  all of them. All answer 409 while a solve runs.
+- `locks/undo` takes the last change back and `locks/redo` makes it again, a
+  `locks/clear` as one change. `can_undo` and `can_redo` say whether there is one
+  (in the replies of the lock calls, `node` and `session`). The last 100 changes
+  are kept, not in a save. Undone to the locks the game was solved with, it is
+  solved: its accuracy comes back (`locks_edited` in the server).
+- The original has had this box since its 1.75.0, made another way (its pull
+  request 377). Undo, redo and what the page says after a restart came from
+  there; the rest stayed ours. Its API has forms that ours does not know:
+  `target` in `lock`, and `expected` (`<session>.<revision>`), for which we have
+  `?game=`. A saved game of either opens in the other, with its locks.
+- A lock on the whole range starts from the solved play, never from the lock
+  before it; single hands go on top of the play there is, so they add up. Where
+  scaling does not get within half a point of the numbers, the lock is made by
+  least EV loss and its `kind` says `fit`: never give other numbers than asked
+  for without saying so. For the same reason the page compares `asked` with
+  what the range plays after each solve, because the seat may get there with
+  other hands by then.
+- Which hands take an action the solve (almost) never takes is a guess: what
+  the action is worth rests on answers nobody learned. One lock, 10% all-in for
+  the button at 40 bb, set three times with a solve in between, took QTs/KTo/22,
+  then AA-66/AK-A9, then K2s-K5s/Q2s-Q6s, and the small blind called 30%, 5%
+  and 40%. The lock lists such actions in `guessed` and the box says so. To
+  study such an action, set its hands (that is what the study steps say).
+- The three calls, `node` and `session` list every lock (`locks`: `{path, seat,
+  kind, asked?, hands?, guessed?, history}`, where the last step of `history` is
+  the locked decision with its frequencies now) and say whether they changed since
+  the last solve (`locks_moved`: nobody has adjusted yet). `node` also has
+  `was` beside each `freq`: how often the action was taken before the first
+  lock (only where that was solved, by the limits of `preflop_reach.js`; gone
+  once the last lock is off and the game solved again, and when `table`
+  changes; not in saves).
+- After a change the next `solve` starts over from a short memory
+  (`restart_after_locks`): the round count goes back to 20 and the averages
+  count for that many rounds. That was as fast as solving from nothing or
+  faster (heads-up 25 bb: 250 rounds against 350, and over 1,500 when every old
+  round was kept), and the chart never goes blank. With a hero only the hero
+  starts again, from round 0. Unlocking before a solve costs nothing.
+- Unless the old answer still meets the target with the locks as they are: then
+  it goes on as it was (`pf_take_up_locks` in the server, `accept_locks`), so a
+  spot locked as solved or a small change of a few hands does not cost a whole
+  solve. That check is one more accuracy check, on the processor also where a
+  card or the Mac's GPU solves, and only after a change of the locks.
+- `gaps` leaves out what a locked seat could gain by leaving its lock
+  (`constrained_br`), which no solving can win back. A frozen seat's bleed
+  still counts it.
+- A lock wins over a player model and a frozen seat, and binds the free type of
+  the trust dial. What a held seat has learned at that spot stays as it was, for
+  when the lock goes (`frozen_mask` in `preflop/gpu.rs`). Saves hold the locks and how
+  they were made; a program from before that plays the locks and ignores the
+  rest.
+- A lock that widens a range brings hands to later decisions that hardly ever
+  came there in the solve. Their average is the play of the first rounds, which
+  was still random. A seat that learns finds their play, but a held one (HERO on
+  another seat, frozen as solved) and a decision locked as solved play the
+  average as it is. So such hands get the play the solve would make now, from
+  their regrets (`settle_averages` when a seat becomes held, `settled_average`
+  for a lock). "Hardly ever" is under 5% of the weight of the hand that came most
+  (`NEWCOMER`). It was measured with three seats, 100 bb and 500 rounds: the
+  button is made to open to 14 bb, which the solve hardly does, and faces a 3-bet.
+  Its answer lost 2.41 bb a hand without this, 1.84 at 0.1% (the limit until
+  1.134.0), 0.51 at 1% and 0.14 at 5%. For its usual 2.5 bb open 0.1% was
+  enough. The original's pull request 452 has the same rule.
+- What a lock shaped is not a plain solve: such a game is not shared with the
+  public pool (`share_situation`, also after unlocking until it is solved
+  again), My Hands tags it "locked play", and Practice does not deal a
+  decision that is locked.
+- The number boxes and the chips of the list are Browse's (`freqEditor`,
+  `readFreqs`, `lockChip` in `web/js/browse.js`): a change there shows on both
+  tabs, and so do the undo buttons and their keys. The box needs `locks` in the
+  reply, so the ready-made charts and an older server have none.
+- The button `#pfl-lock-open` in the row above the chart opens the box and closes
+  it, as the box's own heading does. Open it is a column beside the chart, on a
+  phone it is under the chart and the button scrolls to it. It is closed until the
+  player opens it, on both tabs together (`gtopen.lockOpen`). A pick in the chart
+  never opens it: the button names the pick.
 
 ## Pre-solved GTO charts (Range Lab data)
 
@@ -597,10 +663,17 @@ includes the earlier actions of that seat. Check duplicates and overlapping
 weights on the 1,326 combos before averaging suits. The grid uses the Lab's
 usual reach and action-major strategy in 169 classes. Copy range uses the
 combos. Copying a complete decision into a player uses the model editor's
-existing paste, undo and save. Keep the solve, the ready-made charts and the
-folder on their own lines. A folder supplies no stacks, pot, EVs or locks.
-Tests run with `node tools/test_pio_ranges.mjs` and
-`cargo test --locked -p solver --lib range::`.
+existing paste, undo and save.
+
+In `preflop_lab.js` `canon.source` says which source is on, `canon.on` that it
+is charts of either kind, `canon.pio` that it is the folder. Each source keeps
+its own line. A build, a load, a solve or a game that is gone changes the
+solver's line only (`resetSolverLine`) and leaves an open chart as it is. A
+folder supplies no stacks, pot, EVs or locks, so the seat strip, STRAT / EV,
+"node locking" and SEND are not there. The title line has the words of the
+chart itself (`label`), because a folder can hold a chart and none of those
+before it. Tests: `node tools/test_pio_ranges.mjs` and
+`cargo test -p solver --lib range::`.
 
 ## The standard study recipe (used for everything in gtopen-studies)
 
@@ -620,14 +693,18 @@ often the line comes up) and each `history` step's action frequencies. Behind a
 step taken under 0.1% of the time, or below a `branch_probability` of 1e-6, the
 ranges are not solved (two solves of one game differ by tens of points there);
 below 1e-4 they are rough. The UI marks these spots (`web/js/preflop_reach.js`,
-`node tools/test_preflop_reach.mjs`). "How to study this line" takes the player
-back to the earlier decision. Give the rare action a higher frequency, lock it
-and re-solve. The player model guide still names the editor tab, brush and
-stat for that step (`web/js/preflop_study.js`, `node tools/test_preflop_study.mjs`).
+`node tools/test_preflop_reach.mjs`). To study such a line, rule the seat with
+a profile or lock that takes the action and solve again. The UI's "How to study
+this line" steps (above the chart of a spot that is not solved;
+`web/js/preflop_study.js`, `node tools/test_preflop_study.mjs`) name both: the
+quick way locks the hands that should take the action at that one decision (a
+button goes there and opens the lock box), the long way is a player model, with
+the editor tab, brush and stat for the step. The user does them.
 
 Caveats to carry into any writeup: EVs vs frozen profiles are ceilings;
 calibrated HU realization is pessimistic on no-initiative flatting (call ranges
-are the soft numbers; folds and value-raises are robust); ordinary villain fold-vs-raise remains fixed per bucket/band. New app-generated
+are the soft numbers; folds and value-raises are robust); a villain's folds to a raise move
+with what the call costs, but in profiles saved before 2026-12-25 they are fixed. New app-generated
 profiles learn responses from 25% of stack, so keep HERO off for joint solves.
 Adaptive-seat gaps respect their fixed actions, and the gap of a seat with a
 point lock its lock (`constrained_br`: what the lock costs it is no gap, or the

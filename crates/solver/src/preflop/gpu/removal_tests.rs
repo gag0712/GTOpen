@@ -3,9 +3,7 @@
 //! each realization (with the learned correction), 3+ way pots, side pots
 //! and the exact 3-way table.
 use super::*;
-use crate::preflop::{
-    equity::EquityTable, leafnet::constant_net, three_way::tests::small, PreflopConfig,
-};
+use crate::preflop::{equity::EquityTable, leafnet::constant_net, three_way, PreflopConfig};
 
 fn table() -> Arc<EquityTable> {
     static T: std::sync::OnceLock<Arc<EquityTable>> = std::sync::OnceLock::new();
@@ -154,7 +152,7 @@ fn blockers_match_the_cpu() {
         let learned = cfg.realization == "leafnet";
         let mut s = PreflopSolver::new(cfg, table()).unwrap();
         if three_way {
-            s.set_three_way_table(small()).unwrap();
+            s.set_multiway_equity_model(three_way::MODEL).unwrap();
         }
         if learned {
             let pattern: Vec<f32> = (0..2 * NUM_CLASSES)
@@ -244,6 +242,30 @@ fn blockers_match_the_cpu() {
     );
 }
 
+/// Where the CPU stops for a seat: at every terminal, or already where the seat
+/// folds and its result is known. With each the terminals behind it, itself if
+/// it is one: what the card finds there adds up to the same.
+fn stops(s: &PreflopSolver, p: usize) -> Vec<(usize, Vec<usize>)> {
+    fn ends(s: &PreflopSolver, node: usize) -> Vec<usize> {
+        let nd = &s.nodes[node];
+        if nd.kind != KIND_ACTION {
+            return vec![node];
+        }
+        let next = (0..nd.actions.len()).map(|a| s.child(node, a));
+        next.flat_map(|c| ends(s, c)).collect()
+    }
+    let (mut all, mut open) = (Vec::new(), vec![0]);
+    while let Some(node) = open.pop() {
+        let nd = &s.nodes[node];
+        if nd.kind != KIND_ACTION || s.settled(nd, p) {
+            all.push((node, ends(s, node)));
+        } else {
+            open.extend((0..nd.actions.len()).map(|a| s.child(node, a)));
+        }
+    }
+    all
+}
+
 #[test]
 fn blockers_terminal_values_match_the_cpu_class_by_class() {
     for (name, cfg) in [
@@ -281,10 +303,7 @@ fn blockers_terminal_values_match_the_cpu_class_by_class() {
                 let slots: Vec<u32> = g.stream.clone_dtoh(&g.d_val_slot).unwrap();
                 let val: Vec<f32> = g.stream.clone_dtoh(&g.d_val).unwrap();
                 let mut worst = 0f32;
-                for (node, nd) in s.nodes.iter().enumerate() {
-                    if nd.kind == KIND_ACTION {
-                        continue;
-                    }
+                for (node, ends) in stops(&s, p) {
                     let local: Vec<Vec<f32>> = (0..np)
                         .map(|q| {
                             reach[src[node * np + q] as usize * NUM_CLASSES..][..NUM_CLASSES]
@@ -294,7 +313,8 @@ fn blockers_terminal_values_match_the_cpu_class_by_class() {
                     let mut expected = vec![0f32; NUM_CLASSES];
                     s.terminal_value(node, p, &local, &mut expected);
                     for h in 0..NUM_CLASSES {
-                        let got = val[slots[node] as usize * NUM_CLASSES + h];
+                        let at = |&end: &usize| val[slots[end] as usize * NUM_CLASSES + h];
+                        let got: f32 = ends.iter().map(at).sum();
                         let err = (got - expected[h]).abs() / expected[h].abs().max(1e-3);
                         worst = worst.max(err);
                         assert!(

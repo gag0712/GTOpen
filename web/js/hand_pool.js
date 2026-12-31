@@ -6,16 +6,13 @@
 // name, so this is all opponents together, never one of them. No solve is
 // needed: a hand counts as soon as it is read.
 
-import { ALL_IN_COUNTS, RAISE_COUNTS, SIZE_SENSE, THREE_LEFT, USUAL_BET, usualFoldToPot } from './postflop_context.js';
+import { ALL_IN_COUNTS, RAISE_COUNTS, SIZE_SENSE, USUAL_BET, usualFoldToPot } from './postflop_context.js';
 
 const RAISE = new Set(['raise', 'bet']);
 const STREETS = ['flop', 'turn', 'river'];
 
 /** A raise to more than this many bb counts as a big one before the flop. */
 export const BIG_RAISE = 3.5;
-/** A 4-bet counts with this many bb in play and less than a quarter of them in it: the
- *  rule of `tools/coinpoker/analyze.py`, since the models answer a bigger one by themselves. */
-const DEEP = 80;
 /** The sizes after the flop, by the share of the pot: up to `to`. */
 export const SIZES = [
   { key: 'small', to: 0.4, name: 'A bet of up to 40% of the pot' },
@@ -46,7 +43,6 @@ export const NUMBERS = [
   { key: 'foldLimped', group: PRE, name: 'Limp, then fold to a raise', tip: 'They limped and somebody raised: they fold.' },
   { key: 'foldThree', group: PRE, name: 'Raise, then fold to a 3-bet', tip: 'They raised and were raised: they fold.' },
   { key: 'fourbet', group: PRE, name: 'Raise, then 4-bet', tip: 'They raised and were raised: they raise again.' },
-  { key: 'foldFour', group: PRE, name: '3-bet, then fold to a 4-bet', tip: `They 3-bet or squeezed and were raised again: they fold. Counted only with ${DEEP} bb or more in play and a 4-bet of less than a quarter of that. A bigger one is close to an all-in, which gets far more folds.` },
   { key: 'cbet0', group: 'FLOP', name: 'Bet after raising before the flop (c-bet)', tip: 'They made the last raise before the flop and nobody has bet on it yet: they bet.' },
   { key: 'fold0', group: 'FLOP', name: 'Fold to a bet', tip: 'They face a bet on the flop and have not bet it themselves: they fold.' },
   { key: 'cbet1', group: 'TURN', name: 'Bet as the last raiser', tip: 'They made the last bet or raise and nobody has bet the turn yet: they bet. A flop everybody checked counts too.' },
@@ -66,9 +62,7 @@ export function emptyCounts() {
   return {
     hands: 0, seats: 0, ...Object.fromEntries(NUMBERS.map(x => [x.key, tally()])),
     // after the flop: one `[street, size, folded]` per bet or raise faced, the
-    // size as the player models count it (a raise of their own bet and an
-    // all-in smaller, a bet with three or more players in bigger: docs/bet_sizes.md),
-    // and the size of each first bet made
+    // size as the player models count it, and the size of each first bet made
     faced: [], bets: [],
   };
 }
@@ -85,7 +79,7 @@ export function countHand(hand, who, c) {
   // before the flop
   const put = [...hand.posts], inn = hand.seats.map(() => false), raised = hand.seats.map(() => false);
   const chose = hand.seats.map(() => false);
-  let level = 0, raiser = -1, threeBettor = -1, limpers = 0, callers = 0, to = 1;
+  let level = 0, raiser = -1, limpers = 0, callers = 0, to = 1;
   for (const s of hand.pre) {
     const up = RAISE.has(s.a), fold = s.a === 'fold';
     if (mine[s.p]) {
@@ -104,13 +98,9 @@ export function countHand(hand, who, c) {
           add(to <= BIG_RAISE + 1e-9 ? c.foldSmall : c.foldBig, fold);
         }
       } else if (level === 2 && raised[s.p]) { add(c.foldThree, fold); add(c.fourbet, up); }
-      else if (level === 3 && s.p === threeBettor) {
-        const inPlay = Math.min(hand.seats[s.p].stack, hand.seats[raiser].stack);
-        if (inPlay >= DEEP && 4 * to < inPlay) add(c.foldFour, fold);
-      }
     }
     chose[s.p] = true;
-    if (up) { level++; raiser = s.p; if (level === 2) threeBettor = s.p; callers = 0; raised[s.p] = true; if (s.to != null) to = s.to; }
+    if (up) { level++; raiser = s.p; callers = 0; raised[s.p] = true; if (s.to != null) to = s.to; }
     else if (s.a === 'call') { if (level === 0) limpers++; else callers++; }
     if (up || s.a === 'call') inn[s.p] = true;
     if (s.to != null) put[s.p] = s.to;
@@ -139,7 +129,7 @@ export function countHand(hand, who, c) {
           const size = last.pot > 0 && risk > 0 ? risk / last.pot : 0, mineUp = own.has(s.p);
           add(mineUp ? c.foldRaise : c[`fold${k}`], fold);
           if (!allIn) add(c.raiseBet, up);
-          const as = size * (mineUp ? RAISE_COUNTS : 1) * (allIn ? ALL_IN_COUNTS : 1) * (n - gone.size > 2 ? THREE_LEFT[k] : 1);
+          const as = size * (mineUp ? RAISE_COUNTS : 1) * (allIn ? ALL_IN_COUNTS : 1) * (n - gone.size > 2 ? MORE_COUNTS : 1);
           if (size) c.faced.push([k, as, fold ? 1 : 0]);
           if (size && raises === 1) add(c[`size_${SIZES.find(z => size <= z.to + 1e-9).key}`], fold);
         } else if (s.a === 'check' || up) {
@@ -168,31 +158,19 @@ export function countHand(hand, who, c) {
   return c;
 }
 
-/** Why a hand is not counted, '' for one that is. One with a straddle or an
- *  extra blind is another game; the words are the reader's own (`odd`). So is a
- *  tournament hand among cash games, and the other way round (`tour`: which of
- *  the two is counted). */
-export function leftOut(hand, tour = hand.tour != null) {
-  if ((hand.tour != null) !== tour) return tour ? 'a cash game' : 'a tournament';
-  if (hand.odd) return String(hand.odd);
-  if (hand.straddle) return 'a straddle';
-  if (!(hand.n >= 2) || !Array.isArray(hand.pre) || !hand.pre.length) return 'no play before the flop';
-  return hand.hero >= 0 ? '' : 'your cards are not in the hand';
-}
+/** Can this hand be counted? One with a straddle or a dead blind is another game. */
+const counts = hand => !hand.odd && !hand.straddle && hand.n >= 2 && Array.isArray(hand.pre) && hand.pre.length > 0;
 
-/** The opponents' counters over these hands, of cash games or of tournaments
- *  (`tour`), and the user's own: `{ them, you, left, why }`. `left` hands are not counted, `why` says for what, each with
- *  how many. */
-export function poolOf(hands, tour) {
-  const them = emptyCounts(), you = emptyCounts(), why = {};
+/** The opponents' counters over these hands, and the user's own: `{ them, you, left }`. */
+export function poolOf(hands) {
+  const them = emptyCounts(), you = emptyCounts();
   let left = 0;
   for (const hand of hands) {
-    const w = leftOut(hand, tour);
-    if (w) { left++; why[w] = (why[w] || 0) + 1; continue; }
+    if (!counts(hand) || !(hand.hero >= 0)) { left++; continue; }
     countHand(hand, p => p !== hand.hero, them);
     countHand(hand, p => p === hand.hero, you);
   }
-  return { them, you, left, why };
+  return { them, you, left };
 }
 
 /** The usual one of these numbers, null with none. */
@@ -211,7 +189,7 @@ export function median(list) {
  */
 export const USUAL = {
   vpip: 25, pfr: 17, open: 26, limp: 3, iso: 20, behind: 9, threebet: 9, foldOpen: 77, foldSmall: 76, foldBig: 83,
-  squeeze: 7, foldSqueeze: 73, foldLimped: 25, foldThree: 46, fourbet: 14, foldFour: 45,
+  squeeze: 7, foldSqueeze: 73, foldLimped: 25, foldThree: 46, fourbet: 14,
   cbet0: 59, cbet1: 51, cbet2: 47, fold0: 44, fold1: 48, fold2: 55, raiseBet: 9, lead: 4, stab: 40,
 };
 export const LEAN = 40;
@@ -219,6 +197,9 @@ export const LEAN = 40;
 export const FEW = 50;
 // So many bets faced and the model says how much the size of one matters.
 const SEEN = 200;
+// The models answer one player. With three or more left players fold as to a
+// bet about twice as big (docs/bet_sizes.md).
+const MORE_COUNTS = 2;
 
 /** A number in percent, leaning on the average player's while it was rarely counted. */
 export function leaned(counts, key) {
@@ -293,7 +274,7 @@ export function modelOf(c) {
   // the engine wants the hands that go on to hold the ones that raise
   const goesOn = (fold, raises) => r1(Math.min(100, Math.max(raises, 100 - fold)));
   const stats = {
-    vpip: r1(vpip), pfr: r1(pfr), threebet: r1(threebet), fold_to_3bet: r1(v('foldThree')), fold_to_4bet: r1(v('foldFour')), squeeze: r1(squeeze),
+    vpip: r1(vpip), pfr: r1(pfr), threebet: r1(threebet), fold_to_3bet: r1(v('foldThree')), squeeze: r1(squeeze),
     fourbet: r1(v('fourbet')), flatten: naivete(vpip, pfr), raise_size: 'min',
     cont_vs_raise: goesOn(v('foldOpen'), r1(threebet)),
     cont_vs_raise_bands: [[BIG_RAISE, goesOn(v('foldSmall'), r1(threebet))], [999, goesOn(v('foldBig'), r1(threebet))]],

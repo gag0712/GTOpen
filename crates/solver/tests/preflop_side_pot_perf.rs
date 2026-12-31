@@ -58,7 +58,7 @@ mod gpu {
     use serde_json::json;
     use solver::check_plan::CheckPlan;
     use solver::preflop::{
-        gpu::{PreflopGpu, LEARN_SAMPLES, LEARN_SEED, ROTATE_ABOVE_GAP},
+        gpu::{PreflopGpu, LEARN_SAMPLES, LEARN_SEED},
         PreflopConfig,
     };
     use std::time::Instant;
@@ -206,7 +206,7 @@ mod gpu {
                 break (gaps, evs, gap);
             }
             plan.measured(i, gap);
-            g.set_rotating(gap >= ROTATE_ABOVE_GAP).unwrap();
+            g.set_rotating(gap >= 0.01).unwrap();
         };
         let iteration = s.iteration;
         assert!(g.leaf_settle_on_gpu(&mut s, iteration).unwrap());

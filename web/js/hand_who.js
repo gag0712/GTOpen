@@ -94,7 +94,30 @@ export function cellLabel(i, j) {
   return i === j ? a + b : i < j ? `${a}${b}s` : `${b}${a}o`;
 }
 /** How many combos a cell is: 6 for a pair, 4 suited, 12 offsuit. */
-export const cellCombos = (i, j) => (i === j ? 6 : i < j ? 4 : 12);
+const cellCombos = (i, j) => (i === j ? 6 : i < j ? 4 : 12);
+
+/** A range as its chart is drawn, for the tip of a line in My Hands and for
+ *  the popup of a hand in Browse (why_against.js): its 169 cells in order.
+ *  `held`: how much of the range each cell is, by the cell's number
+ *  (whoCell); `more(number, held)`: what else is said of a cell. Each is
+ *  { label, held, tall: the cell's weight in the range beside the fullest
+ *  cell's (0 to 1) } and what `more` gives. */
+export function rangeCells(held, more) {
+  const cells = [];
+  let fullest = 0;
+  for (let i = 0; i < 13; i++) {
+    for (let j = 0; j < 13; j++) {
+      const c = whoCell(i, j), h = held.get(c) || 0, tall = h / cellCombos(i, j);
+      fullest = Math.max(fullest, tall);
+      cells.push({ label: cellLabel(i, j), held: h, tall, ...more(c, h) });
+    }
+  }
+  for (const c of cells) c.tall = fullest > 0 ? c.tall / fullest : 0;
+  return cells;
+}
+/** How much of its cell a hand's block fills, in percent: one that is hardly
+ *  in the range still shows. */
+export const blockHeight = c => Math.round(14 + 86 * c.tall);
 
 /** A decision after the flop whose WHY was kept without the hands behind
  *  its lines (checked before WHO_LEVEL): the hand's flop has to be solved
@@ -180,17 +203,7 @@ export function whoOf(d, w, k, part, { own = null, closes = false } = {}) {
   const held = new Map(pairs(d.opp.cells, 2).map(([c, s]) => [c, s / 1e4]));
   const inPart = new Map();
   for (const [c, s] of pairs(f[1], 2)) inPart.set(c, (inPart.get(c) || 0) + s / 1e4);
-  const cells = [];
-  let fullest = 0;
-  for (let i = 0; i < 13; i++) {
-    for (let j = 0; j < 13; j++) {
-      const c = whoCell(i, j), h = held.get(c) || 0;
-      const dense = h / cellCombos(i, j);
-      fullest = Math.max(fullest, dense);
-      cells.push({ label: cellLabel(i, j), held: h, part: Math.min(h, inPart.get(c) || 0), tall: dense });
-    }
-  }
-  for (const c of cells) c.tall = fullest > 0 ? c.tall / fullest : 0;
+  const cells = rangeCells(held, (c, h) => ({ part: Math.min(h, inPart.get(c) || 0) }));
   // a line about calls that raises feed too says so
   const reply = closes ? null : REPLY[part] || null;
   const raised = reply === 'calls' && (f[2] || 0) / 1e4 >= Math.max(0.0005, RAISES * share);

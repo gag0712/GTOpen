@@ -47,32 +47,8 @@ impl Blocks {
     #[allow(clippy::mut_from_ref)]
     unsafe fn block(&self, off: usize, len: usize) -> &mut [f32] {
         assert!(off.checked_add(len).is_some_and(|end| end <= self.1));
-        std::slice::from_raw_parts_mut(self.0.add(off), len)
+        unsafe { std::slice::from_raw_parts_mut(self.0.add(off), len) }
     }
-}
-
-/// `to.copy_from_slice(from)` for arrays far larger than the caches. On x86 it
-/// writes past them, and memory that is overwritten whole is not read first: a
-/// third less time where memory is the limit.
-pub(super) fn copy_large(to: &mut [f32], from: &[f32]) {
-    assert_eq!(to.len(), from.len());
-    #[cfg(target_arch = "x86_64")]
-    let (to, from) = {
-        use std::arch::x86_64::{_mm_loadu_ps, _mm_sfence, _mm_stream_ps};
-        let (head, rest) = to.split_at_mut(to.as_ptr().align_offset(16).min(to.len()));
-        let (first, from) = from.split_at(head.len());
-        head.copy_from_slice(first);
-        let (whole, rest) = rest.as_chunks_mut::<4>();
-        let (fours, from) = from.as_chunks::<4>();
-        for (to, from) in whole.iter_mut().zip(fours) {
-            // SAFETY: four numbers each, and `to` lies on a multiple of 16 bytes
-            unsafe { _mm_stream_ps(to.as_mut_ptr(), _mm_loadu_ps(from.as_ptr())) };
-        }
-        // SAFETY: plain call (others see these writes before any later one)
-        unsafe { _mm_sfence() };
-        (rest, from)
-    };
-    to.copy_from_slice(from);
 }
 
 #[derive(Default)]
@@ -132,6 +108,12 @@ impl<'a> ZeroCheck<'a> {
 }
 
 impl ArenaLayout {
+    /// No host mapping (compact host store: nothing is uploaded from or
+    /// written back into the CPU solver's stores).
+    pub(super) fn empty() -> Self {
+        Self::default()
+    }
+
     pub(super) fn new(solver: &Solver, plan: &GpuPlan, p: usize) -> Self {
         if let Some(small) = &plan.small {
             return Self {
@@ -229,6 +211,7 @@ impl ArenaLayout {
         self.small.as_ref()
     }
 
+    #[cfg(all(test, feature = "preflop-research"))]
     pub(super) fn upload(
         &mut self,
         stream: &Arc<CudaStream>,
@@ -476,8 +459,8 @@ impl ArenaLayout {
         if let Store::F32(buf) = store {
             // Host spans are disjoint, just like parallel CPU CFR arenas.
             self.copies.par_iter().for_each(|span| {
-                let to = unsafe { buf.slice(span.host, span.len) };
-                copy_large(to, &data[span.device..span.device + span.len]);
+                unsafe { buf.slice(span.host, span.len) }
+                    .copy_from_slice(&data[span.device..span.device + span.len]);
             });
             self.inactive.par_iter().for_each(|block| {
                 let dst = unsafe { buf.slice(block.host, block.len) };
@@ -515,22 +498,6 @@ impl ArenaLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn copy_large_copies_any_part() {
-        let from: Vec<f32> = (0..40).map(|i| i as f32).collect();
-        for start in 0..5 {
-            for len in 0..30 {
-                let mut to = [-1.0; 40];
-                copy_large(&mut to[start..start + len], &from[3..3 + len]);
-                let want = |i: usize| match i.checked_sub(start) {
-                    Some(at) if at < len => from[3 + at],
-                    _ => -1.0,
-                };
-                assert!(to.iter().enumerate().all(|(i, &v)| v == want(i)));
-            }
-        }
-    }
 
     fn layout(compact: bool) -> ArenaLayout {
         ArenaLayout {

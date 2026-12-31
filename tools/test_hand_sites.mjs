@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { readHistory } from '../web/js/hand_history.js';
 import { chipsOf, siteNumber, siteOf, textOf } from '../web/js/hand_sites.js';
 
-const file = name => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+const file = name => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const one = text => { const { hands } = readHistory(text); assert.equal(hands.length, 1, `one hand in: ${text.slice(0, 80)}`); return hands[0]; };
 const swap = (text, a, b) => { assert.ok(text.includes(a), `the text has: ${a}`); return text.replace(a, b); };
 

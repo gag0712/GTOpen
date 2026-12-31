@@ -5,6 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use solver::{
     game::Dealt,
+    seven_deuce::SevenDeucePrize,
     tree::{parse_sizes, StreetSizing, TreeConfig, KIND_ACTION},
     Algorithm, LockMode, PathStep, Solver, Spot, SpotConfig, Storage,
 };
@@ -108,8 +109,6 @@ fn a_loaded_solve_plays_what_was_saved() {
                 most < 0.02 && mean < 1e-3,
                 "{board} {storage:?}: off by {most} at most, {mean} on average"
             );
-            // PRACTICE deals hands there as on the solve
-            assert!(s.can_deal_at(&[]).unwrap() && t.can_deal_at(&[]).unwrap());
         }
     }
 }
@@ -151,8 +150,9 @@ fn saving_what_was_loaded_gives_the_same_file() {
 
 /// A player model multiplies the shares it finds, so it can bring a hand to
 /// fold that folds once in 10,000 times and not one that never does. Those come
-/// to no step of 1/960. Without their traces (`pack.rs`) the model missed its
-/// percentages by 2 and 12 points more here, and 3% of the pot was lost.
+/// to no step of 1/960. Without their traces (`pack.rs`) 5% of the pot more was
+/// to be won against the model on the first board, and its percentages were 6
+/// points further off on the second.
 #[test]
 fn a_player_model_finds_in_a_small_save_what_it_finds_in_the_solve() {
     // folds to nearly everything
@@ -179,6 +179,7 @@ fn a_player_model_finds_in_a_small_save_what_it_finds_in_the_solve() {
         let (miss, best) = model(&mut s);
         for mut t in opened {
             let (missed, found) = model(&mut t);
+            println!("{board}: {miss} points off, {best}% of the pot, opened {missed} and {found}");
             assert!(
                 (missed - miss).abs() < 0.5 && (found - best).abs() < 0.25,
                 "{board}: {miss} points off and {best}% of the pot, opened {missed} and {found}"
@@ -227,8 +228,8 @@ fn solving_goes_on_from_a_small_save() {
 }
 
 /// Going on from an accurate solve must not undo it. With one regret size for
-/// all hands that play alike, as the fork's files have, the first of these got
-/// 1.3 times worse on the way, and other turns up to 5 times.
+/// all hands that play alike, as the files before 1.133.0 have, the first of
+/// these got 1.3 times worse on the way, and other turns up to 5 times.
 #[test]
 fn going_on_from_an_accurate_save_does_not_make_it_worse() {
     for board in ["KsQs2d7h", "8h7h3d2s", "Td9s6s4h"] {
@@ -355,27 +356,26 @@ fn a_damaged_or_foreign_file_is_refused() {
         Solver::load_with_storage(path, Storage::Compressed).map(drop)
     };
     open(&whole).unwrap();
-    // what the app asks before it drops the open solve
-    let tree = &s.spot.tree;
-    let [a, b] = tree.data_size;
-    let shape = Some([tree.nodes.len() as u64, a, b]);
-    let check = |mut rest: &[u8]| solver::save::check_small(&s.spot, shape, false, &mut rest);
-    check(&whole[start..]).unwrap();
 
+    // the look before the loaded spot goes for it (`peek_save` of the server)
+    let t = &s.spot.tree;
+    let shape = Some([t.nodes.len() as u64, t.data_size[0], t.data_size[1]]);
+    let look = |mut rest: &[u8]| solver::save::check_small(&s.spot, shape, false, &mut rest);
+    look(&whole[start..]).unwrap();
     // one bit anywhere in the packed play
     for at in (start..whole.len()).step_by(whole.len() / 40) {
         let mut bad = whole.clone();
         bad[at] ^= 16;
         assert!(open(&bad).is_err(), "a flipped bit at {at} went unnoticed");
-        assert!(check(&bad[start..]).is_err());
+        assert!(look(&bad[start..]).is_err(), "a look at {at} saw nothing");
     }
     // cut short, also right at the end, and a byte too many
     for cut in [start, start + 5, whole.len() / 2, whole.len() - 1] {
         assert!(open(&whole[..cut]).is_err(), "cut at {cut}");
-        assert!(check(&whole[start..cut]).is_err());
+        assert!(look(&whole[start..cut]).is_err(), "a look at {cut}");
     }
     let more = [&whole[..], b"!"].concat();
-    assert!(open(&more).is_err() && check(&more[start..]).is_err());
+    assert!(open(&more).is_err() && look(&more[start..]).is_err());
     // a tree of another size: the play would land on the wrong decisions
     let text = String::from_utf8_lossy(&whole[..start])
         .replace("\"effective_stack\":200.0", "\"effective_stack\":90.0");
@@ -391,9 +391,14 @@ const FIRST: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/small_save_v2.bin"
 );
-/// The same solve as the fork gag0712/GTOpen wrote it, which had small saves
-/// first and without traces.
-const FORK: &str = concat!(
+/// The same solve as 1.129.0 wrote it, with one size of regrets for all hands
+/// that play alike.
+const GROUPS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/small_save_v2_groups.bin"
+);
+/// And as the versions from 1.72.0 on wrote it, without traces either.
+const BEFORE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/small_save_v1.bin"
 );
@@ -404,9 +409,10 @@ fn packed(file: &[u8]) -> &[u8] {
     &file[ends.map(|b| b.0).nth(1).unwrap() + 1..]
 }
 
-/// A file written by the first version that had small saves (1.87.0). When
-/// this fails, people's saves no longer open: give the new kind a magic of its
-/// own and keep the old way of reading.
+/// A file written by the first version that says how large each hand's regrets
+/// are: the original GTOpen, whose 1.87.0 began with this kind (here 1.133.0).
+/// When this fails, people's saves no longer open: give the new kind a magic of
+/// its own and keep the old way of reading.
 #[test]
 fn a_file_of_the_first_version_opens() {
     let s = Solver::load(FIRST).unwrap();
@@ -425,41 +431,74 @@ fn a_file_of_the_first_version_opens() {
     assert!(packed(&again) == packed(&std::fs::read(FIRST).unwrap()));
 }
 
-/// The fork's files go on opening, behind each of their four first lines, and
-/// are saved again in the kind of today.
+/// The files from before that go on opening. Their first line is that of today,
+/// so only the header says which kind they are.
 #[test]
-fn a_file_of_the_fork_opens() {
-    let file = std::fs::read(FORK).unwrap();
+fn a_file_with_one_size_for_a_group_of_hands_opens() {
+    let mut s = Solver::load(GROUPS).unwrap();
+    assert_eq!((s.iteration, s.locks.len()), (60, 1));
+    let gap = pct(&s);
+    assert!((gap - FIRST_GAP).abs() < 0.002, "{gap}% of the pot");
+    // and are saved again in the kind of today
+    let path = path("groups");
+    s.save_small(path.to_str().unwrap(), None).unwrap();
+    let mut again = Solver::load(path.to_str().unwrap()).unwrap();
+    let file = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(String::from_utf8_lossy(&file).contains("\"regret_sizes\":true}\n"));
+    let (most, _) = apart(&mut s, &mut again);
+    assert!(most < 1e-6, "off by {most}");
+}
+
+/// The files of the versions before that (from 1.72.0 on) go on opening, with
+/// every first line they had, and are saved again in the kind of today. Those
+/// with the trust dial are in `save_trust.rs`.
+#[test]
+fn a_file_without_traces_opens() {
+    let file = std::fs::read(BEFORE).unwrap();
     let lines: Vec<&[u8]> = file.splitn(3, |&b| b == b'\n').collect();
-    assert_eq!(lines[0], b"GTOSOLVEP");
-    // two of the lines promise a trust level
-    let header = [&br#"{"trust":0.5,"#[..], &lines[1][1..]].concat();
-    let path = path("fork");
+    // a side game and a prize that move no money here, so the play is as good
+    let header = |key: &str, value: serde_json::Value| {
+        let mut header: serde_json::Value = serde_json::from_slice(lines[1]).unwrap();
+        header["config"]["tree"][key] = value;
+        serde_json::to_vec(&header).unwrap()
+    };
+    let side_game = header("side_gains", serde_json::json!([[0.0, 0.0], [0.0, 0.0]]));
+    let prize = SevenDeucePrize {
+        gain: 5.0,
+        pay: 5.0,
+        suited: true,
+    };
+    let prize = header("seven_deuce", serde_json::to_value(prize).unwrap());
+    let path = path("before");
     let path = path.to_str().unwrap();
-    for (line, trust) in [
-        ("GTOSOLVEP", None),
-        ("GTOSOLVET", Some(0.5)),
-        ("GTOSOLVES", Some(0.5)),
-        ("GTOSOLVED", None),
+    for (line, header, now) in [
+        ("GTOSOLVE4", lines[1], "GTOSOLVER"),
+        ("GTOSOLVE5", lines[1], "GTOSOLVER"),
+        ("GTOSOLVEP", lines[1], "GTOSOLVER"),
+        ("GTOSOLVEP", &side_game, "GTOSOLVER"),
+        ("GTOSOLVES", &side_game, "GTOSOLVER"),
+        ("GTOSOLVED", &prize, "GTOSOLVEX"),
     ] {
-        let header = if trust.is_some() { &header } else { lines[1] };
-        let all = [line.as_bytes(), header, lines[2]].join(&b'\n');
-        std::fs::write(path, all).unwrap();
+        std::fs::write(path, [line.as_bytes(), header, lines[2]].join(&b'\n')).unwrap();
         let mut s = Solver::load(path).unwrap();
-        assert_eq!((s.iteration, s.trust()), (60, trust), "{line}");
+        assert_eq!((s.iteration, s.trust()), (60, None), "{line}");
         let gap = pct(&s);
-        assert!((gap - FORK_GAP).abs() < 0.002, "{line}: {gap}% of the pot");
+        assert!(
+            (gap - BEFORE_GAP).abs() < 0.002,
+            "{line}: {gap}% of the pot"
+        );
         s.save_small(path, None).unwrap();
-        assert!(std::fs::read(path).unwrap().starts_with(b"GTOSOLVER\n"));
+        assert!(std::fs::read(path).unwrap().starts_with(now.as_bytes()));
         let (most, _) = apart(&mut s, &mut Solver::load(path).unwrap());
         assert!(most < 1e-6, "{line}: off by {most}");
     }
     std::fs::remove_file(path).unwrap();
 }
 
-/// Their accuracy, % of the pot.
+/// Their accuracy, % of the pot. (The first two files hold the same play.)
 const FIRST_GAP: f64 = 0.0807;
-const FORK_GAP: f64 = 0.0769;
+const BEFORE_GAP: f64 = 0.0769;
 
 #[test]
 #[ignore = "writes the file of a_file_of_the_first_version_opens"]

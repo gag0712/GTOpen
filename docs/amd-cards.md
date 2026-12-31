@@ -1,24 +1,22 @@
 # GTOpen on an AMD card
 
-GTOpen solves on AMD graphics cards: spots after the flop with two or three
-players, those of reports and My Hands among them, and Preflop Lab games. On Windows
-the card's driver is all it needs, on [Linux](#on-linux) AMD's ROCm.
+GTOpen solves on AMD graphics cards: spots after the flop with two, three or four
+players, those of reports, My Hands and SOLVE CLOSER among them, and Preflop Lab
+games. On Windows the card's driver is all it needs, on [Linux](#on-linux) AMD's
+ROCm. Start GTOpen as the [README](../README.md#get-started) says; it finds the
+card by itself. In a computer with an NVIDIA card too, that one solves.
 
-For now that takes a GTOpen you [build yourself](../README.md#build-it-yourself),
-which is one command once Rust and Git are there: the launcher finds the card and
-builds for it. The app from the download page does not solve on AMD cards yet. In
-a computer with an NVIDIA card too, that one solves.
-
-**Six cards have been tried so far**, all by their owners in December 2026: a
-Radeon RX 9070 XT in the fork [gag0712/GTOpen](https://github.com/gag0712/GTOpen),
-where this was written, and a Radeon RX 9070, an RX 6800 XT, an RX 6800, an
-RX 6800S in a laptop and an RX 5700 XT that passed [the check](#the-check)
-([issue 483](https://github.com/MatthewPDingle/GTOpen/issues/483)). The RX 9070 and
-the RX 6800S ran on Linux, the RX 5700 XT on Windows 10 and the others on
-Windows 11. The RX 6800S and the RX 5700 XT have 8 GB, the others 16. What they run
-also compiles for every other Radeon from the RX 5000 series on. So the other cards
-may work too, and GTOpen finds out by itself (see
-[below](#how-gtopen-knows-the-card-is-right)).
+**One card has been tried so far**, a Radeon RX 9070 XT (16 GB) on Windows 11
+with the driver of December 2026. What the card runs also compiles for every
+other Radeon from the RX 5000 series on, with the compiler in AMD's newest driver
+and with the older one in its drivers for the RX 5000 and 6000 series. The RX
+9070 XT gets everything right with either of them. (Four players were compiled for
+the others with clang only, which AMD's compiler is made from.) So the other cards may
+work too, and GTOpen finds out by itself (see
+[below](#how-gtopen-knows-the-card-is-right)). On Linux this version is untried.
+The original GTOpen passed [the check](#the-check) there on an RX 9070, and on
+Windows on an RX 6800 XT, an RX 6800 and an RX 5700 XT too
+([issue 483](https://github.com/MatthewPDingle/GTOpen/issues/483)).
 
 ## How fast it is
 
@@ -28,14 +26,13 @@ The RX 9070 XT, in a PC with a Ryzen 7 9800X3D:
 | --- | --- | --- |
 | Two players, a flop of 1.35 million nodes (`bench_spot.json`) | 50 ms a round, 0.3% of the pot after 8 seconds | RTX 3090 about 52 ms, the PC's processor 0.26 s |
 | Three players, a turn (`bench/multiway/turn_srp.json`) | 13 ms a round | |
-| Three players, a flop that takes 8.3 GB on the card | 0.29 s a round | |
-| Preflop Lab, six players, 145,590 spots | 28 ms a round | |
+| Three players, a flop that takes 7.8 GB on the card | 0.27 s a round | RTX 5090 0.35 s with GTOpen 1.60, which has become about a third faster there since |
+| Four players, a turn with 100 hands each | 3.1 seconds for 20 rounds | the PC's processor 6.1 seconds, most likely beside a game |
+| Preflop Lab, six players, 145,590 spots | 25 ms a round | |
 
-The RX 6800 XT, beside the same processor, takes 70 ms a round for the first of
-these (3.8 times as fast as the processor) and 13 ms for the second (3.2 times).
-The RX 5700 XT does 50 rounds of the first in 5.7 seconds, a Ryzen 5 3600 in 32.
-The RX 9070 on Linux does them in 2.6 seconds, a Ryzen 5 9600X in 17. The RX 6800S
-in a laptop takes 7.1 seconds, its Ryzen 7 6800HS 34.
+The rows with three players are from December 2026. That part of the program was
+rewritten in January 2027. It passes every test on this card, but these times are
+from before.
 
 A three-player flop too big for the card is solved in parts, in numbers that take
 less room.
@@ -60,7 +57,10 @@ with ROCm 7.1 and 7.2.
 The same as on an NVIDIA card. These go to the processor:
 
 - A spot or game that does not fit the card's memory in any of the smaller
-  forms GTOpen has.
+  forms GTOpen has. SOLVE says so before it starts.
+- Four players, where the processor is done first: every river, small trees, and
+  in cash games wide ranges when it has more than six cores. **Solve on** in Setup
+  says otherwise.
 - Everything, when the only AMD graphics are a small unit inside the processor.
   It would be slower than the processor itself, so GTOpen works as in a computer
   without a graphics card.
@@ -112,21 +112,21 @@ The reason stands under SOLVE (see above). The likely ones:
 - **"AMD's graphics driver crashed"**, or **"did not answer when GTOpen tried the
   card"**, or **"cannot compile GTOpen's programs for this card".** The newest
   driver from AMD's website may do better. GTOpen tries again after every start.
-- **No word of a card.** You have the app from the download page (see above), or
-  the launcher built GTOpen without the AMD part because it did not find the
-  driver (`amdhip64_7.dll`, or `amdhip64_6.dll` in the ones for older cards).
-  Install the newest one and start the launcher again. On Linux it did not find
-  ROCm: see [above](#on-linux).
+- **No word of a card, with GTOpen from the source code.** The launcher builds it
+  without the AMD part when it does not find the driver (`amdhip64_7.dll`, or
+  `amdhip64_6.dll` in the ones for older cards). Install the newest one. On Linux
+  it did not find ROCm: see [above](#on-linux).
 
 A report says above its table how many boards the processor solved, and why. My
 Hands leaves such hands out if you tick **GPU only**, and says why there too.
 
-After a new driver stop GTOpen before you start it again: end `gto-server.exe` in
-Windows' Task Manager. Save first.
+After a new driver, wait for saves to finish, then stop `gto-server.exe` or
+`gto-server-older-pc.exe` in Windows' Task Manager and start GTOpen again.
 
 ## The check
 
-It looks at everything one by one and says what works. In GTOpen's folder, in
+It looks at everything one by one and says what works. The installed app does not
+have it. In the folder with the [source code](../README.md#get-started), in
 PowerShell:
 
 ```powershell
@@ -141,9 +141,10 @@ cargo run --release -p solver --features rocm --bin solve-cli -- hip-check 2>&1 
 
 It shows the libraries and the card, compiles the programs, runs small tests on
 the card and solves small spots on both the processor and the card: seventeen
-with two players, fourteen with three, and 23 Preflop Lab games. It also
-measures how fast the card is. The RX 9070 XT needs about a minute. Near the
-end, `engines:` says for each of the three whether it works, and the last line
+with two players, fourteen with three, thirteen with four, and 27 Preflop Lab
+games. It also measures how fast the card is. The RX 9070 XT needs about a minute
+the first time and half of one after that. Near the end, `engines:` says for each of
+the four whether it works, and the last line
 is `RESULT: PASS` or `RESULT: FAIL` with a reason. The screen may stutter while
 it runs. Lines such as `preflop gpu: …` are notes of the engines.
 
@@ -157,7 +158,8 @@ The tests, for more:
 
 ```powershell
 cmd /c "cargo test --release -p solver --features rocm --test hip --test hip_apart --test gpu --test gpu_fit --test gpu_rnr --test first_pass --test preflop_gpu --test preflop_gpu_rnr --no-fail-fast -- --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests.log
-cmd /c "cargo test --release -p solver --features rocm --lib multiway -- --ignored --skip write_the_small_save_of_today --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests-three.log
+cmd /c "cargo test --release -p solver --features rocm --lib multiway -- --ignored --skip write_the_first_small_save --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests-three.log
+cmd /c "cargo test --release -p solver --features rocm --lib multiway4::gpu -- --test-threads=1 --nocapture 2>&1" | Tee-Object hip-tests-four.log
 ```
 
 ## If the screen goes black for a moment
@@ -166,13 +168,9 @@ Windows restarts a graphics driver that does not answer for about two seconds,
 and what the card was solving is lost. GTOpen sends the card its work in short
 pieces to stay well below that: the longest on the RX 9070 XT was 0.1 seconds,
 and 0.5 while another program kept the card busy. It never happened there, but
-that PC allows its driver 20 seconds. The three other cards passed the check with
-Windows' usual two, and the longest there was 0.16 seconds. On the RX 6800S, under
-Linux, it was 0.56.
+that PC allows its driver 20 seconds, so the usual two have not been tried.
 
-If it happens, GTOpen notices that the card no longer answers and says so, and the
-processor goes on with the solve. One with three players ends there; press SOLVE
-and the processor goes on with it. Save, stop GTOpen and start it again to use the
-card. And please tell us in an
-[issue](https://github.com/MatthewPDingle/GTOpen/issues), with the log of the
-check.
+If it happens, GTOpen notices that the card no longer answers, says so and solves
+on with the processor. Save, stop GTOpen and start it again to use the card. And
+please tell us in an [issue](https://github.com/MatthewPDingle/GTOpen/issues),
+with the log of the check.

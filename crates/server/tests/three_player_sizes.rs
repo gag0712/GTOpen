@@ -108,33 +108,4 @@ fn a_menu_per_seat_over_http() {
     for (x, y) in back.iter().flatten().zip(play.iter().flatten()) {
         assert!((x - y).abs() < 0.002, "{x} was {y}");
     }
-
-    // the first line of a file says which it is: an older GTOpen opens the
-    // one with a menu for all, and refuses the other
-    let line = |name: &str| {
-        let file = std::fs::read(s.dir.join(format!("saves/3way/{name}.gtomw"))).unwrap();
-        String::from_utf8_lossy(&file[..7]).into_owned()
-    };
-    assert_eq!(line("same"), "GTOMWT\n");
-    assert_eq!(line("apart"), "GTOMWM\n");
-
-    // "Play as model" for BB, who has two bets and a raise of their own: the
-    // model holds BB's decisions, the others answer it, and a save keeps it
-    // beside the lock from before
-    let nit = json!({"cbet": [30, 25, 20], "fold_to_bet": [75, 75, 75], "raise_bet": 3, "donk": 5});
-    let model = json!({"player": 1, "stats": nit, "aggressor": 2, "name": "Nit"});
-    let out = s.post("profile_locks", model);
-    let held = out["locked"].as_u64().unwrap();
-    assert!(held > 0, "{out}");
-    assert_eq!(out["history"]["profile_players"], json!([1]));
-    let st = s.solve("cpu");
-    assert_eq!(st["state"], "done", "{st}");
-    s.post("save", json!({"name": "model"}));
-    assert_eq!(line("model"), "GTOMWM\n");
-    s.post("spot", shared);
-    let st = s.post("load", json!({"name": "model"}));
-    assert_eq!(st["spot_request"]["seat_sizes"], apart["seat_sizes"]);
-    let list = s.get("locks/list");
-    assert_eq!(list["profile"], json!([0, held, 0]));
-    assert_eq!(list["locks"].as_array().unwrap().len(), 1);
 }

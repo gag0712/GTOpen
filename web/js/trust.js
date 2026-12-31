@@ -18,7 +18,7 @@
 // closes it, so a RE-SOLVE or a sweep can be watched from it.
 
 import { api } from './api.js';
-import { evMode, evTip } from './postflop_ev.js';
+import { evMode } from './postflop_ev.js';
 
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -52,10 +52,9 @@ export function initTrust(panel, { toast, villain, posLabel, startSweep, anchor,
     trust: null,      // server's dial (null = unset, plays as 100%)
     readout: null,    // status.trust_readout
     sweep: null,      // status.trust_sweep
-    running: false,
-    refining: false,
+    running: false, refining: false,
     pot: null,
-    mode: null,
+    mode: null,       // what the EVs are counted in (`evMode`)
     busy: false,
     stamp: '',        // last rendered status, to skip no-op repaints
     showTable: false, // the table's <details> (kept across repaints)
@@ -116,7 +115,7 @@ export function initTrust(panel, { toast, villain, posLabel, startSweep, anchor,
     const parts = [`EV vs the read <b>${evText(r.hero_ev_vs_read)}</b>`];
     if (r.hero_worst_case_ev != null) parts.push(`worst case <b>${evText(r.hero_worst_case_ev)}</b>`);
     else parts.push(`villain best response <b>${evText(r.villain_best_response_ev)}</b>`);
-    return `${parts.join(' · ')} <span class="dim" data-tip="${evTip(S.mode)}">${units()} at ${pct(r.trust)}${S.pot ? `, pot ${chips(S.pot)}` : ''}</span>`;
+    return `${parts.join(' · ')} <span class="dim"${S.mode ? ` data-tip="${S.mode.what}"` : ''}>${units()} at ${pct(r.trust)}${S.pot ? `, pot ${chips(S.pot)}` : ''}</span>`;
   }
 
   function render(force = false) {

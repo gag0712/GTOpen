@@ -53,6 +53,7 @@ export class El {
   get childNodes() { return this.nodes; }
   get parentElement() { return this.parent; }
   get parentNode() { return this.parent; }
+  get firstChild() { return this.nodes[0] || null; }
   get firstElementChild() { return this.children[0] || null; }
   get lastElementChild() { return this.children.at(-1) || null; }
   _beside(step) { const all = this.parent?.children || []; return all[all.indexOf(this) + step] || null; }
@@ -135,8 +136,6 @@ export class El {
   focus() { focused = this; }
   blur() { if (focused === this) focused = null; }
   getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
-  /** Empty in a part that is hidden or not on the page, as in a browser. */
-  getClientRects() { return this.offsetParent && document.contains(this) ? [this.getBoundingClientRect()] : []; }
   getContext() { return new Proxy({}, { get: (t, k) => t[k] ?? (() => ({ width: 1, addColorStop() {} })) }); }
   scrollIntoView() {}
   scrollTo() {}

@@ -18,7 +18,8 @@
 //! stack are exactly those of a kept one: a range somebody typed, pasted or
 //! edited never matches. Charts have their own export and are never kept.
 //! And only a plain solve is shared: no locks, no player model, no trust
-//! dial, no tournament payouts, and accurate to 1% of the pot or better.
+//! dial, no tournament payouts, no side game, and accurate to 1% of the pot
+//! or better.
 //!
 //! - a postflop solve that finishes on a flop shares that solve;
 //! - a report shares each flop it solved (not a sweep, not one against a
@@ -273,18 +274,12 @@ impl Default for ShareState {
     }
 }
 
+/// `hands::write_whole`, in a folder that is made first when it is not there.
 fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_extension(format!("tmp{}-{seq}", std::process::id()));
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
-    })
+    hands::write_whole(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
@@ -322,10 +317,10 @@ impl ShareState {
             return Some(self.relay.clone());
         };
         let mut known = lock_unpoisoned(&self.address);
-        if let Some((at, address)) = known.as_ref() {
-            if Instant::now() < *at {
-                return address.clone();
-            }
+        if let Some((at, address)) = known.as_ref()
+            && Instant::now() < *at
+        {
+            return address.clone();
         }
         let read = read_small(source, 30).and_then(|text| relay_address(&text));
         let (address, again) = match read {
@@ -361,22 +356,6 @@ impl ShareState {
     /// True while the switch is on.
     pub(crate) fn on(&self) -> bool {
         self.settings().on
-    }
-
-    /// True while a shared solve has the solver.
-    pub(crate) fn on_solver(&self) -> bool {
-        self.on_solver.load(Ordering::SeqCst)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_test_on_solver(&self, on: bool) {
-        self.stop.store(false, Ordering::SeqCst);
-        self.on_solver.store(on, Ordering::SeqCst);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_test_stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
     }
 
     fn settings_path(&self) -> PathBuf {
@@ -417,10 +396,10 @@ impl ShareState {
     fn keep(&self, s: Situation) {
         let key = s.key();
         let path = self.situation_path(key);
-        if !path.exists() {
-            if let Ok(text) = serde_json::to_string(&s) {
-                let _ = write_atomic(&path, &text);
-            }
+        if !path.exists()
+            && let Ok(text) = serde_json::to_string(&s)
+        {
+            let _ = write_atomic(&path, &text);
         }
         let mut kept = lock_unpoisoned(&self.kept);
         if kept.0.insert(key, s).is_none() {
@@ -522,7 +501,9 @@ impl ShareState {
     }
 
     /// The user wants the solver: end a shared solve now and wait until it
-    /// has let go of the card (it checks every round, so this is quick).
+    /// has let go of the card (it checks every round, so this is quick). Not to
+    /// be called with a lock held that `busy` takes: the shared solve asks that
+    /// too before it ends.
     pub(crate) fn stand_down(&self) {
         *lock_unpoisoned(&self.last_busy) = Instant::now();
         self.stop.store(true, Ordering::SeqCst);
@@ -788,20 +769,17 @@ pub(crate) fn offer_hand(share: &ShareState, lab: &LabRef) {
 
 // --------------------------------------------------------------- worker --
 
-/// Something the user started wants the solver: end what is solved in the
-/// background, a shared flop or a practice round's next one, and wait until it
-/// has let go.
+/// Stop background solves before taking the solver for a user request.
 pub(crate) fn make_way(app: &AppState) {
     app.share.stand_down();
     app.flops.stand_down();
 }
 
-/// True while anything the user started wants the solver.
 pub(crate) fn busy(app: &AppState) -> bool {
     asked_for(app) || app.flops.running()
 }
 
-/// `busy` without a practice round's next flop, which makes way for all these.
+/// Foreground work takes priority over both Practice and Share.
 pub(crate) fn asked_for(app: &AppState) -> bool {
     if lock_unpoisoned(&app.status).busy() || lock_unpoisoned(&app.report).running {
         return true;
@@ -813,17 +791,11 @@ pub(crate) fn asked_for(app: &AppState) -> bool {
         return true;
     }
     hands::checking(app)
-        || app.why.running()
-        || crate::why_three::running()
-        || app.resize.wanted()
         || multiway_api::running()
-        || crate::multiway4_api::running()
-}
-
-/// `busy`, or Browse compares bet sizes by itself: that makes way for all
-/// `busy` names, and the worker makes way for it.
-fn in_use(app: &AppState) -> bool {
-    busy(app) || app.resize.running()
+        || multiway4_api::running()
+        || app.why.running()
+        || why_three::running()
+        || app.resize.wanted()
 }
 
 enum Solved {
@@ -861,8 +833,7 @@ fn pool_solve(inputs: &datagen::ExampleInputs, stop: &dyn Fn() -> bool) -> Solve
         }
     };
     #[cfg(feature = "card")]
-    if gpu_enabled() && solver::device::refused().is_none() && solver::gpu::vram_info_mb().is_some()
-    {
+    if gpu_answers() {
         // Other GTOpen programs on this card (a pool generator, a validator)
         // take turns, and so does this solve. The wait can be long, so look
         // again afterwards whether the user wants the solver.
@@ -920,8 +891,7 @@ fn pool_solve(inputs: &datagen::ExampleInputs, stop: &dyn Fn() -> bool) -> Solve
 
 fn engine() -> &'static str {
     #[cfg(feature = "card")]
-    if gpu_enabled() && solver::device::refused().is_none() && solver::gpu::vram_info_mb().is_some()
-    {
+    if gpu_answers() {
         return "gpu";
     }
     "cpu"
@@ -973,14 +943,13 @@ impl ShareState {
     }
 
     fn mark_seen(&self, w: &mut Worker, key: &str) {
-        if w.seen.insert(key.to_string()) {
-            if let Ok(mut f) = std::fs::OpenOptions::new()
+        if w.seen.insert(key.to_string())
+            && let Ok(mut f) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(self.dir.join("seen.txt"))
-            {
-                let _ = writeln!(f, "{key}");
-            }
+        {
+            let _ = writeln!(f, "{key}");
         }
     }
 
@@ -1140,10 +1109,10 @@ impl ShareState {
             };
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             let examples = text.lines().count().saturating_sub(2) as u64;
-            if let Some(text) = under_name(&text, &settings.sender()) {
-                if write_atomic(&path, &text).is_err() {
-                    return; // a full disk: it is tried again
-                }
+            if let Some(text) = under_name(&text, &settings.sender())
+                && write_atomic(&path, &text).is_err()
+            {
+                return; // a full disk: it is tried again
             }
             let Some(relay) = self.relay_now() else {
                 lock_unpoisoned(&self.live).error =
@@ -1413,7 +1382,7 @@ fn tick(app: &AppState, w: &mut Worker) -> bool {
     if w.queue.is_empty() {
         return false;
     }
-    if in_use(app) {
+    if busy(app) {
         *lock_unpoisoned(&share.last_busy) = Instant::now();
         return false;
     }
@@ -1436,7 +1405,7 @@ fn tick(app: &AppState, w: &mut Worker) -> bool {
     lock_unpoisoned(&share.live).solving = item.board.clone();
     // the user may have started something or turned sharing off between the look above and here
     let now = share.settings();
-    let result = if share.stop.load(Ordering::SeqCst) || in_use(app) || !now.on || !now.pool {
+    let result = if share.stop.load(Ordering::SeqCst) || busy(app) || !now.on || !now.pool {
         Solved::Stopped
     } else {
         // ends on a stand-down at once, and within a second of anything
@@ -1447,7 +1416,7 @@ fn tick(app: &AppState, w: &mut Worker) -> bool {
             share.stop.load(Ordering::SeqCst)
                 || (rounds.get().is_multiple_of(25) && {
                     let now = share.settings();
-                    in_use(app) || !now.on || !now.pool
+                    busy(app) || !now.on || !now.pool
                 })
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool_solve(&inputs, &stop)))
@@ -1470,11 +1439,11 @@ fn tick(app: &AppState, w: &mut Worker) -> bool {
                 table: situation.table.clone(),
             };
             // an example that would not pass the validator's cheap checks is not kept
-            if fmt::check_tags(&ex).is_none() {
-                if let Err(e) = share.store(w, &ex) {
-                    lock_unpoisoned(&share.live).error = format!("could not keep a solve: {e}");
-                    return false;
-                }
+            if fmt::check_tags(&ex).is_none()
+                && let Err(e) = share.store(w, &ex)
+            {
+                lock_unpoisoned(&share.live).error = format!("could not keep a solve: {e}");
+                return false;
             }
         }
         Solved::TooBig => share.bump_stats(|s| s.too_big += 1),

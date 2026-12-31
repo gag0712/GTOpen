@@ -1,12 +1,11 @@
 //! Frozen readback/resume controls for compact GPU action arenas.
-#![cfg(feature = "gpu")]
+#![cfg(feature = "card")]
 use std::sync::Arc;
 
 use solver::{
     gpu::{plan::GpuPlan, GpuSolver},
     parse_sizes,
     store::{Storage, Store},
-    tree::KIND_ACTION,
     LockMode, PathStep, Solver, Spot, SpotConfig, StreetSizing, TreeConfig,
 };
 

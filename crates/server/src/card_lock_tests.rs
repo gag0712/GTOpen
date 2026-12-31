@@ -1,6 +1,6 @@
 //! A lock that is set while a graphics card solves, NVIDIA's or a Mac's: the
-//! accuracy on show counts it, however late it comes. (Needs one of them;
-//! metal_tests.rs uses the spot and the helpers here.)
+//! accuracy on show counts it, however late it comes. (metal_tests.rs uses the
+//! spot and the helpers here.)
 use super::*;
 use solver::{warm::WARM_CLOCK, LockMode};
 
@@ -125,61 +125,71 @@ async fn a_lock_in_the_last_round_counts() {
         sweep: None,
     };
     let _ = start_solve(State(state.clone()), Json(req)).await.unwrap();
-    let (_, lock_gen) = session_solver(&state).unwrap();
-    // The only check, after the last round, waits for the solver, which is held
-    // here from the first rounds on. A solve that has run for a second is also
-    // copied now and then: that is let by with the status held, without which
-    // the loop does not get past the round it is in.
-    let (mut held, mut seen, mut looks) = (None, 0, 0);
-    loop {
-        let st = lock_unpoisoned(&state.status);
-        if st.iteration + 1 >= rounds {
-            break;
-        }
-        looks = if st.iteration == seen { looks + 1 } else { 0 };
-        seen = st.iteration;
-        if seen > 0 && (held.is_none() || looks == 50) {
-            drop(held.take());
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            held = Some(lock_unpoisoned(&solver));
-            looks = 0;
-        }
-        drop(st);
-        std::thread::sleep(std::time::Duration::from_millis(2));
+    while status(&state).iteration == 0 {
+        pause().await;
     }
-    let mut s = held.expect("held before the last round");
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    let freqs = vec![0.9, 0.1];
-    s.lock_node(&[], LockMode::Range { freqs }, "x".into())
-        .unwrap();
-    lock_gen.fetch_add(1, Ordering::Relaxed);
-    drop(s);
+    let (_, lock_gen) = session_solver(&state).unwrap();
+    {
+        // the only check, after the last round, waits for this; before it the
+        // solve leaves the solver alone
+        let mut s = lock_unpoisoned(&solver);
+        while status(&state).iteration + 1 < rounds {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let freqs = vec![0.9, 0.1];
+        s.lock_node(&[], LockMode::Range { freqs }, "x".into())
+            .unwrap();
+        lock_gen.fetch_add(1, Ordering::Relaxed);
+    }
     let st = end(&state).await;
     assert!(st.gpu && st.state == "done", "{}", st.gpu_note);
     assert_shown_is_real(&solver, &st);
 }
 
-/// A solve comes back from the card in full numbers. Where the card has less room
-/// the next time, it needs them in 16 bits again: only those can go there in
-/// smaller numbers.
-#[cfg(feature = "card")]
+/// A lock that is asked for while the last check is made waits for the solver.
+/// It counts, too.
 #[tokio::test]
-async fn a_solve_comes_back_in_full_numbers() {
+async fn a_lock_during_the_last_check_counts() {
     let state = Arc::new(AppState::default());
     let solver = build(&state, "KsQs2d").await;
-    start(&state, 0.0, WARM_CLOCK + 10).await;
-    let st = end(&state).await;
-    assert!(st.gpu, "{}", st.gpu_note);
-    assert_shown_is_real(&solver, &st);
-    let mut s = lock_unpoisoned(&solver);
-    assert_eq!(s.storage, Storage::F32);
-    s.lock_profile(1, &station(), Some(1)).unwrap();
-    let whole = s.spot.vram_estimate_bytes();
-    let small = solver::gpu::estimate_locked_bytes(&s.spot, true, Storage::Compressed, None);
-    for (budget, needed) in [(2 * whole, false), (small + 50_000_000, true), (1, false)] {
-        let built = solver::gpu::GpuSolver::new_auto(&s, budget);
-        assert_eq!(needs_16_bits(&s, &built, budget), needed, "{budget}");
+    let rounds = WARM_CLOCK + 10;
+    let req = SolveRequest {
+        max_iterations: rounds,
+        target_exploit_pct: 0.0,
+        check_every: Some(rounds),
+        algorithm: None,
+        trust: None,
+        sweep: None,
+    };
+    let _ = start_solve(State(state.clone()), Json(req)).await.unwrap();
+    while status(&state).iteration == 0 {
+        pause().await;
     }
+    let (_, lock_gen) = session_solver(&state).unwrap();
+    let held = lock_unpoisoned(&solver);
+    while status(&state).iteration + 1 < rounds {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // the check stands in the line for the solver, and the lock behind it
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let lock = {
+        let solver = solver.clone();
+        std::thread::spawn(move || {
+            let mut s = browse_lock(&solver);
+            let freqs = vec![0.9, 0.1];
+            s.lock_node(&[], LockMode::Range { freqs }, "x".into())
+                .unwrap();
+            lock_gen.fetch_add(1, Ordering::Relaxed);
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    drop(held);
+    lock.join().unwrap();
+    let st = end(&state).await;
+    assert!(st.gpu && st.state == "done", "{}", st.gpu_note);
+    assert!(!lock_unpoisoned(&solver).locks_moved());
+    assert_shown_is_real(&solver, &st);
 }
 
 fn station() -> solver::query::PostflopStats {
@@ -262,11 +272,10 @@ async fn a_player_model_right_before_stop_keeps_the_solve() {
 }
 
 /// (A Mac's GPU leaves such a solve to the processor.)
-#[cfg(feature = "card")]
 #[tokio::test]
 async fn a_trust_level_right_before_stop_keeps_the_solve() {
     let (solver, st) = stop_right_after(true, |s| s.set_trust(Some(0.5)).unwrap()).await;
-    assert!(st.gpu, "{}", st.gpu_note);
+    assert_eq!(st.gpu, cfg!(feature = "card"), "{}", st.gpu_note);
     assert_shown_is_real(&solver, &st);
 }
 

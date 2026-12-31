@@ -417,7 +417,6 @@ extern "C" __global__ void pf_multiway_cdf_direct(
     }
 }
 
-#ifndef PF_PACKED_SIDE_POTS
 // Five-point Gauss-Legendre integration on [0,1]. With at most eight
 // opponents the product of (strictly-lower mass + t * tied mass) has degree
 // at most eight, so this integrates every tied winner's 1/(ties+1) share.
@@ -635,8 +634,6 @@ extern "C" __global__ void pf_multiway_terminal_minimal(
     }
 }
 
-#endif
-
 // Terminal values for traverser p. kind: 1 = fold win, 2 = pot share.
 // One block per terminal; threads stride over the 169 classes.
 // calib[nd] != 0 marks a heads-up pot-share terminal with chips behind
@@ -667,7 +664,7 @@ __device__ __forceinline__ void pf_terminal_impl(
     int lv = live_arr[nd];
     // Bit 0: coupled multiway kernel fills live 3+ way terminals.
     // Bit 1: card removal (or side-pot) kernel immediately overwrites live HU pot-share terminals.
-    // Bit 2: exact 3-way table (or side-pot) kernel immediately overwrites live 3-way pot-share terminals.
+    // Bit 2: the exact 3-way table's kernel (or the side-pot one) writes live 3-way pot-share terminals.
     if ((use_multiway & 1) && k == 2 && __popc((u32)lv) >= 3 && ((lv >> p) & 1)) return;
     if ((use_multiway & 2) && k == 2 && __popc((u32)lv) == 2 && ((lv >> p) & 1)) return;
     if ((use_multiway & 4) && k == 2 && __popc((u32)lv) == 3 && ((lv >> p) & 1)) return;
@@ -1007,67 +1004,6 @@ extern "C" __global__ void pf_discount_nodes(
     }
 }
 
-// ---- Exact 3-way table (three_way_table_v1) --------------------------------
-// Stage normalized opponent ranges and their nonzero class indices once per
-// block in shared memory. Caller must ensure all threads in the block enter.
-__device__ __forceinline__ void pf_three_way_stage(
-    const float* __restrict__ ra, float ma, const float* __restrict__ rb, float mb,
-    float* s_da, float* s_db, unsigned short* nz_a, unsigned short* nz_b,
-    int* na_nz, int* nb_nz)
-{
-    for (int i = threadIdx.x; i < NC; i += blockDim.x) {
-        s_da[i] = ra[i] / ma;
-        s_db[i] = rb[i] / mb;
-    }
-    __syncthreads();
-    if (threadIdx.x == 0) {
-        int ca = 0, cb = 0;
-        for (int i = 0; i < NC; i++) {
-            float va = s_da[i];
-            if (va != 0.f) {
-                nz_a[ca] = (unsigned short)i;
-                s_da[ca] = va;
-                ca++;
-            }
-            float vb = s_db[i];
-            if (vb != 0.f) {
-                nz_b[cb] = (unsigned short)i;
-                s_db[cb] = vb;
-                cb++;
-            }
-        }
-        *na_nz = ca;
-        *nb_nz = cb;
-    }
-    __syncthreads();
-}
-
-// Hero class h's share against staged nonzero opponent distributions, as
-// ThreeWayTable::shares() on the CPU: sum_ab A[a] B[b] ew[a,b,h] over the same
-// sum with the compatible fractions w. ew/w are 169^3, transposed on upload to
-// index (a*169 + b)*169 + h so consecutive warp threads read coalesced memory.
-__device__ __forceinline__ float pf_three_way_share(
-    int h, const float* __restrict__ ew, const float* __restrict__ w,
-    const unsigned short* __restrict__ nz_a, const float* __restrict__ da_arr, int na_nz,
-    const unsigned short* __restrict__ nz_b, const float* __restrict__ db_arr, int nb_nz)
-{
-    float num = 0.f, den = 0.f;
-    for (int ia = 0; ia < na_nz; ia++) {
-        float da = da_arr[ia];
-        size_t plane = (size_t)nz_a[ia] * NC * NC + h;
-        float n = 0.f, d = 0.f;
-        for (int ib = 0; ib < nb_nz; ib++) {
-            float db = db_arr[ib];
-            size_t idx = plane + (size_t)nz_b[ib] * NC;
-            n += ew[idx] * db;
-            d += w[idx] * db;
-        }
-        num += da * n;
-        den += da * d;
-    }
-    return den > 0.f ? num / den : 1.f / 3.f;
-}
-
 // ---- Learned flop correction (realization "leafnet") ------------------------
 // Mirrors leaf_correction() in chip_terminal_value(): runs after pf_terminal
 // has priced these heads-up terminals as balanced and adds
@@ -1100,8 +1036,9 @@ extern "C" __global__ void pf_leaf_terminal(
 // amounts already carry the terminal's rake scale. Heads-up pots use the
 // symmetrized pairwise table (bal), so they conserve chips; 3+ way pots use
 // the legacy pairwise product (eqtab) or, when the coupled model is on,
-// pf_side_pot_multiway adds them after each particle batch. This kernel runs
-// after pf_terminal and overwrites these terminals' values.
+// pf_side_pot_multiway adds them after each particle batch, and pf_three_way
+// (gpu/three_way.cu) the pots of three with the exact table (`table`). This
+// kernel runs after pf_terminal and overwrites these terminals' values.
 extern "C" __global__ void pf_side_pot_terminal(
     const u32* __restrict__ terms, int p, int np,
     const int* __restrict__ live, const float* __restrict__ invested,
@@ -1109,14 +1046,10 @@ extern "C" __global__ void pf_side_pot_terminal(
     const int* __restrict__ mask, const float* __restrict__ bal,
     const float* __restrict__ eqtab, const u32* __restrict__ reach_src,
     const float* __restrict__ reach, const float* __restrict__ reach_mass,
-    int coupled, int table, const float* __restrict__ ew, const float* __restrict__ w,
-    const u32* __restrict__ val_slot, float* val)
+    int coupled, int table, const u32* __restrict__ val_slot, float* val)
 {
     u32 nd = terms[blockIdx.x];
     __shared__ float s_won[NC];
-    __shared__ float s_da[NC], s_db[NC];
-    __shared__ unsigned short nz_a[NC], nz_b[NC];
-    __shared__ int na_nz, nb_nz;
     float prob = pf_block_mass(nd, p, np, reach_src, reach_mass);
     int lv = live[nd];
     float invp = invested[(size_t)nd * np + p];
@@ -1137,21 +1070,7 @@ extern "C" __global__ void pf_side_pot_terminal(
         int m = mask[k];
         if (!((m >> p) & 1)) continue;
         int others = __popc((u32)m) - 1;
-        if (others == 2 && table) {
-            u32 pair[2]; int c = 0;
-            for (int q = 0; q < np; q++)
-                if (q != p && ((m >> q) & 1)) pair[c++] = reach_src[(size_t)nd * np + q];
-            __syncthreads();
-            pf_three_way_stage(
-                reach + (size_t)pair[0] * NC, reach_mass[pair[0]],
-                reach + (size_t)pair[1] * NC, reach_mass[pair[1]],
-                s_da, s_db, nz_a, nz_b, &na_nz, &nb_nz);
-            float amt = amount[k];
-            for (int h = threadIdx.x; h < NC; h += blockDim.x) {
-                s_won[h] += amt * pf_three_way_share(h, ew, w, nz_a, s_da, na_nz, nz_b, s_db, nb_nz);
-            }
-            continue;
-        }
+        if (others == 2 && table) continue;
         if (others >= 2 && coupled) continue;
         const float* table_ = others == 1 ? bal : eqtab;
         float amt = amount[k];
@@ -1173,22 +1092,25 @@ extern "C" __global__ void pf_side_pot_terminal(
     }
 }
 
-#ifndef PF_PACKED_SIDE_POTS
 // One coupled-model pot: sum over this batch's particles of the Gauss-Legendre
-// tie-sharing integral, the same formula as pf_multiway_sum.
+// tie-sharing integral, the same formula as pf_multiway_sum. In packed tables
+// (see static_cdf.rs) a particle has a place for each group of classes that tie
+// and no more: `lower` is the group, the next place its end, and `begin` says
+// where each particle of the batch has its places.
 template<int Q, int O>
 __device__ __forceinline__ float pf_side_pot_sum(
-    u32 h, const size_t* pot_bases, const float* cdf,
-    const u32* lower, const u32* upper, u32 sample_start, u32 sample_count)
+    u32 h, const size_t* pot_bases, const float* cdf, const u32* lower, const u32* upper,
+    bool packed, const u32* begin, u32 sample_start, u32 sample_count)
 {
     float total = 0.f;
     for (u32 i = 0; i < sample_count; i++) {
         size_t hand = (size_t)(sample_start + i) * NC + h;
-        u32 lo = lower[hand], hi = upper[hand];
+        u32 lo = lower[hand], hi = packed ? lo + 1 : upper[hand];
+        size_t local = packed ? begin[i] : (size_t)i * (NC + 1);
         float less[O], tied[O];
         #pragma unroll
         for (int q = 0; q < O; q++) {
-            size_t row = pot_bases[q] + (size_t)i * (NC + 1);
+            size_t row = pot_bases[q] + local;
             less[q] = cdf[row + lo];
             tied[q] = fmaxf(0.f, cdf[row + hi] - less[q]);
         }
@@ -1208,7 +1130,8 @@ extern "C" __global__ void pf_side_pot_multiway(
     const u32* __restrict__ slots, const u32* __restrict__ compact_slots,
     u32 union_slots, int compact, const float* __restrict__ cdf,
     const u32* __restrict__ lower, const u32* __restrict__ upper,
-    u32 sample_start, u32 sample_count, u32 batch_capacity, u32 samples,
+    const u32* __restrict__ offsets, u32 row_stride,
+    u32 sample_start, u32 sample_count, u32 samples,
     int table, const u32* __restrict__ val_slot, float* val)
 {
     u32 nd = terms[blockIdx.x];
@@ -1226,8 +1149,15 @@ extern "C" __global__ void pf_side_pot_multiway(
     if (h < (u32)np && ((opponents >> h) & 1)) {
         u32 slot = slots[reach_src[(size_t)nd * np + h]];
         u32 idx = compact ? compact_slots[(size_t)p * union_slots + slot] : slot;
-        pf_pot_rows(h, own, first, end, mask, (size_t)idx * batch_capacity * (NC + 1), rows);
+        pf_pot_rows(h, own, first, end, mask, (size_t)idx * row_stride, rows);
     }
+    // Packed tables come in batches of 32 particles at most. The second warp
+    // looks up where they begin while the first follows the seats to their rows.
+    const bool packed = offsets != nullptr;
+    __shared__ u32 begin[32];
+    u32 j = h - 32;
+    if (packed && j < sample_count)
+        begin[j] = offsets[sample_start + j] - offsets[sample_start];
     __syncthreads();
     if (h >= NC) return;
     size_t at = (size_t)val_slot[nd] * NC + h;
@@ -1239,65 +1169,15 @@ extern "C" __global__ void pf_side_pot_multiway(
         float scale = prob * amount[k];
         float sum;
         switch (pot_opponents) {
-            case 2: sum = pf_side_pot_sum<2, 2>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
-            case 3: sum = pf_side_pot_sum<2, 3>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
-            case 4: sum = pf_side_pot_sum<3, 4>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
-            case 5: sum = pf_side_pot_sum<3, 5>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
-            case 6: sum = pf_side_pot_sum<4, 6>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
-            case 7: sum = pf_side_pot_sum<4, 7>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
-            default: sum = pf_side_pot_sum<5, 8>(h, pot_bases, cdf, lower, upper, sample_start, sample_count); break;
+            case 2: sum = pf_side_pot_sum<2, 2>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+            case 3: sum = pf_side_pot_sum<2, 3>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+            case 4: sum = pf_side_pot_sum<3, 4>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+            case 5: sum = pf_side_pot_sum<3, 5>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+            case 6: sum = pf_side_pot_sum<4, 6>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+            case 7: sum = pf_side_pot_sum<4, 7>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
+            default: sum = pf_side_pot_sum<5, 8>(h, pot_bases, cdf, lower, upper, packed, begin, sample_start, sample_count); break;
         }
         value += scale * sum / (float)samples;
     }
     val[at] = value;
-}
-
-#endif
-
-// ---- Exact 3-way table: single-pot terminals --------------------------------
-// Pot-share terminals with exactly three live seats and one pot. Runs after
-// pf_terminal and overwrites the live traverser's values.
-extern "C" __global__ void pf_three_way_terminal(
-    const u32* __restrict__ terms, int p, int np,
-    const int* __restrict__ live, const float* __restrict__ pots,
-    const float* __restrict__ invested, const float* __restrict__ ew,
-    const float* __restrict__ w, const u32* __restrict__ reach_src,
-    const float* __restrict__ reach, const float* __restrict__ reach_mass,
-    const u32* __restrict__ val_slot, float* val)
-{
-    u32 nd = terms[blockIdx.x];
-    int lv = live[nd];
-    if (!((lv >> p) & 1)) return; // pf_terminal already wrote -invested
-    __shared__ float prob;
-    __shared__ u32 opp[2];
-    __shared__ float s_da[NC], s_db[NC];
-    __shared__ unsigned short nz_a[NC], nz_b[NC];
-    __shared__ int na_nz, nb_nz;
-    if (threadIdx.x == 0) {
-        float value = 1.f;
-        int c = 0;
-        for (int q = 0; q < np; q++) {
-            if (q == p) continue;
-            u32 block = reach_src[(size_t)nd * np + q];
-            value *= reach_mass[block];
-            if ((lv >> q) & 1) opp[c++] = block;
-        }
-        prob = value;
-    }
-    __syncthreads();
-    if (prob > 0.f) {
-        pf_three_way_stage(
-            reach + (size_t)opp[0] * NC, reach_mass[opp[0]],
-            reach + (size_t)opp[1] * NC, reach_mass[opp[1]],
-            s_da, s_db, nz_a, nz_b, &na_nz, &nb_nz);
-    }
-    float invp = invested[(size_t)nd * np + p];
-    for (int h = threadIdx.x; h < NC; h += blockDim.x) {
-        float v = 0.f;
-        if (prob > 0.f) {
-            float share = pf_three_way_share(h, ew, w, nz_a, s_da, na_nz, nz_b, s_db, nb_nz);
-            v = prob * (pots[nd] * share - invp);
-        }
-        val[(size_t)val_slot[nd] * NC + h] = v;
-    }
 }

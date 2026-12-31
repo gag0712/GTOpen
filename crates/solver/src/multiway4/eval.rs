@@ -14,6 +14,7 @@
 
 #[cfg(target_arch = "x86_64")]
 use super::pairs::four::Avx2;
+use super::solver::Exit;
 use super::{
     game::{Hand, Hands, Mw4Spot},
     ordered,
@@ -24,7 +25,6 @@ use super::{
     payoff::{Pot, Prizes, WinnerValues},
     tree::{Kind, NP},
 };
-use crate::exit::Exit;
 use std::cell::RefCell;
 
 /// One probability per root hand in each seat, in `Mw4Spot::hands` order.

@@ -34,13 +34,11 @@ assert.equal(ask(run(0.2, 'done'), { busy: true }), 'never');
 // a new solve carries the last one's exploit_pct until its first check
 assert.equal(shownPct({ state: 'running', exploit_pct: 0.2, shown_pct: null, history: [] }), null);
 assert.equal(shownPct(null), null);
-// an older server does not say how accurate what it would hand out is, nor do four players: as before, nothing opens
+// an older server does not say how accurate what it would hand out is, nor do four players: as before, nothing opens and no line stands there
 const older = (pct, state = 'running') => ({ state, exploit_pct: pct, history: [{ iteration: 10, exploit_pct: pct }] });
 assert.equal(shownPct(older(1)), null);
 assert.deepEqual([ask(older(1)), ask(older(0.2, 'done'))], ['wait', 'never']);
-// four players: after REBUILD & SOLVE every hand still plays all its actions alike, and that stays up until the end
-assert.equal(liveNote(older(1), 0.3, null), 'The solve goes on. These numbers are from an earlier round and can still change; the final ones show when it is over.');
-assert.equal(liveNote(older(0.2, 'done'), 0.3, null, true), '');
+assert.equal(liveNote(older(1), 0.3, null) + liveNote(older(0.2, 'done'), 0.3, null, true), '');
 
 assert.equal(pctText(0.843), '0.84%');
 assert.equal(pctText(3.27), '3.3%');
@@ -94,7 +92,7 @@ const node = freq => ({
 });
 globalThis.document = {
   activeElement: null, scrollingElement: { scrollTop: 420, scrollLeft: 0 },
-  getElementById: () => ({ classList: { contains: () => true, add() {}, remove() {} } }),
+  getElementById: () => ({ classList: { contains: () => true } }),
 };
 const calls = [];
 const server = { node: () => node(0.7), status: { state: 'running', solves: 1 } };
@@ -111,7 +109,7 @@ const moment = (ms = 5) => new Promise(done => setTimeout(done, ms));
 const on = b => b.view.players[1].hands[0].strategy[1]; // the numbers on screen
 const browser = (over = {}) => {
   const b = Object.create(Browser.prototype);
-  const box = { style: {}, innerHTML: '', classList: { toggle: (name, on) => { box[name] = on; } } };
+  const box = { style: {}, innerHTML: '' };
   Object.assign(b, {
     els: { matrix: { style: {} }, pot: { textContent: 'pot 6' }, history: { scrollTop: 0, scrollLeft: 90 },
       actionList: { contains: el => el?.box === 'lock', querySelectorAll: () => { b.greyed = true; return []; } } },
@@ -120,6 +118,7 @@ const browser = (over = {}) => {
     view: node(0.2), _refreshGen: 0, _exploitGen: 0, lockSel: new Set(['0,0']), lockLabels: [], lockCells: new Map(),
     player: 0, mode: 'ev', actionFilter: 1, blockerSort: { col: 1, dir: 1 }, selectedCell: [0, 0],
     filterCats: new Set(['tp']), filterSuits: new Set(), handsTab: 'filters', pendingLockEdits: 0, pathLabels: ['Check'],
+    walk: { ready() {}, forget() {} },
     liveNoteEl: box, said: () => box.innerHTML.replace(/(<[^>]+>)+/g, ' ').trim(),
   }, over);
   b.lockSelAt = b.lockNodeLabel();
@@ -136,7 +135,8 @@ const browser = (over = {}) => {
 {
   const b = browser();
   b.lockDraft = { at: b.lockNodeLabel(), vals: ['30', '70'] };
-  b.onNodeChange = () => assert.fail('the same decision: "find best size" keeps what it shows');
+  let told = 0; // the boxes under the grid: the same decision again leaves what they show (best_size.js, resize.js)
+  b.onNodeChange = () => { told++; };
   b.renderHistory = () => { b.els.history.scrollLeft = 0; document.scrollingElement.scrollTop = 0; };
   let list = { scrollTop: 310, scrollLeft: 0 }; // that of BLOCKERS, which is made anew
   b.els.handsContent = { scrollTop: 0, scrollLeft: 0, contains: () => false, querySelector: () => list };
@@ -149,9 +149,8 @@ const browser = (over = {}) => {
   assert.deepEqual(b.path, [{ type: 'action', index: 0 }]);
   assert.deepEqual([b.els.history.scrollLeft, document.scrollingElement.scrollTop, list.scrollTop], [90, 420, 310], 'scroll put back');
   // moving along the line starts afresh, as before
-  b.onNodeChange = () => { b.told = true; };
   await b.refresh();
-  assert.deepEqual([b.player, b.actionFilter, b.blockerSort, b.told], [1, null, null, true]);
+  assert.deepEqual([b.player, b.actionFilter, b.blockerSort, told], [1, null, null, 2]);
 }
 {
   // the line goes by what is on screen, and by nothing newer
@@ -174,19 +173,6 @@ const browser = (over = {}) => {
   b.live.last = Date.now();
   b.followSolve(status(25), 0.3);
   assert.match(b.said(), /from before the first accuracy check and can still change a lot\. The solve is at 25%/);
-  assert.equal(b.liveNoteEl.live, true, 'nothing is wrong while it runs: green');
-  // a tree that is built and not solved: an even mix. With another spot in SETUP the button would solve that one
-  const built = { state: 'ready', tree: { nodes: 9 }, iteration: 0, solves: 0, history: [] };
-  b.followSolve(built, null);
-  assert.equal(b.said(), 'NOT SOLVED This spot is not solved yet: every action is played equally often. Press SOLVE.');
-  assert.equal(b.liveNoteEl.live, false, 'yellow, as a warning');
-  b.solveInfo = () => ({ label: 'REBUILD & SOLVE', drift: true });
-  b.renderLiveNote();
-  assert.match(b.said(), /equally often\.$/);
-  b.view.locked = true; // it plays its lock
-  b.renderLiveNote();
-  assert.equal(b.said(), '');
-  b.view.locked = false;
   // the line about the locks stands there until the solve with them has ended; EXPLOIT goes without that one
   b.pendingLockEdits = 1;
   b.followSolve(status(9), 0.3);
@@ -198,11 +184,21 @@ const browser = (over = {}) => {
 
   // the end: one more read, and nothing to say after it
   b.live.shown = 9;
-  let settled = 0;
-  b.clearPendingAfterSolve = () => { settled++; };
+  // a lock that was solved for is no longer called pending, also when that read has to wait
+  b.pendingLockEdits = 1;
+  b.lockHistory = { undo: [], redo: [], locks_moved: true };
+  b.setLockHistory = () => { b.pendingLockEdits = 0; b.renderLiveNote(); };
   b.followSolve({ state: 'done', solves: 1, shown_pct: 0.29, history: [{ exploit_pct: 0.29 }] }, 0.3);
+  assert.equal(b.said(), '');
+  await moment();
   assert.equal(b.said(), 'SOLVED The solve has ended. These numbers are from when it was at 9.0% of the pot; the final ones follow.');
-  assert.equal(settled, 1, 'a lock that was solved for is no longer called pending, also when that read has to wait');
+  // (an older server does not say whether they moved: that goes by the solves that have ended)
+  let asked = 0;
+  b.clearPendingAfterSolve = () => { asked++; };
+  Object.assign(b, { pendingLockEdits: 1, lockHistory: { undo: [], redo: [] } });
+  for (const state of ['running', 'done', 'done']) b.followSolve({ state, solves: 1, shown_pct: 0.29, history: [{ exploit_pct: 0.29 }] }, 0.3);
+  assert.equal(asked, 1, 'once');
+  b.pendingLockEdits = 0;
   server.node = () => node(0.9);
   b.reread();
   await moment();
@@ -299,6 +295,16 @@ for (const gpu of [false, true]) {
   assert.equal(on(b), 0.6);
 }
 {
+  // another solve is opened while a decision is read: nothing of the old one
+  // is taken over, also not its boxes above the chart
+  const b = browser(), before = b.view;
+  const going = b.navigate([{ type: 'action', index: 1 }]);
+  b.reset();
+  await going;
+  assert.ok(!b.painted && b.view === before);
+  assert.deepEqual([b.path, b.line, b.lineHistory], [[], [], null]);
+}
+{
   // EXPLOIT: the best reply comes with the new numbers, so the grid does not go grey
   const b = browser({ mode: 'exploit' });
   b.renderMatrix = () => { b.ready = b.exploitReady(); };
@@ -311,6 +317,46 @@ for (const gpu of [false, true]) {
   await going;
   assert.ok(!b.painted && b.live.timer);
   clearTimeout(b.live.timer);
+  // a best reply the server can not work out (a big flop of three) does not
+  // keep the new numbers from the page
+  globalThis.fetch = async url => (url === '/api/exploit' ? { ok: false, status: 400, text: async () => 'too big' } : quick(url));
+  const c = browser({ mode: 'exploit' });
+  await c.refresh({ still: true });
+  assert.deepEqual([on(c), c.exploit, c.live.timer], [0.7, null, null]);
+  globalThis.fetch = quick;
+}
+{
+  // a box outside the parts of the page that belong to Browse is typed in: a
+  // read would make it anew
+  const b = browser(), find = document.getElementById;
+  document.getElementById = id => ({ classList: { contains: () => true }, contains: el => el?.box === id });
+  for (const box of ['bestsize-browse', 'resize-browse', 'villain-locks']) {
+    document.activeElement = { box, matches: () => true };
+    assert.ok(b.handsFull(), box);
+  }
+  document.activeElement = { box: 'elsewhere', matches: () => true };
+  assert.ok(!b.handsFull());
+  document.getElementById = find;
+}
+{
+  // other sizes on screen are a solve of their own, which has ended: no line
+  // about the one that runs, and nothing is read again
+  const b = browser({ sizes: { id: 7, row: 1, path: [] } });
+  b.followSolve({ state: 'running', solves: 2, shown_pct: 0.4, history: [] }, 0.3);
+  b.followSolve({ state: 'done', solves: 2, shown_pct: 0.3, history: [] }, 0.3);
+  b.reread();
+  await moment();
+  assert.deepEqual([b.said(), calls], ['', []]);
+}
+{
+  // the locks of the solve before, answered after another one was opened
+  const b = browser({ pendingLockEdits: 1, _pendingGen: 0, _pendingBase: null, lockHistory: { locks_moved: true }, _wasAsk: 0 });
+  let given = 0;
+  b.setLockHistory = () => { given++; };
+  b.followSolve({ state: 'done', solves: 1, shown_pct: 0.3, history: [] }, 0.3);
+  b.reset();
+  await moment();
+  assert.equal(given, 0);
 }
 {
   // WHY is refused while a solve runs: it says so and asks for nothing

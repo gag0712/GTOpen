@@ -10,8 +10,12 @@ assert.deepEqual(blockersConfig(false, ICM_BLOCKERS_LEVEL), { card_removal: true
 assert.deepEqual(blockersConfig(true, ICM_BLOCKERS_LEVEL), { card_removal: true }, 'tournament payouts');
 assert.deepEqual(blockersConfig(true, ICM_BLOCKERS_LEVEL - 1), {}, 'an older server');
 assert.deepEqual(blockersConfig(true), {}, 'server not heard from yet');
-const level = +/SERVER_LEVEL: u32 = (\d+);/.exec(readFileSync(new URL('../crates/server/src/version.rs', import.meta.url), 'utf8'))[1];
-assert.ok(level >= FOLDED_CARDS_LEVEL, `the server's level ${level} is below ${FOLDED_CARDS_LEVEL}`);
+const crate = f => readFileSync(new URL(`../crates/${f}`, import.meta.url), 'utf8');
+const level = +/SERVER_LEVEL: u32 = (\d+);/.exec(crate('server/src/version.rs'))[1];
+assert.ok(level >= ICM_BLOCKERS_LEVEL, `the server's level ${level} is below ${ICM_BLOCKERS_LEVEL}`);
+// an engine drops a setting it does not know without a word: the level says that it counts folded cards when it does
+const counts = /pub folded_cards: bool/.test(crate('solver/src/preflop/mod.rs'));
+assert.equal(level >= FOLDED_CARDS_LEVEL, counts, `the engine ${counts ? 'counts' : 'does not count'} folded cards, and the server's level is ${level} (${FOLDED_CARDS_LEVEL} says it does)`);
 
 // the cards of players who folded too, where there is one to fold and the server knows them
 const both = { card_removal: true, folded_cards: true };

@@ -137,6 +137,43 @@ fn a_side_game_for_nothing_changes_nothing() {
     }
 }
 
+/// Both learned nets are asked about the pot as its players see it. A round in
+/// which everybody stands alike is a game with that much more in the middle, so
+/// the nets have to say of it what they say of a splash pot of that size.
+#[test]
+fn the_nets_are_asked_about_the_pot_with_the_side_game() {
+    let mut chips = four("leafnet");
+    // the first net for two players, which a game without a name gets, was
+    // trained on one size of pot and does not look at it
+    chips.leaf_net = Some("v4".into());
+    chips.leaf_net_3p = Some("v1".into());
+    chips.stack = 60.0;
+    // a splash is raked with the pot, the money of a side game is not
+    chips.rake_pct = 0.0;
+    let round = with(chips.clone(), stand_up(3.0, &[true; 4]));
+    let mut splash = chips.clone();
+    splash.splash = PreflopSolver::new(round.clone(), table())
+        .unwrap()
+        .side_pot_extra(0b1111);
+    assert!(splash.splash > 3.0);
+    let [side, splash, chips] = [round, splash, chips].map(|c| {
+        let mut s = PreflopSolver::new(c, table()).unwrap();
+        s.refresh_leaf_values().unwrap();
+        s.refresh_leaf3_values().unwrap();
+        [s.leaf.unwrap().corr, s.leaf3.unwrap().corr]
+    });
+    for (k, name) in ["two players", "three players"].iter().enumerate() {
+        let apart = |other: &[Vec<f32>; 2]| {
+            assert!(!side[k].is_empty() && side[k].len() == other[k].len());
+            let both = side[k].iter().zip(&other[k]);
+            both.map(|(x, y)| (x - y).abs()).fold(0f32, f32::max)
+        };
+        let (same, other) = (apart(&splash), apart(&chips));
+        assert!(same < 1e-5, "{name}: {same} from the splash pot");
+        assert!(other > 1e-2, "{name}: {other} from the chips alone");
+    }
+}
+
 /// The winner's gain and everybody else's loss at a pot won before the flop.
 #[test]
 fn a_pot_won_before_the_flop_sits_the_winner_down() {
@@ -313,6 +350,21 @@ fn with_everyone_standing_it_is_a_splash_pot() {
         // each seat is out 6 bb x 4 / (4 x 3) = 2 bb whenever another wins
         assert!((x[p] - 2.0 - y[p]).abs() < 5e-3, "seat {p}: {x:?} {y:?}");
     }
+}
+
+/// The public pool has no word for a side game: no flop of such a game goes
+/// there, or to somebody's training, as an ordinary one.
+#[test]
+fn no_flop_of_it_is_shared() {
+    let solved = |c: PreflopConfig| {
+        let mut s = PreflopSolver::new(c, table()).unwrap();
+        (0..crate::share::MIN_ROUNDS).for_each(|_| s.iterate());
+        let path = walk(&s, &["Fold", "Raise 2.5", "Fold", "Call"]).1;
+        s.share_situation(&path)
+    };
+    assert!(solved(four("balanced")).is_ok());
+    let why = solved(with(four("balanced"), stand_up(3.0, &[true; 4])));
+    assert!(why.unwrap_err().contains("side game"));
 }
 
 /// A flop goes on with what it is worth to its players, in their order.

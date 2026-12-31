@@ -149,14 +149,11 @@ b { font-weight: inherit; }
   font: 11px var(--font-data); letter-spacing: .04em; white-space: nowrap;
   color: var(--ink-faint); text-decoration: none;
 }
-/* shown when the running server is older than the page, and in the installed
-   app when a newer release is out (web/js/version.js) */
+/* shown when the running server is older than the page (web/js/version.js) */
 .app-restart {
   font: 11px var(--font-data); letter-spacing: .04em; white-space: nowrap; cursor: help;
   padding: 2px 7px; border: 1px solid #74603d; border-radius: 10px; background: #28251e; color: #efca80;
 }
-.app-restart a { color: inherit; text-decoration: none; }
-.app-restart a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .app-version:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .app-version:focus-visible { color: var(--ink); outline: 1px solid var(--accent); outline-offset: 3px; }
 
@@ -165,37 +162,27 @@ b { font-weight: inherit; }
 #solve-controls.hidden { display: none; }
 #btn-solve-top.hidden, #btn-stop-top.hidden { display: none; }
 .btn.sm { padding: 4px 12px; font-size: 11px; letter-spacing: .08em; }
-/* The right end holds the most when a solve button or STOP, a My Hands check,
-   SHARE SOLVES and the note to restart come together. Up to 1,270 px it takes
-   two short lines inside the bar's height, and the name leaves its tagline out
-   for them. A wider window does so only for the note to restart and for a check
-   beside a solve button; above 1,500 px it is one line. How much was shared goes
-   first: a third line would cut STOP off (tools/test_widths.mjs). */
-@media (min-width: 981px) and (max-width: 1500px) {
-  #hdr-right:has(.app-restart:not(.hidden)) #share-note,
-  #hdr-right:has(#solve-controls:not(.hidden)):has(#status-pill.hands) #share-note { display: none; }
-  #status-pill.hands .dot { flex: none; }
-  #status-pill.hands #status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-}
+/* Narrower than this the row does not fit once a solve button or STOP shows:
+   the right end then takes two short lines inside the same height, and the
+   name leaves its tagline out for them. A little wider it does so only while
+   the note to restart is there too. */
 @media (min-width: 981px) and (max-width: 1270px) {
   .wordmark em { display: none; }
-  #hdr-right { flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; max-width: 332px; }
+  #hdr-right { flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; max-width: 326px; }
   #status-pill { padding: 2px 11px; }
   #solve-controls .btn { padding: 2px 8px; letter-spacing: .04em; }
-  /* the words of a check get a line of their own; beside the note to restart
-     there is none, and they are cut short (a click on them opens the check) */
-  #hdr-right:has(#solve-controls:not(.hidden)) #status-pill.hands { order: 1; }
-  #hdr-right:has(#solve-controls:not(.hidden)):has(.app-restart:not(.hidden)) #status-pill.hands { order: 0; max-width: 158px; }
 }
-@media (min-width: 1271px) and (max-width: 1410px) {
-  #hdr-right:has(.app-restart:not(.hidden)) { flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; max-width: 440px; }
+@media (min-width: 1271px) and (max-width: 1400px) {
+  #hdr-right:has(.app-restart:not(.hidden)) { flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; max-width: 326px; }
   #hdr-right:has(.app-restart:not(.hidden)) #status-pill { padding: 2px 11px; }
   #hdr-right:has(.app-restart:not(.hidden)) .btn { padding: 2px 8px; letter-spacing: .04em; }
 }
-@media (min-width: 1271px) and (max-width: 1500px) {
-  #hdr-right:has(#solve-controls:not(.hidden)):has(#status-pill.hands) { flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; max-width: 440px; }
-  #hdr-right:has(#solve-controls:not(.hidden)) #status-pill.hands { max-width: 282px; padding: 2px 11px; }
-  #hdr-right:has(#status-pill.hands) .btn { padding: 2px 8px; letter-spacing: .04em; }
+/* The words of a My Hands check are long: beside a solve button they are cut
+   short (a click on them opens the check). */
+@media (min-width: 981px) and (max-width: 1520px) {
+  #hdr-right:has(#solve-controls:not(.hidden)) #status-pill.hands { max-width: 158px; }
+  #status-pill.hands #status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #status-pill.hands .dot { flex: none; }
 }
 
 /* --------------------------- spot / session strip --------------------------- */
@@ -221,10 +208,6 @@ b { font-weight: inherit; }
 #spot-strip .ss-sizes { color: var(--ink-faint); }
 #spot-strip .ss-grow { flex: 1 1 auto; }
 #spot-strip .ss-stateline { display: flex; }
-/* a running solve has room for its longest line from the start: the strip must
-   not grow by a row, and push the page down, when it can say the time left */
-#spot-strip .ss-stateline:has([data-tone="live"]) { min-width: min(358px, 100%); margin-left: auto; justify-content: flex-end; }
-#spot-strip:has([data-tone="live"]) .ss-grow { display: none; }
 #spot-strip .ss-state {
   font-family: var(--font-data); font-size: 11px; letter-spacing: .03em;
   background: var(--panel2); color: var(--ink-dim);
@@ -341,17 +324,17 @@ b { font-weight: inherit; }
 .run-line { display: flex; align-items: center; justify-content: space-between; gap: 10px;
   min-height: 22px; margin-top: 10px; }
 .run-line .ctl-state { font-size: 11px; cursor: help; }
-.run-line .btn { flex: none; white-space: nowrap; }
-/* (the same: where that takes a second line, it is there from the start) */
-@media (max-width: 1140px) { .run-line:has([data-tone="live"]) { min-height: 32px; } }
 .solve-saves h3 {
   display: flex; align-items: center; gap: 8px; margin: 0;
   font-family: var(--font-disp); font-size: 10px; font-weight: 700;
   letter-spacing: .16em; text-transform: uppercase; color: var(--ink-faint);
 }
-.solve-saves .btn-row { flex-wrap: nowrap; }
-.solve-saves .btn-row input, .solve-saves .btn-row select { flex: 1; min-width: 0; }
+.solve-saves .btn-row input { flex: 1; min-width: 0; }
 .solve-saves .btn-row .btn { min-width: 58px; }
+/* a line of the list holds a save's size and day too: it has the row to itself,
+   the buttons for it are under it */
+#load-select, #pfl-savedsel { flex: 1 1 100%; min-width: 0; }
+#pfl-savegame { margin-left: auto; }
 
 /* preflop segments in the browse history ribbon (read-only) */
 .hist-seg.hist-preflop { border-style: dashed; opacity: .82; }
@@ -453,8 +436,6 @@ textarea {
   opacity: .8;
 }
 .cell .bars { position: absolute; left: 0; right: 0; bottom: 0; height: 100%; display: flex; }
-/* a press on a hand of Browse draws its bars anew: under a finger that would end the tap half way */
-.cell .bars, .cell .fill { pointer-events: none; }
 .cell .bars div { height: 100%; }
 
 /* The hand name and the number under it are plain black or plain white, no
@@ -597,7 +578,7 @@ textarea {
 
 /* ------------------------------- browse ------------------------------- */
 
-/* a page with nothing open says what to do, in place of its empty parts */
+/* a tab with nothing open says what to do, in place of its empty parts */
 #browse-empty { padding: 16px; }
 .tab-empty > p { max-width: 620px; font-size: 13px; line-height: 1.5; color: var(--ink-dim); }
 .tab-empty > .btn { margin-top: 12px; }
@@ -659,7 +640,7 @@ textarea {
 .hist-chip.taken { background: #3c3c3c; color: #fff; }
 .hist-cards { display: flex; gap: 3px; align-items: center; flex: 1; }
 
-/* it wraps: a window on half a screen, or a phone, has no room for all of it in one line */
+/* it wraps: a window on half a screen, or a phone on its side, has no room for all of it in one line */
 .browse-modes { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 .seg-cap {
   font-family: var(--font-disp); font-size: 10px; font-weight: 700;
@@ -699,7 +680,7 @@ textarea {
 .vm-item:disabled { background: none; color: var(--ink-dim); cursor: default; }
 /* the menu of "copy range": a range and its combos on each line */
 .copy-menu { white-space: nowrap; }
-.view-menu.flip { right: auto; left: 0; }   /* where there is no room to the left */
+.copy-menu.flip { right: auto; left: 0; }   /* where there is no room to the left */
 .copy-menu .seg { margin: 4px 6px 2px; }
 .copy-menu .seg button { flex: 1; }
 .copy-menu .vm-cap { padding: 5px 10px 3px; font-size: 10px; text-align: right; color: var(--ink-dim); }
@@ -740,6 +721,12 @@ textarea {
   line-height: 1.15; opacity: .9; text-shadow: 0 1px 2px rgba(0,0,0,.45);
 }
 .at-combos small { display: block; font-size: 8px; opacity: .85; }
+/* how often it was taken in the kept solve, and the actions only that one has */
+.at-was { margin-top: 4px; font: 11px/1.2 var(--font-data); text-shadow: 0 1px 2px rgba(0,0,0,.45); }
+.at-was:empty { display: none; }
+.act-gone { margin-top: 6px; padding: 4px 9px; border: 1px dashed var(--line2); border-radius: 4px; font: 12px/1.4 var(--font-data); color: var(--ink-dim); }
+.act-gone:empty { display: none; }
+small.was { margin-left: 5px; font: 10px var(--font-data); color: var(--ink-dim); white-space: nowrap; }
 .act-sumbar {
   display: flex; height: 6px; border-radius: 3px; overflow: hidden;
   margin: 6px 0 2px; background: var(--bg2);
@@ -835,8 +822,8 @@ textarea {
 .why-pop .pr .l { color: var(--ink); }
 .why-pop .pr .v { font: 600 11.5px var(--font-data); text-align: right; color: var(--ink); }
 .why-pop .pr .v.cost { color: var(--ink-dim); }
-.why-pop .pr .bar, .why-pop .ways .bar { height: 9px; background: #151515; border-radius: 2px; overflow: hidden; }
-.why-pop .pr .bar i, .why-pop .ways .bar i { display: block; height: 100%; }
+.why-pop .pr .bar, .ways .bar { height: 9px; background: #151515; border-radius: 2px; overflow: hidden; }
+.why-pop .pr .bar i, .ways .bar i { display: block; height: 100%; }
 .why-pop .pr .w { color: var(--ink-dim); font-size: 11px; line-height: 1.3; }
 /* a reason that is only some combos': which ones, before the words */
 .why-pop .pr .w .only { font-weight: 600; color: var(--ink); }
@@ -847,26 +834,27 @@ textarea {
 .why-pop .pr-net { border-top: 1px solid var(--line); margin-top: 3px; padding-top: 5px; }
 .why-pop .pr-net .l { grid-column: 1; white-space: nowrap; color: var(--ink-dim); }
 .why-pop .pr-net .v { grid-column: 2; }
-@media (max-width: 480px) {   /* a phone: no room for the words beside the bar */
-  .why-row { grid-template-columns: 1fr 44px 92px; row-gap: 5px; }
-  .why-row .t { grid-column: 1 / -1; }
-}
-/* three players: what the bet and the check make each way it can go, with the words below */
-.why-pop .ways {
+/* three players: what the bet and the check make each way it can go, with the
+   words below (Browse's popup, an opened hand of My Hands, practice) */
+.ways {
   display: grid; grid-template-columns: 1fr repeat(4, auto) 50px; gap: 0 9px; align-items: center;
   font: 11.5px var(--font-data); text-align: right; color: var(--ink);
 }
-.why-pop .ways b { font-weight: 600; }
-.why-pop .ways b.cost { color: var(--ink-dim); }
-.why-pop .ways .l { text-align: left; }
-.why-pop .ways .h { max-width: 40px; font-size: 9.5px; line-height: 1.15; color: var(--ink-dim); justify-self: end; align-self: end; padding-bottom: 3px; }
-.why-pop .ways .h.l { max-width: none; justify-self: start; }
-.why-pop .ways .w { grid-column: 1 / -1; text-align: left; padding: 1px 0 6px; font: 11px/1.3 var(--font-body); color: var(--ink-dim); }
-.why-pop .ways .sum { grid-column: 1 / -1; border-top: 1px solid var(--line); margin-bottom: 4px; }
+.ways b { font-weight: 600; }
+.ways b.cost { color: var(--ink-dim); }
+.ways .l { text-align: left; }
+.ways .h { max-width: 40px; font-size: 9.5px; line-height: 1.15; color: var(--ink-dim); justify-self: end; align-self: end; padding-bottom: 3px; }
+.ways .h.l { max-width: none; justify-self: start; }
+.ways .w { grid-column: 1 / -1; text-align: left; padding: 1px 0 6px; font: 11px/1.3 var(--font-body); color: var(--ink-dim); }
+.ways .sum { grid-column: 1 / -1; border-top: 1px solid var(--line); margin-bottom: 4px; }
 @media (max-width: 760px) {
   .why-wrap.three .why-row { grid-template-columns: 1fr 44px 92px; row-gap: 5px; }
   .why-wrap.three .why-row .t { grid-column: 1 / -1; }
-  .why-pop .ways { grid-template-columns: 1fr repeat(4, auto) 36px; column-gap: 7px; }
+  .ways { grid-template-columns: 1fr repeat(4, auto) 36px; column-gap: 7px; }
+}
+@media (max-width: 480px) { /* a phone: no room for the words beside the bar */
+  .why-row { grid-template-columns: 1fr 44px 92px; row-gap: 5px; }
+  .why-row .t { grid-column: 1 / -1; }
 }
 /* one line per combo: name, how often, gains bar, gains, costs, what is left */
 .why-pop .pc-list { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
@@ -880,21 +868,17 @@ textarea {
 .why-pop .pc .bar { display: flex; height: 9px; background: #151515; border-radius: 2px; overflow: hidden; }
 .why-pop .pc .bar i { display: block; height: 100%; }
 .why-pop .pc.dim { opacity: .45; }
+.why-pop .pc-head { font: 9.5px var(--font-data); color: var(--ink-dim); letter-spacing: .03em; padding-bottom: 3px; }
 /* the chart of the popup: the other player's range, and in each hand's cell
    every line's share of the hand in the line's colour (why_against.js). The
-   cells are those of the chart in a My Hands tip (.mh-who). */
+   cells are those of the chart in a My Hands tip: their rules are at .mh-who. */
 #hand-pop.why.vs { width: 478px; }
 .why-vs { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .why-vs .t { margin-bottom: 6px; font: 700 9px var(--font-disp); letter-spacing: .12em; text-transform: uppercase; color: var(--ink-dim); }
 .why-vs .b { display: flex; align-items: flex-start; gap: 12px; }
-.why-vs .g { flex: none; display: grid; grid-template-columns: repeat(13, 21px); grid-auto-rows: 17px; gap: 1px; }
-.why-vs .g i { position: relative; isolation: isolate; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #1b1d1b; color: #f2f2f2; font: 500 8px var(--font-data); font-style: normal; letter-spacing: -.02em; }
-.why-vs .g i.no { color: #5c5c5c; }
 /* a pale blue lies over the cell's light letters and carries dark ones in the same place */
 .why-vs .g i s.p { z-index: 1; overflow: hidden; text-decoration: none; }
 .why-vs .g i s.p u { position: absolute; bottom: 0; height: calc(10000% / var(--h)); display: flex; align-items: center; justify-content: center; color: #101010; text-decoration: none; }
-.why-vs .g i::before, .why-vs .g i s { content: ''; position: absolute; z-index: -1; bottom: 0; height: calc(var(--h, 0) * 1%); }
-.why-vs .g i::before { left: 0; width: 100%; background: #4a4f4b; }
 .why-vs .x { flex: 1; min-width: 0; }
 .why-vs .k { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; align-items: baseline; font-size: 11px; color: var(--ink); }
 .why-vs .k span:nth-child(even) { text-align: right; font-family: var(--font-data); font-variant-numeric: tabular-nums; }
@@ -913,7 +897,6 @@ textarea {
 #hand-pop.side .why-vs { grid-column: 2; grid-row: 1 / span 40; margin-top: 0; padding-top: 0; border-top: 0; }
 #hand-pop.side .why-vs .b { flex-direction: column; }
 #hand-pop.side .why-vs .x { width: 100%; }
-.why-pop .pc-head { font: 9.5px var(--font-data); color: var(--ink-dim); letter-spacing: .03em; padding-bottom: 3px; }
 /* the HANDS tab in the WHY view: a block per combo */
 .why-combos { padding: 2px 2px 8px; }
 .why-combos .pf.top { margin: 0 0 8px; padding: 0; border: 0; }
@@ -980,8 +963,8 @@ textarea {
 .hand-line .hl-lab { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .lab-short { display: none; }
 /* three tiles in a row in a narrow panel (a window of 1,280 px) take the
-   compact names: "Bet 7.92 (33%)" needs a panel of 570 px */
-@media (max-width: 1500px) { #hands-content { container: hands / inline-size; } }
+   compact names as a phone does: "Bet 7.92 (33%)" needs a panel of 570 px */
+#hands-content { container: hands / inline-size; }
 @container hands (max-width: 569px) {
   .hand-tiles.cols3 .lab-full { display: none; }
   .hand-tiles.cols3 .lab-short { display: inline; }
@@ -994,7 +977,22 @@ textarea {
 .hand-line.hl-head, .htb-h.short .hand-line.hl-head {
   font-size: 9px; line-height: 1.5; letter-spacing: .06em; text-transform: uppercase;
 }
-.hl-head .hl-f, .hl-head .hl-ev { font-weight: 400; opacity: .85; }
+.hl-head .hl-f, .hl-head .hl-w, .hl-head .hl-ev { font-weight: 400; opacity: .85; }
+/* one column more, from the kept solve. A name that has no room beside its
+   numbers goes above them, and a narrow panel has two tiles in a row, not three */
+.hand-line .hl-w { flex: none; min-width: 42px; text-align: right; opacity: .92; }
+.htb-h.short .hl-w { min-width: 36px; }
+.hand-tiles.was { grid-template-columns: repeat(auto-fill, minmax(max(130px, 34%), 1fr)); }
+.hand-tiles.was.cols3 { grid-template-columns: repeat(auto-fill, minmax(max(130px, 26%), 1fr)); }
+.hand-tiles.was .hand-line { flex-wrap: wrap; justify-content: flex-end; row-gap: 0; line-height: 1.25; }
+.hand-tiles.was .hand-line + .hand-line { margin-top: 3px; }
+.hand-tiles.was .hl-lab { flex: 0 1 auto; margin-right: auto; }
+.hl-n { display: flex; gap: inherit; }
+@media (max-width: 480px) {
+  .hand-tiles.was .hand-line { column-gap: 6px; }
+  .hand-tiles.was .hand-line.hl-head { letter-spacing: 0; }
+  .hand-tiles.was :is(.hl-f, .hl-w, .hl-ev) { min-width: 36px; }
+}
 /* EV / EQ view: one solid block in the grid cell's colour with the number
    the grid shows. White letters as on the strategy tiles; on a bright colour
    (class `ink`, see textOn in cell_text.js) plain black ones. */
@@ -1112,7 +1110,7 @@ textarea {
 #rep-progress { overflow-wrap: anywhere; }
 .rep-spot { font: 11px var(--font-data); color: var(--ink); margin: 2px 0 8px; overflow-wrap: anywhere; }
 .rep-estimate { font-size: 11px; color: var(--ink-dim); margin: 2px 0 8px; cursor: help; }
-.rep-card-warn { font-size: 11px; color: #e0b84a; margin: 2px 0 8px; cursor: help; overflow-wrap: anywhere; }
+.rep-card-warn { margin-top: 6px; font-size: 11px; line-height: 1.5; color: #e0a33a; }
 .rep-queue { font-size: 11px; margin-top: 8px; }
 .rep-queue-title { color: var(--ink-dim); font: 600 10px var(--font-disp); letter-spacing: .08em; text-transform: uppercase; margin-bottom: 2px; }
 .rep-queue-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
@@ -1127,27 +1125,23 @@ textarea {
 }
 #rep-viewer { padding: 14px; min-width: 0; }
 #rep-title { font: 600 18px var(--font-body); line-height: 1.4; overflow-wrap: anywhere; }
-#rep-context { margin: 6px 0 10px; color: var(--ink-dim); font-size: 12px; }
-.rep-settings { color: var(--ink-faint); margin-bottom: 10px; }
-.rep-settings summary { cursor: pointer; font-size: 11px; }
-/* over the free end of that line, so nothing below moves for it */
-.rep-settings-line { position: relative; }
-#rep-csv-tools { position: absolute; top: -2px; right: 0; display: flex; gap: 2px; }
+#rep-csv-tools { position: relative; display: flex; gap: 2px; flex-shrink: 0; margin-left: 12px; white-space: nowrap; }
 #rep-csv-more > summary { list-style: none; cursor: pointer; }
 #rep-csv-more > summary::-webkit-details-marker { display: none; }
 .rep-csv-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 40; display: grid; gap: 5px;
   width: min(247px, 80vw); padding: 10px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 5px;
-  box-shadow: 0 8px 22px rgba(0,0,0,.55); font-size: 12px; line-height: 1.45; color: var(--ink-dim); }
+  box-shadow: 0 8px 22px rgba(0,0,0,.55); font-size: 12px; line-height: 1.45; color: var(--ink-dim); white-space: normal; }
 .rep-csv-menu span + button { margin-top: 6px; }
-@media (max-width: 390px) {
-  #rep-csv-tools { position: relative; float: right; margin-left: 6px; }
-}
+#rep-context { margin: 6px 0 10px; color: var(--ink-dim); font-size: 12px; }
+.rep-settings { color: var(--ink-faint); margin-bottom: 10px; }
+.rep-settings summary { cursor: pointer; font-size: 11px; }
 #rep-subtitle { padding: 8px 0; line-height: 1.6; }
 .rep-display { flex-wrap: wrap; margin: 8px 0; width: max-content; max-width: 100%; }
 .rep-display button { padding: 7px 14px; }
 #rep-controls { padding: 8px 0 10px; border-top: 1px solid var(--line); gap: 8px 16px; align-items: center; }
 .rep-order-controls, .rep-filter-controls { display: flex; align-items: center; gap: 8px; min-width: 0; }
-@media (max-width: 480px) {   /* a phone: Group by on a line of its own, Sort and its arrow below it */
+@media (max-width: 480px) {
+  /* a phone: Group by on a line of its own, Sort and its arrow below it */
   .rep-order-controls { flex-wrap: wrap; }
   .rep-order-controls > .rep-sort-label:has(#rep-group) { flex-basis: 100%; }
 }
@@ -1332,15 +1326,13 @@ textarea {
 }
 @media (max-width: 1100px) {
   .reports-layout, .reports-layout.side-hidden { grid-template-columns: 1fr; }
-  .rep-sidebar { position: relative; top: auto; max-height: none; }   /* not static: its ◂ is placed in it */
+  .rep-sidebar { position: static; max-height: 350px; }
   .rep-rail { position: static; width: auto; flex-direction: row; justify-content: center; padding: 6px 0; }
   .rep-rail span { writing-mode: horizontal-tb; }
-  /* the list scrolls, not the panel: New report needs its whole height */
-  #rep-library { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; max-height: 230px; }
+  #rep-library { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   #rep-viewer .combo-row { min-width: 630px; }
   .rep-section { overflow-x: auto; }
 }
-@media (max-width: 640px) { #rep-features .rep-feat-grid { grid-template-columns: minmax(0, 1fr); } }
 
 
 /* report controls row (Postflop Reports) */
@@ -1413,7 +1405,6 @@ textarea {
   background: var(--panel); border: 1px solid var(--line2); border-radius: 6px;
   padding: 6px; box-shadow: 0 10px 30px rgba(0,0,0,.55);
 }
-#hand-pop.tapped { pointer-events: auto; }   /* a finger closes it there too */
 /* the popup is as wide as its widest tile needs: no action name is cut */
 #hand-pop .hand-line .hl-lab { flex: 1 0 auto; overflow: visible; }
 #hand-pop .hand-tiles { gap: 3px; }
@@ -1423,6 +1414,7 @@ textarea {
 #hand-pop .hand-lines { padding: 1px 5px 2px; }
 #hand-pop .hand-line, #hand-pop .htb-h.short .hand-line { font-size: 10px; line-height: 1.2; gap: 5px; }
 #hand-pop .hl-f, #hand-pop .htb-h.short .hl-f { min-width: 32px; }
+#hand-pop .hl-w, #hand-pop .htb-h.short .hl-w { min-width: 32px; }
 #hand-pop .hl-ev, #hand-pop .htb-h.short .hl-ev { min-width: 26px; }
 /* in the popup the column heads ride in the tile's top line */
 #hand-pop .hth .hl-head {
@@ -1438,7 +1430,7 @@ textarea {
   .hand-tiles.cols3 { grid-template-columns: 1fr 1fr; }
   .lab-full { display: none; }
   .lab-short { display: inline; }
-  #hands-content .hand-line:not(.hv-main, .hl-head) { font-size: 11px; column-gap: 4px; }
+  #hands-content .hand-line:not(.hv-main, .hl-head) { font-size: 11px; column-gap: 6px; }
   #hands-content .hl-f { min-width: 36px; }
   #hands-content .hl-ev { min-width: 30px; }
   /* the popup has room for three in a row when they waste none (`fitTiles` in
@@ -1542,6 +1534,9 @@ textarea {
 .eqstat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 10px; }
 .eqstat-grid label { display: block; font-size: 9px; color: var(--ink-faint); letter-spacing: .08em; text-transform: uppercase; }
 .eqstat-grid div { font-family: var(--font-data); font-size: 13px; font-weight: 400; }
+.eqstat-grid small.was, .stat small.was { display: block; margin: 0; }
+.stat small.was { white-space: normal; } /* (at 320 px the card is as wide as its number) */
+.summary-row .num.was { text-align: right; }
 
 /* Compare tab: the ranges side by side, bars growing out from the row's name */
 .cmp-row { display: grid; grid-template-columns: 54px 1fr 112px 1fr 54px; gap: 0 8px; align-items: center; }
@@ -1580,28 +1575,24 @@ textarea {
 .cmp.four .cmp-row .cc { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .cmp.four .cmp-row .cb { height: 4px; order: 2; }
 .cmp.four .cmp-row .cn { white-space: normal; }
-/* another solve is open and its first decision is still being read */
-#view-browse.unread :is(#history-wrap, #browse-matrix, #matrix-legend, .browse-right) { visibility: hidden; }
 #view-browse.players-4 #seg-player { max-width: 100%; flex-wrap: wrap; }
 #view-browse.players-4 #seg-player button { padding-inline: 9px; }
 #view-browse.players-4 .eqstat-head { flex-wrap: wrap; overflow-wrap: anywhere; }
-#view-browse.players-4 .lock-head { flex-wrap: wrap; }
+#view-browse.players-4 .browse-modes, #view-browse.players-4 .lock-head { flex-wrap: wrap; }
 #view-browse.players-4 .lb-chip { max-width: 100%; }
 #view-browse.players-4 .lb-go { overflow-wrap: anywhere; }
 @media (max-width: 1100px) {
-  /* 0, not auto: a hand grid fitted to a wide window would hold it open */
-  #view-browse .browse-grid { grid-template-columns: minmax(0, 1fr); }
-  #view-browse .matrix-panel { min-width: 0; }
-  #view-browse .matrix { grid-template-columns: repeat(13, minmax(0, 1fr)); }
+  #view-browse.players-4 .browse-grid { grid-template-columns: minmax(0, 1fr); }
+  #view-browse.players-4 .matrix-panel { min-width: 0; }
+  #view-browse.players-4 .matrix { grid-template-columns: repeat(13, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
-  #view-browse .browse-top { gap: 7px; }
-  #view-browse .browse-top.has-locks { position: relative; top: auto; }
-  #view-browse #seg-mode button { padding-inline: 10px; }
-  /* a cell is under 30 px on a phone: sizes that leave the name and the number each its own line */
-  :is(#view-browse, #range-matrix) .cell .tag { font-size: clamp(9px, 2.6vw, 13px); padding: 1px 2px; }
-  :is(#view-browse, #range-matrix) .cell .sub { font-size: clamp(7px, 2.1vw, 11px); padding: 1px; }
-  #view-browse .filter-cols { grid-template-columns: minmax(0, 1fr); }
+  #view-browse.players-4 .browse-top { gap: 7px; }
+  #view-browse.players-4 .browse-top.has-locks { position: relative; top: auto; }
+  #view-browse.players-4 .browse-modes { gap: 6px 10px; }
+  #view-browse.players-4 #seg-mode button { padding-inline: 10px; }
+  #view-browse.players-4 .cell .tag { font-size: clamp(9px, 2.6vw, 13px); padding: 1px 2px; }
+  #view-browse.players-4 .cell .sub { font-size: clamp(7px, 2.1vw, 11px); padding: 1px; }
   #view-browse.players-4 .eqchart-wrap { flex-direction: column; }
   #view-browse.players-4 #equity-chart { width: 100%; flex: none; height: 190px; }
   #view-browse.players-4 .eqchart-stats { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1619,25 +1610,17 @@ textarea {
   letter-spacing: .12em; text-transform: uppercase; color: var(--ink-dim);
   margin-bottom: 5px; align-items: center;
 }
+/* a long name takes two lines, so it stays whole and the sorted column keeps its arrow */
 .bk-head {
   cursor: pointer; display: flex; align-items: center; gap: 5px;
-  padding: 3px 6px; border-radius: 3px; white-space: nowrap; overflow: hidden;
+  padding: 3px 6px; border-radius: 3px; overflow: hidden;
 }
 .bk-head:hover { background: var(--panel2); color: var(--ink); }
 .bk-head.sorted { color: var(--accent); }
 .bk-head i { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
-/* a long name takes two lines, so it stays whole and the sorted column keeps its arrow */
-@media (max-width: 1500px) { .bk-head { white-space: normal; } }
 @media (max-width: 480px) {
   .bk-head { padding: 3px 2px; gap: 3px; }
-  .cmp.multi:not(.four) .cmp-head, .cmp.multi:not(.four) .cmp-row { gap: 0 6px; }
-}
-/* the narrowest phones: the bars stand under their numbers, as with four players,
-   and WHY's line for each combo has narrower columns */
-@media (max-width: 374px) {
-  .why-pop .pc { grid-template-columns: 50px 34px 1fr 42px 42px 66px; gap: 5px; }
-  .cmp.multi:not(.four) .cmp-row .cc { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .cmp.multi:not(.four) .cmp-row .cb { height: 4px; order: 2; }
+  .cmp.multi .cmp-head, .cmp.multi .cmp-row { gap: 0 6px; }
 }
 .bk-card {
   display: flex; align-items: center; gap: 3px;
@@ -1709,32 +1692,37 @@ button.lb-go:hover { background: var(--panel2); }
 /* the grid shows a decision solved again with other sizes (resize.js) */
 .stale-note.sizes { align-items: center; flex-wrap: wrap; border-left-color: var(--accent); background: var(--accent-soft); }
 .stale-note.sizes .sn-tag { color: var(--accent); }
-.stale-note.sizes span { flex: 1 1 200px; }
+.stale-note.sizes span, .stale-note.kept span { flex: 1 1 200px; }
+/* another solve is kept to compare with: news about nothing, so no color */
+.stale-note.kept { align-items: center; flex-wrap: wrap; border-left-color: var(--ink-faint); background: var(--panel2); }
+.stale-note.kept .sn-tag { color: var(--ink); }
+.stale-note.kept .info-dot { margin-left: 6px; }
+.stale-note.kept i { font-style: normal; white-space: nowrap; }
+@media (max-width: 480px) { /* the buttons in a row of their own */
+  .stale-note.kept { gap: 6px 5px; }
+  .stale-note.kept span { flex-basis: calc(100% - 60px); }
+  .stale-note.kept .btn { padding: 4px 8px; letter-spacing: .04em; }
+}
 .matrix-panel.stale { box-shadow: inset 0 0 0 1px rgba(245,197,66,.5); }
 #actions-title.stale::after {
   content: 'OLD SOLVE'; margin-left: 10px; padding: 1px 6px; border-radius: 3px;
   font-size: 10px; letter-spacing: .14em; color: #f5c542; border: 1px solid rgba(245,197,66,.6);
 }
 .hist-lock { font-style: normal; font-size: 9px; margin-left: 4px; }
-/* the arrow on an action tile, with its key: follow the action instead of filtering by it. It and the tag
-   of a chosen tile float, so that a long name goes round them */
+/* the arrow on an action tile, with its key: follow the action instead of filtering by it. It and the tag of a chosen
+   tile float, so that a long name goes round them */
 .at-go {
-  float: right; box-sizing: border-box; min-width: 18px; height: 18px; margin: -5px -7px 0 2px; padding: 0 2px;
+  float: right; box-sizing: border-box; min-width: 18px; height: 18px; margin: -3px -5px 0 3px; padding: 0 5px;
   border-radius: 3px; background: rgba(0,0,0,.3); color: #fff;
   font-size: 15px; line-height: 16px; text-align: center; white-space: nowrap;
 }
-.at-go kbd { font: 500 10px var(--font-data); margin-right: 1px; opacity: .8; vertical-align: 1px; }
+.at-go kbd { font: 500 10px var(--font-data); margin-right: 4px; opacity: .8; vertical-align: 1px; }
 .at-go:hover, .at-go:focus-visible { background: rgba(0,0,0,.6); outline: 1px solid #fff; }
 .at-badge {
-  float: right; margin: -2px 2px 3px 4px; padding: 2px 4px; border-radius: 2px; text-shadow: none;
+  float: right; margin: -1px 2px 3px 4px; padding: 2px 4px; border-radius: 2px; text-shadow: none;
   background: #fff; color: #111; font: 9px/1 var(--font-disp); letter-spacing: .08em;
 }
-@media (hover: none) { .at-go kbd, .with-keyboard { display: none; } } /* a phone */
-/* a narrow tile: "84.0%" leaves room for the combos */
-@media (max-width: 1500px) {
-  .at-foot { gap: 2px; margin-right: -4px; }
-  .at-pct { letter-spacing: -.03em; }
-}
+@media (hover: none) { .at-go kbd { display: none; } } /* no keyboard */
 
 /* node-lock panel */
 .lock-panel { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
@@ -1810,14 +1798,9 @@ button.lb-go:hover { background: var(--panel2); }
   opacity: 0; pointer-events: none; transition: opacity .12s;
 }
 #tip.show { opacity: 1; }
-#tip.show.tapped { pointer-events: auto; }   /* a finger closes it there too */
 /* aligned label / value rows inside a tip (hand-grid action tables) */
 #tip .tip-rows { display: grid; grid-template-columns: auto auto; column-gap: 14px; margin-top: 3px; }
 #tip .tip-rows span:nth-child(2n) { text-align: right; font-family: var(--font-data); font-variant-numeric: tabular-nums; }
-/* the same with a third column: how often, and what it is worth */
-#tip .tip-rows.ev { grid-template-columns: auto auto auto; }
-#tip .tip-rows.ev > span { text-align: right; font-family: var(--font-data); font-variant-numeric: tabular-nums; }
-#tip .tip-rows.ev > span:nth-child(3n + 1) { text-align: left; font-family: inherit; }
 #tip .dim { color: var(--ink-dim); }
 /* a heading line above a tip's text */
 #tip .tip-title { display: block; margin-bottom: 3px; font-weight: 600; }
@@ -1877,11 +1860,36 @@ button.lb-go:hover { background: var(--panel2); }
 }
 @media (max-width: 1100px) {
   .setup-grid { grid-template-columns: 1fr; }
+  /* 0, not auto: a hand grid fitted to a wide window would hold it open */
   .browse-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
   .solve-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "run" "progress" "saves"; }
   .solve-progress { padding-top: 14px; border-top: 1px solid var(--line); }
+}
+
+/* a phone: a grid cell is under 30 px, so the name and the number get sizes
+   that leave each its own line; Browse's rows of buttons and filters wrap
+   instead of making the page wider than the screen */
+@media (max-width: 760px) {
+  .matrix { container-type: inline-size; }
+  .cell .tag, .matrix.editor .cell .tag { padding: 2px; font-size: min(14px, 2.8cqw); letter-spacing: 0; }
+  .cell .sub, .matrix.editor .cell .sub { padding: 1px 2px; font-size: min(11px, 2.2cqw); }
+  .matrix.why .cell .sub { font-size: min(10px, 2cqw); }
+  .browse-modes > .view-menu-wrap { margin-left: auto; }
+  .browse-modes > .view-menu-wrap ~ .view-menu-wrap { margin-left: 0; }
+  #seg-mode { order: 1; flex: 1 1 100%; }
+  #seg-mode button { flex: 1 1 auto; padding: 9px 4px; }
+  /* a sixth one, CHANGES: at 320 px the row has no room for it otherwise */
+  #seg-mode:has([data-v="change"]:not(.hidden)) button { padding: 9px 3px; letter-spacing: .03em; }
+  .filter-cols { grid-template-columns: minmax(0, 1fr); }
+  .setup-heading { flex-wrap: wrap; row-gap: 8px; }
+}
+@media (max-width: 480px) {
+  /* room for "display" and "copy range" beside the players' buttons */
+  .browse-modes { column-gap: 6px; }
+  .browse-modes > .seg-cap { display: none; }
+  .browse-modes .view-menu-btn { padding-inline: 8px; }
 }
 
 /* narrow windows: the header wraps instead of forcing body-level horizontal
@@ -1890,7 +1898,6 @@ button.lb-go:hover { background: var(--panel2); }
 @media (max-width: 980px) {
   #topbar { flex-wrap: wrap; height: auto; min-height: 46px; padding: 4px 12px; row-gap: 0; }
   #tabs { flex-wrap: wrap; }
-  #hdr-right { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; }
   .tab { white-space: nowrap; }
 }
 @media (max-width: 700px) {
@@ -1924,80 +1931,70 @@ button.lb-go:hover { background: var(--panel2); }
 #pfl-ribbon .hist-chip { padding: 2px 4px; }
 #pfl-ribbon .hist-chip.has-frequency { gap: 8px; }
 .pfl-nodehead { display: flex; justify-content: space-between; align-items: baseline; margin: 4px 0; }
+/* who acts on what, and what each seat has in the pot */
+.pfl-who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0 0 8px; }
+.pfl-who > :empty { display: none; }
 #pfl-nodetitle { font-size: 13px; color: var(--ink); font-weight: 600; }
-/* sized like the Browse matrix panel (cells ~70px on a 1600px window) */
-.pfl-chart {
-  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px;
-  container-type: inline-size;
-}
-/* pixel_grid.js fits the 13 columns to their parent's width. Give it
-   the space left by the editor, including after a resize or source swap. */
-.pfl-grid-wrap { flex: 1 1 408px; max-width: 940px; min-width: 0; }
-#pfl-grid {
-  max-width: 940px;
-  grid-template-columns: repeat(13, minmax(0, 1fr));
-  container-type: inline-size;
-}
-/* The bars can cover an inset outline. Draw over them, including at the
-   outside edges of the grid. A keyboard pick keeps both rings. */
-#pfl-grid .cell.picked, #pfl-grid.pfl-pickable.keys .cell:focus { outline: none; }
-#pfl-grid .cell.picked::before, #pfl-grid.pfl-pickable.keys .cell:focus::before {
-  content: ''; pointer-events: none; position: absolute; inset: 0; z-index: 1;
-  border: 2px solid #f5c542;
-}
-#pfl-grid.pfl-pickable.keys .cell:focus:not(.picked)::before { border-color: white; }
-#pfl-grid.pfl-pickable.keys .cell.picked:focus::before { box-shadow: inset 0 0 0 1px white; }
-#pfl-grid .cell.pfl-hand-locked::after {
-  content: ''; position: absolute; top: 0; right: 0;
-  border-top: 9px solid #f5c542; border-left: 9px solid transparent;
-}
-@container (max-width: 580px) {
-  #pfl-grid .cell .tag { font-size: clamp(8px, 2.45cqw, 12px); padding: 2px; }
-  #pfl-grid .cell .sub { font-size: clamp(7px, 2cqw, 10px); padding: 1px 2px; }
-}
-#pfl-lock-panel {
-  flex: 0 1 314px; min-width: 0; margin: 0; padding: 12px;
-  border: 1px solid var(--line2); border-radius: 6px; background: var(--panel2);
-}
-#pfl-lock-panel .lock-head { cursor: default; }
-#pfl-lock-panel .lk-how, #pfl-lock-panel .lk-sumrow { flex-wrap: wrap; gap: 6px; color: var(--ink-dim); }
-#pfl-lock-panel .lk-how { justify-content: space-between; line-height: 1.4; }
-#pfl-lock-panel .lk-pct { width: 61px; background: var(--bg); }
-#pfl-lock-panel .lk-lab { white-space: normal; overflow-wrap: anywhere; }
-#pfl-lock-panel .btn-row > button { flex: 1 1 0; min-width: 0; padding: 7px 4px; font-size: 11px; }
-#pfl-lock-panel[aria-busy]::after {
-  content: 'Updating locks…'; font-size: 12px; color: #f5c542; display: block; margin-top: 8px;
-}
-#pfl-lock-panel[inert], #pfl-locks[inert] { opacity: .65; }
-#pfl-locks { display: flex; margin: 0 0 8px; min-height: 24px; }
-#pfl-locks .lb-chip { max-width: 100%; }
-#pfl-locks .lb-go { overflow-wrap: anywhere; }
-#pfl-locks .lb-x:disabled { opacity: .45; cursor: default; }
+#pfl-seats { display: flex; gap: 6px; flex-wrap: wrap; }
+.pfl-seat { font-size: 10px; padding: 2px 7px; border-radius: 3px;
+  background: var(--panel2); color: var(--ink-dim); border: 1px solid var(--line2); }
+.pfl-seat.dead { opacity: .35; text-decoration: line-through; }
+.pfl-seat.cur { border-color: var(--accent); color: var(--ink); }
+/* One row between that line and the chart, as wide as the chart (pixel_grid.js sets --grid-width):
+   on the left what the chart shows and how far to trust it, on the right what can be done with it. */
+.pfl-main > .pfl-nodehead, #pfl-locks, .pfl-study { max-width: var(--grid-width, 940px); box-sizing: border-box; }
+.pfl-main > .pfl-nodehead { flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px 10px; margin: 0 0 8px; }
+.pfl-nodetools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-left: auto; }
+.pfl-gridbar .seg button, .pfl-nodehead .view-menu-btn { padding: 4px 12px; line-height: 15px; }
+#pfl-lock-open { display: inline-flex; align-items: center; gap: 6px; }
+#pfl-lock-open .lock-badge { margin: -3px 0; line-height: 13px; } /* the row stays as high as without it */
+/* drawn, because the arrow of a font comes out in another size here than on "copy range" */
+#pfl-lock-open .lock-caret { border: 3px solid transparent; border-top: 4px solid; border-bottom: 0; }
+#pfl-lock-open.open .lock-caret { transform: rotate(180deg); }
+/* a word on the state of the numbers; its tooltip says the rest */
+.pfl-state { flex: none; padding: 3px 7px; border-radius: 3px; background: #bd985126; color: #dac89e; cursor: help;
+  font-family: var(--font-disp); font-size: 10px; font-weight: 700; letter-spacing: .1em; line-height: 15px; }
+.pfl-state.old { background: rgba(245,197,66,.14); color: #f5c542; }
+.pfl-state:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 #pfl-stale { display: flex; align-items: center; gap: 6px; }
-#pfl-stale .btn { font-size: 11px; padding: 4px 10px; }
-#pfl-ribbon .hist-seg.pfl-point-lock { border-color: #f5c542; }
-#pfl-ribbon .hist-seg.pfl-point-lock.current { box-shadow: inset 0 0 0 1px #f5c542; }
-#pfl-ribbon .hist-lock { margin: 0 5px 0 0; }
-#pfl-ribbon .hist-frequency b { color: #f5c542; font-weight: 500; }
-/* Keep the editor beside the bottom rows of a tall chart. */
-@container (min-width: 1200px) {
-  #pfl-lock-panel { position: sticky; top: 54px; }
+#pfl-stale .btn { font-size: 11px; padding: 4px 10px; line-height: 15px; }
+/* The chart, sized like the Browse matrix panel (cells ~70px on a 1600px window), and beside it the
+   lock box while it is open (web/js/preflop_lock.js). */
+.pfl-board { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: 14px; }
+.pfl-chart { flex: 1 1 0; min-width: 0; max-width: 940px; }
+#pfl-lock { flex: 0 0 300px; }
+#pfl-lock .lock-panel { margin: 0; padding: 0; border: 0; }
+#pfl-lock .lock-head { flex-wrap: wrap; white-space: nowrap; }
+#pfl-lock .lock-unlock { margin-left: auto; }
+/* beside the open box the chart can be small: the letters follow its width. The row above keeps the width
+   it had, or the button that opened the box would slip from under the mouse */
+@media (min-width: 761px) {
+  .pfl-main:has(#pfl-lock:not(.hidden)) > :is(.pfl-nodehead, #pfl-locks) { max-width: 940px; }
+  .pfl-board:has(> #pfl-lock:not(.hidden)) .matrix { container-type: inline-size; }
+  .pfl-board:has(> #pfl-lock:not(.hidden)) .cell .tag { padding: min(3px, .5cqw) min(5px, .8cqw); font-size: min(14px, 2.9cqw); }
+  .pfl-board:has(> #pfl-lock:not(.hidden)) .cell .sub { padding: min(2px, .3cqw) min(5px, .8cqw); font-size: min(11px, 2.2cqw); }
 }
-/* No room beside a full-size chart (BESIDE_WIDTH in preflop_locks.js): the
-   box opens above it, as low as it can be, because it moves the chart. */
-@container (max-width: 1199px) {
-  #pfl-lock-panel { flex: 1 1 100%; order: -1; max-width: var(--grid-width, 940px); padding: 8px 12px; box-sizing: border-box;
-    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-  #pfl-lock-panel .lock-head, #pfl-lock-panel .lk-for { margin: 0; }
-  #pfl-lock-panel .lock-body { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-  #pfl-lock-panel .lk-actions { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 6px 22px; margin: 0; }
-  #pfl-lock-panel .lk-how, #pfl-lock-panel .lk-sumrow { margin: 0; }
-  #pfl-lock-panel .lk-how { flex: 1 1 auto; justify-content: flex-start; }
-  #pfl-lock-panel .btn-row { flex: 0 1 270px; margin: 0; }
-  .pfl-chart { row-gap: 8px; }
-  .pfl-grid-wrap { flex-basis: 100%; }
+/* a phone has it under the chart, as low as it can be */
+@media (max-width: 760px) {
+  #pfl-lock { flex: 1 0 100%; margin: 12px 0 0; }
+  #pfl-lock .lk-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 6px 22px; }
 }
+/* a hand that a lock sets by itself */
+.pfl-chart .cell.hand-set::after { content: ''; position: absolute; top: 3px; right: 4px; z-index: 4;
+  width: 6px; height: 6px; border-radius: 50%; background: #f5c542; box-shadow: 0 0 0 1px #000a; pointer-events: none; }
+/* the locks have a line of their own, only while there are any or a change of them to take back */
+#pfl-locks { display: flex; margin: 0 0 8px; }
+/* a decision that is locked, and how its actions were played before the locks */
+#pfl-ribbon .hist-lock { margin: 0 auto 0 0; color: #f5c542; letter-spacing: .04em; }
+#pfl-ribbon .hist-frequency small { display: inline-block; min-width: 5.6em; font-size: 9px; color: var(--ink-faint); }
+#pfl-ribbon .hist-chip.taken .hist-frequency small { color: inherit; opacity: .75; }
 .pfl-gridbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#pfl-rangeseg:empty { display: none; }
+#pfl-evnote { font-size: 11px; }
+#pfl-evnote:empty { margin-left: -8px; } /* no gap for it; hiding it would silence its first words */
+@media (max-width: 760px) {
+  .pfl-chart .cell.hand-set::after { top: 2px; right: 1px; width: 4px; height: 4px; }
+}
 .pfl-model-manager-open { margin-bottom: 8px; }
 .pfl-model-manager { width: min(540px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); margin: auto; padding: 18px; box-sizing: border-box;
   border: 1px solid var(--line2); border-radius: 7px; background: var(--panel); color: var(--ink); font: 12px var(--font-body); box-shadow: 0 16px 60px #0009; }
@@ -2018,6 +2015,7 @@ button.lb-go:hover { background: var(--panel2); }
 .pfe-settings, .pfe-ranges { min-width: 0; }
 .pfe-settings .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .pfe-settings .field-grid input, .pfe-settings .field-grid select { width: 100%; min-width: 0; }
+.pfe-needs { margin-left: 3px; font-size: 9px; color: #f5c542; }
 .pfe-ranges #pfl-paint { max-width: 520px; }
 .pfe-ranges .seg { flex-wrap: wrap; }
 .pfe-preview-seat { display: flex; align-items: center; gap: 8px; margin: 8px 0; color: var(--ink-dim); }
@@ -2109,15 +2107,6 @@ button.lb-go:hover { background: var(--panel2); }
 /* the legend shares .legend with the Browse matrix key */
 #pfl-legend { max-width: 940px; }
 #pfl-legend .key.dim { color: var(--ink-dim); }
-/* the EV view's color scale, with marks at its ends, its middle and a quarter
-   of the way out in bb (the colors go by the square root) */
-#pfl-legend .pfl-ev-key { align-items: flex-start; flex-wrap: wrap; }
-.pfl-ev-scale { position: relative; flex: 0 0 auto; width: 200px; max-width: calc(100% - 28px); height: 27px; margin: 0 14px; }
-#pfl-legend .pfl-ev-scale i { display: block; width: 100%; height: 12px; }
-.pfl-ev-scale b { position: absolute; top: 14px; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
-#pfl-evnote { font-size: 11px; }
-#pfl-evnote:empty { margin-left: -8px; } /* no gap for it; hiding it would silence its first words */
-#pfl-rangeseg:empty { display: none; }
 #pfl-export { width: 100%; }
 /* Pre-solved GTO charts as the range source: a seat without a chart is folded
    automatically; "no chart" stays readable while the rest of the seat dims */
@@ -2125,17 +2114,18 @@ button.lb-go:hover { background: var(--panel2); }
 #pfl-ribbon .hist-seg.forced .hist-head span, #pfl-ribbon .hist-seg.forced .hist-chip { opacity: .55; }
 #pfl-ribbon .hist-head .no-chart { color: #c9a45c; text-transform: none; }
 .pfl-source select { font-weight: 600; }
-/* the narrowest phones: a line of its own, so its words are whole */
+/* the narrowest phones: the choice has a line of its own, so its words are whole, and a long label stands over its box */
 @media (max-width: 374px) {
   .pfl-source { flex-wrap: wrap; gap: 4px 14px; }
   .pfl-source select { min-width: 100%; }
   .pfl-side .pfl-grid2 > label { flex-wrap: wrap; }
 }
 #pfl-source-hint { font-size: 11px; line-height: 1.4; margin: -4px 0 6px; }
+/* a folder of ranges as the range source; its name can be long */
 #pfl-pio .btn-row { justify-content: space-between; font-size: 12px; overflow-wrap: anywhere; }
 #pfl-pio-walk select { min-width: 0; }
 #pfl-pio-walk p { font-size: 11px; line-height: 1.5; margin: 6px 0; }
-#pfl-gridcap { overflow-wrap: anywhere; }
+#pfl-nodetitle { overflow-wrap: anywhere; }
 @media (max-width: 1100px) { .pfl-layout { grid-template-columns: 1fr; } }
 
 .pfl-unavailable { padding: 14px 16px; margin-top: 12px; border: 1px solid #74603d; border-radius: 5px; background: #28251e; color: #cec7b9; font-size: 12px; line-height: 1.6; }
@@ -2154,7 +2144,6 @@ button.lb-go:hover { background: var(--panel2); }
 .pfe-contextual-inputs input, .pfe-contextual-inputs select { width: 100%; min-width: 0; box-sizing: border-box; }
 #pfe-contextual-status { font-variant-numeric: tabular-nums; }
 .pfl-context-note { margin-top: 5px; color: #aaa; line-height: 1.4; }
-.pfl-hand.numbers { font-size: 12px; color: var(--ink); }   /* of a hand that a finger picked */
 .model-evidence { margin: 6px 0; border: 1px solid var(--line2); border-radius: 4px; background: var(--panel2); font-size: 11px; color: var(--ink-dim); }
 .model-evidence summary { cursor: pointer; padding: 6px 8px; line-height: 1.5; overflow-wrap: anywhere; }
 .model-evidence summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -2194,24 +2183,7 @@ button.lb-go:hover { background: var(--panel2); }
 
 /* Early strategy snapshots retain visible provenance through preflop export. */
 .pfl-preview-note { margin: 6px 0; padding: 7px 9px; border-left: 3px solid #bd9851; background: #bd985112; color: #dac89e; font-size: 11px; line-height: 1.4; }
-/* One row between the strip and the chart, as wide as the chart (pixel_grid.js sets --grid-width):
-   on the left what the chart shows and how far to trust it, on the right what can be done with it. */
-.pfl-main > .pfl-nodehead, #pfl-locks, #pfl-study { max-width: var(--grid-width, 940px); box-sizing: border-box; }
-.pfl-main > .pfl-nodehead { gap: 6px 10px; flex-wrap: wrap; align-items: center; justify-content: flex-start; margin: 0 0 8px; }
-.pfl-gridbar .seg button, .pfl-nodehead .view-menu-btn { padding: 4px 12px; line-height: 15px; }
-#pfl-lock-open { display: inline-flex; align-items: center; gap: 6px; }
-#pfl-lock-open .lock-badge { margin: -3px 0; line-height: 13px; } /* the row stays as high as without it */
-/* drawn, because the arrow of a font comes out in another size here than on "copy range" */
-#pfl-lock-open .lock-caret { border: 3px solid transparent; border-top: 4px solid; border-bottom: 0; }
-#pfl-lock-open.open .lock-caret { transform: rotate(180deg); }
-/* a word on the state of the numbers; its tooltip says the rest */
-.pfl-state { flex: none; padding: 3px 7px; border-radius: 3px; background: #bd985126; color: #dac89e; cursor: help;
-  font-family: var(--font-disp); font-size: 10px; font-weight: 700; letter-spacing: .1em; line-height: 15px; }
-.pfl-state.old { background: rgba(245,197,66,.14); color: #f5c542; }
-.pfl-state:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-.pfl-main #pfl-nodetitle { flex: 0 1 auto; }
-.pfl-main #pfl-nodetitle:empty { display: none; }
-.pfl-nodetools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-left: auto; }
+#pfl-node-evidence { flex: none; }
 /* The node's evidence, shrunk to a link: its tooltip holds the text. */
 .model-evidence-link { padding: 2px 4px; border: 0; border-radius: 3px; background: none; cursor: help;
   font: inherit; font-size: 11px; color: var(--ink-faint); text-decoration: underline dotted; text-underline-offset: 3px; }
@@ -2255,13 +2227,13 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
 
 /* Flag rare branches without adding a separate study workflow. */
 /* A line the solution (almost) never plays is not solved (web/js/preflop_reach.js). */
-/* A warning icon above the chart, and in Browse's "Solve further" row; its tooltip holds the explanation. */
-.pfl-reach-warning, .sg-hands { display: inline-flex; align-items: center; justify-content: center; flex: none;
+/* A warning icon in the row above the chart; its tooltip holds the explanation. */
+.pfl-reach-warning { display: inline-flex; align-items: center; justify-content: center; flex: none;
   width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: none; cursor: help; color: #c9b27a; }
-.pfl-reach-warning.unsolved, .sg-hands { color: #e0a43a; }
-.pfl-reach-warning:hover, .sg-hands:hover { background: #e0a43a26; }
-.pfl-reach-warning:focus-visible, .sg-hands:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
-/* "How to study this line": a link beside the warning icon opens the by-hand steps under it. */
+.pfl-reach-warning.unsolved { color: #e0a43a; }
+.pfl-reach-warning:hover { background: #e0a43a26; }
+.pfl-reach-warning:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+/* "How to study this line": a link beside it opens the by-hand steps under the row. */
 .pfl-study-open { flex: none; padding: 2px 7px; border: 1px solid #74603d; border-radius: 3px; background: #e0a43a14;
   color: #efca80; font: inherit; font-size: 11px; cursor: pointer; }
 .pfl-study-open:hover, .pfl-study-open[aria-expanded="true"] { background: #e0a43a2e; }
@@ -2307,11 +2279,13 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
 .pfl-icm .chk input { width:auto; }
 .pfl-icm label[hidden], .pfl-icm details[hidden] { display:none; }
 .pfl-icm .pfl-icm-stage { margin-top:7px; }
-.pfl-side .pfl-icm .pfl-icm-stage select { flex:1; width:auto; min-width:0; }
+/* (no width of its own: the longest choice would make the page wider than a phone) */
+.pfl-side .pfl-icm .pfl-icm-stage select { flex:1; width:0; min-width:0; }
 .pfl-icm .pfl-icm-adv { margin-bottom:0; }
 .pfl-icm .pfl-icm-adv label { margin-top:6px; }
 .pfl-icm .pfl-icm-adv input { flex:none; width:90px; }
 .pfl-icm .pfl-icm-adv .pfl-icm-pay { flex-direction:column; align-items:stretch; gap:0; }
+.pfl-icm .pfl-icm-adv .pfl-icm-pay input { width:100%; margin-top:4px; }
 .pfl-icm textarea { width:100%; box-sizing:border-box; resize:vertical; background:var(--panel2); color:var(--ink);
   border:1px solid var(--line2); border-radius:3px; padding:4px 6px; font-size:11px; line-height:1.5;
   min-height:0; margin-top:4px; }
@@ -2344,6 +2318,15 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
 .setup-format { display: flex; align-items: center; gap: 12px; }
 .setup-format .seg button { padding: 5px 13px; }
 .setup-format .seg small { font-size: 8px; letter-spacing: .12em; opacity: .75; margin-left: 2px; }
+/* One menu of sizes for the three seats, or one for each. */
+.sizes-for { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.sizes-for .seg button { padding: 5px 11px; }
+.sizes-for .seg button:disabled { opacity: .45; cursor: not-allowed; }
+#panel-sizes:not(.apart) .sizes-seat, #panel-sizes.apart .sizes-all { display: none; }
+#view-setup.players-3 #panel-sizes.apart .sizes-table th:first-child { width: 98px; }
+#view-setup .sizes-seat td:first-child { overflow: hidden; text-overflow: ellipsis; }
+#view-setup .sizes-seat[data-kind="bet"]:not([data-seat="0"]) td { padding-top: 10px; }
+.setup-format .seg { flex: none; }
 /* A stack box named after its seat; the name is typed in place. */
 #view-setup.players-3 #panel-money .field-group:first-of-type {
   flex-basis: 100%; grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2356,8 +2339,8 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
 }
 .four-dead { margin-top: 10px; }
 .four-dead input { flex: 1; min-width: 0; }
-.own-size-toggle { margin: 0 0 7px; }
-.sizes-table .own-size-row td:first-child { white-space: normal; overflow-wrap: anywhere; }
+.four-size-toggle { margin: 0 0 7px; }
+.sizes-table .four-seat-row td:first-child { white-space: normal; overflow-wrap: anywhere; }
 #four-estimate {
   margin-top: 12px; padding: 8px 10px; border-left: 2px solid var(--accent);
   background: var(--bg2); color: var(--ink); line-height: 1.5; font-size: 12px; overflow-wrap: anywhere;
@@ -2387,10 +2370,6 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
   .setup-format { flex-wrap: wrap; }
   #view-setup.players-4 #panel-money .field-group:first-of-type { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #view-setup.players-4 #panel-money .field-group:first-of-type > label:first-of-type { grid-column: 1 / -1; }
-}
-@media (max-width: 480px) {
-  #view-setup #preset-select { flex: 1 1 150px; }   /* room for its words, else a line of its own */
-  #view-setup .sizes-table :is(th, td) { padding-inline: 3px; }
 }
 .solve-adv { margin-top: 8px; }
 .solve-adv > summary { cursor: pointer; font-size: 11px; color: var(--ink-faint); letter-spacing: .08em; text-transform: uppercase; }
@@ -2484,16 +2463,11 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
 .bs-browse-points .bs-best, .bs-browse-points b { color: var(--ink); }
 .bs-note { font-size: 10px; }
 .bs-error { color: #ef7878; margin-top: 6px; overflow-wrap: anywhere; }
-/* Solve further: one row in the action panel, its layout is that of Find best size (subgame.js) */
-.sg-box .bs-browse-head { flex-wrap: wrap; margin-bottom: 0; }
-.sg-summary { flex: 1; min-width: 0; color: var(--ink-dim); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.sg-error:empty { display: none; }
-@media (max-width: 640px) {
-  .sg-summary { order: 1; flex-basis: 100%; }
-  .sg-summary:empty { display: none; }
-  .sg-title + .info-dot { margin-right: auto; }
-}
-/* other bet sizes at a decision (resize.js) */
+/* closer from here and other bet sizes at a decision (resize.js) */
+.rz-closer { margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.rz-closer .bs-browse-head { min-height: 24px; margin-bottom: 0; }
+.rz-closer .bs-browse-head > :last-child:not(.info-dot) { margin-left: auto; }
+.rz-closer .rz-says { margin-top: 2px; }
 .rz-toggle { font: inherit; color: var(--ink); }
 .rz-box.open .lock-caret { transform: rotate(90deg); }
 .rz-box:not(.open) .bs-browse-head { margin-bottom: 0; }
@@ -2506,7 +2480,7 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
 .rz-table td:last-child { width: 52px; padding-right: 0; }
 .rz-table .rz-own { color: var(--ink-dim); }
 .rz-table .rz-best { color: var(--accent); font-weight: 600; }
-/* A PioSOLVER tree in Setup or a folder of ranges in the Preflop Lab */
+/* A PioSOLVER tree in Setup (pio_import.js) or a folder of ranges in the Preflop Lab (pio_folder.js) */
 .pio-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); margin: auto; padding: 18px; overflow-y: auto;
   border: 1px solid var(--line2); border-radius: 7px; background: var(--panel); color: var(--ink); font: 13px/1.5 var(--font-body); box-shadow: 0 16px 60px #0009; }
 .pio-dialog::backdrop { background: #0009; }
@@ -2528,8 +2502,7 @@ label.icm-rake-off input, label.icm-rake-off select { opacity: .45; pointer-even
   .pio-dialog [data-pio="file"] { grid-column: 1 / -1; margin: 0; }
 }
 .pio-notes { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--ink-dim); font-size: 12px; line-height: 1.5; }
-.pio-notes .model-evidence-link:not(:hover) { color: var(--ink-dim); }
-.pio-missing { margin-top: 4px; color: #e0a43a; }
+.pio-notes ul { margin: 4px 0 0 18px; }
 .pio-notes[hidden] { display: none; }
 @media (max-width: 900px) { .bs-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .report-entry.report-variant { margin-left: 14px; }
@@ -2861,19 +2834,6 @@ table.sr-table tr[data-card]:hover td { background: var(--panel2); }
   .mh-list th { letter-spacing: .1em; }
   .mh-list td.net, .mh-list th.net { padding-right: 9px; }
 }
-/* narrower still: a column's name takes a second line before the list sticks out */
-@media (max-width: 1360px) {
-  .mh-list:not(.mh-leaks) th { white-space: normal; vertical-align: bottom; }
-  .mh-list th button[data-sort] { text-align: inherit; }
-  .mh-list .mh-solve .mh-bar { width: 90px; }
-}
-/* an upright tablet: no date, as on a phone, and long words go on in a second line */
-@media (min-width: 761px) and (max-width: 980px) {
-  .mh-list:not(.mh-leaks) > thead th:nth-child(2), .mh-list:not(.mh-leaks) > tbody > tr.mh-row > td:nth-child(2) { display: none; }
-  .mh-list:not(.mh-leaks) > tbody > tr.mh-row > td:nth-child(8) { white-space: normal; min-width: 71px; }
-  .mh-list:not(.mh-leaks) .mh-solve { flex-wrap: wrap; gap: 3px 7px; }
-  .mh-list:not(.mh-leaks) .mh-solve .mh-bar-t { margin-left: 0; }
-}
 .mh-list .nw, .mh-open .nw { white-space: nowrap; }
 .mh-list .ok, .mh-open .ok { color: #5ca75f; }
 /* a small loss is yellow; :not(.btn) because a small button is .sm too and must keep its own text color */
@@ -3156,7 +3116,7 @@ table.sr-table tr[data-card]:hover td { background: var(--panel2); }
 .mh-why .bh .sum em { font: 12px var(--font-body); font-style: normal; color: var(--ink-dim); }
 .mh-why .rows { display: grid; grid-template-columns: max-content max-content 70px 1fr; column-gap: 10px; row-gap: 5px; align-items: center; padding: 9px 10px 10px; }
 .mh-why > .sm-note { padding: 8px 10px 9px; }
-.mh-why .l { font-size: 12px; color: var(--ink); white-space: nowrap; }
+.mh-why .rows .l { font-size: 12px; color: var(--ink); white-space: nowrap; }
 .mh-why .n { font: 600 12px var(--font-data); font-variant-numeric: tabular-nums; text-align: right; color: var(--ink); white-space: nowrap; }
 .mh-why .n.cost { color: var(--ink-dim); }
 .mh-why .bar { height: 9px; background: #0c0d0c; border-radius: 2px; overflow: hidden; }
@@ -3167,6 +3127,9 @@ table.sr-table tr[data-card]:hover td { background: var(--panel2); }
 .mh-why .sep { grid-column: 1 / -1; height: 1px; margin: 3px 0; background: var(--line2); }
 .mh-why .l.net { color: var(--ink-dim); }
 .mh-why .t.net { grid-column: 3 / 5; color: var(--ink); }
+/* three players: the table of Browse's popup and the verdict under it */
+.mh-why .ways { padding: 9px 10px 0; }
+.mh-why .ways-foot { padding: 4px 10px 9px; font-size: 11.5px; line-height: 1.3; color: var(--ink); }
 /* a WHY line is one tip target: its four cells stay cells of the block's grid */
 .mh-why .wr { display: contents; }
 .mh-why .wr[data-tip] > * { cursor: help; }
@@ -3184,13 +3147,15 @@ table.sr-table tr[data-card]:hover td { background: var(--panel2); }
 #tip:has(.mh-who) .rep-tip-heading > .dim { width: 0; min-width: 100%; }
 #tip .mh-who { display: flex; align-items: flex-start; gap: 10px 16px; }
 #tip .mh-who > div:last-child { min-width: 0; max-width: 100%; }
-#tip .mh-who .g { flex: none; display: grid; grid-template-columns: repeat(13, 21px); grid-auto-rows: 17px; gap: 1px; }
-#tip .mh-who .g i { position: relative; isolation: isolate; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #1b1d1b; color: #f2f2f2; font: 500 8px var(--font-data); font-style: normal; letter-spacing: -.02em; }
-#tip .mh-who .g i.no { color: #5c5c5c; }
+/* the chart itself, and the one in Browse's hand popup (.why-vs) */
+#tip .mh-who .g, .why-vs .g { flex: none; display: grid; grid-template-columns: repeat(13, 21px); grid-auto-rows: 17px; gap: 1px; }
+#tip .mh-who .g i, .why-vs .g i { position: relative; isolation: isolate; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #1b1d1b; color: #f2f2f2; font: 500 8px var(--font-data); font-style: normal; letter-spacing: -.02em; }
+#tip .mh-who .g i.no, .why-vs .g i.no { color: #5c5c5c; }
 /* in the range: a block as tall as the hand's weight there; in the line: that
-   block's left part, as wide as the share of the hand that is in the line */
-#tip .mh-who .g i::before, #tip .mh-who .g i::after { content: ''; position: absolute; z-index: -1; left: 0; bottom: 0; height: calc(var(--h, 0) * 1%); }
-#tip .mh-who .g i::before { width: 100%; background: #4a4f4b; }
+   block's left part, as wide as the share of the hand that is in the line (in
+   the popup a part of the block for every line, side by side) */
+#tip .mh-who .g i::before, #tip .mh-who .g i::after, .why-vs .g i::before, .why-vs .g i s { content: ''; position: absolute; z-index: -1; left: 0; bottom: 0; height: calc(var(--h, 0) * 1%); }
+#tip .mh-who .g i::before, .why-vs .g i::before { width: 100%; background: #4a4f4b; }
 #tip .mh-who .g i::after { width: calc(var(--w, 0) * 1%); background: var(--c); }
 #tip .mh-who .k { display: grid; grid-template-columns: minmax(0, auto) auto auto auto; column-gap: 14px; row-gap: 2px; align-items: baseline; }
 #tip .mh-who .k.c3 { grid-template-columns: minmax(0, auto) auto auto; }
@@ -3266,6 +3231,7 @@ table.sr-table tr[data-card]:hover td { background: var(--panel2); }
 .sz .rp em { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 600 11px var(--font-data); font-variant-numeric: tabular-nums; color: #fff; }
 .sz .pill { height: 20px; border-radius: 3px; text-align: center; font: 600 11px/20px var(--font-data); font-variant-numeric: tabular-nums; background: #262b28; color: #b4b4b4; white-space: nowrap; }
 .sz .pill.best { line-height: 20px; color: #fff; }
+.sz .note { grid-column: 1 / -1; margin-top: 3px; color: var(--ink-dim); line-height: 1.45; }
 .sz-link { padding: 0; border: 0; border-bottom: 1px dotted #8ccfc3; background: none; font: 11px var(--font-body); color: #8ccfc3; cursor: help; }
 /* no room for the names beside the columns: each name over its row */
 @container (max-width: 459px) {
@@ -3552,12 +3518,16 @@ button.lh-step:hover { border-color: var(--accent); }
 #tip .mh-tip > span:not(:nth-child(4n + 1)) { text-align: right; font-family: var(--font-data); font-variant-numeric: tabular-nums; }
 #tip .mh-tip > span { white-space: nowrap; }
 #tip .mh-tip > span.me { font-weight: 600; }
-/* the list of hands needs up to 960 px, so the sessions stand above it here,
-   in one row: many of them would push it far down */
+/* the list of hands needs up to 965 px beside the sessions */
 @media (max-width: 1260px) {
   .mh { grid-template-columns: minmax(0, 1fr); }
   .mh-side { position: static; max-height: none; }
+  .mh-main { overflow-x: auto; }
+  .mh-open .hd, .mh-open .st { grid-template-columns: 66px minmax(0, 1fr) 100px 200px 72px; }
+  .mh-table { max-width: 560px; }
+  .mh-bar { width: 90px; }
 }
+/* above the list the sessions stand in one row, or many of them would push it far down */
 @media (min-width: 761px) and (max-width: 1260px) {
   .mh-side { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 0 10px; }
   .mh-side > * { grid-column: 1 / -1; }
@@ -3566,12 +3536,6 @@ button.lh-step:hover { border-color: var(--accent); }
   .mh-drop br { display: none; }
   #mh-sessions { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
   .mh-lib { flex: 0 0 auto; min-width: 190px; max-width: 300px; margin: 0; }
-}
-@media (max-width: 1100px) {
-  .mh-main { overflow-x: auto; }
-  .mh-open .hd, .mh-open .st { grid-template-columns: 66px minmax(0, 1fr) 100px 200px 72px; }
-  .mh-table { max-width: 560px; }
-  .mh-bar { width: 90px; }
 }
 
 /* SHARE SOLVES: the top bar's opt-in switch and its panel (web/js/share.js) */
@@ -3687,13 +3651,9 @@ button.lh-step:hover { border-color: var(--accent); }
   .mh-drop br { display: none; }
   #mh-sessions { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin: 0 -12px; padding: 2px 12px; }
   #mh-sessions::-webkit-scrollbar { display: none; }
-  .mh-lib { flex: 0 0 auto; min-width: 156px; max-width: 78%; margin: 0; padding: 9px 32px 9px 11px; border-radius: 10px; }
+  .mh-lib { flex: 0 0 auto; min-width: 156px; max-width: 78%; margin: 0; padding: 9px 26px 9px 11px; border-radius: 10px; }
   .mh-del { opacity: .7; width: 26px; height: 26px; }
   .mh-main { padding: 12px 12px 14px; overflow-x: visible; }
-  /* the progress of a check: the bar takes what STOP leaves, the words go under them */
-  .mh-prog.on { display: flex; flex-wrap: wrap; gap: 6px 9px; }
-  .mh-prog.on .mh-progbar { flex: 1 1 60px; width: auto; }
-  .mh-prog.on > span:last-child { flex: 1 0 100%; }
   .mh-short, .mh-tiles { border-radius: 10px; }
   .mh-tiles div { padding: 8px 9px; }
   .mh-tiles b { font-size: 16px; }
@@ -3806,8 +3766,6 @@ button.lh-step:hover { border-color: var(--accent); }
 .pr-dots i.ok { background: #5ca75f; } .pr-dots i.sm { background: #e0b84a; } .pr-dots i.bg { background: #e05548; }
 .pr-dots i.on { outline: 2px solid var(--ink); outline-offset: 2px; }
 .pr-blank { min-height: 300px; display: grid; place-content: center; justify-items: center; gap: 12px; font-size: 13px; text-align: center; }
-.pr-bar { width: 260px; max-width: 70vw; height: 6px; border-radius: 3px; background: #0c0c0c; overflow: hidden; }
-.pr-bar i { display: block; height: 100%; background: var(--accent); transition: width .4s linear; }
 .pr-play { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 470px), 1fr)); gap: 0 18px; align-items: start; }
 .pr-play .pr-table { grid-column: 1; grid-row: 1; }
 .pr-dock { grid-column: 1; grid-row: 2; border-top: 1px solid var(--line); margin-top: 8px; padding-top: 4px; }
@@ -3970,7 +3928,6 @@ button.lh-step:hover { border-color: var(--accent); }
 .rd-sheet .c { flex: 1 0 100%; margin-top: 2px; color: var(--ink-dim); }
 .rd-sheet .c b { color: var(--ink); }
 .rd .nw, .pr-box .nw { white-space: nowrap; }
-.rd .k .nw { display: inline-block; }   /* or the "?" lifts the word before it by a pixel */
 .rd-say .nw .mh-cd:last-of-type { margin-right: 0; }   /* the full stop follows the card */
 
 .rd-ask .q { margin-bottom: 10px; font-size: 15px; font-weight: 600; color: var(--ink); }
@@ -4015,8 +3972,7 @@ button.lh-step:hover { border-color: var(--accent); }
 .rd-row .look { font: 700 9.5px var(--font-disp); letter-spacing: .12em; text-align: right; color: var(--ink-dim); }
 .rd-row:hover .look { color: var(--accent); }
 
-.pr-list td.net em { font: 400 11px var(--font-body); color: var(--ink-dim); }
-@media (max-width: 800px) { .pr-list td.net em { white-space: normal; } }   /* or these rows are wider than the others */
+.pr-list .c-r em { font: 400 11px var(--font-body); color: var(--ink-dim); }
 
 @media (max-width: 760px) {
   .pr-box .f .info-dot { flex: none; }
@@ -4046,5 +4002,20 @@ button.lh-step:hover { border-color: var(--accent); }
   .rd-row .said:empty, .rd-row .at, .rd-row .look { display: none; }
   .rd-row .cost { grid-area: 1 / 3; }
   .pr-list .c-r em { display: none; }   /* a phone writes "right" behind every round */
-  .pr-list .c-l.a-player::after { content: " lost on average"; }
 }
+
+/* Solve further: one row in the action panel, its layout is that of Find best size (subgame.js) */
+.sg-box .bs-browse-head { flex-wrap: wrap; margin-bottom: 0; }
+.sg-summary { flex: 1; min-width: 0; color: var(--ink-dim); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sg-error:empty { display: none; }
+@media (max-width: 640px) {
+  .sg-summary { order: 1; flex-basis: 100%; }
+  .sg-summary:empty { display: none; }
+  .sg-title + .info-dot { margin-right: auto; }
+}
+.pfl-reach-warning, .sg-hands { display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: none; cursor: help; color: #c9b27a; }
+.pfl-reach-warning.unsolved, .sg-hands { color: #e0a43a; }
+.pfl-reach-warning:hover, .sg-hands:hover { background: #e0a43a26; }
+.pfl-reach-warning:focus-visible, .sg-hands:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.pr-bar { width: min(260px, 70vw); accent-color: var(--accent); }

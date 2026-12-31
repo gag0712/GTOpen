@@ -29,7 +29,7 @@ use solver::{
     Solver,
 };
 
-use crate::{bad_request, browse_lock, lock_unpoisoned, share, ApiError, AppState};
+use crate::{bad_request, browse_lock, lock_unpoisoned, ApiError, AppState};
 
 /// Finished splits kept for a return to the same decision.
 const CACHE: usize = 8;
@@ -153,7 +153,13 @@ async fn why_split(
     if lock_unpoisoned(&state.status).busy() {
         return Err(conflict(SOLVING));
     }
-    let me = state.why.newest.fetch_add(1, Ordering::SeqCst) + 1;
+    let me = {
+        // The one this replaces leaves without a word, so what it last said
+        // of itself goes now.
+        let mut progress = lock_unpoisoned(&state.why.progress);
+        *progress = WhyProgress::default();
+        state.why.newest.fetch_add(1, Ordering::SeqCst) + 1
+    };
     let app = state.clone();
     tokio::task::spawn_blocking(move || run(&app, me, &solver, &lock_gen, &req))
         .await
@@ -197,28 +203,20 @@ fn run(
     };
     let newest = || app.why.newest.load(Ordering::SeqCst) == me;
     let set = |p: WhyProgress| {
-        let mut prog = lock_unpoisoned(&app.why.progress);
+        let mut progress = lock_unpoisoned(&app.why.progress);
         if newest() {
-            *prog = p;
+            *progress = p;
         }
     };
     let locks = lock_gen.load(Ordering::Relaxed);
-    let runs = {
-        let st = lock_unpoisoned(&app.status);
-        if st.busy() {
-            return Err(conflict(MOVED));
-        }
-        st.solves
-    };
+    let runs = lock_unpoisoned(&app.status).solves;
     let plan = {
         let mut s = browse_lock(solver);
-        if lock_gen.load(Ordering::Relaxed) != locks || lock_unpoisoned(&app.status).busy() {
-            return Err(conflict(MOVED));
-        }
         // the pieces lean on suit-symmetric strategies, as /api/node does
         s.ensure_symmetric();
         if let Some(rare) = s.rare_step(&req.path).map_err(bad_request)? {
-            return Err(bad_request(never_solved(&s, &rare)));
+            let who = name_of(&s, rare.player);
+            return Err(bad_request(never_solved(&who, &rare)));
         }
         s.reasons_plan(&req.path, req.base, req.target)
             .map_err(bad_request)?
@@ -233,17 +231,13 @@ fn run(
         iteration: plan.iteration,
         locks,
     };
+    if let Some((_, hit)) = lock_unpoisoned(&app.why.cache)
+        .iter()
+        .find(|(k, _)| k.same(&key))
     {
-        // A refinement or undo can change play without advancing iteration.
-        // Serialize both cache hits and publication with the strategy swap.
-        let _session = current_session(app, solver, locks, runs, &newest)?;
-        if let Some((_, hit)) = lock_unpoisoned(&app.why.cache)
-            .iter()
-            .find(|(k, _)| k.same(&key))
-        {
-            // `guard` resets progress even on a hit that skips the loop.
-            return Ok(hit.clone());
-        }
+        // A superseded worker does not clear progress on exit; this cache hit
+        // finishes without running the loop, so `guard` resets it on drop.
+        return Ok(hit.clone());
     }
     // Validate `req.groups` before `line_copy` so bad groups never pay for a
     // private solve; `copy` shares the same `Arc<Spot>`, so `acc` fits both.
@@ -334,7 +328,6 @@ fn run(
         result.show_as(&plan);
     }
     let result = Arc::new(result);
-    let _session = current_session(app, solver, locks, runs, &newest)?;
     let mut cache = lock_unpoisoned(&app.why.cache);
     // splits of spots that are gone, or of strategies that have moved, go first
     cache.retain(|(k, _)| {
@@ -356,29 +349,33 @@ fn run(
     Ok(result)
 }
 
-/// For a sentence about a rare step: who takes it, on which street, and how
-/// often.
-fn seldom(solver: &Solver, rare: &RareStep) -> (String, &'static str, String) {
-    let who = match &solver.positions {
-        Some(names) => names[rare.player as usize].clone(),
-        None => ["OOP", "IP"][rare.player as usize].to_string(),
-    };
-    let street = ["flop", "turn", "river"][(rare.street as usize).min(2)];
-    (who, street, how_seldom(rare.share))
+/// What a sentence calls a player of a two-player solve.
+pub(crate) fn name_of(solver: &Solver, player: u8) -> String {
+    match &solver.positions {
+        Some(names) => names[player as usize].clone(),
+        None => ["OOP", "IP"][player as usize].to_string(),
+    }
 }
 
-/// "only 1.2%", and for what would read "0.0%" the words for it.
+/// For a sentence about a rare step: on which street it is taken, and how
+/// often.
+fn seldom(rare: &RareStep) -> (&'static str, String) {
+    let street = ["flop", "turn", "river"][(rare.street as usize).min(2)];
+    (street, how_seldom(rare.share))
+}
+
 pub(crate) fn how_seldom(share: f32) -> String {
     if share < 0.001 {
-        "less than 0.1%".into()
+        "less than 0.1%".to_string()
     } else {
         format!("only {:.1}%", share * 100.0)
     }
 }
 
-/// Words for a decision that sits behind a step nobody was trained on.
-pub(crate) fn never_solved(solver: &Solver, rare: &RareStep) -> String {
-    let (who, street, often) = seldom(solver, rare);
+/// Words for a decision that sits behind a step of `who` nobody was trained
+/// on.
+pub(crate) fn never_solved(who: &str, rare: &RareStep) -> String {
+    let (street, often) = seldom(rare);
     format!(
         "Nothing after \"{}\" on the {street} is solved: {who} takes it {often} of the time. \
          To study this line, give that action some weight in NODE LOCKING on the {street} and solve again.",
@@ -386,15 +383,15 @@ pub(crate) fn never_solved(solver: &Solver, rare: &RareStep) -> String {
     )
 }
 
-/// Words for solving further from such a decision: that makes the play right,
-/// not the hands that get there.
-pub(crate) fn leftover_hands(solver: &Solver, rare: &RareStep) -> String {
-    let (who, street, often) = seldom(solver, rare);
+/// Words for solving on from such a decision: that makes the play right, not
+/// the hands that get there.
+pub(crate) fn leftover_hands(who: &str, rare: &RareStep) -> String {
+    let (street, often) = seldom(rare);
     format!(
         "{who} takes \"{}\" on the {street} {often} of the time, so the hands that get here are \
-         leftovers, not a real range. SOLVE finds the right play for these hands, but it cannot \
-         change them. To study this line, give that action some weight in NODE LOCKING on the \
-         {street} and solve again.",
+         not reliable. Solving closer finds the right play for these hands, it does not change \
+         them. To study this line, give that action some weight in NODE LOCKING on the {street} \
+         and solve again.",
         rare.action
     )
 }
@@ -406,29 +403,6 @@ impl Drop for Raise<'_> {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
     }
-}
-
-// LOAD, RE-SOLVE, refinement and undo serialize changes under the session
-// lock. Recheck even for work too short for a watcher to have run.
-fn current_session<'a>(
-    app: &'a AppState,
-    solver: &Arc<Mutex<Solver>>,
-    locks: u64,
-    runs: u32,
-    newest: &dyn Fn() -> bool,
-) -> Result<std::sync::MutexGuard<'a, Option<crate::Session>>, ApiError> {
-    let session = lock_unpoisoned(&app.session);
-    if !newest() {
-        return Err(conflict(SUPERSEDED));
-    }
-    let same = session.as_ref().is_some_and(|s| {
-        Arc::ptr_eq(&s.solver, solver) && s.lock_gen.load(Ordering::Relaxed) == locks
-    });
-    let status = lock_unpoisoned(&app.status);
-    if !same || status.busy() || status.solves != runs {
-        return Err(conflict(MOVED));
-    }
-    Ok(session)
 }
 
 /// The private copy for `plan`'s decision: the kept one when it still fits,
@@ -458,7 +432,24 @@ fn line_copy(
     let actions = plan.unsolved();
     let from = Arc::downgrade(solver);
     let mut solved_to = lock_unpoisoned(&app.status).exploit_pct;
-    let current_session = || current_session(app, solver, locks, runs, newest);
+    // LOAD and RE-SOLVE clear the private copy under the session lock.
+    // A fast worker can finish before its watcher ever runs. Check under
+    // that same lock when taking or publishing a copy so an old worker
+    // cannot evict the new session's copy or put the previous one back.
+    let current_session = || {
+        let session = lock_unpoisoned(&app.session);
+        if !newest() {
+            return Err(conflict(SUPERSEDED));
+        }
+        let same = session.as_ref().is_some_and(|s| {
+            Arc::ptr_eq(&s.solver, solver) && s.lock_gen.load(Ordering::Relaxed) == locks
+        });
+        let status = lock_unpoisoned(&app.status);
+        if !same || status.busy() || status.solves != runs {
+            return Err(conflict(MOVED));
+        }
+        Ok(session)
+    };
     {
         let _session = current_session()?;
         let mut kept = lock_unpoisoned(&app.why.aside);
@@ -513,7 +504,7 @@ fn line_copy(
     if cancelled() {
         return Err(conflict_reason());
     }
-    share::make_way(app);
+    crate::share::make_way(app);
     let (stop, over) = (AtomicBool::new(false), AtomicBool::new(false));
     std::thread::scope(|sc| {
         // the solve only looks at the flag: something has to raise it
@@ -615,7 +606,8 @@ fn against(
         }
         s.ensure_symmetric();
         if let Some(rare) = s.rare_step(&req.path).map_err(bad_request)? {
-            return Err(bad_request(never_solved(&s, &rare)));
+            let who = name_of(&s, rare.player);
+            return Err(bad_request(never_solved(&who, &rare)));
         }
         let plan = s
             .reasons_plan(&req.path, req.base, req.target)
@@ -704,6 +696,13 @@ fn against(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rare_actions_do_not_round_down_to_zero() {
+        assert_eq!(super::how_seldom(0.00001), "less than 0.1%");
+        assert_eq!(super::how_seldom(0.00099), "less than 0.1%");
+        assert_eq!(super::how_seldom(0.001), "only 0.1%");
+    }
+
     use super::*;
     use crate::{install_session, Session, StatusInfo};
     use solver::{Spot, SpotConfig};
@@ -817,6 +816,37 @@ mod tests {
             .unwrap();
         assert!(!Arc::ptr_eq(&view, &fresh));
         assert_eq!(lock_unpoisoned(&state.why.cache).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_was_replaced_is_not_left_running() {
+        let (state, solver, path) = ip_checks(0.4);
+        let first = || request(&solver, path.clone());
+        let known = why_split(State(state.clone()), Json(first()))
+            .await
+            .unwrap();
+        // the next one is under way ...
+        *lock_unpoisoned(&state.why.progress) = WhyProgress {
+            running: true,
+            done: 3,
+            total: 9,
+            ..Default::default()
+        };
+        // ... when the first is asked again, which is remembered
+        let again = why_split(State(state.clone()), Json(first()))
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&known, &again));
+        assert!(!why_progress(State(state.clone())).await.0.running);
+        // or when one is asked that cannot be answered
+        lock_unpoisoned(&state.why.progress).running = true;
+        let nobody_acts = vec![PathStep::Action { index: 0 }, PathStep::Action { index: 0 }];
+        let ask = WhyRequest {
+            path: nobody_acts,
+            ..first()
+        };
+        assert!(why_split(State(state.clone()), Json(ask)).await.is_err());
+        assert!(!why_progress(State(state)).await.0.running);
     }
 
     #[tokio::test]

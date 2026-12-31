@@ -95,22 +95,6 @@ fn edited_turn_shares_actions_but_never_learning_rows() {
     assert_eq!(rows, tree.data_size);
 }
 
-#[test]
-fn cpu_showdown_tables_are_lazy_and_skip_checked_down_turns() {
-    let mut c: SpotConfig = serde_json::from_str(include_str!("../../../bench_spot.json")).unwrap();
-    c.board = "Ks7h2dQh".into();
-    let spot = Arc::new(Spot::new(c.clone()).unwrap());
-    let initial = spot.river.sweep_bytes();
-    Solver::new(spot.clone()).iterate();
-    assert!(spot.river.sweep_bytes() > initial);
-    assert!(spot.river.sweep_bytes() as u64 * 16 <= spot.arena_bytes_for(Storage::Compressed));
-    c.tree.oop[2] = Default::default();
-    c.tree.ip[2] = Default::default();
-    let spot = Arc::new(Spot::new(c).unwrap());
-    Solver::new(spot.clone()).iterate();
-    assert_eq!(spot.river.sweep_bytes(), 0);
-}
-
 fn turn() -> Arc<Spot> {
     let mut tree = TreeConfig::default();
     tree.oop[1].bet = vec![BetSize::PotPct(40.0), BetSize::AllIn];

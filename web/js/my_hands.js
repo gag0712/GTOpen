@@ -4,8 +4,8 @@
 // A file is read in the browser (`hand_history.js`) and kept on the server as
 // a session (`/api/hands/*`, saves/hands/, never in git). CHECK walks every
 // hand down the game open in the Preflop Lab (`walkPreflop`), then the
-// server's hands worker solves the flop of every hand that two players took
-// there and prices each of the user's decisions (`crates/server/src/hands.rs`).
+// server's hands worker solves the flop of every hand that two or three
+// players took there and prices each of the user's decisions (`crates/server/src/hands.rs`).
 // The arithmetic and the words are in `hand_check.js` and `hand_words.js`;
 // this file is the page.
 //
@@ -16,15 +16,15 @@
 // A session of hands typed in one by one (live_page.js) has `title`, the name
 // people read (the server keeps only plain letters in `name`), and `live`, the
 // table they were played at; its hands say `typed`.
-// A job's two ranges are kept once in `ranges` ('#3', or '#3+AsQd:0.05' with
+// A job's ranges (two, or three for a flop three players took) are kept once in `ranges` ('#3', or '#3+AsQd:0.05' with
 // the user's own cards added), since many hands reach the flop by one line.
 
 import { api } from './api.js';
-import { mostlyTour, readHistory, sessionLabel, usualBb } from './hand_history.js';
+import { readHistory, sessionLabel, usualBb } from './hand_history.js';
 import { siteNumber, textOf } from './hand_sites.js';
 import {
   walkPreflop, flopJob, handScore, regraded, sessionSummary, counted,
-  gameNotes, gameFit, STREET_NAME, bbText, NOISE_BB, ADDED_WEIGHT, browseMenus, browseCell,
+  gameNotes, gameFit, STREET_NAME, bbText, NOISE_BB, browseMenus, browseCell, ADDED_WEIGHT, THREE_LEVEL, isThreeJob, jobNow, threeOnFlop, threeSpot, threeNote, withSideGame, atTheFlop,
 } from './hand_check.js';
 import { writtenOver } from './file_name.js';
 import { preWords, timeline, num } from './hand_words.js';
@@ -33,25 +33,23 @@ import { tableHtml, cardHtml as card, cardsHtml as cards } from './hand_table.js
 import { leaksOf, sortLeaks, statsOf, GROUPS, CHART_SPOTS, chartSpots, chartOf, chartWords } from './hand_leaks.js';
 import { textOn } from './cell_text.js';
 import { lacksWhy, oldRules } from './hand_why.js';
-import { lacksOdds, bareOdds, lacksCutEq, CUT_EQ_LEVEL } from './hand_odds.js';
-import { evMode } from './postflop_ev.js';
+import { lacksOdds, bareOdds, lacksCutEq, CUT_EQ_LEVEL, oddsLevel } from './hand_odds.js';
 import { WHO_LEVEL, lacksWho } from './hand_who.js';
-import { THREE_LEVEL, browseThree, spotOf, threeJob, threeOnFlop } from './hand_three.js';
 import { SIZES_LEVEL, lacksSizes } from './hand_sizes.js';
 import { SPANS, TREND_HANDS, periodsOf, trendsOf, niceTop, shortDay } from './hand_trend.js';
 import { NUMBERS, FEW, poolOf, median, modelOf } from './hand_pool.js';
 import {
-  handPanel, verdictOf, lossClass, youHtml, solveWords, barHtml, decisionTip, WHY_LEVEL, ODDS_LEVEL, RULES_LEVEL,
+  handPanel, verdictOf, lossClass, youHtml, solveWords, barHtml, decisionTip, whyLevel, RULES_LEVEL,
 } from './hand_panel.js';
+import { clockText } from './report_labels.js';
+import { numberOf } from './street_report.js';
 import { initLivePage, PHONE } from './live_page.js';
-import { sideGameName } from './preflop_side_game.js';
-import { EV_SERVER_LEVEL } from './preflop_ev_grid.js';
+import { sideGamePlayed } from './preflop_side_game.js';
 import {
   emptyFilter, keeps, anyOn, isOn, KINDS, kindText, toggle, toggleShape, SHAPES, gridClass, pickCounts, seatsOf, daysOf, dayBefore,
   POTS, PARTS, FLOPS, STREETS, LOSSES, NOTES,
 } from './hand_filter.js';
 import { TAGS, NOTE_MAX, markOf, changed, isMarked, markWords } from './hand_mark.js';
-import { timeLeft } from './time_left.js';
 
 /** Said where a hand typed in has no ending. */
 const NO_END_TYPED = 'You did not say who won this hand. CHANGE THIS HAND adds it.';
@@ -65,7 +63,7 @@ const NET_TIP = 'What you won or lost in the hand, in big blinds: what you took 
  *  that found no GTOpen is tried again, in ms. */
 const NOTE_WAIT = 700, NOTE_AGAIN = 5000;
 /** The server that keeps tags and notes. */
-const NOTE_LEVEL = 41;
+const NOTE_LEVEL = 62;
 /** Rows drawn before SHOW ALL is pressed. */
 const ROWS_SHOWN = 200;
 /** Leaks drawn before SHOW ALL is pressed. */
@@ -226,8 +224,9 @@ export function ranText(seconds) {
  */
 /** How the flops of a check are solved, as kept between visits: the order
  *  ('quickest' first, or the 'file' order), whether a flop may be solved on
- *  the processor (`gpuOnly` says no), and whether the flops that three
- *  players saw are solved too (`three`, unless the user took the tick away). */
+ *  the processor (`gpuOnly` says no), and whether the flops that three players
+ *  took are solved with the others (`three`, unless the user took the tick
+ *  away). */
 export function readOpts(text) {
   let o = {};
   try { o = JSON.parse(text || '{}') || {}; } catch { /* the defaults */ }
@@ -248,9 +247,27 @@ export const OPTS_LEVEL = 18;
  *  the flops sized up (`work`, the share of the work done) the clock goes by
  *  size, because the quickest-first order keeps the long solves for the end. */
 export function secondsLeft(run) {
-  if (!run || !(run.done > 0) || !(run.seconds > 0)) return null;
+  // (flops left out as too big take no time and say nothing about the rest)
+  if (!run || !(run.done > (run.left || 0)) || !(run.seconds > 0)) return null;
   if (run.work > 0) return run.seconds * (1 - Math.min(run.work, 1)) / run.work;
   return (run.total - run.done) * run.seconds / run.done;
+}
+
+/** The same with what the flop on the solver says of itself (`flopLeft`): the
+ *  last flop's time is all there is, and before that it can only take longer. */
+export function checkLeft(run) {
+  const all = secondsLeft(run), own = run?.flopLeft;
+  if (own == null) return all;
+  if (run.done + 1 >= run.total) return own;
+  return all == null ? null : Math.max(all, own);
+}
+
+/** How the flop on the solver is doing, for one that takes a while: "0.82% so
+ *  far", and its own time while the check's is not known yet. */
+export function flopText(run) {
+  if (!run?.slow || run.flopPct == null) return '';
+  const own = checkLeft(run) == null ? timeLeft(run.flopLeft) : '';
+  return `${run.flopPct.toFixed(2)}% so far${own ? `, ${own} for this flop` : ''}`;
 }
 
 /** How full the progress bar of a check is, 0 to 1: the share of the flops
@@ -269,21 +286,26 @@ export function busyText(run) {
   return `checking hands · flop ${many(Math.min(run.done + 1, run.total))} of ${many(run.total)}`;
 }
 
+/** About how long is left, in words. */
+export function timeLeft(seconds) {
+  if (!(seconds > 0)) return '';
+  if (seconds < 90) return 'about a minute left';
+  if (seconds < 3600 * 1.5) return `about ${Math.round(seconds / 60)} min left`;
+  return `about ${(seconds / 3600).toFixed(1)} hours left`;
+}
+
 // ------------------------------------------------------------ ranges --
 
 // The job as the server takes it: the ranges written out.
-function unpackJob(job, ranges, withLab = false) {
+export function unpackJob(job, ranges, withLab = false) {
   const full = ref => {
     if (typeof ref !== 'string' || ref[0] !== '#') return ref;
     const [ix, add] = ref.slice(1).split('+');
     return (ranges[+ix] || '') + (add ? `,${add}` : '');
   };
   const { added, lab, ...rest } = job;
-  if (job.three) {
-    // (three players: nothing for SHARE SOLVES)
-    const { spot } = job.three;
-    return { ...rest, three: { ...job.three, spot: { ...spot, ranges: spot.ranges.map(full) } } };
-  }
+  // (a flop of three players names no Lab export: SHARE SOLVES is for two)
+  if (isThreeJob(job)) return { ...rest, spot: { ...job.spot, ranges: job.spot.ranges.map(full) } };
   const out = { ...rest, spot: { ...job.spot, range_oop: full(job.spot.range_oop), range_ip: full(job.spot.range_ip) } };
   // the Preflop Lab export the flop was built from, untouched: with SHARE
   // SOLVES on, the server gives that situation to the pool on a new random
@@ -300,6 +322,8 @@ function unpackJob(job, ranges, withLab = false) {
 
 /** The tag of a hand whose flop was left out by GPU only. */
 const TOO_BIG = 'too big for the GPU';
+/** The hands a check still has a flop to solve for (`rowsOf` says which). */
+const isWaiting = r => r.waits;
 
 /**
  * The line under a checked hand whose flop could not be solved again: the
@@ -319,27 +343,35 @@ export function refreshNote(flop) {
 /**
  * One row per hand: the hand, its score, and its decisions in order with
  * what was said about each (`entries[i].d`, missing where nothing was
- * checked). `running`: a check is on, or the id of the one hand whose flop is
- * being solved. `three` says what a check does with the flops of three players:
- * solves them ('on'), leaves them to the button under each hand ('off'), or
- * cannot solve them (null, an older GTOpen program). `waits`: the hand's flop
- * is one CHECK THE REST would solve. Pure: the page and the session list both
- * use it.
+ * checked). `running`: the ids of the hands whose flops are being solved (a
+ * Set), or true for a check that this page did not start: then every hand
+ * that waits. `three`: what a check does with the flops three players took,
+ * which it solves with the others ('on') or leaves to the button under each
+ * hand ('off'); null for a GTOpen program that cannot solve them. `waits`: this
+ * hand's flop is being solved, or CHECK THE REST would solve it. Pure: the page
+ * and the session list both use it.
  */
-export function rowsOf(doc, results, running = false, three = null) {
+export function rowsOf(doc, results, running = false, three = 'on') {
   const now = part => (part?.decisions ? { ...part, decisions: part.decisions.map(regraded) } : part);
-  return (doc.hands || []).map((hand, n) => {
-    const pre = now(doc.pre?.[hand.id] || null);
-    const job = doc.jobs?.[hand.id] || null;
+  return (doc.hands || []).map((played, n) => {
+    const pre = now(doc.pre?.[played.id] || null);
+    const job = jobNow(doc.jobs?.[played.id] || null, played), hand = withSideGame(played, job);
     // a flop left out as too big for the graphics card is not solved yet:
     // the row says why, and CHECK THE REST tries it again
     const got = job ? results?.[hand.id] || null : null;
     const flop = got?.left ? null : now(got);
-    // a flop of three: one a session checked before they were solved has too
-    const of3 = !!job?.three || (!job && threeOnFlop(hand, pre));
-    // the worker names the player whose bet ended the check by their place
-    if (flop?.cut && job?.three) flop.cut = { ...flop.cut, pos: job.three.spot.seats[flop.cut.seat] };
-    const score = pre ? handScore(hand, pre, flop, doc.skips?.[hand.id]) : null;
+    // a three-player flop this computer has no room for: checked before the
+    // flop only, and the tag says why
+    const big3 = got?.left === 'three';
+    // (one of a session checked before such flops were solved has no job yet)
+    const of3 = isThreeJob(job) || (!job && threeOnFlop(played, pre)), left3 = of3 && three === 'off';
+    const left = !flop && !big3 && (job ? !left3 : of3 && three === 'on');
+    const solving = !flop && (running === true ? left : !!running && running.has(played.id));
+    const waits = left || solving;
+    const skip = big3 ? `${got.error || 'This three-player flop is too big for this computer.'} The play before the flop was checked.`
+      : left3 && !got && !solving ? 'Three players took this flop, and such flops are left out of the check. CHECK THIS FLOP under the hand solves this one alone.'
+        : doc.skips?.[hand.id];
+    const score = pre ? handScore(hand, pre, flop, skip) : null;
     const entries = timeline(hand);
     const before = pre?.decisions || [], after = (flop?.ok && flop.decisions) || [];
     let i = 0, j = 0;
@@ -356,25 +388,30 @@ export function rowsOf(doc, results, running = false, three = null) {
     let tag = score?.tag || null, why = score?.why || null;
     // typed in after the session was checked
     if (doc.pre && !pre) { tag = 'not checked yet'; why = 'This hand was typed in after the others were checked. CHECK THE NEW HANDS checks it.'; }
-    const solving = running === true || running === hand.id;
-    if (score && of3 && !flop && !got?.left && three !== 'on' && !solving) {
-      tag = 'preflop only';
-      why = three ? 'Three players saw this flop, and those are left out of the check. CHECK THIS FLOP under the hand solves this one alone.' : 'Three players saw the flop.';
-    } else if (score && (job || of3) && !flop && (!tag || of3)) {
+    if (score && !flop && (job ? !tag : waits || solving)) {
       if (got?.left) {
         tag = TOO_BIG;
-        why = `${got.error || 'This flop is too big for the graphics card.'} It was left out because GPU only is ticked. CHECK THE REST tries it again, which helps once other programs have let go of the card. Untick GPU only to solve it on the processor, which is slow.`;
+        why = `${got.error || 'This flop is too big for the graphics card.'} It was left out because GPU only is ticked. ${left3 ? 'CHECK THIS FLOP' : 'CHECK THE REST'} tries it again, which helps once other programs have let go of the card. Untick GPU only to solve it on the processor, which is slow.`;
       } else {
         tag = solving ? 'flop being solved' : 'flop not solved yet';
         why = solving ? 'This hand’s flop is waiting for its solve.'
-          : of3 ? 'Three players saw this flop, and it is not solved yet. CHECK THE REST solves it with the others, CHECK THIS FLOP solves it alone.'
-            : 'The check stopped before this hand’s flop was solved. CHECK THE REST solves it.';
+          : !job ? 'Three players took this flop, and this session was checked before GTOpen solved such flops. CHECK THE REST solves it with the others, CHECK THIS FLOP solves it alone.'
+            : `The check stopped before this hand’s flop was solved. CHECK THE REST solves it${of3 ? ' with the others, CHECK THIS FLOP solves it alone' : ''}.`;
       }
     }
     const any = entries.some(e => e.d);
-    const waits = !flop && (of3 ? three === 'on' : !!job);
-    return { n, hand, score, entries, worst, lost: score?.lost || 0, net: handNet(hand), tag, why, job, flop, any, of3, waits };
+    return { n, hand, score, entries, worst, lost: score?.lost || 0, net: handNet(hand), tag, why, job, flop, any, big3, of3, waits };
   });
+}
+
+/** The jobs a check has to solve. `mode` 'big3' tries the three-player flops
+ *  again that were too big for this computer; every other one tries those too
+ *  big for the card again. `only`: the ids of the hands it is for. `three`: as
+ *  in `rowsOf`; what is left out by choice ('off') is left out of 'big3' too. */
+export function toSolve(jobs, results, { mode, only = null, three = 'on' } = {}) {
+  const again = (r, j) => (r?.left === 'three' ? mode === 'big3'
+    : (!r || (!!r.left && mode !== 'big3')) && (three !== 'off' || !isThreeJob(j)));
+  return Object.values(jobs || {}).filter(j => again(results?.[j.id], j) && (!only || only.has(j.id)));
 }
 
 /** What the session list shows for a session, kept in its document. */
@@ -383,37 +420,34 @@ export function summaryOf(doc, rows) {
   const base = { hands: doc.hands?.length || 0, date: first?.date || '', bb: doc.bb || 0, ...(doc.title ? { title: doc.title, typed: true, last: doc.hands?.at(-1)?.date || '', live: doc.live } : {}) };
   if (!doc.pre) return { ...base, checked: false };
   const sum = sessionSummary(rows.filter(r => r.score).map(r => r.score));
-  const waiting = rows.filter(r => r.waits).length;
+  const waiting = rows.filter(isWaiting).length;
   return { ...base, checked: true, lost: sum.lost, per100: sum.per100, counted: sum.checked + sum.partly, waiting };
 }
 
-/** What makes the Lab's game the one it is: its rules and player models. A short
- *  number (FNV-1a), because it is kept with every session. */
-const rulesOf = game => {
-  const text = JSON.stringify([game.config, game.seats]);
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  return (h >>> 0).toString(36);
-};
-
-/** A preflop game whose seats can still gain more than this between them (bb a
- *  hand) gets a tag: ten times the target of a solve. */
+/** A preflop solve that is this far from done (bb a hand, all seats together)
+ *  is too rough to check hands against without a word: ten times the target. */
 export const ROUGH_GAP = 0.05;
 
-/** What the seats that the solver plays can still gain, together (bb a hand);
- *  0 when it was not measured. Also 0 with a player model that rules only some
- *  of its seat's play: what the seat gives away there is in the sum. */
+/** What the seats of a preflop game can still gain (bb a hand, together); 0
+ *  when it reached its target, when nothing says, and in a game with a player
+ *  model or a frozen seat, where that seat's own losses are counted in. */
 export function gameGap(game) {
-  const part = s => !s.frozen && s.profile && s.profile.response?.adaptive_from == null && (s.profile.buckets || []).some(b => !b);
-  return (game.seats || []).some(part) ? 0 : +game.publication?.gap_total || 0;
+  const p = game.publication;
+  const fixed = (game.seats || []).some(s => s.profile || s.frozen);
+  return !p || p.converged || fixed ? 0 : +p.gap_total || 0;
 }
 
-/** The tag of a game that is far from solved ('' for one that is close).
+/** The tag of a game that was stopped early ('' for one that was solved well).
  *  `then`: what that means where it is shown, and what to do about it. */
-export function roughTag(gap, then = 'So its play before the flop is rough, and so are the ranges it brings to the flop. Press RE-SOLVE in the Preflop Lab and let it run, then check your hands against it.') {
+export function roughTag(gap, then = 'So its play before the flop is rough, and so are the ranges it brings to the flop. Press RE-SOLVE in the Preflop Lab and let it run on before you check hands against it.') {
   if (!(gap > ROUGH_GAP)) return '';
-  return ` <span class="mh-tag warn" data-tip="This game is only roughly solved: the seats the solver plays could still gain ${gap.toFixed(gap >= 1 ? 1 : 2)} bb a hand between them, and in a finished solve it is less than 0.005. ${then}">rough solve</span>`;
+  const left = gap >= 1 ? gap.toFixed(1) : gap.toFixed(2);
+  return ` <span class="mh-tag warn" data-tip="This game was stopped early: its seats could still gain ${left} bb a hand between them, and a finished solve is at 0.005. ${then}">rough solve</span>`;
 }
+
+/** What makes the Lab's game the one it is: its rules, player models and locks.
+ *  A short number, because it is kept with every session. */
+const rulesOf = game => numberOf(JSON.stringify([game.config, game.seats, game.locks]));
 
 // The game a check ran against, in a few words.
 function gameInfo(game) {
@@ -422,10 +456,15 @@ function gameInfo(game) {
   const ante = (+cfg.ante || 0) + (+cfg.bb_ante || 0);
   const models = (game.seats || []).some(s => s.profile || s.frozen);
   return {
-    seats, positions: cfg.positions || [], stack: cfg.stack, ante: +cfg.ante || 0, bb_ante: +cfg.bb_ante || 0, iteration: game.iteration, models, payouts: !!cfg.icm, rules: rulesOf(game), gap: gameGap(game),
-    text: `${seats} seats, ${num(cfg.stack)} bb${ante ? `, ante ${num(ante)}` : ''}${cfg.icm ? `, tournament payouts${cfg.icm.bounties ? ' and bounties' : ''}` : ''}${sideGameName(cfg) ? `, ${sideGameName(cfg)}` : ''}`,
+    seats, positions: cfg.positions || [], stack: cfg.stack, ante: +cfg.ante || 0, bb_ante: +cfg.bb_ante || 0, iteration: game.iteration, models, locks: !!(game.locks?.length || game.locks_moved), payouts: !!cfg.icm,
+    ...(cfg.side_game ? { sideGame: true } : {}),
+    gap: gameGap(game), rules: rulesOf(game),
+    text: `${seats} seats, ${num(cfg.stack)} bb${ante ? `, ante ${num(ante)}` : ''}${cfg.icm ? `, tournament payouts${cfg.icm.bounties ? ' and bounties' : ''}` : ''}${sideGamePlayed(cfg) ? `, ${sideGamePlayed(cfg)}` : ''}`,
   };
 }
+
+/** The session was deleted in another window: the program is not too old then. */
+const isGone = e => e?.status === 404 && /no such session/.test(e.message);
 
 /** The Lab still holds the game `was`, and did not solve it from the start
  *  again (it may have gone on). */
@@ -441,6 +480,7 @@ const isGameOf = (was, now) => !!was && was.text === now.text && String(was.posi
 function plain(e) {
   if (e?.plain) return e.message;
   if (e?.status === 0) return 'GTOpen is not answering. Is it still running?';
+  if (isGone(e)) return 'This session is not there any more: it was deleted in another window.';
   if (e?.status === 404 || e?.status === 405) return 'This needs the newer GTOpen program: close GTOpen, start it again, then refresh this page.';
   const text = String(e?.message || e || 'something went wrong');
   return text.replace(/^\d{3} — /, '');
@@ -460,9 +500,11 @@ function rangeBook(ranges) {
   const where = new Map(ranges.map((text, i) => [text, i]));
   return text => { if (!where.has(text)) { where.set(text, ranges.length); ranges.push(text); } return where.get(text); };
 }
-/** A job of three as the session keeps it: its ranges by their place. */
+/** A three-player job as the session keeps it: its ranges by their place, the
+ *  user's added cards beside the reference. */
 function bookThree(job, exp, keep) {
-  job.three.spot.ranges = exp.ranges.map((text, i) => `#${keep(text)}${i === job.hero && job.added ? `+${job.combo}:${ADDED_WEIGHT}` : ''}`);
+  job.spot.ranges = exp.ranges.map(text => `#${keep(text)}`);
+  if (job.added) job.spot.ranges[job.hero] += `+${job.combo}:${ADDED_WEIGHT}`;
   return job;
 }
 
@@ -489,11 +531,11 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     // widest that gives three bars)
     tby: null,
     // the opponents: counted in this session or in all of them, whose hands
-    // are read when they are asked for (`rows`: the same hands as the filters take them)
-    pool: { all: false, hands: null, rows: null, seats: null, unread: 0, round: 0, reading: null, key: '', got: null },
+    // are read when they are asked for
+    pool: { all: false, hands: null, key: '', got: null },
     game: undefined, gameWhy: '', run: null, note: '', noteFor: null, old: false, addNote: '',
     opts: readOpts(store?.getItem(OPTS_KEY)), level: 0,
-    // can this GTOpen use a graphics card at all? (an older one does not say)
+    // whether this GTOpen can use a graphics card at all (an older one does not say)
     card: true,
     // the blocks of an opened hand the user folded to one line
     fold: readFold(store?.getItem(FOLD_KEY)),
@@ -503,9 +545,9 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   const keepOpts = () => { try { store?.setItem(OPTS_KEY, JSON.stringify(S.opts)); } catch { /* kept for this visit only */ } };
   // an older GTOpen program takes no order and no GPU only: the choice is not shown
   const canChoose = () => S.level >= OPTS_LEVEL;
-  // without the part for graphics cards "GPU only" would stop every check
-  const gpuOnly = () => S.card && S.opts.gpuOnly;
-  // what a check does with the flops of three players (`rowsOf`)
+  // a GTOpen without the part for graphics cards would leave out every flop
+  const gpuOnly = () => S.opts.gpuOnly && S.card;
+  // what a check does with the flops three players took (`rowsOf`)
   const three = () => (S.level < THREE_LEVEL ? null : S.opts.three ? 'on' : 'off');
   let stopAsked = false;
 
@@ -526,7 +568,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       const list = await api.handsList();
       S.sessions = list.sessions || [];
       S.card = list.card !== false;
-      S.pool.hands = S.pool.rows = S.pool.seats = null; S.pool.round++;
+      S.pool.hands = null;
       S.old = false;
       if (S.view === 'them' && S.pool.all && S.doc && !S.open) renderList();   // counts them again
     } catch (e) {
@@ -538,9 +580,14 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     return wrong;
   }
 
-  /** The line that says what went wrong: beside CHECK, or under the hand it
-   *  is about (`id`), where its button was pressed. */
+  /** The line that says what went wrong: beside CHECK, or under the hand it is
+   *  about (`id`), where its button was pressed. */
   function tell(text, id = null) { S.note = text; S.noteFor = id; }
+  /** The same about the check of the session `name`. The user may have gone to
+   *  another one: its page would show this as its own. */
+  function told(name, text, id = null) {
+    if (S.name === name) tell(text, id); else toast(`“${titleOf(name)}”: ${text}`, true);
+  }
 
   async function select(name) {
     closeMark();
@@ -554,22 +601,27 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       S.doc = got.doc; S.results = got.results || {};
       takeMarks(got.notes, asked);
       rebuild();
-    } catch (e) { tell(plain(e)); }
+    } catch (e) {
+      tell(plain(e));
+      if (isGone(e)) await loadSessions();
+    }
     renderSide(); render();
     refreshGame();
     // a check that ended while no page was open left its numbers out of the list
-    // (what is left to solve is counted with the flops of three, whatever the choice is now)
-    // (the server may hand a number back a hair off its last digit: that alone is no reason to write)
-    const was = S.doc?.summary, left = S.rows.filter(r => !r.flop && (r.job || r.of3)).length;
-    if (was?.checked && !S.run && (left < was.waiting || !(Math.abs(summaryOf(S.doc, S.rows).lost - was.lost) < 1e-6))) {
-      const st = await api.handsStatus().catch(() => null);
-      if (st && !st.running && S.name === name) await finish(name);
+    if (S.doc?.summary?.checked && !S.run) {
+      // (what is left to solve is counted with the flops of three, whatever the choice is now)
+      const was = S.doc.summary, now = summaryOf(S.doc, rowsOf(S.doc, S.results, false, three() && 'on'));
+      // (the server may hand a number back a hair off its last digit: that alone is no reason to write)
+      if (now.waiting < was.waiting || !(Math.abs(now.lost - was.lost) < 1e-6)) {
+        const st = await api.handsStatus().catch(() => null);
+        if (st && !st.running && S.name === name) await finish(name);
+      }
     }
   }
 
   const runningHere = () => !!S.run && S.run.name === S.name;
   function rebuild() {
-    S.rows = S.doc ? withMarks(rowsOf(S.doc, S.results, runningHere() && (S.run.one || true), three())) : [];
+    S.rows = S.doc ? withMarks(rowsOf(S.doc, S.results, runningHere() && (S.run.ids || true), three())) : [];
     S.counts = null;
   }
 
@@ -627,11 +679,14 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       const ended = [];
       let endings = 0;
       for (const [name, doc] of docs) {
-        const n = fillEnds(doc.hands, read);
-        if (!n) continue;
-        await api.handsSave(name, doc, false);
-        if (S.name === name) { S.doc = doc; rebuild(); }
-        endings += n;
+        if (!fillEnds(doc.hands, read)) continue;
+        await inTurn(async () => {
+          // once more: reading them all took a while, and a hand may have come in
+          const now = (await api.handsGet(name)).doc;
+          endings += fillEnds(now.hands, read);
+          await api.handsSave(name, now, false);
+          if (S.name === name) { S.doc = now; rebuild(); }
+        });
         ended.push(name);
       }
       const ends = endsText(endings, ended);
@@ -641,7 +696,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       // named by the stakes most of the hands were played at (or as a
       // tournament), and their days
       const bb = usualBb(hands), label = sessionLabel(hands) || 'Hands';
-      const day = daysText(hands.map(h => h.date)) || dayText(new Date().toISOString());
+      const day = daysText(hands.map(h => h.date)) || dayText(clockText());
       let name = cleanName(`${label} ${day}`);
       const taken = S.sessions.map(s => s.name);
       for (let k = 2; writtenOver(taken, name); k++) name = cleanName(`${label} ${day} ${k}`);
@@ -663,20 +718,18 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   // A hand typed in (live_page.js) goes into a session of its own kind: a
   // new one, or the one the table's other hands are in. A changed hand takes
   // the old one's place under a new id, so nothing the check kept of the old
-  // hand is read for the new one.
-  let lastTyped = null;
-  /** A session as it is now: this page's copy knows nothing of a hand that came
-   *  in on another one (a phone beside the PC), and would write it away. */
-  const sessionNow = name => api.handsGet(name).catch(e => { throw e?.status === 404 ? say('This session is not there any more: it was deleted on another page.') : e; });
+  // hand is read for the new one. The session is read again before it is
+  // written back: this page's copy knows nothing of a hand that came in on
+  // another one (a phone beside the PC). Reading and writing are one turn
+  // (`inTurn`), so no other change of this page falls between the two.
+  let lastTyped = null, turns = Promise.resolve();
+  const inTurn = fn => (turns = turns.then(fn, fn));
   async function saveTyped({ hand, session, title, live, check: now, replaces }) {
-    let name = session, doc, results = {}, mine = null;
+    let name = session, doc, mine = null;
     if (name) {
       // the check writes the session back when it has walked its hands before the flop
       if (S.run?.phase === 'pre' && S.run.name === name) throw say('This session is being checked. Try again in a moment.');
       if (replaces) mine = await marksOn(name, replaces);
-      try { ({ doc, results = {} } = await sessionNow(name)); } catch (e) { throw say(plain(e)); }
-      const at = replaces ? doc.hands.findIndex(h => h.id === replaces) : -1;
-      if (at >= 0) { doc.hands[at] = hand; dropChecked(doc, replaces); } else doc.hands.push(hand);
     } else {
       // the names as they are now: another page (a phone) may have begun this
       // evening's session since this one read the list, and would lose it here
@@ -687,9 +740,22 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       for (; writtenOver(taken, name); k++) name = cleanName(`${base} ${k}`);
       doc = { v: 1, name, title: k > 2 ? `${title} (${k - 1})` : title, file: '', added: new Date().toISOString(), bb: hand.bb, hands: [hand] };
     }
-    doc.live = live;
-    doc.summary = summaryOf(doc, rowsOf(doc, results, false, three()));
-    try { await api.handsSave(name, doc, !session); } catch (e) { throw say(plain(e)); }
+    try {
+      await inTurn(async () => {
+        let results = {};
+        if (session) {
+          ({ doc, results = {} } = await api.handsGet(name));
+          const at = replaces ? doc.hands.findIndex(h => h.id === replaces) : -1;
+          if (at >= 0) { doc.hands[at] = hand; dropChecked(doc, replaces); } else doc.hands.push(hand);
+        }
+        doc.live = live;
+        doc.summary = summaryOf(doc, rowsOf(doc, results, false, three()));
+        await api.handsSave(name, doc, !session);
+      });
+    } catch (e) {
+      if (isGone(e)) await loadSessions();
+      throw Object.assign(say(plain(e)), { gone: isGone(e) });
+    }
     // the tag and the note are the user's own and go with a changed hand
     if (mine) {
       try { await api.handsNote(name, hand.id, mine); await api.handsNote(name, replaces, { tag: '', note: '' }); }
@@ -714,21 +780,26 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     const name = S.name;
     if (S.run || !S.doc?.hands.find(h => h.id === id)?.typed) return;
     try {
-      const { hands } = (await sessionNow(name)).doc;
-      if (hands.length === 1 && hands[0].id === id) return void remove(name);
-      if (!confirm('Delete this hand?\n\nThe hand and what was checked of it are removed from GTOpen.')) return;
-      // once more: the question may have stood there for a while
-      const { doc, results = {} } = await sessionNow(name);
-      doc.hands = doc.hands.filter(h => h.id !== id);
-      dropChecked(doc, id);
-      doc.summary = summaryOf(doc, rowsOf(doc, results, false, three()));
-      await api.handsSave(name, doc, false);
-      if (S.name === name) {
-        Object.assign(S, { doc, results, open: null, step: null });
-        rebuild();
-        if (S.marks[id]) mark(id, { tag: '', note: '' });
-      }
-    } catch (e) { toast(plain(e), true); }
+      await inTurn(async () => {
+        // as it is now, with what another page added
+        let { doc, results = {} } = await api.handsGet(name);
+        if (S.name !== name || S.run) return;
+        if (doc.hands.some(h => h.id === id)) {
+          if (doc.hands.length === 1) return void remove(name);
+          if (!confirm('Delete this hand?\n\nThe hand and what was checked of it are removed from GTOpen.')) return;
+          // once more: the question may have stood there for a while
+          ({ doc, results = {} } = await api.handsGet(name));
+          doc.hands = doc.hands.filter(h => h.id !== id);
+          dropChecked(doc, id);
+          doc.summary = summaryOf(doc, rowsOf(doc, results, false, three()));
+          await api.handsSave(name, doc, false);
+        }
+        if (S.name === name) { Object.assign(S, { doc, results, open: null, step: null }); rebuild(); if (S.marks[id]) mark(id, { tag: '', note: '' }); }
+      });
+    } catch (e) {
+      if (isGone(e) && S.name === name) return void await select(name);
+      toast(plain(e), true);
+    }
     await loadSessions();
     render();
   }
@@ -908,15 +979,15 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   });
 
   /** Every session's document, oldest first: the only place a session's hand
-   *  ids are, so each is read once per drop (the open one too: another page
-   *  may have changed it); one that cannot be read shuts nothing out. The list
-   *  is newest first, and going from the other end names a hand two sessions
-   *  share by the older. `unread` gets the names of those that could not be. */
-  async function sessionDocs(unread = []) {
+   *  ids are, so each is read once per drop (the open one too: a hand may have
+   *  come in on another page); one that cannot be read shuts nothing out. The
+   *  list is newest first, and going from the other end names a hand two
+   *  sessions share by the older. */
+  async function sessionDocs() {
     const docs = [];
     for (const s of [...S.sessions].reverse()) {
       const doc = (await api.handsGet(s.name).catch(() => null))?.doc;
-      if (doc) docs.push([s.name, doc]); else unread.push(s.name);
+      if (doc) docs.push([s.name, doc]);
     }
     return docs;
   }
@@ -926,6 +997,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     try {
       for (const [key, u] of unsaved) if (u.name === name) { clearTimeout(u.timer); unsaved.delete(key); }
       await writing;
+      await turns.catch(() => {});   // a hand on its way would bring the session back
       await api.handsDelete(name);
       if (S.name === name) await select(null);
       await loadSessions();
@@ -945,8 +1017,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     const game = await api.pfSession().catch(() => null);
     if (!game || game.state === 'running' || !(game.iteration > 0)) return 0;
     if (!isGameOf(doc.game, gameInfo(game))) return 0;
-    const cfg = game.config;
-    const io = walker();
+    const cfg = game.config, io = walker();
     const exportAt = memo(path => api.pfExport(path).catch(() => null));
     const keep = rangeBook(doc.ranges || (doc.ranges = []));
     const hands = new Map(doc.hands.map(h => [h.id, h]));
@@ -968,7 +1039,8 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   }
 
   /** CHECK: every hand before the flop, then the flops ('all'), only the
-   *  flops a stopped check left ('rest'), or the hands typed in since the
+   *  flops a stopped check left ('rest'), those with the three-player flops
+   *  that were too big for this computer ('big3'), or the hands typed in since the
    *  last check ('new': the others keep theirs, unless the Preflop Lab has
    *  another game open now, which checks every hand against that one). */
   async function check(mode) {
@@ -981,13 +1053,14 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     // with hands added to a checked session, the flops of those hands alone
     let only = null;
     try {
+      await turns.catch(() => {});   // a change on its way is written before the check writes
       // the session as it is now: since this page read it, another one may have
       // added hands, or checked it against another game, whose flops are others
       const { doc, results: solved } = await api.handsGet(name);
       let results = solved || {};   // of this session: the user may open another one meanwhile
       if (S.name === name) { S.doc = doc; S.results = results; rebuild(); }
       const fresh = doc.hands.filter(h => !doc.pre?.[h.id]);
-      if (mode !== 'rest') {
+      if (mode !== 'rest' && mode !== 'big3') {
         const game = await api.pfSession().catch(e => { throw e?.status === 400 ? say('No game is open in the Preflop Lab. Open or solve the game you play there first.') : e; });
         if (game.state === 'running') throw say('The Preflop Lab is solving. Check the hands when it has stopped.');
         if (!(game.iteration > 0)) throw say('The game in the Preflop Lab is not solved yet. Solve it there first.');
@@ -998,8 +1071,12 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         S.run.total = hands.length;
         let noEvs = false;
         // an older server has no values per action: the mix is still shown
-        const io = walker(path => api.pfActionEvs(path, S.level >= EV_SERVER_LEVEL ? { hands: false } : undefined).catch(e => { if (e?.status === 404 || e?.status === 405) { noEvs = true; return null; } throw e; }));
-        const exportAt = memo(path => api.pfExport(path)), exportThree = memo(path => api.pfExport3(path).catch(() => null));
+        const io = walker(path => api.pfActionEvs(path).catch(e => { if (e?.status === 404 || e?.status === 405) { noEvs = true; return null; } throw e; }));
+        // three players on the flop: an export of its own, and only a server
+        // that solves such a flop gets the job (an older one refuses the run).
+        // It is kept when such flops are left out: CHECK THIS FLOP needs it
+        const threes = three() != null;
+        const exportAt = memo(path => api.pfExport(path)), export3At = memo(path => api.pfExport3(path));
         const old = k => (adds ? doc[k] : null);
         const pre = { ...old('pre') }, skips = { ...old('skips') }, jobs = { ...old('jobs') };
         const ranges = [...(old('ranges') || [])], keep = rangeBook(ranges);
@@ -1008,17 +1085,14 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
           const w = await walkPreflop(hand, cfg, io);
           pre[hand.id] = { decisions: w.decisions, cut: w.cut, end: w.end };
           // a flop the user was in: a job for the worker, or why there is none
-          const setting = { held: w.end?.held, offset: cfg.positions.length - hand.n, game: cfg };
-          const exp3 = threeOnFlop(hand, pre[hand.id]) ? await exportThree(w.path) : null;
-          const job3 = exp3 && threeJob(hand, exp3, setting);
-          if (job3) jobs[hand.id] = bookThree(job3, exp3, keep);
-          else if (!w.cut && w.end.kind !== 'folded' && hand.board.length >= 3) {
+          if (!w.cut && w.end.kind !== 'folded' && hand.board.length >= 3) {
             let job;
             try {
-              const exp = w.end.two ? await exportAt(w.path) : null;
-              job = flopJob(hand, exp, setting);
+              const exp = w.end.two ? await exportAt(w.path) : threes && w.end.three ? await export3At(w.path) : null;
+              job = flopJob(hand, exp, { held: w.end.held, offset: cfg.positions.length - hand.n, game: cfg, three: threes });
             } catch { job = { skip: 'this flop cannot be built from the game' }; }
             if (job.skip) skips[hand.id] = job.skip;
+            else if (isThreeJob(job)) jobs[hand.id] = bookThree(job, await export3At(w.path), keep);
             else {
               // the ranges once per line; the user's added cards beside the reference
               const exp = await exportAt(w.path);
@@ -1037,78 +1111,77 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         // another game opened there meanwhile has answered for some of the hands
         const now = await api.pfSession().catch(e => (e?.status === 400 ? null : game));
         if (!sameGame(game, now)) throw say('The game in the Preflop Lab changed while your hands were checked against it. Nothing was changed here. Check them again.');
-        // hands typed in on another device meanwhile stay, and wait for their check
-        const { hands: held } = (await api.handsGet(name)).doc;
-        Object.assign(doc, { hands: held, game: info, pre, skips, jobs, ranges, noEvs });
-        if (!adds) { results = {}; if (S.name === name) S.results = results; }
-        rebuild();
-        doc.summary = summaryOf(doc, rowsOf(doc, results, false, three()));
+        // hands that came in meanwhile, on another page, are kept
+        doc.hands = (await api.handsGet(name)).doc.hands;
+        Object.assign(doc, { game: info, pre, skips, jobs, ranges, noEvs });
+        if (!adds) results = {};
+        if (S.name === name) { S.doc = doc; S.results = results; rebuild(); }
+        doc.summary = summaryOf(doc, rowsOf(doc, results, true, three()));
         await api.handsSave(name, doc, !adds);
       }
       if (mode === 'rest' && three() === 'on') {
-        const lacks = rowsOf(doc, results, false, 'on').filter(r => r.of3 && !r.job).map(r => r.hand);
-        if (lacks.length) {
-          // (without them the flops of two players still go on)
-          try { await addThree(name, doc, lacks); }
-          catch (e) { if (!summaryOf(doc, rowsOf(doc, results, false, 'off')).waiting) throw e; tell(plain(e)); }
-          if (stopAsked) throw say('Stopped. Nothing was changed.');
-        }
+        const lacks = rowsOf(doc, results).filter(r => r.waits && !r.job).map(r => r.hand);
+        // (without them the flops of two players still go on)
+        try { if (lacks.length) await addThree(name, doc, lacks); }
+        catch (e) { if (!rowsOf(doc, results).some(r => r.waits && r.job)) throw e; told(name, plain(e)); }
+        if (stopAsked) throw say('Stopped. Nothing was changed.');
       }
-      // not solved yet, or left out as too big for the card the last time
-      const todo = Object.values(doc.jobs || {}).filter(j => (!results[j.id] || results[j.id].left) && (!only || only.has(j.id)) && (!j.three || three() === 'on'));
+      const todo = toSolve(doc.jobs, results, { mode, only, three: three() });
       if (!todo.length) { S.run = null; await finish(name); return; }
       // the server takes 5,000 flops a run; CHECK THE REST goes on with the others
       const now = todo.slice(0, 5000);
       // a session checked before SHARE SOLVES was on names no Lab export yet
-      const unnamed = now.filter(j => !j.lab && !j.three);
-      if (namesLab() && unnamed.length) {
-        const named = await nameLab(doc, unnamed).catch(() => 0);
+      if (namesLab() && now.some(j => !j.lab && !isThreeJob(j))) {
+        const named = await nameLab(doc, now.filter(j => !j.lab && !isThreeJob(j))).catch(() => 0);
         if (stopAsked) throw say('Stopped. Nothing was changed.');
         // (that took a while: hands that came in meanwhile are kept here too)
         if (named) await api.handsGet(name).then(now => api.handsSave(name, Object.assign(doc, { hands: now.doc.hands }))).catch(() => {});
       }
-      // the page shows what the check has: after a look at another session it has read a copy of its own
-      if (S.name === name) { S.doc = doc; S.results = results; }
-      await api.handsRun(name, now.map(j => unpackJob(j, doc.ranges || [], namesLab())),
+      const hands = new Map(doc.hands.map(h => [h.id, h]));
+      await api.handsRun(name, now.map(j => unpackJob(jobNow(j, hands.get(j.id)), doc.ranges || [], namesLab())),
         canChoose() ? { order: S.opts.order, gpu_only: gpuOnly() } : {});
-      S.run = { name, phase: 'flop', done: 0, total: now.length, seconds: 0, seen: 0, since: Date.now() };
+      S.run = { name, phase: 'flop', done: 0, total: now.length, seconds: 0, seen: 0, since: Date.now(), ids: new Set(now.map(j => j.id)) };
       rebuild(); render(); renderSide();
       poll();
     } catch (e) {
       S.run = null;
-      tell(plain(e));
+      if (isGone(e) && S.name === name) return void await select(name);
+      told(name, plain(e));
       rebuild(); render(); renderSide();
     }
   }
 
-  /** The jobs of these hands' flops of three, for a session checked before
-   *  GTOpen solved them: each hand is walked down the game again for its
+  /** The jobs of these hands' three-player flops, for a session checked before
+   *  GTOpen solved such flops: each hand is walked down the game again for its
    *  three ranges, so the game open now has to be the session's. */
   async function addThree(name, doc, hands) {
     const game = await api.pfSession().catch(() => null);
-    if (game?.state === 'running') throw say('The Preflop Lab is solving. A flop with three players can be checked when it has stopped.');
-    if (!game || !isGameOf(doc.game, gameInfo(game))) {
-      throw say(`Flops with three players need the ranges of the game this session was checked against: ${doc.game?.text || 'another one'}. Open it in the Preflop Lab and try again, or press CHECK AGAIN to check every hand against the game that is open now.`);
+    if (game?.state === 'running') throw say('The Preflop Lab is solving. A three-player flop can be checked when it has stopped.');
+    if (!(game?.iteration > 0) || !isGameOf(doc.game, gameInfo(game))) {
+      throw say(`Three-player flops need the ranges of the game this session was checked against: ${doc.game?.text || 'another one'}. Open its solve in the Preflop Lab and try again, or press CHECK AGAIN to check every hand against the game that is open now.`);
     }
-    const cfg = game.config, io = walker(), exportThree = memo(path => api.pfExport3(path));
+    const cfg = game.config, io = walker(), export3At = memo(path => api.pfExport3(path));
     const keep = rangeBook(doc.ranges || (doc.ranges = [])), jobs = {};
     for (const hand of hands) {
       if (stopAsked) return;
       const w = await walkPreflop(hand, cfg, io);
       if (w.cut || !w.end?.three) continue;
-      const exp = await exportThree(w.path), job = threeJob(hand, exp, { held: w.end.held, offset: cfg.positions.length - hand.n, game: cfg });
-      if (job) jobs[hand.id] = bookThree(job, exp, keep);
+      const exp = await export3At(w.path), job = flopJob(hand, exp, { held: w.end.held, offset: cfg.positions.length - hand.n, game: cfg, three: true });
+      if (isThreeJob(job)) jobs[hand.id] = bookThree(job, exp, keep);
     }
+    const now = await api.pfSession().catch(e => (e?.status === 400 ? null : game));
+    if (!sameGame(game, now)) throw say('The game in the Preflop Lab changed meanwhile. Nothing was changed here. Try again.');
     if (!Object.keys(jobs).length) throw say('This flop cannot be built from the game that is open in the Preflop Lab.');
     doc.jobs = { ...doc.jobs, ...jobs };
     for (const id of Object.keys(jobs)) if (doc.skips) delete doc.skips[id];
-    // (hands that came in meanwhile are kept)
-    const { hands: held } = (await api.handsGet(name)).doc;
-    await api.handsSave(name, Object.assign(doc, { hands: held }), false);
+    await inTurn(async () => {
+      doc.hands = (await api.handsGet(name)).doc.hands;   // hands that came in meanwhile are kept
+      await api.handsSave(name, doc, false);
+    });
   }
 
   /** One hand's flop, alone. CHECK THIS FLOP under a hand whose flop three
-   *  players saw; and WHY for one that was checked before the check kept it:
+   *  players took; and WHY for one that was checked before the check kept it:
    *  its flop is solved again, and the result takes the old one's place. If
    *  that fails the old one stays and the hand says so (refreshNote). It is
    *  not offered to SHARE SOLVES a second time (no Lab export named). */
@@ -1117,20 +1190,21 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     const name = S.name;
     stopAsked = false;
     tell('');
-    S.run = { name, phase: 'flop', done: 0, total: 1, seconds: 0, seen: 0, since: Date.now(), one: id };
+    S.run = { name, phase: 'flop', done: 0, total: 1, seconds: 0, seen: 0, since: Date.now(), one: id, ids: new Set([id]) };
     try {
       // (as in `check`: the flop of the check the session has now)
       const { doc, results } = await api.handsGet(name), hand = doc.hands.find(h => h.id === id);
       if (S.name === name) { S.doc = doc; S.results = results || {}; }
       if (hand && !doc.jobs?.[id] && threeOnFlop(hand, doc.pre?.[id])) await addThree(name, doc, [hand]);
-      const job = doc.jobs?.[id];
+      const job = jobNow(doc.jobs?.[id], hand);
       if (!job || stopAsked) { S.run = null; return void await finish(name); }
       await api.handsRun(name, [unpackJob(job, doc.ranges || [], false)], canChoose() ? { order: 'file', gpu_only: gpuOnly() } : {});
       rebuild(); render(); renderSide();
       poll();
     } catch (e) {
       S.run = null;
-      tell(plain(e), id);
+      if (isGone(e) && S.name === name) return void await select(name);
+      told(name, plain(e), id);
       rebuild(); render();
     }
   }
@@ -1144,7 +1218,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       let st;
       try { st = await api.handsStatus(); } catch { poll(); return; }
       if (st.running && st.name === run.name) {
-        Object.assign(run, { done: st.done, total: st.total, seconds: st.seconds, hand: st.hand, ...runBits(st) });
+        Object.assign(run, { slow: slowFlop(run, st), done: st.done, total: st.total, seconds: st.seconds, hand: st.hand, ...runBits(st) });
         if (run.sizing) run.seen = 0;
         run.marks = run.sizing ? [] : notePace(run.marks, st.done, st.seconds);
         // the list fills in while the flops are solved (the worker saves every few hands)
@@ -1161,7 +1235,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         return;
       }
       S.run = null;
-      if (st.error && st.name === run.name) tell(st.error, run.one);
+      if (st.error && st.name === run.name) told(run.name, st.error, run.one);
       await finish(run.name);
     }, 1500);
   }
@@ -1171,9 +1245,12 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   // PC did: the server tells of that one too): follow it.
   // what the server says beyond the count: sizing the flops up first, flops
   // left out so far, the share of the work done
-  const runBits = st => ({ sizing: st.phase === 'sizing', left: st.left || 0, work: st.work || 0 });
+  const runBits = st => ({ sizing: st.phase === 'sizing', left: st.left || 0, work: st.work || 0, flopPct: st.flop_pct ?? null, flopLeft: st.flop_left ?? null });
+  // a flop that takes seconds has nothing to say on the way
+  const slowFlop = (run, st) => st.flop_left >= 10 || (run.slow === true && run.hand === st.hand);
   function attach(st) {
-    S.run = { name: st.name, phase: 'flop', done: st.done, total: st.total, seconds: st.seconds, hand: st.hand, seen: st.done, since: Date.now(), ...runBits(st) };
+    const one = st.total === 1 && st.hand ? st.hand : undefined;
+    S.run = { name: st.name, phase: 'flop', done: st.done, total: st.total, seconds: st.seconds, hand: st.hand, seen: st.done, since: Date.now(), one, ids: one && new Set([one]), ...runBits(st) };
     if (S.run.sizing) S.run.seen = 0;
     poll();
   }
@@ -1194,18 +1271,19 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   }
 
   // A check ended (or was stopped): read what it left and keep the summary.
-  // The session is read again before anything is written back: a check this
-  // page only followed may have been started from a newer copy of it (CHECK
-  // AGAIN in another window), and a hand may have been typed in on the phone
-  // while this page's own check ran.
+  // The session is read again before anything is written back, whoever started
+  // the check. The page's own copy can be older: the user went to another
+  // session and back meanwhile, or changed something on another page.
   async function finish(name) {
     try {
-      const asked = performance.now(), got = await api.handsGet(name);
-      got.results = got.results || {};
-      const rows = rowsOf(got.doc, got.results, false, three());
-      got.doc.summary = summaryOf(got.doc, rows);
-      await api.handsSave(name, got.doc, false);
-      if (S.name === name) { S.doc = got.doc; S.results = got.results; takeMarks(got.notes, asked); S.rows = withMarks(rows); S.counts = null; }
+      await inTurn(async () => {
+        const asked = performance.now(), got = await api.handsGet(name);
+        got.results = got.results || {};
+        const rows = rowsOf(got.doc, got.results, false, three());
+        got.doc.summary = summaryOf(got.doc, rows);
+        await api.handsSave(name, got.doc, false);
+        if (S.name === name) { S.doc = got.doc; S.results = got.results; takeMarks(got.notes, asked); S.rows = withMarks(rows); S.counts = null; }
+      });
     } catch (e) { if (S.name === name) tell(plain(e)); }
     await loadSessions();
     render();
@@ -1227,7 +1305,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     els.sessions.innerHTML = S.sessions.map(s => {
       const m = s.summary || {};
       // the open session's flops still to solve go by the choice as it is now
-      const waiting = s.name === S.name && S.doc ? S.rows.filter(r => r.waits).length : m.waiting;
+      const waiting = s.name === S.name && S.doc ? S.rows.filter(isWaiting).length : m.waiting;
       const busy = S.run?.name === s.name;
       const line = busy ? `<span class="mh-live"></span>${esc(busyText(S.run).replace('checking hands · ', 'checking · '))}`
         : esc(!m.checked ? 'not checked yet'
@@ -1308,7 +1386,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     if (!e.d) {
       // a bet faced has a price whether the decision was solved or not: the
       // sums that need no solve (bareOdds)
-      const odds = bareOdds(h, f.mine, e, spotOf(r.job));
+      const odds = bareOdds(h, f.mine, e, r.job?.spot);
       const add = r.job && S.level >= CUT_EQ_LEVEL && lacksCutEq(h, f.mine, e);
       return {
         say: head(`<span class="v none">NOT CHECKED</span>`) + (odds ? panel.money(h, e) : '') + note(r.why || 'The check has not reached this decision.') +
@@ -1316,7 +1394,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         under: '',
       };
     }
-    return panel.decision(h, f, e, { what, spot: spotOf(r.job) });
+    return panel.decision(h, f, e, { what, spot: r.job?.spot });
   }
 
   // a street's name in the arrows line, in the parts a narrow column drops:
@@ -1436,18 +1514,18 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     const table = r.score?.tag === 'not checked' ? [] : gameNotes(h, S.doc.game).map(n => (n.startsWith('played') ? `this hand was ${n}` : n));
     // not while it is being tried again
     const failed = S.run?.one === h.id ? null : refreshNote(r.flop);
-    const notes = [r.why, ...table].filter(Boolean).map(n => `${n[0].toUpperCase()}${n.slice(1)}${/[.!?]$/.test(n) ? '' : '.'}`);
+    const notes = [r.why, threeNote(r.job, r.flop), ...table].filter(Boolean).map(n => `${n[0].toUpperCase()}${n.slice(1)}${/[.!?]$/.test(n) ? '' : '.'}`);
     return `<div class="mh-open">${h.cards.length === 2 ? replayHtml(r) : ''}` +
       `<div class="hd"><span>STREET</span><span>WHAT HAPPENED</span><span>YOU</span><span>THE SOLVE WITH YOUR HAND</span><span class="r">LOST, BB</span></div>` +
       (lines || `<div class="st"><span class="n"></span><span class="a dim">You had no decision in this hand.</span></div>`) +
-      `<div class="ft">${at ? `<button type="button" class="btn primary sm" data-act="browse" data-id="${esc(h.id)}" data-tip="Builds this hand’s flop in Setup, solves it again and opens Browse at your ${STREET_NAME[at.street].toLowerCase()} decision with your hand picked. Bet sizing gets the sizes the hand was played with and common sizes beside them, as many as your machine has room for. It replaces the spot that is open in Browse.">OPEN IN BROWSE</button>` : ''}` +
+      `<div class="ft">${at ? `<button type="button" class="btn primary sm" data-act="browse" data-id="${esc(h.id)}" data-tip="Builds this hand’s flop in Setup, solves it again and opens Browse at your ${STREET_NAME[at.street].toLowerCase()} decision with your hand picked. ${isThreeJob(r.job) ? 'Bet sizing gets the sizes the hand was checked with, with Players on 3.' : 'Bet sizing gets the sizes the hand was played with and common sizes beside them, as many as your machine has room for.'} It replaces the spot that is open in Browse.">OPEN IN BROWSE</button>` : ''}` +
       threeButton(r) + whyButton(r, post) + (h.typed ? `<button type="button" class="btn sm" data-act="tedit" data-id="${esc(h.id)}" ${S.run ? 'disabled' : ''} data-tip="Opens the hand as you typed it in, to change any part of it. It is then checked again.">CHANGE THIS HAND</button>` +
         `<button type="button" class="btn sm" data-act="tdel" data-id="${esc(h.id)}" ${S.run ? 'disabled' : ''} data-tip="Takes this hand out of the session.">DELETE</button>` : '') + `<span>${notes.map(esc).join(' ')}</span></div>` +
       (S.note && S.noteFor === h.id ? `<div class="mh-note" role="alert">${esc(S.note)}</div>` : '') +
       (failed ? `<div class="mh-note" role="status">${esc(failed.text)} <button type="button" class="info-dot" aria-label="Why it failed" data-tip="${esc(failed.tip)}">?</button></div>` : '') + `</div>`;
   }
 
-  // A hand whose flop three players saw and nothing has solved: the button
+  // A hand whose flop three players took and nothing has solved: the button
   // that solves it alone, whatever the check does with such flops.
   function threeButton(r) {
     if (!r.of3 || r.flop?.ok || !three()) return '';
@@ -1460,10 +1538,14 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   // A hand checked before the check kept WHY for every choice: a button that
   // solves its flop again, this hand alone, so its decisions get their WHY.
   // The same button brings a hand checked before the check kept the equity
-  // and the other player's folds its ODDS (it reads ODDS when only they lack).
+  // and the other player's folds, or a tournament's sums in prize money, its
+  // ODDS (it reads ODDS when only they lack).
   function whyButton(r, post) {
-    const why = S.level >= WHY_LEVEL && post.some(e => lacksWhy(e.d));
-    const odds = S.level >= ODDS_LEVEL && post.some(e => lacksOdds(e.d));
+    const why = post.some(e => lacksWhy(e.d) && S.level >= whyLevel(e.d));
+    const lacking = post.filter(e => lacksOdds(e.d, r.job?.spot) && S.level >= oddsLevel(e.d));
+    const odds = lacking.length > 0;
+    // only what the prizes make of the sums is missing
+    const prices = odds && lacking.every(e => 'eq' in e.d);
     // its WHY was split by older rules: checking it again puts its lines right
     const words = !why && S.level >= RULES_LEVEL && post.some(e => oldRules(e.d));
     const who = S.level >= WHO_LEVEL && post.some(e => lacksWho(e.d));
@@ -1474,7 +1556,6 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     const sizes = S.level >= SIZES_LEVEL && post.some(e => lacksSizes(e.d));
     if (!r.job || !(why || odds || words || who || cut || sizes)) return '';
     const mine = S.run?.one === r.hand.id;
-    const equity = evMode(spotOf(r.job)) ? 'your equity' : 'your equity and EQR';
     if (words) {
       const tip = 'WHY has better rules since this hand was checked: each line now says how the money comes about, and only names hands it is true of. This solves the hand’s flop again, which takes as long as one flop of a check, and works WHY out again.';
       return `<span ${S.run && !mine ? 'data-tip="Hands are being checked. WHY for this hand can be worked out again when that ends."' : ''}>` +
@@ -1496,13 +1577,14 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     if (!why) {
       return `<span ${S.run && !mine ? 'data-tip="Hands are being checked. This hand’s odds can be worked out when that ends."' : ''}>` +
         `<button type="button" class="btn sm" data-act="why" data-id="${esc(r.hand.id)}" ${S.run ? 'disabled' : ''} ` +
-        `data-tip="${odds ? 'This hand was checked before GTOpen kept your equity at each decision. This solves its flop again, which takes as long as one flop of a check, and adds ' + equity + ' beside the pot odds, and how often the other player folds to a bluff.'
+        `data-tip="${prices ? 'This hand was checked before GTOpen counted these sums in prize money. This solves its flop again, which takes as long as one flop of a check, and adds how often a call and a bluff have to win with the prizes, and your EQR.'
+          : odds ? 'This hand was checked before GTOpen kept your equity at each decision. This solves its flop again, which takes as long as one flop of a check, and adds your equity and EQR beside the pot odds, and how often the other player folds to a bluff.'
           : 'This hand was checked before GTOpen kept your equity against a bet the solve hardly makes. This solves its flop again, which takes as long as one flop of a check, and adds your equity beside the pot odds of that bet.'}">` +
         `${mine ? 'WORKING OUT THE ODDS…' : 'ODDS'}</button></span>`;
     }
     return `<span ${S.run && !mine ? 'data-tip="Hands are being checked. WHY for this hand can be worked out when that ends."' : ''}>` +
       `<button type="button" class="btn sm" data-act="why" data-id="${esc(r.hand.id)}" ${S.run ? 'disabled' : ''} ` +
-      `data-tip="This hand was checked before GTOpen kept WHY for every choice. This solves its flop again, which takes as long as one flop of a check, and adds WHY to your decisions after the flop: your action compared with each other choice, folds too, and why the solve’s best action beats yours where you lost chips. It also adds ${equity} to ODDS.">` +
+      `data-tip="This hand was checked before GTOpen kept WHY for every choice. This solves its flop again, which takes as long as one flop of a check, and adds WHY to your decisions after the flop: your action compared with each other choice, folds too, and why the solve’s best action beats yours where you lost chips.${prices ? ' It also adds what the prizes make of the sums in ODDS.' : odds ? ' It also adds your equity and EQR to ODDS.' : ''}">` +
       `${mine ? 'WORKING OUT WHY…' : 'WHY'}</button></span>`;
   }
 
@@ -1797,26 +1879,13 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     them: 'How often they did, all your opponents together.',
     you: 'How often you did in the same spot, in the same hands.',
     model: 'Opens the model editor of the Preflop Lab with these numbers filled in. Save it there, and any seat can play like them: before the flop and after it.',
-    one: 'Counts the hands of this session.',
-    all: 'Counts the hands of every session in your list, each hand once. Cash games and tournaments are never counted together: it is the kind this session is.',
     size: 'The middle one of all their first bets after the flop, as a share of the pot.',
   };
-  // Reads every session once. Their list may change meanwhile (one is deleted, a
-  // file is added): what was read for the list before is dropped then, however
-  // late it comes.
   async function readPool() {
-    const round = S.pool.round;
-    if (S.pool.reading === round) return;   // on its way already
-    S.pool.reading = round;
-    const unread = [], docs = await sessionDocs(unread), hands = new Map();
-    if (round !== S.pool.round) return;
-    S.pool.reading = null;
+    const hands = new Map();
     // a hand two sessions hold counts once, as the one that could read it has it (`newHands`)
-    for (const [, doc] of docs) for (const h of doc.hands || []) if (!hands.has(h.id) || (hands.get(h.id).odd && !h.odd)) hands.set(h.id, h);
+    for (const [, doc] of await sessionDocs()) for (const h of doc.hands || []) if (!hands.has(h.id) || (hands.get(h.id).odd && !h.odd)) hands.set(h.id, h);
     S.pool.hands = [...hands.values()];
-    S.pool.rows = S.pool.hands.map(hand => ({ hand }));
-    S.pool.seats = null;
-    S.pool.unread = unread.length;
     S.pool.key = '';   // the same hands may be other copies now
     if (S.view === 'them' && S.pool.all) { renderList(); renderFilters(); }
   }
@@ -1824,40 +1893,30 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   function pooled() {
     const f = { ...emptyFilter(), from: S.filter.from, to: S.filter.to, seats: S.filter.seats };
     const all = S.pool.all ? S.pool.hands : S.doc.hands;
-    const tour = mostlyTour(S.doc.hands);   // the open session says which of the two all of them is about
-    const key = JSON.stringify([S.pool.all || S.name, tour, all.map(h => h.id), f.from, f.to, [...f.seats]]);
+    const key = JSON.stringify([S.pool.all || S.name, all.map(h => h.id), f.from, f.to, [...f.seats]]);
     if (S.pool.key !== key) {
       const hands = anyOn(f) ? all.filter(hand => keeps(f, { hand })) : all;
-      S.pool.got = { ...poolOf(hands, tour), kept: anyOn(f) ? { n: hands.length, of: all.length } : null };
+      S.pool.got = { ...poolOf(hands), kept: anyOn(f) ? { n: hands.length, of: all.length } : null };
       S.pool.key = key;
     }
     S.kept = S.pool.got.kept;
     return S.pool.got;
   }
-  // Why hands are not counted, in the reader's own words, the most common first:
-  // "a straddle (30), an extra blind was posted (5)".
-  const whyLeft = why => {
-    const list = Object.entries(why).sort((a, b) => b[1] - a[1]), more = list.slice(3).reduce((x, [, n]) => x + n, 0);
-    return list.slice(0, 3).map(([w, n]) => (list.length === 1 ? w : `${w} (${many(n)})`)).join(', ') + (more ? `, other reasons (${many(more)})` : '');
-  };
   function themHtml() {
     const seg = S.sessions.length > 1 ? `<span class="seg-cap">COUNTED IN</span><div class="seg">${[['', 'THIS SESSION'], ['all', 'ALL SESSIONS']].map(([v, label]) =>
-      `<button type="button" class="${S.pool.all === !!v ? 'active' : ''}" data-act="pool" data-v="${v}" data-tip="${esc(POOL_TIPS[v || 'one'])}">${label}</button>`).join('')}</div>` : '';
+      `<button type="button" class="${S.pool.all === !!v ? 'active' : ''}" data-act="pool" data-v="${v}">${label}</button>`).join('')}</div>` : '';
     if (S.pool.all && !S.pool.hands) {
       S.kept = null;
       readPool();
       return `<div class="mh-lhead">${seg}</div><p class="mh-none">Reading your sessions…</p>`;
     }
-    const { them, you, left, why: reasons } = pooled();
-    // a session that could not be read is not passed over in silence: the numbers are without it
-    const gone = S.pool.all ? S.pool.unread : 0;
-    const unread = gone ? `<p class="mh-none">${gone < S.sessions.length ? `${many(gone)} of your ${many(S.sessions.length)} sessions could not be read and ${gone === 1 ? 'is' : 'are'} not counted.`
-      : 'None of your sessions could be read.'} <button type="button" class="btn sm" data-act="pool-again">TRY AGAIN</button></p>` : '';
+    const { them, you, left } = pooled();
     if (!them.hands) {
       // no check is needed for this view, so the words of the others do not fit
-      const why = left ? `${left === 1 ? 'The only hand here is' : `The ${many(left)} hands here are`} left out: ${esc(whyLeft(reasons))}.`
+      const it = left === 1 ? 'it' : 'them';
+      const why = left ? `${left === 1 ? 'The only hand here is' : `The ${many(left)} hands here are`} left out, for a straddle, a missing blind or no play in ${it}.`
         : S.kept ? 'No hand passes these filters.' : 'There are no hands here yet.';
-      return `<div class="mh-lhead">${seg}</div>${unread}${gone && gone === S.sessions.length ? '' : `<p class="mh-none">${why}</p>`}`;
+      return `<div class="mh-lhead">${seg}</div><p class="mh-none">${why}</p>`;
     }
     const pct = (x, n) => (x == null ? '' : n >= 2000 ? `${(x * 100).toFixed(1)}%` : pc(x));
     let group = '';
@@ -1874,22 +1933,22 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     }
     const th = (label, tip) => `<th class="r" data-tip="${esc(tip)}">${label}</th>`;
     return `<div class="mh-lhead">${seg}<span class="mh-poolof">All other players together, in ${many(them.hands)} ${them.hands === 1 ? 'hand' : 'hands'}</span>` +
-      (openModel ? `<button type="button" class="btn sm" data-act="model" data-tip="${esc(POOL_TIPS.model)}">MAKE A PLAYER MODEL</button>` : '') + `</div>${unread}` +
+      (openModel ? `<button type="button" class="btn sm" data-act="model" data-tip="${esc(POOL_TIPS.model)}">MAKE A PLAYER MODEL</button>` : '') + `</div>` +
       `<table class="mh-list mh-leaks mh-stats mh-them"><thead><tr><th>HOW OFTEN THEY</th>${th('TIMES', POOL_TIPS.times)}${th('THEY', POOL_TIPS.them)}${th('YOU', POOL_TIPS.you)}` +
       `<th><span class="mh-key"><i class="sv"></i>they</span><span class="mh-key"><i class="me"></i>you</span></th></tr></thead><tbody>${rows.join('')}</tbody></table>` +
-      `<p class="mh-tnote dim">Grey rows were counted fewer than ${FEW} times and say little yet.${left ? ` ${many(left)} ${left === 1 ? 'hand is' : 'hands are'} left out: ${esc(whyLeft(reasons))}.` : ''}</p>`;
+      `<p class="mh-tnote dim">Grey rows were counted fewer than ${FEW} times and say little yet.${left ? ` ${many(left)} ${left === 1 ? 'hand' : 'hands'} with a straddle, a missing blind or no play in ${left === 1 ? 'it' : 'them'} ${left === 1 ? 'is' : 'are'} left out.` : ''}</p>`;
   }
   // The numbers as a player for the Preflop Lab, opened in its editor.
   function makeModel() {
     const { them } = pooled(), m = modelOf(them);
     const few = NUMBERS.filter(x => m.few.includes(x.key));
     const names = few.map(x => `${x.name.replace(/^… /, 'Fold ')}${/^(FLOP|TURN|RIVER)$/.test(x.group) ? ` on the ${x.group.toLowerCase()}` : ''}`);
-    const from = S.pool.all ? 'all your sessions' : `“${titleOf(S.name)}”`, gone = S.pool.all ? S.pool.unread : 0;
+    const from = S.pool.all ? 'all your sessions' : `“${titleOf(S.name)}”`;
     openModel({
       // the letters a saved player may have in its name
       label: (S.pool.all ? 'My opponents' : `Opponents ${titleOf(S.name)}`).replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim(),
       stats: m.stats, postflop: m.postflop,
-      note: `Everybody you played against in ${from}: ${many(them.hands)} hands.${gone ? ` ${many(gone)} ${gone === 1 ? 'session' : 'sessions'} could not be read and ${gone === 1 ? 'is' : 'are'} not in it.` : ''} The folds after the flop are for a pot of two players and the usual bet.` +
+      note: `Everybody you played against in ${from}: ${many(them.hands)} hands. The folds after the flop are for a pot of two players and the usual bet.` +
         (names.length ? ` ${names.length > 6 ? `${names.length} of the numbers were` : `${names.join(', ')}: ${names.length > 1 ? 'these were' : 'this was'}`} counted fewer than ${FEW} times and stay close to an average online player’s.` : ''),
     });
   }
@@ -1903,18 +1962,11 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     renderViews(); renderList(); renderFilters();
     els.main.querySelector('#mh-views')?.scrollIntoView({ block: 'nearest' });
   }
-  const VIEWS = [
-    ['hands', 'HANDS', 'Every hand of the session, once checked the costliest first.'],
-    ['leaks', 'LEAKS', 'Your mistakes added up by habit, the costliest first.'],
-    ['stats', 'YOU VS THE SOLVE', 'How often you do each thing, beside how often the solve does it with the same cards.'],
-    ['chart', 'PREFLOP CHART', 'What you did with every hand before the flop, beside the solve’s chart.'],
-    ['time', 'OVER TIME', 'What your mistakes cost from one week or month to the next, and which ones you are fixing.'],
-    ['them', 'OPPONENTS', 'What the other players at your tables did, beside what you did in the same hands. It needs no check, and it can become a player model to solve against.'],
-  ];
+  const VIEWS = [['hands', 'HANDS'], ['leaks', 'LEAKS'], ['stats', 'YOU VS THE SOLVE'], ['chart', 'PREFLOP CHART'], ['time', 'OVER TIME'], ['them', 'OPPONENTS']];
   // what the others did needs no check, the rest does
   const NO_CHECK = ['hands', 'them'];
-  const viewsHtml = () => `<div class="seg">${VIEWS.filter(([k]) => S.doc?.pre || NO_CHECK.includes(k)).map(([k, label, tip]) =>
-    `<button type="button" class="${S.view === k ? 'active' : ''}" data-act="view" data-v="${k}" data-tip="${esc(tip)}">${label}</button>`).join('')}</div>`;
+  const viewsHtml = () => `<div class="seg">${VIEWS.filter(([k]) => S.doc?.pre || NO_CHECK.includes(k)).map(([k, label]) =>
+    `<button type="button" class="${S.view === k ? 'active' : ''}" data-act="view" data-v="${k}">${label}</button>`).join('')}</div>`;
   function renderViews() {
     const box = els.main.querySelector('#mh-views');
     if (box) box.innerHTML = viewsHtml();
@@ -1944,33 +1996,29 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   const leakChip = () => (S.leak && S.view === 'hands'
     ? `<button type="button" class="mh-fb on mh-leakchip" data-act="lclear" data-tip="The list shows only these hands, and each opens at that decision. Click to show every hand again.">${esc(S.leak.label)}: <b>${esc(S.leak.text)}</b><em>✕</em></button>`
     : '');
-  // The hands a filter's box is about: the session's, and in OPPONENTS over all
-  // sessions the hands of all of them, since those are the ones it narrows.
-  const boxRows = () => (S.view === 'them' && S.pool.all && S.pool.rows ? S.pool.rows : S.rows);
-  const seatCounts = rows => { const n = {}; for (const r of rows) { const p = r.hand.seats[r.hand.hero]?.pos; if (p) n[p] = (n[p] || 0) + 1; } return n; };
-  // are the two days of the filter the last `n` days of those hands?
-  const lastDays = n => { const last = daysOf(boxRows()).last; return !!last && S.filter.to === last && S.filter.from === dayBefore(last, n - 1); };
+  // are the two days of the filter the session's last `n` days?
+  const lastDays = n => { const last = daysOf(S.rows).last; return !!last && S.filter.to === last && S.filter.from === dayBefore(last, n - 1); };
   function popHtml(kind) {
-    const f = S.filter, rows = boxRows(), own = rows === S.rows;
-    const n = own ? S.counts || (S.counts = pickCounts(S.rows)) : { seats: S.pool.seats || (S.pool.seats = seatCounts(rows)) };
+    const f = S.filter;
+    const n = S.counts || (S.counts = pickCounts(S.rows));
     const chip = (set, key, label, count) => `<button type="button" class="mh-pick${f[set].has(key) ? ' on' : ''}${count ? '' : ' zero'}" data-act="fpick" data-set="${set}" data-v="${esc(key)}" aria-pressed="${f[set].has(key)}">${set === 'tags' ? `<span class="mh-dot ${key}"></span>` : ''}${esc(label)}<i>${many(count || 0)}</i></button>`;
     const chips = (set, pairs) => `<div class="picks">${pairs.map(([k, label]) => chip(set, String(k), label, n[set][k])).join('')}</div>`;
     const off = isOn(f, kind) ? `<button type="button" class="mh-fx" data-act="fkind" data-k="${kind}">CLEAR</button>` : '';
     const head = text => `<div class="hd"><span>${text}</span>${off}</div>`;
     let body = '';
     if (kind === 'date') {
-      const d = daysOf(rows);
+      const d = daysOf(S.rows);
       const lim = `min="${d.first}" max="${d.last}"`;
       body = head(d.first ? `Played ${esc(dayWords(d.first, d.last === d.first ? '' : d.last))}` : 'These hands have no dates') +
         `<div class="days"><label>From <input type="date" data-f="from" value="${esc(f.from)}" ${lim}></label><label>To <input type="date" data-f="to" value="${esc(f.to)}" ${lim}></label></div>` +
         `<div class="picks">${[[1, 'Last day played'], [7, 'Last 7 days'], [30, 'Last 30 days']].map(([v, label]) =>
-          `<button type="button" class="mh-pick${lastDays(v) ? ' on' : ''}" data-act="fday" data-v="${v}" data-tip="Counted back from the last day of ${own ? 'this session' : 'your sessions'}, ${esc(dayText(d.last))}.">${label}</button>`).join('')}</div>`;
+          `<button type="button" class="mh-pick${lastDays(v) ? ' on' : ''}" data-act="fday" data-v="${v}" data-tip="Counted back from the last day of this session, ${esc(dayText(d.last))}.">${label}</button>`).join('')}</div>`;
     } else if (kind === 'spot') {
       body = head('The pot before the flop') + chips('pots', POTS) +
         `<div class="hd"><span>Your part in it</span></div>` + chips('parts', PARTS) +
         `<div class="hd"><span>Players on the flop</span></div>` + chips('flops', FLOPS);
     } else if (kind === 'seats') {
-      body = head('The seat you played from') + chips('seats', seatsOf(rows).map(p => [p, p]));
+      body = head('The seat you played from') + chips('seats', seatsOf(S.rows).map(p => [p, p]));
     } else if (kind === 'streets') {
       body = head('The street of your costliest decision') + chips('streets', STREETS);
     } else if (kind === 'lost') {
@@ -2051,7 +2099,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     else if (act === 'fshape') toggleShape(f, v);
     else if (act === 'flost') f.lost = +v || 0;
     else if (act === 'fday') {
-      const last = daysOf(boxRows()).last;
+      const last = daysOf(S.rows).last;
       if (lastDays(+v)) { f.from = ''; f.to = ''; } else if (last) { f.from = dayBefore(last, +v - 1); f.to = last; }
     } else return !!t.closest('#mh-pop');
     filtered();
@@ -2062,9 +2110,10 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
   // watched that long, the average of the check until then. The tooltip says
   // which, and gives the other.
   function paceHtml(run) {
-    if (!(run.done > 0)) return `running ${esc(ranText((Date.now() - run.since) / 1000))}`;
-    const all = run.seconds / run.done, now = recentPace(run.marks);
-    if (now == null) return `<span data-tip="The average over the ${many(run.done)} flops solved in this check so far.">${esc(paceText(all))} so far</span>`;
+    const solved = run.done - (run.left || 0); // one left out as too big took no time
+    if (!(solved > 0)) return `running ${esc(ranText((Date.now() - run.since) / 1000))}`;
+    const all = run.seconds / solved, now = recentPace(run.marks);
+    if (now == null) return `<span data-tip="The average over the ${many(solved)} ${solved === 1 ? 'flop' : 'flops'} solved in this check so far.">${esc(paceText(all))} so far</span>`;
     return `<span data-tip="How fast the flops went over about the last minute of solving. The average over the whole check so far is ${esc(paceText(all))}.">${esc(paceText(now))} now</span>`;
   }
 
@@ -2074,7 +2123,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     if (!doc) return '';
     const run = runningHere() ? S.run : null;
     const other = S.run && !run;
-    const waiting = S.rows.filter(r => r.waits).length;
+    const waiting = S.rows.filter(isWaiting).length;
     let left = '';
     if (run) {
       let what;
@@ -2089,11 +2138,12 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
           `<b>Solving flop ${many(Math.min(run.done + 1, run.total))} of ${many(run.total)}</b>`,
           now && now.board.length >= 3 ? `<span class="nw">${cards(now.cards)} on ${cards(now.board.slice(0, 3))}</span>` : '',
           // the server's clock moves when a flop ends: until the first one has, the page counts
+          flopText(run) ? `<span data-tip="How close this flop is by now: what a perfect opponent could still gain, as a share of the pot.">${esc(flopText(run))}</span>` : '',
           paceHtml(run),
-          bySize && timeLeft(secondsLeft(run))
-            ? `<span data-tip="The quickest flops are solved first, so the ones still to come take longer each. The time left goes by their size, not their number.">${esc(timeLeft(secondsLeft(run)))}</span>`
-            : esc(timeLeft(secondsLeft(run))),
-          run.left ? `<span data-tip="Too big for the graphics card, so not solved: GPU only is ticked. Their rows say so.">${many(run.left)} left out</span>` : '',
+          bySize && timeLeft(checkLeft(run))
+            ? `<span data-tip="The quickest flops are solved first, so the ones still to come take longer each. The time left goes by their size, not their number.">${esc(timeLeft(checkLeft(run)))}</span>`
+            : esc(timeLeft(checkLeft(run))),
+          run.left ? `<span data-tip="Too big for the graphics card with GPU only ticked, or a three-player flop too big for this computer. Their rows say which.">${many(run.left)} left out</span>` : '',
         ];
         what = bits.filter(Boolean).join(' · ');
       }
@@ -2110,31 +2160,35 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         left = `<span ${can ? '' : `data-tip="${esc(why)}"`}><button type="button" class="btn primary sm" data-act="check" ${off}>CHECK ${doc.hands.length === 1 ? 'THIS HAND' : `${doc.hands.length} HANDS`}</button></span>`;
       } else {
         // how many hands the button is for, and how many of them were left out as too big before
-        const big = S.rows.filter(r => r.waits && r.tag === TOO_BIG).length;
+        const big = S.rows.filter(r => r.job && !r.flop && r.tag === TOO_BIG).length;
         const hands = n => `${many(n)} hand${n === 1 ? '' : 's'}`;
         const restTip = `Solves the flop${waiting === 1 ? '' : 's'} of the ${hands(waiting)} whose flop is not solved yet. Everything checked so far is kept.`;
         const bigTip = `The flop${big === 1 ? '' : 's'} of ${big === waiting ? (big === 1 ? 'this hand' : 'these hands') : `${many(big)} of these hands`} did not fit the graphics card last time. ` +
           (gpuOnly() ? 'With GPU only ticked they are tried again, and left out again unless the card has more room now. Untick GPU only to solve them on the processor, which is slow.' : 'GPU only is not ticked, so this time they are solved on the processor, which is slow.');
         const fresh = doc.hands.filter(h => !doc.pre[h.id]).length;
         const newBtn = !fresh ? '' : `<span ${can ? '' : `data-tip="${esc(why)}"`}><button type="button" class="btn primary sm" data-act="new" ${off} data-tip="Checks the hands typed in since the last check. The others keep theirs, unless another game is open in the Preflop Lab now: then every hand is checked against that one.">CHECK THE ${fresh === 1 ? 'NEW HAND' : `${fresh} NEW HANDS`}</button></span>`;
+        const big3 = S.rows.filter(r => r.big3).length;
+        const big3Btn = !big3 ? '' : `<span class="mh-big" data-tip="${esc(`The flop${big3 === 1 ? '' : 's'} of ${hands(big3)} that three players took ${big3 === 1 ? 'was' : 'were'} too big for this computer, so only the play before the flop was checked. The grey tag in the row says how big. This looks again, which helps when more of the graphics card or the memory is free now.`)}"><button type="button" class="btn sm" data-act="big3" ${other ? 'disabled' : ''}>TRY ${big3 === 1 ? 'THE THREE-PLAYER FLOP' : `${many(big3)} THREE-PLAYER FLOPS`} AGAIN</button></span>`;
         left = newBtn + (waiting ? `<span ${can || !other ? '' : `data-tip="${esc(why)}"`}><button type="button" class="btn primary sm" data-act="rest" ${other ? 'disabled' : ''} data-tip="${esc(restTip)}">CHECK THE REST · ${hands(waiting).toUpperCase()}</button></span>` +
           (big ? `<span class="mh-big" data-tip="${esc(bigTip)}">${many(big)} too big for the GPU</span>` : '') : '') +
-          `<span ${can ? '' : `data-tip="${esc(why)}"`}><button type="button" class="btn sm" data-act="check" ${off} data-tip="Checks every hand again, against the game that is open in the Preflop Lab now.">CHECK AGAIN</button></span>`;
+          big3Btn + `<span ${can ? '' : `data-tip="${esc(why)}"`}><button type="button" class="btn sm" data-act="check" ${off} data-tip="Checks every hand again, against the game that is open in the Preflop Lab now.">CHECK AGAIN</button></span>`;
       }
     }
-    // how the flops are solved: shown where a check can be started
-    if (!run && canChoose() && (!doc.pre || waiting || S.game)) {
+    // how the flops are solved: shown where a check can be started, or could
+    // be with the flops of three players ticked again
+    if (!run && canChoose() && (!doc.pre || waiting || S.game || S.rows.some(r => r.of3 && !r.flop))) {
       const seg = (v, label, tip) => `<button type="button" data-act="order" data-v="${v}" class="${S.opts.order === v ? 'active' : ''}" aria-pressed="${S.opts.order === v}" data-tip="${esc(tip)}">${label}</button>`;
       left += `<span class="mh-opts"><span class="seg" role="group" aria-label="The order the flops are solved in">` +
         seg('quickest', 'QUICKEST FIRST', 'Solves the small flops first, so most hands are checked early and the long solves come last.') +
         seg('file', 'FILE ORDER', 'Solves the flops in the order of the hands in your file.') + `</span>` +
         (S.card ? `<label class="chk" data-tip="Never solves a flop on the processor. A flop too big for the graphics card is left out and marked, and the check stops with a note if the card cannot be used. Without the tick such a flop is solved on the processor, which can take many minutes."><input type="checkbox" data-act="gpuonly" ${S.opts.gpuOnly ? 'checked' : ''}> GPU only</label>` : '') +
-        (three() ? `<label class="chk" data-tip="Solves the flops that three players saw too, after all the others. They take longer than a flop of two players. Without the tick each of these hands has its own button, CHECK THIS FLOP. A flop with four or more players is not checked."><input type="checkbox" data-act="three3" ${S.opts.three ? 'checked' : ''}> include 3-way flops</label>` : '') + `</span>`;
+        (three() && doc.hands.some(h => h.board.length >= 3 && atTheFlop(h).players.length === 3) ? `<label class="chk" data-tip="Solves the flops that three players took with the others. They take longer than a flop of two. Without the tick such a hand is checked before the flop only, and gets a button of its own, CHECK THIS FLOP."><input type="checkbox" data-act="threes" ${S.opts.three ? 'checked' : ''}> include 3-player flops</label>` : '') + `</span>`;
     }
-    const g = run || !doc.pre ? S.game : doc.game;
-    const how = `Before the flop every hand is walked down the game open in the Preflop Lab; a hand with fewer players is played from the later seats. A hand that ${three() ? 'two or three' : 'two'} players take to the flop then gets its own flop solve, with the ranges that reach it and the bet sizes really used. What a decision lost is what the best solved action is worth with your cards, less what yours is worth.`;
+    // (the flops go by the game the hands were checked against, whatever is open in the Lab by now)
+    const g = !doc.pre || (run?.phase === 'pre' && S.game) ? S.game : doc.game;
+    const how = 'Before the flop every hand is walked down the game open in the Preflop Lab; a hand with fewer players is played from the later seats. A hand that two or three players take to the flop then gets its own flop solve, with the ranges that reach it and the bet sizes really used. A three-player flop is much bigger, so it gets fewer sizes, and one too big for this computer is checked before the flop only. What a decision lost is what the best solved action is worth with your cards, less what yours is worth.';
     const gameLine = g
-      ? `${doc.pre && !run ? 'Checked against' : 'Checks against'} the Preflop Lab game: <b>${esc(g.text)}</b>${g.models ? ' <span class="mh-tag" data-tip="A seat of this game plays a player model, so the check is against that table, not against GTO.">player model</span>' : ''}${roughTag(g.gap)}`
+      ? `${doc.pre && !run ? 'Checked against' : 'Checks against'} the Preflop Lab game: <b>${esc(g.text)}</b>${g.models ? ' <span class="mh-tag" data-tip="A seat of this game plays a player model, so the check is against that table, not against GTO.">player model</span>' : ''}${g.locks ? ' <span class="mh-tag" data-tip="You locked how a seat plays a spot of this game, so the check is against that table, not against GTO.">locked play</span>' : ''}${g.sideGame ? ' <span class="mh-tag" data-tip="Every value of the check counts the side game’s money. A hand history does not say how the round stood, so every hand is checked with the round as the Preflop Lab game has it.">side game</span>' : ''}${roughTag(g.gap)}`
       : S.game === undefined ? 'Looking at the game in the Preflop Lab…' : `<span class="warn">${esc(S.gameWhy || '')}</span>`;
     // another session's check is running: say so here too, with the way to it
     const elsewhere = other
@@ -2142,7 +2196,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
         `<button type="button" class="btn sm" data-act="goto" data-tip="Opens the session that is being checked, where STOP is.">SHOW IT</button></span>`
       : '';
     return `${left}${elsewhere}<span class="mh-game">${gameLine} <button type="button" class="info-dot" aria-label="How the check works" data-tip="${esc(how)}">?</button></span>` +
-      (S.note && !S.noteFor ? `<span class="mh-note" role="alert">${esc(S.note)}</span>` : '');
+      (S.note && (!S.noteFor || S.noteFor !== S.open) ? `<span class="mh-note" role="alert">${esc(S.note)}</span>` : '');
   }
   function renderRun() {
     const box = els.main.querySelector('#mh-run');
@@ -2173,15 +2227,15 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     }
     const scored = S.rows.filter(r => r.score);
     const sum = doc.pre ? sessionSummary(scored.map(r => r.score)) : null;
-    const waiting = S.rows.filter(r => r.waits).length;
+    const waiting = S.rows.filter(isWaiting).length;
     const meta = [`${doc.hands.length} ${doc.hands.length === 1 ? 'hand' : 'hands'}`];
     if (sum) {
       // a hand whose flop is still to be solved is checked in part until it is
-      const soon = S.rows.filter(r => r.job && !r.flop && r.score && !r.score.tag).length;
+      const soon = S.rows.filter(r => isWaiting(r) && r.score && !r.score.tag).length;
       sum.checked -= soon;
       sum.partly += soon;
       meta.push(`${sum.checked} checked in full`);
-      if (sum.partly) meta.push(`<span data-tip="A hand is checked in part when the play leaves what the solve covers: ${three() === 'on' ? 'four' : 'three'} or more players on the flop, or a play the solve never makes. The grey tag in its row says which.">${sum.partly} in part</span>`);
+      if (sum.partly) meta.push(`<span data-tip="A hand is checked in part when the play leaves what the solve covers: ${three() === 'off' ? 'three or more players on the flop' : 'four or more players on the flop, a three-player flop too big for this computer'}, or a play the solve never makes. The grey tag in its row says which.">${sum.partly} in part</span>`);
       const fresh = doc.hands.filter(h => !doc.pre[h.id]).length;
       if (fresh) meta.push(`${fresh} not checked yet`);
       if (sum.unchecked) meta.push(`<span data-tip="Hands that do not fit the game: more players than it has seats, a straddle, a tournament hand with other stacks. The grey tag in the row says which.">${sum.unchecked} not checked</span>`);
@@ -2211,17 +2265,17 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     const at = r.worst && r.worst.street !== 'pre' ? r.worst : post[post.length - 1];
     if (!at) return;
     const job = unpackJob(r.job, S.doc.ranges || []);
-    const steps = job.steps.slice(0, (at.d.path || []).length), cell = browseCell(r.hand.cards);
-    if (job.three) {
-      const menus = browseThree(job, r.flop.menu);
-      return void openHand({ spot: { ...job.three.spot, ...menus.at(-1), add_allin: false }, board: job.three.spot.board, menus, steps, player: job.hero, cell });
-    }
     // Bet sizing gets the hand's real sizes with common ones beside them, as
     // wide as the machine has room for; the tree is then another one than the
     // check's, so the decision is found again by the hand's own steps
+    // (three players: the check's own tree, there is no room for a wider one,
+    // so the decision is where the check found it. A check that names no rules
+    // had a tree of older ones: that place may be another one in today's)
+    const three = isThreeJob(job);
     openHand({
-      spot: job.spot, board: job.spot.board, menus: browseMenus(r.hand),
-      steps, player: job.hero, cell,
+      ...(three && r.flop.rules ? { path: at.d.path || [] } : {}),
+      spot: three ? threeSpot(job, r.flop) : job.spot, board: job.spot.board, menus: browseMenus(r.hand),
+      steps: job.steps.slice(0, (at.d.path || []).length), player: job.hero, cell: browseCell(r.hand.cards),
     });
   }
 
@@ -2246,6 +2300,7 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     const act = t.closest('[data-act]')?.dataset.act;
     if (act === 'check') return void check('all');
     if (act === 'rest') return void check('rest');
+    if (act === 'big3') return void check('big3');
     if (act === 'new') return void check('new');
     if (act === 'tedit') return void changeTyped(t.closest('[data-act]').dataset.id);
     if (act === 'tdel') return void deleteTyped(t.closest('[data-act]').dataset.id);
@@ -2261,8 +2316,6 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
       return;
     }
     if (act === 'pool') { S.pool.all = t.closest('[data-act]').dataset.v === 'all'; renderList(); renderFilters(); return; }
-    // the list too: a session deleted in another window is not missing
-    if (act === 'pool-again') return void loadSessions().then(wrong => { if (wrong) toast(plain(wrong), true); });
     if (act === 'model') return void makeModel();
     if (act === 'lgroup') { S.group = t.closest('[data-act]').dataset.v; S.lall = false; renderList(); return; }
     if (act === 'lall') { S.lall = true; renderList(); return; }
@@ -2274,12 +2327,11 @@ export function initMyHands({ els, toast, openHand, openModel, namesLab = () => 
     const leak = t.closest('[data-leak]');
     if (leak) return void openLeak(+leak.dataset.leak);
     if (act === 'browse') return void browse(t.closest('[data-act]').dataset.id);
-    if (act === 'why') return void solveOne(t.closest('[data-act]').dataset.id);
-    if (act === 'flop3') return void solveOne(t.closest('[data-act]').dataset.id);
+    if (act === 'why' || act === 'flop3') return void solveOne(t.closest('[data-act]').dataset.id);
     if (act === 'goto') return void (S.run && select(S.run.name));
     if (act === 'order') { S.opts.order = t.closest('[data-act]').dataset.v === 'file' ? 'file' : 'quickest'; keepOpts(); renderRun(); return; }
     if (act === 'gpuonly') { S.opts.gpuOnly = !!t.closest('[data-act]').checked; keepOpts(); renderRun(); return; }
-    if (act === 'three3') { S.opts.three = !!t.closest('[data-act]').checked; keepOpts(); rebuild(); renderSide(); render(); return; }
+    if (act === 'threes') { S.opts.three = !!t.closest('[data-act]').checked; keepOpts(); rebuild(); renderSide(); render(); return; }
     if (act === 'step') return void stepTo(+t.closest('[data-act]').dataset.to);
     if (act === 'mark') { const b = t.closest('[data-act]'); return void openMark(b.dataset.id, b); }
     if (act === 'fold') return void foldBlock(t.closest('[data-act]').dataset.v);

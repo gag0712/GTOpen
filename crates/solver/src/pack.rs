@@ -13,7 +13,7 @@
 //!   decision times the weight of the rounds so far. The first two are the
 //!   play itself, the third follows from the number of rounds.
 //! * Regrets start as the shares times what the hand's regrets add up to, which
-//!   is written to half an octave (`Desk::sizes`). What an action was behind
+//!   is written to half an octave (`Street::sizes`). What an action was behind
 //!   by is not kept: DCFR halves it every round, so the first few rounds find it
 //!   again. The size has to be the hand's own. With one for all hands that play
 //!   alike (`Holds::sizes`) an accurate solve got worse before it got better,
@@ -22,13 +22,13 @@
 //!   the pot 1.25 times the rounds of the solve itself and never worse than at
 //!   the start, against 1.4 times and up to 3.7 times worse on the way.
 //!
-//! Less than half a step is no step. The file also says how
+//! Less than half a step is no step. For two players the file also says how
 //! many octaves below that such a share lies (`trace`), and its strategy sum
 //! starts from the middle of the octave. The play is the same without it, but a
 //! player model multiplies the shares it finds (`rake_to_target`): a hand that
 //! folds once in 10,000 times can be made to fold, one that never does cannot.
-//! Files for three players are without it (`Holds::traces`) up to 1.103, when
-//! they had no such models. So are those of the fork that had small saves first.
+//! Three-player files with models include traces. Older files and three-player
+//! saves without models omit them (`Holds::traces`).
 //!
 //! Only the branches the solver walks are written; the suits that mirror
 //! them are filled in when they are looked at, as after a solve.

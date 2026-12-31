@@ -1,6 +1,6 @@
 // node tools/test_report_form.mjs
 import assert from 'node:assert/strict';
-import { spotLine, durationWords, estimateLine, cardWarning, queueLine, timeLeft, canQueue } from '../web/js/report_form.js';
+import { spotLine, durationWords, estimateLine, queueLine, timeLeft, canQueue, cardWarning } from '../web/js/report_form.js';
 
 // the spot line names the seats when the spot knows them
 assert.equal(spotLine({ positions: ['BB', 'BTN'], starting_pot: 20.5, effective_stack: 89.75, rake_pct: 5 }),
@@ -8,9 +8,10 @@ assert.equal(spotLine({ positions: ['BB', 'BTN'], starting_pot: 20.5, effective_
 assert.equal(spotLine({ starting_pot: 60, effective_stack: 970, rake_pct: 0 }), 'OOP vs IP · pot 60 · stack 970');
 assert.equal(spotLine({ starting_pot: 5.5, effective_stack: 37.5, rake_pct: 0, seven_deuce: { gain: 15, pay: 5 } }),
   'OOP vs IP · pot 5.5 · stack 37.5 · 7-2 prize 15');
-assert.equal(spotLine({ starting_pot: 5.5, effective_stack: 25, rake_pct: 0, icm: { payouts: [50, 30, 20] } }),
-  'OOP vs IP · pot 5.5 · stack 25 · tournament payouts');
 assert.equal(spotLine(null), '');
+// a side game is part of the spot: every EV of the report will count it
+assert.equal(spotLine({ positions: ['BB', 'BTN'], starting_pot: 5.5, effective_stack: 97.5, rake_pct: 5, side_gains: [[1, -1], [-1, 1]] }),
+  'BB vs BTN · pot 5.5 · stack 97.5 · 5% rake · side game');
 
 // times read like a person says them
 assert.equal(durationWords(20), 'under a minute');
@@ -27,47 +28,18 @@ assert.equal(durationWords(-1), '');
 const same = estimateLine({ flops: 47, estimate: { seconds: 1500, basis: 'same', from: 'BB 3-bets BTN' } });
 assert.equal(same.text, 'Takes about 25 min');
 assert.match(same.tip, /“BB 3-bets BTN”.*same spot/);
-assert.equal(same.rough, false);
 const other = estimateLine({ flops: 47, estimate: { seconds: 5000, basis: 'other', from: 'x' } });
 assert.equal(other.text, 'Takes roughly 1 h 25 min');
 assert.match(other.tip, /rough guide/);
-assert.equal(other.rough, true);
 assert.equal(estimateLine({ flops: 47, estimate: null }), null);
 assert.equal(estimateLine({ flops: 47 }), null);
 assert.equal(estimateLine(null), null);
 
-// what does not fit on the graphics card
-const card = (short, body = {}) => cardWarning({ short: { flops: 95, over: 0, after: 0, step: 'why', need_gb: 6.1, room_gb: 5, room: 'most', ...short } }, body);
-// the line itself is short, the numbers and what helps are in its tip
-assert.equal(card({ over: 25 }).text,
-  '25 of the 95 flops do not fit on your graphics card and will run on the processor, many times slower.');
-assert.match(card({ over: 25 }).tip, /^They need up to 6\.1 GB of the card's memory, and GTOpen can use 5 GB\. /);
-assert.equal(card({ over: 1, room: 'others' }).text,
-  '1 of the 95 flops does not fit in what is free on your graphics card now and will run on the processor, many times slower.');
-assert.match(card({ over: 1, room: 'others' }).tip, /^It needs up to 6\.1 GB of the card's memory, and 5 GB is free\. Closing other programs that use the card, such as a game, can help\. /);
-assert.deepEqual(['most', 'others', 'beside'].map(room => card({ over: 1, room }).now), [false, true, true]);
-assert.match(card({ over: 95, room: 'beside' }).text, /^None of the 95 flops fits in .* now, so all will run on the processor/);
-assert.match(card({ over: 95, room: 'beside' }).tip, /and the solve that is running leaves 5 GB\. It is quicker to start the report when that solve has ended\. /);
-// the answer to a player model, and WHY's second solve, which only some flops get
-assert.match(card({ after: 64, step: 'model' }).text, /^On 64 of the 95 flops the answer to the player model does not fit on your graphics card and will run on the processor/);
-assert.match(card({ after: 64 }).text, /^On up to 64 of the 95 flops the second solve for WHY does not fit/);
-assert.match(card({ over: 25, after: 40, step: 'model' }).tip, /^On 40 more, the answer to the player model does not fit either\. They need/);
-assert.match(card({ over: 12 }, { sweep: {} }).text, /^With the smallest bet size, 12 of the 95 flops do not fit/);
-// what helps depends on what does not fit
-const helps = (short, body) => card(short, body).tip.match(/WHY|trust/)?.[0];
-assert.equal(helps({ after: 9 }), 'WHY');
-assert.equal(helps({ over: 9 }), undefined);
-assert.equal(helps({ after: 9, step: 'model' }, { villain: { trust: 0.5 } }), 'trust');
-assert.equal(helps({ after: 9, step: 'model' }, { villain: {} }), undefined);
-// all fits, no card, an older server, or no answer in time
-assert.equal(card({}), null);
-assert.equal(cardWarning({ short: null }), null);
-assert.equal(cardWarning({}), null);
-assert.equal(cardWarning(undefined), null);
 // three players: their seats and stacks, and no word from two-player reports
 const spot3 = { ranges: ['AA', 'KK', 'QQ'], starting_pot: 7.5, stacks: [97.5, 97.5, 97.5], rake_pct: 0, seats: ['BB', 'CO', 'BTN'] };
 assert.equal(spotLine(spot3), 'BB · CO · BTN · pot 7.5 · stack 97.5');
 assert.equal(spotLine({ ...spot3, stacks: [97.5, 40, 97.5], rake_pct: 5 }), 'BB · CO · BTN · pot 7.5 · stacks 97.5 / 40 · 5% rake');
+assert.equal(spotLine({ ...spot3, side_gains: [[1, -1, 0], [-1, 1, 0], [0, 0, 0]] }), 'BB · CO · BTN · pot 7.5 · stack 97.5 · side game');
 assert.match(estimateLine({ flops: 47, estimate: null }, { three: true }).text, /No earlier three-player report/);
 assert.equal(estimateLine({ flops: 47, estimate: { seconds: 1500, basis: 'same' } }, { three: true }).text, 'Takes about 25 min');
 assert.equal(estimateLine(null, { three: true }), null);
@@ -87,5 +59,15 @@ assert.equal(timeLeft({ done: 30, total: 30, seconds: 600 }), '');
 // an older server's status has no queue
 assert.equal(canQueue({ running: false }), false);
 assert.equal(canQueue({ running: false, queue: [] }), true);
+
+// flops the graphics card cannot hold
+const big = { over: 31, flops: 95, need_gb: 25.3, card_gb: 22.9, free: true };
+assert.equal(cardWarning({ short: big }), '31 of 95 flops are too big for your graphics card and will be solved on the processor, which takes many times longer. ' +
+  "Those need about 25.3 GB of the card's memory; 22.9 GB is free. Fewer bet sizes make a flop smaller.");
+assert.match(cardWarning({ short: { ...big, over: 95 } }), /^All 95 flops are too big .* They need about 25\.3 GB/);
+assert.match(cardWarning({ short: { ...big, over: 1, flops: 1 } }), /^This flop is too big .* It needs about/);
+assert.match(cardWarning({ short: { ...big, over: 1 } }), /^1 of 95 flops is too big .* It needs about/);
+assert.match(cardWarning({ short: { ...big, card_gb: 24, free: false } }), /; it has 24 GB\./, 'while a solve is on the card, what is free says nothing');
+for (const fits of [{ short: null }, {}, null, undefined, { short: { ...big, over: 0 } }]) assert.equal(cardWarning(fits), '');
 
 console.log('report_form ok');

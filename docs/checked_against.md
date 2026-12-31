@@ -28,9 +28,6 @@ equilibrium, so two answers that are both nearly perfect must nearly agree on it
   them differently. "Hand by hand" is how far apart the EV of a single hand is: on average, and for the hand it is
   most.
 - With rake there can be more than one equilibrium with different values. These two are the same.
-- The table is from version 1.72.0. Since 1.86.1 turns and flops need fewer rounds, so GTOpen stops at another point
-  within the 0.1%. The rivers, the turns and the flops of 3-bet pots were solved again with 1.106.0: the rivers have the
-  same numbers, the others are at most 0.005% of the pot from the table.
 
 ## Push or fold before the flop
 
@@ -41,18 +38,17 @@ hands:
 
 | Stack | Pushed, ours / theirs | Called, ours / theirs | Hands played otherwise, and what the play is worth to them |
 |---|---|---|---|
-| 2 bb | 89.99% / 89.44% | 100.00% / 100.00% | 83o push, -0.0006 bb |
-| 3 bb | 77.87% / 77.96% | 92.36% / 92.27% | T2o push, -0.0005 bb; 85o push, -0.0002 bb; 63o call, 0.0003 bb |
-| 5 bb | 71.55% / 71.49% | 62.00% / 62.07% | 96o push, -0.0005 bb; 95s call, 0.0006 bb |
-| 7 bb | 66.34% / 66.31% | 48.59% / 48.61% | 97s call, 0.0015 bb |
-| 10 bb | 58.30% / 58.29% | 37.38% / 37.38% | 43s push, -0.0001 bb |
-| 12 bb | 53.29% / 53.24% | 33.03% / 33.03% | T5s push, -0.0018 bb |
-| 15 bb | 45.66% / 45.66% | 28.54% / 28.55% | J5s push, -0.0039 bb; Q4s push, 0.0003 bb |
-| 20 bb | 40.16% / 40.20% | 21.72% / 21.72% | Q5s push, 0.0004 bb |
+| 2 bb | 89.99% / 89.44% | 100.00% / 100.00% | 83o push 60% / 0%, -0.0006 bb |
+| 3 bb | 77.87% / 77.96% | 92.36% / 92.27% | T2o push 51% / 35%, -0.0005 bb; 85o push 70% / 96%, -0.0002 bb; 63o call 55% / 46%, 0.0003 bb |
+| 5 bb | 71.55% / 71.49% | 62.00% / 62.07% | 96o push 23% / 16%, -0.0005 bb; 95s call 63% / 100%, 0.0006 bb |
+| 7 bb | 66.34% / 66.31% | 48.59% / 48.61% | 97s call 59% / 65%, 0.0015 bb |
+| 10 bb | 58.30% / 58.29% | 37.38% / 37.38% | 43s push 77% / 72%, -0.0001 bb |
+| 12 bb | 53.29% / 53.24% | 33.03% / 33.03% | T5s push 16% / 0%, -0.0018 bb |
+| 15 bb | 45.66% / 45.66% | 28.54% / 28.55% | J5s push 10% / 0%, -0.0039 bb; Q4s push 75% / 85%, 0.0003 bb |
+| 20 bb | 40.16% / 40.20% | 21.72% / 21.72% | Q5s push 62% / 76%, 0.0004 bb |
 
 The last column has every hand that is played more than 5 points otherwise. What such a hand gains or loses against a
-fold is a few thousandths of a big blind at most, so both answers are as good. How the tables play a single hand is not
-repeated here: they are not ours to publish.
+fold is a few thousandths of a big blind at most, so both answers are as good.
 
 ## Not compared
 

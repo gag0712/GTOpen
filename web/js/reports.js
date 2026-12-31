@@ -14,25 +14,26 @@
 // ← → to inspect + open in Browse. Table + legend ship alongside (identity
 // is never color-alone).
 
-import { api, isThreeWay } from './api.js';
-import { evMode, evTip, moneyText, NO_EQR } from './postflop_ev.js';
-import { icmFingerprint } from './postflop_icm.js';
-import { fmtNum, modelLabel, reportCardFacts, reportTimestamp } from './report_labels.js';
+import { api } from './api.js';
+import { evMode, prizeMode, sameUnits } from './postflop_ev.js';
+import { clockText, fmtNum, modelLabel, reportCardFacts, reportTimestamp } from './report_labels.js';
 import { MADE_LABELS, MADE_ORDER, DRAW_LABELS, DRAW_ORDER, EQA_LABELS } from './classify.js';
 import { writtenOver } from './file_name.js';
 import { RANKS, cardsOf, texOf, TEX } from './textures.js';
 import { positionLabel, SIDES, spotSeats } from './positions.js';
-import { menusDiffer, seatMenus } from './seat_sizes.js';
-import { allinThresholdPercent } from './threshold.js';
 import { inShort } from './report_short.js';
-import { prizeLabel, sideFingerprint } from './postflop_side_game.js';
 import { spotLine, estimateLine, cardWarning, queueLine, timeLeft, canQueue } from './report_form.js';
 import { poolTurns, turnsShort } from './report_turns.js';
 import { poolWhy } from './report_why.js';
 import { flopsCsv, classesCsv, combosCsv, pioCsv, csvName } from './report_csv.js';
 import { GAINS, WHY_COLORS, gainsKey, keyHtml, partLabel, betType, typeLabel } from './why.js';
-import { initBestSizeView, typedSizes } from './best_size.js';
+import { initBestSizeView } from './best_size.js';
+import { isThreeWay } from './api.js';
+import { menusDiffer, seatMenus } from './seat_sizes.js';
 import { cardHtml, cardsHtml } from './cards.js';
+import { icmFingerprint, payoutsText } from './postflop_icm.js';
+import { sideFingerprint, sideLabel } from './postflop_side_game.js';
+import { allinThresholdPercent } from './threshold.js';
 import { initStreetReports, tagsHtml } from './street_report_view.js';
 
 const EQA_ORDER = Object.keys(EQA_LABELS);
@@ -95,6 +96,9 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
   /** A three-player report (`kind` in its file): a number per seat, and no
    *  number for a seat that has folded (`out`). */
   const isThree = rep => rep?.kind === 'three';
+  /** One whose file does not name the `rules` of its trees: it had others for
+   *  all-ins, and with different stacks that made another tree. */
+  const oldAllins = rep => isThree(rep) && !rep.rules && new Set(rep.spot.stacks).size > 1;
   const three = () => isThree(S.report);
   const seats = () => three() ? [0, 1, 2] : [0, 1];
   const evText = (pl, digits = 2) => pl.out ? '—' : pl.ev.toFixed(digits);
@@ -159,17 +163,13 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
 
   const activeSort = () => S.display === 'textures' ? S.textureSort : S.display === 'hands' ? S.handSort
     : S.display === 'compare' ? S.cmpSort : S.sort;
-  function unavailableSort(key) {
-    const a = evMode(S.report?.spot);
-    const b = S.display === 'compare' && S.cmp?.report ? evMode(S.cmp.report.spot) : a;
-    if (/^d?eqr/.test(key) && (a || b)) return NO_EQR;
-    if (key.startsWith('dev') && a !== b) return 'These reports measure EV differently, so the EV difference is unavailable.';
-    return '';
-  }
   const bySeat = () => ['ev|EV', 'eq|equity', 'eqr|EQR'].flatMap(o => {
     const [key, label] = o.split('|');
     return seats().map(p => `${key}${p}|${posName(p)} ${label}`);
   });
+  /** Why a column of Compare has no numbers, or ''. */
+  const noColumn = key => (S.display === 'compare' && key.startsWith('dev') && S.cmp?.report && !sameUnits(S.report.spot, S.cmp.report.spot)
+    ? 'One of these reports counts EV in prize money and the other in chips, so there is no EV change to show.' : '');
   const sortOptions = () => (three() && S.display !== 'hands' ? (S.display === 'compare'
     ? ['adbet|Largest bet / raise change', 'dbet|Bet / raise change', ...seats().map(p => `dev${p}|${posName(p)} EV change`), 'rank|Board rank']
     : S.display === 'textures' ? ['name|Texture', 'count|Flops', 'bet|Bet / raise %', ...bySeat()]
@@ -180,7 +180,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     ? ['name|Texture', 'count|Flops', 'bet|Bet / raise %', `ev0|${posName(0)} EV`, `ev1|${posName(1)} EV`, `eq0|${posName(0)} equity`, `eqr0|${posName(0)} EQR`]
     : S.display === 'hands'
       ? ['class|Hand class', 'share|Range share', 'ev|EV', 'eq|Equity']
-      : ['rank|Board rank', 'bet|Bet / raise %', `ev0|${posName(0)} EV`, `ev1|${posName(1)} EV`, `eq0|${posName(0)} equity`, `eq1|${posName(1)} equity`, `eqr0|${posName(0)} EQR`, `eqr1|${posName(1)} EQR`]).filter(x => !unavailableSort(x.split('|')[0]));
+      : ['rank|Board rank', 'bet|Bet / raise %', `ev0|${posName(0)} EV`, `ev1|${posName(1)} EV`, `eq0|${posName(0)} equity`, `eq1|${posName(1)} equity`, `eqr0|${posName(0)} EQR`, `eqr1|${posName(1)} EQR`]).filter(o => !noColumn(o.split('|')[0]));
   function changeSort(key) {
     const sort = activeSort();
     sort.dir = sort.key === key ? -sort.dir : ['name', 'rank', 'class'].includes(key) ? -1 : 1;
@@ -188,8 +188,8 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     render();
   }
   function sortHeading(key, label, cls, style = '') {
-    const unavailable = unavailableSort(key);
-    if (unavailable) return `<span class="${cls}" data-tip="${unavailable}">${label}</span>`;
+    const none = noColumn(key);
+    if (none) return `<span class="${cls}" data-tip="${none}">${label}</span>`;
     const sort = activeSort(), selected = sort.key === key;
     const hint = key === 'bet' ? 'Sort by total bet and raise frequency' : `Sort by ${label}`;
     return `<button type="button" class="rep-column ${cls}${selected ? ' sorted' : ''}" data-sort="${key}" style="${style}" aria-label="${hint}${selected ? (sort.dir === -1 ? ', ascending' : ', descending') : ''}" data-tip="${hint}">${label}<span class="rep-sort-arrow" aria-hidden="true">${selected ? (sort.dir === -1 ? '↑' : '↓') : '↕'}</span></button>`;
@@ -248,10 +248,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
 
   function allRows() {
     if (!S.report) return [];
-    if (S.mode === 'lines') return S.rows;
-    if (!evMode(S.report.spot)) return S.report.flops;
-    // Legacy reports may have recorded the old chip ratio.
-    return S.report.flops.map(r => ({ ...r, players: r.players.map(p => ({ ...p, eqr: null })) }));
+    return S.mode === 'lines' ? S.rows : S.report.flops;
   }
   function visibleRows() {
     const rows = allRows().filter(r => texOf(r.board)[S.tex]);
@@ -278,7 +275,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     const na = st0 ? st0.freqs.length : 0;
     const sums = new Array(na).fill(0);
     let fw = 0;
-    const P = (rows[0]?.players || seats()).map(() => ({ ev: 0, eq: 0, eqr: 0, w: 0, wr: 0 }));
+    const P = (rows[0]?.players || seats()).map(() => ({ ev: 0, eq: 0, eqr: 0, eqrW: 0, w: 0 }));
     for (const r of rows) {
       const st = stratOf(r);
       if (st) {
@@ -291,16 +288,13 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
         P[p].w += w;
         P[p].ev += r.players[p].ev * w;
         P[p].eq += r.players[p].eq * w;
-        // one of three can be without any equity on some flops: the others count
-        if (r.players[p].eqr == null && w > 0) P[p].eqr = three() ? P[p].eqr : null;
-        else if (P[p].eqr != null && w > 0) { P[p].eqr += r.players[p].eqr * w; P[p].wr += w; }
+        if (r.players[p].eqr != null) { P[p].eqr += r.players[p].eqr * w; P[p].eqrW += w; }
       }
     }
     return {
       strat: st0 ? { ...st0, freqs: sums.map(s => fw > 0 ? s / fw : 0) } : null,
       players: P.map((p, i) => ({ out: rows.length > 0 && rows.every(r => r.players[i].out), hasEq: rows.some(r => r.players[i].hasEq !== false), w: p.w,
-        ev: p.w > 0 ? p.ev / p.w : 0, eq: p.w > 0 ? p.eq / p.w : 0,
-        eqr: p.eqr != null && p.wr > 0 ? p.eqr / p.wr : null })),
+        ev: p.w > 0 ? p.ev / p.w : 0, eq: p.w > 0 ? p.eq / p.w : 0, eqr: p.eqrW > 0 ? p.eqr / p.eqrW : null })),
       n: rows.length,
     };
   }
@@ -556,6 +550,11 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       S.line = '';
       S.lineData = null;
       S.rows = [];
+      // sorted by what this report has no column for: the third seat, or in Compare the EQR of two
+      const has = three() ? key => key !== 'deqr0' : key => !key.endsWith('2');
+      if (!has(S.sort.key)) S.sort = { key: 'rank', dir: S.grouping === 'high' ? 1 : -1 };
+      if (!has(S.textureSort.key)) S.textureSort = { key: 'name', dir: -1 };
+      if (!has(S.cmpSort.key)) S.cmpSort = { key: 'adbet', dir: 1 };
       // the report compared with the last one stays, unless it is this one or of other players
       if (S.cmp && (S.cmp.name === name || S.mode !== 'lines' || isThree(S.cmp.report) !== three())) { ++S.cmpSeq; S.cmp = null; }
       // no flop finished yet: there is nothing to read at any point of the hand
@@ -597,19 +596,17 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     if (seq !== S.lineSeq) return; // superseded by a later click
     S.line = key;
     S.lineData = data;
-    S.rows = normalizeRows(data, S.report.spot);
+    S.rows = normalizeRows(data);
     if (S.selected && !S.rows.some(r => r.board === S.selected)) S.selected = null;
   }
 
   /** Per-flop rows of a lines payload in the shape every view renders. */
-  function normalizeRows(data, spot) {
-    const mode = evMode(spot);
+  function normalizeRows(data) {
     return data.rows.map(r => {
       const s = r.s;
       const players = (s.players?.length ? s.players : seats()).map((_, p) => {
         const ps = (s.players || [])[p] || { w: 0, ev: 0 };
-        return { ev: ps.ev, eq: ps.eq ?? 0, eqr: mode ? null : ps.eqr ?? (three() ? null : 0), w: ps.w,
-          out: !!ps.out, cats: ps.cats || null, hasEq: ps.eq != null, hasEqr: ps.eqr != null };
+        return { ev: ps.ev, eq: ps.eq ?? 0, eqr: ps.eqr ?? null, w: ps.w, out: !!ps.out, cats: ps.cats || null, hasEq: ps.eq != null };
       });
       const strat = s.kind === 'action' ? {
         actor: s.actor, actions: s.actions, kinds: s.kinds, freqs: s.freqs,
@@ -725,7 +722,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       const key = out.join(',');
       const data = error ? null : await cmpFetch(key);
       if (seq !== S.cmpSeq || c !== S.cmp) return;
-      Object.assign(c, { key: error ? null : key, matched, error, rows: data ? normalizeRows(data, c.report.spot) : [], lineData: data });
+      Object.assign(c, { key: error ? null : key, matched, error, rows: data ? normalizeRows(data) : [], lineData: data });
     } catch (e) {
       if (seq !== S.cmpSeq || c !== S.cmp) return;
       Object.assign(c, { key: null, matched, error: e.message, rows: [], lineData: null });
@@ -836,8 +833,9 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       target: 0.35,
     };
     if (sweepToggle?.checked) {
-      const { sizes, odd } = typedSizes(document.getElementById('rep-sweep-sizes').value);
-      if (!sizes.length) return say(`find the best bet size: ${odd || 'give at least one size, % pot'}`);
+      const sizes = [...new Set((document.getElementById('rep-sweep-sizes').value.match(/[\d.]+/g) || [])
+        .map(Number).filter(x => x > 0).map(x => +x.toFixed(3)))].sort((a, b) => a - b);
+      if (!sizes.length) return say('find the best bet size: give at least one size, % pot');
       body.sweep = {
         player: +document.getElementById('rep-sweep-player').value,
         sizes,
@@ -875,11 +873,9 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
   const sweepTip = sweepToggle?.closest('label').dataset.tip || '';
   api.version().then(info => whyRow?.classList.toggle('hidden', !((info?.server_level ?? 0) >= 14))).catch(() => {});
 
-  // The form says which spot it will run, how long that will likely take and
-  // what of it does not fit on the graphics card.
+  // The form says which spot it will run and how long that will likely take.
   const spotEl = document.getElementById('rep-spot');
   const estimateEl = document.getElementById('rep-estimate');
-  const cardEl = document.getElementById('rep-card-warn');
   const sweepPlayer = document.getElementById('rep-sweep-player');
   let estimateTimer = null, estimateSeq = 0;
   function showForm() {
@@ -922,35 +918,40 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     clearTimeout(estimateTimer);
     estimateTimer = setTimeout(refreshEstimate, 250);
   }
-  // both lines stay away on an older server, the second also when a busy one takes too long
-  const CARD_WAIT = 10_000;
-  const CHECKING = { text: 'Checking the graphics card…', tip: 'Whether the flops of this report fit in its memory.' };
-  const askTime = async body => estimateLine(await api.reportsEstimate(body), { three: !!body.three });
-  const askCard = async body => cardWarning(await Promise.race([
-    api.reportsCard(body), new Promise(late => setTimeout(late, CARD_WAIT))]), body);
-  const said = { time: null, card: null };
-  function say(key, words) {
-    said[key] = words;
-    const card = said.card;
-    // no time beside the warning when it may be that of a report that was all on the card
-    const time = card && card !== CHECKING && (card.now || said.time?.rough) ? null : said.time;
-    for (const [el, line] of [[estimateEl, time], [cardEl, card]]) {
-      if (!el) continue;
-      el.classList.toggle('hidden', !line);
-      el.textContent = line ? line.text : '';
-      if (line) el.dataset.tip = line.tip;
-    }
-  }
-  function refreshEstimate() {
+  async function refreshEstimate() {
+    if (!estimateEl) return;
     const seq = ++estimateSeq;
     const body = formBody({ quiet: true });
-    const fill = async (key, ask) => {
-      const words = body ? await ask(body).catch(() => null) : null;
-      if (seq === estimateSeq) say(key, words);   // else the form changed while the server answered
-    };
-    fill('time', askTime);
-    // up to some seconds of work for the server: not for a form nobody looks at
-    if (els.run.closest('details')?.open) fill('card', askCard);
+    let line = null;
+    if (body) {
+      // an older server has no estimate: the line just stays away
+      try { line = estimateLine(await api.reportsEstimate(body), { three: !!body.three }); } catch { line = null; }
+    }
+    if (seq !== estimateSeq) return;   // the form changed while the server answered
+    estimateEl.classList.toggle('hidden', !line);
+    estimateEl.textContent = line ? line.text : '';
+    if (line) estimateEl.dataset.tip = line.tip;
+    const warning = body ? await cardCheck(body) : '';
+    if (seq === estimateSeq) showCardWarning(warning);
+  }
+
+  // Flops the graphics card cannot hold are solved on the processor: say so
+  // before the run. The answer is kept a moment, so that a click right after
+  // the form was filled in does not measure the same flops again.
+  const cardEl = document.getElementById('rep-card-warn');
+  let cardLast = null;
+  function cardCheck(body) {
+    const key = JSON.stringify({ ...body, name: '' });
+    if (cardLast?.key === key && performance.now() - cardLast.at < 20_000) return cardLast.answer;
+    // an older server cannot tell: no warning
+    const answer = api.reportsCard({ ...body, name: '' }).then(cardWarning).catch(() => '');
+    cardLast = { key, answer, at: performance.now() };
+    return answer;
+  }
+  function showCardWarning(text) {
+    if (!cardEl) return;
+    cardEl.classList.toggle('hidden', !text);
+    cardEl.textContent = text;
   }
   {
     const form = els.run.closest('details');
@@ -960,29 +961,30 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     document.querySelector('.tab[data-tab="reports"]')?.addEventListener('click', showForm);
   }
 
-  // a double click is one report, not the same one again under a name made up for it
-  let lastRun = { form: '', at: 0 };
+  let checking = false;
+  // a double click is one run, not the same report twice under two names
+  let lastRun = { of: '', at: 0 };
   els.run.addEventListener('click', async () => {
+    if (checking) return;
     const body = formBody();
     if (!body) return;
-    const form = JSON.stringify(body);
-    if (form === lastRun.form && Date.now() - lastRun.at < 1500) return;
+    const of = JSON.stringify(body);
+    if (of === lastRun.of && Date.now() - lastRun.at < 1500) return;
     const name = sanitizeReportName(els.name.value.trim() ||
-      `report ${new Date().toLocaleString('sv').slice(0, 16)}`);   // the user's own clock, in the order Swedes write it: 2026-12-26 03:36
+      `report ${clockText()}`);
     if (!name) return toast('give the report a name (letters, digits, - _ space)', true);
     const there = writtenOver(libraryNames.map(sanitizeReportName), name);
-    if (there && !confirm(`"${there}" already exists — overwrite it?`)) return;
+    // a size run is written over with the reports of its sizes
+    const sizes = there ? libraryData.filter(r => r.sweep_parent && writtenOver([sanitizeReportName(r.sweep_parent)], there)).length : 0;
+    if (there && !confirm(sizes ? `"${there}" already exists, with ${sizes} size report${sizes === 1 ? '' : 's'}. Overwrite all of them?` : `"${there}" already exists — overwrite it?`)) return;
+    // a check that takes long must not hold the report up
+    checking = true;
+    const warning = await Promise.race([cardCheck(body), new Promise(r => setTimeout(r, 10_000, ''))]);
+    checking = false;
+    showCardWarning(warning);
+    if (warning && !confirm(`${warning}\n\nRun the report anyway?`)) return;
     body.name = name;
-    lastRun = { form, at: Infinity };   // a second click does not count while the card is asked about
-    const slow = setTimeout(say, 300, 'card', CHECKING);
-    const short = await askCard(body).catch(() => null);
-    clearTimeout(slow);
-    say('card', short);
-    if (short && !confirm(`${short.text}\n\n${short.tip}\n\n${S.running ? 'Add it to the queue' : 'Run the report'} anyway?`)) {
-      lastRun = { form: '', at: 0 };
-      return;
-    }
-    lastRun = { form, at: Date.now() };
+    lastRun = { of, at: Date.now() };
     try {
       let reply;
       try {
@@ -1006,7 +1008,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       // nor that of the report before it
       pollStatus(!reply?.queued);
     } catch (e) {
-      lastRun = { form: '', at: 0 };
+      lastRun = { of: '', at: 0 };
       if (!S.running) els.progress.textContent = '';
       fail(e, () => els.run.click());
       refreshLibrary();
@@ -1171,19 +1173,19 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       [facts.context, modelLabel(rep.villain?.name), `${rep.flops.length} flops`, reportTimestamp(rep.created)]
         .filter(Boolean).join(' · ');
     if (three() && S.display === 'why') S.display = 'chart';
-    const menu = rows => (rows || []).map((s, i) => `${['F', 'T', 'R'][i]} ${s.bet || '—'}${s.raise ? ' / r' + s.raise : ''}`).join(' · ');
-    const sz = !three() ? menu(rep.spot.oop) : !menusDiffer(rep.spot) ? menu(rep.spot.sizes)
-      : seatMenus(rep.spot).map((rows, p) => `${posName(p)} ${menu(rows)}`).join(', ');
+    const menu = rows => (rows || []).map((s, i) => `${['F', 'T', 'R'][i]} ${s.bet}${s.raise ? ' / r' + s.raise : ''}`).join(' · ');
+    const sz = !three() ? menu(rep.spot.oop) : !menusDiffer(rep.spot) ? menu(seatMenus(rep.spot)[0])
+      : seatMenus(rep.spot).map((rows, p) => `${posName(p)} ${menu(rows)}`).join(' · ');
     const stacks = !three() ? rep.spot.effective_stack : new Set(rep.spot.stacks).size === 1 ? rep.spot.stacks[0] : rep.spot.stacks.join(' / ');
     // Recorded engine only: CPU can be selected explicitly or used when the card did not take a board
-    // (`cpu_because`: why an AMD card is not used).
+    // (`cpu_because`, not in reports from before 1.116.0).
     const cpuBoards = rep.flops.filter(f => f.engine === 'cpu').length;
     const because = rep.cpu_because ? ` (${rep.cpu_because})` : '';
     const engine = rep.flops.some(f => f.engine)
       ? (cpuBoards ? ` · ⚠ ${cpuBoards} of ${rep.flops.length} boards solved on CPU${because}` : ' · ⚡ GPU')
       : '';
     els.subtitle.textContent =
-      `pot ${rep.spot.starting_pot} · stack ${stacks} · ${moneyText(rep.spot)}` +
+      `pot ${rep.spot.starting_pot} · stack ${stacks} · ${payoutsText(rep.spot.icm) || `rake ${rep.spot.rake_pct}%`}${sideLabel(rep.spot) && ` · ${sideLabel(rep.spot)}`}` +
       ` · sizes ${sz} · target ${rep.target_pct}% pot${rep.complete ? '' : ' · PARTIAL RUN'}${engine}${rep.error ? ` · it failed: ${rep.error}` : ''}`;
 
     renderRibbon();
@@ -1220,8 +1222,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     document.querySelectorAll('#rep-display button').forEach(b => b.addEventListener('click', () => { S.display = b.dataset.display; render(); }));
     const groupedView = ['chart', 'table'].includes(S.display);
     const sort = activeSort();
-    // sorted by what this report has no column for (its prizes, or another number of players)
-    if (!sortOptions().some(o => o.split('|')[0] === sort.key)) sort.key = S.display === 'textures' ? 'name' : 'rank';
+    if (noColumn(sort.key)) sort.key = 'adbet';
     els.controls.innerHTML = nodeSeg + `<div class="rep-order-controls">` + (groupedView ?
       `<label class="rep-sort-label">Group by <select id="rep-group">` +
       `<option value="flops" ${S.grouping === 'flops' ? 'selected' : ''}>Individual flops</option>` +
@@ -1307,7 +1308,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     csvEl.textContent = classes ? 'HAND CLASSES AS CSV' : 'FLOPS AS CSV';
     csvEl.dataset.tip = 'Saves a table for a spreadsheet: at this point of the hand, ' + (classes
       ? `each kind of hand on each flop on show, for ${three() ? 'every player still in the hand' : 'both players'}, with its share of the range, EV, equity and actions.`
-      : `each flop on show, with the numbers of ${three() ? 'all three' : 'both'} players${rows.some(stratOf) ? ' and how often each action is taken' : ''}.`);
+      : `each flop on show, with the numbers of ${three() ? 'all three' : 'both'} players${rows.some(stratOf) ? ' and how often each action is taken' : ''}. In Hand classes this button gives the hand classes.`);
 
     // a flop counts by how often the hand gets here, which every player still in it knows
     const there = seats().find(p => !rows[0].players[p].out);
@@ -1321,7 +1322,8 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       share: 1, pot });
 
     const names = !three() && posName(0) === posName(1) ? SIDES : seats().map(posName), line = lineWords(names), title = runLabel(rep.name);
-    const what = { names, ev: mode ? `${mode.label} (${mode.units})` : 'EV', eqr: !mode,
+    // EQR counts against what the pot is worth, so it is there with prizes and side games too
+    const what = { names, ev: mode ? `${mode.label} (${mode.units})` : 'EV', eqr: true,
       // an old report keeps both players' numbers for its first decision only
       when: !lines && S.node !== 'root' ? ' at the first decision' : '',
       about: [['Report', rep.name], ['Line', line || 'start of the flop'],
@@ -1541,10 +1543,11 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       els.legend.innerHTML += `<span class="key"><i style="background:${colors[i]}"></i>${esc(st.actions[i])}</span>`;
     });
     if (S.mode === 'lines') {
+      const evs = `the ${three() ? 'three' : 'two'} players' EVs`, { seven_deuce: prize, rake_pct } = S.report.spot;
       const mode = evMode(S.report.spot);
-      const units = mode ? `${evTip(mode, seats().length)} ${NO_EQR}`
-        : `EV is in chips. Without rake the ${three() ? 'three' : 'two'} players' EVs add up to the pot.`;
-      els.legend.innerHTML += `<button type="button" class="info-dot" aria-label="How the numbers are pooled" data-tip-click data-tip="${esc(posName(st.actor))} is the player acting. Each flop counts by how often it comes, and each hand by how often it gets to this point. ${units}">?</button>`;
+      const ev = !mode ? `EV is in chips of the pot, so ${evs} add up to the pot${rake_pct ? ' less the rake' : ''}.`
+        : `EV ${mode.prizes ? 'is prize money counted in chips' : `has ${prize ? 'the seven-deuce prize' : "the side game's money"} in it`}, so ${evs} do not add up to the pot.`;
+      els.legend.innerHTML += `<button type="button" class="info-dot" aria-label="How the numbers are pooled" data-tip-click data-tip="${esc(posName(st.actor))} is the player acting. Each flop counts by how often it comes, and each hand by how often it gets to this point. ${ev}">?</button>`;
     }
   }
 
@@ -1744,9 +1747,11 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
   }
 
   /** Action indices of the current line up to the first card step: the part
-   *  of it Browse can open on a specific flop. */
+   *  of it Browse can open on a specific flop. (In the tree Browse builds they
+   *  can be other actions than in one by old rules: that flop opens at its
+   *  start.) */
   function browseSteps() {
-    if (S.mode !== 'lines' || !S.line) return [];
+    if (S.mode !== 'lines' || !S.line || oldAllins(S.report)) return [];
     const out = [];
     for (const s of S.line.split(',')) {
       if (s[0] !== 'a') break;
@@ -1843,7 +1848,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
 
   const SPOT_FIELDS = [
     ['starting_pot', 'pot', ''], ['effective_stack', 'stack', ''], ['rake_pct', 'rake', '%'],
-    ['rake_cap', 'rake cap', ''], ['max_raises', 'raise cap', ''], ['allin_threshold', 'all-in threshold', '%'],
+    ['rake_cap', 'rake cap', ''], ['max_raises', 'raise cap', ''],
   ];
   const STREETS = ['F', 'T', 'R'];
   const stepText = x => x ? `${x.bet || ''}${x.raise ? '/r' + x.raise : ''}${x.donk ? '/d' + x.donk : ''}` : '';
@@ -1857,20 +1862,17 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     const sa = a.spot || {}, sb = b.spot || {};
     const out = [];
     for (const [key, label, unit] of SPOT_FIELDS) {
-      const x = allinThresholdPercent(sa[key]) ?? null, y = allinThresholdPercent(sb[key]) ?? null;   // (one under 1% is an object)
-      if (x !== y) out.push(`${label} ${valueText(x, unit)} vs ${valueText(y, unit)}`);
+      if ((sa[key] ?? null) !== (sb[key] ?? null))
+        out.push(`${label} ${valueText(sa[key], unit)} vs ${valueText(sb[key], unit)}`);
     }
-    if (!!sa.add_allin !== !!sb.add_allin) out.push(`add all-in ${sa.add_allin ? 'on vs off' : 'off vs on'}`);
-    if (sideFingerprint(sa) !== sideFingerprint(sb))
-      out.push(prizeLabel(sa) || prizeLabel(sb) ? `${prizeLabel(sa) || 'no 7-2 prize'} vs ${prizeLabel(sb) || 'no 7-2 prize'}` : 'side game');
     if (three()) {
       if (String(sa.stacks) !== String(sb.stacks)) out.push(`stacks ${sa.stacks.join('/')} vs ${sb.stacks.join('/')}`);
       seats().forEach(p => { if (sa.ranges[p] !== sb.ranges[p]) out.push(`${posName(p)} range`); });
     }
-    // two players have a menu each, three share one or have their own
+    // two players: a menu each; three: one shared menu, or one per seat
     const menus = !three() ? ['oop', 'ip'].map(side => [side === 'ip' ? `${posName(1)} ` : '', sa[side], sb[side]])
-      : menusDiffer(sa) || menusDiffer(sb) ? seats().map(p => [`${posName(p)} `, seatMenus(sa)[p], seatMenus(sb)[p]])
-      : [['', sa.sizes, sb.sizes]];
+      : (menusDiffer(sa) || menusDiffer(sb) ? [0, 1, 2] : [0])
+        .map((p, _, all) => [all.length > 1 ? `${posName(p)} ` : '', seatMenus(sa)[p], seatMenus(sb)[p]]);
     for (const [who, menuA, menuB] of menus) {
       const rowsA = menuA || [], rowsB = menuB || [];
       const streets = [];
@@ -1880,7 +1882,17 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       }
       if (streets.length) out.push(`${who}sizes ${streets.join(', ')}`);
     }
-    if (icmFingerprint(sa.icm) !== icmFingerprint(sb.icm)) out.push('tournament payouts or stacks');
+    if (!!sa.add_allin !== !!sb.add_allin) out.push(`all-in added ${sa.add_allin ? 'yes' : 'no'} vs ${sb.add_allin ? 'yes' : 'no'}`);
+    const jamA = allinThresholdPercent(sa.allin_threshold), jamB = allinThresholdPercent(sb.allin_threshold);
+    if (jamA !== jamB) out.push(`all-in threshold ${valueText(jamA, '%')} vs ${valueText(jamB, '%')}`);
+    const [byA, byB] = [a, b].map(rep => (oldAllins(rep) ? 'old' : 'new'));
+    if (byA !== byB) out.push(`all-in rules ${byA} vs ${byB}`);
+    if (icmFingerprint(sa.icm) !== icmFingerprint(sb.icm))
+      out.push(sa.icm && sb.icm ? 'tournament payouts' : `${sa.icm ? 'tournament payouts' : 'cash'} vs ${sb.icm ? 'tournament payouts' : 'cash'}`);
+    if (sideFingerprint(sa) !== sideFingerprint(sb)) {
+      const [x, y] = [sa, sb].map(s => sideLabel(s) || 'no side game');
+      out.push(x === y ? 'side game amounts' : `${x} vs ${y}`);
+    }
     if ((sa.range_oop ?? '') !== (sb.range_oop ?? '')) out.push(`${posName(0)} range`);
     if ((sa.range_ip ?? '') !== (sb.range_ip ?? '')) out.push(`${posName(1)} range`);
     if ((a.target_pct ?? null) !== (b.target_pct ?? null))
@@ -1934,10 +1946,12 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
   function compareBody(rowsA, c) {
     const byBoard = new Map(c.rows.map(r => [r.board, r]));
     const specA = S.report.spot, specB = c.report.spot;
-    // Only chip EV is a share of the pot. Never subtract chips from prizes.
-    const modeA = evMode(specA), modeB = evMode(specB);
-    const sameUnits = modeA === modeB;
-    const pctEv = !modeA && !modeB && specA.starting_pot !== specB.starting_pot;
+    // EV is pot-share chips; across different starting pots read it as % of
+    // the pot at this point instead, or every delta is mostly the pot change.
+    // (With prizes or a side game it is no share of the pot, and prize money
+    // less chips is nothing.)
+    const modes = [specA, specB].map(evMode), comparable = sameUnits(specA, specB);
+    const pctEv = !modes.some(Boolean) && specA.starting_pot !== specB.starting_pot;
     const scale = row => !pctEv ? row : {
       ...row, players: row.players.map(p => ({ ...p, ev: row.pot > 0 ? 100 * p.ev / row.pot : 0 })),
     };
@@ -1945,7 +1959,7 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     const labelA = titleOf(S.report.name);
     const labelB = titleOf(c.report.name);
     const diffs = spotDifferences(S.report, c.report);
-    const evUnit = pctEv ? 'EV % pot' : modeA ? `${modeA.label} (bb)` : 'EV';
+    const evUnit = pctEv ? 'EV % pot' : comparable && prizeMode(specA) ? 'ICM EV' : 'EV';
     const fmtEv = x => pctEv ? `${x.toFixed(1)}%` : x.toFixed(2);
     // sign shown on the rounded value, so a tiny negative never reads "−0.0"
     const signed = (x, digits) => {
@@ -1989,12 +2003,10 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
     const metrics = [
       ['Bet / raise', aggrOf(aggA), aggrOf(aggB), x => `${(100 * x).toFixed(1)}%`, d => signed(100 * d, 1)],
       ...(three() ? seats().filter(p => !aggA.players[p].out).flatMap(p => [
-        [`${posName(p)} ${evUnit}`, sameUnits ? aggA.players[p].ev : null, aggB.players[p].ev, fmtEv, d => signed(d, pctEv ? 1 : 2)],
-        // prizes leave no EQR: the equity stands in its place
-        modeA || modeB ? [`${posName(p)} equity`, eq(aggA, p, 'eq'), eq(aggB, p, 'eq'), x => `${(100 * x).toFixed(1)}%`, d => signed(100 * d, 1)]
-          : [`${posName(p)} EQR`, eq(aggA, p, 'eqr'), eq(aggB, p, 'eqr'), x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
+        [`${posName(p)} ${evUnit}`, comparable ? aggA.players[p].ev : null, aggB.players[p].ev, fmtEv, d => signed(d, pctEv ? 1 : 2)],
+        [`${posName(p)} EQR`, eq(aggA, p, 'eqr'), eq(aggB, p, 'eqr'), x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
       ]) : [
-      [`${posName(0)} ${evUnit}`, sameUnits ? aggA.players[0].ev : null, aggB.players[0].ev, fmtEv, d => signed(d, pctEv ? 1 : 2)],
+      [`${posName(0)} ${evUnit}`, comparable ? aggA.players[0].ev : null, aggB.players[0].ev, fmtEv, d => signed(d, pctEv ? 1 : 2)],
       [`${posName(0)} equity`, eq(aggA, 0, 'eq'), eq(aggB, 0, 'eq'), x => `${(100 * x).toFixed(1)}%`, d => signed(100 * d, 1)],
       [`${posName(0)} EQR`, eq(aggA, 0, 'eqr'), eq(aggB, 0, 'eqr'), x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
       [`${posName(1)} EQR`, eq(aggA, 1, 'eqr'), eq(aggB, 1, 'eqr'), x => `${(100 * x).toFixed(0)}%`, d => signed(100 * d, 0)],
@@ -2013,8 +2025,8 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
       return {
         a, b, board: a.board, act,
         dbet: act ? bb - ba : 0, adbet: act ? Math.abs(bb - ba) : 0,
-        ...Object.fromEntries(seats().map(p => [`dev${p}`, sameUnits ? b.players[p].ev - a.players[p].ev : null])),
-        deqr0: a.players[0].eqr == null || b.players[0].eqr == null ? null : b.players[0].eqr - a.players[0].eqr,
+        ...Object.fromEntries(seats().map(p => [`dev${p}`, comparable && !a.players[p].out ? b.players[p].ev - a.players[p].ev : null])),
+        deqr0: [a, b].some(r => noEq(r.players[0]) || r.players[0].eqr == null) ? null : b.players[0].eqr - a.players[0].eqr,
         rank: metric(a, 'rank'),
       };
     });
@@ -2045,16 +2057,15 @@ export function initReports({ els, toast, onError, currentSpot, villains, openIn
           `<span class="cname mono rep-board">${boardTiles(r.board)}</span>` +
           `<span class="cbar" ${tooltipAttributes(ta)}>${cellBar(r.a)}</span><span class="cbar" ${tooltipAttributes(tb)}>${cellBar(r.b)}</span>` +
           deltaCell(r) +
-          (three() ? seats().map(p => `<span class="cnum">${r[`dev${p}`] == null || r.a.players[p].out ? '—' : signed(r[`dev${p}`], pctEv ? 1 : 2)}</span>`).join('')
-            : `<span class="cnum">${r.dev0 == null ? '—' : signed(r.dev0, pctEv ? 1 : 2)}</span><span class="cnum">${r.deqr0 == null || noEq(r.a.players[0]) || noEq(r.b.players[0]) ? '—' : signed(100 * r.deqr0, 0)}</span>`) + `</div>`;
+          (three() ? seats() : [0]).map(p => `<span class="cnum">${r[`dev${p}`] == null ? '—' : signed(r[`dev${p}`], pctEv ? 1 : 2)}</span>`).join('') +
+          (three() ? '' : `<span class="cnum">${r.deqr0 == null ? '—' : signed(100 * r.deqr0, 0)}</span>`) + `</div>`;
       }).join('') +
       (rows.length > CAP ? `<div class="dim mono rep-cmp-more">showing ${CAP} of ${rows.length} flops — sort or filter to bring others up (the summary covers all ${rows.length})</div>` : '') +
       `</div>`;
-    const deltaTip = !sameUnits ? unavailableSort('dev0')
-      : modeA ? `${evTip(modeA, seats().length)} EV changes can differ for each player.`
-      : three() ? '' : `${esc(posName(1))}’s EV change mirrors ${esc(posName(0))}’s (the two share the pot), so only ${esc(posName(0))}’s is shown.`;
+    const evNote = noColumn('dev') || (three() || modes.some(Boolean) ? ''
+      : `${esc(posName(1))}’s EV change mirrors ${esc(posName(0))}’s (the two share the pot), so only ${esc(posName(0))}’s is shown.`);
     return head + overall +
-      `<h3>BY FLOP <button type="button" class="info-dot" aria-label="What the deltas mean" data-tip="${['Δ = B − A.', deltaTip].filter(Boolean).join(' ')}">?</button></h3>` + table;
+      `<h3>BY FLOP <button type="button" class="info-dot" aria-label="What the deltas mean" data-tip="Δ = B − A. ${evNote}">?</button></h3>` + table;
   }
 
   // ----- hand-category breakdown (lines mode, action nodes) -----

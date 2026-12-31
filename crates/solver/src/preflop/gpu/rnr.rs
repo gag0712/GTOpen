@@ -1,4 +1,5 @@
-//! "Trust the read" (preflop/rnr.rs) on the GPU, normal plan only.
+//! "Trust the read" (preflop/rnr.rs) on the GPU: on the normal plan, or with
+//! the tree in parts (large_game.rs).
 //!
 //! A ruled seat is its read with probability t and its free type otherwise.
 //! When it does not traverse, it plays the behavioral mixture of its two
@@ -318,24 +319,9 @@ impl GpuRnr {
     pub(super) fn new(
         ctx: &Arc<CudaContext>,
         stream: &Arc<CudaStream>,
-        arch: &'static str,
         p: Plan,
     ) -> Result<Self, String> {
-        static PTX: std::sync::OnceLock<Result<crate::device::nvrtc::Ptx, String>> =
-            std::sync::OnceLock::new();
-        let ptx = PTX
-            .get_or_init(|| {
-                crate::device::nvrtc::compile_ptx_with_opts(
-                    include_str!("rnr.cu"),
-                    crate::device::nvrtc::CompileOptions {
-                        arch: Some(arch),
-                        ..Default::default()
-                    },
-                )
-                .map_err(e)
-            })
-            .clone()?;
-        let module = ctx.load_module(ptx).map_err(e)?;
+        let module = crate::gpu::programs::module(ctx, include_str!("rnr.cu"))?;
         let up_u = |v: &[u32]| {
             stream
                 .clone_htod(if v.is_empty() { &[0u32][..] } else { v })
@@ -483,9 +469,11 @@ impl PreflopGpu {
         let trust = r.trust;
         for (p, role) in passes {
             if stopped() {
+                self.rotate_samples(None)?;
                 self.stream.synchronize().map_err(e)?;
                 return Ok(false);
             }
+            self.rotate_samples(Some((*iteration, p)))?;
             let pass = |g: &mut Self, r: &mut GpuRnr| -> Result<(), String> {
                 g.rnr_mix(r, 0, trust)?;
                 g.rnr_with_role(r, role, |g| g.sweep(p, 0))
@@ -519,49 +507,54 @@ impl PreflopGpu {
         let pos = (t.powf(1.5) / (t.powf(1.5) + 1.0)) as f32;
         let neg = 0.5f32;
         let sd = ((t / (t + 1.0)).powi(2)) as f32;
-        // main arenas, as try_iterate_counter (frozen sums kept)
-        self.discount(pos, neg, sd)?;
-        self.rnr_discount(r, pos, neg, sd)?;
-        self.stream.synchronize().map_err(e)?;
-        self.warmed = true;
-        Ok(true)
-    }
-
-    /// `discount` for the free types' arenas: regrets and sums.
-    pub(super) fn rnr_discount(
-        &mut self,
-        r: &GpuRnr,
-        pos: f32,
-        neg: f32,
-        sd: f32,
-    ) -> Result<(), String> {
+        let n_act = self.n_act as i32;
         let n_free = r.n_nodes() as i32;
-        if n_free == 0 {
-            return Ok(());
-        }
-        let no_frozen = 0u32;
         unsafe {
+            // main arenas, as try_iterate_counter (frozen sums kept)
             self.stream
                 .launch_builder(&self.f_discount)
-                .arg(&r.d_nodes)
-                .arg(&n_free)
+                .arg(&self.d_act_nodes)
+                .arg(&n_act)
                 .arg(&self.d_actor)
                 .arg(&self.d_na)
-                .arg(&r.d_off_free)
-                .arg(&r.d_src_zero)
-                .arg(&no_frozen)
+                .arg(&self.d_off)
+                .arg(&self.d_src)
+                .arg(&self.frozen_mask)
                 .arg(&mut self.d_regrets)
                 .arg(&mut self.d_strat)
                 .arg(&pos)
                 .arg(&neg)
                 .arg(&sd)
-                .launch(Self::cfg(n_free as u32))
+                .launch(Self::cfg(n_act as u32))
                 .map_err(e)?;
+            // free arenas: regrets and sums
+            if n_free > 0 {
+                let no_frozen = 0u32;
+                self.stream
+                    .launch_builder(&self.f_discount)
+                    .arg(&r.d_nodes)
+                    .arg(&n_free)
+                    .arg(&self.d_actor)
+                    .arg(&self.d_na)
+                    .arg(&r.d_off_free)
+                    .arg(&r.d_src_zero)
+                    .arg(&no_frozen)
+                    .arg(&mut self.d_regrets)
+                    .arg(&mut self.d_strat)
+                    .arg(&pos)
+                    .arg(&neg)
+                    .arg(&sd)
+                    .launch(Self::cfg(n_free as u32))
+                    .map_err(e)?;
+            }
         }
-        Ok(())
+        self.stream.synchronize().map_err(e)?;
+        self.warmed = true;
+        Ok(true)
     }
 
-    fn root_dot(&self) -> Result<f64, String> {
+    /// The value at the root over all hands.
+    pub(super) fn root_dot(&self) -> Result<f64, String> {
         let v: Vec<f32> = self
             .stream
             .clone_dtoh(&self.d_val.slice(0..NUM_CLASSES))
@@ -581,6 +574,9 @@ impl PreflopGpu {
         ps: &[(i32, i32)],
     ) -> Result<Vec<(f64, f64)>, String> {
         self.rnr_with_role(r, role, |g| {
+            if g.large.is_some() {
+                return g.large_role(ps);
+            }
             g.down(1, -1)?;
             let mut out = Vec::with_capacity(ps.len());
             for &(p, br_mode) in ps {
@@ -600,6 +596,7 @@ impl PreflopGpu {
 
     /// Gaps and EVs of the trust game, as `PreflopSolver::rnr_gaps_and_evs`.
     pub(super) fn rnr_gaps_and_evs(&mut self) -> Result<(Vec<f64>, Vec<f64>), String> {
+        self.rotate_samples(None)?;
         let mut r = self.rnr.take().expect("trust dial engine");
         let result = (|| {
             let np = self.np as usize;
@@ -637,6 +634,7 @@ impl PreflopGpu {
 
     /// The trust readout from the device arenas.
     pub(super) fn rnr_readout(&mut self) -> Result<PfTrustReadout, String> {
+        self.rotate_samples(None)?;
         let mut r = self.rnr.take().expect("trust dial engine");
         let result = (|| {
             let hero = r.hero as i32;

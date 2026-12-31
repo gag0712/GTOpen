@@ -26,8 +26,6 @@ const FEW: [&str; NP] = [
 ];
 /// The most hands there are, and so the most shared memory a block can need.
 const ANY_TWO: &str = "22+,A2+,K2+,Q2+,J2+,T2+,92+,82+,72+,62+,52+,42+,32";
-/// Rounds played before the locks are set.
-const BEFORE_LOCKS: u32 = 30;
 
 /// One small spot solved on the CPU and on the card.
 #[derive(Clone, Copy, Debug)]
@@ -42,13 +40,13 @@ pub(super) struct Case {
     icm: bool,
     /// Money that changes hands with the pot, another amount for each player.
     side_game: bool,
-    /// Two decisions are held fixed, one of them on the river.
-    locks: bool,
     suits: bool,
     storage: Storage,
     small: SmallNumbers,
     cards_per_group: Option<usize>,
     first_pass: bool,
+    /// Two decisions are held fixed, one of them on the river.
+    locks: bool,
     /// An even number: the accuracy is measured after half of them too.
     rounds: u32,
 }
@@ -62,12 +60,12 @@ impl Case {
         rake: false,
         icm: false,
         side_game: false,
-        locks: false,
         suits: true,
         storage: Storage::F32,
         small: SmallNumbers::Never,
         cards_per_group: None,
         first_pass: false,
+        locks: false,
         rounds: 100,
     };
     const SIDE_POTS: Case = Case {
@@ -90,6 +88,16 @@ impl Case {
         name: "turn with 8-bit rivers",
         small: SmallNumbers::Always(RiverMode::CompactU8Sqrt),
         ..Case::LIKE_SUITS
+    };
+    pub const LOCKS: Case = Case {
+        name: "turn with locks",
+        locks: true,
+        ..Case::SIDE_POTS
+    };
+    pub const SMALL_LOCKS: Case = Case {
+        name: "turn with locks and 8-bit rivers",
+        locks: true,
+        ..Case::SELF_CHECK_SMALL
     };
     pub const ALL: [Case; 14] = [
         Case::PLAIN,
@@ -131,16 +139,8 @@ impl Case {
             ..Case::SIDE_POTS
         },
         Case::SELF_CHECK_SMALL,
-        Case {
-            name: "turn with locks",
-            locks: true,
-            ..Case::SIDE_POTS
-        },
-        Case {
-            name: "turn with locks and 8-bit rivers",
-            locks: true,
-            ..Case::SELF_CHECK_SMALL
-        },
+        Case::LOCKS,
+        Case::SMALL_LOCKS,
         Case {
             name: "turn, ten river cards at a time",
             cards_per_group: Some(10),
@@ -187,19 +187,22 @@ impl Case {
         Ok(Arc::new(spot))
     }
 
-    /// The CPU's solver when the spot has locks: they start from a strategy.
-    fn locked(&self, spot: &Arc<MwSpot>, storage: Storage) -> Result<MwSolver, String> {
+    /// The CPU's solver of the spot, with the locks if it has some.
+    fn solver(&self, spot: &Arc<MwSpot>, storage: Storage) -> Result<MwSolver, String> {
         let mut solver = MwSolver::new(spot.clone(), storage);
         solver.use_isomorphism = self.suits;
-        (0..BEFORE_LOCKS).for_each(|_| solver.iterate());
-        let [passive, bet] = [0, 1].map(|index| PathStep::Action { index });
-        let calls = LockMode::Range {
-            freqs: vec![0.0, 1.0, 0.0],
-        };
-        solver.lock_node(&[bet], calls, "calls".into())?;
-        let card = PathStep::Card { card: "7s".into() };
-        let river = [passive.clone(), passive.clone(), passive, card];
-        solver.lock_node(&river, LockMode::Freeze, "as it was".into())?;
+        if self.locks {
+            // they start from a strategy
+            (0..10).for_each(|_| solver.iterate());
+            let [passive, bet] = [0, 1].map(|index| PathStep::Action { index });
+            let calls = LockMode::Range {
+                freqs: vec![0.0, 1.0, 0.0],
+            };
+            solver.lock_node(&[bet], calls, "calls".into())?;
+            let card = PathStep::Card { card: "7s".into() };
+            let river = [passive.clone(), passive.clone(), passive, card];
+            solver.lock_node(&river, LockMode::Freeze, "as it was".into())?;
+        }
         Ok(solver)
     }
 
@@ -211,19 +214,14 @@ impl Case {
             no_isomorphism: !self.suits,
             ..Default::default()
         };
-        if self.locks {
-            // (small numbers go on from 16-bit ones)
-            let storage = match self.small {
-                SmallNumbers::Always(_) => Storage::Compressed,
-                _ => self.storage,
-            };
-            let from = self.locked(spot, storage)?;
-            let mut gpu = MwGpuSolver::from_solver_with(&from, &options)?;
-            gpu.restart_after_locks(BEFORE_LOCKS)?;
-            return Ok(gpu);
-        }
+        // (small numbers go on from 16-bit ones)
+        let storage = match self.small {
+            SmallNumbers::Always(_) => Storage::Compressed,
+            _ => self.storage,
+        };
+        let solver = self.solver(spot, storage)?;
         if !self.first_pass {
-            return MwGpuSolver::with_options(spot.clone(), Algorithm::Dcfr, &options);
+            return MwGpuSolver::from_solver_with(&solver, &options);
         }
         let plan = Plan {
             clusters: Clusters {
@@ -232,7 +230,7 @@ impl Case {
             },
             rounds: 20,
         };
-        let mut pass = MwFirstPass::new(&MwSolver::new(spot.clone(), self.storage), plan, None)?;
+        let mut pass = MwFirstPass::new(&solver, plan, None)?;
         while pass.round()? {}
         let (warm, ready) = pass.hand_over()?;
         MwGpuSolver::from_solver_ready(&warm, &options, Some(ready))
@@ -271,13 +269,7 @@ impl Case {
             }
         }
         let of_cards = cpu_gaps.iter().sum::<f64>() / NP as f64;
-        let mut cpu = if self.locks {
-            let mut cpu = self.locked(&spot, Storage::F32).map_err(Trouble::Card)?;
-            cpu.restart_after_locks(BEFORE_LOCKS);
-            cpu
-        } else {
-            MwSolver::new(spot, Storage::F32)
-        };
+        let mut cpu = self.solver(&spot, Storage::F32).map_err(Trouble::Card)?;
         (0..self.rounds).for_each(|_| cpu.iterate());
         let of_cpu = cpu.progress(0.0).exploit_pct_pot;
         // (a quick first pass is there to be well ahead of the CPU's plain solve)
@@ -350,11 +342,7 @@ mod tests {
             let spot = case.spot().unwrap_or_else(|e| panic!("{}: {e}", case.name));
             let hands = spot.hands.each_ref().map(|h| h.len());
             assert!(hands[0] > 32 && (hands[0] != hands[1] || case.ranges[0] == ANY_TWO));
-            let mut solver = if case.locks {
-                case.locked(&spot, Storage::F32).unwrap()
-            } else {
-                MwSolver::new(spot, Storage::F32)
-            };
+            let mut solver = case.solver(&spot, Storage::F32).unwrap();
             assert_eq!(solver.locks.len(), 2 * case.locks as usize);
             solver.iterate();
             let accuracy = solver.progress(0.0).exploit_pct_pot;

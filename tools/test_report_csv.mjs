@@ -191,6 +191,7 @@ const villain = { player: 1, name: 'Data \u00b7 Nit \u00b7 trust 50%', trust: 0.
 const reports = {
   before: { spot }, olderServer: { spot },
   srp: { spot }, icm: { spot: { ...spot, icm: { payouts: [1, 1] } } }, prize: { spot: { ...spot, seven_deuce: { gain: 2, pay: 1 } } }, winner: { spot: { ...spot, icm: { payouts: [1] } } },
+  side: { spot: { ...spot, side_gains: { win: [3, 3], lose: [0, 0] } } },
   model: { spot, villain }, running: { spot, complete: false }, fresh: { spot, complete: false, flops: [] }, twins: { spot: { ...spot, positions: ['BTN', 'BTN'] } },
   three: { kind: 'three', spot: { board: 'AhKd2c', starting_pot: 6, stacks: [97, 97, 97], ranges: ['AA', 'KK', 'QQ'], seats: ['BB', 'CO', 'BTN'], rake_pct: 0, rake_cap: 0, max_raises: 3, sizes: menu } }, 'old one': { spot, lines: false },
 };
@@ -275,10 +276,10 @@ const filter = async key => { await els.controls.querySelectorAll('#rep-tex butt
 const near = (a, b, off, what) => assert.ok(Math.abs(a - b) <= 1.12 * off, `${what}: ${a} and ${b}`);
 
 /** The first line of the file is what the page says over the chart, and the average of the other lines by their weights. */
-const same = (t, who) => {
+const same = (t, who, ev = 'EV') => {
   const said = words(els.aggregate), [all, ...flops] = t, one = re => +(said.match(re) || [])[1];
-  near(all['BB EV'], one(/BB EV ([\d.]+)/), 0.005, 'BB EV');
-  near(all['BTN EV'], one(/BTN EV ([\d.]+)/), 0.005, 'BTN EV');
+  near(all[`BB ${ev}`], one(/BB EV ([\d.]+)/), 0.005, 'BB EV');
+  near(all[`BTN ${ev}`], one(/BTN EV ([\d.]+)/), 0.005, 'BTN EV');
   near(all['BB equity %'], one(/BB equity ([\d.]+)%/), 0.05, 'equity');
   near(all['BB EQR %'], one(/BB EQR ([\d.]+)%/), 0.5, 'EQR');
   const [, action, often] = said.match(/(Check|Call) ([\d.]+)%/);
@@ -420,12 +421,14 @@ for (const [name, start, said] of [['icm', () => act('Check'), ['srp', 'BB Check
   await els.ribbon.querySelectorAll('.hist-head')[0].click(); await wait(40);
 }
 
-// prizes: the EV is not in chips, and there is no EQR
-for (const [name, ev, eqr] of [['icm', 'BB ICM EV (ICM bb equivalents)', false], ['prize', 'BB Side game EV (bb including the side game)', false], ['winner', 'BB EV', true]]) {
+// prizes: the heading says what the EV is counted in. The EQR is there as on the page, against what the pot is worth
+for (const [name, ev] of [['icm', 'BB ICM EV (bb of prize money)'], ['prize', 'BB EV (bb, with the 7-2 prize)'], ['side', 'BB EV (bb, with the side game)'], ['winner', 'BB EV']]) {
   await open(name);
   csv = await save();
-  assert.deepEqual([csv.head.includes(ev), csv.head.some(h => /EQR/.test(h)), csv.head.filter(h => /EV/.test(h)).length], [true, eqr, 2], name);
-  assert.equal(!pio.disabled, eqr);
+  assert.deepEqual([csv.head.includes(ev), csv.head.filter(h => /EV/.test(h)).length], [true, 2], name);
+  same(csv, 'BB', ev.slice(3));
+  // the layout of PioViewer is for EVs in chips
+  assert.equal(!pio.disabled, name === 'winner');
   const detail = await extra(combos);
   assert.ok(detail.head.includes(ev.slice(3)) && detail.head.includes('Check ' + ev.slice(3)));
   await view('hands');

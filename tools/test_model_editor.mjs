@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { reply, until, wait, words } from './mini_dom.mjs';
 import { NEEDS_SERVER_LEVEL } from '../web/js/version.js';
 
-assert.ok(NEEDS_SERVER_LEVEL >= 69, 'page must require a server with fold_to_4bet');
+assert.ok(NEEDS_SERVER_LEVEL >= 79, 'page must require a server with fold_to_4bet');
 
 const lost = [];   // rejections nobody caught
 process.on('unhandledRejection', e => lost.push(e));
@@ -23,7 +23,7 @@ const root = {
 };
 const chart = { call: Array(169).fill(0), raise: Array(169).fill(0.2), jam: Array(169).fill(0) };
 let status = null;   // of the game that is built
-let serverLevel = 68; // start on the last server without a separate 4-bet response
+let serverLevel = 78; // start on the last server without a separate 4-bet response
 let positions;
 const generated = [], inspections = [];
 // Old servers return the whole saved file, but would discard a new range on Apply.
@@ -47,7 +47,8 @@ globalThis.fetch = async (url, opt = {}) => {
     const {name, stats, adaptive_from} = body;
     const response = {source_stats: stats, adaptive_from};
     const implied = {vpip: 25, pfr: 18, threebet: 6, cont_vs_raise: 16, cont_vs_3bet: 100 - stats.fold_to_3bet};
-    if (serverLevel >= 69 && stats.fold_to_4bet != null) {
+    if (serverLevel >= 79 && stats.fold_to_4bet != null) {
+      response.usual_prices = { reraise: 0.32, vs_4bet: 0.29 };
       response.vs_4bet = {...chart, call: Array(169).fill(1 - stats.fold_to_4bet / 100), raise: Array(169).fill(0)};
       implied.cont_vs_4bet = 100 - stats.fold_to_4bet;
     }
@@ -112,7 +113,7 @@ assert.equal(says(), 'Give the model a name before saving');
 await $('pfe-close').click();
 
 // ----- a solved game: saved -----
-serverLevel = 69; // BUILD refreshes the server version after a restart
+serverLevel = 79; // BUILD refreshes the server version after a restart
 await els.build.click();
 await wait(20);
 await els.solve.click();
@@ -188,6 +189,7 @@ const edited = files.get('Sunday reg');
 assert.equal(edited.stats.fold_to_3bet, 35);
 assert.equal(edited.stats.fold_to_4bet, 75.125);
 assert.equal(edited.response.vs_4bet.jam[cell.dataset.idx], 1);
+assert.deepEqual(edited.response.painted_hands, { vs_4bet: [+cell.dataset.idx] });
 assert.equal(edited.buckets[4].jam[cell.dataset.idx], 0);
 await $('pfe-close').click();
 await openSaved('Sunday reg');
@@ -208,12 +210,12 @@ assert.equal(Object.hasOwn(files.get('Sunday reg').response, 'vs_4bet'), false);
 
 // A stale version check must not let an older backend silently save the
 // original range under a new number. Restore the backend and test auto-build.
-serverLevel = 68;
+serverLevel = 78;
 $('pfe-f4b').value = '100';
 await $('pfe-save').click();
 assert.match(says(), /Restart GTOpen/);
 assert.equal(Object.hasOwn(files.get('Sunday reg').stats, 'fold_to_4bet'), false);
-serverLevel = 69;
+serverLevel = 79;
 await $('pfe-f4b').fire('input');
 await $('pfe-f4b').fire('change');
 await until('4-bet stat auto-generates', () => words($('pfe-implied')).includes('folds to a 4-bet 100.0%'));

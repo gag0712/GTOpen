@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use solver::{
     cards::{card_from_str, card_to_string, cards_to_string, parse_cards},
-    check_plan::{CheckPlan, POSTFLOP_EVERY},
+    check_plan::CheckPlan,
     multiway4::{
         tree::Kind, Mw4NodeView, Mw4Progress, Mw4Solver, Mw4Spot, Mw4SpotConfig, Mw4TreeConfig, NP,
     },
@@ -31,17 +31,19 @@ use solver::{
 };
 
 use crate::{
-    bad_request, lock_unpoisoned,
+    bad_request, kept, lock_unpoisoned,
     multiway_api::{
-        clean_seat_name, shared_sizes, ExploitRequest, LastWords, MwHistoryPoint, SizeRow,
+        clean_seat_name, street_sizes, Ending, ExploitRequest, MwHistoryPoint, SizeRow,
         SolveRequest, MAX_NODES,
     },
-    panic_msg, replace_postflop, share, time_left, ApiError, AppState, NodeRequest,
+    panic_msg, replace_postflop, ApiError, AppState, NodeRequest,
 };
 
 mod checkpoint;
 mod engine;
 mod locks;
+
+pub(crate) use checkpoint::save_path;
 
 // Even the arena-free probe owns a betting tree and showdown tables.
 // Avoid concurrent copies when two tabs estimate, build or open a save.
@@ -63,9 +65,8 @@ struct Limits {
 }
 
 impl Limits {
-    /// For what comes on top of the open spot.
     fn cap_mb(self) -> f64 {
-        crate::mem_cap_beside_mb().max(0.0).min(self.max_mb)
+        crate::mem_cap_mb().max(0.0).min(self.max_mb)
     }
 }
 
@@ -114,19 +115,29 @@ enum Sizes {
 }
 
 impl Sizes {
-    fn parse(&self) -> Result<[[StreetSizing; 3]; NP], String> {
-        let parse = |rows: &[SizeRow]| {
+    fn parse(&self, seats: Option<&[String; NP]>) -> Result<[[StreetSizing; 3]; NP], String> {
+        let parse = |rows: &[SizeRow], whose: &str| {
             if rows.len() > 3 {
                 return Err("give at most three size rows (flop, turn, river)".into());
             }
-            shared_sizes(rows)
+            street_sizes(rows, whose)
         };
         match self {
             Self::Shared(rows) => {
-                let menu = parse(rows)?;
+                let menu = parse(rows, "")?;
                 Ok(std::array::from_fn(|_| menu.clone()))
             }
-            Self::BySeat([a, b, c, d]) => Ok([parse(a)?, parse(b)?, parse(c)?, parse(d)?]),
+            Self::BySeat(menus) => {
+                let mut out: [[StreetSizing; 3]; NP] = Default::default();
+                for (p, rows) in menus.iter().enumerate() {
+                    let who = match seats {
+                        Some(names) if !names[p].trim().is_empty() => names[p].trim().to_string(),
+                        _ => format!("player {}", p + 1),
+                    };
+                    out[p] = parse(rows, &format!("{who} "))?;
+                }
+                Ok(out)
+            }
         }
     }
 
@@ -196,7 +207,7 @@ impl SpotRequest {
     fn config(&self) -> Result<Mw4SpotConfig, String> {
         let mut tree = Mw4TreeConfig::uniform(self.starting_pot, self.stacks[0], &[], &[]);
         tree.stacks = self.stacks;
-        tree.sizing = self.sizes.parse()?;
+        tree.sizing = self.sizes.parse(self.seats.as_ref())?;
         tree.rake_pct = self.rake_pct / 100.0;
         tree.rake_cap = self.rake_cap;
         tree.max_raises = self.max_raises.unwrap_or(tree.max_raises);
@@ -490,11 +501,6 @@ struct Status {
     evs: [f64; NP],
     elapsed_secs: f64,
     iters_per_sec: f64,
-    /// About how many seconds the running solve still takes (`time_left.rs`),
-    /// worked out when the status is read. None while nobody can say.
-    left_secs: Option<f64>,
-    #[serde(skip)]
-    run: time_left::Run,
     #[serde(skip)]
     clock: Option<(Instant, u32)>,
     history: Vec<MwHistoryPoint>,
@@ -534,7 +540,6 @@ impl Status {
             iteration: p.iteration,
             exploit_pct: p.exploit_pct_pot,
             elapsed_secs: self.elapsed_secs,
-            at: Instant::now(),
         });
     }
 
@@ -615,7 +620,7 @@ struct Session {
     status: Mutex<Status>,
     worker: Mutex<Option<JoinHandle<()>>>,
     stop: Arc<AtomicBool>,
-    discard: AtomicBool,
+    discard: Arc<AtomicBool>,
 }
 
 static CURRENT: Mutex<Option<Arc<Session>>> = Mutex::new(None);
@@ -631,6 +636,10 @@ fn stale() -> ApiError {
         StatusCode::CONFLICT,
         "the four-player spot was replaced".into(),
     )
+}
+
+pub(crate) fn is_open() -> bool {
+    lock_unpoisoned(&CURRENT).is_some()
 }
 
 pub(crate) fn running() -> bool {
@@ -652,23 +661,27 @@ pub(crate) fn left_in_a_round(error: Option<&str>) {
 
 // Hold the same guard as a Browse query, without depending on CPU speed
 // or the size of the query to keep it busy throughout the STOP request.
-#[cfg(all(test, feature = "gpu"))]
+#[cfg(all(test, feature = "card"))]
 pub(crate) async fn while_browsing(work: impl std::future::Future<Output = ()>) {
     let session = current().unwrap();
     let _reader = session.game.lock().await;
     work.await;
 }
 
+/// Solver memory (MB) of the spot that is open, credited back to the RAM cap
+/// while its replacement is checked.
 pub(crate) fn arena_credit_mb() -> f64 {
-    current()
-        .ok()
-        .and_then(|s| {
-            lock_unpoisoned(&s.status)
-                .tree
-                .as_ref()
-                .map(|t| crate::credit_mb(t.arena_mb))
-        })
-        .unwrap_or(0.0)
+    if crate::mem_cap_is_manual() {
+        return 0.0;
+    }
+    0.8 * loaded_mb()
+}
+
+/// Solver memory (MB) of the spot that is open, 0 when there is none.
+pub(crate) fn loaded_mb() -> f64 {
+    let Ok(session) = current() else { return 0.0 };
+    let st = lock_unpoisoned(&session.status);
+    st.tree.as_ref().map_or(0.0, |t| t.arena_mb)
 }
 
 pub(crate) fn drop_session() {
@@ -711,7 +724,7 @@ fn install(
         worker: Mutex::new(None),
         status: Mutex::new(st.clone()),
         stop: Arc::new(AtomicBool::new(false)),
-        discard: AtomicBool::new(false),
+        discard: Arc::new(AtomicBool::new(false)),
     }));
     st
 }
@@ -722,6 +735,7 @@ async fn build(
     Json(req): Json<SpotRequest>,
 ) -> Result<Json<TreeInfo>, ApiError> {
     let _preparing = PREPARING.lock().await;
+    let room = kept::make_room(&app).await;
     let Prepared {
         spot,
         algo,
@@ -734,6 +748,7 @@ async fn build(
     // does not report a changed spot merely because a comma became a space.
     form.sizes = req.sizes.padded();
     replace_postflop(app, move |_, old| {
+        let _room = room;
         drop(old);
         let mut solver = Mw4Solver::new(spot, estimate.recommended_storage);
         solver.algo = algo;
@@ -764,9 +779,6 @@ async fn status() -> Json<Status> {
     // The first iteration on a turn may take many seconds. Status never
     // waits for the solver mutex, even during the last accuracy check.
     st.update_time();
-    if st.state == "running" {
-        st.left_secs = crate::multiway_api::time_left(&st.run, st.iteration, &st.history);
-    }
     Json(st)
 }
 
@@ -832,7 +844,7 @@ impl Session {
                 } else {
                     extra
                 };
-                if total > limits.max_mb || required > crate::mem_cap_beside_mb() {
+                if total > limits.max_mb || required > crate::mem_cap_mb() {
                     return Err(bad_request(format!(
                         "PCFR+ needs {:.2} MB more than DCFR, over the RAM cap. Use DCFR or rebuild with fewer sizes.", extra
                     )));
@@ -845,7 +857,7 @@ impl Session {
             engine::Engine::preflight(engine_name, solver, algo, limits.max_gpu_bytes)
                 .map_err(bad_request)?;
             self.stop.store(false, Ordering::Release);
-            share::make_way(&app);
+            crate::share::make_way(&app);
             let device;
             (engine, device) = engine::Engine::prepare(
                 engine_name,
@@ -868,9 +880,6 @@ impl Session {
                 spot.algorithm = Some(algo.name().into());
             }
             st.clock = Some((Instant::now(), st.iteration));
-            let every = req.check_every.unwrap_or(POSTFLOP_EVERY);
-            let target = req.target_exploit_pct;
-            st.run = time_left::Run::new(target, req.max_iterations, every, &self.stop);
             st.solves = st.solves.saturating_add(1);
             st.error.clear();
             // The new run has no measurement yet. In particular, a STOP
@@ -879,11 +888,15 @@ impl Session {
             st.elapsed_secs = 0.0;
             st.iters_per_sec = 0.0;
         }
+        app.kept.solve_starts();
         let session = self.clone();
         let launch = std::thread::Builder::new()
             .name("four-player".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // (again: a practice round's next flop can have begun while the
+                    // card got ready)
+                    crate::share::make_way(&app);
                     session.run(req, engine)
                 }));
                 let mut st = lock_unpoisoned(&session.status);
@@ -928,11 +941,7 @@ impl Session {
         // STOP leaves a long round where it is, and an accuracy check that
         // cannot be done soon. On a flop either one can take minutes, and
         // whatever is opened next waits for this worker.
-        let last_words = LastWords {
-            stop: &self.stop,
-            discard: &self.discard,
-            stopped: Default::default(),
-        };
+        let last_words = Ending::new(self.stop.clone(), self.discard.clone());
         // How long the last accuracy check took. Before the first one, the
         // last round: a check takes at least as long.
         let mut check = Duration::ZERO;

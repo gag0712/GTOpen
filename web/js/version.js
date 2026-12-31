@@ -4,10 +4,6 @@
 // CHANGELOG.md (GET /api/version), so the link shows what the checkout holds
 // at this page load. Against an older server, or outside a checkout, the link
 // keeps its plain "change log" text.
-//
-// The installed app (crates/desktop) says so in the same reply (`installed`:
-// the system it runs on). A weekly release brings its page and server together,
-// so there the note is the other way round: a newer release is out.
 
 // The page and the change log come from disk, so a pull alone updates them.
 // The server program does not change until it is rebuilt and restarted. It
@@ -15,15 +11,23 @@
 // crates/server/src/version.rs); when that is below what this page needs,
 // the header asks for a restart. Raise both together whenever the page
 // starts to need something new from the server.
-export const NEEDS_SERVER_LEVEL = 86;
+export const NEEDS_SERVER_LEVEL = 87;
 
 export const RESTART_LABEL = '\u26a0 restart GTOpen';
 export const RESTART_TIP = 'This page is newer than the GTOpen program that is running, so some things will be missing or wrong. ' +
   'Save your work, close GTOpen, start it again (it rebuilds itself, which takes a few minutes), then refresh this page.';
 
-/** True when the running server is older than this page needs (no reply = older still). */
+/** The same for an installed GTOpen (the Mac app, the Windows setup): there is nothing to rebuild. */
+export const RESTART_TIP_INSTALLED = 'This page is newer than the GTOpen program that is running, so some things will be missing or wrong. ' +
+  'Wait for saves to finish, stop gto-server in Activity Monitor or Task Manager, then open GTOpen again.';
+
+/** Where an installed GTOpen's new versions are. Nothing looks there by itself. */
+export const RELEASES_URL = 'https://github.com/MatthewPDingle/GTOpen/releases';
+
+/** True when the running server is older than this page needs (no reply = older still), or when another version
+ *  was put over the installed GTOpen that runs: the version shown is that of the files, not of the program. */
 export function needsRestart(info) {
-  return !((info?.server_level ?? 0) >= NEEDS_SERVER_LEVEL);
+  return !((info?.server_level ?? 0) >= NEEDS_SERVER_LEVEL) || !!info?.replaced;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -42,57 +46,14 @@ export function versionLabel(info) {
   return date ? `v${info.version} · ${date}` : `v${info.version}`;
 }
 
-/** The installed app on each system: its icon, its installer and how that one is used. */
-const INSTALLED = {
-  windows: { icon: 'beside the clock (it can be behind the small arrow there)', file: 'GTOpen-Setup.exe', next: 'quit GTOpen and open the file you downloaded' },
-  macos: { icon: 'in the Dock', file: 'GTOpen.dmg', next: 'quit GTOpen, open the file you downloaded and drag GTOpen to Applications again' },
-};
-const LATEST_RELEASE = 'https://api.github.com/repos/MatthewPDingle/GTOpen/releases/latest';
-
 /** The link's tooltip. */
 export function versionTip(info) {
-  const open = 'Click to see what changed in each version (opens the change log on GitHub).';
+  const open = 'Click to see what changed in each version (opens the change log on GitHub).' +
+    (info?.packaged ? `\nIs a newer version listed there? Its setup is at ${RELEASES_URL.replace('https://', '')}` : '');
   if (!info?.version) return open;
   const date = releaseDate(info.date);
   const commit = info.commit ? ` (commit ${info.commit})` : '';
-  const app = INSTALLED[info.installed];
-  return `GTOpen ${info.version}${date ? `, released ${date}` : ''}${commit}.\n` + (app
-    ? `Click to see what is new in it.\nGTOpen goes on running when you close this page. To quit it, right-click its icon ${app.icon}.`
-    : open);
-}
-
-function newer(a, b) {
-  const [x, y] = [a, b].map(v => v.split('.').map(Number));
-  const at = x.findIndex((n, i) => n !== y[i]);
-  return at >= 0 && x[at] > y[at];
-}
-
-/** The installed app's note about a newer weekly release: {text, tip, href}, or null.
- *  `release` is GitHub's reply about the latest one. */
-export function updateNote(info, release) {
-  const app = INSTALLED[info?.installed];
-  const version = /^v(\d+\.\d+\.\d+)$/.exec(release?.tag_name || '')?.[1];
-  if (!app || !version || !info.version || !newer(version, info.version)) return null;
-  const href = release.assets?.find(a => a.name === app.file)?.browser_download_url || '';
-  if (!href.startsWith('https://github.com/')) return null;
-  return {
-    text: `\u2193 ${version} is out`,
-    tip: `A newer GTOpen is out. Click to download it. Then save your work, ${app.next}. Your saves stay as they are.`,
-    href,
-  };
-}
-
-/** Fills the header's note when a newer release is out. No answer, no note. */
-export async function initUpdate(notice, info, ask = () => fetch(LATEST_RELEASE).then(r => r.json())) {
-  if (!notice || !INSTALLED[info?.installed]) return;
-  const note = updateNote(info, await ask().catch(() => null));
-  if (!note) return;
-  const link = notice.ownerDocument.createElement('a');
-  link.textContent = note.text;
-  link.href = note.href;
-  notice.replaceChildren(link);
-  notice.dataset.tip = note.tip;
-  notice.classList.remove('hidden');
+  return `GTOpen ${info.version}${date ? `, released ${date}` : ''}${commit}.\n${open}`;
 }
 
 /** `notice` is the header's restart note: shown only when the server is older than the page. */
@@ -103,7 +64,7 @@ export async function initVersion(link, fetchInfo, notice = null) {
   if (notice) {
     const stale = needsRestart(info);
     notice.textContent = stale ? RESTART_LABEL : '';
-    if (stale) notice.dataset.tip = RESTART_TIP;
+    if (stale) notice.dataset.tip = info?.packaged ? RESTART_TIP_INSTALLED : RESTART_TIP;
     notice.classList.toggle('hidden', !stale);
   }
   const label = versionLabel(info), at = label.indexOf(' · ');
@@ -128,8 +89,14 @@ export function unsupportedPreflopFeatures(info, { sizing, bbAnte, splash, three
     bbAnte && level < 8 ? 'a big blind ante' : null,
     splash && level < 12 ? 'a splash pot' : null,
     threeBetRake && level < 21 ? 'GG Network rake' : null,
-    sideGame && level < 42 ? 'a side game' : sevenDeuce && level < 45 ? 'the seven-deuce game' : null,
-    coldCalls && level < 79 ? 'the cold call setting' : null,
-    limpSeats && level < 82 ? 'limps for some seats only' : null,
+    sideGame && level < 66 ? 'a side game' : sevenDeuce && level < 69 ? 'the seven-deuce game' : null,
+    coldCalls && level < 87 ? 'the cold call setting' : null,
+    limpSeats && level < 87 ? 'limps for some seats only' : null,
   ].filter(Boolean);
+}
+
+/** What to tell the user about them, or '' when this server knows them all. */
+export function restartToUse(info, features) {
+  const unsupported = unsupportedPreflopFeatures(info, features);
+  return unsupported.length ? `Restart GTOpen to use ${unsupported.join(' and ')}: the program that is running is older than this page.` : '';
 }

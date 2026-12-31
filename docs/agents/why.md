@@ -26,7 +26,10 @@ of folds goes by the endings the fold saves the hand from), then how much of it
 the other player's raises bring, how often its hands meet the hand, and how
 often the hand then gives up (`HOW` in `why.js`). `kinds` says of every kind
 on every side how much of the range it is and how much of it folds, calls and
-raises. The page picks its words by them: "raised by worse: ace high" where the ace high that brings
+raises. The split is worked out on the card that is solved, of like ones
+(`canonical_path_with_perm`): a lock sits only there, and on its twin the best
+reply would go past it. `ReasonsPlan::there` turns the hands, and everything
+handed in or out is in the suits asked for. The page picks its words by them: "raised by worse: ace high" where the ace high that brings
 the value raises rather than calls, "folds out air before they can bluff or
 catch up" where a check would mostly end in a fold, "before a free card" where
 it would end in a lost showdown, "Wins less: called by top pair, which pays
@@ -56,13 +59,7 @@ solved strategy, worked out once against the whole range and held fixed
 no solved play after a check (the average is weighted by the hand's own
 reach), and valuing the check by it made every such bet look too good
 (audit of 2026-12-04, `why-audit` in the project files). So the gap equals
-the one `/api/node` shows only for hands that take both actions. Of cards that
-are alike by suit one is solved, and WHY on any of them is worked out there
-(`canonical_path_with_perm`): a lock sits only there, and on its twin the best
-reply would go past it. `perm` and `inv_perm` of the `ReasonsPlan` turn the
-hands, so the caller's `groups`, the hand it asks about and all it gets back
-are in the suits of the card on the screen
-(`canonical_reasons_plan_respects_locks_on_non_canonical_turn`). The best
+the one `/api/node` shows only for hands that take both actions. The best
 reply is right only where the other player's side of the line is solved: an
 action the range takes under 5% of the time (`PLAYED`; `ReasonsPlan::unsolved`)
 is a line nobody was trained on, and reasons read off it ARE WRONG, not just
@@ -96,30 +93,22 @@ first); only the newest request is worked on, one in flight ends with a
 409 if the iteration, the locks or the loaded spot change, and the last eight
 answers are kept. Three players have a split of their own
 ([below](#three-players)). HOW IT IS WORKED OUT (2026-12-17, the
-user asked for speed; faster again on 2026-12-30, pull request 599 by
-Atatapupu): not one EV traversal per piece for all the player's
+user asked for speed): not one EV traversal per piece for all the player's
 hands (`traverse_reply`, the plain way: hundreds of walks of the whole tree
-on a flop, minutes), but the tree walked the other way round, the PLAYER'S
-hands together against every opponent hand at once. A hand with a
-written-down best reply takes one action at each of its decisions, so it is
-only carried down that line, and the other player's strategy at a node is
-read once for all the hands carried there. `traverse_ends_against` in
-`best_response.rs` is that walk written plainly, and only the tests use it.
-`reasons_walk` in `reasons.rs` gives the same numbers to the last bit in two
-passes: one reads a window of the tree and writes down where the pots end
-(`Script`), then every hand adds up its ends in loops the processor does
-several hands at a time. A wide single-raised flop (360 hands against 472):
-179 s the plain way, 4.1 s with the plain walk turned round, 1.6 s now, on 4
-cloud threads; 2.2 s to 0.9 s on the owner's PC. `reasons_step` takes a range
+on a flop, minutes), but the tree walked the other way round, up to 32 of the
+PLAYER'S hands at a time against every opponent hand at once
+(`traverse_reply_against` in `best_response.rs`; `reasons_step` takes a range
 of the player's hands, `ReasonsPlan::turn` says how many to give it at a
-time; every step reads the tree once. What all walks of a plan share is kept
-with it (`Ready`), so ask for several hands with ONE plan. The rows are
-summed in f64 on purpose: a row adds thousands of wins and losses that mostly
-cancel, and in f32 it drifted in the fourth digit. Keep the order of the
-sums too: a gain that is only rounding goes to a part by its sign.
-`tests/reasons.rs` keeps the plain way (`split_piece_by_piece`) and
-`tests/reasons_perf.rs` holds `reasons_walk` against `traverse_ends_against`,
-bit for bit; run both when touching either.
+time). A hand with a written-down best reply takes one action at each of its
+decisions, so it is only carried down that line, and the other player's
+strategy at a node is read once for all the hands carried there. Same
+numbers, about a fiftieth of the work: a wide single-raised flop (360 hands
+against 472) took 179 s the plain way and 3.3 s this way on 4 cloud threads,
+every gain and part equal to six decimals. The rows are summed in f64 on
+purpose: a row adds thousands of wins and losses that mostly cancel, and in
+f32 it drifted in the fourth digit. `tests/reasons.rs` keeps the plain way
+(`split_piece_by_piece`) and holds the two together on turns, rivers and
+flops with and without suit symmetry; keep that test when touching either.
 What is still slow is a RANGE BET: the private copy has to be solved first
 (next sentences), and that is a solve, not a split. The page's words, hand-type lines
 and colours are in `web/js/why.js` (`node tools/test_why.mjs`); the bars draw
@@ -149,9 +138,7 @@ and a hand that mixes is told that balance sets how often it bets
 (`popFoot`). In a solved strategy no hand bets at a loss "for balance", so
 balance is never a part of the split. The reason word in a cell sits bottom
 left (`.matrix.why`), which `cell_text.js` reads from the style sheet
-(`remeasureGridText`). In a window of up to 1,500 px it has a short form
-("denial", "semi", "stops") or is left out where the cell has no room
-(`cellWord`): half a word says less than the colour. The reply is per combo and the page shows it per combo
+(`remeasureGridText`). The reply is per combo and the page shows it per combo
 too (the user's wish, 2026-12-04): the hover popup has the hand's combos
 together (`cellStory`, weighted by how often each bets), their total "bet −
 check" (`netOf`), and one line per combo (`comboStories`: bets, gains, costs,
@@ -167,10 +154,9 @@ most combos share is left untagged, to keep the popup short.
 
 ## The chart in the hand popup
 
-Which of the other player's hands a line is about (the owner's pick of
-2026-12-30, after a user asked for the tips of My Hands' WHY lines in Browse;
-`web/js/why_against.js`, `why_against` in `crates/server/src/why.rs`, server
-level 83).
+Which of the other player's hands a line is about (the original's 1.125.0;
+`web/js/why_against.js`, `why_against` in `crates/server/src/why.rs`, from
+server level `AGAINST_LEVEL` on).
 
 - Browse's popup follows the pointer over the grid and goes when the pointer
   leaves the hand, so nothing in it can be pointed at: a tip per line, as in
@@ -180,6 +166,9 @@ level 83).
   each block every line's share of the hand, side by side in the line's
   colour, with a key beside it (the line, how much of the range it is). What
   is in no line stays grey: "Little or nothing", 'The rest' too.
+- The cells of both charts are the same: `rangeCells` and `blockHeight` in
+  `hand_who.js` for the numbers, one set of rules in `app.css` (at `.mh-who`)
+  for how they look. Change them there, for both.
 - Colours: a gain has its own (`WHY_COLORS`). The costs are four blues from
   dark to pale (`WHO_COSTS` in `why.js`: pays, lost, bloat, raised), a clear
   step of lightness between any two. Do not use the one blue of the My Hands
@@ -191,11 +180,12 @@ level 83).
   left some of them unreadable.
 - Where it stands: under the lines, the key beside the chart. A window too
   short for that gets the chart beside the lines (class `side`, the popup
-  720 px wide), and where the grid's panel is too narrow for that as well,
-  the popup without a chart (class `bare`), both set in `showHandPop` after
-  the popup is placed. A phone has no chart: it would fill the screen.
-  Checked with scroll bars on at 1920x950, 1536x864, 1366x768, 1280x720,
-  1024x768 and 900x700: no popup is cut off.
+  720 px wide), and where the grid's panel is too narrow for that, or the
+  popup is still cut off, the popup without a chart (class `bare`), both set
+  in `showHandPop` after the popup is placed. A phone has no chart: it would
+  fill the screen. In a low window the bigger popup lies on its own hand more
+  often than the one without a chart (at 1366x768 45 of 81 hands instead of
+  17, all with six long lines): its heading names the hand.
 - `POST /api/why/against {path, base?, target?, hands: [[c1, c2], ...],
   groups}` answers `{hands: [{opp, from} | null, ...]}`: the lists My Hands
   keeps with a checked hand (`opp_of`, `from_of` in `hands.rs`), for up to 16
@@ -206,20 +196,19 @@ level 83).
   private copy where `/api/why` did (a range bet), and answers 409 when that
   copy is gone or a solve runs. It never replaces a `/api/why` in flight.
 - The page asks for the combos of the hand the pointer rests on (120 ms,
-  `AGAINST_WAIT`), keeps the answers with the split (`why.against`, gone with
-  it) and weighs the combos as the popup's lines do (`weighing`). Until the
-  answer is in, the block stands there empty with a line of words, as big as
-  it will be, so the popup does not jump. On the cloud's 4 threads a hand's
-  six combos take about half a second on a flop of 540,000 nodes.
-- Not there: three players (their split has no such lines), a server below
-  level 83 (the popup is as it was), a phone, the HANDS and WHY tabs.
+  `AGAINST_WAIT`), once for each, keeps the answers with the split
+  (`why.against`, gone with it) and weighs the combos as the popup's lines do
+  (`weighing`). Until the answer is in, the block stands there empty with a
+  line of words, as big as it will be, so the popup does not jump.
+- Not there: three players (their split has no such lines), an older server
+  (the popup is as it was), a phone, the HANDS and WHY tabs.
 - Tests: `node tools/test_why_against.mjs`, `cargo test --release -p server
   --bin gto-server why::tests::the_hands`.
 
 ## Three players
 
 The same question, what a bet earns a hand more than a check, but split by what
-the two others do after it (server level 72,
+the two others DO after it (the owner's choice; server level 53,
 `crates/solver/src/multiway/reasons.rs`, `crates/server/src/why_three.rs`,
 `web/js/why_three.js`). Never say value, bluff or denial here: when one player
 folds and the other calls, both earned the bet its money together (44 to 78% of
@@ -234,27 +223,37 @@ what the bet moved in three spots), and no rule can share that out.
   holdings. The groups of every hand add up to its EV gap exactly.
 - After either action the hand plays its best reply, for the reasons given
   above, picked against the whole ranges and kept for every group. A locked
-  decision of the bettor's plays its lock. As with two players all of it is
-  worked out on the card that stands for its suit twins, where the locks sit.
+  decision of the bettor's plays its lock.
 - `POST /api/mw/why {path, base?, target?, groups}`: `groups` has a list per
   player, a label for each hand in the order of `/api/mw/node` (the bettor's may
   be empty). The reply has `groups` (`folds`, `stays`) and per hand and group
-  `often`, `raised`, `gain`, `ev` and `base_ev` on the scale of `/node`
-  (`query::display_ev`: with prizes or a side game they count from what a fold
-  makes against the group's own holdings, so that line is walked too),
+  `often`, `raised`, `gain`, `ev` and `base_ev` on the scale of `/node`,
   `ahead`, `ties` and `folds_better` on the board as it lies, and `kinds`
   (player, label, share; under 1% left out). It works in turns, the newest
-  question wins and the last eight answers are kept, as with two players;
-  `GET /api/mw/why/progress` is `{running, done, total}`.
+  question wins, as with two players, and the last 32 answers are kept;
+  `GET /api/mw/why/progress` is `{running, done, total}`. `base` may be a fold;
+  Browse asks for bets and raises only.
+- ONE HAND: My Hands and Practice (server level `THREE_WHY_LEVEL`) compare the
+  user's own action with every other choice that has solved play behind it, for
+  their two cards ([my-hands-replay.md](my-hands-replay.md#why),
+  [practice.md](practice.md)).
+  Both get a split in the reply's shape with one hand in it (`of_hand` in
+  `why_three.rs`), so the page reads all three with `readSplit` and draws them
+  with `waysHtml`. `MwReasonsPlan::for_hand` splits for one hand alone, in about
+  60% of the range's time: the best play is still picked against the whole
+  ranges, only the groups walk less.
+- A fold is what a call or a raise is compared with there. A raise against a
+  fold says how often the others give up. A call against a fold says what the
+  player behind it does, which ODDS does not have. When nobody acts behind the
+  call there is one group and nothing to split: the row says how often the hand
+  is ahead and what the others have, the last line says why there is one row,
+  and the price is in ODDS.
 - Refused, in words: a bet or a check the range takes under 5% of the time, or a
   step like that on the way there; locks that changed after the solve; a running
-  solve; the first street of a very big tree, where Browse has no EVs either
-  (`ev_budget`: over 1.2 billion entries). Prizes, side games and locks are
-  played as with two players. There is no private copy of a three-player solve,
-  so a rare size picked on its tile is refused too (`unsolvedNote`). The words
-  do not send anybody to NODE LOCKING for it: the owner ruled that out for two
-  players (2026-12-05, above). `MwSolver::play_sometimes` is there for a private
-  copy, still to be built. Keep a
+  solve; the first street of a tree over 1.2 billion entries, where Browse has
+  no EVs either (`quick` in the plan, from `ev_budget`; My Hands does not ask:
+  its solve took far longer). There is no private copy of a three-player solve,
+  so a rare size picked on its tile is refused too (`unsolvedNote`). Keep a
   refusal under 180 characters: the page cuts longer ones off (`MAX_DETAIL` in
   `api.js`).
 - The words: "Both fold", "Heads-up with BB", "Three-way"; with one opponent
@@ -263,13 +262,9 @@ what the bet moved in three spots), and no rule can share that out.
   is ahead of who stays or a better hand folds, and what the others have. The
   bars go by every hand's own gains, the amounts are averages over the combos.
   No kind of bet is named.
-- Speed, on 3 threads of a busy M1 Max: 33, 9 and 3 s for the first, second and
-  third decision of a flop of 241 million entries, under a second for a turn of
-  10 million. (Measured before a pass over the tree got faster in 1.73.5.) The
-  best reply is picked in one walk; the groups then only walk the lines it
-  picked (`BestReply`), which halved the time.
-- Four players have no WHY: the view and the tab are hidden for them
-  (`np === 4` in `browse.js`).
+- Speed, on ten threads of an M1 Max: 1.3 to 2.5 s for the first decisions of a
+  flop of 234 million entries, a turn at once. The best reply is picked in one
+  walk; the groups then only walk the lines it picked (`BestReply`).
 - Tests: `cargo test --release -p solver --lib multiway::reasons_tests`,
   `cargo test --release -p server --test three_player_why`,
   `node tools/test_why_three.mjs`.

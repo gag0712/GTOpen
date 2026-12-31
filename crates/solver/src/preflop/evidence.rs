@@ -624,15 +624,10 @@ fn inspect_profile(
     if request.context.is_some() && request.bucket != BUCKET_VS_3BET {
         return Err("Re-raise context requires the Vs 3-bet+ bucket".into());
     }
-    if request.vs_4bet
-        && (request.bucket != BUCKET_VS_3BET || request.cold || request.context.is_some())
+    if let Some(c) = &request.limp_context
+        && (request.bucket != BUCKET_VS_LIMPS || !(1..=3).contains(&c.limpers))
     {
-        return Err("Choose one re-raise situation for the Vs 4-bet range".into());
-    }
-    if let Some(c) = &request.limp_context {
-        if request.bucket != BUCKET_VS_LIMPS || !(1..=3).contains(&c.limpers) {
-            return Err("Invalid limp evidence context".into());
-        }
+        return Err("Invalid limp evidence context".into());
     }
     if request.bucket == BUCKET_UNOPENED && cfg.unraised_winner() == Some(seat) {
         return Ok(ModelEvidence::new(
@@ -642,6 +637,11 @@ fn inspect_profile(
         ));
     }
     let response = profile.response.as_ref();
+    if request.vs_4bet
+        && (request.bucket != BUCKET_VS_3BET || request.cold || request.context.is_some())
+    {
+        return Err("Choose one re-raise situation for the Vs 4-bet range".into());
+    }
     // Validate a supplied hypothetical re-raise even for legacy profiles.
     // Adaptive precedence belongs to every profile, not only contextual v1.
     let preview = if let Some(input) = &request.context {
@@ -868,13 +868,13 @@ impl PreflopSolver {
                 ),
             );
         }
-        if let Some(sizing) = e.sizing.as_mut() {
-            if !self.nodes[node].actions.iter().any(|a| a.kind == "raise") {
-                sizing.details.insert(0, sizing.summary.clone());
-                sizing.kind = "fallback".into();
-                sizing.label = "No ordinary raise".into();
-                sizing.summary="This node has no legal non-jam raise; ordinary raise mass follows the existing jam/passive/fold fallback.".into();
-            }
+        if let Some(sizing) = e.sizing.as_mut()
+            && !self.nodes[node].actions.iter().any(|a| a.kind == "raise")
+        {
+            sizing.details.insert(0, sizing.summary.clone());
+            sizing.kind = "fallback".into();
+            sizing.label = "No ordinary raise".into();
+            sizing.summary="This node has no legal non-jam raise; ordinary raise mass follows the existing jam/passive/fold fallback.".into();
         }
         Some(e)
     }
@@ -896,7 +896,7 @@ impl PreflopSolver {
             ));
         }
         if self.point_locks.contains_key(&(node as u32)) {
-            return Some(ModelEvidence::new("manual_lock","Point lock","A node-specific lock overrides the player model here; it may be painted or frozen from a solve."));
+            return Some(ModelEvidence::new("manual_lock","Locked by you","You locked how this seat plays here. The lock wins over the solver and over a player model."));
         }
         let seat = nd.actor as usize;
         if self.hero == Some(seat) {
@@ -937,26 +937,18 @@ impl PreflopSolver {
             return Some(solver_evidence(self.seat_frozen[seat], true));
         }
         let status = self.contextual_status(node);
-        if let Some(status) = &status {
-            if status.active {
-                return Some(contextual_evidence(
-                    profile,
-                    status.note.clone(),
-                    &self.cfg,
-                    seat,
-                    Some(&status.context),
-                ));
-            }
+        if let Some(status) = &status
+            && status.active
+        {
+            return Some(contextual_evidence(
+                profile,
+                status.note.clone(),
+                &self.cfg,
+                seat,
+                Some(&status.context),
+            ));
         }
         let fallback = status.map(|s| s.note);
-        if nd.raised_vs_4bet() {
-            if let Some(p) = response.and_then(|r| r.vs_4bet.as_ref()) {
-                return Some(with_fallback(
-                    fixed(&self.cfg, seat, profile, p, "vs_4bet", false),
-                    fallback,
-                ));
-            }
-        }
         if (nd.bucket == BUCKET_VS_RAISE || nd.bucket == BUCKET_SQUEEZE) && !self.is_cold(nd) {
             let p = response
                 .and_then(|r| r.limp_unopened.as_ref())
@@ -966,24 +958,24 @@ impl PreflopSolver {
                 return Some(fixed(&self.cfg, seat, profile, p, "limp_defense", false));
             }
         }
-        if nd.bucket == BUCKET_VS_RAISE {
-            if let Some(bands) = profile.vs_raise_bands.as_ref().filter(|b| !b.is_empty()) {
-                let faced = self.faced_to(node);
-                let (bound, p) = bands
-                    .iter()
-                    .find(|(bound, _)| faced <= *bound + 1e-9)
-                    .unwrap_or(&bands[bands.len() - 1]);
-                let mut e = fixed(
-                    &self.cfg,
-                    seat,
-                    profile,
-                    p,
-                    &format!("raise_{bound}"),
-                    false,
-                );
-                e.details.insert(0,format!("Actual response band: faced total {faced} bb; upper band threshold {bound} bb."));
-                return Some(e);
-            }
+        if nd.bucket == BUCKET_VS_RAISE
+            && let Some(bands) = profile.vs_raise_bands.as_ref().filter(|b| !b.is_empty())
+        {
+            let faced = self.faced_to(node);
+            let (bound, p) = bands
+                .iter()
+                .find(|(bound, _)| faced <= *bound + 1e-9)
+                .unwrap_or(&bands[bands.len() - 1]);
+            let mut e = fixed(
+                &self.cfg,
+                seat,
+                profile,
+                p,
+                &format!("raise_{bound}"),
+                false,
+            );
+            e.details.insert(0,format!("Actual response band: faced total {faced} bb; upper band threshold {bound} bb."));
+            return Some(e);
         }
         let Some(mut policy) = profile
             .buckets
@@ -992,6 +984,14 @@ impl PreflopSolver {
         else {
             return Some(solver_evidence(self.seat_frozen[seat], false));
         };
+        if nd.raised_vs_4bet()
+            && let Some(p) = response.and_then(|r| r.vs_4bet.as_ref())
+        {
+            return Some(with_fallback(
+                fixed(&self.cfg, seat, profile, p, "vs_4bet", false),
+                fallback,
+            ));
+        }
         let mut policy_key = key(nd.bucket);
         if nd.bucket == BUCKET_VS_3BET && self.is_cold(nd) {
             if let Some(p) = response.and_then(|r| r.cold_reraise.as_ref()) {

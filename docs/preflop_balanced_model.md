@@ -1,6 +1,6 @@
 # Heads-up rake accounting and position sizes
 
-New games built in the UI use **Balanced (approx.)** with a learned correction at heads-up flops on top ("learned flop values", every new game since 2026-11; see `leafnet` in the [technical reference](technical_reference.md)). This page describes Balanced itself, which prices every multiway and all-in pot, games with ICM payouts saved before 1.44.0, and everything in a game that asks for `balanced` through the API (the box that switched learned flop values off was removed in 1.5.3; a save made with it off keeps Balanced until **Build Game**). The model selector has been removed. Scenario presets supply the game settings, and their historical model choices no longer affect fresh builds.
+New games built in the UI use **Balanced (approx.)** with learned corrections on top, for flops two players see and for flops three see ("learned flop values", every new game since 2026-11; see `leafnet` in the [technical reference](technical_reference.md)). This page describes Balanced itself, which prices pots between two players: their all-ins, and their flops in games with ICM payouts saved before 1.44.0 and in games that ask for `balanced` through the API (the box that switched learned flop values off was removed in 1.5.3; a save made with it off keeps Balanced until **Build Game**). The model selector has been removed. Scenario presets supply the game settings, and their historical model choices no longer affect fresh builds.
 
 Existing solved saves keep the model that generated their regrets and strategy sums. To update an old game, **Build Game** and solve afresh. Re-solve with unchanged settings continues the saved game under its original model. Changing game settings creates a fresh game when Solve is pressed; choosing a scenario also starts afresh if the loaded game uses an older model. Legacy calculations remain available internally for save compatibility and research. This UI simplification does not introduce a new or more accurate model.
 
@@ -23,7 +23,7 @@ Each player's gross value is their share of `pot - configured rake`; net EV subt
 
 ## What this does not establish
 
-The fit has **not** been retrained on rake-free solves. Hand-dependent distortions in its relative weights can remain. The model does not simulate future postflop bets, their rake, or full multiway postflop strategy. Pots with three or more live players still use the selected multiway approximation. Conserving the pot fixes the accounting defect; it does not establish agreement with GTO Wizard or real-game accuracy.
+The fit has **not** been retrained on rake-free solves. Hand-dependent distortions in its relative weights can remain. The model does not simulate future postflop bets, their rake, or full multiway postflop strategy. Pots with four or more live players still use the multiway approximation; those with three are priced with all three hands dealt from one deck, as if nobody bet after the flop. Conserving the pot fixes the accounting defect; it does not establish agreement with GTO Wizard or real-game accuracy.
 
 If the fit is unavailable, Balanced falls back to raw equity and reports that limitation. Old calibrated saves keep their legacy fallback and payoff semantics. New Balanced saves use format v4 so older binaries cannot silently continue them under another model.
 
