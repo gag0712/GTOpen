@@ -571,8 +571,9 @@ card. The arithmetic is f32 and the same bit for bit; the price is PCIe traffic,
 20 bytes per paged strategy entry and iteration. The solver is built without
 host arenas (`Solver::without_arenas`) and gets only the average strategy, at
 the end (`finish_compact`, `compact.rs`). So it is for one fresh solve with
-`SOLVER_GPU=1`: `resume`, `--save`, `batch`, `realization` and `datagen` refuse
-it, and small numbers, the first pass, locks, fits and warm starts do not go with it.
+`SOLVER_GPU=1`: `resume`, `--save`, `batch`, `realization`, `datagen` and `upi`
+refuse it, and small numbers, the first pass, locks, fits and warm starts do not
+go with it.
 
 **Saves and resume.** `--save` writes a `GTOSOLVE2` save after the run (an ICM
 tree writes `GTOSOLVE3`, which older binaries refuse rather than continue as a

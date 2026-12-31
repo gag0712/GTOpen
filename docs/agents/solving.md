@@ -599,7 +599,10 @@ for it to stay opt-in and out of the app.
   copies `regrets` / `strat` must refuse it: `require_arenas()?` where the
   function returns a `Result`, an assert on `has_arenas()` elsewhere, and
   `GpuSolver::require_host_arenas()?` in anything that copies back from the
-  card. An empty store does not fail by itself where a loop runs over it.
+  card. An empty store does not fail by itself where a loop runs over it, and
+  a read past its end is not caught. What only shows the average strategy
+  reads it with `average_strategy_into` instead, as `values.rs` and `report.rs`
+  do: `a_compact_store_shows_what_the_full_one_shows` compares the two.
 - `GpuPlan::page` changes only `node_data_off` and `arena_elements`. A kernel
   or a copy that takes the whole arena in one go (`update_locks`' restart, a
   whole-buffer download) sees the windows, not the solve.
@@ -609,4 +612,5 @@ for it to stay opt-in and out of the app.
   `estimate_compact_host_layout_pages`, `paged_layout_moves`,
   `compact_host_refuses`, and those in `compact.rs`. With one:
   `gpu_paged_groups_match_resident`, `gpu_paged_abandoned_sweep_recovers`,
-  `compact_host_matches_full_store`.
+  `compact_host_matches_full_store`. On a Mac these run on the card that is not
+  there (`tools/hip/standin`), in a copy with small ranges and stacks.

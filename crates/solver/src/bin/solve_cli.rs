@@ -64,8 +64,8 @@
 //!                            (to measure the transfer cost). The two
 //!                            variables above still apply. Only a fresh
 //!                            single-spot solve with SOLVER_GPU=1: resume,
-//!                            --save and the batch, realization and datagen
-//!                            modes need host arenas and refuse it.
+//!                            --save and the batch, realization, datagen and
+//!                            upi modes need host arenas and refuse it.
 //!   SOLVER_GPU_HOST_BUDGET_MB=N  page-locked host memory host paging may
 //!                            allocate, in MB (default: 80% of the available
 //!                            RAM when the solve starts; no limit where it
@@ -222,7 +222,12 @@ fn main() {
         })),
         Err(_) => None,
     };
-    if host_paging.is_some() && matches!(args[1].as_str(), "datagen" | "realization" | "batch") {
+    if host_paging.is_some()
+        && matches!(
+            args[1].as_str(),
+            "datagen" | "realization" | "batch" | "upi"
+        )
+    {
         eprintln!(
             "error: SOLVER_GPU_HOST_PAGING applies to a fresh single-spot solve, not {} (it needs host arenas)",
             args[1]
