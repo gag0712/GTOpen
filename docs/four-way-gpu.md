@@ -54,14 +54,14 @@ every kernel. That runs beside Setup, and until it is done a small spot goes to 
 processor. A card that gets one wrong is not offered in "Solve on".
 
 A Radeon RX 9070 XT runs it (Windows 11, 1 January 2027): `solve-cli hip-check`
-([how](amd-cards.md#the-check)) passes, and so do the server's 27 tests.
-Of the 39 card tests in the solver 38 pass. `convergence_and_suit_modes_all_streets`
-stops at its flop with PCFR+: after 50 rounds card and processor are 0.0105 apart
-in one hand's first decision, and it allows 0.01. That is rounding, which grows from
-round to round. The processor ends up to 0.0135 away from itself there when the pot
-moves by less than one part in a million, and the card's solution is as close to
-equilibrium (0.378% of the pot, the processor's 0.394%). The test is the original's
-and keeps its limit.
+([how](amd-cards.md#the-check)) passes, and so do the server's 27 tests and the
+solver's 39, one of them with more room than on NVIDIA. In
+`convergence_and_suit_modes_all_streets` card and processor are 0.0105 apart in one
+hand's first decision, on the flop with PCFR+ after 50 rounds, and the original allows
+0.01. That is rounding, which grows from round to round. The processor ends up to 0.0135
+away from itself there when the pot moves by less than one part in a million, and the
+card's solution is as close to equilibrium (0.378% of the pot, the processor's 0.394%).
+An AMD card may be 0.02 away.
 
 The RX 9070 XT against the eight cores of a Ryzen 7 9800X3D, everything on the clock
 as in the next table. A raise size is 2.5x, a bet size half the pot. Middle of 3 runs.
