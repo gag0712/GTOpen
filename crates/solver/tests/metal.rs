@@ -486,6 +486,7 @@ fn refuses_what_it_does_not_cover() {
     let mut s = fresh();
     s.algo = Algorithm::PcfrPlus;
     assert!(MetalSolver::new(&s).is_err());
+    assert!(MetalSolver::new(&Solver::without_arenas(s.spot)).is_err());
 
     let mut s = fresh();
     for _ in 0..20 {

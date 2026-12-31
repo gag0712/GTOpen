@@ -97,6 +97,7 @@ impl Solver {
             [a, b] => (a.max(b), a.min(b)),
             _ => return Err(format!("expected a hand of two cards, got {hand:?}")),
         };
+        self.require_arenas()?;
         // CFR solves one of the runouts that are the same but for the suits
         self.ensure_symmetric();
         let walk = self.walk_path(path)?;

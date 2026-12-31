@@ -1478,7 +1478,7 @@ impl<'a> Walk<'a> {
         let hands = plays.len() / node.num_children as usize;
         // (old saves have rows for a lone action too: that is always taken)
         let rows = node.num_children > 1 && node.has_data();
-        let solved = rows && !self.solver.locks.contains_key(&idx);
+        let solved = rows && self.solver.has_arenas() && !self.solver.locks.contains_key(&idx);
         let at = node.data_offset as usize;
         match &self.solver.strat[node.player as usize] {
             Store::F32(kept) if solved => {

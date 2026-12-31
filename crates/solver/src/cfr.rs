@@ -226,6 +226,12 @@ pub struct Solver {
     pub use_isomorphism: bool,
     /// Non-representative branches hold stale data until symmetrize() runs.
     sym_dirty: bool,
+    /// Built by `without_arenas`: the arenas live elsewhere (a GPU solve with
+    /// a compact host store), the stores above are empty.
+    external_arenas: bool,
+    /// The compact host strategy of such a solver (`attach_compact`): the
+    /// reached blocks plus a view resolving every node (compact.rs).
+    compact: Option<Box<crate::compact::CompactStrategy>>,
     #[cfg(test)]
     traversal_visits: Option<std::sync::atomic::AtomicUsize>,
 }
@@ -298,6 +304,17 @@ impl Arenas {
         }
     }
 
+    /// Ones that hold nothing, for a solve that keeps its numbers elsewhere
+    /// (`Solver::without_arenas`).
+    fn none() -> Arenas {
+        let empty = || [Store::f32(0), Store::f32(0)];
+        Arenas {
+            storage: Storage::F32,
+            regrets: empty(),
+            strat: empty(),
+        }
+    }
+
     /// New ones whose memory is there to be written: else the system hands it
     /// out page by page as they are filled, and that takes longer.
     pub fn ready(spot: &Spot, storage: Storage) -> Arenas {
@@ -358,11 +375,15 @@ impl Solver {
 
     pub fn with_storage(spot: Arc<Spot>, storage: Storage) -> Solver {
         let new = Arenas::new(&spot, storage);
+        Solver::from_arenas(spot, new)
+    }
+
+    fn from_arenas(spot: Arc<Spot>, new: Arenas) -> Solver {
         Solver {
+            storage: new.storage,
             regrets: new.regrets,
             strat: new.strat,
             spot,
-            storage,
             preds: None,
             iteration: 0,
             algo: Algorithm::Dcfr,
@@ -382,9 +403,46 @@ impl Solver {
             regrets_ahead: 0,
             use_isomorphism: true,
             sym_dirty: false,
+            external_arenas: false,
+            compact: None,
             #[cfg(test)]
             traversal_visits: None,
         }
+    }
+
+    /// A solver without host arenas (f32 bookkeeping, empty stores): for a
+    /// GPU solve that keeps its own compact host store and attaches the
+    /// average strategy afterwards (`attach_compact`). Until then, strategy
+    /// reads panic; CPU iterations, saves, locks and fits are not supported.
+    pub fn without_arenas(spot: Arc<Spot>) -> Solver {
+        let mut s = Solver::from_arenas(spot, Arenas::none());
+        s.external_arenas = true;
+        s
+    }
+
+    /// False for `without_arenas` solvers.
+    pub fn has_arenas(&self) -> bool {
+        !self.external_arenas
+    }
+
+    /// The refusal of whatever changes or copies the arenas, on a solver
+    /// without them.
+    pub(crate) fn require_arenas(&self) -> Result<(), String> {
+        if self.external_arenas {
+            return Err("the solve keeps no host arenas (Solver::without_arenas)".into());
+        }
+        Ok(())
+    }
+
+    /// Serve every strategy read from a compact host strategy (compact.rs);
+    /// reads equal the symmetrized full store's bit for bit.
+    pub fn attach_compact(&mut self, c: crate::compact::CompactStrategy) {
+        self.compact = Some(Box::new(c));
+        self.sym_dirty = false;
+    }
+
+    pub fn compact_strategy(&self) -> Option<&crate::compact::CompactStrategy> {
+        self.compact.as_deref()
     }
 
     /// A private copy of the solve: the same tree (shared), arenas, iteration
@@ -399,6 +457,7 @@ impl Solver {
         if self.trust.is_some() || self.free_arenas.is_some() {
             return Err("the \"trust the read\" dial is on".to_string());
         }
+        self.require_arenas()?;
         Ok(Solver {
             spot: self.spot.clone(),
             storage: self.storage,
@@ -426,6 +485,8 @@ impl Solver {
             regrets_ahead: self.regrets_ahead,
             use_isomorphism: self.use_isomorphism,
             sym_dirty: self.sym_dirty,
+            external_arenas: false,
+            compact: None,
             #[cfg(test)]
             traversal_visits: None,
         })
@@ -435,6 +496,7 @@ impl Solver {
     /// start cannot be uploaded to the card and the solve must fall back to
     /// starting from nothing).
     pub fn reset_cold(&mut self) {
+        assert!(self.has_arenas(), "reset_cold needs host arenas");
         self.regrets[0].clear();
         self.regrets[1].clear();
         self.strat[0].clear();
@@ -458,6 +520,7 @@ impl Solver {
     /// was gathered there answers play that is no longer made, and left in
     /// the sums it would weigh on the average for hundreds of rounds.
     pub fn forget_below(&mut self, node_idx: u32, regrets: bool) {
+        assert!(!self.external_arenas, "forget_below needs host arenas");
         let spot = self.spot.clone();
         let mut todo = vec![node_idx];
         while let Some(idx) = todo.pop() {
@@ -506,6 +569,9 @@ impl Solver {
         if let Some(f) = &self.free_arenas {
             total += f.bytes();
         }
+        if let Some(c) = &self.compact {
+            total += c.bytes();
+        }
         total
     }
 
@@ -528,6 +594,7 @@ impl Solver {
     /// learned (16 bits round it). What it had comes back, for `swap_arenas`:
     /// both are held until that is dropped. None: they were kept so already.
     pub fn keep_in(&mut self, storage: Storage) -> Option<Arenas> {
+        assert!(self.has_arenas(), "keep_in needs host arenas");
         if storage == self.storage {
             return None;
         }
@@ -544,6 +611,7 @@ impl Solver {
     /// Puts `arenas`, made for this spot, in the place of its own, which come
     /// back. What it has learned is in those: the caller fills the new ones.
     pub fn swap_arenas(&mut self, arenas: Arenas) -> Arenas {
+        assert!(self.has_arenas(), "swap_arenas needs host arenas");
         let (spot, storage) = (self.spot.clone(), arenas.storage);
         // (what else it keeps goes over with its numbers)
         let change = |store: &mut Store, p: usize, signed: bool| {
@@ -590,6 +658,10 @@ impl Solver {
     }
 
     pub fn iterate(&mut self) {
+        assert!(
+            !self.external_arenas,
+            "CPU iterations need host arenas (this solver was built without_arenas)"
+        );
         self.sweep_at(0).run(|| self.iterate_inner());
     }
 
@@ -1234,6 +1306,14 @@ impl Solver {
             }
             return;
         }
+        if self.external_arenas {
+            let c = self
+                .compact
+                .as_deref()
+                .expect("no strategy attached to a solver built without_arenas");
+            c.strategy_into(&self.spot, node_idx, node, sigma);
+            return;
+        }
         let p = node.player as usize;
         self.strategy_from(self.arenas(p, free).1, node, sigma);
     }
@@ -1242,6 +1322,10 @@ impl Solver {
     /// on the node. This is the stable base for (re)computing a lock, so
     /// re-locking never compounds onto an already-locked strategy.
     pub fn solved_strategy_into(&self, node: &Node, sigma: &mut [f32]) {
+        assert!(
+            !self.external_arenas,
+            "solved_strategy_into needs host arenas"
+        );
         self.strategy_from(&self.strat[node.player as usize], node, sigma)
     }
 
@@ -1339,7 +1423,12 @@ impl Solver {
     /// isomorphic siblings (suit-permuted), so queries and saves see a fully
     /// populated tree. Cheap no-op when nothing changed or no symmetry exists.
     pub fn ensure_symmetric(&mut self) {
-        if !self.sym_dirty || !self.use_isomorphism || self.spot.suit_perms.len() < 2 {
+        // a compact store resolves orbit members through its view
+        if !self.sym_dirty
+            || self.external_arenas
+            || !self.use_isomorphism
+            || self.spot.suit_perms.len() < 2
+        {
             self.sym_dirty = false;
             return;
         }
