@@ -280,6 +280,11 @@ fn app_room(need: u64, copy: u64) -> Option<u64> {
     Some(room_for(need + copy, gone, budget)?.saturating_sub(copy))
 }
 
+/// `app_room` for a solver that is made: its arenas are the copy.
+pub fn room_to_solve(regrets: &[Store], strat: &[Store], need: u64) -> Option<u64> {
+    app_room(need, copy_to_come(regrets, strat))
+}
+
 /// Whether a tree is big enough for the GPU to be the faster engine.
 pub fn worthwhile(spot: &Spot) -> bool {
     tree_work(spot) >= WORTHWHILE
@@ -344,6 +349,15 @@ impl MetalSolver {
         MetalSolver::within(solver, |need| app_room(need, copy))
     }
 
+    /// The bytes of GPU buffers a solve of this tree holds (`bytes`). This lays
+    /// the whole solve out to count them: `Spot::vram_estimate_bytes` is the
+    /// quick guess, on the high side.
+    pub fn need(solver: &Solver) -> u64 {
+        let iso = solver.use_isomorphism;
+        let plan = GpuPlan::build_with(&solver.spot, iso, &PlanOptions::default());
+        buffer_bytes(&plan, solver)
+    }
+
     /// Refuses a solve that needs more than `budget` bytes of GPU buffers, or
     /// more than macOS recommends for this machine.
     pub fn with_budget(solver: &Solver, budget: u64) -> Result<MetalSolver, String> {
@@ -362,15 +376,7 @@ impl MetalSolver {
         let prize = spot.prize.as_ref().filter(|z| z.in_play());
         let device = Device::open(if prize.is_some() { WITH_PRIZE } else { SOURCE })?;
         let plan = GpuPlan::build_with(spot, solver.use_isomorphism, &PlanOptions::default());
-        let arenas = 2 * (plan.arena_elements[0] + plan.arena_elements[1]) as u64 * 4;
-        let locks: u64 = solver.locks.values().map(|s| s.len() as u64 * 4).sum();
-        let prizes = prize.map_or(0, |_| prize_bytes(&plan));
-        let bytes = arenas
-            + plan.staging_bytes()
-            + river_bytes(&plan)
-            + plan.table_bytes()
-            + locks
-            + prizes;
+        let bytes = buffer_bytes(&plan, solver);
         let room = room(bytes)
             .ok_or("no Apple silicon GPU")?
             .min(device.working_set());
@@ -782,6 +788,15 @@ fn hands_by_card(masks: &[u64]) -> (Vec<u32>, Vec<u32>) {
         off.push(idx.len() as u32);
     }
     (off, idx)
+}
+
+/// Bytes of GPU buffers a solve laid out as `plan` holds.
+fn buffer_bytes(plan: &GpuPlan, solver: &Solver) -> u64 {
+    let arenas = 2 * (plan.arena_elements[0] + plan.arena_elements[1]) as u64 * 4;
+    let locks: u64 = solver.locks.values().map(|s| s.len() as u64 * 4).sum();
+    let prize = solver.spot.prize.as_ref().filter(|z| z.in_play());
+    let prizes = prize.map_or(0, |_| prize_bytes(plan));
+    arenas + plan.staging_bytes() + river_bytes(plan) + plan.table_bytes() + locks + prizes
 }
 
 /// Bytes of the padded river tables beyond what `GpuPlan::table_bytes` counts.

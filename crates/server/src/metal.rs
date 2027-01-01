@@ -20,7 +20,7 @@ use std::{
 
 use solver::{
     check_plan::{CheckPlan, CopyPace},
-    metal::{budget, copy_to_come, three, worthwhile, MetalSolver},
+    metal::{budget, room_to_solve, three, worthwhile, MetalSolver},
     multiway::{MwSize, MwSolver, MwSpot},
     Solver, Storage,
 };
@@ -28,6 +28,7 @@ use solver::{
 use crate::{
     end_sweep, finish_level, is_bare, lock_unpoisoned, measure_at_stop, record_last_measurement,
     report_on_cpu, restart_for_locks, yield_to_browse, AppState, HistoryPoint, SolveRequest,
+    TreeInfo,
 };
 
 pub(crate) fn enabled() -> bool {
@@ -40,12 +41,40 @@ pub(crate) fn tries(solver: &Solver) -> bool {
     enabled() && worthwhile(&solver.spot) && MetalSolver::unsupported(solver).is_none()
 }
 
-/// GPU memory (MB) a solve of this tree may use, when it would run there: what
-/// the CPU's copy, in the same memory, leaves of it.
-pub(crate) fn plan_mb(solver: &Solver) -> Option<u64> {
-    let room = budget().filter(|_| enabled() && worthwhile(&solver.spot))?;
-    let room = room.saturating_sub(copy_to_come(&solver.regrets, &solver.strat));
-    (solver.spot.vram_estimate_bytes() <= room).then_some(room / 1_000_000)
+/// `info` with what the page says of the GPU before a solve. It stays as it is
+/// for a tree that is the CPU's whatever memory is free.
+pub(crate) fn plan(solver: &Solver, info: TreeInfo) -> TreeInfo {
+    if !enabled() || !worthwhile(&solver.spot) {
+        return info;
+    }
+    plan_in(solver, info, |need| {
+        room_to_solve(&solver.regrets, &solver.strat, need)
+    })
+}
+
+/// `plan` with the `room` for a solve, given how many bytes it needs. What a
+/// tree needs is counted before the page calls it too big: the quick estimate
+/// in `info` is for every suit, and a flop in one suit needs a quarter of it.
+pub(crate) fn plan_in(
+    solver: &Solver,
+    mut info: TreeInfo,
+    room: impl Fn(u64) -> Option<u64>,
+) -> TreeInfo {
+    let Some(free) = room(0) else {
+        return info; // no Apple silicon GPU
+    };
+    let fits = |info: &TreeInfo| info.vram_mb <= info.gpu_cap_mb as f64;
+    info.gpu_cap_mb = free / 1_000_000;
+    if !fits(&info) {
+        let need = MetalSolver::need(solver);
+        info.vram_mb = need as f64 / 1e6;
+        info.gpu_cap_mb = room(need).unwrap_or(free) / 1_000_000;
+    }
+    info.gpu_available = fits(&info);
+    if !info.gpu_available {
+        info.gpu_min_mb = info.vram_mb;
+    }
+    info
 }
 
 /// Whether a solve of three players tries the GPU: small trees are the CPU's.
@@ -76,10 +105,11 @@ pub(crate) fn plan_three_mb(spot: &MwSpot, arena_mb: f64) -> Option<(f64, u64)> 
     Some((three::estimate(spot) as f64 / 1e6, room / 1_000_000))
 }
 
-/// GPU memory (MB) a solve of three players may use now that its solver is made.
+/// GPU memory (MB) a solve of three players may use now that its solver is made,
+/// or in a moment.
 pub(crate) fn room_three_mb(solver: &MwSolver) -> Option<u64> {
-    let room = budget()?.saturating_sub(copy_to_come(&solver.regrets, &solver.strat));
-    Some(room / 1_000_000)
+    let need = three::estimate(&solver.spot);
+    Some(room_to_solve(&solver.regrets, &solver.strat, need)? / 1_000_000)
 }
 
 /// Run a solve on the GPU. False when the CPU has to run it, or the rest of

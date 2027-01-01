@@ -2,6 +2,14 @@
 
 What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
 
+## 1.139.1 - 2027-01-02
+
+- On an Apple silicon Mac, BUILD TREE now says when a tree of two players is too big for the Mac's GPU: "too big for the GPU (22.3 GB free): solves on the CPU". Before, the page said "no GPU in use", and it also said so for some big trees that the GPU then solved.
+- With three players on such a Mac, BUILD TREE right after you stopped another solve no longer calls a tree too big that fits.
+- A hand from My Hands that you open in Browse on such a Mac can now get more bet sizes, because GTOpen counts more exactly what fits the GPU.
+- While the GPU gets ready for a solve, the line under SOLVE no longer says "CPU". This also goes for graphics cards.
+- Refresh the page to get the last one. The rest arrives the next time GTOpen is restarted (it rebuilds itself).
+
 ## 1.139.0 - 2027-01-01
 
 - Preflop Lab: new games count the cards of players who folded. Players mostly fold low cards, so the ones still to act hold high cards more often, and a late raise gets called more often. It matters most for the blinds with short stacks: with eight players, 10 bb each and only all-in or fold, the small blind goes all in with 67% of its hands after everyone folds, not 71%. The tag under 4 · MODEL says what a game counts. A saved game keeps its answers: press BUILD GAME for one with folded cards.

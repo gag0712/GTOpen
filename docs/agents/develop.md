@@ -104,6 +104,15 @@ on them. Server level 87.
   #579: the zero of the EV view in a seven-deuce game.
 - #649, #657 and #663: notes on the Mac and the turn net, and the skill for AI agents.
 
+## 1.139.1
+
+- #676, this fork's own pull request, taken in before upstream has it: `metal::plan`
+  and `plan_in` in place of `plan_mb`, and `MetalSolver::need`. Here `room_three_mb`
+  waits for the memory of a solver that has just gone too, which upstream has no use
+  for. The page differs: the top bar says "starting GPU…" until an engine has the
+  solve (`startsGpu`, by the status field `cpu`), upstream's `gpuStarting` leaves the
+  engine out there.
+
 ## Still separate
 
 - `9cd3a102b`: upstream desktop release pipeline. The fork builds its own
